@@ -25,11 +25,15 @@ public class PlatformDbContext : DbContext
         Tenant = tenant;
         RequestInfo = requestInfo;
         Correlation = correlation;
+        Outbox = new OutboxCapture(this);
     }
 
     public ITenantContext Tenant { get; }
     public IRequestInfo? RequestInfo { get; }
     public ICorrelationContext? Correlation { get; }
+
+    /// <summary>Enqueues integration events in this unit of work (transactional outbox).</summary>
+    public IOutbox Outbox { get; }
 
     protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder)
     {
