@@ -45,6 +45,7 @@ public sealed class ApiFactory(PlatformFixture platform) : WebApplicationFactory
             services.AddSingleton<TimeProvider>(Time);
             services.AddSingleton<IAccountEmailSender>(Emails);
             services.AddSingleton<ILoggerProvider>(Logs);
+            services.AddTransient<IStartupFilter, TestEndpointsStartupFilter>();
         });
     }
 

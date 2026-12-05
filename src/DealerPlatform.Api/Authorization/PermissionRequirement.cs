@@ -1,0 +1,33 @@
+using DealerPlatform.Api.Auth;
+using DealerPlatform.Api.Hosting;
+
+namespace DealerPlatform.Api.Authorization;
+
+public static class PermissionRequirementExtensions
+{
+    /// <summary>
+    /// 403 unless the signed-in tenant user holds <paramref name="code"/> at the request's rooftop (route value <c>rooftopId</c>; with
+    /// none, at any rooftop). An endpoint filter, not a policy: the fallback policy (authenticated, MFA done) and the MFA gate still
+    /// run first. No resolved tenant (an operator) is refused like <see cref="TenantResolutionExtensions.RequireTenant"/>. A rooftop the
+    /// user has no role at, a rooftop that does not exist and one of another tenant are all the same 403.
+    /// </summary>
+    public static TBuilder RequirePermission<TBuilder>(this TBuilder builder, string code) where TBuilder : IEndpointConventionBuilder
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(code);
+        return builder.AddEndpointFilter(async (context, next) =>
+        {
+            var http = context.HttpContext;
+            var request = http.RequestServices.GetRequiredService<RequestTenantContext>();
+            if (request.UserId is not { } userId)
+                return TenantResolutionMiddleware.Denied();
+
+            var permissions = await http.RequestServices.GetRequiredService<IPermissionService>().GetAsync(userId, http.RequestAborted);
+            var allowed = http.Request.RouteValues.TryGetValue("rooftopId", out var raw)
+                ? Guid.TryParse(Convert.ToString(raw, System.Globalization.CultureInfo.InvariantCulture), out var rooftopId) && permissions.Has(code, rooftopId)
+                : permissions.HasAnywhere(code);
+            return allowed
+                ? await next(context)
+                : Problems.Result(StatusCodes.Status403Forbidden, ProblemTypes.Forbidden, "You do not have permission to do this.");
+        });
+    }
+}

@@ -1,4 +1,5 @@
 using DealerPlatform.Api.Auth;
+using DealerPlatform.Api.Authorization;
 using DealerPlatform.Caching;
 using DealerPlatform.Data;
 using DealerPlatform.Data.Auditing;
@@ -27,11 +28,24 @@ public static class PlatformServices
         services.AddScoped<IRequestInfo>(sp => sp.GetRequiredService<RequestTenantContext>());
 
         // Never pooled: the tenant interceptor is per instance (global constraint).
-        services.AddDbContext<PlatformDbContext>(o => o.UseSqlServer(connections.App));
+        // The permission interceptor evicts cached permissions after a role change is saved (it resolves its cache lazily: the cache reads through the context factory below).
+        services.AddSingleton<PermissionInvalidationInterceptor>();
+        services.AddDbContext<PlatformDbContext>((sp, o) =>
+            o.UseSqlServer(connections.App).AddInterceptors(sp.GetRequiredService<PermissionInvalidationInterceptor>()));
 
         // Background-style readers (settings cache, key store, status checks) get a NEW context bound to the tenant they ask for.
-        var appOptions = new DbContextOptionsBuilder<PlatformDbContext>().UseSqlServer(connections.App).Options;
-        services.AddSingleton<Func<Guid, PlatformDbContext>>(_ => tenantId => new PlatformDbContext(appOptions, new FixedTenantContext(tenantId)));
+        services.AddSingleton<Func<Guid, PlatformDbContext>>(sp =>
+        {
+            var appOptions = new DbContextOptionsBuilder<PlatformDbContext>()
+                .UseSqlServer(connections.App).AddInterceptors(sp.GetRequiredService<PermissionInvalidationInterceptor>()).Options;
+            return tenantId => new PlatformDbContext(appOptions, new FixedTenantContext(tenantId));
+        });
+
+        services.AddSingleton<PermissionCache>();
+        services.AddScoped<PermissionService>();
+        services.AddScoped<IPermissionService>(sp => sp.GetRequiredService<PermissionService>());
+        services.AddScoped<RooftopScope>();
+        services.AddScoped<IRooftopScope>(sp => sp.GetRequiredService<RooftopScope>());
 
         services.AddSingleton(_ => configuration.GetSection(RedisOptions.SectionName).Get<RedisOptions>() ?? new RedisOptions());
         services.AddSingleton<IConnectionMultiplexer>(sp => ConnectionMultiplexer.Connect(sp.GetRequiredService<RedisOptions>().ToConfiguration()));
