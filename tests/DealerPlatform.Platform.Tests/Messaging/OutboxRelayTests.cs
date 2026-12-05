@@ -1,0 +1,223 @@
+using System.Diagnostics;
+using System.Text.Json;
+using DealerPlatform.Messaging;
+using DealerPlatform.Messaging.Outbox;
+using DealerPlatform.Testing;
+using Microsoft.Extensions.Logging;
+using RabbitMQ.Client;
+
+namespace DealerPlatform.Platform.Tests.Messaging;
+
+[Collection("platform")]
+public class OutboxRelayTests(PlatformFixture platform)
+{
+    private static readonly CancellationToken Ct = CancellationToken.None;
+
+    private sealed record Rec(LogLevel Level, string Message);
+
+    private sealed class ListLogger : ILogger<OutboxRelay>
+    {
+        public List<Rec> Entries { get; } = [];
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            lock (Entries) Entries.Add(new Rec(logLevel, formatter(state, exception)));
+        }
+    }
+
+    private RabbitMqConnection NewConnection(string? uri = null) =>
+        new(new RabbitMqOptions { Uri = uri ?? platform.Rabbit.AmqpUri, ClientName = "relay-test-" + Guid.NewGuid().ToString("N") });
+
+    private OutboxRelay NewRelay(IEventPublisher publisher, ListLogger? logger = null, OutboxRelayOptions? options = null) =>
+        new(publisher, platform.Sql.RelayConnectionString, options ?? new OutboxRelayOptions(), logger ?? new ListLogger());
+
+    /// <summary>(Uses the relay login: RLS hides every tenant's rows from admin without tenant context.) The relay works on every tenant's rows, so each test starts from an empty undispatched set.</summary>
+    private async Task DrainAsync() =>
+        await Db.ExecAsync(platform.Sql.RelayConnectionString,
+            "UPDATE platform.OutboxMessage SET DispatchedAt = SYSUTCDATETIME() WHERE DispatchedAt IS NULL");
+
+    private async Task<Guid> InsertAsync(Guid tenantId, string routingKey, DateTime occurredAt, int attempts = 0)
+    {
+        var id = Guid.NewGuid();
+        await using var conn = await Db.OpenAsync(platform.Sql.AdminConnectionString, tenantId);
+        await Db.ExecAsync(conn, """
+            INSERT platform.OutboxMessage (Id, TenantId, Type, RoutingKey, CorrelationId, PayloadJson, OccurredAt, Attempts, CreatedAt, UpdatedAt)
+            VALUES (@id, @t, @rk, @rk, @c, N'{"n":1}', @o, @a, SYSUTCDATETIME(), SYSUTCDATETIME())
+            """, ("@id", id), ("@t", tenantId), ("@rk", routingKey), ("@c", Guid.NewGuid()), ("@o", occurredAt), ("@a", attempts));
+        return id;
+    }
+
+    private async Task<(DateTime? DispatchedAt, int Attempts)> StateAsync(Guid id)
+    {
+        var rows = await Db.QueryAsync(platform.Sql.RelayConnectionString,
+            "SELECT DispatchedAt, Attempts FROM platform.OutboxMessage WHERE Id = @id", ("@id", id));
+        return ((DateTime?)rows.Single()[0], (int)rows.Single()[1]!);
+    }
+
+    private async Task<(string Queue, string Domain, string Entity)> QueueAsync(RabbitMqConnection connection)
+    {
+        var entity = "e" + Guid.NewGuid().ToString("N")[..10];
+        var queue = "relay-" + entity;
+        await using var ch = await (await connection.GetAsync(Ct)).CreateChannelAsync(cancellationToken: Ct);
+        await Topology.DeclareAsync(ch, Ct);
+        await Topology.DeclareConsumerQueueAsync(ch, queue, [$"crm:crm.{entity}.*"], [], Ct);
+        return (queue, "crm", entity);
+    }
+
+    private static async Task<List<IntegrationEvent>> ConsumeAsync(IChannel ch, string queue, int expected, TimeSpan? wait = null)
+    {
+        var got = new List<IntegrationEvent>();
+        var deadline = Stopwatch.StartNew();
+        while (got.Count < expected && deadline.Elapsed < (wait ?? TimeSpan.FromSeconds(20)))
+        {
+            var r = await ch.BasicGetAsync(queue, autoAck: true, Ct);
+            if (r is null) { await Task.Delay(50); continue; }
+            got.Add(JsonSerializer.Deserialize<IntegrationEvent>(r.Body.Span, IntegrationEvent.JsonOptions)!);
+        }
+        return got;
+    }
+
+    private async Task<(Guid, Guid)> TwoTenantsAsync()
+    {
+        var a = await TestData.SeedTenantAsync(platform.Sql, "RelayA " + Guid.NewGuid().ToString("N")[..8]);
+        var b = await TestData.SeedTenantAsync(platform.Sql, "RelayB " + Guid.NewGuid().ToString("N")[..8]);
+        return (a.TenantId, b.TenantId);
+    }
+
+    [Fact]
+    public async Task Relay_publishes_all_tenants_messages_and_marks_them()
+    {
+        await DrainAsync();
+        await using var connection = NewConnection();
+        await using var publisher = new EventPublisher(connection);
+        var (queue, domain, entity) = await QueueAsync(connection);
+        var (ta, tb) = await TwoTenantsAsync();
+        var now = DateTime.UtcNow;
+        var ida = await InsertAsync(ta, $"{domain}.{entity}.created", now);
+        var idb = await InsertAsync(tb, $"{domain}.{entity}.created", now.AddMilliseconds(5));
+
+        var dispatched = await NewRelay(publisher).RelayOnceAsync(Ct);
+
+        Assert.Equal(2, dispatched);
+        await using var ch = await (await connection.GetAsync(Ct)).CreateChannelAsync(cancellationToken: Ct);
+        var events = await ConsumeAsync(ch, queue, 2);
+        Assert.Equal(new[] { ida, idb }.Order(), events.Select(e => e.MessageId).Order());
+        Assert.Equal(new[] { ta, tb }.Order(), events.Select(e => e.TenantId).Order());
+        Assert.NotNull((await StateAsync(ida)).DispatchedAt);
+        Assert.NotNull((await StateAsync(idb)).DispatchedAt);
+    }
+
+    [Fact]
+    public async Task Broker_down_increments_attempts_and_leaves_undispatched()
+    {
+        await DrainAsync();
+        await using var dead = NewConnection("amqp://guest:guest@127.0.0.1:1/");
+        await using var publisher = new EventPublisher(dead);
+        var (ta, _) = await TwoTenantsAsync();
+        var now = DateTime.UtcNow;
+        var first = await InsertAsync(ta, "crm.anything.created", now);
+        var second = await InsertAsync(ta, "crm.anything.created", now.AddMilliseconds(5));
+
+        var dispatched = await NewRelay(publisher).RelayOnceAsync(Ct);
+
+        Assert.Equal(0, dispatched);
+        Assert.Equal((null, 1), await StateAsync(first));
+        Assert.Equal((null, 0), await StateAsync(second)); // batch stopped at the first broker-level failure
+    }
+
+    [Fact]
+    public async Task Two_relays_in_parallel_publish_each_message_once()
+    {
+        await DrainAsync();
+        await using var c1 = NewConnection();
+        await using var c2 = NewConnection();
+        await using var p1 = new EventPublisher(c1);
+        await using var p2 = new EventPublisher(c2);
+        var (queue, domain, entity) = await QueueAsync(c1);
+        var (ta, tb) = await TwoTenantsAsync();
+        var start = DateTime.UtcNow;
+        var ids = new List<Guid>();
+        for (var i = 0; i < 200; i++)
+            ids.Add(await InsertAsync(i % 2 == 0 ? ta : tb, $"{domain}.{entity}.created", start.AddMilliseconds(i)));
+
+        var options = new OutboxRelayOptions { BatchSize = 20 };
+        async Task Loop(OutboxRelay relay)
+        {
+            var deadline = Stopwatch.StartNew();
+            while (deadline.Elapsed < TimeSpan.FromSeconds(60))
+            {
+                var remaining = (int)(await Db.ScalarAsync(platform.Sql.RelayConnectionString,
+                    "SELECT COUNT(*) FROM platform.OutboxMessage WHERE DispatchedAt IS NULL"))!;
+                if (remaining == 0) return;
+                await relay.RelayOnceAsync(Ct);
+            }
+        }
+
+        await Task.WhenAll(Task.Run(() => Loop(NewRelay(p1, options: options))), Task.Run(() => Loop(NewRelay(p2, options: options))));
+
+        await using var ch = await (await c1.GetAsync(Ct)).CreateChannelAsync(cancellationToken: Ct);
+        var events = await ConsumeAsync(ch, queue, 200);
+        await Task.Delay(300);
+        events.AddRange(await ConsumeAsync(ch, queue, 1, TimeSpan.FromMilliseconds(300))); // any duplicate shows up here
+        Assert.Equal(200, events.Count);
+        Assert.Equal(200, events.Select(e => e.MessageId).Distinct().Count());
+        Assert.Equal(ids.Order(), events.Select(e => e.MessageId).Order());
+    }
+
+    [Fact]
+    public async Task Crash_after_publish_redelivers_same_message_id()
+    {
+        await DrainAsync();
+        await using var connection = NewConnection();
+        await using var publisher = new EventPublisher(connection);
+        var (queue, domain, entity) = await QueueAsync(connection);
+        var (ta, _) = await TwoTenantsAsync();
+        var id = await InsertAsync(ta, $"{domain}.{entity}.created", DateTime.UtcNow);
+
+        var crashing = NewRelay(publisher);
+        crashing.AfterPublishBeforeCommit = _ => throw new InvalidOperationException("simulated crash");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => crashing.RelayOnceAsync(Ct));
+        Assert.Equal((null, 0), await StateAsync(id)); // rolled back: still pending, no attempt counted
+
+        Assert.Equal(1, await NewRelay(publisher).RelayOnceAsync(Ct));
+
+        await using var ch = await (await connection.GetAsync(Ct)).CreateChannelAsync(cancellationToken: Ct);
+        var events = await ConsumeAsync(ch, queue, 2);
+        Assert.Equal(2, events.Count);
+        Assert.All(events, e => Assert.Equal(id, e.MessageId));
+        Assert.NotNull((await StateAsync(id)).DispatchedAt);
+    }
+
+    [Fact]
+    public async Task Poisoned_message_stops_being_selected()
+    {
+        await DrainAsync();
+        await using var connection = NewConnection();
+        await using var publisher = new EventPublisher(connection);
+        await using (var ch = await (await connection.GetAsync(Ct)).CreateChannelAsync(cancellationToken: Ct))
+            await Topology.DeclareAsync(ch, Ct);
+        var (queue, domain, entity) = await QueueAsync(connection);
+        var (ta, _) = await TwoTenantsAsync();
+        var now = DateTime.UtcNow;
+        var options = new OutboxRelayOptions();
+        // Unroutable (no binding for this entity) and one step from MaxAttempts; a good message sits behind it.
+        var poison = await InsertAsync(ta, $"crm.nobodylistens{entity}.created", now, attempts: options.MaxAttempts - 1);
+        var good = await InsertAsync(ta, $"{domain}.{entity}.created", now.AddMilliseconds(5));
+        var logger = new ListLogger();
+        var relay = NewRelay(publisher, logger, options);
+
+        Assert.Equal(1, await relay.RelayOnceAsync(Ct)); // message-specific failure does not block the later row
+
+        Assert.Equal((null, options.MaxAttempts), await StateAsync(poison));
+        Assert.NotNull((await StateAsync(good)).DispatchedAt);
+        var poisoned = logger.Entries.Where(e => e.Level == LogLevel.Error && e.Message.Contains("OutboxMessagePoisoned")).ToList();
+        var mine = Assert.Single(poisoned, e => e.Message.Contains(poison.ToString()));
+        Assert.Contains(ta.ToString(), mine.Message);
+        Assert.Contains($"crm.nobodylistens{entity}.created", mine.Message);
+
+        Assert.Equal(0, await relay.RelayOnceAsync(Ct));
+        Assert.Equal((null, options.MaxAttempts), await StateAsync(poison));
+        Assert.Single(logger.Entries, e => e.Level == LogLevel.Error && e.Message.Contains(poison.ToString()));
+    }
+}
