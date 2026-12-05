@@ -22,8 +22,10 @@ public interface ITenantSettingsCache
 }
 
 /// <summary>
-/// Read-through cache: local copy (30 s) -> Redis (10 min) -> SQL, read as the tenant (RLS applies).
-/// If Redis is unreachable, reads fall back to SQL and log a warning.
+/// Read-through cache: local copy (30 s) -> Redis (30 s) -> SQL, read as the tenant (RLS applies).
+/// If Redis is unreachable, reads fall back to SQL and log a warning. Staleness is bounded by 30 s + 30 s even when an
+/// invalidation fails (tenant status gates access: Review Focus 3). Fills are guarded by a per-tenant version so a
+/// load that raced an invalidation cannot cache its old data.
 /// The host registers: singleton IConnectionMultiplexer, RedisOptions, RedisKeys, CacheInvalidation, TimeProvider and
 /// a <c>Func&lt;Guid, PlatformDbContext&gt;</c> that creates a NEW context (never pooled) bound to the given tenant;
 /// the cache disposes each context it creates.
@@ -55,27 +57,69 @@ public sealed class TenantSettingsCache : ITenantSettingsCache
         _invalidation.Invalidated += OnInvalidated;
     }
 
+    // Bumped on every invalidation seen by this process (own or via pub/sub). A load that started before a bump must not fill L1.
+    private readonly ConcurrentDictionary<Guid, long> _tenantEpoch = new();
+    private long _globalEpoch;
+
+    private const string FillScript =
+        "local v = redis.call('GET', KEYS[2]) if not v then v = '' end " +
+        "if v == ARGV[1] then redis.call('SET', KEYS[1], ARGV[2], 'PX', ARGV[3]) return 1 end return 0";
+    private const string BumpScript =
+        "local n = redis.call('INCR', KEYS[1]) redis.call('PEXPIRE', KEYS[1], ARGV[1]) return n";
+
+    /// <summary>Test seam: runs after the SQL read and before anything is cached.</summary>
+    internal Func<Guid, Task>? AfterSqlLoad { get; set; }
+
     private void OnInvalidated(Guid? tenantId)
     {
-        if (tenantId is { } id) _local.TryRemove(id, out _);
-        else _local.Clear();
+        if (tenantId is { } id)
+        {
+            _tenantEpoch.AddOrUpdate(id, 1, (_, v) => v + 1);
+            _local.TryRemove(id, out _);
+        }
+        else
+        {
+            Interlocked.Increment(ref _globalEpoch);
+            _local.Clear();
+        }
     }
+
+    private (long Tenant, long Global) Epoch(Guid tenantId) =>
+        (_tenantEpoch.TryGetValue(tenantId, out var t) ? t : 0, Interlocked.Read(ref _globalEpoch));
 
     private string Key(Guid tenantId) => _keys.Tenant(tenantId, "settings");
 
+    private string VersionKey(Guid tenantId) => _keys.Tenant(tenantId, "settings:ver");
+
     public async Task<TenantSettingsSnapshot> GetAsync(Guid tenantId, CancellationToken ct)
     {
-        var now = _time.GetUtcNow();
-        if (_local.TryGetValue(tenantId, out var hit) && hit.Expires > now)
+        if (_local.TryGetValue(tenantId, out var hit) && hit.Expires > _time.GetUtcNow())
             return hit.Snapshot;
 
+        var epoch = Epoch(tenantId);
         TenantSettingsSnapshot? snapshot = null;
         var redisUp = true;
+        RedisValue version = RedisValue.EmptyString;
         try
         {
-            var cached = await _redis.GetDatabase().StringGetAsync(Key(tenantId));
+            var db = _redis.GetDatabase();
+            // Version first: a fill is only allowed if it is still the current version after the SQL read.
+            var ver = await db.StringGetAsync(VersionKey(tenantId));
+            version = ver.HasValue ? ver : RedisValue.EmptyString;
+            var cached = await db.StringGetAsync(Key(tenantId));
             if (cached.HasValue)
-                snapshot = JsonSerializer.Deserialize<TenantSettingsSnapshot>((string)cached!, Json);
+            {
+                try
+                {
+                    snapshot = JsonSerializer.Deserialize<TenantSettingsSnapshot>((string)cached!, Json);
+                }
+                catch (Exception ex) when (ex is JsonException or NotSupportedException)
+                {
+                    _logger.LogWarning(ex, "Discarding unreadable cached settings of tenant {TenantId}", tenantId);
+                }
+                if (snapshot is null)
+                    await db.KeyDeleteAsync(Key(tenantId));
+            }
         }
         catch (RedisException ex)
         {
@@ -86,11 +130,14 @@ public sealed class TenantSettingsCache : ITenantSettingsCache
         if (snapshot is null)
         {
             snapshot = await LoadAsync(tenantId, ct);
+            if (AfterSqlLoad is { } hook) await hook(tenantId);
             if (redisUp)
             {
                 try
                 {
-                    await _redis.GetDatabase().StringSetAsync(Key(tenantId), JsonSerializer.Serialize(snapshot, Json), _options.SettingsTtl);
+                    await _redis.GetDatabase().ScriptEvaluateAsync(FillScript,
+                        [(RedisKey)Key(tenantId), (RedisKey)VersionKey(tenantId)],
+                        [version, JsonSerializer.Serialize(snapshot, Json), (long)_options.SettingsTtl.TotalMilliseconds]);
                 }
                 catch (RedisException ex)
                 {
@@ -99,14 +146,18 @@ public sealed class TenantSettingsCache : ITenantSettingsCache
             }
         }
 
-        _local[tenantId] = (snapshot, _time.GetUtcNow() + _options.LocalTtl);
+        if (Epoch(tenantId) == epoch)
+            _local[tenantId] = (snapshot, _time.GetUtcNow() + _options.LocalTtl);
         return snapshot;
     }
 
     public async Task InvalidateAsync(Guid tenantId, CancellationToken ct)
     {
-        _local.TryRemove(tenantId, out _);
-        await _redis.GetDatabase().KeyDeleteAsync(Key(tenantId));
+        OnInvalidated(tenantId);
+        var db = _redis.GetDatabase();
+        // Bump the version first so an in-flight fill that read the old version cannot write its stale snapshot.
+        await db.ScriptEvaluateAsync(BumpScript, [(RedisKey)VersionKey(tenantId)], [(long)_options.VersionTtl.TotalMilliseconds]);
+        await db.KeyDeleteAsync(Key(tenantId));
         await _invalidation.PublishAsync(tenantId, ct);
     }
 

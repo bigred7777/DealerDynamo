@@ -282,6 +282,73 @@ public class CachingTests(PlatformFixture platform)
             Assert.NotNull(ttl);
             Assert.InRange(ttl.Value, TimeSpan.Zero, TimeSpan.FromMinutes(10));
         }
+        Assert.InRange((await redis.GetDatabase().KeyTimeToLiveAsync($"dp:{env}:t:{tenantId:N}:settings"))!.Value, TimeSpan.Zero, TimeSpan.FromSeconds(30));
         Assert.Throws<ArgumentException>(() => locks.TryAcquireAsync("unprefixed", TimeSpan.FromSeconds(1), Ct).GetAwaiter().GetResult());
+    }
+
+    private async Task SetStatusAsync(Guid tenantId, TenantStatus status)
+    {
+        await using var db = TenantScope.Create(platform.Sql, tenantId, connectionString: platform.Sql.AdminConnectionString);
+        db.Set<Tenant>().Single(t => t.Id == tenantId).Status = status;
+        await db.SaveChangesAsync();
+    }
+
+    [Fact]
+    public async Task Invalidation_during_a_load_is_not_overwritten_by_the_stale_fill()
+    {
+        var tenantId = await SeedAsync();
+        var redis = await ConnectAsync();
+        var rig = NewRig(redis, Env());
+        var loaded = new TaskCompletionSource();
+        var gate = new TaskCompletionSource();
+        rig.Cache.AfterSqlLoad = async _ => { loaded.SetResult(); await gate.Task; };
+
+        var reader = rig.Cache.GetAsync(tenantId, Ct); // reads Active, then pauses before caching
+        await loaded.Task;
+        await SetStatusAsync(tenantId, TenantStatus.Suspended);
+        await rig.Cache.InvalidateAsync(tenantId, Ct);
+        rig.Cache.AfterSqlLoad = null;
+        gate.SetResult();
+        await reader;
+
+        Assert.False(await redis.GetDatabase().KeyExistsAsync(rig.Keys.Tenant(tenantId, "settings")));
+        Assert.Equal(TenantStatus.Suspended, (await rig.Cache.GetAsync(tenantId, Ct)).Status);
+    }
+
+    [Fact]
+    public async Task Status_change_is_visible_after_invalidation_here_and_within_L1_window_elsewhere()
+    {
+        var tenantId = await SeedAsync();
+        var env = Env();
+        var a = NewRig(await ConnectAsync(), env);
+        var b = NewRig(await ConnectAsync(), env);
+        Assert.Equal(TenantStatus.Active, (await a.Cache.GetAsync(tenantId, Ct)).Status);
+        Assert.Equal(TenantStatus.Active, (await b.Cache.GetAsync(tenantId, Ct)).Status);
+
+        await SetStatusAsync(tenantId, TenantStatus.Suspended);
+        await a.Cache.InvalidateAsync(tenantId, Ct);
+
+        Assert.Equal(TenantStatus.Suspended, (await a.Cache.GetAsync(tenantId, Ct)).Status);
+        var seen = await PollAsync(async () => (await b.Cache.GetAsync(tenantId, Ct)).Status, v => v == TenantStatus.Suspended, TimeSpan.FromSeconds(1));
+        Assert.Equal(TenantStatus.Suspended, seen);
+    }
+
+    [Theory]
+    [InlineData("not json {")]
+    [InlineData("{\"Status\":\"Exploded\",\"Settings\":{},\"Modules\":[]}")]
+    public async Task Corrupt_cached_payload_is_a_miss(string payload)
+    {
+        var tenantId = await SeedAsync();
+        var redis = await ConnectAsync();
+        var rig = NewRig(redis, Env());
+        var key = rig.Keys.Tenant(tenantId, "settings");
+        await redis.GetDatabase().StringSetAsync(key, payload, TimeSpan.FromSeconds(30));
+
+        var snapshot = await rig.Cache.GetAsync(tenantId, Ct);
+
+        Assert.Equal("v1", snapshot.Settings["timezone"]);
+        Assert.Equal(1, rig.SqlLoads);
+        Assert.Contains(rig.Log.Entries, e => e.Level == LogLevel.Warning);
+        Assert.NotEqual(payload, (string?)await redis.GetDatabase().StringGetAsync(key)); // replaced by a good value
     }
 }

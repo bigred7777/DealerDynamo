@@ -12,8 +12,11 @@ public sealed class RedisOptions
     /// <summary>Key prefix segment: keys are <c>dp:{Environment}:...</c>.</summary>
     public string Environment { get; set; } = "dev";
 
-    /// <summary>TTL of a tenant snapshot in Redis.</summary>
-    public TimeSpan SettingsTtl { get; set; } = TimeSpan.FromMinutes(10);
+    /// <summary>TTL of a tenant snapshot in Redis. Short on purpose: it bounds staleness (tenant suspension) if an invalidation fails.</summary>
+    public TimeSpan SettingsTtl { get; set; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>TTL of the per-tenant invalidation version key (refreshed on each bump).</summary>
+    public TimeSpan VersionTtl { get; set; } = TimeSpan.FromHours(1);
 
     /// <summary>TTL of the per-process copy of a snapshot. Also the staleness bound if an invalidation message is lost.</summary>
     public TimeSpan LocalTtl { get; set; } = TimeSpan.FromSeconds(30);
