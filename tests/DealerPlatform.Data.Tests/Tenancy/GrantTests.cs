@@ -87,8 +87,10 @@ public class GrantTests(SqlServerFixture sql)
             var objectLevel = perms.Where(p => (string)p[0]! == "").Select(p => (string)p[1]!)
                 .Where(p => !(isHistory && p == "INSERT")).Order().ToArray();
             var expected = Implied[access];
-            if (!objectLevel.SequenceEqual(expected))
-                problems.Add($"{schema}.{table} ({access}): object permissions [{string.Join(",", objectLevel)}], expected [{string.Join(",", expected)}]");
+            // A column-level DENY removes the table-wide permission (the remaining columns stay granted, checked per column below).
+            var expectedObject = expected.Where(p => !denies.Any(d => d.Item1 == schema && d.Item2 == table && d.Item4 == p)).ToArray();
+            if (!objectLevel.SequenceEqual(expectedObject))
+                problems.Add($"{schema}.{table} ({access}): object permissions [{string.Join(",", objectLevel)}], expected [{string.Join(",", expectedObject)}]");
 
             foreach (var column in columns)
             {

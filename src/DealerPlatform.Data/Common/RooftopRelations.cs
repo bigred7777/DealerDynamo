@@ -1,10 +1,9 @@
-using DealerPlatform.Data.Common;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
 
-namespace DealerPlatform.Data.Service;
+namespace DealerPlatform.Data.Common;
 
-public static class ServiceRelations
+public static class RooftopRelations
 {
     /// <summary>
     /// Links a rooftop-scoped row to a rooftop-scoped parent through (TenantId, RooftopId, FkId) → parent's (TenantId, RooftopId, Id),
