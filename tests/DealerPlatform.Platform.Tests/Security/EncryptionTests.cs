@@ -54,6 +54,18 @@ public class EncryptionTests(PlatformFixture platform)
         return await db.Set<TenantDataKey>().AsNoTracking().Where(k => k.TenantId == tenantId).OrderBy(k => k.ActivatedAt).ToListAsync();
     }
 
+    /// <summary>Plants a copy of a tenant's key row under another tenant, as an attacker with write access to the table would (RLS needs the session tenant on the connection).</summary>
+    private async Task CopyKeyRowAsync(Guid from, Guid to, string keyId, bool retired)
+    {
+        var src = (await KeysAsync(from)).Single(k => k.KeyId == keyId);
+        await using var conn = await Db.OpenAsync(Sql.AdminConnectionString, to);
+        var rows = await Db.ExecAsync(conn, """
+            INSERT platform.TenantDataKey (Id, TenantId, KeyId, WrappedKey, KekId, ActivatedAt, RetiredAt, CreatedAt, UpdatedAt)
+            VALUES (NEWID(), @b, @k, @w, @kek, SYSUTCDATETIME(), CASE WHEN @r = 1 THEN SYSUTCDATETIME() END, SYSUTCDATETIME(), SYSUTCDATETIME())
+            """, ("@b", to), ("@k", keyId), ("@w", src.WrappedKey), ("@kek", src.KekId), ("@r", retired ? 1 : 0));
+        Assert.Equal(1, rows);
+    }
+
     [Fact]
     public async Task Round_trip_returns_plaintext()
     {
@@ -98,11 +110,7 @@ public class EncryptionTests(PlatformFixture platform)
         var b = await TenantAsync();
         var enc = NewEncryptor();
         var value = await enc.EncryptAsync(a, Purposes.CustomerSsn, "123-45-6789", default);
-        await Db.ExecAsync(Sql.AdminConnectionString, """
-            INSERT platform.TenantDataKey (Id, TenantId, KeyId, WrappedKey, KekId, ActivatedAt, RetiredAt, CreatedAt, UpdatedAt)
-            SELECT NEWID(), @b, KeyId, WrappedKey, KekId, ActivatedAt, SYSUTCDATETIME(), CreatedAt, UpdatedAt
-            FROM platform.TenantDataKey WHERE TenantId = @a AND KeyId = @k
-            """, ("@a", a), ("@b", b), ("@k", value.KeyId));
+        await CopyKeyRowAsync(a, b, value.KeyId, retired: true);
         await Assert.ThrowsAnyAsync<CryptographicException>(() => NewEncryptor().DecryptAsync(b, Purposes.CustomerSsn, value, default));
         Assert.Equal("123-45-6789", await NewEncryptor().DecryptAsync(a, Purposes.CustomerSsn, value, default));
     }
@@ -176,13 +184,38 @@ public class EncryptionTests(PlatformFixture platform)
         Assert.True(row.WrappedKey.Length > 32);
         Assert.False(row.WrappedKey.AsSpan().IndexOf(dek) >= 0);
         Assert.Equal(Kek().KekId, row.KekId);
-        Assert.Equal(dek, Kek().Unwrap(row.KekId, row.WrappedKey));
+        var ctx = DataKeyContext.ForTenant(t, row.KeyId);
+        Assert.Equal(dek, Kek().Unwrap(row.KekId, row.WrappedKey, ctx));
         // The wrapped key is bound to its KEK id and authenticated.
         var tampered = (byte[])row.WrappedKey.Clone();
         tampered[^1] ^= 1;
-        Assert.ThrowsAny<CryptographicException>(() => Kek().Unwrap(row.KekId, tampered));
-        Assert.ThrowsAny<CryptographicException>(() => Kek().Unwrap("local-other", row.WrappedKey));
-        Assert.ThrowsAny<CryptographicException>(() => Kek(Convert.ToBase64String(RandomNumberGenerator.GetBytes(32))).Unwrap(row.KekId, row.WrappedKey));
+        Assert.ThrowsAny<CryptographicException>(() => Kek().Unwrap(row.KekId, tampered, ctx));
+        Assert.ThrowsAny<CryptographicException>(() => Kek().Unwrap("local-other", row.WrappedKey, ctx));
+        Assert.ThrowsAny<CryptographicException>(() => Kek(Convert.ToBase64String(RandomNumberGenerator.GetBytes(32))).Unwrap(row.KekId, row.WrappedKey, ctx));
+        // Bound to its tenant and key id: the same bytes under another tenant, key id or scope do not unwrap.
+        Assert.ThrowsAny<CryptographicException>(() => Kek().Unwrap(row.KekId, row.WrappedKey, DataKeyContext.ForTenant(Guid.NewGuid(), row.KeyId)));
+        Assert.ThrowsAny<CryptographicException>(() => Kek().Unwrap(row.KekId, row.WrappedKey, DataKeyContext.ForTenant(t, "dek-other")));
+        Assert.ThrowsAny<CryptographicException>(() => Kek().Unwrap(row.KekId, row.WrappedKey, new DataKeyContext("dataprotection", row.KeyId)));
+    }
+
+    [Fact]
+    public async Task Wrapped_key_copied_into_another_tenants_active_row_is_unusable()
+    {
+        var a = await TenantAsync();
+        var b = await TenantAsync();
+        var va = await NewEncryptor().EncryptAsync(a, Purposes.CustomerSsn, "x", default);
+        // B has no key; an attacker plants A's wrapped key as B's active row: B must not encrypt under A's DEK.
+        await CopyKeyRowAsync(a, b, va.KeyId, retired: false);
+        await Assert.ThrowsAnyAsync<CryptographicException>(() => NewEncryptor().EncryptAsync(b, Purposes.CustomerSsn, "y", default));
+    }
+
+    [Fact]
+    public void Unwrap_rejects_a_key_of_the_wrong_length()
+    {
+        var kek = Kek();
+        var ctx = DataKeyContext.ForTenant(Guid.NewGuid(), "dek-x");
+        var wrapped = kek.Wrap(new byte[16], ctx);
+        Assert.ThrowsAny<CryptographicException>(() => kek.Unwrap(kek.KekId, wrapped, ctx));
     }
 
     [Fact]

@@ -47,21 +47,23 @@ public sealed class LocalKeyEncryptionKeyProvider : IKeyEncryptionKeyProvider, I
 
     public string KekId { get; }
 
-    public byte[] Wrap(byte[] dek)
+    public byte[] Wrap(byte[] dek, DataKeyContext context)
     {
         ArgumentNullException.ThrowIfNull(dek);
+        ArgumentNullException.ThrowIfNull(context);
         var blob = new byte[1 + NonceSize + dek.Length + TagSize];
         blob[0] = Version;
         var nonce = blob.AsSpan(1, NonceSize);
         RandomNumberGenerator.Fill(nonce);
         using var aes = new AesGcm(_kek, TagSize);
-        aes.Encrypt(nonce, dek, blob.AsSpan(1 + NonceSize, dek.Length), blob.AsSpan(1 + NonceSize + dek.Length, TagSize), Aad(KekId));
+        aes.Encrypt(nonce, dek, blob.AsSpan(1 + NonceSize, dek.Length), blob.AsSpan(1 + NonceSize + dek.Length, TagSize), Aad(KekId, context));
         return blob;
     }
 
-    public byte[] Unwrap(string kekId, byte[] wrapped)
+    public byte[] Unwrap(string kekId, byte[] wrapped, DataKeyContext context)
     {
         ArgumentNullException.ThrowIfNull(wrapped);
+        ArgumentNullException.ThrowIfNull(context);
         if (!string.Equals(kekId, KekId, StringComparison.Ordinal))
             throw new CryptographicException("The data key was wrapped by a key-encryption key this provider does not hold.");
         if (wrapped.Length <= 1 + NonceSize + TagSize || wrapped[0] != Version)
@@ -72,7 +74,9 @@ public sealed class LocalKeyEncryptionKeyProvider : IKeyEncryptionKeyProvider, I
         try
         {
             using var aes = new AesGcm(_kek, TagSize);
-            aes.Decrypt(wrapped.AsSpan(1, NonceSize), wrapped.AsSpan(1 + NonceSize, length), wrapped.AsSpan(1 + NonceSize + length, TagSize), dek, Aad(KekId));
+            aes.Decrypt(wrapped.AsSpan(1, NonceSize), wrapped.AsSpan(1 + NonceSize, length), wrapped.AsSpan(1 + NonceSize + length, TagSize), dek, Aad(KekId, context));
+            if (dek.Length != 32)
+                throw new CryptographicException("The unwrapped data key has an invalid length.");
             return dek;
         }
         catch
@@ -84,5 +88,5 @@ public sealed class LocalKeyEncryptionKeyProvider : IKeyEncryptionKeyProvider, I
 
     public void Dispose() => CryptographicOperations.ZeroMemory(_kek);
 
-    private static byte[] Aad(string kekId) => Encoding.UTF8.GetBytes("dek-wrap|" + kekId);
+    private static byte[] Aad(string kekId, DataKeyContext context) => Encoding.UTF8.GetBytes($"dek-wrap|{kekId}|{context.Scope}|{context.KeyId}");
 }

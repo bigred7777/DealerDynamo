@@ -205,7 +205,7 @@ public sealed class DataKeyStore : IDisposable
         // Unknown to this tenant (another tenant's key id, or a made-up one): indistinguishable from a bad ciphertext.
         if (row is null)
             throw new CryptographicException("The value could not be decrypted.");
-        return Put(tenantId, keyId, _kek.Unwrap(row.KekId, row.WrappedKey));
+        return Put(tenantId, keyId, _kek.Unwrap(row.KekId, row.WrappedKey, DataKeyContext.ForTenant(tenantId, keyId)));
     }
 
     private async Task<CachedKey> LoadOrCreateActiveAsync(Guid tenantId, CancellationToken ct)
@@ -264,11 +264,12 @@ public sealed class DataKeyStore : IDisposable
     private TenantDataKey NewRow(Guid tenantId, byte[] dek)
     {
         var now = _clock.GetUtcNow().UtcDateTime;
+        var keyId = $"dek-{now:yyyyMMddHHmmss}-{Convert.ToHexString(RandomNumberGenerator.GetBytes(4)).ToLowerInvariant()}";
         return new TenantDataKey
         {
             TenantId = tenantId,
-            KeyId = $"dek-{now:yyyyMMddHHmmss}-{Convert.ToHexString(RandomNumberGenerator.GetBytes(4)).ToLowerInvariant()}",
-            WrappedKey = _kek.Wrap(dek),
+            KeyId = keyId,
+            WrappedKey = _kek.Wrap(dek, DataKeyContext.ForTenant(tenantId, keyId)),
             KekId = _kek.KekId,
             ActivatedAt = now,
         };
