@@ -24,7 +24,8 @@ public class InventoryFeedRunConfiguration : IEntityTypeConfiguration<InventoryF
         b.Property(x => x.StartedAt).HasColumnType("datetime2(3)");
         b.Property(x => x.CompletedAt).HasColumnType("datetime2(3)");
         b.Property(x => x.ErrorMessage).HasMaxLength(500);
-        b.HasOne<InventoryFeed>().WithMany().HasForeignKey(x => x.InventoryFeedId);
+        b.HasOne<InventoryFeed>().WithMany().HasForeignKey(x => new { x.TenantId, x.RooftopId, x.InventoryFeedId })
+            .HasPrincipalKey(f => new { f.TenantId, f.RooftopId, f.Id });
         b.HasIndex(x => new { x.TenantId, x.InventoryFeedId, x.StartedAt });
     }
 }

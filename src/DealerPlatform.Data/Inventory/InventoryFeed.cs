@@ -22,6 +22,7 @@ public class InventoryFeedConfiguration : IEntityTypeConfiguration<InventoryFeed
         b.Property(x => x.Name).HasMaxLength(100);
         b.Property(x => x.Destination).AsStringEnum();
         b.HasOne<Rooftop>().WithMany().HasForeignKey(x => x.RooftopId);
+        b.HasAlternateKey(x => new { x.TenantId, x.RooftopId, x.Id }).HasName("AK_InventoryFeed_Tenant_Rooftop_Id");
         b.HasIndex(x => new { x.TenantId, x.RooftopId, x.Name }).IsUnique();
     }
 }

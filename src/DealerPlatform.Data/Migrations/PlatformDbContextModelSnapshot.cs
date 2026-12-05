@@ -2545,6 +2545,9 @@ namespace DealerPlatform.Data.Migrations
 
                     SqlServerKeyBuilderExtensions.IsClustered(b.HasAlternateKey("TenantId", "Id"));
 
+                    b.HasAlternateKey("TenantId", "RooftopId", "Id")
+                        .HasName("AK_FloorPlanLine_Tenant_Rooftop_Id");
+
                     b.HasIndex("TenantId", "RooftopId");
 
                     b.ToTable("FloorPlanLine", "inventory", t =>
@@ -2620,6 +2623,8 @@ namespace DealerPlatform.Data.Migrations
                     b.HasIndex("TenantId", "StockUnitId")
                         .IsUnique()
                         .HasFilter("[PaidOffOn] IS NULL");
+
+                    b.HasIndex("TenantId", "RooftopId", "FloorPlanLineId");
 
                     b.HasIndex("TenantId", "RooftopId", "StockUnitId");
 
@@ -2745,6 +2750,9 @@ namespace DealerPlatform.Data.Migrations
 
                     SqlServerKeyBuilderExtensions.IsClustered(b.HasAlternateKey("TenantId", "Id"));
 
+                    b.HasAlternateKey("TenantId", "RooftopId", "Id")
+                        .HasName("AK_InventoryFeed_Tenant_Rooftop_Id");
+
                     b.HasIndex("TenantId", "RooftopId");
 
                     b.HasIndex("TenantId", "RooftopId", "Name")
@@ -2816,9 +2824,9 @@ namespace DealerPlatform.Data.Migrations
 
                     SqlServerKeyBuilderExtensions.IsClustered(b.HasAlternateKey("TenantId", "Id"));
 
-                    b.HasIndex("TenantId", "InventoryFeedId");
-
                     b.HasIndex("TenantId", "InventoryFeedId", "StartedAt");
+
+                    b.HasIndex("TenantId", "RooftopId", "InventoryFeedId");
 
                     b.ToTable("InventoryFeedRun", "inventory");
                 });
@@ -5134,8 +5142,8 @@ namespace DealerPlatform.Data.Migrations
                 {
                     b.HasOne("DealerPlatform.Data.Inventory.FloorPlanLine", null)
                         .WithMany()
-                        .HasForeignKey("TenantId", "FloorPlanLineId")
-                        .HasPrincipalKey("TenantId", "Id")
+                        .HasForeignKey("TenantId", "RooftopId", "FloorPlanLineId")
+                        .HasPrincipalKey("TenantId", "RooftopId", "Id")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
 
@@ -5161,8 +5169,8 @@ namespace DealerPlatform.Data.Migrations
                 {
                     b.HasOne("DealerPlatform.Data.Inventory.InventoryFeed", null)
                         .WithMany()
-                        .HasForeignKey("TenantId", "InventoryFeedId")
-                        .HasPrincipalKey("TenantId", "Id")
+                        .HasForeignKey("TenantId", "RooftopId", "InventoryFeedId")
+                        .HasPrincipalKey("TenantId", "RooftopId", "Id")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });

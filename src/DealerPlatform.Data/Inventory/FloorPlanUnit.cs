@@ -21,7 +21,8 @@ public class FloorPlanUnitConfiguration : IEntityTypeConfiguration<FloorPlanUnit
     public void Configure(EntityTypeBuilder<FloorPlanUnit> b)
     {
         b.ToTable("FloorPlanUnit", "inventory");
-        b.HasOne<FloorPlanLine>().WithMany().HasForeignKey(x => x.FloorPlanLineId);
+        b.HasOne<FloorPlanLine>().WithMany().HasForeignKey(x => new { x.TenantId, x.RooftopId, x.FloorPlanLineId })
+            .HasPrincipalKey(l => new { l.TenantId, l.RooftopId, l.Id });
         b.HasOne<StockUnit>().WithMany().HasForeignKey(x => new { x.TenantId, x.RooftopId, x.StockUnitId })
             .HasPrincipalKey(u => new { u.TenantId, u.RooftopId, u.Id });
         // A unit is financed on at most one open line at a time.

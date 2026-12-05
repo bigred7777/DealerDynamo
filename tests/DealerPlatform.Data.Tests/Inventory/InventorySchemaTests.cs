@@ -146,17 +146,20 @@ public class InventorySchemaTests(SqlServerFixture sql)
         Assert.False((await check.Set<StockUnit>().SingleAsync(x => x.Id == firstId)).IsActiveStock);
     }
 
+    // Independent oracle: the statuses that close a unit. New enum values default to active and must be classified here on purpose.
+    private static readonly HashSet<StockStatus> Closed =
+        [StockStatus.Sold, StockStatus.Delivered, StockStatus.Wholesaled, StockStatus.Transferred, StockStatus.Voided];
+
+    public static TheoryData<StockStatus, bool> AllStatuses()
+    {
+        var data = new TheoryData<StockStatus, bool>();
+        foreach (var s in Enum.GetValues<StockStatus>())
+            data.Add(s, !Closed.Contains(s));
+        return data;
+    }
+
     [Theory]
-    [InlineData(StockStatus.InTransit, true)]
-    [InlineData(StockStatus.InStock, true)]
-    [InlineData(StockStatus.Recon, true)]
-    [InlineData(StockStatus.Available, true)]
-    [InlineData(StockStatus.OnHold, true)]
-    [InlineData(StockStatus.Sold, false)]
-    [InlineData(StockStatus.Delivered, false)]
-    [InlineData(StockStatus.Wholesaled, false)]
-    [InlineData(StockStatus.Transferred, false)]
-    [InlineData(StockStatus.Voided, false)]
+    [MemberData(nameof(AllStatuses))]
     public async Task Unique_index_and_IsActiveStock_agree_for_every_status(StockStatus status, bool active)
     {
         var (t, rooftop) = await TestData.SeedTenantAsync(sql, "Inv " + Unique());
@@ -228,6 +231,42 @@ public class InventorySchemaTests(SqlServerFixture sql)
         wrong.Add(new StockUnitCost { TenantId = t, RooftopId = rooftopB, StockUnitId = unitId, CostType = CostType.Invoice, Amount = 20000m });
         var e = await Assert.ThrowsAsync<DbUpdateException>(() => wrong.SaveChangesAsync());
         Assert.Equal(547, Sql(e).Number);
+    }
+
+    [Fact]
+    public async Task Feed_run_and_floor_plan_unit_must_stay_at_their_parents_rooftop()
+    {
+        var (t, rooftopA) = await TestData.SeedTenantAsync(sql, "Inv " + Unique());
+        var rooftopB = await AddRooftopAsync(t);
+        var vehicleId = await AddVehicleAsync(t);
+        Guid feedId, lineId, unitId;
+        await using (var db = As(t))
+        {
+            var feed = new InventoryFeed { TenantId = t, RooftopId = rooftopA, Name = "F" + Unique(), Destination = FeedDestination.CarsCom };
+            var line = new FloorPlanLine { TenantId = t, RooftopId = rooftopA, LenderName = "Lender" };
+            var unit = NewUnit(t, rooftopB, vehicleId);
+            db.AddRange(feed, line, unit);
+            await db.SaveChangesAsync();
+            feedId = feed.Id; lineId = line.Id; unitId = unit.Id;
+        }
+
+        await using (var db = As(t))
+        {
+            db.Add(new InventoryFeedRun { TenantId = t, RooftopId = rooftopB, InventoryFeedId = feedId, StartedAt = DateTime.UtcNow, Status = FeedRunStatus.Running });
+            var e = await Assert.ThrowsAsync<DbUpdateException>(() => db.SaveChangesAsync());
+            Assert.Equal(547, Sql(e).Number);
+        }
+
+        await using (var db = As(t))
+        {
+            db.Add(new FloorPlanUnit { TenantId = t, RooftopId = rooftopB, FloorPlanLineId = lineId, StockUnitId = unitId, AmountFinanced = 1m, FinancedOn = new DateOnly(2026, 12, 1) });
+            var e = await Assert.ThrowsAsync<DbUpdateException>(() => db.SaveChangesAsync());
+            Assert.Equal(547, Sql(e).Number);
+        }
+
+        await using var ok = As(t);
+        ok.Add(new InventoryFeedRun { TenantId = t, RooftopId = rooftopA, InventoryFeedId = feedId, StartedAt = DateTime.UtcNow, Status = FeedRunStatus.Running });
+        await ok.SaveChangesAsync();
     }
 
     [Fact]

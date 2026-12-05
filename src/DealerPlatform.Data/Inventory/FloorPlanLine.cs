@@ -24,6 +24,7 @@ public class FloorPlanLineConfiguration : IEntityTypeConfiguration<FloorPlanLine
         b.ToTable("FloorPlanLine", "inventory", t => t.HasCheckConstraint("CK_FloorPlanLine_CurtailmentScheduleJson", "ISJSON([CurtailmentScheduleJson]) = 1"));
         b.Property(x => x.LenderName).HasMaxLength(100);
         b.Property(x => x.AccountNumber).HasMaxLength(40);
+        b.HasAlternateKey(x => new { x.TenantId, x.RooftopId, x.Id }).HasName("AK_FloorPlanLine_Tenant_Rooftop_Id");
         b.HasOne<Rooftop>().WithMany().HasForeignKey(x => x.RooftopId);
     }
 }
