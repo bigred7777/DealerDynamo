@@ -32,6 +32,9 @@ public static class WorkersHost
         if (settings is not null)
             builder.Configuration.AddInMemoryCollection(settings);
 
+        // Outside Development/Test, development defaults (Redis on localhost, no broker URI) refuse to start (M1).
+        WorkersStartupValidation.Validate(builder.Configuration, builder.Environment);
+
         // JSON logs; scopes carry TenantId, CorrelationId and MessageId (never PII or payloads).
         builder.Logging.ClearProviders();
         builder.Logging.AddJsonConsole(o =>

@@ -3,6 +3,7 @@ using DealerPlatform.Caching;
 using DealerPlatform.Data;
 using DealerPlatform.Data.Platform;
 using DealerPlatform.Testing;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using StackExchange.Redis;
 
@@ -257,6 +258,24 @@ public class CachingTests(PlatformFixture platform)
         Assert.Contains(log.Entries, e => e.Level == LogLevel.Warning && e.Message.Contains("g:rl:y:ip", StringComparison.Ordinal));
         // The bucket is named, never its key: the key carries the client IP (no PII in logs).
         Assert.DoesNotContain(log.Entries, e => e.Message.Contains("203.0.113.9", StringComparison.Ordinal) || e.Message.Contains("2001:db8", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Redis_commands_time_out_after_500_ms_by_default_and_the_timeouts_are_configurable()
+    {
+        // M2: a hung Redis must reach the fallbacks quickly; StackExchange.Redis' own default is 5 s.
+        var defaults = new RedisOptions { ConnectionString = "localhost:6379" }.ToConfiguration();
+        Assert.Equal(500, defaults.SyncTimeout);
+        Assert.Equal(500, defaults.AsyncTimeout);
+
+        var bound = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Redis:ConnectionString"] = "localhost:6379",
+            ["Redis:SyncTimeout"] = "00:00:00.250",
+            ["Redis:AsyncTimeout"] = "00:00:02",
+        }).Build().GetSection(RedisOptions.SectionName).Get<RedisOptions>()!.ToConfiguration();
+        Assert.Equal(250, bound.SyncTimeout);
+        Assert.Equal(2000, bound.AsyncTimeout);
     }
 
     [Fact]

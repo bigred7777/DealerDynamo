@@ -271,20 +271,20 @@ public sealed class ConsumerHost(
             if (tx is not null)
             {
                 try { await tx.RollbackAsync(CancellationToken.None); }
-                catch (Exception rollbackEx) { logger.LogWarning(rollbackEx, "Rollback failed for message {MessageId}.", envelope.MessageId); }
+                catch (Exception rollbackEx) { logger.LogWarning("Rollback failed for message {MessageId} ({Error}).", envelope.MessageId, Describe(rollbackEx)); }
             }
 
             if (IsTransient(ex) && options.RetryDelays.Count > 0)
             {
                 // Infrastructure trouble (DB down, deadlock, timeout) says nothing about the message: do not burn a retry.
-                logger.LogWarning(ex, "Transient failure for consumer {Consumer} message {MessageId}; sent to the first retry queue without consuming a retry.",
-                    handler.Name, envelope.MessageId);
+                logger.LogWarning("Transient failure ({Error}) for consumer {Consumer} message {MessageId}; sent to the first retry queue without consuming a retry.",
+                    Describe(ex), handler.Name, envelope.MessageId);
                 var firstRetry = Topology.RetryQueueName(queue, 1, options.RetryDelays[0]);
                 await RepublishAsync(Topology.RetryExchange, firstRetry, ea, retryCount, reason: null, ct);
             }
             else
             {
-                logger.LogWarning(ex, "Consumer {Consumer} failed message {MessageId} (attempt {Attempt}).", handler.Name, envelope.MessageId, retryCount + 1);
+                logger.LogWarning("Consumer {Consumer} failed message {MessageId} (attempt {Attempt}): {Error}.", handler.Name, envelope.MessageId, retryCount + 1, Describe(ex));
                 if (retryCount < options.RetryDelays.Count)
                 {
                     var n = retryCount + 1;
@@ -305,6 +305,19 @@ public sealed class ConsumerHost(
         if (duplicate)
             logger.LogInformation("Duplicate message {MessageId} for consumer {Consumer} skipped.", envelope.MessageId, handler.Name);
         await channel.BasicAckAsync(ea.DeliveryTag, false, ct);
+    }
+
+    /// <summary>
+    /// A handler failure for the log, without any exception message (M4): SQL and handler messages can carry key values (an email,
+    /// a VIN) and payload data. The exception types along the inner-exception chain, with each <see cref="SqlException.Number"/>,
+    /// e.g. <c>DbUpdateException &gt; SqlException #2627</c>, are enough to tell a duplicate key from a deadlock or a bug.
+    /// </summary>
+    internal static string Describe(Exception ex)
+    {
+        var parts = new List<string>();
+        for (var e = ex; e is not null && parts.Count < 5; e = e.InnerException)
+            parts.Add(e is SqlException sql ? $"{nameof(SqlException)} #{sql.Number}" : e.GetType().Name);
+        return string.Join(" > ", parts);
     }
 
     /// <summary>Classifies a SQL error number given the highest error class in the exception (R7/R8).</summary>

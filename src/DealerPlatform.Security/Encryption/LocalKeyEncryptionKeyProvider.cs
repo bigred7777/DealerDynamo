@@ -7,12 +7,17 @@ namespace DealerPlatform.Security.Encryption;
 
 /// <summary>
 /// Development/test KEK: a base64 32-byte key from configuration <c>Encryption:LocalKek</c> (environment variable
-/// <c>Encryption__LocalKek</c>), wrapping with AES-256-GCM. Refuses to start without a valid key and in Production, where a
-/// KMS-backed provider must be used. Wrapped layout: <c>0x01 | nonce(12) | ciphertext | tag(16)</c>, authenticated against the KEK id.
+/// <c>Encryption__LocalKek</c>), wrapping with AES-256-GCM. Refuses to start without a valid key, and in every environment other than
+/// Development and Test unless <c>Security:AllowLocalKek</c> is exactly <c>true</c> (an allow-list, FLAG 8: "Prod", "Staging" and
+/// any other name are refused like Production; real deployments use a KMS-backed provider). Wrapped layout:
+/// <c>0x01 | nonce(12) | ciphertext | tag(16)</c>, authenticated against the KEK id.
 /// </summary>
 public sealed class LocalKeyEncryptionKeyProvider : IKeyEncryptionKeyProvider, IDisposable
 {
     public const string ConfigurationKey = "Encryption:LocalKek";
+
+    /// <summary>Explicit opt-in (<c>true</c>) for the local KEK outside Development and Test (environment variable <c>Security__AllowLocalKek</c>).</summary>
+    public const string AllowLocalKekKey = "Security:AllowLocalKek";
     private const byte Version = 1;
     private const int NonceSize = 12;
     private const int TagSize = 16;
@@ -23,8 +28,12 @@ public sealed class LocalKeyEncryptionKeyProvider : IKeyEncryptionKeyProvider, I
     {
         ArgumentNullException.ThrowIfNull(configuration);
         ArgumentNullException.ThrowIfNull(environment);
-        if (environment.IsProduction())
-            throw new InvalidOperationException("The local key-encryption key must not be used in Production; configure a KMS-backed IKeyEncryptionKeyProvider.");
+        var allowed = environment.IsDevelopment() || environment.IsEnvironment("Test")
+                      || string.Equals(configuration[AllowLocalKekKey], "true", StringComparison.OrdinalIgnoreCase);
+        if (!allowed)
+            throw new InvalidOperationException(
+                $"The local key-encryption key is only allowed in the Development and Test environments (this is '{environment.EnvironmentName}'): "
+                + $"configure a KMS-backed IKeyEncryptionKeyProvider, or set '{AllowLocalKekKey}' (environment variable Security__AllowLocalKek) to true to accept it explicitly.");
 
         var configured = configuration[ConfigurationKey];
         if (string.IsNullOrWhiteSpace(configured))

@@ -542,6 +542,32 @@ public class IdentityTests(PlatformFixture platform)
     }
 
     [Fact]
+    public async Task Create_operator_cli_refuses_cleanly_when_the_local_kek_is_not_allowed()
+    {
+        // M8: no DOTNET_ENVIRONMENT means Production, where the local KEK refuses to start: exit code 3 and a clear message,
+        // before anything is changed, instead of an unhandled exception after "Database migrated.".
+        var email = NewEmail();
+        var env = new Dictionary<string, string?>
+        {
+            [MigratorCli.OperatorPasswordVariable] = Password,
+            ["Encryption__LocalKek"] = IdentityTestHost.Kek,
+        };
+        var (output, error) = (new StringWriter(), new StringWriter());
+
+        var code = await MigratorCli.RunAsync([Sql.AdminConnectionString, "--create-operator", email], k => env.GetValueOrDefault(k), output, error);
+
+        Assert.Equal(3, code);
+        Assert.Contains("key-encryption key", error.ToString(), StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Security__AllowLocalKek", error.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("Database migrated", output.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain(IdentityTestHost.Kek, output + error.ToString());
+        Assert.DoesNotContain(Password, output + error.ToString());
+        await using var services = IdentityTestHost.Build(Sql);
+        await using var scope = services.CreateAsyncScope();
+        Assert.Null(await scope.ServiceProvider.GetRequiredService<UserManager<IdentityAccount>>().FindByEmailAsync(email));
+    }
+
+    [Fact]
     public async Task Create_operator_cli_creates_operator_account()
     {
         var email = NewEmail();

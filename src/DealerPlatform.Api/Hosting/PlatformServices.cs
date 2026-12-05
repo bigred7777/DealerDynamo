@@ -69,7 +69,8 @@ public static class PlatformServices
         services.AddSingleton<IDistributedLock, RedisDistributedLock>();
         services.AddSingleton<IRateLimiter, RedisRateLimiter>();
 
-        // LocalKeyEncryptionKeyProvider refuses Production: a KMS-backed provider must replace it before a Production deploy.
+        // LocalKeyEncryptionKeyProvider is allowed only in Development/Test (or with Security:AllowLocalKek=true): a KMS-backed
+        // provider must replace it before any real deploy.
         services.AddSingleton<IKeyEncryptionKeyProvider, LocalKeyEncryptionKeyProvider>();
         services.AddSingleton(sp => new DataKeyStore(
             sp.GetRequiredService<Func<Guid, PlatformDbContext>>(), sp.GetRequiredService<IKeyEncryptionKeyProvider>(), sp.GetRequiredService<TimeProvider>()));

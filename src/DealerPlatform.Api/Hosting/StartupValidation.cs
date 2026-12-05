@@ -1,0 +1,47 @@
+using System.Net;
+using DealerPlatform.Api.Auth;
+using DealerPlatform.Caching;
+
+namespace DealerPlatform.Api.Hosting;
+
+/// <summary>
+/// Settings whose built-in defaults only make sense on a developer machine (M1). Outside the Development and Test environments the
+/// API refuses to start, with a message naming the setting (never its value), when <c>Redis:ConnectionString</c> is not set,
+/// <c>Redis:Environment</c> is missing or <c>dev</c>, or an account link (<c>Account:PasswordResetUrl</c>, <c>Account:InviteUrl</c>)
+/// is not an absolute https URL on a real host (the committed defaults point at https://localhost). The connection strings are
+/// checked in every environment by <see cref="ApiConnectionStrings"/>.
+/// </summary>
+public static class StartupValidation
+{
+    /// <summary>The environment name integration tests may use besides Development.</summary>
+    public const string TestEnvironment = "Test";
+
+    /// <exception cref="InvalidOperationException">A setting is missing or still a development default.</exception>
+    public static void Validate(IConfiguration configuration, IHostEnvironment environment)
+    {
+        if (IsDevelopmentOrTest(environment))
+            return;
+
+        var redis = configuration.GetSection(RedisOptions.SectionName);
+        RedisOptions.RequireExplicit(redis[nameof(RedisOptions.ConnectionString)], redis[nameof(RedisOptions.Environment)]);
+        RequirePublicHttpsUrl(configuration, nameof(AccountLinkOptions.PasswordResetUrl));
+        RequirePublicHttpsUrl(configuration, nameof(AccountLinkOptions.InviteUrl));
+    }
+
+    /// <summary>Development, or the <see cref="TestEnvironment"/> environment.</summary>
+    public static bool IsDevelopmentOrTest(IHostEnvironment environment) =>
+        environment.IsDevelopment() || environment.IsEnvironment(TestEnvironment);
+
+    private static void RequirePublicHttpsUrl(IConfiguration configuration, string name)
+    {
+        var key = $"{AccountLinkOptions.SectionName}:{name}";
+        var value = configuration[key];
+        if (!Uri.TryCreate(value, UriKind.Absolute, out var url) || url.Scheme != Uri.UriSchemeHttps || IsLoopback(url))
+            throw new InvalidOperationException(
+                $"Setting '{key}' must be the SPA's absolute https URL outside Development (the default points at localhost).");
+    }
+
+    private static bool IsLoopback(Uri url) =>
+        url.IsLoopback || string.Equals(url.Host, "localhost", StringComparison.OrdinalIgnoreCase)
+        || (IPAddress.TryParse(url.Host.Trim('[', ']'), out var ip) && IPAddress.IsLoopback(ip));
+}

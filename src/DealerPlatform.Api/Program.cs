@@ -14,6 +14,8 @@ builder.Logging.AddJsonConsole(o =>
     o.TimestampFormat = "yyyy-MM-ddTHH:mm:ss.fffZ";
 });
 
+// Outside Development/Test, development defaults (Redis on localhost, localhost account links) refuse to start (M1).
+StartupValidation.Validate(builder.Configuration, builder.Environment);
 builder.Services.AddPlatformServices(builder.Configuration);
 builder.Services.AddPlatformAuth(builder.Configuration);
 builder.Services.AddPlatformProblemDetails();

@@ -33,8 +33,9 @@ public class ConsumerTests(PlatformFixture platform)
         public ConcurrentQueue<string> Entries { get; } = new();
         public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
         public bool IsEnabled(LogLevel logLevel) => true;
+        // The exception too (as a sink would print it), so tests can check what it would leak.
         public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
-            Entries.Enqueue(formatter(state, exception));
+            Entries.Enqueue(exception is null ? formatter(state, exception) : formatter(state, exception) + " | " + exception);
     }
 
     private sealed class Running(ConsumerHost host, RabbitMqConnection connection, ServiceProvider services, EventPublisher publisher, ListLogger logger)
@@ -245,6 +246,27 @@ public class ConsumerTests(PlatformFixture platform)
         Assert.NotNull(parked);
         Assert.Equal(e.MessageId.ToString(), parked.BasicProperties.MessageId); // properties preserved
         Assert.Equal(e.MessageId, JsonSerializer.Deserialize<IntegrationEvent>(parked.Body.Span, IntegrationEvent.JsonOptions)!.MessageId);
+    }
+
+    [Fact]
+    public async Task Handler_failure_logs_the_error_type_and_sql_number_never_the_message()
+    {
+        // M4: SQL error messages can carry key values (an email, a VIN); logs get the type and SqlException.Number only.
+        var entity = "e" + Unique();
+        var (t, _) = await TestData.SeedTenantAsync(platform.Sql, "LogData " + Unique());
+        var handler = new TestHandler("h" + Unique(), entity, async (_, db, ct) =>
+            await db.Database.ExecuteSqlRawAsync("THROW 50123, N'Duplicate key (pat@example.test, 1HGCM82633A004352)', 1;", ct));
+        await using var r = await StartAsync(handler);
+
+        var e = Event(t, entity);
+        await r.Publisher.PublishAsync(e, Ct);
+
+        Assert.True(await PollAsync(() => Task.FromResult(r.Logger.Entries.Any(m => m.Contains("MessageParked") && m.Contains(e.MessageId.ToString())))));
+        var failures = r.Logger.Entries.Where(m => m.Contains("failed message", StringComparison.Ordinal)).ToList();
+        Assert.NotEmpty(failures);
+        Assert.All(failures, m => Assert.Contains("SqlException", m, StringComparison.Ordinal));
+        Assert.All(failures, m => Assert.Contains("50123", m, StringComparison.Ordinal));
+        Assert.DoesNotContain(r.Logger.Entries, m => m.Contains("pat@example.test", StringComparison.Ordinal) || m.Contains("1HGCM82633A004352", StringComparison.Ordinal));
     }
 
     [Fact]

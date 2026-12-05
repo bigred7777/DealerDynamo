@@ -152,7 +152,9 @@ public sealed class OutboxRelay(
             throw;
         }
 
-        await tx.CommitAsync(ct);
+        // Not cancellable either: a shutdown during the broker probe ends the batch here, and the rows the broker already confirmed
+        // must still be marked (a cancelled commit would roll them back and publish them again).
+        await tx.CommitAsync(CancellationToken.None);
         if (!brokerDown) Backoff = TimeSpan.Zero;
         return dispatched;
     }

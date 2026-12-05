@@ -357,11 +357,37 @@ public class EncryptionTests(PlatformFixture platform)
         Assert.Throws<InvalidOperationException>(() => new LocalKeyEncryptionKeyProvider(Config(Convert.ToBase64String(new byte[16])), new Env("Development")));
     }
 
-    [Fact]
-    public void Local_kek_is_refused_in_production()
+    [Theory]
+    [InlineData("Production")]
+    [InlineData("Prod")]
+    [InlineData("Staging")]
+    [InlineData("QA")]
+    public void Local_kek_is_refused_outside_development_and_test(string environment)
     {
-        var ex = Assert.Throws<InvalidOperationException>(() => new LocalKeyEncryptionKeyProvider(Config(TestKek), new Env("Production")));
+        // FLAG 8: an allow-list (Development, Test), not a deny-list of "Production".
+        var ex = Assert.Throws<InvalidOperationException>(() => new LocalKeyEncryptionKeyProvider(Config(TestKek), new Env(environment)));
         Assert.DoesNotContain(TestKek, ex.Message);
+        Assert.Contains(LocalKeyEncryptionKeyProvider.AllowLocalKekKey, ex.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("Development", null)]
+    [InlineData("Test", null)]
+    [InlineData("Staging", "true")]
+    [InlineData("Production", "True")]
+    public void Local_kek_is_accepted_in_development_and_test_or_when_explicitly_allowed(string environment, string? allow)
+    {
+        var values = new Dictionary<string, string?> { ["Encryption:LocalKek"] = TestKek };
+        if (allow is not null) values[LocalKeyEncryptionKeyProvider.AllowLocalKekKey] = allow;
+        using var kek = new LocalKeyEncryptionKeyProvider(new ConfigurationBuilder().AddInMemoryCollection(values).Build(), new Env(environment));
+        Assert.StartsWith("local-", kek.KekId, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Local_kek_opt_in_must_be_exactly_true()
+    {
+        var values = new Dictionary<string, string?> { ["Encryption:LocalKek"] = TestKek, [LocalKeyEncryptionKeyProvider.AllowLocalKekKey] = "yes" };
+        Assert.Throws<InvalidOperationException>(() => new LocalKeyEncryptionKeyProvider(new ConfigurationBuilder().AddInMemoryCollection(values).Build(), new Env("Staging")));
     }
 
     [Fact]

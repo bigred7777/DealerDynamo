@@ -29,6 +29,18 @@ public sealed class AuditInterceptor : SaveChangesInterceptor
         return Task.CompletedTask;
     }
 
+    // A cancelled save (OperationCanceledException) raises SaveChangesCanceled, not SaveChangesFailed: discard the same way.
+    public override void SaveChangesCanceled(DbContextEventData eventData)
+    {
+        Discard(eventData.Context);
+    }
+
+    public override Task SaveChangesCanceledAsync(DbContextEventData eventData, CancellationToken cancellationToken = default)
+    {
+        Discard(eventData.Context);
+        return Task.CompletedTask;
+    }
+
     public override int SavedChanges(SaveChangesCompletedEventData eventData, int result)
     {
         _pending.Clear();
@@ -42,7 +54,7 @@ public sealed class AuditInterceptor : SaveChangesInterceptor
         return ValueTask.FromResult(result);
     }
 
-    /// <summary>A failed save must not leave its audit rows tracked: a retry would capture the same changes again and duplicate them.</summary>
+    /// <summary>A failed or cancelled save must not leave its audit rows tracked: a retry would capture the same changes again and duplicate them.</summary>
     private void Discard(DbContext? context)
     {
         if (context is not null)

@@ -331,6 +331,34 @@ public class OutboxRelayTests(PlatformFixture platform)
     }
 
     [Fact]
+    public async Task Cancellation_during_the_broker_probe_commits_the_rows_already_confirmed()
+    {
+        // Task 8 minor: a broker-typed failure starts the probe; shutdown cancels it (probe = "down", batch stops). The commit that
+        // follows must not use the cancelled token, or the first row's confirmed publish is rolled back and sent again.
+        await DrainAsync();
+        await using var connection = NewConnection();
+        await using var real = new EventPublisher(connection);
+        var (_, domain, entity) = await QueueAsync(connection);
+        var (ta, _) = await TwoTenantsAsync();
+        var now = DateTime.UtcNow;
+        var first = await InsertAsync(ta, $"{domain}.{entity}.created", now);
+        var second = await InsertAsync(ta, $"{domain}.{entity}.created", now.AddMilliseconds(5));
+        using var cts = new CancellationTokenSource();
+        var publisher = new FlakyPublisher(real, e =>
+        {
+            if (e.MessageId != second) return null;
+            cts.Cancel();
+            return new PublishNotConfirmedException("connection lost");
+        });
+
+        try { await NewRelay(publisher).RelayOnceAsync(cts.Token); }
+        catch (OperationCanceledException) { /* shutting down */ }
+
+        Assert.NotNull((await StateAsync(first)).DispatchedAt);
+        Assert.Equal((null, 0), await StateAsync(second));
+    }
+
+    [Fact]
     public async Task Selecting_a_batch_from_a_large_backlog_takes_no_table_level_lock()
     {
         await DrainAsync();

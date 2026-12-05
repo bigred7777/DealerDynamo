@@ -330,6 +330,48 @@ public class AuditTests(PlatformFixture platform) : IAsyncLifetime
         Assert.Single(inserts, a => a.EntityId == existing);
     }
 
+    /// <summary>Cancels the save from inside it: after the audit rows were captured, when the first command is about to run.</summary>
+    private sealed class CancelOnFirstCommand(CancellationTokenSource cts) : Microsoft.EntityFrameworkCore.Diagnostics.DbCommandInterceptor
+    {
+        public bool Armed { get; set; } = true;
+
+        public override ValueTask<Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<System.Data.Common.DbDataReader>> ReaderExecutingAsync(
+            System.Data.Common.DbCommand command, Microsoft.EntityFrameworkCore.Diagnostics.CommandEventData eventData,
+            Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<System.Data.Common.DbDataReader> result, CancellationToken cancellationToken = default)
+        {
+            if (Armed)
+            {
+                Armed = false;
+                cts.Cancel();
+                throw new OperationCanceledException(cts.Token);
+            }
+            return ValueTask.FromResult(result);
+        }
+    }
+
+    [Fact]
+    public async Task Retry_after_cancelled_save_does_not_duplicate_audit_rows()
+    {
+        // Task 4 minor: SaveChangesCanceled must discard the pending audit rows like SaveChangesFailed does.
+        var (t, r) = await TenantAsync();
+        using var cts = new CancellationTokenSource();
+        var canceller = new CancelOnFirstCommand(cts);
+        var options = new DbContextOptionsBuilder<PlatformDbContext>().UseSqlServer(Sql.AppConnectionString).AddInterceptors(canceller).Options;
+        await using var db = new PlatformDbContext(options, new Who(t, null));
+        var deal = NewDeal(t, r);
+        db.Add(deal);
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => db.SaveChangesAsync(cts.Token));
+        Assert.Empty(db.ChangeTracker.Entries<AuditLog>());
+
+        await db.SaveChangesAsync();
+
+        await using var read = As(t);
+        var row = Assert.Single(await LogsAsync(read, "Deal"));
+        Assert.Equal(deal.Id, row.EntityId);
+        Assert.Equal("Insert", row.Action);
+    }
+
     [Fact]
     public async Task AuditReadAsync_does_not_save_unrelated_pending_changes()
     {

@@ -64,6 +64,9 @@ public static class MigratorCli
         if (operatorEmail is not null)
         {
             var problems = CheckOperator(operatorEmail, operatorPassword);
+            // The account store needs the key-encryption key: check it before migrating, so a refusal changes nothing (M8).
+            if (problems.Count == 0 && OperatorAccounts.KeyProblem(getEnvironmentVariable) is { } keyProblem)
+                problems.Add(keyProblem);
             if (problems.Count > 0)
             {
                 // The messages describe the rules; they never include the password.

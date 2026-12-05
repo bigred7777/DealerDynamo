@@ -17,7 +17,7 @@ namespace DealerPlatform.Workers.Handlers;
 /// you" signal, never two notifies; ruling R15) to <c>u:{assignedUserId}</c> when the payload carries <c>assignedUserId</c> and that user belongs to the event's tenant (checked
 /// as the tenant, under RLS: an id from another tenant is never notified). Writes no rows (the host's inbox row only).
 /// <para>
-/// The payload sent is the event payload's identifiers only (top-level <c>id</c>/<c>…Id</c> properties): every user of the tenant
+/// The payload sent is the event payload's identifiers only (top-level <c>id</c>/<c>…Id</c> properties holding a GUID): every user of the tenant
 /// is in <c>t:</c> whatever their permissions, so names, addresses and amounts stay behind the permission-checked API, which the
 /// client calls with these ids. Delivery is best effort: with Redis unreachable the notification is dropped with a warning (a
 /// retried notification would arrive stale; clients refresh on reconnect), never retried or parked.
@@ -52,7 +52,11 @@ public sealed partial class RealtimeNotificationHandler(IHubContext<Notification
         }
     }
 
-    /// <summary>The payload's top-level identifier properties (<c>id</c> or ending in <c>Id</c>) with scalar values.</summary>
+    /// <summary>
+    /// The payload's top-level identifier properties (<c>id</c>, or a camelCase name ending in <c>Id</c>) whose value is a GUID string.
+    /// The name alone is not enough: <c>taxId</c>, <c>driverLicenseId</c> or an external id can hold personal data, and every browser
+    /// of the tenant receives this payload.
+    /// </summary>
     internal static Dictionary<string, JsonElement> Identifiers(JsonElement payload)
     {
         var ids = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
@@ -60,8 +64,8 @@ public sealed partial class RealtimeNotificationHandler(IHubContext<Notification
             return ids;
         foreach (var p in payload.EnumerateObject())
         {
-            var isId = p.Name == "id" || (p.Name.Length > 2 && p.Name.EndsWith("Id", StringComparison.Ordinal));
-            if (isId && p.Value.ValueKind is JsonValueKind.String or JsonValueKind.Number or JsonValueKind.Null)
+            var isIdName = p.Name == "id" || (p.Name.Length > 2 && p.Name.EndsWith("Id", StringComparison.Ordinal));
+            if (isIdName && p.Value.ValueKind == JsonValueKind.String && p.Value.TryGetGuid(out _))
                 ids[p.Name] = p.Value.Clone();
         }
         return ids;
