@@ -523,12 +523,50 @@ public sealed class AuthTests(PlatformFixture platform) : IAsyncLifetime
         Assert.Equal("Healthy", body.GetProperty("status").GetString());
         var checks = body.GetProperty("checks").EnumerateArray()
             .ToDictionary(c => c.GetProperty("name").GetString()!, c => c.GetProperty("status").GetString());
+        // Ruling R18: the three SQL logins and Redis; no RabbitMQ (the API never publishes: Workers owns the broker).
         Assert.Equal(new Dictionary<string, string?>
         {
-            ["sql-app"] = "Healthy", ["sql-identity"] = "Healthy", ["rabbitmq"] = "Healthy", ["redis"] = "Healthy",
+            ["sql-app"] = "Healthy", ["sql-identity"] = "Healthy", ["sql-platform"] = "Healthy", ["redis"] = "Healthy",
         }, checks);
+        Assert.Null(_api.Services.GetService<DealerPlatform.Messaging.RabbitMqConnection>());
 
         Assert.Equal(HttpStatusCode.OK, (await _api.NewClient().GetAsync("/health/live")).StatusCode);
+    }
+
+    private static async Task<Dictionary<string, string?>> ReadyChecksAsync(HttpResponseMessage response, HttpStatusCode status, string overall)
+    {
+        var text = await response.Content.ReadAsStringAsync();
+        Assert.True(status == response.StatusCode, $"expected {(int)status}, got {(int)response.StatusCode}: {text}");
+        var body = JsonDocument.Parse(text).RootElement;
+        Assert.Equal(overall, body.GetProperty("status").GetString());
+        return body.GetProperty("checks").EnumerateArray().ToDictionary(c => c.GetProperty("name").GetString()!, c => c.GetProperty("status").GetString());
+    }
+
+    [Fact]
+    public async Task Redis_outage_reports_degraded_readiness_with_200()
+    {
+        // The API degrades gracefully without Redis (SQL fallbacks, fail-open limits): it must stay in rotation.
+        await using var api = new ApiFactory(platform);
+        var factory = api.WithWebHostBuilder(b => b.UseSetting("Redis:ConnectionString", "127.0.0.1:1,connectTimeout=300"));
+
+        var checks = await ReadyChecksAsync(await NewClient(factory).GetAsync("/health/ready"), HttpStatusCode.OK, "Degraded");
+
+        Assert.Equal("Degraded", checks["redis"]);
+        Assert.Equal("Healthy", checks["sql-app"]);
+    }
+
+    [Fact]
+    public async Task Unreachable_sql_login_reports_unhealthy_readiness_with_503()
+    {
+        await using var api = new ApiFactory(platform);
+        var factory = api.WithWebHostBuilder(b => b.UseSetting("ConnectionStrings:Platform",
+            "Server=127.0.0.1,1;Database=x;User Id=x;Password=x;Encrypt=false;Connect Timeout=1"));
+
+        var checks = await ReadyChecksAsync(await NewClient(factory).GetAsync("/health/ready"), HttpStatusCode.ServiceUnavailable, "Unhealthy");
+
+        Assert.Equal("Unhealthy", checks["sql-platform"]);
+        Assert.Equal("Healthy", checks["sql-app"]);
+        Assert.Equal("Healthy", checks["sql-identity"]);
     }
 
     [Fact]

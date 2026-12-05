@@ -4,7 +4,6 @@ using DealerPlatform.Caching;
 using DealerPlatform.Data;
 using DealerPlatform.Data.Auditing;
 using DealerPlatform.Data.Tenancy;
-using DealerPlatform.Messaging;
 using DealerPlatform.Security.Encryption;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -12,7 +11,7 @@ using StackExchange.Redis;
 
 namespace DealerPlatform.Api.Hosting;
 
-/// <summary>Registers the data, caching, encryption and messaging services the API uses.</summary>
+/// <summary>Registers the data, caching and encryption services the API uses.</summary>
 public static class PlatformServices
 {
     public static IServiceCollection AddPlatformServices(this IServiceCollection services, IConfiguration configuration)
@@ -77,8 +76,7 @@ public static class PlatformServices
         services.AddSingleton<IFieldEncryptor, AesGcmFieldEncryptor>();
         services.AddScoped<SensitiveFieldReader>();
 
-        services.AddSingleton(_ => configuration.GetSection(RabbitMqOptions.SectionName).Get<RabbitMqOptions>() ?? new RabbitMqOptions());
-        services.AddSingleton<RabbitMqConnection>();
+        // No RabbitMQ connection (ruling R18): the API writes events to the outbox; the Workers relay publishes them.
         return services;
     }
 

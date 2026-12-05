@@ -1,6 +1,5 @@
 using System.Text.Json;
 using DealerPlatform.Api.Auth;
-using DealerPlatform.Messaging;
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
@@ -9,8 +8,11 @@ using StackExchange.Redis;
 namespace DealerPlatform.Api.Hosting;
 
 /// <summary>
-/// <c>/health/live</c>: the process answers (no dependency checks). <c>/health/ready</c>: the app login (dp_app), the identity
-/// login (dp_identity), RabbitMQ and Redis all answer. Anonymous; the response names each check and its status only, never an
+/// <c>/health/live</c>: the process answers (no dependency checks). <c>/health/ready</c> (ruling R18): the app (dp_app), identity
+/// (dp_identity) and platform (dp_platform) logins must answer (Unhealthy: HTTP 503, the instance leaves rotation); Redis is
+/// reported Degraded when unreachable (HTTP 200: the API keeps serving through its SQL fallbacks and fail-open limits, so a Redis
+/// outage must not take every instance out of rotation). RabbitMQ is not checked: the API never publishes (the outbox relay in the
+/// Workers process does, and Workers checks the broker). Anonymous; the response names each check and its status only, never an
 /// exception message or connection detail.
 /// </summary>
 public static class HealthChecks
@@ -23,8 +25,8 @@ public static class HealthChecks
         services.AddHealthChecks()
             .Add(new HealthCheckRegistration("sql-app", sp => new SqlHealthCheck(sp.GetRequiredService<ApiConnectionStrings>().App), HealthStatus.Unhealthy, [Ready], Timeout))
             .Add(new HealthCheckRegistration("sql-identity", sp => new SqlHealthCheck(sp.GetRequiredService<ApiConnectionStrings>().Identity), HealthStatus.Unhealthy, [Ready], Timeout))
-            .Add(new HealthCheckRegistration("rabbitmq", sp => new RabbitMqHealthCheck(sp.GetRequiredService<RabbitMqConnection>()), HealthStatus.Unhealthy, [Ready], Timeout))
-            .Add(new HealthCheckRegistration("redis", sp => new RedisHealthCheck(sp.GetRequiredService<IConnectionMultiplexer>()), HealthStatus.Unhealthy, [Ready], Timeout));
+            .Add(new HealthCheckRegistration("sql-platform", sp => new SqlHealthCheck(sp.GetRequiredService<ApiConnectionStrings>().Platform), HealthStatus.Unhealthy, [Ready], Timeout))
+            .Add(new HealthCheckRegistration("redis", sp => new RedisHealthCheck(sp.GetRequiredService<IConnectionMultiplexer>()), HealthStatus.Degraded, [Ready], Timeout));
         return services;
     }
 
@@ -66,21 +68,6 @@ public static class HealthChecks
         }
     }
 
-    private sealed class RabbitMqHealthCheck(RabbitMqConnection connection) : IHealthCheck
-    {
-        public async Task<HealthCheckResult> CheckHealthAsync(HealthCheckContext context, CancellationToken ct = default)
-        {
-            try
-            {
-                return (await connection.GetAsync(ct)).IsOpen ? HealthCheckResult.Healthy() : HealthCheckResult.Unhealthy("RabbitMQ connection is not open.");
-            }
-            catch (Exception e)
-            {
-                return HealthCheckResult.Unhealthy("RabbitMQ is unreachable.", e);
-            }
-        }
-    }
-
     private sealed class RedisHealthCheck(IConnectionMultiplexer redis) : IHealthCheck
     {
         public async Task<HealthCheckResult> CheckHealthAsync(HealthCheckContext context, CancellationToken ct = default)
@@ -92,7 +79,8 @@ public static class HealthChecks
             }
             catch (Exception e) when (e is RedisException or TimeoutException)
             {
-                return HealthCheckResult.Unhealthy("Redis is unreachable.", e);
+                // Degraded, not Unhealthy: the API serves without Redis (its registration's failure status is Degraded too, for timeouts).
+                return HealthCheckResult.Degraded("Redis is unreachable.", e);
             }
         }
     }

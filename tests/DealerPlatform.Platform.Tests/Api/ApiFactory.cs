@@ -12,7 +12,7 @@ using Microsoft.Extensions.Logging;
 namespace DealerPlatform.Platform.Tests.Api;
 
 /// <summary>
-/// The real API host over the fixture containers (SQL logins dp_app_test / dp_identity_test / dp_platform_test, RabbitMQ, Redis) with the run's
+/// The real API host over the fixture containers (SQL logins dp_app_test / dp_identity_test / dp_platform_test, Redis) with the run's
 /// test KEK (shared with <see cref="IdentityTestHost"/>: the Data Protection key ring in the shared database is wrapped with it).
 /// Test doubles: a shiftable clock, a capturing email sender and a capturing logger. Each factory gets its own Redis environment
 /// prefix, so caches and rate-limit buckets never leak between tests. Clients use https://localhost so the <c>__Host-</c>
@@ -39,7 +39,6 @@ public sealed class ApiFactory(PlatformFixture platform) : WebApplicationFactory
         builder.UseSetting("ConnectionStrings:" + IdentitySetup.ConnectionStringName, platform.Sql.IdentityConnectionString);
         builder.UseSetting("Redis:ConnectionString", platform.Redis.ConnectionString);
         builder.UseSetting("Redis:Environment", RedisEnvironment);
-        builder.UseSetting("RabbitMq:Uri", platform.Rabbit.AmqpUri);
         builder.UseSetting(LocalKeyEncryptionKeyProvider.ConfigurationKey, IdentityTestHost.Kek);
         // Every test client shares one (null) remote address. Only failures count per IP (ruling R17); the ceiling is raised so
         // tests that fail on purpose never meet it, and AuthTests exercise it with a small one.

@@ -15,7 +15,7 @@ namespace DealerPlatform.Workers;
 /// <summary>
 /// The Workers generic host: <see cref="OutboxRelay"/> (dp_relay) and <see cref="ConsumerHost"/> with every registered
 /// <see cref="IIntegrationEventHandler"/> (dp_app, one scope and tenant per message), plus SignalR in send-only mode over the Redis
-/// backplane (<see cref="RealtimeSetup.AddPlatformSignalR"/>). Configuration keys are the API's: <c>ConnectionStrings:App</c>,
+/// backplane (<see cref="RealtimeSetup.AddPlatformSignalR"/>), and the broker health check (<see cref="BrokerHealth"/>). Configuration keys are the API's: <c>ConnectionStrings:App</c>,
 /// <c>ConnectionStrings:Relay</c>, <c>RabbitMq</c>, <c>Redis</c>, plus <c>OutboxRelay</c> and <c>Consumers</c>.
 /// </summary>
 public static class WorkersHost
@@ -70,6 +70,7 @@ public static class WorkersHost
         services.AddIntegrationEventHandler<RealtimeNotificationHandler>();
 
         services.AddPlatformSignalR();
+        services.AddBrokerHealthCheck();
         return services;
     }
 
