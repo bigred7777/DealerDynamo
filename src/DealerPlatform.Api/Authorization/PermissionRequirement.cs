@@ -9,6 +9,9 @@ public static class PermissionRequirementExtensions
     /// 403 unless the signed-in tenant user holds <paramref name="code"/> at the request's rooftop (route value <c>rooftopId</c>; with
     /// none, at any rooftop). An endpoint filter, not a policy: the fallback policy (authenticated, MFA done) and the MFA gate still
     /// run first. No resolved tenant (an operator) is refused like <see cref="TenantResolutionExtensions.RequireTenant"/>. A rooftop the
+    /// WARNING: when the rooftop is not a route value, the filter only checks "the permission at any rooftop". The handler must still
+    /// check the rooftop it acts on, or scope its queries with <c>WhereAllowedRooftop</c>.
+    /// A rooftop the
     /// user has no role at, a rooftop that does not exist and one of another tenant are all the same 403.
     /// </summary>
     public static TBuilder RequirePermission<TBuilder>(this TBuilder builder, string code) where TBuilder : IEndpointConventionBuilder

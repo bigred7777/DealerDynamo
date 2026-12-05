@@ -2,7 +2,10 @@ using DealerPlatform.Data.Common;
 
 namespace DealerPlatform.Api.Authorization;
 
-/// <summary>The rooftops at which the signed-in user holds a permission.</summary>
+/// <summary>
+/// The rooftops at which the signed-in user holds a permission. <see cref="AllowedRooftops"/> throws unless the request's permissions
+/// are loaded: <c>RequirePermission</c> loads them; otherwise call <see cref="RooftopScope.LoadAsync"/> first.
+/// </summary>
 public interface IRooftopScope
 {
     IReadOnlySet<Guid> AllowedRooftops(string permission);

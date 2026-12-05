@@ -121,7 +121,7 @@ public sealed class TenantSettingsCache : ITenantSettingsCache
                     await db.KeyDeleteAsync(Key(tenantId));
             }
         }
-        catch (RedisException ex)
+        catch (Exception ex) when (ex is RedisException or TimeoutException)
         {
             redisUp = false;
             _logger.LogWarning(ex, "Redis unavailable; reading settings of tenant {TenantId} from SQL", tenantId);
@@ -139,7 +139,7 @@ public sealed class TenantSettingsCache : ITenantSettingsCache
                         [(RedisKey)Key(tenantId), (RedisKey)VersionKey(tenantId)],
                         [version, JsonSerializer.Serialize(snapshot, Json), (long)_options.SettingsTtl.TotalMilliseconds]);
                 }
-                catch (RedisException ex)
+                catch (Exception ex) when (ex is RedisException or TimeoutException)
                 {
                     _logger.LogWarning(ex, "Could not cache settings of tenant {TenantId} in Redis", tenantId);
                 }

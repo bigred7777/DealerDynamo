@@ -51,7 +51,7 @@ public sealed class CacheInvalidation : IDisposable
                 _redis.GetSubscriber().Subscribe(RedisChannel.Literal(_keys.InvalidateChannel), OnMessage);
                 _subscribed = true;
             }
-            catch (RedisException ex)
+            catch (Exception ex) when (ex is RedisException or TimeoutException)
             {
                 _logger.LogWarning(ex, "Could not subscribe to {Channel}; local copies expire by TTL until Redis returns", _keys.InvalidateChannel);
             }

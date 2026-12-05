@@ -38,7 +38,7 @@ public sealed class RedisRateLimiter(IConnectionMultiplexer redis, RedisKeys key
             var allowed = count <= limit;
             return new RateLimitResult(allowed, (int)Math.Max(0, limit - count), allowed ? TimeSpan.Zero : TimeSpan.FromMilliseconds(Math.Max(0, r[1])));
         }
-        catch (RedisException ex)
+        catch (Exception ex) when (ex is RedisException or TimeoutException)
         {
             logger.LogWarning(ex, "Redis unavailable; rate limit {Key} fails open", key);
             return new RateLimitResult(true, limit, TimeSpan.Zero);

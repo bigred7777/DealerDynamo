@@ -26,6 +26,9 @@ public sealed class ApiFactory(PlatformFixture platform) : WebApplicationFactory
 
     public CapturingLoggerProvider Logs { get; } = new();
 
+    /// <summary>Runs right after a transaction commits, before SaveChanges returns (simulates a request aborted after commit).</summary>
+    public CommitHook CommitHook { get; } = new();
+
     public string RedisEnvironment { get; } = "t" + Guid.NewGuid().ToString("N")[..12];
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
@@ -46,6 +49,8 @@ public sealed class ApiFactory(PlatformFixture platform) : WebApplicationFactory
             services.AddSingleton<IAccountEmailSender>(Emails);
             services.AddSingleton<ILoggerProvider>(Logs);
             services.AddTransient<IStartupFilter, TestEndpointsStartupFilter>();
+            services.AddSingleton(CommitHook);
+            services.ConfigureDbContext<DealerPlatform.Data.PlatformDbContext>(o => o.AddInterceptors(CommitHook));
         });
     }
 
@@ -55,4 +60,16 @@ public sealed class ApiFactory(PlatformFixture platform) : WebApplicationFactory
         AllowAutoRedirect = false,
         HandleCookies = true,
     });
+}
+
+public sealed class CommitHook : Microsoft.EntityFrameworkCore.Diagnostics.DbTransactionInterceptor
+{
+    public Action? OnCommitted { get; set; }
+
+    public override Task TransactionCommittedAsync(System.Data.Common.DbTransaction transaction,
+        Microsoft.EntityFrameworkCore.Diagnostics.TransactionEndEventData eventData, CancellationToken cancellationToken = default)
+    {
+        OnCommitted?.Invoke();
+        return Task.CompletedTask;
+    }
 }

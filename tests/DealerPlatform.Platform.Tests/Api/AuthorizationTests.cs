@@ -145,12 +145,12 @@ public sealed class AuthorizationTests(PlatformFixture platform) : IAsyncLifetim
         await GrantAsync(t, user.UserId, "Desk", ["deal.desk"], a);
         Assert.Equal(HttpStatusCode.OK, (await user.Client.GetAsync($"/test/rooftops/{a}/deals")).StatusCode);
 
-        // The permissions are cached in Redis, with a TTL of at most 5 minutes.
+        // The permissions are cached in Redis, with a TTL of at most 60 seconds (R11).
         var redis = _api.Services.GetRequiredService<IConnectionMultiplexer>();
         var key = _api.Services.GetRequiredService<RedisKeys>().Tenant(t, $"perm:{user.UserId:N}");
         var ttl = await redis.GetDatabase().KeyTimeToLiveAsync(key);
         Assert.NotNull(ttl);
-        Assert.InRange(ttl.Value, TimeSpan.Zero, TimeSpan.FromMinutes(5));
+        Assert.InRange(ttl.Value, TimeSpan.Zero, TimeSpan.FromSeconds(60));
 
         // Remove the assignment through the API's own DbContext (so its interceptor runs): the next request is refused, no TTL wait.
         var scope = ApiScope(t, user.UserId, out var db);
@@ -236,4 +236,63 @@ public sealed class AuthorizationTests(PlatformFixture platform) : IAsyncLifetim
         response = await user.Client.GetAsync("/test/pay-types");
         Assert.Equal(["CP", "WR"], JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement.EnumerateArray().Select(e => e.GetString()!).ToArray());
     }
+
+    [Fact]
+    public async Task Cancellation_after_commit_neither_throws_nor_skips_eviction()
+    {
+        var (t, a, _) = await TenantAsync();
+        var user = await SignInAsync(t);
+        var roleId = await GrantAsync(t, user.UserId, "Desk", ["deal.desk"], a);
+        Assert.Equal(HttpStatusCode.OK, (await user.Client.GetAsync($"/test/rooftops/{a}/deals")).StatusCode);
+
+        using var cts = new CancellationTokenSource();
+        _api.CommitHook.OnCommitted = cts.Cancel; // the request is aborted just after the commit
+        var scope = ApiScope(t, user.UserId, out var db);
+        await using (scope)
+        {
+            // A RolePermission change: the interceptor must read the role's holders after the commit, with the token already cancelled.
+            db.RemoveRange(await db.Set<RolePermission>().Where(x => x.RoleId == roleId).ToListAsync());
+            await db.SaveChangesAsync(cts.Token); // must not throw: the data is committed
+        }
+        Assert.True(cts.IsCancellationRequested);
+        _api.CommitHook.OnCommitted = null;
+        await ProblemAsync(await user.Client.GetAsync($"/test/rooftops/{a}/deals"), HttpStatusCode.Forbidden, Forbidden);
+    }
+
+    [Fact]
+    public async Task Redis_timeout_falls_back_to_sql()
+    {
+        // StackExchange.Redis: RedisTimeoutException is a TimeoutException, not a RedisException.
+        Assert.False(typeof(RedisException).IsAssignableFrom(typeof(RedisTimeoutException)));
+        Assert.True(typeof(TimeoutException).IsAssignableFrom(typeof(RedisTimeoutException)));
+
+        var (t, a, _) = await TenantAsync();
+        var user = await SignInAsync(t);
+        await GrantAsync(t, user.UserId, "Desk", ["deal.desk"], a);
+        var cache = new PermissionCache(
+            TimingOutRedis.Create(), _api.Services.GetRequiredService<RedisKeys>(),
+            _api.Services.GetRequiredService<Func<Guid, PlatformDbContext>>(),
+            _api.Services.GetRequiredService<Microsoft.Extensions.Logging.ILogger<PermissionCache>>());
+
+        var permissions = await cache.GetAsync(t, user.UserId, default);
+        Assert.True(permissions.Has("deal.desk", a));
+    }
+}
+
+/// <summary>An IConnectionMultiplexer whose database throws <see cref="RedisTimeoutException"/> from every call.</summary>
+internal class TimingOutRedis : System.Reflection.DispatchProxy
+{
+    public static IConnectionMultiplexer Create()
+    {
+        var multiplexer = Create<IConnectionMultiplexer, TimingOutRedis>();
+        ((TimingOutRedis)(object)multiplexer).Database = Create<IDatabase, TimingOutRedis>();
+        return multiplexer;
+    }
+
+    private IDatabase? Database { get; set; }
+
+    protected override object? Invoke(System.Reflection.MethodInfo? targetMethod, object?[]? args) =>
+        targetMethod?.Name == nameof(IConnectionMultiplexer.GetDatabase)
+            ? Database
+            : throw new RedisTimeoutException("simulated timeout", CommandStatus.Unknown);
 }

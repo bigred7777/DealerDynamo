@@ -28,7 +28,7 @@ public sealed partial class UserStatusCache(
             if (TimedCacheEntry.TryDecode(cached, time.GetUtcNow(), CacheLifetime, out var payload) && Enum.TryParse<UserStatus>(payload, out var hit))
                 return hit;
         }
-        catch (RedisException e)
+        catch (Exception e) when (e is RedisException or TimeoutException)
         {
             LogRedisDown(logger, e, tenantId);
         }
@@ -42,7 +42,7 @@ public sealed partial class UserStatusCache(
             {
                 await redis.GetDatabase().StringSetAsync(key, TimedCacheEntry.Encode(known.ToString(), time.GetUtcNow()), CacheLifetime);
             }
-            catch (RedisException e)
+            catch (Exception e) when (e is RedisException or TimeoutException)
             {
                 LogRedisDown(logger, e, tenantId);
             }

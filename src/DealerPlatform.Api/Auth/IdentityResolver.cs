@@ -29,7 +29,7 @@ public sealed partial class IdentityResolver(
             if (TimedCacheEntry.TryDecode(cached, time.GetUtcNow(), CacheLifetime, out var payload) && Parse(payload) is { } hit)
                 return hit;
         }
-        catch (RedisException e)
+        catch (Exception e) when (e is RedisException or TimeoutException)
         {
             LogRedisDown(logger, e);
         }
@@ -41,7 +41,7 @@ public sealed partial class IdentityResolver(
             {
                 await redis.GetDatabase().StringSetAsync(key, TimedCacheEntry.Encode($"{resolved.TenantId:N}:{resolved.UserId:N}", time.GetUtcNow()), CacheLifetime);
             }
-            catch (RedisException e)
+            catch (Exception e) when (e is RedisException or TimeoutException)
             {
                 LogRedisDown(logger, e);
             }

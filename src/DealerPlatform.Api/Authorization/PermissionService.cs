@@ -23,7 +23,7 @@ public sealed class UserPermissions(IReadOnlyDictionary<Guid, IReadOnlySet<strin
         ByRooftop.Where(entry => entry.Value.Contains(permission)).Select(entry => entry.Key).ToHashSet();
 }
 
-/// <summary>The signed-in user's permissions, read as their tenant (RLS) and cached in Redis for 5 minutes.</summary>
+/// <summary>The signed-in user's permissions, read as their tenant (RLS) and cached in Redis for 60 seconds.</summary>
 public interface IPermissionService
 {
     Task<UserPermissions> GetAsync(Guid userId, CancellationToken ct);
@@ -34,11 +34,11 @@ public interface IPermissionService
 
 /// <summary>
 /// The tenant-and-user keyed cache behind <see cref="IPermissionService"/> (also used by <see cref="PermissionInvalidationInterceptor"/>,
-/// which knows the tenant from the changed rows). Key <c>t:{tenant}:perm:{user}</c>, TTL 5 min. Redis down: every read goes to SQL.
+/// which knows the tenant from the changed rows). Key <c>t:{tenant}:perm:{user}</c>, TTL 60 s. Redis down: every read goes to SQL.
 /// </summary>
 public sealed partial class PermissionCache(IConnectionMultiplexer redis, RedisKeys keys, Func<Guid, PlatformDbContext> contexts, ILogger<PermissionCache> logger)
 {
-    public static readonly TimeSpan CacheLifetime = TimeSpan.FromMinutes(5);
+    public static readonly TimeSpan CacheLifetime = TimeSpan.FromSeconds(60);
 
     private string Key(Guid tenantId, Guid userId) => keys.Tenant(tenantId, $"perm:{userId:N}");
 
@@ -51,7 +51,7 @@ public sealed partial class PermissionCache(IConnectionMultiplexer redis, RedisK
             if (cached.HasValue && TryDecode(cached!, out var hit))
                 return hit;
         }
-        catch (RedisException e)
+        catch (Exception e) when (e is RedisException or TimeoutException)
         {
             LogRedisDown(logger, e, tenantId);
         }
@@ -61,7 +61,7 @@ public sealed partial class PermissionCache(IConnectionMultiplexer redis, RedisK
         {
             await redis.GetDatabase().StringSetAsync(key, Encode(permissions), CacheLifetime);
         }
-        catch (RedisException e)
+        catch (Exception e) when (e is RedisException or TimeoutException)
         {
             LogRedisDown(logger, e, tenantId);
         }

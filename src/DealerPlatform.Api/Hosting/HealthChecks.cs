@@ -90,7 +90,7 @@ public static class HealthChecks
                 await redis.GetDatabase().PingAsync();
                 return HealthCheckResult.Healthy();
             }
-            catch (RedisException e)
+            catch (Exception e) when (e is RedisException or TimeoutException)
             {
                 return HealthCheckResult.Unhealthy("Redis is unreachable.", e);
             }

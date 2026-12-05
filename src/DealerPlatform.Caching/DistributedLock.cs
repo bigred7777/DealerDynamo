@@ -40,7 +40,7 @@ public sealed class RedisDistributedLock(IConnectionMultiplexer redis, RedisKeys
             var won = await redis.GetDatabase().StringSetAsync(key, token, ttl, When.NotExists);
             return won ? new Handle(redis, key, token, logger) : null;
         }
-        catch (RedisException ex)
+        catch (Exception ex) when (ex is RedisException or TimeoutException)
         {
             throw new LockUnavailableException(key, ex);
         }
@@ -59,7 +59,7 @@ public sealed class RedisDistributedLock(IConnectionMultiplexer redis, RedisKeys
                 var r = await redis.GetDatabase().ScriptEvaluateAsync(ExtendScript, [(RedisKey)key], [token, (long)ttl.TotalMilliseconds]);
                 return (long)r == 1;
             }
-            catch (RedisException ex)
+            catch (Exception ex) when (ex is RedisException or TimeoutException)
             {
                 throw new LockUnavailableException(key, ex);
             }
@@ -72,7 +72,7 @@ public sealed class RedisDistributedLock(IConnectionMultiplexer redis, RedisKeys
             {
                 await redis.GetDatabase().ScriptEvaluateAsync(ReleaseScript, [(RedisKey)key], [token]);
             }
-            catch (RedisException ex)
+            catch (Exception ex) when (ex is RedisException or TimeoutException)
             {
                 // The TTL frees the lock; nothing else to do.
                 logger.LogWarning(ex, "Could not release lock {Key}; it will expire by TTL", key);
