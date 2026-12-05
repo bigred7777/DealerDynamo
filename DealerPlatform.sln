@@ -19,6 +19,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "DealerPlatform.Testing", "t
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "DealerPlatform.Security", "src\DealerPlatform.Security\DealerPlatform.Security.csproj", "{05E4C26C-5DC6-4107-9ABC-7298F6139ED8}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "DealerPlatform.Messaging", "src\DealerPlatform.Messaging\DealerPlatform.Messaging.csproj", "{FF4A50F3-899B-4A9E-98DB-3493ADEF4A3F}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -101,6 +103,18 @@ Global
 		{05E4C26C-5DC6-4107-9ABC-7298F6139ED8}.Release|x64.Build.0 = Release|Any CPU
 		{05E4C26C-5DC6-4107-9ABC-7298F6139ED8}.Release|x86.ActiveCfg = Release|Any CPU
 		{05E4C26C-5DC6-4107-9ABC-7298F6139ED8}.Release|x86.Build.0 = Release|Any CPU
+		{FF4A50F3-899B-4A9E-98DB-3493ADEF4A3F}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{FF4A50F3-899B-4A9E-98DB-3493ADEF4A3F}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{FF4A50F3-899B-4A9E-98DB-3493ADEF4A3F}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{FF4A50F3-899B-4A9E-98DB-3493ADEF4A3F}.Debug|x64.Build.0 = Debug|Any CPU
+		{FF4A50F3-899B-4A9E-98DB-3493ADEF4A3F}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{FF4A50F3-899B-4A9E-98DB-3493ADEF4A3F}.Debug|x86.Build.0 = Debug|Any CPU
+		{FF4A50F3-899B-4A9E-98DB-3493ADEF4A3F}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{FF4A50F3-899B-4A9E-98DB-3493ADEF4A3F}.Release|Any CPU.Build.0 = Release|Any CPU
+		{FF4A50F3-899B-4A9E-98DB-3493ADEF4A3F}.Release|x64.ActiveCfg = Release|Any CPU
+		{FF4A50F3-899B-4A9E-98DB-3493ADEF4A3F}.Release|x64.Build.0 = Release|Any CPU
+		{FF4A50F3-899B-4A9E-98DB-3493ADEF4A3F}.Release|x86.ActiveCfg = Release|Any CPU
+		{FF4A50F3-899B-4A9E-98DB-3493ADEF4A3F}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
@@ -112,5 +126,6 @@ Global
 		{0DF61B4A-F68E-4B66-BF9B-6BFFBEB587D4} = {0AB3BF05-4346-4AA6-1389-037BE0695223}
 		{85C63112-A551-4DEA-80A1-A49351C18FBA} = {0AB3BF05-4346-4AA6-1389-037BE0695223}
 		{05E4C26C-5DC6-4107-9ABC-7298F6139ED8} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
+		{FF4A50F3-899B-4A9E-98DB-3493ADEF4A3F} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
 	EndGlobalSection
 EndGlobal
