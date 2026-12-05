@@ -29,9 +29,13 @@ public static class PlatformServices
 
         // Never pooled: the tenant interceptor is per instance (global constraint).
         // The permission interceptor evicts cached permissions after a role change is saved (it resolves its cache lazily: the cache reads through the context factory below).
+        // The login is chosen per request when the context is first resolved (in the endpoint, after tenant resolution): dp_app for
+        // tenant users, dp_platform for an operator impersonating a tenant (its SESSION_CONTEXT is that tenant, with no user).
         services.AddSingleton<PermissionInvalidationInterceptor>();
         services.AddDbContext<PlatformDbContext>((sp, o) =>
-            o.UseSqlServer(connections.App).AddInterceptors(sp.GetRequiredService<PermissionInvalidationInterceptor>()));
+            o.UseSqlServer(sp.GetRequiredService<RequestTenantContext>().IsImpersonating ? connections.Platform : connections.App)
+                .AddInterceptors(sp.GetRequiredService<PermissionInvalidationInterceptor>()));
+        services.AddSingleton<ImpersonationAudit>();
 
         // Background-style readers (settings cache, key store, status checks) get a NEW context bound to the tenant they ask for.
         services.AddSingleton<Func<Guid, PlatformDbContext>>(sp =>

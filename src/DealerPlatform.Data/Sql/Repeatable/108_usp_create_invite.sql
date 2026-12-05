@@ -1,7 +1,9 @@
 -- Creates an invite for a user of the caller's tenant and returns the raw 32-byte token once (only its SHA-256 is stored).
--- EXECUTE for dp_app (security.ProcAccess) and dp_platform; ownership chaining lets it read platform.[User] (RLS still applies:
--- the caller's tenant context) and write [identity].Invite, which dp_app may not touch. Earlier unused invites of the user are
--- revoked, so only the latest link works.
+-- EXECUTE for dp_app (security.ProcAccess) and dp_platform. The dp_platform grant is kept deliberately (Task 14): the operator
+-- console's invite re-send calls this procedure directly on the platform login, and should not depend on dp_platform's membership
+-- of dp_app or on the app manifest; platform.usp_CreateTenant's nested call needs no grant (ownership chaining, same owner).
+-- Ownership chaining lets it read platform.[User] (RLS still applies: the caller's tenant context) and write [identity].Invite,
+-- which dp_app may not touch. Earlier unused invites of the user are revoked, so only the latest link works.
 -- Errors: 50040 no TenantId in SESSION_CONTEXT; 50041 user not found in this tenant; 50045 user is not awaiting an invite
 -- (not Invited, or already linked to an account).
 CREATE OR ALTER PROCEDURE [identity].usp_CreateInvite

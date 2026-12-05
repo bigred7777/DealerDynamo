@@ -22,6 +22,9 @@ public static class AuthSetup
     /// <summary>Policy for the authenticator enrollment endpoints: any signed-in account, restricted (MFA pending) or not.</summary>
     public const string EnrollmentPolicy = "MfaEnrollment";
 
+    /// <summary>Policy for the operator console (<c>/ops</c>): a full (MFA done) session of a platform operator account.</summary>
+    public const string OperatorPolicy = "PlatformOperator";
+
     public static readonly TimeSpan SessionLifetime = TimeSpan.FromHours(8);
     public static readonly TimeSpan TwoFactorStepLifetime = TimeSpan.FromMinutes(5);
 
@@ -62,7 +65,11 @@ public static class AuthSetup
             // Everything not marked otherwise needs a signed-in account that passed MFA.
             .SetFallbackPolicy(FullSession())
             .SetDefaultPolicy(FullSession())
-            .AddPolicy(EnrollmentPolicy, p => p.RequireAuthenticatedUser());
+            .AddPolicy(EnrollmentPolicy, p => p.RequireAuthenticatedUser())
+            .AddPolicy(OperatorPolicy, p => p
+                .RequireAuthenticatedUser()
+                .RequireClaim(PlatformClaims.Mfa, PlatformClaims.MfaDone)
+                .RequireClaim(PlatformClaims.Operator, "true"));
         services.AddSingleton<IAuthorizationMiddlewareResultHandler, ProblemAuthorizationResultHandler>();
 
         services.AddAntiforgery(o =>

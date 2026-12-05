@@ -20,7 +20,9 @@ public sealed class RooftopScope(PermissionService permissions, Auth.RequestTena
 {
     public async Task LoadAsync(CancellationToken ct)
     {
-        if (request.UserId is { } userId)
+        if (request.IsImpersonating)
+            await permissions.GetForImpersonationAsync(ct);
+        else if (request.UserId is { } userId)
             await permissions.GetAsync(userId, ct);
     }
 

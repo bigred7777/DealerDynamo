@@ -27,5 +27,9 @@ internal sealed class TestEndpointsStartupFilter : IStartupFilter
             Results.Ok(await db.Set<PayType>().AsNoTracking()
                 .WhereAllowedRooftop(scope, "customer.read").OrderBy(p => p.Code).Select(p => p.Code).ToListAsync(ct)))
             .RequirePermission("customer.read");
+        // The database user the request's PlatformDbContext runs as (dp_app_test for tenant users, dp_platform_test when impersonating).
+        endpoints.MapGet("/test/db-user", async (PlatformDbContext db, CancellationToken ct) =>
+            Results.Ok(await db.Database.SqlQueryRaw<string>("SELECT USER_NAME() AS Value").SingleAsync(ct)))
+            .RequirePermission("customer.read");
     };
 }

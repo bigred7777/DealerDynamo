@@ -159,12 +159,26 @@ public sealed class AuditInterceptor : SaveChangesInterceptor
 public static class AuditExtensions
 {
     /// <summary>Records that a sensitive field was read (Action = "Read:{field}"). Inserts the row directly (not via the change tracker), so pending changes are untouched and the row joins the current transaction.</summary>
-    public static async Task AuditReadAsync(this PlatformDbContext db, string entityType, Guid entityId, string field, CancellationToken ct)
+    public static Task AuditReadAsync(this PlatformDbContext db, string entityType, Guid entityId, string field, CancellationToken ct)
     {
         var action = AuditSettings.ReadPrefix + field;
         if (action.Length > AuditSettings.MaxActionLength)
             throw new ArgumentException($"Audit action '{action}' exceeds {AuditSettings.MaxActionLength} characters.", nameof(field));
-        var tenantId = db.Tenant.TenantId ?? throw new InvalidOperationException("Auditing a read needs a tenant context.");
+        return db.AuditActionAsync(entityType, entityId, action, null, ct);
+    }
+
+    /// <summary>
+    /// Records an action that is not an entity change (a sensitive read, an impersonated request, an operator action) as one
+    /// platform.AuditLog row in the context's tenant. Inserted directly (not via the change tracker): pending changes are untouched,
+    /// and the row joins the context's current transaction, if any. <paramref name="afterJson"/> must be JSON or null.
+    /// </summary>
+    public static async Task AuditActionAsync(this PlatformDbContext db, string entityType, Guid entityId, string action, string? afterJson, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        ArgumentException.ThrowIfNullOrEmpty(action);
+        if (action.Length > AuditSettings.MaxActionLength)
+            throw new ArgumentException($"Audit action '{action}' exceeds {AuditSettings.MaxActionLength} characters.", nameof(action));
+        var tenantId = db.Tenant.TenantId ?? throw new InvalidOperationException("Auditing an action needs a tenant context.");
 
         // Written outside the change tracker so unrelated pending changes are neither saved nor audited here. The statement
         // runs on the context's own connection (session context and RLS apply) and joins its current transaction.
@@ -173,6 +187,6 @@ public static class AuditExtensions
         var ip = db.RequestInfo?.IpAddress;
         await db.Database.ExecuteSqlInterpolatedAsync(
             $@"INSERT INTO platform.AuditLog (Id, TenantId, EntityType, EntityId, Action, BeforeJson, AfterJson, UserId, IpAddress, At, CreatedAt, UpdatedAt, CreatedBy, UpdatedBy)
-               VALUES ({Guid.NewGuid()}, {tenantId}, {entityType}, {entityId}, {action}, NULL, NULL, {user}, {ip}, {now}, {now}, {now}, {user}, {user})", ct);
+               VALUES ({Guid.NewGuid()}, {tenantId}, {entityType}, {entityId}, {action}, NULL, {afterJson}, {user}, {ip}, {now}, {now}, {now}, {user}, {user})", ct);
     }
 }

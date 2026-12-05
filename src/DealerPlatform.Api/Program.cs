@@ -30,5 +30,6 @@ app.UsePlatformAuth();
 app.MapPlatformHealthChecks();
 app.MapAccountEndpoints();
 app.MapMeEndpoints();
+app.MapOpsEndpoints();
 
 app.Run();

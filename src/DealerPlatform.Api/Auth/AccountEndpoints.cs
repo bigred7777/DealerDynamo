@@ -17,6 +17,9 @@ public sealed class AccountLinkOptions
     /// <summary>The SPA page that completes a password reset; the emailed link adds <c>?email=…&amp;token=…</c>.</summary>
     public string PasswordResetUrl { get; set; } = "https://localhost/reset-password";
 
+    /// <summary>The SPA page that accepts an invite; the emailed link adds <c>?token=…</c> (the operator console sends it).</summary>
+    public string InviteUrl { get; set; } = "https://localhost/accept-invite";
+
     /// <summary>Issuer shown by authenticator apps.</summary>
     public string AuthenticatorIssuer { get; set; } = "DealerPlatform";
 }

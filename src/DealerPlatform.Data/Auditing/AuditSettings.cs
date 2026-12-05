@@ -12,6 +12,12 @@ public static class AuditSettings
     public const string SoftDelete = "SoftDelete";
     public const string ReadPrefix = "Read:";
 
+    /// <summary>An operator request made as the tenant (written before the request runs).</summary>
+    public const string Impersonate = "Impersonate";
+
+    /// <summary>Prefix of operator console actions ("Ops:{operation}").</summary>
+    public const string OpsPrefix = "Ops:";
+
     /// <summary>Width of platform.AuditLog.Action.</summary>
     public const int MaxActionLength = 32;
 

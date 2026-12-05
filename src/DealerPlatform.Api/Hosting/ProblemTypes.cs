@@ -21,5 +21,6 @@ public static class ProblemTypes
     public const string PasswordRejected = Base + "password-rejected";
     public const string EmailInUse = Base + "email-in-use";
     public const string NotFound = Base + "not-found";
+    public const string Conflict = Base + "conflict";
     public const string ServerError = Base + "server-error";
 }

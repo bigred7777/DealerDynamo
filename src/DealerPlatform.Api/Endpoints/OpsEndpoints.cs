@@ -1,0 +1,395 @@
+using System.Buffers.Text;
+using System.Data;
+using System.Security.Claims;
+using System.Text.Json;
+using DealerPlatform.Api.Auth;
+using DealerPlatform.Api.Hosting;
+using DealerPlatform.Caching;
+using DealerPlatform.Data;
+using DealerPlatform.Data.Auditing;
+using DealerPlatform.Data.Interceptors;
+using DealerPlatform.Data.Tenancy;
+using DealerPlatform.Identity;
+using Microsoft.AspNetCore.WebUtilities;
+using Microsoft.Data.SqlClient;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
+using StackExchange.Redis;
+
+namespace DealerPlatform.Api.Endpoints;
+
+/// <summary>
+/// The operator console, <c>/ops</c>: onboarding (create a tenant with its first rooftop, plan, roles and admin invite), support
+/// (tenant status, feature flags, site-domain verification, inbound addresses, re-sending an invite) and the tenant list. Every
+/// endpoint needs a full session of a platform operator (<see cref="AuthSetup.OperatorPolicy"/>; anyone else gets 403) and runs on
+/// the platform login (dp_platform) through its own connection, which is disposed at the end of the call. Tenant-scoped calls pin
+/// the tenant (and the operator's account id and IP, for the audit row) in SESSION_CONTEXT read-only. Every change writes an AuditLog
+/// row <c>Ops:{operation}</c> in the tenant, with the operator's account id, in the same transaction as the change. The tenant list
+/// has no tenant to audit into: it is logged (operator id only). Impersonation is not here: see <see cref="TenantResolutionMiddleware"/>.
+/// </summary>
+public static partial class OpsEndpoints
+{
+    public sealed record OperatorResponse(Guid AccountId, string? Email);
+
+    public sealed record TenantSummary(Guid Id, string Name, string Status, DateTime CreatedAt);
+
+    public sealed record CreateTenantRequest(
+        string? Name, string? PlanCode, string? RooftopName, string? DealerCode, string? TimeZone, string? AdminEmail, string? AdminDisplayName);
+
+    public sealed record CreateTenantResponse(Guid TenantId, bool InviteSent);
+
+    public sealed record StatusRequest(string? Status);
+
+    public sealed record FeatureFlagRequest(string? Module, bool? Enabled);
+
+    public sealed record InboundAddressRequest(Guid? RooftopId, string? Kind, string? Address, string? Purpose);
+
+    public sealed record InboundAddressResponse(Guid Id);
+
+    public static IEndpointRouteBuilder MapOpsEndpoints(this IEndpointRouteBuilder app)
+    {
+        var group = app.MapGroup("/ops").RequireAuthorization(AuthSetup.OperatorPolicy);
+        group.MapGet("/me", GetMeAsync);
+        group.MapGet("/tenants", ListTenantsAsync);
+        group.MapPost("/tenants", CreateTenantAsync);
+        group.MapPost("/tenants/{tenantId:guid}/status", SetStatusAsync);
+        group.MapPost("/tenants/{tenantId:guid}/feature-flags", SetFeatureFlagAsync);
+        group.MapPost("/tenants/{tenantId:guid}/site-domains/{siteDomainId:guid}/verify", VerifySiteDomainAsync);
+        group.MapPost("/tenants/{tenantId:guid}/inbound-addresses", AssignInboundAddressAsync);
+        group.MapPost("/tenants/{tenantId:guid}/users/{userId:guid}/invite", ResendInviteAsync);
+        return app;
+    }
+
+    /// <summary>The signed-in operator (the console's equivalent of <c>/api/me</c>, which needs a tenant user).</summary>
+    private static async Task<IResult> GetMeAsync(HttpContext context, Microsoft.AspNetCore.Identity.UserManager<IdentityAccount> users)
+    {
+        var account = await users.GetUserAsync(context.User);
+        return account is null
+            ? Problems.Result(StatusCodes.Status401Unauthorized, ProblemTypes.Unauthenticated, "Sign-in required.")
+            : TypedResults.Ok(new OperatorResponse(account.Id, account.Email));
+    }
+
+    private static async Task<IResult> ListTenantsAsync(
+        HttpContext context, ApiConnectionStrings connections, RequestTenantContext request, ILoggerFactory loggers, CancellationToken ct)
+    {
+        var subject = Subject(context);
+        // No tenant in SESSION_CONTEXT: platform.Tenant's FILTER predicate shows dp_platform every tenant; nothing else is readable.
+        await using var connection = await OpenAsync(connections, null, subject, request, ct);
+        await using var command = new SqlCommand("SELECT Id, Name, Status, CreatedAt FROM platform.Tenant ORDER BY Name, Id", connection);
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        var tenants = new List<TenantSummary>();
+        while (await reader.ReadAsync(ct))
+            tenants.Add(new TenantSummary(reader.GetGuid(0), reader.GetString(1), reader.GetString(2), DateTime.SpecifyKind(reader.GetDateTime(3), DateTimeKind.Utc)));
+        LogListed(Logger(loggers), subject, tenants.Count);
+        return TypedResults.Ok(tenants);
+    }
+
+    private static async Task<IResult> CreateTenantAsync(
+        CreateTenantRequest body, HttpContext context, ApiConnectionStrings connections, RequestTenantContext request, IAccountEmailSender emails,
+        IOptions<AccountLinkOptions> links, ILoggerFactory loggers, CancellationToken ct)
+    {
+        if (Invalid(body.Name, 100) || Invalid(body.PlanCode, 40) || Invalid(body.RooftopName, 100) || Invalid(body.DealerCode, 40)
+            || Invalid(body.TimeZone, 100) || Invalid(body.AdminEmail, 320) || Invalid(body.AdminDisplayName, 100) || !body.AdminEmail!.Contains('@', StringComparison.Ordinal))
+            return Problems.Validation("name, planCode, rooftopName, dealerCode, timeZone, adminEmail (an address) and adminDisplayName are required.");
+
+        var subject = Subject(context);
+        var log = Logger(loggers);
+        Guid tenantId;
+        byte[] token;
+        try
+        {
+            // A dedicated connection, opened WITHOUT a tenant: usp_CreateTenant pins the new tenant in SESSION_CONTEXT read-only, so this
+            // connection is bound to it from then on. Disposed at the end of this block; the pool's sp_reset_connection clears
+            // SESSION_CONTEXT (read-only keys included) before the physical connection serves anyone else.
+            await using var connection = await OpenAsync(connections, null, subject, request, ct);
+            await using var command = new SqlCommand("platform.usp_CreateTenant", connection) { CommandType = CommandType.StoredProcedure };
+            command.Parameters.Add(new SqlParameter("@Name", SqlDbType.NVarChar, 100) { Value = body.Name!.Trim() });
+            command.Parameters.Add(new SqlParameter("@PlanCode", SqlDbType.NVarChar, 40) { Value = body.PlanCode!.Trim() });
+            command.Parameters.Add(new SqlParameter("@RooftopName", SqlDbType.NVarChar, 100) { Value = body.RooftopName!.Trim() });
+            command.Parameters.Add(new SqlParameter("@DealerCode", SqlDbType.NVarChar, 40) { Value = body.DealerCode!.Trim() });
+            command.Parameters.Add(new SqlParameter("@TimeZone", SqlDbType.NVarChar, 100) { Value = body.TimeZone!.Trim() });
+            command.Parameters.Add(new SqlParameter("@AdminEmail", SqlDbType.NVarChar, 320) { Value = body.AdminEmail.Trim() });
+            command.Parameters.Add(new SqlParameter("@AdminDisplayName", SqlDbType.NVarChar, 100) { Value = body.AdminDisplayName!.Trim() });
+            var id = command.Parameters.Add(new SqlParameter("@TenantId", SqlDbType.UniqueIdentifier) { Direction = ParameterDirection.Output });
+            var raw = command.Parameters.Add(new SqlParameter("@InviteToken", SqlDbType.VarBinary, 32) { Direction = ParameterDirection.Output });
+            await command.ExecuteNonQueryAsync(ct);
+            tenantId = (Guid)id.Value;
+            token = (byte[])raw.Value;
+        }
+        catch (SqlException e) when (Map(e) is { } problem)
+        {
+            return problem;
+        }
+        LogCreated(log, subject, tenantId);
+
+        // The tenant exists now; a failed email does not undo it (the operator re-sends the invite).
+        var sent = true;
+        try
+        {
+            await emails.SendAsync(new AccountEmail(AccountEmailKind.Invite, body.AdminEmail.Trim(), InviteLink(links.Value, token)), CancellationToken.None);
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            sent = false;
+            LogInviteNotSent(log, tenantId, e.GetType().Name); // not the exception: its message may name the recipient
+        }
+        return TypedResults.Created($"/ops/tenants/{tenantId:D}", new CreateTenantResponse(tenantId, sent));
+    }
+
+    private static async Task<IResult> SetStatusAsync(
+        Guid tenantId, StatusRequest body, HttpContext context, ApiConnectionStrings connections, RequestTenantContext request,
+        ITenantSettingsCache settings, ILoggerFactory loggers, CancellationToken ct)
+    {
+        if (Invalid(body.Status, 32))
+            return Problems.Validation("status is required.");
+        var subject = Subject(context);
+        try
+        {
+            await using var connection = await OpenAsync(connections, tenantId, subject, request, ct);
+            await using var command = new SqlCommand("platform.usp_SetTenantStatus", connection) { CommandType = CommandType.StoredProcedure };
+            command.Parameters.Add(new SqlParameter("@Status", SqlDbType.NVarChar, 32) { Value = body.Status!.Trim() });
+            await command.ExecuteNonQueryAsync(ct);
+        }
+        catch (SqlException e) when (Map(e) is { } problem)
+        {
+            return problem;
+        }
+        var log = Logger(loggers);
+        LogChanged(log, subject, "SetTenantStatus", tenantId);
+        await InvalidateAsync(settings, tenantId, log);
+        return TypedResults.NoContent();
+    }
+
+    private static async Task<IResult> SetFeatureFlagAsync(
+        Guid tenantId, FeatureFlagRequest body, HttpContext context, ApiConnectionStrings connections, RequestTenantContext request,
+        ITenantSettingsCache settings, ILoggerFactory loggers, CancellationToken ct)
+    {
+        if (Invalid(body.Module, 32) || body.Enabled is null)
+            return Problems.Validation("module and enabled are required.");
+        var subject = Subject(context);
+        try
+        {
+            await using var connection = await OpenAsync(connections, tenantId, subject, request, ct);
+            await using var command = new SqlCommand("platform.usp_SetFeatureFlag", connection) { CommandType = CommandType.StoredProcedure };
+            command.Parameters.Add(new SqlParameter("@Module", SqlDbType.NVarChar, 32) { Value = body.Module!.Trim() });
+            command.Parameters.Add(new SqlParameter("@Enabled", SqlDbType.Bit) { Value = body.Enabled.Value });
+            await command.ExecuteNonQueryAsync(ct);
+        }
+        catch (SqlException e) when (Map(e) is { } problem)
+        {
+            return problem;
+        }
+        var log = Logger(loggers);
+        LogChanged(log, subject, "SetFeatureFlag", tenantId);
+        await InvalidateAsync(settings, tenantId, log);
+        return TypedResults.NoContent();
+    }
+
+    private static async Task<IResult> VerifySiteDomainAsync(
+        Guid tenantId, Guid siteDomainId, HttpContext context, ApiConnectionStrings connections, RequestTenantContext request, ILoggerFactory loggers,
+        CancellationToken ct)
+    {
+        var subject = Subject(context);
+        try
+        {
+            await using var connection = await OpenAsync(connections, tenantId, subject, request, ct);
+            await using var tx = (SqlTransaction)await connection.BeginTransactionAsync(ct);
+            await using (var command = new SqlCommand("web.usp_VerifySiteDomain", connection, tx) { CommandType = CommandType.StoredProcedure })
+            {
+                command.Parameters.Add(new SqlParameter("@SiteDomainId", SqlDbType.UniqueIdentifier) { Value = siteDomainId });
+                await command.ExecuteNonQueryAsync(ct);
+            }
+            await AuditAsync(connection, tx, tenantId, request, "SiteDomain", siteDomainId, "VerifySiteDomain", new { Operator = subject }, ct);
+            await tx.CommitAsync(ct);
+        }
+        catch (SqlException e) when (Map(e) is { } problem)
+        {
+            return problem;
+        }
+        LogChanged(Logger(loggers), subject, "VerifySiteDomain", tenantId);
+        return TypedResults.NoContent();
+    }
+
+    private static async Task<IResult> AssignInboundAddressAsync(
+        Guid tenantId, InboundAddressRequest body, HttpContext context, ApiConnectionStrings connections, RequestTenantContext request,
+        ILoggerFactory loggers, CancellationToken ct)
+    {
+        if (body.RooftopId is not { } rooftopId || Invalid(body.Kind, 32) || Invalid(body.Address, 320) || Invalid(body.Purpose, 40))
+            return Problems.Validation("rooftopId, kind, address and purpose are required.");
+        if (!Enum.TryParse<DealerPlatform.Data.Integration.InboundAddressKind>(body.Kind, ignoreCase: false, out var kind) || !Enum.IsDefined(kind))
+            return Problems.Validation("kind must be Email, Sms or Webhook.");
+
+        var subject = Subject(context);
+        Guid addressId;
+        try
+        {
+            await using var connection = await OpenAsync(connections, tenantId, subject, request, ct);
+            await using var tx = (SqlTransaction)await connection.BeginTransactionAsync(ct);
+            await using (var command = new SqlCommand("integration.usp_AssignInboundAddress", connection, tx) { CommandType = CommandType.StoredProcedure })
+            {
+                command.Parameters.Add(new SqlParameter("@RooftopId", SqlDbType.UniqueIdentifier) { Value = rooftopId });
+                command.Parameters.Add(new SqlParameter("@Kind", SqlDbType.NVarChar, 32) { Value = kind.ToString() });
+                command.Parameters.Add(new SqlParameter("@Address", SqlDbType.NVarChar, 320) { Value = body.Address!.Trim() });
+                command.Parameters.Add(new SqlParameter("@Purpose", SqlDbType.NVarChar, 40) { Value = body.Purpose!.Trim() });
+                var id = command.Parameters.Add(new SqlParameter("@InboundAddressId", SqlDbType.UniqueIdentifier) { Direction = ParameterDirection.Output });
+                await command.ExecuteNonQueryAsync(ct);
+                addressId = (Guid)id.Value;
+            }
+            await AuditAsync(connection, tx, tenantId, request, "InboundAddress", addressId, "AssignInboundAddress",
+                new { RooftopId = rooftopId, Kind = kind.ToString(), Address = body.Address.Trim().ToLowerInvariant(), Purpose = body.Purpose.Trim(), Operator = subject }, ct);
+            await tx.CommitAsync(ct);
+        }
+        catch (SqlException e) when (Map(e) is { } problem)
+        {
+            return problem;
+        }
+        LogChanged(Logger(loggers), subject, "AssignInboundAddress", tenantId);
+        return TypedResults.Created($"/ops/tenants/{tenantId:D}/inbound-addresses/{addressId:D}", new InboundAddressResponse(addressId));
+    }
+
+    private static async Task<IResult> ResendInviteAsync(
+        Guid tenantId, Guid userId, HttpContext context, ApiConnectionStrings connections, RequestTenantContext request, IAccountEmailSender emails,
+        IOptions<AccountLinkOptions> links, ILoggerFactory loggers, CancellationToken ct)
+    {
+        var subject = Subject(context);
+        string email;
+        byte[] token;
+        try
+        {
+            await using var connection = await OpenAsync(connections, tenantId, subject, request, ct);
+            await using var tx = (SqlTransaction)await connection.BeginTransactionAsync(ct);
+            await using (var read = new SqlCommand("SELECT Email FROM platform.[User] WHERE TenantId = @t AND Id = @u", connection, tx))
+            {
+                read.Parameters.Add(new SqlParameter("@t", SqlDbType.UniqueIdentifier) { Value = tenantId });
+                read.Parameters.Add(new SqlParameter("@u", SqlDbType.UniqueIdentifier) { Value = userId });
+                if (await read.ExecuteScalarAsync(ct) is not string address)
+                    return NotFound();
+                email = address;
+            }
+            // Revokes the user's earlier unused invites (only the latest link works).
+            await using (var command = new SqlCommand("[identity].usp_CreateInvite", connection, tx) { CommandType = CommandType.StoredProcedure })
+            {
+                command.Parameters.Add(new SqlParameter("@UserId", SqlDbType.UniqueIdentifier) { Value = userId });
+                var raw = command.Parameters.Add(new SqlParameter("@RawToken", SqlDbType.VarBinary, 32) { Direction = ParameterDirection.Output });
+                await command.ExecuteNonQueryAsync(ct);
+                token = (byte[])raw.Value;
+            }
+            await AuditAsync(connection, tx, tenantId, request, "User", userId, "ResendInvite", new { Operator = subject }, ct);
+            await tx.CommitAsync(ct);
+        }
+        catch (SqlException e) when (Map(e) is { } problem)
+        {
+            return problem;
+        }
+        LogChanged(Logger(loggers), subject, "ResendInvite", tenantId);
+        await emails.SendAsync(new AccountEmail(AccountEmailKind.Invite, email, InviteLink(links.Value, token)), CancellationToken.None);
+        return TypedResults.NoContent();
+    }
+
+    /// <summary>
+    /// A new connection on the platform login. SESSION_CONTEXT, read-only: <c>OperatorSubject</c> and <c>IpAddress</c> (what the
+    /// operator procedures put in their audit rows) and, when given, <c>TenantId</c>. Never <c>UserId</c>: operators are not tenant users.
+    /// </summary>
+    private static async Task<SqlConnection> OpenAsync(ApiConnectionStrings connections, Guid? tenantId, string subject, IRequestInfo request, CancellationToken ct)
+    {
+        var connection = new SqlConnection(connections.Platform);
+        try
+        {
+            await connection.OpenAsync(ct);
+            await using var command = connection.CreateCommand();
+            command.CommandText = "EXEC sys.sp_set_session_context @key = N'OperatorSubject', @value = @s, @read_only = 1;";
+            command.Parameters.Add(new SqlParameter("@s", SqlDbType.NVarChar, 200) { Value = subject });
+            if (request.IpAddress is { } ip)
+            {
+                command.CommandText += "EXEC sys.sp_set_session_context @key = N'IpAddress', @value = @ip, @read_only = 1;";
+                command.Parameters.Add(new SqlParameter("@ip", SqlDbType.NVarChar, 45) { Value = ip });
+            }
+            if (tenantId is { } t)
+            {
+                command.CommandText += "EXEC sys.sp_set_session_context @key = N'TenantId', @value = @t, @read_only = 1;";
+                command.Parameters.Add(new SqlParameter("@t", SqlDbType.UniqueIdentifier) { Value = t });
+            }
+            await command.ExecuteNonQueryAsync(ct);
+            return connection;
+        }
+        catch
+        {
+            await connection.DisposeAsync();
+            throw;
+        }
+    }
+
+    /// <summary>The <c>Ops:{operation}</c> audit row, through the shared audit path, on <paramref name="connection"/> inside <paramref name="tx"/>.</summary>
+    private static async Task AuditAsync(
+        SqlConnection connection, SqlTransaction tx, Guid tenantId, IRequestInfo request, string entityType, Guid entityId, string operation, object details,
+        CancellationToken ct)
+    {
+        // The connection is already open (with its SESSION_CONTEXT), so the context's tenant interceptor never runs; the context
+        // does not own the connection and leaves it open.
+        var options = new DbContextOptionsBuilder<PlatformDbContext>().UseSqlServer(connection).Options;
+        await using var db = new PlatformDbContext(options, new OperatorTenant(tenantId), request);
+        await db.Database.UseTransactionAsync(tx, ct);
+        await db.AuditActionAsync(entityType, entityId, AuditSettings.OpsPrefix + operation, JsonSerializer.Serialize(details, AuditSettings.Json), ct);
+    }
+
+    /// <summary>The settings change committed; a failed invalidation (Redis down) is logged, and the 30 s + 30 s cache TTLs bound staleness.</summary>
+    private static async Task InvalidateAsync(ITenantSettingsCache settings, Guid tenantId, ILogger log)
+    {
+        try
+        {
+            await settings.InvalidateAsync(tenantId, CancellationToken.None);
+        }
+        catch (Exception e) when (e is RedisException or TimeoutException)
+        {
+            LogInvalidationFailed(log, e, tenantId);
+        }
+    }
+
+    private static string InviteLink(AccountLinkOptions links, byte[] token) =>
+        QueryHelpers.AddQueryString(links.InviteUrl, "token", Base64Url.EncodeToString(token));
+
+    private static string Subject(HttpContext context) =>
+        context.User.FindFirstValue(ClaimTypes.NameIdentifier) ?? throw new InvalidOperationException("An operator session has no account id.");
+
+    private static bool Invalid(string? value, int maxLength) => string.IsNullOrWhiteSpace(value) || value.Trim().Length > maxLength;
+
+    private static IResult NotFound() =>
+        Problems.Result(StatusCodes.Status404NotFound, ProblemTypes.NotFound, "The tenant or record was not found.");
+
+    /// <summary>The procedures' documented errors as problems; anything else stays a 500.</summary>
+    private static IResult? Map(SqlException e) => e.Number switch
+    {
+        50041 => NotFound(),
+        50045 => Problems.Result(StatusCodes.Status409Conflict, ProblemTypes.Conflict, "The user is not awaiting an invite."),
+        2601 or 2627 => Problems.Result(StatusCodes.Status409Conflict, ProblemTypes.Conflict, "The value is already in use."),
+        547 => Problems.Validation("A value is not valid (for example an address that is not normalised, or a rooftop of another tenant)."),
+        50061 => Problems.Validation("Unknown plan."),
+        50062 => Problems.Validation("Unknown time zone."),
+        50063 => Problems.Validation("A required value is missing."),
+        50064 => Problems.Validation("status must be Trial, Active, Suspended or Closed."),
+        50065 => Problems.Validation("module must be Crm, Websites or Dms."),
+        _ => null,
+    };
+
+    private static ILogger Logger(ILoggerFactory loggers) => loggers.CreateLogger(typeof(OpsEndpoints).FullName!);
+
+    private sealed record OperatorTenant(Guid? TenantId) : ITenantContext
+    {
+        public Guid? UserId => null;
+    }
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Operator {OperatorId} listed {Count} tenants")]
+    private static partial void LogListed(ILogger logger, string operatorId, int count);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Operator {OperatorId} created tenant {TenantId}")]
+    private static partial void LogCreated(ILogger logger, string operatorId, Guid tenantId);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Operator {OperatorId}: {Operation} on tenant {TenantId}")]
+    private static partial void LogChanged(ILogger logger, string operatorId, string operation, Guid tenantId);
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "The invite email of new tenant {TenantId} was not sent ({ErrorType}); re-send it from the console")]
+    private static partial void LogInviteNotSent(ILogger logger, Guid tenantId, string errorType);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Could not invalidate the cached settings of tenant {TenantId}; they refresh within 60 s")]
+    private static partial void LogInvalidationFailed(ILogger logger, Exception exception, Guid tenantId);
+}

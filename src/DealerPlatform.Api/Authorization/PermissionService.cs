@@ -112,9 +112,37 @@ public sealed partial class PermissionCache(IConnectionMultiplexer redis, RedisK
 /// Scoped: the request's tenant and user, and the permissions memoised for the rest of the request (so the endpoint filter and the
 /// <see cref="IRooftopScope"/> read the same snapshot). No tenant → no permissions (never throws, never grants).
 /// </summary>
-public sealed class PermissionService(RequestTenantContext request, PermissionCache cache) : IPermissionService
+public sealed class PermissionService(RequestTenantContext request, PermissionCache cache, Func<Guid, PlatformDbContext> contexts) : IPermissionService
 {
+    /// <summary>
+    /// What an impersonating operator holds, at every rooftop of the tenant: the plain read permissions (codes ending ".read"),
+    /// never a sensitive read ("*.sensitive.read"), never a write. Impersonation is read-only support access; the middleware also
+    /// refuses every method but GET/HEAD.
+    /// </summary>
+    public static readonly IReadOnlySet<string> ImpersonationPermissions = DealerPlatform.Data.Seed.ReferenceData.Permissions
+        .Select(p => p.Code)
+        .Where(code => code.EndsWith(".read", StringComparison.Ordinal) && !code.Contains(".sensitive.", StringComparison.Ordinal))
+        .ToHashSet(StringComparer.Ordinal);
+
     private (Guid UserId, UserPermissions Permissions)? _loaded;
+
+    /// <summary>
+    /// The permissions of an impersonated request (<see cref="ImpersonationPermissions"/> at each of the tenant's rooftops), memoised
+    /// like a user's. <see cref="UserPermissions.None"/> when the request is not impersonating.
+    /// </summary>
+    public async Task<UserPermissions> GetForImpersonationAsync(CancellationToken ct)
+    {
+        if (!request.IsImpersonating || request.TenantId is not { } tenantId)
+            return UserPermissions.None;
+        if (_loaded is { } memo && memo.UserId == Guid.Empty)
+            return memo.Permissions;
+        List<Guid> rooftops;
+        await using (var db = contexts(tenantId))
+            rooftops = await db.Set<Rooftop>().AsNoTracking().Select(r => r.Id).ToListAsync(ct);
+        var permissions = new UserPermissions(rooftops.ToDictionary(id => id, _ => ImpersonationPermissions));
+        _loaded = (Guid.Empty, permissions);
+        return permissions;
+    }
 
     /// <summary>The permissions already loaded in this request, or null.</summary>
     internal UserPermissions? Loaded => _loaded?.Permissions;
