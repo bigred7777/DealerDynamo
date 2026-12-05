@@ -1,0 +1,28 @@
+namespace DealerPlatform.Data.Crm;
+
+public enum CustomerType { Individual, Business }
+public enum LifecycleStage { Prospect, Customer, Lost }
+public enum ContactChannel { Call, Sms, Email }
+public enum ConsentStatus { OptIn, OptOut }
+public enum LeadSourceCategory { Internet, Phone, WalkIn, Referral, Event, Service, Marketing }
+public enum LeadType { Sales, Service, Parts, Finance }
+public enum LeadStatus { New, Working, Converted, Duplicate, Bad, Lost }
+public enum OpportunityStage { New, Contacted, AppointmentSet, Showed, Demo, WriteUp, Sold, Lost }
+public enum UpType { Fresh, BeBack, Appointment }
+public enum AppointmentType { Sales, Service, Delivery }
+public enum AppointmentStatus { Scheduled, Confirmed, Showed, NoShow, Cancelled }
+public enum ActivityKind { Call, Email, Sms, Note, Visit, TaskCompleted }
+public enum Direction { Inbound, Outbound }
+public enum TaskStatus { Open, Completed, Cancelled }
+
+// Not named by the brief; added where the spec lists a fixed value set.
+public enum ContactLabel { Home, Work, Mobile, Other }
+public enum VehicleRelationship { Owner, Driver, Previous }
+public enum UpQueueStatus { Available, WithCustomer, Away }
+public enum TaskType { Call, Email, Sms, Visit, Other }
+public enum TaskPriority { Low, Normal, High }
+public enum EnrollmentStatus { Active, Paused, Stopped, Completed }
+public enum DeliveryStatus { Queued, Sent, Delivered, Failed, Received }
+public enum CampaignType { EquityMining, LeaseEnd, ServiceToSales, Birthday, Other }
+public enum CampaignStatus { Draft, Scheduled, Sending, Sent, Cancelled }
+public enum SurveyKind { PostSale, PostService }

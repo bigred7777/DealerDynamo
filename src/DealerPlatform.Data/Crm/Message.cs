@@ -1,0 +1,40 @@
+using DealerPlatform.Data.Common;
+using DealerPlatform.Data.Platform;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Metadata.Builders;
+
+namespace DealerPlatform.Data.Crm;
+
+public class Message : TenantEntity, ISoftDeletable
+{
+    public Guid ConversationId { get; set; }
+    public Direction Direction { get; set; }
+    public string? FromAddress { get; set; }
+    public string? ToAddress { get; set; }
+    public string? Subject { get; set; }
+    public string Body { get; set; } = "";
+    /// <summary>The provider's own id for this message (Twilio SID, email Message-ID), for status callbacks.</summary>
+    public string? ProviderMessageId { get; set; }
+    public DeliveryStatus DeliveryStatus { get; set; }
+    public DateTime SentAt { get; set; }
+    public bool IsDeleted { get; set; }
+}
+
+public class MessageConfiguration : IEntityTypeConfiguration<Message>
+{
+    public void Configure(EntityTypeBuilder<Message> b)
+    {
+        b.ToTable("Message", "crm");
+        b.Property(x => x.Direction).AsStringEnum();
+        b.Property(x => x.DeliveryStatus).AsStringEnum();
+        b.Property(x => x.FromAddress).HasMaxLength(320);
+        b.Property(x => x.ToAddress).HasMaxLength(320);
+        b.Property(x => x.Subject).HasMaxLength(200);
+        b.Property(x => x.Body).HasColumnType("nvarchar(max)");
+        b.Property(x => x.ProviderMessageId).HasMaxLength(200);
+        b.Property(x => x.SentAt).HasColumnType("datetime2(3)");
+        b.HasOne<Conversation>().WithMany().HasForeignKey(x => x.ConversationId).OnDelete(DeleteBehavior.Cascade);
+        b.HasIndex(x => new { x.TenantId, x.ProviderMessageId }).HasFilter("[ProviderMessageId] IS NOT NULL");
+        b.HasIndex(x => new { x.TenantId, x.ConversationId, x.SentAt });
+    }
+}

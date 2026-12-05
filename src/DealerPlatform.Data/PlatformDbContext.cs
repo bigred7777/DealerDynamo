@@ -1,0 +1,74 @@
+using DealerPlatform.Data.Accounting;
+using DealerPlatform.Data.Common;
+using DealerPlatform.Data.Tenancy;
+using Microsoft.EntityFrameworkCore;
+
+namespace DealerPlatform.Data;
+
+public class PlatformDbContext : DbContext
+{
+    public PlatformDbContext(DbContextOptions<PlatformDbContext> options, ITenantContext tenant)
+        : this((DbContextOptions)options, tenant)
+    {
+    }
+
+    /// <summary>For derived contexts (tests) that carry their own typed options.</summary>
+    protected PlatformDbContext(DbContextOptions options, ITenantContext tenant) : base(options)
+    {
+        Tenant = tenant;
+    }
+
+    public ITenantContext Tenant { get; }
+
+    protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder)
+        => optionsBuilder.AddInterceptors(new TenantSessionInterceptor(Tenant));
+
+    protected override void OnModelCreating(ModelBuilder modelBuilder)
+    {
+        modelBuilder.ApplyConfigurationsFromAssembly(typeof(PlatformDbContext).Assembly);
+        Seed.ReferenceData.Apply(modelBuilder);
+        ModelConventions.Apply(modelBuilder); // must stay last
+    }
+
+    public override int SaveChanges(bool acceptAllChangesOnSuccess)
+    {
+        StampAudit();
+        return base.SaveChanges(acceptAllChangesOnSuccess);
+    }
+
+    public override Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess, CancellationToken cancellationToken = default)
+    {
+        StampAudit();
+        return base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
+    }
+
+    private void StampAudit()
+    {
+        // The ledger is written only by accounting.usp_PostJournalEntry (LedgerPosting); EF maps it read-only.
+        var ledger = ChangeTracker.Entries<ILedgerRow>().FirstOrDefault(e => e.State is EntityState.Added or EntityState.Modified or EntityState.Deleted);
+        if (ledger is not null)
+            throw new InvalidOperationException(
+                $"{ledger.Entity.GetType().Name} is read-only in EF: post through LedgerPosting.PostJournalEntryAsync, correct with a reversing entry.");
+
+        var now = DateTime.UtcNow;
+        var user = Tenant.UserId;
+        foreach (var entry in ChangeTracker.Entries<Entity>())
+        {
+            switch (entry.State)
+            {
+                case EntityState.Added:
+                    entry.Entity.CreatedAt = now;
+                    entry.Entity.CreatedBy = user;
+                    entry.Entity.UpdatedAt = now;
+                    entry.Entity.UpdatedBy = user;
+                    break;
+                case EntityState.Modified:
+                    entry.Property(e => e.CreatedAt).IsModified = false;
+                    entry.Property(e => e.CreatedBy).IsModified = false;
+                    entry.Entity.UpdatedAt = now;
+                    entry.Entity.UpdatedBy = user;
+                    break;
+            }
+        }
+    }
+}

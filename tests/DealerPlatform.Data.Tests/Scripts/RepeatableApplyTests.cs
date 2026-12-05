@@ -1,0 +1,52 @@
+using DealerPlatform.Data.Sql;
+using DealerPlatform.Data.Tests.Infrastructure;
+using DealerPlatform.Migrator;
+
+namespace DealerPlatform.Data.Tests.Scripts;
+
+/// <summary>
+/// The fixture's database is a fresh build (migrations, then repeatables, then policies and grants). Re-applying the repeatables
+/// (what every deploy does) must leave routines, RLS predicates and role permissions exactly as they were.
+/// </summary>
+[Collection("sql")]
+public class RepeatableApplyTests(SqlServerFixture sql)
+{
+    private Task<string> SnapshotAsync() => SchemaSnapshot.TakeAsync(sql.AdminConnectionString,
+        SchemaSnapshot.Routines, SchemaSnapshot.Triggers, SchemaSnapshot.Predicates, SchemaSnapshot.Permissions);
+
+    [Fact]
+    public async Task Reapplying_repeatables_leaves_routines_predicates_and_permissions_identical()
+    {
+        var fresh = await SnapshotAsync();
+        Assert.Contains("security.usp_ApplyGrants", fresh);
+        Assert.Contains("dp_app|1|G|EXECUTE", fresh);
+        Assert.Contains("dp_platform|1|G|EXECUTE|web.usp_VerifySiteDomain", fresh);
+        Assert.Contains("platform.trg_User_InsertGuard|False|False|INSERT|True|False", fresh);
+
+        // Exactly what a deploy does on an existing database (MigrateAsync re-applies every repeatable), done twice.
+        await DatabaseMigrator.MigrateAsync(sql.AdminConnectionString);
+        await DatabaseMigrator.MigrateAsync(sql.AdminConnectionString);
+
+        Assert.Equal(fresh, await SnapshotAsync());
+    }
+
+    [Fact]
+    public async Task Every_routine_in_the_database_comes_from_a_repeatable_script()
+    {
+        // A routine only a migration creates (not in Sql/Repeatable) could never be fixed by a deploy.
+        var routines = (await Db.QueryAsync(sql.AdminConnectionString, """
+                SELECT OBJECT_SCHEMA_NAME(o.object_id) + N'.' + o.name FROM sys.objects o
+                WHERE o.type IN ('P', 'TR') AND o.is_ms_shipped = 0
+                """))
+            .Select(r => (string)r[0]!).ToList();
+        var text = string.Join("\n", SqlScripts.RepeatableNames.Select(SqlScripts.Get));
+        var missing = routines.Where(r =>
+        {
+            var (schema, name) = (r.Split('.')[0], r.Split('.')[1]);
+            return !text.Contains($"{schema}.{name} ", StringComparison.OrdinalIgnoreCase)
+                   && !text.Contains($"{schema}.[{name}]", StringComparison.OrdinalIgnoreCase)
+                   && !text.Contains($"{schema}.{name}\n", StringComparison.OrdinalIgnoreCase);
+        }).ToList();
+        Assert.True(missing.Count == 0, "Routines not defined by any repeatable script: " + string.Join(", ", missing));
+    }
+}

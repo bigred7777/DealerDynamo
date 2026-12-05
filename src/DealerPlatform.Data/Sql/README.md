@@ -1,0 +1,67 @@
+# Embedded SQL: the script rule
+
+EF Core migrations are C# classes, but they apply hand-written SQL from the scripts in this folder via
+`SqlScripts.Get` / `SqlScripts.GetBatches`. An applied migration never runs again, yet it reads its scripts at
+whatever version is in the build — so a script edited after its migration shipped would make a fresh database
+differ from an upgraded one. The rule below makes that impossible.
+
+## Two kinds of script
+
+| Kind | Where | Contains | Changes after merge? |
+|---|---|---|---|
+| **Frozen** | `Sql/*.sql` | tables, table types, CHECK constraints, manifest seed rows (`security.TableAccess` …), schema-bound predicate functions, roles and their static grants | **Never.** Ship a new migration instead. |
+| **Repeatable** | `Sql/Repeatable/*.sql` | procedures and triggers, each `CREATE OR ALTER` (plus `GRANT`s to non-`dp_app` roles on them) | Freely — edit in place. |
+
+* **Frozen scripts are hash-locked.** `Sql/frozen-hashes.json` holds the SHA-256 of each frozen script (BOM and
+  carriage returns removed). `ScriptRuleTests.Frozen_scripts_match_checked_in_hashes` fails if a frozen script changes,
+  disappears, or is added without an entry. If it fails because you edited one: revert, and put the change in a new
+  migration (with a new frozen script if it needs SQL). Adding a brand-new frozen script: add its hash to the manifest.
+* **Repeatables are re-applied on every deploy.** `DatabaseMigrator.MigrateAsync` runs
+  `Database.MigrateAsync()`, then every repeatable batch in `SqlScripts.RepeatableNames` order (ordinal by file name,
+  so keep the number prefixes), then `security.usp_RebuildTenantPolicies` and `security.usp_ApplyGrants`. The database
+  therefore always runs the HEAD definition of every procedure and trigger, whichever migration first created it.
+  `RepeatableApplyTests` proves re-applying is a no-op (routines, predicates and role permissions identical) and that
+  every procedure and trigger in the database is defined by a repeatable.
+* Repeatables may contain only `CREATE OR ALTER PROCEDURE|TRIGGER|FUNCTION|VIEW` batches, `GRANT` batches and
+  `EXEC sys.sp_settriggerorder` batches (enforced by `ScriptRuleTests`). Grants to `dp_app` never go here — they come
+  only from the `security.*` manifests via `usp_ApplyGrants`. A `GRANT EXECUTE … TO dp_platform` beside a privileged
+  procedure is fine (`usp_ApplyGrants` touches only `dp_app`, and `CREATE OR ALTER` keeps existing permissions).
+  `ALTER TRIGGER` drops a trigger's First/Last setting, so a trigger that must fire first re-sets its order in the same
+  script, after its `CREATE OR ALTER`.
+* Schema-bound functions used by security policies stay frozen: they cannot be altered while a policy binds them.
+  Table types cannot be altered at all. Changing either means a migration that creates a new one.
+
+## Migrations and repeatables
+
+A migration may EXEC a repeatable mid-chain when something later in the chain needs the routine to exist — the
+security procedures (every migration ends with `usp_RebuildTenantPolicies` / `usp_ApplyGrants`), a procedure named in
+`security.ProcAccess` (`usp_ApplyGrants` rejects rows for missing procedures), or a trigger declared with `HasTrigger`.
+It does so by name (`SqlScripts.GetBatches("701_usp_post_journal_entry")`), never by copying the routine's body.
+Its `Down` drops what it created.
+
+**Repeatables must tolerate older schemas.** A repeatable EXEC'd mid-chain runs at its HEAD text against the schema as
+it is at that point of the chain. So when you change a repeatable:
+
+* it may reference only objects and columns that exist at **every** point where a migration EXECs it, or
+* the new dependency must be created by the same migration that first EXECs the repeatable (only possible before that
+  migration is merged), or
+* split the new behaviour into a new repeatable that only the new migration EXECs (the migrator applies it everywhere
+  afterwards).
+
+Building a fresh database (the test fixture does on every run) catches a violation: the old migration fails to compile
+the routine.
+
+## Deploys are roll-forward only
+
+Production is never migrated down. A bad change is fixed by a new migration (and/or a corrected repeatable) shipped
+forward; `Down` methods exist for local development and must keep working, which
+`MigrationRoundTripTests` checks on every run: a fresh, unseeded database (separate from the shared test database) is
+migrated to head, down to 0 (nothing may be left but the history table and EF's empty schemas), and back to head, and
+must then equal the fixture's fresh build. A migration's `Down` drops the routines its `Up` created, removes its manifest
+rows and policies before its tables, and re-runs `usp_ApplyGrants`.
+
+## Future gate (not yet in CI)
+
+Once there is a release tag: a CI test that builds one database fresh at HEAD and another by upgrading from the last
+release tag's schema, and compares routines, predicates, permissions and table definitions. Out of scope until the first
+release exists.

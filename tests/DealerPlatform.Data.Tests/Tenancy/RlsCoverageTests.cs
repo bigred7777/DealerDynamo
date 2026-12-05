@@ -1,0 +1,281 @@
+using DealerPlatform.Data.Common;
+using DealerPlatform.Data.Platform;
+using DealerPlatform.Data.Integration;
+using DealerPlatform.Data.Web;
+using DealerPlatform.Data.Tests.Infrastructure;
+using Microsoft.Data.SqlClient;
+using Microsoft.EntityFrameworkCore;
+
+namespace DealerPlatform.Data.Tests.Tenancy;
+
+[Collection("sql")]
+public class RlsCoverageTests(SqlServerFixture sql)
+{
+    private const string Tenant = "fn_TenantPredicate";
+    private const string Relay = "fn_TenantOrRelayPredicate";
+    private const string Platform = "fn_TenantOrPlatformPredicate";
+
+    // sys.security_predicates.operation: NULL = filter, 1 = AFTER INSERT, 2 = AFTER UPDATE, 3 = BEFORE UPDATE, 4 = BEFORE DELETE.
+    private sealed record Pred(int Type, int? Operation, string Definition)
+    {
+        public override string ToString() => $"{(Type == 0 ? "FILTER" : "BLOCK")}/{Operation?.ToString() ?? "-"} {Definition}";
+    }
+
+    private static string Def(string function, string column) => $"([security].[{function}]([{column}]))";
+
+    private static Pred Filter(string fn, string col) => new(0, null, Def(fn, col));
+    private static Pred Block(int op, string fn, string col) => new(1, op, Def(fn, col));
+
+    private static IEnumerable<Pred> FourOf(string fn, string col) =>
+        [Filter(fn, col), Block(1, fn, col), Block(2, fn, col), Block(4, fn, col)];
+
+    /// <summary>The predicates a table must carry, per the brief.</summary>
+    private static HashSet<Pred> Expected(string schema, string table, int temporalType)
+    {
+        if (schema == "platform" && table == "Tenant")
+            return [Filter(Platform, "Id"), Block(1, Tenant, "Id"), Block(2, Tenant, "Id"), Block(4, Tenant, "Id")];
+        if (schema == "platform" && table is "OutboxMessage" or "InboxMessage")
+            return [.. FourOf(Relay, "TenantId")];
+        if (temporalType == 1)
+            return [Filter(Tenant, "TenantId")];
+        return [.. FourOf(Tenant, "TenantId")];
+    }
+
+    /// <summary>Every table that must be covered: has a TenantId column (any schema), or is platform.Tenant; minus exclusions.</summary>
+    private const string TablesSql = """
+        SELECT s.name, t.name, t.temporal_type, t.object_id
+        FROM sys.tables t JOIN sys.schemas s ON s.schema_id = t.schema_id
+        WHERE t.is_ms_shipped = 0
+          AND (EXISTS (SELECT 1 FROM sys.columns c WHERE c.object_id = t.object_id AND c.name = N'TenantId')
+               OR (s.name = N'platform' AND t.name = N'Tenant'))
+          AND NOT EXISTS (SELECT 1 FROM security.RlsExclusion e WHERE e.SchemaName = s.name AND e.TableName = t.name)
+        ORDER BY s.name, t.name;
+        """;
+
+    private const string PredicatesSql = """
+        SELECT p.target_object_id, p.predicate_type, p.operation, p.predicate_definition, pol.name, pol.is_enabled, pol.is_schema_bound
+        FROM sys.security_predicates p JOIN sys.security_policies pol ON pol.object_id = p.object_id;
+        """;
+
+    [Fact]
+    public async Task Every_tenant_table_has_correct_predicates()
+    {
+        await using var conn = await Db.OpenAsync(sql.AdminConnectionString);
+        var tables = await Db.QueryAsync(conn, TablesSql);
+        var predicates = (await Db.QueryAsync(conn, PredicatesSql))
+            .ToLookup(r => (int)r[0]!);
+
+        Assert.Contains(tables, t => (string)t[0]! == "platform" && (string)t[1]! == "Rooftop");
+        Assert.Contains(tables, t => (string)t[0]! == "platform" && (string)t[1]! == "Tenant");
+
+        var problems = new List<string>();
+        foreach (var t in tables)
+        {
+            var (schema, table, temporal, id) = ((string)t[0]!, (string)t[1]!, Convert.ToInt32(t[2]), (int)t[3]!);
+            var rows = predicates[id].ToList();
+            var actual = rows.Select(r => new Pred(Convert.ToInt32(r[1]), r[2] is null ? null : Convert.ToInt32(r[2]), (string)r[3]!)).ToHashSet();
+            var expected = Expected(schema, table, temporal);
+            if (!actual.SetEquals(expected) || rows.Count != expected.Count)
+                problems.Add($"{schema}.{table}: expected [{string.Join("; ", expected)}] but found [{string.Join("; ", actual)}]");
+            foreach (var r in rows)
+            {
+                if ((string)r[4]! != $"TenantPolicy_{schema}")
+                    problems.Add($"{schema}.{table}: predicate in policy {r[4]}, expected TenantPolicy_{schema}");
+                if (!(bool)r[5]!)
+                    problems.Add($"{schema}.{table}: policy {r[4]} is disabled");
+                if (!(bool)r[6]!)
+                    problems.Add($"{schema}.{table}: policy {r[4]} is not schema-bound");
+            }
+        }
+
+        Assert.True(problems.Count == 0, "RLS coverage mismatches:\n" + string.Join("\n", problems));
+    }
+
+    [Fact]
+    public async Task Excluded_routing_tables_have_no_predicates_and_are_proc_only()
+    {
+        var rows = await Db.QueryAsync(sql.AdminConnectionString, """
+            SELECT e.SchemaName, e.TableName, ta.AppAccess,
+                   (SELECT COUNT(*) FROM sys.security_predicates p WHERE p.target_object_id = t.object_id)
+            FROM security.RlsExclusion e
+            JOIN sys.schemas s ON s.name = e.SchemaName
+            JOIN sys.tables t ON t.schema_id = s.schema_id AND t.name = e.TableName
+            LEFT JOIN security.TableAccess ta ON ta.SchemaName = e.SchemaName AND ta.TableName = e.TableName;
+            """);
+        Assert.Contains(rows, r => (string)r[0]! == "platform" && (string)r[1]! == "IdentityRoute");
+        foreach (var r in rows)
+        {
+            Assert.True((string?)r[2] == "ProcOnly", $"{r[0]}.{r[1]} is excluded from RLS but TableAccess is '{r[2]}'");
+            Assert.True((int)r[3]! == 0, $"{r[0]}.{r[1]} is excluded from RLS but has predicates");
+        }
+
+        var seeded = (await Db.QueryAsync(sql.AdminConnectionString,
+                "SELECT SchemaName + '.' + TableName FROM security.RlsExclusion"))
+            .Select(r => (string)r[0]!).Order().ToArray();
+        Assert.Equal(["integration.InboundRoute", "platform.IdentityRoute", "web.HostnameRoute"], seeded);
+    }
+
+    [Fact]
+    public async Task Every_ef_tenant_entity_maps_to_a_covered_table()
+    {
+        await using var conn = await Db.OpenAsync(sql.AdminConnectionString);
+        // A table counts as covered on a column when its FILTER predicate in its schema's tenant policy uses that column.
+        var filters = (await Db.QueryAsync(conn, """
+                SELECT s.name, t.name, p.predicate_definition
+                FROM sys.security_predicates p
+                JOIN sys.security_policies pol ON pol.object_id = p.object_id AND pol.is_enabled = 1
+                JOIN sys.tables t ON t.object_id = p.target_object_id
+                JOIN sys.schemas s ON s.schema_id = t.schema_id
+                WHERE p.predicate_type = 0 AND pol.name = N'TenantPolicy_' + s.name;
+                """))
+            .ToDictionary(r => ((string)r[0]!, (string)r[1]!), r => (string)r[2]!);
+        var excluded = (await Db.QueryAsync(conn, "SELECT SchemaName, TableName FROM security.RlsExclusion"))
+            .Select(r => ((string)r[0]!, (string)r[1]!)).ToHashSet();
+
+        await using var db = TenantScope.Create(sql, null, connectionString: sql.AdminConnectionString);
+        var problems = new List<string>();
+        foreach (var e in db.Model.GetEntityTypes())
+        {
+            var key = (e.GetSchema() ?? "dbo", e.GetTableName()!);
+            var name = $"{e.ClrType.Name} -> {key.Item1}.{key.Item2}";
+            var clr = e.ClrType;
+            if (excluded.Contains(key))
+            {
+                // Routing tables: deliberately outside RLS, reachable only through procedures (checked in GrantTests).
+                if (clr != typeof(IdentityRoute) && clr != typeof(HostnameRoute) && clr != typeof(InboundRoute))
+                    problems.Add($"{name}: in RlsExclusion but not a known routing table");
+                if (filters.ContainsKey(key))
+                    problems.Add($"{name}: excluded but has a filter predicate");
+            }
+            else if (typeof(TenantEntity).IsAssignableFrom(clr))
+            {
+                var expected = Def(clr == typeof(OutboxMessage) || clr == typeof(InboxMessage) ? Relay : Tenant, "TenantId");
+                if (!filters.TryGetValue(key, out var def) || def != expected)
+                    problems.Add($"{name}: tenant entity not covered on TenantId (found {def ?? "none"})");
+            }
+            else if (clr == typeof(Tenant))
+            {
+                if (!filters.TryGetValue(key, out var def) || def != Def(Platform, "Id"))
+                    problems.Add($"{name}: Tenant not covered on Id (found {def ?? "none"})");
+            }
+            else if (typeof(Entity).IsAssignableFrom(clr) && e.FindProperty("TenantId") is null)
+            {
+                // Global reference table: no tenant column, no RLS.
+                if (filters.ContainsKey(key))
+                    problems.Add($"{name}: global table unexpectedly under RLS");
+            }
+            else
+            {
+                problems.Add($"{name}: unclassified entity type; derive from TenantEntity, or classify it in this test");
+            }
+        }
+
+        Assert.True(problems.Count == 0, "EF/RLS mismatches:\n" + string.Join("\n", problems));
+    }
+
+    private const string SnapshotSql = """
+        SELECT pol.name, pol.is_enabled, pol.is_schema_bound, CONVERT(varchar(30), pol.modify_date, 126),
+               p.target_object_id, p.predicate_type, ISNULL(p.operation, -1), p.predicate_definition
+        FROM sys.security_policies pol LEFT JOIN sys.security_predicates p ON p.object_id = pol.object_id
+        ORDER BY pol.name, p.target_object_id, p.predicate_type, p.operation;
+        """;
+
+    private async Task<string> SnapshotAsync() =>
+        string.Join("\n", (await Db.QueryAsync(sql.AdminConnectionString, SnapshotSql)).Select(r => string.Join("|", r)));
+
+    [Fact]
+    public async Task Rebuild_is_idempotent()
+    {
+        var before = await SnapshotAsync();
+        Assert.NotEmpty(before);
+        await Db.ExecAsync(sql.AdminConnectionString, "EXEC security.usp_RebuildTenantPolicies;");
+        var after = await SnapshotAsync();
+        Assert.Equal(before, after); // includes modify_date: a second run issues no DDL
+    }
+
+    private async Task CountPredicatesAsync(string table, int expected)
+    {
+        var n = (int)(await Db.ScalarAsync(sql.AdminConnectionString,
+            "SELECT COUNT(*) FROM sys.security_predicates WHERE target_object_id = OBJECT_ID(@t)", ("@t", table)))!;
+        Assert.Equal(expected, n);
+    }
+
+    private async Task DropTestTableAsync(string table)
+    {
+        await Db.ExecAsync(sql.AdminConnectionString, $"""
+            IF OBJECT_ID(N'platform.{table}') IS NOT NULL
+            BEGIN
+                EXEC security.usp_RemoveTableFromPolicies @Schema = N'platform', @Table = N'{table}';
+                DROP TABLE platform.[{table}];
+            END
+            """);
+    }
+
+    [Fact]
+    public async Task Failed_rebuild_leaves_policies_intact()
+    {
+        var before = await SnapshotAsync();
+        try
+        {
+            // The good table sorts first, so a non-atomic rebuild would already have added its predicates.
+            await Db.ExecAsync(sql.AdminConnectionString, """
+                CREATE TABLE platform.AaaRlsGoodTest (Id int NOT NULL PRIMARY KEY, TenantId uniqueidentifier NOT NULL);
+                CREATE TABLE platform.ZzzRlsBadTypeTest (Id int NOT NULL PRIMARY KEY, TenantId int NOT NULL);
+                """);
+
+            await Assert.ThrowsAsync<SqlException>(() =>
+                Db.ExecAsync(sql.AdminConnectionString, "EXEC security.usp_RebuildTenantPolicies;"));
+
+            Assert.Equal(before, await SnapshotAsync());
+            await CountPredicatesAsync("platform.AaaRlsGoodTest", 0);
+            await CountPredicatesAsync("platform.ZzzRlsBadTypeTest", 0);
+            await CountPredicatesAsync("platform.Rooftop", 4);
+        }
+        finally
+        {
+            await DropTestTableAsync("ZzzRlsBadTypeTest");
+            await DropTestTableAsync("AaaRlsGoodTest");
+        }
+    }
+
+    [Fact]
+    public async Task New_tenant_table_is_covered_by_rebuild_and_removable()
+    {
+        try
+        {
+            await Db.ExecAsync(sql.AdminConnectionString,
+                "CREATE TABLE platform.RlsNewTableTest (Id int NOT NULL PRIMARY KEY, TenantId uniqueidentifier NOT NULL);");
+            await Db.ExecAsync(sql.AdminConnectionString, "EXEC security.usp_RebuildTenantPolicies;");
+            await CountPredicatesAsync("platform.RlsNewTableTest", 4);
+
+            await Db.ExecAsync(sql.AdminConnectionString,
+                "EXEC security.usp_RemoveTableFromPolicies @Schema = N'platform', @Table = N'RlsNewTableTest';");
+            await CountPredicatesAsync("platform.RlsNewTableTest", 0);
+            await Db.ExecAsync(sql.AdminConnectionString, "DROP TABLE platform.RlsNewTableTest;");
+            await CountPredicatesAsync("platform.Rooftop", 4);
+        }
+        finally
+        {
+            await DropTestTableAsync("RlsNewTableTest");
+        }
+    }
+
+    [Fact]
+    public async Task Rebuild_rejects_tenant_table_outside_known_schemas()
+    {
+        var before = await SnapshotAsync();
+        try
+        {
+            await Db.ExecAsync(sql.AdminConnectionString,
+                "CREATE TABLE dbo.RlsStrayTenantTable (Id int NOT NULL PRIMARY KEY, TenantId uniqueidentifier NOT NULL);");
+            var e = await Assert.ThrowsAsync<SqlException>(() =>
+                Db.ExecAsync(sql.AdminConnectionString, "EXEC security.usp_RebuildTenantPolicies;"));
+            Assert.Contains("RlsStrayTenantTable", e.Message);
+            Assert.Equal(before, await SnapshotAsync());
+        }
+        finally
+        {
+            await Db.ExecAsync(sql.AdminConnectionString, "DROP TABLE IF EXISTS dbo.RlsStrayTenantTable;");
+        }
+    }
+}
