@@ -165,7 +165,8 @@ public class GrantTests(SqlServerFixture sql)
         // The test logins carry no permissions of their own beyond CONNECT; everything comes from their role.
         var direct = await Db.QueryAsync(sql.AdminConnectionString, """
             SELECT USER_NAME(grantee_principal_id), permission_name FROM sys.database_permissions
-            WHERE grantee_principal_id IN (DATABASE_PRINCIPAL_ID(N'dp_app_test'), DATABASE_PRINCIPAL_ID(N'dp_relay_test'), DATABASE_PRINCIPAL_ID(N'dp_platform_test'))
+            WHERE grantee_principal_id IN (DATABASE_PRINCIPAL_ID(N'dp_app_test'), DATABASE_PRINCIPAL_ID(N'dp_relay_test'), DATABASE_PRINCIPAL_ID(N'dp_platform_test'),
+                                           DATABASE_PRINCIPAL_ID(N'dp_identity_test'))
               AND permission_name <> 'CONNECT';
             """);
         Assert.Empty(direct);
@@ -182,10 +183,49 @@ public class GrantTests(SqlServerFixture sql)
                 SELECT m.name + '>' + r.name FROM sys.database_role_members rm
                 JOIN sys.database_principals r ON r.principal_id = rm.role_principal_id
                 JOIN sys.database_principals m ON m.principal_id = rm.member_principal_id
-                WHERE m.name IN (N'dp_app_test', N'dp_relay_test', N'dp_platform_test', N'dp_app', N'dp_relay', N'dp_platform');
+                WHERE m.name IN (N'dp_app_test', N'dp_relay_test', N'dp_platform_test', N'dp_identity_test', N'dp_app', N'dp_relay', N'dp_platform', N'dp_identity');
                 """))
             .Select(r => (string)r[0]!).Order(StringComparer.Ordinal).ToArray();
-        Assert.Equal(["dp_app_test>dp_app", "dp_platform>dp_app", "dp_platform_test>dp_platform", "dp_relay_test>dp_relay"], memberships);
+        Assert.Equal(["dp_app_test>dp_app", "dp_identity_test>dp_identity", "dp_platform>dp_app", "dp_platform_test>dp_platform", "dp_relay_test>dp_relay"], memberships);
+    }
+
+    [Fact]
+    public async Task Identity_role_holds_exactly_the_identity_schema_and_the_link_procedure()
+    {
+        var permissions = (await Db.QueryAsync(sql.AdminConnectionString, """
+                SELECT p.state_desc COLLATE DATABASE_DEFAULT + ' ' + p.permission_name COLLATE DATABASE_DEFAULT + ' '
+                       + CASE p.class WHEN 3 THEN 'SCHEMA::' + SCHEMA_NAME(p.major_id)
+                                      WHEN 1 THEN OBJECT_SCHEMA_NAME(p.major_id) + '.' + OBJECT_NAME(p.major_id)
+                                      ELSE p.class_desc COLLATE DATABASE_DEFAULT END
+                FROM sys.database_permissions p
+                WHERE p.grantee_principal_id = DATABASE_PRINCIPAL_ID(N'dp_identity');
+                """))
+            .Select(r => (string)r[0]!).Order(StringComparer.Ordinal).ToArray();
+        Assert.Equal(
+        [
+            "DENY DELETE identity.__AccountsMigrationsHistory",
+            "DENY INSERT identity.__AccountsMigrationsHistory",
+            "DENY UPDATE identity.__AccountsMigrationsHistory",
+            "GRANT DELETE SCHEMA::identity",
+            "GRANT EXECUTE platform.usp_AcceptInviteLink",
+            "GRANT INSERT SCHEMA::identity",
+            "GRANT SELECT SCHEMA::identity",
+            "GRANT UPDATE SCHEMA::identity",
+        ], permissions);
+
+        // dp_app (and so dp_platform, its member) holds nothing in schema identity but the DENY on the ProcOnly invite table and EXECUTE on usp_CreateInvite.
+        var app = (await Db.QueryAsync(sql.AdminConnectionString, """
+                SELECT USER_NAME(p.grantee_principal_id) + ' ' + p.state_desc COLLATE DATABASE_DEFAULT + ' ' + p.permission_name COLLATE DATABASE_DEFAULT + ' ' + OBJECT_NAME(p.major_id)
+                FROM sys.database_permissions p
+                WHERE p.grantee_principal_id IN (DATABASE_PRINCIPAL_ID(N'dp_app'), DATABASE_PRINCIPAL_ID(N'dp_platform'))
+                  AND ((p.class = 1 AND OBJECT_SCHEMA_NAME(p.major_id) = N'identity') OR (p.class = 3 AND SCHEMA_NAME(p.major_id) = N'identity'));
+                """))
+            .Select(r => (string)r[0]!).Order(StringComparer.Ordinal).ToArray();
+        Assert.Equal(
+        [
+            "dp_app DENY DELETE Invite", "dp_app DENY INSERT Invite", "dp_app DENY SELECT Invite", "dp_app DENY UPDATE Invite",
+            "dp_app GRANT EXECUTE usp_CreateInvite", "dp_platform GRANT EXECUTE usp_CreateInvite",
+        ], app);
     }
 
     [Fact]

@@ -4,7 +4,7 @@ using Testcontainers.MsSql;
 
 namespace DealerPlatform.Testing;
 
-/// <summary>One SQL Server container per test run, migrated once, shared by every test in the "sql" collection.</summary>
+/// <summary>One SQL Server container per test run, migrated once (PlatformDbContext then AccountsDbContext), shared by every test in the "sql" collection.</summary>
 public sealed class SqlServerFixture : IAsyncLifetime
 {
     public const string DatabaseName = "DealerPlatform";
@@ -22,6 +22,9 @@ public sealed class SqlServerFixture : IAsyncLifetime
 
     /// <summary>Login dp_platform_test, member of dp_platform.</summary>
     public string PlatformConnectionString { get; private set; } = "";
+
+    /// <summary>Login dp_identity_test, member of dp_identity: the account store (schema identity only).</summary>
+    public string IdentityConnectionString { get; private set; } = "";
 
     public async Task InitializeAsync()
     {
@@ -55,6 +58,7 @@ public sealed class SqlServerFixture : IAsyncLifetime
         AppConnectionString = await CreateLoginAsync("dp_app_test", "dp_app");
         RelayConnectionString = await CreateLoginAsync("dp_relay_test", "dp_relay");
         PlatformConnectionString = await CreateLoginAsync("dp_platform_test", "dp_platform");
+        IdentityConnectionString = await CreateLoginAsync("dp_identity_test", "dp_identity");
     }
 
     /// <summary>Creates a SQL login with a random strong password, maps it to a database user in <paramref name="role"/>.</summary>

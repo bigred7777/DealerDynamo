@@ -1,6 +1,7 @@
 using DealerPlatform.Data;
 using DealerPlatform.Data.Sql;
 using DealerPlatform.Data.Tenancy;
+using DealerPlatform.Identity;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 
@@ -9,7 +10,8 @@ namespace DealerPlatform.Migrator;
 public static class DatabaseMigrator
 {
     /// <summary>
-    /// Applies pending migrations, re-applies every repeatable script (procedures and triggers, <c>CREATE OR ALTER</c>, in
+    /// Applies pending migrations (<see cref="PlatformDbContext"/>'s, then <see cref="AccountsDbContext"/>'s, which use the
+    /// <c>security</c> manifests the platform migrations create), re-applies every repeatable script (procedures and triggers, <c>CREATE OR ALTER</c>, in
     /// <see cref="SqlScripts.RepeatableNames"/> order) so the database runs the HEAD definitions whatever migration created them,
     /// then re-converges RLS policies and dp_app grants. Every step is idempotent, so this is safe on every deploy and repairs
     /// drift (an altered procedure, a disabled policy, a stray grant). Production deploys are roll-forward only (Sql/README.md).
@@ -21,6 +23,12 @@ public static class DatabaseMigrator
             .Options;
         await using (var db = new PlatformDbContext(options, new NullTenantContext()))
             await db.Database.MigrateAsync(ct);
+
+        var accountsOptions = new DbContextOptionsBuilder<AccountsDbContext>()
+            .UseSqlServer(adminConnectionString)
+            .Options;
+        await using (var accounts = new AccountsDbContext(accountsOptions))
+            await accounts.Database.MigrateAsync(ct);
 
         // Plain ADO.NET: the scripts are executed verbatim (no EF format-string handling of braces).
         await using var conn = new SqlConnection(adminConnectionString);

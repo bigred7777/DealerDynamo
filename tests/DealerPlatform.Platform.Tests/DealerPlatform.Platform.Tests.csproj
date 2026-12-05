@@ -20,5 +20,6 @@
     <ProjectReference Include="..\..\src\DealerPlatform.Messaging\DealerPlatform.Messaging.csproj" />
     <ProjectReference Include="..\..\src\DealerPlatform.Caching\DealerPlatform.Caching.csproj" />
     <ProjectReference Include="..\..\src\DealerPlatform.Security\DealerPlatform.Security.csproj" />
+    <ProjectReference Include="..\..\src\DealerPlatform.Identity\DealerPlatform.Identity.csproj" />
   </ItemGroup>
 </Project>

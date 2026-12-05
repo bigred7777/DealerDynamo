@@ -13,10 +13,13 @@ BEGIN
     IF DATABASE_PRINCIPAL_ID(N'dp_app') IS NULL
         THROW 50020, N'usp_ApplyGrants: role dp_app does not exist.', 1;
 
-    -- Every user table needs a row (fail closed: an unlisted table must not silently keep stale grants).
+    -- Every user table needs a row (fail closed: an unlisted table must not silently keep stale grants). Except
+    -- AccountsDbContext's migrations history: EF creates it before the first Accounts migration inserts its row, and it
+    -- outlives an Accounts migrate-down to 0 (its row goes with the migration; dp_app is revoked everywhere first anyway).
     SET @msg = (SELECT STRING_AGG(CAST(QUOTENAME(s.name) + N'.' + QUOTENAME(t.name) AS nvarchar(max)), N', ')
                 FROM sys.tables t JOIN sys.schemas s ON s.schema_id = t.schema_id
                 WHERE t.is_ms_shipped = 0
+                  AND NOT (s.name = N'identity' AND t.name = N'__AccountsMigrationsHistory')
                   AND NOT EXISTS (SELECT 1 FROM security.TableAccess a WHERE a.SchemaName = s.name AND a.TableName = t.name));
     IF @msg IS NOT NULL
     BEGIN
@@ -64,12 +67,13 @@ BEGIN
 
     -- Role hygiene: the runtime roles hold exactly what the manifests give them. A role they were added to
     -- (db_datareader, db_owner, ...) or a schema they own would carry permissions this procedure never revokes.
-    -- The intended topology: dp_platform is a member of dp_app, and nothing else is a member of any role.
+    -- The intended topology: dp_platform is a member of dp_app, and nothing else is a member of any role. dp_identity
+    -- (the account store, schema identity only) is held to the same rule.
     SET @msg = (SELECT STRING_AGG(CAST(m.name COLLATE DATABASE_DEFAULT + N' in ' + r.name COLLATE DATABASE_DEFAULT AS nvarchar(max)), N', ')
                 FROM sys.database_role_members rm
                 JOIN sys.database_principals m ON m.principal_id = rm.member_principal_id
                 JOIN sys.database_principals r ON r.principal_id = rm.role_principal_id
-                WHERE m.name IN (N'dp_app', N'dp_relay', N'dp_platform')
+                WHERE m.name IN (N'dp_app', N'dp_relay', N'dp_platform', N'dp_identity')
                   AND NOT (m.name = N'dp_platform' AND r.name = N'dp_app'));
     IF @msg IS NOT NULL
     BEGIN
@@ -80,7 +84,7 @@ BEGIN
     SET @msg = (SELECT STRING_AGG(CAST(QUOTENAME(s.name) + N' (owner ' + o.name COLLATE DATABASE_DEFAULT + N')' AS nvarchar(max)), N', ')
                 FROM sys.schemas s
                 JOIN sys.database_principals o ON o.principal_id = s.principal_id
-                WHERE o.name IN (N'dp_app', N'dp_relay', N'dp_platform'));
+                WHERE o.name IN (N'dp_app', N'dp_relay', N'dp_platform', N'dp_identity'));
     IF @msg IS NOT NULL
     BEGIN
         SET @msg = LEFT(N'usp_ApplyGrants: runtime roles own schemas: ' + @msg, 2048);

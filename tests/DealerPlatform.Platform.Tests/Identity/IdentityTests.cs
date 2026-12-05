@@ -1,0 +1,518 @@
+using System.Buffers.Text;
+using System.Security.Cryptography;
+using DealerPlatform.Data.Platform;
+using DealerPlatform.Identity;
+using DealerPlatform.Migrator;
+using DealerPlatform.Testing;
+using Microsoft.AspNetCore.DataProtection;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.Data.SqlClient;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace DealerPlatform.Platform.Tests.Identity;
+
+[Collection("platform")]
+public class IdentityTests(PlatformFixture platform)
+{
+    private const string Password = "Correct-Horse-9-Battery";
+
+    private SqlServerFixture Sql => platform.Sql;
+
+    private static readonly string[] IdentityTables =
+        ["Account", "AccountClaim", "AccountLogin", "AccountToken", "DataProtectionKey", "Invite", "PersonalDataKey"];
+
+    private static string NewEmail() => $"u{Guid.NewGuid():N}@example.test";
+
+    private async Task<Guid> TenantAsync() => (await TestData.SeedTenantAsync(Sql, "Id " + Guid.NewGuid().ToString("N")[..10])).TenantId;
+
+    /// <summary>A platform.User awaiting an invite, inserted as dp_app in its tenant.</summary>
+    private async Task<(Guid TenantId, Guid UserId, string Email)> InvitedUserAsync(Guid? tenantId = null, string? email = null)
+    {
+        var t = tenantId ?? await TenantAsync();
+        email ??= NewEmail();
+        await using var db = TenantScope.Create(Sql, t);
+        var user = new User { TenantId = t, Email = email, DisplayName = "Invitee", Status = UserStatus.Invited };
+        db.Add(user);
+        await db.SaveChangesAsync();
+        return (t, user.Id, email);
+    }
+
+    private async Task<string> InviteAsync(Guid tenantId, Guid userId)
+    {
+        await using var db = TenantScope.Create(Sql, tenantId);
+        return await db.CreateInviteAsync(userId, default);
+    }
+
+    private static byte[] Hash(string token) => SHA256.HashData(Base64Url.DecodeFromChars(token));
+
+    private async Task<Guid> InviteIdAsync(string token) =>
+        (Guid)(await Db.ScalarAsync(Sql.AdminConnectionString, "SELECT Id FROM [identity].Invite WHERE TokenHash = @h", ("@h", Hash(token))))!;
+
+    private async Task<(string Status, string? Subject)> UserStateAsync(Guid tenantId, Guid userId)
+    {
+        // RLS applies to the admin login too, so read inside the tenant.
+        await using var conn = await Db.OpenAsync(Sql.AdminConnectionString, tenantId);
+        var row = (await Db.QueryAsync(conn, "SELECT Status, IdentityProviderSubject FROM platform.[User] WHERE Id = @u", ("@u", userId))).Single();
+        return ((string)row[0]!, (string?)row[1]);
+    }
+
+    private static async Task<IdentityAccount> CreateAccountAsync(IServiceProvider services, string email, bool confirmed = true)
+    {
+        await using var scope = services.CreateAsyncScope();
+        var users = scope.ServiceProvider.GetRequiredService<UserManager<IdentityAccount>>();
+        var account = new IdentityAccount { UserName = email, Email = email, EmailConfirmed = confirmed, CreatedAt = DateTime.UtcNow };
+        var result = await users.CreateAsync(account, Password);
+        Assert.True(result.Succeeded, string.Join("; ", result.Errors.Select(e => e.Code)));
+        return account;
+    }
+
+    private static async Task<InviteAcceptance> AcceptAsync(IServiceProvider services, string token, string password = Password)
+    {
+        await using var scope = services.CreateAsyncScope();
+        return await scope.ServiceProvider.GetRequiredService<InviteService>().AcceptAsync(token, password, default);
+    }
+
+    private static async Task<IdentityAccount?> FindByEmailAsync(IServiceProvider services, string email)
+    {
+        await using var scope = services.CreateAsyncScope();
+        return await scope.ServiceProvider.GetRequiredService<UserManager<IdentityAccount>>().FindByEmailAsync(email);
+    }
+
+    private static async Task<SqlException> SqlErrorAsync(Func<Task> action) => await Assert.ThrowsAnyAsync<SqlException>(action);
+
+    [Fact]
+    public async Task App_login_cannot_read_identity_schema()
+    {
+        foreach (var table in IdentityTables)
+        {
+            var e = await SqlErrorAsync(() => Db.ScalarAsync(Sql.AppConnectionString, $"SELECT COUNT(*) FROM [identity].[{table}]"));
+            Assert.True(e.Number == 229, $"{table}: {e.Number} {e.Message}");
+        }
+
+        // Nor may it run the privileged link procedure.
+        var link = await SqlErrorAsync(() => Db.ExecAsync(Sql.AppConnectionString,
+            "EXEC platform.usp_AcceptInviteLink @InviteId = @i, @AccountId = @i", ("@i", Guid.NewGuid())));
+        Assert.Equal(229, link.Number);
+    }
+
+    [Fact]
+    public async Task Platform_login_cannot_read_identity_schema()
+    {
+        foreach (var table in IdentityTables)
+        {
+            var e = await SqlErrorAsync(() => Db.ScalarAsync(Sql.PlatformConnectionString, $"SELECT COUNT(*) FROM [identity].[{table}]"));
+            Assert.True(e.Number == 229, $"{table}: {e.Number} {e.Message}");
+        }
+
+        var link = await SqlErrorAsync(() => Db.ExecAsync(Sql.PlatformConnectionString,
+            "EXEC platform.usp_AcceptInviteLink @InviteId = @i, @AccountId = @i", ("@i", Guid.NewGuid())));
+        Assert.Equal(229, link.Number);
+    }
+
+    [Fact]
+    public async Task Identity_login_reaches_only_the_identity_schema()
+    {
+        Assert.Equal(0, Convert.ToInt32(await Db.ScalarAsync(Sql.IdentityConnectionString, "SELECT COUNT(*) FROM [identity].Account WHERE 1 = 0")));
+        foreach (var sql in new[] { "SELECT COUNT(*) FROM platform.[User]", "SELECT COUNT(*) FROM platform.IdentityRoute", "SELECT COUNT(*) FROM security.TableAccess" })
+        {
+            var e = await SqlErrorAsync(() => Db.ScalarAsync(Sql.IdentityConnectionString, sql));
+            Assert.True(e.Number == 229, $"{sql}: {e.Number} {e.Message}");
+        }
+
+        var create = await SqlErrorAsync(() => Db.ExecAsync(Sql.IdentityConnectionString,
+            "DECLARE @t varbinary(32); EXEC [identity].usp_CreateInvite @UserId = @u, @RawToken = @t OUTPUT;", ("@u", Guid.NewGuid())));
+        Assert.Equal(229, create.Number);
+    }
+
+    [Fact]
+    public async Task Invite_then_accept_creates_account_and_links_user()
+    {
+        var (t, u, email) = await InvitedUserAsync();
+        var token = await InviteAsync(t, u);
+        Assert.Equal(32, Base64Url.DecodeFromChars(token).Length);
+
+        await using var services = IdentityTestHost.Build(Sql);
+        await using var scope = services.CreateAsyncScope();
+        var result = await scope.ServiceProvider.GetRequiredService<InviteService>().AcceptAsync(token, Password, default);
+        Assert.Equal(InviteAcceptanceStatus.Accepted, result.Status);
+        var accountId = result.AccountId!.Value;
+
+        // The connection that ran usp_AcceptInviteLink (which pins the invite's tenant) is not reused with that tenant.
+        var db = scope.ServiceProvider.GetRequiredService<AccountsDbContext>();
+        Assert.Null(await db.Database.SqlQueryRaw<Guid?>("SELECT TRY_CONVERT(uniqueidentifier, SESSION_CONTEXT(N'TenantId')) AS Value").SingleAsync());
+
+        // usp_ResolveIdentity (dp_app, no tenant context) now routes the account to the user.
+        var routes = await Db.QueryAsync(Sql.AppConnectionString, "EXEC platform.usp_ResolveIdentity @Subject = @s", ("@s", accountId.ToString("D")));
+        var route = Assert.Single(routes);
+        Assert.Equal(t, (Guid)route[0]!);
+        Assert.Equal(u, (Guid)route[1]!);
+        Assert.Equal(("Active", accountId.ToString("D")), await UserStateAsync(t, u));
+
+        var account = await FindByEmailAsync(services, email.ToUpperInvariant());
+        Assert.NotNull(account);
+        Assert.Equal(accountId, account.Id);
+        Assert.Equal(email, account.Email);
+        Assert.True(account.EmailConfirmed);
+        Assert.False(account.IsPlatformOperator);
+        Assert.True(account.LockoutEnabled);
+
+        // Email and user name are protected at rest; the raw token is never stored, only its hash.
+        var raw = (await Db.QueryAsync(Sql.AdminConnectionString, "SELECT Email, UserName, NormalizedEmail FROM [identity].Account WHERE Id = @a", ("@a", accountId))).Single();
+        Assert.All(raw, v => Assert.DoesNotContain(email, (string)v!, StringComparison.OrdinalIgnoreCase));
+        var used = await Db.ScalarAsync(Sql.AdminConnectionString, "SELECT UsedAt FROM [identity].Invite WHERE TokenHash = @h", ("@h", Hash(token)));
+        Assert.NotNull(used);
+    }
+
+    [Fact]
+    public async Task Invite_token_is_single_use()
+    {
+        var (t, u, email) = await InvitedUserAsync();
+        var token = await InviteAsync(t, u);
+        await using var services = IdentityTestHost.Build(Sql);
+
+        Assert.Equal(InviteAcceptanceStatus.Accepted, (await AcceptAsync(services, token)).Status);
+        var again = await AcceptAsync(services, token, Password + "x");
+        Assert.Equal(InviteAcceptanceStatus.InvalidInvite, again.Status);
+        Assert.Null(again.AccountId);
+
+        // The database refuses a replay on its own, whatever the service checks first.
+        var other = await CreateAccountAsync(services, NewEmail());
+        var e = await SqlErrorAsync(async () =>
+        {
+            await using var conn = await Db.OpenAsync(Sql.IdentityConnectionString);
+            await Db.ExecAsync(conn, "EXEC platform.usp_AcceptInviteLink @InviteId = @i, @AccountId = @a", ("@i", await InviteIdAsync(token)), ("@a", other.Id));
+        });
+        Assert.Equal(50046, e.Number);
+        Assert.Equal("Active", (await UserStateAsync(t, u)).Status);
+
+        // A user who already has an account cannot be invited again.
+        await using var db = TenantScope.Create(Sql, t);
+        var reinvite = await SqlErrorAsync(() => db.CreateInviteAsync(u, default));
+        Assert.Equal(50045, reinvite.Number);
+        Assert.NotNull(await FindByEmailAsync(services, email));
+    }
+
+    [Fact]
+    public async Task Reinviting_revokes_the_earlier_invite()
+    {
+        var (t, u, _) = await InvitedUserAsync();
+        var first = await InviteAsync(t, u);
+        var second = await InviteAsync(t, u);
+        await using var services = IdentityTestHost.Build(Sql);
+
+        Assert.Equal(InviteAcceptanceStatus.InvalidInvite, (await AcceptAsync(services, first)).Status);
+        Assert.Equal(InviteAcceptanceStatus.Accepted, (await AcceptAsync(services, second)).Status);
+    }
+
+    [Fact]
+    public async Task Expired_invite_is_rejected()
+    {
+        var (t, u, email) = await InvitedUserAsync();
+        var token = await InviteAsync(t, u);
+        var expires = (DateTime)(await Db.ScalarAsync(Sql.AdminConnectionString,
+            "SELECT ExpiresAt FROM [identity].Invite WHERE TokenHash = @h", ("@h", Hash(token))))!;
+        Assert.InRange(expires, DateTime.UtcNow.AddDays(7).AddMinutes(-5), DateTime.UtcNow.AddDays(7).AddMinutes(5));
+
+        await Db.ExecAsync(Sql.AdminConnectionString,
+            "UPDATE [identity].Invite SET ExpiresAt = DATEADD(MINUTE, -1, SYSUTCDATETIME()) WHERE TokenHash = @h", ("@h", Hash(token)));
+        await using var services = IdentityTestHost.Build(Sql);
+
+        Assert.Equal(InviteAcceptanceStatus.InvalidInvite, (await AcceptAsync(services, token)).Status);
+        Assert.Null(await FindByEmailAsync(services, email));
+        Assert.Equal(("Invited", (string?)null), await UserStateAsync(t, u));
+
+        var other = await CreateAccountAsync(services, NewEmail());
+        var e = await SqlErrorAsync(async () =>
+        {
+            await using var conn = await Db.OpenAsync(Sql.IdentityConnectionString);
+            await Db.ExecAsync(conn, "EXEC platform.usp_AcceptInviteLink @InviteId = @i, @AccountId = @a", ("@i", await InviteIdAsync(token)), ("@a", other.Id));
+        });
+        Assert.Equal(50046, e.Number);
+        Assert.Equal(("Invited", (string?)null), await UserStateAsync(t, u));
+    }
+
+    [Fact]
+    public async Task Malformed_token_is_rejected()
+    {
+        await using var services = IdentityTestHost.Build(Sql);
+        foreach (var token in new[] { "", "not base64!", Base64Url.EncodeToString(RandomNumberGenerator.GetBytes(16)), Base64Url.EncodeToString(RandomNumberGenerator.GetBytes(32)) })
+            Assert.Equal(InviteAcceptanceStatus.InvalidInvite, (await AcceptAsync(services, token)).Status);
+    }
+
+    [Fact]
+    public async Task Invite_for_user_in_other_tenant_is_rejected()
+    {
+        var a = await TenantAsync();
+        var (_, userB, _) = await InvitedUserAsync();
+
+        await using (var asA = TenantScope.Create(Sql, a))
+            Assert.Equal(50041, (await SqlErrorAsync(() => asA.CreateInviteAsync(userB, default))).Number);
+
+        await using (var none = TenantScope.Create(Sql, null))
+            Assert.Equal(50040, (await SqlErrorAsync(() => none.CreateInviteAsync(userB, default))).Number);
+
+        Assert.Equal(0, Convert.ToInt32(await Db.ScalarAsync(Sql.AdminConnectionString, "SELECT COUNT(*) FROM [identity].Invite WHERE UserId = @u", ("@u", userB))));
+    }
+
+    [Fact]
+    public async Task Accepting_with_a_tenant_context_is_refused()
+    {
+        var (t, u, _) = await InvitedUserAsync();
+        var token = await InviteAsync(t, u);
+        await using var services = IdentityTestHost.Build(Sql);
+        var account = await CreateAccountAsync(services, NewEmail());
+
+        var e = await SqlErrorAsync(async () =>
+        {
+            await using var conn = await Db.OpenAsync(Sql.IdentityConnectionString, t);
+            await Db.ExecAsync(conn, "EXEC platform.usp_AcceptInviteLink @InviteId = @i, @AccountId = @a", ("@i", await InviteIdAsync(token)), ("@a", account.Id));
+        });
+        Assert.Equal(50047, e.Number);
+        Assert.Equal(("Invited", (string?)null), await UserStateAsync(t, u));
+    }
+
+    [Fact]
+    public async Task Duplicate_email_account_rejected()
+    {
+        var email = NewEmail();
+        await using var services = IdentityTestHost.Build(Sql);
+        await CreateAccountAsync(services, email.ToUpperInvariant());
+
+        await using (var scope = services.CreateAsyncScope())
+        {
+            var users = scope.ServiceProvider.GetRequiredService<UserManager<IdentityAccount>>();
+            var dup = await users.CreateAsync(new IdentityAccount { UserName = "x" + email, Email = email, CreatedAt = DateTime.UtcNow }, Password);
+            Assert.Contains(dup.Errors, e => e.Code == "DuplicateEmail");
+        }
+
+        // An invite to an address that already has an account fails without linking or using up the invite.
+        var (t, u, _) = await InvitedUserAsync(email: email);
+        var token = await InviteAsync(t, u);
+        var result = await AcceptAsync(services, token);
+        Assert.Equal(InviteAcceptanceStatus.EmailInUse, result.Status);
+        Assert.Equal(("Invited", (string?)null), await UserStateAsync(t, u));
+        Assert.Null(await Db.ScalarAsync(Sql.AdminConnectionString, "SELECT UsedAt FROM [identity].Invite WHERE TokenHash = @h", ("@h", Hash(token))));
+    }
+
+    [Fact]
+    public async Task Weak_password_rejected()
+    {
+        var (t, u, email) = await InvitedUserAsync();
+        var token = await InviteAsync(t, u);
+        await using var services = IdentityTestHost.Build(Sql);
+
+        foreach (var weak in new[] { "Sh0rt!", "alllowercase-123", "ALLUPPERCASE-123", "NoDigitsHere-!!", "NoSymbols12345" })
+        {
+            var result = await AcceptAsync(services, token, weak);
+            Assert.Equal(InviteAcceptanceStatus.PasswordRejected, result.Status);
+            Assert.NotEmpty(result.Errors);
+            Assert.Null(await FindByEmailAsync(services, email));
+        }
+
+        Assert.Equal(("Invited", (string?)null), await UserStateAsync(t, u));
+        Assert.Equal(InviteAcceptanceStatus.Accepted, (await AcceptAsync(services, token)).Status);
+    }
+
+    [Fact]
+    public async Task Lockout_after_five_failures()
+    {
+        await using var services = IdentityTestHost.Build(Sql);
+        var account = await CreateAccountAsync(services, NewEmail());
+        Assert.True(account.LockoutEnabled);
+
+        await using var scope = services.CreateAsyncScope();
+        var signIn = scope.ServiceProvider.GetRequiredService<SignInManager<IdentityAccount>>();
+        var users = scope.ServiceProvider.GetRequiredService<UserManager<IdentityAccount>>();
+        var user = (await users.FindByIdAsync(account.Id.ToString()))!;
+
+        for (var i = 1; i <= 4; i++)
+        {
+            var r = await signIn.CheckPasswordSignInAsync(user, "Wrong-Password-1", lockoutOnFailure: true);
+            Assert.False(r.Succeeded);
+            Assert.False(r.IsLockedOut, $"locked out after {i} failures");
+        }
+
+        Assert.True((await signIn.CheckPasswordSignInAsync(user, "Wrong-Password-1", lockoutOnFailure: true)).IsLockedOut);
+        Assert.True((await signIn.CheckPasswordSignInAsync(user, Password, lockoutOnFailure: true)).IsLockedOut);
+        var end = await users.GetLockoutEndDateAsync(user);
+        Assert.NotNull(end);
+        Assert.InRange(end.Value, DateTimeOffset.UtcNow.AddMinutes(14), DateTimeOffset.UtcNow.AddMinutes(16));
+    }
+
+    [Fact]
+    public async Task Unconfirmed_account_cannot_sign_in()
+    {
+        await using var services = IdentityTestHost.Build(Sql);
+        var account = await CreateAccountAsync(services, NewEmail(), confirmed: false);
+        await using var scope = services.CreateAsyncScope();
+        var signIn = scope.ServiceProvider.GetRequiredService<SignInManager<IdentityAccount>>();
+        var user = (await scope.ServiceProvider.GetRequiredService<UserManager<IdentityAccount>>().FindByIdAsync(account.Id.ToString()))!;
+        Assert.True((await signIn.CheckPasswordSignInAsync(user, Password, lockoutOnFailure: true)).IsNotAllowed);
+    }
+
+    [Fact]
+    public async Task Authenticator_key_stored_protected()
+    {
+        string key;
+        string[] codes;
+        Guid id;
+        await using (var services = IdentityTestHost.Build(Sql))
+        {
+            id = (await CreateAccountAsync(services, NewEmail())).Id;
+            await using var scope = services.CreateAsyncScope();
+            var users = scope.ServiceProvider.GetRequiredService<UserManager<IdentityAccount>>();
+            var user = (await users.FindByIdAsync(id.ToString()))!;
+            Assert.True((await users.ResetAuthenticatorKeyAsync(user)).Succeeded);
+            key = (await users.GetAuthenticatorKeyAsync(user))!;
+            codes = (await users.GenerateNewTwoFactorRecoveryCodesAsync(user, 10))!.ToArray();
+        }
+
+        Assert.False(string.IsNullOrEmpty(key));
+        var rawKey = (string)(await Db.ScalarAsync(Sql.AdminConnectionString,
+            "SELECT Value FROM [identity].AccountToken WHERE UserId = @u AND Name = N'AuthenticatorKey'", ("@u", id)))!;
+        Assert.NotEqual(key, rawKey);
+        Assert.DoesNotContain(key, rawKey, StringComparison.OrdinalIgnoreCase);
+        var rawCodes = (string)(await Db.ScalarAsync(Sql.AdminConnectionString,
+            "SELECT Value FROM [identity].AccountToken WHERE UserId = @u AND Name = N'RecoveryCodes'", ("@u", id)))!;
+        Assert.All(codes, c => Assert.DoesNotContain(c, rawCodes, StringComparison.OrdinalIgnoreCase));
+
+        // Another instance (sharing the key ring through the database) reads the same key back.
+        await using (var services = IdentityTestHost.Build(Sql))
+        {
+            await using var scope = services.CreateAsyncScope();
+            var users = scope.ServiceProvider.GetRequiredService<UserManager<IdentityAccount>>();
+            Assert.Equal(key, await users.GetAuthenticatorKeyAsync((await users.FindByIdAsync(id.ToString()))!));
+        }
+    }
+
+    [Fact]
+    public async Task Data_protection_keys_are_encrypted_at_rest()
+    {
+        string protectedPayload;
+        await using (var services = IdentityTestHost.Build(Sql))
+            protectedPayload = services.GetRequiredService<IDataProtectionProvider>().CreateProtector("tests").Protect("cookie payload");
+
+        var xml = (await Db.QueryAsync(Sql.AdminConnectionString, "SELECT Xml FROM [identity].DataProtectionKey")).Select(r => (string)r[0]!).ToList();
+        Assert.NotEmpty(xml);
+        Assert.All(xml, x =>
+        {
+            Assert.DoesNotContain("<masterKey", x);
+            Assert.Contains("encryptedSecret", x);
+            Assert.Contains(nameof(KekXmlDecryptor), x);
+        });
+
+        // A second instance (a second API node) unprotects what the first protected: the ring is shared through the database.
+        await using (var services = IdentityTestHost.Build(Sql))
+            Assert.Equal("cookie payload", services.GetRequiredService<IDataProtectionProvider>().CreateProtector("tests").Unprotect(protectedPayload));
+    }
+
+    [Fact]
+    public async Task Invite_table_unreadable_by_app_login_but_proc_works()
+    {
+        var (t, u, email) = await InvitedUserAsync();
+
+        await using (var conn = await Db.OpenAsync(Sql.AppConnectionString, t))
+        {
+            Assert.Equal(229, (await SqlErrorAsync(() => Db.ScalarAsync(conn, "SELECT COUNT(*) FROM [identity].Invite"))).Number);
+            Assert.Equal(229, (await SqlErrorAsync(() => Db.ExecAsync(conn, "DELETE [identity].Invite"))).Number);
+        }
+
+        var token = await InviteAsync(t, u);
+        var raw = Base64Url.DecodeFromChars(token);
+        var row = (await Db.QueryAsync(Sql.AdminConnectionString,
+            "SELECT TenantId, UserId, Email, TokenHash, UsedAt FROM [identity].Invite WHERE TokenHash = @h", ("@h", SHA256.HashData(raw)))).Single();
+        Assert.Equal(t, (Guid)row[0]!);
+        Assert.Equal(u, (Guid)row[1]!);
+        Assert.Equal(email, (string)row[2]!);
+        Assert.Null(row[4]);
+
+        // The raw token is in no column of the table.
+        var all = await Db.QueryAsync(Sql.AdminConnectionString, "SELECT * FROM [identity].Invite WHERE UserId = @u", ("@u", u));
+        Assert.DoesNotContain(all.SelectMany(r => r), v => v is byte[] b && b.AsSpan().SequenceEqual(raw));
+
+        // dp_platform (the operator console) can create invites too.
+        await using var asPlatform = TenantScope.Create(Sql, t, connectionString: Sql.PlatformConnectionString);
+        Assert.NotEqual(token, await asPlatform.CreateInviteAsync(u, default));
+    }
+
+    [Fact]
+    public async Task Create_operator_cli_creates_operator_account()
+    {
+        var email = NewEmail();
+        var env = new Dictionary<string, string?>
+        {
+            [MigratorCli.OperatorPasswordVariable] = Password,
+            ["Encryption__LocalKek"] = IdentityTestHost.Kek,
+            ["DOTNET_ENVIRONMENT"] = IdentityTestHost.EnvironmentName,
+        };
+
+        // Refused before anything is written: missing or weak password.
+        foreach (var bad in new string?[] { null, "weakpassword" })
+        {
+            var badEnv = new Dictionary<string, string?>(env) { [MigratorCli.OperatorPasswordVariable] = bad };
+            var (badOut, badErr) = (new StringWriter(), new StringWriter());
+            Assert.Equal(3, await MigratorCli.RunAsync([Sql.AdminConnectionString, "--create-operator", email], k => badEnv.GetValueOrDefault(k), badOut, badErr));
+            if (bad is not null)
+                Assert.DoesNotContain(bad, badOut + badErr.ToString());
+        }
+
+        var (output, error) = (new StringWriter(), new StringWriter());
+        var code = await MigratorCli.RunAsync([Sql.AdminConnectionString, "--create-operator", email], k => env.GetValueOrDefault(k), output, error);
+        Assert.True(code == 0, error.ToString());
+        Assert.DoesNotContain(Password, output + error.ToString());
+
+        await using var services = IdentityTestHost.Build(Sql);
+        await using var scope = services.CreateAsyncScope();
+        var users = scope.ServiceProvider.GetRequiredService<UserManager<IdentityAccount>>();
+        var account = await users.FindByEmailAsync(email);
+        Assert.NotNull(account);
+        Assert.True(account.IsPlatformOperator);
+        Assert.True(account.EmailConfirmed);
+        Assert.True(account.LockoutEnabled);
+        Assert.True(await users.CheckPasswordAsync(account, Password));
+        Assert.Empty(await Db.QueryAsync(Sql.AppConnectionString, "EXEC platform.usp_ResolveIdentity @Subject = @s", ("@s", account.Id.ToString("D"))));
+
+        // The same address cannot be created twice.
+        Assert.Equal(3, await MigratorCli.RunAsync([Sql.AdminConnectionString, "--create-operator", email], k => env.GetValueOrDefault(k), new StringWriter(), new StringWriter()));
+
+        // An operator account can never be linked to a tenant user.
+        var (t, u, _) = await InvitedUserAsync();
+        var token = await InviteAsync(t, u);
+        var e = await SqlErrorAsync(async () =>
+        {
+            await using var conn = await Db.OpenAsync(Sql.IdentityConnectionString);
+            await Db.ExecAsync(conn, "EXEC platform.usp_AcceptInviteLink @InviteId = @i, @AccountId = @a", ("@i", await InviteIdAsync(token)), ("@a", account.Id));
+        });
+        Assert.Equal(50046, e.Number);
+    }
+
+    [Fact]
+    public void Accounts_model_has_no_pending_changes()
+    {
+        using var db = new AccountsDbContext(new DbContextOptionsBuilder<AccountsDbContext>().UseSqlServer(Sql.AdminConnectionString).Options);
+        Assert.False(db.Database.HasPendingModelChanges());
+    }
+
+    [Fact]
+    public async Task Logging_email_sender_logs_only_kind_and_domain()
+    {
+        var logger = new ListLogger();
+        var sender = new LoggingAccountEmailSender(logger);
+        await sender.SendAsync(new AccountEmail(AccountEmailKind.Invite, "Jane.Doe@Dealer.Example", "https://app.example/invite?token=SECRET"), default);
+        var line = Assert.Single(logger.Lines);
+        Assert.Contains("Invite", line);
+        Assert.Contains("dealer.example", line, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("Jane", line, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("SECRET", line);
+    }
+
+    private sealed class ListLogger : Microsoft.Extensions.Logging.ILogger<LoggingAccountEmailSender>
+    {
+        public List<string> Lines { get; } = [];
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
+        public void Log<TState>(Microsoft.Extensions.Logging.LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId, TState state,
+            Exception? exception, Func<TState, Exception?, string> formatter) => Lines.Add(formatter(state, exception));
+    }
+}
