@@ -26,6 +26,7 @@ public class PlatformDbContext : DbContext
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         modelBuilder.ApplyConfigurationsFromAssembly(typeof(PlatformDbContext).Assembly);
+        Seed.ReferenceData.Apply(modelBuilder);
         ModelConventions.Apply(modelBuilder); // must stay last
     }
 

@@ -6835,6 +6835,287 @@ namespace DealerPlatform.Data.Migrations
                         .IsUnique();
 
                     b.ToTable("Permission", "platform");
+
+                    b.HasData(
+                        new
+                        {
+                            Id = new Guid("00000001-5eed-4000-8000-000000000001"),
+                            Code = "customer.read",
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            Description = "View customers and their contact points",
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000001-5eed-4000-8000-000000000002"),
+                            Code = "customer.write",
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            Description = "Create and edit customers",
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000001-5eed-4000-8000-000000000003"),
+                            Code = "customer.sensitive.read",
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            Description = "View sensitive customer data such as driver licence and date of birth",
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000001-5eed-4000-8000-000000000004"),
+                            Code = "lead.read",
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            Description = "View leads and opportunities",
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000001-5eed-4000-8000-000000000005"),
+                            Code = "lead.write",
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            Description = "Create and work leads and opportunities",
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000001-5eed-4000-8000-000000000006"),
+                            Code = "lead.assign",
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            Description = "Assign leads and manage the up queue",
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000001-5eed-4000-8000-000000000007"),
+                            Code = "appointment.write",
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            Description = "Schedule appointments",
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000001-5eed-4000-8000-000000000008"),
+                            Code = "inventory.read",
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            Description = "View inventory",
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000001-5eed-4000-8000-000000000009"),
+                            Code = "inventory.write",
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            Description = "Receive and edit inventory",
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000001-5eed-4000-8000-00000000000a"),
+                            Code = "inventory.price",
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            Description = "Change inventory prices and costs",
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000001-5eed-4000-8000-00000000000b"),
+                            Code = "deal.read",
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            Description = "View deals",
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000001-5eed-4000-8000-00000000000c"),
+                            Code = "deal.write",
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            Description = "Write up deals",
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000001-5eed-4000-8000-00000000000d"),
+                            Code = "deal.desk",
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            Description = "Desk deals: structure, payments and approvals",
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000001-5eed-4000-8000-00000000000e"),
+                            Code = "deal.book",
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            Description = "Book and contract deals",
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000001-5eed-4000-8000-00000000000f"),
+                            Code = "fi.read",
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            Description = "View finance and insurance data",
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000001-5eed-4000-8000-000000000010"),
+                            Code = "fi.credit.pull",
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            Description = "Pull customer credit",
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000001-5eed-4000-8000-000000000011"),
+                            Code = "fi.products.sell",
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            Description = "Sell finance and insurance products",
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000001-5eed-4000-8000-000000000012"),
+                            Code = "ro.read",
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            Description = "View repair orders",
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000001-5eed-4000-8000-000000000013"),
+                            Code = "ro.write",
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            Description = "Write and edit repair orders",
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000001-5eed-4000-8000-000000000014"),
+                            Code = "ro.close",
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            Description = "Close and invoice repair orders",
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000001-5eed-4000-8000-000000000015"),
+                            Code = "ro.technician",
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            Description = "Clock on and complete repair order lines",
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000001-5eed-4000-8000-000000000016"),
+                            Code = "parts.read",
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            Description = "View parts inventory",
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000001-5eed-4000-8000-000000000017"),
+                            Code = "parts.sell",
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            Description = "Sell parts over the counter",
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000001-5eed-4000-8000-000000000018"),
+                            Code = "parts.adjust",
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            Description = "Adjust parts stock and prices",
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000001-5eed-4000-8000-000000000019"),
+                            Code = "gl.read",
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            Description = "View the general ledger and statements",
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000001-5eed-4000-8000-00000000001a"),
+                            Code = "gl.post",
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            Description = "Post journal entries",
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000001-5eed-4000-8000-00000000001b"),
+                            Code = "gl.period.close",
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            Description = "Close and lock fiscal periods",
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000001-5eed-4000-8000-00000000001c"),
+                            Code = "website.manage",
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            Description = "Manage the dealership website",
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000001-5eed-4000-8000-00000000001d"),
+                            Code = "report.read",
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            Description = "View reports",
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000001-5eed-4000-8000-00000000001e"),
+                            Code = "user.manage",
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            Description = "Manage users and roles",
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000001-5eed-4000-8000-00000000001f"),
+                            Code = "tenant.admin",
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            Description = "Administer the tenant: settings, rooftops and subscriptions",
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        });
                 });
 
             modelBuilder.Entity("DealerPlatform.Data.Platform.Plan", b =>
@@ -6881,6 +7162,38 @@ namespace DealerPlatform.Data.Migrations
                         .IsUnique();
 
                     b.ToTable("Plan", "platform");
+
+                    b.HasData(
+                        new
+                        {
+                            Id = new Guid("00000005-5eed-4000-8000-000000000001"),
+                            Code = "crm",
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            MonthlyPrice = 499m,
+                            Name = "CRM",
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000005-5eed-4000-8000-000000000002"),
+                            Code = "crm-web",
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            MonthlyPrice = 899m,
+                            Name = "CRM + Websites",
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000005-5eed-4000-8000-000000000003"),
+                            Code = "dms",
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            MonthlyPrice = 2499m,
+                            Name = "Full DMS",
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        });
                 });
 
             modelBuilder.Entity("DealerPlatform.Data.Platform.Role", b =>
@@ -7030,6 +7343,98 @@ namespace DealerPlatform.Data.Migrations
                         .IsUnique();
 
                     b.ToTable("RoleTemplate", "platform");
+
+                    b.HasData(
+                        new
+                        {
+                            Id = new Guid("00000002-5eed-4000-8000-000000000001"),
+                            Code = "Salesperson",
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            Name = "Salesperson",
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000002-5eed-4000-8000-000000000002"),
+                            Code = "BdcAgent",
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            Name = "BDC Agent",
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000002-5eed-4000-8000-000000000003"),
+                            Code = "SalesManager",
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            Name = "Sales Manager",
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000002-5eed-4000-8000-000000000004"),
+                            Code = "FiManager",
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            Name = "F&I Manager",
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000002-5eed-4000-8000-000000000005"),
+                            Code = "ServiceAdvisor",
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            Name = "Service Advisor",
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000002-5eed-4000-8000-000000000006"),
+                            Code = "Technician",
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            Name = "Technician",
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000002-5eed-4000-8000-000000000007"),
+                            Code = "PartsCounter",
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            Name = "Parts Counter",
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000002-5eed-4000-8000-000000000008"),
+                            Code = "Office",
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            Name = "Office",
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000002-5eed-4000-8000-000000000009"),
+                            Code = "GeneralManager",
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            Name = "General Manager",
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000002-5eed-4000-8000-00000000000a"),
+                            Code = "GroupAdmin",
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            Name = "Group Admin",
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        });
                 });
 
             modelBuilder.Entity("DealerPlatform.Data.Platform.RoleTemplatePermission", b =>
@@ -7070,6 +7475,1124 @@ namespace DealerPlatform.Data.Migrations
                         .IsUnique();
 
                     b.ToTable("RoleTemplatePermission", "platform");
+
+                    b.HasData(
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-0000000003e9"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000001"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000001"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-0000000003ea"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000002"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000001"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-0000000003ec"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000004"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000001"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-0000000003ed"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000005"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000001"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-0000000003ef"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000007"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000001"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-0000000003f0"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000008"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000001"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-0000000003f3"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-00000000000b"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000001"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-0000000003f4"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-00000000000c"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000001"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-0000000007d1"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000001"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000002"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-0000000007d2"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000002"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000002"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-0000000007d4"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000004"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000002"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-0000000007d5"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000005"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000002"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-0000000007d7"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000007"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000002"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-0000000007d8"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000008"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000002"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000000bb9"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000001"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000003"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000000bba"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000002"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000003"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000000bbc"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000004"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000003"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000000bbd"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000005"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000003"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000000bbf"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000007"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000003"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000000bc0"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000008"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000003"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000000bc3"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-00000000000b"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000003"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000000bc4"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-00000000000c"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000003"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000000bbb"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000003"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000003"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000000bbe"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000006"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000003"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000000bc1"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000009"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000003"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000000bc2"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-00000000000a"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000003"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000000bc5"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-00000000000d"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000003"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000000bc6"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-00000000000e"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000003"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000000bc7"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-00000000000f"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000003"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000000bd5"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-00000000001d"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000003"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000000fa1"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000001"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000004"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000000fa3"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000003"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000004"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000000fab"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-00000000000b"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000004"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000000fae"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-00000000000e"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000004"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000000faf"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-00000000000f"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000004"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000000fb0"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000010"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000004"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000000fb1"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000011"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000004"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000000fa8"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000008"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000004"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000001389"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000001"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000005"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-00000000138a"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000002"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000005"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-00000000138f"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000007"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000005"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-00000000139a"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000012"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000005"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-00000000139b"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000013"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000005"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-00000000139c"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000014"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000005"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-00000000139e"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000016"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000005"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000001390"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000008"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000005"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000001782"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000012"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000006"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000001785"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000015"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000006"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000001786"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000016"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000006"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000001b59"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000001"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000007"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000001b6e"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000016"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000007"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000001b6f"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000017"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000007"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000001b70"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000018"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000007"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000001b6a"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000012"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000007"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000001f41"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000001"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000008"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000001f4b"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-00000000000b"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000008"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000001f4f"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-00000000000f"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000008"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000001f52"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000012"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000008"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000001f56"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000016"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000008"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000001f59"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000019"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000008"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000001f5a"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-00000000001a"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000008"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000001f5b"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-00000000001b"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000008"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000001f5d"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-00000000001d"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000008"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000002329"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000001"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000009"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-00000000232a"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000002"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000009"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-00000000232b"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000003"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000009"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-00000000232c"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000004"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000009"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-00000000232d"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000005"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000009"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-00000000232e"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000006"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000009"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-00000000232f"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000007"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000009"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000002330"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000008"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000009"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000002331"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000009"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000009"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000002332"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-00000000000a"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000009"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000002333"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-00000000000b"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000009"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000002334"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-00000000000c"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000009"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000002335"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-00000000000d"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000009"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000002336"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-00000000000e"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000009"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000002337"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-00000000000f"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000009"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000002338"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000010"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000009"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000002339"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000011"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000009"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-00000000233a"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000012"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000009"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-00000000233b"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000013"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000009"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-00000000233c"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000014"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000009"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-00000000233d"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000015"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000009"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-00000000233e"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000016"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000009"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-00000000233f"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000017"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000009"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000002340"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000018"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000009"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000002341"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000019"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000009"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000002342"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-00000000001a"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000009"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000002343"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-00000000001b"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000009"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000002344"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-00000000001c"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000009"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000002345"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-00000000001d"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000009"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000002346"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-00000000001e"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000009"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000002711"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000001"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-00000000000a"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000002712"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000002"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-00000000000a"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000002713"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000003"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-00000000000a"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000002714"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000004"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-00000000000a"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000002715"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000005"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-00000000000a"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000002716"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000006"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-00000000000a"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000002717"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000007"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-00000000000a"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000002718"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000008"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-00000000000a"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000002719"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000009"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-00000000000a"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-00000000271a"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-00000000000a"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-00000000000a"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-00000000271b"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-00000000000b"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-00000000000a"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-00000000271c"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-00000000000c"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-00000000000a"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-00000000271d"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-00000000000d"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-00000000000a"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-00000000271e"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-00000000000e"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-00000000000a"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-00000000271f"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-00000000000f"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-00000000000a"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000002720"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000010"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-00000000000a"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000002721"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000011"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-00000000000a"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000002722"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000012"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-00000000000a"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000002723"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000013"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-00000000000a"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000002724"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000014"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-00000000000a"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000002725"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000015"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-00000000000a"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000002726"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000016"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-00000000000a"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000002727"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000017"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-00000000000a"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000002728"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000018"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-00000000000a"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000002729"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000019"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-00000000000a"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-00000000272a"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-00000000001a"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-00000000000a"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-00000000272b"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-00000000001b"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-00000000000a"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-00000000272c"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-00000000001c"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-00000000000a"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-00000000272d"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-00000000001d"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-00000000000a"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-00000000272e"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-00000000001e"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-00000000000a"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-00000000272f"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-00000000001f"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-00000000000a"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        });
                 });
 
             modelBuilder.Entity("DealerPlatform.Data.Platform.Rooftop", b =>
@@ -11632,6 +13155,30 @@ namespace DealerPlatform.Data.Migrations
                     b.ToTable("Theme", "web", t =>
                         {
                             t.HasCheckConstraint("CK_Theme_LayoutJson", "ISJSON([LayoutJson]) = 1");
+                        });
+
+                    b.HasData(
+                        new
+                        {
+                            Id = new Guid("00000004-5eed-4000-8000-000000000001"),
+                            Code = "classic",
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            IsActive = true,
+                            LayoutJson = "{\"layout\":\"classic\"}",
+                            Name = "Classic",
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000004-5eed-4000-8000-000000000002"),
+                            Code = "modern",
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            IsActive = true,
+                            LayoutJson = "{\"layout\":\"modern\"}",
+                            Name = "Modern",
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
                         });
                 });
 
