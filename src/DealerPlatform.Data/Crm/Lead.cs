@@ -1,4 +1,5 @@
 using DealerPlatform.Data.Common;
+using DealerPlatform.Data.Inventory;
 using DealerPlatform.Data.Platform;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
@@ -13,7 +14,7 @@ public class Lead : RooftopEntity, ISoftDeletable
     public LeadStatus Status { get; set; }
     public DateTime ReceivedAt { get; set; }
     public Guid? RawPayloadId { get; set; }
-    /// <summary>Column only; Task 6 adds the FK to inventory.Vehicle.</summary>
+    /// <summary>FK to inventory.Vehicle (same tenant).</summary>
     public Guid? VehicleOfInterestId { get; set; }
     public int? DesiredYear { get; set; }
     public string? DesiredMake { get; set; }
@@ -43,6 +44,7 @@ public class LeadConfiguration : IEntityTypeConfiguration<Lead>
         b.HasOne<User>().WithMany().HasForeignKey(x => x.AssignedUserId);
         b.HasOne<User>().WithMany().HasForeignKey(x => x.BdcUserId);
         b.HasOne<Lead>().WithMany().HasForeignKey(x => x.DuplicateOfLeadId);
+        b.HasOne<Vehicle>().WithMany().HasForeignKey(x => x.VehicleOfInterestId);
         b.HasIndex(x => new { x.TenantId, x.RooftopId, x.Status, x.ReceivedAt });
     }
 }

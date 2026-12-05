@@ -1,11 +1,12 @@
 using DealerPlatform.Data.Common;
+using DealerPlatform.Data.Inventory;
 using DealerPlatform.Data.Platform;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
 
 namespace DealerPlatform.Data.Crm;
 
-/// <summary>A vehicle of interest: a stock vehicle (VehicleId, FK added by Task 6) or a desired spec.</summary>
+/// <summary>A vehicle of interest: a stock vehicle (VehicleId) or a desired spec.</summary>
 public class OpportunityVehicle : TenantEntity, ISoftDeletable
 {
     public Guid OpportunityId { get; set; }
@@ -23,5 +24,6 @@ public class OpportunityVehicleConfiguration : IEntityTypeConfiguration<Opportun
     {
         b.ToTable("OpportunityVehicle", "crm");
         b.HasOne<Opportunity>().WithMany().HasForeignKey(x => x.OpportunityId);
+        b.HasOne<Vehicle>().WithMany().HasForeignKey(x => x.VehicleId);
     }
 }
