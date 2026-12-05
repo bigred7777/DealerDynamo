@@ -6,6 +6,9 @@
     <PackageReference Include="RabbitMQ.Client" Version="7.3.0" />
   </ItemGroup>
   <ItemGroup>
+    <ProjectReference Include="../DealerPlatform.Data/DealerPlatform.Data.csproj" />
+  </ItemGroup>
+  <ItemGroup>
     <InternalsVisibleTo Include="DealerPlatform.Platform.Tests" />
   </ItemGroup>
 </Project>

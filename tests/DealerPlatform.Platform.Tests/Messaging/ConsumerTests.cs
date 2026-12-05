@@ -1,0 +1,274 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Text.Json;
+using DealerPlatform.Data;
+using DealerPlatform.Data.Crm;
+using DealerPlatform.Data.Tenancy;
+using DealerPlatform.Messaging;
+using DealerPlatform.Messaging.Consumers;
+using DealerPlatform.Testing;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using RabbitMQ.Client;
+
+namespace DealerPlatform.Platform.Tests.Messaging;
+
+[Collection("platform")]
+public class ConsumerTests(PlatformFixture platform)
+{
+    private static readonly CancellationToken Ct = CancellationToken.None;
+    private static readonly TimeSpan Wait = TimeSpan.FromSeconds(30);
+
+    private sealed class TestHandler(string name, string entity, Func<IntegrationEvent, PlatformDbContext, CancellationToken, Task> handle)
+        : IIntegrationEventHandler
+    {
+        public string Name { get; } = name;
+        public IReadOnlyList<string> Bindings { get; } = [$"crm:crm.{entity}.*"];
+        public Task HandleAsync(IntegrationEvent e, PlatformDbContext db, CancellationToken ct) => handle(e, db, ct);
+    }
+
+    private sealed class ListLogger : ILogger<ConsumerHost>
+    {
+        public ConcurrentQueue<string> Entries { get; } = new();
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
+            Entries.Enqueue(formatter(state, exception));
+    }
+
+    private sealed class Running(ConsumerHost host, RabbitMqConnection connection, ServiceProvider services, EventPublisher publisher, ListLogger logger)
+        : IAsyncDisposable
+    {
+        public ListLogger Logger => logger;
+        public RabbitMqConnection Connection => connection;
+        public EventPublisher Publisher => publisher;
+
+        public async ValueTask DisposeAsync()
+        {
+            await host.StopAsync(Ct);
+            host.Dispose();
+            await publisher.DisposeAsync();
+            await services.DisposeAsync();
+            await connection.DisposeAsync();
+        }
+    }
+
+    private static string Unique() => Guid.NewGuid().ToString("N")[..10];
+
+    private async Task<Running> StartAsync(TestHandler handler, ushort prefetch = 16, int retries = 3)
+    {
+        var connection = new RabbitMqConnection(new RabbitMqOptions { Uri = platform.Rabbit.AmqpUri, ClientName = "consumer-test-" + Unique() });
+        await using (var ch = await (await connection.GetAsync(Ct)).CreateChannelAsync(cancellationToken: Ct))
+            await Topology.DeclareAsync(ch, Ct);
+
+        var services = new ServiceCollection();
+        services.AddScoped<MessageTenantContext>();
+        services.AddScoped<ITenantContext>(sp => sp.GetRequiredService<MessageTenantContext>());
+        services.AddScoped<ICorrelationContext>(sp => sp.GetRequiredService<MessageTenantContext>());
+        services.AddDbContext<PlatformDbContext>(o => o.UseSqlServer(platform.Sql.AppConnectionString));
+        var provider = services.BuildServiceProvider();
+
+        var logger = new ListLogger();
+        var options = new ConsumerOptions
+        {
+            Prefetch = prefetch,
+            RetryDelays = Enumerable.Range(0, retries).Select(_ => TimeSpan.FromMilliseconds(100)).ToList(),
+        };
+        var host = new ConsumerHost(connection, provider.GetRequiredService<IServiceScopeFactory>(), [handler], options, logger);
+        await host.StartAsync(Ct);
+        await WaitForQueueAsync(connection, "dp." + handler.Name);
+        return new Running(host, connection, provider, new EventPublisher(connection), logger);
+    }
+
+    private static async Task WaitForQueueAsync(RabbitMqConnection connection, string queue)
+    {
+        var sw = Stopwatch.StartNew();
+        while (true)
+        {
+            // A failed passive declare closes its channel, so every attempt uses a fresh one.
+            await using var ch = await (await connection.GetAsync(Ct)).CreateChannelAsync(cancellationToken: Ct);
+            try { await ch.QueueDeclarePassiveAsync(queue, Ct); return; }
+            catch (RabbitMQ.Client.Exceptions.OperationInterruptedException) when (sw.Elapsed < Wait) { await Task.Delay(50); }
+        }
+    }
+
+    private static IntegrationEvent Event(Guid tenant, string entity, Guid? messageId = null) =>
+        new(messageId ?? Guid.NewGuid(), "test", $"crm.{entity}.created", tenant, null, Guid.NewGuid(), DateTime.UtcNow,
+            JsonDocument.Parse("{}").RootElement.Clone());
+
+    private static async Task<bool> PollAsync(Func<Task<bool>> condition)
+    {
+        var sw = Stopwatch.StartNew();
+        while (sw.Elapsed < Wait)
+        {
+            if (await condition()) return true;
+            await Task.Delay(50);
+        }
+        return false;
+    }
+
+    private async Task<int> InboxCountAsync(Guid tenant, Guid messageId, string consumer)
+    {
+        await using var conn = await Db.OpenAsync(platform.Sql.AdminConnectionString, tenant);
+        return (int)(await Db.ScalarAsync(conn,
+            "SELECT COUNT(*) FROM platform.InboxMessage WHERE MessageId = @m AND Consumer = @c", ("@m", messageId), ("@c", consumer)))!;
+    }
+
+    private async Task<(Guid Tenant, int Customers)> TenantWithCustomersAsync(int customers)
+    {
+        var (t, _) = await TestData.SeedTenantAsync(platform.Sql, "Consumer " + Unique());
+        await using var db = TenantScope.Create(platform.Sql, t);
+        for (var i = 0; i < customers; i++)
+            db.Add(new Customer { TenantId = t, Type = CustomerType.Individual, FirstName = "C" + i, LastName = "Test" });
+        await db.SaveChangesAsync();
+        return (t, customers);
+    }
+
+    private async Task<long> CountAsync(Running r, string queue)
+    {
+        await using var ch = await (await r.Connection.GetAsync(Ct)).CreateChannelAsync(cancellationToken: Ct);
+        return (await ch.QueueDeclarePassiveAsync(queue, Ct)).MessageCount;
+    }
+
+    [Fact]
+    public async Task Handler_sees_only_the_message_tenants_rows()
+    {
+        var entity = "e" + Unique();
+        var (ta, na) = await TenantWithCustomersAsync(2);
+        var (tb, nb) = await TenantWithCustomersAsync(5);
+        var seen = new ConcurrentDictionary<Guid, int>();
+        var handler = new TestHandler("h" + Unique(), entity, async (e, db, ct) =>
+            seen[e.TenantId] = await db.Set<Customer>().CountAsync(ct));
+        await using var r = await StartAsync(handler, prefetch: 1);
+
+        var ea = Event(ta, entity);
+        var eb = Event(tb, entity);
+        await r.Publisher.PublishAsync(ea, Ct);
+        await r.Publisher.PublishAsync(eb, Ct);
+
+        Assert.True(await PollAsync(() => Task.FromResult(seen.Count == 2)));
+        Assert.Equal(na, seen[ta]);
+        Assert.Equal(nb, seen[tb]);
+    }
+
+    [Fact]
+    public async Task Duplicate_message_id_is_handled_once()
+    {
+        var entity = "e" + Unique();
+        var (t, _) = await TestData.SeedTenantAsync(platform.Sql, "Dup " + Unique());
+        var calls = 0;
+        var handler = new TestHandler("h" + Unique(), entity, (_, _, _) => { Interlocked.Increment(ref calls); return Task.CompletedTask; });
+        await using var r = await StartAsync(handler);
+
+        var first = Event(t, entity);
+        await r.Publisher.PublishAsync(first, Ct);
+        await r.Publisher.PublishAsync(first, Ct);
+        var marker = Event(t, entity);
+        await r.Publisher.PublishAsync(marker, Ct);
+
+        Assert.True(await PollAsync(async () => await InboxCountAsync(t, marker.MessageId, handler.Name) == 1));
+        await Task.Delay(300);
+        Assert.Equal(2, calls); // first once + marker once
+        Assert.Equal(1, await InboxCountAsync(t, first.MessageId, handler.Name));
+        Assert.True(await PollAsync(async () => await CountAsync(r, "dp." + handler.Name) == 0));
+    }
+
+    [Fact]
+    public async Task Failing_handler_retries_then_succeeds()
+    {
+        var entity = "e" + Unique();
+        var (t, _) = await TestData.SeedTenantAsync(platform.Sql, "Retry " + Unique());
+        var calls = 0;
+        var effects = 0;
+        var handler = new TestHandler("h" + Unique(), entity, (_, _, _) =>
+        {
+            if (Interlocked.Increment(ref calls) <= 2) throw new InvalidOperationException("boom");
+            Interlocked.Increment(ref effects);
+            return Task.CompletedTask;
+        });
+        await using var r = await StartAsync(handler);
+
+        var e = Event(t, entity);
+        await r.Publisher.PublishAsync(e, Ct);
+
+        Assert.True(await PollAsync(async () => await InboxCountAsync(t, e.MessageId, handler.Name) == 1));
+        Assert.Equal(3, calls);
+        Assert.Equal(1, effects);
+        Assert.Equal(0, await CountAsync(r, $"dp.{handler.Name}.parking"));
+    }
+
+    [Fact]
+    public async Task Always_failing_handler_ends_in_parking_queue_after_three_retries()
+    {
+        var entity = "e" + Unique();
+        var (t, _) = await TestData.SeedTenantAsync(platform.Sql, "Park " + Unique());
+        var calls = 0;
+        var handler = new TestHandler("h" + Unique(), entity, (_, _, _) =>
+        {
+            Interlocked.Increment(ref calls);
+            throw new InvalidOperationException("always");
+        });
+        await using var r = await StartAsync(handler);
+
+        var e = Event(t, entity);
+        await r.Publisher.PublishAsync(e, Ct);
+
+        var parking = $"dp.{handler.Name}.parking";
+        Assert.True(await PollAsync(async () => await CountAsync(r, parking) == 1));
+        Assert.Equal(4, calls); // original + 3 retries
+        Assert.Equal(0, await InboxCountAsync(t, e.MessageId, handler.Name));
+        Assert.Contains(r.Logger.Entries, m => m.Contains("MessageParked") && m.Contains(e.MessageId.ToString()));
+
+        await using var ch = await (await r.Connection.GetAsync(Ct)).CreateChannelAsync(cancellationToken: Ct);
+        var parked = await ch.BasicGetAsync(parking, autoAck: true, Ct);
+        Assert.NotNull(parked);
+        Assert.Equal(e.MessageId.ToString(), parked.BasicProperties.MessageId); // properties preserved
+        Assert.Equal(e.MessageId, JsonSerializer.Deserialize<IntegrationEvent>(parked.Body.Span, IntegrationEvent.JsonOptions)!.MessageId);
+    }
+
+    [Fact]
+    public async Task Handler_failure_rolls_back_its_db_writes()
+    {
+        var entity = "e" + Unique();
+        var (t, _) = await TestData.SeedTenantAsync(platform.Sql, "Rollback " + Unique());
+        var marker = "Rb" + Unique();
+        var calls = 0;
+        var handler = new TestHandler("h" + Unique(), entity, async (_, db, ct) =>
+        {
+            db.Add(new Customer { TenantId = t, Type = CustomerType.Individual, FirstName = marker, LastName = "X" });
+            await db.SaveChangesAsync(ct);
+            if (Interlocked.Increment(ref calls) <= 4) throw new InvalidOperationException("after write");
+        });
+        await using var r = await StartAsync(handler);
+
+        var e = Event(t, entity);
+        await r.Publisher.PublishAsync(e, Ct);
+
+        Assert.True(await PollAsync(async () => await CountAsync(r, $"dp.{handler.Name}.parking") == 1));
+        await using var db2 = TenantScope.Create(platform.Sql, t);
+        Assert.Equal(0, await db2.Set<Customer>().CountAsync(c => c.FirstName == marker));
+        Assert.Equal(0, await InboxCountAsync(t, e.MessageId, handler.Name));
+    }
+
+    [Fact]
+    public async Task Message_without_tenant_header_is_parked()
+    {
+        var entity = "e" + Unique();
+        var (t, _) = await TestData.SeedTenantAsync(platform.Sql, "NoHeader " + Unique());
+        var calls = 0;
+        var handler = new TestHandler("h" + Unique(), entity, (_, _, _) => { Interlocked.Increment(ref calls); return Task.CompletedTask; });
+        await using var r = await StartAsync(handler);
+
+        var e = Event(t, entity);
+        await using (var ch = await (await r.Connection.GetAsync(Ct)).CreateChannelAsync(cancellationToken: Ct))
+        {
+            await ch.BasicPublishAsync("crm", e.RoutingKey, mandatory: true,
+                new BasicProperties { MessageId = e.MessageId.ToString(), Persistent = true },
+                JsonSerializer.SerializeToUtf8Bytes(e, IntegrationEvent.JsonOptions), Ct);
+        }
+
+        Assert.True(await PollAsync(async () => await CountAsync(r, $"dp.{handler.Name}.parking") == 1));
+        Assert.Equal(0, calls);
+    }
+}
