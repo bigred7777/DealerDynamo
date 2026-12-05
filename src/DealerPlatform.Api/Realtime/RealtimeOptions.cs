@@ -1,0 +1,19 @@
+namespace DealerPlatform.Api.Realtime;
+
+/// <summary>Settings of the notifications hub (section <c>Realtime</c>; non-secret).</summary>
+public sealed class RealtimeOptions
+{
+    public const string SectionName = "Realtime";
+
+    /// <summary>
+    /// Origins (<c>scheme://host[:port]</c>) allowed to open the hub. Empty (the default) means same origin only: the request's own
+    /// scheme and host, which behind a proxy needs forwarded headers configured (<c>Hosting:KnownProxies</c>) or an explicit list here.
+    /// </summary>
+    public string[] AllowedOrigins { get; set; } = [];
+
+    /// <summary>
+    /// How often a live connection re-checks that its user and tenant are still active (through the 60 s status caches); a connection
+    /// whose user was disabled or whose tenant was suspended is closed at the next check.
+    /// </summary>
+    public TimeSpan RevalidationInterval { get; set; } = TimeSpan.FromSeconds(60);
+}

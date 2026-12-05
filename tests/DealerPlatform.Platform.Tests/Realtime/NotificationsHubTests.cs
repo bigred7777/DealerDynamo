@@ -1,0 +1,174 @@
+using System.Net;
+using System.Net.WebSockets;
+using DealerPlatform.Api.Realtime;
+using DealerPlatform.Platform.Tests.Api;
+using DealerPlatform.Testing;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.Mvc.Testing.Handlers;
+using Microsoft.AspNetCore.SignalR.Client;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace DealerPlatform.Platform.Tests.Realtime;
+
+/// <summary>Who may open the notifications hub (Task 15, with the Task 12/14 review requirements): origin, session, tenant user.</summary>
+[Collection("platform")]
+public sealed class NotificationsHubTests(PlatformFixture platform) : IAsyncLifetime
+{
+    private readonly ApiFactory _api = new(platform);
+
+    private SqlServerFixture Sql => platform.Sql;
+
+    public Task InitializeAsync() => Task.CompletedTask;
+
+    public async Task DisposeAsync() => await _api.DisposeAsync();
+
+    private async Task<Guid> TenantAsync() => (await TestData.SeedTenantAsync(Sql, "Hub " + Guid.NewGuid().ToString("N")[..10])).TenantId;
+
+    /// <summary>The handshake is refused with <paramref name="status"/> (the TestServer client reports it in the message).</summary>
+    private static async Task RefusedAsync(Func<Task<WebSocket>> handshake, HttpStatusCode status)
+    {
+        var e = await Assert.ThrowsAnyAsync<Exception>(handshake);
+        Assert.Contains(((int)status).ToString(System.Globalization.CultureInfo.InvariantCulture), e.Message, StringComparison.Ordinal);
+    }
+
+    private static async Task OpenAsync(Func<Task<WebSocket>> handshake)
+    {
+        using var socket = await handshake();
+        Assert.Equal(WebSocketState.Open, socket.State);
+    }
+
+    private async Task<int> ImpersonateRowsAsync(Guid tenantId)
+    {
+        await using var admin = await Db.OpenAsync(Sql.AdminConnectionString, tenantId);
+        return (int)(await Db.ScalarAsync(admin, "SELECT COUNT(*) FROM platform.AuditLog WHERE TenantId = @t AND Action = N'Impersonate'", ("@t", tenantId)))!;
+    }
+
+    [Fact]
+    public async Task Hub_rejects_foreign_origin()
+    {
+        var user = await RealtimeClients.SignInAsync(_api, Sql, await TenantAsync());
+
+        await RefusedAsync(() => RealtimeClients.HandshakeAsync(_api, user.Cookies, "https://evil.example"), HttpStatusCode.Forbidden);
+        await RefusedAsync(() => RealtimeClients.HandshakeAsync(_api, user.Cookies, "null"), HttpStatusCode.Forbidden);
+        await RefusedAsync(() => RealtimeClients.HandshakeAsync(_api, user.Cookies, origin: null), HttpStatusCode.Forbidden);
+        // The negotiate endpoint too, before antiforgery or anything else runs.
+        using var negotiate = new HttpRequestMessage(HttpMethod.Post, RealtimeSetup.NotificationsPath + "/negotiate?negotiateVersion=1");
+        negotiate.Headers.Add("Origin", "https://evil.example");
+        var response = await user.User.Client.SendAsync(negotiate);
+        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
+        Assert.Equal("application/problem+json", response.Content.Headers.ContentType?.MediaType);
+
+        // Same origin: accepted.
+        await OpenAsync(() => RealtimeClients.HandshakeAsync(_api, user.Cookies));
+    }
+
+    [Fact]
+    public async Task Hub_accepts_only_configured_origins_when_configured()
+    {
+        await using var api = new ApiFactory(platform);
+        var factory = api.WithWebHostBuilder(b => b.UseSetting("Realtime:AllowedOrigins:0", "https://app.example.test"));
+        _ = factory.Server; // the host with the setting
+        var cookies = new CookieContainer();
+        var user = await TestSignIn.CreateAsync(Sql, () => factory.CreateDefaultClient(new Uri("https://localhost"), new CookieContainerHandler(cookies)),
+            await TenantAsync(), api.Time);
+
+        async Task<WebSocket> Handshake(string origin)
+        {
+            var client = factory.Server.CreateWebSocketClient();
+            client.ConfigureRequest = r =>
+            {
+                r.Headers.Cookie = cookies.GetCookieHeader(new Uri("https://localhost"));
+                r.Headers.Origin = origin;
+            };
+            return await client.ConnectAsync(new Uri($"wss://localhost{RealtimeSetup.NotificationsPath}"), default);
+        }
+
+        await OpenAsync(() => Handshake("https://app.example.test"));
+        await RefusedAsync(() => Handshake(RealtimeClients.SameOrigin), HttpStatusCode.Forbidden);
+        Assert.NotNull(user);
+    }
+
+    [Fact]
+    public async Task Unauthenticated_cannot_connect_to_hub()
+    {
+        await RefusedAsync(() => RealtimeClients.HandshakeAsync(_api, cookies: null), HttpStatusCode.Unauthorized);
+        await RefusedAsync(() => RealtimeClients.HandshakeAsync(_api, new CookieContainer()), HttpStatusCode.Unauthorized);
+    }
+
+    [Fact]
+    public async Task Mfa_pending_session_cannot_connect_to_hub()
+    {
+        // Invite accepted and password signed in, authenticator not enrolled yet: the restricted state.
+        var t = await TenantAsync();
+        var cookies = new CookieContainer();
+        var client = RealtimeClients.NewClient(_api, cookies);
+        var (userId, email) = await TestSignIn.CreateInvitedUserAsync(Sql, t);
+        await TestSignIn.AcceptInviteAsync(client, await TestSignIn.InviteAsync(Sql, t, userId));
+        Assert.True((await TestSignIn.LoginAsync(client, email, TestSignIn.Password)).MfaEnrollmentRequired);
+
+        await RefusedAsync(() => RealtimeClients.HandshakeAsync(_api, cookies), HttpStatusCode.Forbidden);
+    }
+
+    [Fact]
+    public async Task Operator_cannot_connect_to_hub()
+    {
+        var t = await TenantAsync();
+        var cookies = new CookieContainer();
+        await OperatorSignIn.CreateAsync(_api.Services, () => RealtimeClients.NewClient(_api, cookies), _api.Time);
+
+        await RefusedAsync(() => RealtimeClients.HandshakeAsync(_api, cookies), HttpStatusCode.Forbidden);
+        // Impersonating: refused as well, and without impersonating (no Impersonate audit row).
+        await RefusedAsync(() => RealtimeClients.HandshakeAsync(_api, cookies,
+            headers: new Dictionary<string, string> { ["X-Impersonate-Tenant"] = t.ToString() }), HttpStatusCode.Forbidden);
+        Assert.Equal(0, await ImpersonateRowsAsync(t));
+    }
+
+    [Fact]
+    public async Task Suspended_tenant_user_is_refused_and_live_connection_is_closed()
+    {
+        await using var api = new ApiFactory(platform);
+        var factory = api.WithWebHostBuilder(b => b.UseSetting("Realtime:RevalidationInterval", "00:00:01"));
+        var t = await TenantAsync();
+        var cookies = new CookieContainer();
+        await TestSignIn.CreateAsync(Sql, () => factory.CreateDefaultClient(new Uri("https://localhost"), new CookieContainerHandler(cookies)), t, api.Time);
+
+        var connection = new Microsoft.AspNetCore.SignalR.Client.HubConnectionBuilder()
+            .WithUrl($"https://localhost{RealtimeSetup.NotificationsPath}", Microsoft.AspNetCore.Http.Connections.HttpTransportType.WebSockets, o =>
+            {
+                o.SkipNegotiation = true;
+                o.WebSocketFactory = async (_, ct) =>
+                {
+                    var client = factory.Server.CreateWebSocketClient();
+                    client.ConfigureRequest = r =>
+                    {
+                        r.Headers.Cookie = cookies.GetCookieHeader(new Uri("https://localhost"));
+                        r.Headers.Origin = RealtimeClients.SameOrigin;
+                    };
+                    return await client.ConnectAsync(new Uri($"wss://localhost{RealtimeSetup.NotificationsPath}"), ct);
+                };
+            }).Build();
+        await using var listener = new Listener(connection);
+        await connection.StartAsync();
+
+        await using (var admin = await Db.OpenAsync(Sql.AdminConnectionString, t))
+            Assert.Equal(1, await Db.ExecAsync(admin, "UPDATE platform.Tenant SET Status = N'Suspended' WHERE Id = @t", ("@t", t)));
+        await factory.Services.GetRequiredService<DealerPlatform.Caching.ITenantSettingsCache>().InvalidateAsync(t, default);
+
+        // The live connection is closed at the next re-validation, well within 10 s.
+        Assert.Same(listener.Closed, await Task.WhenAny(listener.Closed, Task.Delay(TimeSpan.FromSeconds(10))));
+        Assert.Contains(api.Logs.Entries, e => e.Message.Contains("Hub connection closed", StringComparison.Ordinal));
+        // And a new connection is refused.
+        var refused = await Assert.ThrowsAnyAsync<Exception>(async () =>
+        {
+            var client = factory.Server.CreateWebSocketClient();
+            client.ConfigureRequest = r =>
+            {
+                r.Headers.Cookie = cookies.GetCookieHeader(new Uri("https://localhost"));
+                r.Headers.Origin = RealtimeClients.SameOrigin;
+            };
+            using var _ = await client.ConnectAsync(new Uri($"wss://localhost{RealtimeSetup.NotificationsPath}"), default);
+        });
+        Assert.Contains("403", refused.Message, StringComparison.Ordinal);
+    }
+}

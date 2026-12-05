@@ -10,6 +10,9 @@
     <ProjectReference Include="../DealerPlatform.Messaging/DealerPlatform.Messaging.csproj" />
   </ItemGroup>
   <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.SignalR.StackExchangeRedis" Version="10.0.15" />
+  </ItemGroup>
+  <ItemGroup>
     <InternalsVisibleTo Include="DealerPlatform.Platform.Tests" />
   </ItemGroup>
 </Project>

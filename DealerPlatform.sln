@@ -27,6 +27,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "DealerPlatform.Identity", "
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "DealerPlatform.Api", "src\DealerPlatform.Api\DealerPlatform.Api.csproj", "{3F230035-B83B-41BB-99B7-320F7E4598E9}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "DealerPlatform.Workers", "src\DealerPlatform.Workers\DealerPlatform.Workers.csproj", "{060F2C06-5C15-4315-A6E4-6135EEB694B4}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -157,6 +159,18 @@ Global
 		{3F230035-B83B-41BB-99B7-320F7E4598E9}.Release|x64.Build.0 = Release|Any CPU
 		{3F230035-B83B-41BB-99B7-320F7E4598E9}.Release|x86.ActiveCfg = Release|Any CPU
 		{3F230035-B83B-41BB-99B7-320F7E4598E9}.Release|x86.Build.0 = Release|Any CPU
+		{060F2C06-5C15-4315-A6E4-6135EEB694B4}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{060F2C06-5C15-4315-A6E4-6135EEB694B4}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{060F2C06-5C15-4315-A6E4-6135EEB694B4}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{060F2C06-5C15-4315-A6E4-6135EEB694B4}.Debug|x64.Build.0 = Debug|Any CPU
+		{060F2C06-5C15-4315-A6E4-6135EEB694B4}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{060F2C06-5C15-4315-A6E4-6135EEB694B4}.Debug|x86.Build.0 = Debug|Any CPU
+		{060F2C06-5C15-4315-A6E4-6135EEB694B4}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{060F2C06-5C15-4315-A6E4-6135EEB694B4}.Release|Any CPU.Build.0 = Release|Any CPU
+		{060F2C06-5C15-4315-A6E4-6135EEB694B4}.Release|x64.ActiveCfg = Release|Any CPU
+		{060F2C06-5C15-4315-A6E4-6135EEB694B4}.Release|x64.Build.0 = Release|Any CPU
+		{060F2C06-5C15-4315-A6E4-6135EEB694B4}.Release|x86.ActiveCfg = Release|Any CPU
+		{060F2C06-5C15-4315-A6E4-6135EEB694B4}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
@@ -172,5 +186,6 @@ Global
 		{BDFB80B4-B52D-4C08-B5BC-87BC24481114} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
 		{757A3250-3CE9-455C-B252-0F5683067D08} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
 		{3F230035-B83B-41BB-99B7-320F7E4598E9} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
+		{060F2C06-5C15-4315-A6E4-6135EEB694B4} = {827E0CD3-B72D-47B6-A68D-7590B98EB39B}
 	EndGlobalSection
 EndGlobal

@@ -2,7 +2,7 @@ using Testcontainers.RabbitMq;
 
 namespace DealerPlatform.Testing;
 
-/// <summary>One RabbitMQ container per test run.</summary>
+/// <summary>One RabbitMQ container per test run. Its log is kept in <see cref="BrokerLogPath"/> after the run.</summary>
 public sealed class RabbitMqFixture : IAsyncLifetime
 {
     private const ushort ManagementPort = 15672;
@@ -20,5 +20,20 @@ public sealed class RabbitMqFixture : IAsyncLifetime
 
     public async Task InitializeAsync() => await _container.StartAsync();
 
-    public async Task DisposeAsync() => await _container.DisposeAsync();
+    /// <summary>Where the broker's log of the run is written when the fixture is disposed (diagnoses 541 INTERNAL_ERROR closes).</summary>
+    public static string BrokerLogPath => Path.Combine(AppContext.BaseDirectory, "rabbitmq-broker.log");
+
+    public async Task DisposeAsync()
+    {
+        try
+        {
+            var (stdout, stderr) = await _container.GetLogsAsync();
+            await File.WriteAllTextAsync(BrokerLogPath, stdout + Environment.NewLine + stderr);
+        }
+        catch (Exception)
+        {
+            // Diagnostics only: never fail the run over them.
+        }
+        await _container.DisposeAsync();
+    }
 }

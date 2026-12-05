@@ -1,0 +1,79 @@
+using System.Text.Json;
+using DealerPlatform.Api.Realtime;
+using DealerPlatform.Data;
+using DealerPlatform.Data.Platform;
+using DealerPlatform.Messaging;
+using DealerPlatform.Messaging.Consumers;
+using Microsoft.AspNetCore.SignalR;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
+using StackExchange.Redis;
+
+namespace DealerPlatform.Workers.Handlers;
+
+/// <summary>
+/// Pushes CRM and sales events to the browsers of the event's tenant: <c>notify(type, payload)</c> to group <c>t:{TenantId}</c>, and
+/// to <c>u:{assignedUserId}</c> when the payload carries <c>assignedUserId</c> and that user belongs to the event's tenant (checked
+/// as the tenant, under RLS: an id from another tenant is never notified). Writes no rows (the host's inbox row only).
+/// <para>
+/// The payload sent is the event payload's identifiers only (top-level <c>id</c>/<c>…Id</c> properties): every user of the tenant
+/// is in <c>t:</c> whatever their permissions, so names, addresses and amounts stay behind the permission-checked API, which the
+/// client calls with these ids. Delivery is best effort: with Redis unreachable the notification is dropped with a warning (a
+/// retried notification would arrive stale; clients refresh on reconnect), never retried or parked.
+/// </para>
+/// </summary>
+public sealed partial class RealtimeNotificationHandler(IHubContext<NotificationsHub> hub, ILogger<RealtimeNotificationHandler> logger)
+    : IIntegrationEventHandler
+{
+    public string Name => "realtime";
+
+    public IReadOnlyList<string> Bindings { get; } = ["crm:crm.lead.*", "crm:crm.opportunity.*", "sales:sales.deal.*"];
+
+    public async Task HandleAsync(IntegrationEvent e, PlatformDbContext db, CancellationToken ct)
+    {
+        var payload = Identifiers(e.Payload);
+
+        // Before any send: a failing lookup retries the message without having notified anyone yet.
+        Guid? assignee = null;
+        if (AssignedUserId(e.Payload) is { } candidate
+            && await db.Set<User>().AsNoTracking().AnyAsync(u => u.TenantId == e.TenantId && u.Id == candidate, ct))
+            assignee = candidate;
+
+        try
+        {
+            await hub.Clients.Group(NotificationsHub.TenantGroup(e.TenantId)).SendAsync(NotificationsHub.NotifyMethod, e.Type, payload, ct);
+            if (assignee is { } userId)
+                await hub.Clients.Group(NotificationsHub.UserGroup(userId)).SendAsync(NotificationsHub.NotifyMethod, e.Type, payload, ct);
+        }
+        catch (Exception ex) when (ex is RedisException or TimeoutException)
+        {
+            LogDropped(logger, ex.GetType().Name, e.Type);
+        }
+    }
+
+    /// <summary>The payload's top-level identifier properties (<c>id</c> or ending in <c>Id</c>) with scalar values.</summary>
+    internal static Dictionary<string, JsonElement> Identifiers(JsonElement payload)
+    {
+        var ids = new Dictionary<string, JsonElement>(StringComparer.Ordinal);
+        if (payload.ValueKind != JsonValueKind.Object)
+            return ids;
+        foreach (var p in payload.EnumerateObject())
+        {
+            var isId = p.Name == "id" || (p.Name.Length > 2 && p.Name.EndsWith("Id", StringComparison.Ordinal));
+            if (isId && p.Value.ValueKind is JsonValueKind.String or JsonValueKind.Number or JsonValueKind.Null)
+                ids[p.Name] = p.Value.Clone();
+        }
+        return ids;
+    }
+
+    private static Guid? AssignedUserId(JsonElement payload) =>
+        payload.ValueKind == JsonValueKind.Object
+        && payload.TryGetProperty("assignedUserId", out var value)
+        && value.ValueKind == JsonValueKind.String
+        && value.TryGetGuid(out var id)
+            ? id
+            : null;
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Real-time notification {EventType} dropped: the backplane is unavailable ({ErrorType})")]
+    private static partial void LogDropped(ILogger logger, string errorType, string eventType);
+}

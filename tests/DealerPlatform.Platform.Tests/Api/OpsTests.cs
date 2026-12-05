@@ -38,31 +38,8 @@ public sealed class OpsTests(PlatformFixture platform) : IAsyncLifetime
     private async Task<(Guid TenantId, Guid RooftopId)> TenantAsync() =>
         await TestData.SeedTenantAsync(Sql, "Ops " + Guid.NewGuid().ToString("N")[..10]);
 
-    private sealed record Operator(HttpClient Client, Guid AccountId);
-
-    /// <summary>A platform operator account (as the migrator CLI creates them) with an enrolled authenticator and a full session.</summary>
-    private static async Task<Operator> OperatorAsync(IServiceProvider services, Func<HttpClient> newClient, TimeProvider time)
-    {
-        var email = TestSignIn.NewEmail();
-        Guid accountId;
-        await using (var scope = services.CreateAsyncScope())
-        {
-            var account = new IdentityAccount
-            {
-                UserName = email, Email = email, EmailConfirmed = true, IsPlatformOperator = true, CreatedAt = DateTime.UtcNow,
-            };
-            var created = await scope.ServiceProvider.GetRequiredService<UserManager<IdentityAccount>>().CreateAsync(account, TestSignIn.Password);
-            Assert.True(created.Succeeded);
-            accountId = account.Id;
-        }
-
-        var client = newClient();
-        Assert.True((await TestSignIn.LoginAsync(client, email, TestSignIn.Password)).MfaEnrollmentRequired);
-        var key = await TestSignIn.GetAuthenticatorKeyAsync(client);
-        await TestSignIn.VerifyAuthenticatorAsync(client, Totp.Code(key, time.GetUtcNow()));
-        await TestSignIn.RefreshAntiforgeryAsync(client);
-        return new Operator(client, accountId);
-    }
+    private static Task<Operator> OperatorAsync(IServiceProvider services, Func<HttpClient> newClient, TimeProvider time) =>
+        OperatorSignIn.CreateAsync(services, newClient, time);
 
     private Task<Operator> OperatorAsync() => OperatorAsync(_api.Services, _api.NewClient, _api.Time);
 

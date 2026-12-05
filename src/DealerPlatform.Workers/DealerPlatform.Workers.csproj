@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk.Worker">
+  <PropertyGroup>
+    <!-- Same configuration keys as the API, and the same user-secrets store in Development. -->
+    <UserSecretsId>dealerplatform-api</UserSecretsId>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- The hub type (IHubContext<NotificationsHub>) and the shared SignalR/backplane setup. -->
+    <ProjectReference Include="../DealerPlatform.Api/DealerPlatform.Api.csproj" />
+    <ProjectReference Include="../DealerPlatform.Messaging/DealerPlatform.Messaging.csproj" />
+    <ProjectReference Include="../DealerPlatform.Caching/DealerPlatform.Caching.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="DealerPlatform.Platform.Tests" />
+  </ItemGroup>
+  <!--
+    The API is referenced for its hub type and SignalR setup only: its appsettings*.json must not reach the Workers' publish
+    folder (they would collide with the Workers' own, NETSDK1152). Build output already prefers this project's own files.
+  -->
+  <Target Name="DropReferencedApiAppSettings" AfterTargets="ComputeFilesToPublish" BeforeTargets="_HandleFileConflictsForPublish">
+    <ItemGroup>
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)"
+                             Condition="$([System.String]::Copy('%(ResolvedFileToPublish.FullPath)').Contains('DealerPlatform.Api')) And $([System.String]::Copy('%(Filename)').StartsWith('appsettings'))" />
+    </ItemGroup>
+  </Target>
+</Project>

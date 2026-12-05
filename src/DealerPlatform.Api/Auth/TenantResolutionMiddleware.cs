@@ -36,7 +36,7 @@ public static class TenantResolutionExtensions
 /// <para>
 /// Operators (default deny): an operator gets no tenant data implicitly. Without impersonation an operator reaches only the console
 /// (<c>/ops</c>), their own account endpoints (<c>/api/account</c>: sign-out, authenticator enrollment) and anonymous endpoints;
-/// anything else is 403 <c>tenant-access-denied</c>. With <c>X-Impersonate-Tenant: {tenantId}</c> on any other path the request runs
+/// anything else is 403 <c>tenant-access-denied</c>. The notifications hub (<c>/hubs/*</c>) refuses operators outright. With <c>X-Impersonate-Tenant: {tenantId}</c> on any other path the request runs
 /// as that tenant (see <see cref="ImpersonateAsync"/>). The header from anyone who is not an operator is 403 <c>forbidden</c>.
 /// </para>
 /// </summary>
@@ -113,13 +113,25 @@ public sealed partial class TenantResolutionMiddleware(RequestDelegate next, ILo
             await next(context);
     }
 
-    /// <summary>The operator's own surface: the console and their account endpoints. Everything else needs impersonation.</summary>
+    /// <summary>
+    /// The operator's own surface: the console and their account endpoints. Everything else needs impersonation, except
+    /// <c>/hubs/*</c>, which operators never reach (see <see cref="OperatorAsync"/>).
+    /// </summary>
     private static bool IsOperatorPath(PathString path) =>
         path.StartsWithSegments("/ops", StringComparison.OrdinalIgnoreCase) || path.StartsWithSegments("/api/account", StringComparison.OrdinalIgnoreCase);
 
     private async Task OperatorAsync(
         HttpContext context, RequestTenantContext request, ITenantSettingsCache tenants, ImpersonationAudit audit, Microsoft.Extensions.Primitives.StringValues impersonate)
     {
+        // The notifications hub is for tenant users only: operators are refused there outright, impersonating or not (no
+        // impersonation, so no Impersonate audit row; a browser cannot send the header on a WebSocket anyway).
+        if (Realtime.RealtimeSetup.IsHubPath(context.Request.Path))
+        {
+            LogDenied(logger, "operator on the notifications hub", null);
+            await Denied().ExecuteAsync(context);
+            return;
+        }
+
         // A restricted (MFA pending) session gets no tenant; authorization and the MFA gate refuse it what it may not reach.
         // On the operator's own surface the header is ignored (no tenant is set there).
         if (context.User.IsMfaPending() || IsOperatorPath(context.Request.Path))
