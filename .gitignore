@@ -1,0 +1,6 @@
+.worktrees/
+.superpowers/
+bin/
+obj/
+*.user
+TestResults/
