@@ -35,6 +35,8 @@ Code: `src/DealerPlatform.Security/Encryption/` (`AzureKeyVaultKeyEncryptionKeyP
 | `Security:Kek:AzureKeyVault:KeyId` | `Security__Kek__AzureKeyVault__KeyId` | Key URI `https://<vault>.vault.azure.net/keys/<name>`. Unversioned means "use the current version". Add `/<version>` only to pin one version. |
 | `Security:Kek:AzureKeyVault:ManagedIdentityClientId` | `Security__Kek__AzureKeyVault__ManagedIdentityClientId` | Optional client id (GUID) of a user-assigned managed identity. Leave it out to use the system-assigned identity. |
 | `Security:Kek:AzureKeyVault:RefreshInterval` | `Security__Kek__AzureKeyVault__RefreshInterval` | Optional. How often the current version is re-resolved, from `00:01:00` to `1.00:00:00`. Default `01:00:00`. |
+| `Security:Kek:AzureKeyVault:NetworkTimeout` | `Security__Kek__AzureKeyVault__NetworkTimeout` | Optional. Per-attempt timeout of a Key Vault or token request, from `00:00:01` to `00:00:30`. Default `00:00:03`. |
+| `Security:Kek:AzureKeyVault:MaxRetries` | `Security__Kek__AzureKeyVault__MaxRetries` | Optional. Retries after the first attempt, `0` to `5`. Default `2`. |
 | `Encryption:LocalKek` | `Encryption__LocalKek` | Local provider only: a base64 32-byte key (user secrets / environment, never committed). |
 | `Security:AllowLocalKek` | `Security__AllowLocalKek` | Local provider only: `true` permits it outside Development/Test. |
 
@@ -56,9 +58,15 @@ value. The local provider also enforces its own allow-list (defence in depth).
 
 ### Authentication
 
-The provider uses `DefaultAzureCredential` with the interactive browser credential excluded, so a server never waits on a
-sign-in prompt. `ManagedIdentityClientId` is applied when set. In Azure this means the app's managed identity; on a developer
-machine, `az login` (or another developer credential) works for the live test. No client secret is read from configuration.
+The provider uses `DefaultAzureCredential`:
+- The interactive browser credential is always excluded, so a server never waits on a sign-in prompt.
+- Outside Development, the developer credentials are excluded too: Azure CLI, Azure PowerShell, Azure Developer CLI, Visual
+  Studio and VS Code (ruling R23). Otherwise a managed-identity failure would fall through to credentials that spawn processes
+  on a request thread. What remains is environment, workload identity and managed identity.
+- `ManagedIdentityClientId` is applied when set. In Azure this means the app's managed identity.
+- In Development, `az login` (or another developer credential) works. The live test opts in to developer credentials explicitly.
+- Token requests use the same timeout and retry budget as Key Vault calls.
+- No client secret is read from configuration.
 
 ### Local development
 
@@ -140,15 +148,32 @@ Data Protection never deletes stored keys because of a failure.
 
 - If it cannot build a key ring, nothing is cached. The request fails with an exception whose inner exception is
   `KeyEncryptionUnavailableException`. The next request retries, and the process recovers by itself when Key Vault is back.
-- During a partial outage, unwraps fail while wraps would succeed. This can happen when the Azure SDK wraps locally with a
-  cached public key. Left alone, Data Protection would find no readable key, write a new one and cache that degraded ring for
-  up to a day. To prevent this, the provider holds new wraps back for 30 seconds after an unwrap fails as unavailable. The hold
-  clears as soon as Key Vault answers an unwrap. With the hold, the ring load fails and is retried instead.
+- During a partial outage, some unwraps fail while wraps would succeed. This can happen with throttled unwraps, or when the
+  Azure SDK wraps locally with a cached public key. Left alone, Data Protection would find its newest key unreadable, fall back
+  to an older key in the same ring load, write a new key and cache that degraded ring for up to a day. To prevent this, for
+  30 seconds after **any** unwrap fails as unavailable, the provider refuses wraps in the `dataprotection` scope. The hold is
+  never cleared early, not even by a successful unwrap (such as the fallback key's), and expires on its own. With the hold, the
+  ring load fails and is retried instead.
+- Tenant data keys are not held. `DataKeyStore` creates a key only when a tenant has no active key, never because an unwrap
+  failed.
 - A running process keeps the key ring it already has in memory. If a scheduled ring refresh fails, it keeps using the old
   ring.
 
-Azure SDK retries are short: 3 retries, exponential from 200 ms to 2 s, 10 s network timeout. A caller therefore fails within
-seconds rather than hanging.
+### Latency on request threads
+
+The provider's calls are synchronous, because the interface is, so they block a thread while Key Vault answers.
+- **One Key Vault call** makes at most `1 + MaxRetries` attempts of up to `NetworkTimeout` each, plus backoff (exponential from
+  200 ms, at most 2 s per wait). With the defaults (3 s, 2 retries) that is 3 × 3 s + about 0.6 s, roughly **10 s**.
+- **Token acquisition** comes on top. It uses the same budget per request, so the worst case is about another 10 s when the
+  managed identity endpoint does not answer.
+- **The first wrap in a process** can make up to three Key Vault calls: the version lookup, the SDK's one-time download of the
+  public key, and the wrap. The worst case is therefore about **30 s plus token acquisition**. Later wraps and unwraps make one
+  call each.
+- **Concurrent callers before any version is known** do not queue for an attempt each. One caller tries; the failure is then
+  remembered for 5 seconds, and the others fail at once with `KeyEncryptionUnavailableException`.
+- `DataKeyStore` caches unwrapped keys and Data Protection loads its ring rarely, so only cold paths wait on Key Vault. During a
+  long outage, a burst of cold requests can still hold threads for up to the worst case above. Lower `NetworkTimeout` or
+  `MaxRetries` if that matters more than riding out brief blips.
 
 ## Expected call volume
 

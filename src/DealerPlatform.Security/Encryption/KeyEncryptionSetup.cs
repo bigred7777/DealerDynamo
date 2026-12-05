@@ -21,7 +21,8 @@ public sealed record KeyEncryptionSettings(string Provider, AzureKeyVaultKekOpti
 /// <c>AzureKeyVault</c>.</item>
 /// <item><c>AzureKeyVault</c> needs <c>Security:Kek:AzureKeyVault:KeyId</c> (<c>https://{vault}.vault.azure.net/keys/{name}</c>,
 /// optionally <c>/{version}</c> to pin one); <c>ManagedIdentityClientId</c> (a GUID) and <c>RefreshInterval</c> (1 minute to
-/// 1 day, default 1 hour) are optional.</item>
+/// 1 day, default 1 hour), <c>NetworkTimeout</c> (1 to 30 seconds, default 3) and <c>MaxRetries</c> (0 to 5, default 2) are
+/// optional. Developer credentials are only tried in Development.</item>
 /// </list>
 /// Errors name the setting and its environment variable, never a configured value. No vault name, tenant id or secret belongs in
 /// committed configuration.
@@ -32,18 +33,28 @@ public static class KeyEncryptionSetup
     public const string KeyIdKey = "Security:Kek:AzureKeyVault:KeyId";
     public const string ManagedIdentityClientIdKey = "Security:Kek:AzureKeyVault:ManagedIdentityClientId";
     public const string RefreshIntervalKey = "Security:Kek:AzureKeyVault:RefreshInterval";
+    public const string NetworkTimeoutKey = "Security:Kek:AzureKeyVault:NetworkTimeout";
+    public const string MaxRetriesKey = "Security:Kek:AzureKeyVault:MaxRetries";
     public const string LocalProvider = "Local";
     public const string AzureKeyVaultProvider = "AzureKeyVault";
     public static readonly TimeSpan DefaultRefreshInterval = TimeSpan.FromHours(1);
+    public static readonly TimeSpan DefaultNetworkTimeout = TimeSpan.FromSeconds(3);
+    public const int DefaultMaxRetries = 2;
+    private static readonly TimeSpan MinNetworkTimeout = TimeSpan.FromSeconds(1);
+    private static readonly TimeSpan MaxNetworkTimeout = TimeSpan.FromSeconds(30);
+    private const int MaxMaxRetries = 5;
     private static readonly TimeSpan MinRefreshInterval = TimeSpan.FromMinutes(1);
     private static readonly TimeSpan MaxRefreshInterval = TimeSpan.FromDays(1);
 
     /// <summary>Every setting the KEK providers read (for hosts that build configuration from environment variables, like the migrator).</summary>
     public static IReadOnlyList<string> SettingNames { get; } =
     [
-        ProviderKey, KeyIdKey, ManagedIdentityClientIdKey, RefreshIntervalKey,
+        ProviderKey, KeyIdKey, ManagedIdentityClientIdKey, RefreshIntervalKey, NetworkTimeoutKey, MaxRetriesKey,
         LocalKeyEncryptionKeyProvider.ConfigurationKey, LocalKeyEncryptionKeyProvider.AllowLocalKekKey,
     ];
+
+    /// <summary>Developer credentials (Azure CLI, PowerShell, azd, Visual Studio, VS Code) are tried only in Development (R23).</summary>
+    public static bool AllowDeveloperCredentials(IHostEnvironment environment) => environment.IsDevelopment();
 
     /// <summary>The environment variable for a setting (<c>A:B</c> → <c>A__B</c>).</summary>
     public static string EnvironmentVariable(string setting) => setting.Replace(":", "__", StringComparison.Ordinal);
@@ -95,7 +106,20 @@ public static class KeyEncryptionSetup
             && (!TimeSpan.TryParse(configuredRefresh, CultureInfo.InvariantCulture, out refresh) || refresh < MinRefreshInterval || refresh > MaxRefreshInterval))
             throw new InvalidOperationException($"{Name(RefreshIntervalKey)} must be a time span from 00:01:00 to 1.00:00:00 (default 01:00:00).");
 
-        return new KeyEncryptionSettings(AzureKeyVaultProvider, new AzureKeyVaultKekOptions(keyId, clientId, refresh));
+        var networkTimeout = DefaultNetworkTimeout;
+        var configuredTimeout = configuration[NetworkTimeoutKey];
+        if (!string.IsNullOrWhiteSpace(configuredTimeout)
+            && (!TimeSpan.TryParse(configuredTimeout, CultureInfo.InvariantCulture, out networkTimeout) || networkTimeout < MinNetworkTimeout || networkTimeout > MaxNetworkTimeout))
+            throw new InvalidOperationException($"{Name(NetworkTimeoutKey)} must be a time span from 00:00:01 to 00:00:30 (default 00:00:03).");
+
+        var maxRetries = DefaultMaxRetries;
+        var configuredRetries = configuration[MaxRetriesKey];
+        if (!string.IsNullOrWhiteSpace(configuredRetries)
+            && (!int.TryParse(configuredRetries, NumberStyles.None, CultureInfo.InvariantCulture, out maxRetries) || maxRetries > MaxMaxRetries))
+            throw new InvalidOperationException($"{Name(MaxRetriesKey)} must be a whole number from 0 to {MaxMaxRetries} (default {DefaultMaxRetries}).");
+
+        return new KeyEncryptionSettings(AzureKeyVaultProvider,
+            new AzureKeyVaultKekOptions(keyId, clientId, refresh) { NetworkTimeout = networkTimeout, MaxRetries = maxRetries });
     }
 
     /// <summary>
@@ -113,7 +137,7 @@ public static class KeyEncryptionSetup
         {
             var settings = Read(configuration, sp.GetRequiredService<IHostEnvironment>());
             var kv = settings.AzureKeyVault ?? throw new InvalidOperationException($"{Name(ProviderKey)} does not select '{AzureKeyVaultProvider}'.");
-            return new AzureKeyVaultKeyClient(kv.KeyId.VaultUri, AzureKeyVaultKeyClient.CreateCredential(kv.ManagedIdentityClientId));
+            return new AzureKeyVaultKeyClient(kv, AzureKeyVaultKeyClient.CreateCredential(kv, AllowDeveloperCredentials(sp.GetRequiredService<IHostEnvironment>())));
         });
         services.AddSingleton<IKeyEncryptionKeyProvider>(sp =>
         {
@@ -143,7 +167,7 @@ public static class KeyEncryptionSetup
                 return null;
             }
 
-            var client = keyVaultClient ?? new AzureKeyVaultKeyClient(kv.KeyId.VaultUri, AzureKeyVaultKeyClient.CreateCredential(kv.ManagedIdentityClientId));
+            var client = keyVaultClient ?? new AzureKeyVaultKeyClient(kv, AzureKeyVaultKeyClient.CreateCredential(kv, AllowDeveloperCredentials(environment)));
             var provider = new AzureKeyVaultKeyEncryptionKeyProvider(kv, client);
             var probe = RandomNumberGenerator.GetBytes(32);
             var context = new DataKeyContext("kek-check", Guid.NewGuid().ToString("N"));

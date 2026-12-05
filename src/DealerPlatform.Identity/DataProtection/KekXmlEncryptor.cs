@@ -14,7 +14,7 @@ namespace DealerPlatform.Identity;
 /// </summary>
 public sealed class KekXmlEncryptor(IKeyEncryptionKeyProvider kek) : IXmlEncryptor
 {
-    public const string Scope = "dataprotection";
+    public const string Scope = DataKeyContext.DataProtectionScope;
     internal const string ElementName = "encryptedKey";
     internal const int NonceSize = 12;
     internal const int TagSize = 16;

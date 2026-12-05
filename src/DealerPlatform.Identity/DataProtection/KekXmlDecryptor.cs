@@ -14,7 +14,7 @@ namespace DealerPlatform.Identity;
 /// Failures propagate unchanged: <see cref="CryptographicException"/> (unknown KEK, not authentic) and
 /// <see cref="KeyEncryptionUnavailableException"/> (Key Vault unreachable). Data Protection never deletes a stored key because of
 /// either: it treats the key as unusable for this key-ring load only, and re-reads the repository on the next load. If no ring could
-/// be built, nothing is cached and the next call retries; the KEK provider holds new wraps back briefly after an unavailable
+/// be built, nothing is cached and the next call retries; the KEK provider refuses Data Protection wraps for 30 s after an unavailable
 /// unwrap so that an outage does not lead Data Protection to create and cache a replacement key.
 /// </para>
 /// </summary>

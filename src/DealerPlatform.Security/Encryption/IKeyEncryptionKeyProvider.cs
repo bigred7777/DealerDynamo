@@ -33,6 +33,9 @@ public sealed record WrappedDataKey(string KekId, byte[] WrappedKey);
 /// <summary>What a wrapped key is bound to: a scope (e.g. "tenant:{id:N}", "dataprotection") and its key id.</summary>
 public sealed record DataKeyContext(string Scope, string KeyId)
 {
+    /// <summary>The scope of the data keys that encrypt the ASP.NET Core Data Protection key ring.</summary>
+    public const string DataProtectionScope = "dataprotection";
+
     public static DataKeyContext ForTenant(Guid tenantId, string keyId) => new($"tenant:{tenantId:N}", keyId);
 }
 

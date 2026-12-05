@@ -238,7 +238,7 @@ public sealed class KeyVaultKekTests(PlatformFixture platform)
         Assert.IsType<RequestFailedException>(e.InnerException);
     }
 
-    public static TheoryData<string> TransientFailures => ["429", "500", "503", "network", "socket", "auth", "timeout", "403"];
+    public static TheoryData<string> TransientFailures => ["429", "500", "503", "network", "socket", "auth", "timeout", "403", "retries-exhausted"];
 
     private static Exception Failure(string kind) => kind switch
     {
@@ -252,6 +252,8 @@ public sealed class KeyVaultKekTests(PlatformFixture platform)
         "timeout" => new TaskCanceledException("The operation was canceled.", new TimeoutException()),
         // Missing role assignment or a disabled key version: an operator must fix it; the ciphertext is not at fault.
         "403" => new RequestFailedException(403, "Forbidden", "Forbidden", null),
+        // Azure.Core's retry policy, once every attempt failed.
+        "retries-exhausted" => new AggregateException("Retry failed after 3 tries.", new TaskCanceledException("timeout"), new TaskCanceledException("timeout")),
         _ => throw new ArgumentOutOfRangeException(nameof(kind)),
     };
 
@@ -364,6 +366,12 @@ public sealed class KeyVaultKekTests(PlatformFixture platform)
     [InlineData("Security:Kek:AzureKeyVault:RefreshInterval", "soon")]
     [InlineData("Security:Kek:AzureKeyVault:RefreshInterval", "00:00:05")]
     [InlineData("Security:Kek:AzureKeyVault:RefreshInterval", "2.00:00:00")]
+    [InlineData("Security:Kek:AzureKeyVault:NetworkTimeout", "00:00:00.500")]
+    [InlineData("Security:Kek:AzureKeyVault:NetworkTimeout", "00:01:00")]
+    [InlineData("Security:Kek:AzureKeyVault:NetworkTimeout", "fast")]
+    [InlineData("Security:Kek:AzureKeyVault:MaxRetries", "6")]
+    [InlineData("Security:Kek:AzureKeyVault:MaxRetries", "-1")]
+    [InlineData("Security:Kek:AzureKeyVault:MaxRetries", "two")]
     public void Invalid_optional_key_vault_settings_fail_startup(string key, string value)
     {
         var config = Config(ValidApi, ("Security:Kek:Provider", "AzureKeyVault"), ("Security:Kek:AzureKeyVault:KeyId", KeyUri), (key, value));
@@ -551,39 +559,207 @@ public sealed class KeyVaultKekTests(PlatformFixture platform)
         Assert.Equal(stored, repository.GetAllElements().Select(x => x.ToString()).ToList());
     }
 
+    private static readonly DataKeyContext DpCtx = new(DataKeyContext.DataProtectionScope, Guid.NewGuid().ToString("N"));
+
     [Fact]
-    public void Wraps_are_held_back_briefly_after_an_unavailable_unwrap()
+    public void Data_protection_wraps_are_held_for_30_seconds_after_an_unavailable_unwrap()
     {
+        Assert.Equal("dataprotection", DataKeyContext.DataProtectionScope);
+        Assert.Equal(DataKeyContext.DataProtectionScope, KekXmlEncryptor.Scope);
         using var vault = new FakeKeyVault();
         var clock = new ShiftableTimeProvider();
         var kek = Provider(vault, clock);
         var dek = RandomNumberGenerator.GetBytes(32);
         var wrapped = kek.Wrap(dek, Ctx);
 
-        vault.UnwrapFailure = () => new RequestFailedException(503, "Service Unavailable");
+        vault.UnwrapFailure = () => new RequestFailedException(429, "Too Many Requests", "Throttled", null);
         Assert.Throws<KeyEncryptionUnavailableException>(() => kek.Unwrap(wrapped.KekId, wrapped.WrappedKey, Ctx));
-        Assert.Throws<KeyEncryptionUnavailableException>(() => kek.Wrap(dek, Ctx));
-        clock.Advance(TimeSpan.FromSeconds(29));
-        Assert.Throws<KeyEncryptionUnavailableException>(() => kek.Wrap(dek, Ctx));
-        clock.Advance(TimeSpan.FromSeconds(2));
-        kek.Wrap(dek, Ctx); // the hold expires on its own
+        vault.UnwrapFailure = null;
 
-        // Any answer from Key Vault to an unwrap clears the hold at once: a successful unwrap...
-        Assert.Throws<KeyEncryptionUnavailableException>(() => kek.Unwrap(wrapped.KekId, wrapped.WrappedKey, Ctx));
-        vault.UnwrapFailure = null;
+        // Only Data Protection wraps are held: tenant data keys are created only when none is active, never because of a failed unwrap.
+        Assert.Throws<KeyEncryptionUnavailableException>(() => kek.Wrap(dek, DpCtx));
+        kek.Wrap(dek, Ctx);
+
+        // Not cleared early: a successful unwrap (e.g. Data Protection's fallback key in the same ring load) or a "not authentic" one.
         Assert.Equal(dek, kek.Unwrap(wrapped.KekId, wrapped.WrappedKey, Ctx));
-        kek.Wrap(dek, Ctx);
-        // ...or a "not authentic" one (a 400 from Key Vault, or a context mismatch found here).
-        vault.UnwrapFailure = () => new RequestFailedException(503, "Service Unavailable");
-        Assert.Throws<KeyEncryptionUnavailableException>(() => kek.Unwrap(wrapped.KekId, wrapped.WrappedKey, Ctx));
-        vault.UnwrapFailure = null;
-        Assert.ThrowsAny<CryptographicException>(() => kek.Unwrap(wrapped.KekId, wrapped.WrappedKey[..100], Ctx));
-        kek.Wrap(dek, Ctx);
-        vault.UnwrapFailure = () => new RequestFailedException(503, "Service Unavailable");
-        Assert.Throws<KeyEncryptionUnavailableException>(() => kek.Unwrap(wrapped.KekId, wrapped.WrappedKey, Ctx));
-        vault.UnwrapFailure = null;
         Assert.ThrowsAny<CryptographicException>(() => kek.Unwrap(wrapped.KekId, wrapped.WrappedKey, Ctx with { KeyId = "x" }));
-        kek.Wrap(dek, Ctx);
+        Assert.Throws<KeyEncryptionUnavailableException>(() => kek.Wrap(dek, DpCtx));
+
+        clock.Advance(TimeSpan.FromSeconds(29));
+        Assert.Throws<KeyEncryptionUnavailableException>(() => kek.Wrap(dek, DpCtx));
+        clock.Advance(TimeSpan.FromSeconds(2));
+        kek.Wrap(dek, DpCtx); // expires on its own
+    }
+
+    [Fact]
+    public void Two_key_ring_with_only_the_newest_key_unavailable_generates_no_new_key()
+    {
+        // Finding 1: the preferred default key (newest) fails to unwrap as unavailable while the older one unwraps fine in the same
+        // ring load. Data Protection falls back to the old key and asks for a new one; that wrap must be refused.
+        using var vault = new FakeKeyVault();
+        var repository = new InMemoryXmlRepository();
+        string payload;
+        Guid newest;
+        using (var first = DataProtectionHost(vault, repository))
+        {
+            var keys = first.GetRequiredService<IKeyManager>();
+            var now = DateTimeOffset.UtcNow;
+            keys.CreateNewKey(now.AddDays(-2), now.AddDays(90));
+            newest = keys.CreateNewKey(now.AddDays(-1), now.AddDays(90)).KeyId;
+            payload = first.GetRequiredService<IDataProtectionProvider>().CreateProtector("p").Protect("hello");
+        }
+
+        var stored = repository.GetAllElements().Select(e => e.ToString()).ToList();
+        Assert.Equal(2, stored.Count);
+        var newestWrapped = Convert.FromBase64String(repository.GetAllElements()
+            .Single(e => (string?)e.Attribute("id") == newest.ToString()).Descendants("wrappedKey").Single().Value);
+
+        vault.UnwrapFailureWhen = w => w.AsSpan().SequenceEqual(newestWrapped)
+            ? new RequestFailedException(429, "Too Many Requests", "Throttled", null) : null;
+        using var during = DataProtectionHost(vault, repository);
+        var protector = during.GetRequiredService<IDataProtectionProvider>().CreateProtector("p");
+        try { protector.Unprotect(payload); } catch (Exception) { /* the outage may surface; what matters is the repository */ }
+        try { during.GetRequiredService<IDataProtectionProvider>().CreateProtector("q").Protect("x"); } catch (Exception) { }
+        Assert.Equal(stored, repository.GetAllElements().Select(x => x.ToString()).ToList()); // nothing generated or persisted
+
+        vault.UnwrapFailureWhen = null;
+        Assert.Equal("hello", protector.Unprotect(payload));
+        Assert.Equal(stored, repository.GetAllElements().Select(x => x.ToString()).ToList());
+    }
+
+    [Fact]
+    public async Task Concurrent_first_resolve_callers_fail_fast_on_a_cached_failure()
+    {
+        // Finding 2: with no version resolved yet, callers must not queue up one full Key Vault attempt each.
+        using var vault = new FakeKeyVault { ResolveDelay = TimeSpan.FromMilliseconds(400) };
+        vault.ResolveFailure = () => new RequestFailedException(503, "Service Unavailable");
+        var kek = Provider(vault);
+        var started = System.Diagnostics.Stopwatch.StartNew();
+
+        var results = await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => Task.Run(() =>
+            Record.Exception(() => kek.Wrap(RandomNumberGenerator.GetBytes(32), Ctx)))));
+
+        Assert.All(results, e => Assert.IsType<KeyEncryptionUnavailableException>(e));
+        Assert.Equal(1, vault.ResolveCalls);
+        Assert.True(started.Elapsed < TimeSpan.FromMilliseconds(1600), $"took {started.Elapsed}");
+
+        // The failure is remembered for a few seconds only, then Key Vault is asked again.
+        vault.ResolveFailure = null;
+        vault.ResolveDelay = TimeSpan.Zero;
+        Assert.Throws<KeyEncryptionUnavailableException>(() => kek.Wrap(RandomNumberGenerator.GetBytes(32), Ctx));
+        Assert.Equal(1, vault.ResolveCalls);
+    }
+
+    [Fact]
+    public void Cached_first_resolve_failure_expires()
+    {
+        using var vault = new FakeKeyVault { ResolveFailure = () => new RequestFailedException(503, "Service Unavailable") };
+        var clock = new ShiftableTimeProvider();
+        var kek = Provider(vault, clock);
+        Assert.Throws<KeyEncryptionUnavailableException>(() => kek.Wrap(RandomNumberGenerator.GetBytes(32), Ctx));
+        vault.ResolveFailure = null;
+        clock.Advance(TimeSpan.FromSeconds(4));
+        Assert.Throws<KeyEncryptionUnavailableException>(() => kek.Wrap(RandomNumberGenerator.GetBytes(32), Ctx));
+        clock.Advance(TimeSpan.FromSeconds(2));
+        Assert.Equal(vault.CurrentKid, kek.Wrap(RandomNumberGenerator.GetBytes(32), Ctx).KekId);
+        Assert.Equal(2, vault.ResolveCalls);
+    }
+
+    private sealed class StubHandler(Func<CancellationToken, HttpResponseMessage> respond) : HttpMessageHandler
+    {
+        private int _requests;
+        public int Requests => Volatile.Read(ref _requests);
+
+        protected override HttpResponseMessage Send(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Interlocked.Increment(ref _requests);
+            return respond(cancellationToken);
+        }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(Send(request, cancellationToken));
+    }
+
+    private sealed class StubCredential : Azure.Core.TokenCredential
+    {
+        public override Azure.Core.AccessToken GetToken(Azure.Core.TokenRequestContext requestContext, CancellationToken cancellationToken) =>
+            new("stub", DateTimeOffset.UtcNow.AddHours(1));
+
+        public override ValueTask<Azure.Core.AccessToken> GetTokenAsync(Azure.Core.TokenRequestContext requestContext, CancellationToken cancellationToken) =>
+            ValueTask.FromResult(GetToken(requestContext, cancellationToken));
+    }
+
+    private static AzureKeyVaultKekOptions Options(TimeSpan networkTimeout, int maxRetries) =>
+        new(KeyVaultKeyIdentifier.Parse(KeyUri), null, TimeSpan.FromHours(1)) { NetworkTimeout = networkTimeout, MaxRetries = maxRetries };
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(2)]
+    public void Azure_client_honours_the_configured_retry_budget(int maxRetries)
+    {
+        var handler = new StubHandler(_ => new HttpResponseMessage(System.Net.HttpStatusCode.ServiceUnavailable));
+        var options = Options(TimeSpan.FromSeconds(3), maxRetries);
+        var client = new AzureKeyVaultKeyClient(options, new StubCredential(), new Azure.Core.Pipeline.HttpClientTransport(handler));
+
+        var e = Assert.Throws<KeyEncryptionUnavailableException>(() => new AzureKeyVaultKeyEncryptionKeyProvider(options, client).Wrap(RandomNumberGenerator.GetBytes(32), Ctx));
+
+        Assert.Equal(1 + maxRetries, handler.Requests);
+        Assert.Contains("HTTP 503", e.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Azure_client_honours_the_network_timeout()
+    {
+        var handler = new StubHandler(ct =>
+        {
+            ct.WaitHandle.WaitOne(TimeSpan.FromSeconds(30));
+            ct.ThrowIfCancellationRequested();
+            return new HttpResponseMessage(System.Net.HttpStatusCode.OK);
+        });
+        var options = Options(TimeSpan.FromSeconds(1), 1);
+        var client = new AzureKeyVaultKeyClient(options, new StubCredential(), new Azure.Core.Pipeline.HttpClientTransport(handler));
+        var started = System.Diagnostics.Stopwatch.StartNew();
+
+        Assert.Throws<KeyEncryptionUnavailableException>(() => new AzureKeyVaultKeyEncryptionKeyProvider(options, client).Wrap(RandomNumberGenerator.GetBytes(32), Ctx));
+
+        Assert.Equal(2, handler.Requests);
+        Assert.True(started.Elapsed < TimeSpan.FromSeconds(6), $"took {started.Elapsed}");
+    }
+
+    [Fact]
+    public void Default_latency_budget_is_bounded()
+    {
+        var settings = KeyEncryptionSetup.Read(Config([], ("Security:Kek:Provider", "AzureKeyVault"), ("Security:Kek:AzureKeyVault:KeyId", KeyUri)), new Env("Production"));
+        Assert.Equal(TimeSpan.FromSeconds(3), settings.AzureKeyVault!.NetworkTimeout);
+        Assert.Equal(2, settings.AzureKeyVault.MaxRetries);
+
+        var tuned = KeyEncryptionSetup.Read(Config([], ("Security:Kek:Provider", "AzureKeyVault"), ("Security:Kek:AzureKeyVault:KeyId", KeyUri),
+            ("Security:Kek:AzureKeyVault:NetworkTimeout", "00:00:05"), ("Security:Kek:AzureKeyVault:MaxRetries", "0")), new Env("Production"));
+        Assert.Equal(TimeSpan.FromSeconds(5), tuned.AzureKeyVault!.NetworkTimeout);
+        Assert.Equal(0, tuned.AzureKeyVault.MaxRetries);
+    }
+
+    [Theory]
+    [InlineData("Production", false)]
+    [InlineData("Staging", false)]
+    [InlineData("Test", false)]
+    [InlineData("Development", true)]
+    public void Developer_credentials_are_excluded_outside_development(string environment, bool developer)
+    {
+        var o = AzureKeyVaultKeyClient.CredentialOptions("00000000-0000-0000-0000-000000000001", KeyEncryptionSetup.AllowDeveloperCredentials(new Env(environment)),
+            TimeSpan.FromSeconds(3), 2);
+
+        Assert.True(o.ExcludeInteractiveBrowserCredential);
+        Assert.Equal(!developer, o.ExcludeAzureCliCredential);
+        Assert.Equal(!developer, o.ExcludeAzurePowerShellCredential);
+        Assert.Equal(!developer, o.ExcludeAzureDeveloperCliCredential);
+        Assert.Equal(!developer, o.ExcludeVisualStudioCredential);
+        Assert.Equal(!developer, o.ExcludeVisualStudioCodeCredential);
+        Assert.False(o.ExcludeManagedIdentityCredential);
+        Assert.False(o.ExcludeWorkloadIdentityCredential);
+        Assert.Equal("00000000-0000-0000-0000-000000000001", o.ManagedIdentityClientId);
+        Assert.Equal(2, o.Retry.MaxRetries);
+        Assert.Equal(TimeSpan.FromSeconds(3), o.Retry.NetworkTimeout);
     }
 
     [Fact]
@@ -679,7 +855,7 @@ public sealed class KeyVaultKekTests(PlatformFixture platform)
             new Env("Test"));
         var kv = settings.AzureKeyVault!;
         var kek = new AzureKeyVaultKeyEncryptionKeyProvider(kv,
-            new AzureKeyVaultKeyClient(kv.KeyId.VaultUri, AzureKeyVaultKeyClient.CreateCredential(kv.ManagedIdentityClientId)), TimeProvider.System);
+            new AzureKeyVaultKeyClient(kv, AzureKeyVaultKeyClient.CreateCredential(kv, allowDeveloperCredentials: true)), TimeProvider.System);
         var dek = RandomNumberGenerator.GetBytes(32);
 
         var wrapped = kek.Wrap(dek, Ctx);
@@ -758,6 +934,12 @@ public sealed class FakeKeyVault : IKeyVaultKeyClient, IDisposable
     /// <summary>Thrown by every operation while set.</summary>
     public Func<Exception>? Failure { get; set; }
 
+    /// <summary>Thrown by unwraps of the matching wrapped keys only while set (null = no failure for that key).</summary>
+    public Func<byte[], Exception?>? UnwrapFailureWhen { get; set; }
+
+    /// <summary>How long each current-version lookup takes.</summary>
+    public TimeSpan ResolveDelay { get; set; }
+
     /// <summary>Thrown by unwraps only while set.</summary>
     public Func<Exception>? UnwrapFailure { get; set; }
 
@@ -780,6 +962,7 @@ public sealed class FakeKeyVault : IKeyVaultKeyClient, IDisposable
     public Uri GetCurrentKeyId(string keyName)
     {
         Interlocked.Increment(ref _resolveCalls);
+        if (ResolveDelay > TimeSpan.Zero) Thread.Sleep(ResolveDelay);
         if ((ResolveFailure ?? Failure)?.Invoke() is { } failure) throw failure;
         if (keyName != KeyName) throw new RequestFailedException(404, "KeyNotFound");
         return new Uri(ResolveOverride ?? CurrentKid);
@@ -799,6 +982,7 @@ public sealed class FakeKeyVault : IKeyVaultKeyClient, IDisposable
     {
         Interlocked.Increment(ref _unwrapCalls);
         if ((UnwrapFailure ?? Failure)?.Invoke() is { } failure) throw failure;
+        if (UnwrapFailureWhen?.Invoke(encryptedKey) is { } targeted) throw targeted;
         try { return Decrypt(keyId.AbsoluteUri, encryptedKey); }
         catch (CryptographicException) { throw new RequestFailedException(400, "Bad Request", "BadParameter", null); }
     }

@@ -11,7 +11,14 @@ namespace DealerPlatform.Security.Encryption;
 /// <param name="KeyId">The key: unversioned (use the current version, re-resolved every <paramref name="RefreshInterval"/>) or versioned (pinned).</param>
 /// <param name="ManagedIdentityClientId">Client id of a user-assigned managed identity; null for the system-assigned one or other ambient credentials.</param>
 /// <param name="RefreshInterval">How often the key's current version is re-resolved.</param>
-public sealed record AzureKeyVaultKekOptions(KeyVaultKeyIdentifier KeyId, string? ManagedIdentityClientId, TimeSpan RefreshInterval);
+public sealed record AzureKeyVaultKekOptions(KeyVaultKeyIdentifier KeyId, string? ManagedIdentityClientId, TimeSpan RefreshInterval)
+{
+    /// <summary>Per-attempt timeout of a Key Vault (and token) request. Default 3 s.</summary>
+    public TimeSpan NetworkTimeout { get; init; } = KeyEncryptionSetup.DefaultNetworkTimeout;
+
+    /// <summary>Retries after the first attempt. Default 2: a call takes at most (1 + MaxRetries) × NetworkTimeout plus backoff.</summary>
+    public int MaxRetries { get; init; } = KeyEncryptionSetup.DefaultMaxRetries;
+}
 
 /// <summary>
 /// Production KEK: an RSA 3072 key in Azure Key Vault (<c>RSA</c>, or <c>RSA-HSM</c> on Premium / Managed HSM), used through
@@ -33,20 +40,24 @@ public sealed record AzureKeyVaultKekOptions(KeyVaultKeyIdentifier KeyId, string
 /// <para>
 /// Error mapping. Unwrap: 404 (unknown key or version), 400 (the ciphertext does not decrypt) and a context mismatch throw
 /// <see cref="CryptographicException"/> ("not authentic / unknown KEK"). Everything else (network failures, timeouts, 429, 5xx,
-/// 401/403 such as a missing role assignment or a disabled version, credential failures) throws
+/// 401/403 such as a missing role assignment or a disabled version, credential failures, exhausted retries) throws
 /// <see cref="KeyEncryptionUnavailableException"/>, for Wrap too. Messages carry the HTTP status only, never the vault name.
 /// </para>
 /// <para>
 /// The current version is resolved on first use and then every <see cref="AzureKeyVaultKekOptions.RefreshInterval"/>; while one
 /// thread refreshes, others keep wrapping under the version they have. If a refresh fails, the last known version (still valid)
-/// is kept and the refresh retried after a minute; with no known version, Wrap throws <see cref="KeyEncryptionUnavailableException"/>.
+/// is kept and the refresh retried after a minute. With no known version yet, Wrap throws <see cref="KeyEncryptionUnavailableException"/>,
+/// and that failure is remembered for 5 seconds: callers that arrive (or were waiting) meanwhile fail at once instead of each
+/// spending a full Key Vault attempt in turn on a request thread.
 /// </para>
 /// <para>
-/// Wrap hold: for 30 seconds after an unwrap failed as unavailable (cleared as soon as Key Vault answers an unwrap again), Wrap also throws
-/// <see cref="KeyEncryptionUnavailableException"/>. Otherwise a partial outage (unwraps failing while wraps succeed, e.g. throttled
-/// unwraps or the SDK wrapping locally with a cached public key) lets ASP.NET Core Data Protection, finding no readable key, write a
-/// new key and cache that degraded key ring (until its next refresh, up to a day); with the hold the ring load fails and is
-/// retried as soon as Key Vault answers. A new tenant data key is likewise refused briefly instead of created.
+/// Data Protection wrap hold: for 30 seconds after any unwrap failed as unavailable, a wrap for
+/// <see cref="DataKeyContext.DataProtectionScope"/> throws <see cref="KeyEncryptionUnavailableException"/>. The hold is never
+/// cleared early: within one key-ring load Data Protection may fail on its newest key, succeed on an older fallback key and then ask
+/// for a new key, and a successful unwrap must not let that through. Without the hold, a partial outage (unwraps failing while wraps
+/// succeed, e.g. throttled unwraps or the SDK wrapping locally with a cached public key) makes Data Protection write a new key and
+/// cache that degraded key ring until its next refresh (up to a day); with it the ring load fails and is retried. Tenant data
+/// keys are not held: <see cref="DataKeyStore"/> creates one only when a tenant has no active key, never because an unwrap failed.
 /// </para>
 /// </summary>
 public sealed class AzureKeyVaultKeyEncryptionKeyProvider : IKeyEncryptionKeyProvider
@@ -56,6 +67,7 @@ public sealed class AzureKeyVaultKeyEncryptionKeyProvider : IKeyEncryptionKeyPro
     private const int PayloadSize = DataKeySize + SHA256.HashSizeInBytes;
     private static readonly TimeSpan RetryAfterFailedRefresh = TimeSpan.FromMinutes(1);
     private static readonly TimeSpan WrapHoldAfterUnavailableUnwrap = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan FirstResolveFailureMemory = TimeSpan.FromSeconds(5);
 
     private readonly KeyVaultKeyIdentifier _key;
     private readonly IKeyVaultKeyClient _client;
@@ -64,7 +76,8 @@ public sealed class AzureKeyVaultKeyEncryptionKeyProvider : IKeyEncryptionKeyPro
     private readonly ILogger _logger;
     private readonly Lock _refreshGate = new();
     private volatile CurrentVersion? _current;
-    private long _wrapsHeldUntilTicks; // UTC ticks; 0 = not held
+    private long _wrapsHeldUntilTicks; // UTC ticks; Data Protection wraps only
+    private volatile ResolveFailure? _resolveFailure; // last failed resolve while no version was known
 
     public AzureKeyVaultKeyEncryptionKeyProvider(AzureKeyVaultKekOptions options, IKeyVaultKeyClient client, TimeProvider? clock = null,
         ILogger<AzureKeyVaultKeyEncryptionKeyProvider>? logger = null)
@@ -92,9 +105,9 @@ public sealed class AzureKeyVaultKeyEncryptionKeyProvider : IKeyEncryptionKeyPro
         if (dek.Length != DataKeySize)
             throw new ArgumentException($"A data key is exactly {DataKeySize} bytes.", nameof(dek));
 
-        if (_clock.GetUtcNow().UtcTicks < Interlocked.Read(ref _wrapsHeldUntilTicks))
+        if (context.Scope == DataKeyContext.DataProtectionScope && _clock.GetUtcNow().UtcTicks < Interlocked.Read(ref _wrapsHeldUntilTicks))
             throw new KeyEncryptionUnavailableException(
-                "Key Vault could not unwrap a data key moments ago; new wraps are held back so that no new key is created while existing ones cannot be read.");
+                "Key Vault could not unwrap a data key moments ago; new Data Protection keys are held back so that none is created while existing ones cannot be read.");
 
         var current = Current(); // one snapshot: the version that wraps is the version returned
         var payload = new byte[PayloadSize];
@@ -125,16 +138,11 @@ public sealed class AzureKeyVaultKeyEncryptionKeyProvider : IKeyEncryptionKeyPro
         }
         catch (KeyEncryptionUnavailableException)
         {
+            // Never cleared early (see the class remarks): only extended, and it expires on its own.
             Interlocked.Exchange(ref _wrapsHeldUntilTicks, (_clock.GetUtcNow() + WrapHoldAfterUnavailableUnwrap).UtcTicks);
             throw;
         }
-        catch (CryptographicException)
-        {
-            Interlocked.Exchange(ref _wrapsHeldUntilTicks, 0); // Key Vault answered (404/400): it is reachable
-            throw;
-        }
 
-        Interlocked.Exchange(ref _wrapsHeldUntilTicks, 0);
         try
         {
             if (payload.Length != PayloadSize)
@@ -168,6 +176,7 @@ public sealed class AzureKeyVaultKeyEncryptionKeyProvider : IKeyEncryptionKeyPro
         }
         else
         {
+            ThrowIfFirstResolveFailedRecently(); // fail fast instead of queueing for another full attempt
             _refreshGate.Enter();
         }
 
@@ -177,12 +186,20 @@ public sealed class AzureKeyVaultKeyEncryptionKeyProvider : IKeyEncryptionKeyPro
             var now = _clock.GetUtcNow();
             if (current is not null && now < current.RefreshAt)
                 return current;
+            if (current is null)
+                ThrowIfFirstResolveFailedRecently(); // waited behind an attempt that just failed
             try
             {
                 var resolved = Call(() => _client.GetCurrentKeyId(_key.Name), "resolve the current version of", unwrapping: false);
                 if (!KeyVaultKeyIdentifier.TryParse(resolved.AbsoluteUri, out var id) || id.Version is null || !id.IsSameKey(_key))
                     throw new KeyEncryptionUnavailableException("Key Vault returned a key identifier that is not a version of the configured key.");
+                _resolveFailure = null;
                 return _current = new CurrentVersion(id, id.ToString(), now + _refreshInterval);
+            }
+            catch (KeyEncryptionUnavailableException e) when (current is null)
+            {
+                _resolveFailure = new ResolveFailure(e, _clock.GetUtcNow() + FirstResolveFailureMemory);
+                throw;
             }
             catch (KeyEncryptionUnavailableException e) when (current is not null)
             {
@@ -221,11 +238,24 @@ public sealed class AzureKeyVaultKeyEncryptionKeyProvider : IKeyEncryptionKeyPro
         {
             throw new KeyEncryptionUnavailableException($"Could not authenticate to Key Vault to {what} the key-encryption key.", e);
         }
+        catch (AggregateException e)
+        {
+            // Azure.Core throws this when its retries are exhausted (each attempt timed out or failed transiently); 404/400 are not retried.
+            throw new KeyEncryptionUnavailableException($"Key Vault could not {what} the key-encryption key (retries exhausted).", e);
+        }
         catch (Exception e) when (e is HttpRequestException or TimeoutException or OperationCanceledException)
         {
             throw new KeyEncryptionUnavailableException($"Key Vault could not {what} the key-encryption key (the request failed or timed out).", e);
         }
     }
+
+    private void ThrowIfFirstResolveFailedRecently()
+    {
+        if (_resolveFailure is { } failure && _clock.GetUtcNow() < failure.Until)
+            throw new KeyEncryptionUnavailableException(failure.Exception.Message, failure.Exception);
+    }
+
+    private sealed record ResolveFailure(KeyEncryptionUnavailableException Exception, DateTimeOffset Until);
 
     private sealed record CurrentVersion(KeyVaultKeyIdentifier Id, string KekId, DateTimeOffset RefreshAt);
 }
