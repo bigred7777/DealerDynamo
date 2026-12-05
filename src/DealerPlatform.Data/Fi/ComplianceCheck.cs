@@ -1,5 +1,6 @@
 using DealerPlatform.Data.Common;
 using DealerPlatform.Data.Crm;
+using DealerPlatform.Data.Platform;
 using DealerPlatform.Data.Sales;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
@@ -27,6 +28,8 @@ public class ComplianceCheckConfiguration : IEntityTypeConfiguration<ComplianceC
         b.Property(x => x.CheckedAt).HasColumnType("datetime2(3)");
         b.Property(x => x.Details).HasMaxLength(500);
         b.BelongsToDeal(x => x.DealId);
+        // DealId is optional, so the rooftop needs its own composite (TenantId, RooftopId) FK.
+        b.HasOne<Rooftop>().WithMany().HasForeignKey(x => x.RooftopId);
         b.HasOne<Customer>().WithMany().HasForeignKey(x => x.CustomerId);
         b.HasIndex(x => new { x.TenantId, x.RooftopId, x.DealId });
     }

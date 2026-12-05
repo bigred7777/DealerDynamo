@@ -3165,6 +3165,8 @@ namespace DealerPlatform.Data.Migrations
 
                     b.HasIndex("TenantId", "CustomerId");
 
+                    b.HasIndex("TenantId", "RooftopId");
+
                     b.HasIndex("TenantId", "RooftopId", "DealId");
 
                     b.ToTable("ComplianceCheck", "fi");
@@ -3233,6 +3235,8 @@ namespace DealerPlatform.Data.Migrations
                     SqlServerKeyBuilderExtensions.IsClustered(b.HasAlternateKey("TenantId", "Id"));
 
                     b.HasIndex("TenantId", "CustomerId");
+
+                    b.HasIndex("TenantId", "RooftopId");
 
                     b.HasIndex("TenantId", "RooftopId", "DealId");
 
@@ -3313,6 +3317,8 @@ namespace DealerPlatform.Data.Migrations
                     SqlServerKeyBuilderExtensions.IsClustered(b.HasAlternateKey("TenantId", "Id"));
 
                     b.HasIndex("TenantId", "CustomerId");
+
+                    b.HasIndex("TenantId", "RooftopId");
 
                     b.HasIndex("TenantId", "RooftopId", "DealId");
 
@@ -13845,6 +13851,13 @@ namespace DealerPlatform.Data.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
 
+                    b.HasOne("DealerPlatform.Data.Platform.Rooftop", null)
+                        .WithMany()
+                        .HasForeignKey("TenantId", "RooftopId")
+                        .HasPrincipalKey("TenantId", "Id")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
                     b.HasOne("DealerPlatform.Data.Sales.Deal", null)
                         .WithMany()
                         .HasForeignKey("TenantId", "RooftopId", "DealId")
@@ -13861,6 +13874,13 @@ namespace DealerPlatform.Data.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
 
+                    b.HasOne("DealerPlatform.Data.Platform.Rooftop", null)
+                        .WithMany()
+                        .HasForeignKey("TenantId", "RooftopId")
+                        .HasPrincipalKey("TenantId", "Id")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
                     b.HasOne("DealerPlatform.Data.Sales.Deal", null)
                         .WithMany()
                         .HasForeignKey("TenantId", "RooftopId", "DealId")
@@ -13873,6 +13893,13 @@ namespace DealerPlatform.Data.Migrations
                     b.HasOne("DealerPlatform.Data.Crm.Customer", null)
                         .WithMany()
                         .HasForeignKey("TenantId", "CustomerId")
+                        .HasPrincipalKey("TenantId", "Id")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("DealerPlatform.Data.Platform.Rooftop", null)
+                        .WithMany()
+                        .HasForeignKey("TenantId", "RooftopId")
                         .HasPrincipalKey("TenantId", "Id")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();

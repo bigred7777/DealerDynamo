@@ -1,5 +1,6 @@
 using DealerPlatform.Data.Common;
 using DealerPlatform.Data.Crm;
+using DealerPlatform.Data.Platform;
 using DealerPlatform.Data.Sales;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
@@ -32,6 +33,8 @@ public class CreditReportConfiguration : IEntityTypeConfiguration<CreditReport>
         b.Property(x => x.EncryptionKeyId).HasMaxLength(100);
         b.Property(x => x.RedFlagsResult).AsStringEnum();
         b.BelongsToDeal(x => x.DealId);
+        // DealId is optional, so the rooftop needs its own composite (TenantId, RooftopId) FK.
+        b.HasOne<Rooftop>().WithMany().HasForeignKey(x => x.RooftopId);
         b.HasOne<Customer>().WithMany().HasForeignKey(x => x.CustomerId);
         b.HasIndex(x => new { x.TenantId, x.RooftopId, x.DealId });
         b.HasIndex(x => new { x.TenantId, x.CustomerId });

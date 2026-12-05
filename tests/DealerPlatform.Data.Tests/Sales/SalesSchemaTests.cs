@@ -356,4 +356,36 @@ public class SalesSchemaTests(SqlServerFixture sql)
         db.Add(new ComplianceCheck { TenantId = t, RooftopId = rooftop, CustomerId = customer, CheckType = ComplianceCheckType.Ofac, Result = ComplianceResult.Pass, CheckedAt = DateTime.UtcNow });
         await db.SaveChangesAsync();
     }
+
+    public static TheoryData<string> CreditRecordKinds => ["CreditApplication", "CreditReport", "ComplianceCheck"];
+
+    private static object NewCreditRecord(string kind, Guid tenant, Guid rooftop, Guid customer) => kind switch
+    {
+        "CreditApplication" => new CreditApplication { TenantId = tenant, RooftopId = rooftop, CustomerId = customer, EncryptionKeyId = "key-1", ConsentAt = DateTime.UtcNow },
+        "CreditReport" => new CreditReport { TenantId = tenant, RooftopId = rooftop, CustomerId = customer, Bureau = "Equifax", PulledAt = DateTime.UtcNow, PermissiblePurpose = "Credit transaction", EncryptionKeyId = "key-1" },
+        _ => new ComplianceCheck { TenantId = tenant, RooftopId = rooftop, CustomerId = customer, CheckType = ComplianceCheckType.Ofac, Result = ComplianceResult.Pass, CheckedAt = DateTime.UtcNow },
+    };
+
+    // With DealId NULL nothing else ties the row to a rooftop: the composite (TenantId, RooftopId) FK to platform.Rooftop must.
+    [Theory]
+    [MemberData(nameof(CreditRecordKinds))]
+    public async Task Credit_record_without_deal_rejects_unknown_or_other_tenants_rooftop(string kind)
+    {
+        var (t, rooftop) = await TestData.SeedTenantAsync(sql, "Fi " + Unique());
+        var (_, otherTenantsRooftop) = await TestData.SeedTenantAsync(sql, "Fi other " + Unique());
+        var customer = await AddCustomerAsync(t);
+
+        foreach (var badRooftop in new[] { Guid.NewGuid(), otherTenantsRooftop })
+        {
+            await using var db = As(t);
+            db.Add(NewCreditRecord(kind, t, badRooftop, customer));
+            var e = await Assert.ThrowsAsync<DbUpdateException>(() => db.SaveChangesAsync());
+            Assert.Equal(547, Sql(e).Number);
+            Assert.Contains($"FK_{kind}_Rooftop_TenantId_RooftopId", Sql(e).Message);
+        }
+
+        await using var ok = As(t);
+        ok.Add(NewCreditRecord(kind, t, rooftop, customer));
+        await ok.SaveChangesAsync();
+    }
 }
