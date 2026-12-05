@@ -1,0 +1,20 @@
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Metadata.Builders;
+using DealerPlatform.Data.Common;
+
+namespace DealerPlatform.Data.Sales;
+
+public static class DealRelations
+{
+    /// <summary>
+    /// Links a rooftop-scoped row to its deal through (TenantId, RooftopId, DealId) → Deal's (TenantId, RooftopId, Id) key,
+    /// so a deal's rows can never sit at another rooftop. Explicit multi-property FK: the tenant-only rewrite leaves it alone.
+    /// </summary>
+    public static void BelongsToDeal<T>(this EntityTypeBuilder<T> b, System.Linq.Expressions.Expression<Func<T, Guid>> dealId)
+        where T : RooftopEntity
+    {
+        var name = ((System.Linq.Expressions.MemberExpression)dealId.Body).Member.Name;
+        b.HasOne<Deal>().WithMany().HasForeignKey(nameof(RooftopEntity.TenantId), nameof(RooftopEntity.RooftopId), name)
+            .HasPrincipalKey(nameof(Deal.TenantId), nameof(Deal.RooftopId), nameof(Deal.Id));
+    }
+}

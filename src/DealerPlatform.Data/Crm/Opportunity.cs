@@ -1,5 +1,6 @@
 using DealerPlatform.Data.Common;
 using DealerPlatform.Data.Platform;
+using DealerPlatform.Data.Sales;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
 
@@ -14,7 +15,7 @@ public class Opportunity : RooftopEntity, ISoftDeletable
     public Guid? ManagerId { get; set; }
     public DateOnly? ExpectedCloseDate { get; set; }
     public string? LostReason { get; set; }
-    /// <summary>Set once desked. Column only; Task 7 adds the FK to sales.Deal.</summary>
+    /// <summary>Set once desked. FK (TenantId, RooftopId, DealId) → sales.Deal, so it can't point at another rooftop's deal.</summary>
     public Guid? DealId { get; set; }
     public bool IsDeleted { get; set; }
 }
@@ -31,6 +32,9 @@ public class OpportunityConfiguration : IEntityTypeConfiguration<Opportunity>
         b.HasOne<Lead>().WithMany().HasForeignKey(x => x.LeadId);
         b.HasOne<User>().WithMany().HasForeignKey(x => x.SalespersonId);
         b.HasOne<User>().WithMany().HasForeignKey(x => x.ManagerId);
+        b.HasOne<Deal>().WithMany().HasForeignKey(x => new { x.TenantId, x.RooftopId, x.DealId })
+            .HasPrincipalKey(d => new { d.TenantId, d.RooftopId, d.Id });
         b.HasIndex(x => new { x.TenantId, x.RooftopId, x.Stage });
+        b.HasIndex(x => new { x.TenantId, x.RooftopId, x.DealId });
     }
 }
