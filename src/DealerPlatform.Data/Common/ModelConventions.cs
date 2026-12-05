@@ -59,7 +59,9 @@ public static class ModelConventions
     {
         if (fk.Properties.Count != 1
             || !typeof(TenantEntity).IsAssignableFrom(dependent.ClrType)
-            || !typeof(TenantEntity).IsAssignableFrom(fk.PrincipalEntityType.ClrType))
+            || !typeof(TenantEntity).IsAssignableFrom(fk.PrincipalEntityType.ClrType)
+            // Only FKs to the principal's Id are rewritten to (TenantId, Id); an FK to some other alternate key stays as configured.
+            || fk.PrincipalKey.Properties is not [{ Name: nameof(Entity.Id) }])
             return;
 
         var tenantId = dependent.FindProperty(nameof(TenantEntity.TenantId))!;
@@ -72,7 +74,9 @@ public static class ModelConventions
 
         // EF auto-created a single-column index for the old FK; replace it with (TenantId, FkId).
         var stale = dependent.FindIndex(oldIndexProps);
-        if (stale is not null && !stale.IsUnique)
+        // An index the configuration asked for explicitly is the author's; leave it alone.
+        if (stale is not null && !stale.IsUnique
+            && ((IConventionIndex)stale).GetConfigurationSource() is not (ConfigurationSource.Explicit or ConfigurationSource.DataAnnotation))
             dependent.RemoveIndex(stale);
         if (dependent.FindIndex(fk.Properties) is null)
             dependent.AddIndex(fk.Properties);
@@ -82,6 +86,11 @@ public static class ModelConventions
     {
         var clr = Nullable.GetUnderlyingType(p.ClrType) ?? p.ClrType;
         var configured = p.FindAnnotation(RelationalAnnotationNames.ColumnType) is not null;
+
+        if (p.ClrType == typeof(DateTime) && p.GetValueConverter() is null)
+            p.SetValueConverter(new UtcDateTimeConverter());
+        else if (p.ClrType == typeof(DateTime?) && p.GetValueConverter() is null)
+            p.SetValueConverter(new NullableUtcDateTimeConverter());
 
         if (clr == typeof(string) && p.GetMaxLength() is null && !configured && !p.IsPrimaryKey())
             p.SetMaxLength(100);

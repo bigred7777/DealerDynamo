@@ -1,7 +1,9 @@
 using DealerPlatform.Data.Accounting;
 using DealerPlatform.Data.Common;
+using DealerPlatform.Data.Interceptors;
 using DealerPlatform.Data.Tenancy;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
 
 namespace DealerPlatform.Data;
 
@@ -21,7 +23,15 @@ public class PlatformDbContext : DbContext
     public ITenantContext Tenant { get; }
 
     protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder)
-        => optionsBuilder.AddInterceptors(new TenantSessionInterceptor(Tenant));
+    {
+        // The tenant interceptor is per instance: a pooled context would carry one request's tenant into the next.
+        if (optionsBuilder.Options.FindExtension<CoreOptionsExtension>()?.MaxPoolSize is not null)
+            throw new InvalidOperationException("PlatformDbContext must not be pooled");
+
+        // Soft delete first, so the denied-column check sees the final set of modified columns.
+        optionsBuilder.AddInterceptors(
+            new TenantSessionInterceptor(Tenant), new SoftDeleteInterceptor(), new DeniedColumnInterceptor());
+    }
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
