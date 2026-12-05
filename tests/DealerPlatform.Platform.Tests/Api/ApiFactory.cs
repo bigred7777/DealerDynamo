@@ -1,0 +1,57 @@
+using DealerPlatform.Api.Hosting;
+using DealerPlatform.Identity;
+using DealerPlatform.Platform.Tests.Identity;
+using DealerPlatform.Security.Encryption;
+using DealerPlatform.Testing;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+
+namespace DealerPlatform.Platform.Tests.Api;
+
+/// <summary>
+/// The real API host over the fixture containers (SQL logins dp_app_test / dp_identity_test, RabbitMQ, Redis) with the run's
+/// test KEK (shared with <see cref="IdentityTestHost"/>: the Data Protection key ring in the shared database is wrapped with it).
+/// Test doubles: a shiftable clock, a capturing email sender and a capturing logger. Each factory gets its own Redis environment
+/// prefix, so caches and rate-limit buckets never leak between tests. Clients use https://localhost so the <c>__Host-</c>
+/// (Secure) cookies are stored and sent by the client's cookie container.
+/// </summary>
+public sealed class ApiFactory(PlatformFixture platform) : WebApplicationFactory<ApiEntryPoint>
+{
+    public ShiftableTimeProvider Time { get; } = new();
+
+    public CapturingAccountEmailSender Emails { get; } = new();
+
+    public CapturingLoggerProvider Logs { get; } = new();
+
+    public string RedisEnvironment { get; } = "t" + Guid.NewGuid().ToString("N")[..12];
+
+    protected override void ConfigureWebHost(IWebHostBuilder builder)
+    {
+        builder.UseEnvironment(IdentityTestHost.EnvironmentName);
+        builder.UseSetting("ConnectionStrings:App", platform.Sql.AppConnectionString);
+        builder.UseSetting("ConnectionStrings:" + IdentitySetup.ConnectionStringName, platform.Sql.IdentityConnectionString);
+        builder.UseSetting("Redis:ConnectionString", platform.Redis.ConnectionString);
+        builder.UseSetting("Redis:Environment", RedisEnvironment);
+        builder.UseSetting("RabbitMq:Uri", platform.Rabbit.AmqpUri);
+        builder.UseSetting(LocalKeyEncryptionKeyProvider.ConfigurationKey, IdentityTestHost.Kek);
+        // Every test client shares one (null) remote address; the per-IP bucket is exercised by its own setting, not here.
+        builder.UseSetting("Account:RateLimit:PerIpLimit", "100000");
+        builder.UseSetting("Logging:LogLevel:Microsoft.EntityFrameworkCore.Database.Command", "Information");
+        builder.ConfigureTestServices(services =>
+        {
+            services.AddSingleton<TimeProvider>(Time);
+            services.AddSingleton<IAccountEmailSender>(Emails);
+            services.AddSingleton<ILoggerProvider>(Logs);
+        });
+    }
+
+    public HttpClient NewClient() => CreateClient(new WebApplicationFactoryClientOptions
+    {
+        BaseAddress = new Uri("https://localhost"),
+        AllowAutoRedirect = false,
+        HandleCookies = true,
+    });
+}

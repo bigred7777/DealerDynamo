@@ -1,0 +1,25 @@
+namespace DealerPlatform.Api.Hosting;
+
+/// <summary>The <c>type</c> URIs of the API's RFC 9457 problem details.</summary>
+public static class ProblemTypes
+{
+    private const string Base = "https://dealer-platform/errors/";
+
+    public const string Unauthenticated = Base + "unauthenticated";
+    public const string Forbidden = Base + "forbidden";
+    public const string MfaEnrollmentRequired = Base + "mfa-enrollment-required";
+    public const string MfaAlreadyEnrolled = Base + "mfa-already-enrolled";
+    public const string TenantAccessDenied = Base + "tenant-access-denied";
+    public const string InvalidCredentials = Base + "invalid-credentials";
+    public const string InvalidCode = Base + "invalid-code";
+    public const string AccountLocked = Base + "account-locked";
+    public const string RateLimited = Base + "rate-limited";
+    public const string AntiforgeryInvalid = Base + "antiforgery-invalid";
+    public const string ValidationFailed = Base + "validation-failed";
+    public const string InvalidToken = Base + "invalid-token";
+    public const string InvalidInvite = Base + "invalid-invite";
+    public const string PasswordRejected = Base + "password-rejected";
+    public const string EmailInUse = Base + "email-in-use";
+    public const string NotFound = Base + "not-found";
+    public const string ServerError = Base + "server-error";
+}

@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <UserSecretsId>dealerplatform-api</UserSecretsId>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../DealerPlatform.Data/DealerPlatform.Data.csproj" />
+    <ProjectReference Include="../DealerPlatform.Security/DealerPlatform.Security.csproj" />
+    <ProjectReference Include="../DealerPlatform.Identity/DealerPlatform.Identity.csproj" />
+    <ProjectReference Include="../DealerPlatform.Caching/DealerPlatform.Caching.csproj" />
+    <ProjectReference Include="../DealerPlatform.Messaging/DealerPlatform.Messaging.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="DealerPlatform.Platform.Tests" />
+  </ItemGroup>
+</Project>

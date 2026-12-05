@@ -15,5 +15,6 @@
   <ItemGroup>
     <ProjectReference Include="../../src/DealerPlatform.Data/DealerPlatform.Data.csproj" />
     <ProjectReference Include="../../src/DealerPlatform.Migrator/DealerPlatform.Migrator.csproj" />
+    <ProjectReference Include="../../src/DealerPlatform.Identity/DealerPlatform.Identity.csproj" />
   </ItemGroup>
 </Project>
