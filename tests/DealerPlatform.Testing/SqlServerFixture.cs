@@ -10,7 +10,10 @@ public sealed class SqlServerFixture : IAsyncLifetime
     public const string DatabaseName = "DealerPlatform";
 
     private readonly MsSqlContainer _container = new MsSqlBuilder("mcr.microsoft.com/mssql/server:2022-latest")
+        .WithCreateParameterModifier(ContainerResources.Apply)
         .Build();
+
+    public string ContainerId => _container.Id;
 
     public string AdminConnectionString { get; private set; } = "";
 

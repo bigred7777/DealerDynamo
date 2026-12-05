@@ -8,7 +8,10 @@ public sealed class RabbitMqFixture : IAsyncLifetime
     private const ushort ManagementPort = 15672;
     private readonly RabbitMqContainer _container = new RabbitMqBuilder("rabbitmq:4-management-alpine")
         .WithPortBinding(ManagementPort, true)
+        .WithCreateParameterModifier(ContainerResources.Apply)
         .Build();
+
+    public string ContainerId => _container.Id;
 
     public string AmqpUri => _container.GetConnectionString();
 

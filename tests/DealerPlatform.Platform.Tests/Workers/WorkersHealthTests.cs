@@ -18,6 +18,8 @@ public sealed class WorkersHealthTests(PlatformFixture platform)
         ["RabbitMq:ClientName"] = "health-" + Guid.NewGuid().ToString("N")[..8],
         ["Redis:ConnectionString"] = platform.Redis.ConnectionString,
         ["Redis:Environment"] = "t" + Guid.NewGuid().ToString("N")[..12],
+        ["Redis:SyncTimeout"] = RedisFixture.CommandTimeout.ToString("c"),
+        ["Redis:AsyncTimeout"] = RedisFixture.CommandTimeout.ToString("c"),
     }).Build();
 
     [Fact]

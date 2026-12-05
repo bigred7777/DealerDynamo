@@ -46,6 +46,8 @@ public sealed class EndToEndTests(PlatformFixture platform) : IAsyncLifetime
             ["RabbitMq:ClientName"] = "e2e-workers",
             ["Redis:ConnectionString"] = platform.Redis.ConnectionString,
             ["Redis:Environment"] = _api.RedisEnvironment,
+            ["Redis:SyncTimeout"] = RedisFixture.CommandTimeout.ToString("c"),
+            ["Redis:AsyncTimeout"] = RedisFixture.CommandTimeout.ToString("c"),
             ["OutboxRelay:PollInterval"] = "00:00:00.200",
         });
         builder.Logging.AddProvider(_workerLogs);

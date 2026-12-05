@@ -39,6 +39,9 @@ public sealed class ApiFactory(PlatformFixture platform) : WebApplicationFactory
         builder.UseSetting("ConnectionStrings:" + IdentitySetup.ConnectionStringName, platform.Sql.IdentityConnectionString);
         builder.UseSetting("Redis:ConnectionString", platform.Redis.ConnectionString);
         builder.UseSetting("Redis:Environment", RedisEnvironment);
+        // Test-only (R22): the containers share a small CI host; production keeps RedisOptions' 500 ms.
+        builder.UseSetting("Redis:SyncTimeout", RedisFixture.CommandTimeout.ToString("c"));
+        builder.UseSetting("Redis:AsyncTimeout", RedisFixture.CommandTimeout.ToString("c"));
         builder.UseSetting(LocalKeyEncryptionKeyProvider.ConfigurationKey, IdentityTestHost.Kek);
         // Every test client shares one (null) remote address. Only failures count per IP (ruling R17); the ceiling is raised so
         // tests that fail on purpose never meet it, and AuthTests exercise it with a small one.

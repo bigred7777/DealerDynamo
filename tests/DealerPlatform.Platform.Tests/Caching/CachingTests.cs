@@ -33,7 +33,12 @@ public class CachingTests(PlatformFixture platform)
     private static string Env() => "t" + Guid.NewGuid().ToString("N")[..8];
 
     private async Task<IConnectionMultiplexer> ConnectAsync() =>
-        await ConnectionMultiplexer.ConnectAsync(new RedisOptions { ConnectionString = platform.Redis.ConnectionString }.ToConfiguration());
+        await ConnectionMultiplexer.ConnectAsync(new RedisOptions
+        {
+            ConnectionString = platform.Redis.ConnectionString,
+            SyncTimeout = RedisFixture.CommandTimeout,
+            AsyncTimeout = RedisFixture.CommandTimeout,
+        }.ToConfiguration());
 
     private static async Task<IConnectionMultiplexer> ConnectDownAsync()
     {
