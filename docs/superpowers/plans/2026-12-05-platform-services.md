@@ -2,11 +2,11 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Build the shared runtime every product sits on: an ASP.NET Core API host with sign-in and tenant resolution, permission and rooftop authorization, field encryption, an audit trail, the transactional outbox with a RabbitMQ relay and consumer framework, Redis caching, locks and rate limits, real-time notifications, and the operator console for onboarding and support.
+**Goal:** Build the shared runtime every product sits on: an ASP.NET Core API host with ASP.NET Core Identity sign-in (mandatory MFA) and tenant resolution, permission and rooftop authorization, field encryption, an audit trail, the transactional outbox with a RabbitMQ relay and consumer framework, Redis caching, locks and rate limits, real-time notifications, and the operator console for onboarding and support.
 
-**Architecture:** Plan 1's `DealerPlatform.Data` stays the single data layer and gains EF interceptors (soft delete, audit, outbox capture, denied-column protection). New libraries hold one concern each: `DealerPlatform.Security` (encryption), `DealerPlatform.Messaging` (RabbitMQ topology, publisher, outbox relay, consumer host), `DealerPlatform.Caching` (Redis). Two hosts compose them: `DealerPlatform.Api` (HTTP + SignalR) and `DealerPlatform.Workers` (relay + consumers). Integration tests run against real SQL Server, RabbitMQ and Redis containers.
+**Architecture:** Plan 1's `DealerPlatform.Data` stays the single data layer and gains EF interceptors (soft delete, audit, outbox capture, denied-column protection). New libraries hold one concern each: `DealerPlatform.Identity` (ASP.NET Core Identity account store in its own `identity` schema and login), `DealerPlatform.Security` (encryption), `DealerPlatform.Messaging` (RabbitMQ topology, publisher, outbox relay, consumer host), `DealerPlatform.Caching` (Redis). Two hosts compose them: `DealerPlatform.Api` (HTTP + SignalR) and `DealerPlatform.Workers` (relay + consumers). Integration tests run against real SQL Server, RabbitMQ and Redis containers.
 
-**Tech Stack:** .NET 10, ASP.NET Core 10 (minimal APIs, `Microsoft.AspNetCore.Authentication.JwtBearer`, SignalR with `Microsoft.AspNetCore.SignalR.StackExchangeRedis`), EF Core 10, `RabbitMQ.Client` 7.x, `StackExchange.Redis` 2.x, xUnit, `Testcontainers.MsSql` / `.RabbitMq` / `.Redis`, `Microsoft.AspNetCore.Mvc.Testing`.
+**Tech Stack:** .NET 10, ASP.NET Core 10 (minimal APIs, `Microsoft.AspNetCore.Identity.EntityFrameworkCore`, cookie authentication, SignalR with `Microsoft.AspNetCore.SignalR.StackExchangeRedis`), EF Core 10, `RabbitMQ.Client` 7.x, `StackExchange.Redis` 2.x, xUnit, `Testcontainers.MsSql` / `.RabbitMq` / `.Redis`, `Microsoft.AspNetCore.Mvc.Testing`.
 
 **Spec:** `docs/superpowers/specs/2026-12-05-dealer-platform-design.md` — sections 5.2 (shape), 5.4 (isolation and security), 5.5 (messaging), 5.6 (caching), 6.1 (platform tables), 12 (revisions). Plan 1 (`docs/superpowers/plans/2026-12-05-database-foundation.md`) and `src/DealerPlatform.Data/Sql/README.md` describe what exists.
 
@@ -16,7 +16,8 @@
 
 - Everything from Plan 1's Global Constraints still binds (net10.0, nullable + warnings-as-errors, composite tenant FKs, manifest grants, `HasTrigger`, frozen vs repeatable SQL scripts per `Sql/README.md`, no commercially licensed libraries).
 - New tables or grants ship as new EF migrations; frozen scripts never change (`ScriptRuleTests` hash lock). New procedures and triggers are repeatables (`Sql/Repeatable/`, `CREATE OR ALTER`).
-- The app connects as `dp_app`, the relay as `dp_relay`, the operator console as `dp_platform`. No runtime component connects as `db_owner`.
+- The app connects as `dp_app`, the relay as `dp_relay`, the operator console as `dp_platform`, the account store as `dp_identity` (schema `identity` only). No runtime component connects as `db_owner`.
+- Sign-in is ASP.NET Core Identity with cookies (user decision); every staff and operator account must use an authenticator app (TOTP). Passwords and authenticator keys never leave the `identity` schema; tenant data never enters it.
 - `PlatformDbContext` must never be pooled (`AddDbContextPool`); its tenant interceptor is per instance.
 - Secrets never live in committed config: connection strings, the key-encryption key and RabbitMQ/Redis credentials come from environment variables or user secrets. `appsettings.json` holds only non-secret defaults.
 - Logs carry `TenantId`, `UserId` and `CorrelationId`, never PII, decrypted values, ciphertext, tokens or message payloads.
@@ -30,7 +31,7 @@
 
 1. **A worker thread handles tenant A's message, then tenant B's.** Expect B's handler to see only B's rows; tenant context must be per message scope, never ambient or static. Test in Task 9.
 2. **The relay crashes between publishing and marking a message dispatched.** Expect a duplicate delivery that consumers absorb (inbox idempotency), never a lost message. Test in Tasks 8 and 9.
-3. **A user is disabled, or a tenant suspended, while their token is still valid.** Expect requests to be refused within 60 seconds, not at token expiry. Test in Task 11.
+3. **A user is disabled, a tenant suspended, or a password reset, while a sign-in cookie is still valid.** Expect requests to be refused within 60 seconds, not at cookie expiry. Test in Task 12.
 4. **Redis is unavailable.** Expect reads to fall back to SQL, rate limits on public forms to fail open with a warning, and distributed locks to fail closed (the operation refuses rather than runs unguarded). Test in Task 10.
 5. **Ciphertext copied from one tenant's row to another's, or between columns.** Expect decryption to fail rather than return the other value. Test in Task 5.
 
@@ -49,6 +50,8 @@ src/DealerPlatform.Data/                      (existing; additions)
   Platform/TenantDataKey.cs                   # new table (Task 5)
   Migrations/...                              # one per task that changes schema or grants
   Sql/Repeatable/1xx_*.sql                    # new platform procs (Tasks 3, 13)
+src/DealerPlatform.Identity/
+  IdentityAccount.cs, IdentityInvite.cs, AccountsDbContext.cs, IdentitySetup.cs, InviteService.cs, Migrations/
 src/DealerPlatform.Security/
   Encryption/IFieldEncryptor.cs, AesGcmFieldEncryptor.cs, DataKeyStore.cs
   Encryption/IKeyEncryptionKeyProvider.cs, LocalKeyEncryptionKeyProvider.cs
@@ -62,7 +65,7 @@ src/DealerPlatform.Caching/
 src/DealerPlatform.Api/
   Program.cs
   Hosting/CorrelationMiddleware.cs, ProblemDetailsSetup.cs, HealthChecks.cs
-  Auth/AuthSetup.cs, TenantResolutionMiddleware.cs, RequestTenantContext.cs, IdentityResolver.cs
+  Auth/AuthSetup.cs, AccountEndpoints.cs, TenantResolutionMiddleware.cs, RequestTenantContext.cs, IdentityResolver.cs
   Authorization/PermissionService.cs, PermissionRequirement.cs, RooftopScope.cs
   Endpoints/MeEndpoints.cs, OpsEndpoints.cs
   Realtime/NotificationsHub.cs
@@ -70,7 +73,7 @@ src/DealerPlatform.Workers/
   Program.cs, Handlers/RealtimeNotificationHandler.cs
 tests/DealerPlatform.Testing/                 # shared fixtures (moved from Data.Tests)
   SqlServerFixture.cs, RabbitMqFixture.cs, RedisFixture.cs, PlatformFixture.cs
-  TenantScope.cs, TestData.cs, TestTokens.cs
+  TenantScope.cs, TestData.cs, TestSignIn.cs
 tests/DealerPlatform.Data.Tests/              (existing; uses DealerPlatform.Testing)
 tests/DealerPlatform.Platform.Tests/          # all Plan 2 tests
   <Area>/<Area>Tests.cs
@@ -289,36 +292,68 @@ Convention (Plan 1 ruling R6) still applies: entity + configuration in one file 
 
 ---
 
-### Task 11: API host, sign-in and tenant resolution
+### Task 11: Identity accounts (ASP.NET Core Identity)
 
 **Files:**
-- Create: `src/DealerPlatform.Api/DealerPlatform.Api.csproj`, `Program.cs`, `Hosting/*`, `Auth/*`, `Endpoints/MeEndpoints.cs`
-- Create: `tests/DealerPlatform.Testing/TestTokens.cs`
-- Test: `tests/DealerPlatform.Platform.Tests/Api/AuthTests.cs`
+- Create: `src/DealerPlatform.Identity/DealerPlatform.Identity.csproj`, `IdentityAccount.cs`, `IdentityInvite.cs`, `AccountsDbContext.cs`, `IdentitySetup.cs`, `InviteService.cs`, `PasswordPolicy.cs`
+- Create: migrations for `AccountsDbContext` in `src/DealerPlatform.Identity/Migrations/` plus a `PlatformDbContext` migration `IdentityLinkProcs` (grants)
+- Create: `src/DealerPlatform.Data/Sql/Repeatable/108_usp_create_invite.sql`, `109_usp_accept_invite_link.sql`; a frozen script `006_identity_role.sql` creating role `dp_identity` (new frozen script, hash added)
+- Modify: `DatabaseMigrator` (migrates `AccountsDbContext` after `PlatformDbContext`, before repeatables)
+- Test: `tests/DealerPlatform.Platform.Tests/Identity/IdentityTests.cs`
 
 **Interfaces:**
-- Auth: JWT bearer. Production: `Auth:Authority` (OIDC discovery) and `Auth:Audience`. Tests: `TestTokens.Issue(string subject, bool mfa = true, IEnumerable<Claim>? extra = null, TimeSpan? lifetime = null)` signs with a test RSA key that `WebApplicationFactory` configures as the only signing key (issuer `https://test-issuer`, audience `dealer-platform`). When `Auth:RequireMfa` is true (default), the token must carry `amr` containing `mfa`, else 401 with problem details (spec 5.4 MFA for staff).
-- `TenantResolutionMiddleware` (after authentication): subject (`sub`) → `IdentityResolver.ResolveAsync(subject)` → `platform.usp_ResolveIdentity` on the app login with no tenant context, cached in Redis 60 s → `(TenantId, UserId)`. Then, as that tenant: load user status and tenant status (tenant snapshot from `ITenantSettingsCache`, user status cached 60 s). Unknown subject, disabled user or tenant not `Active`/`Trial` → 403 problem details with `type` `https://dealer-platform/errors/tenant-access-denied`. Sets scoped `RequestTenantContext : ITenantContext, ICorrelationContext, IRequestInfo`.
-- Hosting: `CorrelationMiddleware` (header `X-Correlation-Id`), problem details for unhandled exceptions, `/health/live` (process) and `/health/ready` (SQL app login, RabbitMQ connection, Redis PING), JSON logging with scope fields `TenantId`, `UserId`, `CorrelationId`.
-- Endpoint `GET /api/me` → `{ tenantId, userId, email, displayName, rooftops: [{ rooftopId, name, roles: [...] }] }`.
-- `PlatformDbContext` registered with `AddDbContext` (scoped) using `ConnectionStrings:App`; `ITenantContext` resolves to `RequestTenantContext`.
+- **Separate store, separate login.** Accounts live in schema `identity`, which is global and not under RLS. The `AccountsDbContext` migration inserts `security.TableAccess` rows for every `identity` table — `None` for account tables; `ProcOnly` for `identity.Invite`, which carries a `TenantId` and is therefore also added to `security.RlsExclusion` (update the coverage test's routing/exclusion allow-list and `usp_RebuildTenantPolicies`' tenant-schema check to accept it) and is reachable only by a new role `dp_identity` (full DML on `identity.*`, nothing else, plus EXECUTE on `platform.usp_AcceptInviteLink`). The API uses connection string `ConnectionStrings:Identity` for `AccountsDbContext`. `dp_app` and `dp_platform` have no access to `identity.*`.
+- `IdentityAccount : IdentityUser<Guid>` (table `identity.Account`) plus `bool IsPlatformOperator`, `DateTime CreatedAt`. Standard Identity tables mapped into schema `identity` (`AccountClaim`, `AccountLogin`, `AccountToken`; no role tables — authorization stays in `platform`). `NormalizedEmail` is unique (one account per email platform-wide); one account links to at most one `platform.User` (enforced by `platform.IdentityRoute`'s primary key on the subject). Product decision recorded: a person working for two dealer groups uses two email addresses.
+- The link: `platform.User.IdentityProviderSubject` = the account `Id` (`"D"` format, lower-case). Existing `usp_ResolveIdentity` keeps working unchanged.
+- Identity options: password ≥ 12 chars, require digit, upper, lower, non-alphanumeric; lockout after 5 failures for 15 min (also for new users); `RequireConfirmedEmail = true`; `SignIn.RequireConfirmedAccount = true`; tokens via the default data-protection providers; authenticator (TOTP) tokens enabled; `SecurityStampValidatorOptions.ValidationInterval = 60 s`. Authenticator keys and recovery codes are protected at rest (`ProtectPersonalData = true`) through ASP.NET Core Data Protection, whose key ring is stored in `identity.DataProtectionKey` (`PersistKeysToDbContext<AccountsDbContext>`) and encrypted at rest by an `IXmlEncryptor` that wraps keys with Task 5's `IKeyEncryptionKeyProvider`. The same key ring protects the sign-in cookies, so every API instance shares it.
+- `IdentityInvite` (table `identity.Invite`): `Id`, `TokenHash VARBINARY(32)` (SHA-256 of the raw token, unique), `TenantId`, `UserId`, `Email`, `ExpiresAt` (7 days), `UsedAt NULL`.
+- `identity.usp_CreateInvite @UserId UNIQUEIDENTIFIER, @RawToken VARBINARY(32) OUTPUT` (repeatable `108`): runs with the caller's tenant context (throws 50040 if none), checks the user exists in that tenant, is `Invited` and has no subject, generates 32 random bytes, stores the hash, returns the raw token once. EXECUTE to `dp_app` (listed in `ProcAccess`) and `dp_platform`; ownership chaining lets it write `identity.Invite` without `dp_app` having table access.
+- `platform.usp_AcceptInviteLink @InviteId, @AccountId` (repeatable `109`): EXECUTE to `dp_identity` only; requires no tenant context, sets session context read-only to the invite's tenant (connection must be disposed afterwards), sets `User.IdentityProviderSubject` and `Status = Active`, marks the invite used. Throws 50046 if the invite is expired, used, or the user already has a subject.
+- `InviteService.AcceptAsync(string rawTokenBase64Url, string password, CancellationToken ct)` → creates the `IdentityAccount` (email from the invite, `EmailConfirmed = true` because the invite link proves the address), then calls `usp_AcceptInviteLink`; all in one logical operation (account creation is rolled back if linking fails).
+- Platform operators: accounts with `IsPlatformOperator = true` and no `platform.User` link, created only by the migrator CLI (`--create-operator <email>`, password read from environment variable `DEALERPLATFORM_OPERATOR_PASSWORD`), never through the API.
+- Email delivery: `IAccountEmailSender` (interface; Plan 3 adds real providers). This plan ships `LoggingAccountEmailSender` that logs only the message kind and recipient domain, and a test double that captures links.
 
-- [ ] **Step 1:** Write `AuthTests` (WebApplicationFactory over the fixture containers): `Me_returns_tenant_user_and_rooftops`; `Missing_token_is_401`; `Token_without_mfa_is_401`; `Unknown_subject_is_403`; `Disabled_user_is_refused_within_60_seconds` (Review Focus 3: disable via admin, advance a fake `TimeProvider` 61 s, next request 403); `Suspended_tenant_is_refused`; `Correlation_id_is_echoed_and_generated`; `Ready_health_reports_all_dependencies`; `Users_of_tenant_A_never_see_tenant_B` (A's token on `/api/me` returns only A's rooftops even with B's rooftop id in a query string).
-- [ ] **Step 2:** Run → FAIL.
-- [ ] **Step 3:** Implement. Use `TimeProvider` (injected) for all cache-age decisions so the test can advance time.
-- [ ] **Step 4:** Run → PASS.
-- [ ] **Step 5:** Commit `feat(api): host, sign-in, tenant resolution and health checks`.
+- [ ] **Step 1:** Write `IdentityTests`: `App_login_cannot_read_identity_schema` (229); `Platform_login_cannot_read_identity_schema`; `Invite_then_accept_creates_account_and_links_user` (`usp_ResolveIdentity` now returns the user); `Invite_token_is_single_use`; `Expired_invite_is_rejected`; `Invite_for_user_in_other_tenant_is_rejected` (as tenant A, create invite for B's user id → 50041/50040-style error); `Duplicate_email_account_rejected`; `Weak_password_rejected`; `Lockout_after_five_failures`; `Authenticator_key_stored_protected` (raw column value ≠ the key returned to the user); `Data_protection_keys_are_encrypted_at_rest` (stored XML contains no plain `<masterKey>` value); `Invite_table_unreadable_by_app_login_but_proc_works`; `Create_operator_cli_creates_operator_account`.
+- [ ] **Step 2:** Run `--filter IdentityTests` → FAIL.
+- [ ] **Step 3:** Implement. `AccountsDbContext` uses its own migrations history table `identity.__AccountsMigrationsHistory`. Add the `dp_identity` test login to `SqlServerFixture` (`IdentityConnectionString`).
+- [ ] **Step 4:** Run `dotnet test` → PASS; `has-pending-model-changes` clean for both contexts; `ScriptRuleTests` updated with the new frozen hash.
+- [ ] **Step 5:** Commit `feat(identity): ASP.NET Core Identity account store, invites and operator accounts`.
 
 ---
 
-### Task 12: Permissions and rooftop authorization
+### Task 12: API host, cookie sign-in, MFA and tenant resolution
+
+**Files:**
+- Create: `src/DealerPlatform.Api/DealerPlatform.Api.csproj`, `Program.cs`, `Hosting/*`, `Auth/AuthSetup.cs`, `Auth/AccountEndpoints.cs`, `Auth/TenantResolutionMiddleware.cs`, `Auth/RequestTenantContext.cs`, `Auth/IdentityResolver.cs`, `Endpoints/MeEndpoints.cs`
+- Create: `tests/DealerPlatform.Testing/TestSignIn.cs`
+- Test: `tests/DealerPlatform.Platform.Tests/Api/AuthTests.cs`
+
+**Interfaces:**
+- **Cookie sign-in for the staff SPA** (same site as the API): Identity application cookie `__Host-dp` — `HttpOnly`, `Secure`, `SameSite=Strict`, 8 h sliding expiration, `SecurityStamp` revalidated every 60 s; antiforgery required on all state-changing requests (header `X-CSRF-TOKEN`, token from `GET /api/account/antiforgery`). API calls return 401/403 problem details instead of redirects.
+- **MFA is mandatory for staff** (spec 5.4): an account without an enrolled authenticator signs in to a restricted state that can only reach the enrollment endpoints; every other endpoint returns 403 `type` `https://dealer-platform/errors/mfa-enrollment-required`. With an authenticator, sign-in requires the TOTP code (or a recovery code).
+- Account endpoints (`/api/account`): `POST login {email, password}` → `200 {requiresTwoFactor}` / `423` locked; `POST login/2fa {code, rememberMachine:false}`; `POST login/recovery {code}`; `POST logout`; `POST invites/accept {token, password}`; `GET authenticator` (shared key + `otpauth://` URI, only in the restricted state or for re-enrollment) and `POST authenticator/verify {code}` → returns 10 recovery codes once; `POST password/forgot {email}` (always `202`, no account enumeration) and `POST password/reset {email, token, newPassword}`; `GET antiforgery`. Rate-limited per IP and per email with Task 10's `IRateLimiter` (10 attempts / 15 min).
+- `TenantResolutionMiddleware` (after authentication): account id (`ClaimTypes.NameIdentifier`) → `IdentityResolver.ResolveAsync(subject)` → `platform.usp_ResolveIdentity` on the app login with no tenant context, cached in Redis 60 s → `(TenantId, UserId)`. Then, as that tenant: user status and tenant status (tenant snapshot from `ITenantSettingsCache`, user status cached 60 s, decisions via injected `TimeProvider`). Operators (`IsPlatformOperator`) skip this and get no tenant unless impersonating (Task 14). Unknown link, disabled user or tenant not `Active`/`Trial` → 403 `https://dealer-platform/errors/tenant-access-denied`. Sets scoped `RequestTenantContext : ITenantContext, ICorrelationContext, IRequestInfo`.
+- Hosting: `CorrelationMiddleware` (`X-Correlation-Id`), problem details, `/health/live`, `/health/ready` (SQL app login, identity login, RabbitMQ, Redis), JSON logging with scope fields `TenantId`, `UserId`, `CorrelationId`. Data Protection uses the shared key ring from Task 11.
+- `GET /api/me` → `{ tenantId, userId, email, displayName, rooftops: [{ rooftopId, name, roles: [...] }] }`.
+- `TestSignIn` (test helper): creates a tenant user + linked account with a known password and enrolled authenticator, signs in through the real endpoints (computing the TOTP from the shared key), and returns an `HttpClient` carrying the cookie and antiforgery header.
+
+- [ ] **Step 1:** Write `AuthTests` (WebApplicationFactory over the fixture containers): `Me_returns_tenant_user_and_rooftops`; `Anonymous_is_401`; `Wrong_password_is_401_and_counts_toward_lockout`; `Locked_account_returns_423`; `Password_alone_does_not_grant_access_when_authenticator_enrolled`; `Account_without_authenticator_is_restricted_to_enrollment`; `Enrollment_then_2fa_sign_in_works_and_recovery_codes_work_once`; `Forgot_password_never_reveals_account_existence`; `Password_reset_invalidates_existing_cookies` (security stamp); `Disabled_user_is_refused_within_60_seconds` (Review Focus 3: disable via admin, advance `TimeProvider` 61 s, next request 403); `Suspended_tenant_is_refused`; `State_change_without_antiforgery_is_rejected`; `Correlation_id_is_echoed_and_generated`; `Ready_health_reports_all_dependencies`; `Users_of_tenant_A_never_see_tenant_B`.
+- [ ] **Step 2:** Run → FAIL.
+- [ ] **Step 3:** Implement.
+- [ ] **Step 4:** Run → PASS.
+- [ ] **Step 5:** Commit `feat(api): host, cookie sign-in with mandatory MFA, tenant resolution and health checks`.
+
+---
+
+### Task 13: Permissions and rooftop authorization
+
 
 **Files:**
 - Create: `src/DealerPlatform.Api/Authorization/PermissionService.cs`, `PermissionRequirement.cs`, `RooftopScope.cs`
 - Test: `tests/DealerPlatform.Platform.Tests/Api/AuthorizationTests.cs`
 
 **Interfaces:**
-- Produces: `IPermissionService.GetAsync(Guid userId, CancellationToken ct)` → `UserPermissions` = map rooftopId → set of permission codes (from `UserRooftopRole` → `RolePermission` → `Permission`), cached in Redis 5 min under `t:{tenant}:perm:{userId}`; evicted by `IPermissionService.InvalidateAsync(userId)`, which an `AuditInterceptor`-adjacent hook calls whenever `UserRooftopRole` or `RolePermission` rows change in a save (register a small `SaveChangesInterceptor` in the Api that collects affected user ids and invalidates after commit).
+- Produces: `IPermissionService.GetAsync(Guid userId, CancellationToken ct)` → `UserPermissions` = map rooftopId → set of permission codes (from `UserRooftopRole` → `RolePermission` → `Permission`), cached in Redis 5 min under `t:{tenant}:perm:{userId}`; evicted by `IPermissionService.InvalidateAsync(userId)`, which a hook calls whenever `UserRooftopRole` or `RolePermission` rows change in a save (register a small `SaveChangesInterceptor` in the Api that collects affected user ids and invalidates after commit).
 - Produces: endpoint filter `RequirePermission(string code)` — 403 unless the user holds `code` at the request's rooftop. The rooftop comes from route value `rooftopId`; endpoints without one require the permission at any rooftop.
 - Produces: `IRooftopScope { IReadOnlySet<Guid> AllowedRooftops(string permission); }` (scoped) and `IQueryable<T> WhereAllowedRooftop<T>(this IQueryable<T> q, IRooftopScope scope, string permission) where T : RooftopEntity`.
 - Test-only endpoints registered by the factory: `GET /test/rooftops/{rooftopId}/deals` with `RequirePermission("deal.desk")` and `GET /test/customers` with `RequirePermission("customer.read")`.
@@ -331,7 +366,7 @@ Convention (Plan 1 ruling R6) still applies: entity + configuration in one file 
 
 ---
 
-### Task 13: Operator console — onboarding, support and impersonation
+### Task 14: Operator console — onboarding, support and impersonation
 
 **Files:**
 - Create: `src/DealerPlatform.Data/Sql/Repeatable/105_usp_create_tenant.sql`, `106_usp_set_tenant_status.sql`, `107_usp_set_feature_flag.sql`; migration `OperatorProcs` (grants EXECUTE to `dp_platform`)
@@ -339,16 +374,16 @@ Convention (Plan 1 ruling R6) still applies: entity + configuration in one file 
 - Test: `tests/DealerPlatform.Platform.Tests/Api/OpsTests.cs`
 
 **Interfaces:**
-- `platform.usp_CreateTenant @Name, @PlanCode, @RooftopName, @DealerCode, @TimeZone, @AdminEmail, @AdminDisplayName, @TenantId UNIQUEIDENTIFIER OUTPUT` — requires `SESSION_CONTEXT(N'TenantId') IS NULL` (throw 50045 otherwise); generates the tenant id, sets it into session context read-only (so this connection is bound to the new tenant and must be disposed afterwards), inserts `Tenant` (`Trial`), `Rooftop`, `Subscription` for the plan, `FeatureFlag` rows for the plan's modules, runs `usp_ProvisionTenantRoles`, inserts the admin `User` (`Invited`, no subject) and assigns the `GroupAdmin` role at the rooftop. EXECUTE to `dp_platform` only.
+- `platform.usp_CreateTenant @Name, @PlanCode, @RooftopName, @DealerCode, @TimeZone, @AdminEmail, @AdminDisplayName, @TenantId UNIQUEIDENTIFIER OUTPUT` — requires `SESSION_CONTEXT(N'TenantId') IS NULL` (throw 50045 otherwise); generates the tenant id, sets it into session context read-only (so this connection is bound to the new tenant and must be disposed afterwards), inserts `Tenant` (`Trial`), `Rooftop`, `Subscription` for the plan, `FeatureFlag` rows for the plan's modules, runs `usp_ProvisionTenantRoles`, inserts the admin `User` (`Invited`, no subject), assigns the `GroupAdmin` role at the rooftop, and creates an invite via `identity.usp_CreateInvite`, returning `@InviteToken VARBINARY(32) OUTPUT`. EXECUTE to `dp_platform` only. The ops endpoint emails the invite link through `IAccountEmailSender`.
 - `platform.usp_SetTenantStatus @Status` and `platform.usp_SetFeatureFlag @Module, @Enabled` — act on the session's tenant; EXECUTE to `dp_platform` only. Both write an `AuditLog` row.
-- Operators are identified by token claim `role` = `platform_operator` (from the IdP) and use the `ConnectionStrings:Platform` (`dp_platform`) login. Ops endpoints (all 403 for non-operators, all audited with `Action = "Ops:{operation}"`):
+- Operators are signed-in accounts with `IsPlatformOperator = true` (Task 11; MFA mandatory like everyone else; the cookie principal carries claim `dp:operator = true`) and use the `ConnectionStrings:Platform` (`dp_platform`) login. Ops endpoints (all 403 for non-operators, all audited with `Action = "Ops:{operation}"`):
   - `GET /ops/tenants` — list (dp_platform's tenant filter).
   - `POST /ops/tenants` — body → `usp_CreateTenant`; returns `201` with the tenant id.
-  - `POST /ops/tenants/{tenantId}/status`, `/feature-flags`, `/site-domains/{id}/verify` (`usp_VerifySiteDomain`), `/inbound-addresses` (`usp_AssignInboundAddress`), `/users/{userId}/identity` (`usp_LinkIdentity`).
+  - `POST /ops/tenants/{tenantId}/status`, `/feature-flags`, `/site-domains/{id}/verify` (`usp_VerifySiteDomain`), `/inbound-addresses` (`usp_AssignInboundAddress`), `/users/{userId}/invite` (re-send an invite via `identity.usp_CreateInvite`).
   - Impersonation: header `X-Impersonate-Tenant: {tenantId}` on any `/api/*` request by an operator → the request runs as that tenant on the platform login with `UserId` = null; an `AuditLog` row `Action = "Impersonate"` with the operator's subject in `AfterJson` is written in that tenant for every impersonated request.
 - Invalidate `ITenantSettingsCache` after status or feature-flag changes.
 
-- [ ] **Step 1:** Write `OpsTests`: `Non_operator_gets_403_on_ops`; `Create_tenant_provisions_rooftop_roles_admin_and_flags`; `Created_admin_can_sign_in_after_identity_link` (link subject via ops, then `/api/me` works); `Suspend_tenant_blocks_its_users`; `Feature_flag_change_visible_immediately`; `Impersonated_request_reads_tenant_data_and_is_audited`; `App_login_cannot_execute_operator_procs` (229); `Create_tenant_refuses_connection_with_tenant_context` (50045).
+- [ ] **Step 1:** Write `OpsTests`: `Non_operator_gets_403_on_ops`; `Create_tenant_provisions_rooftop_roles_admin_and_flags`; `Created_admin_can_accept_invite_and_sign_in` (capture the emailed link, accept, enroll authenticator, then `/api/me` works); `Suspend_tenant_blocks_its_users`; `Feature_flag_change_visible_immediately`; `Impersonated_request_reads_tenant_data_and_is_audited`; `App_login_cannot_execute_operator_procs` (229); `Create_tenant_refuses_connection_with_tenant_context` (50045).
 - [ ] **Step 2:** Run → FAIL.
 - [ ] **Step 3:** Implement; migration inserts nothing into `ProcAccess` (these are not app procs) and grants `EXECUTE` to `dp_platform` from the repeatable script, like Plan 1's routing procs.
 - [ ] **Step 4:** Run `dotnet test` → PASS.
@@ -356,7 +391,7 @@ Convention (Plan 1 ruling R6) still applies: entity + configuration in one file 
 
 ---
 
-### Task 14: Workers host, real-time notifications and end-to-end flow
+### Task 15: Workers host, real-time notifications and end-to-end flow
 
 **Files:**
 - Create: `src/DealerPlatform.Workers/DealerPlatform.Workers.csproj`, `Program.cs`, `Handlers/RealtimeNotificationHandler.cs`
@@ -365,12 +400,12 @@ Convention (Plan 1 ruling R6) still applies: entity + configuration in one file 
 - Test: `tests/DealerPlatform.Platform.Tests/EndToEnd/EndToEndTests.cs`
 
 **Interfaces:**
-- `NotificationsHub` at `/hubs/notifications` (authenticated with the same JWT, token via `access_token` query string for WebSockets). On connect, adds the connection to groups `t:{tenantId}` and `u:{userId}` from `RequestTenantContext`. Clients call nothing; the server sends `notify(type, payload)`.
+- `NotificationsHub` at `/hubs/notifications` (authenticated with the same Identity cookie; WebSocket origin checked). On connect, adds the connection to groups `t:{tenantId}` and `u:{userId}` from `RequestTenantContext`. Clients call nothing; the server sends `notify(type, payload)`.
 - SignalR uses the Redis backplane (`AddStackExchangeRedis`, channel prefix `dp:{env}:signalr`) so the Workers process can send via `IHubContext<NotificationsHub>` resolved with `AddSignalR().AddStackExchangeRedis(...)` without hosting the hub endpoint.
 - `RealtimeNotificationHandler : IIntegrationEventHandler` — `Name = "realtime"`, bindings `crm:crm.lead.*`, `crm:crm.opportunity.*`, `sales:sales.deal.*`; sends to group `t:{TenantId}` (and `u:{assignedUserId}` when the payload carries `assignedUserId`). It writes no DB rows beyond the inbox.
 - `DealerPlatform.Workers/Program.cs`: generic host running `OutboxRelay` and `ConsumerHost` with all registered handlers; same configuration keys as the API.
 
-- [ ] **Step 1:** Write `EndToEndTests`: `Lead_event_reaches_tenant_clients_within_10_seconds` (API-side context enqueues `crm.lead.received` in a transaction for tenant A → relay → RabbitMQ → realtime handler → a SignalR client signed in as A receives `notify`; a client signed in as B receives nothing within the same window); `Rolled_back_change_sends_nothing`; `Workers_host_starts_and_stops_cleanly`.
+- [ ] **Step 1:** Write `EndToEndTests`: `Lead_event_reaches_tenant_clients_within_10_seconds` (API-side context enqueues `crm.lead.received` in a transaction for tenant A → relay → RabbitMQ → realtime handler → a SignalR client signed in as A (via `TestSignIn`) receives `notify`; a client signed in as B receives nothing within the same window); `Rolled_back_change_sends_nothing`; `Workers_host_starts_and_stops_cleanly`.
 - [ ] **Step 2:** Run → FAIL.
 - [ ] **Step 3:** Implement.
 - [ ] **Step 4:** Run `dotnet test` (whole solution) → PASS.
