@@ -1,0 +1,295 @@
+using System.Text.Json;
+using DealerPlatform.Data;
+using DealerPlatform.Data.Auditing;
+using DealerPlatform.Data.Common;
+using DealerPlatform.Data.Crm;
+using DealerPlatform.Data.Fi;
+using DealerPlatform.Data.Interceptors;
+using DealerPlatform.Data.Platform;
+using DealerPlatform.Data.Sales;
+using DealerPlatform.Data.Tenancy;
+using DealerPlatform.Testing;
+using Microsoft.Data.SqlClient;
+using Microsoft.EntityFrameworkCore;
+
+namespace DealerPlatform.Platform.Tests.Data;
+
+public class AuditProbe : TenantEntity, ISoftDeletable, IAudited
+{
+    public string Name { get; set; } = "";
+    public bool IsDeleted { get; set; }
+}
+
+public class NotAudited : TenantEntity
+{
+    public string Name { get; set; } = "";
+}
+
+/// <summary>Throwaway entities on dbo tables the test creates: no audited production entity is soft-deletable.</summary>
+public sealed class AuditProbeContext(DbContextOptions<AuditProbeContext> options, ITenantContext tenant)
+    : PlatformDbContext(options, tenant)
+{
+    protected override void OnModelCreating(ModelBuilder mb)
+    {
+        mb.Entity<AuditProbe>().ToTable("AuditProbe", "dbo");
+        mb.Entity<NotAudited>().ToTable("NotAudited", "dbo");
+        base.OnModelCreating(mb);
+    }
+}
+
+[Collection("platform")]
+public class AuditTests(PlatformFixture platform)
+{
+    private SqlServerFixture Sql => platform.Sql;
+
+    private sealed record Who(Guid? TenantId, Guid? UserId) : ITenantContext;
+
+    private sealed record Request(string? IpAddress) : IRequestInfo;
+
+    private static string Unique() => Guid.NewGuid().ToString("N")[..12];
+
+    private PlatformDbContext As(Guid tenant, Guid? user = null) => TenantScope.Create(Sql, tenant, user);
+
+    private async Task<(Guid Tenant, Guid Rooftop)> TenantAsync() => await TestData.SeedTenantAsync(Sql, "Audit " + Unique());
+
+    private static Deal NewDeal(Guid t, Guid r, string? number = null) =>
+        new() { TenantId = t, RooftopId = r, DealNumber = number ?? "D-" + Unique(), Type = DealType.Retail, Status = DealStatus.Quote };
+
+    private static async Task<List<AuditLog>> LogsAsync(PlatformDbContext db, string? type = null) =>
+        await db.Set<AuditLog>().Where(a => type == null || a.EntityType == type).OrderBy(a => a.At).ToListAsync();
+
+    private static HashSet<string> Keys(string? json) => JsonDocument.Parse(json!).RootElement.EnumerateObject().Select(p => p.Name).ToHashSet();
+
+    private async Task<DbContextOptions<AuditProbeContext>> ProbeOptionsAsync()
+    {
+        await using (var conn = new SqlConnection(Sql.AdminConnectionString))
+        {
+            await conn.OpenAsync();
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = """
+                IF OBJECT_ID(N'dbo.AuditProbe') IS NULL
+                    CREATE TABLE dbo.AuditProbe (
+                        TenantId uniqueidentifier NOT NULL, Id uniqueidentifier NOT NULL PRIMARY KEY NONCLUSTERED,
+                        CreatedAt datetime2(3) NOT NULL, UpdatedAt datetime2(3) NOT NULL,
+                        CreatedBy uniqueidentifier NULL, UpdatedBy uniqueidentifier NULL,
+                        RowVersion rowversion NOT NULL, Name nvarchar(100) NOT NULL, IsDeleted bit NOT NULL DEFAULT 0);
+                """;
+            await cmd.ExecuteNonQueryAsync();
+        }
+
+        return new DbContextOptionsBuilder<AuditProbeContext>().UseSqlServer(Sql.AdminConnectionString).Options;
+    }
+
+    [Fact]
+    public async Task Insert_of_deal_writes_audit_row_with_after_json()
+    {
+        var (t, r) = await TenantAsync();
+        var user = Guid.NewGuid();
+        var options = new DbContextOptionsBuilder<PlatformDbContext>().UseSqlServer(Sql.AppConnectionString).Options;
+        Guid dealId;
+        await using (var db = new PlatformDbContext(options, new Who(t, user), new Request("203.0.113.9")))
+        {
+            var deal = NewDeal(t, r, "D-100");
+            db.Add(deal);
+            await db.SaveChangesAsync();
+            dealId = deal.Id;
+        }
+
+        await using var read = As(t);
+        var row = Assert.Single(await LogsAsync(read, "Deal"));
+        Assert.Equal("Insert", row.Action);
+        Assert.Equal(dealId, row.EntityId);
+        Assert.Equal(user, row.UserId);
+        Assert.Equal("203.0.113.9", row.IpAddress);
+        Assert.Null(row.BeforeJson);
+        var after = JsonDocument.Parse(row.AfterJson!).RootElement;
+        Assert.Equal("D-100", after.GetProperty("DealNumber").GetString());
+        Assert.Equal("Quote", after.GetProperty("Status").GetString());
+        Assert.False(after.TryGetProperty("RowVersion", out _));
+        Assert.False(after.TryGetProperty("UpdatedAt", out _));
+    }
+
+    [Fact]
+    public async Task Update_records_only_changed_fields()
+    {
+        var (t, r) = await TenantAsync();
+        Guid id;
+        await using (var db = As(t))
+        {
+            var deal = NewDeal(t, r);
+            db.Add(deal);
+            await db.SaveChangesAsync();
+            id = deal.Id;
+        }
+
+        await using (var db = As(t))
+        {
+            var deal = await db.Set<Deal>().SingleAsync(d => d.Id == id);
+            deal.Status = DealStatus.Pending;
+            await db.SaveChangesAsync();
+        }
+
+        await using var read = As(t);
+        var update = Assert.Single(await LogsAsync(read, "Deal"), a => a.Action == "Update");
+        Assert.Equal(["Status"], Keys(update.BeforeJson));
+        Assert.Equal(["Status"], Keys(update.AfterJson));
+        Assert.Contains("Quote", update.BeforeJson);
+        Assert.Contains("Pending", update.AfterJson);
+    }
+
+    [Fact]
+    public async Task Hard_delete_recorded_as_Delete_with_before_json()
+    {
+        var (t, _) = await TenantAsync();
+        var options = await ProbeOptionsAsync();
+        Guid id;
+        await using (var db = new AuditProbeContext(options, new Who(t, null)))
+        {
+            var probe = new AuditProbe { TenantId = t, Name = "gone" };
+            db.Add(probe);
+            await db.SaveChangesAsync();
+            id = probe.Id;
+        }
+
+        await using (var db = new AuditProbeContext(options, new Who(t, null)))
+        {
+            db.HardDelete(await db.Set<AuditProbe>().SingleAsync(p => p.Id == id));
+            await db.SaveChangesAsync();
+        }
+
+        await using var read = As(t);
+        var row = Assert.Single(await LogsAsync(read, "AuditProbe"), a => a.Action == "Delete");
+        Assert.Null(row.AfterJson);
+        Assert.Equal("gone", JsonDocument.Parse(row.BeforeJson!).RootElement.GetProperty("Name").GetString());
+    }
+
+    [Fact]
+    public async Task Soft_delete_recorded_as_SoftDelete()
+    {
+        var (t, _) = await TenantAsync();
+        var options = await ProbeOptionsAsync();
+        Guid id;
+        await using (var db = new AuditProbeContext(options, new Who(t, null)))
+        {
+            var probe = new AuditProbe { TenantId = t, Name = "p" };
+            db.Add(probe);
+            await db.SaveChangesAsync();
+            id = probe.Id;
+        }
+
+        await using (var db = new AuditProbeContext(options, new Who(t, null)))
+        {
+            db.Remove(await db.Set<AuditProbe>().SingleAsync(p => p.Id == id));
+            await db.SaveChangesAsync();
+        }
+
+        await using var read = As(t);
+        var rows = (await LogsAsync(read, "AuditProbe")).Where(a => a.EntityId == id).ToList();
+        Assert.Equal(["Insert", "SoftDelete"], rows.Select(a => a.Action));
+        Assert.Equal(["IsDeleted"], Keys(rows[1].BeforeJson));
+        Assert.Contains("true", rows[1].AfterJson);
+    }
+
+    [Fact]
+    public async Task Encrypted_columns_never_appear_in_audit_json()
+    {
+        var (t, r) = await TenantAsync();
+        Guid customerId, appId;
+        await using (var db = As(t))
+        {
+            var customer = new Customer { TenantId = t, Type = CustomerType.Individual, FirstName = "Ada", LastName = "Lovelace" };
+            db.Add(customer);
+            await db.SaveChangesAsync();
+            customerId = customer.Id;
+            var app = new CreditApplication
+            {
+                TenantId = t, RooftopId = r, CustomerId = customerId, EncryptionKeyId = "key-1",
+                IncomeEncrypted = [1, 2, 3], ConsentAt = DateTime.UtcNow,
+            };
+            db.Add(app);
+            await db.SaveChangesAsync();
+            appId = app.Id;
+        }
+
+        await using (var db = As(t))
+        {
+            var app = await db.Set<CreditApplication>().SingleAsync(a => a.Id == appId);
+            app.IncomeEncrypted = [9, 9, 9];
+            app.EmployerEncrypted = [7];
+            app.EncryptionKeyId = "key-2";
+            app.ConsentAt = app.ConsentAt.AddDays(-1);
+            await db.SaveChangesAsync();
+        }
+
+        await using var read = As(t);
+        var rows = (await LogsAsync(read, "CreditApplication")).Where(a => a.EntityId == appId).ToList();
+        Assert.Equal(2, rows.Count);
+        Assert.DoesNotContain("Encrypted", rows[0].AfterJson);
+        Assert.DoesNotContain("EncryptionKeyId", rows[0].AfterJson);
+        Assert.Equal(["ConsentAt"], Keys(rows[1].AfterJson));
+        Assert.Equal(["ConsentAt"], Keys(rows[1].BeforeJson));
+    }
+
+    [Fact]
+    public async Task Non_audited_entity_writes_nothing()
+    {
+        var (t, _) = await TenantAsync();
+        await using (var db = As(t))
+        {
+            db.Add(new Customer { TenantId = t, Type = CustomerType.Individual, FirstName = "Grace", LastName = "Hopper" });
+            await db.SaveChangesAsync();
+        }
+
+        await using var read = As(t);
+        Assert.Empty(await LogsAsync(read, "Customer"));
+    }
+
+    [Fact]
+    public async Task Audit_row_rolls_back_with_failed_save()
+    {
+        var (t, r) = await TenantAsync();
+        await using (var db = As(t))
+        {
+            db.Add(NewDeal(t, r, "DUP"));
+            db.Add(NewDeal(t, r, "DUP"));
+            var ex = await Assert.ThrowsAsync<DbUpdateException>(() => db.SaveChangesAsync());
+            Assert.Contains(((SqlException)ex.InnerException!).Number, new[] { 2601, 2627 });
+        }
+
+        await using var read = As(t);
+        Assert.Empty(await LogsAsync(read));
+        Assert.False(await read.Set<Deal>().AnyAsync());
+    }
+
+    [Fact]
+    public async Task Audit_rows_are_tenant_scoped()
+    {
+        var (a, ra) = await TenantAsync();
+        var (b, _) = await TenantAsync();
+        await using (var db = As(a))
+        {
+            db.Add(NewDeal(a, ra));
+            await db.SaveChangesAsync();
+        }
+
+        await using (var asA = As(a))
+            Assert.Single(await LogsAsync(asA, "Deal"));
+        await using (var asB = As(b))
+            Assert.Empty(await LogsAsync(asB));
+    }
+
+    [Fact]
+    public async Task AuditReadAsync_writes_read_row()
+    {
+        var (t, _) = await TenantAsync();
+        var entity = Guid.NewGuid();
+        await using (var db = As(t, Guid.NewGuid()))
+            await db.AuditReadAsync("CreditApplication", entity, "Income", CancellationToken.None);
+
+        await using var read = As(t);
+        var row = Assert.Single(await LogsAsync(read));
+        Assert.Equal("Read:Income", row.Action);
+        Assert.Equal(entity, row.EntityId);
+        Assert.Equal("CreditApplication", row.EntityType);
+    }
+}

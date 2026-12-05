@@ -1,3 +1,4 @@
+using DealerPlatform.Data.Auditing;
 using DealerPlatform.Data.Common;
 using DealerPlatform.Data.Inventory;
 using Microsoft.EntityFrameworkCore;
@@ -6,7 +7,7 @@ using Microsoft.EntityFrameworkCore.Metadata.Builders;
 namespace DealerPlatform.Data.Sales;
 
 /// <summary>A trade-in. NewStockUnitId is set when the trade becomes stock on booking.</summary>
-public class DealTrade : RooftopEntity
+public class DealTrade : RooftopEntity, IAudited
 {
     public Guid DealId { get; set; }
     public Guid VehicleId { get; set; }

@@ -1,10 +1,11 @@
+using DealerPlatform.Data.Auditing;
 using DealerPlatform.Data.Common;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
 
 namespace DealerPlatform.Data.Platform;
 
-public class Subscription : TenantEntity
+public class Subscription : TenantEntity, IAudited
 {
     public Guid PlanId { get; set; }
     public DateTime StartsAt { get; set; }

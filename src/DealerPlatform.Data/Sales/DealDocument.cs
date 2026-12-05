@@ -1,3 +1,4 @@
+using DealerPlatform.Data.Auditing;
 using DealerPlatform.Data.Common;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
@@ -5,7 +6,7 @@ using Microsoft.EntityFrameworkCore.Metadata.Builders;
 namespace DealerPlatform.Data.Sales;
 
 /// <summary>A generated form (buyer's order, RISC, odometer statement, privacy notice) and its e-sign status.</summary>
-public class DealDocument : RooftopEntity
+public class DealDocument : RooftopEntity, IAudited
 {
     public Guid DealId { get; set; }
     public string DocumentType { get; set; } = "";

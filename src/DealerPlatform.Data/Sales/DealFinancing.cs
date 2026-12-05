@@ -1,3 +1,4 @@
+using DealerPlatform.Data.Auditing;
 using DealerPlatform.Data.Common;
 using DealerPlatform.Data.Fi;
 using Microsoft.EntityFrameworkCore;
@@ -6,7 +7,7 @@ using Microsoft.EntityFrameworkCore.Metadata.Builders;
 namespace DealerPlatform.Data.Sales;
 
 /// <summary>The financing (or lease) structure of a deal; at most one per deal.</summary>
-public class DealFinancing : RooftopEntity
+public class DealFinancing : RooftopEntity, IAudited
 {
     public Guid DealId { get; set; }
     public Guid LenderId { get; set; }

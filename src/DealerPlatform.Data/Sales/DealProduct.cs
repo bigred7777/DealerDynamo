@@ -1,3 +1,4 @@
+using DealerPlatform.Data.Auditing;
 using DealerPlatform.Data.Common;
 using DealerPlatform.Data.Fi;
 using Microsoft.EntityFrameworkCore;
@@ -6,7 +7,7 @@ using Microsoft.EntityFrameworkCore.Metadata.Builders;
 namespace DealerPlatform.Data.Sales;
 
 /// <summary>An F&amp;I product sold on a deal (service contract, GAP, maintenance, tire and wheel).</summary>
-public class DealProduct : RooftopEntity
+public class DealProduct : RooftopEntity, IAudited
 {
     public Guid DealId { get; set; }
     public Guid ProductId { get; set; }

@@ -1,3 +1,4 @@
+using DealerPlatform.Data.Auditing;
 using DealerPlatform.Data.Common;
 using DealerPlatform.Data.Crm;
 using Microsoft.EntityFrameworkCore;
@@ -5,7 +6,7 @@ using Microsoft.EntityFrameworkCore.Metadata.Builders;
 
 namespace DealerPlatform.Data.Sales;
 
-public class DealBuyer : RooftopEntity
+public class DealBuyer : RooftopEntity, IAudited
 {
     public Guid DealId { get; set; }
     public Guid CustomerId { get; set; }

@@ -1,3 +1,4 @@
+using DealerPlatform.Data.Auditing;
 using DealerPlatform.Data.Common;
 using DealerPlatform.Data.Platform;
 using Microsoft.EntityFrameworkCore;
@@ -6,7 +7,7 @@ using Microsoft.EntityFrameworkCore.Metadata.Builders;
 namespace DealerPlatform.Data.Sales;
 
 /// <summary>Commission calculated for one person on one deal.</summary>
-public class DealCommission : RooftopEntity
+public class DealCommission : RooftopEntity, IAudited
 {
     public Guid DealId { get; set; }
     public Guid UserId { get; set; }

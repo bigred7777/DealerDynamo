@@ -1,10 +1,11 @@
+using DealerPlatform.Data.Auditing;
 using DealerPlatform.Data.Common;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
 
 namespace DealerPlatform.Data.Platform;
 
-public class TenantSetting : TenantEntity
+public class TenantSetting : TenantEntity, IAudited
 {
     public string Key { get; set; } = "";
     public string Value { get; set; } = "";

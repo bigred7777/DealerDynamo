@@ -1,3 +1,4 @@
+using DealerPlatform.Data.Auditing;
 using DealerPlatform.Data.Common;
 using DealerPlatform.Data.Sales;
 using Microsoft.EntityFrameworkCore;
@@ -6,7 +7,7 @@ using Microsoft.EntityFrameworkCore.Metadata.Builders;
 namespace DealerPlatform.Data.Fi;
 
 /// <summary>Compliance record of what was offered, selected and declined when a menu was shown on a deal.</summary>
-public class MenuPresentation : RooftopEntity
+public class MenuPresentation : RooftopEntity, IAudited
 {
     public Guid DealId { get; set; }
     public Guid MenuId { get; set; }

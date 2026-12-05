@@ -1,3 +1,4 @@
+using DealerPlatform.Data.Auditing;
 using DealerPlatform.Data.Common;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
@@ -5,7 +6,7 @@ using Microsoft.EntityFrameworkCore.Metadata.Builders;
 namespace DealerPlatform.Data.Fi;
 
 /// <summary>Rates, terms and advance limits by credit tier; residuals for leases.</summary>
-public class LenderProgram : TenantEntity
+public class LenderProgram : TenantEntity, IAudited
 {
     public Guid LenderId { get; set; }
     public string Name { get; set; } = "";

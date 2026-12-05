@@ -1,3 +1,4 @@
+using DealerPlatform.Data.Auditing;
 using DealerPlatform.Data.Common;
 using DealerPlatform.Data.Platform;
 using Microsoft.EntityFrameworkCore;
@@ -9,7 +10,7 @@ namespace DealerPlatform.Data.Crm;
 /// Append-only (grant ReadInsert, no ISoftDeletable). Consent attaches to a contact point; the latest row per
 /// (TenantId, Channel, ContactPoint) wins. See <see cref="ConsentQueries"/>.
 /// </summary>
-public class ContactConsent : TenantEntity
+public class ContactConsent : TenantEntity, IAudited
 {
     public Guid CustomerId { get; set; }
     public ContactChannel Channel { get; set; }

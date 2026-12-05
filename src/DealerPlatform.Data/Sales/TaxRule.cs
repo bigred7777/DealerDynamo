@@ -1,3 +1,4 @@
+using DealerPlatform.Data.Auditing;
 using DealerPlatform.Data.Common;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
@@ -5,7 +6,7 @@ using Microsoft.EntityFrameworkCore.Metadata.Builders;
 namespace DealerPlatform.Data.Sales;
 
 /// <summary>Global reference: a jurisdiction's tax rate and rules for vehicle sales over a date range.</summary>
-public class TaxRule : Entity
+public class TaxRule : Entity, IAudited
 {
     public Guid TaxJurisdictionId { get; set; }
     /// <summary>Null applies to every deal type.</summary>

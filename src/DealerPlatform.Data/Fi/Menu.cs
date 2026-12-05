@@ -1,3 +1,4 @@
+using DealerPlatform.Data.Auditing;
 using DealerPlatform.Data.Common;
 using DealerPlatform.Data.Platform;
 using Microsoft.EntityFrameworkCore;
@@ -6,7 +7,7 @@ using Microsoft.EntityFrameworkCore.Metadata.Builders;
 namespace DealerPlatform.Data.Fi;
 
 /// <summary>An F&amp;I menu template used at one rooftop.</summary>
-public class Menu : RooftopEntity
+public class Menu : RooftopEntity, IAudited
 {
     public string Name { get; set; } = "";
     public bool IsActive { get; set; } = true;
