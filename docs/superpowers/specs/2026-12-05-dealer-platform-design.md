@@ -1,13 +1,13 @@
 # Dealer Platform: Design
 
-*Multi-tenant CRM + Dealer Websites + DMS for automotive dealerships, modeled after DealerSocket*
+*Multi-tenant CRM + Dealer Websites + DMS for automotive dealerships
 *Date: 2026-12-05 · Status: draft for approval*
 
 ---
 
 ## 1. Intent
 
-Build a SaaS platform sold to automotive dealerships and dealer groups that covers the three systems a dealership runs on, in the spirit of DealerSocket's suite:
+Build a SaaS platform sold to automotive dealerships and dealer groups that covers the three systems a dealership runs on:
 
 1. **CRM**: capture every lead (website, third-party sites, phone, walk-in), work it through to a sold vehicle, and keep the customer coming back for service and their next car.
 2. **Dealer Websites**: branded, inventory-driven sites per rooftop that turn shoppers into CRM leads.
