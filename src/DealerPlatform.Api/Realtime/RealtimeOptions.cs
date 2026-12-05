@@ -7,7 +7,7 @@ public sealed class RealtimeOptions
 
     /// <summary>
     /// Origins (<c>scheme://host[:port]</c>) allowed to open the hub. Empty (the default) means same origin only: the request's own
-    /// scheme and host, which behind a proxy needs forwarded headers configured (<c>Hosting:KnownProxies</c>) or an explicit list here.
+    /// scheme and host, which behind a proxy needs forwarded headers configured (<c>Hosting:KnownProxies</c> / <c>Hosting:KnownNetworks</c>) or an explicit list here.
     /// </summary>
     public string[] AllowedOrigins { get; set; } = [];
 

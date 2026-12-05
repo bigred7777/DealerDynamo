@@ -10,28 +10,37 @@ public sealed class AccountRateLimitOptions
 {
     public const string SectionName = "Account:RateLimit";
 
-    /// <summary>Attempts per window per client IP, per account action.</summary>
-    public int PerIpLimit { get; set; } = 10;
+    /// <summary>
+    /// FAILED attempts per window per client IP, per account action (ruling R17). Successful attempts never count: a store's staff
+    /// share one public IP. Behind a proxy this needs <c>Hosting:KnownProxies</c>/<c>Hosting:KnownNetworks</c>, or every client
+    /// shares the proxy's bucket.
+    /// </summary>
+    public int PerIpFailureLimit { get; set; } = 100;
 
-    /// <summary>Attempts per window per email address (or account, after the password step), per account action.</summary>
+    /// <summary>Attempts (successful or not) per window per email address (or account, after the password step), per account action.</summary>
     public int PerAccountLimit { get; set; } = 10;
 
     public TimeSpan Window { get; set; } = TimeSpan.FromMinutes(15);
 }
 
 /// <summary>
-/// Limits the account endpoints per client IP and per email/account with Task 10's <see cref="IRateLimiter"/> (fails open, with a
-/// warning, when Redis is down: lockout still applies). Emails are hashed before they become part of a Redis key.
+/// Limits the account endpoints with Task 10's <see cref="IRateLimiter"/> (fails open, with a warning, when Redis is down: lockout
+/// still applies). Two buckets per action: per email/account, counting every attempt; and per client IP, counting only failed
+/// attempts (the endpoint reports them with <see cref="RecordFailureAsync"/>) against a higher ceiling, so a brute force across many
+/// addresses from one IP is stopped without locking out a store whose staff sign in from one IP (ruling R17). Emails are hashed
+/// before they become part of a Redis key.
 /// </summary>
 public sealed class AccountRateLimiter(IRateLimiter limiter, RedisKeys keys, IOptions<AccountRateLimitOptions> options)
 {
-    /// <summary>Counts one attempt; returns a 429 problem when either bucket is exhausted, otherwise null.</summary>
+    /// <summary>
+    /// Before an attempt: refuses (429 problem) when the client IP already has <see cref="AccountRateLimitOptions.PerIpFailureLimit"/>
+    /// failures in the window (checked, not counted) or when the account bucket is exhausted (counted); otherwise null.
+    /// </summary>
     public async Task<IResult?> HitAsync(HttpContext context, string action, string? account)
     {
         var o = options.Value;
-        var ip = context.Connection.RemoteIpAddress?.ToString() ?? "unknown";
         var refusals = new List<TimeSpan>(2);
-        var byIp = await limiter.HitAsync(keys.Global($"rl:account:{action}:ip:{ip}"), o.PerIpLimit, o.Window, context.RequestAborted);
+        var byIp = await limiter.PeekAsync(IpKey(context, action), o.PerIpFailureLimit, context.RequestAborted);
         if (!byIp.Allowed) refusals.Add(byIp.RetryAfter);
         if (account is not null)
         {
@@ -46,6 +55,17 @@ public sealed class AccountRateLimiter(IRateLimiter limiter, RedisKeys keys, IOp
         context.Response.Headers.RetryAfter = seconds.ToString(System.Globalization.CultureInfo.InvariantCulture);
         return Problems.Result(StatusCodes.Status429TooManyRequests, ProblemTypes.RateLimited, "Too many attempts. Try again later.");
     }
+
+    /// <summary>After a failed attempt: counts it against the client IP's failure bucket for <paramref name="action"/>.</summary>
+    public async Task RecordFailureAsync(HttpContext context, string action)
+    {
+        var o = options.Value;
+        // Not the request's token: an aborted request still failed, and its failure must count.
+        await limiter.HitAsync(IpKey(context, action), o.PerIpFailureLimit, o.Window, CancellationToken.None);
+    }
+
+    private string IpKey(HttpContext context, string action) =>
+        keys.Global($"rl:account:{action}:ip:{context.Connection.RemoteIpAddress?.ToString() ?? "unknown"}");
 
     /// <summary>Case-insensitive for email addresses; never stored in the clear.</summary>
     private static string Hash(string account) =>

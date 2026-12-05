@@ -6,7 +6,9 @@ using DealerPlatform.Caching;
 using DealerPlatform.Data.Platform;
 using DealerPlatform.Identity;
 using DealerPlatform.Testing;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -283,6 +285,69 @@ public sealed class AuthTests(PlatformFixture platform) : IAsyncLifetime
         await ProblemAsync(await PostAsync(attacker, "/api/account/login/recovery", new { code = user.RecoveryCodes[0] }), (HttpStatusCode)423, ProblemTypes.AccountLocked);
         await ProblemAsync(await attacker.GetAsync("/api/me"), HttpStatusCode.Unauthorized);
         Assert.True((await AccountAsync(user.Email)).LockoutEnd > DateTimeOffset.UtcNow);
+    }
+
+    /// <summary>A host whose per-IP failure ceiling is <paramref name="ipFailures"/> (every test client shares one remote address).</summary>
+    private static WebApplicationFactory<ApiEntryPoint> LimitedFactory(ApiFactory api, int ipFailures, int perAccount = 10) =>
+        api.WithWebHostBuilder(b =>
+        {
+            b.UseSetting("Account:RateLimit:PerIpFailureLimit", ipFailures.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            b.UseSetting("Account:RateLimit:PerAccountLimit", perAccount.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        });
+
+    private static HttpClient NewClient(WebApplicationFactory<ApiEntryPoint> factory) => factory.CreateClient(new WebApplicationFactoryClientOptions
+    {
+        BaseAddress = new Uri("https://localhost"),
+        AllowAutoRedirect = false,
+        HandleCookies = true,
+    });
+
+    [Fact]
+    public async Task Successful_sign_ins_from_one_ip_are_not_limited()
+    {
+        // Ruling R17: a store's staff share one public IP; only failures count against the per-IP ceiling.
+        await using var api = new ApiFactory(platform);
+        var factory = LimitedFactory(api, ipFailures: 3, perAccount: 100);
+        var (t, _) = await TenantAsync();
+        var user = await TestSignIn.CreateAsync(Sql, () => NewClient(factory), t, api.Time);
+
+        var client = NewClient(factory);
+        await TestSignIn.RefreshAntiforgeryAsync(client);
+        // Two failures stay under the ceiling of three...
+        for (var i = 0; i < 2; i++)
+            await ProblemAsync(await PostAsync(client, "/api/account/login", new { email = TestSignIn.NewEmail(), password = WrongPassword }), HttpStatusCode.Unauthorized);
+        // ...and far more successful password steps than the ceiling are never refused.
+        for (var i = 0; i < 12; i++)
+        {
+            var signedIn = NewClient(factory);
+            Assert.True((await TestSignIn.LoginAsync(signedIn, user.Email, user.Password)).RequiresTwoFactor);
+        }
+    }
+
+    [Fact]
+    public async Task Failures_from_one_ip_past_the_ceiling_are_limited()
+    {
+        await using var api = new ApiFactory(platform);
+        var factory = LimitedFactory(api, ipFailures: 3);
+        var (t, _) = await TenantAsync();
+        var user = await TestSignIn.CreateAsync(Sql, () => NewClient(factory), t, api.Time);
+
+        var client = NewClient(factory);
+        await TestSignIn.RefreshAntiforgeryAsync(client);
+        // Different addresses, so the per-account bucket never fills: only the per-IP failure count can refuse.
+        for (var i = 0; i < 3; i++)
+            await ProblemAsync(await PostAsync(client, "/api/account/login", new { email = TestSignIn.NewEmail(), password = WrongPassword }), HttpStatusCode.Unauthorized);
+
+        var limited = await PostAsync(client, "/api/account/login", new { email = TestSignIn.NewEmail(), password = WrongPassword });
+        await ProblemAsync(limited, HttpStatusCode.TooManyRequests, ProblemTypes.RateLimited);
+        Assert.NotNull(limited.Headers.RetryAfter);
+        // While the IP is over its ceiling even correct credentials wait (the bucket cannot tell an attacker from staff).
+        var staff = NewClient(factory);
+        await TestSignIn.RefreshAntiforgeryAsync(staff);
+        await ProblemAsync(await PostAsync(staff, "/api/account/login", new { email = user.Email, password = user.Password }), HttpStatusCode.TooManyRequests, ProblemTypes.RateLimited);
+        // Another action's failure bucket is separate.
+        await ProblemAsync(await PostAsync(client, "/api/account/password/reset", new { email = TestSignIn.NewEmail(), token = "bm9wZQ", newPassword = "Xx-123456789!" }),
+            HttpStatusCode.BadRequest, ProblemTypes.InvalidToken);
     }
 
     [Fact]

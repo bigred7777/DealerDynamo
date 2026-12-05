@@ -41,8 +41,9 @@ public sealed class ApiFactory(PlatformFixture platform) : WebApplicationFactory
         builder.UseSetting("Redis:Environment", RedisEnvironment);
         builder.UseSetting("RabbitMq:Uri", platform.Rabbit.AmqpUri);
         builder.UseSetting(LocalKeyEncryptionKeyProvider.ConfigurationKey, IdentityTestHost.Kek);
-        // Every test client shares one (null) remote address; the per-IP bucket is exercised by its own setting, not here.
-        builder.UseSetting("Account:RateLimit:PerIpLimit", "100000");
+        // Every test client shares one (null) remote address. Only failures count per IP (ruling R17); the ceiling is raised so
+        // tests that fail on purpose never meet it, and AuthTests exercise it with a small one.
+        builder.UseSetting("Account:RateLimit:PerIpFailureLimit", "100000");
         builder.UseSetting("Logging:LogLevel:Microsoft.EntityFrameworkCore.Database.Command", "Information");
         builder.ConfigureTestServices(services =>
         {

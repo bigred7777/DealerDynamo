@@ -248,10 +248,38 @@ public class CachingTests(PlatformFixture platform)
         var log = new ListLogger<RedisRateLimiter>();
         var limiter = new RedisRateLimiter(await ConnectDownAsync(), keys, log);
 
-        var r = await limiter.HitAsync(keys.Global("rl:x"), 1, TimeSpan.FromSeconds(5), Ct);
+        var r = await limiter.HitAsync(keys.Global("rl:x:ip:203.0.113.9"), 1, TimeSpan.FromSeconds(5), Ct);
+        var peek = await limiter.PeekAsync(keys.Global("rl:y:ip:2001:db8::7"), 1, Ct);
 
         Assert.True(r.Allowed);
-        Assert.Contains(log.Entries, e => e.Level == LogLevel.Warning);
+        Assert.True(peek.Allowed);
+        Assert.Contains(log.Entries, e => e.Level == LogLevel.Warning && e.Message.Contains("g:rl:x:ip", StringComparison.Ordinal));
+        Assert.Contains(log.Entries, e => e.Level == LogLevel.Warning && e.Message.Contains("g:rl:y:ip", StringComparison.Ordinal));
+        // The bucket is named, never its key: the key carries the client IP (no PII in logs).
+        Assert.DoesNotContain(log.Entries, e => e.Message.Contains("203.0.113.9", StringComparison.Ordinal) || e.Message.Contains("2001:db8", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Rate_limiter_peek_reads_the_count_without_counting()
+    {
+        var keys = new RedisKeys(Env());
+        var limiter = new RedisRateLimiter(await ConnectAsync(), keys, new ListLogger<RedisRateLimiter>());
+        var key = keys.Global("rl:failures");
+
+        var empty = await limiter.PeekAsync(key, 2, Ct);
+        Assert.True(empty.Allowed);
+        Assert.Equal(2, empty.Remaining);
+        Assert.True((await limiter.PeekAsync(key, 2, Ct)).Allowed); // peeking counts nothing
+
+        await limiter.HitAsync(key, 2, TimeSpan.FromMinutes(1), Ct);
+        var one = await limiter.PeekAsync(key, 2, Ct);
+        Assert.True(one.Allowed);
+        Assert.Equal(1, one.Remaining);
+
+        await limiter.HitAsync(key, 2, TimeSpan.FromMinutes(1), Ct);
+        var full = await limiter.PeekAsync(key, 2, Ct);
+        Assert.False(full.Allowed);
+        Assert.InRange(full.RetryAfter, TimeSpan.FromMilliseconds(1), TimeSpan.FromMinutes(1));
     }
 
     [Fact]

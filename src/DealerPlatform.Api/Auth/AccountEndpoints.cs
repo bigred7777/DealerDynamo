@@ -28,7 +28,8 @@ public sealed class AccountLinkOptions
 /// <c>/api/account</c>: sign-in (password, then TOTP or a recovery code), sign-out, invite acceptance, authenticator enrollment,
 /// password reset and antiforgery tokens. JSON in and out, problem details on failure, never a redirect. Failures that could tell
 /// an attacker whether an address has an account answer identically for known and unknown addresses (the one exception is the
-/// required 423 for a locked account). Every attempt counts against per-IP and per-email/account limits.
+/// required 423 for a locked account). Every attempt counts against the per-email/account limit; failed attempts also count
+/// against the per-IP failure ceiling (ruling R17: successful sign-ins from a store's shared IP are never limited).
 /// </summary>
 public static partial class AccountEndpoints
 {
@@ -94,6 +95,13 @@ public static partial class AccountEndpoints
     private static IResult InvalidToken() =>
         Problems.Result(StatusCodes.Status400BadRequest, ProblemTypes.InvalidToken, "The reset link is not valid.", "The link is invalid or has expired. Request a new one.");
 
+    /// <summary>Counts a failed attempt against the client IP's failure bucket, then answers <paramref name="result"/>.</summary>
+    private static async Task<IResult> FailedAsync(AccountRateLimiter limits, HttpContext context, string action, IResult result)
+    {
+        await limits.RecordFailureAsync(context, action);
+        return result;
+    }
+
     private static bool Missing(string? value) => string.IsNullOrWhiteSpace(value) || value.Length > MaxInputLength;
 
     private static string NormalizeTotp(string code) => code.Replace(" ", "", StringComparison.Ordinal).Replace("-", "", StringComparison.Ordinal);
@@ -124,7 +132,7 @@ public static partial class AccountEndpoints
         {
             // Same work as a wrong password, so response time does not reveal whether the address has an account.
             DummyPasswordCheck(users, body.Password);
-            return InvalidCredentials();
+            return await FailedAsync(limits, context, "login", InvalidCredentials());
         }
 
         var result = await signIn.PasswordSignInAsync(user, body.Password, isPersistent: false, lockoutOnFailure: true);
@@ -139,9 +147,9 @@ public static partial class AccountEndpoints
         if (result.IsLockedOut)
         {
             LogLocked(log, user.Id);
-            return Locked();
+            return await FailedAsync(limits, context, "login", Locked());
         }
-        return InvalidCredentials(); // Failed, or NotAllowed (unconfirmed): the same answer.
+        return await FailedAsync(limits, context, "login", InvalidCredentials()); // Failed, or NotAllowed (unconfirmed): the same answer.
     }
 
     private static readonly Lazy<string> DummyHash = new(() => new PasswordHasher<IdentityAccount>().HashPassword(new IdentityAccount(), Guid.NewGuid().ToString()));
@@ -167,8 +175,8 @@ public static partial class AccountEndpoints
         if (result.Succeeded)
             return TypedResults.NoContent();
         if (result.IsLockedOut || await users.IsLockedOutAsync(user))
-            return Locked();
-        return InvalidCode(StatusCodes.Status401Unauthorized);
+            return await FailedAsync(limits, context, "2fa", Locked());
+        return await FailedAsync(limits, context, "2fa", InvalidCode(StatusCodes.Status401Unauthorized));
     }
 
     private static async Task<IResult> RecoveryAsync(
@@ -185,7 +193,7 @@ public static partial class AccountEndpoints
         // Identity's recovery-code sign-in neither checks nor counts towards the lockout; this endpoint does both, so the
         // recovery path cannot bypass a lockout earned on the TOTP path (or be brute-forced on its own).
         if (await users.IsLockedOutAsync(user))
-            return Locked();
+            return await FailedAsync(limits, context, "recovery", Locked());
         var failuresBefore = user.AccessFailedCount;
         var result = await signIn.TwoFactorRecoveryCodeSignInAsync(body.Code!.Trim());
         if (result.Succeeded)
@@ -194,10 +202,10 @@ public static partial class AccountEndpoints
             return TypedResults.NoContent();
         }
         if (result.IsLockedOut)
-            return Locked();
+            return await FailedAsync(limits, context, "recovery", Locked());
         if (user.AccessFailedCount == failuresBefore)
             await users.AccessFailedAsync(user);
-        return await users.IsLockedOutAsync(user) ? Locked() : InvalidCode(StatusCodes.Status401Unauthorized);
+        return await FailedAsync(limits, context, "recovery", await users.IsLockedOutAsync(user) ? Locked() : InvalidCode(StatusCodes.Status401Unauthorized));
     }
 
     private static async Task<IResult> LogoutAsync(SignInManager<IdentityAccount> signIn)
@@ -221,7 +229,8 @@ public static partial class AccountEndpoints
             InviteAcceptanceStatus.PasswordRejected => Problems.Result(StatusCodes.Status400BadRequest, ProblemTypes.PasswordRejected,
                 "The password does not meet the requirements.", extensions: new Dictionary<string, object?> { ["errors"] = result.Errors.Select(e => e.Description).ToArray() }),
             InviteAcceptanceStatus.EmailInUse => Problems.Result(StatusCodes.Status409Conflict, ProblemTypes.EmailInUse, "An account already uses this email address."),
-            _ => Problems.Result(StatusCodes.Status400BadRequest, ProblemTypes.InvalidInvite, "The invitation is not valid.", "The invitation is invalid, used or expired."),
+            _ => await FailedAsync(limits, context, "invite",
+                Problems.Result(StatusCodes.Status400BadRequest, ProblemTypes.InvalidInvite, "The invitation is not valid.", "The invitation is invalid, used or expired.")),
         };
     }
 
@@ -267,7 +276,7 @@ public static partial class AccountEndpoints
             return Problems.Validation("Fetch the authenticator key first.");
 
         if (!await users.VerifyTwoFactorTokenAsync(user, users.Options.Tokens.AuthenticatorTokenProvider, NormalizeTotp(body.Code!)))
-            return InvalidCode(StatusCodes.Status400BadRequest);
+            return await FailedAsync(limits, context, "enroll", InvalidCode(StatusCodes.Status400BadRequest));
 
         await users.SetTwoFactorEnabledAsync(user, true);
         var codes = (await users.GenerateNewTwoFactorRecoveryCodesAsync(user, RecoveryCodeCount))!.ToArray();
@@ -287,6 +296,9 @@ public static partial class AccountEndpoints
         var email = body.Email!.Trim();
         if (await limits.HitAsync(context, "forgot", email) is { } limited)
             return limited;
+        // The answer never says whether an email went out, so there is no failure to tell apart: every request counts against the
+        // IP's ceiling (each one can send an email; staff do not ask for a hundred resets in a window).
+        await limits.RecordFailureAsync(context, "forgot");
 
         var user = await users.FindByEmailAsync(email);
         if (user is { EmailConfirmed: true, Email: { } address })
@@ -320,10 +332,10 @@ public static partial class AccountEndpoints
         }
         catch (FormatException)
         {
-            return InvalidToken();
+            return await FailedAsync(limits, context, "reset", InvalidToken());
         }
         if (user is null)
-            return InvalidToken();
+            return await FailedAsync(limits, context, "reset", InvalidToken());
 
         // Changes the security stamp: every existing session of the account ends at its next revalidation (≤ 60 s).
         var result = await users.ResetPasswordAsync(user, token, body.NewPassword);
@@ -333,7 +345,7 @@ public static partial class AccountEndpoints
         return result.Errors.All(e => e.Code.StartsWith("Password", StringComparison.Ordinal))
             ? Problems.Result(StatusCodes.Status400BadRequest, ProblemTypes.PasswordRejected, "The password does not meet the requirements.",
                 extensions: new Dictionary<string, object?> { ["errors"] = result.Errors.Select(e => e.Description).ToArray() })
-            : InvalidToken();
+            : await FailedAsync(limits, context, "reset", InvalidToken());
     }
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Account {AccountId} signed in ({State})")]
