@@ -51,6 +51,15 @@ it is at that point of the chain. So when you change a repeatable:
 Building a fresh database (the test fixture does on every run) catches a violation: the old migration fails to compile
 the routine.
 
+## Deploys are roll-forward only
+
+Production is never migrated down. A bad change is fixed by a new migration (and/or a corrected repeatable) shipped
+forward; `Down` methods exist for local development and must keep working, which
+`MigrationRoundTripTests` checks on every run: a fresh, unseeded database (separate from the shared test database) is
+migrated to head, down to 0 (nothing may be left but the history table and EF's empty schemas), and back to head, and
+must then equal the fixture's fresh build. A migration's `Down` drops the routines its `Up` created, removes its manifest
+rows and policies before its tables, and re-runs `usp_ApplyGrants`.
+
 ## Future gate (not yet in CI)
 
 Once there is a release tag: a CI test that builds one database fresh at HEAD and another by upgrading from the last
