@@ -14,7 +14,8 @@ public class HarnessTests(SqlServerFixture sql)
         await using var schemas = new SqlCommand("SELECT COUNT(*) FROM sys.schemas WHERE name = 'dbo'", conn);
         Assert.Equal(1, (int)(await schemas.ExecuteScalarAsync())!);
 
-        await using var history = new SqlCommand("SELECT COUNT(*) FROM __EFMigrationsHistory", conn);
-        Assert.True((int)(await history.ExecuteScalarAsync())! >= 0);
+        await using var history = new SqlCommand(
+            "SELECT COUNT(*) FROM __EFMigrationsHistory WHERE MigrationId LIKE '%[_]Initial'", conn);
+        Assert.Equal(1, (int)(await history.ExecuteScalarAsync())!);
     }
 }

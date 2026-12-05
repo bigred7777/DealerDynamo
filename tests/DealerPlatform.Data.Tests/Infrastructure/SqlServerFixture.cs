@@ -20,7 +20,19 @@ public sealed class SqlServerFixture : IAsyncLifetime
     public async Task InitializeAsync()
     {
         await _container.StartAsync();
+        try
+        {
+            await CreateAndMigrateAsync();
+        }
+        catch
+        {
+            await _container.DisposeAsync(); // don't leak the container if init fails
+            throw;
+        }
+    }
 
+    private async Task CreateAndMigrateAsync()
+    {
         var master = new SqlConnectionStringBuilder(_container.GetConnectionString());
         await using (var conn = new SqlConnection(master.ConnectionString))
         {
