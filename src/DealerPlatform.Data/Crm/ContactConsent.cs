@@ -1,0 +1,48 @@
+using DealerPlatform.Data.Common;
+using DealerPlatform.Data.Platform;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Metadata.Builders;
+
+namespace DealerPlatform.Data.Crm;
+
+/// <summary>
+/// Append-only (grant ReadInsert, no ISoftDeletable). Consent attaches to a contact point; the latest row per
+/// (TenantId, Channel, ContactPoint) wins. See <see cref="ConsentQueries"/>.
+/// </summary>
+public class ContactConsent : TenantEntity
+{
+    public Guid CustomerId { get; set; }
+    public ContactChannel Channel { get; set; }
+    /// <summary>Normalized E.164 phone number or lower-cased email address.</summary>
+    public string ContactPoint { get; set; } = "";
+    public ConsentStatus Status { get; set; }
+    public string Source { get; set; } = "";
+    public DateTime CapturedAt { get; set; }
+    public string? EvidenceRef { get; set; }
+}
+
+public class ContactConsentConfiguration : IEntityTypeConfiguration<ContactConsent>
+{
+    public void Configure(EntityTypeBuilder<ContactConsent> b)
+    {
+        b.ToTable("ContactConsent", "crm");
+        b.Property(x => x.Channel).AsStringEnum();
+        b.Property(x => x.Status).AsStringEnum();
+        b.Property(x => x.ContactPoint).HasMaxLength(320);
+        b.Property(x => x.Source).HasMaxLength(100);
+        b.Property(x => x.EvidenceRef).HasMaxLength(400);
+        b.Property(x => x.CapturedAt).HasColumnType("datetime2(3)");
+        b.HasOne<Customer>().WithMany().HasForeignKey(x => x.CustomerId);
+        b.HasIndex(x => new { x.TenantId, x.Channel, x.ContactPoint, x.CapturedAt })
+            .IsDescending(false, false, false, true);
+    }
+}
+
+public static class ConsentQueries
+{
+    /// <summary>The effective consent: the newest row per (TenantId, Channel, ContactPoint). Ties on CapturedAt go to the later-created row.</summary>
+    public static IQueryable<ContactConsent> LatestPerContactPoint(IQueryable<ContactConsent> consents)
+        => consents.Where(c => !consents.Any(n =>
+            n.TenantId == c.TenantId && n.Channel == c.Channel && n.ContactPoint == c.ContactPoint
+            && (n.CapturedAt > c.CapturedAt || (n.CapturedAt == c.CapturedAt && n.CreatedAt > c.CreatedAt))));
+}

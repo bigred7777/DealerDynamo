@@ -193,6 +193,7 @@ public class ModelConventionTests
         Assert.Contains("[IsDeleted] bit NOT NULL DEFAULT CAST(0 AS bit)", script);
         Assert.Contains("[Name] nvarchar(100) NOT NULL", script);
         Assert.Contains("CONSTRAINT [PK_GlobalThing] PRIMARY KEY ([Id])", script);
-        Assert.Equal(1, script.Split("ON DELETE CASCADE").Length - 1);
+        // Only the explicit cascade on Piece; scoped to the test entities because the real model's owned children also cascade.
+        Assert.Equal(1, script.Split("REFERENCES [Parent] ([TenantId], [Id]) ON DELETE CASCADE").Length - 1);
     }
 }
