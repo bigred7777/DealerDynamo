@@ -62,6 +62,57 @@ BEGIN
         THROW 50025, @msg, 1;
     END;
 
+    -- Role hygiene: the runtime roles hold exactly what the manifests give them. A role they were added to
+    -- (db_datareader, db_owner, ...) or a schema they own would carry permissions this procedure never revokes.
+    -- The intended topology: dp_platform is a member of dp_app, and nothing else is a member of any role.
+    SET @msg = (SELECT STRING_AGG(CAST(m.name COLLATE DATABASE_DEFAULT + N' in ' + r.name COLLATE DATABASE_DEFAULT AS nvarchar(max)), N', ')
+                FROM sys.database_role_members rm
+                JOIN sys.database_principals m ON m.principal_id = rm.member_principal_id
+                JOIN sys.database_principals r ON r.principal_id = rm.role_principal_id
+                WHERE m.name IN (N'dp_app', N'dp_relay', N'dp_platform')
+                  AND NOT (m.name = N'dp_platform' AND r.name = N'dp_app'));
+    IF @msg IS NOT NULL
+    BEGIN
+        SET @msg = LEFT(N'usp_ApplyGrants: runtime roles are members of unintended roles: ' + @msg, 2048);
+        THROW 50027, @msg, 1;
+    END;
+
+    SET @msg = (SELECT STRING_AGG(CAST(QUOTENAME(s.name) + N' (owner ' + o.name COLLATE DATABASE_DEFAULT + N')' AS nvarchar(max)), N', ')
+                FROM sys.schemas s
+                JOIN sys.database_principals o ON o.principal_id = s.principal_id
+                WHERE o.name IN (N'dp_app', N'dp_relay', N'dp_platform'));
+    IF @msg IS NOT NULL
+    BEGIN
+        SET @msg = LEFT(N'usp_ApplyGrants: runtime roles own schemas: ' + @msg, 2048);
+        THROW 50028, @msg, 1;
+    END;
+
+    -- public reaches every user, so it may hold nothing on user objects, schemas or types. What SQL Server itself
+    -- grants public lives on ms-shipped objects and in sys / INFORMATION_SCHEMA, which are excluded.
+    SET @msg = (SELECT STRING_AGG(CAST(x.Item + N' ' + x.Permission AS nvarchar(max)), N', ')
+                FROM (SELECT QUOTENAME(OBJECT_SCHEMA_NAME(p.major_id)) + N'.' + QUOTENAME(OBJECT_NAME(p.major_id)) COLLATE DATABASE_DEFAULT AS Item, p.permission_name COLLATE DATABASE_DEFAULT AS Permission
+                      FROM sys.database_permissions p
+                      JOIN sys.objects ob ON ob.object_id = p.major_id
+                      WHERE p.grantee_principal_id = DATABASE_PRINCIPAL_ID(N'public') AND p.class = 1
+                        AND p.state IN (N'G', N'W') AND ob.is_ms_shipped = 0
+                        AND SCHEMA_NAME(ob.schema_id) NOT IN (N'sys', N'INFORMATION_SCHEMA')
+                      UNION ALL
+                      SELECT N'schema ' + QUOTENAME(SCHEMA_NAME(p.major_id)), p.permission_name COLLATE DATABASE_DEFAULT
+                      FROM sys.database_permissions p
+                      WHERE p.grantee_principal_id = DATABASE_PRINCIPAL_ID(N'public') AND p.class = 3
+                        AND p.state IN (N'G', N'W') AND SCHEMA_NAME(p.major_id) NOT IN (N'sys', N'INFORMATION_SCHEMA')
+                      UNION ALL
+                      SELECT N'type ' + QUOTENAME(SCHEMA_NAME(ty.schema_id)) + N'.' + QUOTENAME(ty.name), p.permission_name COLLATE DATABASE_DEFAULT
+                      FROM sys.database_permissions p
+                      JOIN sys.types ty ON ty.user_type_id = p.major_id
+                      WHERE p.grantee_principal_id = DATABASE_PRINCIPAL_ID(N'public') AND p.class = 6
+                        AND p.state IN (N'G', N'W') AND ty.is_user_defined = 1) x);
+    IF @msg IS NOT NULL
+    BEGIN
+        SET @msg = LEFT(N'usp_ApplyGrants: public holds permissions on user objects: ' + @msg, 2048);
+        THROW 50029, @msg, 1;
+    END;
+
     BEGIN TRY
         BEGIN TRANSACTION;
 

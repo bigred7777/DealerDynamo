@@ -176,7 +176,7 @@ public class RlsBehaviorTests(SqlServerFixture sql)
     }
 
     [Fact]
-    public async Task Relay_reads_all_tenants_inbox()
+    public async Task Relay_has_no_access_to_inbox_and_each_tenant_sees_only_its_own()
     {
         var (a, b) = await SeedTwoAsync();
         var ids = new List<Guid>();
@@ -189,11 +189,10 @@ public class RlsBehaviorTests(SqlServerFixture sql)
             ids.Add(m.Id);
         }
 
+        // Consumers write the inbox as dp_app; the relay's inbox grants were revoked (RelayColumnGrants).
         await using var relay = await Db.OpenAsync(sql.RelayConnectionString);
-        Assert.Equal(2, (int)(await Db.ScalarAsync(relay,
-            "SELECT COUNT(*) FROM platform.InboxMessage WHERE Id IN (@a, @b)", ("@a", ids[0]), ("@b", ids[1])))!);
-        Assert.Equal(2, await Db.ExecAsync(relay,
-            "UPDATE platform.InboxMessage SET ProcessedAt = SYSUTCDATETIME() WHERE Id IN (@a, @b)", ("@a", ids[0]), ("@b", ids[1])));
+        await AssertDeniedAsync(() => Db.ScalarAsync(relay, "SELECT COUNT(*) FROM platform.InboxMessage"));
+        await AssertDeniedAsync(() => Db.ExecAsync(relay, "UPDATE platform.InboxMessage SET ProcessedAt = SYSUTCDATETIME()"));
 
         await using var connA = await Db.OpenAsync(sql.AppConnectionString, a.T);
         Assert.Equal(0, (int)(await Db.ScalarAsync(connA,

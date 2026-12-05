@@ -12,6 +12,19 @@ BEGIN
 
     BEGIN TRANSACTION;
 
+    -- A custom role already using a template's name would make the insert below fail on the unique (TenantId, Name) index.
+    DECLARE @Clash nvarchar(200), @ClashMsg nvarchar(400);
+    SELECT TOP (1) @Clash = t.Name
+    FROM platform.RoleTemplate t
+    WHERE NOT EXISTS (SELECT 1 FROM platform.Role r WHERE r.TenantId = @TenantId AND r.TemplateCode = t.Code)
+      AND EXISTS (SELECT 1 FROM platform.Role r WHERE r.TenantId = @TenantId AND r.Name = t.Name)
+    ORDER BY t.Code;
+    IF @Clash IS NOT NULL
+    BEGIN
+        SET @ClashMsg = CONCAT(N'role name already used by a custom role: ', @Clash);
+        THROW 50044, @ClashMsg, 1;
+    END;
+
     INSERT platform.Role (Id, TenantId, Name, TemplateCode, CreatedAt, UpdatedAt, CreatedBy, UpdatedBy)
     SELECT NEWID(), @TenantId, t.Name, t.Code, @Now, @Now, @UserId, @UserId
     FROM platform.RoleTemplate t
