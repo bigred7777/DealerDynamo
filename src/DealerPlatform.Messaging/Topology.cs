@@ -13,6 +13,15 @@ public static class Topology
     /// <summary>Quorum queue bound to <see cref="UnroutedExchange"/>: events nobody was subscribed to when they were published.</summary>
     public const string UnroutedQueue = "dp.unrouted";
 
+    /// <summary>
+    /// Length cap of <see cref="UnroutedQueue"/>. Nobody drains it routinely, so unbounded it would grow until the broker's disk alarm
+    /// blocks every publisher. <c>drop-head</c> (not <c>reject-publish</c>) because a full sink must never refuse the alternate-exchange
+    /// route: the oldest unrouted event is discarded instead and the publisher's confirm still succeeds.
+    /// Queue arguments cannot change on redeclaration: a broker holding dp.unrouted from before the cap answers PRECONDITION_FAILED
+    /// until the queue is deleted (no broker had been deployed when this changed).
+    /// </summary>
+    public const int UnroutedMaxLength = 100_000;
+
     public static readonly IReadOnlyList<string> DomainExchanges =
         ["crm", "inventory", "sales", "service", "parts", "accounting", "web", "integration", "platform"];
 
@@ -41,7 +50,12 @@ public static class Topology
     {
         await ch.ExchangeDeclareAsync(UnroutedExchange, ExchangeType.Fanout, durable: true, autoDelete: false, cancellationToken: ct);
         await ch.QueueDeclareAsync(UnroutedQueue, durable: true, exclusive: false, autoDelete: false,
-            arguments: new Dictionary<string, object?> { ["x-queue-type"] = "quorum" }, cancellationToken: ct);
+            arguments: new Dictionary<string, object?>
+            {
+                ["x-queue-type"] = "quorum",
+                ["x-max-length"] = UnroutedMaxLength,
+                ["x-overflow"] = "drop-head",
+            }, cancellationToken: ct);
         await ch.QueueBindAsync(UnroutedQueue, UnroutedExchange, "", cancellationToken: ct);
 
         var domainArguments = new Dictionary<string, object?> { ["alternate-exchange"] = UnroutedExchange };

@@ -1,3 +1,4 @@
+using System.Diagnostics.Metrics;
 using System.Text;
 using System.Text.Json;
 using DealerPlatform.Data;
@@ -27,11 +28,24 @@ public sealed class ConsumerHost(
     IServiceScopeFactory scopes,
     IEnumerable<IIntegrationEventHandler> handlers,
     ConsumerOptions options,
-    ILogger<ConsumerHost> logger) : BackgroundService
+    ILogger<ConsumerHost> logger,
+    TimeProvider time) : BackgroundService
 {
     public const string TenantHeader = "x-tenant-id";
     public const string RetryCountHeader = "x-retry-count";
     public const string ParkedReasonHeader = "x-parked-reason";
+    /// <summary>UTC ticks (long) of the first transient failure of this message; set once, carried by every later republish (R7 age limit).</summary>
+    public const string TransientFirstSeenHeader = "x-transient-first-seen";
+    /// <summary>Number of transient republishes so far (int); drives the every-10th-cycle Error log.</summary>
+    public const string TransientCyclesHeader = "x-transient-cycles";
+    public const string TransientTimeoutReason = "transient-timeout";
+
+    /// <summary>Meter name of <see cref="TransientCycles"/>.</summary>
+    public const string MeterName = "DealerPlatform.Messaging";
+    private static readonly Meter ConsumerMeter = new(MeterName);
+    private static readonly Counter<long> TransientCycles = ConsumerMeter.CreateCounter<long>(
+        "dp.consumer.transient_cycles", unit: "{cycle}", description: "Messages sent around the retry loop again because of an infrastructure (transient) failure.");
+    private const int TransientErrorEvery = 10;
 
     private readonly SemaphoreSlim _publishGate = new(1, 1);
     private readonly Dictionary<string, IChannel> _channels = [];
@@ -77,7 +91,7 @@ public sealed class ConsumerHost(
             }
             catch (Exception ex)
             {
-                logger.LogWarning(ex, "Consumer host could not start its consumers; retrying in {Delay}.", delay);
+                logger.LogWarning("Consumer host could not start its consumers ({Error}); retrying in {Delay}.", Describe(ex), delay);
                 await DisposeChannelsAsync();
                 try { await Task.Delay(delay, stoppingToken); } catch (OperationCanceledException) { return; }
                 delay = TimeSpan.FromSeconds(Math.Min(delay.TotalSeconds * 2, 30));
@@ -141,7 +155,7 @@ public sealed class ConsumerHost(
         {
             try { await RestartConsumerAsync(handler, failed, why, ct); }
             catch (OperationCanceledException) { }
-            catch (Exception ex) { logger.LogError(ex, "Consumer {Consumer} restart failed.", handler.Name); }
+            catch (Exception ex) { logger.LogError("Consumer {Consumer} restart failed ({Error}).", handler.Name, Describe(ex)); }
         }, CancellationToken.None);
 
     /// <summary>
@@ -190,7 +204,7 @@ public sealed class ConsumerHost(
             catch (Exception ex)
             {
                 first = false;
-                logger.LogWarning(ex, "Consumer {Consumer} could not restart; retrying in {Delay}.", handler.Name, delay);
+                logger.LogWarning("Consumer {Consumer} could not restart ({Error}); retrying in {Delay}.", handler.Name, Describe(ex), delay);
                 lock (_channelsLock) state.Delay = delay = TimeSpan.FromSeconds(Math.Min(delay.TotalSeconds * 2, 10));
                 try { await Task.Delay(delay, ct); } catch (OperationCanceledException) { return; }
             }
@@ -211,8 +225,8 @@ public sealed class ConsumerHost(
         {
             // Could not settle (republish or ack failed): never leave the delivery dangling. Replace this consumer's
             // channel so the broker redelivers everything unacked on it.
-            logger.LogError(ex, "Consumer {Consumer} could not settle message {MessageId}; restarting the consumer for redelivery.",
-                handler.Name, ea.BasicProperties.MessageId);
+            logger.LogError("Consumer {Consumer} could not settle message {MessageId} ({Error}); restarting the consumer for redelivery.",
+                handler.Name, ea.BasicProperties.MessageId, Describe(ex));
             RestartInBackground(handler, channel, "could not settle a message", ct);
         }
     }
@@ -277,10 +291,27 @@ public sealed class ConsumerHost(
             if (IsTransient(ex) && options.RetryDelays.Count > 0)
             {
                 // Infrastructure trouble (DB down, deadlock, timeout) says nothing about the message: do not burn a retry.
-                logger.LogWarning("Transient failure ({Error}) for consumer {Consumer} message {MessageId}; sent to the first retry queue without consuming a retry.",
-                    Describe(ex), handler.Name, envelope.MessageId);
-                var firstRetry = Topology.RetryQueueName(queue, 1, options.RetryDelays[0]);
-                await RepublishAsync(Topology.RetryExchange, firstRetry, ea, retryCount, reason: null, ct);
+                // But it must not cycle forever: past MaxTransientAge it is parked for an operator.
+                var nowTicks = time.GetUtcNow().UtcTicks;
+                var firstSeen = ReadLongHeader(props, TransientFirstSeenHeader) is { } seen && seen > 0 && seen <= nowTicks ? seen : nowTicks;
+                var age = TimeSpan.FromTicks(nowTicks - firstSeen);
+                if (age > options.MaxTransientAge)
+                {
+                    logger.LogWarning("Transient failure ({Error}) for consumer {Consumer} message {MessageId} lasted {Age}, longer than {MaxAge}; parking it.",
+                        Describe(ex), handler.Name, envelope.MessageId, age, options.MaxTransientAge);
+                    await ParkAsync(handler, queue, ea, retryCount, TransientTimeoutReason, envelope.TenantId, envelope.CorrelationId, ct);
+                }
+                else
+                {
+                    var cycles = (ReadLongHeader(props, TransientCyclesHeader) is { } c && c > 0 ? (int)Math.Min(c, int.MaxValue - 1) : 0) + 1;
+                    TransientCycles.Add(1, new KeyValuePair<string, object?>("consumer", handler.Name));
+                    var level = cycles % TransientErrorEvery == 0 ? LogLevel.Error : LogLevel.Warning;
+                    logger.Log(level, "Transient failure ({Error}) for consumer {Consumer} message {MessageId}; cycle {Cycle}, first seen {Age} ago; sent to the first retry queue without consuming a retry.",
+                        Describe(ex), handler.Name, envelope.MessageId, cycles, age);
+                    var firstRetry = Topology.RetryQueueName(queue, 1, options.RetryDelays[0]);
+                    await RepublishAsync(Topology.RetryExchange, firstRetry, ea, retryCount, reason: null, ct,
+                        new Dictionary<string, object?> { [TransientFirstSeenHeader] = firstSeen, [TransientCyclesHeader] = cycles });
+                }
             }
             else
             {
@@ -343,7 +374,9 @@ public sealed class ConsumerHost(
     }
 
     /// <summary>Publishes a confirmed copy (same body and AMQP properties) with the retry-count header set.</summary>
-    private async Task RepublishAsync(string exchange, string routingKey, BasicDeliverEventArgs ea, int retryCount, string? reason, CancellationToken ct)
+    private async Task RepublishAsync(
+        string exchange, string routingKey, BasicDeliverEventArgs ea, int retryCount, string? reason, CancellationToken ct,
+        IReadOnlyDictionary<string, object?>? extraHeaders = null)
     {
         var src = ea.BasicProperties;
         var headers = new Dictionary<string, object?>();
@@ -352,6 +385,8 @@ public sealed class ConsumerHost(
                 if (key != "x-death") headers[key] = value;
         headers[RetryCountHeader] = retryCount;
         if (reason is not null) headers[ParkedReasonHeader] = reason;
+        if (extraHeaders is not null)
+            foreach (var (key, value) in extraHeaders) headers[key] = value;
 
         var copy = new BasicProperties
         {
@@ -426,6 +461,18 @@ public sealed class ConsumerHost(
         {
             byte[] bytes => Encoding.UTF8.GetString(bytes),
             string s => s,
+            _ => null,
+        };
+    }
+
+    private static long? ReadLongHeader(IReadOnlyBasicProperties props, string key)
+    {
+        if (props.Headers is null || !props.Headers.TryGetValue(key, out var value)) return null;
+        return value switch
+        {
+            long l => l,
+            int i => i,
+            byte[] b when long.TryParse(Encoding.UTF8.GetString(b), out var parsed) => parsed,
             _ => null,
         };
     }

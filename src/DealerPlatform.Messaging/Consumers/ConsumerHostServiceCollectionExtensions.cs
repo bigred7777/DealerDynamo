@@ -25,6 +25,7 @@ public static class ConsumerHostServiceCollectionExtensions
         var options = new ConsumerOptions();
         configure?.Invoke(options);
         services.AddSingleton(options);
+        services.TryAddSingleton(TimeProvider.System);
 
         services.AddScoped<MessageTenantContext>();
         services.AddScoped<ITenantContext>(sp => sp.GetRequiredService<MessageTenantContext>());

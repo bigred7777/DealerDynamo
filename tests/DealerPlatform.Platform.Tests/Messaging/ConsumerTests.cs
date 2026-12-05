@@ -31,11 +31,19 @@ public class ConsumerTests(PlatformFixture platform)
     private sealed class ListLogger : ILogger<ConsumerHost>
     {
         public ConcurrentQueue<string> Entries { get; } = new();
+        public ConcurrentQueue<(LogLevel Level, string Message)> Levelled { get; } = new();
+        /// <summary>Every exception OBJECT handed to the logger: a sink would print its message and stack.</summary>
+        public ConcurrentQueue<Exception> Exceptions { get; } = new();
         public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
         public bool IsEnabled(LogLevel logLevel) => true;
         // The exception too (as a sink would print it), so tests can check what it would leak.
-        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter) =>
-            Entries.Enqueue(exception is null ? formatter(state, exception) : formatter(state, exception) + " | " + exception);
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            var text = exception is null ? formatter(state, exception) : formatter(state, exception) + " | " + exception;
+            Entries.Enqueue(text);
+            Levelled.Enqueue((logLevel, text));
+            if (exception is not null) Exceptions.Enqueue(exception);
+        }
     }
 
     private sealed class Running(ConsumerHost host, RabbitMqConnection connection, ServiceProvider services, EventPublisher publisher, ListLogger logger)
@@ -57,10 +65,12 @@ public class ConsumerTests(PlatformFixture platform)
 
     private static string Unique() => Guid.NewGuid().ToString("N")[..10];
 
-    private Task<Running> StartAsync(TestHandler handler, ushort prefetch = 16, int retries = 3, Func<string>? connectionString = null) =>
-        StartManyAsync([handler], prefetch, retries, connectionString);
+    private Task<Running> StartAsync(TestHandler handler, ushort prefetch = 16, int retries = 3, Func<string>? connectionString = null,
+        TimeProvider? time = null, TimeSpan? maxTransientAge = null) =>
+        StartManyAsync([handler], prefetch, retries, connectionString, time, maxTransientAge);
 
-    private async Task<Running> StartManyAsync(IReadOnlyList<TestHandler> handlers, ushort prefetch = 16, int retries = 3, Func<string>? connectionString = null)
+    private async Task<Running> StartManyAsync(IReadOnlyList<TestHandler> handlers, ushort prefetch = 16, int retries = 3, Func<string>? connectionString = null,
+        TimeProvider? time = null, TimeSpan? maxTransientAge = null)
     {
         var connection = new RabbitMqConnection(new RabbitMqOptions { Uri = platform.Rabbit.AmqpUri, ClientName = "consumer-test-" + Unique() });
         await using (var ch = await (await connection.GetAsync(Ct)).CreateChannelAsync(cancellationToken: Ct))
@@ -79,7 +89,8 @@ public class ConsumerTests(PlatformFixture platform)
             Prefetch = prefetch,
             RetryDelays = Enumerable.Range(0, retries).Select(_ => TimeSpan.FromMilliseconds(100)).ToList(),
         };
-        var host = new ConsumerHost(connection, provider.GetRequiredService<IServiceScopeFactory>(), handlers, options, logger);
+        if (maxTransientAge is { } age) options.MaxTransientAge = age;
+        var host = new ConsumerHost(connection, provider.GetRequiredService<IServiceScopeFactory>(), handlers, options, logger, time ?? TimeProvider.System);
         await host.StartAsync(Ct);
         foreach (var handler in handlers) await WaitForQueueAsync(connection, "dp." + handler.Name);
         return new Running(host, connection, provider, new EventPublisher(connection), logger);
@@ -360,6 +371,127 @@ public class ConsumerTests(PlatformFixture platform)
         Assert.Equal(1, effects);
         Assert.Equal(0, await CountAsync(r, $"dp.{handler.Name}.parking"));
         Assert.DoesNotContain(r.Logger.Entries, m => m.Contains("MessageParked"));
+    }
+
+    [Fact]
+    public async Task Transient_failure_older_than_max_age_is_parked()
+    {
+        var entity = "e" + Unique();
+        var (t, _) = await TestData.SeedTenantAsync(platform.Sql, "TransientAge " + Unique());
+        var calls = 0;
+        var handler = new TestHandler("h" + Unique(), entity, (_, _, _) =>
+        {
+            Interlocked.Increment(ref calls);
+            throw new TimeoutException("simulated");
+        });
+        var clock = new ShiftableTimeProvider();
+        var cycles = 0L;
+        using var listener = new System.Diagnostics.Metrics.MeterListener();
+        listener.InstrumentPublished = (instrument, l) =>
+        {
+            if (instrument.Name == "dp.consumer.transient_cycles") l.EnableMeasurementEvents(instrument);
+        };
+        listener.SetMeasurementEventCallback<long>((_, value, tags, _) =>
+        {
+            foreach (var tag in tags)
+                if (tag.Key == "consumer" && (string?)tag.Value == handler.Name) Interlocked.Add(ref cycles, value);
+        });
+        listener.Start();
+        await using var r = await StartAsync(handler, retries: 3, time: clock, maxTransientAge: TimeSpan.FromHours(24));
+
+        var e = Event(t, entity);
+        await r.Publisher.PublishAsync(e, Ct);
+        Assert.True(await PollAsync(() => Task.FromResult(Volatile.Read(ref calls) >= 3)));
+        Assert.Equal(0, await CountAsync(r, $"dp.{handler.Name}.parking"));
+        Assert.True(Interlocked.Read(ref cycles) >= 2, "each transient republish counts one cycle");
+
+        clock.Advance(TimeSpan.FromHours(25));
+
+        Assert.True(await PollAsync(async () => await CountAsync(r, $"dp.{handler.Name}.parking") == 1));
+        await using var ch = await (await r.Connection.GetAsync(Ct)).CreateChannelAsync(cancellationToken: Ct);
+        var parked = await ch.BasicGetAsync($"dp.{handler.Name}.parking", autoAck: true, Ct);
+        Assert.NotNull(parked);
+        Assert.Equal("transient-timeout", System.Text.Encoding.UTF8.GetString((byte[])parked.BasicProperties.Headers![ConsumerHost.ParkedReasonHeader]!));
+        Assert.True(parked.BasicProperties.Headers.ContainsKey(ConsumerHost.TransientFirstSeenHeader));
+        Assert.Contains(r.Logger.Levelled, m => m.Level == LogLevel.Error && m.Message.Contains("MessageParked") && m.Message.Contains("transient-timeout"));
+        var callsAtPark = Volatile.Read(ref calls);
+        await Task.Delay(500);
+        Assert.Equal(callsAtPark, Volatile.Read(ref calls)); // parked: no further deliveries
+        Assert.Equal(0, await InboxCountAsync(t, e.MessageId, handler.Name));
+    }
+
+    [Fact]
+    public async Task Every_tenth_transient_cycle_logs_at_error()
+    {
+        var entity = "e" + Unique();
+        var (t, _) = await TestData.SeedTenantAsync(platform.Sql, "TransientTen " + Unique());
+        var calls = 0;
+        var handler = new TestHandler("h" + Unique(), entity, (_, _, _) =>
+        {
+            if (Interlocked.Increment(ref calls) <= 10) throw new TimeoutException("simulated");
+            return Task.CompletedTask;
+        });
+        await using var r = await StartAsync(handler, retries: 1);
+
+        var e = Event(t, entity);
+        await r.Publisher.PublishAsync(e, Ct);
+
+        Assert.True(await PollAsync(async () => await InboxCountAsync(t, e.MessageId, handler.Name) == 1));
+        var transient = r.Logger.Levelled.Where(m => m.Message.Contains("Transient failure")).ToList();
+        Assert.Equal(10, transient.Count);
+        Assert.Equal(1, transient.Count(m => m.Level == LogLevel.Error));
+        Assert.Equal(LogLevel.Error, transient[9].Level);
+    }
+
+    [Fact]
+    public async Task Consumer_logs_never_include_exception_messages()
+    {
+        var entity = "e" + Unique();
+        var (t, _) = await TestData.SeedTenantAsync(platform.Sql, "NoExLogs " + Unique());
+        var exchange = "tmp-" + Unique();
+        var connection0 = new RabbitMqConnection(new RabbitMqOptions { Uri = platform.Rabbit.AmqpUri, ClientName = "x-" + Unique() });
+        await using (var ch = await (await connection0.GetAsync(Ct)).CreateChannelAsync(cancellationToken: Ct))
+            await ch.ExchangeDeclareAsync(exchange, ExchangeType.Topic, durable: true, cancellationToken: Ct);
+        var a = new TestHandler("a" + Unique(), entity, (_, _, _) => Task.CompletedTask, [$"{exchange}:#"]);
+        var calls = 0;
+        var b = new TestHandler("b" + Unique(), entity, (_, _, _) =>
+        {
+            if (Interlocked.Increment(ref calls) <= 1) throw new InvalidOperationException("secret-key-value-pat@example.test");
+            return Task.CompletedTask;
+        });
+        await using var r = await StartManyAsync([a, b]);
+
+        // Site 1: could not settle (B's first retry queue is gone, so the failed message's republish is returned).
+        await using (var ch = await (await r.Connection.GetAsync(Ct)).CreateChannelAsync(cancellationToken: Ct))
+            await ch.QueueDeleteAsync($"dp.{b.Name}.retry.1.100", cancellationToken: Ct);
+        var e = Event(t, entity);
+        await r.Publisher.PublishAsync(e, Ct);
+        Assert.True(await PollAsync(() => Task.FromResult(r.Logger.Entries.Any(m => m.Contains("could not settle")))));
+
+        // Site 2: could not restart (A's binding points at an exchange that is gone).
+        await using (var ch = await (await r.Connection.GetAsync(Ct)).CreateChannelAsync(cancellationToken: Ct))
+        {
+            await ch.ExchangeDeleteAsync(exchange, cancellationToken: Ct);
+            await ch.QueueDeleteAsync("dp." + a.Name, cancellationToken: Ct);
+        }
+        Assert.True(await PollAsync(() => Task.FromResult(r.Logger.Entries.Any(m => m.Contains("could not restart") && m.Contains(a.Name)))));
+
+        // Site 3: the host cannot start its consumers at all (no broker).
+        var dead = new RabbitMqConnection(new RabbitMqOptions { Uri = "amqp://guest:guest@127.0.0.1:1/", ClientName = "dead-" + Unique() });
+        var deadLogger = new ListLogger();
+        using var services = new ServiceCollection().BuildServiceProvider();
+        var deadHost = new ConsumerHost(dead, services.GetRequiredService<IServiceScopeFactory>(), [a], new ConsumerOptions(), deadLogger, TimeProvider.System);
+        await deadHost.StartAsync(Ct);
+        Assert.True(await PollAsync(() => Task.FromResult(deadLogger.Entries.Any(m => m.Contains("could not start its consumers")))));
+        await deadHost.StopAsync(Ct);
+        deadHost.Dispose();
+        await dead.DisposeAsync();
+
+        // No log call may carry the exception object: a sink prints its message (SQL and handler messages hold key values) and stack.
+        Assert.Empty(r.Logger.Exceptions);
+        Assert.Empty(deadLogger.Exceptions);
+        Assert.DoesNotContain(r.Logger.Entries, m => m.Contains("secret-key-value", StringComparison.Ordinal));
+        await connection0.DisposeAsync();
     }
 
     [Fact]

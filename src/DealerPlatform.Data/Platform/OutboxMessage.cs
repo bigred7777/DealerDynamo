@@ -14,6 +14,9 @@ public class OutboxMessage : TenantEntity
     public DateTime OccurredAt { get; set; }
     public DateTime? DispatchedAt { get; set; }
     public int Attempts { get; set; }
+
+    /// <summary>Set by the relay when <see cref="Attempts"/> reaches its maximum: the row leaves the undispatched index and is never selected again.</summary>
+    public DateTime? PoisonedAt { get; set; }
 }
 
 public class OutboxMessageConfiguration : IEntityTypeConfiguration<OutboxMessage>
@@ -27,6 +30,7 @@ public class OutboxMessageConfiguration : IEntityTypeConfiguration<OutboxMessage
         b.Property(x => x.PayloadJson).HasColumnType("nvarchar(max)");
         b.Property(x => x.OccurredAt).HasColumnType("datetime2(3)");
         b.Property(x => x.DispatchedAt).HasColumnType("datetime2(3)");
-        b.HasIndex(x => x.OccurredAt).HasDatabaseName("IX_Outbox_Undispatched").HasFilter("[DispatchedAt] IS NULL");
+        b.Property(x => x.PoisonedAt).HasColumnType("datetime2(3)");
+        b.HasIndex(x => x.OccurredAt).HasDatabaseName("IX_Outbox_Undispatched").HasFilter("[DispatchedAt] IS NULL AND [PoisonedAt] IS NULL");
     }
 }

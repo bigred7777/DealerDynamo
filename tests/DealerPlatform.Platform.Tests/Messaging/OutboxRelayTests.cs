@@ -250,6 +250,77 @@ public class OutboxRelayTests(PlatformFixture platform)
         Assert.Single(logger.Entries, e => e.Level == LogLevel.Error && e.Message.Contains(poison.ToString()));
     }
 
+    private async Task<long> UndispatchedIndexRowsAsync()
+    {
+        // Rows physically present in the filtered index (RLS does not apply to catalog views).
+        var rows = await Db.QueryAsync(platform.Sql.AdminConnectionString, """
+            SELECT SUM(ps.row_count)
+            FROM sys.indexes i
+            JOIN sys.dm_db_partition_stats ps ON ps.object_id = i.object_id AND ps.index_id = i.index_id
+            WHERE i.object_id = OBJECT_ID(N'platform.OutboxMessage') AND i.name = N'IX_Outbox_Undispatched'
+            """);
+        return Convert.ToInt64(rows.Single()[0]);
+    }
+
+    [Fact]
+    public async Task Poisoned_row_leaves_the_undispatched_index()
+    {
+        await DrainAsync();
+        await using var connection = NewConnection();
+        await using var publisher = new EventPublisher(connection);
+        var (ta, _) = await TwoTenantsAsync();
+        var options = new OutboxRelayOptions();
+        var filter = (string)(await Db.ScalarAsync(platform.Sql.AdminConnectionString,
+            "SELECT filter_definition FROM sys.indexes WHERE object_id = OBJECT_ID(N'platform.OutboxMessage') AND name = N'IX_Outbox_Undispatched'"))!;
+        Assert.Contains("PoisonedAt", filter);
+
+        Assert.Equal(0, await UndispatchedIndexRowsAsync());
+        var poison = await InsertAsync(ta, $"nodomain{Guid.NewGuid():N}.lead.created", DateTime.UtcNow, attempts: options.MaxAttempts - 1);
+        Assert.Equal(1, await UndispatchedIndexRowsAsync());
+
+        Assert.Equal(0, await NewRelay(publisher, options: options).RelayOnceAsync(Ct));
+
+        Assert.Equal(0, await UndispatchedIndexRowsAsync());
+        var rows = await Db.QueryAsync(platform.Sql.RelayConnectionString,
+            "SELECT PoisonedAt, DispatchedAt, Attempts FROM platform.OutboxMessage WHERE Id = @id", ("@id", poison));
+        Assert.NotNull(rows.Single()[0]);
+        Assert.Null(rows.Single()[1]);
+        Assert.Equal(options.MaxAttempts, (int)rows.Single()[2]!);
+        // A row below MaxAttempts is not poisoned.
+        var other = await InsertAsync(ta, $"nodomain{Guid.NewGuid():N}.lead.created", DateTime.UtcNow);
+        await NewRelay(publisher, options: options).RelayOnceAsync(Ct);
+        var again = await Db.QueryAsync(platform.Sql.RelayConnectionString,
+            "SELECT PoisonedAt, Attempts FROM platform.OutboxMessage WHERE Id = @id", ("@id", other));
+        Assert.Null(again.Single()[0]);
+        Assert.Equal(1, (int)again.Single()[1]!);
+    }
+
+    [Fact]
+    public async Task Relay_login_can_set_only_dispatch_columns()
+    {
+        var (ta, _) = await TwoTenantsAsync();
+        var id = await InsertAsync(ta, "crm.lead.created", DateTime.UtcNow);
+
+        var updatable = (await Db.QueryAsync(platform.Sql.RelayConnectionString, """
+            SELECT c.name FROM sys.columns c
+            WHERE c.object_id = OBJECT_ID(N'platform.OutboxMessage')
+              AND HAS_PERMS_BY_NAME(N'platform.OutboxMessage', N'OBJECT', N'UPDATE', c.name, N'COLUMN') = 1
+            """)).Select(r => (string)r[0]!).Order().ToArray();
+        Assert.Equal(new[] { "Attempts", "DispatchedAt", "PoisonedAt" }, updatable);
+
+        await using var conn = await Db.OpenAsync(platform.Sql.RelayConnectionString);
+        foreach (var column in new[] { "PayloadJson", "TenantId", "RoutingKey", "OccurredAt" })
+        {
+            var denied = await Assert.ThrowsAsync<Microsoft.Data.SqlClient.SqlException>(() =>
+                Db.ExecAsync(conn, $"UPDATE platform.OutboxMessage SET [{column}] = [{column}] WHERE Id = @i", ("@i", id)));
+            Assert.Equal(230, denied.Number);
+        }
+
+        Assert.Equal(1, await Db.ExecAsync(conn,
+            "UPDATE platform.OutboxMessage SET PoisonedAt = SYSUTCDATETIME(), Attempts = Attempts + 1, DispatchedAt = NULL WHERE Id = @i", ("@i", id)));
+        await DrainAsync();
+    }
+
     [Fact]
     public async Task Event_nobody_listens_to_is_marked_dispatched_and_lands_in_unrouted()
     {

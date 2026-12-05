@@ -6761,6 +6761,9 @@ namespace DealerPlatform.Data.Migrations
                         .IsRequired()
                         .HasColumnType("nvarchar(max)");
 
+                    b.Property<DateTime?>("PoisonedAt")
+                        .HasColumnType("datetime2(3)");
+
                     b.Property<Guid?>("RooftopId")
                         .HasColumnType("uniqueidentifier");
 
@@ -6800,7 +6803,7 @@ namespace DealerPlatform.Data.Migrations
 
                     b.HasIndex("OccurredAt")
                         .HasDatabaseName("IX_Outbox_Undispatched")
-                        .HasFilter("[DispatchedAt] IS NULL");
+                        .HasFilter("[DispatchedAt] IS NULL AND [PoisonedAt] IS NULL");
 
                     b.ToTable("OutboxMessage", "platform", t =>
                         {

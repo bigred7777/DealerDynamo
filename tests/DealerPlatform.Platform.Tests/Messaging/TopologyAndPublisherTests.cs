@@ -232,6 +232,34 @@ public class TopologyAndPublisherTests(PlatformFixture platform)
         await using (check) Assert.Equal(2u, (await check.QueueDeclarePassiveAsync(queue, Ct)).MessageCount);
     }
 
+    [Fact]
+    public async Task Unrouted_queue_has_length_cap()
+    {
+        await using var connection = NewConnection();
+        await using (var ch = await (await connection.GetAsync(Ct)).CreateChannelAsync(cancellationToken: Ct))
+            await Topology.DeclareAsync(ch, Ct);
+
+        using var http = new HttpClient { BaseAddress = new Uri(platform.Rabbit.ManagementUrl) };
+        http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Basic",
+            Convert.ToBase64String(Encoding.UTF8.GetBytes($"{platform.Rabbit.ManagementUser}:{platform.Rabbit.ManagementPassword}")));
+
+        JsonElement? args = null;
+        var deadline = Stopwatch.StartNew();
+        while (args is null && deadline.Elapsed < TimeSpan.FromSeconds(30))
+        {
+            var resp = await http.GetAsync("/api/queues/%2F/" + Uri.EscapeDataString(Topology.UnroutedQueue), Ct);
+            if (resp.IsSuccessStatusCode)
+                args = JsonDocument.Parse(await resp.Content.ReadAsStringAsync(Ct)).RootElement.GetProperty("arguments").Clone();
+            else
+                await Task.Delay(250, Ct); // management stats are refreshed periodically
+        }
+
+        Assert.NotNull(args);
+        Assert.Equal(100_000, args.Value.GetProperty("x-max-length").GetInt64());
+        Assert.Equal("drop-head", args.Value.GetProperty("x-overflow").GetString());
+        Assert.Equal("quorum", args.Value.GetProperty("x-queue-type").GetString());
+    }
+
     private async Task CloseServerSideAsync(string clientName)
     {
         using var http = new HttpClient { BaseAddress = new Uri(platform.Rabbit.ManagementUrl) };

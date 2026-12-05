@@ -16,7 +16,8 @@ namespace DealerPlatform.Messaging.Outbox;
 /// Anything else (not confirmed, connection errors) is probed: if the broker answers (<see cref="IBrokerProbe"/>) the failure is
 /// treated as message-specific; otherwise it is broker-level: Attempts is NOT incremented (an outage must never
 /// poison valid events), the batch stops with its rows untouched, and polling backs off exponentially up to MaxBackoff.
-/// ADO.NET on purpose: dp_relay may update only (DispatchedAt, Attempts), and EF would stamp UpdatedAt.
+/// A row whose Attempts reaches MaxAttempts is stamped PoisonedAt in the same statement, which removes it from the undispatched index and from selection.
+/// ADO.NET on purpose: dp_relay may update only (DispatchedAt, Attempts, PoisonedAt), and EF would stamp UpdatedAt.
 /// </summary>
 public sealed class OutboxRelay(
     IEventPublisher publisher,
@@ -27,8 +28,8 @@ public sealed class OutboxRelay(
     private const string SelectSql = """
         SELECT TOP (@batch) Id, TenantId, Type, RoutingKey, RooftopId, CorrelationId, PayloadJson, OccurredAt, Attempts
         FROM platform.OutboxMessage WITH (UPDLOCK, READPAST, ROWLOCK)
-        WHERE DispatchedAt IS NULL AND Attempts < @max
-        ORDER BY OccurredAt, TenantId, Id; -- matches IX_Outbox_Undispatched (OccurredAt, TenantId, Id): no sort, no table-wide lock
+        WHERE DispatchedAt IS NULL AND PoisonedAt IS NULL AND Attempts < @max
+        ORDER BY OccurredAt, TenantId, Id; -- served by the filtered index IX_Outbox_Undispatched (rows with DispatchedAt or PoisonedAt set are not in it)
         """;
 
     /// <summary>Test hook: runs after a row was published and before its mark/commit (simulates a crash).</summary>
@@ -140,7 +141,12 @@ public sealed class OutboxRelay(
                     continue;
                 }
 
-                await ExecAsync(conn, tx, "UPDATE platform.OutboxMessage SET Attempts = Attempts + 1 WHERE Id = @id AND TenantId = @t", row, CancellationToken.None);
+                await ExecAsync(conn, tx, """
+                    UPDATE platform.OutboxMessage
+                    SET Attempts = Attempts + 1,
+                        PoisonedAt = CASE WHEN Attempts + 1 >= @max THEN SYSUTCDATETIME() ELSE PoisonedAt END
+                    WHERE Id = @id AND TenantId = @t
+                    """, row, CancellationToken.None, options.MaxAttempts);
                 if (row.Attempts + 1 >= options.MaxAttempts)
                     logger.LogError("OutboxMessagePoisoned {Id} {TenantId} {CorrelationId} {RoutingKey}", row.Id, row.TenantId, row.CorrelationId, row.RoutingKey);
             }
@@ -169,9 +175,10 @@ public sealed class OutboxRelay(
         catch (Exception) { return false; }
     }
 
-    private static async Task ExecAsync(SqlConnection conn, SqlTransaction tx, string sql, Row row, CancellationToken ct)
+    private static async Task ExecAsync(SqlConnection conn, SqlTransaction tx, string sql, Row row, CancellationToken ct, int? maxAttempts = null)
     {
         await using var cmd = new SqlCommand(sql, conn, tx);
+        if (maxAttempts is { } max) cmd.Parameters.AddWithValue("@max", max);
         cmd.Parameters.AddWithValue("@id", row.Id);
         cmd.Parameters.AddWithValue("@t", row.TenantId);
         await cmd.ExecuteNonQueryAsync(ct);

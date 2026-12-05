@@ -12,4 +12,10 @@ public sealed class ConsumerOptions
 
     /// <summary>Delay before each retry; the number of entries is the number of retries before parking.</summary>
     public IReadOnlyList<TimeSpan> RetryDelays { get; set; } = [TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(30), TimeSpan.FromMinutes(5)];
+
+    /// <summary>
+    /// A message that keeps failing for infrastructure reasons (transient failures do not consume retries) is parked with reason
+    /// <c>transient-timeout</c> once its first transient failure is older than this.
+    /// </summary>
+    public TimeSpan MaxTransientAge { get; set; } = TimeSpan.FromHours(24);
 }
