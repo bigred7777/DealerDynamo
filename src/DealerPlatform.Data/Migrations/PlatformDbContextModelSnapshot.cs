@@ -8963,6 +8963,8 @@ namespace DealerPlatform.Data.Migrations
                     b.ToTable("User", "platform", t =>
                         {
                             t.HasTrigger("trg_User_IdentityRoute");
+
+                            t.HasTrigger("trg_User_InsertGuard");
                         });
 
                     b.HasAnnotation("SqlServer:UseSqlOutputClause", false);
@@ -12972,6 +12974,8 @@ namespace DealerPlatform.Data.Migrations
 
                     b.ToTable("SiteDomain", "web", t =>
                         {
+                            t.HasTrigger("trg_SiteDomain_InsertGuard");
+
                             t.HasTrigger("trg_SiteDomain_Route");
 
                             t.HasCheckConstraint("CK_SiteDomain_Hostname_LowerCase", "[Hostname] = LOWER([Hostname]) COLLATE Latin1_General_100_BIN2");

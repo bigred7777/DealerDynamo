@@ -191,14 +191,16 @@ public static class DevSeed
         };
         db.Add(site);
         await db.SaveChangesAsync(ct);
+        var domain = new SiteDomain
+        {
+            TenantId = t, SiteId = site.Id, Hostname = "demo-auto-group.example.test", IsPrimary = true, TlsStatus = TlsStatus.Issued,
+        };
         db.AddRange(
             new SiteRooftop { TenantId = t, SiteId = site.Id, RooftopId = north.Id },
             new SiteRooftop { TenantId = t, SiteId = site.Id, RooftopId = south.Id },
-            new SiteDomain
-            {
-                TenantId = t, SiteId = site.Id, Hostname = "demo-auto-group.example.test", IsPrimary = true,
-                VerifiedAt = DateTime.UtcNow, TlsStatus = TlsStatus.Issued,
-            });
+            domain);
         await db.SaveChangesAsync(ct);
+        // Verification is privileged (ruling R14): domains are inserted unverified and verified by the platform procedure.
+        await db.Database.ExecuteSqlAsync($"EXEC web.usp_VerifySiteDomain @SiteDomainId = {domain.Id}", ct);
     }
 }

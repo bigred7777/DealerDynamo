@@ -7,14 +7,16 @@ namespace DealerPlatform.Data.Web;
 /// <summary>
 /// A hostname claimed by a site. <see cref="Hostname"/> is stored lower-case (CHECK). Trigger web.trg_SiteDomain_Route copies the
 /// domain into web.HostnameRoute only while <see cref="VerifiedAt"/> is set and the row is not deleted; lookups go through
-/// web.usp_ResolveSiteByHostname.
+/// web.usp_ResolveSiteByHostname. Verification is privileged (ruling R14): rows are inserted unverified (trg_SiteDomain_InsertGuard),
+/// dp_app may not update <see cref="VerifiedAt"/> or <see cref="Hostname"/> (security.ColumnDeny), and web.usp_VerifySiteDomain
+/// (dp_platform only) sets <see cref="VerifiedAt"/>.
 /// </summary>
 public class SiteDomain : TenantEntity, ISoftDeletable
 {
     public Guid SiteId { get; set; }
     public string Hostname { get; set; } = "";
     public bool IsPrimary { get; set; }
-    /// <summary>Set once DNS ownership is proved (Plan 4).</summary>
+    /// <summary>Set once DNS ownership is proved (Plan 4), only by web.usp_VerifySiteDomain.</summary>
     public DateTime? VerifiedAt { get; set; }
     public TlsStatus TlsStatus { get; set; }
     public bool IsDeleted { get; set; }
@@ -27,6 +29,7 @@ public class SiteDomainConfiguration : IEntityTypeConfiguration<SiteDomain>
         b.ToTable("SiteDomain", "web", t =>
         {
             t.HasTrigger("trg_SiteDomain_Route");
+            t.HasTrigger("trg_SiteDomain_InsertGuard");
             // The database default collation is case-insensitive, so compare with a binary collation.
             t.HasCheckConstraint("CK_SiteDomain_Hostname_LowerCase", "[Hostname] = LOWER([Hostname]) COLLATE Latin1_General_100_BIN2");
         });

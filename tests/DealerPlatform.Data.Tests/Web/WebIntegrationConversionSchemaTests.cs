@@ -40,12 +40,18 @@ public class WebIntegrationConversionSchemaTests(SqlServerFixture sql)
         return (t, r, site.Id);
     }
 
+    /// <summary>The app inserts the claim unverified; verification is the platform procedure's job (ruling R14).</summary>
     private async Task<SiteDomain> AddDomainAsync(Guid tenant, Guid site, string hostname, bool verified, bool primary = false)
     {
-        await using var db = As(tenant);
-        var d = new SiteDomain { TenantId = tenant, SiteId = site, Hostname = hostname, IsPrimary = primary, VerifiedAt = verified ? DateTime.UtcNow : null };
-        db.Add(d);
-        await db.SaveChangesAsync();
+        var d = new SiteDomain { TenantId = tenant, SiteId = site, Hostname = hostname, IsPrimary = primary };
+        await using (var db = As(tenant))
+        {
+            db.Add(d);
+            await db.SaveChangesAsync();
+        }
+
+        if (verified)
+            await Routing.VerifySiteDomainAsync(sql, tenant, d.Id);
         return d;
     }
 
@@ -87,17 +93,24 @@ public class WebIntegrationConversionSchemaTests(SqlServerFixture sql)
         await AddDomainAsync(t1, s1, host, verified: true);
         var claim = await AddDomainAsync(t2, s2, host, verified: false);
 
+        // The app cannot verify its own claim at all ...
         await using var db = As(t2);
         var d = await db.Set<SiteDomain>().SingleAsync(x => x.Id == claim.Id);
         d.VerifiedAt = DateTime.UtcNow;
         var ex = await Assert.ThrowsAsync<DbUpdateException>(() => db.SaveChangesAsync());
-        Assert.Equal(2601, Sql(ex).Number);
+        Assert.Equal(230, Sql(ex).Number); // column-level DENY (security.ColumnDeny)
+
+        // ... and the platform procedure is refused by the one-verified-owner index.
+        var verify = await Assert.ThrowsAsync<SqlException>(() => Routing.VerifySiteDomainAsync(sql, t2, claim.Id));
+        Assert.Equal(2601, verify.Number);
         Assert.Equal(t1, Assert.Single(await ResolveHostAsync(host)).TenantId);
 
+        // A pre-verified insert is refused too (the filtered unique index is checked before the insert guard trigger runs).
         await using var db2 = As(t2);
         db2.Add(new SiteDomain { TenantId = t2, SiteId = s2, Hostname = host, VerifiedAt = DateTime.UtcNow });
         var direct = await Assert.ThrowsAsync<DbUpdateException>(() => db2.SaveChangesAsync());
         Assert.Equal(2601, Sql(direct).Number);
+        Assert.Equal(t1, Assert.Single(await ResolveHostAsync(host)).TenantId);
     }
 
     [Fact]
@@ -211,10 +224,9 @@ public class WebIntegrationConversionSchemaTests(SqlServerFixture sql)
         var host = $"{Unique()}.example.test";
         var domain = await AddDomainAsync(t, s, host, verified: false);
 
+        await Routing.VerifySiteDomainAsync(sql, t, domain.Id);
         await using var db = As(t);
         var d = await db.Set<SiteDomain>().SingleAsync(x => x.Id == domain.Id);
-        d.VerifiedAt = DateTime.UtcNow;
-        await db.SaveChangesAsync();
         var row = Assert.Single(await ResolveHostAsync(host));
         Assert.Equal((t, s), (row.TenantId, row.SiteId));
 
@@ -226,14 +238,19 @@ public class WebIntegrationConversionSchemaTests(SqlServerFixture sql)
         await db.SaveChangesAsync();
         Assert.Single(await ResolveHostAsync(host));
 
-        d.Hostname = $"{Unique()}.example.test";
-        await db.SaveChangesAsync();
-        Assert.Empty(await ResolveHostAsync(host));
-        Assert.Single(await ResolveHostAsync(d.Hostname));
+        // Renaming a verified domain would re-route it: the app may not (a new hostname is a new row).
+        await using (var rename = As(t))
+        {
+            var r = await rename.Set<SiteDomain>().SingleAsync(x => x.Id == domain.Id);
+            r.Hostname = $"{Unique()}.example.test";
+            Assert.Equal(230, Sql(await Assert.ThrowsAsync<DbUpdateException>(() => rename.SaveChangesAsync())).Number); // column DENY
+        }
+
+        Assert.Single(await ResolveHostAsync(host));
 
         db.Remove(d);
         await db.SaveChangesAsync();
-        Assert.Empty(await ResolveHostAsync(d.Hostname));
+        Assert.Empty(await ResolveHostAsync(host));
     }
 
     [Fact]
@@ -243,21 +260,27 @@ public class WebIntegrationConversionSchemaTests(SqlServerFixture sql)
         var tag = Unique();
         var hosts = new[] { $"a-{tag}.example.test", $"b-{tag}.example.test", $"c-{tag}.example.test" };
         await using var conn = await Db.OpenAsync(sql.AppConnectionString, t);
+        var ids = new[] { Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid() };
         await Db.ExecAsync(conn, """
-            INSERT web.SiteDomain (Id, TenantId, SiteId, Hostname, IsPrimary, VerifiedAt, TlsStatus, CreatedAt, UpdatedAt)
-            VALUES (NEWID(), @t, @s, @h1, 0, SYSUTCDATETIME(), N'Pending', SYSUTCDATETIME(), SYSUTCDATETIME()),
-                   (NEWID(), @t, @s, @h2, 0, SYSUTCDATETIME(), N'Pending', SYSUTCDATETIME(), SYSUTCDATETIME()),
-                   (NEWID(), @t, @s, @h3, 0, NULL, N'Pending', SYSUTCDATETIME(), SYSUTCDATETIME());
-            """, ("@t", t), ("@s", s), ("@h1", hosts[0]), ("@h2", hosts[1]), ("@h3", hosts[2]));
-        Assert.Equal(2, hosts.Sum(h => ResolveHostAsync(h).Result.Count));
+            INSERT web.SiteDomain (Id, TenantId, SiteId, Hostname, IsPrimary, TlsStatus, CreatedAt, UpdatedAt)
+            VALUES (@i1, @t, @s, @h1, 0, N'Pending', SYSUTCDATETIME(), SYSUTCDATETIME()),
+                   (@i2, @t, @s, @h2, 0, N'Pending', SYSUTCDATETIME(), SYSUTCDATETIME()),
+                   (@i3, @t, @s, @h3, 0, N'Pending', SYSUTCDATETIME(), SYSUTCDATETIME());
+            """, ("@t", t), ("@s", s), ("@h1", hosts[0]), ("@h2", hosts[1]), ("@h3", hosts[2]), ("@i1", ids[0]), ("@i2", ids[1]), ("@i3", ids[2]));
+        Assert.Equal(0, hosts.Sum(h => ResolveHostAsync(h).Result.Count));
+        foreach (var id in ids)
+            await Routing.VerifySiteDomainAsync(sql, t, id);
+        Assert.Equal(3, hosts.Sum(h => ResolveHostAsync(h).Result.Count));
 
-        // One UPDATE verifies the third and deletes the other two.
-        await Db.ExecAsync(conn, """
-            UPDATE web.SiteDomain SET VerifiedAt = ISNULL(VerifiedAt, SYSUTCDATETIME()), IsDeleted = IIF(Hostname = @h3, 0, 1) WHERE SiteId = @s;
-            """, ("@s", s), ("@h3", hosts[2]));
+        // One UPDATE deletes the first two and keeps the third; a second flips all three.
+        await Db.ExecAsync(conn, "UPDATE web.SiteDomain SET IsDeleted = IIF(Hostname = @h3, 0, 1) WHERE SiteId = @s;", ("@s", s), ("@h3", hosts[2]));
         Assert.Empty(await ResolveHostAsync(hosts[0]));
         Assert.Empty(await ResolveHostAsync(hosts[1]));
         Assert.Single(await ResolveHostAsync(hosts[2]));
+        await Db.ExecAsync(conn, "UPDATE web.SiteDomain SET IsDeleted = IIF(Hostname = @h3, 1, 0) WHERE SiteId = @s;", ("@s", s), ("@h3", hosts[2]));
+        Assert.Single(await ResolveHostAsync(hosts[0]));
+        Assert.Single(await ResolveHostAsync(hosts[1]));
+        Assert.Empty(await ResolveHostAsync(hosts[2]));
 
         await Db.ExecAsync(conn, "DELETE web.SiteDomain WHERE SiteId = @s", ("@s", s));
         Assert.Equal(0, hosts.Sum(h => ResolveHostAsync(h).Result.Count));
@@ -377,14 +400,9 @@ public class WebIntegrationConversionSchemaTests(SqlServerFixture sql)
 
     // ---- integration ----
 
-    private async Task<InboundAddress> AddInboundAsync(Guid tenant, Guid rooftop, InboundAddressKind kind, string address, string purpose = "SalesLeads")
-    {
-        await using var db = As(tenant);
-        var a = new InboundAddress { TenantId = tenant, RooftopId = rooftop, Kind = kind, Address = address, Purpose = purpose };
-        db.Add(a);
-        await db.SaveChangesAsync();
-        return a;
-    }
+    /// <summary>Inbound addresses are platform-assigned (ruling R14): the app may only read them.</summary>
+    private Task<Guid> AddInboundAsync(Guid tenant, Guid rooftop, InboundAddressKind kind, string address, string purpose = "SalesLeads")
+        => Routing.AssignInboundAddressAsync(sql, tenant, rooftop, kind.ToString(), address, purpose);
 
     [Fact]
     public async Task Inbound_email_resolves_to_rooftop_without_tenant_context()
@@ -394,17 +412,12 @@ public class WebIntegrationConversionSchemaTests(SqlServerFixture sql)
         var a = await AddInboundAsync(t, r, InboundAddressKind.Email, address);
 
         var row = Assert.Single(await ResolveInboundAsync("Email", address, tenant: null));
-        Assert.Equal((t, r, a.Id), (row.TenantId, row.RooftopId, row.InboundAddressId));
+        Assert.Equal((t, r, a), (row.TenantId, row.RooftopId, row.InboundAddressId));
         Assert.Single(await ResolveInboundAsync("Email", address.ToUpperInvariant(), tenant: null));
         Assert.Empty(await ResolveInboundAsync("Sms", address));
         Assert.Empty(await ResolveInboundAsync("Email", "nobody-" + address));
 
-        await using (var db = As(t))
-        {
-            var tracked = await db.Set<InboundAddress>().SingleAsync(x => x.Id == a.Id);
-            tracked.IsDeleted = true;
-            await db.SaveChangesAsync();
-        }
+        await Routing.RetireInboundAddressAsync(sql, t, a);
 
         Assert.Empty(await ResolveInboundAsync("Email", address));
     }
@@ -417,19 +430,12 @@ public class WebIntegrationConversionSchemaTests(SqlServerFixture sql)
         var address = $"dup-{Unique()}@mail.example.test";
         var first = await AddInboundAsync(t1, r1, InboundAddressKind.Email, address);
 
-        await using var db = As(t2);
-        db.Add(new InboundAddress { TenantId = t2, RooftopId = r2, Kind = InboundAddressKind.Email, Address = address, Purpose = "SalesLeads" });
-        var ex = await Assert.ThrowsAsync<DbUpdateException>(() => db.SaveChangesAsync());
-        Assert.Equal(2601, Sql(ex).Number);
+        var ex = await Assert.ThrowsAsync<SqlException>(() => AddInboundAsync(t2, r2, InboundAddressKind.Email, address));
+        Assert.Equal(2601, ex.Number);
 
-        // The same text under another kind is a different address; a removed address can be reused.
+        // The same text under another kind is a different address; a retired address can be reused.
         await AddInboundAsync(t2, r2, InboundAddressKind.Webhook, address);
-        await using (var del = As(t1))
-        {
-            var tracked = await del.Set<InboundAddress>().SingleAsync(x => x.Id == first.Id);
-            tracked.IsDeleted = true;
-            await del.SaveChangesAsync();
-        }
+        await Routing.RetireInboundAddressAsync(sql, t1, first);
 
         await AddInboundAsync(t2, r2, InboundAddressKind.Email, address);
         Assert.Equal(t2, Assert.Single(await ResolveInboundAsync("Email", address)).TenantId);
@@ -439,16 +445,16 @@ public class WebIntegrationConversionSchemaTests(SqlServerFixture sql)
     public async Task Inbound_address_must_be_normalised()
     {
         var (t, r) = await TestData.SeedTenantAsync(sql, "Norm " + Unique());
-        await using var db = As(t);
+        // The constraint holds for any writer (the assign procedure lower-cases, so prove it with a direct admin insert).
+        await using var db = TenantScope.Create(sql, t, connectionString: sql.AdminConnectionString);
         db.Add(new InboundAddress { TenantId = t, RooftopId = r, Kind = InboundAddressKind.Email, Address = $"Leads-{Unique()}@Mail.Test", Purpose = "SalesLeads" });
         var upper = await Assert.ThrowsAsync<DbUpdateException>(() => db.SaveChangesAsync());
         Assert.Equal(547, Sql(upper).Number);
         Assert.Contains("CK_InboundAddress_Address_Normalised", Sql(upper).Message);
 
-        await using var db2 = As(t);
-        db2.Add(new InboundAddress { TenantId = t, RooftopId = r, Kind = InboundAddressKind.Sms, Address = "555-0100", Purpose = "SalesLeads" });
-        var sms = await Assert.ThrowsAsync<DbUpdateException>(() => db2.SaveChangesAsync());
-        Assert.Equal(547, Sql(sms).Number);
+        var sms = await Assert.ThrowsAsync<SqlException>(() => AddInboundAsync(t, r, InboundAddressKind.Sms, "555-0100"));
+        Assert.Equal(547, sms.Number);
+        Assert.Contains("CK_InboundAddress_Address_Normalised", sms.Message);
 
         await AddInboundAsync(t, r, InboundAddressKind.Sms, "+1555" + Random.Shared.Next(1000000, 9999999));
     }

@@ -9,7 +9,8 @@ namespace DealerPlatform.Data.Integration;
 /// A rooftop's inbound endpoint: an email address for ADF lead mail, an SMS number or a provider webhook key. Replaces the spec's
 /// InboundEmailAddress. <see cref="Address"/> is stored normalised (CHECK): lower-case for every kind, and E.164 (+digits) for Sms.
 /// Trigger integration.trg_InboundAddress_Route mirrors active rows into integration.InboundRoute; lookups go through
-/// integration.usp_ResolveInbound.
+/// integration.usp_ResolveInbound. Platform-assigned (ruling R14): dp_app may only read this table; writes go through
+/// integration.usp_AssignInboundAddress / usp_RetireInboundAddress (dp_platform only).
 /// </summary>
 public class InboundAddress : RooftopEntity, ISoftDeletable
 {

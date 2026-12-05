@@ -243,12 +243,15 @@ public class GrantTests(SqlServerFixture sql)
     {
         var (t, _) = await TestData.SeedTenantAsync(sql, "Route " + Unique());
         var subject = "route-" + Unique();
-        var user = new User { TenantId = t, Email = Unique() + "@x.test", DisplayName = "U", Status = UserStatus.Active, IdentityProviderSubject = subject };
+        var user = new User { TenantId = t, Email = Unique() + "@x.test", DisplayName = "U", Status = UserStatus.Active };
         await using (var db = TenantScope.Create(sql, t))
         {
             db.Add(user);
-            await db.SaveChangesAsync(); // trigger writes IdentityRoute although dp_app is denied on it (ownership chaining)
+            await db.SaveChangesAsync();
         }
+
+        // The trigger writes IdentityRoute although dp_platform (a dp_app member) is denied on it: ownership chaining.
+        await Routing.LinkIdentityAsync(sql, t, user.Id, subject);
 
         await using (var anon = TenantScope.Create(sql, null))
         {

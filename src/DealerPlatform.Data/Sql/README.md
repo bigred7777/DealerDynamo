@@ -22,10 +22,12 @@ differ from an upgraded one. The rule below makes that impossible.
   therefore always runs the HEAD definition of every procedure and trigger, whichever migration first created it.
   `RepeatableApplyTests` proves re-applying is a no-op (routines, predicates and role permissions identical) and that
   every procedure and trigger in the database is defined by a repeatable.
-* Repeatables may contain only `CREATE OR ALTER PROCEDURE|TRIGGER|FUNCTION|VIEW` batches and `GRANT` batches (enforced
-  by `ScriptRuleTests`). Grants to `dp_app` never go here — they come only from the `security.*` manifests via
-  `usp_ApplyGrants`. A `GRANT EXECUTE … TO dp_platform` beside a privileged procedure is fine (`usp_ApplyGrants`
-  touches only `dp_app`, and `CREATE OR ALTER` keeps existing permissions).
+* Repeatables may contain only `CREATE OR ALTER PROCEDURE|TRIGGER|FUNCTION|VIEW` batches, `GRANT` batches and
+  `EXEC sys.sp_settriggerorder` batches (enforced by `ScriptRuleTests`). Grants to `dp_app` never go here — they come
+  only from the `security.*` manifests via `usp_ApplyGrants`. A `GRANT EXECUTE … TO dp_platform` beside a privileged
+  procedure is fine (`usp_ApplyGrants` touches only `dp_app`, and `CREATE OR ALTER` keeps existing permissions).
+  `ALTER TRIGGER` drops a trigger's First/Last setting, so a trigger that must fire first re-sets its order in the same
+  script, after its `CREATE OR ALTER`.
 * Schema-bound functions used by security policies stay frozen: they cannot be altered while a policy binds them.
   Table types cannot be altered at all. Changing either means a migration that creates a new one.
 

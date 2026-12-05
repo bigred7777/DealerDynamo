@@ -23,8 +23,10 @@ public class RepeatableApplyTests(SqlServerFixture sql)
                      ORDER BY 1
                      """,
                      """
-                     SELECT OBJECT_SCHEMA_NAME(parent_id) + N'.' + name, is_disabled, is_instead_of_trigger
-                     FROM sys.triggers WHERE parent_class = 1 ORDER BY 1
+                     SELECT OBJECT_SCHEMA_NAME(t.parent_id) + N'.' + t.name, t.is_disabled, t.is_instead_of_trigger,
+                            e.type_desc, e.is_first, e.is_last
+                     FROM sys.triggers t JOIN sys.trigger_events e ON e.object_id = t.object_id
+                     WHERE t.parent_class = 1 ORDER BY 1, 4
                      """,
                      """
                      SELECT pol.name, pol.is_enabled, pol.is_schema_bound,
@@ -58,6 +60,8 @@ public class RepeatableApplyTests(SqlServerFixture sql)
         var fresh = await SnapshotAsync();
         Assert.Contains("security.usp_ApplyGrants", fresh);
         Assert.Contains("dp_app|1|G|EXECUTE", fresh);
+        Assert.Contains("dp_platform|1|G|EXECUTE|web.usp_VerifySiteDomain", fresh);
+        Assert.Contains("platform.trg_User_InsertGuard|False|False|INSERT|True|False", fresh);
 
         // Exactly what a deploy does on an existing database (MigrateAsync re-applies every repeatable), done twice.
         await DatabaseMigrator.MigrateAsync(sql.AdminConnectionString);

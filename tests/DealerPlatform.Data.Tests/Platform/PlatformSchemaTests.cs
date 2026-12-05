@@ -105,15 +105,26 @@ public class PlatformSchemaTests(SqlServerFixture sql)
 
     private sealed class RouteRow { public Guid TenantId { get; set; } public Guid UserId { get; set; } }
 
+    /// <summary>Inserts an unlinked user on the app login, then links the subject through the platform procedure (ruling R14).</summary>
+    private async Task<User> LinkedUserAsync(Guid t, string subject)
+    {
+        var user = new User { TenantId = t, Email = Unique() + "@x.test", DisplayName = "U", Status = UserStatus.Active };
+        await using (var db = As(t))
+        {
+            db.Add(user);
+            await db.SaveChangesAsync();
+        }
+
+        await Routing.LinkIdentityAsync(sql, t, user.Id, subject);
+        return user;
+    }
+
     [Fact]
-    public async Task User_insert_creates_identity_route()
+    public async Task Linking_identity_creates_identity_route()
     {
         var (t, _) = await TestData.SeedTenantAsync(sql, "T " + Unique());
         var subject = "sub-" + Unique();
-        await using var db = As(t);
-        var user = new User { TenantId = t, Email = Unique() + "@x.test", DisplayName = "U", Status = UserStatus.Active, IdentityProviderSubject = subject };
-        db.Add(user);
-        await db.SaveChangesAsync();
+        var user = await LinkedUserAsync(t, subject);
 
         Assert.Equal((user.Id, t), await ResolveAsync(subject));
     }
@@ -124,13 +135,9 @@ public class PlatformSchemaTests(SqlServerFixture sql)
         var (t, _) = await TestData.SeedTenantAsync(sql, "T " + Unique());
         var oldSubject = "old-" + Unique();
         var newSubject = "new-" + Unique();
-        await using var db = As(t);
-        var user = new User { TenantId = t, Email = Unique() + "@x.test", DisplayName = "U", Status = UserStatus.Active, IdentityProviderSubject = oldSubject };
-        db.Add(user);
-        await db.SaveChangesAsync();
+        var user = await LinkedUserAsync(t, oldSubject);
 
-        user.IdentityProviderSubject = newSubject;
-        await db.SaveChangesAsync();
+        await Routing.LinkIdentityAsync(sql, t, user.Id, newSubject);
 
         Assert.Equal((user.Id, t), await ResolveAsync(newSubject));
         await using var db2 = As(Guid.NewGuid());
@@ -143,12 +150,11 @@ public class PlatformSchemaTests(SqlServerFixture sql)
         var (t1, _) = await TestData.SeedTenantAsync(sql, "T1 " + Unique());
         var (t2, _) = await TestData.SeedTenantAsync(sql, "T2 " + Unique());
         var subject = "shared-" + Unique();
-        await using var db1 = As(t1);
-        db1.Add(new User { TenantId = t1, Email = "a@x.test", DisplayName = "A", Status = UserStatus.Active, IdentityProviderSubject = subject });
-        await db1.SaveChangesAsync();
-        await using var db2 = As(t2);
-        db2.Add(new User { TenantId = t2, Email = "a@x.test", DisplayName = "A", Status = UserStatus.Active, IdentityProviderSubject = subject });
-        await Assert.ThrowsAsync<DbUpdateException>(() => db2.SaveChangesAsync());
+        await LinkedUserAsync(t1, subject);
+        // Even the privileged path cannot route one subject to two users (IdentityRoute primary key).
+        var e = await Assert.ThrowsAsync<Microsoft.Data.SqlClient.SqlException>(() => LinkedUserAsync(t2, subject));
+        Assert.Equal(2627, e.Number);
+        Assert.Equal(t1, (await ResolveAsync(subject)).TenantId);
     }
 
     [Fact]
@@ -156,11 +162,9 @@ public class PlatformSchemaTests(SqlServerFixture sql)
     {
         var (t, _) = await TestData.SeedTenantAsync(sql, "T " + Unique());
         var subject = "del-" + Unique();
+        var user = await LinkedUserAsync(t, subject);
         await using var db = As(t);
-        var user = new User { TenantId = t, Email = Unique() + "@x.test", DisplayName = "U", Status = UserStatus.Active, IdentityProviderSubject = subject };
-        db.Add(user);
-        await db.SaveChangesAsync();
-        db.Remove(user);
+        db.Remove(await db.Set<User>().SingleAsync(u => u.Id == user.Id));
         await db.SaveChangesAsync();
         await using var db2 = As(Guid.NewGuid());
         Assert.Empty(await db2.Database.SqlQuery<RouteRow>($"EXEC platform.usp_ResolveIdentity @Subject={subject}").ToListAsync());

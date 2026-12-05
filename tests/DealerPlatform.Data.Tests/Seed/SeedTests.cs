@@ -71,6 +71,15 @@ public class SeedTests(SqlServerFixture sql)
     }
 
     [Fact]
+    public async Task Dev_seed_site_domain_is_verified_through_the_platform_procedure_and_routed()
+    {
+        await DevSeed.RunAsync(sql.AdminConnectionString);
+        var row = Assert.Single(await Db.QueryAsync(sql.AdminConnectionString,
+            "SELECT TenantId FROM web.HostnameRoute WHERE Hostname = N'demo-auto-group.example.test'"));
+        Assert.Equal(DevSeed.DemoTenantId, row[0]);
+    }
+
+    [Fact]
     public async Task Dev_seed_trial_balance_is_zero()
     {
         await DevSeed.RunAsync(sql.AdminConnectionString);

@@ -45,7 +45,7 @@ public partial class ScriptRuleTests
     }
 
     [Fact]
-    public void Repeatable_scripts_contain_only_create_or_alter_routines_and_grants()
+    public void Repeatable_scripts_contain_only_create_or_alter_routines_grants_and_trigger_order()
     {
         Assert.NotEmpty(SqlScripts.RepeatableNames);
         var problems = new List<string>();
@@ -54,7 +54,7 @@ public partial class ScriptRuleTests
         {
             var code = StripComments(batch).Trim();
             if (!RepeatableBatch().IsMatch(code))
-                problems.Add($"{name}: batch is neither CREATE OR ALTER PROCEDURE/TRIGGER/FUNCTION/VIEW nor a GRANT: {code[..Math.Min(80, code.Length)]}");
+                problems.Add($"{name}: batch is not CREATE OR ALTER PROCEDURE/TRIGGER/FUNCTION/VIEW, a GRANT or sp_settriggerorder: {code[..Math.Min(80, code.Length)]}");
         }
 
         Assert.True(problems.Count == 0, string.Join("\n", problems));
@@ -87,7 +87,7 @@ public partial class ScriptRuleTests
     [GeneratedRegex(@"/\*.*?\*/", RegexOptions.Singleline)]
     private static partial Regex BlockComment();
 
-    [GeneratedRegex(@"^(CREATE\s+OR\s+ALTER\s+(PROCEDURE|PROC|TRIGGER|FUNCTION|VIEW)\b|GRANT\s)", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"^(CREATE\s+OR\s+ALTER\s+(PROCEDURE|PROC|TRIGGER|FUNCTION|VIEW)\b|GRANT\s|EXEC\s+sys\.sp_settriggerorder\s)", RegexOptions.IgnoreCase)]
     private static partial Regex RepeatableBatch();
 
     [GeneratedRegex(@"\b(CREATE|ALTER)\s+(OR\s+ALTER\s+)?(PROCEDURE|PROC|TRIGGER)\b", RegexOptions.IgnoreCase)]
