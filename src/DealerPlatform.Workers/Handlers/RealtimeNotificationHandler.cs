@@ -13,7 +13,8 @@ namespace DealerPlatform.Workers.Handlers;
 
 /// <summary>
 /// Pushes CRM and sales events to the browsers of the event's tenant: <c>notify(type, payload)</c> to group <c>t:{TenantId}</c>, and
-/// to <c>u:{assignedUserId}</c> when the payload carries <c>assignedUserId</c> and that user belongs to the event's tenant (checked
+/// the personal copy <c>assigned(type, payload)</c> (a distinct client method, so the assignee sees one notify plus one "assigned to
+/// you" signal, never two notifies; ruling R15) to <c>u:{assignedUserId}</c> when the payload carries <c>assignedUserId</c> and that user belongs to the event's tenant (checked
 /// as the tenant, under RLS: an id from another tenant is never notified). Writes no rows (the host's inbox row only).
 /// <para>
 /// The payload sent is the event payload's identifiers only (top-level <c>id</c>/<c>…Id</c> properties): every user of the tenant
@@ -43,7 +44,7 @@ public sealed partial class RealtimeNotificationHandler(IHubContext<Notification
         {
             await hub.Clients.Group(NotificationsHub.TenantGroup(e.TenantId)).SendAsync(NotificationsHub.NotifyMethod, e.Type, payload, ct);
             if (assignee is { } userId)
-                await hub.Clients.Group(NotificationsHub.UserGroup(userId)).SendAsync(NotificationsHub.NotifyMethod, e.Type, payload, ct);
+                await hub.Clients.Group(NotificationsHub.UserGroup(userId)).SendAsync(NotificationsHub.AssignedMethod, e.Type, payload, ct);
         }
         catch (Exception ex) when (ex is RedisException or TimeoutException)
         {

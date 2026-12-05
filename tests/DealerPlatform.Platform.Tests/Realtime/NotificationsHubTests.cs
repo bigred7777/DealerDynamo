@@ -6,6 +6,8 @@ using DealerPlatform.Testing;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.Mvc.Testing.Handlers;
+using DealerPlatform.Identity;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.SignalR.Client;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -122,6 +124,39 @@ public sealed class NotificationsHubTests(PlatformFixture platform) : IAsyncLife
         await RefusedAsync(() => RealtimeClients.HandshakeAsync(_api, cookies,
             headers: new Dictionary<string, string> { ["X-Impersonate-Tenant"] = t.ToString() }), HttpStatusCode.Forbidden);
         Assert.Equal(0, await ImpersonateRowsAsync(t));
+    }
+
+    [Fact]
+    public async Task Security_stamp_change_closes_live_connection()
+    {
+        // Global Review Focus 3: a password reset while the sign-in cookie is still valid is refused within 60 s, live hub
+        // connections included. A 1 s re-validation interval keeps the test short; production uses 60 s.
+        await using var api = new ApiFactory(platform);
+        var factory = api.WithWebHostBuilder(b => b.UseSetting("Realtime:RevalidationInterval", "00:00:01"));
+        var t = await TenantAsync();
+        var cookies = new CookieContainer();
+        var user = await TestSignIn.CreateAsync(Sql, () => RealtimeClients.NewClient(factory, cookies), t, api.Time);
+        await using var listener = await RealtimeClients.ConnectAsync(factory, cookies);
+
+        // Control: an unchanged stamp survives several checks.
+        Assert.NotSame(listener.Closed, await Task.WhenAny(listener.Closed, Task.Delay(TimeSpan.FromSeconds(2.5))));
+
+        await using (var scope = factory.Services.CreateAsyncScope())
+        {
+            var accounts = scope.ServiceProvider.GetRequiredService<UserManager<IdentityAccount>>();
+            var account = await accounts.FindByEmailAsync(user.Email);
+            Assert.NotNull(account);
+            var reset = await accounts.ResetPasswordAsync(account, await accounts.GeneratePasswordResetTokenAsync(account), "Another-Horse-7-Battery");
+            Assert.True(reset.Succeeded);
+        }
+
+        // Closed at the next check, well within 10 s.
+        Assert.Same(listener.Closed, await Task.WhenAny(listener.Closed, Task.Delay(TimeSpan.FromSeconds(10))));
+        Assert.Contains(api.Logs.Entries, e => e.Message.Contains("security stamp changed", StringComparison.Ordinal));
+
+        // Once the cookie's own 60 s stamp validation runs, the old cookie cannot reconnect either.
+        api.Time.Advance(TimeSpan.FromSeconds(61));
+        await RefusedAsync(() => RealtimeClients.HandshakeAsync(factory, cookies), HttpStatusCode.Unauthorized);
     }
 
     [Fact]

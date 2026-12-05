@@ -2,10 +2,12 @@ using System.Collections.Concurrent;
 using System.Net;
 using System.Net.WebSockets;
 using System.Text.Json;
+using DealerPlatform.Api.Hosting;
 using DealerPlatform.Api.Realtime;
 using DealerPlatform.Platform.Tests.Api;
 using DealerPlatform.Testing;
 using Microsoft.AspNetCore.Http.Connections;
+using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.Mvc.Testing.Handlers;
 using Microsoft.AspNetCore.SignalR.Client;
 using Microsoft.Extensions.DependencyInjection;
@@ -37,7 +39,7 @@ public static class RealtimeClients
 
     private static readonly Uri Base = new("https://localhost");
 
-    public static HttpClient NewClient(ApiFactory api, CookieContainer cookies) =>
+    public static HttpClient NewClient(WebApplicationFactory<ApiEntryPoint> api, CookieContainer cookies) =>
         api.CreateDefaultClient(Base, new CookieContainerHandler(cookies));
 
     /// <summary>A tenant user (enrolled authenticator, full session) whose cookie container the test holds.</summary>
@@ -50,7 +52,7 @@ public static class RealtimeClients
 
     /// <summary>The raw WebSocket handshake to the hub. Throws (with the status code in the message) when the host refuses it.</summary>
     public static Task<WebSocket> HandshakeAsync(
-        ApiFactory api, CookieContainer? cookies, string? origin = SameOrigin, IReadOnlyDictionary<string, string>? headers = null, CancellationToken ct = default)
+        WebApplicationFactory<ApiEntryPoint> api, CookieContainer? cookies, string? origin = SameOrigin, IReadOnlyDictionary<string, string>? headers = null, CancellationToken ct = default)
     {
         var client = api.Server.CreateWebSocketClient();
         client.ConfigureRequest = request =>
@@ -66,7 +68,7 @@ public static class RealtimeClients
     }
 
     /// <summary>A started hub connection that records every <c>notify</c>.</summary>
-    public static async Task<Listener> ConnectAsync(ApiFactory api, CookieContainer cookies, string origin = SameOrigin)
+    public static async Task<Listener> ConnectAsync(WebApplicationFactory<ApiEntryPoint> api, CookieContainer cookies, string origin = SameOrigin)
     {
         var connection = new HubConnectionBuilder()
             .WithUrl($"https://localhost{RealtimeSetup.NotificationsPath}", HttpTransportType.WebSockets, o =>
@@ -108,6 +110,7 @@ public static class RealtimeClients
 public sealed class Listener : IAsyncDisposable
 {
     private readonly ConcurrentQueue<Notification> _received = new();
+    private readonly ConcurrentQueue<Notification> _assigned = new();
     private readonly SemaphoreSlim _arrived = new(0);
     private readonly TaskCompletionSource _closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -119,6 +122,11 @@ public sealed class Listener : IAsyncDisposable
             _received.Enqueue(new Notification(type, payload.Clone()));
             _arrived.Release();
         });
+        connection.On<string, JsonElement>(NotificationsHub.AssignedMethod, (type, payload) =>
+        {
+            _assigned.Enqueue(new Notification(type, payload.Clone()));
+            _arrived.Release();
+        });
         connection.Closed += _ =>
         {
             _closed.TrySetResult();
@@ -128,17 +136,26 @@ public sealed class Listener : IAsyncDisposable
 
     public HubConnection Connection { get; }
 
+    /// <summary>Every <c>notify</c> received.</summary>
     public IReadOnlyList<Notification> Received => [.. _received];
+
+    /// <summary>Every <c>assigned</c> (the assignee's personal copy) received, kept apart from <see cref="Received"/>.</summary>
+    public IReadOnlyList<Notification> Assigned => [.. _assigned];
 
     public Task Closed => _closed.Task;
 
     /// <summary>The first notification (already received or arriving within <paramref name="timeout"/>) that matches.</summary>
-    public async Task<Notification> WaitForAsync(Func<Notification, bool> match, TimeSpan timeout)
+    public Task<Notification> WaitForAsync(Func<Notification, bool> match, TimeSpan timeout) => WaitAsync(_received, match, timeout);
+
+    /// <summary>The first <c>assigned</c> (already received or arriving within <paramref name="timeout"/>) that matches.</summary>
+    public Task<Notification> WaitForAssignedAsync(Func<Notification, bool> match, TimeSpan timeout) => WaitAsync(_assigned, match, timeout);
+
+    private async Task<Notification> WaitAsync(ConcurrentQueue<Notification> queue, Func<Notification, bool> match, TimeSpan timeout)
     {
         using var cts = new CancellationTokenSource(timeout);
         while (true)
         {
-            if (_received.FirstOrDefault(match) is { } found)
+            if (queue.FirstOrDefault(match) is { } found)
                 return found;
             try
             {

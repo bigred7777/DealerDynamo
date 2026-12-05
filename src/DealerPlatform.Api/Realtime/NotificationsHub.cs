@@ -5,7 +5,8 @@ namespace DealerPlatform.Api.Realtime;
 
 /// <summary>
 /// Real-time notifications for signed-in tenant users, at <c>/hubs/notifications</c> (WebSockets only). Clients call nothing; the
-/// server sends <c>notify(type, payload)</c> (the Workers process sends through the Redis backplane).
+/// server sends <c>notify(type, payload)</c> to the tenant group and <c>assigned(type, payload)</c> to the assignee's user group
+/// (the Workers process sends through the Redis backplane).
 /// <para>
 /// Who may connect (all checked on the HTTP handshake, before SignalR runs): an allowed <c>Origin</c>
 /// (<see cref="HubOriginMiddleware"/>); a full (MFA-done) session (the default policy and the MFA gate); a tenant user whose user
@@ -14,14 +15,17 @@ namespace DealerPlatform.Api.Realtime;
 /// </para>
 /// <para>
 /// On connect the connection joins <c>t:{tenantId}</c> and <c>u:{userId}</c>. A live connection is re-validated every
-/// <see cref="RealtimeOptions.RevalidationInterval"/> (<see cref="ConnectionRevalidator"/>): a disabled user or a suspended tenant
-/// is disconnected at the next check, and the reconnect is refused.
+/// <see cref="RealtimeOptions.RevalidationInterval"/> (<see cref="ConnectionRevalidator"/>): a changed security stamp (password
+/// reset), a disabled user or a suspended tenant is disconnected at the next check, and the reconnect is refused.
 /// </para>
 /// </summary>
 public sealed partial class NotificationsHub(ConnectionRevalidator revalidator, ILogger<NotificationsHub> logger) : Hub
 {
     /// <summary>The client method the server invokes: <c>notify(type, payload)</c>.</summary>
     public const string NotifyMethod = "notify";
+
+    /// <summary>The client method for the assignee's personal copy: <c>assigned(type, payload)</c>, sent to <c>u:{userId}</c> (ruling R15).</summary>
+    public const string AssignedMethod = "assigned";
 
     public static string TenantGroup(Guid tenantId) => $"t:{tenantId:D}";
 

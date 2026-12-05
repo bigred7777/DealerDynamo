@@ -1,6 +1,9 @@
 using DealerPlatform.Api.Auth;
 using DealerPlatform.Caching;
 using DealerPlatform.Data.Platform;
+using System.Security.Claims;
+using DealerPlatform.Identity;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.Options;
 
@@ -8,21 +11,43 @@ namespace DealerPlatform.Api.Realtime;
 
 /// <summary>
 /// Keeps live hub connections honest: the cookie is only checked on the handshake, so every
-/// <see cref="RealtimeOptions.RevalidationInterval"/> each connection re-reads its user's and tenant's status (through
-/// <see cref="UserStatusCache"/> and <see cref="ITenantSettingsCache"/>, each at most 60 s stale) and is aborted when the user is no
-/// longer Active or the tenant no longer Active/Trial. Worst case a suspended tenant's connection lives interval + 60 s (less when
-/// the console invalidated the settings cache). A failed check (database unreachable) keeps the connection and is logged: an outage
-/// is not a revocation. Not covered: a password reset or sign-out elsewhere (security stamp) does not close a live connection; the
-/// next reconnect re-authenticates.
+/// <see cref="RealtimeOptions.RevalidationInterval"/> (default 60 s) each connection re-checks, in order:
+/// <list type="number">
+/// <item>its account's security stamp against the stamp claim captured at connect, through the same lookup the cookie's 60 s
+/// <c>SecurityStampValidator</c> uses (<see cref="SignInManager{TUser}.ValidateSecurityStampAsync(TUser, string)"/> on the
+/// account found by id; uncached). A password reset, a new authenticator, a sign-out-everywhere or a deleted account closes the
+/// connection at the next tick. Lockout is not checked, as the cookie validator does not check it either;</item>
+/// <item>its user's status (<see cref="UserStatusCache"/>, ≤ 60 s stale) and its tenant's status (<see cref="ITenantSettingsCache"/>,
+/// ≤ 60 s stale).</item>
+/// </list>
+/// Anything not valid aborts the connection; the reconnect then goes through the full handshake checks. A security-stamp change is
+/// therefore refused within one interval; a suspended tenant within interval + 60 s (less when the console invalidated the cache).
+/// A connection whose principal carries no account id or stamp claim is aborted at once. A failed check (a database unreachable)
+/// keeps the connection and logs the error type: an outage is not a revocation (the cookie validator lets such an error fail the
+/// request rather than revoke the session, so neither path signs anyone out over an outage).
 /// </summary>
 public sealed partial class ConnectionRevalidator(
-    UserStatusCache users, ITenantSettingsCache tenants, IOptions<RealtimeOptions> options, TimeProvider time, ILogger<ConnectionRevalidator> logger)
+    UserStatusCache users, ITenantSettingsCache tenants, IServiceScopeFactory scopes, IOptions<IdentityOptions> identity,
+    IOptions<RealtimeOptions> options, TimeProvider time, ILogger<ConnectionRevalidator> logger)
 {
-    /// <summary>Starts the connection's check loop; it ends when the connection does.</summary>
-    public void Watch(HubCallerContext connection, Guid tenantId, Guid userId) =>
-        _ = Task.Run(() => RunAsync(connection, tenantId, userId), CancellationToken.None);
+    /// <summary>Captures the connection's account id and security stamp and starts its check loop; it ends when the connection does.</summary>
+    public void Watch(HubCallerContext connection, Guid tenantId, Guid userId)
+    {
+        var claims = identity.Value.ClaimsIdentity;
+        var accountId = connection.User?.FindFirstValue(claims.UserIdClaimType);
+        var stamp = connection.User?.FindFirstValue(claims.SecurityStampClaimType);
+        if (string.IsNullOrEmpty(accountId) || string.IsNullOrEmpty(stamp))
+        {
+            LogClosed(logger, "no account id or security stamp", tenantId, userId);
+            connection.Abort();
+            return;
+        }
+        _ = Task.Run(() => RunAsync(connection, new Subject(tenantId, userId, accountId, stamp)), CancellationToken.None);
+    }
 
-    private async Task RunAsync(HubCallerContext connection, Guid tenantId, Guid userId)
+    private sealed record Subject(Guid TenantId, Guid UserId, string AccountId, string Stamp);
+
+    private async Task RunAsync(HubCallerContext connection, Subject subject)
     {
         var ct = connection.ConnectionAborted;
         try
@@ -30,9 +55,9 @@ public sealed partial class ConnectionRevalidator(
             using var timer = new PeriodicTimer(options.Value.RevalidationInterval, time);
             while (await timer.WaitForNextTickAsync(ct))
             {
-                if (await IsActiveAsync(tenantId, userId, ct))
+                if (await InvalidReasonAsync(subject, ct) is not { } reason)
                     continue;
-                LogClosed(logger, tenantId, userId);
+                LogClosed(logger, reason, subject.TenantId, subject.UserId);
                 connection.Abort();
                 return;
             }
@@ -43,26 +68,40 @@ public sealed partial class ConnectionRevalidator(
         }
     }
 
-    private async Task<bool> IsActiveAsync(Guid tenantId, Guid userId, CancellationToken ct)
+    /// <summary>Null when the connection may stay; otherwise why it must close.</summary>
+    private async Task<string?> InvalidReasonAsync(Subject subject, CancellationToken ct)
     {
         try
         {
-            return await users.GetAsync(tenantId, userId, ct) is UserStatus.Active
-                && (await tenants.GetAsync(tenantId, ct)).Status is TenantStatus.Active or TenantStatus.Trial;
+            if (!await StampValidAsync(subject))
+                return "security stamp changed or account gone";
+            if (await users.GetAsync(subject.TenantId, subject.UserId, ct) is not UserStatus.Active)
+                return "user not active";
+            return (await tenants.GetAsync(subject.TenantId, ct)).Status is TenantStatus.Active or TenantStatus.Trial ? null : "tenant not active";
         }
         catch (KeyNotFoundException)
         {
-            return false;
+            return "tenant not found";
         }
         catch (Exception e) when (e is not OperationCanceledException)
         {
-            LogCheckFailed(logger, e.GetType().Name, tenantId, userId);
-            return true;
+            LogCheckFailed(logger, e.GetType().Name, subject.TenantId, subject.UserId);
+            return null;
         }
     }
 
-    [LoggerMessage(Level = LogLevel.Information, Message = "Hub connection closed: user {UserId} or tenant {TenantId} is no longer active")]
-    private static partial void LogClosed(ILogger logger, Guid tenantId, Guid userId);
+    /// <summary>The cookie validator's check: the account still exists and its current stamp equals the one signed in with.</summary>
+    private async Task<bool> StampValidAsync(Subject subject)
+    {
+        await using var scope = scopes.CreateAsyncScope();
+        var accounts = scope.ServiceProvider.GetRequiredService<UserManager<IdentityAccount>>();
+        var account = await accounts.FindByIdAsync(subject.AccountId);
+        return account is not null
+            && await scope.ServiceProvider.GetRequiredService<SignInManager<IdentityAccount>>().ValidateSecurityStampAsync(account, subject.Stamp);
+    }
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Hub connection closed ({Reason}): user {UserId}, tenant {TenantId}")]
+    private static partial void LogClosed(ILogger logger, string reason, Guid tenantId, Guid userId);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Hub connection status check failed ({ErrorType}) for user {UserId} in tenant {TenantId}; kept open")]
     private static partial void LogCheckFailed(ILogger logger, string errorType, Guid tenantId, Guid userId);

@@ -118,6 +118,10 @@ public sealed class EndToEndTests(PlatformFixture platform) : IAsyncLifetime
             new { leadId, assignedUserId = a.UserId, firstName = "Pat", email = "pat@example.test", rooftopId = Guid.NewGuid() });
         var received = await clientA.WaitForAsync(Lead(leadId), Window);
         Assert.True(clock.Elapsed < Window, $"took {clock.Elapsed}");
+        // The assignee's personal copy arrives as assigned(type, payload), not as a second notify.
+        var personal = await clientA.WaitForAssignedAsync(Lead(leadId), Window);
+        Assert.Equal("crm.lead.received", personal.Type);
+        Assert.False(personal.Payload.TryGetProperty("email", out _));
         Assert.Equal("crm.lead.received", received.Type);
         // Identifiers only: no personal data travels to every browser of the tenant.
         Assert.False(received.Payload.TryGetProperty("email", out _));
@@ -134,10 +138,14 @@ public sealed class EndToEndTests(PlatformFixture platform) : IAsyncLifetime
         await Task.Delay(Grace);
 
         Assert.Equal([markerId], clientB.Received.Select(n => n.Guid("leadId")).ToArray());
+        // B is named as assignee by a tenant-A event: no personal copy either.
+        Assert.Empty(clientB.Assigned);
         Assert.DoesNotContain(clientA.Received, n => Lead(markerId)(n));
-        // The assigned user is in both of the event's groups (t: and u:), so the first event arrives once per group.
-        Assert.Equal(2, clientA.Received.Count(Lead(leadId)));
+        // The assignee gets exactly one notify (tenant group) and one assigned (user group) for the first event.
+        Assert.Single(clientA.Received, n => Lead(leadId)(n));
+        Assert.Single(clientA.Assigned, n => Lead(leadId)(n));
         Assert.Single(clientA.Received, n => Lead(crossId)(n));
+        Assert.DoesNotContain(clientA.Assigned, n => Lead(crossId)(n)); // assigned to B, not to A
     }
 
     [Fact]
@@ -190,7 +198,9 @@ public sealed class EndToEndTests(PlatformFixture platform) : IAsyncLifetime
         host.Dispose();
         await WaitForConsumerAsync(exactly: 0);
 
-        Assert.DoesNotContain(_workerLogs.Entries, e => e.Level >= LogLevel.Error);
+        // The shared dp.realtime queue may hold other tests' events; parking one of those is about that message, not the host.
+        var errors = _workerLogs.Entries.Where(e => e.Level >= LogLevel.Error && !e.Message.StartsWith("MessageParked", StringComparison.Ordinal)).ToList();
+        Assert.True(errors.Count == 0, string.Join("\n", errors.Select(e => e.Category + ": " + e.Message + " " + e.Exception)));
         Assert.Contains(_workerLogs.Entries, e => e.Category == typeof(IntegrationEvent).Namespace + ".Consumers.ConsumerHost" || e.Category.EndsWith("Lifetime", StringComparison.Ordinal));
     }
 }
