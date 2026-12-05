@@ -3,6 +3,7 @@ using System.Text.Json;
 using DealerPlatform.Data;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -33,8 +34,14 @@ public sealed class ConsumerHost(
     public const string ParkedReasonHeader = "x-parked-reason";
 
     private readonly SemaphoreSlim _publishGate = new(1, 1);
-    private readonly List<IChannel> _channels = [];
+    private readonly Dictionary<string, IChannel> _channels = [];
+    private readonly object _channelsLock = new();
+    private readonly SemaphoreSlim _restartGate = new(1, 1);
     private IChannel? _publishChannel;
+
+    // Besides the SQL numbers in controller ruling R7: -1/0/40/258/121/10060/10061 are what a refused or timed-out TCP connect reports.
+    private static readonly HashSet<int> TransientSqlNumbers =
+        [-2, -1, 0, 40, 53, 64, 121, 233, 258, 1205, 4060, 10053, 10054, 10060, 10061, 40197, 40501, 40613, 49918];
 
     public static string QueueName(IIntegrationEventHandler handler) => $"dp.{handler.Name}";
 
@@ -83,22 +90,99 @@ public sealed class ConsumerHost(
         }
 
         foreach (var handler in handlerList)
+            await StartConsumerAsync(conn, handler, ct);
+    }
+
+    private async Task StartConsumerAsync(IConnection conn, IIntegrationEventHandler handler, CancellationToken ct)
+    {
+        var queue = QueueName(handler);
+        var channel = await conn.CreateChannelAsync(cancellationToken: ct);
+        try
         {
-            var queue = QueueName(handler);
-            var channel = await conn.CreateChannelAsync(cancellationToken: ct);
-            _channels.Add(channel);
             await channel.BasicQosAsync(0, options.Prefetch, false, ct);
             var consumer = new AsyncEventingBasicConsumer(channel);
-            consumer.ReceivedAsync += (_, ea) => OnMessageAsync(handler, queue, channel, ea, ct);
+            consumer.ReceivedAsync += (_, ea) => OnMessageAsync(handler, channel, ea, ct);
+            // Broker-side channel close (not connection loss: automatic recovery handles that) or queue deletion.
+            channel.ChannelShutdownAsync += (_, args) =>
+            {
+                if (!ct.IsCancellationRequested && args.Initiator == ShutdownInitiator.Peer && args.ReplyCode != 320)
+                    RestartInBackground(handler, channel, "channel closed by broker", ct);
+                return Task.CompletedTask;
+            };
+            consumer.UnregisteredAsync += (_, _) =>
+            {
+                if (!ct.IsCancellationRequested) RestartInBackground(handler, channel, "consumer cancelled by broker", ct);
+                return Task.CompletedTask;
+            };
+            lock (_channelsLock) _channels[handler.Name] = channel;
             await channel.BasicConsumeAsync(queue, autoAck: false, consumer, ct);
+        }
+        catch
+        {
+            lock (_channelsLock) if (_channels.TryGetValue(handler.Name, out var c) && c == channel) _channels.Remove(handler.Name);
+            await channel.DisposeAsync();
+            throw;
         }
     }
 
-    private async Task OnMessageAsync(IIntegrationEventHandler handler, string queue, IChannel channel, BasicDeliverEventArgs ea, CancellationToken ct)
+    /// <summary>Never awaited from inside a channel callback: closing a channel waits for its dispatcher.</summary>
+    private void RestartInBackground(IIntegrationEventHandler handler, IChannel failed, string why, CancellationToken ct) =>
+        _ = Task.Run(async () =>
+        {
+            try { await RestartConsumerAsync(handler, failed, why, ct); }
+            catch (OperationCanceledException) { }
+            catch (Exception ex) { logger.LogError(ex, "Consumer {Consumer} restart failed.", handler.Name); }
+        }, CancellationToken.None);
+
+    /// <summary>
+    /// Replaces a handler's consumer channel: closing the old one makes the broker redeliver its unacked messages
+    /// (the inbox absorbs the repeats). Retries with backoff until it works or the host stops. Only the channel that
+    /// failed is replaced, so several failure signals for one channel cause one restart.
+    /// </summary>
+    private async Task RestartConsumerAsync(IIntegrationEventHandler handler, IChannel failed, string why, CancellationToken ct)
+    {
+        await _restartGate.WaitAsync(ct);
+        try
+        {
+            lock (_channelsLock)
+                if (!_channels.TryGetValue(handler.Name, out var current) || current != failed) return;
+
+            logger.LogWarning("Restarting consumer {Consumer}: {Reason}.", handler.Name, why);
+            try { await failed.DisposeAsync(); } catch (Exception) { /* already closed */ }
+            lock (_channelsLock) _channels.Remove(handler.Name);
+
+            var delay = TimeSpan.FromMilliseconds(250);
+            while (!ct.IsCancellationRequested)
+            {
+                try
+                {
+                    var conn = await connection.GetAsync(ct);
+                    await using (var setup = await conn.CreateChannelAsync(cancellationToken: ct))
+                    {
+                        await Topology.DeclareAsync(setup, ct);
+                        await Topology.DeclareConsumerQueueAsync(setup, QueueName(handler), handler.Bindings, options.RetryDelays, ct);
+                    }
+
+                    await StartConsumerAsync(conn, handler, ct);
+                    return;
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
+                catch (Exception ex)
+                {
+                    logger.LogWarning(ex, "Consumer {Consumer} could not restart; retrying in {Delay}.", handler.Name, delay);
+                    await Task.Delay(delay, ct);
+                    delay = TimeSpan.FromSeconds(Math.Min(delay.TotalSeconds * 2, 10));
+                }
+            }
+        }
+        finally { _restartGate.Release(); }
+    }
+
+    private async Task OnMessageAsync(IIntegrationEventHandler handler, IChannel channel, BasicDeliverEventArgs ea, CancellationToken ct)
     {
         try
         {
-            await ProcessAsync(handler, queue, channel, ea, ct);
+            await ProcessAsync(handler, QueueName(handler), channel, ea, ct);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -106,9 +190,11 @@ public sealed class ConsumerHost(
         }
         catch (Exception ex)
         {
-            // Could not settle (e.g. broker unreachable while republishing): leave it unacked for redelivery.
-            logger.LogError(ex, "Consumer {Consumer} could not settle message {MessageId}; it stays unacknowledged until redelivery.",
+            // Could not settle (republish or ack failed): never leave the delivery dangling. Replace this consumer's
+            // channel so the broker redelivers everything unacked on it.
+            logger.LogError(ex, "Consumer {Consumer} could not settle message {MessageId}; restarting the consumer for redelivery.",
                 handler.Name, ea.BasicProperties.MessageId);
+            RestartInBackground(handler, channel, "could not settle a message", ct);
         }
     }
 
@@ -135,9 +221,11 @@ public sealed class ConsumerHost(
         scope.ServiceProvider.GetRequiredService<MessageTenantContext>().Set(envelope.TenantId, envelope.CorrelationId);
         var db = scope.ServiceProvider.GetRequiredService<PlatformDbContext>();
 
-        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        IDbContextTransaction? tx = null;
+        var duplicate = false;
         try
         {
+            tx = await db.Database.BeginTransactionAsync(ct);
             try
             {
                 var now = DateTime.UtcNow;
@@ -149,38 +237,64 @@ public sealed class ConsumerHost(
             catch (Exception ex) when (IsUniqueViolation(ex))
             {
                 await tx.RollbackAsync(CancellationToken.None);
-                logger.LogInformation("Duplicate message {MessageId} for consumer {Consumer} skipped.", envelope.MessageId, handler.Name);
-                await channel.BasicAckAsync(ea.DeliveryTag, false, ct);
-                return;
+                duplicate = true;
             }
 
-            await handler.HandleAsync(envelope, db, ct);
-            await db.SaveChangesAsync(ct);
-            await tx.CommitAsync(ct);
+            if (!duplicate)
+            {
+                await handler.HandleAsync(envelope, db, ct);
+                await db.SaveChangesAsync(ct);
+                await tx.CommitAsync(ct);
+            }
         }
         catch (Exception ex) when (!(ex is OperationCanceledException && ct.IsCancellationRequested))
         {
-            try { await tx.RollbackAsync(CancellationToken.None); }
-            catch (Exception rollbackEx) { logger.LogWarning(rollbackEx, "Rollback failed for message {MessageId}.", envelope.MessageId); }
-
-            logger.LogWarning(ex, "Consumer {Consumer} failed message {MessageId} (attempt {Attempt}).", handler.Name, envelope.MessageId, retryCount + 1);
-            if (retryCount < options.RetryDelays.Count)
+            if (tx is not null)
             {
-                var n = retryCount + 1;
-                var retryQueue = Topology.RetryQueueName(queue, n, options.RetryDelays[retryCount]);
-                await RepublishAsync(Topology.RetryExchange, retryQueue, ea, n, reason: null, ct);
+                try { await tx.RollbackAsync(CancellationToken.None); }
+                catch (Exception rollbackEx) { logger.LogWarning(rollbackEx, "Rollback failed for message {MessageId}.", envelope.MessageId); }
+            }
+
+            if (IsTransient(ex) && options.RetryDelays.Count > 0)
+            {
+                // Infrastructure trouble (DB down, deadlock, timeout) says nothing about the message: do not burn a retry.
+                logger.LogWarning(ex, "Transient failure for consumer {Consumer} message {MessageId}; sent to the first retry queue without consuming a retry.",
+                    handler.Name, envelope.MessageId);
+                var firstRetry = Topology.RetryQueueName(queue, 1, options.RetryDelays[0]);
+                await RepublishAsync(Topology.RetryExchange, firstRetry, ea, retryCount, reason: null, ct);
             }
             else
             {
-                await ParkAsync(handler, queue, ea, retryCount, ex.GetType().Name, envelope.TenantId, envelope.CorrelationId, ct);
+                logger.LogWarning(ex, "Consumer {Consumer} failed message {MessageId} (attempt {Attempt}).", handler.Name, envelope.MessageId, retryCount + 1);
+                if (retryCount < options.RetryDelays.Count)
+                {
+                    var n = retryCount + 1;
+                    var retryQueue = Topology.RetryQueueName(queue, n, options.RetryDelays[retryCount]);
+                    await RepublishAsync(Topology.RetryExchange, retryQueue, ea, n, reason: null, ct);
+                }
+                else
+                {
+                    await ParkAsync(handler, queue, ea, retryCount, ex.GetType().Name, envelope.TenantId, envelope.CorrelationId, ct);
+                }
             }
-
-            await channel.BasicAckAsync(ea.DeliveryTag, false, ct);
-            return;
+        }
+        finally
+        {
+            if (tx is not null) await tx.DisposeAsync();
         }
 
+        if (duplicate)
+            logger.LogInformation("Duplicate message {MessageId} for consumer {Consumer} skipped.", envelope.MessageId, handler.Name);
         await channel.BasicAckAsync(ea.DeliveryTag, false, ct);
     }
+
+    internal static bool IsTransient(Exception ex) => ex switch
+    {
+        TimeoutException => true,
+        SqlException sql => TransientSqlNumbers.Contains(sql.Number),
+        DbUpdateException or InvalidOperationException => ex.InnerException is not null && IsTransient(ex.InnerException),
+        _ => false,
+    };
 
     private async Task ParkAsync(
         IIntegrationEventHandler handler, string queue, BasicDeliverEventArgs ea, int retryCount, string reason,
@@ -216,21 +330,39 @@ public sealed class ConsumerHost(
         };
         if (src.IsTimestampPresent()) copy.Timestamp = src.Timestamp;
 
-        await _publishGate.WaitAsync(ct);
+        // A blocked broker (memory/disk alarm) must not hold the handler's dispatch slot forever.
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(options.RepublishConfirmTimeout);
         try
         {
-            if (_publishChannel is not { IsOpen: true })
+            await _publishGate.WaitAsync(timeout.Token);
+            try
             {
-                if (_publishChannel is not null) await _publishChannel.DisposeAsync();
-                var conn = await connection.GetAsync(ct);
-                _publishChannel = await conn.CreateChannelAsync(
-                    new CreateChannelOptions(publisherConfirmationsEnabled: true, publisherConfirmationTrackingEnabled: true), ct);
-            }
+                if (_publishChannel is not { IsOpen: true })
+                {
+                    if (_publishChannel is not null) await _publishChannel.DisposeAsync();
+                    var conn = await connection.GetAsync(timeout.Token);
+                    _publishChannel = await conn.CreateChannelAsync(
+                        new CreateChannelOptions(publisherConfirmationsEnabled: true, publisherConfirmationTrackingEnabled: true), timeout.Token);
+                }
 
-            // mandatory: an unroutable retry/parking copy throws, so the original is NOT acked and nothing is lost.
-            await _publishChannel.BasicPublishAsync(exchange, routingKey, mandatory: true, copy, ea.Body, ct);
+                // mandatory: an unroutable retry/parking copy throws, so the original is NOT acked and nothing is lost.
+                await _publishChannel.BasicPublishAsync(exchange, routingKey, mandatory: true, copy, ea.Body, timeout.Token);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                // Confirm state of this channel is unknown; use a fresh one next time.
+                var stale = _publishChannel;
+                _publishChannel = null;
+                if (stale is not null) { try { await stale.DisposeAsync(); } catch (Exception) { } }
+                throw;
+            }
+            finally { _publishGate.Release(); }
         }
-        finally { _publishGate.Release(); }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            throw new TimeoutException($"Broker did not confirm the republish of message {src.MessageId} within {options.RepublishConfirmTimeout}.");
+        }
     }
 
     private static bool TryReadEnvelope(BasicDeliverEventArgs ea, out IntegrationEvent envelope, out string reason)
@@ -267,9 +399,9 @@ public sealed class ConsumerHost(
         if (props.Headers is null || !props.Headers.TryGetValue(RetryCountHeader, out var value)) return 0;
         return value switch
         {
-            int i => i,
-            long l => (int)l,
-            byte[] b when int.TryParse(Encoding.UTF8.GetString(b), out var parsed) => parsed,
+            int i => Math.Max(0, i),
+            long l => (int)Math.Clamp(l, 0, int.MaxValue),
+            byte[] b when int.TryParse(Encoding.UTF8.GetString(b), out var parsed) => Math.Max(0, parsed),
             _ => 0,
         };
     }
@@ -279,11 +411,17 @@ public sealed class ConsumerHost(
 
     private async Task DisposeChannelsAsync()
     {
-        foreach (var channel in _channels)
+        IChannel[] all;
+        lock (_channelsLock)
+        {
+            all = [.. _channels.Values];
+            _channels.Clear();
+        }
+
+        foreach (var channel in all)
         {
             try { await channel.DisposeAsync(); } catch (Exception) { /* shutting down */ }
         }
-        _channels.Clear();
     }
 
     public override async Task StopAsync(CancellationToken cancellationToken)

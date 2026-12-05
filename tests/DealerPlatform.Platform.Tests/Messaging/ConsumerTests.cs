@@ -56,7 +56,7 @@ public class ConsumerTests(PlatformFixture platform)
 
     private static string Unique() => Guid.NewGuid().ToString("N")[..10];
 
-    private async Task<Running> StartAsync(TestHandler handler, ushort prefetch = 16, int retries = 3)
+    private async Task<Running> StartAsync(TestHandler handler, ushort prefetch = 16, int retries = 3, Func<string>? connectionString = null)
     {
         var connection = new RabbitMqConnection(new RabbitMqOptions { Uri = platform.Rabbit.AmqpUri, ClientName = "consumer-test-" + Unique() });
         await using (var ch = await (await connection.GetAsync(Ct)).CreateChannelAsync(cancellationToken: Ct))
@@ -66,7 +66,7 @@ public class ConsumerTests(PlatformFixture platform)
         services.AddScoped<MessageTenantContext>();
         services.AddScoped<ITenantContext>(sp => sp.GetRequiredService<MessageTenantContext>());
         services.AddScoped<ICorrelationContext>(sp => sp.GetRequiredService<MessageTenantContext>());
-        services.AddDbContext<PlatformDbContext>(o => o.UseSqlServer(platform.Sql.AppConnectionString));
+        services.AddDbContext<PlatformDbContext>(o => o.UseSqlServer(connectionString?.Invoke() ?? platform.Sql.AppConnectionString));
         var provider = services.BuildServiceProvider();
 
         var logger = new ListLogger();
@@ -270,5 +270,131 @@ public class ConsumerTests(PlatformFixture platform)
 
         Assert.True(await PollAsync(async () => await CountAsync(r, $"dp.{handler.Name}.parking") == 1));
         Assert.Equal(0, calls);
+    }
+
+    [Fact]
+    public async Task Unreachable_database_retries_the_message_instead_of_leaving_it_unacked()
+    {
+        var entity = "e" + Unique();
+        var (t, _) = await TestData.SeedTenantAsync(platform.Sql, "DbDown " + Unique());
+        var calls = 0;
+        var handler = new TestHandler("h" + Unique(), entity, (_, _, _) => { Interlocked.Increment(ref calls); return Task.CompletedTask; });
+        var down = "Server=127.0.0.1,1;Database=x;User Id=a;Password=b;Connect Timeout=2;ConnectRetryCount=0;TrustServerCertificate=true";
+        var current = down;
+        await using var r = await StartAsync(handler, connectionString: () => current);
+
+        var e = Event(t, entity);
+        await r.Publisher.PublishAsync(e, Ct);
+        Assert.True(await PollAsync(() => Task.FromResult(r.Logger.Entries.Any(m => m.Contains("Transient failure")))));
+        Assert.Equal(0, calls);
+        current = platform.Sql.AppConnectionString;
+
+        Assert.True(await PollAsync(async () => await InboxCountAsync(t, e.MessageId, handler.Name) == 1));
+        Assert.Equal(1, calls);
+        Assert.Equal(0, await CountAsync(r, $"dp.{handler.Name}.parking"));
+        Assert.DoesNotContain(r.Logger.Entries, m => m.Contains("MessageParked"));
+    }
+
+    [Fact]
+    public async Task Transient_failures_do_not_consume_retries()
+    {
+        var entity = "e" + Unique();
+        var (t, _) = await TestData.SeedTenantAsync(platform.Sql, "Transient " + Unique());
+        var calls = 0;
+        var effects = 0;
+        var handler = new TestHandler("h" + Unique(), entity, (_, _, _) =>
+        {
+            if (Interlocked.Increment(ref calls) <= 5) throw new TimeoutException("simulated");
+            Interlocked.Increment(ref effects);
+            return Task.CompletedTask;
+        });
+        await using var r = await StartAsync(handler, retries: 3);
+
+        var e = Event(t, entity);
+        await r.Publisher.PublishAsync(e, Ct);
+
+        Assert.True(await PollAsync(async () => await InboxCountAsync(t, e.MessageId, handler.Name) == 1));
+        Assert.Equal(6, calls);
+        Assert.Equal(1, effects);
+        Assert.Equal(0, await CountAsync(r, $"dp.{handler.Name}.parking"));
+        Assert.DoesNotContain(r.Logger.Entries, m => m.Contains("MessageParked"));
+    }
+
+    [Fact]
+    public async Task Settle_failure_restarts_the_consumer_and_the_message_is_redelivered()
+    {
+        var entity = "e" + Unique();
+        var (t, _) = await TestData.SeedTenantAsync(platform.Sql, "Settle " + Unique());
+        var calls = 0;
+        var handler = new TestHandler("h" + Unique(), entity, (_, _, _) =>
+        {
+            if (Interlocked.Increment(ref calls) <= 2) throw new InvalidOperationException("boom");
+            return Task.CompletedTask;
+        });
+        await using var r = await StartAsync(handler);
+
+        // Remove the first retry queue so the republish is returned as unroutable: the message cannot be settled.
+        await using (var ch = await (await r.Connection.GetAsync(Ct)).CreateChannelAsync(cancellationToken: Ct))
+            await ch.QueueDeleteAsync($"dp.{handler.Name}.retry.1.100", cancellationToken: Ct);
+
+        var e = Event(t, entity);
+        await r.Publisher.PublishAsync(e, Ct);
+
+        Assert.True(await PollAsync(async () => await InboxCountAsync(t, e.MessageId, handler.Name) == 1));
+        Assert.Contains(r.Logger.Entries, m => m.Contains("could not settle"));
+        Assert.Equal(0, await CountAsync(r, $"dp.{handler.Name}.parking"));
+    }
+
+    [Fact]
+    public async Task Consumer_resumes_after_its_queue_is_deleted()
+    {
+        var entity = "e" + Unique();
+        var (t, _) = await TestData.SeedTenantAsync(platform.Sql, "Cancelled " + Unique());
+        var handler = new TestHandler("h" + Unique(), entity, (_, _, _) => Task.CompletedTask);
+        await using var r = await StartAsync(handler);
+
+        await using (var ch = await (await r.Connection.GetAsync(Ct)).CreateChannelAsync(cancellationToken: Ct))
+            await ch.QueueDeleteAsync("dp." + handler.Name, cancellationToken: Ct);
+
+        var e = Event(t, entity);
+        var published = false;
+        Assert.True(await PollAsync(async () =>
+        {
+            if (!published)
+            {
+                try { await r.Publisher.PublishAsync(e, Ct); published = true; }
+                catch (UnroutableMessageException) { return false; } // queue not redeclared yet
+            }
+            return await InboxCountAsync(t, e.MessageId, handler.Name) == 1;
+        }));
+    }
+
+    [Fact]
+    public async Task Negative_retry_count_header_is_treated_as_zero()
+    {
+        var entity = "e" + Unique();
+        var (t, _) = await TestData.SeedTenantAsync(platform.Sql, "NegCount " + Unique());
+        var calls = 0;
+        var handler = new TestHandler("h" + Unique(), entity, (_, _, _) =>
+        {
+            if (Interlocked.Increment(ref calls) <= 1) throw new InvalidOperationException("once");
+            return Task.CompletedTask;
+        });
+        await using var r = await StartAsync(handler);
+
+        var e = Event(t, entity);
+        await using (var ch = await (await r.Connection.GetAsync(Ct)).CreateChannelAsync(cancellationToken: Ct))
+        {
+            await ch.BasicPublishAsync("crm", e.RoutingKey, mandatory: true,
+                new BasicProperties
+                {
+                    MessageId = e.MessageId.ToString(), Persistent = true,
+                    Headers = new Dictionary<string, object?> { ["x-tenant-id"] = t.ToString(), ["x-retry-count"] = -5 },
+                },
+                JsonSerializer.SerializeToUtf8Bytes(e, IntegrationEvent.JsonOptions), Ct);
+        }
+
+        Assert.True(await PollAsync(async () => await InboxCountAsync(t, e.MessageId, handler.Name) == 1));
+        Assert.Equal(2, calls);
     }
 }
