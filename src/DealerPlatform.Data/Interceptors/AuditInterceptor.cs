@@ -15,6 +15,47 @@ namespace DealerPlatform.Data.Interceptors;
 /// </summary>
 public sealed class AuditInterceptor : SaveChangesInterceptor
 {
+    // Per instance (the context creates one interceptor per context): the audit entries added for the save in flight.
+    private readonly List<AuditLog> _pending = [];
+
+    public override void SaveChangesFailed(DbContextErrorEventData eventData)
+    {
+        Discard(eventData.Context);
+    }
+
+    public override Task SaveChangesFailedAsync(DbContextErrorEventData eventData, CancellationToken cancellationToken = default)
+    {
+        Discard(eventData.Context);
+        return Task.CompletedTask;
+    }
+
+    public override int SavedChanges(SaveChangesCompletedEventData eventData, int result)
+    {
+        _pending.Clear();
+        return result;
+    }
+
+    public override ValueTask<int> SavedChangesAsync(
+        SaveChangesCompletedEventData eventData, int result, CancellationToken cancellationToken = default)
+    {
+        _pending.Clear();
+        return ValueTask.FromResult(result);
+    }
+
+    /// <summary>A failed save must not leave its audit rows tracked: a retry would capture the same changes again and duplicate them.</summary>
+    private void Discard(DbContext? context)
+    {
+        if (context is not null)
+            foreach (var row in _pending)
+            {
+                var entry = context.ChangeTracker.Entries<AuditLog>().FirstOrDefault(e => ReferenceEquals(e.Entity, row));
+                if (entry is not null)
+                    entry.State = EntityState.Detached;
+            }
+
+        _pending.Clear();
+    }
+
     public override InterceptionResult<int> SavingChanges(DbContextEventData eventData, InterceptionResult<int> result)
     {
         Capture(eventData.Context);
@@ -28,7 +69,7 @@ public sealed class AuditInterceptor : SaveChangesInterceptor
         return ValueTask.FromResult(result);
     }
 
-    private static void Capture(DbContext? context)
+    private void Capture(DbContext? context)
     {
         if (context is not PlatformDbContext db)
             return;
@@ -45,7 +86,10 @@ public sealed class AuditInterceptor : SaveChangesInterceptor
         }
 
         if (rows.Count > 0)
+        {
             db.AddRange(rows);
+            _pending.AddRange(rows);
+        }
     }
 
     private static AuditLog? Build(PlatformDbContext db, EntityEntry entry)
@@ -114,7 +158,7 @@ public sealed class AuditInterceptor : SaveChangesInterceptor
 
 public static class AuditExtensions
 {
-    /// <summary>Records that a sensitive field was read (Action = "Read:{field}"). Saves immediately, which also saves any other pending changes.</summary>
+    /// <summary>Records that a sensitive field was read (Action = "Read:{field}"). Inserts the row directly (not via the change tracker), so pending changes are untouched and the row joins the current transaction.</summary>
     public static async Task AuditReadAsync(this PlatformDbContext db, string entityType, Guid entityId, string field, CancellationToken ct)
     {
         var action = AuditSettings.ReadPrefix + field;
@@ -122,17 +166,13 @@ public static class AuditExtensions
             throw new ArgumentException($"Audit action '{action}' exceeds {AuditSettings.MaxActionLength} characters.", nameof(field));
         var tenantId = db.Tenant.TenantId ?? throw new InvalidOperationException("Auditing a read needs a tenant context.");
 
+        // Written outside the change tracker so unrelated pending changes are neither saved nor audited here. The statement
+        // runs on the context's own connection (session context and RLS apply) and joins its current transaction.
         var now = DateTime.UtcNow;
-        db.Add(new AuditLog
-        {
-            TenantId = tenantId,
-            EntityType = entityType,
-            EntityId = entityId,
-            Action = action,
-            UserId = db.Tenant.UserId,
-            IpAddress = db.RequestInfo?.IpAddress,
-            At = now,
-        });
-        await db.SaveChangesAsync(ct);
+        var user = db.Tenant.UserId;
+        var ip = db.RequestInfo?.IpAddress;
+        await db.Database.ExecuteSqlInterpolatedAsync(
+            $@"INSERT INTO platform.AuditLog (Id, TenantId, EntityType, EntityId, Action, BeforeJson, AfterJson, UserId, IpAddress, At, CreatedAt, UpdatedAt, CreatedBy, UpdatedBy)
+               VALUES ({Guid.NewGuid()}, {tenantId}, {entityType}, {entityId}, {action}, NULL, NULL, {user}, {ip}, {now}, {now}, {now}, {user}, {user})", ct);
     }
 }

@@ -292,4 +292,63 @@ public class AuditTests(PlatformFixture platform)
         Assert.Equal(entity, row.EntityId);
         Assert.Equal("CreditApplication", row.EntityType);
     }
+
+    [Fact]
+    public async Task Retry_after_failed_save_does_not_duplicate_audit_rows()
+    {
+        var (t, r) = await TenantAsync();
+        Guid existing;
+        await using (var seed = As(t))
+        {
+            var d = NewDeal(t, r, "TAKEN");
+            seed.Add(d);
+            await seed.SaveChangesAsync();
+            existing = d.Id;
+        }
+
+        await using var db = As(t);
+        var deal = NewDeal(t, r, "TAKEN");
+        db.Add(deal);
+        await Assert.ThrowsAsync<DbUpdateException>(() => db.SaveChangesAsync());
+        Assert.Empty(db.ChangeTracker.Entries<AuditLog>());
+
+        deal.DealNumber = "FREE-" + Unique();
+        await db.SaveChangesAsync();
+
+        await using var read = As(t);
+        var inserts = (await LogsAsync(read, "Deal")).Where(a => a.Action == "Insert").ToList();
+        Assert.Equal(2, inserts.Count); // the seeded deal and the retried one, once each
+        Assert.Single(inserts, a => a.EntityId == deal.Id);
+        Assert.Single(inserts, a => a.EntityId == existing);
+    }
+
+    [Fact]
+    public async Task AuditReadAsync_does_not_save_unrelated_pending_changes()
+    {
+        var (t, r) = await TenantAsync();
+        await using (var db = As(t))
+        {
+            db.Add(NewDeal(t, r, "PENDING"));
+            await db.AuditReadAsync("CreditApplication", Guid.NewGuid(), "Income", CancellationToken.None);
+        }
+
+        await using var read = As(t);
+        Assert.Equal("Read:Income", Assert.Single(await LogsAsync(read)).Action);
+        Assert.False(await read.Set<Deal>().AnyAsync());
+    }
+
+    [Fact]
+    public async Task AuditReadAsync_rolls_back_with_the_callers_transaction()
+    {
+        var (t, _) = await TenantAsync();
+        await using (var db = As(t))
+        {
+            await using var tx = await db.Database.BeginTransactionAsync();
+            await db.AuditReadAsync("CreditApplication", Guid.NewGuid(), "Income", CancellationToken.None);
+            await tx.RollbackAsync();
+        }
+
+        await using var read = As(t);
+        Assert.Empty(await LogsAsync(read));
+    }
 }
