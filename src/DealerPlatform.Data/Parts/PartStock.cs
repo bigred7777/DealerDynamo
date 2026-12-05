@@ -23,7 +23,11 @@ public class PartStockConfiguration : IEntityTypeConfiguration<PartStock>
 {
     public void Configure(EntityTypeBuilder<PartStock> b)
     {
-        b.ToTable("PartStock", "parts", t => t.HasCheckConstraint("CK_PartStock_Reserved", "[Reserved] >= 0"));
+        b.ToTable("PartStock", "parts", t =>
+        {
+            t.HasTrigger("trg_PartStock_InsertGuard");
+            t.HasCheckConstraint("CK_PartStock_Reserved", "[Reserved] >= 0");
+        });
         foreach (var p in new[] { nameof(PartStock.OnHand), nameof(PartStock.OnOrder), nameof(PartStock.Reserved), nameof(PartStock.Min), nameof(PartStock.Max) })
             b.Property(p).HasPrecision(18, 4);
         b.Property(x => x.LastSaleAt).HasColumnType("datetime2(3)");

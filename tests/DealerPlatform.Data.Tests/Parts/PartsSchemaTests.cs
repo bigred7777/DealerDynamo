@@ -279,4 +279,38 @@ public class PartsSchemaTests(SqlServerFixture sql)
         var e = await Assert.ThrowsAsync<DbUpdateException>(() => db2.SaveChangesAsync());
         Assert.Contains(Sql(e).Number, new[] { 2601, 2627 });
     }
+
+    private static readonly string InsertStock =
+        "INSERT parts.PartStock (Id, TenantId, RooftopId, PartId, OnHand, OnOrder, Reserved, Min, Max, CreatedAt, UpdatedAt) " +
+        "VALUES (NEWID(), @t, @r, @p, @oh, 0, 0, 0, 0, SYSUTCDATETIME(), SYSUTCDATETIME())";
+
+    [Fact]
+    public async Task App_cannot_insert_stock_row_with_nonzero_on_hand_but_can_with_zero()
+    {
+        var (t, rooftop) = await TestData.SeedTenantAsync(sql, "Parts " + Unique());
+        var m = await AddManufacturerAsync();
+        var bad = await AddPartAsync(t, rooftop, m);
+        var ok = await AddPartAsync(t, rooftop, m);
+
+        await using var conn = await Db.OpenAsync(sql.AppConnectionString, t);
+        var e = await Assert.ThrowsAsync<SqlException>(() => Db.ExecAsync(conn, InsertStock, ("@t", t), ("@r", rooftop), ("@p", bad), ("@oh", 5m)));
+        Assert.Contains("OnHand", e.Message);
+        Assert.Equal(1, await Db.ExecAsync(conn, InsertStock, ("@t", t), ("@r", rooftop), ("@p", ok), ("@oh", 0m)));
+    }
+
+    [Fact]
+    public async Task App_cannot_update_stock_part_id_or_last_sale_at()
+    {
+        var (t, rooftop) = await TestData.SeedTenantAsync(sql, "Parts " + Unique());
+        var m = await AddManufacturerAsync();
+        var a = await AddPartAsync(t, rooftop, m);
+        var b = await AddPartAsync(t, rooftop, m);
+        await AddAsync(t, Txn(t, rooftop, a, PartTransactionKind.Receive, 50));
+
+        await using var conn = await Db.OpenAsync(sql.AppConnectionString, t);
+        var e1 = await Assert.ThrowsAsync<SqlException>(() => Db.ExecAsync(conn, "UPDATE parts.PartStock SET PartId = @b WHERE PartId = @a", ("@a", a), ("@b", b)));
+        Assert.True(Db.IsPermissionDenied(e1));
+        var e2 = await Assert.ThrowsAsync<SqlException>(() => Db.ExecAsync(conn, "UPDATE parts.PartStock SET LastSaleAt = SYSUTCDATETIME() WHERE PartId = @a", ("@a", a)));
+        Assert.True(Db.IsPermissionDenied(e2));
+    }
 }

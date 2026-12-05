@@ -44,3 +44,13 @@ BEGIN
     SET NOCOUNT ON;
     THROW 50001, N'parts.PartTransaction is append-only: post a correcting transaction instead of changing or deleting one.', 1;
 END
+GO
+-- Stock rows start empty: only the Apply trigger (nested, inserting OnHand = 0 then updating) may put quantity on one.
+CREATE OR ALTER TRIGGER parts.trg_PartStock_InsertGuard ON parts.PartStock
+AFTER INSERT
+AS
+BEGIN
+    SET NOCOUNT ON;
+    IF EXISTS (SELECT 1 FROM inserted WHERE OnHand <> 0 OR LastSaleAt IS NOT NULL)
+        THROW 50002, N'parts.PartStock rows are created empty: OnHand and LastSaleAt change only through parts.PartTransaction.', 1;
+END

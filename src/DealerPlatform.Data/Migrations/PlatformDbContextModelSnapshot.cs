@@ -4369,6 +4369,8 @@ namespace DealerPlatform.Data.Migrations
 
                     b.ToTable("PartStock", "parts", t =>
                         {
+                            t.HasTrigger("trg_PartStock_InsertGuard");
+
                             t.HasCheckConstraint("CK_PartStock_Reserved", "[Reserved] >= 0");
                         });
                 });

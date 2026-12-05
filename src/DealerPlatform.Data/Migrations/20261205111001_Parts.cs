@@ -995,8 +995,8 @@ namespace DealerPlatform.Data.Migrations
 
             var rows = string.Join(", ", Tables.Select(t => $"(N'parts', N'{t}', N'{AccessFor(t)}')"));
             migrationBuilder.Sql($"INSERT security.TableAccess (SchemaName, TableName, AppAccess) VALUES {rows};");
-            // On-hand changes only through the ledger trigger. Kept in the manifest so usp_ApplyGrants re-applies it.
-            migrationBuilder.Sql("INSERT security.ColumnDeny (SchemaName, TableName, ColumnName, Permission) VALUES (N'parts', N'PartStock', N'OnHand', N'UPDATE');");
+            // On-hand (and the keys/last-sale it depends on) change only through the ledger trigger; trg_PartStock_InsertGuard covers INSERT. Kept in the manifest so usp_ApplyGrants re-applies it.
+            migrationBuilder.Sql("INSERT security.ColumnDeny (SchemaName, TableName, ColumnName, Permission) VALUES (N'parts', N'PartStock', N'OnHand', N'UPDATE'), (N'parts', N'PartStock', N'PartId', N'UPDATE'), (N'parts', N'PartStock', N'LastSaleAt', N'UPDATE');");
             migrationBuilder.Sql("EXEC security.usp_RebuildTenantPolicies;");
             migrationBuilder.Sql("EXEC security.usp_ApplyGrants;");
         }
@@ -1009,6 +1009,7 @@ namespace DealerPlatform.Data.Migrations
             migrationBuilder.Sql("DELETE security.TableAccess WHERE SchemaName = N'parts';");
             foreach (var table in Tables)
                 migrationBuilder.Sql($"EXEC security.usp_RemoveTableFromPolicies N'parts', N'{table}';");
+            migrationBuilder.Sql("DROP TRIGGER IF EXISTS parts.trg_PartStock_InsertGuard;");
             migrationBuilder.Sql("DROP TRIGGER IF EXISTS parts.trg_PartTransaction_Apply;");
             migrationBuilder.Sql("DROP TRIGGER IF EXISTS parts.trg_PartTransaction_NoChange;");
 
