@@ -39,8 +39,8 @@ public class TopologyAndPublisherTests(PlatformFixture platform)
         await Topology.DeclareConsumerQueueAsync(ch, queue, ["crm:crm.lead.*"], delays, Ct);
         await Topology.DeclareConsumerQueueAsync(ch, queue, ["crm:crm.lead.*"], delays, Ct);
         await ch.QueueDeclarePassiveAsync(queue, Ct);
-        await ch.QueueDeclarePassiveAsync($"{queue}.retry.1", Ct);
-        await ch.QueueDeclarePassiveAsync($"{queue}.retry.2", Ct);
+        await ch.QueueDeclarePassiveAsync($"{queue}.retry.1.1000", Ct);
+        await ch.QueueDeclarePassiveAsync($"{queue}.retry.2.5000", Ct);
         await ch.QueueDeclarePassiveAsync($"{queue}.parking", Ct);
     }
 
@@ -53,10 +53,49 @@ public class TopologyAndPublisherTests(PlatformFixture platform)
         var queue = "q-" + Guid.NewGuid().ToString("N");
         await Topology.DeclareConsumerQueueAsync(ch, queue, ["crm:crm.lead.*"], [TimeSpan.FromMilliseconds(300)], Ct);
 
-        await ch.BasicPublishAsync(Topology.RetryExchange, $"{queue}.retry.1", Encoding.UTF8.GetBytes("again"), Ct);
+        await ch.BasicPublishAsync(Topology.RetryExchange, $"{queue}.retry.1.300", Encoding.UTF8.GetBytes("again"), Ct);
 
         var result = await PollAsync(() => ch.BasicGetAsync(queue, autoAck: true, Ct));
         Assert.Equal("again", Encoding.UTF8.GetString(result.Body.ToArray()));
+    }
+
+    [Fact]
+    public async Task Declaring_a_consumer_queue_with_changed_retry_delays_succeeds_and_routes_through_the_new_queue()
+    {
+        await using var connection = NewConnection();
+        await using var ch = await (await connection.GetAsync(Ct)).CreateChannelAsync(cancellationToken: Ct);
+        await Topology.DeclareAsync(ch, Ct);
+        var queue = "q-" + Guid.NewGuid().ToString("N");
+        await Topology.DeclareConsumerQueueAsync(ch, queue, ["crm:crm.lead.*"], [TimeSpan.FromSeconds(30)], Ct);
+
+        var changed = TimeSpan.FromMilliseconds(200);
+        await Topology.DeclareConsumerQueueAsync(ch, queue, ["crm:crm.lead.*"], [changed], Ct);
+
+        var retryQueue = Topology.RetryQueueName(queue, 1, changed);
+        Assert.Equal($"{queue}.retry.1.200", retryQueue);
+        await ch.BasicPublishAsync(Topology.RetryExchange, retryQueue, Encoding.UTF8.GetBytes("later"), Ct);
+        var result = await PollAsync(() => ch.BasicGetAsync(queue, autoAck: true, Ct));
+        Assert.Equal("later", Encoding.UTF8.GetString(result.Body.ToArray()));
+    }
+
+    [Theory]
+    [InlineData("crm.lead")]
+    [InlineData("crm.lead.received.extra")]
+    [InlineData("nope.lead.received")]
+    [InlineData("crm..received")]
+    [InlineData("")]
+    public async Task Invalid_routing_key_throws_ArgumentException_and_keeps_the_channel_usable(string routingKey)
+    {
+        await using var connection = NewConnection();
+        await using var publisher = new EventPublisher(connection);
+        await using var ch = await (await connection.GetAsync(Ct)).CreateChannelAsync(cancellationToken: Ct);
+        await Topology.DeclareAsync(ch, Ct);
+        var queue = "q-" + Guid.NewGuid().ToString("N");
+        await Topology.DeclareConsumerQueueAsync(ch, queue, ["crm:crm.lead.*"], [], Ct);
+
+        await Assert.ThrowsAsync<ArgumentException>(() => publisher.PublishAsync(NewEvent(routingKey), Ct));
+
+        await publisher.PublishAsync(NewEvent("crm.lead.received"), Ct);
     }
 
     [Fact]

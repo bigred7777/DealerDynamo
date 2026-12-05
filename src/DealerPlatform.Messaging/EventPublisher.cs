@@ -24,7 +24,7 @@ public sealed class EventPublisher(RabbitMqConnection connection, TimeSpan? conf
 
     public async Task PublishAsync(IntegrationEvent e, CancellationToken ct)
     {
-        var domain = e.RoutingKey.Split('.')[0];
+        var domain = ValidateRoutingKey(e.RoutingKey);
         var body = JsonSerializer.SerializeToUtf8Bytes(e, IntegrationEvent.JsonOptions);
         var props = new BasicProperties
         {
@@ -55,6 +55,17 @@ public sealed class EventPublisher(RabbitMqConnection connection, TimeSpan? conf
         {
             throw new PublishNotConfirmedException($"No broker confirmation for message {e.MessageId} within {_timeout}.", ex);
         }
+    }
+
+    /// <summary>Validates "{domain}.{entity}.{event}" with a known domain; a bad key must never reach the shared channel.</summary>
+    private static string ValidateRoutingKey(string routingKey)
+    {
+        var parts = routingKey?.Split('.') ?? [];
+        if (parts.Length != 3 || parts.Any(string.IsNullOrWhiteSpace) || !Topology.DomainExchanges.Contains(parts[0]))
+            throw new ArgumentException(
+                $"Routing key '{routingKey}' must be '{{domain}}.{{entity}}.{{event}}' with domain one of: {string.Join(", ", Topology.DomainExchanges)}.",
+                nameof(routingKey));
+        return parts[0];
     }
 
     private async Task<IChannel> GetChannelAsync(CancellationToken ct)

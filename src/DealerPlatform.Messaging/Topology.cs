@@ -10,6 +10,13 @@ public static class Topology
     public static readonly IReadOnlyList<string> DomainExchanges =
         ["crm", "inventory", "sales", "service", "parts", "accounting", "web", "integration", "platform"];
 
+    /// <summary>
+    /// "{queue}.retry.{n}.{delayMs}": the delay is part of the name because x-message-ttl cannot be redeclared
+    /// with a different value; changing configured delays declares new queues and leaves old ones idle.
+    /// </summary>
+    public static string RetryQueueName(string queue, int n, TimeSpan delay) =>
+        $"{queue}.retry.{n}.{(long)delay.TotalMilliseconds}";
+
     /// <summary>Declares the domain, retry and parking exchanges. Idempotent.</summary>
     public static async Task DeclareAsync(IChannel ch, CancellationToken ct)
     {
@@ -21,7 +28,7 @@ public static class Topology
 
     /// <summary>
     /// Declares a quorum queue bound to each "{exchange}:{routingKeyPattern}" binding, one classic retry queue
-    /// per delay ("{queue}.retry.{n}", TTL dead-lettering back to the main queue through the default exchange)
+    /// per delay (<see cref="RetryQueueName"/>, TTL dead-lettering back to the main queue through the default exchange)
     /// and the parking queue "{queue}.parking". Idempotent. Call <see cref="DeclareAsync"/> first.
     /// </summary>
     public static async Task DeclareConsumerQueueAsync(
@@ -40,7 +47,7 @@ public static class Topology
 
         for (var i = 0; i < retryDelays.Count; i++)
         {
-            var retryQueue = $"{queue}.retry.{i + 1}";
+            var retryQueue = RetryQueueName(queue, i + 1, retryDelays[i]);
             await ch.QueueDeclareAsync(retryQueue, durable: true, exclusive: false, autoDelete: false,
                 arguments: new Dictionary<string, object?>
                 {
