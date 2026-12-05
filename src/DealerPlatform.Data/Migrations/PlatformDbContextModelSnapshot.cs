@@ -22,6 +22,556 @@ namespace DealerPlatform.Data.Migrations
 
             SqlServerModelBuilderExtensions.UseIdentityColumns(modelBuilder);
 
+            modelBuilder.Entity("DealerPlatform.Data.Accounting.Account", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("AccountingCompanyId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("ControlType")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("nvarchar(32)");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime2(3)");
+
+                    b.Property<Guid?>("CreatedBy")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid?>("DepartmentId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("bit");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<string>("Number")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("nvarchar(40)");
+
+                    b.Property<string>("OemStatementLine")
+                        .HasMaxLength(40)
+                        .HasColumnType("nvarchar(40)");
+
+                    b.Property<byte[]>("RowVersion")
+                        .IsConcurrencyToken()
+                        .IsRequired()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("rowversion");
+
+                    b.Property<Guid>("TenantId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("Type")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("nvarchar(32)");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("datetime2(3)");
+
+                    b.Property<Guid?>("UpdatedBy")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.HasKey("Id");
+
+                    SqlServerKeyBuilderExtensions.IsClustered(b.HasKey("Id"), false);
+
+                    b.HasAlternateKey("TenantId", "Id")
+                        .HasName("UX_Account_Tenant_Id");
+
+                    SqlServerKeyBuilderExtensions.IsClustered(b.HasAlternateKey("TenantId", "Id"));
+
+                    b.HasAlternateKey("TenantId", "AccountingCompanyId", "Id")
+                        .HasName("AK_Account_Tenant_Company_Id");
+
+                    b.HasIndex("TenantId", "AccountingCompanyId");
+
+                    b.HasIndex("TenantId", "DepartmentId");
+
+                    b.HasIndex("TenantId", "AccountingCompanyId", "Number")
+                        .IsUnique();
+
+                    b.ToTable("Account", "accounting");
+                });
+
+            modelBuilder.Entity("DealerPlatform.Data.Accounting.AccountBalance", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("AccountId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("AccountingCompanyId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime2(3)");
+
+                    b.Property<Guid?>("CreatedBy")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<decimal>("CreditTotal")
+                        .HasPrecision(19, 2)
+                        .HasColumnType("decimal(19,2)");
+
+                    b.Property<decimal>("DebitTotal")
+                        .HasPrecision(19, 2)
+                        .HasColumnType("decimal(19,2)");
+
+                    b.Property<Guid>("DepartmentId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier")
+                        .HasDefaultValueSql("'00000000-0000-0000-0000-000000000000'");
+
+                    b.Property<Guid>("PeriodId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<byte[]>("RowVersion")
+                        .IsConcurrencyToken()
+                        .IsRequired()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("rowversion");
+
+                    b.Property<Guid>("TenantId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("datetime2(3)");
+
+                    b.Property<Guid?>("UpdatedBy")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.HasKey("Id");
+
+                    SqlServerKeyBuilderExtensions.IsClustered(b.HasKey("Id"), false);
+
+                    b.HasAlternateKey("TenantId", "Id")
+                        .HasName("UX_AccountBalance_Tenant_Id");
+
+                    SqlServerKeyBuilderExtensions.IsClustered(b.HasAlternateKey("TenantId", "Id"));
+
+                    b.HasIndex("TenantId", "AccountingCompanyId");
+
+                    b.HasIndex("TenantId", "AccountingCompanyId", "AccountId");
+
+                    b.HasIndex("TenantId", "AccountingCompanyId", "PeriodId");
+
+                    b.HasIndex("TenantId", "AccountId", "PeriodId", "DepartmentId")
+                        .IsUnique();
+
+                    b.ToTable("AccountBalance", "accounting", t =>
+                        {
+                            t.HasCheckConstraint("CK_AccountBalance_Totals", "[DebitTotal] >= 0 AND [CreditTotal] >= 0");
+                        });
+                });
+
+            modelBuilder.Entity("DealerPlatform.Data.Accounting.AccountingCompany", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("BaseCurrency")
+                        .IsRequired()
+                        .HasMaxLength(3)
+                        .HasColumnType("nchar(3)")
+                        .IsFixedLength();
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime2(3)");
+
+                    b.Property<Guid?>("CreatedBy")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("DealerNumber")
+                        .HasMaxLength(40)
+                        .HasColumnType("nvarchar(40)");
+
+                    b.Property<int>("FiscalYearStartMonth")
+                        .HasColumnType("int");
+
+                    b.Property<string>("LegalName")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<byte[]>("RowVersion")
+                        .IsConcurrencyToken()
+                        .IsRequired()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("rowversion");
+
+                    b.Property<Guid>("TenantId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("datetime2(3)");
+
+                    b.Property<Guid?>("UpdatedBy")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.HasKey("Id");
+
+                    SqlServerKeyBuilderExtensions.IsClustered(b.HasKey("Id"), false);
+
+                    b.HasAlternateKey("TenantId", "Id")
+                        .HasName("UX_AccountingCompany_Tenant_Id");
+
+                    SqlServerKeyBuilderExtensions.IsClustered(b.HasAlternateKey("TenantId", "Id"));
+
+                    b.HasIndex("TenantId", "Name")
+                        .IsUnique();
+
+                    b.ToTable("AccountingCompany", "accounting", t =>
+                        {
+                            t.HasCheckConstraint("CK_AccountingCompany_BaseCurrency", "LEN([BaseCurrency]) = 3");
+
+                            t.HasCheckConstraint("CK_AccountingCompany_FiscalYearStartMonth", "[FiscalYearStartMonth] BETWEEN 1 AND 12");
+                        });
+                });
+
+            modelBuilder.Entity("DealerPlatform.Data.Accounting.FiscalPeriod", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("AccountingCompanyId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime2(3)");
+
+                    b.Property<Guid?>("CreatedBy")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateOnly>("EndDate")
+                        .HasColumnType("date");
+
+                    b.Property<int>("Period")
+                        .HasColumnType("int");
+
+                    b.Property<byte[]>("RowVersion")
+                        .IsConcurrencyToken()
+                        .IsRequired()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("rowversion");
+
+                    b.Property<DateOnly>("StartDate")
+                        .HasColumnType("date");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("nvarchar(32)");
+
+                    b.Property<Guid>("TenantId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("datetime2(3)");
+
+                    b.Property<Guid?>("UpdatedBy")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<int>("Year")
+                        .HasColumnType("int");
+
+                    b.HasKey("Id");
+
+                    SqlServerKeyBuilderExtensions.IsClustered(b.HasKey("Id"), false);
+
+                    b.HasAlternateKey("TenantId", "Id")
+                        .HasName("UX_FiscalPeriod_Tenant_Id");
+
+                    SqlServerKeyBuilderExtensions.IsClustered(b.HasAlternateKey("TenantId", "Id"));
+
+                    b.HasAlternateKey("TenantId", "AccountingCompanyId", "Id")
+                        .HasName("AK_FiscalPeriod_Tenant_Company_Id");
+
+                    b.HasIndex("TenantId", "AccountingCompanyId");
+
+                    b.HasIndex("TenantId", "AccountingCompanyId", "StartDate", "EndDate");
+
+                    b.HasIndex("TenantId", "AccountingCompanyId", "Year", "Period")
+                        .IsUnique();
+
+                    b.ToTable("FiscalPeriod", "accounting", t =>
+                        {
+                            t.HasCheckConstraint("CK_FiscalPeriod_Dates", "[EndDate] >= [StartDate]");
+
+                            t.HasCheckConstraint("CK_FiscalPeriod_Period", "[Period] BETWEEN 1 AND 13");
+                        });
+                });
+
+            modelBuilder.Entity("DealerPlatform.Data.Accounting.JournalEntry", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("AccountingCompanyId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime2(3)");
+
+                    b.Property<Guid?>("CreatedBy")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("Description")
+                        .IsRequired()
+                        .HasMaxLength(500)
+                        .HasColumnType("nvarchar(500)");
+
+                    b.Property<long>("Number")
+                        .HasColumnType("bigint");
+
+                    b.Property<Guid>("PeriodId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateOnly>("PostingDate")
+                        .HasColumnType("date");
+
+                    b.Property<Guid?>("ReversesEntryId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<byte[]>("RowVersion")
+                        .IsConcurrencyToken()
+                        .IsRequired()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("rowversion");
+
+                    b.Property<Guid?>("SourceDocumentId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("SourceDocumentType")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("nvarchar(40)");
+
+                    b.Property<Guid>("SourceId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("TenantId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("datetime2(3)");
+
+                    b.Property<Guid?>("UpdatedBy")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.HasKey("Id");
+
+                    SqlServerKeyBuilderExtensions.IsClustered(b.HasKey("Id"), false);
+
+                    b.HasAlternateKey("TenantId", "Id")
+                        .HasName("UX_JournalEntry_Tenant_Id");
+
+                    SqlServerKeyBuilderExtensions.IsClustered(b.HasAlternateKey("TenantId", "Id"));
+
+                    b.HasAlternateKey("TenantId", "AccountingCompanyId", "Id")
+                        .HasName("AK_JournalEntry_Tenant_Company_Id");
+
+                    b.HasIndex("ReversesEntryId")
+                        .IsUnique()
+                        .HasDatabaseName("UX_JournalEntry_ReversesEntryId")
+                        .HasFilter("[ReversesEntryId] IS NOT NULL");
+
+                    b.HasIndex("TenantId", "AccountingCompanyId");
+
+                    b.HasIndex("TenantId", "SourceId");
+
+                    b.HasIndex("TenantId", "AccountingCompanyId", "Number")
+                        .IsUnique();
+
+                    b.HasIndex("TenantId", "AccountingCompanyId", "PeriodId");
+
+                    b.HasIndex("TenantId", "AccountingCompanyId", "ReversesEntryId");
+
+                    b.HasIndex("TenantId", "AccountingCompanyId", "SourceDocumentType", "SourceDocumentId")
+                        .IsUnique()
+                        .HasDatabaseName("UX_JournalEntry_SourceDocument")
+                        .HasFilter("[SourceDocumentId] IS NOT NULL AND [ReversesEntryId] IS NULL");
+
+                    b.ToTable("JournalEntry", "accounting", t =>
+                        {
+                            t.HasTrigger("trg_JournalEntry_NoChange");
+
+                            t.HasCheckConstraint("CK_JournalEntry_NotSelfReversing", "[ReversesEntryId] IS NULL OR [ReversesEntryId] <> [Id]");
+                        });
+
+                    b.HasAnnotation("SqlServer:UseSqlOutputClause", false);
+                });
+
+            modelBuilder.Entity("DealerPlatform.Data.Accounting.JournalLine", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("AccountId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("AccountingCompanyId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("ControlNumber")
+                        .HasMaxLength(40)
+                        .HasColumnType("nvarchar(40)");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime2(3)");
+
+                    b.Property<Guid?>("CreatedBy")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<decimal>("Credit")
+                        .HasPrecision(19, 2)
+                        .HasColumnType("decimal(19,2)");
+
+                    b.Property<decimal>("Debit")
+                        .HasPrecision(19, 2)
+                        .HasColumnType("decimal(19,2)");
+
+                    b.Property<Guid?>("DepartmentId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("EntryId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<int>("LineNo")
+                        .HasColumnType("int");
+
+                    b.Property<string>("Memo")
+                        .HasMaxLength(500)
+                        .HasColumnType("nvarchar(500)");
+
+                    b.Property<Guid?>("RooftopId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<byte[]>("RowVersion")
+                        .IsConcurrencyToken()
+                        .IsRequired()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("rowversion");
+
+                    b.Property<Guid>("TenantId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("datetime2(3)");
+
+                    b.Property<Guid?>("UpdatedBy")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.HasKey("Id");
+
+                    SqlServerKeyBuilderExtensions.IsClustered(b.HasKey("Id"), false);
+
+                    b.HasAlternateKey("TenantId", "Id")
+                        .HasName("UX_JournalLine_Tenant_Id");
+
+                    SqlServerKeyBuilderExtensions.IsClustered(b.HasAlternateKey("TenantId", "Id"));
+
+                    b.HasIndex("TenantId", "AccountingCompanyId");
+
+                    b.HasIndex("TenantId", "DepartmentId");
+
+                    b.HasIndex("TenantId", "RooftopId");
+
+                    b.HasIndex("TenantId", "AccountId", "ControlNumber");
+
+                    b.HasIndex("TenantId", "AccountingCompanyId", "AccountId");
+
+                    b.HasIndex("TenantId", "AccountingCompanyId", "EntryId");
+
+                    b.HasIndex("TenantId", "EntryId", "LineNo")
+                        .IsUnique();
+
+                    b.ToTable("JournalLine", "accounting", t =>
+                        {
+                            t.HasTrigger("trg_JournalLine_NoChange");
+
+                            t.HasCheckConstraint("CK_JournalLine_DebitXorCredit", "([Debit] > 0 AND [Credit] = 0) OR ([Credit] > 0 AND [Debit] = 0)");
+                        });
+
+                    b.HasAnnotation("SqlServer:UseSqlOutputClause", false);
+                });
+
+            modelBuilder.Entity("DealerPlatform.Data.Accounting.JournalSource", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("Code")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("nvarchar(40)");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime2(3)");
+
+                    b.Property<Guid?>("CreatedBy")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("bit");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<byte[]>("RowVersion")
+                        .IsConcurrencyToken()
+                        .IsRequired()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("rowversion");
+
+                    b.Property<Guid>("TenantId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("datetime2(3)");
+
+                    b.Property<Guid?>("UpdatedBy")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.HasKey("Id");
+
+                    SqlServerKeyBuilderExtensions.IsClustered(b.HasKey("Id"), false);
+
+                    b.HasAlternateKey("TenantId", "Id")
+                        .HasName("UX_JournalSource_Tenant_Id");
+
+                    SqlServerKeyBuilderExtensions.IsClustered(b.HasAlternateKey("TenantId", "Id"));
+
+                    b.HasIndex("TenantId", "Code")
+                        .IsUnique();
+
+                    b.ToTable("JournalSource", "accounting");
+                });
+
             modelBuilder.Entity("DealerPlatform.Data.Crm.Activity", b =>
                 {
                     b.Property<Guid>("Id")
@@ -3759,6 +4309,8 @@ namespace DealerPlatform.Data.Migrations
 
                     SqlServerKeyBuilderExtensions.IsClustered(b.HasAlternateKey("TenantId", "Id"));
 
+                    b.HasIndex("TenantId", "JournalEntryId");
+
                     b.HasIndex("TenantId", "RooftopId", "StockUnitId");
 
                     b.ToTable("StockUnitCost", "inventory");
@@ -4373,6 +4925,8 @@ namespace DealerPlatform.Data.Migrations
 
                             t.HasCheckConstraint("CK_PartStock_Reserved", "[Reserved] >= 0");
                         });
+
+                    b.HasAnnotation("SqlServer:UseSqlOutputClause", false);
                 });
 
             modelBuilder.Entity("DealerPlatform.Data.Parts.PartTransaction", b =>
@@ -6059,6 +6613,8 @@ namespace DealerPlatform.Data.Migrations
                         .HasName("UX_Rooftop_Tenant_Id");
 
                     SqlServerKeyBuilderExtensions.IsClustered(b.HasAlternateKey("TenantId", "Id"));
+
+                    b.HasIndex("TenantId", "AccountingCompanyId");
 
                     b.HasIndex("TenantId", "DealerCode")
                         .IsUnique();
@@ -9132,6 +9688,122 @@ namespace DealerPlatform.Data.Migrations
                     b.ToTable("WarrantyClaim", "service");
                 });
 
+            modelBuilder.Entity("DealerPlatform.Data.Accounting.Account", b =>
+                {
+                    b.HasOne("DealerPlatform.Data.Accounting.AccountingCompany", null)
+                        .WithMany()
+                        .HasForeignKey("TenantId", "AccountingCompanyId")
+                        .HasPrincipalKey("TenantId", "Id")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("DealerPlatform.Data.Platform.Department", null)
+                        .WithMany()
+                        .HasForeignKey("TenantId", "DepartmentId")
+                        .HasPrincipalKey("TenantId", "Id")
+                        .OnDelete(DeleteBehavior.Restrict);
+                });
+
+            modelBuilder.Entity("DealerPlatform.Data.Accounting.AccountBalance", b =>
+                {
+                    b.HasOne("DealerPlatform.Data.Accounting.AccountingCompany", null)
+                        .WithMany()
+                        .HasForeignKey("TenantId", "AccountingCompanyId")
+                        .HasPrincipalKey("TenantId", "Id")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("DealerPlatform.Data.Accounting.Account", null)
+                        .WithMany()
+                        .HasForeignKey("TenantId", "AccountingCompanyId", "AccountId")
+                        .HasPrincipalKey("TenantId", "AccountingCompanyId", "Id")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("DealerPlatform.Data.Accounting.FiscalPeriod", null)
+                        .WithMany()
+                        .HasForeignKey("TenantId", "AccountingCompanyId", "PeriodId")
+                        .HasPrincipalKey("TenantId", "AccountingCompanyId", "Id")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("DealerPlatform.Data.Accounting.FiscalPeriod", b =>
+                {
+                    b.HasOne("DealerPlatform.Data.Accounting.AccountingCompany", null)
+                        .WithMany()
+                        .HasForeignKey("TenantId", "AccountingCompanyId")
+                        .HasPrincipalKey("TenantId", "Id")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("DealerPlatform.Data.Accounting.JournalEntry", b =>
+                {
+                    b.HasOne("DealerPlatform.Data.Accounting.AccountingCompany", null)
+                        .WithMany()
+                        .HasForeignKey("TenantId", "AccountingCompanyId")
+                        .HasPrincipalKey("TenantId", "Id")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("DealerPlatform.Data.Accounting.JournalSource", null)
+                        .WithMany()
+                        .HasForeignKey("TenantId", "SourceId")
+                        .HasPrincipalKey("TenantId", "Id")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("DealerPlatform.Data.Accounting.FiscalPeriod", null)
+                        .WithMany()
+                        .HasForeignKey("TenantId", "AccountingCompanyId", "PeriodId")
+                        .HasPrincipalKey("TenantId", "AccountingCompanyId", "Id")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("DealerPlatform.Data.Accounting.JournalEntry", null)
+                        .WithMany()
+                        .HasForeignKey("TenantId", "AccountingCompanyId", "ReversesEntryId")
+                        .HasPrincipalKey("TenantId", "AccountingCompanyId", "Id")
+                        .OnDelete(DeleteBehavior.Restrict);
+                });
+
+            modelBuilder.Entity("DealerPlatform.Data.Accounting.JournalLine", b =>
+                {
+                    b.HasOne("DealerPlatform.Data.Accounting.AccountingCompany", null)
+                        .WithMany()
+                        .HasForeignKey("TenantId", "AccountingCompanyId")
+                        .HasPrincipalKey("TenantId", "Id")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("DealerPlatform.Data.Platform.Department", null)
+                        .WithMany()
+                        .HasForeignKey("TenantId", "DepartmentId")
+                        .HasPrincipalKey("TenantId", "Id")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("DealerPlatform.Data.Platform.Rooftop", null)
+                        .WithMany()
+                        .HasForeignKey("TenantId", "RooftopId")
+                        .HasPrincipalKey("TenantId", "Id")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("DealerPlatform.Data.Accounting.Account", null)
+                        .WithMany()
+                        .HasForeignKey("TenantId", "AccountingCompanyId", "AccountId")
+                        .HasPrincipalKey("TenantId", "AccountingCompanyId", "Id")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("DealerPlatform.Data.Accounting.JournalEntry", null)
+                        .WithMany("Lines")
+                        .HasForeignKey("TenantId", "AccountingCompanyId", "EntryId")
+                        .HasPrincipalKey("TenantId", "AccountingCompanyId", "Id")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("DealerPlatform.Data.Crm.Activity", b =>
                 {
                     b.HasOne("DealerPlatform.Data.Crm.Customer", null)
@@ -9849,6 +10521,12 @@ namespace DealerPlatform.Data.Migrations
 
             modelBuilder.Entity("DealerPlatform.Data.Inventory.StockUnitCost", b =>
                 {
+                    b.HasOne("DealerPlatform.Data.Accounting.JournalEntry", null)
+                        .WithMany()
+                        .HasForeignKey("TenantId", "JournalEntryId")
+                        .HasPrincipalKey("TenantId", "Id")
+                        .OnDelete(DeleteBehavior.Restrict);
+
                     b.HasOne("DealerPlatform.Data.Inventory.StockUnit", null)
                         .WithMany()
                         .HasForeignKey("TenantId", "RooftopId", "StockUnitId")
@@ -10184,6 +10862,15 @@ namespace DealerPlatform.Data.Migrations
                         .HasForeignKey("RoleTemplateId")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
+                });
+
+            modelBuilder.Entity("DealerPlatform.Data.Platform.Rooftop", b =>
+                {
+                    b.HasOne("DealerPlatform.Data.Accounting.AccountingCompany", null)
+                        .WithMany()
+                        .HasForeignKey("TenantId", "AccountingCompanyId")
+                        .HasPrincipalKey("TenantId", "Id")
+                        .OnDelete(DeleteBehavior.Restrict);
                 });
 
             modelBuilder.Entity("DealerPlatform.Data.Platform.Subscription", b =>
@@ -10853,6 +11540,11 @@ namespace DealerPlatform.Data.Migrations
                         .HasPrincipalKey("TenantId", "RooftopId", "Id")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
+                });
+
+            modelBuilder.Entity("DealerPlatform.Data.Accounting.JournalEntry", b =>
+                {
+                    b.Navigation("Lines");
                 });
 #pragma warning restore 612, 618
         }

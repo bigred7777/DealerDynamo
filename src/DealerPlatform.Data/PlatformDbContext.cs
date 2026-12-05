@@ -1,3 +1,4 @@
+using DealerPlatform.Data.Accounting;
 using DealerPlatform.Data.Common;
 using DealerPlatform.Data.Tenancy;
 using Microsoft.EntityFrameworkCore;
@@ -42,6 +43,12 @@ public class PlatformDbContext : DbContext
 
     private void StampAudit()
     {
+        // The ledger is written only by accounting.usp_PostJournalEntry (LedgerPosting); EF maps it read-only.
+        var ledger = ChangeTracker.Entries<ILedgerRow>().FirstOrDefault(e => e.State is EntityState.Added or EntityState.Modified or EntityState.Deleted);
+        if (ledger is not null)
+            throw new InvalidOperationException(
+                $"{ledger.Entity.GetType().Name} is read-only in EF: post through LedgerPosting.PostJournalEntryAsync, correct with a reversing entry.");
+
         var now = DateTime.UtcNow;
         var user = Tenant.UserId;
         foreach (var entry in ChangeTracker.Entries<Entity>())
