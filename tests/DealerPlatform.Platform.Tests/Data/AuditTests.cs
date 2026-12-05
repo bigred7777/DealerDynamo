@@ -38,9 +38,17 @@ public sealed class AuditProbeContext(DbContextOptions<AuditProbeContext> option
 }
 
 [Collection("platform")]
-public class AuditTests(PlatformFixture platform)
+public class AuditTests(PlatformFixture platform) : IAsyncLifetime
 {
     private SqlServerFixture Sql => platform.Sql;
+
+    public Task InitializeAsync() => Task.CompletedTask;
+
+    /// <summary>
+    /// The probe table has a TenantId outside the tenant schemas and no security.TableAccess row, so while it exists the migrator
+    /// (usp_RebuildTenantPolicies / usp_ApplyGrants) refuses to run against the shared database. Drop it after every test.
+    /// </summary>
+    public async Task DisposeAsync() => await Db.ExecAsync(Sql.AdminConnectionString, "DROP TABLE IF EXISTS dbo.AuditProbe;");
 
     private sealed record Who(Guid? TenantId, Guid? UserId) : ITenantContext;
 
