@@ -118,6 +118,132 @@ public class RoutingClaimTests(SqlServerFixture sql)
         Assert.Equal(50041, e.Number);
     }
 
+    // ---- ruling R18: soft delete forfeits verification ----
+
+    private async Task<Guid> VerifiedDomainAsync(Guid t, Guid s, string host)
+    {
+        var d = new SiteDomain { TenantId = t, SiteId = s, Hostname = host };
+        await using (var db = TenantScope.Create(sql, t))
+        {
+            db.Add(d);
+            await db.SaveChangesAsync();
+        }
+
+        await Routing.VerifySiteDomainAsync(sql, t, d.Id);
+        Assert.Equal(1, await HostRoutesAsync(host));
+        return d.Id;
+    }
+
+    private async Task<DateTime?> VerifiedAtAsync(Guid t, Guid domainId)
+    {
+        await using var conn = await Db.OpenAsync(sql.AppConnectionString, t);
+        return (DateTime?)await Db.ScalarAsync(conn, "SELECT VerifiedAt FROM web.SiteDomain WHERE Id = @id", ("@id", domainId));
+    }
+
+    private async Task SetDomainDeletedAsync(Guid t, Guid domainId, bool deleted)
+    {
+        await using var conn = await Db.OpenAsync(sql.AppConnectionString, t);
+        Assert.Equal(1, await Db.ExecAsync(conn, "UPDATE web.SiteDomain SET IsDeleted = @d WHERE Id = @id", ("@d", deleted), ("@id", domainId)));
+    }
+
+    private async Task SetSiteDeletedAsync(Guid t, Guid siteId, bool deleted)
+    {
+        await using var conn = await Db.OpenAsync(sql.AppConnectionString, t);
+        Assert.Equal(1, await Db.ExecAsync(conn, "UPDATE web.Site SET IsDeleted = @d WHERE Id = @id", ("@d", deleted), ("@id", siteId)));
+    }
+
+    [Fact]
+    public async Task App_undelete_of_domain_does_not_restore_route()
+    {
+        var (t, _, s) = await SiteAsync();
+        var host = $"{Unique()}.example.test";
+        var id = await VerifiedDomainAsync(t, s, host);
+
+        await SetDomainDeletedAsync(t, id, true);
+        Assert.Equal(0, await HostRoutesAsync(host));
+        Assert.Null(await VerifiedAtAsync(t, id)); // the soft delete forfeited the verification
+
+        await SetDomainDeletedAsync(t, id, false);
+        Assert.Equal(0, await HostRoutesAsync(host));
+        Assert.Null(await VerifiedAtAsync(t, id));
+    }
+
+    [Fact]
+    public async Task App_undelete_of_site_does_not_restore_routes()
+    {
+        var (t, _, s) = await SiteAsync();
+        var h1 = $"{Unique()}.example.test";
+        var h2 = $"{Unique()}.example.test";
+        var d1 = await VerifiedDomainAsync(t, s, h1);
+        var d2 = await VerifiedDomainAsync(t, s, h2);
+
+        await SetSiteDeletedAsync(t, s, true);
+        Assert.Equal(0, await HostRoutesAsync(h1) + await HostRoutesAsync(h2));
+        Assert.Null(await VerifiedAtAsync(t, d1));
+        Assert.Null(await VerifiedAtAsync(t, d2));
+
+        await SetSiteDeletedAsync(t, s, false);
+        Assert.Equal(0, await HostRoutesAsync(h1) + await HostRoutesAsync(h2));
+
+        // Touching a domain row afterwards (the route trigger recomputes) still routes nothing.
+        await using var conn = await Db.OpenAsync(sql.AppConnectionString, t);
+        await Db.ExecAsync(conn, "UPDATE web.SiteDomain SET TlsStatus = N'Issued' WHERE SiteId = @s", ("@s", s));
+        Assert.Equal(0, await HostRoutesAsync(h1) + await HostRoutesAsync(h2));
+    }
+
+    [Fact]
+    public async Task Reverify_after_undelete_restores_route()
+    {
+        var (t, _, s) = await SiteAsync();
+        var host = $"{Unique()}.example.test";
+        var id = await VerifiedDomainAsync(t, s, host);
+        await SetDomainDeletedAsync(t, id, true);
+        await SetDomainDeletedAsync(t, id, false);
+
+        await Routing.VerifySiteDomainAsync(sql, t, id);
+        Assert.Equal(1, await HostRoutesAsync(host));
+        Assert.NotNull(await VerifiedAtAsync(t, id));
+
+        // Same through a site delete / undelete; and a domain of a deleted site cannot be verified.
+        await SetSiteDeletedAsync(t, s, true);
+        Assert.Equal(50041, (await Assert.ThrowsAsync<SqlException>(() => Routing.VerifySiteDomainAsync(sql, t, id))).Number);
+        await SetSiteDeletedAsync(t, s, false);
+        Assert.Equal(0, await HostRoutesAsync(host));
+        await Routing.VerifySiteDomainAsync(sql, t, id);
+        Assert.Equal(1, await HostRoutesAsync(host));
+    }
+
+    [Fact]
+    public async Task Released_hostname_cannot_be_recaptured_by_undelete()
+    {
+        var (a, _, sa) = await SiteAsync();
+        var (b, _, sb) = await SiteAsync();
+        var host = $"{Unique()}.example.test";
+        var aDomain = await VerifiedDomainAsync(a, sa, host);
+        await SetDomainDeletedAsync(a, aDomain, true);
+
+        // B claims and verifies the released hostname.
+        var bDomain = await VerifiedDomainAsync(b, sb, host);
+        Assert.Equal(b, (Guid?)await Db.ScalarAsync(sql.AdminConnectionString, "SELECT TenantId FROM web.HostnameRoute WHERE Hostname = @h", ("@h", host)));
+
+        // A undeletes its old row: it comes back unverified and unrouted; B keeps the route.
+        await SetDomainDeletedAsync(a, aDomain, false);
+        Assert.Null(await VerifiedAtAsync(a, aDomain));
+        Assert.Equal(1, await HostRoutesAsync(host));
+        Assert.Equal(b, (Guid?)await Db.ScalarAsync(sql.AdminConnectionString, "SELECT TenantId FROM web.HostnameRoute WHERE Hostname = @h", ("@h", host)));
+        Assert.NotNull(await VerifiedAtAsync(b, bDomain));
+
+        // Same with A's whole site deleted and undeleted.
+        var (c, _, sc) = await SiteAsync();
+        var host2 = $"{Unique()}.example.test";
+        var cDomain = await VerifiedDomainAsync(c, sc, host2);
+        await SetSiteDeletedAsync(c, sc, true);
+        await VerifiedDomainAsync(b, sb, host2);
+        await SetSiteDeletedAsync(c, sc, false);
+        Assert.Null(await VerifiedAtAsync(c, cDomain));
+        Assert.Equal(b, (Guid?)await Db.ScalarAsync(sql.AdminConnectionString, "SELECT TenantId FROM web.HostnameRoute WHERE Hostname = @h", ("@h", host2)));
+    }
+
     // ---- platform.User ----
 
     [Fact]

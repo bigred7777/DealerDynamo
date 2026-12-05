@@ -126,7 +126,7 @@ public class WebIntegrationConversionSchemaTests(SqlServerFixture sql)
     }
 
     [Fact]
-    public async Task Soft_deleting_a_site_stops_routing_and_undeleting_restores_it()
+    public async Task Soft_deleting_a_site_stops_routing_and_forfeits_verification()
     {
         var (t, _, s) = await SiteAsync();
         var host = $"{Unique()}.example.test";
@@ -141,16 +141,17 @@ public class WebIntegrationConversionSchemaTests(SqlServerFixture sql)
         await db.SaveChangesAsync();
         Assert.Empty(await ResolveHostAsync(host));
 
-        // A domain added/verified on the deleted site is not routed.
-        var late = $"{Unique()}.example.test";
-        await AddDomainAsync(t, s, late, verified: true);
-        Assert.Empty(await ResolveHostAsync(late));
+        // A domain of a deleted site cannot be verified (ruling R18).
+        var late = await AddDomainAsync(t, s, $"{Unique()}.example.test", verified: false);
+        Assert.Equal(50041, (await Assert.ThrowsAsync<SqlException>(() => Routing.VerifySiteDomainAsync(sql, t, late.Id))).Number);
 
+        // Undeleting the site restores nothing: the delete forfeited every domain's verification.
         site.IsDeleted = false;
         await db.SaveChangesAsync();
-        Assert.Single(await ResolveHostAsync(host));
-        Assert.Single(await ResolveHostAsync(late));
-        Assert.Empty(await ResolveHostAsync(unverified)); // unverified stays unrouted
+        Assert.Empty(await ResolveHostAsync(host));
+        Assert.Empty(await ResolveHostAsync(unverified));
+        await using (var check = As(t))
+            Assert.All(await check.Set<SiteDomain>().Where(x => x.SiteId == s).ToListAsync(), d => Assert.Null(d.VerifiedAt));
     }
 
     [Fact]
@@ -170,9 +171,11 @@ public class WebIntegrationConversionSchemaTests(SqlServerFixture sql)
         await Db.ExecAsync(conn, "UPDATE web.Site SET IsDeleted = 1");
         Assert.Empty(await ResolveHostAsync(h1));
         Assert.Empty(await ResolveHostAsync(h2));
+        // Both sites' domains lost their verification in the one statement, so undeleting restores nothing.
+        Assert.Equal(0, Convert.ToInt32(await Db.ScalarAsync(conn, "SELECT COUNT(*) FROM web.SiteDomain WHERE VerifiedAt IS NOT NULL")));
         await Db.ExecAsync(conn, "UPDATE web.Site SET IsDeleted = 0");
-        Assert.Single(await ResolveHostAsync(h1));
-        Assert.Single(await ResolveHostAsync(h2));
+        Assert.Empty(await ResolveHostAsync(h1));
+        Assert.Empty(await ResolveHostAsync(h2));
         Assert.NotEqual(Guid.Empty, theme);
     }
 
@@ -234,8 +237,11 @@ public class WebIntegrationConversionSchemaTests(SqlServerFixture sql)
         await db.SaveChangesAsync();
         Assert.Empty(await ResolveHostAsync(host));
 
+        // Undelete does not restore the route (ruling R18): the delete forfeited the verification; the platform re-verifies.
         d.IsDeleted = false;
         await db.SaveChangesAsync();
+        Assert.Empty(await ResolveHostAsync(host));
+        await Routing.VerifySiteDomainAsync(sql, t, domain.Id);
         Assert.Single(await ResolveHostAsync(host));
 
         // Renaming a verified domain would re-route it: the app may not (a new hostname is a new row).
@@ -248,8 +254,10 @@ public class WebIntegrationConversionSchemaTests(SqlServerFixture sql)
 
         Assert.Single(await ResolveHostAsync(host));
 
-        db.Remove(d);
-        await db.SaveChangesAsync();
+        // (A fresh context: the platform's re-verification changed the row's RowVersion since d was loaded.)
+        await using var del = As(t);
+        del.Remove(await del.Set<SiteDomain>().SingleAsync(x => x.Id == domain.Id));
+        await del.SaveChangesAsync();
         Assert.Empty(await ResolveHostAsync(host));
     }
 
@@ -277,10 +285,13 @@ public class WebIntegrationConversionSchemaTests(SqlServerFixture sql)
         Assert.Empty(await ResolveHostAsync(hosts[0]));
         Assert.Empty(await ResolveHostAsync(hosts[1]));
         Assert.Single(await ResolveHostAsync(hosts[2]));
+        // The first two lost their verification when deleted: undeleting them (and deleting the third) in one statement routes
+        // nothing, and leaves all three unverified (ruling R18).
         await Db.ExecAsync(conn, "UPDATE web.SiteDomain SET IsDeleted = IIF(Hostname = @h3, 1, 0) WHERE SiteId = @s;", ("@s", s), ("@h3", hosts[2]));
+        Assert.Equal(0, hosts.Sum(h => ResolveHostAsync(h).Result.Count));
+        Assert.Equal(0, Convert.ToInt32(await Db.ScalarAsync(conn, "SELECT COUNT(*) FROM web.SiteDomain WHERE SiteId = @s AND VerifiedAt IS NOT NULL", ("@s", s))));
+        await Routing.VerifySiteDomainAsync(sql, t, ids[0]);
         Assert.Single(await ResolveHostAsync(hosts[0]));
-        Assert.Single(await ResolveHostAsync(hosts[1]));
-        Assert.Empty(await ResolveHostAsync(hosts[2]));
 
         await Db.ExecAsync(conn, "DELETE web.SiteDomain WHERE SiteId = @s", ("@s", s));
         Assert.Equal(0, hosts.Sum(h => ResolveHostAsync(h).Result.Count));

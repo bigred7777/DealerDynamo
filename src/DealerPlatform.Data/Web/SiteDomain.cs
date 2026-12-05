@@ -9,7 +9,8 @@ namespace DealerPlatform.Data.Web;
 /// domain into web.HostnameRoute only while <see cref="VerifiedAt"/> is set and the row is not deleted; lookups go through
 /// web.usp_ResolveSiteByHostname. Verification is privileged (ruling R14): rows are inserted unverified (trg_SiteDomain_InsertGuard),
 /// dp_app may not update <see cref="VerifiedAt"/> or <see cref="Hostname"/> (security.ColumnDeny), and web.usp_VerifySiteDomain
-/// (dp_platform only) sets <see cref="VerifiedAt"/>.
+/// (dp_platform only) sets <see cref="VerifiedAt"/>. Soft-deleting the domain or its site clears <see cref="VerifiedAt"/> (ruling R18),
+/// so an undelete never revives a route by itself.
 /// </summary>
 public class SiteDomain : TenantEntity, ISoftDeletable
 {
