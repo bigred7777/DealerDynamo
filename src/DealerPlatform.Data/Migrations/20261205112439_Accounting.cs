@@ -220,6 +220,7 @@ namespace DealerPlatform.Data.Migrations
                     SourceId = table.Column<Guid>(type: "uniqueidentifier", nullable: false),
                     SourceDocumentType = table.Column<string>(type: "nvarchar(40)", maxLength: 40, nullable: false),
                     SourceDocumentId = table.Column<Guid>(type: "uniqueidentifier", nullable: true),
+                    SourceRevision = table.Column<short>(type: "smallint", nullable: false, defaultValue: (short)1),
                     PostingDate = table.Column<DateOnly>(type: "date", nullable: false),
                     PeriodId = table.Column<Guid>(type: "uniqueidentifier", nullable: false),
                     Description = table.Column<string>(type: "nvarchar(500)", maxLength: 500, nullable: false),
@@ -240,6 +241,7 @@ namespace DealerPlatform.Data.Migrations
                     table.UniqueConstraint("UX_JournalEntry_Tenant_Id", x => new { x.TenantId, x.Id })
                         .Annotation("SqlServer:Clustered", true);
                     table.CheckConstraint("CK_JournalEntry_NotSelfReversing", "[ReversesEntryId] IS NULL OR [ReversesEntryId] <> [Id]");
+                    table.CheckConstraint("CK_JournalEntry_SourceRevision", "[SourceRevision] >= 1");
                     table.ForeignKey(
                         name: "FK_JournalEntry_AccountingCompany_TenantId_AccountingCompanyId",
                         columns: x => new { x.TenantId, x.AccountingCompanyId },
@@ -462,7 +464,7 @@ namespace DealerPlatform.Data.Migrations
                 name: "UX_JournalEntry_SourceDocument",
                 schema: "accounting",
                 table: "JournalEntry",
-                columns: new[] { "TenantId", "AccountingCompanyId", "SourceDocumentType", "SourceDocumentId" },
+                columns: new[] { "TenantId", "AccountingCompanyId", "SourceDocumentType", "SourceDocumentId", "SourceRevision" },
                 unique: true,
                 filter: "[SourceDocumentId] IS NOT NULL AND [ReversesEntryId] IS NULL");
 

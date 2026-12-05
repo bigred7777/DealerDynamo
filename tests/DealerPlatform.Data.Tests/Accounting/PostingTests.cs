@@ -76,8 +76,8 @@ public class PostingTests(SqlServerFixture sql)
         => new(account, 0m, amount, control, department, rooftop, null);
 
     private static PostJournalEntryRequest Request(Books b, IReadOnlyList<JournalLineRequest> lines, Guid? sourceDocumentId = null,
-        Guid? reverses = null, DateOnly? date = null, Guid? companyId = null)
-        => new(companyId ?? b.CompanyId, b.SourceId, "Deal", sourceDocumentId, date ?? PostingDate, "Test entry", lines, reverses);
+        Guid? reverses = null, DateOnly? date = null, Guid? companyId = null, short revision = 1)
+        => new(companyId ?? b.CompanyId, b.SourceId, "Deal", sourceDocumentId, date ?? PostingDate, "Test entry", lines, reverses, revision);
 
     /// <summary>Posts in its own committed transaction, as a business module would at the end of its unit of work.</summary>
     private async Task<Guid> PostAsync(Books b, PostJournalEntryRequest req)
@@ -359,7 +359,7 @@ public class PostingTests(SqlServerFixture sql)
         var original = await PostAsync(b, Request(b, [Dr(b.Cash, 75m), Cr(b.Sales, 75m)], deal));
         // The reversal may carry the same source document: the idempotency index covers originals only.
         var reversal = await PostAsync(b, Request(b, [Cr(b.Cash, 75m), Dr(b.Sales, 75m)], deal, reverses: original));
-        // ... and the corrected re-post of the document is still blocked, because the original stays the one posting for it.
+        // ... and re-posting revision 1 is still blocked: the original stays revision 1 (a corrected re-post is revision 2, see below).
         await using (var db = As(b.TenantId))
         {
             await using var tx = await db.Database.BeginTransactionAsync();
@@ -394,6 +394,87 @@ public class PostingTests(SqlServerFixture sql)
         // Entries without a source document are not deduplicated.
         await PostAsync(b, Request(b, [Dr(b.Cash, 1m), Cr(b.Sales, 1m)]));
         await PostAsync(b, Request(b, [Dr(b.Cash, 1m), Cr(b.Sales, 1m)]));
+        Assert.Equal(3, await CountAsync(b.TenantId, "JournalEntry"));
+    }
+
+    // Ruling R15: reverse-and-rebook of a deal / reopen-and-reclose of an RO posts the same source document again as revision n + 1.
+    [Fact]
+    public async Task Reversed_source_document_can_be_reposted_as_next_revision()
+    {
+        var b = await SetupAsync();
+        var deal = Guid.NewGuid();
+        var rev1 = await PostAsync(b, Request(b, [Dr(b.Cash, 50m), Cr(b.Sales, 50m)], deal));
+        await PostAsync(b, Request(b, [Cr(b.Cash, 50m), Dr(b.Sales, 50m)], deal, reverses: rev1));
+        var rev2 = await PostAsync(b, Request(b, [Dr(b.Cash, 45m), Cr(b.Sales, 45m)], deal, revision: 2));
+
+        await using (var conn = await ReadAsync(b.TenantId))
+        {
+            Assert.Equal((short)1, await Db.ScalarAsync(conn, "SELECT SourceRevision FROM accounting.JournalEntry WHERE Id = @id", ("@id", rev1)));
+            Assert.Equal((short)2, await Db.ScalarAsync(conn, "SELECT SourceRevision FROM accounting.JournalEntry WHERE Id = @id", ("@id", rev2)));
+            // The reversal records the revision it undoes.
+            Assert.Equal((short)1, await Db.ScalarAsync(conn, "SELECT SourceRevision FROM accounting.JournalEntry WHERE ReversesEntryId = @id", ("@id", rev1)));
+        }
+
+        Assert.Equal((95m, 50m), await BalanceAsync(b.TenantId, b.Cash));
+
+        // ... and again: reverse revision 2, post revision 3.
+        await PostAsync(b, Request(b, [Cr(b.Cash, 45m), Dr(b.Sales, 45m)], deal, reverses: rev2));
+        await PostAsync(b, Request(b, [Dr(b.Cash, 44m), Cr(b.Sales, 44m)], deal, revision: 3));
+        Assert.Equal(5, await CountAsync(b.TenantId, "JournalEntry"));
+    }
+
+    [Fact]
+    public async Task Next_revision_while_previous_unreversed_throws_50013_and_writes_nothing()
+    {
+        var b = await SetupAsync();
+        var deal = Guid.NewGuid();
+        await PostAsync(b, Request(b, [Dr(b.Cash, 50m), Cr(b.Sales, 50m)], deal));
+
+        var e = await PostFailsAsync(b, Request(b, [Dr(b.Cash, 45m), Cr(b.Sales, 45m)], deal, revision: 2));
+        Assert.Equal(50013, e.Number);
+        Assert.Equal(1, await CountAsync(b.TenantId, "JournalEntry"));
+        Assert.Equal(2, await NextJournalNumberAsync(b));
+        Assert.Equal((50m, 0m), await BalanceAsync(b.TenantId, b.Cash));
+    }
+
+    [Fact]
+    public async Task Skipping_a_revision_throws_50013()
+    {
+        var b = await SetupAsync();
+        var deal = Guid.NewGuid();
+        // Revision 2 of a document that was never posted.
+        Assert.Equal(50013, (await PostFailsAsync(b, Request(b, [Dr(b.Cash, 5m), Cr(b.Sales, 5m)], deal, revision: 2))).Number);
+        // Revision 0 / negative are never valid.
+        Assert.Equal(50013, (await PostFailsAsync(b, Request(b, [Dr(b.Cash, 5m), Cr(b.Sales, 5m)], deal, revision: 0))).Number);
+        Assert.Equal(50013, (await PostFailsAsync(b, Request(b, [Dr(b.Cash, 5m), Cr(b.Sales, 5m)], revision: 2))).Number);
+        await AssertNothingPostedAsync(b);
+
+        var rev1 = await PostAsync(b, Request(b, [Dr(b.Cash, 50m), Cr(b.Sales, 50m)], deal));
+        await PostAsync(b, Request(b, [Cr(b.Cash, 50m), Dr(b.Sales, 50m)], deal, reverses: rev1));
+        var e = await PostFailsAsync(b, Request(b, [Dr(b.Cash, 45m), Cr(b.Sales, 45m)], deal, revision: 3));
+        Assert.Equal(50013, e.Number);
+        Assert.Equal(2, await CountAsync(b.TenantId, "JournalEntry"));
+        Assert.Equal(3, await NextJournalNumberAsync(b));
+    }
+
+    [Fact]
+    public async Task Duplicate_revision_throws_DuplicatePostingException()
+    {
+        var b = await SetupAsync();
+        var deal = Guid.NewGuid();
+        var rev1 = await PostAsync(b, Request(b, [Dr(b.Cash, 50m), Cr(b.Sales, 50m)], deal));
+        await PostAsync(b, Request(b, [Cr(b.Cash, 50m), Dr(b.Sales, 50m)], deal, reverses: rev1));
+        await PostAsync(b, Request(b, [Dr(b.Cash, 45m), Cr(b.Sales, 45m)], deal, revision: 2));
+
+        foreach (var revision in new short[] { 2, 1 })
+        {
+            await using var db = As(b.TenantId);
+            await using var tx = await db.Database.BeginTransactionAsync();
+            var e = await Assert.ThrowsAsync<DuplicatePostingException>(() =>
+                db.PostJournalEntryAsync(Request(b, [Dr(b.Cash, 45m), Cr(b.Sales, 45m)], deal, revision: revision), CancellationToken.None));
+            Assert.Equal(2601, Assert.IsType<SqlException>(e.InnerException).Number);
+        }
+
         Assert.Equal(3, await CountAsync(b.TenantId, "JournalEntry"));
     }
 

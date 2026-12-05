@@ -373,6 +373,11 @@ namespace DealerPlatform.Data.Migrations
                     b.Property<Guid>("SourceId")
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<short>("SourceRevision")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("smallint")
+                        .HasDefaultValue((short)1);
+
                     b.Property<Guid>("TenantId")
                         .HasColumnType("uniqueidentifier");
 
@@ -410,7 +415,7 @@ namespace DealerPlatform.Data.Migrations
 
                     b.HasIndex("TenantId", "AccountingCompanyId", "ReversesEntryId");
 
-                    b.HasIndex("TenantId", "AccountingCompanyId", "SourceDocumentType", "SourceDocumentId")
+                    b.HasIndex("TenantId", "AccountingCompanyId", "SourceDocumentType", "SourceDocumentId", "SourceRevision")
                         .IsUnique()
                         .HasDatabaseName("UX_JournalEntry_SourceDocument")
                         .HasFilter("[SourceDocumentId] IS NOT NULL AND [ReversesEntryId] IS NULL");
@@ -420,6 +425,8 @@ namespace DealerPlatform.Data.Migrations
                             t.HasTrigger("trg_JournalEntry_NoChange");
 
                             t.HasCheckConstraint("CK_JournalEntry_NotSelfReversing", "[ReversesEntryId] IS NULL OR [ReversesEntryId] <> [Id]");
+
+                            t.HasCheckConstraint("CK_JournalEntry_SourceRevision", "[SourceRevision] >= 1");
                         });
 
                     b.HasAnnotation("SqlServer:UseSqlOutputClause", false);

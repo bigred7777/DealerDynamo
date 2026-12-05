@@ -14,6 +14,11 @@ public class JournalEntry : CompanyEntity, ILedgerRow
     public Guid SourceId { get; set; }
     public string SourceDocumentType { get; set; } = "";
     public Guid? SourceDocumentId { get; set; }
+    /// <summary>
+    /// 1 for a source document's first posting; n + 1 for the posting that replaces revision n after it was reversed (ruling R15).
+    /// A reversal carries the revision it undoes.
+    /// </summary>
+    public short SourceRevision { get; set; } = 1;
     public DateOnly PostingDate { get; set; }
     public Guid PeriodId { get; set; }
     public string Description { get; set; } = "";
@@ -29,8 +34,10 @@ public class JournalEntryConfiguration : IEntityTypeConfiguration<JournalEntry>
         {
             t.HasTrigger("trg_JournalEntry_NoChange");
             t.HasCheckConstraint("CK_JournalEntry_NotSelfReversing", "[ReversesEntryId] IS NULL OR [ReversesEntryId] <> [Id]");
+            t.HasCheckConstraint("CK_JournalEntry_SourceRevision", "[SourceRevision] >= 1");
         });
         b.Property(x => x.SourceDocumentType).HasMaxLength(40);
+        b.Property(x => x.SourceRevision).HasDefaultValue((short)1);
         b.Property(x => x.PostingDate).HasColumnType("date");
         b.Property(x => x.Description).HasMaxLength(500);
         b.InCompany();
@@ -39,8 +46,8 @@ public class JournalEntryConfiguration : IEntityTypeConfiguration<JournalEntry>
         b.BelongsToCompanyParent<JournalEntry, FiscalPeriod>(nameof(JournalEntry.PeriodId));
         b.BelongsToCompanyParent<JournalEntry, JournalEntry>(nameof(JournalEntry.ReversesEntryId));
         b.HasIndex(x => new { x.TenantId, x.AccountingCompanyId, x.Number }).IsUnique();
-        // Idempotency: one original posting per source document (a retry after a timeout hits this index, error 2601) ...
-        b.HasIndex(x => new { x.TenantId, x.AccountingCompanyId, x.SourceDocumentType, x.SourceDocumentId })
+        // Idempotency: one original posting per source document revision (a retry after a timeout hits this index, error 2601) ...
+        b.HasIndex(x => new { x.TenantId, x.AccountingCompanyId, x.SourceDocumentType, x.SourceDocumentId, x.SourceRevision })
             .IsUnique()
             .HasFilter("[SourceDocumentId] IS NOT NULL AND [ReversesEntryId] IS NULL")
             .HasDatabaseName(LedgerPosting.SourceDocumentIndex);

@@ -9,7 +9,13 @@ namespace DealerPlatform.Data.Accounting;
 public sealed record JournalLineRequest(
     Guid AccountId, decimal Debit, decimal Credit, string? ControlNumber = null, Guid? DepartmentId = null, Guid? RooftopId = null, string? Memo = null);
 
-/// <summary>Parameters of accounting.usp_PostJournalEntry. Lines are numbered 1..n in list order.</summary>
+/// <summary>
+/// Parameters of accounting.usp_PostJournalEntry. Lines are numbered 1..n in list order.
+/// <paramref name="SourceRevision"/> (ruling R15): the first posting of a source document is revision 1; after it has been reversed
+/// (deal unwound, RO reopened) the corrected posting is revision 2, and so on. Revision n is accepted only when every lower
+/// revision has been reversed and n is exactly one more than the highest posted (else 50013). Ignored for reversals, which
+/// record the revision they undo.
+/// </summary>
 public sealed record PostJournalEntryRequest(
     Guid AccountingCompanyId,
     Guid SourceId,
@@ -18,9 +24,10 @@ public sealed record PostJournalEntryRequest(
     DateOnly PostingDate,
     string Description,
     IReadOnlyList<JournalLineRequest> Lines,
-    Guid? ReversesEntryId = null);
+    Guid? ReversesEntryId = null,
+    short SourceRevision = 1);
 
-/// <summary>The source document already has an original posting, or the entry has already been reversed (a retry, or a race between two posters).</summary>
+/// <summary>The source document revision has already been posted, or the entry has already been reversed (a retry, or a race between two posters).</summary>
 public sealed class DuplicatePostingException(string message, Exception inner) : Exception(message, inner);
 
 public static class LedgerPosting
@@ -31,7 +38,8 @@ public static class LedgerPosting
     /// <summary>
     /// Posts a balanced journal entry through accounting.usp_PostJournalEntry inside the caller's current transaction, which a
     /// failure dooms (the server rolls it back; the caller's own rollback/dispose then completes cleanly). Validation errors
-    /// surface as <see cref="SqlException"/> 50001–50007 and 50012; a duplicate source document as <see cref="DuplicatePostingException"/>.
+    /// surface as <see cref="SqlException"/> 50001–50007, 50012 and 50013 (source revision out of sequence); a duplicate source document
+    /// revision as <see cref="DuplicatePostingException"/>.
     /// </summary>
     public static async Task<Guid> PostJournalEntryAsync(this PlatformDbContext db, PostJournalEntryRequest req, CancellationToken ct)
     {
@@ -77,6 +85,7 @@ public static class LedgerPosting
         tvp.TypeName = "accounting.JournalLineInput";
         tvp.Value = lines;
         cmd.Parameters.Add("@ReversesEntryId", SqlDbType.UniqueIdentifier).Value = (object?)req.ReversesEntryId ?? DBNull.Value;
+        cmd.Parameters.Add("@SourceRevision", SqlDbType.SmallInt).Value = req.SourceRevision;
         var entryId = cmd.Parameters.Add("@EntryId", SqlDbType.UniqueIdentifier);
         entryId.Direction = ParameterDirection.Output;
 
@@ -87,7 +96,7 @@ public static class LedgerPosting
         catch (SqlException e) when (e.Number is 2601 or 2627 && e.Message.Contains(SourceDocumentIndex, StringComparison.Ordinal))
         {
             throw new DuplicatePostingException(
-                $"Source document {req.SourceDocumentType} {req.SourceDocumentId} has already been posted in this accounting company.", e);
+                $"Source document {req.SourceDocumentType} {req.SourceDocumentId} revision {req.SourceRevision} has already been posted in this accounting company.", e);
         }
         catch (SqlException e) when (e.Number is 2601 or 2627 && e.Message.Contains(ReversalIndex, StringComparison.Ordinal))
         {

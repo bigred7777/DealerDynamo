@@ -9,8 +9,14 @@
 -- 50002 no single period covers @PostingDate, or it is not Open; 50003 company, account, department, rooftop, source or
 -- reversed entry not in this tenant's accounting company; 50004 control-account line without a control number;
 -- 50005 entry already reversed; 50006 no journal number sequence; 50007 reversal lines do not mirror the original;
--- 50012 reversal dated before the original; 50008 no tenant in SESSION_CONTEXT; 50009 no transaction.
--- A duplicate source document fails on UX_JournalEntry_SourceDocument (2601), mapped by the C# wrapper.
+-- 50012 reversal dated before the original; 50013 source revision out of sequence; 50008 no tenant in SESSION_CONTEXT;
+-- 50009 no transaction. A duplicate source document revision fails on UX_JournalEntry_SourceDocument (2601), mapped by the
+-- C# wrapper.
+--
+-- Source revisions (ruling R15): a source document's original postings are revisions 1, 2, 3 ... Revision n may be posted only
+-- when it is exactly one more than the highest posted revision and every lower revision has been reversed (deal unwound and
+-- rebooked, RO reopened and reclosed). A revision that already exists (a retry) is left to the unique index, so it surfaces as
+-- a duplicate. @SourceRevision is ignored for a reversal, which records the revision of the entry it reverses.
 --
 -- Locking: the covering FiscalPeriod row is read WITH (UPDLOCK, HOLDLOCK) before anything else, so a period close (an
 -- UPDATE of that row) waits for in-flight postings and a posting waits for an in-flight close, then sees its status.
@@ -25,6 +31,7 @@ CREATE OR ALTER PROCEDURE accounting.usp_PostJournalEntry
     @Description         NVARCHAR(500),
     @Lines               accounting.JournalLineInput READONLY,
     @ReversesEntryId     UNIQUEIDENTIFIER = NULL,
+    @SourceRevision      SMALLINT = 1,
     @EntryId             UNIQUEIDENTIFIER OUTPUT
 AS
 BEGIN
@@ -143,6 +150,43 @@ BEGIN
             THROW 50007, N'A reversal must mirror the original entry exactly: same accounts, departments, rooftops, control numbers and amounts, with debits and credits swapped.', 1;
     END;
 
+    IF @ReversesEntryId IS NOT NULL
+        SELECT @SourceRevision = SourceRevision
+        FROM accounting.JournalEntry
+        WHERE TenantId = @TenantId AND AccountingCompanyId = @AccountingCompanyId AND Id = @ReversesEntryId;
+    ELSE IF @SourceRevision IS NULL OR @SourceRevision < 1 OR (@SourceDocumentId IS NULL AND @SourceRevision <> 1)
+    BEGIN
+        SET @msg = CONCAT(N'Source revision ', ISNULL(CAST(@SourceRevision AS NVARCHAR(10)), N'NULL'),
+                          N' is not valid: revisions start at 1, and an entry without a source document is always revision 1.');
+        THROW 50013, @msg, 1;
+    END
+    ELSE IF @SourceDocumentId IS NOT NULL
+    BEGIN
+        DECLARE @MaxRevision SMALLINT = ISNULL(
+            (SELECT MAX(SourceRevision) FROM accounting.JournalEntry
+             WHERE TenantId = @TenantId AND AccountingCompanyId = @AccountingCompanyId AND SourceDocumentType = @SourceDocumentType
+               AND SourceDocumentId = @SourceDocumentId AND ReversesEntryId IS NULL), 0);
+        IF @SourceRevision > @MaxRevision + 1
+        BEGIN
+            SET @msg = CONCAT(N'Source revision ', @SourceRevision, N' skips a revision: the highest posted revision of this source document is ',
+                              @MaxRevision, N', so the next must be ', @MaxRevision + 1, N'.');
+            THROW 50013, @msg, 1;
+        END;
+        -- (@SourceRevision <= @MaxRevision is a retry of a posted revision: UX_JournalEntry_SourceDocument rejects it.)
+        IF @SourceRevision = @MaxRevision + 1
+           AND EXISTS (SELECT 1 FROM accounting.JournalEntry o
+                       WHERE o.TenantId = @TenantId AND o.AccountingCompanyId = @AccountingCompanyId
+                         AND o.SourceDocumentType = @SourceDocumentType AND o.SourceDocumentId = @SourceDocumentId
+                         AND o.ReversesEntryId IS NULL AND o.SourceRevision < @SourceRevision
+                         AND NOT EXISTS (SELECT 1 FROM accounting.JournalEntry r
+                                         WHERE r.TenantId = @TenantId AND r.AccountingCompanyId = @AccountingCompanyId
+                                           AND r.ReversesEntryId = o.Id))
+        BEGIN
+            SET @msg = CONCAT(N'Source revision ', @SourceRevision, N' cannot be posted while an earlier revision of this source document is not reversed.');
+            THROW 50013, @msg, 1;
+        END;
+    END;
+
     ---------------------------------------------------------------------------------------------------------------
     -- Writes.
     ---------------------------------------------------------------------------------------------------------------
@@ -161,10 +205,10 @@ BEGIN
     SELECT @EntryId = Id FROM @EntryIds;
 
     INSERT accounting.JournalEntry
-        (Id, TenantId, AccountingCompanyId, Number, SourceId, SourceDocumentType, SourceDocumentId, PostingDate, PeriodId,
-         Description, ReversesEntryId, CreatedAt, UpdatedAt, CreatedBy, UpdatedBy)
-    SELECT @EntryId, @TenantId, @AccountingCompanyId, n.Value, @SourceId, @SourceDocumentType, @SourceDocumentId, @PostingDate,
-           @PeriodId, @Description, @ReversesEntryId, @Now, @Now, @UserId, @UserId
+        (Id, TenantId, AccountingCompanyId, Number, SourceId, SourceDocumentType, SourceDocumentId, SourceRevision, PostingDate,
+         PeriodId, Description, ReversesEntryId, CreatedAt, UpdatedAt, CreatedBy, UpdatedBy)
+    SELECT @EntryId, @TenantId, @AccountingCompanyId, n.Value, @SourceId, @SourceDocumentType, @SourceDocumentId, @SourceRevision,
+           @PostingDate, @PeriodId, @Description, @ReversesEntryId, @Now, @Now, @UserId, @UserId
     FROM @Number n;
 
     DECLARE @LineIds TABLE ([LineNo] INT NOT NULL PRIMARY KEY, Id UNIQUEIDENTIFIER NOT NULL DEFAULT NEWSEQUENTIALID());
