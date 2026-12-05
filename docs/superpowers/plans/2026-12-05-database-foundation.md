@@ -20,22 +20,26 @@
 - Every foreign key between two tenant-owned tables is **composite `(TenantId, XId)` → principal `(TenantId, Id)`**, so a row can never reference another tenant's row.
 - Audit columns on every table: `CreatedAt`, `UpdatedAt` (`DATETIME2(3)`, UTC), `CreatedBy`, `UpdatedBy` (`UNIQUEIDENTIFIER NULL`), plus `RowVersion ROWVERSION`.
 - Soft delete (`IsDeleted BIT NOT NULL DEFAULT 0` + global query filter) only on `crm` and `web` entities. No deletes on financial tables (spec 6, "reversals only").
-- Money `DECIMAL(19,4)`; quantities and hours `DECIMAL(18,4)`; rates and percentages `DECIMAL(9,6)`.
-- Strings: names/titles `NVARCHAR(100)`; descriptions `NVARCHAR(500)`; email `NVARCHAR(320)`; phone `NVARCHAR(32)` (E.164); VIN `CHAR(17)`; codes/numbers (stock #, RO #, op code, part #) `NVARCHAR(40)`; free text and JSON `NVARCHAR(MAX)`; JSON columns carry `CHECK (ISJSON(col) = 1)`.
+- Money `DECIMAL(19,4)`, except ledger amounts (`JournalLine.Debit/Credit`, `AccountBalance`) which are `DECIMAL(19,2)`; quantities and hours `DECIMAL(18,4)`; rates and percentages `DECIMAL(9,6)`.
+- Strings: names/titles `NVARCHAR(100)`; descriptions `NVARCHAR(500)`; email `NVARCHAR(320)`; phone `NVARCHAR(32)` (E.164); VIN `NVARCHAR(17) NULL` (format checked in the app, not the DB); codes/numbers (stock #, RO #, op code, part #) `NVARCHAR(40)`; free text and JSON `NVARCHAR(MAX)`; JSON columns carry `CHECK (ISJSON(col) = 1)`.
 - Fixed-value enums (statuses, types) are C# enums stored as `NVARCHAR(32)` via `HasConversion<string>()`. Tenant-customizable values (lead sources, op codes, pay types, deal types beyond the fixed five) are lookup tables.
 - Foreign-key delete behavior is `Restrict` everywhere, except child rows of a non-financial aggregate listed as "owned children" in a task (those `Cascade`).
 - Sensitive PII uses **app-level envelope encryption** (plan decision on the spec's open choice, section 8): each encrypted value is a `VARBINARY(MAX)` column plus one `EncryptionKeyId NVARCHAR(100)` per row. This plan creates the columns only; encryption code comes in Plan 2.
 - Schema names exactly: `platform`, `crm`, `inventory`, `sales`, `fi`, `service`, `parts`, `accounting`, `web`, `integration`, `conversion`, plus `security` for RLS objects.
 - Session context keys exactly: `N'TenantId'` (read-only), `N'UserId'` (read-only).
 - No commercially licensed libraries (no FluentAssertions v8+, no MassTransit v9+). Use xUnit `Assert`.
+- **Every table is under RLS.** The only exceptions are global reference tables (no `TenantId`) and the pre-tenant routing tables (`platform.IdentityRoute`, `integration.InboundRoute`, `web.HostnameRoute`), which `dp_app` can reach only through `usp_Resolve*` procedures.
+- **Grants come from a manifest, never schema-wide.** Every table has one row in `security.TableAccess`, and `security.usp_ApplyGrants` makes `dp_app`'s permissions match it exactly (Task 4).
+- **Every table with a trigger declares it in EF** with `ToTable(t => t.HasTrigger("<name>"))`, because EF Core's default `OUTPUT` clause fails on tables with triggers (SQL error 334).
+- Every migration that adds or drops tables ends with `EXEC security.usp_RebuildTenantPolicies; EXEC security.usp_ApplyGrants;`. A migration that drops a table first runs `EXEC security.usp_RemoveTableFromPolicies @Schema, @Table` (policies are schema-bound).
 
 ## Review Focus
 
 1. **A connection reused from the pool after serving tenant A is used for tenant B.** Expect tenant B to see only B's rows. `@read_only = 1` makes a second `sp_set_session_context` throw unless the pool resets the session; test this in Task 2.
 2. **A query runs with no tenant set** (background job, migrator, forgotten context). Expect zero rows returned and every insert blocked, never "all tenants". Test in Task 4.
 3. **A new tenant-owned table is added in a later migration.** Expect it to fall under RLS automatically and the coverage test to fail if it doesn't. Test in Task 4 (coverage test runs on the whole model) and Task 12.
-4. **A journal entry whose debits and credits differ by a cent, or that posts into a closed period.** Expect the posting procedure to throw and write nothing. Test in Task 10.
-5. **The same VIN entered at two rooftops of one tenant, and at two different tenants.** Expect one `Vehicle` per tenant (unique `(TenantId, VIN)`), with both tenants able to hold the same VIN. Test in Task 6.
+4. **A journal entry whose debits and credits differ by a cent, posts into a period being closed at the same moment, or is retried after a timeout.** Expect the posting procedure to throw and write nothing, or reject the duplicate. Test in Task 10.
+5. **The same VIN entered at two rooftops of one tenant, and at two different tenants; or a vehicle with no VIN yet.** Expect one `Vehicle` per tenant per VIN, both tenants able to hold the same VIN, and any number of VIN-less vehicles. Test in Task 6.
 
 ---
 
@@ -119,7 +123,7 @@ tests/DealerPlatform.Data.Tests/
 - [ ] **Step 2:** Write `SessionContextTests`:
   - `Context_sets_tenant_session_value`: a scope for tenant T runs `SELECT CAST(SESSION_CONTEXT(N'TenantId') AS uniqueidentifier)` → T.
   - `Tenant_value_is_read_only`: in that scope, `EXEC sp_set_session_context N'TenantId', @other` throws `SqlException`.
-  - `Pooled_connection_serves_second_tenant_correctly` (Review Focus 1): open/close scope A, then scope B on the same connection string; B reads B. (SqlClient resets session context with `sp_reset_connection` on pool reuse; this test proves it.)
+  - `Pooled_connection_serves_second_tenant_correctly` (Review Focus 1): with `Max Pool Size=1` on the connection string, open/close scope A, then scope B; assert both scopes report the same `@@SPID` (proving physical reuse) and B reads B. Then open a scope with `tenantId: null` on the same pool; it reads `NULL`, not B.
   - `No_tenant_means_null_session_value`: scope with `tenantId: null` reads `NULL`.
 - [ ] **Step 3:** Run `dotnet test --filter "ModelConventionTests|SessionContextTests"` → FAIL.
 - [ ] **Step 4:** Implement the files above.
@@ -137,15 +141,17 @@ tests/DealerPlatform.Data.Tests/
 
 **Interfaces:**
 - Consumes: Task 2 base types and conventions.
-- Produces (entity → base type): `Tenant : Entity` (special: its own `Id` is the tenant id; no `TenantId` column); `Plan : Entity` (global); `Permission : Entity` (global; `Code NVARCHAR(100)` unique, e.g. `deal.desk`); `Rooftop`, `Franchise`, `Department`, `User`, `Role`, `RolePermission`, `UserRooftopRole`, `Team`, `TeamMember`, `TenantSetting`, `FeatureFlag`, `Subscription`, `AuditLog`, `OutboxMessage`, `InboxMessage`, `Attachment`, `NumberSequence` : `TenantEntity` (`Franchise`, `Department` are `RooftopEntity`).
-- `Role : Entity` (not `TenantEntity`) with its own `Guid? TenantId` (null = system role). It has no composite alternate key, and `RolePermission` and `UserRooftopRole` reference `Role` by `RoleId` alone. Task 4's rebuild procedure detects the nullable `TenantId` and applies the shared predicate.
-- Enums: `TenantStatus { Trial, Active, Suspended, Closed }`, `DepartmentType { NewSales, UsedSales, FinanceInsurance, Service, Parts, BodyShop, Office }`, `UserStatus { Invited, Active, Disabled }`, `ModuleKey { Crm, Websites, Dms }`, `SequenceKind { Stock, Deal, RepairOrder, PartsInvoice, Check, JournalEntry }`.
-- Unique indexes: `Rooftop (TenantId, DealerCode)`; `User (TenantId, Email)`; `User (IdentityProviderSubject)` filtered `WHERE IdentityProviderSubject IS NOT NULL`; `FeatureFlag (TenantId, Module)`; `NumberSequence (TenantId, RooftopId, Kind)` with `NextValue BIGINT NOT NULL`; `InboxMessage (TenantId, MessageId, Consumer)`.
+- Produces (entity → base type): `Tenant : Entity` (special: its own `Id` is the tenant id; no `TenantId` column); `Plan`, `Permission` (`Code NVARCHAR(100)` unique, e.g. `deal.desk`), `RoleTemplate` (`Code NVARCHAR(40)` unique, `Name`), `RoleTemplatePermission` (`RoleTemplateId`, `PermissionId`, unique pair) : `Entity` (global); `Rooftop`, `Franchise`, `Department`, `User`, `Role`, `RolePermission`, `UserRooftopRole`, `Team`, `TeamMember`, `TenantSetting`, `FeatureFlag`, `Subscription`, `AuditLog`, `OutboxMessage`, `InboxMessage`, `Attachment`, `NumberSequence` : `TenantEntity` (`Franchise`, `Department` are `RooftopEntity`).
+- **Roles are always tenant-owned.** `Role` has `TemplateCode NVARCHAR(40) NULL` recording which template it was copied from. `RolePermission` and `UserRooftopRole` use composite FKs like everything else, so one tenant can never attach another tenant's role. Procedure `platform.usp_ProvisionTenantRoles` (runs in the new tenant's session context) copies every `RoleTemplate` and its permissions into the tenant; it is idempotent on `(TenantId, TemplateCode)` (unique, filtered `WHERE TemplateCode IS NOT NULL`).
+- **Pre-tenant routing for login:** `platform.IdentityRoute (IdentityProviderSubject NVARCHAR(200) PK, TenantId, UserId)`, maintained by trigger `platform.trg_User_IdentityRoute` on `User` insert/update/delete, and read through `platform.usp_ResolveIdentity @Subject`. `User` declares `HasTrigger("trg_User_IdentityRoute")`. The subject is globally unique (the route's PK enforces it).
+- Enums: `TenantStatus { Trial, Active, Suspended, Closed }`, `DepartmentType { NewSales, UsedSales, FinanceInsurance, Service, Parts, BodyShop, Office }`, `UserStatus { Invited, Active, Disabled }`, `ModuleKey { Crm, Websites, Dms }`, `SequenceKind { Stock, Deal, RepairOrder, PartsInvoice, Check, JournalEntry }`, `SequenceScope { Rooftop, AccountingCompany }`.
+- `Rooftop.AccountingCompanyId UNIQUEIDENTIFIER NULL` (its FK is added in Task 10).
+- Unique indexes: `Rooftop (TenantId, DealerCode)`; `User (TenantId, Email)`; `FeatureFlag (TenantId, Module)`; `NumberSequence (TenantId, ScopeType, ScopeId, Kind)` with `NextValue BIGINT NOT NULL` (`ScopeId` is a rooftop id, or an accounting company id for `JournalEntry` and `Check`); `InboxMessage (TenantId, MessageId, Consumer)`.
 - `OutboxMessage`: `Type NVARCHAR(200)`, `RoutingKey NVARCHAR(200)`, `RooftopId UNIQUEIDENTIFIER NULL`, `CorrelationId UNIQUEIDENTIFIER`, `PayloadJson`, `OccurredAt`, `DispatchedAt NULL`, `Attempts INT`; index `IX_Outbox_Undispatched (OccurredAt) WHERE DispatchedAt IS NULL`.
 - `AuditLog`: `EntityType NVARCHAR(200)`, `EntityId UNIQUEIDENTIFIER`, `Action NVARCHAR(32)`, `BeforeJson NULL`, `AfterJson NULL`, `UserId NULL`, `IpAddress NVARCHAR(45) NULL`, `At DATETIME2(3)`; index `(TenantId, EntityType, EntityId, At)`.
 - `TestData` produces `Task<(Guid TenantId, Guid RooftopId)> SeedTenantAsync(SqlServerFixture f, string name)`, inserting with admin connection and session context set to the new tenant.
 
-- [ ] **Step 1:** Write `PlatformSchemaTests`: duplicate `(TenantId, DealerCode)` rooftop throws `DbUpdateException`; the same `DealerCode` under two tenants succeeds; a `Department` whose `RooftopId` belongs to another tenant fails on the composite FK; `NumberSequence` duplicate kind per rooftop throws; `OutboxMessage.PayloadJson = "not json"` throws (ISJSON check).
+- [ ] **Step 1:** Write `PlatformSchemaTests`: duplicate `(TenantId, DealerCode)` rooftop throws `DbUpdateException`; the same `DealerCode` under two tenants succeeds; a `Department` whose `RooftopId` belongs to another tenant fails on the composite FK; `NumberSequence` duplicate scope and kind throws; `OutboxMessage.PayloadJson = "not json"` throws (ISJSON check); `User_insert_creates_identity_route` and `User_subject_change_moves_route`; `Same_subject_in_two_tenants_throws`; `Provision_roles_copies_templates_and_is_idempotent` (run twice, role count equals template count).
 - [ ] **Step 2:** Run `--filter PlatformSchemaTests` → FAIL.
 - [ ] **Step 3:** Implement entities, configurations, `TestData.SeedTenantAsync`; add migration `Platform`.
 - [ ] **Step 4:** Run → PASS.
@@ -156,32 +162,45 @@ tests/DealerPlatform.Data.Tests/
 ### Task 4: Row-Level Security, database roles, isolation suite
 
 **Files:**
-- Create: `src/DealerPlatform.Data/Sql/001_security_schema.sql`, `002_rls_predicates.sql`, `003_rebuild_tenant_policies.sql`, `004_app_roles.sql`; `Sql/SqlScripts.cs`
-- Create migration: `Security` (runs scripts 001–004 via `migrationBuilder.Sql(SqlScripts.Get("..."))`)
-- Modify: `src/DealerPlatform.Migrator/Program.cs` (`DatabaseMigrator.MigrateAsync` runs `EXEC security.usp_RebuildTenantPolicies` after migrations)
-- Modify: `tests/.../Infrastructure/SqlServerFixture.cs` (create login/user `dp_app_test` in role `dp_app`; `AppConnectionString` uses it)
-- Test: `tests/.../Tenancy/RlsCoverageTests.cs`, `tests/.../Tenancy/RlsBehaviorTests.cs`
+- Create: `src/DealerPlatform.Data/Sql/001_security_schema.sql`, `002_rls_predicates.sql`, `003_rebuild_tenant_policies.sql`, `004_db_roles.sql`, `005_table_access_and_grants.sql`; `Sql/SqlScripts.cs`
+- Create migration: `Security` (runs scripts 001–005 via `migrationBuilder.Sql(SqlScripts.Get("..."))`)
+- Modify: `src/DealerPlatform.Migrator/Program.cs` (`DatabaseMigrator.MigrateAsync` runs `EXEC security.usp_RebuildTenantPolicies; EXEC security.usp_ApplyGrants;` after migrations)
+- Modify: `tests/.../Infrastructure/SqlServerFixture.cs` (logins `dp_app_test`, `dp_relay_test`, `dp_platform_test` in the matching roles; `AppConnectionString` uses `dp_app_test`; add `RelayConnectionString`, `PlatformConnectionString`)
+- Test: `tests/.../Tenancy/RlsCoverageTests.cs`, `tests/.../Tenancy/RlsBehaviorTests.cs`, `tests/.../Tenancy/GrantTests.cs`
 
 **Interfaces:**
 - Produces SQL objects:
   - `security.fn_TenantPredicate(@TenantId UNIQUEIDENTIFIER)`: inline TVF `WITH SCHEMABINDING`, returns `1 AS ok` when `@TenantId = CAST(SESSION_CONTEXT(N'TenantId') AS UNIQUEIDENTIFIER)`.
-  - `security.fn_TenantOrSharedPredicate(@TenantId UNIQUEIDENTIFIER)`: same, plus rows where `@TenantId IS NULL`. Used as FILTER only, for tables whose `TenantId` is nullable (`platform.Role`); its BLOCK predicates use `fn_TenantPredicate` so the app can never write shared rows.
-  - `security.RlsExclusion (SchemaName SYSNAME, TableName SYSNAME, Reason NVARCHAR(200))`: seeded with `platform.OutboxMessage` and `platform.InboxMessage` (read across tenants by the relay in Plan 2, via role `dp_relay`).
-  - `security.usp_RebuildTenantPolicies`: for each schema in the Global Constraints list, drops and recreates `security.TenantPolicy_{schema}` with, for every user table in that schema having a `TenantId` column and not in `RlsExclusion`: `ADD FILTER PREDICATE`, `ADD BLOCK PREDICATE ... AFTER INSERT`, `ADD BLOCK PREDICATE ... AFTER UPDATE`, `ADD BLOCK PREDICATE ... BEFORE DELETE`. `platform.Tenant` gets the same predicates bound to its `Id` column. Policies are created `WITH (STATE = ON, SCHEMABINDING = ON)`. Idempotent.
-  - Roles: `dp_app` (SELECT/INSERT/UPDATE on all schemas except `security`; DELETE on `crm`, `web`, `platform` only; EXECUTE on `accounting` procs added in Task 10); `dp_relay` (SELECT/UPDATE on `platform.OutboxMessage`, `platform.InboxMessage` only); `dp_migrator` = `db_owner`.
-- Every later task's migration ends with `migrationBuilder.Sql("EXEC security.usp_RebuildTenantPolicies;")`, so new tables are covered as soon as they exist.
+  - `security.fn_TenantOrRelayPredicate(@TenantId)`: tenant match **or** `IS_MEMBER('dp_relay') = 1`. Used for **all four** predicates on `platform.OutboxMessage` and `platform.InboxMessage`, so the relay can read and mark every tenant's messages while a tenant session sees and writes only its own.
+  - `security.fn_TenantOrPlatformPredicate(@TenantId)`: tenant match **or** `IS_MEMBER('dp_platform') = 1`. Used as the **FILTER only** on `platform.Tenant` (bound to `Id`), so the operator console (Plan 2) can list tenants. Its BLOCK predicates use `fn_TenantPredicate`. Impersonation means setting `TenantId` in session context; it is audited in Plan 2.
+  - `security.RlsExclusion (SchemaName, TableName, Reason)`: seeded with the three routing tables only (`platform.IdentityRoute`, `integration.InboundRoute`, `web.HostnameRoute`).
+  - `security.usp_RebuildTenantPolicies`: runs with `SET XACT_ABORT ON` inside one transaction. For each schema it **diffs** the tables that should be covered (every user table with a `TenantId` column, not excluded, plus `platform.Tenant` on `Id`) against `sys.security_predicates`, then runs `CREATE SECURITY POLICY security.TenantPolicy_{schema}` if missing or `ALTER SECURITY POLICY ... ADD/DROP PREDICATE` for only the differences. Policies use `WITH (STATE = ON, SCHEMABINDING = ON)`. **Temporal history tables** (`sys.tables.temporal_type = 1`) get a FILTER predicate only; BLOCK predicates aren't allowed on history tables. Idempotent: a second run issues no DDL.
+  - `security.usp_RemoveTableFromPolicies @Schema SYSNAME, @Table SYSNAME`: drops that table's predicates (required before `DROP TABLE` under schema-bound policies).
+  - DB roles: `dp_app`, `dp_relay` (SELECT/UPDATE on `OutboxMessage`, `InboxMessage` only), `dp_platform` (SELECT on `platform.Tenant`; plus whatever `dp_app` has), `dp_migrator` = `db_owner`.
+  - `security.TableAccess (SchemaName, TableName, AppAccess)` where `AppAccess` ∈ `ReadWriteDelete`, `ReadWrite`, `ReadInsert`, `ReadOnly`, `ProcOnly`, `None`. **Every table must have a row.** Each migration inserts the rows for its own tables. Defaults: global reference tables `ReadOnly`; `platform.Tenant` `ReadOnly`; `platform.AuditLog` and other append-only logs `ReadInsert`; `crm`/`web` tables `ReadWriteDelete`; financial and most other tables `ReadWrite`; ledger tables and routing tables `ProcOnly`.
+  - `security.usp_ApplyGrants`: revokes every object permission `dp_app` holds, then grants exactly what `TableAccess` says. `ProcOnly` tables also get an explicit `DENY SELECT, INSERT, UPDATE, DELETE`. It grants EXECUTE on every procedure in the list `security.ProcAccess (SchemaName, ProcName)` and on the table types those procedures use (e.g. `GRANT EXECUTE ON TYPE::accounting.JournalLineInput` in Task 10). Throws if any user table lacks a `TableAccess` row.
 
-- [ ] **Step 1:** Write `RlsCoverageTests.Every_tenant_table_has_filter_and_block_predicates` (Review Focus 3): query `sys.columns` for every user table with a `TenantId` column (plus `platform.Tenant`) minus `security.RlsExclusion`; join `sys.security_predicates`; assert each table has exactly 4 predicates (`FILTER`, `AFTER INSERT`, `AFTER UPDATE`, `BEFORE DELETE`) and the policy `is_enabled = 1`. The failure message lists uncovered tables.
-- [ ] **Step 2:** Write `RlsCoverageTests.Every_ef_tenant_entity_maps_to_a_covered_table`: every `TenantEntity` type in `PlatformDbContext.Model` maps to a table the previous query reports as covered or excluded.
-- [ ] **Step 3:** Write `RlsBehaviorTests` (tenants A and B seeded via `TestData`, rows written as each tenant):
-  - `Tenant_reads_only_own_rooftops`: scope A sees A's rooftop and not B's.
-  - `Insert_with_other_tenant_id_is_blocked`: scope A inserting a `Rooftop` with `TenantId = B` throws `SqlException` (block predicate).
+- [ ] **Step 1:** Write `RlsCoverageTests` (Review Focus 3):
+  - `Every_tenant_table_has_correct_predicates`: for every user table with a `TenantId` column (plus `platform.Tenant`) minus exclusions, assert the expected predicates exist and the policy `is_enabled = 1`. Ordinary tables: 4 (`FILTER`, `AFTER INSERT`, `AFTER UPDATE`, `BEFORE DELETE`) bound to `fn_TenantPredicate`. Temporal history tables: 1 FILTER. Outbox/inbox: 4 bound to `fn_TenantOrRelayPredicate`. `platform.Tenant`: FILTER bound to `fn_TenantOrPlatformPredicate`. For each, assert `predicate_definition` names the right function and the right column (`TenantId`, or `Id` for `Tenant`). The failure message lists every mismatched table.
+  - `Every_ef_tenant_entity_maps_to_a_covered_table`.
+  - `Rebuild_is_idempotent`: a second `EXEC security.usp_RebuildTenantPolicies` changes nothing (`sys.security_predicates` identical before and after).
+  - `Failed_rebuild_leaves_policies_intact`: create a test-only table whose `TenantId` column has a type the predicate rejects (`INT`), run the rebuild, assert it throws and that the predicate count on existing tables is unchanged; drop the table.
+- [ ] **Step 2:** Write `RlsBehaviorTests` (tenants A and B seeded via `TestData`):
+  - `Tenant_reads_only_own_rooftops`.
+  - `Insert_with_other_tenant_id_is_blocked`: scope A inserting a `Rooftop` with `TenantId = B` throws `SqlException`.
   - `Update_moving_row_to_other_tenant_is_blocked`.
   - `Delete_of_other_tenant_row_affects_zero_rows`.
-  - `No_tenant_context_sees_nothing_and_cannot_insert` (Review Focus 2): scope with `tenantId: null` counts 0 rooftops; insert throws.
-  - `System_roles_visible_to_all_tenants_but_not_writable`: a `Role` with `TenantId NULL` inserted by admin is visible in scopes A and B; scope A inserting a role with `TenantId NULL` throws.
-  - `Relay_role_cannot_read_customer_tables`: as a `dp_relay` login, `SELECT` on `platform.Rooftop` fails with permission denied.
-- [ ] **Step 4:** Run `--filter "RlsCoverageTests|RlsBehaviorTests"` → FAIL.
+  - `No_tenant_context_sees_nothing_and_cannot_insert` (Review Focus 2).
+  - `Tenant_cannot_read_or_write_other_tenants_outbox`: scope A sees none of B's outbox rows, and inserting an outbox row with `TenantId = B` throws.
+  - `Relay_reads_all_tenants_outbox`: as `dp_relay_test` with no tenant context, both A's and B's undispatched rows are visible and can be marked dispatched.
+  - `Relay_role_cannot_read_customer_tables`: `SELECT` on `platform.Rooftop` as `dp_relay_test` fails with permission denied.
+  - `Platform_role_lists_tenants_but_tenant_session_sees_only_itself`.
+- [ ] **Step 3:** Write `GrantTests`:
+  - `Every_table_has_table_access_row`.
+  - `App_effective_permissions_match_manifest`: for every table, `fn_my_permissions` as `dp_app_test` (via `EXECUTE AS USER`) returns exactly the permission set `TableAccess` implies.
+  - `App_cannot_update_global_or_tenant_rows`: UPDATE on `platform.Permission` and on `platform.Tenant` both fail with permission denied.
+  - `App_cannot_update_or_delete_audit_log`.
+- [ ] **Step 4:** Run `--filter "RlsCoverageTests|RlsBehaviorTests|GrantTests"` → FAIL.
 - [ ] **Step 5:** Implement scripts, migration, migrator change, fixture logins.
 - [ ] **Step 6:** Run → PASS.
 - [ ] **Step 7:** Commit `feat(data): row-level security, database roles, isolation suite`.
@@ -195,46 +214,47 @@ Every task in this group follows the same cycle, and the tables, columns and mea
 **Cycle for each task:**
 - [ ] **Step 1:** Write `<Schema>SchemaTests` with the tests named in the task.
 - [ ] **Step 2:** Run `dotnet test --filter <Schema>SchemaTests` → FAIL.
-- [ ] **Step 3:** Implement entities and configurations under `src/DealerPlatform.Data/<Schema>/`; add the migration named in the task, ending with `EXEC security.usp_RebuildTenantPolicies;`.
-- [ ] **Step 4:** Run `<Schema>SchemaTests`, then `RlsCoverageTests` → PASS.
+- [ ] **Step 3:** Implement entities and configurations under `src/DealerPlatform.Data/<Schema>/`; add the migration named in the task, inserting `security.TableAccess` rows for its tables (and `ProcAccess` rows for its procs) and ending with `EXEC security.usp_RebuildTenantPolicies; EXEC security.usp_ApplyGrants;`. Declare `HasTrigger` for every trigger the task creates.
+- [ ] **Step 4:** Run `<Schema>SchemaTests`, then `RlsCoverageTests` and `GrantTests` → PASS.
 - [ ] **Step 5:** Commit `feat(data): <schema> schema`.
 
 ### Task 5: `crm` schema (spec 6.2) · migration `Crm`
 
 - Base types: all `TenantEntity` + `ISoftDeletable`; `Lead`, `Opportunity`, `ShowroomVisit`, `UpQueue`, `Appointment` are `RooftopEntity`.
 - Owned children (`Cascade` from `Customer`): `CustomerAddress`, `CustomerPhone`, `CustomerEmail`. `Message` cascades from `Conversation`.
-- `CustomerSensitive`: 1:1 with `Customer` (PK = `CustomerId`); `SsnEncrypted`, `DateOfBirthEncrypted`, `DriverLicenseNumberEncrypted` `VARBINARY(MAX) NULL`; `DriverLicenseState CHAR(2) NULL`; `DriverLicenseExpiry DATE NULL` (not secret); `SsnLast4 CHAR(4) NULL` for search; `EncryptionKeyId NVARCHAR(100) NOT NULL`.
+- `CustomerSensitive`: 1:1 with `Customer` (keeps its own `Id` like every entity; unique `(TenantId, CustomerId)`); `SsnEncrypted`, `DateOfBirthEncrypted`, `DriverLicenseNumberEncrypted` `VARBINARY(MAX) NULL`; `DriverLicenseState CHAR(2) NULL`; `DriverLicenseExpiry DATE NULL` (not secret); `SsnLast4 CHAR(4) NULL` for search; `EncryptionKeyId NVARCHAR(100) NOT NULL`.
 - Enums: `CustomerType { Individual, Business }`, `LifecycleStage { Prospect, Customer, Lost }`, `ContactChannel { Call, Sms, Email }`, `ConsentStatus { OptIn, OptOut }`, `LeadSourceCategory { Internet, Phone, WalkIn, Referral, Event, Service, Marketing }`, `LeadType { Sales, Service, Parts, Finance }`, `LeadStatus { New, Working, Converted, Duplicate, Bad, Lost }`, `OpportunityStage { New, Contacted, AppointmentSet, Showed, Demo, WriteUp, Sold, Lost }`, `UpType { Fresh, BeBack, Appointment }`, `AppointmentType { Sales, Service, Delivery }`, `AppointmentStatus { Scheduled, Confirmed, Showed, NoShow, Cancelled }`, `ActivityKind { Call, Email, Sms, Note, Visit, TaskCompleted }`, `Direction { Inbound, Outbound }`, `TaskStatus { Open, Completed, Cancelled }`.
-- `ContactConsent` is append-only (latest row per `(CustomerId, Channel)` wins); index `(TenantId, CustomerId, Channel, CapturedAt DESC)`.
+- `ContactConsent` is per contact point, not per customer (TCPA consent attaches to a specific number or address): `CustomerId`, `Channel`, `ContactPoint NVARCHAR(320)` (E.164 phone or email, normalized), `Status`, `Source`, `CapturedAt`, `EvidenceRef`. Append-only; the latest row per `(TenantId, Channel, ContactPoint)` wins; index `(TenantId, Channel, ContactPoint, CapturedAt DESC)`. Grant `ReadInsert`.
 - `Lead.DuplicateOfLeadId` self-FK. `Opportunity.DealId` is a plain `UNIQUEIDENTIFIER NULL` here; Task 7 adds its FK to `sales.Deal`.
 - `Activity`, `Task` link to their subject with nullable `CustomerId`, `LeadId`, `OpportunityId` (composite FKs) and `CHECK (CustomerId IS NOT NULL OR LeadId IS NOT NULL OR OpportunityId IS NOT NULL)`.
 - Indexes: `Customer (TenantId, LastName, FirstName)`; `CustomerPhone (TenantId, Number)`; `CustomerEmail (TenantId, Address)`; `Lead (TenantId, RooftopId, Status, ReceivedAt)`; `Task (TenantId, AssignedUserId, Status, DueAt)`.
 - `CustomerVehicle.VehicleId` FK is added in Task 6 (`inventory.Vehicle` doesn't exist yet); create the column now.
-- Tests: `Customer_soft_delete_hides_from_queries`; `Deleting_customer_cascades_to_phones_but_not_leads` (lead FK restrict throws); `Activity_without_subject_violates_check`; `Consent_latest_row_wins_query` (inserts OptIn then OptOut; helper query returns OptOut).
+- Tests: `Customer_soft_delete_hides_from_queries`; `Deleting_customer_cascades_to_phones_but_not_leads` (lead FK restrict throws); `Activity_without_subject_violates_check`; `Consent_latest_row_wins_per_contact_point` (OptIn then OptOut on mobile number returns OptOut, while the customer's second number stays OptIn).
 
 ### Task 6: `inventory` schema (spec 6.3) · migration `Inventory`
 
 - Base types: `Vehicle`, `VehicleOption`, `Appraisal` : `TenantEntity`; `StockUnit` and its children, `ReconOrder`, `FloorPlanLine`, `FloorPlanUnit`, `InventoryFeed`, `InventoryFeedRun` : `RooftopEntity`; `IncentiveProgram : Entity` (global, OEM-wide, with `Make`, `Region NVARCHAR(40)`, `StartsOn`, `EndsOn`).
-- `Vehicle.Vin CHAR(17) NOT NULL` with `CHECK (Vin NOT LIKE '%[IOQioq]%')`; unique `(TenantId, Vin)` (Review Focus 5).
-- `StockUnit`: unique `(TenantId, RooftopId, StockNumber)`; a filtered unique index on `(TenantId, VehicleId) WHERE Status NOT IN ('Sold','Delivered','Wholesaled')` so a vehicle is in active stock at most once per tenant.
-- Enums: `VehicleCondition { New, Used, Cpo, Demo, Loaner }`, `StockStatus { InTransit, InStock, Recon, Available, OnHold, Sold, Delivered, Wholesaled }`, `AcquisitionType { Factory, Trade, Auction, Purchase, LeaseReturn }`, `CostType { Invoice, Holdback, Freight, Recon, Pack, Advertising, Other }`, `PriceType { Internet, Retail, Wholesale, Msrp, Floor }`.
+- `Vehicle.Vin NVARCHAR(17) NULL` (pre-1981, trailers, powersports, grey-market units and not-yet-known VINs are all real); unique `(TenantId, Vin) WHERE Vin IS NOT NULL` (Review Focus 5). Format validation by model year lives in the app (Plan 5).
+- `StockUnit`: unique `(TenantId, RooftopId, StockNumber)`; a computed persisted column `IsActiveStock AS CAST(CASE WHEN Status IN ('Sold','Delivered','Wholesaled','Transferred','Voided') THEN 0 ELSE 1 END AS BIT)` and a filtered unique index on `(TenantId, VehicleId) WHERE IsActiveStock = 1`, so a vehicle is in active stock at most once per tenant. (Filtered indexes can't use `NOT IN`.) Also add alternate key `(TenantId, RooftopId, Id)` so deals can reference stock at their own rooftop only (Task 7).
+- Enums: `VehicleCondition { New, Used, Cpo, Demo, Loaner }`, `StockStatus { InTransit, InStock, Recon, Available, OnHold, Sold, Delivered, Wholesaled, Transferred, Voided }` (`Transferred` closes the unit at the sending rooftop when it moves to another; `Voided` closes a unit created in error or by an unwound trade), `AcquisitionType { Factory, Trade, Auction, Purchase, LeaseReturn }`, `CostType { Invoice, Holdback, Freight, Recon, Pack, Advertising, Other }`, `PriceType { Internet, Retail, Wholesale, Msrp, Floor }`.
 - `StockUnitPrice` is append-only history; the current price is the latest `EffectiveFrom` per type.
 - `ReconOrder.RepairOrderId` is a column only; Task 8 adds the FK.
 - Add FK `crm.CustomerVehicle (TenantId, VehicleId) → inventory.Vehicle`.
-- Tests: `Same_vin_twice_in_one_tenant_throws`; `Same_vin_in_two_tenants_succeeds`; `Vin_with_letter_O_violates_check`; `Vehicle_cannot_be_active_stock_twice`; `Sold_vehicle_can_be_restocked_as_trade` (old unit Sold, new unit Available, succeeds).
+- Tests: `Same_vin_twice_in_one_tenant_throws`; `Same_vin_in_two_tenants_succeeds`; `Many_vehicles_without_vin_succeed`; `Vehicle_cannot_be_active_stock_twice`; `Sold_vehicle_can_be_restocked_as_trade` (old unit Sold, new unit Available, succeeds); `Transferred_unit_allows_new_unit_at_other_rooftop`.
 
 ### Task 7: `sales` and `fi` schemas (spec 6.4, 6.5) · migration `SalesFi`
 
 - Base types: `Deal` and its children : `RooftopEntity`; `Lender`, `LenderProgram`, `Product`, `ProductRate`, `FeeSchedule` : `TenantEntity`; `CreditApplication`, `CreditReport`, `ComplianceCheck`, `LenderSubmission`, `Menu`, `MenuPresentation` : `RooftopEntity`; `TaxJurisdiction`, `TaxRule` : `Entity` (global).
-- `Deal` is a **temporal table** (`IsTemporal()`, history table `sales.DealHistory`). Unique `(TenantId, RooftopId, DealNumber)`.
+- `Deal` is a **temporal table** (`IsTemporal()`, history table `sales.DealHistory`). Unique `(TenantId, RooftopId, DealNumber)`. The history table gets a FILTER predicate only (Task 4 handles this automatically) and `TableAccess = ReadOnly`.
+- `Deal` milestones that don't happen in a fixed order are dates, not statuses: `ContractedAt`, `DeliveredAt`, `FundedAt`, `BookedAt`, `UnwoundAt` (all `DATETIME2(3) NULL`). Spot delivery (delivered before funding) is normal.
 - `Deal` salespeople: `DealSalesperson (DealId, UserId, SplitPercent DECIMAL(9,6))`, with a CHECK keeping each split between 0 and 1 (the sum is validated in Plan 5).
-- Enums: `DealType { Retail, Lease, Cash, Wholesale, Fleet }`, `DealStatus { Quote, Pending, Contracted, Booked, Funded, Delivered, Unwound }`, `BuyerRole { Buyer, CoBuyer, Guarantor }`, `LenderType { Bank, Captive, CreditUnion, Bhph }`, `ComplianceCheckType { Ofac, RedFlags, IdentityVerification, AdverseAction }`, `ComplianceResult { Pass, Review, Fail }`, `SubmissionStatus { Submitted, Approved, Countered, Declined, ContractInTransit, Funded }`.
-- `DealVehicle`: exactly one per deal (unique `DealId`), FK to `inventory.StockUnit`.
+- Enums: `DealType { Retail, Lease, Cash, Wholesale, Fleet }`, `DealStatus { Quote, Pending, Contracted, Booked, Unwound }`, `BuyerRole { Buyer, CoBuyer, Guarantor }`, `LenderType { Bank, Captive, CreditUnion, Bhph }`, `ComplianceCheckType { Ofac, RedFlags, IdentityVerification, AdverseAction }`, `ComplianceResult { Pass, Review, Fail }`, `SubmissionStatus { Submitted, Approved, Countered, Declined, ContractInTransit, Funded }`.
+- `DealVehicle`: exactly one per deal (unique `DealId`). Its FK to `inventory.StockUnit` is `(TenantId, RooftopId, StockUnitId)` → StockUnit's `(TenantId, RooftopId, Id)` key, so a deal can only sell its own rooftop's stock (a vehicle from another store is transferred first). Configure this FK explicitly; the convention's tenant-only rewrite must leave it alone.
 - `DealTrade` → `inventory.Vehicle` and `inventory.Appraisal`; `NewStockUnitId NULL` (set on booking).
 - `CreditApplication`: income, employer and residence fields encrypted as `VARBINARY(MAX)` + `EncryptionKeyId`; `ConsentAt DATETIME2(3) NOT NULL`. `CreditReport.ReportEncrypted VARBINARY(MAX)`, `PermissiblePurpose NVARCHAR(100) NOT NULL`.
 - `MenuPresentation` stores offered and declined products as JSON (`OfferedJson`, `SelectedJson`, `DeclinedJson`, ISJSON) plus `CustomerAcknowledgedAt`.
 - Add FK `crm.Opportunity (TenantId, DealId) → sales.Deal`.
-- Tests: `Deal_update_writes_history_row`; `Deal_number_unique_per_rooftop`; `Second_vehicle_on_deal_throws`; `Split_percent_above_one_violates_check`; `Credit_application_requires_consent_timestamp`.
+- Tests: `Deal_update_writes_history_row`; `Deal_history_for_system_time_all_hides_other_tenant` (scope A querying `FOR SYSTEM_TIME ALL` sees none of B's history); `Adding_column_to_deal_under_policy_succeeds` (as admin, `ALTER TABLE sales.Deal ADD Tmp INT NULL` then drop it, with the schema-bound policy and system versioning on); `Deal_cannot_sell_other_rooftops_stock`; `Delivered_before_funded_is_allowed`; `Deal_number_unique_per_rooftop`; `Second_vehicle_on_deal_throws`; `Split_percent_above_one_violates_check`; `Credit_application_requires_consent_timestamp`.
 
 ### Task 8: `service` schema (spec 6.6) · migration `Service`
 
@@ -251,44 +271,50 @@ Every task in this group follows the same cycle, and the tables, columns and mea
 
 - Base types: `Manufacturer`, `PartCatalog` : `Entity` (global OEM price files, unique `(ManufacturerId, PartNumber)`); `Vendor : TenantEntity`; everything else `RooftopEntity`.
 - `Part`: unique `(TenantId, RooftopId, ManufacturerId, PartNumber)`.
-- `PartStock`: 1:1 with `Part` (PK = `PartId`), `CHECK (OnHand >= 0 AND Reserved >= 0)`.
-- `PartTransaction` is append-only: `Kind` enum `{ Receive, Sale, RoIssue, Return, Adjustment, TransferIn, TransferOut }`, `Quantity` signed, `UnitCost`, nullable source links (`PartsTicketLineId`, `RoPartId`, `ReceivingLineId`). Trigger `parts.trg_PartTransaction_NoChange` raises an error on UPDATE or DELETE.
+- `PartStock`: 1:1 with `Part` (own `Id`; unique `(TenantId, PartId)`). `OnHand` **may go negative**: parts are routinely sold before the receipt is posted, so there is no check on it (Plan 5 adds a negative-on-hand report). `CHECK (Reserved >= 0)`.
+- `PartTransaction` is append-only: `Kind` enum `{ Receive, Sale, RoIssue, Return, Adjustment, TransferIn, TransferOut }`, `Quantity` signed, `UnitCost`, nullable source links (`PartsTicketLineId`, `RoPartId`, `ReceivingLineId`). Trigger `parts.trg_PartTransaction_Apply` (AFTER INSERT) adds `Quantity` to `PartStock.OnHand` and updates `LastSaleAt` for sale kinds, creating the `PartStock` row if missing. Trigger `parts.trg_PartTransaction_NoChange` raises on UPDATE or DELETE. Both are declared with `HasTrigger`. `dp_app` gets `ReadWrite` on `PartStock` for `Min`, `Max` and `Reserved`, plus a column-level `DENY UPDATE (OnHand)` so only the trigger changes on-hand.
 - Add FK `service.ROPart (TenantId, PartId) → parts.Part`.
-- Tests: `Part_number_unique_per_rooftop_and_manufacturer`; `Negative_on_hand_violates_check`; `Updating_part_transaction_throws`.
+- Tests: `Part_number_unique_per_rooftop_and_manufacturer`; `Sale_before_receipt_drives_on_hand_negative`; `Transaction_insert_updates_on_hand` (receive 5, sell 2 → 3); `Updating_part_transaction_throws`.
 
 ### Task 10: `accounting` schema and posting procedure (spec 6.8) · migration `Accounting`
 
 **Files (in addition to entities):** `Sql/010_journal_line_tvp.sql`, `Sql/011_usp_post_journal_entry.sql`, `Sql/012_ledger_immutability.sql`; test `tests/.../Accounting/PostingTests.cs`.
 
-- Base types: `AccountingCompany` (1 per rooftop; unique `RooftopId`) and everything else `RooftopEntity`; `JournalSource : TenantEntity`.
-- `Account`: unique `(TenantId, RooftopId, Number)`; `Type` enum `{ Asset, Liability, Equity, Income, CostOfSales, Expense }`; `ControlType` enum `{ None, Customer, Vendor, StockUnit, Employee }`.
-- `FiscalPeriod`: unique `(TenantId, RooftopId, Year, Period)`; `Status { Open, Closed, Locked }`.
-- `JournalLine`: `CHECK ((Debit > 0 AND Credit = 0) OR (Credit > 0 AND Debit = 0))`.
-- `JournalEntry.Number` comes from `NumberSequence` kind `JournalEntry`.
-- **Posting:** `accounting.JournalLineInput` table type (`AccountId, Debit, Credit, ControlNumber, DepartmentId, Memo`). `accounting.usp_PostJournalEntry @RooftopId, @SourceId, @SourceDocumentType NVARCHAR(40), @SourceDocumentId, @PostingDate DATE, @Description, @Lines accounting.JournalLineInput READONLY, @ReversesEntryId UNIQUEIDENTIFIER = NULL, @EntryId UNIQUEIDENTIFIER OUTPUT`. Inside one transaction it: (a) throws `50001` if `SUM(Debit) <> SUM(Credit)` or there are fewer than 2 lines; (b) throws `50002` if the period for `@PostingDate` isn't `Open`; (c) throws `50003` if any account belongs to another rooftop; (d) allocates the number, inserts header and lines, and upserts `AccountBalance`. It reads `TenantId` from `SESSION_CONTEXT`, so RLS applies.
-- **Immutability:** `dp_app` gets no INSERT, UPDATE or DELETE on `JournalEntry`, `JournalLine` or `AccountBalance`, only EXECUTE on the proc. Triggers `trg_JournalEntry_NoChange` and `trg_JournalLine_NoChange` raise on UPDATE or DELETE for any caller.
-- EF maps these entities read-only. C# wrapper `public static Task<Guid> PostJournalEntryAsync(this PlatformDbContext db, PostJournalEntryRequest req, CancellationToken ct)` in `Accounting/LedgerPosting.cs`, where `PostJournalEntryRequest` is a record mirroring the proc parameters with `IReadOnlyList<JournalLineRequest> Lines`.
-- Tests (`PostingTests`, Review Focus 4): `Balanced_entry_posts_and_updates_balances`; `Entry_off_by_one_cent_throws_50001_and_writes_nothing`; `Single_line_entry_throws_50001`; `Posting_to_closed_period_throws_50002`; `Account_from_other_rooftop_throws_50003`; `App_role_cannot_insert_journal_line_directly`; `Updating_posted_line_throws_even_for_admin`; `Reversal_entry_links_to_original`.
+- **Books are kept per accounting company, not per rooftop.** `AccountingCompany : TenantEntity` (legal entity, dealer number, fiscal year start, base currency). `platform.Rooftop.AccountingCompanyId UNIQUEIDENTIFIER NULL` (column created in Task 3; this task adds its composite FK) lets several rooftops share one set of books. It stays null for tenants that don't use the DMS. Every other accounting table is a `TenantEntity` with `AccountingCompanyId NOT NULL` (composite FK); `JournalSource` is tenant-wide.
+- `Account`: unique `(TenantId, AccountingCompanyId, Number)`; `Type` enum `{ Asset, Liability, Equity, Income, CostOfSales, Expense }`; `ControlType` enum `{ None, Customer, Vendor, StockUnit, Employee }`; `DepartmentId NULL`.
+- `FiscalPeriod`: unique `(TenantId, AccountingCompanyId, Year, Period)`; `Status { Open, Closed, Locked }`.
+- `JournalEntry`: `AccountingCompanyId`, `Number BIGINT`, `SourceId`, `SourceDocumentType NVARCHAR(40)`, `SourceDocumentId UNIQUEIDENTIFIER NULL`, `PostingDate DATE`, `PeriodId`, `Description`, `ReversesEntryId NULL`. Unique `(TenantId, AccountingCompanyId, Number)`. **Idempotency:** filtered unique index `(TenantId, AccountingCompanyId, SourceDocumentType, SourceDocumentId) WHERE SourceDocumentId IS NOT NULL AND ReversesEntryId IS NULL` (one original posting per source document) and filtered unique `ReversesEntryId WHERE ReversesEntryId IS NOT NULL` (one reversal per entry).
+- `JournalLine`: `Debit`, `Credit` `DECIMAL(19,2)`; `CHECK ((Debit > 0 AND Credit = 0) OR (Credit > 0 AND Debit = 0))`; `RooftopId NULL` (for store-level reporting inside shared books). Index `(TenantId, AccountId, ControlNumber)` (schedules are computed from it).
+- `AccountBalance`: unique `(TenantId, AccountId, PeriodId, DepartmentId)` with `DepartmentId` `NOT NULL DEFAULT '00000000-0000-0000-0000-000000000000'` meaning "no department" (so the unique key works).
+- `JournalEntry.Number` comes from `NumberSequence` with `ScopeType = AccountingCompany`, kind `JournalEntry`.
+- **Posting procedure.** Table type `accounting.JournalLineInput (LineNo INT, AccountId, Debit, Credit, ControlNumber, DepartmentId, RooftopId, Memo)`. Procedure `accounting.usp_PostJournalEntry @AccountingCompanyId, @SourceId, @SourceDocumentType, @SourceDocumentId, @PostingDate DATE, @Description, @Lines accounting.JournalLineInput READONLY, @ReversesEntryId = NULL, @EntryId UNIQUEIDENTIFIER OUTPUT`.
+  - **Transactions:** `SET XACT_ABORT ON`; the proc opens **no** transaction of its own and never rolls back. It assumes the caller's transaction (Plan 5 posts inside the business transaction) and uses `THROW` only, so an error dooms the caller's transaction cleanly. If called with `@@TRANCOUNT = 0` it throws `50009` ("must be called inside a transaction").
+  - **Validation (all before any write):** `50001` if `SUM(Debit) <> SUM(Credit)` or fewer than 2 lines; `50002` if no period covers `@PostingDate` or its status isn't `Open`; `50003` if any account, department, rooftop, source or `@ReversesEntryId` belongs to a different accounting company; `50004` if a line on a control account has a null or empty `ControlNumber`; `50005` if `@ReversesEntryId` is already reversed. A duplicate source document surfaces as the unique-index violation (error `2601`), which the C# wrapper maps to `DuplicatePostingException`.
+  - **Locking:** read the `FiscalPeriod` row `WITH (UPDLOCK, HOLDLOCK)` so period close (which updates that row) waits for in-flight postings and vice versa. Allocate the number with a single `UPDATE platform.NumberSequence SET NextValue = NextValue + 1 OUTPUT deleted.NextValue WHERE ...`, throwing `50006` if no row was updated. Update `AccountBalance` per account in ascending `AccountId` order, using `UPDATE ... WITH (UPDLOCK, HOLDLOCK)` followed by `INSERT` when no row was updated, to avoid duplicate-key errors and deadlocks between parallel postings.
+  - It reads `TenantId` from `SESSION_CONTEXT`, so RLS applies.
+- **Immutability:** `JournalEntry`, `JournalLine` and `AccountBalance` are `ProcOnly` for `dp_app` (explicit DENY on direct writes). `ProcAccess` lists `usp_PostJournalEntry`, which also grants `EXECUTE ON TYPE::accounting.JournalLineInput`. Triggers `trg_JournalEntry_NoChange` and `trg_JournalLine_NoChange` raise on UPDATE or DELETE for any caller, and are declared with `HasTrigger`.
+- EF maps these entities read-only. C# wrapper `public static Task<Guid> PostJournalEntryAsync(this PlatformDbContext db, PostJournalEntryRequest req, CancellationToken ct)` in `Accounting/LedgerPosting.cs` (requires an active `db.Database.CurrentTransaction`), where `PostJournalEntryRequest` mirrors the proc parameters with `IReadOnlyList<JournalLineRequest> Lines`.
+- Tests (`PostingTests`, Review Focus 4): `Balanced_entry_posts_and_updates_balances`; `Entry_off_by_one_cent_throws_50001_and_writes_nothing`; `Single_line_entry_throws_50001`; `Posting_to_closed_period_throws_50002`; `Account_from_other_company_throws_50003`; `Control_account_line_without_control_number_throws_50004`; `Second_reversal_throws`; `Duplicate_source_document_throws_DuplicatePostingException`; `Posting_failure_dooms_caller_transaction_without_error_266` (the caller's EF transaction ends cleanly, and the business row written before the call is rolled back); `Call_without_transaction_throws_50009`; `Twenty_parallel_postings_to_same_accounts_all_succeed_and_balance` (no deadlocks, balances equal the sum of lines); `Period_close_waits_for_inflight_posting` (one connection holds a posting transaction open; a second connection's close blocks until the first commits, then the next posting throws `50002`); `Two_rooftops_share_one_set_of_books`; `App_role_cannot_insert_journal_line_directly`; `Updating_posted_line_throws_even_for_admin`; `Reversal_entry_links_to_original`.
 
 ### Task 11: `web`, `integration`, `conversion` schemas (spec 6.9, 6.10, section 10.3) · migration `WebIntegrationConversion`
 
-- `web`: `Theme : Entity` (global); everything else `TenantEntity` + `ISoftDeletable`. `Site.RooftopId` is nullable (null = group site), with join table `SiteRooftop (SiteId, RooftopId)`. `SiteDomain.Hostname NVARCHAR(253)` is **globally unique** (unique index on `Hostname` alone, because hostnames route requests before any tenant is known). RLS applies to every caller, including a proc's owner, so hostname lookup uses a separate routing table: `web.HostnameRoute (Hostname PK, TenantId, SiteId)`, maintained by a trigger on `SiteDomain`, listed in `security.RlsExclusion`, with no direct SELECT for `dp_app`. `PageVersion` unique `(PageId, VersionNumber)`; `Page.PublishedVersionId NULL`. `FormSubmission.LeadId NULL` (set when processed) with `ConsentTextShown NVARCHAR(MAX) NOT NULL`. `Redirect` unique `(SiteId, FromPath)`.
-- `integration`: all `TenantEntity`. `IntegrationConnection.CredentialsSecretRef NVARCHAR(400)` (a secret-store reference, never the secret). `ExternalReference` unique `(TenantId, System, ExternalType, ExternalId)` and index `(TenantId, EntityType, EntityId)`. `InboundEmailAddress.Address` globally unique.
+- `web`: `Theme : Entity` (global); everything else `TenantEntity` + `ISoftDeletable`. `Site.RooftopId` is nullable (null = group site), with join table `SiteRooftop (SiteId, RooftopId)`. `SiteDomain`: `Hostname NVARCHAR(253)` (lower-cased), `VerifiedAt DATETIME2(3) NULL` (set once DNS ownership is proved; Plan 4), `IsPrimary`. Unique index on `Hostname` filtered `WHERE IsDeleted = 0`, so a removed domain can be reused. RLS applies to every caller, including a proc's owner, so hostname lookup uses a separate routing table `web.HostnameRoute (Hostname PK, TenantId, SiteId)`. Trigger `web.trg_SiteDomain_Route` (insert/update/delete, declared with `HasTrigger`) keeps it in step and includes a domain **only while `VerifiedAt IS NOT NULL AND IsDeleted = 0`**, so an unverified claim can't hijack traffic. The table is in `RlsExclusion` and is `ProcOnly`. `PageVersion` unique `(PageId, VersionNumber)`; `Page.PublishedVersionId NULL`. `FormSubmission.LeadId NULL` (set when processed) with `ConsentTextShown NVARCHAR(MAX) NOT NULL`. `Redirect` unique `(SiteId, FromPath)`.
+- `integration`: all `TenantEntity`. `IntegrationConnection.CredentialsSecretRef NVARCHAR(400)` (a secret-store reference, never the secret). `ExternalReference` unique `(TenantId, System, ExternalType, ExternalId)` and index `(TenantId, EntityType, EntityId)`. Replace the spec's `InboundEmailAddress` with `InboundAddress : RooftopEntity, ISoftDeletable` (`Kind` enum `{ Email, Sms, Webhook }`, `Address NVARCHAR(320)` normalized, `Purpose NVARCHAR(40)` such as `SalesLeads`), unique `(Kind, Address)` filtered `WHERE IsDeleted = 0`. Routing table `integration.InboundRoute (Kind, Address, TenantId, RooftopId, InboundAddressId; PK (Kind, Address))` is kept in step by trigger `integration.trg_InboundAddress_Route` and read through `integration.usp_ResolveInbound @Kind, @Address`. This lets ADF lead emails, inbound texts and provider webhooks find their tenant before any tenant context exists.
 - `conversion`: `ImportBatch : RooftopEntity` (`Kind` enum `{ GlOpeningBalances, OpenReceivables, OpenPayables, Inventory, PartsOnHand, Customers, Vehicles, ServiceHistory }`, `Status { Uploaded, Validated, Failed, Applied }`, `SourceSystem NVARCHAR(100)`, `FileName`, `RowCount`, `ErrorCount`); `ImportRow : TenantEntity` (`BatchId`, `RowNumber`, `RawJson`, `Errors NVARCHAR(MAX) NULL`, `AppliedEntityId NULL`), unique `(BatchId, RowNumber)`.
-- Add a stored procedure `web.usp_ResolveSiteByHostname @Hostname` that reads `web.HostnameRoute` and returns `(TenantId, SiteId)` only. Grant EXECUTE to `dp_app`.
-- Tests: `Hostname_unique_across_tenants`; `Hostname_route_follows_site_domain_insert_and_delete`; `App_role_cannot_select_hostname_route`; `Resolve_site_by_hostname_works_without_tenant_context`; `Resolve_returns_nothing_for_unknown_host`; `Form_submission_requires_consent_text`; `Import_row_number_unique_per_batch`.
+- Add a stored procedure `web.usp_ResolveSiteByHostname @Hostname` that reads `web.HostnameRoute` and returns `(TenantId, SiteId)` only. List it in `ProcAccess`.
+- Tests: `Active_hostname_unique_across_tenants`; `Deleted_hostname_can_be_claimed_again`; `Unverified_domain_is_not_routed`; `Verifying_domain_adds_route_and_soft_delete_removes_it`; `App_role_cannot_select_hostname_route`; `Inbound_email_resolves_to_rooftop_without_tenant_context`; `Same_address_twice_throws`; `Resolve_site_by_hostname_works_without_tenant_context`; `Resolve_returns_nothing_for_unknown_host`; `Form_submission_requires_consent_text`; `Import_row_number_unique_per_batch`.
 
 ---
 
 ### Task 12: Reference seed data and whole-model verification
 
 **Files:**
-- Create: `src/DealerPlatform.Data/Seed/ReferenceData.cs` (permissions, system roles, plans, themes), applied by migration `ReferenceData` using `HasData` for global tables and SQL for system roles.
-- Create: `src/DealerPlatform.Migrator/DevSeed.cs`: `--seed-dev` flag creates tenant "Demo Auto Group" with 2 rooftops, users for every role, a chart of accounts, one open fiscal period, 20 vehicles in stock, 10 customers and 1 site.
+- Create: `src/DealerPlatform.Data/Seed/ReferenceData.cs` (permissions, role templates, plans, themes), applied by migration `ReferenceData` using `HasData` (all global tables).
+- Create: `src/DealerPlatform.Migrator/DevSeed.cs`: `--seed-dev` flag creates tenant "Demo Auto Group" (roles provisioned with `usp_ProvisionTenantRoles`) with 2 rooftops sharing one accounting company, users for every role, a chart of accounts, one open fiscal period, 20 vehicles in stock, 10 customers and 1 site.
 - Test: `tests/.../Conventions/WholeModelTests.cs`, `tests/.../Seed/SeedTests.cs`
 
 **Interfaces:**
-- Produces: system roles (`TenantId NULL`) `Salesperson`, `BdcAgent`, `SalesManager`, `FiManager`, `ServiceAdvisor`, `Technician`, `PartsCounter`, `Office`, `GeneralManager`, `GroupAdmin`, each with permissions. Permission codes follow the pattern `{area}.{action}`; at minimum: `customer.read`, `customer.write`, `customer.sensitive.read`, `lead.assign`, `deal.desk`, `deal.book`, `fi.credit.pull`, `ro.write`, `parts.sell`, `gl.post`, `gl.period.close`, `tenant.admin`.
+- Produces: role templates `Salesperson`, `BdcAgent`, `SalesManager`, `FiManager`, `ServiceAdvisor`, `Technician`, `PartsCounter`, `Office`, `GeneralManager`, `GroupAdmin`, each with permissions. Permission codes follow the pattern `{area}.{action}`; at minimum: `customer.read`, `customer.write`, `customer.sensitive.read`, `lead.assign`, `deal.desk`, `deal.book`, `fi.credit.pull`, `ro.write`, `parts.sell`, `gl.post`, `gl.period.close`, `tenant.admin`.
 - Produces: `public static class DevSeed { public static Task RunAsync(string adminConnectionString, CancellationToken ct = default); }`.
 
 - [ ] **Step 1:** Write `WholeModelTests`:
@@ -297,7 +323,8 @@ Every task in this group follows the same cycle, and the tables, columns and mea
   - `Every_json_column_has_isjson_check`: every property whose name ends with `Json` has a matching check constraint in `sys.check_constraints`.
   - `Every_table_is_in_a_known_schema`: every table's schema is in the Global Constraints list.
   - `Model_has_no_pending_changes`: `context.Database.HasPendingModelChanges()` is false.
-- [ ] **Step 2:** Write `SeedTests`: `System_roles_and_permissions_exist`; `Dev_seed_runs_twice_without_error` (idempotent); `Dev_seed_trial_balance_is_zero` (sum of `AccountBalance` debits = credits, as tenant Demo).
+  - `Every_database_trigger_is_declared_in_model`: every table in `sys.triggers` maps to an entity whose `GetTriggers()` includes that trigger name.
+- [ ] **Step 2:** Write `SeedTests`: `Role_templates_and_permissions_exist`; `Dev_seed_tenant_has_provisioned_roles`; `Dev_seed_runs_twice_without_error` (idempotent); `Dev_seed_trial_balance_is_zero` (sum of `AccountBalance` debits = credits, as tenant Demo).
 - [ ] **Step 3:** Run `--filter "WholeModelTests|SeedTests"` → FAIL.
 - [ ] **Step 4:** Implement the seed data, dev seed and migration; fix any model violations the tests reveal.
 - [ ] **Step 5:** Run the whole suite `dotnet test` → all PASS.

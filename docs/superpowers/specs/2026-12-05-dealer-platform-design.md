@@ -380,3 +380,17 @@ The builder review raised five questions the user has not yet answered. Until th
 - **The first release is meant to run real dealerships**, not just demo, which is why accounting integrity, encryption and audit are in the base model. (The user asked for a "big bang" build and has not said "demo only".)
 - **Each rooftop is its own accounting company**; dealer groups get group-level reporting, not consolidated financial statements, in v1.
 - **CRM, Websites and DMS can be sold separately** (feature flags per tenant), as DealerSocket does, so the CRM must also work for a dealer whose DMS is someone else's (integration points defined, not built).
+
+## 12. Revisions after independent review (2026-12-05)
+
+The live design doc (Claude Doc "Dealer Platform Design") is the source of truth; these changes were applied there and in Plan 1:
+
+- Rooftops map many-to-one to an accounting company; the GL, periods and journal numbers are per accounting company, not per rooftop.
+- Roles are always tenant-owned, copied from global role templates at onboarding (no shared system-role rows).
+- Pre-tenant lookups (hostname, login identity, inbound email/SMS/webhooks) use routing tables reached only through resolve procedures; domains route only after verification.
+- The outbox and inbox stay under RLS; only the relay role reads across tenants. Operators list tenants via a platform role and act in a tenant only through audited impersonation.
+- Database grants come from an explicit per-table manifest; the ledger is writable only through the posting procedure.
+- VIN is optional (unique per tenant when present); stock statuses add Transferred and Voided.
+- Parts on hand may go negative.
+- Deal funded/delivered/booked are milestone dates, not a linear status (spot delivery precedes funding).
+- Contact consent is recorded per phone number or email address (TCPA).
