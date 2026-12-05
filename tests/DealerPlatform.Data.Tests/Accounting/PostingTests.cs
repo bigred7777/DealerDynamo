@@ -273,6 +273,84 @@ public class PostingTests(SqlServerFixture sql)
         Assert.Equal(2, await CountAsync(b.TenantId, "JournalEntry"));
     }
 
+    /// <summary>Posts an original with a department, a rooftop and a control account, so a reversal must mirror all of them.</summary>
+    private async Task<(Books B, Guid Original, Guid Department)> OriginalForReversalAsync()
+    {
+        var b = await SetupAsync();
+        var department = await AddAsync(b.TenantId, new Department { TenantId = b.TenantId, RooftopId = b.RooftopId, Type = DepartmentType.NewSales, Name = "New" });
+        var original = await PostAsync(b, Request(b,
+        [
+            Dr(b.Receivable, 60m, "CUST-7", rooftop: b.RooftopId), Dr(b.Cash, 40m),
+            Cr(b.Sales, 100m, rooftop: b.RooftopId, department: department.Id)
+        ], Guid.NewGuid()));
+        return (b, original, department.Id);
+    }
+
+    private async Task AssertReversalRejectedAsync(Books b, Guid original, IReadOnlyList<JournalLineRequest> lines, int expected, DateOnly? date = null)
+    {
+        var e = await PostFailsAsync(b, Request(b, lines, reverses: original, date: date));
+        Assert.Equal(expected, e.Number);
+        // Nothing written, no number used, and the original stays reversible.
+        Assert.Equal(1, await CountAsync(b.TenantId, "JournalEntry"));
+        Assert.Equal(3, await CountAsync(b.TenantId, "JournalLine"));
+        Assert.Equal(2, await NextJournalNumberAsync(b));
+        Assert.Equal((40m, 0m), await BalanceAsync(b.TenantId, b.Cash));
+    }
+
+    private static JournalLineRequest[] ExactMirror(Books b, Guid department) =>
+    [
+        Cr(b.Receivable, 60m, " CUST-7 ", rooftop: b.RooftopId), // control numbers compare trimmed
+        Dr(b.Sales, 70m, rooftop: b.RooftopId, department: department), Dr(b.Sales, 30m, rooftop: b.RooftopId, department: department), // split lines aggregate
+        Cr(b.Cash, 40m),
+    ];
+
+    [Fact]
+    public async Task Reversal_with_different_amounts_throws_50007()
+    {
+        var (b, original, dept) = await OriginalForReversalAsync();
+        await AssertReversalRejectedAsync(b, original,
+            [Cr(b.Receivable, 61m, "CUST-7", rooftop: b.RooftopId), Dr(b.Sales, 101m, rooftop: b.RooftopId, department: dept), Cr(b.Cash, 40m)], 50007);
+        // Debits and credits not swapped (a repeat of the original rather than its reversal).
+        await AssertReversalRejectedAsync(b, original,
+            [Dr(b.Receivable, 60m, "CUST-7", rooftop: b.RooftopId), Dr(b.Cash, 40m), Cr(b.Sales, 100m, rooftop: b.RooftopId, department: dept)], 50007);
+        await PostAsync(b, Request(b, ExactMirror(b, dept), reverses: original));
+    }
+
+    [Fact]
+    public async Task Reversal_with_different_account_throws_50007()
+    {
+        var (b, original, dept) = await OriginalForReversalAsync();
+        var other = await AddAsync(b.TenantId, NewAccount(b.TenantId, b.CompanyId, "1010", AccountType.Asset));
+        await AssertReversalRejectedAsync(b, original,
+            [Cr(b.Receivable, 60m, "CUST-7", rooftop: b.RooftopId), Dr(b.Sales, 100m, rooftop: b.RooftopId, department: dept), Cr(other.Id, 40m)], 50007);
+        // Same accounts, but wrong department, rooftop or control number.
+        await AssertReversalRejectedAsync(b, original,
+            [Cr(b.Receivable, 60m, "CUST-7", rooftop: b.RooftopId), Dr(b.Sales, 100m, rooftop: b.RooftopId), Cr(b.Cash, 40m)], 50007);
+        await AssertReversalRejectedAsync(b, original,
+            [Cr(b.Receivable, 60m, "CUST-7"), Dr(b.Sales, 100m, rooftop: b.RooftopId, department: dept), Cr(b.Cash, 40m)], 50007);
+        await AssertReversalRejectedAsync(b, original,
+            [Cr(b.Receivable, 60m, "CUST-8", rooftop: b.RooftopId), Dr(b.Sales, 100m, rooftop: b.RooftopId, department: dept), Cr(b.Cash, 40m)], 50007);
+    }
+
+    [Fact]
+    public async Task Partial_reversal_throws_50007()
+    {
+        var (b, original, dept) = await OriginalForReversalAsync();
+        await AssertReversalRejectedAsync(b, original,
+            [Cr(b.Receivable, 60m, "CUST-7", rooftop: b.RooftopId), Dr(b.Sales, 60m, rooftop: b.RooftopId, department: dept)], 50007);
+        // Extra lines beyond the mirror are rejected too.
+        await AssertReversalRejectedAsync(b, original, [.. ExactMirror(b, dept), Dr(b.Cash, 5m), Cr(b.Sales, 5m)], 50007);
+    }
+
+    [Fact]
+    public async Task Reversal_dated_before_original_throws()
+    {
+        var (b, original, dept) = await OriginalForReversalAsync();
+        await AssertReversalRejectedAsync(b, original, ExactMirror(b, dept), 50012, date: new DateOnly(2026, 12, 4));
+        // Same day (or later) is fine.
+        await PostAsync(b, Request(b, ExactMirror(b, dept), reverses: original, date: PostingDate));
+    }
+
     [Fact]
     public async Task Reversal_entry_links_to_original()
     {

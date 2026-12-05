@@ -31,7 +31,7 @@ public static class LedgerPosting
     /// <summary>
     /// Posts a balanced journal entry through accounting.usp_PostJournalEntry inside the caller's current transaction, which a
     /// failure dooms (the server rolls it back; the caller's own rollback/dispose then completes cleanly). Validation errors
-    /// surface as <see cref="SqlException"/> 50001–50006; a duplicate source document as <see cref="DuplicatePostingException"/>.
+    /// surface as <see cref="SqlException"/> 50001–50007 and 50012; a duplicate source document as <see cref="DuplicatePostingException"/>.
     /// </summary>
     public static async Task<Guid> PostJournalEntryAsync(this PlatformDbContext db, PostJournalEntryRequest req, CancellationToken ct)
     {

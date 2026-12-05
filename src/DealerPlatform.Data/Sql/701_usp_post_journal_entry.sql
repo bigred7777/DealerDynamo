@@ -8,7 +8,8 @@
 -- Errors: 50001 unbalanced / fewer than 2 lines / a line that is not exactly one positive debit or credit;
 -- 50002 no single period covers @PostingDate, or it is not Open; 50003 company, account, department, rooftop, source or
 -- reversed entry not in this tenant's accounting company; 50004 control-account line without a control number;
--- 50005 entry already reversed; 50006 no journal number sequence; 50008 no tenant in SESSION_CONTEXT; 50009 no transaction.
+-- 50005 entry already reversed; 50006 no journal number sequence; 50007 reversal lines do not mirror the original;
+-- 50012 reversal dated before the original; 50008 no tenant in SESSION_CONTEXT; 50009 no transaction.
 -- A duplicate source document fails on UX_JournalEntry_SourceDocument (2601), mapped by the C# wrapper.
 --
 -- Locking: the covering FiscalPeriod row is read WITH (UPDLOCK, HOLDLOCK) before anything else, so a period close (an
@@ -111,6 +112,36 @@ BEGIN
        AND EXISTS (SELECT 1 FROM accounting.JournalEntry WITH (UPDLOCK, HOLDLOCK)
                    WHERE TenantId = @TenantId AND AccountingCompanyId = @AccountingCompanyId AND ReversesEntryId = @ReversesEntryId)
         THROW 50005, N'The entry has already been reversed.', 1;
+
+    -- A reversal must undo the original exactly (only one reversal per entry is allowed, so a wrong one could never be
+    -- corrected): not dated before it, and its lines, aggregated per (account, department, rooftop, control number), must
+    -- equal the original's with debits and credits swapped. Compared as sets both ways.
+    IF @ReversesEntryId IS NOT NULL
+    BEGIN
+        IF EXISTS (SELECT 1 FROM accounting.JournalEntry
+                   WHERE TenantId = @TenantId AND AccountingCompanyId = @AccountingCompanyId AND Id = @ReversesEntryId
+                     AND PostingDate > @PostingDate)
+            THROW 50012, N'A reversal cannot be dated before the entry it reverses.', 1;
+
+        DECLARE @Original TABLE (AccountId UNIQUEIDENTIFIER, DepartmentId UNIQUEIDENTIFIER, RooftopId UNIQUEIDENTIFIER,
+                                 ControlNumber NVARCHAR(40), Debit DECIMAL(38,2), Credit DECIMAL(38,2));
+        DECLARE @Reversal TABLE (AccountId UNIQUEIDENTIFIER, DepartmentId UNIQUEIDENTIFIER, RooftopId UNIQUEIDENTIFIER,
+                                 ControlNumber NVARCHAR(40), Debit DECIMAL(38,2), Credit DECIMAL(38,2));
+        -- The original's debits become the reversal's credits.
+        INSERT @Original
+        SELECT AccountId, DepartmentId, RooftopId, ControlNumber, SUM(Credit), SUM(Debit)
+        FROM accounting.JournalLine
+        WHERE TenantId = @TenantId AND AccountingCompanyId = @AccountingCompanyId AND EntryId = @ReversesEntryId
+        GROUP BY AccountId, DepartmentId, RooftopId, ControlNumber;
+        INSERT @Reversal
+        SELECT AccountId, DepartmentId, RooftopId, NULLIF(LTRIM(RTRIM(ControlNumber)), N''), SUM(Debit), SUM(Credit)
+        FROM @Lines
+        GROUP BY AccountId, DepartmentId, RooftopId, NULLIF(LTRIM(RTRIM(ControlNumber)), N'');
+
+        IF EXISTS (SELECT * FROM @Original EXCEPT SELECT * FROM @Reversal)
+           OR EXISTS (SELECT * FROM @Reversal EXCEPT SELECT * FROM @Original)
+            THROW 50007, N'A reversal must mirror the original entry exactly: same accounts, departments, rooftops, control numbers and amounts, with debits and credits swapped.', 1;
+    END;
 
     ---------------------------------------------------------------------------------------------------------------
     -- Writes.
