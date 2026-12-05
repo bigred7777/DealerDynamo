@@ -1,5 +1,7 @@
 using DealerPlatform.Data;
+using DealerPlatform.Data.Sql;
 using DealerPlatform.Data.Tenancy;
+using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 
 namespace DealerPlatform.Migrator;
@@ -7,17 +9,31 @@ namespace DealerPlatform.Migrator;
 public static class DatabaseMigrator
 {
     /// <summary>
-    /// Applies pending migrations, then re-converges RLS policies and dp_app grants. Both procedures are
-    /// idempotent, so this is safe on every deploy and repairs drift (a disabled policy, a stray grant).
+    /// Applies pending migrations, re-applies every repeatable script (procedures and triggers, <c>CREATE OR ALTER</c>, in
+    /// <see cref="SqlScripts.RepeatableNames"/> order) so the database runs the HEAD definitions whatever migration created them,
+    /// then re-converges RLS policies and dp_app grants. Every step is idempotent, so this is safe on every deploy and repairs
+    /// drift (an altered procedure, a disabled policy, a stray grant). Production deploys are roll-forward only (Sql/README.md).
     /// </summary>
     public static async Task MigrateAsync(string adminConnectionString, CancellationToken ct = default)
     {
         var options = new DbContextOptionsBuilder<PlatformDbContext>()
             .UseSqlServer(adminConnectionString)
             .Options;
-        await using var db = new PlatformDbContext(options, new NullTenantContext());
-        await db.Database.MigrateAsync(ct);
-        await db.Database.ExecuteSqlRawAsync("EXEC security.usp_RebuildTenantPolicies;", ct);
-        await db.Database.ExecuteSqlRawAsync("EXEC security.usp_ApplyGrants;", ct);
+        await using (var db = new PlatformDbContext(options, new NullTenantContext()))
+            await db.Database.MigrateAsync(ct);
+
+        // Plain ADO.NET: the scripts are executed verbatim (no EF format-string handling of braces).
+        await using var conn = new SqlConnection(adminConnectionString);
+        await conn.OpenAsync(ct);
+        foreach (var batch in SqlScripts.RepeatableBatches())
+            await ExecAsync(conn, batch, ct);
+        await ExecAsync(conn, "EXEC security.usp_RebuildTenantPolicies;", ct);
+        await ExecAsync(conn, "EXEC security.usp_ApplyGrants;", ct);
+    }
+
+    private static async Task ExecAsync(SqlConnection conn, string sql, CancellationToken ct)
+    {
+        await using var cmd = new SqlCommand(sql, conn) { CommandTimeout = 300 };
+        await cmd.ExecuteNonQueryAsync(ct);
     }
 }

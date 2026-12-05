@@ -8,13 +8,20 @@ namespace DealerPlatform.Data.Migrations
     /// <inheritdoc />
     public partial class Security : Migration
     {
+        /// <summary>
+        /// Frozen scripts (schema, predicate functions, roles, manifest rows) plus the security procedures every later migration
+        /// EXECs (usp_RebuildTenantPolicies / usp_RemoveTableFromPolicies / usp_ApplyGrants). Those are repeatables, applied here
+        /// at their HEAD definition (they reference only the security tables and catalog views, so they tolerate every older schema)
+        /// and re-applied by the migrator on each deploy.
+        /// </summary>
         private static readonly string[] Scripts =
         [
             "001_security_schema.sql",
             "002_rls_predicates.sql",
-            "003_rebuild_tenant_policies.sql",
+            "003_rebuild_tenant_policies.sql", // repeatable
             "004_db_roles.sql",
-            "005_table_access_and_grants.sql",
+            "005_usp_apply_grants.sql",        // repeatable
+            "005_table_access_manifest.sql",
         ];
 
         /// <inheritdoc />

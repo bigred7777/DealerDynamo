@@ -2,7 +2,7 @@
 -- Diff-based: only predicates that are missing or wrong are touched, so a second run issues no DDL.
 -- Atomic: one transaction; any failure rolls back every change (TRY/CATCH also catches compile errors raised
 -- inside the dynamic DDL, which XACT_ABORT alone would not).
-CREATE PROCEDURE security.usp_RebuildTenantPolicies
+CREATE OR ALTER PROCEDURE security.usp_RebuildTenantPolicies
 AS
 BEGIN
     SET NOCOUNT ON;
@@ -204,7 +204,7 @@ END
 GO
 -- Drops every security predicate on one table, so it can be dropped or altered under schema-bound policies.
 -- A policy left without predicates is dropped; usp_RebuildTenantPolicies recreates it when needed.
-CREATE PROCEDURE security.usp_RemoveTableFromPolicies
+CREATE OR ALTER PROCEDURE security.usp_RemoveTableFromPolicies
     @Schema sysname,
     @Table  sysname
 AS

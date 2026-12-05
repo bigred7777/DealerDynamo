@@ -13,6 +13,10 @@
     <Using Include="Xunit" />
   </ItemGroup>
   <ItemGroup>
+    <!-- The frozen-script hash manifest (ScriptRuleTests). -->
+    <None Include="../../src/DealerPlatform.Data/Sql/frozen-hashes.json" Link="frozen-hashes.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="../../src/DealerPlatform.Data/DealerPlatform.Data.csproj" />
     <ProjectReference Include="../../src/DealerPlatform.Migrator/DealerPlatform.Migrator.csproj" />
   </ItemGroup>

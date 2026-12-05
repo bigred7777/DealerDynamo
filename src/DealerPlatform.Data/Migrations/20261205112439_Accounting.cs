@@ -22,24 +22,9 @@ namespace DealerPlatform.Data.Migrations
             _ => "ReadWrite"
         };
 
-        private const string AccessValues = "N'ReadWriteDelete', N'ReadWrite', N'ReadInsert', N'ReadOnly', N'ProcOnly', N'None'";
-
-        /// <summary>
-        /// Ruling R11 adds AppAccess 'ReadProcWrite'. The Security migration's scripts (001, 005) now carry it for new databases;
-        /// this re-applies the constraint and usp_ApplyGrants so databases migrated before the change converge. Idempotent.
-        /// </summary>
-        private static void SetAccessValues(MigrationBuilder migrationBuilder, string values)
-        {
-            migrationBuilder.Sql("ALTER TABLE security.TableAccess DROP CONSTRAINT IF EXISTS CK_TableAccess_AppAccess;");
-            migrationBuilder.Sql($"ALTER TABLE security.TableAccess ADD CONSTRAINT CK_TableAccess_AppAccess CHECK (AppAccess IN ({values}));");
-        }
-
         /// <inheritdoc />
         protected override void Up(MigrationBuilder migrationBuilder)
         {
-            SetAccessValues(migrationBuilder, AccessValues.Replace("N'ProcOnly'", "N'ReadProcWrite', N'ProcOnly'"));
-            migrationBuilder.Sql(SqlScripts.GetBatches("005_table_access_and_grants").Single(b => b.Contains("PROCEDURE security.usp_ApplyGrants")));
-
             migrationBuilder.EnsureSchema(
                 name: "accounting");
 
@@ -551,6 +536,8 @@ namespace DealerPlatform.Data.Migrations
                 principalColumns: new[] { "TenantId", "Id" },
                 onDelete: ReferentialAction.Restrict);
 
+            // 700 is frozen (the table type); 701/702 are repeatables, applied here because the ProcAccess row below needs the
+            // procedure to exist, and re-applied at HEAD by the migrator on every deploy.
             foreach (var script in new[] { "700_journal_line_tvp", "701_usp_post_journal_entry", "702_ledger_immutability" })
                 foreach (var batch in SqlScripts.GetBatches(script))
                     migrationBuilder.Sql(batch);
@@ -575,8 +562,6 @@ namespace DealerPlatform.Data.Migrations
             migrationBuilder.Sql("DROP TRIGGER IF EXISTS accounting.trg_JournalLine_NoChange;");
             migrationBuilder.Sql("DROP PROCEDURE IF EXISTS accounting.usp_PostJournalEntry;");
             migrationBuilder.Sql("DROP TYPE IF EXISTS accounting.JournalLineInput;");
-            // No ReadProcWrite rows remain once the accounting rows are gone; usp_ApplyGrants keeps handling the value harmlessly.
-            SetAccessValues(migrationBuilder, AccessValues);
 
             migrationBuilder.DropForeignKey(
                 name: "FK_Rooftop_AccountingCompany_TenantId_AccountingCompanyId",
