@@ -2,7 +2,7 @@ using DealerPlatform.Migrator;
 using Microsoft.Data.SqlClient;
 using Testcontainers.MsSql;
 
-namespace DealerPlatform.Data.Tests.Infrastructure;
+namespace DealerPlatform.Testing;
 
 /// <summary>One SQL Server container per test run, migrated once, shared by every test in the "sql" collection.</summary>
 public sealed class SqlServerFixture : IAsyncLifetime
@@ -79,6 +79,3 @@ public sealed class SqlServerFixture : IAsyncLifetime
 
     public async Task DisposeAsync() => await _container.DisposeAsync();
 }
-
-[CollectionDefinition("sql")]
-public sealed class SqlCollection : ICollectionFixture<SqlServerFixture>;

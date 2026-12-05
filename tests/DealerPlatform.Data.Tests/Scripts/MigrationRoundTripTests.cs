@@ -1,5 +1,6 @@
 using DealerPlatform.Data.Tenancy;
 using DealerPlatform.Data.Tests.Infrastructure;
+using DealerPlatform.Testing;
 using DealerPlatform.Migrator;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;

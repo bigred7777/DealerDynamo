@@ -1,5 +1,6 @@
 using DealerPlatform.Data.Crm;
 using DealerPlatform.Data.Tests.Infrastructure;
+using DealerPlatform.Testing;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using TaskStatus = DealerPlatform.Data.Crm.TaskStatus;

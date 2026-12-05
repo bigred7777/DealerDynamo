@@ -1,3 +1,4 @@
+using DealerPlatform.Testing;
 using Microsoft.Data.SqlClient;
 
 namespace DealerPlatform.Data.Tests.Infrastructure;

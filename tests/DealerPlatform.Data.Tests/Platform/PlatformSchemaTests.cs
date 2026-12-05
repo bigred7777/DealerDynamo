@@ -1,5 +1,6 @@
 using DealerPlatform.Data.Platform;
 using DealerPlatform.Data.Tests.Infrastructure;
+using DealerPlatform.Testing;
 using Microsoft.EntityFrameworkCore;
 
 namespace DealerPlatform.Data.Tests.Platform;

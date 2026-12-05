@@ -1,5 +1,6 @@
 using DealerPlatform.Data.Sql;
 using DealerPlatform.Data.Tests.Infrastructure;
+using DealerPlatform.Testing;
 using DealerPlatform.Migrator;
 
 namespace DealerPlatform.Data.Tests.Scripts;

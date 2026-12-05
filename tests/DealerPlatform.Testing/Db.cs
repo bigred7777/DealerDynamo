@@ -1,6 +1,6 @@
 using Microsoft.Data.SqlClient;
 
-namespace DealerPlatform.Data.Tests.Infrastructure;
+namespace DealerPlatform.Testing;
 
 /// <summary>Raw ADO.NET helpers for tests that need exact SQL (catalog queries, other logins, statements EF can't express).</summary>
 public static class Db

@@ -1,7 +1,7 @@
 using DealerPlatform.Data.Platform;
 using Microsoft.EntityFrameworkCore;
 
-namespace DealerPlatform.Data.Tests.Infrastructure;
+namespace DealerPlatform.Testing;
 
 public static class TestData
 {

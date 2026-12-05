@@ -1,6 +1,7 @@
 using DealerPlatform.Data.Common;
 using DealerPlatform.Data.Tenancy;
 using DealerPlatform.Data.Tests.Infrastructure;
+using DealerPlatform.Testing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Metadata;

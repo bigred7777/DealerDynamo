@@ -1,3 +1,5 @@
+using DealerPlatform.Testing;
+
 namespace DealerPlatform.Data.Tests.Infrastructure;
 
 /// <summary>

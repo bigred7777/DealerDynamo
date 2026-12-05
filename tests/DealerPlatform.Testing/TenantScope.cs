@@ -1,7 +1,8 @@
+using DealerPlatform.Data;
 using DealerPlatform.Data.Tenancy;
 using Microsoft.EntityFrameworkCore;
 
-namespace DealerPlatform.Data.Tests.Infrastructure;
+namespace DealerPlatform.Testing;
 
 /// <summary>Opens a <see cref="PlatformDbContext"/> as a given tenant/user against the app connection string.</summary>
 public static class TenantScope

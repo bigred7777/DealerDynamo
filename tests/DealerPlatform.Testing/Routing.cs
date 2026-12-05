@@ -1,6 +1,6 @@
 using Microsoft.Data.SqlClient;
 
-namespace DealerPlatform.Data.Tests.Infrastructure;
+namespace DealerPlatform.Testing;
 
 /// <summary>
 /// Ruling R14: claims that route pre-tenant traffic (verified hostnames, identity subjects, inbound addresses) are written only by
