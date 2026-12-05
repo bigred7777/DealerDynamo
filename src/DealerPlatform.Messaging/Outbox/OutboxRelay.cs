@@ -11,7 +11,8 @@ namespace DealerPlatform.Messaging.Outbox;
 /// (the outbox row Id), which consumers absorb through inbox idempotency.
 /// Failure classification: <see cref="UnroutableMessageException"/>, <see cref="ArgumentException"/> (bad routing key) and
 /// <see cref="JsonException"/> are message-specific, so the row's Attempts is incremented and the batch continues.
-/// Anything else (not confirmed, connection errors) is broker-level: Attempts is NOT incremented (an outage must never
+/// Anything else (not confirmed, connection errors) is probed: if the broker answers (<see cref="IBrokerProbe"/>) the failure is
+/// treated as message-specific; otherwise it is broker-level: Attempts is NOT incremented (an outage must never
 /// poison valid events), the batch stops with its rows untouched, and polling backs off exponentially up to MaxBackoff.
 /// ADO.NET on purpose: dp_relay may update only (DispatchedAt, Attempts), and EF would stamp UpdatedAt.
 /// </summary>
@@ -25,7 +26,7 @@ public sealed class OutboxRelay(
         SELECT TOP (@batch) Id, TenantId, Type, RoutingKey, RooftopId, CorrelationId, PayloadJson, OccurredAt, Attempts
         FROM platform.OutboxMessage WITH (UPDLOCK, READPAST, ROWLOCK)
         WHERE DispatchedAt IS NULL AND Attempts < @max
-        ORDER BY OccurredAt, Id;
+        ORDER BY OccurredAt, TenantId, Id; -- matches IX_Outbox_Undispatched (OccurredAt, TenantId, Id): no sort, no table-wide lock
         """;
 
     /// <summary>Test hook: runs after a row was published and before its mark/commit (simulates a crash).</summary>
@@ -89,52 +90,79 @@ public sealed class OutboxRelay(
 
         var dispatched = 0;
         var brokerDown = false;
-        foreach (var row in rows)
+        try
         {
-            var published = false;
-            try
+            foreach (var row in rows)
             {
-                using var payload = JsonDocument.Parse(row.PayloadJson);
-                await publisher.PublishAsync(
-                    new IntegrationEvent(row.Id, row.Type, row.RoutingKey, row.TenantId, row.RooftopId,
-                        row.CorrelationId, row.OccurredAt, payload.RootElement.Clone()),
-                    ct);
-                published = true;
-            }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested)
-            {
-                throw;
-            }
-            catch (Exception ex) when (ex is UnroutableMessageException or ArgumentException or JsonException)
-            {
-                logger.LogWarning(ex, "Outbox message {MessageId} for tenant {TenantId} cannot be published ({RoutingKey}).",
-                    row.Id, row.TenantId, row.RoutingKey);
-            }
-            catch (Exception ex) when (ex is not SqlException)
-            {
-                Backoff = Backoff == TimeSpan.Zero ? options.PollInterval : TimeSpan.FromTicks(Math.Min(Backoff.Ticks * 2, options.MaxBackoff.Ticks));
-                logger.LogWarning(ex, "Broker unavailable while publishing outbox message {MessageId} for tenant {TenantId}; batch stopped, retrying in {Backoff}.",
-                    row.Id, row.TenantId, Backoff);
-                brokerDown = true;
-                break;
-            }
+                var published = false;
+                try
+                {
+                    using var payload = JsonDocument.Parse(row.PayloadJson);
+                    await publisher.PublishAsync(
+                        new IntegrationEvent(row.Id, row.Type, row.RoutingKey, row.TenantId, row.RooftopId,
+                            row.CorrelationId, row.OccurredAt, payload.RootElement.Clone()),
+                        ct);
+                    published = true;
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    throw;
+                }
+                catch (Exception ex) when (ex is UnroutableMessageException or ArgumentException or JsonException)
+                {
+                    logger.LogWarning(ex, "Outbox message {MessageId} for tenant {TenantId} (correlation {CorrelationId}) cannot be published ({RoutingKey}).",
+                        row.Id, row.TenantId, row.CorrelationId, row.RoutingKey);
+                }
+                catch (Exception ex) when (ex is not SqlException)
+                {
+                    // Broker-level type of failure. If the broker answers a probe, the message itself is at fault (R6).
+                    if (!await BrokerHealthyAsync(row, ct))
+                    {
+                        Backoff = Backoff == TimeSpan.Zero ? options.PollInterval : TimeSpan.FromTicks(Math.Min(Backoff.Ticks * 2, options.MaxBackoff.Ticks));
+                        logger.LogWarning(ex, "Broker unavailable while publishing outbox message {MessageId} for tenant {TenantId} (correlation {CorrelationId}); batch stopped, retrying in {Backoff}.",
+                            row.Id, row.TenantId, row.CorrelationId, Backoff);
+                        brokerDown = true;
+                        break;
+                    }
 
-            if (published)
-            {
-                if (AfterPublishBeforeCommit is { } hook) await hook(ct);
-                await ExecAsync(conn, tx, "UPDATE platform.OutboxMessage SET DispatchedAt = SYSUTCDATETIME() WHERE Id = @id AND TenantId = @t", row, ct);
-                dispatched++;
-                continue;
-            }
+                    logger.LogWarning(ex, "Outbox message {MessageId} for tenant {TenantId} (correlation {CorrelationId}) failed while the broker is healthy; treating it as message-specific ({RoutingKey}).",
+                        row.Id, row.TenantId, row.CorrelationId, row.RoutingKey);
+                }
 
-            await ExecAsync(conn, tx, "UPDATE platform.OutboxMessage SET Attempts = Attempts + 1 WHERE Id = @id AND TenantId = @t", row, ct);
-            if (row.Attempts + 1 >= options.MaxAttempts)
-                logger.LogError("OutboxMessagePoisoned {Id} {TenantId} {RoutingKey}", row.Id, row.TenantId, row.RoutingKey);
+                if (published)
+                {
+                    if (AfterPublishBeforeCommit is { } hook) await hook(ct);
+                    // Not cancellable: the broker confirmed this row, so its mark must not be lost to a shutdown.
+                    await ExecAsync(conn, tx, "UPDATE platform.OutboxMessage SET DispatchedAt = SYSUTCDATETIME() WHERE Id = @id AND TenantId = @t", row, CancellationToken.None);
+                    dispatched++;
+                    continue;
+                }
+
+                await ExecAsync(conn, tx, "UPDATE platform.OutboxMessage SET Attempts = Attempts + 1 WHERE Id = @id AND TenantId = @t", row, CancellationToken.None);
+                if (row.Attempts + 1 >= options.MaxAttempts)
+                    logger.LogError("OutboxMessagePoisoned {Id} {TenantId} {CorrelationId} {RoutingKey}", row.Id, row.TenantId, row.CorrelationId, row.RoutingKey);
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // Shutdown mid-batch: keep what the broker already confirmed, avoiding routine duplicates on every deploy.
+            try { await tx.CommitAsync(CancellationToken.None); } catch (Exception ex) { logger.LogWarning(ex, "Could not commit partial outbox batch on shutdown."); }
+            throw;
         }
 
         await tx.CommitAsync(ct);
         if (!brokerDown) Backoff = TimeSpan.Zero;
         return dispatched;
+    }
+
+    private async Task<bool> BrokerHealthyAsync(Row row, CancellationToken ct)
+    {
+        if (publisher is not IBrokerProbe probe) return false;
+        var exchange = row.RoutingKey.Split('.')[0];
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromSeconds(3));
+        try { return await probe.IsHealthyAsync(exchange, timeout.Token); }
+        catch (Exception) { return false; }
     }
 
     private static async Task ExecAsync(SqlConnection conn, SqlTransaction tx, string sql, Row row, CancellationToken ct)

@@ -247,4 +247,110 @@ public class OutboxRelayTests(PlatformFixture platform)
         Assert.Equal((null, options.MaxAttempts), await StateAsync(poison));
         Assert.Single(logger.Entries, e => e.Level == LogLevel.Error && e.Message.Contains(poison.ToString()));
     }
+
+    private sealed class FlakyPublisher(EventPublisher inner, Func<IntegrationEvent, Exception?> fault) : IEventPublisher, IBrokerProbe
+    {
+        public Task PublishAsync(IntegrationEvent e, CancellationToken ct) =>
+            fault(e) is { } ex ? throw ex : inner.PublishAsync(e, ct);
+
+        public Task<bool> IsHealthyAsync(string exchange, CancellationToken ct) => inner.IsHealthyAsync(exchange, ct);
+    }
+
+    [Fact]
+    public async Task Broker_typed_failure_with_healthy_broker_counts_an_attempt_and_the_batch_continues()
+    {
+        await DrainAsync();
+        await using var connection = NewConnection();
+        await using var real = new EventPublisher(connection);
+        var (queue, domain, entity) = await QueueAsync(connection);
+        var (ta, _) = await TwoTenantsAsync();
+        var now = DateTime.UtcNow;
+        var bad = await InsertAsync(ta, $"{domain}.{entity}.created", now);
+        var good = await InsertAsync(ta, $"{domain}.{entity}.created", now.AddMilliseconds(5));
+        var publisher = new FlakyPublisher(real, e => e.MessageId == bad ? new PublishNotConfirmedException("too large") : null);
+        var relay = NewRelay(publisher);
+
+        Assert.Equal(1, await relay.RelayOnceAsync(Ct));
+
+        Assert.Equal((null, 1), await StateAsync(bad));
+        Assert.NotNull((await StateAsync(good)).DispatchedAt);
+        Assert.Equal(TimeSpan.Zero, relay.Backoff);
+        await using var ch = await (await connection.GetAsync(Ct)).CreateChannelAsync(cancellationToken: Ct);
+        Assert.Equal(good, Assert.Single(await ConsumeAsync(ch, queue, 1)).MessageId);
+    }
+
+    [Fact]
+    public async Task Cancellation_mid_batch_commits_the_rows_already_confirmed()
+    {
+        await DrainAsync();
+        await using var connection = NewConnection();
+        await using var real = new EventPublisher(connection);
+        var (_, domain, entity) = await QueueAsync(connection);
+        var (ta, _) = await TwoTenantsAsync();
+        var now = DateTime.UtcNow;
+        var first = await InsertAsync(ta, $"{domain}.{entity}.created", now);
+        var second = await InsertAsync(ta, $"{domain}.{entity}.created", now.AddMilliseconds(5));
+        using var cts = new CancellationTokenSource();
+        var publisher = new FlakyPublisher(real, e =>
+        {
+            if (e.MessageId != second) return null;
+            cts.Cancel();
+            return new OperationCanceledException(cts.Token);
+        });
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => NewRelay(publisher).RelayOnceAsync(cts.Token));
+
+        Assert.NotNull((await StateAsync(first)).DispatchedAt);
+        Assert.Equal((null, 0), await StateAsync(second));
+    }
+
+    [Fact]
+    public async Task Selecting_a_batch_from_a_large_backlog_takes_no_table_level_lock()
+    {
+        await DrainAsync();
+        await using var connection = NewConnection();
+        await using var publisher = new EventPublisher(connection);
+        var (_, domain, entity) = await QueueAsync(connection);
+        var (ta, _) = await TwoTenantsAsync();
+        var start = DateTime.UtcNow.AddHours(-1);
+        const int backlog = 6500;
+        try
+        {
+            await using (var conn = await Db.OpenAsync(platform.Sql.AdminConnectionString, ta))
+                await Db.ExecAsync(conn, """
+                    INSERT platform.OutboxMessage (Id, TenantId, Type, RoutingKey, CorrelationId, PayloadJson, OccurredAt, Attempts, CreatedAt, UpdatedAt)
+                    SELECT TOP (@n) NEWID(), @t, @rk, @rk, NEWID(), N'{"n":1}',
+                           DATEADD(MILLISECOND, ROW_NUMBER() OVER (ORDER BY (SELECT 1)) * 3, @s), 0, SYSUTCDATETIME(), SYSUTCDATETIME()
+                    FROM sys.all_objects a CROSS JOIN sys.all_objects b
+                    """, ("@n", backlog), ("@t", ta), ("@rk", $"{domain}.{entity}.created"), ("@s", start));
+
+            var relayLogin = new Microsoft.Data.SqlClient.SqlConnectionStringBuilder(platform.Sql.RelayConnectionString).UserID;
+            int tableLocks = -1, rowLocks = -1;
+            var relay = NewRelay(publisher);
+            relay.AfterPublishBeforeCommit = async _ =>
+            {
+                if (tableLocks >= 0) return;
+                const string lockSql = """
+                    SELECT COUNT(*) FROM sys.dm_tran_locks l
+                    JOIN sys.dm_exec_sessions s ON s.session_id = l.request_session_id
+                    WHERE s.login_name = @login AND l.resource_database_id = DB_ID() AND {0}
+                    """;
+                tableLocks = (int)(await Db.ScalarAsync(platform.Sql.AdminConnectionString,
+                    string.Format(lockSql, "l.resource_type = 'OBJECT' AND l.request_mode IN ('S','X','U','SIX') AND l.resource_associated_entity_id = OBJECT_ID('platform.OutboxMessage')"),
+                    ("@login", relayLogin!)))!;
+                rowLocks = (int)(await Db.ScalarAsync(platform.Sql.AdminConnectionString,
+                    string.Format(lockSql, "l.resource_type IN ('KEY','RID') AND l.request_mode = 'U'"), ("@login", relayLogin!)))!;
+            };
+
+            Assert.Equal(100, await relay.RelayOnceAsync(Ct));
+
+            Assert.True(rowLocks > 0, "positive control: the relay's transaction should hold row U locks");
+            Assert.Equal(0, tableLocks);
+        }
+        finally
+        {
+            await using var conn = await Db.OpenAsync(platform.Sql.AdminConnectionString, ta);
+            await Db.ExecAsync(conn, "DELETE platform.OutboxMessage WHERE TenantId = @t", ("@t", ta));
+        }
+    }
 }

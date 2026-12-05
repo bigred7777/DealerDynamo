@@ -11,12 +11,18 @@ public interface IEventPublisher
     Task PublishAsync(IntegrationEvent e, CancellationToken ct);
 }
 
+/// <summary>Optional publisher capability: tells whether the broker is reachable and the exchange exists.</summary>
+public interface IBrokerProbe
+{
+    Task<bool> IsHealthyAsync(string exchange, CancellationToken ct);
+}
+
 public sealed class UnroutableMessageException(string exchange, string routingKey)
     : Exception($"Message was returned as unroutable (exchange '{exchange}', routing key '{routingKey}').");
 
 public sealed class PublishNotConfirmedException(string message, Exception? inner = null) : Exception(message, inner);
 
-public sealed class EventPublisher(RabbitMqConnection connection, TimeSpan? confirmTimeout = null) : IEventPublisher, IAsyncDisposable
+public sealed class EventPublisher(RabbitMqConnection connection, TimeSpan? confirmTimeout = null) : IEventPublisher, IBrokerProbe, IAsyncDisposable
 {
     private readonly TimeSpan _timeout = confirmTimeout ?? TimeSpan.FromSeconds(5);
     private readonly SemaphoreSlim _gate = new(1, 1);
@@ -54,6 +60,21 @@ public sealed class EventPublisher(RabbitMqConnection connection, TimeSpan? conf
         catch (OperationCanceledException ex) when (!ct.IsCancellationRequested)
         {
             throw new PublishNotConfirmedException($"No broker confirmation for message {e.MessageId} within {_timeout}.", ex);
+        }
+    }
+
+    public async Task<bool> IsHealthyAsync(string exchange, CancellationToken ct)
+    {
+        try
+        {
+            var conn = await connection.GetAsync(ct);
+            await using var ch = await conn.CreateChannelAsync(cancellationToken: ct);
+            await ch.ExchangeDeclarePassiveAsync(exchange, ct);
+            return true;
+        }
+        catch (Exception) when (!ct.IsCancellationRequested)
+        {
+            return false;
         }
     }
 
