@@ -12,6 +12,7 @@ public class Parent : TenantEntity
     public decimal Amount { get; set; }
     public string Code { get; set; } = "";
     public decimal Rate { get; set; }
+    public decimal? OptionalAmount { get; set; }
 }
 
 public class Child : TenantEntity
@@ -29,6 +30,11 @@ public class Detail : TenantEntity
 public class Note : TenantEntity, ISoftDeletable
 {
     public bool IsDeleted { get; set; }
+    public Guid ParentId { get; set; }
+}
+
+public class Link : TenantEntity
+{
     public Guid ParentId { get; set; }
 }
 
@@ -63,6 +69,7 @@ public sealed class ConventionTestContext(DbContextOptions<ConventionTestContext
                 .HasForeignKey(d => new { d.TenantId, d.ParentId, d.Line })
                 .HasPrincipalKey(c => new { c.TenantId, c.ParentId, c.Line }));
         mb.Entity<Note>().HasOne<Parent>().WithMany().HasForeignKey(n => n.ParentId);
+        mb.Entity<Link>().HasOne<Parent>().WithMany().HasForeignKey(l => l.ParentId).OnDelete(DeleteBehavior.SetNull);
         mb.Entity<GlobalThing>();
         mb.Entity<Piece>().HasOne<Parent>().WithMany().HasForeignKey(p => p.ParentId).OnDelete(DeleteBehavior.Cascade);
         base.OnModelCreating(mb);
@@ -134,6 +141,8 @@ public class ModelConventionTests
         Assert.Equal(40, parent.FindProperty(nameof(Parent.Code))!.GetMaxLength());
         Assert.Equal(19, parent.FindProperty(nameof(Parent.Amount))!.GetPrecision());
         Assert.Equal(4, parent.FindProperty(nameof(Parent.Amount))!.GetScale());
+        Assert.Equal(19, parent.FindProperty(nameof(Parent.OptionalAmount))!.GetPrecision());
+        Assert.Equal(4, parent.FindProperty(nameof(Parent.OptionalAmount))!.GetScale());
         Assert.Equal(9, parent.FindProperty(nameof(Parent.Rate))!.GetPrecision());
         Assert.Equal(6, parent.FindProperty(nameof(Parent.Rate))!.GetScale());
     }
@@ -145,6 +154,14 @@ public class ModelConventionTests
 
         Assert.Equal(DeleteBehavior.Cascade, Entity<Piece>(db).GetForeignKeys().Single().DeleteBehavior);
         Assert.Equal(DeleteBehavior.Restrict, Entity<Note>(db).GetForeignKeys().Single().DeleteBehavior);
+    }
+
+    [Fact]
+    public void Explicit_set_null_is_forced_to_restrict()
+    {
+        using var db = NewContext();
+
+        Assert.Equal(DeleteBehavior.Restrict, Entity<Link>(db).GetForeignKeys().Single().DeleteBehavior);
     }
 
     [Fact]
@@ -172,6 +189,8 @@ public class ModelConventionTests
         Assert.Contains("[RowVersion] rowversion NOT NULL", script);
         Assert.Contains("[CreatedAt] datetime2(3) NOT NULL", script);
         Assert.Contains("[Amount] decimal(19,4) NOT NULL", script);
+        Assert.Contains("[OptionalAmount] decimal(19,4) NULL", script);
+        Assert.Contains("[IsDeleted] bit NOT NULL DEFAULT CAST(0 AS bit)", script);
         Assert.Contains("[Name] nvarchar(100) NOT NULL", script);
         Assert.Contains("CONSTRAINT [PK_GlobalThing] PRIMARY KEY ([Id])", script);
         Assert.Equal(1, script.Split("ON DELETE CASCADE").Length - 1);

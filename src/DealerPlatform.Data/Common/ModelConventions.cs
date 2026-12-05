@@ -36,7 +36,10 @@ public static class ModelConventions
             foreach (var fk in entity.GetDeclaredForeignKeys().ToList())
             {
                 RewriteToComposite(entity, fk);
-                if (((IConventionForeignKey)fk).GetDeleteBehaviorConfigurationSource() is null or ConfigurationSource.Convention)
+                // Restrict unless the configuration explicitly asked for Cascade.
+                var explicitCascade = fk.DeleteBehavior == DeleteBehavior.Cascade
+                    && ((IConventionForeignKey)fk).GetDeleteBehaviorConfigurationSource() is ConfigurationSource.Explicit or ConfigurationSource.DataAnnotation;
+                if (!explicitCascade)
                     fk.DeleteBehavior = DeleteBehavior.Restrict;
             }
         }
@@ -77,12 +80,13 @@ public static class ModelConventions
 
     private static void ApplyPropertyDefaults(IMutableProperty p)
     {
+        var clr = Nullable.GetUnderlyingType(p.ClrType) ?? p.ClrType;
         var configured = p.FindAnnotation(RelationalAnnotationNames.ColumnType) is not null;
 
-        if (p.ClrType == typeof(string) && p.GetMaxLength() is null && !configured && !p.IsPrimaryKey())
+        if (clr == typeof(string) && p.GetMaxLength() is null && !configured && !p.IsPrimaryKey())
             p.SetMaxLength(100);
 
-        if (p.ClrType == typeof(decimal) && p.GetPrecision() is null && p.GetScale() is null && !configured)
+        if (clr == typeof(decimal) && p.GetPrecision() is null && p.GetScale() is null && !configured)
         {
             p.SetPrecision(19);
             p.SetScale(4);
@@ -95,6 +99,10 @@ public static class ModelConventions
                 p.IsConcurrencyToken = true;
                 p.ValueGenerated = ValueGenerated.OnAddOrUpdate;
             }
+
+            if (p.Name == nameof(ISoftDeletable.IsDeleted) && clr == typeof(bool)
+                && typeof(ISoftDeletable).IsAssignableFrom(p.DeclaringType.ClrType))
+                p.SetDefaultValue(false);
 
             if (p.Name is nameof(Entity.CreatedAt) or nameof(Entity.UpdatedAt) && !configured)
                 p.SetColumnType("datetime2(3)");

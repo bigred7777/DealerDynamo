@@ -55,6 +55,8 @@ public class PlatformDbContext : DbContext
                     entry.Entity.UpdatedBy = user;
                     break;
                 case EntityState.Modified:
+                    entry.Property(e => e.CreatedAt).IsModified = false;
+                    entry.Property(e => e.CreatedBy).IsModified = false;
                     entry.Entity.UpdatedAt = now;
                     entry.Entity.UpdatedBy = user;
                     break;
