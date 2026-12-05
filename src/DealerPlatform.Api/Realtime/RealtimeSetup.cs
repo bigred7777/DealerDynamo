@@ -55,10 +55,18 @@ public static class RealtimeSetup
         return app;
     }
 
-    /// <summary>Maps <see cref="NotificationsHub"/>: WebSockets only, full (MFA-done) session required.</summary>
+    /// <summary>
+    /// Maps <see cref="NotificationsHub"/>: WebSockets only, full (MFA-done) session required. <c>CloseOnAuthenticationExpiration</c>:
+    /// SignalR closes the connection when the sign-in cookie it was opened with expires (I4); a sliding renewal of the cookie does
+    /// not extend a live connection, so the client reconnects with its current cookie.
+    /// </summary>
     public static IEndpointRouteBuilder MapPlatformRealtime(this IEndpointRouteBuilder app)
     {
-        app.MapHub<NotificationsHub>(NotificationsPath, o => o.Transports = HttpTransportType.WebSockets).RequireAuthorization();
+        app.MapHub<NotificationsHub>(NotificationsPath, o =>
+        {
+            o.Transports = HttpTransportType.WebSockets;
+            o.CloseOnAuthenticationExpiration = true;
+        }).RequireAuthorization();
         return app;
     }
 

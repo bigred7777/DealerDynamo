@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.WebSockets;
+using DealerPlatform.Api.Hosting;
 using DealerPlatform.Api.Realtime;
 using DealerPlatform.Platform.Tests.Api;
 using DealerPlatform.Testing;
@@ -157,6 +158,67 @@ public sealed class NotificationsHubTests(PlatformFixture platform) : IAsyncLife
         // Once the cookie's own 60 s stamp validation runs, the old cookie cannot reconnect either.
         api.Time.Advance(TimeSpan.FromSeconds(61));
         await RefusedAsync(() => RealtimeClients.HandshakeAsync(factory, cookies), HttpStatusCode.Unauthorized);
+    }
+
+    /// <summary>A host re-validating every second, a signed-in tenant user and a live hub connection (its handshake warmed the caches).</summary>
+    private async Task<(WebApplicationFactory<ApiEntryPoint> Factory, CookieUser User, Listener Listener)> LiveConnectionAsync(ApiFactory api)
+    {
+        var factory = api.WithWebHostBuilder(b => b.UseSetting("Realtime:RevalidationInterval", "00:00:01"));
+        var t = await TenantAsync();
+        var cookies = new CookieContainer();
+        var user = await TestSignIn.CreateAsync(Sql, () => RealtimeClients.NewClient(factory, cookies), t, api.Time);
+        var listener = await RealtimeClients.ConnectAsync(factory, cookies);
+        // Control: nothing changed, so several checks pass.
+        Assert.NotSame(listener.Closed, await Task.WhenAny(listener.Closed, Task.Delay(TimeSpan.FromSeconds(2.5))));
+        return (factory, new CookieUser(user, cookies), listener);
+    }
+
+    [Fact]
+    public async Task Disabling_a_user_closes_live_connection_within_one_interval()
+    {
+        // I4: the check reads the user's status uncached, so the 60 s status cache (warm from the handshake, never invalidated
+        // here) cannot keep a disabled user connected for up to two minutes.
+        await using var api = new ApiFactory(platform);
+        var (_, user, listener) = await LiveConnectionAsync(api);
+        await using var _ = listener;
+
+        await using (var admin = await Db.OpenAsync(Sql.AdminConnectionString, user.TenantId))
+            Assert.Equal(1, await Db.ExecAsync(admin, "UPDATE platform.[User] SET Status = N'Disabled' WHERE Id = @u", ("@u", user.UserId)));
+
+        Assert.Same(listener.Closed, await Task.WhenAny(listener.Closed, Task.Delay(TimeSpan.FromSeconds(5))));
+        Assert.Contains(api.Logs.Entries, e => e.Message.Contains("Hub connection closed (user not active)", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Suspending_a_tenant_closes_live_connection_within_one_interval()
+    {
+        // I4: tenant status uncached too: no cache invalidation here, and the settings cache would stay warm for 30 + 30 s.
+        await using var api = new ApiFactory(platform);
+        var (_, user, listener) = await LiveConnectionAsync(api);
+        await using var _ = listener;
+
+        await using (var admin = await Db.OpenAsync(Sql.AdminConnectionString, user.TenantId))
+            Assert.Equal(1, await Db.ExecAsync(admin, "UPDATE platform.Tenant SET Status = N'Suspended' WHERE Id = @t", ("@t", user.TenantId)));
+
+        Assert.Same(listener.Closed, await Task.WhenAny(listener.Closed, Task.Delay(TimeSpan.FromSeconds(5))));
+        Assert.Contains(api.Logs.Entries, e => e.Message.Contains("Hub connection closed (tenant not active)", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Live_connection_closes_when_its_sign_in_cookie_expires()
+    {
+        // I4: CloseOnAuthenticationExpiration. SignalR compares the ticket's expiry with the real clock, so the user signs in on a
+        // host clock set back by almost the session lifetime: the cookie is valid for the host and expires in real time seconds later.
+        await using var api = new ApiFactory(platform);
+        var t = await TenantAsync();
+        var cookies = new CookieContainer();
+        api.Time.Advance(-(DealerPlatform.Api.Auth.AuthSetup.SessionLifetime - TimeSpan.FromSeconds(8)));
+        await TestSignIn.CreateAsync(Sql, () => RealtimeClients.NewClient(api, cookies), t, api.Time);
+        await using var listener = await RealtimeClients.ConnectAsync(api, cookies);
+
+        Assert.Same(listener.Closed, await Task.WhenAny(listener.Closed, Task.Delay(TimeSpan.FromSeconds(20))));
+        // Closed by SignalR's expiry check, not by the 60 s status re-validation.
+        Assert.DoesNotContain(api.Logs.Entries, e => e.Message.Contains("Hub connection closed", StringComparison.Ordinal));
     }
 
     [Fact]

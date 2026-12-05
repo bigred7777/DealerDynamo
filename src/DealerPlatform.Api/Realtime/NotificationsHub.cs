@@ -16,7 +16,14 @@ namespace DealerPlatform.Api.Realtime;
 /// <para>
 /// On connect the connection joins <c>t:{tenantId}</c> and <c>u:{userId}</c>. A live connection is re-validated every
 /// <see cref="RealtimeOptions.RevalidationInterval"/> (<see cref="ConnectionRevalidator"/>): a changed security stamp (password
-/// reset), a disabled user or a suspended tenant is disconnected at the next check, and the reconnect is refused.
+/// reset), a disabled user or a suspended tenant is disconnected at the next check, and the reconnect is refused. The connection
+/// also closes when the sign-in cookie it was opened with expires (<c>CloseOnAuthenticationExpiration</c>).
+/// </para>
+/// <para>
+/// Client contract: signing out does not reach an open WebSocket (the cookie is only read on the handshake), so the client MUST
+/// call <c>connection.stop()</c> when the user signs out, before or right after <c>POST /api/account/logout</c>; otherwise the
+/// connection lives on until the next re-validation finds nothing wrong with the account and only the cookie expiry ends it.
+/// After a close, reconnect with the current cookie (a refused handshake means: sign in again).
 /// </para>
 /// </summary>
 public sealed partial class NotificationsHub(ConnectionRevalidator revalidator, ILogger<NotificationsHub> logger) : Hub

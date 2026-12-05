@@ -12,8 +12,8 @@ public sealed class RealtimeOptions
     public string[] AllowedOrigins { get; set; } = [];
 
     /// <summary>
-    /// How often a live connection re-checks that its user and tenant are still active (through the 60 s status caches); a connection
-    /// whose user was disabled or whose tenant was suspended is closed at the next check.
+    /// How often a live connection re-checks its security stamp and that its user and tenant are still active (read uncached from SQL);
+    /// a connection whose user was disabled or whose tenant was suspended is closed at the next check.
     /// </summary>
     public TimeSpan RevalidationInterval { get; set; } = TimeSpan.FromSeconds(60);
 }
