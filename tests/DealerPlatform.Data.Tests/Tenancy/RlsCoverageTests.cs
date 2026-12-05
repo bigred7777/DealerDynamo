@@ -1,5 +1,7 @@
 using DealerPlatform.Data.Common;
 using DealerPlatform.Data.Platform;
+using DealerPlatform.Data.Integration;
+using DealerPlatform.Data.Web;
 using DealerPlatform.Data.Tests.Infrastructure;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
@@ -140,7 +142,7 @@ public class RlsCoverageTests(SqlServerFixture sql)
             if (excluded.Contains(key))
             {
                 // Routing tables: deliberately outside RLS, reachable only through procedures (checked in GrantTests).
-                if (clr != typeof(IdentityRoute))
+                if (clr != typeof(IdentityRoute) && clr != typeof(HostnameRoute) && clr != typeof(InboundRoute))
                     problems.Add($"{name}: in RlsExclusion but not a known routing table");
                 if (filters.ContainsKey(key))
                     problems.Add($"{name}: excluded but has a filter predicate");
