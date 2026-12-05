@@ -1,0 +1,324 @@
+using System.Collections.Concurrent;
+using System.Security.Cryptography;
+using DealerPlatform.Data;
+using DealerPlatform.Data.Platform;
+using Microsoft.Data.SqlClient;
+using Microsoft.EntityFrameworkCore;
+
+namespace DealerPlatform.Security.Encryption;
+
+/// <summary>Runs with an unwrapped data key. The span is valid only for the duration of the call: copy nothing out of it.</summary>
+public delegate T KeyOperation<out T>(string keyId, ReadOnlySpan<byte> dek);
+
+/// <summary>
+/// Creates, finds, unwraps and rotates per-tenant data keys (platform.TenantDataKey). Register as a singleton: it holds the cache.
+/// <para>
+/// Keys are created on first use. Two concurrent first uses for one tenant both try to insert; the filtered unique index
+/// (one active key per tenant) lets exactly one win, and the loser reads the winner back.
+/// </para>
+/// <para>
+/// Caching: unwrapped keys are cached in this process, per (tenant, key id), for <see cref="CacheLifetime"/>; the tenant's active
+/// key id is cached for the same window and dropped on a local <see cref="RotateAsync"/>. A rotation made by another process is
+/// therefore picked up within ten minutes, and until then this process keeps encrypting under the just-retired key, which stays
+/// valid for decryption. Expired or replaced entries are zeroed. A key is only ever handed out through <see cref="KeyOperation{T}"/>,
+/// under a read lock that eviction takes exclusively, so key bytes are never zeroed while in use.
+/// </para>
+/// <para>Each operation uses its own short-lived, tenant-scoped context (own connection), independent of any caller transaction.</para>
+/// </summary>
+public sealed class DataKeyStore : IDisposable
+{
+    public static readonly TimeSpan CacheLifetime = TimeSpan.FromMinutes(10);
+    private const int DataKeySize = 32;
+    private const int MaxAttempts = 4;
+
+    private readonly Func<Guid, PlatformDbContext> _contexts;
+    private readonly IKeyEncryptionKeyProvider _kek;
+    private readonly TimeProvider _clock;
+    private readonly ConcurrentDictionary<(Guid Tenant, string KeyId), CachedKey> _keys = new();
+    private readonly ConcurrentDictionary<Guid, ActivePointer> _active = new();
+
+    /// <param name="contexts">Creates a context scoped to the given tenant (RLS applies); the store disposes each one.</param>
+    public DataKeyStore(Func<Guid, PlatformDbContext> contexts, IKeyEncryptionKeyProvider kek, TimeProvider? clock = null)
+    {
+        _contexts = contexts ?? throw new ArgumentNullException(nameof(contexts));
+        _kek = kek ?? throw new ArgumentNullException(nameof(kek));
+        _clock = clock ?? TimeProvider.System;
+    }
+
+    /// <summary>Runs <paramref name="operation"/> with the tenant's active key, creating the first key on first use.</summary>
+    public async Task<T> UseActiveKeyAsync<T>(Guid tenantId, KeyOperation<T> operation, CancellationToken ct)
+    {
+        EnsureTenant(tenantId);
+        for (var attempt = 0; attempt < MaxAttempts; attempt++)
+        {
+            var key = TryGetCachedActive(tenantId) ?? await LoadOrCreateActiveAsync(tenantId, ct);
+            if (key.TryUse(operation, out var result))
+                return result;
+            // Evicted between lookup and use; reload.
+            _active.TryRemove(tenantId, out _);
+        }
+
+        throw new InvalidOperationException("Could not obtain the tenant's active data key.");
+    }
+
+    /// <summary>Runs <paramref name="operation"/> with a specific (possibly retired) key. A key id this tenant does not own throws <see cref="CryptographicException"/>.</summary>
+    public async Task<T> UseKeyAsync<T>(Guid tenantId, string keyId, KeyOperation<T> operation, CancellationToken ct)
+    {
+        EnsureTenant(tenantId);
+        ArgumentNullException.ThrowIfNull(keyId);
+        for (var attempt = 0; attempt < MaxAttempts; attempt++)
+        {
+            var key = TryGetCached(tenantId, keyId) ?? await LoadAsync(tenantId, keyId, ct);
+            if (key.TryUse(operation, out var result))
+                return result;
+            _keys.TryRemove((tenantId, keyId), out _);
+        }
+
+        throw new InvalidOperationException("Could not obtain the data key.");
+    }
+
+    /// <summary>
+    /// Retires the active key and activates a new one in one transaction; old ciphertext still decrypts by key id. Returns the
+    /// new active key id. If another caller rotated first, that caller's key is returned and nothing further is rotated.
+    /// </summary>
+    public async Task<string> RotateAsync(Guid tenantId, CancellationToken ct)
+    {
+        EnsureTenant(tenantId);
+        for (var attempt = 0; attempt < MaxAttempts; attempt++)
+        {
+            var dek = RandomNumberGenerator.GetBytes(DataKeySize);
+            var keep = false;
+            try
+            {
+                await using var db = _contexts(tenantId);
+                await using var tx = await db.Database.BeginTransactionAsync(ct);
+                var current = await db.Set<TenantDataKey>().AsNoTracking()
+                    .Where(k => k.TenantId == tenantId && k.RetiredAt == null)
+                    .Select(k => k.KeyId).FirstOrDefaultAsync(ct);
+                if (current is not null)
+                {
+                    try
+                    {
+                        await db.Database.ExecuteSqlInterpolatedAsync($"EXEC platform.usp_RetireDataKey @KeyId = {current}", ct);
+                    }
+                    catch (SqlException e) when (e.Number == 50051)
+                    {
+                        // Retired concurrently by another rotation: theirs counts.
+                        _active.TryRemove(tenantId, out _);
+                        return (await LoadOrCreateActiveAsync(tenantId, ct)).KeyId;
+                    }
+                }
+
+                var row = NewRow(tenantId, dek);
+                db.Add(row);
+                try
+                {
+                    await db.SaveChangesAsync(ct);
+                }
+                catch (DbUpdateException e) when (IsUniqueViolation(e))
+                {
+                    continue; // another caller activated a key meanwhile: roll back and re-read
+                }
+
+                await tx.CommitAsync(ct);
+                keep = true;
+                _active.TryRemove(tenantId, out _);
+                return Put(tenantId, row.KeyId, dek).KeyId; // Put takes ownership of dek
+            }
+            finally
+            {
+                if (!keep)
+                    CryptographicOperations.ZeroMemory(dek);
+            }
+        }
+
+        throw new InvalidOperationException("Could not rotate the tenant's data key.");
+    }
+
+    public void Dispose()
+    {
+        foreach (var key in _keys.Values)
+            key.Dispose();
+        _keys.Clear();
+        _active.Clear();
+    }
+
+    private static void EnsureTenant(Guid tenantId)
+    {
+        if (tenantId == Guid.Empty)
+            throw new ArgumentException("A tenant id is required.", nameof(tenantId));
+    }
+
+    private CachedKey? TryGetCachedActive(Guid tenantId)
+    {
+        if (!_active.TryGetValue(tenantId, out var pointer))
+            return null;
+        if (pointer.Expires <= _clock.GetUtcNow())
+        {
+            _active.TryRemove(tenantId, out _);
+            return null;
+        }
+
+        return TryGetCached(tenantId, pointer.KeyId);
+    }
+
+    private CachedKey? TryGetCached(Guid tenantId, string keyId)
+    {
+        if (!_keys.TryGetValue((tenantId, keyId), out var key))
+            return null;
+        if (key.Expires <= _clock.GetUtcNow())
+        {
+            if (_keys.TryRemove(new KeyValuePair<(Guid, string), CachedKey>((tenantId, keyId), key)))
+                key.Dispose();
+            return null;
+        }
+
+        return key;
+    }
+
+    /// <summary>Caches <paramref name="dek"/> (taking ownership). If another thread cached the same key first, ours is zeroed and theirs returned.</summary>
+    private CachedKey Put(Guid tenantId, string keyId, byte[] dek)
+    {
+        Sweep();
+        var entry = new CachedKey(keyId, dek, _clock.GetUtcNow() + CacheLifetime);
+        var stored = _keys.GetOrAdd((tenantId, keyId), entry);
+        if (!ReferenceEquals(stored, entry))
+            entry.Dispose();
+        return stored;
+    }
+
+    private void Sweep()
+    {
+        var now = _clock.GetUtcNow();
+        foreach (var (id, key) in _keys)
+            if (key.Expires <= now && _keys.TryRemove(new KeyValuePair<(Guid, string), CachedKey>(id, key)))
+                key.Dispose();
+    }
+
+    private async Task<CachedKey> LoadAsync(Guid tenantId, string keyId, CancellationToken ct)
+    {
+        await using var db = _contexts(tenantId);
+        var row = await db.Set<TenantDataKey>().AsNoTracking()
+            .Where(k => k.TenantId == tenantId && k.KeyId == keyId)
+            .Select(k => new { k.WrappedKey, k.KekId })
+            .FirstOrDefaultAsync(ct);
+        // Unknown to this tenant (another tenant's key id, or a made-up one): indistinguishable from a bad ciphertext.
+        if (row is null)
+            throw new CryptographicException("The value could not be decrypted.");
+        return Put(tenantId, keyId, _kek.Unwrap(row.KekId, row.WrappedKey));
+    }
+
+    private async Task<CachedKey> LoadOrCreateActiveAsync(Guid tenantId, CancellationToken ct)
+    {
+        for (var attempt = 0; attempt < MaxAttempts; attempt++)
+        {
+            string? activeId;
+            await using (var db = _contexts(tenantId))
+            {
+                activeId = await db.Set<TenantDataKey>().AsNoTracking()
+                    .Where(k => k.TenantId == tenantId && k.RetiredAt == null)
+                    .Select(k => k.KeyId).FirstOrDefaultAsync(ct);
+            }
+
+            var key = activeId is null ? await TryCreateAsync(tenantId, ct) : TryGetCached(tenantId, activeId) ?? await LoadAsync(tenantId, activeId, ct);
+            if (key is not null)
+            {
+                _active[tenantId] = new ActivePointer(key.KeyId, key.Expires);
+                return key;
+            }
+            // Lost the creation race (or the active key changed under us): read back.
+        }
+
+        throw new InvalidOperationException("Could not obtain or create the tenant's active data key.");
+    }
+
+    /// <summary>Inserts a new active key; null when the unique index says one already exists (a concurrent first use won).</summary>
+    private async Task<CachedKey?> TryCreateAsync(Guid tenantId, CancellationToken ct)
+    {
+        var dek = RandomNumberGenerator.GetBytes(DataKeySize);
+        var keep = false;
+        try
+        {
+            var row = NewRow(tenantId, dek);
+            await using var db = _contexts(tenantId);
+            db.Add(row);
+            try
+            {
+                await db.SaveChangesAsync(ct);
+            }
+            catch (DbUpdateException e) when (IsUniqueViolation(e))
+            {
+                return null;
+            }
+
+            keep = true;
+            return Put(tenantId, row.KeyId, dek);
+        }
+        finally
+        {
+            if (!keep)
+                CryptographicOperations.ZeroMemory(dek);
+        }
+    }
+
+    private TenantDataKey NewRow(Guid tenantId, byte[] dek)
+    {
+        var now = _clock.GetUtcNow().UtcDateTime;
+        return new TenantDataKey
+        {
+            TenantId = tenantId,
+            KeyId = $"dek-{now:yyyyMMddHHmmss}-{Convert.ToHexString(RandomNumberGenerator.GetBytes(4)).ToLowerInvariant()}",
+            WrappedKey = _kek.Wrap(dek),
+            KekId = _kek.KekId,
+            ActivatedAt = now,
+        };
+    }
+
+    private static bool IsUniqueViolation(DbUpdateException e) => e.InnerException is SqlException { Number: 2601 or 2627 };
+
+    private sealed record ActivePointer(string KeyId, DateTimeOffset Expires);
+
+    private sealed class CachedKey(string keyId, byte[] dek, DateTimeOffset expires)
+    {
+        private readonly ReaderWriterLockSlim _gate = new();
+        private bool _disposed;
+
+        public string KeyId { get; } = keyId;
+        public DateTimeOffset Expires { get; } = expires;
+
+        public bool TryUse<T>(KeyOperation<T> operation, out T result)
+        {
+            _gate.EnterReadLock();
+            try
+            {
+                if (_disposed)
+                {
+                    result = default!;
+                    return false;
+                }
+
+                result = operation(KeyId, dek);
+                return true;
+            }
+            finally
+            {
+                _gate.ExitReadLock();
+            }
+        }
+
+        public void Dispose()
+        {
+            _gate.EnterWriteLock();
+            try
+            {
+                if (_disposed) return;
+                _disposed = true;
+                CryptographicOperations.ZeroMemory(dek);
+            }
+            finally
+            {
+                _gate.ExitWriteLock();
+            }
+        }
+    }
+}

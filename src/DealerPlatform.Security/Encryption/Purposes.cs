@@ -1,0 +1,32 @@
+namespace DealerPlatform.Security.Encryption;
+
+/// <summary>
+/// The fixed purpose strings. A purpose is part of each ciphertext's associated data, so a value copied to another column
+/// fails to decrypt. The last segment is the short field name written to the read audit ("Read:Ssn").
+/// </summary>
+public static class Purposes
+{
+    public const string CustomerSsn = "crm.CustomerSensitive.Ssn";
+    public const string CustomerDateOfBirth = "crm.CustomerSensitive.DateOfBirth";
+    public const string CustomerDriverLicenseNumber = "crm.CustomerSensitive.DriverLicenseNumber";
+    public const string CreditApplicationIncome = "fi.CreditApplication.Income";
+    public const string CreditApplicationEmployer = "fi.CreditApplication.Employer";
+    public const string CreditApplicationResidence = "fi.CreditApplication.Residence";
+    public const string CreditReport = "fi.CreditReport.Report";
+
+    public static IReadOnlySet<string> All { get; } = new HashSet<string>(StringComparer.Ordinal)
+    {
+        CustomerSsn, CustomerDateOfBirth, CustomerDriverLicenseNumber,
+        CreditApplicationIncome, CreditApplicationEmployer, CreditApplicationResidence, CreditReport,
+    };
+
+    internal static void EnsureKnown(string purpose)
+    {
+        ArgumentNullException.ThrowIfNull(purpose);
+        if (!All.Contains(purpose))
+            throw new ArgumentException("Unknown encryption purpose.", nameof(purpose));
+    }
+
+    /// <summary>"crm.CustomerSensitive.Ssn" gives "Ssn".</summary>
+    public static string FieldName(string purpose) => purpose[(purpose.LastIndexOf('.') + 1)..];
+}
