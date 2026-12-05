@@ -20,7 +20,7 @@ public class SiteConfiguration : IEntityTypeConfiguration<Site>
 {
     public void Configure(EntityTypeBuilder<Site> b)
     {
-        b.ToTable("Site", "web");
+        b.ToTable("Site", "web", t => t.HasTrigger("trg_Site_Route")); // retires/restores hostname routes when IsDeleted flips
         b.Property(x => x.Status).AsStringEnum();
         b.Property(x => x.DefaultLocale).HasMaxLength(16);
         b.HasOne<Rooftop>().WithMany().HasForeignKey(x => x.RooftopId);

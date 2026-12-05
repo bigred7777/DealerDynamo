@@ -1372,12 +1372,12 @@ namespace DealerPlatform.Data.Migrations
                 filter: "[IsDeleted] = 0");
 
             migrationBuilder.CreateIndex(
-                name: "IX_SiteDomain_Hostname",
+                name: "UX_SiteDomain_Hostname_Verified",
                 schema: "web",
                 table: "SiteDomain",
                 column: "Hostname",
                 unique: true,
-                filter: "[IsDeleted] = 0");
+                filter: "[IsDeleted] = 0 AND [VerifiedAt] IS NOT NULL");
 
             migrationBuilder.CreateIndex(
                 name: "UX_SiteDomain_Primary",
@@ -1386,6 +1386,14 @@ namespace DealerPlatform.Data.Migrations
                 columns: new[] { "TenantId", "SiteId" },
                 unique: true,
                 filter: "[IsPrimary] = 1 AND [IsDeleted] = 0");
+
+            migrationBuilder.CreateIndex(
+                name: "UX_SiteDomain_Tenant_Hostname",
+                schema: "web",
+                table: "SiteDomain",
+                columns: new[] { "TenantId", "Hostname" },
+                unique: true,
+                filter: "[IsDeleted] = 0");
 
             migrationBuilder.CreateIndex(
                 name: "IX_SiteRooftop_TenantId_RooftopId",
@@ -1444,7 +1452,7 @@ namespace DealerPlatform.Data.Migrations
             migrationBuilder.Sql("ALTER TABLE web.Page ADD CONSTRAINT FK_Page_PublishedVersion_SamePage FOREIGN KEY (TenantId, Id, PublishedVersionId) REFERENCES web.PageVersion (TenantId, PageId, Id);");
 
             // Routing triggers and resolve procedures (the route tables are in security.RlsExclusion, ProcOnly).
-            foreach (var script in new[] { "800_hostname_route_trigger", "801_usp_resolve_site_by_hostname", "810_inbound_route_trigger", "811_usp_resolve_inbound" })
+            foreach (var script in new[] { "800_hostname_route_trigger", "801_usp_resolve_site_by_hostname", "802_site_route_trigger", "810_inbound_route_trigger", "811_usp_resolve_inbound" })
                 foreach (var batch in SqlScripts.GetBatches(script))
                     migrationBuilder.Sql(batch);
 
@@ -1466,6 +1474,7 @@ namespace DealerPlatform.Data.Migrations
                 migrationBuilder.Sql($"EXEC security.usp_RemoveTableFromPolicies N'{m.Schema}', N'{m.Table}';");
             migrationBuilder.Sql("DROP PROCEDURE IF EXISTS web.usp_ResolveSiteByHostname;");
             migrationBuilder.Sql("DROP PROCEDURE IF EXISTS integration.usp_ResolveInbound;");
+            migrationBuilder.Sql("DROP TRIGGER IF EXISTS web.trg_Site_Route;");
             migrationBuilder.Sql("DROP TRIGGER IF EXISTS web.trg_SiteDomain_Route;");
             migrationBuilder.Sql("DROP TRIGGER IF EXISTS integration.trg_InboundAddress_Route;");
 

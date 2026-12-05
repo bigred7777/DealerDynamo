@@ -34,7 +34,9 @@ public class SiteDomainConfiguration : IEntityTypeConfiguration<SiteDomain>
         b.Property(x => x.VerifiedAt).HasColumnType("datetime2(3)");
         b.Property(x => x.TlsStatus).AsStringEnum();
         b.HasOne<Site>().WithMany().HasForeignKey(x => x.SiteId);
-        b.HasIndex(x => x.Hostname).IsUnique().HasFilter("[IsDeleted] = 0");
+        // One verified owner per hostname worldwide; unverified claims never block anyone (they are not routed), but a tenant cannot claim twice.
+        b.HasIndex(x => x.Hostname).IsUnique().HasFilter("[IsDeleted] = 0 AND [VerifiedAt] IS NOT NULL").HasDatabaseName("UX_SiteDomain_Hostname_Verified");
+        b.HasIndex(x => new { x.TenantId, x.Hostname }).IsUnique().HasFilter("[IsDeleted] = 0").HasDatabaseName("UX_SiteDomain_Tenant_Hostname");
         b.HasIndex(x => new { x.TenantId, x.SiteId }).IsUnique().HasFilter("[IsPrimary] = 1 AND [IsDeleted] = 0").HasDatabaseName("UX_SiteDomain_Primary");
     }
 }

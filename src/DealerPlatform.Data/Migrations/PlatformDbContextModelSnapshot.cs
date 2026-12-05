@@ -11284,7 +11284,12 @@ namespace DealerPlatform.Data.Migrations
 
                     b.HasIndex("TenantId", "RooftopId");
 
-                    b.ToTable("Site", "web");
+                    b.ToTable("Site", "web", t =>
+                        {
+                            t.HasTrigger("trg_Site_Route");
+                        });
+
+                    b.HasAnnotation("SqlServer:UseSqlOutputClause", false);
                 });
 
             modelBuilder.Entity("DealerPlatform.Data.Web.SiteBranding", b =>
@@ -11422,6 +11427,12 @@ namespace DealerPlatform.Data.Migrations
 
                     b.HasIndex("Hostname")
                         .IsUnique()
+                        .HasDatabaseName("UX_SiteDomain_Hostname_Verified")
+                        .HasFilter("[IsDeleted] = 0 AND [VerifiedAt] IS NOT NULL");
+
+                    b.HasIndex("TenantId", "Hostname")
+                        .IsUnique()
+                        .HasDatabaseName("UX_SiteDomain_Tenant_Hostname")
                         .HasFilter("[IsDeleted] = 0");
 
                     b.HasIndex("TenantId", "SiteId")

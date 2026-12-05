@@ -67,16 +67,100 @@ public class WebIntegrationConversionSchemaTests(SqlServerFixture sql)
     // ---- web: hostnames ----
 
     [Fact]
-    public async Task Active_hostname_unique_across_tenants()
+    public async Task Unverified_claims_do_not_block_other_tenants()
     {
         var (t1, _, s1) = await SiteAsync("A");
         var (t2, _, s2) = await SiteAsync("B");
         var host = $"{Unique()}.example.test";
         await AddDomainAsync(t1, s1, host, verified: false);
+        await AddDomainAsync(t2, s2, host, verified: false); // no 2601, and no leak that the name is claimed
+        await AddDomainAsync(t2, s2, $"{Unique()}.example.test", verified: true);
+        Assert.Empty(await ResolveHostAsync(host));
+    }
+
+    [Fact]
+    public async Task Second_verified_owner_rejected()
+    {
+        var (t1, _, s1) = await SiteAsync("A");
+        var (t2, _, s2) = await SiteAsync("B");
+        var host = $"{Unique()}.example.test";
+        await AddDomainAsync(t1, s1, host, verified: true);
+        var claim = await AddDomainAsync(t2, s2, host, verified: false);
+
         await using var db = As(t2);
-        db.Add(new SiteDomain { TenantId = t2, SiteId = s2, Hostname = host });
+        var d = await db.Set<SiteDomain>().SingleAsync(x => x.Id == claim.Id);
+        d.VerifiedAt = DateTime.UtcNow;
         var ex = await Assert.ThrowsAsync<DbUpdateException>(() => db.SaveChangesAsync());
         Assert.Equal(2601, Sql(ex).Number);
+        Assert.Equal(t1, Assert.Single(await ResolveHostAsync(host)).TenantId);
+
+        await using var db2 = As(t2);
+        db2.Add(new SiteDomain { TenantId = t2, SiteId = s2, Hostname = host, VerifiedAt = DateTime.UtcNow });
+        var direct = await Assert.ThrowsAsync<DbUpdateException>(() => db2.SaveChangesAsync());
+        Assert.Equal(2601, Sql(direct).Number);
+    }
+
+    [Fact]
+    public async Task Same_tenant_duplicate_claim_rejected()
+    {
+        var (t, _, s) = await SiteAsync();
+        var host = $"{Unique()}.example.test";
+        await AddDomainAsync(t, s, host, verified: false);
+        await using var db = As(t);
+        db.Add(new SiteDomain { TenantId = t, SiteId = s, Hostname = host });
+        var ex = await Assert.ThrowsAsync<DbUpdateException>(() => db.SaveChangesAsync());
+        Assert.Equal(2601, Sql(ex).Number);
+    }
+
+    [Fact]
+    public async Task Soft_deleting_a_site_stops_routing_and_undeleting_restores_it()
+    {
+        var (t, _, s) = await SiteAsync();
+        var host = $"{Unique()}.example.test";
+        var unverified = $"{Unique()}.example.test";
+        await AddDomainAsync(t, s, host, verified: true);
+        await AddDomainAsync(t, s, unverified, verified: false);
+        Assert.Single(await ResolveHostAsync(host));
+
+        await using var db = As(t);
+        var site = await db.Set<Site>().SingleAsync(x => x.Id == s);
+        site.IsDeleted = true;
+        await db.SaveChangesAsync();
+        Assert.Empty(await ResolveHostAsync(host));
+
+        // A domain added/verified on the deleted site is not routed.
+        var late = $"{Unique()}.example.test";
+        await AddDomainAsync(t, s, late, verified: true);
+        Assert.Empty(await ResolveHostAsync(late));
+
+        site.IsDeleted = false;
+        await db.SaveChangesAsync();
+        Assert.Single(await ResolveHostAsync(host));
+        Assert.Single(await ResolveHostAsync(late));
+        Assert.Empty(await ResolveHostAsync(unverified)); // unverified stays unrouted
+    }
+
+    [Fact]
+    public async Task Site_route_trigger_handles_multi_row_updates()
+    {
+        var (t, _, s1) = await SiteAsync();
+        await using var conn = await Db.OpenAsync(sql.AppConnectionString, t);
+        var theme = (Guid)(await Db.ScalarAsync(conn, "SELECT TOP 1 ThemeId FROM web.Site WHERE Id = @s", ("@s", s1)))!;
+        var s2 = Guid.NewGuid();
+        await Db.ExecAsync(conn, "INSERT web.Site (Id, TenantId, RooftopId, Name, Status, ThemeId, DefaultLocale, CreatedAt, UpdatedAt) SELECT @s2, TenantId, RooftopId, N'Two', Status, ThemeId, DefaultLocale, SYSUTCDATETIME(), SYSUTCDATETIME() FROM web.Site WHERE Id = @s1",
+            ("@s1", s1), ("@s2", s2));
+        var h1 = $"{Unique()}.example.test";
+        var h2 = $"{Unique()}.example.test";
+        await AddDomainAsync(t, s1, h1, verified: true);
+        await AddDomainAsync(t, s2, h2, verified: true);
+
+        await Db.ExecAsync(conn, "UPDATE web.Site SET IsDeleted = 1");
+        Assert.Empty(await ResolveHostAsync(h1));
+        Assert.Empty(await ResolveHostAsync(h2));
+        await Db.ExecAsync(conn, "UPDATE web.Site SET IsDeleted = 0");
+        Assert.Single(await ResolveHostAsync(h1));
+        Assert.Single(await ResolveHostAsync(h2));
+        Assert.NotEqual(Guid.Empty, theme);
     }
 
     [Fact]
