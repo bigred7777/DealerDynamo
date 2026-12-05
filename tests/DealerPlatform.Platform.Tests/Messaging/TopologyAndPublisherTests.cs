@@ -30,8 +30,9 @@ public class TopologyAndPublisherTests(PlatformFixture platform)
         await Topology.DeclareAsync(ch, Ct);
         await Topology.DeclareAsync(ch, Ct);
 
-        foreach (var exchange in Topology.DomainExchanges.Append(Topology.RetryExchange).Append(Topology.ParkingExchange))
+        foreach (var exchange in Topology.DomainExchanges.Append(Topology.RetryExchange).Append(Topology.ParkingExchange).Append(Topology.UnroutedExchange))
             await ch.ExchangeDeclarePassiveAsync(exchange, Ct);
+        await ch.QueueDeclarePassiveAsync(Topology.UnroutedQueue, Ct);
         Assert.Equal(9, Topology.DomainExchanges.Count);
 
         var queue = "q-" + Guid.NewGuid().ToString("N");
@@ -136,15 +137,67 @@ public class TopologyAndPublisherTests(PlatformFixture platform)
     }
 
     [Fact]
-    public async Task Unroutable_routing_key_throws_UnroutableMessageException()
+    public async Task Event_nobody_listens_to_is_accepted_through_the_alternate_exchange()
     {
+        // Ruling R19: on a topic exchange "nobody subscribed yet" is normal. The domain exchange's alternate exchange routes the
+        // event to dp.unrouted, so the mandatory publish is confirmed and NOT returned (no UnroutableMessageException).
         await using var connection = NewConnection();
         await using var publisher = new EventPublisher(connection);
         await using var ch = await (await connection.GetAsync(Ct)).CreateChannelAsync(cancellationToken: Ct);
         await Topology.DeclareAsync(ch, Ct);
+        var e = NewEvent($"crm.nobody{Guid.NewGuid():N}.listens");
 
-        await Assert.ThrowsAsync<UnroutableMessageException>(
-            () => publisher.PublishAsync(NewEvent("crm.nobody.listens"), Ct));
+        await publisher.PublishAsync(e, Ct);
+
+        var got = await FindInUnroutedAsync(ch, e.MessageId.ToString());
+        Assert.Equal(e.RoutingKey, got.RoutingKey);
+        Assert.Equal("crm", got.Exchange);
+    }
+
+    /// <summary>Takes messages off the shared dp.unrouted sink until the one with <paramref name="messageId"/> appears.</summary>
+    internal static async Task<BasicGetResult> FindInUnroutedAsync(IChannel ch, string messageId)
+    {
+        var deadline = Stopwatch.StartNew();
+        while (deadline.Elapsed < TimeSpan.FromSeconds(15))
+        {
+            var r = await ch.BasicGetAsync(Topology.UnroutedQueue, autoAck: true, Ct);
+            if (r is null) { await Task.Delay(100); continue; }
+            if (r.BasicProperties.MessageId == messageId) return r;
+        }
+        throw new TimeoutException($"message {messageId} never reached {Topology.UnroutedQueue}");
+    }
+
+    [Fact]
+    public async Task Main_queue_dead_letters_to_its_parking_queue_past_the_delivery_limit()
+    {
+        // M5: a message the broker gives up on (quorum delivery limit) is parked, not dropped. RabbitMQ 4 counts a delivery when a
+        // consumer fails with the message unacked (channel or connection closed: a crashing consumer), not on nack-requeue, which the
+        // consumer host never uses; so each round takes the message and closes its channel without settling it.
+        await using var connection = NewConnection();
+        var conn = await connection.GetAsync(Ct);
+        await using var ch = await conn.CreateChannelAsync(cancellationToken: Ct);
+        await Topology.DeclareAsync(ch, Ct);
+        var queue = "q-" + Guid.NewGuid().ToString("N");
+        await Topology.DeclareConsumerQueueAsync(ch, queue, ["crm:crm.lead.*"], [], Ct);
+        var id = Guid.NewGuid().ToString();
+        await ch.BasicPublishAsync("", queue, mandatory: true, new BasicProperties { MessageId = id, DeliveryMode = DeliveryModes.Persistent },
+            Encoding.UTF8.GetBytes("doomed"), Ct);
+
+        var deliveries = 0;
+        var deadline = Stopwatch.StartNew();
+        while (deadline.Elapsed < TimeSpan.FromSeconds(30) && (await ch.QueueDeclarePassiveAsync($"{queue}.parking", Ct)).MessageCount == 0)
+        {
+            await using var consumer = await conn.CreateChannelAsync(cancellationToken: Ct);
+            if (await consumer.BasicGetAsync(queue, autoAck: false, Ct) is not null) deliveries++;
+            else await Task.Delay(50);
+            await consumer.CloseAsync(Ct); // unacked: returned to the queue as a failed delivery
+        }
+
+        var parked = await PollAsync(() => ch.BasicGetAsync($"{queue}.parking", autoAck: true, Ct));
+        Assert.Equal(id, parked.BasicProperties.MessageId);
+        Assert.Equal("doomed", Encoding.UTF8.GetString(parked.Body.ToArray()));
+        Assert.Equal(Topology.DeliveryLimit + 1, deliveries);
+        Assert.Null(await ch.BasicGetAsync(queue, autoAck: true, Ct));
     }
 
     [Fact]

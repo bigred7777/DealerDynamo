@@ -9,7 +9,9 @@ namespace DealerPlatform.Messaging.Outbox;
 /// Publishes undispatched <c>platform.OutboxMessage</c> rows (all tenants; the dp_relay login sees every tenant's rows).
 /// Delivery is at-least-once: a crash after publishing and before the commit re-publishes the same <c>MessageId</c>
 /// (the outbox row Id), which consumers absorb through inbox idempotency.
-/// Failure classification: <see cref="UnroutableMessageException"/>, <see cref="ArgumentException"/> (bad routing key) and
+/// An event no queue is bound for is NOT a failure: the domain exchange's alternate exchange routes it to dp.unrouted and the broker
+/// confirms it, so it is marked dispatched (ruling R19).
+/// Failure classification: <see cref="UnroutableMessageException"/> (only when dp.unrouted is missing), <see cref="ArgumentException"/> (bad routing key) and
 /// <see cref="JsonException"/> are message-specific, so the row's Attempts is incremented and the batch continues.
 /// Anything else (not confirmed, connection errors) is probed: if the broker answers (<see cref="IBrokerProbe"/>) the failure is
 /// treated as message-specific; otherwise it is broker-level: Attempts is NOT incremented (an outage must never

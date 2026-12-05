@@ -96,6 +96,23 @@ public class ConsumerTests(PlatformFixture platform)
         }
     }
 
+    /// <summary>Waits until <paramref name="queue"/> exists and has a consumer (the consumer host declares and binds it first).</summary>
+    private static async Task WaitForConsumerAsync(RabbitMqConnection connection, string queue)
+    {
+        var sw = Stopwatch.StartNew();
+        while (true)
+        {
+            try
+            {
+                await using var ch = await (await connection.GetAsync(Ct)).CreateChannelAsync(cancellationToken: Ct);
+                if ((await ch.QueueDeclarePassiveAsync(queue, Ct)).ConsumerCount > 0) return;
+            }
+            catch (Exception ex) when (ex is RabbitMQ.Client.Exceptions.OperationInterruptedException or RabbitMQ.Client.Exceptions.AlreadyClosedException) { }
+            Assert.True(sw.Elapsed < Wait, $"{queue} never got a consumer back");
+            await Task.Delay(50);
+        }
+    }
+
     private static IntegrationEvent Event(Guid tenant, string entity, Guid? messageId = null) =>
         new(messageId ?? Guid.NewGuid(), "test", $"crm.{entity}.created", tenant, null, Guid.NewGuid(), DateTime.UtcNow,
             JsonDocument.Parse("{}").RootElement.Clone());
@@ -359,17 +376,12 @@ public class ConsumerTests(PlatformFixture platform)
         await using (var ch = await (await r.Connection.GetAsync(Ct)).CreateChannelAsync(cancellationToken: Ct))
             await ch.QueueDeleteAsync("dp." + handler.Name, cancellationToken: Ct);
 
+        // Wait for the restarted consumer (it binds before it consumes): until then an event for this key would be accepted into
+        // dp.unrouted (ruling R19) rather than refused, so a successful publish no longer proves the queue is back.
+        await WaitForConsumerAsync(r.Connection, "dp." + handler.Name);
         var e = Event(t, entity);
-        var published = false;
-        Assert.True(await PollAsync(async () =>
-        {
-            if (!published)
-            {
-                try { await r.Publisher.PublishAsync(e, Ct); published = true; }
-                catch (Exception ex) when (ex is UnroutableMessageException or RabbitMQ.Client.Exceptions.AlreadyClosedException) { return false; } // queue not redeclared yet / connection recovering
-            }
-            return await InboxCountAsync(t, e.MessageId, handler.Name) == 1;
-        }));
+        await r.Publisher.PublishAsync(e, Ct);
+        Assert.True(await PollAsync(async () => await InboxCountAsync(t, e.MessageId, handler.Name) == 1));
     }
 
     [Fact]
@@ -426,17 +438,10 @@ public class ConsumerTests(PlatformFixture platform)
             await ch.QueueDeleteAsync("dp." + b.Name, cancellationToken: Ct);
 
         var e = Event(t, entity);
-        var published = false;
         var sw = Stopwatch.StartNew();
-        Assert.True(await PollAsync(async () =>
-        {
-            if (!published)
-            {
-                try { await r.Publisher.PublishAsync(e, Ct); published = true; }
-                catch (Exception ex) when (ex is UnroutableMessageException or RabbitMQ.Client.Exceptions.AlreadyClosedException) { return false; }
-            }
-            return await InboxCountAsync(t, e.MessageId, b.Name) == 1;
-        }));
+        await WaitForConsumerAsync(r.Connection, "dp." + b.Name); // see Consumer_resumes_after_its_queue_is_deleted (ruling R19)
+        await r.Publisher.PublishAsync(e, Ct);
+        Assert.True(await PollAsync(async () => await InboxCountAsync(t, e.MessageId, b.Name) == 1));
         Assert.True(sw.Elapsed < TimeSpan.FromSeconds(10), $"B resumed after {sw.Elapsed}");
         await connection0.DisposeAsync();
     }

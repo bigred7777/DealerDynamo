@@ -228,8 +228,10 @@ public class OutboxRelayTests(PlatformFixture platform)
         var (ta, _) = await TwoTenantsAsync();
         var now = DateTime.UtcNow;
         var options = new OutboxRelayOptions();
-        // Unroutable (no binding for this entity) and one step from MaxAttempts; a good message sits behind it.
-        var poison = await InsertAsync(ta, $"crm.nobodylistens{entity}.created", now, attempts: options.MaxAttempts - 1);
+        // Genuinely unpublishable (its routing key names no domain exchange) and one step from MaxAttempts; a good message sits
+        // behind it. (A key nobody is bound to is NOT poison: it goes to dp.unrouted, ruling R19.)
+        var poisonKey = $"nodomain{entity}.lead.created";
+        var poison = await InsertAsync(ta, poisonKey, now, attempts: options.MaxAttempts - 1);
         var good = await InsertAsync(ta, $"{domain}.{entity}.created", now.AddMilliseconds(5));
         var logger = new ListLogger();
         var relay = NewRelay(publisher, logger, options);
@@ -241,11 +243,35 @@ public class OutboxRelayTests(PlatformFixture platform)
         var poisoned = logger.Entries.Where(e => e.Level == LogLevel.Error && e.Message.Contains("OutboxMessagePoisoned")).ToList();
         var mine = Assert.Single(poisoned, e => e.Message.Contains(poison.ToString()));
         Assert.Contains(ta.ToString(), mine.Message);
-        Assert.Contains($"crm.nobodylistens{entity}.created", mine.Message);
+        Assert.Contains(poisonKey, mine.Message);
 
         Assert.Equal(0, await relay.RelayOnceAsync(Ct));
         Assert.Equal((null, options.MaxAttempts), await StateAsync(poison));
         Assert.Single(logger.Entries, e => e.Level == LogLevel.Error && e.Message.Contains(poison.ToString()));
+    }
+
+    [Fact]
+    public async Task Event_nobody_listens_to_is_marked_dispatched_and_lands_in_unrouted()
+    {
+        // Ruling R19: no binding for this key; it must count as dispatched on the first poll, never as an attempt.
+        await DrainAsync();
+        await using var connection = NewConnection();
+        await using var publisher = new EventPublisher(connection);
+        await using (var setup = await (await connection.GetAsync(Ct)).CreateChannelAsync(cancellationToken: Ct))
+            await Topology.DeclareAsync(setup, Ct);
+        var (ta, _) = await TwoTenantsAsync();
+        var id = await InsertAsync(ta, $"crm.nobodylistens{Guid.NewGuid():N}.created", DateTime.UtcNow);
+        var logger = new ListLogger();
+
+        Assert.Equal(1, await NewRelay(publisher, logger).RelayOnceAsync(Ct));
+
+        var (dispatchedAt, attempts) = await StateAsync(id);
+        Assert.NotNull(dispatchedAt);
+        Assert.Equal(0, attempts);
+        Assert.DoesNotContain(logger.Entries, e => e.Level >= LogLevel.Warning);
+        await using var ch = await (await connection.GetAsync(Ct)).CreateChannelAsync(cancellationToken: Ct);
+        var got = await TopologyAndPublisherTests.FindInUnroutedAsync(ch, id.ToString());
+        Assert.Equal(id, JsonSerializer.Deserialize<IntegrationEvent>(got.Body.Span, IntegrationEvent.JsonOptions)!.MessageId);
     }
 
     private sealed class FlakyPublisher(EventPublisher inner, Func<IntegrationEvent, Exception?> fault) : IEventPublisher, IBrokerProbe

@@ -6,7 +6,10 @@ namespace DealerPlatform.Messaging;
 
 public interface IEventPublisher
 {
-    /// <exception cref="UnroutableMessageException">The broker returned the message (no matching binding).</exception>
+    /// <exception cref="UnroutableMessageException">
+    /// The broker returned the message. A key nobody is bound to is not returned: the domain exchange's alternate exchange routes it
+    /// to dp.unrouted (ruling R19), so this only happens when that sink is missing (topology not declared).
+    /// </exception>
     /// <exception cref="PublishNotConfirmedException">The broker nacked the message or did not confirm in time.</exception>
     Task PublishAsync(IntegrationEvent e, CancellationToken ct);
 }
@@ -47,6 +50,7 @@ public sealed class EventPublisher(RabbitMqConnection connection, TimeSpan? conf
         try
         {
             var channel = await GetChannelAsync(timeout.Token);
+            // mandatory stays on: with the alternate exchange in place nothing routable is returned, and a missing sink still surfaces.
             await channel.BasicPublishAsync(domain, e.RoutingKey, mandatory: true, props, body, timeout.Token);
         }
         catch (PublishException ex) when (ex.IsReturn)
