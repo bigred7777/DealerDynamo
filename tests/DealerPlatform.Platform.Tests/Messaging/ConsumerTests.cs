@@ -20,11 +20,11 @@ public class ConsumerTests(PlatformFixture platform)
     private static readonly CancellationToken Ct = CancellationToken.None;
     private static readonly TimeSpan Wait = TimeSpan.FromSeconds(30);
 
-    private sealed class TestHandler(string name, string entity, Func<IntegrationEvent, PlatformDbContext, CancellationToken, Task> handle)
+    private sealed class TestHandler(string name, string entity, Func<IntegrationEvent, PlatformDbContext, CancellationToken, Task> handle, string[]? bindings = null)
         : IIntegrationEventHandler
     {
         public string Name { get; } = name;
-        public IReadOnlyList<string> Bindings { get; } = [$"crm:crm.{entity}.*"];
+        public IReadOnlyList<string> Bindings { get; } = bindings ?? [$"crm:crm.{entity}.*"];
         public Task HandleAsync(IntegrationEvent e, PlatformDbContext db, CancellationToken ct) => handle(e, db, ct);
     }
 
@@ -56,7 +56,10 @@ public class ConsumerTests(PlatformFixture platform)
 
     private static string Unique() => Guid.NewGuid().ToString("N")[..10];
 
-    private async Task<Running> StartAsync(TestHandler handler, ushort prefetch = 16, int retries = 3, Func<string>? connectionString = null)
+    private Task<Running> StartAsync(TestHandler handler, ushort prefetch = 16, int retries = 3, Func<string>? connectionString = null) =>
+        StartManyAsync([handler], prefetch, retries, connectionString);
+
+    private async Task<Running> StartManyAsync(IReadOnlyList<TestHandler> handlers, ushort prefetch = 16, int retries = 3, Func<string>? connectionString = null)
     {
         var connection = new RabbitMqConnection(new RabbitMqOptions { Uri = platform.Rabbit.AmqpUri, ClientName = "consumer-test-" + Unique() });
         await using (var ch = await (await connection.GetAsync(Ct)).CreateChannelAsync(cancellationToken: Ct))
@@ -75,9 +78,9 @@ public class ConsumerTests(PlatformFixture platform)
             Prefetch = prefetch,
             RetryDelays = Enumerable.Range(0, retries).Select(_ => TimeSpan.FromMilliseconds(100)).ToList(),
         };
-        var host = new ConsumerHost(connection, provider.GetRequiredService<IServiceScopeFactory>(), [handler], options, logger);
+        var host = new ConsumerHost(connection, provider.GetRequiredService<IServiceScopeFactory>(), handlers, options, logger);
         await host.StartAsync(Ct);
-        await WaitForQueueAsync(connection, "dp." + handler.Name);
+        foreach (var handler in handlers) await WaitForQueueAsync(connection, "dp." + handler.Name);
         return new Running(host, connection, provider, new EventPublisher(connection), logger);
     }
 
@@ -363,7 +366,7 @@ public class ConsumerTests(PlatformFixture platform)
             if (!published)
             {
                 try { await r.Publisher.PublishAsync(e, Ct); published = true; }
-                catch (UnroutableMessageException) { return false; } // queue not redeclared yet
+                catch (Exception ex) when (ex is UnroutableMessageException or RabbitMQ.Client.Exceptions.AlreadyClosedException) { return false; } // queue not redeclared yet / connection recovering
             }
             return await InboxCountAsync(t, e.MessageId, handler.Name) == 1;
         }));
@@ -397,4 +400,59 @@ public class ConsumerTests(PlatformFixture platform)
         Assert.True(await PollAsync(async () => await InboxCountAsync(t, e.MessageId, handler.Name) == 1));
         Assert.Equal(2, calls);
     }
+
+    [Fact]
+    public async Task One_handlers_failing_restart_does_not_block_another_handlers_restart()
+    {
+        var entity = "e" + Unique();
+        var (t, _) = await TestData.SeedTenantAsync(platform.Sql, "TwoHandlers " + Unique());
+        var exchange = "tmp-" + Unique();
+        var connection0 = new RabbitMqConnection(new RabbitMqOptions { Uri = platform.Rabbit.AmqpUri, ClientName = "x-" + Unique() });
+        await using (var ch = await (await connection0.GetAsync(Ct)).CreateChannelAsync(cancellationToken: Ct))
+            await ch.ExchangeDeclareAsync(exchange, ExchangeType.Topic, durable: true, cancellationToken: Ct);
+        var a = new TestHandler("a" + Unique(), entity, (_, _, _) => Task.CompletedTask, [$"{exchange}:#"]);
+        var b = new TestHandler("b" + Unique(), entity, (_, _, _) => Task.CompletedTask);
+        await using var r = await StartManyAsync([a, b]);
+
+        // A can no longer restart: its binding points at an exchange that is gone.
+        await using (var ch = await (await r.Connection.GetAsync(Ct)).CreateChannelAsync(cancellationToken: Ct))
+        {
+            await ch.ExchangeDeleteAsync(exchange, cancellationToken: Ct);
+            await ch.QueueDeleteAsync("dp." + a.Name, cancellationToken: Ct);
+        }
+        Assert.True(await PollAsync(() => Task.FromResult(r.Logger.Entries.Any(m => m.Contains("could not restart") && m.Contains(a.Name)))));
+
+        await using (var ch = await (await r.Connection.GetAsync(Ct)).CreateChannelAsync(cancellationToken: Ct))
+            await ch.QueueDeleteAsync("dp." + b.Name, cancellationToken: Ct);
+
+        var e = Event(t, entity);
+        var published = false;
+        var sw = Stopwatch.StartNew();
+        Assert.True(await PollAsync(async () =>
+        {
+            if (!published)
+            {
+                try { await r.Publisher.PublishAsync(e, Ct); published = true; }
+                catch (Exception ex) when (ex is UnroutableMessageException or RabbitMQ.Client.Exceptions.AlreadyClosedException) { return false; }
+            }
+            return await InboxCountAsync(t, e.MessageId, b.Name) == 1;
+        }));
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(10), $"B resumed after {sw.Elapsed}");
+        await connection0.DisposeAsync();
+    }
+
+    [Theory]
+    [InlineData(-1, 0, true)]
+    [InlineData(40, 0, true)]
+    [InlineData(10061, 0, true)]
+    [InlineData(1205, 13, true)]
+    [InlineData(0, 20, true)]
+    [InlineData(121, 20, true)]
+    [InlineData(258, 20, true)]
+    [InlineData(0, 16, false)]
+    [InlineData(121, 16, false)]
+    [InlineData(258, 15, false)]
+    [InlineData(2627, 14, false)]
+    public void Sql_error_classification(int number, int errorClass, bool transient) =>
+        Assert.Equal(transient, ConsumerHost.IsTransientSql(number, errorClass));
 }

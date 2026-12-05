@@ -36,12 +36,21 @@ public sealed class ConsumerHost(
     private readonly SemaphoreSlim _publishGate = new(1, 1);
     private readonly Dictionary<string, IChannel> _channels = [];
     private readonly object _channelsLock = new();
-    private readonly SemaphoreSlim _restartGate = new(1, 1);
+    private readonly Dictionary<string, RestartState> _restarts = [];
     private IChannel? _publishChannel;
 
-    // Besides the SQL numbers in controller ruling R7: -1/0/40/258/121/10060/10061 are what a refused or timed-out TCP connect reports.
+    // Controller rulings R7/R8. -1, 40 and 10061 (refused TCP connect) are always transient.
     private static readonly HashSet<int> TransientSqlNumbers =
-        [-2, -1, 0, 40, 53, 64, 121, 233, 258, 1205, 4060, 10053, 10054, 10060, 10061, 40197, 40501, 40613, 49918];
+        [-2, -1, 40, 53, 64, 233, 1205, 4060, 10053, 10054, 10060, 10061, 40197, 40501, 40613, 49918];
+
+    // 0, 121 and 258 are also ordinary command/compile errors: transient only with a client/connection-level error (Class >= 20).
+    private static readonly HashSet<int> TransientWhenConnectionLevel = [0, 121, 258];
+
+    private sealed class RestartState
+    {
+        public DateTime LastRestartUtc;
+        public TimeSpan Delay = TimeSpan.FromMilliseconds(250);
+    }
 
     public static string QueueName(IIntegrationEventHandler handler) => $"dp.{handler.Name}";
 
@@ -111,7 +120,8 @@ public sealed class ConsumerHost(
             };
             consumer.UnregisteredAsync += (_, _) =>
             {
-                if (!ct.IsCancellationRequested) RestartInBackground(handler, channel, "consumer cancelled by broker", ct);
+                // Only a genuine broker basic.cancel: closures (ours, or connection loss with automatic recovery) are the shutdown handler's business.
+                if (!ct.IsCancellationRequested && channel.IsOpen) RestartInBackground(handler, channel, "consumer cancelled by broker", ct);
                 return Task.CompletedTask;
             };
             lock (_channelsLock) _channels[handler.Name] = channel;
@@ -136,46 +146,55 @@ public sealed class ConsumerHost(
 
     /// <summary>
     /// Replaces a handler's consumer channel: closing the old one makes the broker redeliver its unacked messages
-    /// (the inbox absorbs the repeats). Retries with backoff until it works or the host stops. Only the channel that
-    /// failed is replaced, so several failure signals for one channel cause one restart.
+    /// (the inbox absorbs the repeats). The failed channel is swapped out under a short lock (so several failure signals
+    /// for one channel cause one restart); the backoff loop then runs per handler, never blocking another handler's restart.
+    /// A restart soon after the previous one starts with a growing delay so a persistent failure cannot hot-loop.
     /// </summary>
     private async Task RestartConsumerAsync(IIntegrationEventHandler handler, IChannel failed, string why, CancellationToken ct)
     {
-        await _restartGate.WaitAsync(ct);
-        try
+        RestartState state;
+        TimeSpan delay;
+        bool recent;
+        lock (_channelsLock)
         {
-            lock (_channelsLock)
-                if (!_channels.TryGetValue(handler.Name, out var current) || current != failed) return;
+            if (!_channels.TryGetValue(handler.Name, out var current) || current != failed) return;
+            _channels.Remove(handler.Name);
+            if (!_restarts.TryGetValue(handler.Name, out state!)) _restarts[handler.Name] = state = new RestartState();
+            recent = DateTime.UtcNow - state.LastRestartUtc < TimeSpan.FromSeconds(30);
+            state.LastRestartUtc = DateTime.UtcNow;
+            delay = recent ? state.Delay : TimeSpan.FromMilliseconds(250);
+        }
 
-            logger.LogWarning("Restarting consumer {Consumer}: {Reason}.", handler.Name, why);
-            try { await failed.DisposeAsync(); } catch (Exception) { /* already closed */ }
-            lock (_channelsLock) _channels.Remove(handler.Name);
+        logger.LogWarning("Restarting consumer {Consumer}: {Reason}.", handler.Name, why);
+        try { await failed.DisposeAsync(); } catch (Exception) { /* already closed */ }
 
-            var delay = TimeSpan.FromMilliseconds(250);
-            while (!ct.IsCancellationRequested)
+        var first = true;
+        while (!ct.IsCancellationRequested)
+        {
+            try
             {
-                try
+                if (first && recent) await Task.Delay(delay, ct);
+                first = false;
+                var conn = await connection.GetAsync(ct);
+                await using (var setup = await conn.CreateChannelAsync(cancellationToken: ct))
                 {
-                    var conn = await connection.GetAsync(ct);
-                    await using (var setup = await conn.CreateChannelAsync(cancellationToken: ct))
-                    {
-                        await Topology.DeclareAsync(setup, ct);
-                        await Topology.DeclareConsumerQueueAsync(setup, QueueName(handler), handler.Bindings, options.RetryDelays, ct);
-                    }
+                    await Topology.DeclareAsync(setup, ct);
+                    await Topology.DeclareConsumerQueueAsync(setup, QueueName(handler), handler.Bindings, options.RetryDelays, ct);
+                }
 
-                    await StartConsumerAsync(conn, handler, ct);
-                    return;
-                }
-                catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
-                catch (Exception ex)
-                {
-                    logger.LogWarning(ex, "Consumer {Consumer} could not restart; retrying in {Delay}.", handler.Name, delay);
-                    await Task.Delay(delay, ct);
-                    delay = TimeSpan.FromSeconds(Math.Min(delay.TotalSeconds * 2, 10));
-                }
+                await StartConsumerAsync(conn, handler, ct);
+                lock (_channelsLock) state.Delay = recent ? TimeSpan.FromSeconds(Math.Min(delay.TotalSeconds * 2, 10)) : TimeSpan.FromMilliseconds(250);
+                return;
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { return; }
+            catch (Exception ex)
+            {
+                first = false;
+                logger.LogWarning(ex, "Consumer {Consumer} could not restart; retrying in {Delay}.", handler.Name, delay);
+                lock (_channelsLock) state.Delay = delay = TimeSpan.FromSeconds(Math.Min(delay.TotalSeconds * 2, 10));
+                try { await Task.Delay(delay, ct); } catch (OperationCanceledException) { return; }
             }
         }
-        finally { _restartGate.Release(); }
     }
 
     private async Task OnMessageAsync(IIntegrationEventHandler handler, IChannel channel, BasicDeliverEventArgs ea, CancellationToken ct)
@@ -288,10 +307,14 @@ public sealed class ConsumerHost(
         await channel.BasicAckAsync(ea.DeliveryTag, false, ct);
     }
 
+    /// <summary>Classifies a SQL error number given the highest error class in the exception (R7/R8).</summary>
+    internal static bool IsTransientSql(int number, int maxClass) =>
+        TransientSqlNumbers.Contains(number) || (TransientWhenConnectionLevel.Contains(number) && maxClass >= 20);
+
     internal static bool IsTransient(Exception ex) => ex switch
     {
         TimeoutException => true,
-        SqlException sql => TransientSqlNumbers.Contains(sql.Number),
+        SqlException sql => IsTransientSql(sql.Number, sql.Errors.Cast<SqlError>().Select(e => (int)e.Class).DefaultIfEmpty(0).Max()),
         DbUpdateException or InvalidOperationException => ex.InnerException is not null && IsTransient(ex.InnerException),
         _ => false,
     };
