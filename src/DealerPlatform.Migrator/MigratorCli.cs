@@ -1,6 +1,11 @@
+using System.Net.Mail;
+using DealerPlatform.Identity;
+
 namespace DealerPlatform.Migrator;
 
-/// <summary>Command line: <c>DealerPlatform.Migrator &lt;admin-connection-string&gt; [--seed-dev]</c>.</summary>
+/// <summary>
+/// Command line: <c>DealerPlatform.Migrator &lt;admin-connection-string&gt; [--seed-dev] [--create-operator &lt;email&gt;]</c>.
+/// </summary>
 public static class MigratorCli
 {
     /// <summary>Must be exactly "1" for <c>--seed-dev</c> to run: dev data must never be written to a real environment by accident.</summary>
@@ -8,16 +13,42 @@ public static class MigratorCli
 
     public const string ConnectionVariable = "DEALERPLATFORM_ADMIN_CONNECTION";
 
-    /// <summary>Returns the process exit code: 0 success, 1 usage error, 2 <c>--seed-dev</c> refused.</summary>
+    /// <summary>The new operator's password for <c>--create-operator</c>: read from the environment, never from the command line, never echoed.</summary>
+    public const string OperatorPasswordVariable = "DEALERPLATFORM_OPERATOR_PASSWORD";
+
+    private const string SeedDev = "--seed-dev";
+    private const string CreateOperator = "--create-operator";
+
+    /// <summary>Returns the process exit code: 0 success, 1 usage error, 2 <c>--seed-dev</c> refused, 3 <c>--create-operator</c> refused or failed.</summary>
     public static async Task<int> RunAsync(string[] args, Func<string, string?> getEnvironmentVariable, TextWriter output, TextWriter error,
         CancellationToken ct = default)
     {
-        var seedDev = args.Contains("--seed-dev");
-        var positional = args.Where(a => a != "--seed-dev").ToArray();
-        var connectionString = positional.Length > 0 ? positional[0] : getEnvironmentVariable(ConnectionVariable);
+        var seedDev = args.Contains(SeedDev);
+        string? operatorEmail = null;
+        var positional = new List<string>();
+        for (var i = 0; i < args.Length; i++)
+        {
+            if (args[i] == SeedDev)
+                continue;
+            if (args[i] == CreateOperator)
+            {
+                if (i + 1 >= args.Length || args[i + 1].StartsWith("--", StringComparison.Ordinal))
+                {
+                    await error.WriteLineAsync($"Usage: {CreateOperator} <email> (the password comes from {OperatorPasswordVariable}).");
+                    return 1;
+                }
+
+                operatorEmail = args[++i];
+                continue;
+            }
+
+            positional.Add(args[i]);
+        }
+
+        var connectionString = positional.Count > 0 ? positional[0] : getEnvironmentVariable(ConnectionVariable);
         if (string.IsNullOrWhiteSpace(connectionString))
         {
-            await error.WriteLineAsync($"Usage: DealerPlatform.Migrator <admin-connection-string> [--seed-dev] (or set {ConnectionVariable})");
+            await error.WriteLineAsync($"Usage: DealerPlatform.Migrator <admin-connection-string> [{SeedDev}] [{CreateOperator} <email>] (or set {ConnectionVariable})");
             return 1;
         }
 
@@ -25,8 +56,23 @@ public static class MigratorCli
         if (seedDev && getEnvironmentVariable(AllowDevSeedVariable) != "1")
         {
             await error.WriteLineAsync(
-                $"Refusing --seed-dev: it writes demo data. Set {AllowDevSeedVariable}=1 to confirm this is a development database. Nothing was changed.");
+                $"Refusing {SeedDev}: it writes demo data. Set {AllowDevSeedVariable}=1 to confirm this is a development database. Nothing was changed.");
             return 2;
+        }
+
+        var operatorPassword = getEnvironmentVariable(OperatorPasswordVariable);
+        if (operatorEmail is not null)
+        {
+            var problems = CheckOperator(operatorEmail, operatorPassword);
+            // The account store needs the key-encryption key: check it before migrating, so a refusal changes nothing (M8).
+            if (problems.Count == 0 && OperatorAccounts.KeyProblem(getEnvironmentVariable) is { } keyProblem)
+                problems.Add(keyProblem);
+            if (problems.Count > 0)
+            {
+                // The messages describe the rules; they never include the password.
+                await error.WriteLineAsync($"Refusing {CreateOperator}: {string.Join(" ", problems)} Nothing was changed.");
+                return 3;
+            }
         }
 
         await DatabaseMigrator.MigrateAsync(connectionString, ct);
@@ -37,6 +83,30 @@ public static class MigratorCli
             await output.WriteLineAsync("Dev data seeded.");
         }
 
+        if (operatorEmail is not null)
+        {
+            var created = await OperatorAccounts.CreateAsync(connectionString, operatorEmail, operatorPassword!, getEnvironmentVariable, ct);
+            if (!created.Succeeded)
+            {
+                await error.WriteLineAsync($"Operator account was not created: {string.Join(" ", created.Errors)}");
+                return 3;
+            }
+
+            await output.WriteLineAsync("Operator account created.");
+        }
+
         return 0;
+    }
+
+    private static List<string> CheckOperator(string email, string? password)
+    {
+        var problems = new List<string>();
+        if (!MailAddress.TryCreate(email, out var parsed) || parsed.Address != email || System.Text.Encoding.UTF8.GetByteCount(email) > IdentityAccount.MaxEmailBytes)
+            problems.Add("The operator email address is not valid.");
+        if (string.IsNullOrEmpty(password))
+            problems.Add($"Set {OperatorPasswordVariable} to the new operator's password.");
+        else
+            problems.AddRange(PasswordPolicy.Check(password));
+        return problems;
     }
 }

@@ -1,10 +1,11 @@
+using DealerPlatform.Data.Auditing;
 using DealerPlatform.Data.Common;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
 
 namespace DealerPlatform.Data.Platform;
 
-public class RolePermission : TenantEntity
+public class RolePermission : TenantEntity, IAudited
 {
     public Guid RoleId { get; set; }
     public Guid PermissionId { get; set; }

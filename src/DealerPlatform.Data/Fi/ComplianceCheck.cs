@@ -1,3 +1,4 @@
+using DealerPlatform.Data.Auditing;
 using DealerPlatform.Data.Common;
 using DealerPlatform.Data.Crm;
 using DealerPlatform.Data.Platform;
@@ -8,7 +9,7 @@ using Microsoft.EntityFrameworkCore.Metadata.Builders;
 namespace DealerPlatform.Data.Fi;
 
 /// <summary>One OFAC, Red Flags, identity or adverse-action check on a deal. Append-only record.</summary>
-public class ComplianceCheck : RooftopEntity
+public class ComplianceCheck : RooftopEntity, IAudited
 {
     public Guid? DealId { get; set; }
     public Guid CustomerId { get; set; }

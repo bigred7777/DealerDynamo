@@ -1,3 +1,4 @@
+using DealerPlatform.Data.Auditing;
 using DealerPlatform.Data.Common;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
@@ -8,7 +9,7 @@ namespace DealerPlatform.Data.Accounting;
 /// One set of books (legal entity). Rooftops point at it through platform.Rooftop.AccountingCompanyId, so several stores can
 /// share one general ledger, journal number sequence and set of periods.
 /// </summary>
-public class AccountingCompany : TenantEntity
+public class AccountingCompany : TenantEntity, IAudited
 {
     public string Name { get; set; } = "";
     public string LegalName { get; set; } = "";

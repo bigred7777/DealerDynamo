@@ -1,3 +1,4 @@
+using DealerPlatform.Data.Auditing;
 using DealerPlatform.Data.Common;
 using DealerPlatform.Data.Platform;
 using Microsoft.EntityFrameworkCore;
@@ -9,7 +10,7 @@ namespace DealerPlatform.Data.Sales;
 /// A deal at one rooftop. System-versioned (history in sales.DealHistory). Milestones are independent dates:
 /// a spot delivery sets DeliveredAt before FundedAt. The link to the opportunity lives on crm.Opportunity.DealId.
 /// </summary>
-public class Deal : RooftopEntity
+public class Deal : RooftopEntity, IAudited
 {
     public string DealNumber { get; set; } = "";
     public DealType Type { get; set; }

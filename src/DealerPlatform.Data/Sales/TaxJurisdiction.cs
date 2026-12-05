@@ -1,3 +1,4 @@
+using DealerPlatform.Data.Auditing;
 using DealerPlatform.Data.Common;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
@@ -5,7 +6,7 @@ using Microsoft.EntityFrameworkCore.Metadata.Builders;
 namespace DealerPlatform.Data.Sales;
 
 /// <summary>Global reference: a state, county, city or district that taxes vehicle sales.</summary>
-public class TaxJurisdiction : Entity
+public class TaxJurisdiction : Entity, IAudited
 {
     public string Name { get; set; } = "";
     public TaxJurisdictionLevel Level { get; set; }

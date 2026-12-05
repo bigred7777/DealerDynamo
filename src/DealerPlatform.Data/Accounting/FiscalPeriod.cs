@@ -1,3 +1,4 @@
+using DealerPlatform.Data.Auditing;
 using DealerPlatform.Data.Common;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
@@ -8,7 +9,7 @@ namespace DealerPlatform.Data.Accounting;
 /// Accounting period. Postings take an update lock on the covering period row, and closing a period updates that row, so a
 /// close waits for in-flight postings and a posting after the close sees the new status (accounting.usp_PostJournalEntry).
 /// </summary>
-public class FiscalPeriod : CompanyEntity
+public class FiscalPeriod : CompanyEntity, IAudited
 {
     public int Year { get; set; }
     public int Period { get; set; }

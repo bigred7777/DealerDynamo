@@ -2,6 +2,7 @@ using DealerPlatform.Data.Crm;
 using DealerPlatform.Data.Inventory;
 using DealerPlatform.Data.Platform;
 using DealerPlatform.Data.Tests.Infrastructure;
+using DealerPlatform.Testing;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 

@@ -1,27 +1,50 @@
 using DealerPlatform.Data.Accounting;
+using DealerPlatform.Data.Auditing;
 using DealerPlatform.Data.Common;
+using DealerPlatform.Data.Interceptors;
 using DealerPlatform.Data.Tenancy;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
 
 namespace DealerPlatform.Data;
 
 public class PlatformDbContext : DbContext
 {
-    public PlatformDbContext(DbContextOptions<PlatformDbContext> options, ITenantContext tenant)
-        : this((DbContextOptions)options, tenant)
+    public PlatformDbContext(
+        DbContextOptions<PlatformDbContext> options, ITenantContext tenant,
+        IRequestInfo? requestInfo = null, ICorrelationContext? correlation = null)
+        : this((DbContextOptions)options, tenant, requestInfo, correlation)
     {
     }
 
     /// <summary>For derived contexts (tests) that carry their own typed options.</summary>
-    protected PlatformDbContext(DbContextOptions options, ITenantContext tenant) : base(options)
+    protected PlatformDbContext(
+        DbContextOptions options, ITenantContext tenant, IRequestInfo? requestInfo = null, ICorrelationContext? correlation = null)
+        : base(options)
     {
         Tenant = tenant;
+        RequestInfo = requestInfo;
+        Correlation = correlation;
+        Outbox = new OutboxCapture(this);
     }
 
     public ITenantContext Tenant { get; }
+    public IRequestInfo? RequestInfo { get; }
+    public ICorrelationContext? Correlation { get; }
+
+    /// <summary>Enqueues integration events in this unit of work (transactional outbox).</summary>
+    public IOutbox Outbox { get; }
 
     protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder)
-        => optionsBuilder.AddInterceptors(new TenantSessionInterceptor(Tenant));
+    {
+        // The tenant interceptor is per instance: a pooled context would carry one request's tenant into the next.
+        if (optionsBuilder.Options.FindExtension<CoreOptionsExtension>()?.MaxPoolSize is not null)
+            throw new InvalidOperationException("PlatformDbContext must not be pooled");
+
+        // Soft delete first, so the denied-column check sees the final set of modified columns and the audit sees soft deletes as such.
+        optionsBuilder.AddInterceptors(
+            new TenantSessionInterceptor(Tenant), new SoftDeleteInterceptor(), new DeniedColumnInterceptor(), new AuditInterceptor());
+    }
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {

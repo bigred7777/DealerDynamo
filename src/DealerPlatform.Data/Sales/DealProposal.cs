@@ -1,3 +1,4 @@
+using DealerPlatform.Data.Auditing;
 using DealerPlatform.Data.Common;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
@@ -5,7 +6,7 @@ using Microsoft.EntityFrameworkCore.Metadata.Builders;
 namespace DealerPlatform.Data.Sales;
 
 /// <summary>One desking pencil. Versions are numbered per deal; several may be shown to the customer.</summary>
-public class DealProposal : RooftopEntity
+public class DealProposal : RooftopEntity, IAudited
 {
     public Guid DealId { get; set; }
     public int Version { get; set; }

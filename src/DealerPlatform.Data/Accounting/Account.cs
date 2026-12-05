@@ -1,3 +1,4 @@
+using DealerPlatform.Data.Auditing;
 using DealerPlatform.Data.Common;
 using DealerPlatform.Data.Platform;
 using Microsoft.EntityFrameworkCore;
@@ -6,7 +7,7 @@ using Microsoft.EntityFrameworkCore.Metadata.Builders;
 namespace DealerPlatform.Data.Accounting;
 
 /// <summary>Chart of accounts entry. A <see cref="ControlType"/> other than None makes it a control account: every line on it needs a ControlNumber.</summary>
-public class Account : CompanyEntity
+public class Account : CompanyEntity, IAudited
 {
     public string Number { get; set; } = "";
     public string Name { get; set; } = "";

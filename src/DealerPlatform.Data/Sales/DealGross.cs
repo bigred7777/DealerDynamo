@@ -1,3 +1,4 @@
+using DealerPlatform.Data.Auditing;
 using DealerPlatform.Data.Common;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
@@ -5,7 +6,7 @@ using Microsoft.EntityFrameworkCore.Metadata.Builders;
 namespace DealerPlatform.Data.Sales;
 
 /// <summary>Materialized gross for reporting; one row per deal.</summary>
-public class DealGross : RooftopEntity
+public class DealGross : RooftopEntity, IAudited
 {
     public Guid DealId { get; set; }
     public decimal FrontGross { get; set; }

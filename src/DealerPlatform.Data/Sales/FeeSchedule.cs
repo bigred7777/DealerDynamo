@@ -1,3 +1,4 @@
+using DealerPlatform.Data.Auditing;
 using DealerPlatform.Data.Common;
 using DealerPlatform.Data.Platform;
 using Microsoft.EntityFrameworkCore;
@@ -6,7 +7,7 @@ using Microsoft.EntityFrameworkCore.Metadata.Builders;
 namespace DealerPlatform.Data.Sales;
 
 /// <summary>Default fee by state and deal type; RooftopId null means the whole tenant.</summary>
-public class FeeSchedule : TenantEntity
+public class FeeSchedule : TenantEntity, IAudited
 {
     public Guid? RooftopId { get; set; }
     public string StateCode { get; set; } = "";

@@ -1,0 +1,131 @@
+using DealerPlatform.Api.Hosting;
+using DealerPlatform.Testing;
+using DealerPlatform.Workers;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.FileProviders;
+using Microsoft.Extensions.Hosting;
+
+namespace DealerPlatform.Platform.Tests.Api;
+
+/// <summary>
+/// M1: outside Development and Test, development defaults (Redis on localhost with prefix "dev", an empty RabbitMQ URI, account
+/// links to https://localhost) fail at startup with a message naming the setting, never its value.
+/// </summary>
+[Collection("platform")]
+public sealed class StartupValidationTests(PlatformFixture platform)
+{
+    private sealed class Env(string name) : IHostEnvironment
+    {
+        public string EnvironmentName { get; set; } = name;
+        public string ApplicationName { get; set; } = "test";
+        public string ContentRootPath { get; set; } = AppContext.BaseDirectory;
+        public IFileProvider ContentRootFileProvider { get; set; } = new NullFileProvider();
+    }
+
+    private static readonly Dictionary<string, string?> ValidApi = new()
+    {
+        ["Redis:ConnectionString"] = "redis.internal:6380,password=s3cret-redis,ssl=true",
+        ["Redis:Environment"] = "prod",
+        ["Account:PasswordResetUrl"] = "https://app.dealer.example/reset-password",
+        ["Account:InviteUrl"] = "https://app.dealer.example/accept-invite",
+        ["Security:Kek:Provider"] = "AzureKeyVault",
+        ["Security:Kek:AzureKeyVault:KeyId"] = "https://kek-example.vault.azure.net/keys/dp-kek",
+    };
+
+    private static readonly Dictionary<string, string?> ValidWorkers = new()
+    {
+        ["Redis:ConnectionString"] = "redis.internal:6380,password=s3cret-redis,ssl=true",
+        ["Redis:Environment"] = "prod",
+        ["RabbitMq:Uri"] = "amqps://worker:s3cret-amqp@mq.internal:5671/dealer",
+    };
+
+    private static IConfiguration Config(Dictionary<string, string?> values, string? key = null, string? value = null)
+    {
+        var copy = new Dictionary<string, string?>(values);
+        if (key is not null) copy[key] = value;
+        return new ConfigurationBuilder().AddInMemoryCollection(copy).Build();
+    }
+
+    [Theory]
+    [InlineData("Development")]
+    [InlineData("Test")]
+    public void Development_and_test_accept_the_defaults(string environment)
+    {
+        StartupValidation.Validate(Config([]), new Env(environment));
+        WorkersStartupValidation.Validate(Config([]), new Env(environment));
+    }
+
+    [Theory]
+    [InlineData("Production")]
+    [InlineData("Staging")]
+    public void Explicit_settings_are_accepted(string environment)
+    {
+        StartupValidation.Validate(Config(ValidApi), new Env(environment));
+        WorkersStartupValidation.Validate(Config(ValidWorkers), new Env(environment));
+    }
+
+    [Theory]
+    [InlineData("Redis:ConnectionString", null)]
+    [InlineData("Redis:ConnectionString", " ")]
+    [InlineData("Redis:Environment", null)]
+    [InlineData("Redis:Environment", "dev")]
+    [InlineData("Account:PasswordResetUrl", null)]
+    [InlineData("Account:PasswordResetUrl", "https://localhost/reset-password")]
+    [InlineData("Account:PasswordResetUrl", "http://app.dealer.example/reset-password")]
+    [InlineData("Account:PasswordResetUrl", "/reset-password")]
+    [InlineData("Account:InviteUrl", "https://127.0.0.1/accept-invite")]
+    public void Api_refuses_development_defaults_outside_development(string key, string? value)
+    {
+        var e = Assert.Throws<InvalidOperationException>(() => StartupValidation.Validate(Config(ValidApi, key, value), new Env("Production")));
+        Assert.Contains($"'{key}'", e.Message, StringComparison.Ordinal);
+        AssertNoValues(e.Message, value);
+    }
+
+    [Theory]
+    [InlineData("Redis:ConnectionString", null)]
+    [InlineData("Redis:Environment", "dev")]
+    [InlineData("RabbitMq:Uri", null)]
+    [InlineData("RabbitMq:Uri", "")]
+    [InlineData("RabbitMq:Uri", "not a uri")]
+    [InlineData("RabbitMq:Uri", "https://mq.internal/")]
+    public void Workers_refuse_development_defaults_outside_development(string key, string? value)
+    {
+        var e = Assert.Throws<InvalidOperationException>(() => WorkersStartupValidation.Validate(Config(ValidWorkers, key, value), new Env("Staging")));
+        Assert.Contains($"'{key}'", e.Message, StringComparison.Ordinal);
+        AssertNoValues(e.Message, value);
+    }
+
+    private static void AssertNoValues(string message, string? value)
+    {
+        Assert.DoesNotContain("s3cret", message, StringComparison.Ordinal);
+        if (!string.IsNullOrWhiteSpace(value) && value.Length > 3)
+            Assert.DoesNotContain(value, message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Api_host_outside_development_fails_to_start_on_a_localhost_account_link()
+    {
+        // The committed appsettings.json carries https://localhost links (development defaults).
+        await using var api = new ApiFactory(platform);
+        var factory = api.WithWebHostBuilder(b => b.UseEnvironment("Staging"));
+
+        var e = Assert.ThrowsAny<Exception>(() => factory.CreateClient());
+
+        Assert.Contains("'Account:PasswordResetUrl'", e.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Workers_host_outside_development_fails_to_start_without_a_rabbitmq_uri()
+    {
+        var e = Assert.Throws<InvalidOperationException>(() => WorkersHost.CreateBuilder(["--environment=Staging"], new Dictionary<string, string?>
+        {
+            ["ConnectionStrings:App"] = platform.Sql.AppConnectionString,
+            ["ConnectionStrings:Relay"] = platform.Sql.RelayConnectionString,
+            ["Redis:ConnectionString"] = platform.Redis.ConnectionString,
+            ["Redis:Environment"] = "staging-test",
+        }));
+
+        Assert.Contains("'RabbitMq:Uri'", e.Message, StringComparison.Ordinal);
+    }
+}

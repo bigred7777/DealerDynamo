@@ -1,6 +1,7 @@
 using DealerPlatform.Data.Common;
 using DealerPlatform.Data.Tenancy;
 using DealerPlatform.Data.Tests.Infrastructure;
+using DealerPlatform.Testing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Metadata;
@@ -12,7 +13,8 @@ namespace DealerPlatform.Data.Tests.Conventions;
 public class WholeModelTests(SqlServerFixture sql)
 {
     private static readonly string[] KnownSchemas =
-        ["platform", "crm", "inventory", "sales", "fi", "service", "parts", "accounting", "web", "integration", "conversion", "security"];
+        ["platform", "crm", "inventory", "sales", "fi", "service", "parts", "accounting", "web", "integration", "conversion", "security",
+         "identity"]; // identity: AccountsDbContext (the account store), not part of PlatformDbContext's model
 
     private static readonly string[] FinancialSchemas = ["sales", "fi", "accounting", "parts", "service"];
 

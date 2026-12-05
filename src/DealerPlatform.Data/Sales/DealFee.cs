@@ -1,3 +1,4 @@
+using DealerPlatform.Data.Auditing;
 using DealerPlatform.Data.Common;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
@@ -5,7 +6,7 @@ using Microsoft.EntityFrameworkCore.Metadata.Builders;
 namespace DealerPlatform.Data.Sales;
 
 /// <summary>Doc fee, title, registration, dealer-installed accessories.</summary>
-public class DealFee : RooftopEntity
+public class DealFee : RooftopEntity, IAudited
 {
     public Guid DealId { get; set; }
     public string FeeType { get; set; } = "";

@@ -1,10 +1,11 @@
+using DealerPlatform.Data.Auditing;
 using DealerPlatform.Data.Common;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
 
 namespace DealerPlatform.Data.Sales;
 
-public class DealTax : RooftopEntity
+public class DealTax : RooftopEntity, IAudited
 {
     public Guid DealId { get; set; }
     public Guid TaxJurisdictionId { get; set; }

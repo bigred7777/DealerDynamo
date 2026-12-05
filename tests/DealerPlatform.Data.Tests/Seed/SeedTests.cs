@@ -2,6 +2,7 @@ using DealerPlatform.Data.Accounting;
 using DealerPlatform.Data.Platform;
 using DealerPlatform.Data.Seed;
 using DealerPlatform.Data.Tests.Infrastructure;
+using DealerPlatform.Testing;
 using DealerPlatform.Migrator;
 using Microsoft.EntityFrameworkCore;
 

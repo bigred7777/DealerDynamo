@@ -1,10 +1,11 @@
+using DealerPlatform.Data.Auditing;
 using DealerPlatform.Data.Common;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
 
 namespace DealerPlatform.Data.Platform;
 
-public class FeatureFlag : TenantEntity
+public class FeatureFlag : TenantEntity, IAudited
 {
     public ModuleKey Module { get; set; }
     public bool IsEnabled { get; set; }

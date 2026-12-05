@@ -1,3 +1,4 @@
+using DealerPlatform.Data.Auditing;
 using DealerPlatform.Data.Common;
 using DealerPlatform.Data.Crm;
 using DealerPlatform.Data.Platform;
@@ -8,7 +9,7 @@ using Microsoft.EntityFrameworkCore.Metadata.Builders;
 namespace DealerPlatform.Data.Fi;
 
 /// <summary>Credit application. Income, employer and residence are envelope-encrypted (Plan 2 adds the code).</summary>
-public class CreditApplication : RooftopEntity
+public class CreditApplication : RooftopEntity, IAudited
 {
     /// <summary>Null for online applications and pre-qualification before a deal exists.</summary>
     public Guid? DealId { get; set; }

@@ -3,6 +3,7 @@ using DealerPlatform.Data.Platform;
 using DealerPlatform.Data.Integration;
 using DealerPlatform.Data.Web;
 using DealerPlatform.Data.Tests.Infrastructure;
+using DealerPlatform.Testing;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 
@@ -112,7 +113,8 @@ public class RlsCoverageTests(SqlServerFixture sql)
         var seeded = (await Db.QueryAsync(sql.AdminConnectionString,
                 "SELECT SchemaName + '.' + TableName FROM security.RlsExclusion"))
             .Select(r => (string)r[0]!).Order().ToArray();
-        Assert.Equal(["integration.InboundRoute", "platform.IdentityRoute", "web.HostnameRoute"], seeded);
+        // The pre-tenant routing tables, plus the account store's invites (read by dp_identity before any tenant is known).
+        Assert.Equal(["identity.Invite", "integration.InboundRoute", "platform.IdentityRoute", "web.HostnameRoute"], seeded);
     }
 
     [Fact]

@@ -1,10 +1,11 @@
+using DealerPlatform.Data.Auditing;
 using DealerPlatform.Data.Common;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
 
 namespace DealerPlatform.Data.Fi;
 
-public class Lender : TenantEntity
+public class Lender : TenantEntity, IAudited
 {
     public string Name { get; set; } = "";
     public LenderType Type { get; set; }

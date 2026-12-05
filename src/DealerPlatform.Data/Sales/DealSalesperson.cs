@@ -1,3 +1,4 @@
+using DealerPlatform.Data.Auditing;
 using DealerPlatform.Data.Common;
 using DealerPlatform.Data.Platform;
 using Microsoft.EntityFrameworkCore;
@@ -6,7 +7,7 @@ using Microsoft.EntityFrameworkCore.Metadata.Builders;
 namespace DealerPlatform.Data.Sales;
 
 /// <summary>Join row between a deal and a salesperson. Each split is 0..1; Plan 5 validates that a deal's splits sum to 1.</summary>
-public class DealSalesperson : RooftopEntity
+public class DealSalesperson : RooftopEntity, IAudited
 {
     public Guid DealId { get; set; }
     public Guid UserId { get; set; }

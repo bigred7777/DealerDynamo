@@ -1,5 +1,6 @@
 using DealerPlatform.Data.Sql;
 using DealerPlatform.Data.Tests.Infrastructure;
+using DealerPlatform.Testing;
 using DealerPlatform.Migrator;
 
 namespace DealerPlatform.Data.Tests.Scripts;
@@ -22,6 +23,9 @@ public class RepeatableApplyTests(SqlServerFixture sql)
         Assert.Contains("dp_app|1|G|EXECUTE", fresh);
         Assert.Contains("dp_platform|1|G|EXECUTE|web.usp_VerifySiteDomain", fresh);
         Assert.Contains("platform.trg_User_InsertGuard|False|False|INSERT|True|False", fresh);
+        Assert.Contains("identity.usp_CreateInvite", fresh);
+        Assert.Contains("dp_identity|1|G|EXECUTE|platform.usp_AcceptInviteLink", fresh);
+        Assert.Contains("dp_identity|3|G|SELECT|identity", fresh);
 
         // Exactly what a deploy does on an existing database (MigrateAsync re-applies every repeatable), done twice.
         await DatabaseMigrator.MigrateAsync(sql.AdminConnectionString);
@@ -43,9 +47,11 @@ public class RepeatableApplyTests(SqlServerFixture sql)
         var missing = routines.Where(r =>
         {
             var (schema, name) = (r.Split('.')[0], r.Split('.')[1]);
-            return !text.Contains($"{schema}.{name} ", StringComparison.OrdinalIgnoreCase)
-                   && !text.Contains($"{schema}.[{name}]", StringComparison.OrdinalIgnoreCase)
-                   && !text.Contains($"{schema}.{name}\n", StringComparison.OrdinalIgnoreCase);
+            // Reserved-word schemas ([identity]) are always bracketed.
+            return new[] { schema, $"[{schema}]" }.All(s =>
+                !text.Contains($"{s}.{name} ", StringComparison.OrdinalIgnoreCase)
+                && !text.Contains($"{s}.[{name}]", StringComparison.OrdinalIgnoreCase)
+                && !text.Contains($"{s}.{name}\n", StringComparison.OrdinalIgnoreCase));
         }).ToList();
         Assert.True(missing.Count == 0, "Routines not defined by any repeatable script: " + string.Join(", ", missing));
     }

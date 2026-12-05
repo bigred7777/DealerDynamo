@@ -1,3 +1,4 @@
+using DealerPlatform.Data.Auditing;
 using DealerPlatform.Data.Common;
 using DealerPlatform.Data.Crm;
 using DealerPlatform.Data.Platform;
@@ -8,7 +9,7 @@ using Microsoft.EntityFrameworkCore.Metadata.Builders;
 namespace DealerPlatform.Data.Fi;
 
 /// <summary>A pulled credit report. The stored report is envelope-encrypted; the permissible purpose is mandatory.</summary>
-public class CreditReport : RooftopEntity
+public class CreditReport : RooftopEntity, IAudited
 {
     public Guid? DealId { get; set; }
     public Guid CustomerId { get; set; }

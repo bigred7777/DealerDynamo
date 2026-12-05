@@ -1,10 +1,11 @@
+using DealerPlatform.Data.Auditing;
 using DealerPlatform.Data.Common;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
 
 namespace DealerPlatform.Data.Platform;
 
-public class User : TenantEntity
+public class User : TenantEntity, IAudited
 {
     public string Email { get; set; } = "";
     public string DisplayName { get; set; } = "";

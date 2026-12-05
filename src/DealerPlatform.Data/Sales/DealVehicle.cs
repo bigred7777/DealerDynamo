@@ -1,3 +1,4 @@
+using DealerPlatform.Data.Auditing;
 using DealerPlatform.Data.Common;
 using DealerPlatform.Data.Inventory;
 using Microsoft.EntityFrameworkCore;
@@ -6,7 +7,7 @@ using Microsoft.EntityFrameworkCore.Metadata.Builders;
 namespace DealerPlatform.Data.Sales;
 
 /// <summary>The vehicle sold: exactly one per deal, and only from the deal's own rooftop's stock.</summary>
-public class DealVehicle : RooftopEntity
+public class DealVehicle : RooftopEntity, IAudited
 {
     public Guid DealId { get; set; }
     public Guid StockUnitId { get; set; }

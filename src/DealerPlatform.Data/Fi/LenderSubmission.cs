@@ -1,3 +1,4 @@
+using DealerPlatform.Data.Auditing;
 using DealerPlatform.Data.Common;
 using DealerPlatform.Data.Sales;
 using Microsoft.EntityFrameworkCore;
@@ -6,7 +7,7 @@ using Microsoft.EntityFrameworkCore.Metadata.Builders;
 namespace DealerPlatform.Data.Fi;
 
 /// <summary>A deal's application sent to a lender, with the decision and contract-in-transit status.</summary>
-public class LenderSubmission : RooftopEntity
+public class LenderSubmission : RooftopEntity, IAudited
 {
     public Guid DealId { get; set; }
     public Guid LenderId { get; set; }

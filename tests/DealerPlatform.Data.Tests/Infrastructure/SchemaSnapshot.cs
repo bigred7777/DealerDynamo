@@ -1,3 +1,5 @@
+using DealerPlatform.Testing;
+
 namespace DealerPlatform.Data.Tests.Infrastructure;
 
 /// <summary>
@@ -59,7 +61,7 @@ public static class SchemaSnapshot
                             WHEN 6 THEN TYPE_NAME(p.major_id) ELSE N'' END,
                ISNULL(COL_NAME(p.major_id, p.minor_id), N'')
         FROM sys.database_permissions p
-        WHERE USER_NAME(p.grantee_principal_id) IN (N'dp_app', N'dp_platform', N'dp_relay', N'dp_migrator')
+        WHERE USER_NAME(p.grantee_principal_id) IN (N'dp_app', N'dp_platform', N'dp_relay', N'dp_migrator', N'dp_identity')
         ORDER BY 1, 2, 5, 6, 4, 3
         """;
 

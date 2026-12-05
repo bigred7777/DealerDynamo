@@ -1,7 +1,9 @@
+using DealerPlatform.Data.Interceptors;
 using DealerPlatform.Data.Conversion;
 using DealerPlatform.Data.Crm;
 using DealerPlatform.Data.Integration;
 using DealerPlatform.Data.Tests.Infrastructure;
+using DealerPlatform.Testing;
 using DealerPlatform.Data.Web;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
@@ -97,8 +99,12 @@ public class WebIntegrationConversionSchemaTests(SqlServerFixture sql)
         await using var db = As(t2);
         var d = await db.Set<SiteDomain>().SingleAsync(x => x.Id == claim.Id);
         d.VerifiedAt = DateTime.UtcNow;
-        var ex = await Assert.ThrowsAsync<DbUpdateException>(() => db.SaveChangesAsync());
-        Assert.Equal(230, Sql(ex).Number); // column-level DENY (security.ColumnDeny)
+        Assert.Equal("VerifiedAt", (await Assert.ThrowsAsync<DeniedColumnWriteException>(() => db.SaveChangesAsync())).Column);
+        await using (var conn = await Db.OpenAsync(sql.AppConnectionString, t2))
+        {
+            var ex = await Assert.ThrowsAsync<SqlException>(() => Db.ExecAsync(conn, "UPDATE web.SiteDomain SET VerifiedAt = SYSUTCDATETIME() WHERE Id = @i", ("@i", claim.Id)));
+            Assert.Equal(230, ex.Number); // column-level DENY (security.ColumnDeny)
+        }
 
         // ... and the platform procedure is refused by the one-verified-owner index.
         var verify = await Assert.ThrowsAsync<SqlException>(() => Routing.VerifySiteDomainAsync(sql, t2, claim.Id));
@@ -249,14 +255,19 @@ public class WebIntegrationConversionSchemaTests(SqlServerFixture sql)
         {
             var r = await rename.Set<SiteDomain>().SingleAsync(x => x.Id == domain.Id);
             r.Hostname = $"{Unique()}.example.test";
-            Assert.Equal(230, Sql(await Assert.ThrowsAsync<DbUpdateException>(() => rename.SaveChangesAsync())).Number); // column DENY
+            var denied = await Assert.ThrowsAsync<DeniedColumnWriteException>(() => rename.SaveChangesAsync());
+            Assert.Equal("Hostname", denied.Column);
+            // The interceptor stops EF first; the database's own column DENY still holds for raw SQL.
+            await using var conn = await Db.OpenAsync(sql.AppConnectionString, t);
+            var raw = await Assert.ThrowsAsync<SqlException>(() => Db.ExecAsync(conn, "UPDATE web.SiteDomain SET Hostname = @h WHERE Id = @i", ("@h", $"{Unique()}.example.test"), ("@i", domain.Id)));
+            Assert.Equal(230, raw.Number);
         }
 
         Assert.Single(await ResolveHostAsync(host));
 
         // (A fresh context: the platform's re-verification changed the row's RowVersion since d was loaded.)
         await using var del = As(t);
-        del.Remove(await del.Set<SiteDomain>().SingleAsync(x => x.Id == domain.Id));
+        del.HardDelete(await del.Set<SiteDomain>().SingleAsync(x => x.Id == domain.Id));
         await del.SaveChangesAsync();
         Assert.Empty(await ResolveHostAsync(host));
     }

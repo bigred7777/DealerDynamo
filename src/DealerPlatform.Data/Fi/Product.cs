@@ -1,3 +1,4 @@
+using DealerPlatform.Data.Auditing;
 using DealerPlatform.Data.Common;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Metadata.Builders;
@@ -5,7 +6,7 @@ using Microsoft.EntityFrameworkCore.Metadata.Builders;
 namespace DealerPlatform.Data.Fi;
 
 /// <summary>F&amp;I product catalog entry.</summary>
-public class Product : TenantEntity
+public class Product : TenantEntity, IAudited
 {
     public string Name { get; set; } = "";
     public ProductType Type { get; set; }

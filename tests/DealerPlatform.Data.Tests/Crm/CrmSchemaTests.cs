@@ -1,5 +1,7 @@
+using DealerPlatform.Data.Interceptors;
 using DealerPlatform.Data.Crm;
 using DealerPlatform.Data.Tests.Infrastructure;
+using DealerPlatform.Testing;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using TaskStatus = DealerPlatform.Data.Crm.TaskStatus;
@@ -68,7 +70,7 @@ public class CrmSchemaTests(SqlServerFixture sql)
         // The lead restricts the delete.
         await using (var db = As(t))
         {
-            db.Remove(await db.Set<Customer>().SingleAsync(x => x.Id == customerId));
+            db.HardDelete(await db.Set<Customer>().SingleAsync(x => x.Id == customerId));
             var e = await Assert.ThrowsAsync<DbUpdateException>(() => db.SaveChangesAsync());
             Assert.Equal(547, Sql(e).Number);
         }
@@ -76,13 +78,13 @@ public class CrmSchemaTests(SqlServerFixture sql)
         // Without the lead the customer goes and takes its phones with it.
         await using (var db = As(t))
         {
-            db.Remove(await db.Set<Lead>().SingleAsync(x => x.Id == leadId));
+            db.HardDelete(await db.Set<Lead>().SingleAsync(x => x.Id == leadId));
             await db.SaveChangesAsync();
         }
 
         await using (var db = As(t))
         {
-            db.Remove(await db.Set<Customer>().SingleAsync(x => x.Id == customerId));
+            db.HardDelete(await db.Set<Customer>().SingleAsync(x => x.Id == customerId));
             await db.SaveChangesAsync();
         }
 
