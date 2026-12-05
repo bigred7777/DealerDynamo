@@ -12,7 +12,7 @@ using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 namespace DealerPlatform.Data.Migrations
 {
     [DbContext(typeof(PlatformDbContext))]
-    [Migration("20261205104957_SalesFi")]
+    [Migration("20261205105726_SalesFi")]
     partial class SalesFi
     {
         /// <inheritdoc />
@@ -2427,10 +2427,10 @@ namespace DealerPlatform.Data.Migrations
                     b.Property<Guid?>("CreatedBy")
                         .HasColumnType("uniqueidentifier");
 
-                    b.Property<Guid?>("CustomerId")
+                    b.Property<Guid>("CustomerId")
                         .HasColumnType("uniqueidentifier");
 
-                    b.Property<Guid>("DealId")
+                    b.Property<Guid?>("DealId")
                         .HasColumnType("uniqueidentifier");
 
                     b.Property<string>("Details")
@@ -2494,7 +2494,7 @@ namespace DealerPlatform.Data.Migrations
                     b.Property<Guid>("CustomerId")
                         .HasColumnType("uniqueidentifier");
 
-                    b.Property<Guid>("DealId")
+                    b.Property<Guid?>("DealId")
                         .HasColumnType("uniqueidentifier");
 
                     b.Property<byte[]>("EmployerEncrypted")
@@ -2565,7 +2565,7 @@ namespace DealerPlatform.Data.Migrations
                     b.Property<Guid>("CustomerId")
                         .HasColumnType("uniqueidentifier");
 
-                    b.Property<Guid>("DealId")
+                    b.Property<Guid?>("DealId")
                         .HasColumnType("uniqueidentifier");
 
                     b.Property<string>("EncryptionKeyId")
@@ -6993,14 +6993,14 @@ namespace DealerPlatform.Data.Migrations
                         .WithMany()
                         .HasForeignKey("TenantId", "CustomerId")
                         .HasPrincipalKey("TenantId", "Id")
-                        .OnDelete(DeleteBehavior.Restrict);
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
 
                     b.HasOne("DealerPlatform.Data.Sales.Deal", null)
                         .WithMany()
                         .HasForeignKey("TenantId", "RooftopId", "DealId")
                         .HasPrincipalKey("TenantId", "RooftopId", "Id")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
+                        .OnDelete(DeleteBehavior.Restrict);
                 });
 
             modelBuilder.Entity("DealerPlatform.Data.Fi.CreditApplication", b =>
@@ -7016,8 +7016,7 @@ namespace DealerPlatform.Data.Migrations
                         .WithMany()
                         .HasForeignKey("TenantId", "RooftopId", "DealId")
                         .HasPrincipalKey("TenantId", "RooftopId", "Id")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
+                        .OnDelete(DeleteBehavior.Restrict);
                 });
 
             modelBuilder.Entity("DealerPlatform.Data.Fi.CreditReport", b =>
@@ -7033,8 +7032,7 @@ namespace DealerPlatform.Data.Migrations
                         .WithMany()
                         .HasForeignKey("TenantId", "RooftopId", "DealId")
                         .HasPrincipalKey("TenantId", "RooftopId", "Id")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
+                        .OnDelete(DeleteBehavior.Restrict);
                 });
 
             modelBuilder.Entity("DealerPlatform.Data.Fi.LenderProgram", b =>

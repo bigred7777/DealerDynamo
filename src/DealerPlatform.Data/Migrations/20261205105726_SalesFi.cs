@@ -251,8 +251,8 @@ namespace DealerPlatform.Data.Migrations
                 columns: table => new
                 {
                     Id = table.Column<Guid>(type: "uniqueidentifier", nullable: false),
-                    DealId = table.Column<Guid>(type: "uniqueidentifier", nullable: false),
-                    CustomerId = table.Column<Guid>(type: "uniqueidentifier", nullable: true),
+                    DealId = table.Column<Guid>(type: "uniqueidentifier", nullable: true),
+                    CustomerId = table.Column<Guid>(type: "uniqueidentifier", nullable: false),
                     CheckType = table.Column<string>(type: "nvarchar(32)", maxLength: 32, nullable: false),
                     Result = table.Column<string>(type: "nvarchar(32)", maxLength: 32, nullable: false),
                     CheckedAt = table.Column<DateTime>(type: "datetime2(3)", nullable: false),
@@ -293,7 +293,7 @@ namespace DealerPlatform.Data.Migrations
                 columns: table => new
                 {
                     Id = table.Column<Guid>(type: "uniqueidentifier", nullable: false),
-                    DealId = table.Column<Guid>(type: "uniqueidentifier", nullable: false),
+                    DealId = table.Column<Guid>(type: "uniqueidentifier", nullable: true),
                     CustomerId = table.Column<Guid>(type: "uniqueidentifier", nullable: false),
                     IncomeEncrypted = table.Column<byte[]>(type: "varbinary(max)", nullable: true),
                     EmployerEncrypted = table.Column<byte[]>(type: "varbinary(max)", nullable: true),
@@ -336,7 +336,7 @@ namespace DealerPlatform.Data.Migrations
                 columns: table => new
                 {
                     Id = table.Column<Guid>(type: "uniqueidentifier", nullable: false),
-                    DealId = table.Column<Guid>(type: "uniqueidentifier", nullable: false),
+                    DealId = table.Column<Guid>(type: "uniqueidentifier", nullable: true),
                     CustomerId = table.Column<Guid>(type: "uniqueidentifier", nullable: false),
                     Bureau = table.Column<string>(type: "nvarchar(40)", maxLength: 40, nullable: false),
                     Score = table.Column<int>(type: "int", nullable: true),

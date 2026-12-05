@@ -53,11 +53,21 @@ public class GrantTests(SqlServerFixture sql)
             .Select(r => ((string)r[0]!, (string)r[1]!, (string)r[2]!, (string)r[3]!)).ToHashSet();
         Assert.NotEmpty(manifest);
 
-        // fn_my_permissions reports a system-versioned history table's write permissions as those of its current table,
-        // although the engine rejects every write to it ("Cannot insert rows in a temporal history table", Task 7).
-        // For history tables only the SELECT permission is meaningful, so only that is compared.
+        // fn_my_permissions/HAS_PERMS_BY_NAME mirror the current table's INSERT onto its system-versioned history table,
+        // although the engine rejects every write to it (SalesSchemaTests proves that). Only that mirrored INSERT is ignored
+        // here; everything else is compared, and the real grants are asserted from sys.database_permissions below.
         var history = (await Db.QueryAsync(conn, "SELECT SCHEMA_NAME(schema_id) + '.' + name FROM sys.tables WHERE temporal_type = 1"))
             .Select(r => (string)r[0]!).ToHashSet();
+        Assert.NotEmpty(history);
+        foreach (var h in history)
+        {
+            var granted = (await Db.QueryAsync(conn, """
+                SELECT permission_name FROM sys.database_permissions
+                WHERE grantee_principal_id = DATABASE_PRINCIPAL_ID(N'dp_app') AND class = 1 AND state IN ('G','W')
+                  AND major_id = OBJECT_ID(@n)
+                """, ("@n", h))).Select(r => (string)r[0]!).Order().ToArray();
+            Assert.Equal(["SELECT"], granted);
+        }
 
         var problems = new List<string>();
         foreach (var row in manifest)
@@ -75,7 +85,7 @@ public class GrantTests(SqlServerFixture sql)
 
             var isHistory = history.Contains($"{schema}.{table}");
             var objectLevel = perms.Where(p => (string)p[0]! == "").Select(p => (string)p[1]!)
-                .Where(p => !isHistory || p == "SELECT").Order().ToArray();
+                .Where(p => !(isHistory && p == "INSERT")).Order().ToArray();
             var expected = Implied[access];
             if (!objectLevel.SequenceEqual(expected))
                 problems.Add($"{schema}.{table} ({access}): object permissions [{string.Join(",", objectLevel)}], expected [{string.Join(",", expected)}]");
@@ -83,7 +93,7 @@ public class GrantTests(SqlServerFixture sql)
             foreach (var column in columns)
             {
                 var actualCol = perms.Where(p => (string)p[0]! == column).Select(p => (string)p[1]!)
-                    .Where(p => !isHistory || p == "SELECT").Order().ToArray();
+                    .Where(p => !(isHistory && p == "INSERT")).Order().ToArray();
                 var expectedCol = expected.Where(p => p is "SELECT" or "UPDATE")
                     .Where(p => !denies.Contains((schema, table, column, p))).Order().ToArray();
                 if (!actualCol.SequenceEqual(expectedCol))

@@ -331,4 +331,29 @@ public class SalesSchemaTests(SqlServerFixture sql)
         var e = await Assert.ThrowsAsync<DbUpdateException>(() => db.SaveChangesAsync());
         Assert.True(Db.IsPermissionDenied(Sql(e)));
     }
+
+    [Theory]
+    [InlineData("INSERT sales.DealHistory (Id) VALUES (NEWID())", 13559)]
+    [InlineData("UPDATE sales.DealHistory SET DealNumber = N'x'", 13561)]
+    [InlineData("DELETE sales.DealHistory", 13560)]
+    public async Task App_cannot_write_deal_history(string statement, int engineError)
+    {
+        var (t, _) = await TestData.SeedTenantAsync(sql, "Sales " + Unique());
+        await using var conn = await Db.OpenAsync(sql.AppConnectionString, t);
+        var e = await Assert.ThrowsAsync<SqlException>(() => Db.ExecAsync(conn, statement));
+        // The app holds only SELECT, and the engine itself refuses writes to a history table (13559 insert, 13560 delete, 13561 update).
+        Assert.Contains(e.Number, new[] { 229, engineError });
+    }
+
+    [Fact]
+    public async Task Credit_application_without_a_deal_succeeds()
+    {
+        var (t, rooftop) = await TestData.SeedTenantAsync(sql, "Sales " + Unique());
+        var customer = await AddCustomerAsync(t);
+
+        await using var db = As(t);
+        db.Add(new CreditApplication { TenantId = t, RooftopId = rooftop, CustomerId = customer, EncryptionKeyId = "key-1", ConsentAt = DateTime.UtcNow });
+        db.Add(new ComplianceCheck { TenantId = t, RooftopId = rooftop, CustomerId = customer, CheckType = ComplianceCheckType.Ofac, Result = ComplianceResult.Pass, CheckedAt = DateTime.UtcNow });
+        await db.SaveChangesAsync();
+    }
 }

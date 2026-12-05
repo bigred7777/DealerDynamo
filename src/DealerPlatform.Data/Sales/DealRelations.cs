@@ -13,7 +13,16 @@ public static class DealRelations
     public static void BelongsToDeal<T>(this EntityTypeBuilder<T> b, System.Linq.Expressions.Expression<Func<T, Guid>> dealId)
         where T : RooftopEntity
     {
-        var name = ((System.Linq.Expressions.MemberExpression)dealId.Body).Member.Name;
+        Link(b, ((System.Linq.Expressions.MemberExpression)dealId.Body).Member.Name);
+    }
+
+    /// <summary>Same link for a nullable DealId (e.g. a pre-deal credit application); the FK skips rows without a deal.</summary>
+    public static void BelongsToDeal<T>(this EntityTypeBuilder<T> b, System.Linq.Expressions.Expression<Func<T, Guid?>> dealId)
+        where T : RooftopEntity
+        => Link(b, ((System.Linq.Expressions.MemberExpression)dealId.Body).Member.Name);
+
+    private static void Link<T>(EntityTypeBuilder<T> b, string name) where T : RooftopEntity
+    {
         b.HasOne<Deal>().WithMany().HasForeignKey(nameof(RooftopEntity.TenantId), nameof(RooftopEntity.RooftopId), name)
             .HasPrincipalKey(nameof(Deal.TenantId), nameof(Deal.RooftopId), nameof(Deal.Id));
     }

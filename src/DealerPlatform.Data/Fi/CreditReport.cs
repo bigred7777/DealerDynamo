@@ -9,7 +9,7 @@ namespace DealerPlatform.Data.Fi;
 /// <summary>A pulled credit report. The stored report is envelope-encrypted; the permissible purpose is mandatory.</summary>
 public class CreditReport : RooftopEntity
 {
-    public Guid DealId { get; set; }
+    public Guid? DealId { get; set; }
     public Guid CustomerId { get; set; }
     public string Bureau { get; set; } = "";
     public int? Score { get; set; }

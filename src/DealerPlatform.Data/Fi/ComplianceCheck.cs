@@ -9,8 +9,8 @@ namespace DealerPlatform.Data.Fi;
 /// <summary>One OFAC, Red Flags, identity or adverse-action check on a deal. Append-only record.</summary>
 public class ComplianceCheck : RooftopEntity
 {
-    public Guid DealId { get; set; }
-    public Guid? CustomerId { get; set; }
+    public Guid? DealId { get; set; }
+    public Guid CustomerId { get; set; }
     public ComplianceCheckType CheckType { get; set; }
     public ComplianceResult Result { get; set; }
     public DateTime CheckedAt { get; set; }

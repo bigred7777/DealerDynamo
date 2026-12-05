@@ -9,7 +9,8 @@ namespace DealerPlatform.Data.Fi;
 /// <summary>Credit application. Income, employer and residence are envelope-encrypted (Plan 2 adds the code).</summary>
 public class CreditApplication : RooftopEntity
 {
-    public Guid DealId { get; set; }
+    /// <summary>Null for online applications and pre-qualification before a deal exists.</summary>
+    public Guid? DealId { get; set; }
     public Guid CustomerId { get; set; }
     public byte[]? IncomeEncrypted { get; set; }
     public byte[]? EmployerEncrypted { get; set; }
