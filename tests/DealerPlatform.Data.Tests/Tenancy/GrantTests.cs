@@ -201,17 +201,21 @@ public class GrantTests(SqlServerFixture sql)
                 WHERE p.grantee_principal_id = DATABASE_PRINCIPAL_ID(N'dp_identity');
                 """))
             .Select(r => (string)r[0]!).Order(StringComparer.Ordinal).ToArray();
-        Assert.Equal(
-        [
+        // dp_identity writes invites only through the procedures (ownership chaining); it may read them.
+        Assert.Equal(new[]
+        {
             "DENY DELETE identity.__AccountsMigrationsHistory",
             "DENY INSERT identity.__AccountsMigrationsHistory",
             "DENY UPDATE identity.__AccountsMigrationsHistory",
+            "DENY DELETE identity.Invite",
+            "DENY INSERT identity.Invite",
+            "DENY UPDATE identity.Invite",
             "GRANT DELETE SCHEMA::identity",
             "GRANT EXECUTE platform.usp_AcceptInviteLink",
             "GRANT INSERT SCHEMA::identity",
             "GRANT SELECT SCHEMA::identity",
             "GRANT UPDATE SCHEMA::identity",
-        ], permissions);
+        }.Order(StringComparer.Ordinal), permissions);
 
         // dp_app (and so dp_platform, its member) holds nothing in schema identity but the DENY on the ProcOnly invite table and EXECUTE on usp_CreateInvite.
         var app = (await Db.QueryAsync(sql.AdminConnectionString, """

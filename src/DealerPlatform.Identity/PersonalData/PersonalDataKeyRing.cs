@@ -76,6 +76,10 @@ public sealed class PersonalDataKeyRing(IServiceScopeFactory scopes, IDataProtec
                 rows = db.PersonalDataKeys.AsNoTracking().ToList();
             }
 
+            // Not cached: the next call retries (an insert that failed for another reason than a lost race leaves no key).
+            if (rows.All(r => r.KeyId != InitialKeyId))
+                throw new InvalidOperationException("The personal-data key could not be created or read.");
+
             var keys = rows.ToDictionary(r => r.KeyId, r => protector.Unprotect(r.ProtectedKey), StringComparer.Ordinal);
             if (keys.Values.Any(k => k.Length != 32))
                 throw new CryptographicException("A personal-data key has an invalid length.");

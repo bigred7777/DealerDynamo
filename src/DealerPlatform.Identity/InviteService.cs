@@ -45,9 +45,7 @@ public sealed class InviteService(AccountsDbContext db, UserManager<IdentityAcco
             if (!created.Succeeded)
             {
                 db.ChangeTracker.Clear();
-                return created.Errors.Any(e => e.Code is "DuplicateEmail" or "DuplicateUserName")
-                    ? InviteAcceptance.Failed(InviteAcceptanceStatus.EmailInUse, created.Errors)
-                    : InviteAcceptance.Failed(InviteAcceptanceStatus.PasswordRejected, created.Errors);
+                return InviteAcceptance.Failed(Classify(created.Errors), created.Errors);
             }
 
             // Pins the invite's tenant in SESSION_CONTEXT (read-only) on this connection. EF closes the connection when the
@@ -71,6 +69,20 @@ public sealed class InviteService(AccountsDbContext db, UserManager<IdentityAcco
         {
             await db.Database.CloseConnectionAsync();
         }
+    }
+
+    /// <summary>
+    /// Only password-policy failures are the invitee's to fix with another password. A duplicate address is <see cref="InviteAcceptanceStatus.EmailInUse"/>;
+    /// anything else (an address the account rules refuse, e.g. too long) cannot succeed with this invite.
+    /// </summary>
+    private static InviteAcceptanceStatus Classify(IEnumerable<IdentityError> errors)
+    {
+        var codes = errors.Select(e => e.Code).ToList();
+        if (codes.Any(c => c is "DuplicateEmail" or "DuplicateUserName"))
+            return InviteAcceptanceStatus.EmailInUse;
+        return codes.Count > 0 && codes.All(c => c.StartsWith("Password", StringComparison.Ordinal))
+            ? InviteAcceptanceStatus.PasswordRejected
+            : InviteAcceptanceStatus.InvalidInvite;
     }
 
     private static bool TryHash(string? token, out byte[] hash)

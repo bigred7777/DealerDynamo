@@ -213,6 +213,9 @@ namespace DealerPlatform.Identity.Migrations
 
             migrationBuilder.Sql("GRANT SELECT, INSERT, UPDATE, DELETE ON SCHEMA::[identity] TO dp_identity;");
             migrationBuilder.Sql("DENY INSERT, UPDATE, DELETE ON OBJECT::[identity].[__AccountsMigrationsHistory] TO dp_identity;");
+            // Invites are written only by identity.usp_CreateInvite and platform.usp_AcceptInviteLink (ownership chaining skips
+            // this DENY); dp_identity reads them to find the invite for a token.
+            migrationBuilder.Sql("DENY INSERT, UPDATE, DELETE ON OBJECT::[identity].[Invite] TO dp_identity;");
 
             migrationBuilder.Sql("""
                 INSERT security.TableAccess (SchemaName, TableName, AppAccess) VALUES
@@ -243,6 +246,7 @@ namespace DealerPlatform.Identity.Migrations
             migrationBuilder.Sql("DELETE security.TableAccess WHERE SchemaName = N'identity';");
             migrationBuilder.Sql("DROP PROCEDURE IF EXISTS [identity].usp_CreateInvite;");
             migrationBuilder.Sql("REVOKE INSERT, UPDATE, DELETE ON OBJECT::[identity].[__AccountsMigrationsHistory] FROM dp_identity;");
+            migrationBuilder.Sql("REVOKE INSERT, UPDATE, DELETE ON OBJECT::[identity].[Invite] FROM dp_identity;");
             migrationBuilder.Sql("REVOKE SELECT, INSERT, UPDATE, DELETE ON SCHEMA::[identity] FROM dp_identity;");
 
             migrationBuilder.DropTable(

@@ -27,6 +27,9 @@ public static class PasswordPolicy
         o.SignIn.RequireConfirmedAccount = true;
 
         o.User.RequireUniqueEmail = true;
+        // The user name is the email address. Identity's default character list (a-z A-Z 0-9 -._@+) would refuse valid
+        // addresses such as o'brien@… or Unicode local parts; addresses are still validated as email, and capped by AccountValidator.
+        o.User.AllowedUserNameCharacters = "";
 
         // UserName, Email, PhoneNumber, the normalized lookups and token values (authenticator keys, recovery codes) are
         // protected at rest through PersonalDataLookupProtector, keyed by Data-Protection-protected keys.

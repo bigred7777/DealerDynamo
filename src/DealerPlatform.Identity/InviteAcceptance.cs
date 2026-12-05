@@ -5,7 +5,10 @@ namespace DealerPlatform.Identity;
 public enum InviteAcceptanceStatus
 {
     Accepted,
-    /// <summary>Unknown, malformed, expired, used or revoked token, or the user can no longer be linked. Deliberately undifferentiated.</summary>
+    /// <summary>
+    /// Unknown, malformed, expired, used or revoked token, the user can no longer be linked, or the invite's address is refused by
+    /// the account rules (see <see cref="InviteAcceptance.Errors"/>). Deliberately undifferentiated for the token cases.
+    /// </summary>
     InvalidInvite,
     /// <summary>The password fails the policy; <see cref="InviteAcceptance.Errors"/> says why. The invite stays usable.</summary>
     PasswordRejected,

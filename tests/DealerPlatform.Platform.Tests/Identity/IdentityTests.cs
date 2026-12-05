@@ -4,6 +4,7 @@ using DealerPlatform.Data.Platform;
 using DealerPlatform.Identity;
 using DealerPlatform.Migrator;
 using DealerPlatform.Testing;
+using DealerPlatform.Identity.PersonalData;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.Data.SqlClient;
@@ -312,6 +313,110 @@ public class IdentityTests(PlatformFixture platform)
 
         Assert.Equal(("Invited", (string?)null), await UserStateAsync(t, u));
         Assert.Equal(InviteAcceptanceStatus.Accepted, (await AcceptAsync(services, token)).Status);
+    }
+
+    [Theory]
+    [InlineData("o'brien.{0}@dealer.example")]
+    [InlineData("zoë.{0}@dealer.example")]
+    [InlineData("first+tag.{0}@dealer.example")]
+    public async Task Invite_with_valid_unusual_address_is_accepted(string pattern)
+    {
+        var email = string.Format(System.Globalization.CultureInfo.InvariantCulture, pattern, Guid.NewGuid().ToString("N")[..8]);
+        var (t, u, _) = await InvitedUserAsync(email: email);
+        await using var services = IdentityTestHost.Build(Sql);
+        var result = await AcceptAsync(services, await InviteAsync(t, u));
+        Assert.True(result.Succeeded, $"{result.Status}: {string.Join("; ", result.Errors.Select(e => e.Code))}");
+        Assert.Equal(email, (await FindByEmailAsync(services, email))!.Email);
+    }
+
+    [Fact]
+    public async Task Longest_allowed_address_is_accepted_and_longer_is_an_invalid_invite_not_a_password_problem()
+    {
+        await using var services = IdentityTestHost.Build(Sql);
+        static string Address(int bytes) { var domain = "@dealer.example"; return "u" + Guid.NewGuid().ToString("N") + new string('a', bytes - 33 - domain.Length) + domain; }
+
+        var longest = Address(IdentityAccount.MaxEmailBytes);
+        Assert.Equal(254, longest.Length);
+        var (t1, u1, _) = await InvitedUserAsync(email: longest);
+        Assert.Equal(InviteAcceptanceStatus.Accepted, (await AcceptAsync(services, await InviteAsync(t1, u1))).Status);
+        Assert.NotNull(await FindByEmailAsync(services, longest));
+
+        var tooLong = Address(IdentityAccount.MaxEmailBytes + 1);
+        var (t2, u2, _) = await InvitedUserAsync(email: tooLong);
+        var token = await InviteAsync(t2, u2);
+        var result = await AcceptAsync(services, token);
+        Assert.Equal(InviteAcceptanceStatus.InvalidInvite, result.Status);
+        Assert.Contains(result.Errors, e => e.Code == AccountValidator.EmailTooLongCode);
+        Assert.Equal(("Invited", (string?)null), await UserStateAsync(t2, u2));
+    }
+
+    [Fact]
+    public async Task Account_creation_is_rolled_back_when_linking_fails()
+    {
+        var (t, u, email) = await InvitedUserAsync();
+        var token = await InviteAsync(t, u);
+
+        // The user stops awaiting the invite after it was sent: the service's own checks on the invite pass, the account is created,
+        // then usp_AcceptInviteLink refuses (50046) and the whole operation must roll back.
+        await using (var conn = await Db.OpenAsync(Sql.AdminConnectionString, t))
+            await Db.ExecAsync(conn, "UPDATE platform.[User] SET Status = N'Disabled' WHERE Id = @u", ("@u", u));
+
+        await using var services = IdentityTestHost.Build(Sql);
+        Assert.Equal(InviteAcceptanceStatus.InvalidInvite, (await AcceptAsync(services, token)).Status);
+        Assert.Null(await FindByEmailAsync(services, email));
+        Assert.Null(await Db.ScalarAsync(Sql.AdminConnectionString, "SELECT UsedAt FROM [identity].Invite WHERE TokenHash = @h", ("@h", Hash(token))));
+        Assert.Equal(("Disabled", (string?)null), await UserStateAsync(t, u));
+    }
+
+    [Fact]
+    public async Task Identity_login_cannot_write_invites_directly()
+    {
+        Assert.NotNull(await Db.ScalarAsync(Sql.IdentityConnectionString, "SELECT COUNT(*) FROM [identity].Invite"));
+        foreach (var sql in new[]
+                 {
+                     "INSERT [identity].Invite (Id, TokenHash, TenantId, UserId, Email, ExpiresAt, CreatedAt) VALUES (NEWID(), 0x01, NEWID(), NEWID(), N'x@y.z', SYSUTCDATETIME(), SYSUTCDATETIME())",
+                     "UPDATE [identity].Invite SET UsedAt = NULL WHERE 1 = 0",
+                     "DELETE [identity].Invite WHERE 1 = 0",
+                 })
+        {
+            var e = await SqlErrorAsync(() => Db.ExecAsync(Sql.IdentityConnectionString, sql));
+            Assert.True(e.Number == 229, $"{sql}: {e.Number} {e.Message}");
+        }
+    }
+
+    [Fact]
+    public async Task Personal_data_key_ring_does_not_cache_a_failed_load()
+    {
+        // A separate database holding only the account tables, so key "1" does not exist yet.
+        var name = "DealerPlatform_KeyRing_" + Guid.NewGuid().ToString("N")[..8];
+        var master = new SqlConnectionStringBuilder(Sql.AdminConnectionString) { InitialCatalog = "master" }.ConnectionString;
+        var target = new SqlConnectionStringBuilder(Sql.AdminConnectionString) { InitialCatalog = name }.ConnectionString;
+        await Db.ExecAsync(master, $"CREATE DATABASE [{name}]");
+        try
+        {
+            var services = new ServiceCollection();
+            services.AddDbContext<AccountsDbContext>(o => o.UseSqlServer(target));
+            await using var provider = services.BuildServiceProvider();
+            await using (var scope = provider.CreateAsyncScope())
+                await scope.ServiceProvider.GetRequiredService<AccountsDbContext>().Database.EnsureCreatedAsync();
+
+            var ring = new PersonalDataKeyRing(provider.GetRequiredService<IServiceScopeFactory>(),
+                new EphemeralDataProtectionProvider(), TimeProvider.System);
+
+            // The insert fails for a reason other than a lost race (a CHECK violation), so there is no key "1": refuse, and retry next time.
+            await Db.ExecAsync(target, "ALTER TABLE [identity].PersonalDataKey ADD CONSTRAINT CK_Test_Fail CHECK (1 = 0);");
+            Assert.ThrowsAny<Exception>(() => ring.CurrentKeyId);
+            Assert.ThrowsAny<Exception>(() => ring.GetAllKeyIds().ToList());
+
+            await Db.ExecAsync(target, "ALTER TABLE [identity].PersonalDataKey DROP CONSTRAINT CK_Test_Fail;");
+            Assert.Equal(PersonalDataKeyRing.InitialKeyId, ring.CurrentKeyId);
+            Assert.Equal([PersonalDataKeyRing.InitialKeyId], ring.GetAllKeyIds());
+        }
+        finally
+        {
+            SqlConnection.ClearAllPools();
+            await Db.ExecAsync(master, $"ALTER DATABASE [{name}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [{name}];");
+        }
     }
 
     [Fact]
