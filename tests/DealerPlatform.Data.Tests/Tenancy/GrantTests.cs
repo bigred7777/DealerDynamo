@@ -1,0 +1,288 @@
+using DealerPlatform.Data.Platform;
+using DealerPlatform.Data.Tests.Infrastructure;
+using Microsoft.Data.SqlClient;
+using Microsoft.EntityFrameworkCore;
+
+namespace DealerPlatform.Data.Tests.Tenancy;
+
+[Collection("sql")]
+public class GrantTests(SqlServerFixture sql)
+{
+    private static string Unique() => Guid.NewGuid().ToString("N")[..12];
+
+    private static async Task AssertDeniedAsync(Func<Task> act)
+    {
+        var e = await Assert.ThrowsAsync<SqlException>(act);
+        Assert.True(Db.IsPermissionDenied(e), $"Expected permission denied, got {e.Number}: {e.Message}");
+    }
+
+    private static readonly Dictionary<string, string[]> Implied = new()
+    {
+        ["ReadWriteDelete"] = ["DELETE", "INSERT", "SELECT", "UPDATE"],
+        ["ReadWrite"] = ["INSERT", "SELECT", "UPDATE"],
+        ["ReadInsert"] = ["INSERT", "SELECT"],
+        ["ReadOnly"] = ["SELECT"],
+        ["ProcOnly"] = [],
+        ["None"] = [],
+    };
+
+    [Fact]
+    public async Task Every_table_has_table_access_row()
+    {
+        var missing = await Db.QueryAsync(sql.AdminConnectionString, """
+            SELECT s.name + '.' + t.name
+            FROM sys.tables t JOIN sys.schemas s ON s.schema_id = t.schema_id
+            WHERE t.is_ms_shipped = 0
+              AND NOT EXISTS (SELECT 1 FROM security.TableAccess a WHERE a.SchemaName = s.name AND a.TableName = t.name);
+            """);
+        Assert.True(missing.Count == 0, "Tables without a TableAccess row: " + string.Join(", ", missing.Select(r => r[0])));
+
+        var stale = await Db.QueryAsync(sql.AdminConnectionString, """
+            SELECT a.SchemaName + '.' + a.TableName FROM security.TableAccess a
+            WHERE OBJECT_ID(QUOTENAME(a.SchemaName) + '.' + QUOTENAME(a.TableName), 'U') IS NULL;
+            """);
+        Assert.True(stale.Count == 0, "TableAccess rows for missing tables: " + string.Join(", ", stale.Select(r => r[0])));
+    }
+
+    [Fact]
+    public async Task App_effective_permissions_match_manifest()
+    {
+        await using var conn = await Db.OpenAsync(sql.AdminConnectionString);
+        var manifest = await Db.QueryAsync(conn, "SELECT SchemaName, TableName, AppAccess FROM security.TableAccess ORDER BY 1, 2");
+        var denies = (await Db.QueryAsync(conn, "SELECT SchemaName, TableName, ColumnName, Permission FROM security.ColumnDeny"))
+            .Select(r => ((string)r[0]!, (string)r[1]!, (string)r[2]!, (string)r[3]!)).ToHashSet();
+        Assert.NotEmpty(manifest);
+
+        var problems = new List<string>();
+        foreach (var row in manifest)
+        {
+            var (schema, table, access) = ((string)row[0]!, (string)row[1]!, (string)row[2]!);
+            var name = $"[{schema}].[{table}]";
+            var columns = (await Db.QueryAsync(conn,
+                    "SELECT name FROM sys.columns WHERE object_id = OBJECT_ID(@n)", ("@n", name)))
+                .Select(r => (string)r[0]!).ToList();
+            var perms = await Db.QueryAsync(conn, """
+                EXECUTE AS USER = N'dp_app_test';
+                SELECT subentity_name, permission_name FROM fn_my_permissions(@n, 'OBJECT');
+                REVERT;
+                """, ("@n", name));
+
+            var objectLevel = perms.Where(p => (string)p[0]! == "").Select(p => (string)p[1]!).Order().ToArray();
+            var expected = Implied[access];
+            if (!objectLevel.SequenceEqual(expected))
+                problems.Add($"{schema}.{table} ({access}): object permissions [{string.Join(",", objectLevel)}], expected [{string.Join(",", expected)}]");
+
+            foreach (var column in columns)
+            {
+                var actualCol = perms.Where(p => (string)p[0]! == column).Select(p => (string)p[1]!).Order().ToArray();
+                var expectedCol = expected.Where(p => p is "SELECT" or "UPDATE")
+                    .Where(p => !denies.Contains((schema, table, column, p))).Order().ToArray();
+                if (!actualCol.SequenceEqual(expectedCol))
+                    problems.Add($"{schema}.{table}.{column} ({access}): column permissions [{string.Join(",", actualCol)}], expected [{string.Join(",", expectedCol)}]");
+            }
+        }
+
+        Assert.True(problems.Count == 0, "Effective permission mismatches for dp_app_test:\n" + string.Join("\n", problems));
+    }
+
+    [Fact]
+    public async Task App_can_execute_exactly_the_proc_access_procedures()
+    {
+        await using var conn = await Db.OpenAsync(sql.AdminConnectionString);
+        var allowed = (await Db.QueryAsync(conn, "SELECT SchemaName + '.' + ProcName FROM security.ProcAccess"))
+            .Select(r => (string)r[0]!).ToHashSet();
+        Assert.Contains("platform.usp_ResolveIdentity", allowed);
+        Assert.Contains("platform.usp_ProvisionTenantRoles", allowed);
+
+        var procs = await Db.QueryAsync(conn, """
+            EXECUTE AS USER = N'dp_app_test';
+            SELECT s.name + '.' + p.name,
+                   HAS_PERMS_BY_NAME(QUOTENAME(s.name) + '.' + QUOTENAME(p.name), 'OBJECT', 'EXECUTE')
+            FROM sys.procedures p JOIN sys.schemas s ON s.schema_id = p.schema_id;
+            REVERT;
+            """);
+        // Under EXECUTE AS the user only sees metadata it has permissions on, so list procedures as admin too.
+        var all = (await Db.QueryAsync(conn, "SELECT s.name + '.' + p.name FROM sys.procedures p JOIN sys.schemas s ON s.schema_id = p.schema_id"))
+            .Select(r => (string)r[0]!).ToList();
+        var executable = procs.Where(r => Convert.ToInt32(r[1]) == 1).Select(r => (string)r[0]!).ToHashSet();
+        foreach (var p in all)
+            Assert.True(executable.Contains(p) == allowed.Contains(p), $"{p}: executable={executable.Contains(p)}, in ProcAccess={allowed.Contains(p)}");
+    }
+
+    [Fact]
+    public async Task App_role_holds_no_permissions_outside_manifest()
+    {
+        // Everything dp_app holds must be a table grant, a ProcOnly deny, a column deny, or EXECUTE from ProcAccess / its types.
+        var unexpected = await Db.QueryAsync(sql.AdminConnectionString, """
+            SELECT p.class_desc, p.state_desc, p.permission_name, OBJECT_SCHEMA_NAME(p.major_id), OBJECT_NAME(p.major_id), p.minor_id
+            FROM sys.database_permissions p
+            WHERE p.grantee_principal_id = DATABASE_PRINCIPAL_ID(N'dp_app')
+              AND NOT (p.class = 1 AND p.minor_id = 0 AND p.state = 'G' AND p.permission_name IN ('SELECT','INSERT','UPDATE','DELETE')
+                       AND EXISTS (SELECT 1 FROM security.TableAccess a
+                                   WHERE OBJECT_ID(QUOTENAME(a.SchemaName) + '.' + QUOTENAME(a.TableName), 'U') = p.major_id))
+              AND NOT (p.class = 1 AND p.minor_id = 0 AND p.state = 'D' AND p.permission_name IN ('SELECT','INSERT','UPDATE','DELETE')
+                       AND EXISTS (SELECT 1 FROM security.TableAccess a WHERE a.AppAccess = 'ProcOnly'
+                                   AND OBJECT_ID(QUOTENAME(a.SchemaName) + '.' + QUOTENAME(a.TableName)) = p.major_id))
+              AND NOT (p.class = 1 AND p.minor_id > 0 AND p.state = 'D'
+                       AND EXISTS (SELECT 1 FROM security.ColumnDeny d
+                                   WHERE OBJECT_ID(QUOTENAME(d.SchemaName) + '.' + QUOTENAME(d.TableName)) = p.major_id
+                                     AND COL_NAME(p.major_id, p.minor_id) = d.ColumnName COLLATE DATABASE_DEFAULT
+                                     AND d.Permission = p.permission_name COLLATE DATABASE_DEFAULT))
+              AND NOT (p.class = 1 AND p.minor_id = 0 AND p.state = 'G' AND p.permission_name = 'EXECUTE'
+                       AND EXISTS (SELECT 1 FROM security.ProcAccess a
+                                   WHERE OBJECT_ID(QUOTENAME(a.SchemaName) + '.' + QUOTENAME(a.ProcName)) = p.major_id))
+              AND NOT (p.class = 6 AND p.state = 'G' AND p.permission_name = 'EXECUTE');
+            """);
+        Assert.True(unexpected.Count == 0, "Unexpected dp_app permissions:\n" +
+            string.Join("\n", unexpected.Select(r => string.Join(" ", r))));
+
+        // The test logins carry no permissions of their own beyond CONNECT; everything comes from their role.
+        var direct = await Db.QueryAsync(sql.AdminConnectionString, """
+            SELECT USER_NAME(grantee_principal_id), permission_name FROM sys.database_permissions
+            WHERE grantee_principal_id IN (DATABASE_PRINCIPAL_ID(N'dp_app_test'), DATABASE_PRINCIPAL_ID(N'dp_relay_test'), DATABASE_PRINCIPAL_ID(N'dp_platform_test'))
+              AND permission_name <> 'CONNECT';
+            """);
+        Assert.Empty(direct);
+
+        // public holds nothing on user objects, and each test login is in exactly its one role.
+        var publicGrants = await Db.QueryAsync(sql.AdminConnectionString, """
+            SELECT OBJECT_SCHEMA_NAME(major_id) + '.' + OBJECT_NAME(major_id), permission_name FROM sys.database_permissions
+            WHERE grantee_principal_id = DATABASE_PRINCIPAL_ID(N'public') AND class = 1
+              AND OBJECT_SCHEMA_NAME(major_id) NOT IN (N'sys', N'INFORMATION_SCHEMA');
+            """);
+        Assert.Empty(publicGrants);
+
+        var memberships = (await Db.QueryAsync(sql.AdminConnectionString, """
+                SELECT m.name + '>' + r.name FROM sys.database_role_members rm
+                JOIN sys.database_principals r ON r.principal_id = rm.role_principal_id
+                JOIN sys.database_principals m ON m.principal_id = rm.member_principal_id
+                WHERE m.name IN (N'dp_app_test', N'dp_relay_test', N'dp_platform_test', N'dp_app', N'dp_relay', N'dp_platform');
+                """))
+            .Select(r => (string)r[0]!).Order(StringComparer.Ordinal).ToArray();
+        Assert.Equal(["dp_app_test>dp_app", "dp_platform>dp_app", "dp_platform_test>dp_platform", "dp_relay_test>dp_relay"], memberships);
+    }
+
+    [Fact]
+    public async Task App_cannot_update_global_or_tenant_rows()
+    {
+        var (t, _) = await TestData.SeedTenantAsync(sql, "G " + Unique());
+        await using var conn = await Db.OpenAsync(sql.AppConnectionString, t);
+        await AssertDeniedAsync(() => Db.ExecAsync(conn, "UPDATE platform.Permission SET Description = Description"));
+        await AssertDeniedAsync(() => Db.ExecAsync(conn, "UPDATE platform.Tenant SET Name = Name WHERE Id = @t", ("@t", t)));
+        await AssertDeniedAsync(() => Db.ExecAsync(conn, "DELETE FROM platform.Tenant WHERE Id = @t", ("@t", t)));
+        await AssertDeniedAsync(() => Db.ExecAsync(conn, "DELETE FROM platform.RoleTemplate"));
+    }
+
+    [Fact]
+    public async Task App_cannot_update_or_delete_audit_log()
+    {
+        var (t, _) = await TestData.SeedTenantAsync(sql, "Audit " + Unique());
+        var log = new AuditLog { TenantId = t, EntityType = "Rooftop", EntityId = Guid.NewGuid(), Action = "Create", At = DateTime.UtcNow };
+        await using (var db = TenantScope.Create(sql, t))
+        {
+            db.Add(log);
+            await db.SaveChangesAsync(); // append is allowed
+        }
+
+        await using var conn = await Db.OpenAsync(sql.AppConnectionString, t);
+        await AssertDeniedAsync(() => Db.ExecAsync(conn, "UPDATE platform.AuditLog SET Action = N'Tamper' WHERE Id = @id", ("@id", log.Id)));
+        await AssertDeniedAsync(() => Db.ExecAsync(conn, "DELETE FROM platform.AuditLog WHERE Id = @id", ("@id", log.Id)));
+        Assert.Equal(1, (int)(await Db.ScalarAsync(conn, "SELECT COUNT(*) FROM platform.AuditLog WHERE Id = @id", ("@id", log.Id)))!);
+    }
+
+    private sealed class RouteRow { public Guid TenantId { get; set; } public Guid UserId { get; set; } }
+
+    [Fact]
+    public async Task Identity_route_is_maintained_by_trigger_and_read_only_through_procedure()
+    {
+        var (t, _) = await TestData.SeedTenantAsync(sql, "Route " + Unique());
+        var subject = "route-" + Unique();
+        var user = new User { TenantId = t, Email = Unique() + "@x.test", DisplayName = "U", Status = UserStatus.Active, IdentityProviderSubject = subject };
+        await using (var db = TenantScope.Create(sql, t))
+        {
+            db.Add(user);
+            await db.SaveChangesAsync(); // trigger writes IdentityRoute although dp_app is denied on it (ownership chaining)
+        }
+
+        await using (var anon = TenantScope.Create(sql, null))
+        {
+            var row = Assert.Single(await anon.Database
+                .SqlQuery<RouteRow>($"EXEC platform.usp_ResolveIdentity @Subject={subject}").ToListAsync());
+            Assert.Equal((t, user.Id), (row.TenantId, row.UserId));
+        }
+
+        Assert.Equal(1, (int)(await Db.ScalarAsync(sql.AdminConnectionString,
+            "SELECT COUNT(*) FROM platform.IdentityRoute WHERE IdentityProviderSubject = @s", ("@s", subject)))!);
+
+        await using var conn = await Db.OpenAsync(sql.AppConnectionString, t);
+        await AssertDeniedAsync(() => Db.ScalarAsync(conn, "SELECT COUNT(*) FROM platform.IdentityRoute"));
+        await AssertDeniedAsync(() => Db.ExecAsync(conn,
+            "INSERT platform.IdentityRoute (IdentityProviderSubject, TenantId, UserId) VALUES (N'forged', @t, @t)", ("@t", t)));
+        await AssertDeniedAsync(() => Db.ExecAsync(conn, "DELETE FROM platform.IdentityRoute"));
+    }
+
+    [Fact]
+    public async Task Column_deny_rows_are_applied_and_removable()
+    {
+        var (t, rooftop) = await TestData.SeedTenantAsync(sql, "Col " + Unique());
+        try
+        {
+            await Db.ExecAsync(sql.AdminConnectionString, """
+                INSERT security.ColumnDeny (SchemaName, TableName, ColumnName, Permission) VALUES (N'platform', N'Rooftop', N'Name', N'UPDATE');
+                EXEC security.usp_ApplyGrants;
+                """);
+
+            await using (var conn = await Db.OpenAsync(sql.AppConnectionString, t))
+            {
+                await AssertDeniedAsync(() => Db.ExecAsync(conn, "UPDATE platform.Rooftop SET Name = N'Renamed' WHERE Id = @r", ("@r", rooftop)));
+                Assert.Equal(1, await Db.ExecAsync(conn, "UPDATE platform.Rooftop SET DealerCode = @c WHERE Id = @r",
+                    ("@c", "C-" + Unique()), ("@r", rooftop)));
+            }
+        }
+        finally
+        {
+            await Db.ExecAsync(sql.AdminConnectionString, """
+                DELETE security.ColumnDeny WHERE SchemaName = N'platform' AND TableName = N'Rooftop' AND ColumnName = N'Name';
+                EXEC security.usp_ApplyGrants;
+                """);
+        }
+
+        await using var after = await Db.OpenAsync(sql.AppConnectionString, t);
+        Assert.Equal(1, await Db.ExecAsync(after, "UPDATE platform.Rooftop SET Name = N'Renamed' WHERE Id = @r", ("@r", rooftop)));
+    }
+
+    private const string PermissionSnapshotSql = """
+        SELECT class, major_id, minor_id, permission_name, state
+        FROM sys.database_permissions WHERE grantee_principal_id = DATABASE_PRINCIPAL_ID(N'dp_app')
+        ORDER BY class, major_id, minor_id, permission_name, state;
+        """;
+
+    private async Task<string> PermissionSnapshotAsync() =>
+        string.Join("\n", (await Db.QueryAsync(sql.AdminConnectionString, PermissionSnapshotSql)).Select(r => string.Join("|", r)));
+
+    [Fact]
+    public async Task Apply_grants_is_repeatable()
+    {
+        var before = await PermissionSnapshotAsync();
+        Assert.NotEmpty(before);
+        await Db.ExecAsync(sql.AdminConnectionString, "EXEC security.usp_ApplyGrants;");
+        Assert.Equal(before, await PermissionSnapshotAsync());
+    }
+
+    [Fact]
+    public async Task Apply_grants_throws_for_table_without_access_row_and_changes_nothing()
+    {
+        var before = await PermissionSnapshotAsync();
+        try
+        {
+            await Db.ExecAsync(sql.AdminConnectionString, "CREATE TABLE platform.NoAccessRowTest (Id int NOT NULL PRIMARY KEY);");
+            var e = await Assert.ThrowsAsync<SqlException>(() => Db.ExecAsync(sql.AdminConnectionString, "EXEC security.usp_ApplyGrants;"));
+            Assert.Contains("NoAccessRowTest", e.Message);
+            Assert.Equal(before, await PermissionSnapshotAsync());
+        }
+        finally
+        {
+            await Db.ExecAsync(sql.AdminConnectionString, "DROP TABLE IF EXISTS platform.NoAccessRowTest;");
+        }
+    }
+}

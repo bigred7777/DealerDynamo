@@ -26,8 +26,10 @@ public class AuditStampingTests(SqlServerFixture sql) : IAsyncLifetime
 {
     private sealed record Ctx(Guid? TenantId, Guid? UserId) : ITenantContext;
 
+    // dbo.AuditTestRow is a throwaway table outside the manifest (dp_app has no rights on it), so these
+    // audit-stamping tests use the admin connection; RLS and grants are covered in RlsBehaviorTests/GrantTests.
     private AuditContext Create(Guid? user) => new(
-        new DbContextOptionsBuilder<AuditContext>().UseSqlServer(sql.AppConnectionString).Options,
+        new DbContextOptionsBuilder<AuditContext>().UseSqlServer(sql.AdminConnectionString).Options,
         new Ctx(null, user));
 
     private async Task ExecAsync(string text)

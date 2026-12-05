@@ -7,7 +7,8 @@ namespace DealerPlatform.Data.Tests.Platform;
 [Collection("sql")]
 public class PlatformSchemaTests(SqlServerFixture sql)
 {
-    private PlatformDbContext As(Guid tenantId) => TenantScope.Create(sql, tenantId, connectionString: sql.AdminConnectionString);
+    /// <summary>Tenant scope on the app login: these tests run under RLS and dp_app's grants.</summary>
+    private PlatformDbContext As(Guid tenantId) => TenantScope.Create(sql, tenantId);
 
     private static string Unique() => Guid.NewGuid().ToString("N")[..12];
 
@@ -170,7 +171,8 @@ public class PlatformSchemaTests(SqlServerFixture sql)
     {
         var code = "TPL" + Unique()[..8];
         var permCode = "test." + Unique();
-        await using (var setup = As(Guid.NewGuid()))
+        // Global reference rows are read-only to dp_app; seed them as admin.
+        await using (var setup = TenantScope.Create(sql, null, connectionString: sql.AdminConnectionString))
         {
             var perm = new Permission { Code = permCode, Description = "test" };
             var template = new RoleTemplate { Code = code, Name = "Template " + code };
@@ -198,7 +200,7 @@ public class PlatformSchemaTests(SqlServerFixture sql)
     [Fact]
     public async Task Provision_roles_without_tenant_context_throws()
     {
-        await using var db = TenantScope.Create(sql, null, connectionString: sql.AdminConnectionString);
+        await using var db = TenantScope.Create(sql, null);
         await Assert.ThrowsAnyAsync<Exception>(() => db.Database.ExecuteSqlRawAsync("EXEC platform.usp_ProvisionTenantRoles"));
     }
 }

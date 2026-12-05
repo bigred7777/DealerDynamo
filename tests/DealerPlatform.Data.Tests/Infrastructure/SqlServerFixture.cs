@@ -14,8 +14,14 @@ public sealed class SqlServerFixture : IAsyncLifetime
 
     public string AdminConnectionString { get; private set; } = "";
 
-    /// <summary>Login dp_app_test is created in Task 4; until then this equals the admin connection string.</summary>
+    /// <summary>Login dp_app_test, member of dp_app: least privilege and subject to RLS.</summary>
     public string AppConnectionString { get; private set; } = "";
+
+    /// <summary>Login dp_relay_test, member of dp_relay.</summary>
+    public string RelayConnectionString { get; private set; } = "";
+
+    /// <summary>Login dp_platform_test, member of dp_platform.</summary>
+    public string PlatformConnectionString { get; private set; } = "";
 
     public async Task InitializeAsync()
     {
@@ -43,9 +49,32 @@ public sealed class SqlServerFixture : IAsyncLifetime
 
         master.InitialCatalog = DatabaseName;
         AdminConnectionString = master.ConnectionString;
-        AppConnectionString = AdminConnectionString;
 
         await DatabaseMigrator.MigrateAsync(AdminConnectionString);
+
+        AppConnectionString = await CreateLoginAsync("dp_app_test", "dp_app");
+        RelayConnectionString = await CreateLoginAsync("dp_relay_test", "dp_relay");
+        PlatformConnectionString = await CreateLoginAsync("dp_platform_test", "dp_platform");
+    }
+
+    /// <summary>Creates a SQL login with a random strong password, maps it to a database user in <paramref name="role"/>.</summary>
+    private async Task<string> CreateLoginAsync(string login, string role)
+    {
+        // Letters, digits and symbols from every class; no quotes, so it is safe to inline in CREATE LOGIN.
+        var password = "Dp1!" + Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(24))
+            .Replace('+', 'x').Replace('/', 'y').Replace('=', 'z');
+        await using (var conn = new SqlConnection(AdminConnectionString))
+        {
+            await conn.OpenAsync();
+            await using var cmd = new SqlCommand($"""
+                CREATE LOGIN [{login}] WITH PASSWORD = N'{password}', CHECK_POLICY = ON, DEFAULT_DATABASE = [{DatabaseName}];
+                CREATE USER [{login}] FOR LOGIN [{login}];
+                ALTER ROLE [{role}] ADD MEMBER [{login}];
+                """, conn);
+            await cmd.ExecuteNonQueryAsync();
+        }
+
+        return new SqlConnectionStringBuilder(AdminConnectionString) { UserID = login, Password = password }.ConnectionString;
     }
 
     public async Task DisposeAsync() => await _container.DisposeAsync();
