@@ -22,6 +22,7 @@ public class GrantTests(SqlServerFixture sql)
         ["ReadWrite"] = ["INSERT", "SELECT", "UPDATE"],
         ["ReadInsert"] = ["INSERT", "SELECT"],
         ["ReadOnly"] = ["SELECT"],
+        ["ReadProcWrite"] = ["SELECT"],
         ["ProcOnly"] = [],
         ["None"] = [],
     };
@@ -133,7 +134,7 @@ public class GrantTests(SqlServerFixture sql)
     [Fact]
     public async Task App_role_holds_no_permissions_outside_manifest()
     {
-        // Everything dp_app holds must be a table grant, a ProcOnly deny, a column deny, or EXECUTE from ProcAccess / its types.
+        // Everything dp_app holds must be a table grant, a ProcOnly / ReadProcWrite deny, a column deny, or EXECUTE from ProcAccess / its types.
         var unexpected = await Db.QueryAsync(sql.AdminConnectionString, """
             SELECT p.class_desc, p.state_desc, p.permission_name, OBJECT_SCHEMA_NAME(p.major_id), OBJECT_NAME(p.major_id), p.minor_id
             FROM sys.database_permissions p
@@ -143,6 +144,9 @@ public class GrantTests(SqlServerFixture sql)
                                    WHERE OBJECT_ID(QUOTENAME(a.SchemaName) + '.' + QUOTENAME(a.TableName), 'U') = p.major_id))
               AND NOT (p.class = 1 AND p.minor_id = 0 AND p.state = 'D' AND p.permission_name IN ('SELECT','INSERT','UPDATE','DELETE')
                        AND EXISTS (SELECT 1 FROM security.TableAccess a WHERE a.AppAccess = 'ProcOnly'
+                                   AND OBJECT_ID(QUOTENAME(a.SchemaName) + '.' + QUOTENAME(a.TableName)) = p.major_id))
+              AND NOT (p.class = 1 AND p.minor_id = 0 AND p.state = 'D' AND p.permission_name IN ('INSERT','UPDATE','DELETE')
+                       AND EXISTS (SELECT 1 FROM security.TableAccess a WHERE a.AppAccess = 'ReadProcWrite'
                                    AND OBJECT_ID(QUOTENAME(a.SchemaName) + '.' + QUOTENAME(a.TableName)) = p.major_id))
               AND NOT (p.class = 1 AND p.minor_id > 0 AND p.state = 'D'
                        AND EXISTS (SELECT 1 FROM security.ColumnDeny d
@@ -181,6 +185,27 @@ public class GrantTests(SqlServerFixture sql)
                 """))
             .Select(r => (string)r[0]!).Order(StringComparer.Ordinal).ToArray();
         Assert.Equal(["dp_app_test>dp_app", "dp_platform>dp_app", "dp_platform_test>dp_platform", "dp_relay_test>dp_relay"], memberships);
+    }
+
+    [Fact]
+    public async Task Read_proc_write_tables_grant_select_and_explicitly_deny_writes()
+    {
+        await using var conn = await Db.OpenAsync(sql.AdminConnectionString);
+        var tables = (await Db.QueryAsync(conn, "SELECT SchemaName + '.' + TableName FROM security.TableAccess WHERE AppAccess = N'ReadProcWrite' ORDER BY 1"))
+            .Select(r => (string)r[0]!).ToArray();
+        // The ledger is readable but written only by accounting.usp_PostJournalEntry; routing tables stay ProcOnly.
+        Assert.Equal(["accounting.AccountBalance", "accounting.JournalEntry", "accounting.JournalLine"], tables);
+        Assert.Equal("ProcOnly", await Db.ScalarAsync(conn, "SELECT AppAccess FROM security.TableAccess WHERE SchemaName = N'platform' AND TableName = N'IdentityRoute'"));
+
+        foreach (var table in tables)
+        {
+            var perms = (await Db.QueryAsync(conn, """
+                    SELECT state + ':' + permission_name FROM sys.database_permissions
+                    WHERE grantee_principal_id = DATABASE_PRINCIPAL_ID(N'dp_app') AND class = 1 AND minor_id = 0 AND major_id = OBJECT_ID(@n)
+                    """, ("@n", table)))
+                .Select(r => (string)r[0]!).Order(StringComparer.Ordinal).ToArray();
+            Assert.Equal(["D:DELETE", "D:INSERT", "D:UPDATE", "G:SELECT"], perms);
+        }
     }
 
     [Fact]

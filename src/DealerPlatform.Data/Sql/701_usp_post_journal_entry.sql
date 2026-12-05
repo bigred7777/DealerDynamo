@@ -1,4 +1,4 @@
--- The only way to write the general ledger (dp_app is denied direct access to JournalEntry, JournalLine, AccountBalance;
+-- The only way to write the general ledger (dp_app may read JournalEntry, JournalLine, AccountBalance but is denied writes;
 -- this procedure reaches them by ownership chaining, and RLS still applies because it filters on SESSION_CONTEXT).
 --
 -- Transactions: runs inside the CALLER's transaction (business write + posting commit or fail together). It opens none,

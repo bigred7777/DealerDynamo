@@ -10,14 +10,15 @@ CREATE TABLE security.RlsExclusion (
     CONSTRAINT PK_RlsExclusion PRIMARY KEY (SchemaName, TableName)
 );
 
--- One row per table: what dp_app may do with it. Enforced by security.usp_ApplyGrants.
+-- One row per table: what dp_app may do with it. Enforced by security.usp_ApplyGrants. ReadProcWrite = SELECT plus an
+-- explicit DENY on writes (written only by procedures, e.g. the ledger); ProcOnly denies SELECT too.
 CREATE TABLE security.TableAccess (
     SchemaName sysname      NOT NULL,
     TableName  sysname      NOT NULL,
     AppAccess  nvarchar(20) NOT NULL,
     CONSTRAINT PK_TableAccess PRIMARY KEY (SchemaName, TableName),
     CONSTRAINT CK_TableAccess_AppAccess
-        CHECK (AppAccess IN (N'ReadWriteDelete', N'ReadWrite', N'ReadInsert', N'ReadOnly', N'ProcOnly', N'None'))
+        CHECK (AppAccess IN (N'ReadWriteDelete', N'ReadWrite', N'ReadInsert', N'ReadOnly', N'ReadProcWrite', N'ProcOnly', N'None'))
 );
 
 -- Procedures dp_app may execute (plus EXECUTE on the user-defined types their parameters use).

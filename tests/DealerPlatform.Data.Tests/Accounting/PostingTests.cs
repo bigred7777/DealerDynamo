@@ -10,7 +10,8 @@ namespace DealerPlatform.Data.Tests.Accounting;
 /// <summary>
 /// The general ledger and accounting.usp_PostJournalEntry (Review Focus 4). Every write goes through tenant scopes on the
 /// least-privilege app login; ledger rows are read back on the admin connection with the tenant's session context (still
-/// filtered by RLS), because dp_app is denied direct access to the ledger tables.
+/// filtered by RLS) where a test needs to see past the app login; App_reads_ledger_of_own_tenant_only proves the app login itself
+/// can read the ledger (ReadProcWrite: SELECT granted, writes denied).
 /// </summary>
 [Collection("sql")]
 public class PostingTests(SqlServerFixture sql)
@@ -503,7 +504,8 @@ public class PostingTests(SqlServerFixture sql)
                      "DELETE accounting.JournalEntry WHERE Id = @e",
                      "INSERT accounting.AccountBalance (Id, TenantId, AccountingCompanyId, AccountId, PeriodId, DebitTotal, CreditTotal, CreatedAt, UpdatedAt) VALUES (NEWID(), @t, @c, @a, @p, 1, 0, SYSUTCDATETIME(), SYSUTCDATETIME())",
                      "UPDATE accounting.AccountBalance SET DebitTotal = 0 WHERE AccountId = @a",
-                     "SELECT COUNT(*) FROM accounting.JournalLine",
+                     "DELETE accounting.AccountBalance WHERE AccountId = @a",
+                     "INSERT accounting.JournalEntry (Id, TenantId, AccountingCompanyId, Number, SourceId, SourceDocumentType, PostingDate, PeriodId, Description, CreatedAt, UpdatedAt) VALUES (NEWID(), @t, @c, 99, @c, N'Deal', '2026-12-05', @p, N'x', SYSUTCDATETIME(), SYSUTCDATETIME())",
                  })
         {
             var e = await Assert.ThrowsAsync<SqlException>(() => Db.ExecAsync(conn, statement,
@@ -524,6 +526,38 @@ public class PostingTests(SqlServerFixture sql)
         await using var db = As(b.TenantId);
         db.Add(new JournalLine { TenantId = b.TenantId, AccountingCompanyId = b.CompanyId, EntryId = entry, LineNo = 9, AccountId = b.Cash, Debit = 1m });
         await Assert.ThrowsAsync<InvalidOperationException>(() => db.SaveChangesAsync());
+    }
+
+    [Fact]
+    public async Task App_reads_ledger_of_own_tenant_only()
+    {
+        var a = await SetupAsync();
+        var b = await SetupAsync();
+        var entryA = await PostAsync(a, Request(a, [Dr(a.Cash, 11m), Cr(a.Sales, 11m)]));
+        await PostAsync(b, Request(b, [Dr(b.Cash, 22m), Cr(b.Sales, 22m)]));
+        await PostAsync(b, Request(b, [Dr(b.Cash, 33m), Cr(b.Sales, 33m)]));
+
+        // Raw SELECT on the app login: granted, and RLS limits it to the tenant's own rows.
+        foreach (var (books, entries) in new[] { (a, 1), (b, 2) })
+        {
+            await using var conn = await Db.OpenAsync(sql.AppConnectionString, books.TenantId);
+            Assert.Equal(entries, Convert.ToInt32(await Db.ScalarAsync(conn, "SELECT COUNT(*) FROM accounting.JournalEntry")));
+            Assert.Equal(entries * 2, Convert.ToInt32(await Db.ScalarAsync(conn, "SELECT COUNT(*) FROM accounting.JournalLine")));
+            Assert.Equal(2, Convert.ToInt32(await Db.ScalarAsync(conn, "SELECT COUNT(*) FROM accounting.AccountBalance")));
+            Assert.Equal(0, Convert.ToInt32(await Db.ScalarAsync(conn, "SELECT COUNT(*) FROM accounting.JournalLine WHERE TenantId <> @t", ("@t", books.TenantId))));
+        }
+
+        // The read-only EF mapping works for dp_app through a tenant scope.
+        await using var db = As(a.TenantId);
+        var entry = await db.Set<JournalEntry>().Include(e => e.Lines).SingleAsync();
+        Assert.Equal(entryA, entry.Id);
+        Assert.Equal(1L, entry.Number);
+        Assert.Equal(PostingDate, entry.PostingDate);
+        Assert.Equal([(1, a.Cash, 11m, 0m), (2, a.Sales, 0m, 11m)],
+            entry.Lines.OrderBy(l => l.LineNo).Select(l => (l.LineNo, l.AccountId, l.Debit, l.Credit)));
+        var cash = await db.Set<AccountBalance>().SingleAsync(x => x.AccountId == a.Cash);
+        Assert.Equal((11m, 0m, AccountBalance.NoDepartment, a.PeriodId), (cash.DebitTotal, cash.CreditTotal, cash.DepartmentId, cash.PeriodId));
+        Assert.False(await db.Set<JournalLine>().AnyAsync(l => l.TenantId == b.TenantId));
     }
 
     [Fact]

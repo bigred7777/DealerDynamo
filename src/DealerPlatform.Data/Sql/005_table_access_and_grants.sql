@@ -1,7 +1,7 @@
 -- Makes dp_app's permissions match the manifests exactly: revoke everything dp_app holds, then grant what
 -- security.TableAccess and security.ProcAccess say, then apply security.ColumnDeny. One transaction, so no
 -- session ever observes the gap between revoke and grant, and a failure leaves the previous grants in place.
-CREATE PROCEDURE security.usp_ApplyGrants
+CREATE OR ALTER PROCEDURE security.usp_ApplyGrants
 AS
 BEGIN
     SET NOCOUNT ON;
@@ -87,7 +87,14 @@ BEGIN
           AND p.class IN (0, 1, 3, 6)
         ORDER BY p.class, p.major_id, p.minor_id, p.permission_name;
 
-        -- 2. Table grants from the manifest; ProcOnly tables are explicitly denied.
+        -- 2. Table grants from the manifest; ProcOnly tables are explicitly denied, ReadProcWrite tables are readable
+        --    with writes explicitly denied (procedures still write them through ownership chaining).
+        INSERT @Stmts (Sql)
+        SELECT N'DENY INSERT, UPDATE, DELETE ON OBJECT::' + QUOTENAME(a.SchemaName) + N'.' + QUOTENAME(a.TableName) + N' TO dp_app;'
+        FROM security.TableAccess a
+        WHERE a.AppAccess = N'ReadProcWrite'
+        ORDER BY a.SchemaName, a.TableName;
+
         INSERT @Stmts (Sql)
         SELECT CASE a.AppAccess
                    WHEN N'ProcOnly' THEN N'DENY SELECT, INSERT, UPDATE, DELETE'
@@ -96,6 +103,7 @@ BEGIN
                                         WHEN N'ReadWrite'       THEN N'SELECT, INSERT, UPDATE'
                                         WHEN N'ReadInsert'      THEN N'SELECT, INSERT'
                                         WHEN N'ReadOnly'        THEN N'SELECT'
+                                        WHEN N'ReadProcWrite'   THEN N'SELECT'
                                     END
                END
                + N' ON OBJECT::' + QUOTENAME(a.SchemaName) + N'.' + QUOTENAME(a.TableName) + N' TO dp_app;'

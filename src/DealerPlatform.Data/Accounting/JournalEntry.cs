@@ -5,7 +5,7 @@ using Microsoft.EntityFrameworkCore.Metadata.Builders;
 namespace DealerPlatform.Data.Accounting;
 
 /// <summary>
-/// Posted journal entry header. Written only by accounting.usp_PostJournalEntry (dp_app: ProcOnly) and never changed afterwards
+/// Posted journal entry header. Written only by accounting.usp_PostJournalEntry (dp_app: ReadProcWrite, i.e. SELECT only) and never changed afterwards
 /// (trg_JournalEntry_NoChange, for every login); mistakes are corrected by a reversing entry (<see cref="ReversesEntryId"/>).
 /// </summary>
 public class JournalEntry : CompanyEntity, ILedgerRow
