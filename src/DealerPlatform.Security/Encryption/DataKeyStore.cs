@@ -24,6 +24,11 @@ public delegate T KeyOperation<out T>(string keyId, ReadOnlySpan<byte> dek);
 /// under a read lock that eviction takes exclusively, so key bytes are never zeroed while in use.
 /// </para>
 /// <para>Each operation uses its own short-lived, tenant-scoped context (own connection), independent of any caller transaction.</para>
+/// <para>
+/// KEK failures: only a successful unwrap is cached. A <see cref="CryptographicException"/> from the KEK (unknown KEK, not
+/// authentic) and a <see cref="KeyEncryptionUnavailableException"/> (KMS unreachable, throttled, refused) both propagate to the
+/// caller and leave the cache untouched, so the next call asks the KEK again: an outage is never remembered as a bad key.
+/// </para>
 /// </summary>
 public sealed class DataKeyStore : IDisposable
 {
@@ -265,12 +270,14 @@ public sealed class DataKeyStore : IDisposable
     {
         var now = _clock.GetUtcNow().UtcDateTime;
         var keyId = $"dek-{now:yyyyMMddHHmmss}-{Convert.ToHexString(RandomNumberGenerator.GetBytes(4)).ToLowerInvariant()}";
+        // The KEK id comes back with the wrap: under a KEK rotation it is the version that actually wrapped this key.
+        var wrapped = _kek.Wrap(dek, DataKeyContext.ForTenant(tenantId, keyId));
         return new TenantDataKey
         {
             TenantId = tenantId,
             KeyId = keyId,
-            WrappedKey = _kek.Wrap(dek, DataKeyContext.ForTenant(tenantId, keyId)),
-            KekId = _kek.KekId,
+            WrappedKey = wrapped.WrappedKey,
+            KekId = wrapped.KekId,
             ActivatedAt = now,
         };
     }

@@ -10,6 +10,13 @@ namespace DealerPlatform.Identity;
 /// <summary>
 /// Decrypts what <see cref="KekXmlEncryptor"/> wrote. Data Protection creates it by type name from the stored XML, passing the
 /// application's service provider, from which the <see cref="IKeyEncryptionKeyProvider"/> is taken.
+/// <para>
+/// Failures propagate unchanged: <see cref="CryptographicException"/> (unknown KEK, not authentic) and
+/// <see cref="KeyEncryptionUnavailableException"/> (Key Vault unreachable). Data Protection never deletes a stored key because of
+/// either: it treats the key as unusable for this key-ring load only, and re-reads the repository on the next load. If no ring could
+/// be built, nothing is cached and the next call retries; the KEK provider holds new wraps back briefly after an unavailable
+/// unwrap so that an outage does not lead Data Protection to create and cache a replacement key.
+/// </para>
 /// </summary>
 public sealed class KekXmlDecryptor : IXmlDecryptor
 {

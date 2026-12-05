@@ -39,8 +39,8 @@ public sealed class KekXmlEncryptor(IKeyEncryptionKeyProvider kek) : IXmlEncrypt
                 new XComment(" Encrypted with a data key wrapped by DealerPlatform's key-encryption key. "),
                 new XAttribute("version", Version),
                 new XElement("keyId", keyId),
-                new XElement("kekId", kek.KekId),
-                new XElement("wrappedKey", Convert.ToBase64String(wrapped)),
+                new XElement("kekId", wrapped.KekId), // the KEK version that wrapped it, returned with the wrap
+                new XElement("wrappedKey", Convert.ToBase64String(wrapped.WrappedKey)),
                 new XElement("value", Convert.ToBase64String(blob)));
             return new EncryptedXmlInfo(element, typeof(KekXmlDecryptor));
         }

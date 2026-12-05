@@ -69,9 +69,9 @@ public static class PlatformServices
         services.AddSingleton<IDistributedLock, RedisDistributedLock>();
         services.AddSingleton<IRateLimiter, RedisRateLimiter>();
 
-        // LocalKeyEncryptionKeyProvider is allowed only in Development/Test (or with Security:AllowLocalKek=true): a KMS-backed
-        // provider must replace it before any real deploy.
-        services.AddSingleton<IKeyEncryptionKeyProvider, LocalKeyEncryptionKeyProvider>();
+        // The KEK provider comes from Security:Kek:Provider: Azure Key Vault in real deployments, the local KEK in Development/Test
+        // (see KeyEncryptionSetup; StartupValidation has already checked the settings).
+        services.AddKeyEncryption(configuration);
         services.AddSingleton(sp => new DataKeyStore(
             sp.GetRequiredService<Func<Guid, PlatformDbContext>>(), sp.GetRequiredService<IKeyEncryptionKeyProvider>(), sp.GetRequiredService<TimeProvider>()));
         services.AddSingleton<IFieldEncryptor, AesGcmFieldEncryptor>();

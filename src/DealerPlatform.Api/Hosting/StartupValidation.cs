@@ -1,6 +1,7 @@
 using System.Net;
 using DealerPlatform.Api.Auth;
 using DealerPlatform.Caching;
+using DealerPlatform.Security.Encryption;
 
 namespace DealerPlatform.Api.Hosting;
 
@@ -9,7 +10,8 @@ namespace DealerPlatform.Api.Hosting;
 /// API refuses to start, with a message naming the setting (never its value), when <c>Redis:ConnectionString</c> is not set,
 /// <c>Redis:Environment</c> is missing or <c>dev</c>, or an account link (<c>Account:PasswordResetUrl</c>, <c>Account:InviteUrl</c>)
 /// is not an absolute https URL on a real host (the committed defaults point at https://localhost). The connection strings are
-/// checked in every environment by <see cref="ApiConnectionStrings"/>.
+/// checked in every environment by <see cref="ApiConnectionStrings"/>. The key-encryption key settings (<c>Security:Kek:*</c>, see
+/// <see cref="KeyEncryptionSetup"/>) are checked in every environment, last: outside Development and Test a provider must be chosen.
 /// </summary>
 public static class StartupValidation
 {
@@ -19,13 +21,16 @@ public static class StartupValidation
     /// <exception cref="InvalidOperationException">A setting is missing or still a development default.</exception>
     public static void Validate(IConfiguration configuration, IHostEnvironment environment)
     {
-        if (IsDevelopmentOrTest(environment))
-            return;
+        if (!IsDevelopmentOrTest(environment))
+        {
+            var redis = configuration.GetSection(RedisOptions.SectionName);
+            RedisOptions.RequireExplicit(redis[nameof(RedisOptions.ConnectionString)], redis[nameof(RedisOptions.Environment)]);
+            RequirePublicHttpsUrl(configuration, nameof(AccountLinkOptions.PasswordResetUrl));
+            RequirePublicHttpsUrl(configuration, nameof(AccountLinkOptions.InviteUrl));
+        }
 
-        var redis = configuration.GetSection(RedisOptions.SectionName);
-        RedisOptions.RequireExplicit(redis[nameof(RedisOptions.ConnectionString)], redis[nameof(RedisOptions.Environment)]);
-        RequirePublicHttpsUrl(configuration, nameof(AccountLinkOptions.PasswordResetUrl));
-        RequirePublicHttpsUrl(configuration, nameof(AccountLinkOptions.InviteUrl));
+        // Settings only, no network: Key Vault is first contacted on the first wrap or unwrap.
+        KeyEncryptionSetup.Read(configuration, environment);
     }
 
     /// <summary>Development, or the <see cref="TestEnvironment"/> environment.</summary>

@@ -9,7 +9,8 @@ namespace DealerPlatform.Security.Encryption;
 /// Development/test KEK: a base64 32-byte key from configuration <c>Encryption:LocalKek</c> (environment variable
 /// <c>Encryption__LocalKek</c>), wrapping with AES-256-GCM. Refuses to start without a valid key, and in every environment other than
 /// Development and Test unless <c>Security:AllowLocalKek</c> is exactly <c>true</c> (an allow-list, FLAG 8: "Prod", "Staging" and
-/// any other name are refused like Production; real deployments use a KMS-backed provider). Wrapped layout:
+/// any other name are refused like Production; real deployments use <see cref="AzureKeyVaultKeyEncryptionKeyProvider"/>, chosen by
+/// <c>Security:Kek:Provider</c>, see <see cref="KeyEncryptionSetup"/>). Wrapped layout:
 /// <c>0x01 | nonce(12) | ciphertext | tag(16)</c>, authenticated against the KEK id.
 /// </summary>
 public sealed class LocalKeyEncryptionKeyProvider : IKeyEncryptionKeyProvider, IDisposable
@@ -54,9 +55,10 @@ public sealed class LocalKeyEncryptionKeyProvider : IKeyEncryptionKeyProvider, I
         KekId = "local-" + Convert.ToHexString(SHA256.HashData(_kek))[..16].ToLowerInvariant();
     }
 
+    /// <summary>Identifies this KEK; every <see cref="Wrap"/> returns it.</summary>
     public string KekId { get; }
 
-    public byte[] Wrap(byte[] dek, DataKeyContext context)
+    public WrappedDataKey Wrap(byte[] dek, DataKeyContext context)
     {
         ArgumentNullException.ThrowIfNull(dek);
         ArgumentNullException.ThrowIfNull(context);
@@ -66,7 +68,7 @@ public sealed class LocalKeyEncryptionKeyProvider : IKeyEncryptionKeyProvider, I
         RandomNumberGenerator.Fill(nonce);
         using var aes = new AesGcm(_kek, TagSize);
         aes.Encrypt(nonce, dek, blob.AsSpan(1 + NonceSize, dek.Length), blob.AsSpan(1 + NonceSize + dek.Length, TagSize), Aad(KekId, context));
-        return blob;
+        return new WrappedDataKey(KekId, blob);
     }
 
     public byte[] Unwrap(string kekId, byte[] wrapped, DataKeyContext context)

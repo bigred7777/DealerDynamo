@@ -214,7 +214,7 @@ public class EncryptionTests(PlatformFixture platform)
     {
         var kek = Kek();
         var ctx = DataKeyContext.ForTenant(Guid.NewGuid(), "dek-x");
-        var wrapped = kek.Wrap(new byte[16], ctx);
+        var wrapped = kek.Wrap(new byte[16], ctx).WrappedKey;
         Assert.ThrowsAny<CryptographicException>(() => kek.Unwrap(kek.KekId, wrapped, ctx));
     }
 

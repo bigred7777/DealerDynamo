@@ -29,6 +29,8 @@ public sealed class StartupValidationTests(PlatformFixture platform)
         ["Redis:Environment"] = "prod",
         ["Account:PasswordResetUrl"] = "https://app.dealer.example/reset-password",
         ["Account:InviteUrl"] = "https://app.dealer.example/accept-invite",
+        ["Security:Kek:Provider"] = "AzureKeyVault",
+        ["Security:Kek:AzureKeyVault:KeyId"] = "https://kek-example.vault.azure.net/keys/dp-kek",
     };
 
     private static readonly Dictionary<string, string?> ValidWorkers = new()

@@ -410,3 +410,62 @@ Convention (Plan 1 ruling R6) still applies: entity + configuration in one file 
 - [ ] **Step 3:** Implement.
 - [ ] **Step 4:** Run `dotnet test` (whole solution) → PASS.
 - [ ] **Step 5:** Commit `feat: workers host, real-time notifications and end-to-end event flow`.
+
+---
+
+### Task 16: Azure Key Vault key-encryption-key provider (user decision, 2026-12-05)
+
+The user chose Azure Key Vault to hold the production key-encryption key (KEK). It wraps the per-tenant data keys (`platform.TenantDataKey`, scope `tenant:{id:N}`) and the Data Protection key ring (`identity.DataProtectionKey`, scope `dataprotection`), through the existing `IKeyEncryptionKeyProvider` (src/DealerPlatform.Security/Encryption/IKeyEncryptionKeyProvider.cs). Today only `LocalKeyEncryptionKeyProvider` exists, and it refuses Production. This task closes the release blocker.
+
+**Files:**
+- Create: `src/DealerPlatform.Security/Encryption/AzureKeyVaultKeyEncryptionKeyProvider.cs`, `src/DealerPlatform.Security/Encryption/IKeyVaultKeyClient.cs` (test seam) with its Azure implementation, `src/DealerPlatform.Security/Encryption/KeyEncryptionSetup.cs` (DI + options), `docs/operations/azure-key-vault.md`
+- Modify: `src/DealerPlatform.Security/DealerPlatform.Security.csproj` (add `Azure.Security.KeyVault.Keys` and `Azure.Identity`, latest stable), `src/DealerPlatform.Api/Hosting/PlatformServices.cs`, `src/DealerPlatform.Migrator/OperatorAccounts.cs` (and any other host that registers `LocalKeyEncryptionKeyProvider` directly), `docs/superpowers/plans/2026-12-05-platform-services.md` (append this task under the existing ones)
+- Test: `tests/DealerPlatform.Platform.Tests/Security/KeyVaultKekTests.cs`
+
+**Configuration (section `Security:Kek`):**
+- `Provider`: `"Local"` | `"AzureKeyVault"`. Outside Development/Test, `Local` is refused at startup (this follows the local-KEK allow-list from the final-review fix wave), and so is a missing provider. The error names the setting, never a value.
+- `AzureKeyVault:KeyId`: the key URI, for example `https://<vault>.vault.azure.net/keys/<name>`. Unversioned means "use the current version".
+- `AzureKeyVault:ManagedIdentityClientId`: optional; used for a user-assigned managed identity.
+- `AzureKeyVault:RefreshInterval`: default 1 hour; how often the current key version is re-resolved.
+- No vault names, tenant ids or secrets in committed appsettings. The repo is public.
+
+**Crypto design (binding):**
+- Key: an RSA 3072 key in Key Vault (`RSA` on Standard, or `RSA-HSM` on Premium/Managed HSM). Algorithm `RSA-OAEP-256` through `CryptographyClient.WrapKey` / `UnwrapKey`. The DEK never leaves the process unwrapped, and the private key never leaves Key Vault.
+- Context binding, needed because RSA-OAEP has no AAD:
+  - Wrap the 64-byte payload `dek(32) ‖ SHA-256(UTF-8("dp-kek-v1|" + Scope + "|" + KeyId))`.
+  - On unwrap, check the length is exactly 64, recompute the hash for the supplied `DataKeyContext`, and compare with `CryptographicOperations.FixedTimeEquals`. A mismatch throws `CryptographicException`.
+  - Zero the unwrapped payload buffer after copying out the DEK.
+- `KekId`: the versioned key identifier (kid) that the wraps use. `DataKeyStore` reads `_kek.KekId` right after `Wrap` (DataKeyStore.cs:272-273). Choose one of these and justify it in the report:
+  - make `Wrap` and `KekId` consistent under rotation, e.g. hold the current version and its client together and swap them atomically;
+  - better, change the interface so `Wrap` returns the kid it actually used, and update every caller (DataKeyStore, KekXmlEncryptor, LocalKeyEncryptionKeyProvider, tests).
+- Unwrap uses a `CryptographyClient` for the stored versioned kid, cached per kid, so data wrapped under older versions keeps working after rotation.
+- Error mapping:
+  - 404, or a kid that is not in the configured vault/key, → `CryptographicException`, the "unknown KEK" contract. Refuse a kid whose vault host or key name differs from the configured key's. This prevents redirecting unwraps to an attacker's vault.
+  - Network, throttling (429) and 5xx errors stay transient. They must NOT be turned into `CryptographicException`, which callers treat as "not authentic". Let them surface as the Azure exception, or as a dedicated `KeyEncryptionUnavailableException`. Document what DataKeyStore and the Data Protection decryptor do with each.
+- Auth: `DefaultAzureCredential` with interactive and browser credentials excluded and `ManagedIdentityClientId` applied when set. No client secrets in config.
+- The calls are synchronous because the interface is. Set sensible Azure retry options (a few retries, short max delay). DEKs are already cached by DataKeyStore; note the expected call rate in the docs.
+
+**Tests (all offline; the sandbox has no Azure access):**
+- Use the `IKeyVaultKeyClient` seam with a fake backed by real in-process RSA 3072 keys and real OAEP-SHA256, supporting multiple versions.
+- `Wrap_unwrap_round_trip`
+- `Unwrap_with_wrong_scope_or_keyid_throws_CryptographicException`
+- `Tampered_wrapped_key_throws`
+- `Rotation_new_wraps_use_new_version_old_ones_still_unwrap`
+- `KekId_matches_the_version_actually_used_during_rotation` (race-safety)
+- `Kid_from_another_vault_or_key_is_refused`
+- `Unknown_version_404_is_CryptographicException`
+- `Transient_failure_is_not_CryptographicException`
+- `Production_without_AzureKeyVault_provider_fails_startup`
+- `Development_defaults_to_local_provider`
+- `Data_protection_and_tenant_keys_work_through_key_vault_provider`: an end-to-end test with the fake wired into the API factory.
+- An optional live test, `[SkippableFact]` or the equivalent, that runs only when env `DEALERPLATFORM_TEST_KEYVAULT_KEY_ID` is set. Skip cleanly otherwise.
+
+**Docs (`docs/operations/azure-key-vault.md`):**
+- Vault settings: soft-delete and purge protection ON (required), RBAC model.
+- Roles: the app identity gets `Key Vault Crypto User` scoped to the key. Operators who rotate get `Key Vault Crypto Officer`.
+- Key creation: RSA 3072 or RSA-HSM, a rotation policy, never disable or delete old versions while any ciphertext references them, and how to find references (`platform.TenantDataKey.KekId`, `identity.DataProtectionKey`).
+- Config keys and local development: the `Local` provider.
+- Network: a private endpoint is recommended.
+- Expected call volume.
+
+**Process:** TDD, then the full `dotnet test DealerPlatform.sln` green with 0 warnings. Commit: `feat(security): Azure Key Vault key-encryption-key provider`.
