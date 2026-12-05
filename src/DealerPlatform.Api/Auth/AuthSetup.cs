@@ -119,7 +119,11 @@ public static class AuthSetup
         };
     }
 
-    /// <summary>Middleware order: authentication → tenant resolution → authorization → MFA enrollment gate → antiforgery.</summary>
+    /// <summary>
+    /// Middleware order: authentication → tenant resolution → authorization → MFA enrollment gate → antiforgery. Nothing ahead of
+    /// this may resolve the request's <c>PlatformDbContext</c>: it picks its login (dp_app or dp_platform) from the tenant
+    /// resolution's outcome, and throws if resolved before <see cref="TenantResolutionMiddleware"/> ran.
+    /// </summary>
     public static WebApplication UsePlatformAuth(this WebApplication app)
     {
         app.UseAuthentication();

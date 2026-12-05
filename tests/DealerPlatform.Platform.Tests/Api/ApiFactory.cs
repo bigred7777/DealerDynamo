@@ -50,6 +50,7 @@ public sealed class ApiFactory(PlatformFixture platform) : WebApplicationFactory
             services.AddSingleton<IAccountEmailSender>(Emails);
             services.AddSingleton<ILoggerProvider>(Logs);
             services.AddTransient<IStartupFilter, TestEndpointsStartupFilter>();
+            services.AddTransient<IStartupFilter, EarlyDbContextStartupFilter>();
             services.AddSingleton(CommitHook);
             services.ConfigureDbContext<DealerPlatform.Data.PlatformDbContext>(o => o.AddInterceptors(CommitHook));
         });

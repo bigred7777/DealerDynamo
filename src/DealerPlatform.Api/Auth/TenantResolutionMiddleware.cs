@@ -62,6 +62,7 @@ public sealed partial class TenantResolutionMiddleware(RequestDelegate next, ILo
         if (principal.Identity?.IsAuthenticated != true
             || context.GetEndpoint()?.Metadata.GetMetadata<SkipTenantResolutionMetadata>() is not null)
         {
+            request.MarkResolved();
             await next(context);
             return;
         }
@@ -107,6 +108,7 @@ public sealed partial class TenantResolutionMiddleware(RequestDelegate next, ILo
         }
 
         request.SetTenant(route.TenantId, route.UserId);
+        request.MarkResolved();
         using (logger.BeginScope(new Dictionary<string, object> { ["TenantId"] = route.TenantId, ["UserId"] = route.UserId }))
             await next(context);
     }
@@ -122,6 +124,7 @@ public sealed partial class TenantResolutionMiddleware(RequestDelegate next, ILo
         // On the operator's own surface the header is ignored (no tenant is set there).
         if (context.User.IsMfaPending() || IsOperatorPath(context.Request.Path))
         {
+            request.MarkResolved();
             await next(context);
             return;
         }
@@ -187,6 +190,7 @@ public sealed partial class TenantResolutionMiddleware(RequestDelegate next, ILo
         }
 
         request.SetImpersonation(tenantId, subject);
+        request.MarkResolved();
         LogImpersonating(logger, subject, tenantId);
         using (logger.BeginScope(new Dictionary<string, object> { ["TenantId"] = tenantId, ["ImpersonatedBy"] = subject }))
             await next(context);

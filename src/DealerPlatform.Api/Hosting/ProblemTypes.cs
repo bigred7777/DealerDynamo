@@ -23,4 +23,5 @@ public static class ProblemTypes
     public const string NotFound = Base + "not-found";
     public const string Conflict = Base + "conflict";
     public const string ServerError = Base + "server-error";
+    public const string InviteEmailFailed = Base + "invite-email-failed";
 }

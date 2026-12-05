@@ -281,8 +281,19 @@ public static partial class OpsEndpoints
         {
             return problem;
         }
-        LogChanged(Logger(loggers), subject, "ResendInvite", tenantId);
-        await emails.SendAsync(new AccountEmail(AccountEmailKind.Invite, email, InviteLink(links.Value, token)), CancellationToken.None);
+        var log = Logger(loggers);
+        LogChanged(log, subject, "ResendInvite", tenantId);
+        // The invite is committed (and audited); a failed email is the mail service's problem: 502, and the operator re-sends.
+        try
+        {
+            await emails.SendAsync(new AccountEmail(AccountEmailKind.Invite, email, InviteLink(links.Value, token)), CancellationToken.None);
+        }
+        catch (Exception e) when (e is not OperationCanceledException)
+        {
+            LogResendNotSent(log, tenantId, userId, e.GetType().Name); // not the exception: its message may name the recipient
+            return Problems.Result(StatusCodes.Status502BadGateway, ProblemTypes.InviteEmailFailed, "The invite email could not be sent.",
+                "The invite was created; re-send it later.");
+        }
         return TypedResults.NoContent();
     }
 
@@ -389,6 +400,9 @@ public static partial class OpsEndpoints
 
     [LoggerMessage(Level = LogLevel.Error, Message = "The invite email of new tenant {TenantId} was not sent ({ErrorType}); re-send it from the console")]
     private static partial void LogInviteNotSent(ILogger logger, Guid tenantId, string errorType);
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "The re-sent invite email of user {UserId} in tenant {TenantId} was not sent ({ErrorType})")]
+    private static partial void LogResendNotSent(ILogger logger, Guid tenantId, Guid userId, string errorType);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Could not invalidate the cached settings of tenant {TenantId}; they refresh within 60 s")]
     private static partial void LogInvalidationFailed(ILogger logger, Exception exception, Guid tenantId);

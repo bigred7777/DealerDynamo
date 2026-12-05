@@ -483,6 +483,135 @@ public sealed class OpsTests(PlatformFixture platform) : IAsyncLifetime
         Assert.Equal(50060, (await SqlErrorAsync(() => CreateTenantProcAsync(bound))).Number);
     }
 
+    [Fact]
+    public async Task Resend_invite_email_failure_returns_502_without_logging_the_address()
+    {
+        // The sender's exception message names the recipient, as SMTP client errors do.
+        await using var api = new ApiFactory(platform);
+        var factory = api.WithWebHostBuilder(b => b.ConfigureTestServices(s => s.AddSingleton<IAccountEmailSender>(new ThrowingEmailSender())));
+        var op = await OperatorAsync(factory.Services, () => factory.CreateClient(new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactoryClientOptions
+        {
+            BaseAddress = new Uri("https://localhost"), AllowAutoRedirect = false, HandleCookies = true,
+        }), api.Time);
+        var adminEmail = TestSignIn.NewEmail();
+        var created = await JsonAsync(await op.Client.PostAsJsonAsync("/ops/tenants", NewTenantBody(adminEmail, "crm")), HttpStatusCode.Created);
+        Assert.False(created.GetProperty("inviteSent").GetBoolean());
+        var t = created.GetProperty("tenantId").GetGuid();
+
+        Guid userId;
+        await using (var admin = await Db.OpenAsync(Sql.AdminConnectionString, t))
+            userId = (Guid)(await Db.ScalarAsync(admin, "SELECT Id FROM platform.[User] WHERE TenantId = @t", ("@t", t)))!;
+        await ProblemAsync(await op.Client.PostAsJsonAsync($"/ops/tenants/{t}/users/{userId}/invite", new { }), HttpStatusCode.BadGateway,
+            "https://dealer-platform/errors/invite-email-failed");
+
+        // The invite itself committed (the operator can re-send), and nothing in the logs names the recipient.
+        Assert.Single(await AuditAsync(t, "Ops:ResendInvite"));
+        Assert.DoesNotContain(api.Logs.Entries, e => e.AllText.Contains(adminEmail, StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(api.Logs.Entries, e => e.AllText.Contains(nameof(InvalidOperationException), StringComparison.Ordinal) && e.Level == Microsoft.Extensions.Logging.LogLevel.Error);
+    }
+
+    [Fact]
+    public async Task Impersonated_write_through_the_request_context_is_refused()
+    {
+        var (t, rooftop) = await TenantAsync();
+        await using (var db = TenantScope.Create(Sql, t))
+        {
+            db.Add(new PayType { TenantId = t, RooftopId = rooftop, Code = "CP", Name = "Customer pay", Category = PayTypeCategory.Customer });
+            await db.SaveChangesAsync();
+        }
+        var op = await OperatorAsync();
+
+        // GET endpoints that write anyway (SaveChanges, and a bulk update that bypasses the change tracker): refused, nothing written.
+        await ProblemAsync(await SendAsync(op.Client, HttpMethod.Get, "/test/impersonated-write", t), HttpStatusCode.Forbidden, Forbidden);
+        await ProblemAsync(await SendAsync(op.Client, HttpMethod.Get, "/test/impersonated-bulk-write", t), HttpStatusCode.Forbidden, Forbidden);
+        await using (var admin = await Db.OpenAsync(Sql.AdminConnectionString, t))
+        {
+            Assert.Equal(["Customer pay"], (await Db.QueryAsync(admin, "SELECT Name FROM service.PayType WHERE TenantId = @t", ("@t", t))).Select(r => (string)r[0]!).ToArray());
+        }
+        // The Impersonate audit row (own connection) is still written for each attempt.
+        Assert.Equal(2, (await AuditAsync(t, "Impersonate")).Count);
+
+        // The same endpoint for the tenant's own user (app login, not impersonating) writes normally: the guard is impersonation-only.
+        var user = await TestSignIn.CreateAsync(Sql, _api.NewClient, t, _api.Time);
+        await GrantAsync(t, user.UserId, "customer.read");
+        await ExpectAsync(await user.Client.GetAsync("/test/impersonated-write"), HttpStatusCode.OK);
+    }
+
+    [Fact]
+    public async Task Request_context_resolved_before_tenant_resolution_is_refused()
+    {
+        // A middleware ahead of tenant resolution must not get the request's PlatformDbContext: its login would be chosen too early.
+        var response = await _api.NewClient().GetAsync("/test/early-db");
+        Assert.Equal("refused", await response.Content.ReadAsStringAsync());
+    }
+
+    [Fact]
+    public async Task Operator_gets_403_on_paths_that_only_look_like_the_console()
+    {
+        var op = await OperatorAsync();
+        await ProblemAsync(await op.Client.GetAsync("/opsx/tenants"), HttpStatusCode.Forbidden, TenantAccessDenied);
+        await ProblemAsync(await op.Client.GetAsync("/opsx"), HttpStatusCode.Forbidden, TenantAccessDenied);
+        await ProblemAsync(await op.Client.GetAsync("/api/accounts-other"), HttpStatusCode.Forbidden, TenantAccessDenied);
+    }
+
+    [Fact]
+    public async Task Operator_console_path_is_case_insensitive()
+    {
+        var op = await OperatorAsync();
+        await ExpectAsync(await op.Client.GetAsync("/OPS/tenants"), HttpStatusCode.OK);
+    }
+
+    [Fact]
+    public async Task Head_is_allowed_under_impersonation()
+    {
+        var (t, _) = await TenantAsync();
+        var op = await OperatorAsync();
+        await ExpectAsync(await SendAsync(op.Client, HttpMethod.Head, "/test/ping", t), HttpStatusCode.OK);
+        var audit = Assert.Single(await AuditAsync(t, "Impersonate"));
+        Assert.Contains("HEAD", audit.AfterJson, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Two_impersonation_header_values_are_rejected()
+    {
+        var (t, _) = await TenantAsync();
+        var (other, _) = await TenantAsync();
+        var op = await OperatorAsync();
+        using var request = new HttpRequestMessage(HttpMethod.Get, "/test/pay-types");
+        request.Headers.TryAddWithoutValidation(ImpersonateHeader, [t.ToString(), other.ToString()]);
+        await ProblemAsync(await op.Client.SendAsync(request), HttpStatusCode.BadRequest);
+        Assert.Empty(await AuditAsync(t, "Impersonate"));
+        Assert.Empty(await AuditAsync(other, "Impersonate"));
+    }
+
+    [Fact]
+    public async Task Impersonation_header_on_ops_is_ignored_and_not_audited()
+    {
+        var (t, _) = await TenantAsync();
+        var op = await OperatorAsync();
+        var tenants = await JsonAsync(await SendAsync(op.Client, HttpMethod.Get, "/ops/tenants", t));
+        Assert.True(tenants.GetArrayLength() > 1); // the cross-tenant list, not a view as tenant t
+        await ExpectAsync(await SendAsync(op.Client, HttpMethod.Get, "/ops/me", t), HttpStatusCode.OK);
+        Assert.Empty(await AuditAsync(t, "Impersonate"));
+    }
+
+    private async Task GrantAsync(Guid tenantId, Guid userId, string permission)
+    {
+        await using var db = TenantScope.Create(Sql, tenantId);
+        var role = new DealerPlatform.Data.Platform.Role { TenantId = tenantId, Name = "Role " + Guid.NewGuid().ToString("N")[..6] };
+        db.Add(role);
+        db.Add(new RolePermission { TenantId = tenantId, RoleId = role.Id, PermissionId = await db.Set<Permission>().Where(p => p.Code == permission).Select(p => p.Id).SingleAsync() });
+        db.Add(new UserRooftopRole { TenantId = tenantId, UserId = userId, RooftopId = await db.Set<Rooftop>().Select(r => r.Id).SingleAsync(), RoleId = role.Id });
+        await db.SaveChangesAsync();
+    }
+
+    /// <summary>An email sender whose failure message names the recipient (as SMTP client exceptions do).</summary>
+    private sealed class ThrowingEmailSender : IAccountEmailSender
+    {
+        public Task SendAsync(AccountEmail email, CancellationToken ct) =>
+            throw new InvalidOperationException($"Mailbox unavailable: {email.To}");
+    }
+
     private static async Task CreateTenantProcAsync(SqlConnection connection)
     {
         await using var cmd = new SqlCommand("platform.usp_CreateTenant", connection) { CommandType = CommandType.StoredProcedure };

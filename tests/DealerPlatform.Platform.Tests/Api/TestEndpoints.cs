@@ -6,6 +6,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace DealerPlatform.Platform.Tests.Api;
 
@@ -31,5 +32,49 @@ internal sealed class TestEndpointsStartupFilter : IStartupFilter
         endpoints.MapGet("/test/db-user", async (PlatformDbContext db, CancellationToken ct) =>
             Results.Ok(await db.Database.SqlQueryRaw<string>("SELECT USER_NAME() AS Value").SingleAsync(ct)))
             .RequirePermission("customer.read");
+        // GET and HEAD (MapGet alone does not match HEAD).
+        endpoints.MapMethods("/test/ping", [HttpMethods.Get, HttpMethods.Head], () => Results.Ok()).RequirePermission("customer.read");
+        // GET endpoints that write anyway: impersonation is read-only even when an endpoint forgets that a GET must not write.
+        endpoints.MapGet("/test/impersonated-write", async (PlatformDbContext db, CancellationToken ct) =>
+        {
+            var rooftop = await db.Set<DealerPlatform.Data.Platform.Rooftop>().Select(r => r.Id).FirstAsync(ct);
+            db.Add(new PayType { TenantId = db.Tenant.TenantId!.Value, RooftopId = rooftop, Code = "W" + Guid.NewGuid().ToString("N")[..6], Name = "Written", Category = PayTypeCategory.Customer });
+            await db.SaveChangesAsync(ct);
+            return Results.Ok();
+        }).RequirePermission("customer.read");
+        endpoints.MapGet("/test/impersonated-bulk-write", async (PlatformDbContext db, CancellationToken ct) =>
+            Results.Ok(await db.Set<PayType>().ExecuteUpdateAsync(s => s.SetProperty(p => p.Name, "Changed"), ct)))
+            .RequirePermission("customer.read");
+    };
+}
+
+/// <summary>
+/// A middleware ahead of the whole pipeline (before authentication and tenant resolution) that tries to resolve the request's
+/// <see cref="PlatformDbContext"/> on <c>/test/early-db</c>: answers "refused" when the host's ordering guard throws.
+/// </summary>
+internal sealed class EarlyDbContextStartupFilter : IStartupFilter
+{
+    public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next) => app =>
+    {
+        app.Use(async (context, nextMiddleware) =>
+        {
+            if (!context.Request.Path.Equals("/test/early-db", StringComparison.Ordinal))
+            {
+                await nextMiddleware(context);
+                return;
+            }
+            string outcome;
+            try
+            {
+                context.RequestServices.GetRequiredService<PlatformDbContext>();
+                outcome = "resolved";
+            }
+            catch (InvalidOperationException)
+            {
+                outcome = "refused";
+            }
+            await context.Response.WriteAsync(outcome);
+        });
+        next(app);
     };
 }

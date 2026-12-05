@@ -19,8 +19,10 @@ public static class ProblemDetailsSetup
     {
         app.UseExceptionHandler(new ExceptionHandlerOptions
         {
-            ExceptionHandler = context => Problems.Result(StatusCodes.Status500InternalServerError, ProblemTypes.ServerError, "An unexpected error occurred.")
-                .ExecuteAsync(context),
+            ExceptionHandler = context => IsImpersonationWrite(context.Features.Get<IExceptionHandlerFeature>()?.Error)
+                ? Problems.WriteAsync(context, StatusCodes.Status403Forbidden, ProblemTypes.Forbidden, "Impersonation is read-only.")
+                : Problems.Result(StatusCodes.Status500InternalServerError, ProblemTypes.ServerError, "An unexpected error occurred.")
+                    .ExecuteAsync(context),
         });
         // Bodiless error statuses (unmatched route, wrong method) still answer with a problem document.
         app.UseStatusCodePages(context =>
@@ -31,6 +33,15 @@ public static class ProblemDetailsSetup
                 : TypedResults.Problem(statusCode: status).ExecuteAsync(context.HttpContext);
         });
         return app;
+    }
+
+    /// <summary>A write refused by <see cref="ImpersonationWriteGuard"/>, possibly wrapped by EF.</summary>
+    private static bool IsImpersonationWrite(Exception? error)
+    {
+        for (var e = error; e is not null; e = e.InnerException)
+            if (e is ImpersonationReadOnlyException)
+                return true;
+        return false;
     }
 }
 

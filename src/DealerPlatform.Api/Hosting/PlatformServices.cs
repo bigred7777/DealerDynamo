@@ -29,12 +29,23 @@ public static class PlatformServices
 
         // Never pooled: the tenant interceptor is per instance (global constraint).
         // The permission interceptor evicts cached permissions after a role change is saved (it resolves its cache lazily: the cache reads through the context factory below).
-        // The login is chosen per request when the context is first resolved (in the endpoint, after tenant resolution): dp_app for
-        // tenant users, dp_platform for an operator impersonating a tenant (its SESSION_CONTEXT is that tenant, with no user).
+        // Ordering contract: the login is chosen when the context is first resolved: dp_app for tenant users, dp_platform for an
+        // operator impersonating a tenant (its SESSION_CONTEXT is that tenant, with no user). That choice is only right after
+        // TenantResolutionMiddleware has decided, so inside an HTTP request the context may be resolved only after it ran (in
+        // endpoints, or middleware after UsePlatformAuth); resolving it earlier throws instead of silently picking dp_app.
+        // While impersonating, ImpersonationWriteGuard makes the context refuse every write (read-only support access).
+        services.AddHttpContextAccessor();
         services.AddSingleton<PermissionInvalidationInterceptor>();
         services.AddDbContext<PlatformDbContext>((sp, o) =>
-            o.UseSqlServer(sp.GetRequiredService<RequestTenantContext>().IsImpersonating ? connections.Platform : connections.App)
-                .AddInterceptors(sp.GetRequiredService<PermissionInvalidationInterceptor>()));
+        {
+            var request = sp.GetRequiredService<RequestTenantContext>();
+            if (!request.TenantResolved && sp.GetRequiredService<IHttpContextAccessor>().HttpContext is not null)
+                throw new InvalidOperationException(
+                    "The request's PlatformDbContext was resolved before tenant resolution ran, so its login cannot be chosen yet. "
+                    + "Resolve it in an endpoint or in middleware after UsePlatformAuth.");
+            o.UseSqlServer(request.IsImpersonating ? connections.Platform : connections.App)
+                .AddInterceptors(sp.GetRequiredService<PermissionInvalidationInterceptor>(), new ImpersonationWriteGuard(request));
+        });
         services.AddSingleton<ImpersonationAudit>();
 
         // Background-style readers (settings cache, key store, status checks) get a NEW context bound to the tenant they ask for.
