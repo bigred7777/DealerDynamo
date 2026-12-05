@@ -11,7 +11,8 @@ namespace DealerPlatform.Messaging.Outbox;
 /// (the outbox row Id), which consumers absorb through inbox idempotency.
 /// Failure classification: <see cref="UnroutableMessageException"/>, <see cref="ArgumentException"/> (bad routing key) and
 /// <see cref="JsonException"/> are message-specific, so the row's Attempts is incremented and the batch continues.
-/// Anything else (not confirmed, connection errors) is broker-level: the row's Attempts is incremented and the batch stops.
+/// Anything else (not confirmed, connection errors) is broker-level: Attempts is NOT incremented (an outage must never
+/// poison valid events), the batch stops with its rows untouched, and polling backs off exponentially up to MaxBackoff.
 /// ADO.NET on purpose: dp_relay may update only (DispatchedAt, Attempts), and EF would stamp UpdatedAt.
 /// </summary>
 public sealed class OutboxRelay(
@@ -29,6 +30,9 @@ public sealed class OutboxRelay(
 
     /// <summary>Test hook: runs after a row was published and before its mark/commit (simulates a crash).</summary>
     internal Func<CancellationToken, Task>? AfterPublishBeforeCommit { get; set; }
+
+    /// <summary>Current outage backoff; zero when the last batch did not hit a broker-level failure.</summary>
+    internal TimeSpan Backoff { get; private set; }
 
     private sealed record Row(
         Guid Id, Guid TenantId, string Type, string RoutingKey, Guid? RooftopId, Guid CorrelationId,
@@ -52,9 +56,10 @@ public sealed class OutboxRelay(
                 logger.LogError(ex, "Outbox relay batch failed.");
             }
 
-            if (dispatched == 0)
+            var delay = Backoff > TimeSpan.Zero ? Backoff : dispatched == 0 ? options.PollInterval : TimeSpan.Zero;
+            if (delay > TimeSpan.Zero)
             {
-                try { await Task.Delay(options.PollInterval, stoppingToken); }
+                try { await Task.Delay(delay, stoppingToken); }
                 catch (OperationCanceledException) { return; }
             }
         }
@@ -83,9 +88,10 @@ public sealed class OutboxRelay(
         }
 
         var dispatched = 0;
+        var brokerDown = false;
         foreach (var row in rows)
         {
-            bool stopBatch, published = false;
+            var published = false;
             try
             {
                 using var payload = JsonDocument.Parse(row.PayloadJson);
@@ -94,7 +100,6 @@ public sealed class OutboxRelay(
                         row.CorrelationId, row.OccurredAt, payload.RootElement.Clone()),
                     ct);
                 published = true;
-                stopBatch = false;
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
@@ -104,13 +109,14 @@ public sealed class OutboxRelay(
             {
                 logger.LogWarning(ex, "Outbox message {MessageId} for tenant {TenantId} cannot be published ({RoutingKey}).",
                     row.Id, row.TenantId, row.RoutingKey);
-                stopBatch = false;
             }
             catch (Exception ex) when (ex is not SqlException)
             {
-                logger.LogWarning(ex, "Broker-level failure publishing outbox message {MessageId} for tenant {TenantId}; stopping batch.",
-                    row.Id, row.TenantId);
-                stopBatch = true;
+                Backoff = Backoff == TimeSpan.Zero ? options.PollInterval : TimeSpan.FromTicks(Math.Min(Backoff.Ticks * 2, options.MaxBackoff.Ticks));
+                logger.LogWarning(ex, "Broker unavailable while publishing outbox message {MessageId} for tenant {TenantId}; batch stopped, retrying in {Backoff}.",
+                    row.Id, row.TenantId, Backoff);
+                brokerDown = true;
+                break;
             }
 
             if (published)
@@ -124,10 +130,10 @@ public sealed class OutboxRelay(
             await ExecAsync(conn, tx, "UPDATE platform.OutboxMessage SET Attempts = Attempts + 1 WHERE Id = @id AND TenantId = @t", row, ct);
             if (row.Attempts + 1 >= options.MaxAttempts)
                 logger.LogError("OutboxMessagePoisoned {Id} {TenantId} {RoutingKey}", row.Id, row.TenantId, row.RoutingKey);
-            if (stopBatch) break;
         }
 
         await tx.CommitAsync(ct);
+        if (!brokerDown) Backoff = TimeSpan.Zero;
         return dispatched;
     }
 

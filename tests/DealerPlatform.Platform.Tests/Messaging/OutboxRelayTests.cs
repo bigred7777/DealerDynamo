@@ -108,22 +108,49 @@ public class OutboxRelayTests(PlatformFixture platform)
         Assert.NotNull((await StateAsync(idb)).DispatchedAt);
     }
 
+    private sealed class SwitchablePublisher(IEventPublisher down, IEventPublisher up) : IEventPublisher
+    {
+        public bool BrokerUp { get; set; }
+        public Task PublishAsync(IntegrationEvent e, CancellationToken ct) => (BrokerUp ? up : down).PublishAsync(e, ct);
+    }
+
     [Fact]
-    public async Task Broker_down_increments_attempts_and_leaves_undispatched()
+    public async Task Broker_down_leaves_attempts_unchanged_and_backs_off()
     {
         await DrainAsync();
         await using var dead = NewConnection("amqp://guest:guest@127.0.0.1:1/");
-        await using var publisher = new EventPublisher(dead);
+        await using var deadPublisher = new EventPublisher(dead);
+        await using var live = NewConnection();
+        await using var livePublisher = new EventPublisher(live);
+        var (queue, domain, entity) = await QueueAsync(live);
         var (ta, _) = await TwoTenantsAsync();
         var now = DateTime.UtcNow;
-        var first = await InsertAsync(ta, "crm.anything.created", now);
-        var second = await InsertAsync(ta, "crm.anything.created", now.AddMilliseconds(5));
+        var first = await InsertAsync(ta, $"{domain}.{entity}.created", now);
+        var second = await InsertAsync(ta, $"{domain}.{entity}.created", now.AddMilliseconds(5));
+        var publisher = new SwitchablePublisher(deadPublisher, livePublisher);
+        var logger = new ListLogger();
+        var relay = NewRelay(publisher, logger);
 
-        var dispatched = await NewRelay(publisher).RelayOnceAsync(Ct);
+        Assert.Equal(TimeSpan.Zero, relay.Backoff);
+        var seen = new List<double>();
+        for (var i = 0; i < 8; i++)
+        {
+            Assert.Equal(0, await relay.RelayOnceAsync(Ct));
+            seen.Add(relay.Backoff.TotalSeconds);
+        }
 
-        Assert.Equal(0, dispatched);
-        Assert.Equal((null, 1), await StateAsync(first));
-        Assert.Equal((null, 0), await StateAsync(second)); // batch stopped at the first broker-level failure
+        Assert.Equal(new double[] { 1, 2, 4, 8, 16, 32, 60, 60 }, seen);
+        Assert.Equal((null, 0), await StateAsync(first));
+        Assert.Equal((null, 0), await StateAsync(second));
+        Assert.Equal(8, logger.Entries.Count(e => e.Level == LogLevel.Warning && e.Message.Contains("Broker unavailable")));
+
+        publisher.BrokerUp = true;
+        Assert.Equal(2, await relay.RelayOnceAsync(Ct));
+        Assert.Equal(TimeSpan.Zero, relay.Backoff);
+        Assert.NotNull((await StateAsync(first)).DispatchedAt);
+        Assert.NotNull((await StateAsync(second)).DispatchedAt);
+        await using var ch = await (await live.GetAsync(Ct)).CreateChannelAsync(cancellationToken: Ct);
+        Assert.Equal(2, (await ConsumeAsync(ch, queue, 2)).Count);
     }
 
     [Fact]
