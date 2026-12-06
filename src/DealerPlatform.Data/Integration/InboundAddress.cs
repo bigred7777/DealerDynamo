@@ -16,7 +16,7 @@ public class InboundAddress : RooftopEntity, ISoftDeletable
 {
     public InboundAddressKind Kind { get; set; }
     public string Address { get; set; } = "";
-    /// <summary>What arrives here, e.g. SalesLeads.</summary>
+    /// <summary>What arrives here: <c>leads</c> (ADF lead intake) or <c>crm</c> (CRM conversations); free text (nvarchar(40)), see Crm InboundPurposes.</summary>
     public string Purpose { get; set; } = "";
     public bool IsDeleted { get; set; }
 }

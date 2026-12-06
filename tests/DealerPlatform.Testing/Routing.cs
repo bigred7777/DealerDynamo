@@ -22,7 +22,7 @@ public static class Routing
     }
 
     public static async Task<Guid> AssignInboundAddressAsync(
-        SqlServerFixture f, Guid tenantId, Guid rooftopId, string kind, string address, string purpose = "SalesLeads")
+        SqlServerFixture f, Guid tenantId, Guid rooftopId, string kind, string address, string purpose = "leads")
     {
         await using var conn = await Db.OpenAsync(f.PlatformConnectionString, tenantId);
         await using var cmd = new SqlCommand(

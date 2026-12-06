@@ -34,6 +34,9 @@ public static class CrmServiceCollectionExtensions
         services.AddJobScheduler();
         // Email to a Purpose = "crm" inbound address (Task 8 hands it over; Task 12 replaces this placeholder).
         services.TryAddScoped<IInboundEmailHandler, NoOpInboundEmailHandler>();
+        // Parsing seams for public intake (Task 8): any exception they throw is stored as a parse-error rejection.
+        services.TryAddSingleton<IAdfLeadParser, AdfLeadParser>();
+        services.TryAddSingleton<IMimeLeadExtractor, DefaultMimeLeadExtractor>();
         return services;
     }
 

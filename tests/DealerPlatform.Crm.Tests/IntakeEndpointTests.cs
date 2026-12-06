@@ -33,6 +33,7 @@ public sealed class IntakeEndpointTests(PlatformFixture platform) : IAsyncLifeti
 {
     private const string AdfRejected = "https://dealer-platform/errors/adf-rejected";
     private const string SignatureHeader = "X-DP-Signature";
+    private const string RecipientHeader = "X-DP-Recipient";
     private const string EmailPath = "/webhooks/email/inbound";
     private static readonly CancellationToken Ct = CancellationToken.None;
 
@@ -80,16 +81,71 @@ public sealed class IntakeEndpointTests(PlatformFixture platform) : IAsyncLifeti
     private Task<HttpResponseMessage> PostAdfAsync(string token, string body, HttpClient? client = null) =>
         (client ?? _api.NewClient()).SendAsync(AdfRequest(token, body));
 
-    private static string Sign(byte[] body, string key = ApiFactory.WebhookSigningKey) =>
-        Convert.ToHexStringLower(HMACSHA256.HashData(Encoding.UTF8.GetBytes(key), body));
+    /// <summary>The email route's signature: hex HMAC-SHA256 over UTF-8(recipient) + "\n" + body (R28).</summary>
+    private static string Sign(string recipient, byte[] body, string key = ApiFactory.WebhookSigningKey) =>
+        Convert.ToHexStringLower(HMACSHA256.HashData(Encoding.UTF8.GetBytes(key), (byte[])[.. Encoding.UTF8.GetBytes(recipient + "\n"), .. body]));
 
-    private Task<HttpResponseMessage> PostEmailAsync(byte[] mime, string? signature)
+    private static string SignBodyOnly(byte[] body) =>
+        Convert.ToHexStringLower(HMACSHA256.HashData(Encoding.UTF8.GetBytes(ApiFactory.WebhookSigningKey), body));
+
+    private static HttpRequestMessage EmailRequest(byte[] mime, string? recipient, string? signature)
     {
         var request = new HttpRequestMessage(HttpMethod.Post, EmailPath) { Content = new ByteArrayContent(mime) };
         request.Content.Headers.ContentType = new MediaTypeHeaderValue("message/rfc822");
         if (signature is not null)
             request.Headers.TryAddWithoutValidation(SignatureHeader, signature);
-        return _api.NewClient().SendAsync(request);
+        if (recipient is not null)
+            request.Headers.TryAddWithoutValidation(RecipientHeader, recipient);
+        return request;
+    }
+
+    private Task<HttpResponseMessage> PostEmailAsync(byte[] mime, string? recipient, string? signature, HttpClient? client = null) =>
+        (client ?? _api.NewClient()).SendAsync(EmailRequest(mime, recipient, signature));
+
+    /// <summary>Signed for <paramref name="recipient"/> (the relay's envelope recipient).</summary>
+    private Task<HttpResponseMessage> PostSignedEmailAsync(byte[] mime, string recipient) => PostEmailAsync(mime, recipient, Sign(recipient, mime));
+
+    /// <summary>Counts <c>dp.crm.intake.email_unrouted</c> by its <c>reason</c> tag while alive.</summary>
+    private sealed class UnroutedCounter : IDisposable
+    {
+        private readonly MeterListener _listener = new();
+        private readonly Dictionary<string, long> _byReason = [];
+
+        public UnroutedCounter()
+        {
+            _listener.InstrumentPublished = (instrument, l) =>
+            {
+                if (instrument.Name == "dp.crm.intake.email_unrouted") l.EnableMeasurementEvents(instrument);
+            };
+            _listener.SetMeasurementEventCallback<long>((_, value, tags, _) =>
+            {
+                var reason = "";
+                foreach (var tag in tags)
+                    if (tag.Key == "reason") reason = tag.Value?.ToString() ?? "";
+                lock (_byReason) _byReason[reason] = _byReason.GetValueOrDefault(reason) + value;
+            });
+            _listener.Start();
+        }
+
+        public long this[string reason] { get { lock (_byReason) return _byReason.GetValueOrDefault(reason); } }
+
+        public void Dispose() => _listener.Dispose();
+    }
+
+    private async Task<int> RawCountByKeyAsync(byte[] raw)
+    {
+        await using var conn = await Db.OpenAsync(Sql.AdminConnectionString, null);
+        return (int)(await Db.ScalarAsync(conn, "SELECT COUNT(*) FROM crm.LeadRawPayload WHERE DedupeKey = @k", ("@k", LeadIntake.DedupeKey(null, raw))))!;
+    }
+
+    private sealed class ThrowingAdfParser : IAdfLeadParser
+    {
+        public AdfParseResult Parse(Stream xml, long maxBytes) => throw new InvalidOperationException("parser bug");
+    }
+
+    private sealed class ThrowingMimeExtractor : IMimeLeadExtractor
+    {
+        public MimeLeadExtract Extract(MimeMessage message) => throw new NullReferenceException("extractor bug");
     }
 
     private static byte[] Mime(string to, string? adfAttachment = null, string? text = "Lead attached.", string? html = null)
@@ -317,12 +373,15 @@ public sealed class IntakeEndpointTests(PlatformFixture platform) : IAsyncLifeti
         var (tenantId, _, _, address) = await EmailAddressAsync("leads");
         var mime = Mime(address, Adf(UniqueEmail()));
 
-        await JsonAsync(await PostEmailAsync(mime, signature: null), HttpStatusCode.Unauthorized);
-        await JsonAsync(await PostEmailAsync(mime, Sign(mime, "another-key-of-sufficient-length-0123456789")), HttpStatusCode.Unauthorized);
-        await JsonAsync(await PostEmailAsync(mime, "not hex"), HttpStatusCode.Unauthorized);
+        await JsonAsync(await PostEmailAsync(mime, address, signature: null), HttpStatusCode.Unauthorized);
+        await JsonAsync(await PostEmailAsync(mime, address, Sign(address, mime, "another-key-of-sufficient-length-0123456789")), HttpStatusCode.Unauthorized);
+        await JsonAsync(await PostEmailAsync(mime, address, "not hex"), HttpStatusCode.Unauthorized);
         var tampered = mime.ToArray();
         tampered[^3] ^= 0x01;
-        await JsonAsync(await PostEmailAsync(tampered, Sign(mime)), HttpStatusCode.Unauthorized);
+        await JsonAsync(await PostEmailAsync(tampered, address, Sign(address, mime)), HttpStatusCode.Unauthorized);
+        // R28: the recipient is part of the signed message; a body-only signature, or one for another recipient, fails.
+        await JsonAsync(await PostEmailAsync(mime, address, SignBodyOnly(mime)), HttpStatusCode.Unauthorized);
+        await JsonAsync(await PostEmailAsync(mime, address, Sign("other@in.dealer.example", mime)), HttpStatusCode.Unauthorized);
 
         Assert.Empty(await RawAsync(tenantId));
     }
@@ -332,9 +391,9 @@ public sealed class IntakeEndpointTests(PlatformFixture platform) : IAsyncLifeti
     {
         var (tenantId, a, _, address) = await EmailAddressAsync("leads");
         var adf = Adf(UniqueEmail());
-        var mime = Mime(address.ToUpperInvariant(), adf); // addresses resolve case-insensitively
+        var mime = Mime(address, adf);
 
-        var root = await JsonAsync(await PostEmailAsync(mime, Sign(mime)), HttpStatusCode.Accepted);
+        var root = await JsonAsync(await PostSignedEmailAsync(mime, address.ToUpperInvariant()), HttpStatusCode.Accepted); // resolves case-insensitively
 
         var raw = Assert.Single(await RawAsync(tenantId));
         Assert.Equal((root.GetProperty("rawPayloadId").GetGuid(), "adf", "adf-email"), (raw.Id, raw.Format, raw.Source));
@@ -344,10 +403,10 @@ public sealed class IntakeEndpointTests(PlatformFixture platform) : IAsyncLifeti
         Assert.Equal((raw.Id, a), (lead.RawPayloadId!.Value, lead.RooftopId));
 
         // The same mail delivered twice is one lead.
-        await JsonAsync(await PostEmailAsync(mime, Sign(mime)), HttpStatusCode.OK);
+        await JsonAsync(await PostSignedEmailAsync(mime, address), HttpStatusCode.OK);
         Assert.Single(await RawAsync(tenantId));
         Assert.DoesNotContain(_api.Logs.Entries, e => e.AllText.Contains(address, StringComparison.OrdinalIgnoreCase)
-            || e.AllText.Contains("provider.example", StringComparison.OrdinalIgnoreCase) || e.AllText.Contains(Sign(mime), StringComparison.Ordinal));
+            || e.AllText.Contains("provider.example", StringComparison.OrdinalIgnoreCase) || e.AllText.Contains(Sign(address, mime), StringComparison.Ordinal));
     }
 
     [Fact]
@@ -356,7 +415,7 @@ public sealed class IntakeEndpointTests(PlatformFixture platform) : IAsyncLifeti
         var (tenantId, _, _, address) = await EmailAddressAsync("leads");
         var mime = Mime(address, adfAttachment: null, text: "\r\n  " + Adf(UniqueEmail()));
 
-        await JsonAsync(await PostEmailAsync(mime, Sign(mime)), HttpStatusCode.Accepted);
+        await JsonAsync(await PostSignedEmailAsync(mime, address), HttpStatusCode.Accepted);
 
         Assert.Equal(LeadRawPayloadStatus.Received, Assert.Single(await RawAsync(tenantId)).ProcessingStatus);
         Assert.Equal(1, await ReceivedEventsAsync(tenantId));
@@ -368,34 +427,151 @@ public sealed class IntakeEndpointTests(PlatformFixture platform) : IAsyncLifeti
         var (tenantId, _, _, address) = await EmailAddressAsync("leads");
         var mime = Mime(address, adfAttachment: null, text: "Call me about the blue one.");
 
-        var root = await JsonAsync(await PostEmailAsync(mime, Sign(mime)), HttpStatusCode.UnprocessableEntity);
+        // R26: a mail relay cannot fix the content, so the stored rejection is a 202, not a 4xx that loops or bounces.
+        var root = await JsonAsync(await PostSignedEmailAsync(mime, address), HttpStatusCode.Accepted);
 
-        Assert.Equal(AdfRejected, root.GetProperty("type").GetString());
+        Assert.Equal(("rejected", "no-adf"), (root.GetProperty("status").GetString(), root.GetProperty("reason").GetString()));
         var raw = Assert.Single(await RawAsync(tenantId));
+        Assert.Equal(root.GetProperty("rawPayloadId").GetGuid(), raw.Id);
         Assert.Equal(("email", "no-adf", LeadRawPayloadStatus.Rejected), (raw.Format, raw.RejectReason, raw.ProcessingStatus));
+
+        // A rejected ADF part is a 202 too.
+        var (tenant2, _, _, address2) = await EmailAddressAsync("leads");
+        var broken = Mime(address2, "<adf><prospect><broken");
+        var rejected = await JsonAsync(await PostSignedEmailAsync(broken, address2), HttpStatusCode.Accepted);
+        Assert.Equal(("rejected", "xml"), (rejected.GetProperty("status").GetString(), rejected.GetProperty("reason").GetString()));
+        Assert.Equal(LeadRawPayloadStatus.Rejected, Assert.Single(await RawAsync(tenant2)).ProcessingStatus);
     }
 
     [Fact]
     public async Task Email_to_unknown_address_is_ignored()
     {
-        var unrouted = 0L;
-        using var listener = new MeterListener();
-        listener.InstrumentPublished = (instrument, l) =>
-        {
-            if (instrument.Name == "dp.crm.intake.email_unrouted") l.EnableMeasurementEvents(instrument);
-        };
-        listener.SetMeasurementEventCallback<long>((_, value, _, _) => Interlocked.Add(ref unrouted, value));
-        listener.Start();
+        using var unrouted = new UnroutedCounter();
         var adf = Adf(UniqueEmail());
-        var mime = Mime($"nobody-{Guid.NewGuid():N}@in.dealer.example", adf);
+        var nobody = $"nobody-{Guid.NewGuid():N}@in.dealer.example";
+        var mime = Mime(nobody, adf);
 
-        var response = await PostEmailAsync(mime, Sign(mime));
+        var response = await PostSignedEmailAsync(mime, nobody);
 
         Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
-        Assert.True(Interlocked.Read(ref unrouted) >= 1);
-        await using var conn = await Db.OpenAsync(Sql.AdminConnectionString, null);
-        Assert.Equal(0, (int)(await Db.ScalarAsync(conn, "SELECT COUNT(*) FROM crm.LeadRawPayload WHERE DedupeKey = @k",
-            ("@k", LeadIntake.DedupeKey(null, Encoding.UTF8.GetBytes(adf)))))!);
+        Assert.True(unrouted["address"] >= 1);
+        Assert.Equal(0, await RawCountByKeyAsync(Encoding.UTF8.GetBytes(adf)));
+    }
+
+    [Fact]
+    public async Task Email_routes_on_the_envelope_recipient_not_on_headers()
+    {
+        var (tenantA, _, _, addressA) = await EmailAddressAsync("leads");
+        var (tenantB, rooftopB, _, addressB) = await EmailAddressAsync("leads");
+        // To (and Delivered-To / X-Original-To, which a sender can write too) point at A; the relay's envelope recipient is B.
+        var message = MimeMessage.Load(new MemoryStream(Mime(addressA, Adf(UniqueEmail()))));
+        message.Headers.Add("Delivered-To", addressA);
+        message.Headers.Add("X-Original-To", addressA);
+        using var stream = new MemoryStream();
+        message.WriteTo(stream);
+        var mime = stream.ToArray();
+
+        await JsonAsync(await PostSignedEmailAsync(mime, addressB), HttpStatusCode.Accepted);
+
+        Assert.Empty(await RawAsync(tenantA));
+        Assert.Single(await RawAsync(tenantB));
+        Assert.Equal(1, await DrainLeadReceivedAsync(tenantB));
+        Assert.Equal(rooftopB, (await ReadAsync(tenantB, db => db.Set<Lead>().AsNoTracking().SingleAsync())).RooftopId);
+    }
+
+    [Fact]
+    public async Task Email_without_exactly_one_recipient_header_400()
+    {
+        var (tenantId, _, _, address) = await EmailAddressAsync("leads");
+        var mime = Mime(address, Adf(UniqueEmail()));
+
+        // Missing: the signature header is well-formed, but there is no recipient to verify it against.
+        await JsonAsync(await PostEmailAsync(mime, recipient: null, Sign(address, mime)), HttpStatusCode.BadRequest);
+        var twice = EmailRequest(mime, address, Sign(address, mime));
+        twice.Headers.TryAddWithoutValidation(RecipientHeader, address);
+        await JsonAsync(await _api.NewClient().SendAsync(twice), HttpStatusCode.BadRequest);
+        await JsonAsync(await PostEmailAsync(mime, " ", Sign(" ", mime)), HttpStatusCode.BadRequest);
+
+        Assert.Empty(await RawAsync(tenantId));
+    }
+
+    [Fact]
+    public async Task Email_to_an_address_with_unknown_purpose_stores_nothing()
+    {
+        using var unrouted = new UnroutedCounter();
+        var (tenantId, _, _, address) = await EmailAddressAsync("SalesLeads");
+        var mime = Mime(address, Adf(UniqueEmail()));
+
+        Assert.Equal(HttpStatusCode.Accepted, (await PostSignedEmailAsync(mime, address)).StatusCode);
+
+        Assert.Empty(await RawAsync(tenantId));
+        Assert.True(unrouted["purpose"] >= 1);
+        var warning = Assert.Single(_api.Logs.Entries, e => e.Level == Microsoft.Extensions.Logging.LogLevel.Warning
+            && e.Category.EndsWith("IntakeEndpoints", StringComparison.Ordinal) && e.Message.Contains("purpose", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(address, warning.AllText, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task Email_rate_limited_per_ip_429()
+    {
+        var client = _api.NewClient();
+        var mime = Encoding.UTF8.GetBytes("Subject: x\r\n\r\nbody");
+        for (var i = 0; i < 120; i++)
+            Assert.Equal(HttpStatusCode.Unauthorized, (await PostEmailAsync(mime, "a@b.example", signature: null, client)).StatusCode);
+
+        var limited = await PostEmailAsync(mime, "a@b.example", signature: null, client);
+        await JsonAsync(limited, HttpStatusCode.TooManyRequests);
+        Assert.NotNull(limited.Headers.RetryAfter);
+        // The ADF route's per-IP bucket is its own.
+        var (_, _, token) = await TokenAsync();
+        await JsonAsync(await PostAdfAsync(token, Adf(UniqueEmail()), client), HttpStatusCode.Accepted);
+    }
+
+    [Fact]
+    public async Task Malformed_signature_header_is_rejected_before_the_body_is_read()
+    {
+        var (_, _, _, address) = await EmailAddressAsync("leads");
+        var huge = new byte[10 * 1_048_576 + 1]; // over the email limit: reading it would answer 413
+
+        await JsonAsync(await PostEmailAsync(huge, address, signature: null), HttpStatusCode.Unauthorized);
+        await JsonAsync(await PostEmailAsync(huge, address, "zz" + new string('0', 62)), HttpStatusCode.Unauthorized);
+        await JsonAsync(await PostEmailAsync(huge, address, new string('a', 63)), HttpStatusCode.Unauthorized);
+        var two = EmailRequest(huge, address, new string('a', 64));
+        two.Headers.TryAddWithoutValidation(SignatureHeader, new string('b', 64));
+        await JsonAsync(await _api.NewClient().SendAsync(two), HttpStatusCode.Unauthorized);
+
+        // A well-formed (if wrong) signature gets as far as the bounded read.
+        await JsonAsync(await PostEmailAsync(huge, address, new string('a', 64)), HttpStatusCode.RequestEntityTooLarge);
+    }
+
+    [Fact]
+    public async Task Adf_parser_exception_is_stored_rejected_and_returns_422()
+    {
+        await using var api = _api.WithWebHostBuilder(b => b.ConfigureTestServices(s => s.AddSingleton<IAdfLeadParser, ThrowingAdfParser>()));
+        var (tenantId, _, token) = await TokenAsync();
+        var body = Adf(UniqueEmail());
+
+        var root = await JsonAsync(await api.CreateClient().SendAsync(AdfRequest(token, body)), HttpStatusCode.UnprocessableEntity);
+
+        Assert.Equal(("parse-error", AdfRejected), (root.GetProperty("reason").GetString(), root.GetProperty("type").GetString()));
+        var raw = Assert.Single(await RawAsync(tenantId));
+        Assert.Equal((LeadRawPayloadStatus.Rejected, "parse-error", body), (raw.ProcessingStatus, raw.RejectReason, raw.Payload));
+        Assert.DoesNotContain(_api.Logs.Entries, e => e.AllText.Contains("parser bug", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Email_extractor_exception_is_stored_rejected_and_returns_202()
+    {
+        await using var api = _api.WithWebHostBuilder(b => b.ConfigureTestServices(s => s.AddSingleton<IMimeLeadExtractor, ThrowingMimeExtractor>()));
+        var (tenantId, _, _, address) = await EmailAddressAsync("leads");
+        var mime = Mime(address, Adf(UniqueEmail()));
+
+        var root = await JsonAsync(await api.CreateClient().SendAsync(EmailRequest(mime, address, Sign(address, mime))), HttpStatusCode.Accepted);
+
+        Assert.Equal(("rejected", "parse-error"), (root.GetProperty("status").GetString(), root.GetProperty("reason").GetString()));
+        var raw = Assert.Single(await RawAsync(tenantId));
+        Assert.Equal(("email", LeadRawPayloadStatus.Rejected, "parse-error"), (raw.Format, raw.ProcessingStatus, raw.RejectReason));
+        Assert.Equal(mime, LeadIntake.DecodePayload(raw.Payload));
     }
 
     private sealed class CapturingEmailHandler : IInboundEmailHandler
@@ -417,9 +593,7 @@ public sealed class IntakeEndpointTests(PlatformFixture platform) : IAsyncLifeti
         var (tenantId, a, addressId, address) = await EmailAddressAsync("crm");
         var mime = Mime(address, adfAttachment: null, text: null, html: "<p>Hello <b>there</b></p><script>alert(1)</script>");
 
-        var request = new HttpRequestMessage(HttpMethod.Post, EmailPath) { Content = new ByteArrayContent(mime) };
-        request.Headers.TryAddWithoutValidation(SignatureHeader, Sign(mime));
-        var response = await api.CreateClient().SendAsync(request);
+        var response = await api.CreateClient().SendAsync(EmailRequest(mime, address, Sign(address, mime)));
 
         Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
         var (email, route) = Assert.Single(capture.Calls);
@@ -434,6 +608,44 @@ public sealed class IntakeEndpointTests(PlatformFixture platform) : IAsyncLifeti
         Assert.DoesNotContain("<", email.TextBody);
         Assert.DoesNotContain("alert", email.TextBody);
         Assert.Empty(await RawAsync(tenantId));
+    }
+
+    [Theory]
+    [InlineData(null, "unknown")]
+    [InlineData("203.0.113.9", "203.0.113.9")]
+    [InlineData("::ffff:203.0.113.9", "203.0.113.9")]
+    [InlineData("2001:db8:1:2:aaaa:bbbb:cccc:dddd", "v6-20010db800010002")]
+    [InlineData("2001:db8:1:2::1", "v6-20010db800010002")]
+    public void Ipv6_clients_are_limited_by_their_64_prefix(string? ip, string expected) =>
+        Assert.Equal(expected, DealerPlatform.Api.Endpoints.Crm.IntakeEndpoints.ClientIpKey(ip is null ? null : IPAddress.Parse(ip)));
+
+    private sealed class ListLogger<T> : Microsoft.Extensions.Logging.ILogger<T>
+    {
+        public List<string> Lines { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(Microsoft.Extensions.Logging.LogLevel logLevel) => true;
+
+        public void Log<TState>(Microsoft.Extensions.Logging.LogLevel logLevel, Microsoft.Extensions.Logging.EventId eventId, TState state,
+            Exception? exception, Func<TState, Exception?, string> formatter) => Lines.Add(formatter(state, exception) + " " + exception);
+    }
+
+    [Fact]
+    public async Task Client_ip_never_reaches_the_rate_limiter_fail_open_log()
+    {
+        // Redis unreachable: the limiter fails open and warns, naming the bucket only.
+        using var redis = await StackExchange.Redis.ConnectionMultiplexer.ConnectAsync("127.0.0.1:1,abortConnect=false,connectTimeout=200,syncTimeout=200,asyncTimeout=200");
+        var keys = new RedisKeys("iptest");
+        var log = new ListLogger<RedisRateLimiter>();
+        var limiter = new RedisRateLimiter(redis, keys, log);
+
+        Assert.True((await limiter.HitAsync(keys.Global("rl:intake:email:ip:203.0.113.77"), 1, TimeSpan.FromMinutes(1), Ct)).Allowed);
+        Assert.True((await limiter.HitAsync(keys.Global("rl:intake:adf:ip:v6-20010db800010002"), 1, TimeSpan.FromMinutes(1), Ct)).Allowed);
+
+        Assert.Equal(2, log.Lines.Count);
+        Assert.All(log.Lines, l => Assert.DoesNotContain("203.0.113.77", l, StringComparison.Ordinal));
+        Assert.All(log.Lines, l => Assert.DoesNotContain("20010db8", l, StringComparison.Ordinal));
     }
 
     [Fact]

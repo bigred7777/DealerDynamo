@@ -423,7 +423,7 @@ public class WebIntegrationConversionSchemaTests(SqlServerFixture sql)
     // ---- integration ----
 
     /// <summary>Inbound addresses are platform-assigned (ruling R14): the app may only read them.</summary>
-    private Task<Guid> AddInboundAsync(Guid tenant, Guid rooftop, InboundAddressKind kind, string address, string purpose = "SalesLeads")
+    private Task<Guid> AddInboundAsync(Guid tenant, Guid rooftop, InboundAddressKind kind, string address, string purpose = "leads")
         => Routing.AssignInboundAddressAsync(sql, tenant, rooftop, kind.ToString(), address, purpose);
 
     [Fact]
@@ -469,7 +469,7 @@ public class WebIntegrationConversionSchemaTests(SqlServerFixture sql)
         var (t, r) = await TestData.SeedTenantAsync(sql, "Norm " + Unique());
         // The constraint holds for any writer (the assign procedure lower-cases, so prove it with a direct admin insert).
         await using var db = TenantScope.Create(sql, t, connectionString: sql.AdminConnectionString);
-        db.Add(new InboundAddress { TenantId = t, RooftopId = r, Kind = InboundAddressKind.Email, Address = $"Leads-{Unique()}@Mail.Test", Purpose = "SalesLeads" });
+        db.Add(new InboundAddress { TenantId = t, RooftopId = r, Kind = InboundAddressKind.Email, Address = $"Leads-{Unique()}@Mail.Test", Purpose = "leads" });
         var upper = await Assert.ThrowsAsync<DbUpdateException>(() => db.SaveChangesAsync());
         Assert.Equal(547, Sql(upper).Number);
         Assert.Contains("CK_InboundAddress_Address_Normalised", Sql(upper).Message);

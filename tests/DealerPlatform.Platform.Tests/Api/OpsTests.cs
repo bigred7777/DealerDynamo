@@ -332,7 +332,7 @@ public sealed class OpsTests(PlatformFixture platform) : IAsyncLifetime
 
         var address = $"leads-{Guid.NewGuid():N}@inbound.example.test";
         var assigned = await JsonAsync(await op.Client.PostAsJsonAsync($"/ops/tenants/{t}/inbound-addresses",
-            new { rooftopId = rooftop, kind = "Email", address, purpose = "SalesLeads" }), HttpStatusCode.Created);
+            new { rooftopId = rooftop, kind = "Email", address, purpose = "leads" }), HttpStatusCode.Created);
         var addressId = assigned.GetProperty("id").GetGuid();
         await using (var admin = await Db.OpenAsync(Sql.AdminConnectionString, t))
             Assert.Equal(address, await Db.ScalarAsync(admin, "SELECT Address FROM integration.InboundAddress WHERE Id = @i", ("@i", addressId)));
@@ -340,7 +340,7 @@ public sealed class OpsTests(PlatformFixture platform) : IAsyncLifetime
 
         // Already active anywhere: 409.
         await ProblemAsync(await op.Client.PostAsJsonAsync($"/ops/tenants/{t}/inbound-addresses",
-            new { rooftopId = rooftop, kind = "Email", address, purpose = "SalesLeads" }), HttpStatusCode.Conflict);
+            new { rooftopId = rooftop, kind = "Email", address, purpose = "leads" }), HttpStatusCode.Conflict);
     }
 
     [Fact]

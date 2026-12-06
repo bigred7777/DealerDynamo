@@ -17,8 +17,10 @@ public sealed class WebhookOptions
 }
 
 /// <summary>
-/// The inbound webhook signature (global constraint): <c>X-DP-Signature</c> = hex HMAC-SHA256 of the raw request body, keyed by the
-/// UTF-8 bytes of <c>Crm:Webhooks:SigningKey</c>. Hex is accepted in either case; comparison is constant-time.
+/// The inbound webhook signature (global constraint): <c>X-DP-Signature</c> = hex HMAC-SHA256 keyed by the UTF-8 bytes of
+/// <c>Crm:Webhooks:SigningKey</c>, over the raw request body, or, for a route that is told its routing key in a header (the email
+/// webhook's <c>X-DP-Recipient</c>, R28), over <c>UTF-8(prefix) + "\n" + body</c>, so the routing header cannot be swapped without
+/// the key. Hex is accepted in either case; comparison is constant-time.
 /// </summary>
 public static class WebhookSignature
 {
@@ -27,29 +29,72 @@ public static class WebhookSignature
     /// <summary>Shortest signing key accepted, in UTF-8 bytes.</summary>
     public const int MinKeyBytes = 32;
 
-    /// <summary>Lower-case hex HMAC-SHA256 of <paramref name="body"/> (what a sender puts in <see cref="HeaderName"/>).</summary>
-    public static string Compute(string key, ReadOnlySpan<byte> body) =>
-        Convert.ToHexStringLower(HMACSHA256.HashData(Encoding.UTF8.GetBytes(key), body));
+    /// <summary>Hex characters in a signature.</summary>
+    public const int HexLength = HMACSHA256.HashSizeInBytes * 2;
+
+    /// <summary>Lower-case hex HMAC-SHA256 of <paramref name="body"/>.</summary>
+    public static string Compute(string key, ReadOnlySpan<byte> body) => Compute(key, null, body);
 
     /// <summary>
-    /// True when <paramref name="header"/> is exactly one 64-character hex value equal to the HMAC of <paramref name="body"/>. False
-    /// (never throws) for a missing, malformed or wrong value, and for a key shorter than <see cref="MinKeyBytes"/>.
+    /// Lower-case hex HMAC-SHA256 of <c>UTF-8(prefix) + "\n" + body</c> when <paramref name="prefix"/> is given, else of the body
+    /// alone (what a sender puts in <see cref="HeaderName"/>).
     /// </summary>
-    public static bool Verify(string? key, ReadOnlySpan<byte> body, string? header)
+    public static string Compute(string key, string? prefix, ReadOnlySpan<byte> body)
     {
-        if (!IsUsableKey(key) || header is null)
+        Span<byte> mac = stackalloc byte[HMACSHA256.HashSizeInBytes];
+        Mac(key, prefix, body, mac);
+        return Convert.ToHexStringLower(mac);
+    }
+
+    /// <summary>One value of exactly <see cref="HexLength"/> hex characters (checked before any body is read).</summary>
+    public static bool IsWellFormed(string? header)
+    {
+        if (header is null)
             return false;
         var value = header.AsSpan().Trim();
-        if (value.Length != HMACSHA256.HashSizeInBytes * 2)
+        if (value.Length != HexLength)
+            return false;
+        foreach (var c in value)
+        {
+            if (!char.IsAsciiHexDigit(c))
+                return false;
+        }
+        return true;
+    }
+
+    /// <summary>Body-only form of <see cref="Verify(string?, string?, ReadOnlySpan{byte}, string?)"/>.</summary>
+    public static bool Verify(string? key, ReadOnlySpan<byte> body, string? header) => Verify(key, null, body, header);
+
+    /// <summary>
+    /// True when <paramref name="header"/> is well-formed and equals the HMAC of <paramref name="prefix"/> (if any) and
+    /// <paramref name="body"/>. False (never throws) for a missing, malformed or wrong value, and for a key shorter than
+    /// <see cref="MinKeyBytes"/>.
+    /// </summary>
+    public static bool Verify(string? key, string? prefix, ReadOnlySpan<byte> body, string? header)
+    {
+        if (!IsUsableKey(key) || !IsWellFormed(header))
             return false;
         Span<byte> given = stackalloc byte[HMACSHA256.HashSizeInBytes];
-        if (Convert.FromHexString(value, given, out _, out var written) != System.Buffers.OperationStatus.Done || written != given.Length)
+        if (Convert.FromHexString(header!.AsSpan().Trim(), given, out _, out var written) != System.Buffers.OperationStatus.Done || written != given.Length)
             return false;
         Span<byte> expected = stackalloc byte[HMACSHA256.HashSizeInBytes];
-        HMACSHA256.HashData(Encoding.UTF8.GetBytes(key!), body, expected);
+        Mac(key!, prefix, body, expected);
         return CryptographicOperations.FixedTimeEquals(given, expected);
     }
 
     /// <summary>A key of at least <see cref="MinKeyBytes"/> UTF-8 bytes.</summary>
     public static bool IsUsableKey(string? key) => key is not null && Encoding.UTF8.GetByteCount(key) >= MinKeyBytes;
+
+    private static void Mac(string key, string? prefix, ReadOnlySpan<byte> body, Span<byte> destination)
+    {
+        // Incremental, so the (up to 10 MiB) body is never copied to prepend the prefix.
+        using var hmac = IncrementalHash.CreateHMAC(HashAlgorithmName.SHA256, Encoding.UTF8.GetBytes(key));
+        if (prefix is not null)
+        {
+            hmac.AppendData(Encoding.UTF8.GetBytes(prefix));
+            hmac.AppendData("\n"u8);
+        }
+        hmac.AppendData(body);
+        hmac.GetHashAndReset(destination);
+    }
 }

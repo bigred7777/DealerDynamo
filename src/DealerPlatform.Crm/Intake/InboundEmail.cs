@@ -32,3 +32,20 @@ public sealed class NoOpInboundEmailHandler : IInboundEmailHandler
 {
     public Task HandleAsync(InboundEmail email, InboundRouteResult route, CancellationToken ct) => Task.CompletedTask;
 }
+
+/// <summary>
+/// The <c>integration.InboundAddress.Purpose</c> values public intake understands (R27). Matched exactly, case-insensitively; any
+/// other value routes nowhere (the email is acknowledged and dropped, counted as <c>email_unrouted{reason=purpose}</c>).
+/// </summary>
+public static class InboundPurposes
+{
+    /// <summary>ADF lead intake.</summary>
+    public const string Leads = "leads";
+
+    /// <summary>CRM conversations: handed to <see cref="IInboundEmailHandler"/>.</summary>
+    public const string Crm = "crm";
+
+    public static bool IsLeads(string? purpose) => string.Equals(purpose, Leads, StringComparison.OrdinalIgnoreCase);
+
+    public static bool IsCrm(string? purpose) => string.Equals(purpose, Crm, StringComparison.OrdinalIgnoreCase);
+}

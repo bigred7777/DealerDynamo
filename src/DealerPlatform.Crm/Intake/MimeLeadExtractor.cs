@@ -8,8 +8,9 @@ namespace DealerPlatform.Crm.Intake;
 /// What <see cref="MimeLeadExtractor.Extract"/> finds in an inbound email. Deconstructs as
 /// <c>(recipients, adfXml, textBody)</c>. Personal data: never log an instance.
 /// </summary>
-/// <param name="Recipients">Envelope delivery headers (<c>Delivered-To</c>, <c>X-Original-To</c>) first, then To and Cc; lower-cased,
-/// de-duplicated, at most <see cref="MimeLeadExtractor.MaxRecipients"/>.</param>
+/// <param name="Recipients">The To and Cc addresses, lower-cased, de-duplicated, at most <see cref="MimeLeadExtractor.MaxRecipients"/>.
+/// Written by the sender: informational only (<see cref="InboundEmail.To"/>), never used for routing (R28: the relay's envelope
+/// recipient routes).</param>
 /// <param name="AdfXml">The ADF document as text, or null when the message carries none.</param>
 /// <param name="TextBody">The text/plain body, else the HTML body converted to text; null when there is neither.</param>
 public sealed record MimeLeadExtract(IReadOnlyList<string> Recipients, string? AdfXml, string? TextBody)
@@ -30,15 +31,13 @@ public sealed record MimeLeadExtract(IReadOnlyList<string> Recipients, string? A
 /// </summary>
 public static class MimeLeadExtractor
 {
-    /// <summary>Recipients examined at most (each one costs a routing lookup).</summary>
+    /// <summary>Recipients kept at most.</summary>
     public const int MaxRecipients = 20;
 
     /// <summary>Longest text body kept, in characters (an HTML body's text is cut there too).</summary>
     public const int MaxTextLength = 100_000;
 
     public const int MaxHtmlDepth = 256;
-
-    private static readonly string[] DeliveryHeaders = ["Delivered-To", "X-Original-To"];
 
     public static MimeLeadExtract Extract(MimeMessage message)
     {
@@ -76,14 +75,6 @@ public static class MimeLeadExtractor
             }
         }
 
-        foreach (var name in DeliveryHeaders)
-        {
-            foreach (var header in message.Headers.Where(h => h.Field.Equals(name, StringComparison.OrdinalIgnoreCase)))
-            {
-                if (InternetAddressList.TryParse(header.Value, out var list))
-                    Add(list.Mailboxes);
-            }
-        }
         Add(message.To.Mailboxes);
         Add(message.Cc.Mailboxes);
         return result;
