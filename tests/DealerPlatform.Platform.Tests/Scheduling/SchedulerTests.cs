@@ -81,7 +81,7 @@ public sealed class SchedulerTests(PlatformFixture platform)
         }
     }
 
-    private Scheduler NewScheduler(IEnumerable<IScheduledJobHandler> handlers, TimeProvider? time = null, int batchSize = 50)
+    private Scheduler NewScheduler(IEnumerable<IScheduledJobHandler> handlers, TimeProvider? time = null, int batchSize = 50, Action<SchedulerOptions>? configure = null)
     {
         var services = new ServiceCollection();
         services.AddScoped<MessageTenantContext>();
@@ -95,11 +95,18 @@ public sealed class SchedulerTests(PlatformFixture platform)
         var logger = new ListLogger();
         var host = new SchedulerHost(
             provider.GetRequiredService<IServiceScopeFactory>(), Sql.SchedulerConnectionString,
-            new SchedulerOptions { BatchSize = batchSize }, logger, time ?? TimeProvider.System);
+            Options(batchSize, configure), logger, time ?? TimeProvider.System);
         return new Scheduler(host, provider, logger);
     }
 
     private Scheduler NewScheduler(params IScheduledJobHandler[] handlers) => NewScheduler(handlers, null);
+
+    private static SchedulerOptions Options(int batchSize, Action<SchedulerOptions>? configure)
+    {
+        var options = new SchedulerOptions { BatchSize = batchSize };
+        configure?.Invoke(options);
+        return options;
+    }
 
     private async Task ScheduleAsync(Guid tenant, string kind, Guid refId, DateTime dueAtUtc)
     {
@@ -128,11 +135,30 @@ public sealed class SchedulerTests(PlatformFixture platform)
     private Task MakeDueAsync(Guid id) => Db.ExecAsync(Sql.AdminConnectionString,
         "UPDATE platform.ScheduledJob SET DueAt = DATEADD(MINUTE, -1, SYSUTCDATETIME()) WHERE Id = @i", ("@i", id));
 
-    private static async Task<List<(Guid Id, Guid TenantId, string Kind, Guid RefId, int Attempts)>> ClaimAsync(SqlConnection conn, int batch, int leaseSeconds)
+    /// <summary>A claim: the job and its token (Attempts, LeaseUntil), as usp_ClaimDueJobs returns it.</summary>
+    private static async Task<List<(Guid Id, Guid TenantId, string Kind, Guid RefId, int Attempts, DateTime LeaseUntil)>> ClaimAsync(SqlConnection conn, int batch, int leaseSeconds)
     {
         var rows = await Db.QueryAsync(conn, "EXEC platform.usp_ClaimDueJobs @Batch = @b, @LeaseSeconds = @l", ("@b", batch), ("@l", leaseSeconds));
-        return rows.Select(r => ((Guid)r[0]!, (Guid)r[1]!, (string)r[2]!, (Guid)r[3]!, (int)r[4]!)).ToList();
+        return rows.Select(r => ((Guid)r[0]!, (Guid)r[1]!, (string)r[2]!, (Guid)r[3]!, (int)r[4]!, (DateTime)r[5]!)).ToList();
     }
+
+    /// <summary>Calls a token procedure with the lease end typed datetime2(3), as the host does (AddWithValue would send datetime and round it).</summary>
+    private static async Task<int> TokenExecAsync(SqlConnection conn, string sql, Guid id, int attempts, DateTime leaseUntil, DateTime? retryAt = null)
+    {
+        await using var cmd = new SqlCommand(sql, conn);
+        cmd.Parameters.Add(new SqlParameter("@i", System.Data.SqlDbType.UniqueIdentifier) { Value = id });
+        cmd.Parameters.Add(new SqlParameter("@a", System.Data.SqlDbType.Int) { Value = attempts });
+        cmd.Parameters.Add(new SqlParameter("@l", System.Data.SqlDbType.DateTime2) { Scale = 3, Value = leaseUntil });
+        if (retryAt is { } r)
+            cmd.Parameters.Add(new SqlParameter("@r", System.Data.SqlDbType.DateTime2) { Scale = 3, Value = r });
+        return await cmd.ExecuteNonQueryAsync();
+    }
+
+    private static Task<int> CompleteAsync(SqlConnection conn, Guid id, int attempts, DateTime leaseUntil) =>
+        TokenExecAsync(conn, "EXEC platform.usp_CompleteJob @Id = @i, @Attempts = @a, @LeaseUntil = @l", id, attempts, leaseUntil);
+
+    private static Task<int> FailAsync(SqlConnection conn, Guid id, int attempts, DateTime leaseUntil, DateTime retryAt) =>
+        TokenExecAsync(conn, "EXEC platform.usp_FailJob @Id = @i, @Attempts = @a, @LeaseUntil = @l, @RetryAt = @r", id, attempts, leaseUntil, retryAt);
 
     [Fact]
     public async Task Scheduled_job_runs_once_in_its_tenant()
@@ -240,11 +266,13 @@ public sealed class SchedulerTests(PlatformFixture platform)
         var id = (await RowAsync(t, kind, refId)).Id;
 
         // A worker claims it with a one-second lease and then "crashes" (never completes or fails it).
+        DateTime crashedLease;
         await using (var crashed = await Db.OpenAsync(Sql.SchedulerConnectionString))
         {
             var claimed = await ClaimAsync(crashed, 50, leaseSeconds: 1);
             var mine = Assert.Single(claimed, c => c.Id == id);
             Assert.Equal((t, kind, refId, 1), (mine.TenantId, mine.Kind, mine.RefId, mine.Attempts));
+            crashedLease = mine.LeaseUntil;
         }
 
         var leased = await RowAsync(t, kind, refId);
@@ -264,9 +292,10 @@ public sealed class SchedulerTests(PlatformFixture platform)
         Assert.Equal(2, run.Job.Attempts);
         Assert.NotNull((await RowAsync(t, kind, refId)).CompletedAt);
 
-        // The crashed worker's late completion or failure (attempt 1) cannot touch the row any more.
+        // The crashed worker's late completion or failure (its token: attempt 1, its lease) cannot touch the row any more.
         await using var late = await Db.OpenAsync(Sql.SchedulerConnectionString);
-        await Db.ExecAsync(late, "EXEC platform.usp_FailJob @Id = @i, @Attempts = 1, @RetryAt = @r", ("@i", id), ("@r", DateTime.UtcNow.AddHours(1)));
+        await FailAsync(late, id, 1, crashedLease, DateTime.UtcNow.AddHours(1));
+        await CompleteAsync(late, id, 1, crashedLease);
         var after = await RowAsync(t, kind, refId);
         Assert.NotNull(after.CompletedAt);
         Assert.Equal(2, after.Attempts);
@@ -359,21 +388,139 @@ public sealed class SchedulerTests(PlatformFixture platform)
     }
 
     [Fact]
-    public async Task Unknown_kind_fails_immediately_with_an_error_log()
+    public async Task Unknown_kind_retries_with_backoff_then_fails_after_10()
     {
+        // Ruling R10: a kind no handler runs (e.g. a worker of an older version during a rolling deploy) is retried like a failure.
         var (t, _) = await TestData.SeedTenantAsync(Sql, "Unknown " + Unique());
         var kind = NewKind("unknown");
         var refId = Guid.NewGuid();
         await ScheduleAsync(t, kind, refId, Past);
 
-        await using var scheduler = NewScheduler(new RecordingHandler(NewKind("other")));
-        await scheduler.DrainAsync();
+        var time = new ShiftableTimeProvider();
+        time.Advance(TimeSpan.FromDays(2));
+        await using var scheduler = NewScheduler([new RecordingHandler(NewKind("other"))], time);
+        List<(LogLevel Level, string Message, Exception? Exception)> Mine() =>
+            scheduler.Logger.Entries.Where(e => e.Message.Contains(kind, StringComparison.Ordinal)).ToList();
 
+        int[] expectedMinutes = [1, 2, 4, 8, 16, 32, 60, 60, 60];
+        for (var attempt = 1; attempt <= 10; attempt++)
+        {
+            if (attempt > 1)
+                await MakeDueAsync((await RowAsync(t, kind, refId)).Id);
+
+            var before = time.GetUtcNow().UtcDateTime;
+            await scheduler.DrainAsync();
+            var after = time.GetUtcNow().UtcDateTime;
+
+            var row = await RowAsync(t, kind, refId);
+            Assert.Equal(attempt, row.Attempts);
+            Assert.Null(row.LeaseUntil);
+            Assert.Null(row.CompletedAt);
+            var logs = Mine();
+            if (attempt < 10)
+            {
+                Assert.Null(row.FailedAt);
+                var backoff = TimeSpan.FromMinutes(expectedMinutes[attempt - 1]);
+                Assert.InRange(row.DueAt, before + backoff - TimeSpan.FromMilliseconds(2), after + backoff + TimeSpan.FromMilliseconds(2));
+                Assert.Equal(attempt, logs.Count(e => e.Level == LogLevel.Warning && e.Message.Contains("no handler for kind", StringComparison.Ordinal)));
+                Assert.DoesNotContain(logs, e => e.Level == LogLevel.Error);
+            }
+            else
+            {
+                Assert.NotNull(row.FailedAt);
+                Assert.Single(logs, e => e.Level == LogLevel.Error && e.Message.Contains("no handler for kind", StringComparison.Ordinal));
+            }
+        }
+    }
+
+    [Fact]
+    public async Task Late_job_in_a_batch_never_runs_on_two_hosts_at_once()
+    {
+        var (t, _) = await TestData.SeedTenantAsync(Sql, "LateLease " + Unique());
+        var kind = NewKind("latelease");
+        var first = Guid.NewGuid();
+        var second = Guid.NewGuid();
+        // Far in the past, so these two are the oldest due jobs and fill host A's batch of 2.
+        await ScheduleAsync(t, kind, first, DateTime.UtcNow.AddDays(-30).AddSeconds(-1));
+        await ScheduleAsync(t, kind, second, DateTime.UtcNow.AddDays(-30));
+
+        // Every run takes 2.5 s of a 4 s lease: the second job of A's batch would start ~2.5 s in, past what is left of the shared lease.
+        var running = new ConcurrentDictionary<Guid, int>();
+        var maxConcurrent = new ConcurrentDictionary<Guid, int>();
+        var firstStarted = new TaskCompletionSource();
+        var handler = new RecordingHandler(kind, async (job, _, ct) =>
+        {
+            var now = running.AddOrUpdate(job.RefId, 1, (_, n) => n + 1);
+            maxConcurrent.AddOrUpdate(job.RefId, now, (_, m) => Math.Max(m, now));
+            if (job.RefId == first) firstStarted.TrySetResult();
+            try { await Task.Delay(TimeSpan.FromSeconds(2.5), ct); }
+            finally { running.AddOrUpdate(job.RefId, 0, (_, n) => n - 1); }
+        });
+        void Short(SchedulerOptions o)
+        {
+            o.LeaseDuration = TimeSpan.FromSeconds(4);
+            o.LeaseMargin = TimeSpan.FromMilliseconds(500);
+            o.MinimumRunTime = TimeSpan.FromSeconds(1);
+        }
+
+        await using var a = NewScheduler([handler], batchSize: 2, configure: Short);
+        await using var b = NewScheduler([handler], batchSize: 2, configure: Short);
+        var runA = a.Host.RunOnceAsync(Ct);
+        await firstStarted.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        // Host B keeps polling, as another worker would, until both jobs are complete.
+        var deadline = DateTime.UtcNow.AddSeconds(15);
+        while (DateTime.UtcNow < deadline)
+        {
+            await b.Host.RunOnceAsync(Ct);
+            if (runA.IsCompleted
+                && (await RowAsync(t, kind, first)).CompletedAt is not null
+                && (await RowAsync(t, kind, second)).CompletedAt is not null)
+                break;
+            await Task.Delay(200);
+        }
+        await runA;
+
+        Assert.All(maxConcurrent, kv => Assert.Equal(1, kv.Value));
+        Assert.Single(handler.Runs, r => r.Job.RefId == first);
+        var secondRun = Assert.Single(handler.Runs, r => r.Job.RefId == second);
+        // A released it without counting an attempt, so B's claim is attempt 1.
+        Assert.Equal(1, secondRun.Job.Attempts);
+        Assert.NotNull((await RowAsync(t, kind, first)).CompletedAt);
+        Assert.NotNull((await RowAsync(t, kind, second)).CompletedAt);
+    }
+
+    [Fact]
+    public async Task Reschedule_while_leased_invalidates_the_old_claim_token()
+    {
+        // Ruling R12: the claim token is (Attempts, LeaseUntil); rescheduling resets Attempts, so Attempts alone would collide.
+        var (t, _) = await TestData.SeedTenantAsync(Sql, "Token " + Unique());
+        var kind = NewKind("token");
+        var refId = Guid.NewGuid();
+        await ScheduleAsync(t, kind, refId, Past);
+        var id = (await RowAsync(t, kind, refId)).Id;
+
+        await using var conn = await Db.OpenAsync(Sql.SchedulerConnectionString);
+        var old = Assert.Single(await ClaimAsync(conn, 1000, 120), c => c.Id == id);
+        await ScheduleAsync(t, kind, refId, Past);
+        await Task.Delay(20); // a distinct lease end
+        var current = Assert.Single(await ClaimAsync(conn, 1000, 120), c => c.Id == id);
+        Assert.Equal(1, old.Attempts);
+        Assert.Equal(1, current.Attempts);
+        Assert.NotEqual(old.LeaseUntil, current.LeaseUntil);
+
+        // The old run's completion and failure change nothing.
+        await CompleteAsync(conn, id, old.Attempts, old.LeaseUntil);
+        await FailAsync(conn, id, old.Attempts, old.LeaseUntil, DateTime.UtcNow.AddHours(1));
         var row = await RowAsync(t, kind, refId);
-        Assert.NotNull(row.FailedAt);
+        Assert.Null(row.CompletedAt);
+        Assert.Null(row.FailedAt);
         Assert.Equal(1, row.Attempts);
-        Assert.Null(row.LeaseUntil);
-        Assert.Contains(scheduler.Logger.Entries, e => e.Level == LogLevel.Error && e.Message.Contains(kind, StringComparison.Ordinal));
+        Assert.Equal(current.LeaseUntil, row.LeaseUntil);
+
+        // The current claim still settles.
+        await CompleteAsync(conn, id, current.Attempts, current.LeaseUntil);
+        Assert.NotNull((await RowAsync(t, kind, refId)).CompletedAt);
     }
 
     [Fact]
@@ -400,8 +547,9 @@ public sealed class SchedulerTests(PlatformFixture platform)
             await Denied(cs, t, "DELETE platform.ScheduledJob WHERE Id = @i");
             await Denied(cs, t, "INSERT platform.ScheduledJob (Id, TenantId, Kind, RefId, DueAt, Attempts, CreatedAt) VALUES (NEWID(), @t, N'x', NEWID(), SYSUTCDATETIME(), 0, SYSUTCDATETIME())");
             await Denied(cs, t, "EXEC platform.usp_ClaimDueJobs @Batch = 50, @LeaseSeconds = 120");
-            await Denied(cs, t, "EXEC platform.usp_CompleteJob @Id = @i, @Attempts = 0");
-            await Denied(cs, t, "EXEC platform.usp_FailJob @Id = @i, @Attempts = 0, @RetryAt = NULL");
+            await Denied(cs, t, "EXEC platform.usp_CompleteJob @Id = @i, @Attempts = 0, @LeaseUntil = '2030-01-01'");
+            await Denied(cs, t, "EXEC platform.usp_FailJob @Id = @i, @Attempts = 0, @LeaseUntil = '2030-01-01', @RetryAt = '2030-01-01'");
+            await Denied(cs, t, "EXEC platform.usp_ReleaseJob @Id = @i, @Attempts = 0, @LeaseUntil = '2030-01-01'");
         }
 
         // dp_scheduler: only the claim/complete/fail procedures; it neither reads the table nor schedules.
@@ -429,6 +577,7 @@ public sealed class SchedulerTests(PlatformFixture platform)
             "GRANT EXECUTE platform.usp_ClaimDueJobs",
             "GRANT EXECUTE platform.usp_CompleteJob",
             "GRANT EXECUTE platform.usp_FailJob",
+            "GRANT EXECUTE platform.usp_ReleaseJob",
         ], permissions);
 
         // usp_ApplyGrants refuses anything more (50073) and a role membership (50027).

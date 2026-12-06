@@ -92,7 +92,8 @@ BEGIN
         THROW 50028, @msg, 1;
     END;
 
-    -- dp_scheduler (frozen 007, Repeatable/121) holds EXECUTE on the three job-claim procedures and nothing else: it claims every
+    -- dp_scheduler (frozen 007, Repeatable/121) holds EXECUTE on the four job-claim procedures (claim, complete, fail, release) and
+    -- nothing else: it claims every
     -- tenant's jobs, so any further permission (a table, a schema, a DENY that masks a grant elsewhere) is refused.
     SET @msg = (SELECT STRING_AGG(CAST(p.state_desc COLLATE DATABASE_DEFAULT + N' ' + p.permission_name COLLATE DATABASE_DEFAULT + N' '
                                        + CASE p.class WHEN 1 THEN QUOTENAME(OBJECT_SCHEMA_NAME(p.major_id)) + N'.' + QUOTENAME(OBJECT_NAME(p.major_id))
@@ -101,7 +102,7 @@ BEGIN
                 WHERE p.grantee_principal_id = DATABASE_PRINCIPAL_ID(N'dp_scheduler')
                   AND NOT (p.class = 1 AND p.minor_id = 0 AND p.state = N'G' AND p.permission_name = N'EXECUTE'
                            AND p.major_id IN (OBJECT_ID(N'platform.usp_ClaimDueJobs', N'P'), OBJECT_ID(N'platform.usp_CompleteJob', N'P'),
-                                              OBJECT_ID(N'platform.usp_FailJob', N'P'))));
+                                              OBJECT_ID(N'platform.usp_FailJob', N'P'), OBJECT_ID(N'platform.usp_ReleaseJob', N'P'))));
     IF @msg IS NOT NULL
     BEGIN
         SET @msg = LEFT(N'usp_ApplyGrants: dp_scheduler holds permissions beyond the job-claim procedures: ' + @msg, 2048);

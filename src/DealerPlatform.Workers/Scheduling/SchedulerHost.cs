@@ -13,21 +13,32 @@ namespace DealerPlatform.Workers.Scheduling;
 /// <summary>
 /// Runs due <c>platform.ScheduledJob</c> rows (see <see cref="IJobScheduler"/>). Every <see cref="SchedulerOptions.PollInterval"/> (at
 /// once while batches come back full) it claims up to <see cref="SchedulerOptions.BatchSize"/> jobs of every tenant with
-/// <c>platform.usp_ClaimDueJobs</c>, leased for <see cref="SchedulerOptions.LeaseDuration"/>, then runs them one at a time.
+/// <c>platform.usp_ClaimDueJobs</c>, all leased for <see cref="SchedulerOptions.LeaseDuration"/>, then runs them one at a time.
 /// <para>
-/// Two logins. The scheduler connection string (dp_scheduler) is used ONLY to claim, complete and fail jobs: that role holds EXECUTE
-/// on those three procedures and nothing else. Handler work runs on dp_app under the job's tenant, exactly like a consumer message:
-/// a NEW DI scope per job, <see cref="MessageTenantContext.Set"/> with the job's tenant and a new correlation id before anything
-/// resolves a context, then the scope's <see cref="PlatformDbContext"/> (dp_app, RLS applies) in one transaction holding the handler's
-/// work and SaveChanges.
+/// Two logins. The scheduler connection string (dp_scheduler) is used ONLY to claim, complete, fail and release jobs: that role holds
+/// EXECUTE on those four procedures and nothing else. Handler work runs on dp_app under the job's tenant, exactly like a consumer
+/// message: a NEW DI scope per job, <see cref="MessageTenantContext.Set"/> with the job's tenant and a new correlation id before
+/// anything resolves a context, then the scope's <see cref="PlatformDbContext"/> (dp_app, RLS applies) in one transaction holding the
+/// handler's work and SaveChanges.
+/// </para>
+/// <para>
+/// Lease budget. The whole batch shares one lease, so each job may only use what is left of it when it starts. The host keeps the
+/// lease end on its own clock (<see cref="TimeProvider"/> read just before the claim, plus the lease: never later than the database's
+/// lease end). Before each job it computes remaining = lease end - now - <see cref="SchedulerOptions.LeaseMargin"/>. If that is at most
+/// <see cref="SchedulerOptions.MinimumRunTime"/> the job is not started but released (<c>usp_ReleaseJob</c>: lease cleared, the claim's
+/// attempt not counted), so any worker can claim it at once with a full lease. Otherwise the run is cancelled after remaining, which
+/// fails the attempt (backoff) before another worker could re-claim it. A job therefore never runs on two workers at once unless the
+/// host's and the database's clocks drift apart by more than the margin.
 /// </para>
 /// <para>
 /// After the commit the job is completed; a crash in between leaves it leased, so it runs again once the lease expires (handlers are
-/// idempotent). A handler exception rolls back and fails the attempt with backoff min(1 min × 2^(attempts-1), 1 h); the procedure
-/// gives up after 10 attempts (FailedAt, Error log); a job whose 10th claim expires unsettled (its worker died every time) is given up
-/// by the next claim instead of being claimed again. A job whose kind has no handler is given up at once (Error log). Completion and
-/// failure name the claim (<c>Attempts</c>), so a run whose lease expired and was re-claimed, or whose job was rescheduled or cancelled
-/// meanwhile, changes nothing. Logs carry TenantId, CorrelationId, JobId and Kind, and exception types only (never messages).
+/// idempotent). A handler exception rolls back and fails the attempt with backoff min(1 min × 2^(attempts-1), 1 h), Warning log; the
+/// 10th failed attempt gives it up (FailedAt, Error log). A job whose kind no registered handler runs is treated the same way (ruling
+/// R10: an older worker in a rolling deploy must not kill jobs of a new kind): Warning "no handler for kind" on each retry, Error at
+/// give-up. A job whose 10th claim expires unsettled (its worker died every time) is given up by the next claim instead of being
+/// claimed again. Complete, fail and release present the claim token (Attempts, LeaseUntil; ruling R12), so a run whose lease
+/// expired and was re-claimed, or whose job was rescheduled or cancelled meanwhile, changes nothing. Logs carry TenantId,
+/// CorrelationId, JobId and Kind, and exception types only (never messages).
 /// </para>
 /// </summary>
 public sealed partial class SchedulerHost : BackgroundService
@@ -54,7 +65,8 @@ public sealed partial class SchedulerHost : BackgroundService
         _time = time;
     }
 
-    private sealed record ClaimedJob(Guid Id, Guid TenantId, string Kind, Guid RefId, int Attempts);
+    /// <summary>A claimed job; (<see cref="Attempts"/>, <see cref="LeaseUntil"/>) is its claim token (database time).</summary>
+    private sealed record ClaimedJob(Guid Id, Guid TenantId, string Kind, Guid RefId, int Attempts, DateTime LeaseUntil);
 
     /// <summary>The wait before attempt <paramref name="attempts"/> + 1: min(1 min × 2^(attempts-1), 1 h).</summary>
     public static TimeSpan Backoff(int attempts)
@@ -95,6 +107,8 @@ public sealed partial class SchedulerHost : BackgroundService
     /// <summary>Claims one batch and runs it; returns the number of jobs claimed (any tenant, any kind).</summary>
     public async Task<int> RunOnceAsync(CancellationToken ct)
     {
+        // Read before the claim, so this lease end is never later than the one the database stores.
+        var leaseEnd = _time.GetUtcNow() + _options.LeaseDuration;
         var jobs = await ClaimAsync(ct);
         foreach (var job in jobs)
         {
@@ -102,7 +116,15 @@ public sealed partial class SchedulerHost : BackgroundService
             ct.ThrowIfCancellationRequested();
             try
             {
-                await ProcessAsync(job, ct);
+                var remaining = leaseEnd - _time.GetUtcNow() - _options.LeaseMargin;
+                if (remaining <= _options.MinimumRunTime)
+                {
+                    var released = await ReleaseAsync(job, ct);
+                    LogReleased(_logger, job.Kind, job.Id, job.TenantId, released);
+                    continue;
+                }
+
+                await ProcessAsync(job, remaining, ct);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
@@ -110,7 +132,7 @@ public sealed partial class SchedulerHost : BackgroundService
             }
             catch (Exception ex)
             {
-                // Could not settle (complete/fail) the job: it stays leased and runs again after the lease.
+                // Could not settle (complete/fail/release) the job: it stays leased and runs again after the lease.
                 LogSettleFailed(_logger, job.Id, job.Kind, job.TenantId, Describe(ex));
             }
         }
@@ -118,7 +140,7 @@ public sealed partial class SchedulerHost : BackgroundService
         return jobs.Count;
     }
 
-    private async Task ProcessAsync(ClaimedJob job, CancellationToken ct)
+    private async Task ProcessAsync(ClaimedJob job, TimeSpan runBudget, CancellationToken ct)
     {
         var correlationId = Guid.NewGuid();
         using var logScope = _logger.BeginScope(new Dictionary<string, object>
@@ -139,14 +161,13 @@ public sealed partial class SchedulerHost : BackgroundService
         }
         catch (Exception ex)
         {
-            await FailWithBackoffAsync(job, ex, ct);
+            await FailWithBackoffAsync(job, Describe(ex), ct);
             return;
         }
 
         if (handler is null)
         {
-            LogUnknownKind(_logger, job.Kind, job.Id, job.TenantId);
-            await FailAsync(job, retryAt: null, ct);
+            await FailWithBackoffAsync(job, error: null, ct);
             return;
         }
 
@@ -154,9 +175,9 @@ public sealed partial class SchedulerHost : BackgroundService
         try
         {
             var db = scope.ServiceProvider.GetRequiredService<PlatformDbContext>();
-            // The run must end before its lease does, or another worker could start it too.
+            // The run must end before what is left of the batch's lease does, or another worker could start it too.
             using var runCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            runCts.CancelAfter(_options.LeaseDuration * 0.9);
+            runCts.CancelAfter(runBudget);
             await using var tx = await db.Database.BeginTransactionAsync(runCts.Token);
             await handler.HandleAsync(context, db, runCts.Token);
             await db.SaveChangesAsync(runCts.Token);
@@ -168,7 +189,7 @@ public sealed partial class SchedulerHost : BackgroundService
         }
         catch (Exception ex)
         {
-            await FailWithBackoffAsync(job, ex, ct);
+            await FailWithBackoffAsync(job, Describe(ex), ct);
             return;
         }
 
@@ -176,17 +197,22 @@ public sealed partial class SchedulerHost : BackgroundService
             LogStaleClaim(_logger, job.Kind, job.Id, job.Attempts);
     }
 
-    /// <summary>Fails the attempt with backoff (or gives up on the 10th) and logs the outcome with the exception type only.</summary>
-    private async Task FailWithBackoffAsync(ClaimedJob job, Exception ex, CancellationToken ct)
+    /// <summary>
+    /// Fails the attempt with backoff (the 10th gives it up) and logs the outcome: <paramref name="error"/> is the exception type chain,
+    /// or null when no handler runs the job's kind.
+    /// </summary>
+    private async Task FailWithBackoffAsync(ClaimedJob job, string? error, CancellationToken ct)
     {
         var retryAt = _time.GetUtcNow().UtcDateTime + Backoff(job.Attempts);
         var outcome = await FailAsync(job, retryAt, ct);
-        if (outcome == FailOutcome.GaveUp)
-            LogGaveUp(_logger, job.Kind, job.Id, job.TenantId, job.Attempts, Describe(ex));
-        else if (outcome == FailOutcome.Retry)
-            LogRetry(_logger, job.Kind, job.Id, job.TenantId, job.Attempts, Describe(ex), retryAt);
-        else
-            LogStaleClaim(_logger, job.Kind, job.Id, job.Attempts);
+        switch (outcome, error)
+        {
+            case (FailOutcome.Retry, null): LogNoHandlerRetry(_logger, job.Kind, job.Id, job.TenantId, job.Attempts, retryAt); break;
+            case (FailOutcome.GaveUp, null): LogNoHandlerGaveUp(_logger, job.Kind, job.Id, job.TenantId, job.Attempts); break;
+            case (FailOutcome.Retry, { } e): LogRetry(_logger, job.Kind, job.Id, job.TenantId, job.Attempts, e, retryAt); break;
+            case (FailOutcome.GaveUp, { } e): LogGaveUp(_logger, job.Kind, job.Id, job.TenantId, job.Attempts, e); break;
+            default: LogStaleClaim(_logger, job.Kind, job.Id, job.Attempts); break;
+        }
     }
 
     private async Task<List<ClaimedJob>> ClaimAsync(CancellationToken ct)
@@ -200,35 +226,46 @@ public sealed partial class SchedulerHost : BackgroundService
         var jobs = new List<ClaimedJob>();
         await using var reader = await cmd.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct))
-            jobs.Add(new ClaimedJob(reader.GetGuid(0), reader.GetGuid(1), reader.GetString(2), reader.GetGuid(3), reader.GetInt32(4)));
+            jobs.Add(new ClaimedJob(reader.GetGuid(0), reader.GetGuid(1), reader.GetString(2), reader.GetGuid(3), reader.GetInt32(4), reader.GetDateTime(5)));
         return jobs;
     }
 
-    /// <summary>Completes the claim; false when it no longer matches the row (re-claimed, rescheduled or cancelled).</summary>
+    private SqlCommand TokenCommand(SqlConnection conn, string procedure, ClaimedJob job)
+    {
+        var cmd = new SqlCommand(procedure, conn) { CommandType = CommandType.StoredProcedure };
+        cmd.Parameters.Add(new SqlParameter("@Id", SqlDbType.UniqueIdentifier) { Value = job.Id });
+        cmd.Parameters.Add(new SqlParameter("@Attempts", SqlDbType.Int) { Value = job.Attempts });
+        cmd.Parameters.Add(new SqlParameter("@LeaseUntil", SqlDbType.DateTime2) { Scale = 3, Value = job.LeaseUntil });
+        return cmd;
+    }
+
+    /// <summary>Completes the claim; false when its token no longer matches the row (re-claimed, rescheduled or cancelled).</summary>
     private async Task<bool> CompleteAsync(ClaimedJob job, CancellationToken ct)
     {
         await using var conn = new SqlConnection(_connectionString);
         await conn.OpenAsync(ct);
-        await using var cmd = new SqlCommand("platform.usp_CompleteJob", conn) { CommandType = CommandType.StoredProcedure };
-        cmd.Parameters.Add(new SqlParameter("@Id", SqlDbType.UniqueIdentifier) { Value = job.Id });
-        cmd.Parameters.Add(new SqlParameter("@Attempts", SqlDbType.Int) { Value = job.Attempts });
+        await using var cmd = TokenCommand(conn, "platform.usp_CompleteJob", job);
+        return Convert.ToInt32(await cmd.ExecuteScalarAsync(ct), System.Globalization.CultureInfo.InvariantCulture) == 1;
+    }
+
+    /// <summary>Gives the claim back unrun, without counting its attempt; false when its token no longer matches.</summary>
+    private async Task<bool> ReleaseAsync(ClaimedJob job, CancellationToken ct)
+    {
+        await using var conn = new SqlConnection(_connectionString);
+        await conn.OpenAsync(ct);
+        await using var cmd = TokenCommand(conn, "platform.usp_ReleaseJob", job);
         return Convert.ToInt32(await cmd.ExecuteScalarAsync(ct), System.Globalization.CultureInfo.InvariantCulture) == 1;
     }
 
     private enum FailOutcome { Retry, GaveUp, Stale }
 
-    /// <summary>Fails the claim: due again at <paramref name="retryAt"/>, or given up (null, or the 10th attempt).</summary>
-    private async Task<FailOutcome> FailAsync(ClaimedJob job, DateTime? retryAt, CancellationToken ct)
+    /// <summary>Fails the claim: due again at <paramref name="retryAt"/>, or given up on its 10th attempt.</summary>
+    private async Task<FailOutcome> FailAsync(ClaimedJob job, DateTime retryAt, CancellationToken ct)
     {
         await using var conn = new SqlConnection(_connectionString);
         await conn.OpenAsync(ct);
-        await using var cmd = new SqlCommand("platform.usp_FailJob", conn) { CommandType = CommandType.StoredProcedure };
-        cmd.Parameters.Add(new SqlParameter("@Id", SqlDbType.UniqueIdentifier) { Value = job.Id });
-        cmd.Parameters.Add(new SqlParameter("@Attempts", SqlDbType.Int) { Value = job.Attempts });
-        cmd.Parameters.Add(new SqlParameter("@RetryAt", SqlDbType.DateTime2)
-        {
-            Scale = 3, Value = retryAt is { } at ? DateTime.SpecifyKind(at, DateTimeKind.Unspecified) : DBNull.Value,
-        });
+        await using var cmd = TokenCommand(conn, "platform.usp_FailJob", job);
+        cmd.Parameters.Add(new SqlParameter("@RetryAt", SqlDbType.DateTime2) { Scale = 3, Value = DateTime.SpecifyKind(retryAt, DateTimeKind.Unspecified) });
         await using var reader = await cmd.ExecuteReaderAsync(ct);
         if (!await reader.ReadAsync(ct))
             return FailOutcome.Stale;
@@ -259,14 +296,20 @@ public sealed partial class SchedulerHost : BackgroundService
         return string.Join(" > ", parts);
     }
 
-    [LoggerMessage(Level = LogLevel.Error, Message = "Scheduled job {JobId} of tenant {TenantId} has kind {Kind}, which no handler runs; given up.")]
-    private static partial void LogUnknownKind(ILogger logger, string kind, Guid jobId, Guid tenantId);
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Scheduled job {JobId} (tenant {TenantId}): no handler for kind {Kind} on attempt {Attempts}; retrying at {RetryAt:o}.")]
+    private static partial void LogNoHandlerRetry(ILogger logger, string kind, Guid jobId, Guid tenantId, int attempts, DateTime retryAt);
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "Scheduled job {JobId} (tenant {TenantId}): no handler for kind {Kind} after {Attempts} attempts; given up.")]
+    private static partial void LogNoHandlerGaveUp(ILogger logger, string kind, Guid jobId, Guid tenantId, int attempts);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Scheduled job {JobId} ({Kind}, tenant {TenantId}) failed attempt {Attempts} ({Error}); retrying at {RetryAt:o}.")]
     private static partial void LogRetry(ILogger logger, string kind, Guid jobId, Guid tenantId, int attempts, string error, DateTime retryAt);
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Scheduled job {JobId} ({Kind}, tenant {TenantId}) failed attempt {Attempts} ({Error}); given up.")]
     private static partial void LogGaveUp(ILogger logger, string kind, Guid jobId, Guid tenantId, int attempts, string error);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Scheduled job {JobId} ({Kind}, tenant {TenantId}) not started: too little of its batch's lease left; released for another claim ({Released}).")]
+    private static partial void LogReleased(ILogger logger, string kind, Guid jobId, Guid tenantId, bool released);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Scheduled job {JobId} ({Kind}) attempt {Attempts} was re-claimed, rescheduled or cancelled while it ran; left as it is.")]
     private static partial void LogStaleClaim(ILogger logger, string kind, Guid jobId, int attempts);

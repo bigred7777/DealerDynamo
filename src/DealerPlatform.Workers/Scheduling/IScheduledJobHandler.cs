@@ -12,7 +12,7 @@ public sealed record ScheduledJobContext(Guid Id, Guid TenantId, string Kind, Gu
 /// <see cref="ScheduledJobHandlerServiceCollectionExtensions.AddScheduledJobHandler{THandler}"/>: <see cref="SchedulerHost"/> creates one DI
 /// scope per job whose tenant context is the job's tenant, so the handler and anything it resolves see only that tenant (dp_app, RLS).
 /// <para>
-/// Handlers must be idempotent: a job whose worker dies, or whose run outlives its lease, is claimed and run again.
+/// Handlers must be idempotent: a job whose worker dies before completing it (even after its commit) is claimed and run again.
 /// </para>
 /// </summary>
 public interface IScheduledJobHandler
@@ -24,7 +24,7 @@ public interface IScheduledJobHandler
     /// Runs inside one transaction on <paramref name="db"/> (the job's tenant); the host saves the context and commits after this
     /// returns, then marks the job complete. Do not commit or roll back. Throwing rolls back and retries the job with backoff
     /// (1 min doubling to 1 h); after 10 attempts it is given up. <paramref name="ct"/> is cancelled at shutdown and when the run
-    /// approaches the end of its lease.
+    /// approaches the end of what is left of its batch's lease (see <see cref="SchedulerHost"/>).
     /// </summary>
     Task HandleAsync(ScheduledJobContext job, PlatformDbContext db, CancellationToken ct);
 }

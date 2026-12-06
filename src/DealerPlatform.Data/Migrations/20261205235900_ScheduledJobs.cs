@@ -9,7 +9,7 @@ namespace DealerPlatform.Data.Migrations
     /// The tenant-aware job scheduler (Plan 3 Task 2). Frozen <c>007_scheduled_jobs</c>: table platform.ScheduledJob (not mapped in
     /// EF; outside RLS and ProcOnly, like the routing tables), role dp_scheduler, and the manifest rows (TableAccess ProcOnly,
     /// RlsExclusion, ProcAccess for usp_ScheduleJob / usp_CancelJob, which dp_app then gets from usp_ApplyGrants). Repeatables
-    /// <c>120_usp_schedule_job</c> (app side) and <c>121_usp_claim_due_jobs</c> (claim/complete/fail, with their EXECUTE grants to
+    /// <c>120_usp_schedule_job</c> (app side) and <c>121_usp_claim_due_jobs</c> (claim/complete/fail/release, with their EXECUTE grants to
     /// dp_scheduler). No model change.
     /// </summary>
     public partial class ScheduledJobs : Migration
@@ -32,6 +32,7 @@ namespace DealerPlatform.Data.Migrations
         protected override void Down(MigrationBuilder migrationBuilder)
         {
             migrationBuilder.Sql("DELETE security.ProcAccess WHERE SchemaName = N'platform' AND ProcName IN (N'usp_ScheduleJob', N'usp_CancelJob');");
+            migrationBuilder.Sql("DROP PROCEDURE IF EXISTS platform.usp_ReleaseJob;");
             migrationBuilder.Sql("DROP PROCEDURE IF EXISTS platform.usp_FailJob;");
             migrationBuilder.Sql("DROP PROCEDURE IF EXISTS platform.usp_CompleteJob;");
             migrationBuilder.Sql("DROP PROCEDURE IF EXISTS platform.usp_ClaimDueJobs;");

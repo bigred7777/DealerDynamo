@@ -3,8 +3,8 @@
 -- caller's connection and transaction (IJobScheduler), so a schedule commits or rolls back with the business change.
 -- Errors: 50070 no TenantId in SESSION_CONTEXT; 50071 invalid argument (Kind empty or longer than 64, RefId or DueAt NULL).
 -- Upsert: one row per (TenantId, Kind, RefId). Scheduling again replaces DueAt, clears CompletedAt, FailedAt and LeaseUntil and resets
--- Attempts, so a completed or given-up job runs again and a running one is released (its worker's usp_CompleteJob/usp_FailJob then
--- no longer match the row's Attempts and LeaseUntil and change nothing).
+-- Attempts, so a completed or given-up job runs again and a running one is released: LeaseUntil is cleared, so its worker's claim
+-- token (Attempts, LeaseUntil; ruling R12) no longer matches and its usp_CompleteJob/usp_FailJob change nothing.
 CREATE OR ALTER PROCEDURE platform.usp_ScheduleJob
     @Kind  NVARCHAR(4000),
     @RefId UNIQUEIDENTIFIER,
