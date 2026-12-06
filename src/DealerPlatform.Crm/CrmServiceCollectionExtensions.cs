@@ -62,6 +62,8 @@ public static class CrmServiceCollectionExtensions
         // unsubscribe link (/u/{token}) opts out through the stateless UnsubscribeService on a context opened as the token's tenant.
         services.TryAddScoped<CampaignService>();
         services.TryAddSingleton<UnsubscribeService>();
+        // Manager dashboard (Task 17): reads through the read-only ReportingDbContext, which the API host's PlatformServices registers.
+        services.TryAddScoped<CrmDashboardQueries>();
         // Templates and outbound messages (Task 11): queueing runs on the request's context; providers are validated at startup.
         services.AddCrmMessaging(configuration);
         return services;

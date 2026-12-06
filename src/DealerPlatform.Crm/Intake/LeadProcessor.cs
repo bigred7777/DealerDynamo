@@ -247,14 +247,29 @@ public sealed class LeadProcessor(
     /// <summary><see cref="SlaSettingKey"/> for the rooftop (its own row first, then the tenant's), in minutes; default 15.</summary>
     private async Task<TimeSpan> SlaAsync(Guid tenantId, Guid rooftopId, CancellationToken ct)
     {
-        var snapshot = await settings.GetAsync(tenantId, ct);
+        var sla = ResponseSla(await settings.GetAsync(tenantId, ct), rooftopId, out var invalid);
+        if (!invalid)
+            return sla;
+        logger.LogWarning("Setting {Key} of tenant {TenantId} (rooftop {RooftopId}) is not a number of minutes in 1..{Max}; using {Default}.",
+            SlaSettingKey, tenantId, rooftopId, MaxSlaMinutes, DefaultSlaMinutes);
+        return TimeSpan.FromMinutes(DefaultSlaMinutes);
+    }
+
+    /// <summary>
+    /// The first-response SLA in effect at <paramref name="rooftopId"/> in <paramref name="snapshot"/>: <see cref="SlaSettingKey"/>
+    /// (the rooftop's row first, then the tenant's) in minutes, 1..<see cref="MaxSlaMinutes"/>; missing, or not such a number
+    /// (<paramref name="invalidSetting"/> true), <see cref="DefaultSlaMinutes"/>. Shared by lead processing and the dashboard (Task 17).
+    /// </summary>
+    public static TimeSpan ResponseSla(TenantSettingsSnapshot snapshot, Guid rooftopId, out bool invalidSetting)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+        invalidSetting = false;
         var value = snapshot.Setting(SlaSettingKey, rooftopId);
         if (value is null)
             return TimeSpan.FromMinutes(DefaultSlaMinutes);
         if (int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var minutes) && minutes is > 0 and <= MaxSlaMinutes)
             return TimeSpan.FromMinutes(minutes);
-        logger.LogWarning("Setting {Key} of tenant {TenantId} (rooftop {RooftopId}) is not a number of minutes in 1..{Max}; using {Default}.",
-            SlaSettingKey, tenantId, rooftopId, MaxSlaMinutes, DefaultSlaMinutes);
+        invalidSetting = true;
         return TimeSpan.FromMinutes(DefaultSlaMinutes);
     }
 

@@ -1,6 +1,7 @@
 using DealerPlatform.Api.Auth;
 using DealerPlatform.Api.Authorization;
 using DealerPlatform.Caching;
+using DealerPlatform.Crm.Reporting;
 using DealerPlatform.Data;
 using DealerPlatform.Data.Auditing;
 using DealerPlatform.Data.Tenancy;
@@ -46,6 +47,21 @@ public static class PlatformServices
                 .AddInterceptors(sp.GetRequiredService<PermissionInvalidationInterceptor>(), new ImpersonationWriteGuard(request));
         });
         services.AddSingleton<ImpersonationAudit>();
+
+        // Dashboards and reports (Plan 3 Task 17): a read-only, never-tracking context on ConnectionStrings:Reporting when set (same
+        // dp_app login, ApplicationIntent=ReadOnly), else App. It carries the request's tenant into SESSION_CONTEXT exactly like the
+        // context above (TenantSessionInterceptor, per instance), so RLS filters as the request's tenant; an impersonating operator
+        // reads through Platform, as above. Same ordering contract: resolve it only in endpoints. Never pooled.
+        services.AddDbContext<ReportingDbContext>((sp, o) =>
+        {
+            var request = sp.GetRequiredService<RequestTenantContext>();
+            if (!request.TenantResolved && sp.GetRequiredService<IHttpContextAccessor>().HttpContext is not null)
+                throw new InvalidOperationException(
+                    "The request's ReportingDbContext was resolved before tenant resolution ran, so its login cannot be chosen yet. "
+                    + "Resolve it in an endpoint or in middleware after UsePlatformAuth.");
+            o.UseSqlServer(request.IsImpersonating ? connections.Platform : connections.ReportingOrApp)
+                .UseQueryTrackingBehavior(QueryTrackingBehavior.NoTracking);
+        });
 
         // Background-style readers (settings cache, key store, status checks) get a NEW context bound to the tenant they ask for.
         services.AddSingleton<Func<Guid, PlatformDbContext>>(sp =>
