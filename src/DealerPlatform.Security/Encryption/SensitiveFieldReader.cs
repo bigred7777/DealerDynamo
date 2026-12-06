@@ -9,11 +9,19 @@ namespace DealerPlatform.Security.Encryption;
 /// </summary>
 public sealed class SensitiveFieldReader(IFieldEncryptor encryptor)
 {
-    public async Task<string> ReadAsync(PlatformDbContext db, string entityType, Guid entityId, string purpose, EncryptedValue value, CancellationToken ct)
+    /// <param name="db">The context the audit row is written through (its tenant decrypts).</param>
+    /// <param name="entityType">Audited entity type, e.g. <c>CustomerSensitive</c>.</param>
+    /// <param name="entityId">Audited entity id: the primary key of the row holding the value.</param>
+    /// <param name="purpose">The column's purpose (<see cref="Purposes"/>).</param>
+    /// <param name="rowId">The row id the value was encrypted under (see <see cref="IFieldEncryptor"/>); for
+    /// <c>crm.CustomerSensitive</c> the CustomerId, which is not the audited <paramref name="entityId"/>.</param>
+    /// <param name="value">The stored ciphertext and key id.</param>
+    /// <param name="ct">Cancellation.</param>
+    public async Task<string> ReadAsync(PlatformDbContext db, string entityType, Guid entityId, string purpose, Guid rowId, EncryptedValue value, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(db);
         var tenantId = db.Tenant.TenantId ?? throw new InvalidOperationException("Reading a sensitive field needs a tenant context.");
-        var plaintext = await encryptor.DecryptAsync(tenantId, purpose, value, ct);
+        var plaintext = await encryptor.DecryptAsync(tenantId, purpose, rowId, value, ct);
         await db.AuditReadAsync(entityType, entityId, Purposes.FieldName(purpose), ct);
         return plaintext;
     }

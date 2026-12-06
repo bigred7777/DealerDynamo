@@ -48,6 +48,7 @@ public sealed class KeyVaultKekTests(PlatformFixture platform)
     private static AzureKeyVaultKeyEncryptionKeyProvider Provider(FakeKeyVault vault, TimeProvider? clock = null, string? keyId = null) =>
         new(new AzureKeyVaultKekOptions(KeyVaultKeyIdentifier.Parse(keyId ?? KeyUri), null, TimeSpan.FromHours(1)), vault, clock ?? new ShiftableTimeProvider());
 
+    private static readonly Guid Row = Guid.NewGuid();
     private static readonly DataKeyContext Ctx = DataKeyContext.ForTenant(Guid.NewGuid(), "dek-20261205000000-0a1b2c3d");
 
     [Fact]
@@ -770,16 +771,16 @@ public sealed class KeyVaultKekTests(PlatformFixture platform)
         var kek = Provider(vault, clock);
         var t = (await TestData.SeedTenantAsync(platform.Sql, "Kv " + Guid.NewGuid().ToString("N")[..10])).TenantId;
         var value = await new AesGcmFieldEncryptor(new DataKeyStore(id => TenantScope.Create(platform.Sql, id), kek, clock))
-            .EncryptAsync(t, Purposes.CustomerSsn, "123-45-6789", default);
+            .EncryptAsync(t, Purposes.CustomerSsn, Row, "123-45-6789", default);
 
         using var store = new DataKeyStore(id => TenantScope.Create(platform.Sql, id), kek, clock); // cold cache: must unwrap
         var encryptor = new AesGcmFieldEncryptor(store);
         vault.Failure = () => new RequestFailedException(429, "Too Many Requests");
-        var e = await Assert.ThrowsAsync<KeyEncryptionUnavailableException>(() => encryptor.DecryptAsync(t, Purposes.CustomerSsn, value, default));
+        var e = await Assert.ThrowsAsync<KeyEncryptionUnavailableException>(() => encryptor.DecryptAsync(t, Purposes.CustomerSsn, Row, value, default));
         Assert.IsNotAssignableFrom<CryptographicException>(e);
 
         vault.Failure = null;
-        Assert.Equal("123-45-6789", await encryptor.DecryptAsync(t, Purposes.CustomerSsn, value, default));
+        Assert.Equal("123-45-6789", await encryptor.DecryptAsync(t, Purposes.CustomerSsn, Row, value, default));
     }
 
     [Fact]
@@ -811,7 +812,7 @@ public sealed class KeyVaultKekTests(PlatformFixture platform)
         // Tenant data keys: wrapped under the current version, rotated, and the old one still decrypts.
         var t = (await TestData.SeedTenantAsync(platform.Sql, "Kv " + Guid.NewGuid().ToString("N")[..10])).TenantId;
         var fields = factory.Services.GetRequiredService<IFieldEncryptor>();
-        var value = await fields.EncryptAsync(t, Purposes.CustomerSsn, "123-45-6789", default);
+        var value = await fields.EncryptAsync(t, Purposes.CustomerSsn, Row, "123-45-6789", default);
         var v1 = vault.CurrentKid;
         Assert.Equal(v1, (await KeyRowsAsync(t)).Single().KekId);
 
@@ -821,9 +822,9 @@ public sealed class KeyVaultKekTests(PlatformFixture platform)
         var rows = await KeyRowsAsync(t);
         Assert.Equal(new[] { v1, v2 }, rows.Select(r => r.KekId).ToArray());
         var unwrapsBefore = vault.UnwrapCalls;
-        Assert.Equal("123-45-6789", await fields.DecryptAsync(t, Purposes.CustomerSsn, value, default));
+        Assert.Equal("123-45-6789", await fields.DecryptAsync(t, Purposes.CustomerSsn, Row, value, default));
         Assert.True(vault.UnwrapCalls > unwrapsBefore, "the retired data key was unwrapped by Key Vault under v1");
-        var fresh = await fields.EncryptAsync(t, Purposes.CustomerSsn, "987-65-4321", default);
+        var fresh = await fields.EncryptAsync(t, Purposes.CustomerSsn, Row, "987-65-4321", default);
         Assert.Equal(rows[1].KeyId, fresh.KeyId);
     }
 

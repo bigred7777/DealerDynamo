@@ -17,6 +17,9 @@ public class EncryptionTests(PlatformFixture platform)
 {
     private SqlServerFixture Sql => platform.Sql;
 
+    /// <summary>The row id the values in these tests are bound to (AAD).</summary>
+    private static readonly Guid Row = Guid.NewGuid();
+
     // A fresh random KEK per test run: nothing key-like is ever committed.
     private static readonly string TestKek = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
 
@@ -67,16 +70,36 @@ public class EncryptionTests(PlatformFixture platform)
     }
 
     [Fact]
+    public async Task Ciphertext_is_bound_to_its_row()
+    {
+        var t = await TenantAsync();
+        var enc = NewEncryptor();
+        var other = Guid.NewGuid();
+        var value = await enc.EncryptAsync(t, Purposes.CustomerSsn, Row, "123-45-6789", default);
+        Assert.Equal("123-45-6789", await enc.DecryptAsync(t, Purposes.CustomerSsn, Row, value, default));
+        await Assert.ThrowsAnyAsync<CryptographicException>(() => enc.DecryptAsync(t, Purposes.CustomerSsn, other, value, default));
+
+        var batch = await enc.EncryptManyAsync(t, Row, [new(Purposes.CustomerSsn, "a"), new(Purposes.CustomerDateOfBirth, "b")], default);
+        await Assert.ThrowsAnyAsync<CryptographicException>(() =>
+            enc.DecryptAsync(t, Purposes.CustomerDateOfBirth, other, new EncryptedValue(batch.Ciphertexts[1], batch.KeyId), default));
+
+        // Every value names its row: an empty id is a bug in the caller, refused before any key is touched.
+        await Assert.ThrowsAsync<ArgumentException>(() => enc.EncryptAsync(t, Purposes.CustomerSsn, Guid.Empty, "x", default));
+        await Assert.ThrowsAsync<ArgumentException>(() => enc.EncryptManyAsync(t, Guid.Empty, [new(Purposes.CustomerSsn, "x")], default));
+        await Assert.ThrowsAsync<ArgumentException>(() => enc.DecryptAsync(t, Purposes.CustomerSsn, Guid.Empty, value, default));
+    }
+
+    [Fact]
     public async Task Round_trip_returns_plaintext()
     {
         var t = await TenantAsync();
         var enc = NewEncryptor();
-        var value = await enc.EncryptAsync(t, Purposes.CustomerSsn, "123-45-6789", default);
+        var value = await enc.EncryptAsync(t, Purposes.CustomerSsn, Row, "123-45-6789", default);
         Assert.Matches(@"^dek-\d{14}-[0-9a-f]{8}$", value.KeyId);
         Assert.Equal(0x01, value.Ciphertext[0]);
-        Assert.Equal("123-45-6789", await enc.DecryptAsync(t, Purposes.CustomerSsn, value, default));
-        Assert.Equal("", await enc.DecryptAsync(t, Purposes.CustomerSsn, await enc.EncryptAsync(t, Purposes.CustomerSsn, "", default), default));
-        Assert.Equal("Zoë 日本", await enc.DecryptAsync(t, Purposes.CreditReport, await enc.EncryptAsync(t, Purposes.CreditReport, "Zoë 日本", default), default));
+        Assert.Equal("123-45-6789", await enc.DecryptAsync(t, Purposes.CustomerSsn, Row, value, default));
+        Assert.Equal("", await enc.DecryptAsync(t, Purposes.CustomerSsn, Row, await enc.EncryptAsync(t, Purposes.CustomerSsn, Row, "", default), default));
+        Assert.Equal("Zoë 日本", await enc.DecryptAsync(t, Purposes.CreditReport, Row, await enc.EncryptAsync(t, Purposes.CreditReport, Row, "Zoë 日本", default), default));
     }
 
     [Fact]
@@ -84,8 +107,8 @@ public class EncryptionTests(PlatformFixture platform)
     {
         var t = await TenantAsync();
         var enc = NewEncryptor();
-        var a = await enc.EncryptAsync(t, Purposes.CustomerSsn, "123-45-6789", default);
-        var b = await enc.EncryptAsync(t, Purposes.CustomerSsn, "123-45-6789", default);
+        var a = await enc.EncryptAsync(t, Purposes.CustomerSsn, Row, "123-45-6789", default);
+        var b = await enc.EncryptAsync(t, Purposes.CustomerSsn, Row, "123-45-6789", default);
         Assert.Equal(a.KeyId, b.KeyId);
         Assert.NotEqual(a.Ciphertext, b.Ciphertext);
         Assert.NotEqual(a.Ciphertext.AsSpan(1, 12).ToArray(), b.Ciphertext.AsSpan(1, 12).ToArray()); // distinct nonces
@@ -97,9 +120,9 @@ public class EncryptionTests(PlatformFixture platform)
         var a = await TenantAsync();
         var b = await TenantAsync();
         var enc = NewEncryptor();
-        var value = await enc.EncryptAsync(a, Purposes.CustomerSsn, "123-45-6789", default);
-        await enc.EncryptAsync(b, Purposes.CustomerSsn, "x", default); // b has its own key too
-        await Assert.ThrowsAnyAsync<CryptographicException>(() => enc.DecryptAsync(b, Purposes.CustomerSsn, value, default));
+        var value = await enc.EncryptAsync(a, Purposes.CustomerSsn, Row, "123-45-6789", default);
+        await enc.EncryptAsync(b, Purposes.CustomerSsn, Row, "x", default); // b has its own key too
+        await Assert.ThrowsAnyAsync<CryptographicException>(() => enc.DecryptAsync(b, Purposes.CustomerSsn, Row, value, default));
     }
 
     [Fact]
@@ -109,10 +132,10 @@ public class EncryptionTests(PlatformFixture platform)
         var a = await TenantAsync();
         var b = await TenantAsync();
         var enc = NewEncryptor();
-        var value = await enc.EncryptAsync(a, Purposes.CustomerSsn, "123-45-6789", default);
+        var value = await enc.EncryptAsync(a, Purposes.CustomerSsn, Row, "123-45-6789", default);
         await CopyKeyRowAsync(a, b, value.KeyId, retired: true);
-        await Assert.ThrowsAnyAsync<CryptographicException>(() => NewEncryptor().DecryptAsync(b, Purposes.CustomerSsn, value, default));
-        Assert.Equal("123-45-6789", await NewEncryptor().DecryptAsync(a, Purposes.CustomerSsn, value, default));
+        await Assert.ThrowsAnyAsync<CryptographicException>(() => NewEncryptor().DecryptAsync(b, Purposes.CustomerSsn, Row, value, default));
+        Assert.Equal("123-45-6789", await NewEncryptor().DecryptAsync(a, Purposes.CustomerSsn, Row, value, default));
     }
 
     [Fact]
@@ -120,15 +143,15 @@ public class EncryptionTests(PlatformFixture platform)
     {
         var t = await TenantAsync();
         var enc = NewEncryptor();
-        var value = await enc.EncryptAsync(t, Purposes.CustomerSsn, "123-45-6789", default);
-        await Assert.ThrowsAnyAsync<CryptographicException>(() => enc.DecryptAsync(t, Purposes.CustomerDateOfBirth, value, default));
+        var value = await enc.EncryptAsync(t, Purposes.CustomerSsn, Row, "123-45-6789", default);
+        await Assert.ThrowsAnyAsync<CryptographicException>(() => enc.DecryptAsync(t, Purposes.CustomerDateOfBirth, Row, value, default));
     }
 
     [Fact]
     public async Task Unknown_purpose_is_rejected()
     {
         var t = await TenantAsync();
-        await Assert.ThrowsAsync<ArgumentException>(() => NewEncryptor().EncryptAsync(t, "crm.Customer.Whatever", "x", default));
+        await Assert.ThrowsAsync<ArgumentException>(() => NewEncryptor().EncryptAsync(t, "crm.Customer.Whatever", Row, "x", default));
     }
 
     [Theory]
@@ -140,12 +163,12 @@ public class EncryptionTests(PlatformFixture platform)
     {
         var t = await TenantAsync();
         var enc = NewEncryptor();
-        var value = await enc.EncryptAsync(t, Purposes.CustomerSsn, "123-45-6789", default);
+        var value = await enc.EncryptAsync(t, Purposes.CustomerSsn, Row, "123-45-6789", default);
         var bad = (byte[])value.Ciphertext.Clone();
         bad[index < 0 ? bad.Length + index : index] ^= 0x01;
-        await Assert.ThrowsAnyAsync<CryptographicException>(() => enc.DecryptAsync(t, Purposes.CustomerSsn, value with { Ciphertext = bad }, default));
-        await Assert.ThrowsAnyAsync<CryptographicException>(() => enc.DecryptAsync(t, Purposes.CustomerSsn, value with { Ciphertext = value.Ciphertext[..10] }, default));
-        await Assert.ThrowsAnyAsync<CryptographicException>(() => enc.DecryptAsync(t, Purposes.CustomerSsn, value with { KeyId = "dek-unknown" }, default));
+        await Assert.ThrowsAnyAsync<CryptographicException>(() => enc.DecryptAsync(t, Purposes.CustomerSsn, Row, value with { Ciphertext = bad }, default));
+        await Assert.ThrowsAnyAsync<CryptographicException>(() => enc.DecryptAsync(t, Purposes.CustomerSsn, Row, value with { Ciphertext = value.Ciphertext[..10] }, default));
+        await Assert.ThrowsAnyAsync<CryptographicException>(() => enc.DecryptAsync(t, Purposes.CustomerSsn, Row, value with { KeyId = "dek-unknown" }, default));
     }
 
     [Fact]
@@ -154,9 +177,9 @@ public class EncryptionTests(PlatformFixture platform)
         var t = await TenantAsync();
         using var store = NewStore();
         var enc = NewEncryptor(store);
-        var old = await enc.EncryptAsync(t, Purposes.CustomerSsn, "111-22-3333", default);
+        var old = await enc.EncryptAsync(t, Purposes.CustomerSsn, Row, "111-22-3333", default);
         var newKeyId = await store.RotateAsync(t, default);
-        var fresh = await enc.EncryptAsync(t, Purposes.CustomerSsn, "444-55-6666", default);
+        var fresh = await enc.EncryptAsync(t, Purposes.CustomerSsn, Row, "444-55-6666", default);
 
         Assert.NotEqual(old.KeyId, newKeyId);
         Assert.Equal(newKeyId, fresh.KeyId);
@@ -166,9 +189,9 @@ public class EncryptionTests(PlatformFixture platform)
         Assert.NotNull(keys.Single(k => k.KeyId == old.KeyId).RetiredAt);
 
         // From this store (cache) and from a cold one (database).
-        Assert.Equal("111-22-3333", await enc.DecryptAsync(t, Purposes.CustomerSsn, old, default));
-        Assert.Equal("111-22-3333", await NewEncryptor().DecryptAsync(t, Purposes.CustomerSsn, old, default));
-        Assert.Equal("444-55-6666", await NewEncryptor().DecryptAsync(t, Purposes.CustomerSsn, fresh, default));
+        Assert.Equal("111-22-3333", await enc.DecryptAsync(t, Purposes.CustomerSsn, Row, old, default));
+        Assert.Equal("111-22-3333", await NewEncryptor().DecryptAsync(t, Purposes.CustomerSsn, Row, old, default));
+        Assert.Equal("444-55-6666", await NewEncryptor().DecryptAsync(t, Purposes.CustomerSsn, Row, fresh, default));
     }
 
     [Fact]
@@ -177,7 +200,7 @@ public class EncryptionTests(PlatformFixture platform)
         var t = await TenantAsync();
         using var store = NewStore();
         var enc = NewEncryptor(store);
-        var value = await enc.EncryptAsync(t, Purposes.CustomerSsn, "123-45-6789", default);
+        var value = await enc.EncryptAsync(t, Purposes.CustomerSsn, Row, "123-45-6789", default);
         var dek = await store.UseKeyAsync(t, value.KeyId, (_, k) => k.ToArray(), default);
         var row = Assert.Single(await KeysAsync(t));
         Assert.Equal(32, dek.Length);
@@ -203,10 +226,10 @@ public class EncryptionTests(PlatformFixture platform)
     {
         var a = await TenantAsync();
         var b = await TenantAsync();
-        var va = await NewEncryptor().EncryptAsync(a, Purposes.CustomerSsn, "x", default);
+        var va = await NewEncryptor().EncryptAsync(a, Purposes.CustomerSsn, Row, "x", default);
         // B has no key; an attacker plants A's wrapped key as B's active row: B must not encrypt under A's DEK.
         await CopyKeyRowAsync(a, b, va.KeyId, retired: false);
-        await Assert.ThrowsAnyAsync<CryptographicException>(() => NewEncryptor().EncryptAsync(b, Purposes.CustomerSsn, "y", default));
+        await Assert.ThrowsAnyAsync<CryptographicException>(() => NewEncryptor().EncryptAsync(b, Purposes.CustomerSsn, Row, "y", default));
     }
 
     [Fact]
@@ -226,14 +249,14 @@ public class EncryptionTests(PlatformFixture platform)
         var results = await Task.WhenAll(Enumerable.Range(0, 8).Select(async i =>
         {
             using var store = NewStore();
-            return await new AesGcmFieldEncryptor(store).EncryptAsync(t, Purposes.CustomerSsn, "s" + i, default);
+            return await new AesGcmFieldEncryptor(store).EncryptAsync(t, Purposes.CustomerSsn, Row, "s" + i, default);
         }));
 
         var keys = await KeysAsync(t);
         Assert.Single(keys);
         Assert.All(results, r => Assert.Equal(keys[0].KeyId, r.KeyId));
         for (var i = 0; i < results.Length; i++)
-            Assert.Equal("s" + i, await NewEncryptor().DecryptAsync(t, Purposes.CustomerSsn, results[i], default));
+            Assert.Equal("s" + i, await NewEncryptor().DecryptAsync(t, Purposes.CustomerSsn, Row, results[i], default));
     }
 
     [Fact]
@@ -241,7 +264,7 @@ public class EncryptionTests(PlatformFixture platform)
     {
         var t = await TenantAsync();
         using var seed = NewStore();
-        await new AesGcmFieldEncryptor(seed).EncryptAsync(t, Purposes.CustomerSsn, "x", default);
+        await new AesGcmFieldEncryptor(seed).EncryptAsync(t, Purposes.CustomerSsn, Row, "x", default);
         await Task.WhenAll(Enumerable.Range(0, 4).Select(async _ =>
         {
             using var store = NewStore();
@@ -256,11 +279,11 @@ public class EncryptionTests(PlatformFixture platform)
     {
         var t = await TenantAsync();
         var enc = NewEncryptor();
-        var batch = await enc.EncryptManyAsync(t,
+        var batch = await enc.EncryptManyAsync(t, Row,
             [new(Purposes.CustomerSsn, "123-45-6789"), new(Purposes.CustomerDateOfBirth, "1980-01-02"), new(Purposes.CustomerDriverLicenseNumber, "D1234567")], default);
         Assert.Equal(3, batch.Ciphertexts.Count);
-        Assert.Equal("1980-01-02", await enc.DecryptAsync(t, Purposes.CustomerDateOfBirth, new EncryptedValue(batch.Ciphertexts[1], batch.KeyId), default));
-        await Assert.ThrowsAsync<ArgumentException>(() => enc.EncryptManyAsync(t, [], default));
+        Assert.Equal("1980-01-02", await enc.DecryptAsync(t, Purposes.CustomerDateOfBirth, Row, new EncryptedValue(batch.Ciphertexts[1], batch.KeyId), default));
+        await Assert.ThrowsAsync<ArgumentException>(() => enc.EncryptManyAsync(t, Row, [], default));
     }
 
     [Fact]
@@ -271,19 +294,19 @@ public class EncryptionTests(PlatformFixture platform)
         var contexts = 0;
         using var store = NewStore(clock, () => Interlocked.Increment(ref contexts));
         var enc = NewEncryptor(store);
-        var value = await enc.EncryptAsync(t, Purposes.CustomerSsn, "123-45-6789", default);
+        var value = await enc.EncryptAsync(t, Purposes.CustomerSsn, Row, "123-45-6789", default);
 
         var before = contexts;
-        await enc.EncryptAsync(t, Purposes.CustomerSsn, "again", default);
-        await enc.DecryptAsync(t, Purposes.CustomerSsn, value, default);
+        await enc.EncryptAsync(t, Purposes.CustomerSsn, Row, "again", default);
+        await enc.DecryptAsync(t, Purposes.CustomerSsn, Row, value, default);
         Assert.Equal(before, contexts); // served from memory
 
         clock.Advance(TimeSpan.FromMinutes(9));
-        await enc.DecryptAsync(t, Purposes.CustomerSsn, value, default);
+        await enc.DecryptAsync(t, Purposes.CustomerSsn, Row, value, default);
         Assert.Equal(before, contexts);
 
         clock.Advance(TimeSpan.FromMinutes(2));
-        Assert.Equal("123-45-6789", await enc.DecryptAsync(t, Purposes.CustomerSsn, value, default));
+        Assert.Equal("123-45-6789", await enc.DecryptAsync(t, Purposes.CustomerSsn, Row, value, default));
         Assert.True(contexts > before); // expired: reloaded and unwrapped again
     }
 
@@ -294,11 +317,11 @@ public class EncryptionTests(PlatformFixture platform)
         var b = await TenantAsync();
         using var store = NewStore();
         var enc = NewEncryptor(store);
-        var va = await enc.EncryptAsync(a, Purposes.CustomerSsn, "A", default);
-        var vb = await enc.EncryptAsync(b, Purposes.CustomerSsn, "B", default);
+        var va = await enc.EncryptAsync(a, Purposes.CustomerSsn, Row, "A", default);
+        var vb = await enc.EncryptAsync(b, Purposes.CustomerSsn, Row, "B", default);
         Assert.NotEqual(va.KeyId, vb.KeyId);
         // Tenant b asking for a's (cached) key id must not reach a's key.
-        await Assert.ThrowsAnyAsync<CryptographicException>(() => enc.DecryptAsync(b, Purposes.CustomerSsn, va, default));
+        await Assert.ThrowsAnyAsync<CryptographicException>(() => enc.DecryptAsync(b, Purposes.CustomerSsn, Row, va, default));
     }
 
     [Fact]
@@ -307,11 +330,11 @@ public class EncryptionTests(PlatformFixture platform)
         var t = await TenantAsync();
         var user = Guid.NewGuid();
         var enc = NewEncryptor();
-        var value = await enc.EncryptAsync(t, Purposes.CustomerSsn, "123-45-6789", default);
+        var value = await enc.EncryptAsync(t, Purposes.CustomerSsn, Row, "123-45-6789", default);
         var entityId = Guid.NewGuid();
 
         await using (var db = TenantScope.Create(Sql, t, user))
-            Assert.Equal("123-45-6789", await new SensitiveFieldReader(enc).ReadAsync(db, "CustomerSensitive", entityId, Purposes.CustomerSsn, value, default));
+            Assert.Equal("123-45-6789", await new SensitiveFieldReader(enc).ReadAsync(db, "CustomerSensitive", entityId, Purposes.CustomerSsn, Row, value, default));
 
         await using var read = TenantScope.Create(Sql, t);
         var log = Assert.Single(await read.Set<AuditLog>().Where(a => a.EntityId == entityId).ToListAsync());
@@ -327,10 +350,10 @@ public class EncryptionTests(PlatformFixture platform)
     {
         var t = await TenantAsync();
         var enc = NewEncryptor();
-        var value = await enc.EncryptAsync(t, Purposes.CustomerSsn, "123-45-6789", default);
+        var value = await enc.EncryptAsync(t, Purposes.CustomerSsn, Row, "123-45-6789", default);
         // dp_relay may not insert into platform.AuditLog: the reveal must fail rather than go unrecorded.
         await using var db = TenantScope.Create(Sql, t, connectionString: Sql.RelayConnectionString);
-        var ex = await Assert.ThrowsAnyAsync<Exception>(() => new SensitiveFieldReader(enc).ReadAsync(db, "CustomerSensitive", Guid.NewGuid(), Purposes.CustomerSsn, value, default));
+        var ex = await Assert.ThrowsAnyAsync<Exception>(() => new SensitiveFieldReader(enc).ReadAsync(db, "CustomerSensitive", Guid.NewGuid(), Purposes.CustomerSsn, Row, value, default));
         Assert.IsType<SqlException>(ex.GetBaseException());
     }
 
@@ -339,11 +362,11 @@ public class EncryptionTests(PlatformFixture platform)
     {
         var t = await TenantAsync();
         var enc = NewEncryptor();
-        var value = await enc.EncryptAsync(t, Purposes.CustomerSsn, "123-45-6789", default);
+        var value = await enc.EncryptAsync(t, Purposes.CustomerSsn, Row, "123-45-6789", default);
         var entityId = Guid.NewGuid();
         await using (var db = TenantScope.Create(Sql, t))
             await Assert.ThrowsAnyAsync<CryptographicException>(() =>
-                new SensitiveFieldReader(enc).ReadAsync(db, "CustomerSensitive", entityId, Purposes.CustomerDateOfBirth, value, default));
+                new SensitiveFieldReader(enc).ReadAsync(db, "CustomerSensitive", entityId, Purposes.CustomerDateOfBirth, Row, value, default));
         await using var read = TenantScope.Create(Sql, t);
         Assert.Empty(await read.Set<AuditLog>().Where(a => a.EntityId == entityId).ToListAsync());
     }
@@ -396,8 +419,8 @@ public class EncryptionTests(PlatformFixture platform)
         var t = await TenantAsync();
         var other = await TenantAsync();
         var enc = NewEncryptor();
-        var value = await enc.EncryptAsync(t, Purposes.CustomerSsn, "x", default);
-        await enc.EncryptAsync(other, Purposes.CustomerSsn, "x", default);
+        var value = await enc.EncryptAsync(t, Purposes.CustomerSsn, Row, "x", default);
+        await enc.EncryptAsync(other, Purposes.CustomerSsn, Row, "x", default);
 
         await using (var conn = await Db.OpenAsync(Sql.AppConnectionString, t))
         {
@@ -437,7 +460,7 @@ public class EncryptionTests(PlatformFixture platform)
             await db.SaveChangesAsync();
             customerId = customer.Id;
 
-            var batch = await enc.EncryptManyAsync(t,
+            var batch = await enc.EncryptManyAsync(t, customerId,
                 [new(Purposes.CustomerSsn, "123-45-6789"), new(Purposes.CustomerDateOfBirth, "1815-12-10")], default);
             db.Add(new CustomerSensitive
             {
@@ -459,8 +482,8 @@ public class EncryptionTests(PlatformFixture platform)
         await using var readDb = TenantScope.Create(Sql, t, user);
         var row = await readDb.Set<CustomerSensitive>().SingleAsync(c => c.CustomerId == customerId);
         var reader = new SensitiveFieldReader(NewEncryptor());
-        var ssn = await reader.ReadAsync(readDb, "CustomerSensitive", row.Id, Purposes.CustomerSsn, new EncryptedValue(row.SsnEncrypted!, row.EncryptionKeyId), default);
-        var dob = await reader.ReadAsync(readDb, "CustomerSensitive", row.Id, Purposes.CustomerDateOfBirth, new EncryptedValue(row.DateOfBirthEncrypted!, row.EncryptionKeyId), default);
+        var ssn = await reader.ReadAsync(readDb, "CustomerSensitive", row.Id, Purposes.CustomerSsn, row.CustomerId, new EncryptedValue(row.SsnEncrypted!, row.EncryptionKeyId), default);
+        var dob = await reader.ReadAsync(readDb, "CustomerSensitive", row.Id, Purposes.CustomerDateOfBirth, row.CustomerId, new EncryptedValue(row.DateOfBirthEncrypted!, row.EncryptionKeyId), default);
         Assert.Equal("123-45-6789", ssn);
         Assert.Equal("1815-12-10", dob);
 
@@ -468,6 +491,6 @@ public class EncryptionTests(PlatformFixture platform)
         Assert.Equal(["Read:DateOfBirth", "Read:Ssn"], actions);
         // The ciphertext copied to another column does not decrypt.
         await Assert.ThrowsAnyAsync<CryptographicException>(() =>
-            reader.ReadAsync(readDb, "CustomerSensitive", row.Id, Purposes.CustomerDateOfBirth, new EncryptedValue(row.SsnEncrypted!, row.EncryptionKeyId), default));
+            reader.ReadAsync(readDb, "CustomerSensitive", row.Id, Purposes.CustomerDateOfBirth, row.CustomerId, new EncryptedValue(row.SsnEncrypted!, row.EncryptionKeyId), default));
     }
 }

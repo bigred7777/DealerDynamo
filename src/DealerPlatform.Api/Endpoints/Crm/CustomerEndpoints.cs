@@ -15,6 +15,12 @@ namespace DealerPlatform.Api.Endpoints.Crm;
 /// the rooftops where the user holds that section's permission: leads, opportunities and their activities <c>lead.read</c>, deals
 /// <c>deal.read</c>, repair orders <c>ro.read</c>. A primary rooftop outside the user's <c>customer.write</c> rooftops is 404.
 /// Request and response bodies never reach the logs (PII).
+/// <para>
+/// Sensitive data (<c>/api/customers/{id}/sensitive</c>, <see cref="SensitiveDataService"/>): PUT (<c>customer.write</c>) replaces the
+/// whole record and answers 204 without echoing anything; GET (<c>customer.sensitive.read</c>) decrypts through the audited
+/// <c>SensitiveFieldReader</c>. The 360 shows only <c>ssnLast4</c> (and the sensitive row's version, so a writer who may not read
+/// the values can still send If-Match).
+/// </para>
 /// </summary>
 public static class CustomerEndpoints
 {
@@ -33,6 +39,10 @@ public static class CustomerEndpoints
     public sealed record ConsentRequest(string? Channel, string? ContactPoint, string? Status, string? Source, string? EvidenceRef);
 
     public sealed record CreatedResponse(Guid Id);
+
+    /// <summary>The decrypted sensitive record. Dates are ISO <c>yyyy-MM-dd</c>; <c>ssn</c> is 9 digits without dashes.</summary>
+    public sealed record SensitiveView(
+        string? Ssn, string? SsnLast4, DateOnly? DateOfBirth, string? DriverLicenseNumber, string? DriverLicenseState, DateOnly? DriverLicenseExpiry);
 
     public sealed record PagedResult<T>(IReadOnlyList<T> Items, int Page, int PageSize, int Total);
 
@@ -55,7 +65,7 @@ public static class CustomerEndpoints
     public sealed record Customer360(
         Guid Id, string Type, string? FirstName, string? LastName, string? CompanyName, string? PreferredContactMethod,
         string? PreferredLanguage, Guid? PrimaryRooftopId, Guid? OwnerUserId, string LifecycleStage, string? Source, bool PossibleDuplicate,
-        DateTime CreatedAt, string RowVersion,
+        DateTime CreatedAt, string RowVersion, string? SsnLast4, string? SensitiveRowVersion,
         IReadOnlyList<EmailView> Emails, IReadOnlyList<PhoneView> Phones, IReadOnlyList<CustomerVehicleView> Vehicles,
         IReadOnlyList<LeadView> Leads, IReadOnlyList<OpportunityView> Opportunities, IReadOnlyList<CustomerDealView> Deals,
         IReadOnlyList<CustomerRepairOrderView> RepairOrders, IReadOnlyList<ActivityView> Activities);
@@ -73,6 +83,8 @@ public static class CustomerEndpoints
         customers.MapDelete("/{id:guid}/phones/{pointId:guid}", DeletePhoneAsync).RequirePermission("customer.write");
         // Consent is append-only: no update or delete route (and no UPDATE/DELETE grant for dp_app).
         customers.MapPost("/{id:guid}/consents", AddConsentAsync).RequirePermission("customer.write");
+        customers.MapPut("/{id:guid}/sensitive", PutSensitiveAsync).RequirePermission("customer.write");
+        customers.MapGet("/{id:guid}/sensitive", GetSensitiveAsync).RequirePermission("customer.sensitive.read");
         return app;
     }
 
@@ -203,6 +215,10 @@ public static class CustomerEndpoints
             .Take(ActivityLimit)
             .ToListAsync(ct);
 
+        // Last four only: the encrypted columns are never selected here.
+        var sensitive = await db.Set<CustomerSensitive>().AsNoTracking().Where(s => s.CustomerId == id)
+            .Select(s => new { s.SsnLast4, s.RowVersion }).SingleOrDefaultAsync(ct);
+
         var vehicles = await reads.VehiclesFor(id, ct);
         var deals = await reads.DealsFor(id, scope.AllowedRooftops("deal.read"), ct);
         var repairOrders = await reads.RepairOrdersFor(id, scope.AllowedRooftops("ro.read"), ct);
@@ -212,7 +228,8 @@ public static class CustomerEndpoints
             customer.Id, customer.Type.ToString(), customer.FirstName, customer.LastName, customer.CompanyName,
             customer.PreferredContactMethod?.ToString(), customer.PreferredLanguage, customer.PrimaryRooftopId, customer.OwnerUserId,
             customer.LifecycleStage.ToString(), customer.Source, customer.PossibleDuplicate, customer.CreatedAt,
-            Convert.ToBase64String(customer.RowVersion),
+            Convert.ToBase64String(customer.RowVersion), sensitive?.SsnLast4,
+            sensitive is null ? null : Convert.ToBase64String(sensitive.RowVersion),
             [.. emails.Select(e => new EmailView(e.Id, e.Address, e.Label.ToString(), e.IsPrimary, ConsentsFor(e.Address, ContactChannel.Email)))],
             [.. phones.Select(x => new PhoneView(x.Id, x.Number, x.Label.ToString(), x.IsPrimary, ConsentsFor(x.Number, ContactChannel.Sms, ContactChannel.Call)))],
             vehicles, leads, opportunities, deals, repairOrders,
@@ -418,6 +435,88 @@ public static class CustomerEndpoints
             return Invalid(new Dictionary<string, string>(recorded.Errors));
         await db.SaveChangesAsync(ct);
         return TypedResults.Created($"/api/customers/{id}/consents/{recorded.Id}", new CreatedResponse(recorded.Id!.Value));
+    }
+
+    private static readonly HashSet<string> SensitiveProperties =
+        new(StringComparer.Ordinal) { "ssn", "dateOfBirth", "driverLicenseNumber", "driverLicenseState", "driverLicenseExpiry" };
+
+    /// <summary>
+    /// Replaces the customer's sensitive record (PUT semantics: a property left out, null or blank clears that field). Unknown
+    /// properties are refused, so a typo can never clear a field by omission. If-Match: with no record yet none is needed (one sent
+    /// is 412: it cannot match); once a record exists its ETag (from this PUT's response, GET .../sensitive or the 360's
+    /// <c>sensitiveRowVersion</c>) is required, 428 without, 412 when stale. 204 with the new ETag; no value is ever echoed, and
+    /// validation problems name fields, never values.
+    /// </summary>
+    private static async Task<IResult> PutSensitiveAsync(
+        Guid id, JsonElement body, HttpRequest request, HttpResponse response, PlatformDbContext db, SensitiveDataService sensitive, CancellationToken ct)
+    {
+        if (body.ValueKind != JsonValueKind.Object)
+            return Invalid(new() { [""] = "The body must be a JSON object." });
+        var errors = new Dictionary<string, string>(StringComparer.Ordinal);
+        var raw = new Dictionary<string, string?>(StringComparer.Ordinal);
+        foreach (var property in body.EnumerateObject())
+        {
+            if (!SensitiveProperties.Contains(property.Name))
+                errors[property.Name] = "Unknown property.";
+            else if (property.Value.ValueKind == JsonValueKind.String)
+                raw[property.Name] = property.Value.GetString();
+            else if (property.Value.ValueKind != JsonValueKind.Null)
+                errors[property.Name] = "Must be a string or null.";
+        }
+
+        var validation = SensitiveDataService.Validate(new SensitiveDataInput(
+            raw.GetValueOrDefault("ssn"), raw.GetValueOrDefault("dateOfBirth"), raw.GetValueOrDefault("driverLicenseNumber"),
+            raw.GetValueOrDefault("driverLicenseState"), raw.GetValueOrDefault("driverLicenseExpiry")), sensitive.Today);
+        foreach (var (field, message) in validation.Errors)
+            errors.TryAdd(field, message);
+        if (errors.Count > 0)
+            return Invalid(errors);
+
+        byte[]? ifMatch = null;
+        if (request.Headers.IfMatch.Count > 0)
+        {
+            if (!IfMatch.TryRead(request, out var rowVersion, out var precondition))
+                return precondition!;
+            ifMatch = rowVersion;
+        }
+
+        var saved = await sensitive.SaveAsync(db, id, validation.Values!, ifMatch, ct);
+        switch (saved.Status)
+        {
+            case SensitiveSaveStatus.CustomerNotFound:
+                return CustomerNotFound();
+            case SensitiveSaveStatus.PreconditionRequired:
+                return Problems.Result(StatusCodes.Status428PreconditionRequired, ProblemTypes.PreconditionRequired,
+                    "This update needs an If-Match header.", "Send the ETag of the customer's sensitive record as If-Match.");
+            case SensitiveSaveStatus.Stale:
+                return IfMatch.Stale();
+        }
+
+        IfMatch.SetETag(response, saved.RowVersion!);
+        return TypedResults.NoContent();
+    }
+
+    /// <summary>
+    /// The decrypted record. Each decrypted field writes a <c>Read:{field}</c> audit row first (fail closed). A customer with nothing
+    /// stored is 200 with nulls; a value that fails to decrypt (tampered, or copied from another customer) is a bare 500. Never cached.
+    /// </summary>
+    private static async Task<IResult> GetSensitiveAsync(Guid id, HttpResponse response, PlatformDbContext db, SensitiveDataService sensitive, CancellationToken ct)
+    {
+        var read = await sensitive.ReadAsync(db, id, ct);
+        switch (read.Status)
+        {
+            case SensitiveReadStatus.CustomerNotFound:
+                return CustomerNotFound();
+            case SensitiveReadStatus.Undecryptable:
+                return Problems.Result(StatusCodes.Status500InternalServerError, ProblemTypes.ServerError, "An unexpected error occurred.");
+        }
+
+        var record = read.Record!;
+        response.Headers.CacheControl = "no-store";
+        if (record.RowVersion is { } version)
+            IfMatch.SetETag(response, version);
+        var v = record.Values;
+        return TypedResults.Ok(new SensitiveView(v.Ssn, record.SsnLast4, v.DateOfBirth, v.DriverLicenseNumber, v.DriverLicenseState, v.DriverLicenseExpiry));
     }
 
     /// <summary>Saves; false (and the context's pending changes discarded) when a unique index refused the write (2601/2627).</summary>

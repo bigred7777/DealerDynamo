@@ -16,13 +16,16 @@ public static class CrmServiceCollectionExtensions
 {
     /// <summary>
     /// API side. Needs what the API host already registers: the scoped <c>PlatformDbContext</c> and <c>ITenantContext</c>,
-    /// <c>ITenantSettingsCache</c> (for <see cref="RooftopClock"/>) and <see cref="TimeProvider"/>.
+    /// <c>ITenantSettingsCache</c> (for <see cref="RooftopClock"/>), <see cref="TimeProvider"/>, and <c>IFieldEncryptor</c> with
+    /// <c>SensitiveFieldReader</c> (for <see cref="SensitiveDataService"/>).
     /// </summary>
     public static IServiceCollection AddCrm(this IServiceCollection services, IConfiguration configuration)
     {
         ArgumentNullException.ThrowIfNull(configuration);
         services.AddCrmCore();
         services.TryAddScoped<RooftopClock>();
+        // Needs IFieldEncryptor and SensitiveFieldReader (the API host's PlatformServices registers both).
+        services.TryAddScoped<SensitiveDataService>();
         return services;
     }
 
