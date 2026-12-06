@@ -18,15 +18,17 @@ public sealed record RouteResult(Guid? AssignedUserId, Guid? BdcUserId, Guid? Ru
 /// <item>Eligible members: <c>TeamMember</c>s of the rule's team whose <c>User.Status</c> is <c>Active</c> and who hold
 /// <c>lead.write</c> at the rule's rooftop (a <c>UserRooftopRole</c> there whose role grants it). Read straight from the tables,
 /// never from the 60 s permission cache, so a disabled user or a revoked role stops receiving leads at once.</item>
-/// <item>The pick is the first eligible member with <c>UserId &gt; LastAssignedUserId</c>, else (wrap, or no cursor yet) the first
+/// <item>The pick is the first eligible member with <c>UserId &gt;</c> the rule's Sales cursor (<see cref="LeadRoutingCursor"/>), else
+/// (wrap, or no cursor yet) the first
 /// eligible member. It is done in SQL, so "order" is SQL Server's <c>uniqueidentifier</c> order (bytes 10-15 first), not .NET's
 /// <see cref="Guid.CompareTo(Guid)"/>; nothing on the C# side compares user ids. The cursor need not be eligible itself.</item>
 /// <item>A rule with no eligible member is passed over (its lock is kept until the caller's transaction ends; harmless). When the
-/// rule also assigns BDC, the same pick runs on <c>BdcTeamId</c> after <c>LastBdcUserId</c>; no eligible BDC user leaves
+/// rule also assigns BDC, the same pick runs on <c>BdcTeamId</c> after the Bdc cursor; no eligible BDC user leaves
 /// <see cref="RouteResult.BdcUserId"/> null and that cursor unchanged.</item>
 /// </list>
-/// The cursors are written with a plain UPDATE in the caller's transaction (not through the caller's change tracker, which is left
-/// untouched). Throws when there is no current transaction: the lock would be released at once and routing would be unfair.
+/// The cursors (ruling R22: <c>crm.LeadRoutingCursor</c>, not the rule row, so routing never changes the rule's ETag) are read after the
+/// rule lock and upserted with plain SQL in the caller's transaction (insert-if-absent on the first pick; the caller's change tracker
+/// is left untouched). Throws when there is no current transaction: the lock would be released at once and routing would be unfair.
 /// </summary>
 public sealed class LeadRouter
 {
@@ -50,31 +52,35 @@ public sealed class LeadRouter
 
         foreach (var ruleId in candidates)
         {
-            // Locks the row and reads its current (committed) cursors. Re-checks active/live: it may have changed since the list.
+            // Locks the rule row (nothing writes it during routing; the lock only serialises picks on this rule) and re-checks
+            // active/live, which may have changed since the list.
             var locked = (await db.Database.SqlQuery<LockedRule>($"""
-                    SELECT TeamId, AlsoAssignBdc, BdcTeamId, LastAssignedUserId, LastBdcUserId
+                    SELECT TeamId, AlsoAssignBdc, BdcTeamId
                     FROM crm.LeadRoutingRule WITH (UPDLOCK, ROWLOCK)
                     WHERE Id = {ruleId} AND IsActive = 1 AND IsDeleted = 0
                     """).ToListAsync(ct)).SingleOrDefault();
             if (locked is null)
                 continue;
 
-            var assigned = await NextEligibleAsync(db, locked.TeamId, rooftopId, locked.LastAssignedUserId, ct);
-            if (assigned is null)
+            // Read under the rule lock: every writer of this rule's cursors holds that lock, so these are current.
+            var cursors = await db.Set<LeadRoutingCursor>().AsNoTracking()
+                .Where(c => c.RuleId == ruleId)
+                .Select(c => new { c.Kind, c.LastUserId })
+                .ToDictionaryAsync(c => c.Kind, c => (Guid?)c.LastUserId, ct);
+
+            var assigned = await NextEligibleAsync(db, locked.TeamId, rooftopId, cursors.GetValueOrDefault(RoutingCursorKind.Sales), ct);
+            if (assigned is not { } salesUser)
                 continue;
 
             var bdc = locked is { AlsoAssignBdc: true, BdcTeamId: { } bdcTeam }
-                ? await NextEligibleAsync(db, bdcTeam, rooftopId, locked.LastBdcUserId, ct)
+                ? await NextEligibleAsync(db, bdcTeam, rooftopId, cursors.GetValueOrDefault(RoutingCursorKind.Bdc), ct)
                 : null;
 
+            await SaveCursorAsync(db, ruleId, RoutingCursorKind.Sales, salesUser, ct);
             if (bdc is { } bdcUser)
-                await db.Database.ExecuteSqlAsync(
-                    $"UPDATE crm.LeadRoutingRule SET LastAssignedUserId = {assigned.Value}, LastBdcUserId = {bdcUser} WHERE Id = {ruleId}", ct);
-            else
-                await db.Database.ExecuteSqlAsync(
-                    $"UPDATE crm.LeadRoutingRule SET LastAssignedUserId = {assigned.Value} WHERE Id = {ruleId}", ct);
+                await SaveCursorAsync(db, ruleId, RoutingCursorKind.Bdc, bdcUser, ct);
 
-            return new RouteResult(assigned, bdc, ruleId);
+            return new RouteResult(salesUser, bdc, ruleId);
         }
 
         return new RouteResult(null, null, null);
@@ -107,5 +113,25 @@ public sealed class LeadRouter
         return picked.Count == 0 ? null : picked[0];
     }
 
-    private sealed record LockedRule(Guid TeamId, bool AlsoAssignBdc, Guid? BdcTeamId, Guid? LastAssignedUserId, Guid? LastBdcUserId);
+    /// <summary>
+    /// Upserts the rule's cursor of <paramref name="kind"/>: UPDATE, else INSERT. Safe without MERGE/HOLDLOCK because the caller holds
+    /// the rule row's UPDLOCK and every cursor writer takes it first; the (TenantId, RuleId, Kind) unique key backs this up. Plain SQL,
+    /// so the caller's change tracker is untouched; the audit columns are stamped as <c>PlatformDbContext</c> would.
+    /// </summary>
+    private static async Task SaveCursorAsync(PlatformDbContext db, Guid ruleId, RoutingCursorKind kind, Guid userId, CancellationToken ct)
+    {
+        var tenantId = db.Tenant.TenantId ?? throw new InvalidOperationException("Routing needs a tenant context.");
+        var actor = db.Tenant.UserId;
+        var kindText = kind.ToString();
+        var now = DateTime.UtcNow;
+        await db.Database.ExecuteSqlAsync($"""
+            UPDATE crm.LeadRoutingCursor SET LastUserId = {userId}, UpdatedAt = {now}, UpdatedBy = {actor}
+            WHERE TenantId = {tenantId} AND RuleId = {ruleId} AND Kind = {kindText};
+            IF @@ROWCOUNT = 0
+                INSERT crm.LeadRoutingCursor (Id, TenantId, RuleId, Kind, LastUserId, CreatedAt, UpdatedAt, CreatedBy, UpdatedBy)
+                VALUES ({Guid.NewGuid()}, {tenantId}, {ruleId}, {kindText}, {userId}, {now}, {now}, {actor}, {actor});
+            """, ct);
+    }
+
+    private sealed record LockedRule(Guid TeamId, bool AlsoAssignBdc, Guid? BdcTeamId);
 }

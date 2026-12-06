@@ -14,7 +14,8 @@ namespace DealerPlatform.Api.Endpoints.Crm;
 /// team must exist in the tenant and be tenant-wide or at the rule's rooftop (400 otherwise); <c>alsoAssignBdc</c> needs a
 /// <c>bdcTeamId</c>; a match lead source must exist. PUT replaces the editable fields (the rooftop is fixed); PUT and DELETE need
 /// <c>If-Match</c> (428/412). DELETE is a soft delete. Two live rules at one rooftop may not share a priority (409). The router's
-/// cursors are read-only here; note every routed lead moves them and so changes the rule's ETag.
+/// round-robin cursors are shown read-only (<c>lastAssignedUserId</c>, <c>lastBdcUserId</c>), joined from <c>crm.LeadRoutingCursor</c>
+/// (ruling R22): they live off the rule row, so routing leads never changes the rule's ETag.
 /// </summary>
 public static class RoutingRuleEndpoints
 {
@@ -71,18 +72,18 @@ public static class RoutingRuleEndpoints
         if (rooftopId is { } only)
             query = query.Where(r => r.RooftopId == only);
         var total = await query.CountAsync(ct);
-        var items = await query.OrderBy(r => r.RooftopId).ThenBy(r => r.Priority).ThenBy(r => r.Id)
-            .Skip((p - 1) * size).Take(size).ToListAsync(ct);
+        var items = await WithCursors(db, query.OrderBy(r => r.RooftopId).ThenBy(r => r.Priority).ThenBy(r => r.Id)
+            .Skip((p - 1) * size).Take(size)).ToListAsync(ct);
         return TypedResults.Ok(new PagedResult<RuleView>([.. items.Select(View)], p, size, total));
     }
 
     private static async Task<IResult> GetAsync(Guid id, HttpResponse response, PlatformDbContext db, IRooftopScope scope, CancellationToken ct)
     {
-        var rule = await db.Set<LeadRoutingRule>().AsNoTracking().SingleOrDefaultAsync(r => r.Id == id, ct);
-        if (rule is null || !scope.AllowedRooftops(Permission).Contains(rule.RooftopId))
+        var row = await WithCursors(db, db.Set<LeadRoutingRule>().AsNoTracking().Where(r => r.Id == id)).SingleOrDefaultAsync(ct);
+        if (row is null || !scope.AllowedRooftops(Permission).Contains(row.Rule.RooftopId))
             return RuleNotFound();
-        IfMatch.SetETag(response, rule.RowVersion);
-        return TypedResults.Ok(View(rule));
+        IfMatch.SetETag(response, row.Rule.RowVersion);
+        return TypedResults.Ok(View(row));
     }
 
     private static async Task<IResult> CreateAsync(CreateRuleRequest body, PlatformDbContext db, IRooftopScope scope, CancellationToken ct)
@@ -239,9 +240,24 @@ public static class RoutingRuleEndpoints
         rule.IsActive = fields.IsActive;
     }
 
-    private static RuleView View(LeadRoutingRule r) => new(
-        r.Id, r.RooftopId, r.Priority, r.MatchCategory?.ToString(), r.MatchLeadType?.ToString(), r.MatchLeadSourceId, r.TeamId,
-        r.AlsoAssignBdc, r.BdcTeamId, r.LastAssignedUserId, r.LastBdcUserId, r.IsActive, Convert.ToBase64String(r.RowVersion));
+    private sealed record RuleWithCursors(LeadRoutingRule Rule, Guid? LastAssignedUserId, Guid? LastBdcUserId);
+
+    private static IQueryable<RuleWithCursors> WithCursors(PlatformDbContext db, IQueryable<LeadRoutingRule> rules)
+    {
+        var cursors = db.Set<LeadRoutingCursor>();
+        return rules.Select(r => new RuleWithCursors(
+            r,
+            cursors.Where(c => c.RuleId == r.Id && c.Kind == RoutingCursorKind.Sales).Select(c => (Guid?)c.LastUserId).FirstOrDefault(),
+            cursors.Where(c => c.RuleId == r.Id && c.Kind == RoutingCursorKind.Bdc).Select(c => (Guid?)c.LastUserId).FirstOrDefault()));
+    }
+
+    private static RuleView View(RuleWithCursors row)
+    {
+        var r = row.Rule;
+        return new(
+            r.Id, r.RooftopId, r.Priority, r.MatchCategory?.ToString(), r.MatchLeadType?.ToString(), r.MatchLeadSourceId, r.TeamId,
+            r.AlsoAssignBdc, r.BdcTeamId, row.LastAssignedUserId, row.LastBdcUserId, r.IsActive, Convert.ToBase64String(r.RowVersion));
+    }
 
     private static async Task<bool> SaveOrConflictAsync(PlatformDbContext db, CancellationToken ct)
     {

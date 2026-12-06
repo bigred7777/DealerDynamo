@@ -111,10 +111,12 @@ public sealed class LeadRouterTests(PlatformFixture platform)
         return result;
     }
 
-    private async Task<LeadRoutingRule> ReadRuleAsync(Guid tenantId, Guid ruleId)
+    /// <summary>The rule's round-robin cursor of <paramref name="kind"/> (R22: its own table), or null when none was written yet.</summary>
+    private async Task<Guid?> CursorAsync(Guid tenantId, Guid ruleId, RoutingCursorKind kind)
     {
         await using var db = TenantScope.Create(Sql, tenantId);
-        return await db.Set<LeadRoutingRule>().AsNoTracking().SingleAsync(r => r.Id == ruleId);
+        return await db.Set<LeadRoutingCursor>().AsNoTracking()
+            .Where(c => c.RuleId == ruleId && c.Kind == kind).Select(c => (Guid?)c.LastUserId).SingleOrDefaultAsync();
     }
 
     [Fact]
@@ -137,9 +139,8 @@ public sealed class LeadRouterTests(PlatformFixture platform)
         Assert.Equal([bdcs[0], bdcs[1], bdcs[0], bdcs[1], bdcs[0], bdcs[1], bdcs[0]], results.Select(r => r.BdcUserId!.Value));
         Assert.All(results, r => Assert.Equal(rule, r.RuleId));
 
-        var stored = await ReadRuleAsync(tenantId, rule);
-        Assert.Equal(reps[0], stored.LastAssignedUserId);
-        Assert.Equal(bdcs[0], stored.LastBdcUserId);
+        Assert.Equal(reps[0], await CursorAsync(tenantId, rule, RoutingCursorKind.Sales));
+        Assert.Equal(bdcs[0], await CursorAsync(tenantId, rule, RoutingCursorKind.Bdc));
 
         // Without AlsoAssignBdc no BDC user is picked and the BDC cursor stays put.
         await using (var db = TenantScope.Create(Sql, tenantId))
@@ -151,7 +152,7 @@ public sealed class LeadRouterTests(PlatformFixture platform)
 
         var noBdc = await RouteAsync(tenantId, a, source);
         Assert.Equal(new RouteResult(reps[1], null, rule), noBdc);
-        Assert.Equal(bdcs[0], (await ReadRuleAsync(tenantId, rule)).LastBdcUserId);
+        Assert.Equal(bdcs[0], await CursorAsync(tenantId, rule, RoutingCursorKind.Bdc));
     }
 
     [Fact]
@@ -189,7 +190,7 @@ public sealed class LeadRouterTests(PlatformFixture platform)
         }
 
         Assert.Equal(reps[0], (await RouteAsync(tenantId, a, source)).AssignedUserId);
-        Assert.Equal(reps[0], (await ReadRuleAsync(tenantId, rule)).LastAssignedUserId);
+        Assert.Equal(reps[0], await CursorAsync(tenantId, rule, RoutingCursorKind.Sales));
     }
 
     [Fact]
@@ -257,9 +258,9 @@ public sealed class LeadRouterTests(PlatformFixture platform)
         // Rooftop B has only its own rule.
         Assert.Equal(new RouteResult(v, null, otherRooftop), await RouteAsync(tenantId, b, s1, LeadSourceCategory.Internet, LeadType.Sales));
 
-        Assert.Null((await ReadRuleAsync(tenantId, emptyTeam)).LastAssignedUserId);
-        Assert.Null((await ReadRuleAsync(tenantId, inactive)).LastAssignedUserId);
-        Assert.Null((await ReadRuleAsync(tenantId, exact)).LastBdcUserId);
+        Assert.Null(await CursorAsync(tenantId, emptyTeam, RoutingCursorKind.Sales));
+        Assert.Null(await CursorAsync(tenantId, inactive, RoutingCursorKind.Sales));
+        Assert.Null(await CursorAsync(tenantId, exact, RoutingCursorKind.Bdc));
     }
 
     [Fact]
@@ -277,7 +278,7 @@ public sealed class LeadRouterTests(PlatformFixture platform)
         var rule = await RuleAsync(tenantId, a, 1, team);
 
         Assert.Equal(new RouteResult(null, null, null), await RouteAsync(tenantId, a, source));
-        Assert.Null((await ReadRuleAsync(tenantId, rule)).LastAssignedUserId);
+        Assert.Null(await CursorAsync(tenantId, rule, RoutingCursorKind.Sales));
 
         // A rooftop with no rule at all.
         await using var db = TenantScope.Create(Sql, tenantId);

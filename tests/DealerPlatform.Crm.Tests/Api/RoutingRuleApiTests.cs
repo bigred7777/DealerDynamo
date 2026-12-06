@@ -196,6 +196,65 @@ public sealed class RoutingRuleApiTests(PlatformFixture platform) : IAsyncLifeti
         Assert.All(list.GetProperty("items").EnumerateArray(), item => Assert.Equal(a, item.GetProperty("rooftopId").GetGuid()));
     }
 
+    /// <summary>R22: the round-robin cursors live in crm.LeadRoutingCursor, so routing leads never invalidates an admin's ETag.</summary>
+    [Fact]
+    public async Task Routing_does_not_change_rule_etag()
+    {
+        var (user, tenantId, a, _) = await ConfiguratorAtAAsync();
+        var reps = new List<Guid>();
+        await using (var db = TenantScope.Create(Sql, tenantId))
+        {
+            for (var i = 0; i < 2; i++)
+            {
+                var rep = new User { TenantId = tenantId, Email = $"u{Guid.NewGuid():N}@example.test", DisplayName = "Rep", Status = UserStatus.Active };
+                db.Add(rep);
+                reps.Add(rep.Id);
+            }
+
+            await db.SaveChangesAsync();
+        }
+
+        foreach (var rep in reps)
+            await CrmTestData.GrantAsync(Sql, tenantId, rep, ["lead.write"], a);
+        var team = await TeamAsync(tenantId, a);
+        await using (var db = TenantScope.Create(Sql, tenantId))
+        {
+            foreach (var rep in reps)
+                db.Add(new TeamMember { TenantId = tenantId, TeamId = team, UserId = rep });
+            await db.SaveChangesAsync();
+        }
+
+        var id = (await JsonAsync(await user.Client.PostAsJsonAsync(Path, new { rooftopId = a, priority = 1, teamId = team, alsoAssignBdc = true, bdcTeamId = team }),
+            HttpStatusCode.Created)).GetProperty("id").GetGuid();
+        var etag = (await user.Client.GetAsync($"{Path}/{id}")).Headers.ETag!.Tag;
+
+        var router = new DealerPlatform.Crm.Intake.LeadRouter();
+        var picks = new List<Guid?>();
+        for (var i = 0; i < 3; i++)
+        {
+            await using var db = TenantScope.Create(Sql, tenantId);
+            await using var tx = await db.Database.BeginTransactionAsync();
+            var routed = await router.RouteAsync(db, a, LeadSourceCategory.Internet, LeadType.Sales, Guid.NewGuid(), default);
+            await tx.CommitAsync();
+            Assert.Equal(id, routed.RuleId);
+            Assert.NotNull(routed.BdcUserId);
+            picks.Add(routed.AssignedUserId);
+        }
+
+        Assert.Equal(2, picks.Distinct().Count());
+
+        // The cursors are still visible on the rule (read-only, joined from the cursor table)...
+        var get = await user.Client.GetAsync($"{Path}/{id}");
+        var rule = await JsonAsync(get, HttpStatusCode.OK);
+        Assert.Equal(picks[2], rule.GetProperty("lastAssignedUserId").GetGuid());
+        Assert.NotEqual(JsonValueKind.Null, rule.GetProperty("lastBdcUserId").ValueKind);
+        Assert.Equal(etag, get.Headers.ETag!.Tag);
+
+        // ...and the ETag read before routing still updates the rule. (This API answers a successful PUT 204.)
+        var put = await user.Client.SendAsync(Send(HttpMethod.Put, $"{Path}/{id}", new { priority = 2, teamId = team }, etag));
+        await JsonAsync(put, HttpStatusCode.NoContent);
+    }
+
     [Fact]
     public async Task Requires_crm_configure()
     {

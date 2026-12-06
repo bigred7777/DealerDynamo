@@ -2141,6 +2141,64 @@ namespace DealerPlatform.Data.Migrations
                     b.ToTable("LeadRawPayload", "crm");
                 });
 
+            modelBuilder.Entity("DealerPlatform.Data.Crm.LeadRoutingCursor", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime2(3)");
+
+                    b.Property<Guid?>("CreatedBy")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("nvarchar(32)");
+
+                    b.Property<Guid>("LastUserId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<byte[]>("RowVersion")
+                        .IsConcurrencyToken()
+                        .IsRequired()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("rowversion");
+
+                    b.Property<Guid>("RuleId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("TenantId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("datetime2(3)");
+
+                    b.Property<Guid?>("UpdatedBy")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.HasKey("Id");
+
+                    SqlServerKeyBuilderExtensions.IsClustered(b.HasKey("Id"), false);
+
+                    b.HasAlternateKey("TenantId", "Id")
+                        .HasName("UX_LeadRoutingCursor_Tenant_Id");
+
+                    SqlServerKeyBuilderExtensions.IsClustered(b.HasAlternateKey("TenantId", "Id"));
+
+                    b.HasIndex("TenantId", "LastUserId");
+
+                    b.HasIndex("TenantId", "RuleId");
+
+                    b.HasIndex("TenantId", "RuleId", "Kind")
+                        .IsUnique()
+                        .HasDatabaseName("UX_LeadRoutingCursor_Rule_Kind");
+
+                    b.ToTable("LeadRoutingCursor", "crm");
+                });
+
             modelBuilder.Entity("DealerPlatform.Data.Crm.LeadRoutingRule", b =>
                 {
                     b.Property<Guid>("Id")
@@ -2166,12 +2224,6 @@ namespace DealerPlatform.Data.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("bit")
                         .HasDefaultValue(false);
-
-                    b.Property<Guid?>("LastAssignedUserId")
-                        .HasColumnType("uniqueidentifier");
-
-                    b.Property<Guid?>("LastBdcUserId")
-                        .HasColumnType("uniqueidentifier");
 
                     b.Property<string>("MatchCategory")
                         .HasMaxLength(32)
@@ -2218,10 +2270,6 @@ namespace DealerPlatform.Data.Migrations
                     SqlServerKeyBuilderExtensions.IsClustered(b.HasAlternateKey("TenantId", "Id"));
 
                     b.HasIndex("TenantId", "BdcTeamId");
-
-                    b.HasIndex("TenantId", "LastAssignedUserId");
-
-                    b.HasIndex("TenantId", "LastBdcUserId");
 
                     b.HasIndex("TenantId", "MatchLeadSourceId");
 
@@ -13913,23 +13961,28 @@ namespace DealerPlatform.Data.Migrations
                         .OnDelete(DeleteBehavior.Restrict);
                 });
 
+            modelBuilder.Entity("DealerPlatform.Data.Crm.LeadRoutingCursor", b =>
+                {
+                    b.HasOne("DealerPlatform.Data.Platform.User", null)
+                        .WithMany()
+                        .HasForeignKey("TenantId", "LastUserId")
+                        .HasPrincipalKey("TenantId", "Id")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("DealerPlatform.Data.Crm.LeadRoutingRule", null)
+                        .WithMany()
+                        .HasForeignKey("TenantId", "RuleId")
+                        .HasPrincipalKey("TenantId", "Id")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("DealerPlatform.Data.Crm.LeadRoutingRule", b =>
                 {
                     b.HasOne("DealerPlatform.Data.Platform.Team", null)
                         .WithMany()
                         .HasForeignKey("TenantId", "BdcTeamId")
-                        .HasPrincipalKey("TenantId", "Id")
-                        .OnDelete(DeleteBehavior.Restrict);
-
-                    b.HasOne("DealerPlatform.Data.Platform.User", null)
-                        .WithMany()
-                        .HasForeignKey("TenantId", "LastAssignedUserId")
-                        .HasPrincipalKey("TenantId", "Id")
-                        .OnDelete(DeleteBehavior.Restrict);
-
-                    b.HasOne("DealerPlatform.Data.Platform.User", null)
-                        .WithMany()
-                        .HasForeignKey("TenantId", "LastBdcUserId")
                         .HasPrincipalKey("TenantId", "Id")
                         .OnDelete(DeleteBehavior.Restrict);
 
