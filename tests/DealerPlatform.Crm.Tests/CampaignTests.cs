@@ -249,8 +249,8 @@ public sealed class CampaignTests(PlatformFixture platform) : IAsyncLifetime
         return await read(db);
     }
 
-    private MessageService Messages(Ctx c, DateTime now, IEmailProvider? email = null) =>
-        new(new FakeSettings(c.Settings), email ?? new CapturingEmail(), new NullSms(), new FixedTime(now), NullLogger<MessageService>.Instance);
+    private MessageService Messages(Ctx c, DateTime now, IEmailProvider? email = null, UnsubscribeTokens? tokens = null) =>
+        new(new FakeSettings(c.Settings), email ?? new CapturingEmail(), new NullSms(), tokens ?? Tokens(), new FixedTime(now), NullLogger<MessageService>.Instance);
 
     /// <summary>Runs the campaign job as SchedulerHost does (one transaction: handler, save, commit), at <paramref name="now"/>; rolled back when <paramref name="commit"/> is false.</summary>
     private async Task RunJobAsync(
@@ -260,7 +260,7 @@ public sealed class CampaignTests(PlatformFixture platform) : IAsyncLifetime
         var time = new FixedTime(now);
         var settings = new FakeSettings(settingsOverride ?? c.Settings);
         var handler = new CampaignSendJobHandler(
-            Messages(c, now, email), tokens ?? Tokens(), settings, time, options ?? new CampaignSendOptions(), NullLogger<CampaignSendJobHandler>.Instance);
+            Messages(c, now, email, tokens), tokens ?? Tokens(), settings, time, options ?? new CampaignSendOptions(), NullLogger<CampaignSendJobHandler>.Instance);
         Assert.Equal(CrmEvents.CampaignSendJob, handler.Kind);
         await using var db = TenantScope.Create(Sql, c.TenantId);
         await using var tx = await db.Database.BeginTransactionAsync(Ct);
@@ -537,6 +537,9 @@ public sealed class CampaignTests(PlatformFixture platform) : IAsyncLifetime
         var emailId = await ReadAsync(c.TenantId, db => db.Set<CustomerEmail>().Where(e => e.Address == first.ToAddress).Select(e => e.Id).SingleAsync());
         Assert.Contains(PublicBaseUrl + "/u/", first.Body, StringComparison.Ordinal);
         Assert.Contains("1 Main St, Springfield, IL 62701", first.Body, StringComparison.Ordinal);
+        // Exactly one footer (final review I3: MessageService adds it; the campaign job no longer does).
+        Assert.All(messages, m => Assert.Single(System.Text.RegularExpressions.Regex.Matches(m.Body, "Unsubscribe</a>")));
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(first.Body, "You are receiving this email from"));
         var token = first.ListUnsubscribeUrl![(PublicBaseUrl.Length + 3)..];
         Assert.Contains(first.ListUnsubscribeUrl, first.Body, StringComparison.Ordinal);
         Assert.True(Tokens().TryVerify(token, out var tenantId, out var verifiedEmail));

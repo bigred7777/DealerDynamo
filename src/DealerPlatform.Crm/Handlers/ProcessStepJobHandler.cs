@@ -25,7 +25,8 @@ namespace DealerPlatform.Crm.Handlers;
 /// <item><b>Outcome.</b> Queued → advance. <c>Deferred</c> (quiet hours) → the same step is rescheduled at the allowed instant
 /// (<c>CurrentStepDueAt</c> moves with it).
 /// <c>Denied("possible-revocation-pending")</c> → the same step is retried in 24 h (staff may dismiss the flag). Any other refusal
-/// (no opt-in, written consent missing, email opted out, no sender address, template unusable) → a system note on the lead's timeline
+/// (no opt-in, written consent missing, email opted out, no sender address, template unusable, an email that cannot carry its
+/// unsubscribe footer because the rooftop has no postal address or the host no signing key: final review I3) → a system note on the lead's timeline
 /// (<see cref="SkippedOutcome"/>, reason slug only, <c>Direction = null</c>) and advance.</item>
 /// <item><b>Advance.</b> <c>CurrentStepId</c> moves to the next live automated step (by sequence) and the job is rescheduled at its due
 /// time, keeping the step spacing after a hold (see <c>AdvanceAsync</c>, R40); with none left the enrollment is <c>Completed</c>. A step deleted or made manual since enrollment is
@@ -135,6 +136,7 @@ public sealed partial class ProcessStepJobHandler(
         QueueOutcome.NotFound => "not-found",
         QueueOutcome.Invalid => "invalid (" + string.Join(", ", result.Errors?.Keys.Order(StringComparer.Ordinal) ?? Enumerable.Empty<string>()) + ")",
         QueueOutcome.Deferred => MessageService.QuietHoursReason,
+        QueueOutcome.FooterUnavailable => result.Reason ?? "footer-unavailable",
         _ => result.Outcome.ToString().ToLowerInvariant(),
     };
 

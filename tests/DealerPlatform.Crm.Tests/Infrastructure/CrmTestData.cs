@@ -1,12 +1,18 @@
+using DealerPlatform.Crm.Campaigns;
 using DealerPlatform.Data.Crm;
 using DealerPlatform.Data.Platform;
 using DealerPlatform.Testing;
+using DealerPlatform.Testing.Api;
 using Microsoft.EntityFrameworkCore;
 
 namespace DealerPlatform.Crm.Tests.Infrastructure;
 
 public static class CrmTestData
 {
+    /// <summary>Unsubscribe tokens keyed like the test API host (<see cref="ApiFactory.UnsubscribeSigningKey"/>).</summary>
+    public static UnsubscribeTokens Tokens() =>
+        new(new UnsubscribeOptions { SigningKey = ApiFactory.UnsubscribeSigningKey, PublicBaseUrl = ApiFactory.UnsubscribePublicBaseUrl });
+
     /// <summary>A tenant with two rooftops (A from <see cref="TestData.SeedTenantAsync"/>, plus B).</summary>
     public static async Task<(Guid TenantId, Guid RooftopA, Guid RooftopB)> TenantAsync(SqlServerFixture sql, string prefix = "Crm")
     {

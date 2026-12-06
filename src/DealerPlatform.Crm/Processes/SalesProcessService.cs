@@ -1,8 +1,12 @@
+using DealerPlatform.Caching;
+using DealerPlatform.Crm.Campaigns;
 using DealerPlatform.Crm.Contracts;
 using DealerPlatform.Crm.Intake;
+using DealerPlatform.Crm.Messaging;
 using DealerPlatform.Crm.Pipeline;
 using DealerPlatform.Data;
 using DealerPlatform.Data.Crm;
+using DealerPlatform.Data.Platform;
 using DealerPlatform.Messaging.Scheduling;
 using Microsoft.EntityFrameworkCore;
 
@@ -30,9 +34,10 @@ public sealed record SalesProcessInput(
 /// <see cref="DeletedReason"/>; open process tasks are cancelled, step jobs cancelled), in one transaction with deadlock retry
 /// (<see cref="LeadTransaction"/>).</item>
 /// </list>
-/// Deactivating (<c>isActive: false</c>) only stops new enrollments; running ones continue.
+/// Deactivating (<c>isActive: false</c>) only stops new enrollments; running ones continue. An active process with an automatic email
+/// step needs unsubscribe links and a postal address for every rooftop (<c>AutoEmailErrorsAsync</c>, final review I3).
 /// </summary>
-public sealed class SalesProcessService(PlatformDbContext db, EnrollmentService enrollments)
+public sealed class SalesProcessService(PlatformDbContext db, EnrollmentService enrollments, ITenantSettingsCache settings, UnsubscribeTokens tokens)
 {
     public const int MaxNameLength = 200;
     public const int MaxDescriptionLength = 500;
@@ -228,7 +233,30 @@ public sealed class SalesProcessService(PlatformDbContext db, EnrollmentService 
                 steps.Add(new ParsedStep(s.Sequence!.Value, type!.Value, s.OffsetMinutes!.Value, title, s.MessageTemplateId, autoSend));
         }
 
-        return errors.Count > 0 ? null : new Parsed(name!, description, category, input.IsActive ?? true, steps);
+        var isActive = input.IsActive ?? true;
+        if (errors.Count == 0 && isActive && steps.Any(s => s.AutoSend && s.StepType == TaskType.Email))
+            await AutoEmailErrorsAsync(errors, ct);
+        return errors.Count > 0 ? null : new Parsed(name!, description, category, isActive, steps);
+    }
+
+    /// <summary>
+    /// Final review I3, for an active process with an automatic email step (saving or enabling it): automated email carries the CAN-SPAM
+    /// footer (<see cref="EmailFooter"/>), so this host must be able to issue unsubscribe links and every rooftop (a process is tenant-wide,
+    /// so any rooftop's leads may enroll) must have an effective <see cref="EmailFooter.PostalAddressKey"/>, as campaign scheduling checks.
+    /// A step that still cannot carry it at send time is skipped with a note. Messages name settings and rooftops, never values.
+    /// </summary>
+    private async Task AutoEmailErrorsAsync(Dictionary<string, string> errors, CancellationToken ct)
+    {
+        if (!tokens.CanIssueLinks)
+            errors["unsubscribe"] =
+                $"Automatic email steps need unsubscribe links, and '{UnsubscribeOptions.SigningKeyKey}' (or '{UnsubscribeOptions.PublicBaseUrlKey}') is not configured on this server.";
+        var tenantId = db.Tenant.TenantId ?? throw new InvalidOperationException("Sales process writes need a tenant context.");
+        var snapshot = await settings.GetAsync(tenantId, ct);
+        var rooftops = await db.Set<Rooftop>().AsNoTracking().OrderBy(r => r.Name).Select(r => new { r.Id, r.Name }).ToListAsync(ct);
+        var missing = rooftops.Where(r => string.IsNullOrWhiteSpace(snapshot.Setting(EmailFooter.PostalAddressKey, r.Id))).Select(r => r.Name).ToList();
+        if (missing.Count > 0)
+            errors["postalAddress"] =
+                $"Automatic email steps need a postal address (setting '{EmailFooter.PostalAddressKey}' on the rooftop or the tenant); missing for: {string.Join(", ", missing)}.";
     }
 
     private static void Apply(SalesProcess process, Parsed parsed)

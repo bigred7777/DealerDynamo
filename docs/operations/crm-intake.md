@@ -288,8 +288,11 @@ Other rules:
 
 - **Postal address (CAN-SPAM).** An email campaign cannot be scheduled unless the rooftop has a `PostalAddress` tenant setting
   (rooftop row, else tenant row); scheduling answers 400, and a campaign whose address disappeared before sending is cancelled. The
-  address and the unsubscribe link go in every marketing email's footer.
-- **One-click unsubscribe (RFC 8058).** Marketing email carries `List-Unsubscribe` and `List-Unsubscribe-Post:
+  address and the unsubscribe link go in the footer of every commercial email: campaign (marketing) email and automatic
+  sales-process (cadence) email steps alike. Saving or enabling an active sales process with an automatic email step answers 400
+  unless the unsubscribe signing key is configured and every rooftop has a `PostalAddress`; a cadence email step that still
+  finds either missing when it runs is skipped with a timeline note (`postal-address-missing` or `unsubscribe-key-missing`).
+- **One-click unsubscribe (RFC 8058).** Marketing and automatic cadence email carry `List-Unsubscribe` and `List-Unsubscribe-Post:
   List-Unsubscribe=One-Click`; mail clients `POST /u/<token>`, which opts the address out without a page visit.
 - **Link scanners.** `GET /u/<token>` also opts the address out immediately (no confirmation step). Security scanners that
   follow links in mail may therefore unsubscribe a recipient. This over-suppresses, which is legally safe; it is a known
@@ -342,7 +345,7 @@ Per tenant, optionally overridden per rooftop (`platform.TenantSetting`, rooftop
 | `LeadResponseSlaMinutes` | first-response SLA | `15` |
 | `AppointmentReminderHours` | reminder lead time, 1 to 720 | `24` |
 | `AppointmentReminderTemplateId` | template for reminders | built-in text |
-| `PostalAddress` | CAN-SPAM postal address for marketing email | none (email campaigns refused) |
+| `PostalAddress` | CAN-SPAM postal address for marketing and automatic cadence email | none (email campaigns and active processes with automatic email steps refused) |
 
 ---
 

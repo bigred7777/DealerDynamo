@@ -1,9 +1,9 @@
 using System.Text.Json;
 using DealerPlatform.Caching;
-using DealerPlatform.Crm.Handlers;
-using DealerPlatform.Crm.Messaging;
 using DealerPlatform.Crm.Contracts;
+using DealerPlatform.Crm.Handlers;
 using DealerPlatform.Crm.Intake;
+using DealerPlatform.Crm.Messaging;
 using DealerPlatform.Data;
 using DealerPlatform.Data.Crm;
 using DealerPlatform.Data.Platform;
@@ -317,7 +317,7 @@ public sealed partial class CampaignService(
         else if (tokens.CanIssueLinks)
         {
             var rooftopName = await db.Set<Rooftop>().AsNoTracking().Where(r => r.Id == campaign.RooftopId).Select(r => r.Name).SingleOrDefaultAsync(ct);
-            var footer = CampaignSendJobHandler.FooterLength(rooftopName, postalAddress, tokens.LinkLength);
+            var footer = EmailFooter.Length(rooftopName, postalAddress, tokens.LinkLength);
             if (template.BodyLength + footer > TemplateRenderer.MaxEmailLength)
                 errors["messageTemplateId"] =
                     $"The template is too long for the unsubscribe footer: at most {TemplateRenderer.MaxEmailLength - footer} characters for this rooftop.";

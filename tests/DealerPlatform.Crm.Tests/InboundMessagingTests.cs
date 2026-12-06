@@ -265,7 +265,7 @@ public sealed class InboundMessagingTests(PlatformFixture platform) : IAsyncLife
     }
 
     private static MessageService Messages(TimeProvider time, string zoneId) =>
-        new(new FakeSettings(zoneId), new LoggingEmailProviderStub(), new RecordingSms(), time, NullLogger<MessageService>.Instance);
+        new(new FakeSettings(zoneId), new LoggingEmailProviderStub(), new RecordingSms(), CrmTestData.Tokens(), time, NullLogger<MessageService>.Instance);
 
     private sealed class LoggingEmailProviderStub : IEmailProvider
     {
@@ -1209,7 +1209,7 @@ public sealed class InboundMessagingTests(PlatformFixture platform) : IAsyncLife
             await using var other = TenantScope.Create(Sql, s.TenantId);
             await Conversations.TouchAsync(other, queued.ConversationId!.Value, later, CancellationToken.None);
         });
-        var service = new MessageService(new FakeSettings(zoneId), new LoggingEmailProviderStub(), sms, TimeProvider.System, NullLogger<MessageService>.Instance);
+        var service = new MessageService(new FakeSettings(zoneId), new LoggingEmailProviderStub(), sms, CrmTestData.Tokens(), TimeProvider.System, NullLogger<MessageService>.Instance);
 
         var handler = new MessageQueuedHandler(service);
         var e = new IntegrationEvent(Guid.NewGuid(), CrmEvents.MessageQueued, CrmEvents.MessageQueued, s.TenantId, null, Guid.NewGuid(), DateTime.UtcNow,

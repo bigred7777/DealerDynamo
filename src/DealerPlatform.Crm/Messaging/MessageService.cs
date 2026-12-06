@@ -1,4 +1,5 @@
 using DealerPlatform.Caching;
+using DealerPlatform.Crm.Campaigns;
 using DealerPlatform.Crm.Contacts;
 using DealerPlatform.Crm.Contracts;
 using DealerPlatform.Crm.Intake;
@@ -20,15 +21,12 @@ namespace DealerPlatform.Crm.Messaging;
 /// (Task 15 reminders): the appointment the message is about; <c>{{appointment.start}}</c> then renders that start in the readable
 /// <see cref="TemplateRenderer.ReminderFormat"/> instead of the customer's next appointment. <see cref="CountsAsResponse"/> (Task 15
 /// fix round 1, stored on <see cref="Message.CountsAsResponse"/>): false for automated transactional texts (reminders), which then never
-/// record a lead's first response or cancel its SLA job when sent. <see cref="EmailFooterHtml"/> and <see cref="ListUnsubscribeUrl"/> (Task 16,
-/// marketing email only; ignored for SMS): HTML appended after the rendered body (already encoded by the caller, counted in the length
-/// limit) and the one-click unsubscribe URL stored on <see cref="Message.ListUnsubscribeUrl"/> and sent as the RFC 8058 headers. Both
-/// carry a token: never printed.
+/// record a lead's first response or cancel its SLA job when sent. The unsubscribe footer of commercial email is not an input: the
+/// service adds it (<see cref="EmailFooter"/>).
 /// </summary>
 public sealed record SendMessageInput(
     Guid CustomerId, Guid RooftopId, ContactChannel Channel, string? ContactPoint, Guid? TemplateId, string? Body, string? Subject,
-    Guid? LeadId = null, DateTime? AppointmentStartUtc = null, bool CountsAsResponse = true, string? EmailFooterHtml = null,
-    string? ListUnsubscribeUrl = null)
+    Guid? LeadId = null, DateTime? AppointmentStartUtc = null, bool CountsAsResponse = true)
 {
     private bool PrintMembers(System.Text.StringBuilder builder)
     {
@@ -37,9 +35,14 @@ public sealed record SendMessageInput(
     }
 }
 
-public enum QueueOutcome { Queued, NotFound, Invalid, Denied, Deferred, NoSenderAddress }
+/// <summary>
+/// <see cref="FooterUnavailable"/>: an <c>Automated</c> or <c>Marketing</c> email cannot carry its CAN-SPAM footer (the reason is
+/// <see cref="EmailFooter.PostalAddressMissing"/> or <see cref="EmailFooter.UnsubscribeKeyMissing"/>); nothing is queued.
+/// </summary>
+public enum QueueOutcome { Queued, NotFound, Invalid, Denied, Deferred, NoSenderAddress, FooterUnavailable }
 
-/// <param name="Reason">For <see cref="QueueOutcome.Denied"/>: the <see cref="ConsentPolicy"/> slug.</param>
+/// <param name="Reason">For <see cref="QueueOutcome.Denied"/>: the <see cref="ConsentPolicy"/> slug; for
+/// <see cref="QueueOutcome.FooterUnavailable"/>: what is missing.</param>
 /// <param name="NotBeforeUtc">For <see cref="QueueOutcome.Deferred"/>: the earliest instant allowed in every candidate zone.</param>
 public sealed record QueueResult(
     QueueOutcome Outcome, Guid? MessageId = null, Guid? ConversationId = null, string? Reason = null, DateTime? NotBeforeUtc = null,
@@ -62,12 +65,16 @@ public enum SendOutcome { Skipped, Sent, Failed, Deferred }
 /// gets or creates the <see cref="Conversation"/> (customer, channel, rooftop; unique, <see cref="Conversations"/>), adds the
 /// <see cref="Message"/> (Outbound, Queued, with its purpose) and enqueues <c>crm.message.queued {messageId}</c> in one SaveChanges. An
 /// <c>Automated</c> or <c>Marketing</c> SMS gets <see cref="SmsStopFooter"/> when rendered, inside the 1600-character limit (Task 12).
+/// An <c>Automated</c> or <c>Marketing</c> email gets <see cref="EmailFooter"/> (sender, the rooftop's postal address, an unsubscribe link
+/// for the recipient's <c>CustomerEmail</c> row) inside the length limit, and the link is stored on <see cref="Message.ListUnsubscribeUrl"/>
+/// for the RFC 8058 headers (final review I3: cadence email as well as campaigns); with no postal address or no signing key it is
+/// <see cref="QueueOutcome.FooterUnavailable"/>.
 /// An Open possible revocation for the point refuses <c>Automated</c>/<c>Marketing</c> sends (<c>possible-revocation-pending</c>).</item>
 /// <item><b>Send</b> (<see cref="SendQueuedAsync"/>): see there.</item>
 /// </list>
 /// </summary>
 public sealed partial class MessageService(
-    ITenantSettingsCache settings, IEmailProvider email, ISmsProvider sms, TimeProvider time, ILogger<MessageService> logger)
+    ITenantSettingsCache settings, IEmailProvider email, ISmsProvider sms, UnsubscribeTokens tokens, TimeProvider time, ILogger<MessageService> logger)
 {
     /// <summary><see cref="Activity.Outcome"/> of the timeline note written when a queued message is not sent.</summary>
     public const string FailedOutcome = "message_failed";
@@ -125,9 +132,11 @@ public sealed partial class MessageService(
         if (customer is null)
             return new QueueResult(QueueOutcome.NotFound);
 
+        Guid? emailId = null;
         var owned = input.Channel == ContactChannel.Sms
             ? await db.Set<CustomerPhone>().AnyAsync(p => p.CustomerId == input.CustomerId && p.Number == point, ct)
-            : await db.Set<CustomerEmail>().AnyAsync(e => e.CustomerId == input.CustomerId && e.Address == point, ct);
+            : (emailId = await db.Set<CustomerEmail>().Where(e => e.CustomerId == input.CustomerId && e.Address == point)
+                .OrderBy(e => e.Id).Select(e => (Guid?)e.Id).FirstOrDefaultAsync(ct)) is not null;
         if (!owned)
             return QueueResult.Invalid("contactPoint", input.Channel == ContactChannel.Sms
                 ? "Not one of the customer's phone numbers." : "Not one of the customer's email addresses.");
@@ -163,18 +172,38 @@ public sealed partial class MessageService(
             merge = merge with { AppointmentStartText = TemplateRenderer.FormatReminderStart(RooftopClock.ToLocal(zone, appointmentStart)) };
 
         var isEmail = input.Channel == ContactChannel.Email;
+        var commercial = purpose is MessagePurpose.Automated or MessagePurpose.Marketing;
+        string? unsubscribeUrl = null;
+        string? emailFooter = null;
+        if (isEmail && commercial)
+        {
+            // CAN-SPAM (final review I3): every commercial email carries the sender's postal address and a working opt-out.
+            var postalAddress = snapshot.Setting(EmailFooter.PostalAddressKey, input.RooftopId);
+            var missing = !tokens.CanIssueLinks ? EmailFooter.UnsubscribeKeyMissing
+                : string.IsNullOrWhiteSpace(postalAddress) ? EmailFooter.PostalAddressMissing : null;
+            if (missing is not null)
+            {
+                LogRefused(logger, input.Channel, missing);
+                return new QueueResult(QueueOutcome.FooterUnavailable, Reason: missing);
+            }
+
+            var rooftopName = await db.Set<Rooftop>().AsNoTracking().Where(r => r.Id == input.RooftopId).Select(r => r.Name).SingleOrDefaultAsync(ct);
+            unsubscribeUrl = tokens.LinkFor(tenantId, emailId!.Value);
+            emailFooter = EmailFooter.Html(rooftopName, postalAddress, unsubscribeUrl);
+        }
+
         var body = TemplateRenderer.Render(bodyText!, merge, htmlEncode: isEmail);
-        if (!isEmail && purpose is (MessagePurpose.Automated or MessagePurpose.Marketing) && !string.IsNullOrWhiteSpace(body))
+        if (!isEmail && commercial && !string.IsNullOrWhiteSpace(body))
             body += SmsStopFooter;
-        if (isEmail && !string.IsNullOrWhiteSpace(body) && !string.IsNullOrEmpty(input.EmailFooterHtml))
-            body += input.EmailFooterHtml;
+        if (emailFooter is not null && !string.IsNullOrWhiteSpace(body))
+            body += emailFooter;
         var subject = isEmail && subjectText is not null ? SingleLine(TemplateRenderer.Render(subjectText, merge, htmlEncode: false)) : null;
         if (string.IsNullOrWhiteSpace(body))
             return QueueResult.Invalid("body", "The message is empty.");
         var max = isEmail ? TemplateRenderer.MaxEmailLength : TemplateRenderer.MaxSmsLength;
         if (body.Length > max)
             return QueueResult.Invalid("body", isEmail
-                ? $"At most {max} characters after merge fields are filled in."
+                ? $"At most {max} characters after merge fields are filled in (including any unsubscribe footer)."
                 : $"At most {max} characters after merge fields are filled in (including any opt-out footer).");
         if (subject?.Length > TemplateRenderer.MaxSubjectLength)
             return QueueResult.Invalid("subject", $"At most {TemplateRenderer.MaxSubjectLength} characters after merge fields are filled in.");
@@ -197,7 +226,7 @@ public sealed partial class MessageService(
         {
             TenantId = tenantId, ConversationId = conversationId, Direction = Direction.Outbound, FromAddress = sender, ToAddress = point,
             Subject = subject, Body = body, DeliveryStatus = DeliveryStatus.Queued, SentAt = now, Purpose = purpose, LeadId = input.LeadId,
-            CountsAsResponse = input.CountsAsResponse, ListUnsubscribeUrl = isEmail ? input.ListUnsubscribeUrl : null,
+            CountsAsResponse = input.CountsAsResponse, ListUnsubscribeUrl = unsubscribeUrl,
         };
         db.Add(message);
         db.Outbox.Enqueue(CrmEvents.MessageQueued, new MessageQueuedEvent(message.Id), input.RooftopId);

@@ -4,6 +4,7 @@ using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
 using DealerPlatform.Caching;
+using DealerPlatform.Crm.Campaigns;
 using DealerPlatform.Crm.Contacts;
 using DealerPlatform.Crm.Contracts;
 using DealerPlatform.Crm.Handlers;
@@ -48,10 +49,16 @@ public sealed class ProcessTests(PlatformFixture platform) : IAsyncLifetime
 
     // ---------------------------------------------------------------- doubles
 
-    private sealed class FakeSettings(string zoneId) : ITenantSettingsCache
+    private const string PostalAddress = "1 Main St, Springfield, IL 62701";
+
+    /// <summary>Tenant settings: the zone and, unless <paramref name="postalAddress"/> is false, the postal address of email footers (I3).</summary>
+    private sealed class FakeSettings(string zoneId, bool postalAddress = true) : ITenantSettingsCache
     {
         public Task<TenantSettingsSnapshot> GetAsync(Guid tenantId, CancellationToken ct) =>
-            Task.FromResult(new TenantSettingsSnapshot(TenantStatus.Active, new Dictionary<string, string> { ["TimeZone"] = zoneId }, [],
+            Task.FromResult(new TenantSettingsSnapshot(TenantStatus.Active,
+                postalAddress
+                    ? new Dictionary<string, string> { ["TimeZone"] = zoneId, [EmailFooter.PostalAddressKey] = PostalAddress }
+                    : new Dictionary<string, string> { ["TimeZone"] = zoneId }, [],
                 new Dictionary<Guid, IReadOnlyDictionary<string, string>>()));
 
         public Task InvalidateAsync(Guid tenantId, CancellationToken ct) => Task.CompletedTask;
@@ -88,7 +95,11 @@ public sealed class ProcessTests(PlatformFixture platform) : IAsyncLifetime
 
     private static string FictionalPhone() => "+1555" + Random.Shared.Next(2_000_000, 9_999_999).ToString(CultureInfo.InvariantCulture);
 
-    private async Task<Ctx> SetupAsync(string zoneId = Eastern, LeadSourceCategory? ruleCategory = null, DateTime? start = null)
+    private static UnsubscribeTokens Tokens(bool key = true) =>
+        new(new UnsubscribeOptions { SigningKey = key ? ApiFactory.UnsubscribeSigningKey : null, PublicBaseUrl = ApiFactory.UnsubscribePublicBaseUrl });
+
+    private async Task<Ctx> SetupAsync(
+        string zoneId = Eastern, LeadSourceCategory? ruleCategory = null, DateTime? start = null, bool postalAddress = true, bool unsubscribeKey = true)
     {
         var (tenantId, a, b) = await CrmTestData.TenantAsync(Sql, "Proc");
         var ours = FictionalPhone();
@@ -113,11 +124,11 @@ public sealed class ProcessTests(PlatformFixture platform) : IAsyncLifetime
 
         var startAt = start ?? FutureStart();
         var time = new FixedTime(startAt);
-        var settings = new FakeSettings(zoneId);
+        var settings = new FakeSettings(zoneId, postalAddress);
         var customers = new CustomerService(time);
         var enrollments = new EnrollmentService(time, NullLogger<EnrollmentService>.Instance);
         var processor = new LeadProcessor(customers, new LeadRouter(), enrollments, settings, time, NullLogger<LeadProcessor>.Instance);
-        var messages = new MessageService(settings, new NullEmail(), new NullSms(), time, NullLogger<MessageService>.Instance);
+        var messages = new MessageService(settings, new NullEmail(), new NullSms(), Tokens(unsubscribeKey), time, NullLogger<MessageService>.Instance);
         var handler = new ProcessStepJobHandler(messages, enrollments, time, NullLogger<ProcessStepJobHandler>.Instance);
         var stopper = new ProcessEnrollmentStopper(enrollments);
         var revocations = new RevocationService(customers, settings, stopper, time, NullLogger<RevocationService>.Instance);
@@ -1018,5 +1029,112 @@ public sealed class ProcessTests(PlatformFixture platform) : IAsyncLifetime
 
         Assert.DoesNotContain(await EnrollmentsAsync(c, lead.LeadId), e => e.Status is EnrollmentStatus.Active or EnrollmentStatus.Paused);
         Assert.All(await TasksAsync(c, lead.LeadId), t => Assert.Equal(TaskStatus.Cancelled, t.Status));
+    }
+
+    // ---------------------------------------------------------------- automated email footer (final review I3)
+
+    [Fact]
+    public async Task Cadence_email_has_unsubscribe_footer_and_headers()
+    {
+        var c = await SetupAsync();
+        var email = await TemplateAsync(c, ContactChannel.Email);
+        await ProcessAsync(c, LeadSourceCategory.Internet, new StepSpec(TaskType.Email, 60, Auto: true, TemplateId: email));
+        var lead = await LeadAsync(c);
+        var enrollment = await EnrollmentAsync(c, lead.LeadId);
+
+        c.Time.Now = c.Start.AddMinutes(60);
+        await RunJobAsync(c, enrollment.Id);
+
+        var sent = Assert.Single(await OutboundAsync(c, lead.LeadId));
+        Assert.Equal((lead.Email, MessagePurpose.Automated), (sent.ToAddress, sent.Purpose));
+        Assert.StartsWith(ApiFactory.UnsubscribePublicBaseUrl + "/u/v1.", sent.ListUnsubscribeUrl, StringComparison.Ordinal);
+        Assert.Contains(sent.ListUnsubscribeUrl!, sent.Body, StringComparison.Ordinal);
+        Assert.Contains(PostalAddress, sent.Body, StringComparison.Ordinal);
+        Assert.Equal(1, CountOf(sent.Body, "Unsubscribe</a>"));
+        var emailId = await ReadAsync(c.TenantId, db => db.Set<CustomerEmail>().Where(e => e.CustomerId == lead.CustomerId && e.Address == lead.Email).Select(e => e.Id).SingleAsync());
+        Assert.True(Tokens().TryVerify(sent.ListUnsubscribeUrl![(ApiFactory.UnsubscribePublicBaseUrl.Length + 3)..], out var tenantId, out var verified));
+        Assert.Equal((c.TenantId, emailId), (tenantId, verified));
+        // The RFC 8058 headers go out with it.
+        var headers = MessageService.EmailHeaders(sent)!;
+        Assert.Equal("<" + sent.ListUnsubscribeUrl + ">", headers[MessageService.ListUnsubscribeHeader]);
+        Assert.Equal(MessageService.ListUnsubscribeOneClick, headers[MessageService.ListUnsubscribePostHeader]);
+    }
+
+    [Theory]
+    [InlineData(false, true, EmailFooter.PostalAddressMissing)]
+    [InlineData(true, false, EmailFooter.UnsubscribeKeyMissing)]
+    public async Task Cadence_email_without_postal_address_or_key_is_skipped_with_note(bool postalAddress, bool key, string reason)
+    {
+        var c = await SetupAsync(postalAddress: postalAddress, unsubscribeKey: key);
+        var email = await TemplateAsync(c, ContactChannel.Email);
+        var sms = await TemplateAsync(c, ContactChannel.Sms);
+        var (_, steps) = await ProcessAsync(c, LeadSourceCategory.Internet,
+            new StepSpec(TaskType.Email, 60, Auto: true, TemplateId: email),
+            new StepSpec(TaskType.Sms, 120, Auto: true, TemplateId: sms));
+        var lead = await LeadAsync(c);
+        var enrollment = await EnrollmentAsync(c, lead.LeadId);
+
+        c.Time.Now = c.Start.AddMinutes(60);
+        await RunJobAsync(c, enrollment.Id);
+
+        Assert.Empty(await OutboundAsync(c, lead.LeadId));
+        var note = Assert.Single(await SkipNotesAsync(c, lead.LeadId));
+        Assert.Contains(reason, note.Body, StringComparison.Ordinal);
+        Assert.DoesNotContain(lead.Email, note.Body, StringComparison.Ordinal);
+        Assert.Equal(steps[1], (await EnrollmentAsync(c, lead.LeadId)).CurrentStepId);
+    }
+
+    [Fact]
+    public async Task Active_process_with_auto_email_step_needs_postal_address()
+    {
+        var c = await SetupAsync();
+        var email = await TemplateAsync(c, ContactChannel.Email);
+        var user = await TestSignIn.CreateAsync(Sql, _api.NewClient, c.TenantId, _api.Time);
+        await CrmTestData.GrantAsync(Sql, c.TenantId, user.UserId, Configure, c.A, c.B);
+        object Body(bool active) => new
+        {
+            name = "Email cadence", isActive = active,
+            steps = new[] { new { sequence = 1, stepType = "Email", offsetMinutes = 60, autoSend = true, messageTemplateId = email } },
+        };
+
+        // No PostalAddress setting anywhere: an active process with an auto-send email step is refused, naming the setting.
+        var refused = await JsonAsync(await user.Client.PostAsJsonAsync("/api/crm/sales-processes", Body(true)), HttpStatusCode.BadRequest);
+        Assert.Equal(ErrorBase + "validation-failed", refused.GetProperty("type").GetString());
+        Assert.Contains(EmailFooter.PostalAddressKey, refused.GetProperty("errors").GetProperty("postalAddress").GetString(), StringComparison.Ordinal);
+
+        // An inactive one may be saved; enabling it later is checked the same way.
+        var created = await JsonAsync(await user.Client.PostAsJsonAsync("/api/crm/sales-processes", Body(false)), HttpStatusCode.Created);
+        var id = created.GetProperty("id").GetGuid();
+        var get = await user.Client.GetAsync($"/api/crm/sales-processes/{id}");
+        var enable = new HttpRequestMessage(HttpMethod.Put, $"/api/crm/sales-processes/{id}") { Content = JsonContent.Create(Body(true)) };
+        enable.Headers.TryAddWithoutValidation("If-Match", get.Headers.ETag!.Tag);
+        var enableRefused = await JsonAsync(await user.Client.SendAsync(enable), HttpStatusCode.BadRequest);
+        Assert.True(enableRefused.GetProperty("errors").TryGetProperty("postalAddress", out _));
+
+        // Rooftop B has its own address; A gets the tenant's: then every rooftop has one.
+        await using (var db = TenantScope.Create(Sql, c.TenantId))
+        {
+            db.Add(new TenantSetting { TenantId = c.TenantId, RooftopId = c.B, Key = EmailFooter.PostalAddressKey, Value = "2 Side St" });
+            await db.SaveChangesAsync();
+        }
+
+        var stillRefused = await JsonAsync(await user.Client.PostAsJsonAsync("/api/crm/sales-processes", Body(true)), HttpStatusCode.BadRequest);
+        Assert.True(stillRefused.GetProperty("errors").TryGetProperty("postalAddress", out _));
+        await using (var db = TenantScope.Create(Sql, c.TenantId))
+        {
+            db.Add(new TenantSetting { TenantId = c.TenantId, Key = EmailFooter.PostalAddressKey, Value = PostalAddress });
+            await db.SaveChangesAsync();
+        }
+
+        await _api.Services.GetRequiredService<ITenantSettingsCache>().InvalidateAsync(c.TenantId, Ct);
+        await JsonAsync(await user.Client.PostAsJsonAsync("/api/crm/sales-processes", Body(true)), HttpStatusCode.Created);
+    }
+
+    private static int CountOf(string text, string part)
+    {
+        var count = 0;
+        for (var at = text.IndexOf(part, StringComparison.Ordinal); at >= 0; at = text.IndexOf(part, at + part.Length, StringComparison.Ordinal))
+            count++;
+        return count;
     }
 }

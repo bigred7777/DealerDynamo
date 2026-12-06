@@ -1,4 +1,3 @@
-using System.Net;
 using DealerPlatform.Caching;
 using DealerPlatform.Crm.Campaigns;
 using DealerPlatform.Crm.Contracts;
@@ -35,8 +34,8 @@ namespace DealerPlatform.Crm.Handlers;
 /// wait for the next run). The channel is the template's: email to the customer's primary address, SMS to their primary phone when it is
 /// labelled Mobile. None → <c>Skipped(no-contact)</c>. Otherwise <see cref="MessageService.QueueAsync"/> with purpose
 /// <c>Marketing</c> (consent, written SMS opt-in, quiet hours across the phone's zones and the rooftop's; the SMS STOP footer) and
-/// <c>CountsAsResponse = false</c>; an email also gets <see cref="Footer"/> (unsubscribe link, the rooftop's <see cref="PostalAddressKey"/>
-/// setting) and the RFC 8058 headers. Queued → <c>Sent</c> with the message id, written in the same transaction as the queued message, so a
+/// <c>CountsAsResponse = false</c>; MessageService gives an email its <see cref="EmailFooter"/> (unsubscribe link, the rooftop's
+/// <see cref="PostalAddressKey"/> setting) and the RFC 8058 headers. Queued → <c>Sent</c> with the message id, written in the same transaction as the queued message, so a
 /// rerun after a crash never sends twice (unique per campaign and customer). Denied → <c>Skipped(reason)</c>. Other refusals →
 /// <c>Failed(reason)</c>. Deferred by quiet hours → not a send: the recipient stays pending with <c>NotBefore</c> (ruling 2), so it is not
 /// picked again before then.</item>
@@ -54,7 +53,7 @@ public sealed partial class CampaignSendJobHandler(
     public static readonly TimeSpan NextBatchDelay = TimeSpan.FromSeconds(1);
 
     /// <summary>The setting (rooftop row, then tenant) holding the postal address printed in marketing email footers (CAN-SPAM).</summary>
-    public const string PostalAddressKey = "PostalAddress";
+    public const string PostalAddressKey = EmailFooter.PostalAddressKey;
 
     /// <summary>The skip reason for a recipient without a usable contact point for the campaign's channel.</summary>
     public const string NoContactReason = "no-contact";
@@ -104,9 +103,9 @@ public sealed partial class CampaignSendJobHandler(
             // them a marketing email would break CAN-SPAM or the job would throw on every run: stop instead.
             postalAddress = (await settings.GetAsync(tenantId, ct)).Setting(PostalAddressKey, campaign.RooftopId);
             if (!tokens.CanIssueLinks)
-                unusable = "unsubscribe-key-missing";
+                unusable = EmailFooter.UnsubscribeKeyMissing;
             else if (string.IsNullOrWhiteSpace(postalAddress))
-                unusable = "postal-address-missing";
+                unusable = EmailFooter.PostalAddressMissing;
         }
 
         if (unusable is not null)
@@ -129,7 +128,7 @@ public sealed partial class CampaignSendJobHandler(
 
         var counts = new Dictionary<string, int>(StringComparer.Ordinal);
         if (batch.Count > 0)
-            await SendBatchAsync(db, tenantId, campaign, channel!.Value, postalAddress, batch, now, counts, ct);
+            await SendBatchAsync(db, campaign, channel!.Value, batch, now, counts, ct);
         await db.SaveChangesAsync(ct);
 
         var pending = db.Set<CampaignAudience>()
@@ -178,8 +177,8 @@ public sealed partial class CampaignSendJobHandler(
     }
 
     private async Task SendBatchAsync(
-        PlatformDbContext db, Guid tenantId, Campaign campaign, ContactChannel channel, string? postalAddress, List<CampaignAudience> batch,
-        DateTime now, Dictionary<string, int> counts, CancellationToken ct)
+        PlatformDbContext db, Campaign campaign, ContactChannel channel, List<CampaignAudience> batch, DateTime now, Dictionary<string, int> counts,
+        CancellationToken ct)
     {
         var started = time.GetTimestamp();
         var ids = batch.Select(a => a.CustomerId).ToList();
@@ -195,13 +194,6 @@ public sealed partial class CampaignSendJobHandler(
             points = (await db.Set<CustomerPhone>().AsNoTracking().Where(p => ids.Contains(p.CustomerId) && p.IsPrimary && p.Label == ContactLabel.Mobile)
                     .Select(p => new { p.CustomerId, p.Id, p.Number }).ToListAsync(ct))
                 .GroupBy(p => p.CustomerId).ToDictionary(g => g.Key, g => (g.First().Id, g.First().Number));
-        }
-
-        string? footerStart = null;
-        if (channel == ContactChannel.Email)
-        {
-            var rooftopName = await db.Set<Rooftop>().AsNoTracking().Where(r => r.Id == campaign.RooftopId).Select(r => r.Name).SingleOrDefaultAsync(ct);
-            footerStart = FooterStart(rooftopName, postalAddress);
         }
 
         var rooftops = new HashSet<Guid> { campaign.RooftopId };
@@ -221,9 +213,9 @@ public sealed partial class CampaignSendJobHandler(
                 continue;
             }
 
-            string? link = channel == ContactChannel.Email ? tokens.LinkFor(tenantId, point.Id) : null;
+            // MessageService adds the email footer and the unsubscribe headers to every Marketing email (final review I3).
             var input = new SendMessageInput(recipient.CustomerId, campaign.RooftopId, channel, point.Point, campaign.MessageTemplateId, null, null,
-                CountsAsResponse: false, EmailFooterHtml: link is null ? null : Footer(footerStart!, link), ListUnsubscribeUrl: link);
+                CountsAsResponse: false);
             var result = await messages.QueueAsync(db, input, MessagePurpose.Marketing, rooftops, ct);
             switch (result)
             {
@@ -267,27 +259,9 @@ public sealed partial class CampaignSendJobHandler(
         QueueOutcome.NoSenderAddress => "no-sender-address",
         QueueOutcome.Invalid => "invalid (" + string.Join(", ", result.Errors?.Keys.Order(StringComparer.Ordinal) ?? Enumerable.Empty<string>()) + ")",
         QueueOutcome.Deferred => MessageService.QuietHoursReason,
+        QueueOutcome.FooterUnavailable => result.Reason ?? "footer-unavailable",
         _ => result.Outcome.ToString().ToLowerInvariant(),
     };
-
-    /// <summary>The part of the footer shared by the batch: who sends it and, when the setting is stored, the rooftop's postal address (CAN-SPAM).</summary>
-    private static string FooterStart(string? rooftopName, string? postalAddress)
-    {
-        var sender = string.IsNullOrWhiteSpace(rooftopName) ? "us" : WebUtility.HtmlEncode(rooftopName.Trim());
-        var address = string.IsNullOrWhiteSpace(postalAddress) ? "" : "<br>" + WebUtility.HtmlEncode(postalAddress.Trim());
-        return $"<hr><p style=\"font-size:12px;color:#666666\">You are receiving this email from {sender}.{address}<br>";
-    }
-
-    /// <summary>
-    /// The longest footer a recipient can get (fix round 1, M5): <paramref name="linkLength"/> is every link's length
-    /// (<see cref="UnsubscribeTokens.LinkLength"/>). The schedule check adds it to the template body against <c>MaxEmailLength</c>.
-    /// </summary>
-    public static int FooterLength(string? rooftopName, string? postalAddress, int linkLength) =>
-        Footer(FooterStart(rooftopName, postalAddress), new string('x', linkLength)).Length;
-
-    /// <summary>The marketing email footer: <see cref="FooterStart"/> and the recipient's unsubscribe link.</summary>
-    internal static string Footer(string footerStart, string unsubscribeLink) =>
-        footerStart + $"<a href=\"{WebUtility.HtmlEncode(unsubscribeLink)}\">Unsubscribe</a> from these emails.</p>";
 
     [LoggerMessage(Level = LogLevel.Debug, Message = "Campaign job for {CampaignId}: nothing to send.")]
     private static partial void LogNothingToDo(ILogger logger, Guid campaignId);

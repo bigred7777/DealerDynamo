@@ -191,7 +191,7 @@ public sealed class MessagingTests(PlatformFixture platform) : IAsyncLifetime
 
     private static MessageService Service(ITenantSettingsCache settings, TimeProvider time, ISmsProvider? sms = null, IEmailProvider? email = null,
         ILoggerFactory? logs = null) =>
-        new(settings, email ?? new RecordingEmail(), sms ?? new RecordingSms(), time,
+        new(settings, email ?? new RecordingEmail(), sms ?? new RecordingSms(), CrmTestData.Tokens(), time,
             (logs ?? NullLoggerFactory.Instance).CreateLogger<MessageService>());
 
     /// <summary>Runs the consumer as ConsumerHost does: one transaction, handler, save, commit.</summary>
@@ -654,7 +654,7 @@ public sealed class MessagingTests(PlatformFixture platform) : IAsyncLifetime
         var capture = new CapturingLoggerProvider();
         using var factory = LoggerFactory.Create(b => b.SetMinimumLevel(LogLevel.Trace).AddProvider(capture));
         var service = new MessageService(new FakeSettings(new() { ["TimeZone"] = zone }), new LoggingEmailProvider(factory.CreateLogger<LoggingEmailProvider>()),
-            new LoggingSmsProvider(factory.CreateLogger<LoggingSmsProvider>()), new FixedTime(DateTime.UtcNow), factory.CreateLogger<MessageService>());
+            new LoggingSmsProvider(factory.CreateLogger<LoggingSmsProvider>()), CrmTestData.Tokens(), new FixedTime(DateTime.UtcNow), factory.CreateLogger<MessageService>());
         await HandleQueuedAsync(s.TenantId, smsId, service);
         await HandleQueuedAsync(s.TenantId, emailId, service);
         Assert.Equal(DeliveryStatus.Sent, (await MessageAsync(s.TenantId, smsId)).DeliveryStatus);
