@@ -11,9 +11,9 @@ namespace DealerPlatform.Crm.Reporting;
 /// <c>ExecuteDelete</c>, raw SQL.
 /// <para>
 /// A read is a batch whose every statement is a <c>SELECT</c>, or a <c>WITH … SELECT</c>, and holds none of the keywords that write or
-/// change the session (<see cref="Forbidden"/>; <c>INTO</c> catches <c>SELECT … INTO</c>). The tenant's
-/// <c>EXEC sp_set_session_context</c> is also allowed. <see cref="Data.Tenancy.TenantSessionInterceptor"/> runs it straight on the
-/// connection, outside EF's command pipeline, so in practice it never arrives here; the exception is only a safeguard. Comments, string
+/// change the session (<see cref="Forbidden"/>; <c>INTO</c> catches <c>SELECT … INTO</c>). No <c>EXEC</c> is allowed, not even the
+/// tenant's <c>sp_set_session_context</c>: <see cref="Data.Tenancy.TenantSessionInterceptor"/> runs it straight on the connection when
+/// it opens, outside EF's command pipeline, so it never arrives here (final review). A <c>--</c> comment ends at CR or LF. Comments, string
 /// literals and quoted or bracketed identifiers are blanked before the keywords are checked. So a column named <c>[Delete]</c>, or a
 /// value such as <c>N'DROP'</c>, is not a write, and a write hidden after a comment is still caught. T-SQL does not need <c>;</c>
 /// between statements, so the keyword check runs over the whole batch, not only the first word. Stateless.
@@ -79,13 +79,6 @@ internal sealed partial class ReadOnlyCommandInterceptor : DbCommandInterceptor
             return false;
         foreach (var statement in statements)
         {
-            if (SessionContext().Match(statement) is { Success: true } exec)
-            {
-                if (!Parameters().IsMatch(exec.Groups["rest"].Value) || ForbiddenInArguments().IsMatch(exec.Groups["rest"].Value))
-                    return false;
-                continue;
-            }
-
             if (!ReadStart().IsMatch(statement) || Forbidden().IsMatch(statement))
                 return false;
         }
@@ -103,7 +96,7 @@ internal sealed partial class ReadOnlyCommandInterceptor : DbCommandInterceptor
             var ch = sql[i];
             if (ch == '-' && i + 1 < sql.Length && sql[i + 1] == '-')
             {
-                while (i < sql.Length && sql[i] != '\n')
+                while (i < sql.Length && sql[i] is not ('\n' or '\r'))
                     i++;
                 text.Append(' ');
             }
@@ -150,20 +143,6 @@ internal sealed partial class ReadOnlyCommandInterceptor : DbCommandInterceptor
 
     [GeneratedRegex(@"^(SELECT|WITH)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex ReadStart();
-
-    [GeneratedRegex(@"^EXEC(?:UTE)?\s+(?:sys\s*\.\s*)?sp_set_session_context\b(?<rest>.*)$",
-        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Singleline)]
-    private static partial Regex SessionContext();
-
-    // After blanking, the session-context call's arguments are only @names, = signs, commas, N prefixes and numbers.
-    [GeneratedRegex(@"^[\s@\w=,.]*$", RegexOptions.CultureInvariant)]
-    private static partial Regex Parameters();
-
-    [GeneratedRegex(
-        @"\b(INSERT|UPDATE|DELETE|MERGE|EXEC|EXECUTE|DROP|ALTER|CREATE|TRUNCATE|GRANT|REVOKE|DENY|INTO|SET|DECLARE|BULK|OPENROWSET|"
-        + @"OPENQUERY|OPENDATASOURCE|WAITFOR|BACKUP|RESTORE|DBCC|KILL|SHUTDOWN|RECONFIGURE|USE|SELECT)\b",
-        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
-    private static partial Regex ForbiddenInArguments();
 
     [GeneratedRegex(
         @"\b(INSERT|UPDATE|DELETE|MERGE|EXEC|EXECUTE|DROP|ALTER|CREATE|TRUNCATE|GRANT|REVOKE|DENY|INTO|SET|DECLARE|BULK|OPENROWSET|"
