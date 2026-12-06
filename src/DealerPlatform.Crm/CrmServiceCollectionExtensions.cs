@@ -1,3 +1,4 @@
+using DealerPlatform.Crm.Campaigns;
 using DealerPlatform.Crm.Contacts;
 using DealerPlatform.Crm.Handlers;
 using DealerPlatform.Crm.Intake;
@@ -57,6 +58,10 @@ public static class CrmServiceCollectionExtensions
         services.TryAddScoped<ShowroomService>();
         // Appointments (Task 15): on the request's context; schedules the reminder job through the scoped IJobScheduler.
         services.TryAddScoped<AppointmentService>();
+        // Campaigns (Task 16): on the request's context; schedules the send job through the scoped IJobScheduler. The public
+        // unsubscribe link (/u/{token}) opts out through the stateless UnsubscribeService on a context opened as the token's tenant.
+        services.TryAddScoped<CampaignService>();
+        services.TryAddSingleton<UnsubscribeService>();
         // Templates and outbound messages (Task 11): queueing runs on the request's context; providers are validated at startup.
         services.AddCrmMessaging(configuration);
         return services;
@@ -69,7 +74,7 @@ public static class CrmServiceCollectionExtensions
     /// <see cref="LeadReconcileJobHandler"/>; outbound messages (Task 11): consumer <see cref="MessageQueuedHandler"/> (<c>crm-messages</c>)
     /// and job <see cref="MessageSendJobHandler"/>, with the providers <paramref name="configuration"/> selects (refused at startup unless
     /// <c>Logging</c>); Task 12: consumer <see cref="SystemSmsHandler"/> (<c>crm-system-sms</c>: opt-out confirmations and HELP replies) and
-    /// job <see cref="RevocationAutoConvertJobHandler"/>; Task 13: job <see cref="ProcessStepJobHandler"/> (<c>crm.process.step</c>); Task 15: job <see cref="AppointmentReminderJobHandler"/> (<c>crm.appointment.reminder</c>). <see cref="RooftopClock"/> is not registered here: message sending is stateless and resolves zones from the
+    /// job <see cref="RevocationAutoConvertJobHandler"/>; Task 13: job <see cref="ProcessStepJobHandler"/> (<c>crm.process.step</c>); Task 15: job <see cref="AppointmentReminderJobHandler"/> (<c>crm.appointment.reminder</c>); Task 16: job <see cref="CampaignSendJobHandler"/> (<c>crm.campaign.send</c>). <see cref="RooftopClock"/> is not registered here: message sending is stateless and resolves zones from the
     /// settings snapshot (<see cref="RooftopClock.Zone"/>).
     /// </summary>
     public static IServiceCollection AddCrmWorkers(this IServiceCollection services, IConfiguration configuration)
@@ -89,6 +94,8 @@ public static class CrmServiceCollectionExtensions
         services.AddScheduledJobHandler<ProcessStepJobHandler>();
         // Task 15: appointment reminders.
         services.AddScheduledJobHandler<AppointmentReminderJobHandler>();
+        // Task 16: campaign batches (issues unsubscribe tokens: Crm:Unsubscribe is validated at the Workers' startup).
+        services.AddScheduledJobHandler<CampaignSendJobHandler>();
         return services;
     }
 
@@ -115,5 +122,8 @@ public static class CrmServiceCollectionExtensions
         services.TryAddSingleton<IEnrollmentStopper, ProcessEnrollmentStopper>();
         // Task 12: possible revocations (API, inbound webhooks and the auto-convert job).
         services.TryAddSingleton<RevocationService>();
+        // Task 16 (ruling R6): unsubscribe tokens, HMAC keyed by Crm:Unsubscribe:SigningKey (env or user secrets; checked at startup by
+        // UnsubscribeOptions.Validate in the Api and Workers hosts). Read from the host's configuration when first resolved.
+        services.TryAddSingleton(sp => new UnsubscribeTokens(UnsubscribeOptions.From(sp.GetRequiredService<IConfiguration>())));
     }
 }

@@ -5,6 +5,7 @@ using DealerPlatform.Data.Tenancy;
 using DealerPlatform.Messaging.Consumers;
 using DealerPlatform.Messaging.Scheduling;
 using DealerPlatform.Testing;
+using DealerPlatform.Testing.Api;
 using DealerPlatform.Workers;
 using DealerPlatform.Workers.Scheduling;
 using Microsoft.Data.SqlClient;
@@ -703,6 +704,8 @@ public sealed class SchedulerTests(PlatformFixture platform)
     {
         IHost Build(string? scheduler, string[] args) => WorkersHost.CreateBuilder(args, new Dictionary<string, string?>
         {
+            ["Crm:Unsubscribe:SigningKey"] = ApiFactory.UnsubscribeSigningKey,
+            ["Crm:Unsubscribe:PublicBaseUrl"] = "https://api.dealer.example",
             ["ConnectionStrings:App"] = Sql.AppConnectionString,
             ["ConnectionStrings:Relay"] = Sql.RelayConnectionString,
             ["ConnectionStrings:Scheduler"] = scheduler,

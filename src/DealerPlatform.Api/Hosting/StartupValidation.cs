@@ -2,6 +2,7 @@ using System.Net;
 using DealerPlatform.Api.Auth;
 using DealerPlatform.Api.Webhooks;
 using DealerPlatform.Caching;
+using DealerPlatform.Crm.Campaigns;
 using DealerPlatform.Security.Encryption;
 
 namespace DealerPlatform.Api.Hosting;
@@ -11,7 +12,8 @@ namespace DealerPlatform.Api.Hosting;
 /// API refuses to start, with a message naming the setting (never its value), when <c>Redis:ConnectionString</c> is not set,
 /// <c>Redis:Environment</c> is missing or <c>dev</c>, or an account link (<c>Account:PasswordResetUrl</c>, <c>Account:InviteUrl</c>)
 /// is not an absolute https URL on a real host (the committed defaults point at https://localhost), or the inbound webhook signing key
-/// (<c>Crm:Webhooks:SigningKey</c>) is not set; in every environment a signing key that is set must be at least 32 bytes. The connection strings are
+/// (<c>Crm:Webhooks:SigningKey</c>) is not set; in every environment a signing key that is set must be at least 32 bytes. The unsubscribe link
+/// settings (<c>Crm:Unsubscribe:*</c>) are checked by <see cref="UnsubscribeOptions.Validate"/>. The connection strings are
 /// checked in every environment by <see cref="ApiConnectionStrings"/>. The key-encryption key settings (<c>Security:Kek:*</c>, see
 /// <see cref="KeyEncryptionSetup"/>) are checked in every environment, last: outside Development and Test a provider must be chosen.
 /// </summary>
@@ -38,6 +40,9 @@ public static class StartupValidation
         if (!string.IsNullOrEmpty(configuration[WebhookOptions.SigningKeyKey]) && !WebhookSignature.IsUsableKey(configuration[WebhookOptions.SigningKeyKey]))
             throw new InvalidOperationException(
                 $"Setting '{WebhookOptions.SigningKeyKey}' must be at least {WebhookSignature.MinKeyBytes} bytes.");
+
+        // Task 16 (R6): the unsubscribe token key (required outside Development/Test; at least 32 bytes wherever set) and the public base URL.
+        UnsubscribeOptions.Validate(configuration, IsDevelopmentOrTest(environment));
 
         // Settings only, no network: Key Vault is first contacted on the first wrap or unwrap.
         KeyEncryptionSetup.Read(configuration, environment);

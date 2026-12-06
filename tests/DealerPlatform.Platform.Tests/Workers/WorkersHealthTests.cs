@@ -1,4 +1,5 @@
 using DealerPlatform.Testing;
+using DealerPlatform.Testing.Api;
 using DealerPlatform.Workers;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
@@ -12,6 +13,8 @@ public sealed class WorkersHealthTests(PlatformFixture platform)
 {
     private IHost Build(string amqpUri) => WorkersHost.CreateBuilder([], new Dictionary<string, string?>
     {
+        ["Crm:Unsubscribe:SigningKey"] = ApiFactory.UnsubscribeSigningKey,
+        ["Crm:Unsubscribe:PublicBaseUrl"] = "https://api.dealer.example",
         ["ConnectionStrings:App"] = platform.Sql.AppConnectionString,
         ["ConnectionStrings:Relay"] = platform.Sql.RelayConnectionString,
         ["ConnectionStrings:Scheduler"] = platform.Sql.SchedulerConnectionString,

@@ -22,6 +22,8 @@ public static class CrmEndpoints
         app.MapSalesProcessEndpoints();
         app.MapShowroomEndpoints();
         app.MapAppointmentEndpoints();
+        app.MapCampaignEndpoints();
+        app.MapUnsubscribeEndpoints();
         return app;
     }
 }

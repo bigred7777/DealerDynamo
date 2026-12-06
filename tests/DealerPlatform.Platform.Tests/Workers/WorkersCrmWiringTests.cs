@@ -8,6 +8,7 @@ using DealerPlatform.Data.Platform;
 using DealerPlatform.Messaging.Consumers;
 using DealerPlatform.Messaging.Scheduling;
 using DealerPlatform.Testing;
+using DealerPlatform.Testing.Api;
 using DealerPlatform.Workers;
 using DealerPlatform.Workers.Handlers;
 using Microsoft.EntityFrameworkCore;
@@ -26,6 +27,8 @@ public sealed class WorkersCrmWiringTests(PlatformFixture platform)
 {
     private IHost Build() => WorkersHost.CreateBuilder([], new Dictionary<string, string?>
     {
+        ["Crm:Unsubscribe:SigningKey"] = ApiFactory.UnsubscribeSigningKey,
+        ["Crm:Unsubscribe:PublicBaseUrl"] = "https://api.dealer.example",
         ["ConnectionStrings:App"] = platform.Sql.AppConnectionString,
         ["ConnectionStrings:Relay"] = platform.Sql.RelayConnectionString,
         ["ConnectionStrings:Scheduler"] = platform.Sql.SchedulerConnectionString,

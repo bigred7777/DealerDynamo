@@ -20,11 +20,15 @@ namespace DealerPlatform.Crm.Messaging;
 /// (Task 15 reminders): the appointment the message is about; <c>{{appointment.start}}</c> then renders that start in the readable
 /// <see cref="TemplateRenderer.ReminderFormat"/> instead of the customer's next appointment. <see cref="CountsAsResponse"/> (Task 15
 /// fix round 1, stored on <see cref="Message.CountsAsResponse"/>): false for automated transactional texts (reminders), which then never
-/// record a lead's first response or cancel its SLA job when sent.
+/// record a lead's first response or cancel its SLA job when sent. <see cref="EmailFooterHtml"/> and <see cref="ListUnsubscribeUrl"/> (Task 16,
+/// marketing email only; ignored for SMS): HTML appended after the rendered body (already encoded by the caller, counted in the length
+/// limit) and the one-click unsubscribe URL stored on <see cref="Message.ListUnsubscribeUrl"/> and sent as the RFC 8058 headers. Both
+/// carry a token: never printed.
 /// </summary>
 public sealed record SendMessageInput(
     Guid CustomerId, Guid RooftopId, ContactChannel Channel, string? ContactPoint, Guid? TemplateId, string? Body, string? Subject,
-    Guid? LeadId = null, DateTime? AppointmentStartUtc = null, bool CountsAsResponse = true)
+    Guid? LeadId = null, DateTime? AppointmentStartUtc = null, bool CountsAsResponse = true, string? EmailFooterHtml = null,
+    string? ListUnsubscribeUrl = null)
 {
     private bool PrintMembers(System.Text.StringBuilder builder)
     {
@@ -162,6 +166,8 @@ public sealed partial class MessageService(
         var body = TemplateRenderer.Render(bodyText!, merge, htmlEncode: isEmail);
         if (!isEmail && purpose is (MessagePurpose.Automated or MessagePurpose.Marketing) && !string.IsNullOrWhiteSpace(body))
             body += SmsStopFooter;
+        if (isEmail && !string.IsNullOrWhiteSpace(body) && !string.IsNullOrEmpty(input.EmailFooterHtml))
+            body += input.EmailFooterHtml;
         var subject = isEmail && subjectText is not null ? SingleLine(TemplateRenderer.Render(subjectText, merge, htmlEncode: false)) : null;
         if (string.IsNullOrWhiteSpace(body))
             return QueueResult.Invalid("body", "The message is empty.");
@@ -191,7 +197,7 @@ public sealed partial class MessageService(
         {
             TenantId = tenantId, ConversationId = conversationId, Direction = Direction.Outbound, FromAddress = sender, ToAddress = point,
             Subject = subject, Body = body, DeliveryStatus = DeliveryStatus.Queued, SentAt = now, Purpose = purpose, LeadId = input.LeadId,
-            CountsAsResponse = input.CountsAsResponse,
+            CountsAsResponse = input.CountsAsResponse, ListUnsubscribeUrl = isEmail ? input.ListUnsubscribeUrl : null,
         };
         db.Add(message);
         db.Outbox.Enqueue(CrmEvents.MessageQueued, new MessageQueuedEvent(message.Id), input.RooftopId);
@@ -290,7 +296,7 @@ public sealed partial class MessageService(
 
         var result = channel == ContactChannel.Sms
             ? await sms.SendAsync(new OutboundSms(message.Id, message.FromAddress, message.ToAddress, message.Body), ct)
-            : await email.SendAsync(new OutboundEmail(message.Id, message.FromAddress, message.ToAddress, message.Subject, message.Body), ct);
+            : await email.SendAsync(new OutboundEmail(message.Id, message.FromAddress, message.ToAddress, message.Subject, message.Body, EmailHeaders(message)), ct);
         var providerId = result.ProviderMessageId;
         message.ProviderMessageId = providerId.Length > 200 ? providerId[..200] : providerId;
         message.DeliveryStatus = DeliveryStatus.Sent;
@@ -298,6 +304,23 @@ public sealed partial class MessageService(
         LogSent(logger, channel, message.Id, answered);
         return SendOutcome.Sent;
     }
+
+    /// <summary>
+    /// RFC 8058 one-click unsubscribe headers for a message that has <see cref="Message.ListUnsubscribeUrl"/> (marketing email, Task 16);
+    /// null otherwise.
+    /// </summary>
+    internal static IReadOnlyDictionary<string, string>? EmailHeaders(Message message) =>
+        string.IsNullOrEmpty(message.ListUnsubscribeUrl)
+            ? null
+            : new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                [ListUnsubscribeHeader] = "<" + message.ListUnsubscribeUrl + ">",
+                [ListUnsubscribePostHeader] = ListUnsubscribeOneClick,
+            };
+
+    public const string ListUnsubscribeHeader = "List-Unsubscribe";
+    public const string ListUnsubscribePostHeader = "List-Unsubscribe-Post";
+    public const string ListUnsubscribeOneClick = "List-Unsubscribe=One-Click";
 
     private void Fail(PlatformDbContext db, Message message, Conversation? conversation, ContactChannel? channel, string reason, DateTime now)
     {

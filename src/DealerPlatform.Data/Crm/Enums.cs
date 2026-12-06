@@ -39,4 +39,7 @@ public enum DeliveryStatus { Queued, Sent, Delivered, Failed, Received }
 public enum MessagePurpose { Transactional, Conversational, Automated, Marketing }
 public enum CampaignType { EquityMining, LeaseEnd, ServiceToSales, Birthday, Other }
 public enum CampaignStatus { Draft, Scheduled, Sending, Sent, Cancelled }
+
+/// <summary>A campaign recipient's outcome (Task 16): queued for sending, skipped (no contact point, no consent; reason recorded) or failed.</summary>
+public enum CampaignSendStatus { Sent, Skipped, Failed }
 public enum SurveyKind { PostSale, PostService }

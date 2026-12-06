@@ -319,6 +319,8 @@ public sealed class KeyVaultKekTests(PlatformFixture platform)
         ["Account:PasswordResetUrl"] = "https://app.dealer.example/reset-password",
         ["Account:InviteUrl"] = "https://app.dealer.example/accept-invite",
         ["Crm:Webhooks:SigningKey"] = "s3cret-webhook-signing-key-0123456789abcdef",
+        ["Crm:Unsubscribe:SigningKey"] = "s3cret-unsubscribe-signing-key-0123456789abcdef",
+        ["Crm:Unsubscribe:PublicBaseUrl"] = "https://app.dealer.example",
     };
 
     private static IConfiguration Config(Dictionary<string, string?> values, params (string Key, string? Value)[] extra)
@@ -454,6 +456,7 @@ public sealed class KeyVaultKekTests(PlatformFixture platform)
             b.UseEnvironment("Production");
             b.UseSetting("Account:PasswordResetUrl", "https://app.dealer.example/reset-password");
             b.UseSetting("Account:InviteUrl", "https://app.dealer.example/accept-invite");
+            b.UseSetting("Crm:Unsubscribe:PublicBaseUrl", "https://api.dealer.example");
         });
 
         var e = Assert.ThrowsAny<Exception>(() => factory.CreateClient());

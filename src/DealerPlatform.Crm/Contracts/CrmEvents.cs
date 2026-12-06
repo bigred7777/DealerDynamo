@@ -83,6 +83,12 @@ public static class CrmEvents
     /// <c>Appointment.ReminderDueAt</c>.
     /// </summary>
     public const string AppointmentReminderJob = "crm.appointment.reminder";
+
+    /// <summary>
+    /// The scheduled job (kind) that sends a campaign (Plan 3 Task 16): refId is the <c>crm.Campaign</c> id, first due at
+    /// <c>Campaign.ScheduledAt</c>; each run sends one batch and reschedules itself until every recipient is done.
+    /// </summary>
+    public const string CampaignSendJob = "crm.campaign.send";
 }
 
 /// <summary><c>crm.appointment.scheduled</c> / <c>crm.appointment.changed</c>: identifiers only (<see cref="UserId"/> is the assigned user, if any).</summary>

@@ -29,6 +29,11 @@ public class Message : TenantEntity, ISoftDeletable
     /// and Transactional purposes only). False for automated transactional texts such as appointment reminders. Default 1 in the database.
     /// </summary>
     public bool CountsAsResponse { get; set; } = true;
+    /// <summary>
+    /// Outbound marketing email only (Task 16): the one-click unsubscribe URL sent as the <c>List-Unsubscribe</c> header (RFC 8058). It
+    /// carries a token: never logged.
+    /// </summary>
+    public string? ListUnsubscribeUrl { get; set; }
     public bool IsDeleted { get; set; }
 }
 
@@ -45,6 +50,7 @@ public class MessageConfiguration : IEntityTypeConfiguration<Message>
         b.Property(x => x.Subject).HasMaxLength(200);
         b.Property(x => x.Body).HasColumnType("nvarchar(max)");
         b.Property(x => x.ProviderMessageId).HasMaxLength(200);
+        b.Property(x => x.ListUnsubscribeUrl).HasMaxLength(500);
         b.Property(x => x.SentAt).HasColumnType("datetime2(3)");
         // Default 1 for existing rows; the sentinel is true so EF sends an explicit false and lets the default supply true.
         b.Property(x => x.CountsAsResponse).HasDefaultValue(true).HasSentinel(true);

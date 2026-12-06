@@ -32,6 +32,8 @@ public sealed class StartupValidationTests(PlatformFixture platform)
         ["Security:Kek:Provider"] = "AzureKeyVault",
         ["Security:Kek:AzureKeyVault:KeyId"] = "https://kek-example.vault.azure.net/keys/dp-kek",
         ["Crm:Webhooks:SigningKey"] = "s3cret-webhook-signing-key-0123456789abcdef",
+        ["Crm:Unsubscribe:SigningKey"] = "s3cret-unsubscribe-signing-key-0123456789abcdef",
+        ["Crm:Unsubscribe:PublicBaseUrl"] = "https://app.dealer.example",
     };
 
     private static readonly Dictionary<string, string?> ValidWorkers = new()
@@ -40,6 +42,8 @@ public sealed class StartupValidationTests(PlatformFixture platform)
         ["Redis:Environment"] = "prod",
         ["RabbitMq:Uri"] = "amqps://worker:s3cret-amqp@mq.internal:5671/dealer",
         ["ConnectionStrings:Scheduler"] = "Server=sql.internal;Database=dp;User ID=dp_scheduler;Password=s3cret-sql",
+        ["Crm:Unsubscribe:SigningKey"] = "s3cret-unsubscribe-signing-key-0123456789abcdef",
+        ["Crm:Unsubscribe:PublicBaseUrl"] = "https://api.dealer.example",
     };
 
     private static IConfiguration Config(Dictionary<string, string?> values, string? key = null, string? value = null)
@@ -80,6 +84,13 @@ public sealed class StartupValidationTests(PlatformFixture platform)
     [InlineData("Crm:Webhooks:SigningKey", null)]
     [InlineData("Crm:Webhooks:SigningKey", "")]
     [InlineData("Crm:Webhooks:SigningKey", "s3cret-too-short")]
+    [InlineData("Crm:Unsubscribe:SigningKey", null)]
+    [InlineData("Crm:Unsubscribe:SigningKey", "s3cret-too-short")]
+    [InlineData("Crm:Unsubscribe:PreviousSigningKey", "s3cret-too-short")]
+    [InlineData("Crm:Unsubscribe:PublicBaseUrl", null)]
+    [InlineData("Crm:Unsubscribe:PublicBaseUrl", "https://localhost")]
+    [InlineData("Crm:Unsubscribe:PublicBaseUrl", "http://app.dealer.example")]
+    [InlineData("Crm:Unsubscribe:PublicBaseUrl", "/relative")]
     public void Api_refuses_development_defaults_outside_development(string key, string? value)
     {
         var e = Assert.Throws<InvalidOperationException>(() => StartupValidation.Validate(Config(ValidApi, key, value), new Env("Production")));
@@ -96,6 +107,9 @@ public sealed class StartupValidationTests(PlatformFixture platform)
     [InlineData("RabbitMq:Uri", "https://mq.internal/")]
     [InlineData("ConnectionStrings:Scheduler", null)]
     [InlineData("ConnectionStrings:Scheduler", " ")]
+    [InlineData("Crm:Unsubscribe:SigningKey", null)]
+    [InlineData("Crm:Unsubscribe:SigningKey", "s3cret-too-short")]
+    [InlineData("Crm:Unsubscribe:PublicBaseUrl", "https://127.0.0.1")]
     public void Workers_refuse_development_defaults_outside_development(string key, string? value)
     {
         var e = Assert.Throws<InvalidOperationException>(() => WorkersStartupValidation.Validate(Config(ValidWorkers, key, value), new Env("Staging")));
@@ -110,6 +124,21 @@ public sealed class StartupValidationTests(PlatformFixture platform)
             StartupValidation.Validate(Config([], "Crm:Webhooks:SigningKey", "s3cret-short"), new Env("Development")));
         Assert.Contains("'Crm:Webhooks:SigningKey'", e.Message, StringComparison.Ordinal);
         AssertNoValues(e.Message, "s3cret-short");
+    }
+
+    [Fact]
+    public void A_short_unsubscribe_key_is_refused_in_development_too()
+    {
+        foreach (var key in new[] { "Crm:Unsubscribe:SigningKey", "Crm:Unsubscribe:PreviousSigningKey" })
+        {
+            var api = Assert.Throws<InvalidOperationException>(() => StartupValidation.Validate(Config([], key, "s3cret-short"), new Env("Development")));
+            var workers = Assert.Throws<InvalidOperationException>(() => WorkersStartupValidation.Validate(Config([], key, "s3cret-short"), new Env("Test")));
+            foreach (var e in new[] { api, workers })
+            {
+                Assert.Contains($"'{key}'", e.Message, StringComparison.Ordinal);
+                AssertNoValues(e.Message, "s3cret-short");
+            }
+        }
     }
 
     private static void AssertNoValues(string message, string? value)

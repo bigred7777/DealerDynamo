@@ -4,6 +4,7 @@ using DealerPlatform.Messaging;
 using DealerPlatform.Platform.Tests.Api;
 using DealerPlatform.Platform.Tests.Realtime;
 using DealerPlatform.Testing;
+using DealerPlatform.Testing.Api;
 using DealerPlatform.Workers;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -40,6 +41,8 @@ public sealed class EndToEndTests(PlatformFixture platform) : IAsyncLifetime
     {
         var builder = WorkersHost.CreateBuilder([], new Dictionary<string, string?>
         {
+            ["Crm:Unsubscribe:SigningKey"] = ApiFactory.UnsubscribeSigningKey,
+            ["Crm:Unsubscribe:PublicBaseUrl"] = "https://api.dealer.example",
             ["ConnectionStrings:App"] = Sql.AppConnectionString,
             ["ConnectionStrings:Relay"] = Sql.RelayConnectionString,
             ["ConnectionStrings:Scheduler"] = Sql.SchedulerConnectionString,

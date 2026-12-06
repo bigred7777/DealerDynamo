@@ -1,3 +1,4 @@
+using System.Linq.Expressions;
 using DealerPlatform.Data;
 using DealerPlatform.Data.Crm;
 using DealerPlatform.Data.Inventory;
@@ -65,5 +66,57 @@ public sealed class CrmReadQueries(PlatformDbContext db)
             .OrderByDescending(ro => ro.OpenedAt).ThenBy(ro => ro.Id)
             .Select(ro => new CustomerRepairOrderView(ro.Id, ro.RooftopId, ro.RONumber, ro.VehicleId, ro.Status, ro.OpenedAt, ro.ClosedAt))
             .ToListAsync(ct);
+    }
+
+    // ---- Segment building blocks (Task 16): predicates over crm.Customer that EF translates to SQL subqueries (no client evaluation).
+    // The captured queryables are inlined by EF as subqueries of the same context; RLS keeps them to the context's tenant. Deals and
+    // repair orders count at every rooftop: a segment is tenant-wide.
+
+    /// <summary>A deal counts as a purchase once Contracted or Booked (not Quote, Pending or Unwound); its date is DeliveredAt, else ContractedAt.</summary>
+    private IQueryable<Deal> Purchases() =>
+        db.Set<Deal>().AsNoTracking().Where(d => (d.Status == DealStatus.Contracted || d.Status == DealStatus.Booked) && (d.DeliveredAt ?? d.ContractedAt) != null);
+
+    /// <summary>A closed repair order counts as a service visit, dated ClosedAt.</summary>
+    private IQueryable<RepairOrder> ServiceVisits() =>
+        db.Set<RepairOrder>().AsNoTracking().Where(ro => ro.Status == RoStatus.Closed && ro.ClosedAt != null);
+
+    /// <summary>The customer's last purchase (as buyer, co-buyer or guarantor) is before <paramref name="at"/>: one exists and none is at or after it.</summary>
+    public Expression<Func<Customer, bool>> LastPurchaseBefore(DateTime at)
+    {
+        var buyers = db.Set<DealBuyer>().AsNoTracking();
+        var purchases = Purchases();
+        return c => buyers.Any(b => b.CustomerId == c.Id && purchases.Any(d => d.Id == b.DealId))
+            && !buyers.Any(b => b.CustomerId == c.Id && purchases.Any(d => d.Id == b.DealId && (d.DeliveredAt ?? d.ContractedAt) >= at));
+    }
+
+    /// <summary>The customer's last purchase is after <paramref name="at"/>: some purchase is.</summary>
+    public Expression<Func<Customer, bool>> LastPurchaseAfter(DateTime at)
+    {
+        var buyers = db.Set<DealBuyer>().AsNoTracking();
+        var purchases = Purchases();
+        return c => buyers.Any(b => b.CustomerId == c.Id && purchases.Any(d => d.Id == b.DealId && (d.DeliveredAt ?? d.ContractedAt) > at));
+    }
+
+    /// <summary>The customer's last service visit is before <paramref name="at"/>: one exists and none closed at or after it.</summary>
+    public Expression<Func<Customer, bool>> LastServiceBefore(DateTime at)
+    {
+        var visits = ServiceVisits();
+        return c => visits.Any(ro => ro.CustomerId == c.Id) && !visits.Any(ro => ro.CustomerId == c.Id && ro.ClosedAt >= at);
+    }
+
+    /// <summary>The customer's last service visit is after <paramref name="at"/>.</summary>
+    public Expression<Func<Customer, bool>> LastServiceAfter(DateTime at)
+    {
+        var visits = ServiceVisits();
+        return c => visits.Any(ro => ro.CustomerId == c.Id && ro.ClosedAt > at);
+    }
+
+    /// <summary>The customer currently owns (Owner, no end date) a vehicle matching <paramref name="vehicle"/>.</summary>
+    public Expression<Func<Customer, bool>> OwnsVehicle(Expression<Func<Vehicle, bool>> vehicle)
+    {
+        ArgumentNullException.ThrowIfNull(vehicle);
+        var links = db.Set<CustomerVehicle>().AsNoTracking();
+        var vehicles = db.Set<Vehicle>().AsNoTracking().Where(vehicle);
+        return c => links.Any(l => l.CustomerId == c.Id && l.Relationship == VehicleRelationship.Owner && l.ToDate == null && vehicles.Any(v => v.Id == l.VehicleId));
     }
 }

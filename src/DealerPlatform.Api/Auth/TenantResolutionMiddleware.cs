@@ -12,9 +12,9 @@ public sealed class SkipTenantResolutionMetadata
 }
 
 /// <summary>
-/// Endpoint metadata for public machine-to-machine ingress (<c>/intake/*</c>, <c>/webhooks/*</c>): anonymous, no tenant resolution,
+/// Endpoint metadata for public ingress (<c>/intake/*</c>, <c>/webhooks/*</c>, and the unsubscribe link <c>/u/*</c>, Task 16): anonymous, no tenant resolution,
 /// no antiforgery, and any ambient sign-in cookie is ignored (the request runs as an anonymous principal). Such an endpoint finds
-/// its tenant only through a routing procedure (<c>integration.usp_ResolveInbound</c>), never from the caller.
+/// its tenant only through a routing procedure (<c>integration.usp_ResolveInbound</c>) or a signed token (<c>/u/{token}</c>), never from the caller.
 /// </summary>
 public sealed class PublicIngressMetadata
 {
@@ -22,7 +22,8 @@ public sealed class PublicIngressMetadata
 
     /// <summary>The path prefixes public ingress endpoints live under (and the only ones <see cref="TenantResolutionExtensions.PublicIngress"/> accepts).</summary>
     public static bool IsPublicIngressPath(PathString path) =>
-        path.StartsWithSegments("/intake", StringComparison.OrdinalIgnoreCase) || path.StartsWithSegments("/webhooks", StringComparison.OrdinalIgnoreCase);
+        path.StartsWithSegments("/intake", StringComparison.OrdinalIgnoreCase) || path.StartsWithSegments("/webhooks", StringComparison.OrdinalIgnoreCase)
+        || path.StartsWithSegments("/u", StringComparison.OrdinalIgnoreCase);
 }
 
 public static class TenantResolutionExtensions

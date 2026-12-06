@@ -935,6 +935,9 @@ namespace DealerPlatform.Data.Migrations
                         .HasMaxLength(100)
                         .HasColumnType("nvarchar(100)");
 
+                    b.Property<Guid>("RooftopId")
+                        .HasColumnType("uniqueidentifier");
+
                     b.Property<byte[]>("RowVersion")
                         .IsConcurrencyToken()
                         .IsRequired()
@@ -980,6 +983,8 @@ namespace DealerPlatform.Data.Migrations
 
                     b.HasIndex("TenantId", "MessageTemplateId");
 
+                    b.HasIndex("TenantId", "RooftopId");
+
                     b.HasIndex("TenantId", "SegmentId");
 
                     b.ToTable("Campaign", "crm", t =>
@@ -1010,6 +1015,9 @@ namespace DealerPlatform.Data.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("bit")
                         .HasDefaultValue(false);
+
+                    b.Property<DateTime?>("NotBefore")
+                        .HasColumnType("datetime2(3)");
 
                     b.Property<byte[]>("RowVersion")
                         .IsConcurrencyToken()
@@ -1078,6 +1086,9 @@ namespace DealerPlatform.Data.Migrations
                         .HasColumnType("bit")
                         .HasDefaultValue(false);
 
+                    b.Property<Guid?>("MessageId")
+                        .HasColumnType("uniqueidentifier");
+
                     b.Property<string>("ProviderMessageId")
                         .HasMaxLength(200)
                         .HasColumnType("nvarchar(200)");
@@ -1118,7 +1129,13 @@ namespace DealerPlatform.Data.Migrations
 
                     b.HasIndex("TenantId", "CustomerId");
 
+                    b.HasIndex("TenantId", "MessageId");
+
                     b.HasIndex("TenantId", "CampaignId", "Status");
+
+                    b.HasIndex(new[] { "TenantId", "CampaignId", "CustomerId" }, "UX_CampaignSend_Campaign_Customer")
+                        .IsUnique()
+                        .HasFilter("[IsDeleted] = 0");
 
                     b.ToTable("CampaignSend", "crm");
                 });
@@ -2514,6 +2531,10 @@ namespace DealerPlatform.Data.Migrations
 
                     b.Property<Guid?>("LeadId")
                         .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("ListUnsubscribeUrl")
+                        .HasMaxLength(500)
+                        .HasColumnType("nvarchar(500)");
 
                     b.Property<string>("ProviderMessageId")
                         .HasMaxLength(200)
@@ -14019,6 +14040,13 @@ namespace DealerPlatform.Data.Migrations
                         .HasPrincipalKey("TenantId", "Id")
                         .OnDelete(DeleteBehavior.Restrict);
 
+                    b.HasOne("DealerPlatform.Data.Platform.Rooftop", null)
+                        .WithMany()
+                        .HasForeignKey("TenantId", "RooftopId")
+                        .HasPrincipalKey("TenantId", "Id")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
                     b.HasOne("DealerPlatform.Data.Crm.Segment", null)
                         .WithMany()
                         .HasForeignKey("TenantId", "SegmentId")
@@ -14058,6 +14086,12 @@ namespace DealerPlatform.Data.Migrations
                         .HasPrincipalKey("TenantId", "Id")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
+
+                    b.HasOne("DealerPlatform.Data.Crm.Message", null)
+                        .WithMany()
+                        .HasForeignKey("TenantId", "MessageId")
+                        .HasPrincipalKey("TenantId", "Id")
+                        .OnDelete(DeleteBehavior.Restrict);
                 });
 
             modelBuilder.Entity("DealerPlatform.Data.Crm.ContactConsent", b =>

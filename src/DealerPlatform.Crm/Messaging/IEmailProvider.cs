@@ -9,7 +9,9 @@ public sealed record ProviderSendResult(string ProviderMessageId);
 /// prints the id only.
 /// </summary>
 /// <param name="HtmlBody">The rendered body (merge values HTML-encoded).</param>
-public sealed record OutboundEmail(Guid MessageId, string From, string To, string? Subject, string HtmlBody)
+/// <param name="Headers">Extra headers (Task 16: <c>List-Unsubscribe</c> and <c>List-Unsubscribe-Post</c> on marketing email); null for none.
+/// Values may carry tokens: a provider may log header names only.</param>
+public sealed record OutboundEmail(Guid MessageId, string From, string To, string? Subject, string HtmlBody, IReadOnlyDictionary<string, string>? Headers = null)
 {
     private bool PrintMembers(System.Text.StringBuilder builder)
     {
