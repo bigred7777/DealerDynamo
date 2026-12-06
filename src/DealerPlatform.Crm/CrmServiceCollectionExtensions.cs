@@ -1,6 +1,7 @@
 using DealerPlatform.Crm.Contacts;
 using DealerPlatform.Crm.Handlers;
 using DealerPlatform.Crm.Intake;
+using DealerPlatform.Crm.Messaging;
 using DealerPlatform.Crm.Pipeline;
 using DealerPlatform.Crm.Reporting;
 using DealerPlatform.Crm.Time;
@@ -45,6 +46,8 @@ public static class CrmServiceCollectionExtensions
         // Activities, timeline and tasks (Task 10).
         services.TryAddScoped<ActivityService>();
         services.TryAddScoped<TaskService>();
+        // Templates and outbound messages (Task 11): queueing runs on the request's context; providers are validated at startup.
+        services.AddCrmMessaging(configuration);
         return services;
     }
 
@@ -52,16 +55,29 @@ public static class CrmServiceCollectionExtensions
     /// Workers side. Needs the per-message scoped <c>PlatformDbContext</c> (AddConsumerHost), <see cref="TimeProvider"/>, logging and
     /// a singleton <c>ITenantSettingsCache</c> (the Workers host registers it since Task 7, for <see cref="LeadProcessor"/>'s SLA
     /// setting). Handlers: consumer <see cref="LeadReceivedHandler"/> (<c>crm-leads</c>) and jobs <see cref="LeadSlaJobHandler"/> and
-    /// <see cref="LeadReconcileJobHandler"/>.
-    /// <see cref="RooftopClock"/> is not registered here yet (no handler needs local time so far).
+    /// <see cref="LeadReconcileJobHandler"/>; outbound messages (Task 11): consumer <see cref="MessageQueuedHandler"/> (<c>crm-messages</c>)
+    /// and job <see cref="MessageSendJobHandler"/>, with the providers <paramref name="configuration"/> selects (refused at startup unless
+    /// <c>Logging</c>). <see cref="RooftopClock"/> is not registered here: message sending is stateless and resolves zones from the
+    /// settings snapshot (<see cref="RooftopClock.Zone"/>).
     /// </summary>
-    public static IServiceCollection AddCrmWorkers(this IServiceCollection services)
+    public static IServiceCollection AddCrmWorkers(this IServiceCollection services, IConfiguration configuration)
     {
+        ArgumentNullException.ThrowIfNull(configuration);
         services.AddCrmCore();
+        services.AddCrmMessaging(configuration);
         services.AddIntegrationEventHandler<LeadReceivedHandler>();
+        services.AddIntegrationEventHandler<MessageQueuedHandler>();
         services.AddScheduledJobHandler<LeadSlaJobHandler>();
         services.AddScheduledJobHandler<LeadReconcileJobHandler>();
+        services.AddScheduledJobHandler<MessageSendJobHandler>();
         return services;
+    }
+
+    /// <summary>Providers (validated: only <c>Logging</c>) and the stateless <see cref="MessageService"/> (needs <c>ITenantSettingsCache</c> and logging from the host).</summary>
+    private static void AddCrmMessaging(this IServiceCollection services, IConfiguration configuration)
+    {
+        services.AddMessagingProviders(configuration);
+        services.TryAddSingleton<MessageService>();
     }
 
     private static void AddCrmCore(this IServiceCollection services)

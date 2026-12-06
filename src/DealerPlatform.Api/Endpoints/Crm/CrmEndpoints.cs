@@ -15,6 +15,8 @@ public static class CrmEndpoints
         app.MapOpportunityEndpoints();
         app.MapActivityEndpoints();
         app.MapTaskEndpoints();
+        app.MapTemplateEndpoints();
+        app.MapMessageEndpoints();
         return app;
     }
 }

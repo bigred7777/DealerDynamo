@@ -20,7 +20,19 @@ public static class CrmEvents
 
     /// <summary>The scheduled job (kind) that re-enqueues a lead still Received after intake: refId is the raw payload id.</summary>
     public const string ReconcileJob = "crm.lead.reconcile";
+
+    /// <summary>
+    /// <c>crm.message.queued</c> (Plan 3 Task 11): an outbound <c>crm.Message</c> is <c>Queued</c>; consumer <c>crm-messages</c> sends it.
+    /// Payload <see cref="MessageQueuedEvent"/> (the id only). Not bound by the realtime layer.
+    /// </summary>
+    public const string MessageQueued = "crm.message.queued";
+
+    /// <summary>The scheduled job (kind) that sends a message deferred by quiet hours: refId is the message id (Task 11).</summary>
+    public const string MessageSendJob = "crm.message.send";
 }
+
+/// <summary><c>crm.message.queued</c>: identifiers only; the consumer reads the message row (body, recipient) itself.</summary>
+public sealed record MessageQueuedEvent(Guid MessageId);
 
 /// <summary><c>crm.lead.created</c>: a lead row exists (also for a linked duplicate). Plan 4 links <c>FormSubmission.LeadId</c> from it.</summary>
 public sealed record LeadCreatedEvent(Guid LeadId, Guid CustomerId, Guid RooftopId, Guid? FormSubmissionId);

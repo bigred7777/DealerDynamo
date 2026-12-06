@@ -57,6 +57,12 @@ public sealed class WorkersCrmWiringTests(PlatformFixture platform)
             realtime.Bindings.Where(b => b.StartsWith("crm:crm.lead.", StringComparison.Ordinal)));
         Assert.DoesNotContain(realtime.Bindings, b => b.Contains("crm.lead.*", StringComparison.Ordinal) || b.EndsWith("received", StringComparison.Ordinal));
         Assert.NotNull(host.Services.GetRequiredService<LeadProcessor>());
+        // Task 11: outbound messages have their own consumer; the realtime layer binds no crm.message.* key (bodies, recipients).
+        var messages = Assert.Single(consumers.OfType<MessageQueuedHandler>());
+        Assert.Equal("crm-messages", messages.Name);
+        Assert.Equal(["crm:crm.message.queued"], messages.Bindings);
+        Assert.DoesNotContain(realtime.Bindings, b => b.Contains("crm.message", StringComparison.Ordinal) || b == "crm:#" || b == "crm:crm.#"
+            || b == "crm:*.*.*" || b == "crm:crm.*.*");
 
         await using (var scope = host.Services.CreateAsyncScope())
         {
@@ -64,6 +70,7 @@ public sealed class WorkersCrmWiringTests(PlatformFixture platform)
             var jobs = scope.ServiceProvider.GetServices<IScheduledJobHandler>().ToList();
             Assert.Single(jobs.OfType<LeadSlaJobHandler>());
             Assert.Single(jobs.OfType<LeadReconcileJobHandler>());
+            Assert.Equal("crm.message.send", Assert.Single(jobs.OfType<MessageSendJobHandler>()).Kind);
             Assert.Equal(jobs.Count, jobs.Select(j => j.Kind).Distinct(StringComparer.Ordinal).Count());
             Assert.IsType<SqlJobScheduler>(scope.ServiceProvider.GetRequiredService<IJobScheduler>());
         }

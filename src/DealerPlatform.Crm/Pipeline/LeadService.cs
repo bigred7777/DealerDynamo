@@ -71,10 +71,17 @@ public sealed class LeadService(PlatformDbContext db, IJobScheduler jobs, LeadIn
     /// there is one (so an outbound activity or message and its first response commit together) and does not start its own; a lead
     /// that does not exist is simply not updated (false). <paramref name="at"/> is stored as UTC.
     /// </summary>
-    public async Task<bool> RecordFirstResponseAsync(Guid leadId, DateTime at, CancellationToken ct = default)
+    public Task<bool> RecordFirstResponseAsync(Guid leadId, DateTime at, CancellationToken ct = default) =>
+        RecordFirstResponseAsync(db, jobs, leadId, at, time.GetUtcNow().UtcDateTime, ct);
+
+    /// <summary>
+    /// <see cref="RecordFirstResponseAsync(Guid, DateTime, CancellationToken)"/> on a passed-in context and scheduler, for stateless callers
+    /// that run in a consumer's or job's transaction (Task 11 message sending). <paramref name="now"/> stamps <c>UpdatedAt</c>.
+    /// </summary>
+    internal static async Task<bool> RecordFirstResponseAsync(
+        PlatformDbContext db, IJobScheduler jobs, Guid leadId, DateTime at, DateTime now, CancellationToken ct)
     {
         var whenUtc = at.Kind == DateTimeKind.Local ? at.ToUniversalTime() : DateTime.SpecifyKind(at, DateTimeKind.Utc);
-        var now = time.GetUtcNow().UtcDateTime;
         var actor = db.Tenant.UserId;
         var updated = await db.Set<Lead>().Where(l => l.Id == leadId && l.FirstResponseAt == null)
             .ExecuteUpdateAsync(u => u

@@ -92,7 +92,7 @@ public static class WorkersHost
         services.AddWorkerTenantSettings(connections.App);
 
         // The CRM module's handlers and services (ruling R7: each Plan 3 task extends AddCrmWorkers).
-        services.AddCrmWorkers();
+        services.AddCrmWorkers(configuration);
 
         services.AddPlatformSignalR();
         services.AddBrokerHealthCheck();

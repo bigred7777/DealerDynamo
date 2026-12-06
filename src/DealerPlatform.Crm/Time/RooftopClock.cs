@@ -28,7 +28,16 @@ public sealed class RooftopClock(ITenantSettingsCache settings, ITenantContext t
     public async Task<TimeZoneInfo> ZoneForAsync(Guid rooftopId, CancellationToken ct)
     {
         var tenantId = tenant.TenantId ?? throw new InvalidOperationException("RooftopClock needs a tenant context.");
-        var snapshot = await settings.GetAsync(tenantId, ct);
+        return Zone(await settings.GetAsync(tenantId, ct), tenantId, rooftopId);
+    }
+
+    /// <summary>
+    /// The rooftop's zone from an already loaded settings snapshot (same rules as <see cref="ZoneForAsync"/>): for stateless services
+    /// that run on a passed-in context rather than in a scope with an <see cref="ITenantContext"/> (Task 11 message sending).
+    /// </summary>
+    public static TimeZoneInfo Zone(TenantSettingsSnapshot snapshot, Guid tenantId, Guid rooftopId)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
         var id = snapshot.Setting(SettingKey, rooftopId);
         if (string.IsNullOrWhiteSpace(id))
             throw new InvalidOperationException($"Rooftop {rooftopId} of tenant {tenantId} has no {SettingKey} setting (rooftop or tenant).");

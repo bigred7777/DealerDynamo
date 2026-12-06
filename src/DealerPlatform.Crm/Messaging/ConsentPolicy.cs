@@ -1,0 +1,285 @@
+using System.Globalization;
+using DealerPlatform.Caching;
+using DealerPlatform.Data.Crm;
+using PhoneNumbers;
+
+namespace DealerPlatform.Crm.Messaging;
+
+/// <summary>The outcome of <see cref="ConsentPolicy.Check"/>: <see cref="Allowed"/>, <see cref="Denied"/> or <see cref="Deferred"/>.</summary>
+public abstract record ConsentDecision
+{
+    private ConsentDecision() { }
+
+    public static readonly ConsentDecision Allow = new Allowed();
+
+    /// <summary>The message may go now.</summary>
+    public sealed record Allowed : ConsentDecision;
+
+    /// <summary>The message may not go. <paramref name="Reason"/> is a fixed slug (<see cref="ConsentPolicy"/> constants), never personal data.</summary>
+    public sealed record Denied(string Reason) : ConsentDecision;
+
+    /// <summary>Consent is fine but it is quiet hours: the earliest instant (UTC) the message may go.</summary>
+    public sealed record Deferred(DateTime NotBeforeUtc) : ConsentDecision;
+}
+
+/// <summary>
+/// The local-time window in which SMS and automated sends are allowed (ruling R33): <c>[Start, End)</c> on the same local day.
+/// Read per rooftop from the <c>TenantSetting</c>s <see cref="StartKey"/> / <see cref="EndKey"/> (<c>HH:mm</c>, rooftop row first, then
+/// the tenant row; R13), each defaulting to <see cref="Default"/>'s value. A value that does not parse, or a start not before the end,
+/// falls back to the whole <see cref="Default"/> window, never to a wider one.
+/// </summary>
+public sealed record QuietHoursWindow(TimeOnly Start, TimeOnly End)
+{
+    public const string StartKey = "QuietHoursStart";
+    public const string EndKey = "QuietHoursEnd";
+
+    /// <summary>08:00-21:00 (TCPA).</summary>
+    public static readonly QuietHoursWindow Default = new(new TimeOnly(8, 0), new TimeOnly(21, 0));
+
+    /// <summary>Whether a local wall-clock time is inside the window.</summary>
+    public bool Contains(TimeOnly local) => local >= Start && local < End;
+
+    /// <summary>The window for <paramref name="rooftopId"/>; see the type remarks.</summary>
+    public static QuietHoursWindow Resolve(TenantSettingsSnapshot settings, Guid rooftopId)
+    {
+        ArgumentNullException.ThrowIfNull(settings);
+        var start = Parse(settings.Setting(StartKey, rooftopId), Default.Start);
+        var end = Parse(settings.Setting(EndKey, rooftopId), Default.End);
+        return start is { } s && end is { } e && s < e ? new QuietHoursWindow(s, e) : Default;
+    }
+
+    private static TimeOnly? Parse(string? value, TimeOnly fallback)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            return fallback;
+        return TimeOnly.TryParseExact(value.Trim(), ["HH:mm", "H:mm"], CultureInfo.InvariantCulture, DateTimeStyles.None, out var t) ? t : null;
+    }
+}
+
+/// <summary>
+/// Quiet hours over several candidate zones (ruling R33). A send is allowed only when "now" is inside the window in EVERY candidate zone.
+/// <para>
+/// <b>Earliest allowed instant.</b> In one zone the allowed instants form a union of intervals each closed on the left, opening when the
+/// local clock reaches <c>Start</c> (or, on a clock change inside the window, at the change). The intersection over zones is therefore a
+/// union of left-closed intervals, and each of its intervals begins at the left end of one zone's interval. So the earliest allowed
+/// instant at or after now is either now itself or one zone's window-opening instant: <see cref="EarliestAllowed"/> enumerates those
+/// openings (per zone, per local day, DST-correct: a start time skipped by a spring-forward gap opens at the first valid minute after
+/// the gap, an ambiguous one yields both occurrences; plus every clock change, where the local time can jump into the window) over <see cref="SearchDays"/> days, sorts them and returns the first that is allowed
+/// everywhere. Openings are finite and ordered, so the minimum is well defined. When none is found (zones too far apart for the window
+/// to overlap: possible only for a window shorter than the zones' spread around the clock, e.g. 09:00-17:00 in New York and
+/// Shanghai; the default 13-hour window always overlaps for US zones) there is no instant to defer to and the caller denies.
+/// </para>
+/// </summary>
+public static class QuietHours
+{
+    /// <summary>How far ahead openings are searched. Daily windows repeat, so an intersection that is empty for a week is empty for good.</summary>
+    public const int SearchDays = 8;
+
+    private static readonly PhoneNumberUtil Phones = PhoneNumberUtil.GetInstance();
+    private static readonly PhoneNumberToTimeZonesMapper Mapper = PhoneNumberToTimeZonesMapper.GetInstance();
+
+    /// <summary>
+    /// The zones quiet hours are checked in: those libphonenumber maps <paramref name="e164Phone"/> to (IANA ids; unknown ids are
+    /// ignored; the mapper's "unknown" marker contributes none), then the rooftop's. Distinct by id. Email (null phone): the rooftop's.
+    /// </summary>
+    public static IReadOnlyList<TimeZoneInfo> CandidateZones(string? e164Phone, TimeZoneInfo rooftopZone)
+    {
+        ArgumentNullException.ThrowIfNull(rooftopZone);
+        var zones = new List<TimeZoneInfo>();
+        if (!string.IsNullOrWhiteSpace(e164Phone))
+        {
+            IList<string> ids;
+            try
+            {
+                ids = Mapper.GetTimeZonesForNumber(Phones.Parse(e164Phone, "US"));
+            }
+            catch (NumberParseException)
+            {
+                ids = [];
+            }
+
+            var unknown = Mapper.GetUnknownTimeZone();
+            foreach (var id in ids)
+            {
+                if (string.Equals(id, unknown, StringComparison.Ordinal) || !TimeZoneInfo.TryFindSystemTimeZoneById(id, out var zone))
+                    continue;
+                if (!zones.Any(z => z.Id == zone.Id))
+                    zones.Add(zone);
+            }
+        }
+
+        if (!zones.Any(z => z.Id == rooftopZone.Id))
+            zones.Add(rooftopZone);
+        return zones;
+    }
+
+    /// <summary>Whether <paramref name="utc"/> is inside <paramref name="window"/> in every one of <paramref name="zones"/>.</summary>
+    public static bool IsAllowed(DateTime utc, QuietHoursWindow window, IReadOnlyList<TimeZoneInfo> zones)
+    {
+        ArgumentNullException.ThrowIfNull(window);
+        ArgumentNullException.ThrowIfNull(zones);
+        var at = DateTime.SpecifyKind(utc, DateTimeKind.Utc);
+        foreach (var zone in zones)
+        {
+            var local = TimeZoneInfo.ConvertTimeFromUtc(at, zone);
+            if (!window.Contains(TimeOnly.FromDateTime(local)))
+                return false;
+        }
+
+        return true;
+    }
+
+    /// <summary>
+    /// The earliest instant at or after <paramref name="nowUtc"/> allowed in every zone (UTC), or null when there is none within
+    /// <see cref="SearchDays"/> days. See the type remarks for why this is well defined.
+    /// </summary>
+    public static DateTime? EarliestAllowed(DateTime nowUtc, QuietHoursWindow window, IReadOnlyList<TimeZoneInfo> zones)
+    {
+        ArgumentNullException.ThrowIfNull(zones);
+        if (zones.Count == 0)
+            throw new ArgumentException("At least one zone is required.", nameof(zones));
+        var now = DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc);
+        if (IsAllowed(now, window, zones))
+            return now;
+
+        var openings = new List<DateTime>();
+        foreach (var zone in zones)
+        {
+            var today = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(now, zone));
+            for (var d = -1; d <= SearchDays; d++)
+                openings.AddRange(Openings(zone, today.AddDays(d), window.Start));
+            // A clock change can move the local time INTO the window without passing Start (falling back from after End to before it).
+            openings.AddRange(Transitions(zone, now, now.AddDays(SearchDays + 1)));
+        }
+
+        foreach (var t in openings.Where(t => t > now).Distinct().Order())
+        {
+            if (IsAllowed(t, window, zones))
+                return t;
+        }
+
+        return null;
+    }
+
+    /// <summary>The instants (to the minute) in [from, to) where <paramref name="zone"/>'s UTC offset changes; found hourly, then bisected.</summary>
+    private static IEnumerable<DateTime> Transitions(TimeZoneInfo zone, DateTime from, DateTime to)
+    {
+        if (!zone.SupportsDaylightSavingTime && zone.GetAdjustmentRules().Length == 0)
+            yield break;
+        var start = new DateTime(from.Ticks - from.Ticks % TimeSpan.TicksPerMinute, DateTimeKind.Utc);
+        for (var t = start; t < to; t = t.AddHours(1))
+        {
+            var next = t.AddHours(1);
+            if (zone.GetUtcOffset(t) == zone.GetUtcOffset(next))
+                continue;
+            // Invariant: offset(lo) differs from offset(hi); narrow to adjacent minutes. hi is the first minute of the new offset.
+            var (lo, hi) = (t, next);
+            while (hi - lo > TimeSpan.FromMinutes(1))
+            {
+                var mid = lo.AddMinutes((int)((hi - lo).TotalMinutes / 2));
+                if (zone.GetUtcOffset(mid) == zone.GetUtcOffset(lo))
+                    lo = mid;
+                else
+                    hi = mid;
+            }
+
+            yield return hi;
+        }
+    }
+
+    /// <summary>
+    /// The UTC instants at which <paramref name="zone"/>'s local clock reaches <paramref name="start"/> on <paramref name="date"/>: one
+    /// normally, the first valid minute after a gap that skips it, both occurrences when it is ambiguous.
+    /// </summary>
+    private static IEnumerable<DateTime> Openings(TimeZoneInfo zone, DateOnly date, TimeOnly start)
+    {
+        var local = date.ToDateTime(start, DateTimeKind.Unspecified);
+        if (zone.IsInvalidTime(local))
+        {
+            var probe = local;
+            while (zone.IsInvalidTime(probe))
+                probe = probe.AddMinutes(1);
+            local = probe;
+        }
+
+        if (zone.IsAmbiguousTime(local))
+        {
+            foreach (var offset in zone.GetAmbiguousTimeOffsets(local))
+                yield return DateTime.SpecifyKind(local - offset, DateTimeKind.Utc);
+            yield break;
+        }
+
+        yield return TimeZoneInfo.ConvertTimeToUtc(local, zone);
+    }
+}
+
+/// <summary>
+/// Consent and quiet hours for one outbound message (spec 3, TCPA / CAN-SPAM; rulings R32 and R33). Pure: the caller loads the consent
+/// history and resolves the zones and window.
+/// <list type="bullet">
+/// <item><b>Latest row wins.</b> Of the rows for exactly (<paramref name="channel"/>, <paramref name="normalizedPoint"/>) the newest by
+/// <c>CapturedAt</c> (ties: later <c>CreatedAt</c>, as <c>ConsentQueries.LatestPerContactPoint</c>) decides. An opt-out wins for every purpose.</item>
+/// <item><b>SMS.</b> The latest row must be <c>OptIn</c>, else <see cref="SmsNoOptIn"/>. For <c>Automated</c> and <c>Marketing</c> that
+/// opt-in must also be <c>ConsentBasis.Written</c> with a non-empty <c>EvidenceRef</c>, else <see cref="SmsRequiresWrittenConsent"/>.
+/// <c>Transactional</c> and <c>Conversational</c> accept any basis.</item>
+/// <item><b>Email.</b> Refused (<see cref="EmailOptedOut"/>) only when the latest row is <c>OptOut</c>; the basis does not matter.</item>
+/// <item><b>Quiet hours</b> (after consent: a denial is reported before a deferral) apply to SMS for every purpose and to email for
+/// <c>Automated</c> and <c>Marketing</c>: outside the window in any candidate zone → <see cref="ConsentDecision.Deferred"/> at
+/// <see cref="QuietHours.EarliestAllowed"/>, or <see cref="NoCommonWindow"/> when the zones never share a moment of the window.</item>
+/// </list>
+/// <para>
+/// <b>Signature change from the brief (R33).</b> The brief's single <c>TimeZoneInfo zone</c> became <paramref name="window"/> plus
+/// <paramref name="zones"/> (from <see cref="QuietHours.CandidateZones"/>), so quiet hours are checked in the recipient's zones as well as
+/// the rooftop's, with a per-rooftop window. The history rows carry <c>Basis</c> and <c>EvidenceRef</c> (R32).
+/// </para>
+/// </summary>
+public static class ConsentPolicy
+{
+    public const string SmsNoOptIn = "sms-no-optin";
+    public const string SmsRequiresWrittenConsent = "sms-requires-written-consent";
+    public const string EmailOptedOut = "email-opted-out";
+    public const string NoCommonWindow = "quiet-hours-no-common-window";
+    public const string UnsupportedChannel = "unsupported-channel";
+
+    public static ConsentDecision Check(
+        ContactChannel channel, string normalizedPoint, MessagePurpose purpose, DateTime nowUtc, QuietHoursWindow window,
+        IReadOnlyList<TimeZoneInfo> zones, IReadOnlyList<ContactConsent> history)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(normalizedPoint);
+        ArgumentNullException.ThrowIfNull(window);
+        ArgumentNullException.ThrowIfNull(zones);
+        ArgumentNullException.ThrowIfNull(history);
+
+        var latest = history
+            .Where(c => c.Channel == channel && string.Equals(c.ContactPoint, normalizedPoint, StringComparison.Ordinal))
+            .OrderByDescending(c => c.CapturedAt).ThenByDescending(c => c.CreatedAt)
+            .FirstOrDefault();
+        var automated = purpose is MessagePurpose.Automated or MessagePurpose.Marketing;
+
+        bool quietHoursApply;
+        switch (channel)
+        {
+            case ContactChannel.Sms:
+                if (latest is not { Status: ConsentStatus.OptIn })
+                    return new ConsentDecision.Denied(SmsNoOptIn);
+                if (automated && (latest.Basis != ConsentBasis.Written || string.IsNullOrWhiteSpace(latest.EvidenceRef)))
+                    return new ConsentDecision.Denied(SmsRequiresWrittenConsent);
+                quietHoursApply = true;
+                break;
+            case ContactChannel.Email:
+                if (latest is { Status: ConsentStatus.OptOut })
+                    return new ConsentDecision.Denied(EmailOptedOut);
+                quietHoursApply = automated;
+                break;
+            default:
+                return new ConsentDecision.Denied(UnsupportedChannel);
+        }
+
+        if (!quietHoursApply)
+            return ConsentDecision.Allow;
+        var earliest = QuietHours.EarliestAllowed(nowUtc, window, zones);
+        if (earliest is not { } at)
+            return new ConsentDecision.Denied(NoCommonWindow);
+        return at <= DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc) ? ConsentDecision.Allow : new ConsentDecision.Deferred(at);
+    }
+}

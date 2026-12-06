@@ -17,6 +17,8 @@ public class Message : TenantEntity, ISoftDeletable
     public string? ProviderMessageId { get; set; }
     public DeliveryStatus DeliveryStatus { get; set; }
     public DateTime SentAt { get; set; }
+    /// <summary>Outbound only (Task 11): the purpose the consent policy checks at queue and again at send time. Null for inbound.</summary>
+    public MessagePurpose? Purpose { get; set; }
     public bool IsDeleted { get; set; }
 }
 
@@ -27,6 +29,7 @@ public class MessageConfiguration : IEntityTypeConfiguration<Message>
         b.ToTable("Message", "crm");
         b.Property(x => x.Direction).AsStringEnum();
         b.Property(x => x.DeliveryStatus).AsStringEnum();
+        b.Property(x => x.Purpose).AsStringEnum();
         b.Property(x => x.FromAddress).HasMaxLength(320);
         b.Property(x => x.ToAddress).HasMaxLength(320);
         b.Property(x => x.Subject).HasMaxLength(200);

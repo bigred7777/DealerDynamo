@@ -30,6 +30,13 @@ public enum TaskType { Call, Email, Sms, Visit, Other }
 public enum TaskPriority { Low, Normal, High }
 public enum EnrollmentStatus { Active, Paused, Stopped, Completed }
 public enum DeliveryStatus { Queued, Sent, Delivered, Failed, Received }
+
+/// <summary>
+/// Why an outbound message is sent (Plan 3 Task 11, ruling R32); decides the consent and quiet-hours rules (<c>ConsentPolicy</c>).
+/// <c>Transactional</c> and <c>Conversational</c> accept any SMS opt-in; <c>Automated</c> (cadence auto-steps, Task 13) and
+/// <c>Marketing</c> need a written SMS opt-in with evidence, and quiet hours apply to their email too.
+/// </summary>
+public enum MessagePurpose { Transactional, Conversational, Automated, Marketing }
 public enum CampaignType { EquityMining, LeaseEnd, ServiceToSales, Birthday, Other }
 public enum CampaignStatus { Draft, Scheduled, Sending, Sent, Cancelled }
 public enum SurveyKind { PostSale, PostService }
