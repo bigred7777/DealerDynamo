@@ -69,8 +69,12 @@ public class ConsumerTests(PlatformFixture platform)
         TimeProvider? time = null, TimeSpan? maxTransientAge = null) =>
         StartManyAsync([handler], prefetch, retries, connectionString, time, maxTransientAge);
 
+    /// <summary>
+    /// Starts a consumer host and returns once every handler in <paramref name="running"/> (default: all) has a live consumer, so a
+    /// test that then breaks the topology exercises the restart path, not a race with the host's own startup.
+    /// </summary>
     private async Task<Running> StartManyAsync(IReadOnlyList<TestHandler> handlers, ushort prefetch = 16, int retries = 3, Func<string>? connectionString = null,
-        TimeProvider? time = null, TimeSpan? maxTransientAge = null)
+        TimeProvider? time = null, TimeSpan? maxTransientAge = null, IReadOnlyList<TestHandler>? running = null)
     {
         var connection = new RabbitMqConnection(new RabbitMqOptions { Uri = platform.Rabbit.AmqpUri, ClientName = "consumer-test-" + Unique() });
         await using (var ch = await (await connection.GetAsync(Ct)).CreateChannelAsync(cancellationToken: Ct))
@@ -92,20 +96,9 @@ public class ConsumerTests(PlatformFixture platform)
         if (maxTransientAge is { } age) options.MaxTransientAge = age;
         var host = new ConsumerHost(connection, provider.GetRequiredService<IServiceScopeFactory>(), handlers, options, logger, time ?? TimeProvider.System);
         await host.StartAsync(Ct);
-        foreach (var handler in handlers) await WaitForQueueAsync(connection, "dp." + handler.Name);
+        // A queue existing is not enough: the host declares every queue before it subscribes to any of them.
+        foreach (var handler in running ?? handlers) await WaitForConsumerAsync(connection, "dp." + handler.Name);
         return new Running(host, connection, provider, new EventPublisher(connection), logger);
-    }
-
-    private static async Task WaitForQueueAsync(RabbitMqConnection connection, string queue)
-    {
-        var sw = Stopwatch.StartNew();
-        while (true)
-        {
-            // A failed passive declare closes its channel, so every attempt uses a fresh one.
-            await using var ch = await (await connection.GetAsync(Ct)).CreateChannelAsync(cancellationToken: Ct);
-            try { await ch.QueueDeclarePassiveAsync(queue, Ct); return; }
-            catch (RabbitMQ.Client.Exceptions.OperationInterruptedException) when (sw.Elapsed < Wait) { await Task.Delay(50); }
-        }
     }
 
     /// <summary>Waits until <paramref name="queue"/> exists and has a consumer (the consumer host declares and binds it first).</summary>
@@ -598,6 +591,25 @@ public class ConsumerTests(PlatformFixture platform)
         Assert.True(await PollAsync(async () => await InboxCountAsync(t, e.MessageId, b.Name) == 1));
         Assert.True(sw.Elapsed < TimeSpan.FromSeconds(10), $"B resumed after {sw.Elapsed}");
         await connection0.DisposeAsync();
+    }
+
+    [Fact]
+    public async Task One_handler_that_cannot_start_does_not_keep_another_from_starting()
+    {
+        var entity = "e" + Unique();
+        var (t, _) = await TestData.SeedTenantAsync(platform.Sql, "StartIsolation " + Unique());
+        // A can never start: its binding names an exchange that does not exist.
+        var a = new TestHandler("a" + Unique(), entity, (_, _, _) => Task.CompletedTask, [$"missing-{Unique()}:#"]);
+        var b = new TestHandler("b" + Unique(), entity, (_, _, _) => Task.CompletedTask);
+        // A is first, so a host that starts all-or-nothing in order never reaches B.
+        await using var r = await StartManyAsync([a, b], running: [b]);
+
+        var e = Event(t, entity);
+        await r.Publisher.PublishAsync(e, Ct);
+        Assert.True(await PollAsync(async () => await InboxCountAsync(t, e.MessageId, b.Name) == 1));
+        Assert.True(await PollAsync(() => Task.FromResult(r.Logger.Entries.Any(m => m.Contains("could not start") && m.Contains(a.Name)))));
+        Assert.DoesNotContain(r.Logger.Entries, m => m.Contains("could not start its consumers"));
+        Assert.Empty(r.Logger.Exceptions);
     }
 
     [Theory]

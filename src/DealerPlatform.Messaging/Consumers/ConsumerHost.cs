@@ -102,24 +102,60 @@ public sealed class ConsumerHost(
         catch (OperationCanceledException) { }
     }
 
+    /// <summary>
+    /// Shared topology is all-or-nothing (the host retries it as a whole). Each handler then starts on its own: one whose queue or
+    /// bindings cannot be declared, or whose subscription fails, is handed to its own backoff loop, so it never keeps the other
+    /// handlers from starting (finding N1, startup path).
+    /// </summary>
     private async Task StartConsumersAsync(List<IIntegrationEventHandler> handlerList, CancellationToken ct)
     {
         var conn = await connection.GetAsync(ct);
         await using (var setup = await conn.CreateChannelAsync(cancellationToken: ct))
-        {
             await Topology.DeclareAsync(setup, ct);
-            foreach (var handler in handlerList)
-                await Topology.DeclareConsumerQueueAsync(setup, QueueName(handler), handler.Bindings, options.RetryDelays, ct);
-        }
 
         foreach (var handler in handlerList)
-            await StartConsumerAsync(conn, handler, ct);
+        {
+            try
+            {
+                await DeclareAndStartConsumerAsync(conn, handler, ct);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning("Consumer {Consumer} could not start ({Error}); retrying it on its own.", handler.Name, Describe(ex));
+                RestartState state;
+                TimeSpan delay;
+                lock (_channelsLock)
+                {
+                    if (!_restarts.TryGetValue(handler.Name, out state!)) _restarts[handler.Name] = state = new RestartState();
+                    state.LastRestartUtc = DateTime.UtcNow;
+                    delay = state.Delay;
+                }
+                _ = Task.Run(async () =>
+                {
+                    try { await KeepStartingAsync(handler, state, delay, recent: true, ct); }
+                    catch (OperationCanceledException) { }
+                    catch (Exception loopEx) { logger.LogError("Consumer {Consumer} restart failed ({Error}).", handler.Name, Describe(loopEx)); }
+                }, CancellationToken.None);
+            }
+        }
+    }
+
+    private async Task DeclareAndStartConsumerAsync(IConnection conn, IIntegrationEventHandler handler, CancellationToken ct)
+    {
+        await using (var setup = await conn.CreateChannelAsync(cancellationToken: ct))
+            await Topology.DeclareConsumerQueueAsync(setup, QueueName(handler), handler.Bindings, options.RetryDelays, ct);
+        await StartConsumerAsync(conn, handler, ct);
     }
 
     private async Task StartConsumerAsync(IConnection conn, IIntegrationEventHandler handler, CancellationToken ct)
     {
         var queue = QueueName(handler);
         var channel = await conn.CreateChannelAsync(cancellationToken: ct);
+        var registered = false;
         try
         {
             await channel.BasicQosAsync(0, options.Prefetch, false, ct);
@@ -139,12 +175,21 @@ public sealed class ConsumerHost(
                 return Task.CompletedTask;
             };
             lock (_channelsLock) _channels[handler.Name] = channel;
+            registered = true;
             await channel.BasicConsumeAsync(queue, autoAck: false, consumer, ct);
         }
-        catch
+        catch (Exception ex)
         {
-            lock (_channelsLock) if (_channels.TryGetValue(handler.Name, out var c) && c == channel) _channels.Remove(handler.Name);
+            bool owned;
+            lock (_channelsLock)
+            {
+                owned = _channels.TryGetValue(handler.Name, out var c) && c == channel;
+                if (owned) _channels.Remove(handler.Name);
+            }
             await channel.DisposeAsync();
+            // A registered channel that is no longer ours was claimed by the shutdown handler's restart (the broker closed it
+            // mid-subscribe): that restart now owns this handler, so the caller must not start a second loop for it.
+            if (registered && !owned && ex is not OperationCanceledException) return;
             throw;
         }
     }
@@ -182,6 +227,12 @@ public sealed class ConsumerHost(
         logger.LogWarning("Restarting consumer {Consumer}: {Reason}.", handler.Name, why);
         try { await failed.DisposeAsync(); } catch (Exception) { /* already closed */ }
 
+        await KeepStartingAsync(handler, state, delay, recent, ct);
+    }
+
+    /// <summary>Declares the handler's queue and subscribes, with backoff, until it succeeds or the host stops.</summary>
+    private async Task KeepStartingAsync(IIntegrationEventHandler handler, RestartState state, TimeSpan delay, bool recent, CancellationToken ct)
+    {
         var first = true;
         while (!ct.IsCancellationRequested)
         {
@@ -191,12 +242,8 @@ public sealed class ConsumerHost(
                 first = false;
                 var conn = await connection.GetAsync(ct);
                 await using (var setup = await conn.CreateChannelAsync(cancellationToken: ct))
-                {
                     await Topology.DeclareAsync(setup, ct);
-                    await Topology.DeclareConsumerQueueAsync(setup, QueueName(handler), handler.Bindings, options.RetryDelays, ct);
-                }
-
-                await StartConsumerAsync(conn, handler, ct);
+                await DeclareAndStartConsumerAsync(conn, handler, ct);
                 lock (_channelsLock) state.Delay = recent ? TimeSpan.FromSeconds(Math.Min(delay.TotalSeconds * 2, 10)) : TimeSpan.FromMilliseconds(250);
                 return;
             }

@@ -6,7 +6,14 @@ namespace DealerPlatform.Testing;
 public sealed class RabbitMqFixture : IAsyncLifetime
 {
     private const ushort ManagementPort = 15672;
-    private readonly RabbitMqContainer _container = new RabbitMqBuilder("rabbitmq:4-management-alpine")
+
+    /// <summary>
+    /// Exact broker version (verified: <c>rabbitmq-diagnostics server_version</c> = 4.4.1, image sha256:74a59d9520d8). A floating
+    /// tag lets the broker change under the suite between runs; bump this deliberately.
+    /// </summary>
+    public const string Image = "rabbitmq:4.4.1-management-alpine";
+
+    private readonly RabbitMqContainer _container = new RabbitMqBuilder(Image)
         .WithPortBinding(ManagementPort, true)
         .WithCreateParameterModifier(ContainerResources.Apply)
         .Build();
