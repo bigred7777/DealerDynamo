@@ -13,6 +13,7 @@ public static class CrmEvents
     public const string LeadAssigned = "crm.lead.assigned";
     public const string LeadUnassigned = "crm.lead.unassigned";
     public const string LeadSlaBreached = "crm.lead.sla_breached";
+    public const string OpportunityStatusChanged = "crm.opportunity.status_changed";
 
     /// <summary>The scheduled job (kind) that checks a new lead's first response: refId is the lead id.</summary>
     public const string FirstResponseDueJob = "crm.lead.first_response_due";
@@ -32,3 +33,9 @@ public sealed record LeadUnassignedEvent(Guid LeadId, Guid RooftopId);
 
 /// <summary><c>crm.lead.sla_breached</c>: the first-response deadline passed with no response recorded.</summary>
 public sealed record LeadSlaBreachedEvent(Guid LeadId, Guid RooftopId, Guid? AssignedUserId);
+
+/// <summary>
+/// <c>crm.opportunity.status_changed</c> (Plan 3 Task 9): an opportunity moved stage (including a reopen). Ids plus the two stage
+/// names (<c>OpportunityStage</c> as text); the realtime layer forwards only the GUID-valued fields.
+/// </summary>
+public sealed record OpportunityStatusChangedEvent(Guid OpportunityId, Guid CustomerId, Guid RooftopId, string From, string To, Guid? SalespersonId);

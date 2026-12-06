@@ -11,6 +11,8 @@ public static class CrmEndpoints
         app.MapCustomerEndpoints();
         app.MapRoutingRuleEndpoints();
         app.MapIntakeEndpoints();
+        app.MapLeadEndpoints();
+        app.MapOpportunityEndpoints();
         return app;
     }
 }

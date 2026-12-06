@@ -1,6 +1,7 @@
 using DealerPlatform.Crm.Contacts;
 using DealerPlatform.Crm.Handlers;
 using DealerPlatform.Crm.Intake;
+using DealerPlatform.Crm.Pipeline;
 using DealerPlatform.Crm.Reporting;
 using DealerPlatform.Crm.Time;
 using DealerPlatform.Messaging.Consumers;
@@ -37,6 +38,10 @@ public static class CrmServiceCollectionExtensions
         // Parsing seams for public intake (Task 8): any exception they throw is stored as a parse-error rejection.
         services.TryAddSingleton<IAdfLeadParser, AdfLeadParser>();
         services.TryAddSingleton<IMimeLeadExtractor, DefaultMimeLeadExtractor>();
+        // Staff API services (Task 9); each works on the request's PlatformDbContext.
+        services.TryAddScoped<LeadService>();
+        services.TryAddScoped<OpportunityService>();
+        services.TryAddScoped<RawLeadReprocessor>();
         return services;
     }
 

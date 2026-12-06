@@ -87,6 +87,32 @@ public sealed class LeadRouter
     }
 
     /// <summary>
+    /// True when <paramref name="userId"/> is an <c>Active</c> user of the context's tenant holding <see cref="RequiredPermission"/> at
+    /// <paramref name="rooftopId"/> (a <c>UserRooftopRole</c> there whose role grants it). The same predicate routing uses for team
+    /// members, read straight from the tables (never the 60 s permission cache), so manual assignment cannot name someone routing would
+    /// skip. RLS limits every table to the session's tenant.
+    /// </summary>
+    public static async Task<bool> IsEligibleAsync(PlatformDbContext db, Guid userId, Guid rooftopId, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        var active = nameof(UserStatus.Active);
+        var found = await db.Database.SqlQuery<int>($"""
+            SELECT TOP (1) 1 AS Value
+            FROM platform.[User] AS u
+            WHERE u.Id = {userId}
+              AND u.Status = {active}
+              AND EXISTS (
+                  SELECT 1
+                  FROM platform.UserRooftopRole AS urr
+                  JOIN platform.RolePermission AS rp ON rp.TenantId = urr.TenantId AND rp.RoleId = urr.RoleId
+                  JOIN platform.Permission AS p ON p.Id = rp.PermissionId
+                  WHERE urr.TenantId = u.TenantId AND urr.UserId = u.Id AND urr.RooftopId = {rooftopId}
+                    AND p.Code = {RequiredPermission})
+            """).ToListAsync(ct);
+        return found.Count > 0;
+    }
+
+    /// <summary>
     /// The first eligible member of <paramref name="teamId"/> after <paramref name="after"/> in SQL Server uniqueidentifier order,
     /// wrapping to the first eligible member; null when no member is eligible. RLS limits every table to the session's tenant; the
     /// joins also match TenantId so they use the (TenantId, …) keys. No cursor is sent as <see cref="Guid.Empty"/>, the smallest
