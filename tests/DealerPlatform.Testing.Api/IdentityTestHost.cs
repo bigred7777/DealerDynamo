@@ -8,7 +8,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Hosting;
 
-namespace DealerPlatform.Platform.Tests.Identity;
+namespace DealerPlatform.Testing.Api;
 
 /// <summary>
 /// Builds the account store the way the API host does (<see cref="IdentitySetup.AddAccountStore"/> on the dp_identity login),

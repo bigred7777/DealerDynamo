@@ -9,7 +9,20 @@ public sealed class SqlServerFixture : IAsyncLifetime
 {
     public const string DatabaseName = "DealerPlatform";
 
-    private readonly MsSqlContainer _container = new MsSqlBuilder("mcr.microsoft.com/mssql/server:2022-latest")
+    /// <summary>
+    /// Pinned to an exact build (16.0.x, 2022 CU27 GDR2) so a floating tag cannot change the engine under the suite; bump it
+    /// deliberately.
+    /// </summary>
+    public const string Image = "mcr.microsoft.com/mssql/server:2022-CU27-GDR2-ubuntu-22.04";
+
+    /// <summary>
+    /// Memory cap per container (MSSQL_MEMORY_LIMIT_MB). Each test assembly starts its own SQL Server; on the 2-core, 7 GB CI box
+    /// three run at once, and an uncapped engine takes most of the host's memory.
+    /// </summary>
+    public const int MemoryLimitMb = 1536;
+
+    private readonly MsSqlContainer _container = new MsSqlBuilder(Image)
+        .WithEnvironment("MSSQL_MEMORY_LIMIT_MB", MemoryLimitMb.ToString(System.Globalization.CultureInfo.InvariantCulture))
         .WithCreateParameterModifier(ContainerResources.Apply)
         .Build();
 

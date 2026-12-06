@@ -1,5 +1,6 @@
 using DealerPlatform.Data;
 using DealerPlatform.Data.Crm;
+using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 
 namespace DealerPlatform.Crm.Contacts;
@@ -24,9 +25,12 @@ public sealed record ContactPointAdded(Guid? Id, bool Duplicate);
 public sealed record ConsentRecorded(Guid? Id, IReadOnlyDictionary<string, string> Errors);
 
 /// <summary>
-/// Customer writes (crm only). Every method adds to <paramref name="db"/>'s change tracker and does NOT save: the caller owns the
-/// unit of work, so lead processing (Plan 3 Task 7) can match, create, route and enqueue in one transaction. Contact points are
-/// stored normalised (<see cref="ContactPoints"/>); at most one primary email and one primary phone per customer.
+/// Customer writes (crm only). The caller owns the unit of work (lead processing, Plan 3 Task 7, matches, creates, routes and
+/// enqueues in one transaction): methods add to <c>db</c>'s change tracker and leave saving to the caller, except where a method
+/// says it writes immediately (always inside the caller's transaction when there is one). Contact points are stored normalised
+/// (<see cref="ContactPoints"/>). The database enforces one live copy of a point per customer and one live primary email and phone
+/// per customer (filtered unique indexes): a violation surfaces as <see cref="DbUpdateException"/>/<see cref="SqlException"/>
+/// 2601 or 2627 (<see cref="IsUniqueViolation"/>), which the API answers 409.
 /// </summary>
 public sealed class CustomerService(TimeProvider time)
 {
@@ -100,8 +104,9 @@ public sealed class CustomerService(TimeProvider time)
 
     /// <summary>
     /// Lead-style intake: matches the person (<see cref="CustomerMatcher"/>, on the primary or else first valid email and phone).
-    /// A unique match is reused, and gets the contact points it lacks (primary only if it has none of that kind). Otherwise a new
-    /// customer is created; when the match was ambiguous it is flagged <see cref="Customer.PossibleDuplicate"/> so nothing attaches
+    /// A unique match is reused, and gets the contact points it lacks (primary only if it has none of that kind), WRITTEN
+    /// IMMEDIATELY and idempotently: a point another transaction added concurrently (unique violation) is treated as already
+    /// present, so concurrent leads for one customer never fail on it. Otherwise a new customer is created (added, not saved); when the match was ambiguous it is flagged <see cref="Customer.PossibleDuplicate"/> so nothing attaches
     /// to the wrong person. Lenient on purpose: contact points that do not normalise are skipped (the raw lead is kept elsewhere).
     /// </summary>
     public async Task<CustomerFromMatch> CreateFromMatchAsync(PlatformDbContext db, NewCustomer input, CancellationToken ct)
@@ -122,23 +127,11 @@ public sealed class CustomerService(TimeProvider time)
 
         if (match.CustomerId is { } existing)
         {
-            var haveEmails = await db.Set<CustomerEmail>().Where(e => e.CustomerId == existing).Select(e => new { e.Address, e.IsPrimary }).ToListAsync(ct);
-            var havePhones = await db.Set<CustomerPhone>().Where(p => p.CustomerId == existing).Select(p => new { p.Number, p.IsPrimary }).ToListAsync(ct);
-            var tenantId = TenantOf(db);
-            var emailPrimary = haveEmails.Any(e => e.IsPrimary);
-            foreach (var email in emails.Where(e => haveEmails.All(h => h.Address != e.Address)))
-            {
-                db.Add(new CustomerEmail { TenantId = tenantId, CustomerId = existing, Address = email.Address, Label = email.Label, IsPrimary = !emailPrimary });
-                emailPrimary = true;
-            }
-
-            var phonePrimary = havePhones.Any(p => p.IsPrimary);
-            foreach (var phone in phones.Where(p => havePhones.All(h => h.Number != p.Number)))
-            {
-                db.Add(new CustomerPhone { TenantId = tenantId, CustomerId = existing, Number = phone.Number, Label = phone.Label, IsPrimary = !phonePrimary });
-                phonePrimary = true;
-            }
-
+            // Written now, one idempotent statement per point: concurrent leads for the same customer may bring the same new point.
+            foreach (var email in emails)
+                await AddPointIfMissingAsync(db, "CustomerEmail", "Address", existing, email.Address, email.Label, ct);
+            foreach (var phone in phones)
+                await AddPointIfMissingAsync(db, "CustomerPhone", "Number", existing, phone.Number, phone.Label, ct);
             return new CustomerFromMatch(existing, false, false);
         }
 
@@ -146,31 +139,57 @@ public sealed class CustomerService(TimeProvider time)
         return new CustomerFromMatch(created.Id, true, match.Ambiguous);
     }
 
-    /// <summary>Adds an email to the customer (not checked to exist: callers load it first). A new primary demotes the old one.</summary>
+    /// <summary>
+    /// Adds an email to the customer (not checked to exist: callers load it first). A new primary demotes the old one, and that
+    /// demotion is WRITTEN IMMEDIATELY (ExecuteUpdate) because EF does not order the UPDATE before the INSERT within one save and
+    /// the one-primary index would refuse the pair: run it inside a transaction so a failed save undoes the demotion. A point the
+    /// customer already has answers <see cref="ContactPointAdded.Duplicate"/>; one added concurrently fails the caller's save with
+    /// a unique violation.
+    /// </summary>
     public async Task<ContactPointAdded> AddEmailAsync(PlatformDbContext db, Guid customerId, NewEmail input, CancellationToken ct)
     {
         var address = ContactPoints.NormalizeEmail(input.Address) ?? throw new ArgumentException("Not a valid email address.", nameof(input));
-        var existing = await db.Set<CustomerEmail>().Where(e => e.CustomerId == customerId).ToListAsync(ct);
+        var existing = await db.Set<CustomerEmail>().AsNoTracking().Where(e => e.CustomerId == customerId)
+            .Select(e => new { e.Address, e.IsPrimary }).ToListAsync(ct);
         if (existing.Any(e => e.Address == address))
             return new ContactPointAdded(null, true);
         var primary = input.IsPrimary || existing.All(e => !e.IsPrimary);
-        if (primary)
-            existing.ForEach(e => e.IsPrimary = false);
+        if (primary && existing.Any(e => e.IsPrimary))
+        {
+            var now = time.GetUtcNow().UtcDateTime;
+            var user = db.Tenant.UserId;
+            await db.Set<CustomerEmail>().Where(e => e.CustomerId == customerId && e.IsPrimary)
+                .ExecuteUpdateAsync(u => u.SetProperty(e => e.IsPrimary, false).SetProperty(e => e.UpdatedAt, now).SetProperty(e => e.UpdatedBy, user), ct);
+        }
+
         var row = new CustomerEmail { TenantId = TenantOf(db), CustomerId = customerId, Address = address, Label = input.Label, IsPrimary = primary };
         db.Add(row);
         return new ContactPointAdded(row.Id, false);
     }
 
-    /// <summary>Adds a phone to the customer (not checked to exist: callers load it first). A new primary demotes the old one.</summary>
+    /// <summary>
+    /// Adds a phone to the customer (not checked to exist: callers load it first). A new primary demotes the old one, and that
+    /// demotion is WRITTEN IMMEDIATELY (ExecuteUpdate) because EF does not order the UPDATE before the INSERT within one save and
+    /// the one-primary index would refuse the pair: run it inside a transaction so a failed save undoes the demotion. A point the
+    /// customer already has answers <see cref="ContactPointAdded.Duplicate"/>; one added concurrently fails the caller's save with
+    /// a unique violation.
+    /// </summary>
     public async Task<ContactPointAdded> AddPhoneAsync(PlatformDbContext db, Guid customerId, NewPhone input, CancellationToken ct)
     {
         var number = ContactPoints.NormalizePhone(input.Number) ?? throw new ArgumentException("Not a valid phone number.", nameof(input));
-        var existing = await db.Set<CustomerPhone>().Where(p => p.CustomerId == customerId).ToListAsync(ct);
-        if (existing.Any(p => p.Number == number))
+        var existing = await db.Set<CustomerPhone>().AsNoTracking().Where(e => e.CustomerId == customerId)
+            .Select(e => new { e.Number, e.IsPrimary }).ToListAsync(ct);
+        if (existing.Any(e => e.Number == number))
             return new ContactPointAdded(null, true);
-        var primary = input.IsPrimary || existing.All(p => !p.IsPrimary);
-        if (primary)
-            existing.ForEach(p => p.IsPrimary = false);
+        var primary = input.IsPrimary || existing.All(e => !e.IsPrimary);
+        if (primary && existing.Any(e => e.IsPrimary))
+        {
+            var now = time.GetUtcNow().UtcDateTime;
+            var user = db.Tenant.UserId;
+            await db.Set<CustomerPhone>().Where(e => e.CustomerId == customerId && e.IsPrimary)
+                .ExecuteUpdateAsync(u => u.SetProperty(e => e.IsPrimary, false).SetProperty(e => e.UpdatedAt, now).SetProperty(e => e.UpdatedBy, user), ct);
+        }
+
         var row = new CustomerPhone { TenantId = TenantOf(db), CustomerId = customerId, Number = number, Label = input.Label, IsPrimary = primary };
         db.Add(row);
         return new ContactPointAdded(row.Id, false);
@@ -220,6 +239,54 @@ public sealed class CustomerService(TimeProvider time)
         };
         db.Add(row);
         return new ConsentRecorded(row.Id, errors);
+    }
+
+    /// <summary>A unique-index violation (SQL Server 2601/2627), directly or wrapped by EF.</summary>
+    public static bool IsUniqueViolation(Exception e) =>
+        e is SqlException { Number: 2601 or 2627 } || e.InnerException is SqlException { Number: 2601 or 2627 };
+
+    /// <summary>
+    /// Inserts a contact point for an existing customer unless it already has it (live), as primary only when the customer has no
+    /// live primary of that kind. A unique violation from a concurrent writer (same point, or another primary) is absorbed: the
+    /// point is then present, or is retried once as a non-primary. Runs in the caller's transaction, if any, through EF's
+    /// connection (so the tenant's SESSION_CONTEXT and RLS apply). Table and column names are constants, never input.
+    /// </summary>
+    private async Task AddPointIfMissingAsync(
+        PlatformDbContext db, string table, string column, Guid customerId, string value, ContactLabel label, CancellationToken ct)
+    {
+        var now = time.GetUtcNow().UtcDateTime;
+        var insert = $"""
+            INSERT crm.{table} (Id, TenantId, CustomerId, Label, IsPrimary, {column}, IsDeleted, CreatedAt, UpdatedAt, CreatedBy, UpdatedBy)
+            VALUES (NEWID(), @t, @c, @label, @primary, @value, 0, @now, @now, @user, @user);
+            """;
+        var exists = $"EXISTS (SELECT 1 FROM crm.{table} WHERE TenantId = @t AND CustomerId = @c AND {column} = @value AND IsDeleted = 0)";
+        var sql = $"""
+            DECLARE @primary bit = IIF(EXISTS (SELECT 1 FROM crm.{table} WHERE TenantId = @t AND CustomerId = @c AND IsPrimary = 1 AND IsDeleted = 0), 0, 1);
+            IF NOT {exists}
+            BEGIN
+                BEGIN TRY
+                    {insert}
+                END TRY
+                BEGIN CATCH
+                    IF ERROR_NUMBER() NOT IN (2601, 2627) OR XACT_STATE() = -1 THROW;
+                    IF @primary = 1 AND NOT {exists}
+                    BEGIN
+                        SET @primary = 0;
+                        BEGIN TRY
+                            {insert}
+                        END TRY
+                        BEGIN CATCH
+                            IF ERROR_NUMBER() NOT IN (2601, 2627) OR XACT_STATE() = -1 THROW;
+                        END CATCH
+                    END
+                END CATCH
+            END
+            """;
+        await db.Database.ExecuteSqlRawAsync(sql, [
+            new SqlParameter("@t", TenantOf(db)), new SqlParameter("@c", customerId), new SqlParameter("@label", label.ToString()),
+            new SqlParameter("@value", value), new SqlParameter("@now", System.Data.SqlDbType.DateTime2) { Value = now },
+            new SqlParameter("@user", (object?)db.Tenant.UserId ?? DBNull.Value),
+        ], ct);
     }
 
     private static Customer AddCustomer(PlatformDbContext db, NewCustomer input, bool possibleDuplicate, List<NewEmail> emails, List<NewPhone> phones)

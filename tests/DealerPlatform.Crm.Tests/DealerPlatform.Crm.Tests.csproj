@@ -11,21 +11,12 @@
   </ItemGroup>
   <ItemGroup>
     <Using Include="Xunit" />
+    <Using Include="DealerPlatform.Testing.Api" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../DealerPlatform.Testing/DealerPlatform.Testing.csproj" />
+    <ProjectReference Include="../DealerPlatform.Testing.Api/DealerPlatform.Testing.Api.csproj" />
     <ProjectReference Include="..\..\src\DealerPlatform.Crm\DealerPlatform.Crm.csproj" />
     <ProjectReference Include="..\..\src\DealerPlatform.Api\DealerPlatform.Api.csproj" />
-  </ItemGroup>
-  <!--
-    The API test host is shared with DealerPlatform.Platform.Tests, not copied: one source for the factory and its doubles
-    (ApiFactory, its test endpoints, the capturing logger and email sender, and the run's test KEK).
-  -->
-  <ItemGroup>
-    <Compile Include="..\DealerPlatform.Platform.Tests\Api\ApiFactory.cs" Link="Shared\ApiFactory.cs" />
-    <Compile Include="..\DealerPlatform.Platform.Tests\Api\TestEndpoints.cs" Link="Shared\TestEndpoints.cs" />
-    <Compile Include="..\DealerPlatform.Platform.Tests\Api\CapturingLoggerProvider.cs" Link="Shared\CapturingLoggerProvider.cs" />
-    <Compile Include="..\DealerPlatform.Platform.Tests\Identity\CapturingAccountEmailSender.cs" Link="Shared\CapturingAccountEmailSender.cs" />
-    <Compile Include="..\DealerPlatform.Platform.Tests\Identity\IdentityTestHost.cs" Link="Shared\IdentityTestHost.cs" />
   </ItemGroup>
 </Project>

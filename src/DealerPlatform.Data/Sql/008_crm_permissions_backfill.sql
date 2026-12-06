@@ -7,7 +7,9 @@
 -- RLS hides and blocks platform.RolePermission rows of every tenant but the one in SESSION_CONTEXT, so the script visits each
 -- tenant with its id there (NOT read-only: it changes per tenant) and clears it at the end.
 -- Idempotent: an existing (TenantId, RoleId, PermissionId) row is skipped.
--- One transaction of its own (nested inside the migration's): all or nothing, the transient user included.
+-- One transaction of its own (nested inside the migration's): all or nothing, the transient user included. XACT_ABORT is
+-- switched on for it and the caller's setting is restored after the commit (a SET in a batch outlives the batch).
+DECLARE @XactAbortWasOn bit = IIF(@@OPTIONS & 16384 = 16384, 1, 0);
 SET XACT_ABORT ON;
 BEGIN TRANSACTION;
 
@@ -53,3 +55,5 @@ DEALLOCATE tenants;
 EXEC sys.sp_set_session_context @key = N'TenantId', @value = NULL;
 
 COMMIT TRANSACTION;
+IF @XactAbortWasOn = 0
+    SET XACT_ABORT OFF;

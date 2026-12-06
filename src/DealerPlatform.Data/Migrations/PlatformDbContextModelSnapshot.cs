@@ -1610,6 +1610,14 @@ namespace DealerPlatform.Data.Migrations
 
                     b.HasIndex("TenantId", "CustomerId");
 
+                    b.HasIndex(new[] { "TenantId", "CustomerId", "Address" }, "UX_CustomerEmail_Customer_Address")
+                        .IsUnique()
+                        .HasFilter("[IsDeleted] = 0");
+
+                    b.HasIndex(new[] { "TenantId", "CustomerId" }, "UX_CustomerEmail_Customer_Primary")
+                        .IsUnique()
+                        .HasFilter("[IsPrimary] = 1 AND [IsDeleted] = 0");
+
                     b.ToTable("CustomerEmail", "crm");
                 });
 
@@ -1673,6 +1681,14 @@ namespace DealerPlatform.Data.Migrations
                     b.HasIndex("TenantId", "CustomerId");
 
                     b.HasIndex("TenantId", "Number");
+
+                    b.HasIndex(new[] { "TenantId", "CustomerId", "Number" }, "UX_CustomerPhone_Customer_Number")
+                        .IsUnique()
+                        .HasFilter("[IsDeleted] = 0");
+
+                    b.HasIndex(new[] { "TenantId", "CustomerId" }, "UX_CustomerPhone_Customer_Primary")
+                        .IsUnique()
+                        .HasFilter("[IsPrimary] = 1 AND [IsDeleted] = 0");
 
                     b.ToTable("CustomerPhone", "crm");
                 });
@@ -9023,6 +9039,9 @@ namespace DealerPlatform.Data.Migrations
                         .HasMaxLength(100)
                         .HasColumnType("nvarchar(100)");
 
+                    b.Property<Guid?>("RooftopId")
+                        .HasColumnType("uniqueidentifier");
+
                     b.Property<byte[]>("RowVersion")
                         .IsConcurrencyToken()
                         .IsRequired()
@@ -9051,8 +9070,15 @@ namespace DealerPlatform.Data.Migrations
 
                     SqlServerKeyBuilderExtensions.IsClustered(b.HasAlternateKey("TenantId", "Id"));
 
-                    b.HasIndex("TenantId", "Key")
-                        .IsUnique();
+                    b.HasIndex("TenantId", "RooftopId");
+
+                    b.HasIndex(new[] { "TenantId", "Key" }, "UX_TenantSetting_Tenant_Key")
+                        .IsUnique()
+                        .HasFilter("[RooftopId] IS NULL");
+
+                    b.HasIndex(new[] { "TenantId", "RooftopId", "Key" }, "UX_TenantSetting_Tenant_Rooftop_Key")
+                        .IsUnique()
+                        .HasFilter("[RooftopId] IS NOT NULL");
 
                     b.ToTable("TenantSetting", "platform");
                 });
@@ -14637,6 +14663,15 @@ namespace DealerPlatform.Data.Migrations
                         .HasPrincipalKey("TenantId", "Id")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
+                });
+
+            modelBuilder.Entity("DealerPlatform.Data.Platform.TenantSetting", b =>
+                {
+                    b.HasOne("DealerPlatform.Data.Platform.Rooftop", null)
+                        .WithMany()
+                        .HasForeignKey("TenantId", "RooftopId")
+                        .HasPrincipalKey("TenantId", "Id")
+                        .OnDelete(DeleteBehavior.Restrict);
                 });
 
             modelBuilder.Entity("DealerPlatform.Data.Platform.UserRooftopRole", b =>

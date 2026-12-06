@@ -1,7 +1,7 @@
 using System.Collections.Concurrent;
 using DealerPlatform.Identity;
 
-namespace DealerPlatform.Platform.Tests.Identity;
+namespace DealerPlatform.Testing.Api;
 
 /// <summary>Test double for <see cref="IAccountEmailSender"/>: keeps every message (with its link) instead of sending it.</summary>
 public sealed class CapturingAccountEmailSender : IAccountEmailSender

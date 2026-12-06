@@ -60,15 +60,18 @@ public sealed class CrmPermissionTests(PlatformFixture platform)
         Assert.Empty(await NewPermissionHoldersAsync(tenantId));
 
         // The migration's backfill, run as the migrator runs it (admin login, no tenant in SESSION_CONTEXT). Twice: idempotent.
-        foreach (var _ in Enumerable.Range(0, 2))
+        // R15: the caller's XACT_ABORT setting survives the script, OFF (the first run) as well as ON (the second).
+        foreach (var xactAbort in new[] { false, true })
             await using (var admin = await Db.OpenAsync(Sql.AdminConnectionString))
             {
+                await Db.ExecAsync(admin, xactAbort ? "SET XACT_ABORT ON;" : "SET XACT_ABORT OFF;");
                 foreach (var batch in SqlScripts.GetBatches("008_crm_permissions_backfill"))
                     await Db.ExecAsync(admin, batch);
                 // The migrator's connection is left without a tenant, and the transient tenant-list user is gone.
                 Assert.Null(await Db.ScalarAsync(admin, "SELECT SESSION_CONTEXT(N'TenantId')"));
                 Assert.Null(await Db.ScalarAsync(admin, "SELECT DATABASE_PRINCIPAL_ID(N'dp_migration_tenant_list')"));
                 Assert.Equal(0, await Db.ScalarAsync(admin, "SELECT @@TRANCOUNT"));
+                Assert.Equal(xactAbort, (int)(await Db.ScalarAsync(admin, "SELECT @@OPTIONS & 16384"))! != 0);
             }
 
         var after = await NewPermissionHoldersAsync(tenantId);

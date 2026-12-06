@@ -8,7 +8,7 @@ using Microsoft.AspNetCore.Routing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
-namespace DealerPlatform.Platform.Tests.Api;
+namespace DealerPlatform.Testing.Api;
 
 /// <summary>
 /// Test-only endpoints, mapped by the test factory (never by the production Program) onto the host's own endpoint builder, so the

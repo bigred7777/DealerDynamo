@@ -19,7 +19,7 @@ public static class ContactPoints
     /// <para>
     /// "Possible" (the right length for the country), not "valid": libphonenumber's validity check rejects numbers that are not
     /// assigned today, such as the 555 exchange and a central-office code starting with 1, which real lead sources and tests use. The
-    /// 7-digit "local only" form is refused: it has no area code.
+    /// 7-digit "local only" form is refused: it has no area code. Junk numbers are refused too (see <see cref="IsJunk"/>).
     /// </para>
     /// </summary>
     public static string? NormalizePhone(string raw, string region = "US")
@@ -29,7 +29,7 @@ public static class ContactPoints
         try
         {
             var number = Phones.Parse(raw, region);
-            return Phones.IsPossibleNumberWithReason(number) == PhoneNumberUtil.ValidationResult.IS_POSSIBLE
+            return Phones.IsPossibleNumberWithReason(number) == PhoneNumberUtil.ValidationResult.IS_POSSIBLE && !IsJunk(number)
                 ? Phones.Format(number, PhoneNumberFormat.E164)
                 : null;
         }
@@ -37,6 +37,27 @@ public static class ContactPoints
         {
             return null;
         }
+    }
+
+    /// <summary>
+    /// Numbers no real person has (R16): a national number that is one digit repeated (<c>000 000 0000</c>, <c>777 777 7777</c>),
+    /// and, in the North American plan (+1), an area code or exchange starting with 0 or 1, which NANP never assigns. The 555 area
+    /// code (fictional numbers, used by tests and demo data) is exempt from the exchange rule, so <c>(555) 123-4567</c> stays valid.
+    /// </summary>
+    private static bool IsJunk(PhoneNumber number)
+    {
+        // NationalNumber is numeric, so leading zeros are lost: a NANP number always has 10 digits, so pad it back; elsewhere ask
+        // libphonenumber for the national significant number (which keeps a meaningful leading zero, e.g. Italy).
+        var national = number.CountryCode == 1
+            ? number.NationalNumber.ToString(System.Globalization.CultureInfo.InvariantCulture).PadLeft(10, '0')
+            : Phones.GetNationalSignificantNumber(number);
+        if (national.Length > 1 && national.All(c => c == national[0]))
+            return true;
+        if (number.CountryCode != 1 || national.Length != 10)
+            return false;
+        var areaCode = national[..3];
+        var exchange = national[3..6];
+        return areaCode[0] is '0' or '1' || (areaCode != "555" && exchange[0] is '0' or '1');
     }
 
     /// <summary>

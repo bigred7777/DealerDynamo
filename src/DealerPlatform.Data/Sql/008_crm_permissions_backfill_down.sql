@@ -1,7 +1,9 @@
 -- CrmCustomers migration Down (local development only; production is roll-forward): removes every tenant's
 -- RolePermission rows for the two CRM permissions, so the migration can then delete the Permission rows they reference.
 -- Same per-tenant SESSION_CONTEXT walk as 008_crm_permissions_backfill.sql (RLS hides other tenants' rows).
--- One transaction of its own (nested inside the migration's): all or nothing, the transient user included.
+-- One transaction of its own (nested inside the migration's): all or nothing, the transient user included. XACT_ABORT is
+-- switched on for it and the caller's setting is restored after the commit (a SET in a batch outlives the batch).
+DECLARE @XactAbortWasOn bit = IIF(@@OPTIONS & 16384 = 16384, 1, 0);
 SET XACT_ABORT ON;
 BEGIN TRANSACTION;
 
@@ -37,3 +39,5 @@ DEALLOCATE tenants;
 EXEC sys.sp_set_session_context @key = N'TenantId', @value = NULL;
 
 COMMIT TRANSACTION;
+IF @XactAbortWasOn = 0
+    SET XACT_ABORT OFF;

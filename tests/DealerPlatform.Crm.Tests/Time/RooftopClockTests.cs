@@ -36,6 +36,31 @@ public sealed class RooftopClockTests
     }
 
     [Fact]
+    public void Rooftop_zone_overrides_tenant_zone()
+    {
+        // R13: tenant "Eastern Standard Time", rooftop B "Pacific Standard Time"; any other rooftop falls back to the tenant row.
+        var b = Guid.NewGuid();
+        var clock = new RooftopClock(new FakeSettings("Eastern Standard Time", new() { [b] = "Pacific Standard Time" }), new FixedTenant(Tenant));
+        var day = new DateOnly(2026, 3, 8);
+
+        Assert.Equal((new DateTime(2026, 3, 8, 5, 0, 0, DateTimeKind.Utc), new DateTime(2026, 3, 9, 4, 0, 0, DateTimeKind.Utc)), clock.DayRange(Rooftop, day, day));
+        Assert.Equal((new DateTime(2026, 3, 8, 8, 0, 0, DateTimeKind.Utc), new DateTime(2026, 3, 9, 7, 0, 0, DateTimeKind.Utc)), clock.DayRange(b, day, day));
+
+        var utc = new DateTime(2026, 7, 1, 18, 0, 0, DateTimeKind.Utc);
+        Assert.Equal(new DateTime(2026, 7, 1, 14, 0, 0), clock.ToLocal(Rooftop, utc));
+        Assert.Equal(new DateTime(2026, 7, 1, 11, 0, 0), clock.ToLocal(b, utc));
+    }
+
+    [Fact]
+    public void Rooftop_zone_without_tenant_zone_still_resolves()
+    {
+        var b = Guid.NewGuid();
+        var clock = new RooftopClock(new FakeSettings(null, new() { [b] = "Pacific Standard Time" }), new FixedTenant(Tenant));
+        Assert.Equal(TimeZoneInfo.FindSystemTimeZoneById("Pacific Standard Time").BaseUtcOffset, clock.ZoneFor(b).BaseUtcOffset);
+        Assert.Throws<InvalidOperationException>(() => clock.ZoneFor(Rooftop));
+    }
+
+    [Fact]
     public void Day_range_starts_after_a_gap_at_local_midnight()
     {
         // Chile ("Pacific SA Standard Time") moved its clocks forward at 24:00 on 2022-09-10, so 2022-09-11 00:00 never
@@ -77,7 +102,7 @@ public sealed class RooftopClockTests
         Assert.Throws<InvalidOperationException>(() => new RooftopClock(new FakeSettings("UTC"), new FixedTenant(null)).ZoneFor(Rooftop));
     }
 
-    internal sealed class FakeSettings(string? zone) : ITenantSettingsCache
+    internal sealed class FakeSettings(string? zone, Dictionary<Guid, string>? rooftopZones = null) : ITenantSettingsCache
     {
         public List<Guid> Requests { get; } = [];
 
@@ -85,7 +110,9 @@ public sealed class RooftopClockTests
         {
             Requests.Add(tenantId);
             var settings = zone is null ? new Dictionary<string, string>() : new Dictionary<string, string> { [RooftopClock.SettingKey] = zone };
-            return Task.FromResult(new TenantSettingsSnapshot(TenantStatus.Active, settings, []));
+            var rooftops = (rooftopZones ?? []).ToDictionary(
+                kv => kv.Key, kv => (IReadOnlyDictionary<string, string>)new Dictionary<string, string> { [RooftopClock.SettingKey] = kv.Value });
+            return Task.FromResult(new TenantSettingsSnapshot(TenantStatus.Active, settings, [], rooftops));
         }
 
         public Task InvalidateAsync(Guid tenantId, CancellationToken ct) => Task.CompletedTask;

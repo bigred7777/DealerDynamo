@@ -6,7 +6,6 @@ using DealerPlatform.Data.Crm;
 using DealerPlatform.Data.Inventory;
 using DealerPlatform.Data.Sales;
 using DealerPlatform.Data.Service;
-using DealerPlatform.Platform.Tests.Api;
 using DealerPlatform.Testing;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
@@ -360,6 +359,70 @@ public sealed class CustomerApiTests(PlatformFixture platform) : IAsyncLifetime
         await using var conn = await Db.OpenAsync(Sql.AdminConnectionString, tenantId);
         Assert.Equal(true, await Db.ScalarAsync(conn, "SELECT IsDeleted FROM crm.CustomerEmail WHERE Id = @id", ("@id", emailId)));
         Assert.Equal(true, await Db.ScalarAsync(conn, "SELECT IsDeleted FROM crm.CustomerPhone WHERE Id = @id", ("@id", phoneId)));
+    }
+
+    [Fact]
+    public async Task Concurrent_adds_of_same_email_yield_one_row()
+    {
+        var (user, tenantId, _, _) = await UserAtAAsync();
+        var id = await CreateAsync(user.Client, new { type = "Individual", lastName = "Race" });
+
+        // The same address, differently formatted, posted at once: one 201, every other request 409, one row.
+        var responses = await Task.WhenAll(Enumerable.Range(0, 8).Select(i =>
+            user.Client.PostAsJsonAsync($"/api/customers/{id}/emails", new { address = i % 2 == 0 ? "race@x.com" : " RACE@X.com ", label = "Home", isPrimary = false })));
+        Assert.Single(responses, r => r.StatusCode == HttpStatusCode.Created);
+        foreach (var conflict in responses.Where(r => r.StatusCode != HttpStatusCode.Created))
+            await ProblemAsync(conflict, HttpStatusCode.Conflict, "https://dealer-platform/errors/conflict");
+
+        await using var conn = await Db.OpenAsync(Sql.AppConnectionString, tenantId);
+        Assert.Equal(1, await Db.ScalarAsync(conn, "SELECT COUNT(*) FROM crm.CustomerEmail WHERE CustomerId = @c AND IsDeleted = 0", ("@c", id)));
+    }
+
+    [Fact]
+    public async Task Only_one_primary_per_customer()
+    {
+        var (user, tenantId, _, _) = await UserAtAAsync();
+        var id = await CreateAsync(user.Client, new
+        {
+            type = "Individual", lastName = "Primary",
+            emails = new[] { new { address = "p1@x.com", label = "Home", isPrimary = true } },
+            phones = new[] { new { number = "555-010-2030", label = "Mobile", isPrimary = true } },
+        });
+
+        // The database refuses a second primary (and a second live copy of an address) whoever writes it.
+        await using (var conn = await Db.OpenAsync(Sql.AppConnectionString, tenantId))
+        {
+            foreach (var sql in new[]
+                     {
+                         "INSERT crm.CustomerEmail (Id, TenantId, CustomerId, Label, IsPrimary, Address, IsDeleted, CreatedAt, UpdatedAt) VALUES (NEWID(), @t, @c, N'Home', 1, N'p2@x.com', 0, SYSUTCDATETIME(), SYSUTCDATETIME())",
+                         "INSERT crm.CustomerPhone (Id, TenantId, CustomerId, Label, IsPrimary, Number, IsDeleted, CreatedAt, UpdatedAt) VALUES (NEWID(), @t, @c, N'Home', 1, N'+15550102031', 0, SYSUTCDATETIME(), SYSUTCDATETIME())",
+                         "INSERT crm.CustomerEmail (Id, TenantId, CustomerId, Label, IsPrimary, Address, IsDeleted, CreatedAt, UpdatedAt) VALUES (NEWID(), @t, @c, N'Home', 0, N'p1@x.com', 0, SYSUTCDATETIME(), SYSUTCDATETIME())",
+                     })
+            {
+                var e = await Assert.ThrowsAsync<SqlException>(() => Db.ExecAsync(conn, sql, ("@t", tenantId), ("@c", id)));
+                Assert.True(e.Number is 2601 or 2627, e.Message);
+            }
+
+            // A soft-deleted copy does not count.
+            await Db.ExecAsync(conn, "INSERT crm.CustomerEmail (Id, TenantId, CustomerId, Label, IsPrimary, Address, IsDeleted, CreatedAt, UpdatedAt) VALUES (NEWID(), @t, @c, N'Home', 1, N'p1@x.com', 1, SYSUTCDATETIME(), SYSUTCDATETIME())",
+                ("@t", tenantId), ("@c", id));
+        }
+
+        // Through the API: new primaries demote the old one, also when several arrive at once.
+        Assert.Equal(HttpStatusCode.Created, (await user.Client.PostAsJsonAsync($"/api/customers/{id}/emails", new { address = "p2@x.com", label = "Work", isPrimary = true })).StatusCode);
+        var racing = await Task.WhenAll(Enumerable.Range(3, 4).Select(i =>
+            user.Client.PostAsJsonAsync($"/api/customers/{id}/phones", new { number = $"555-010-20{i}0", label = "Mobile", isPrimary = true })));
+        Assert.All(racing, r => Assert.True(r.StatusCode is HttpStatusCode.Created or HttpStatusCode.Conflict, r.StatusCode.ToString()));
+
+        var view = await JsonAsync(await user.Client.GetAsync($"/api/customers/{id}"), HttpStatusCode.OK);
+        Assert.Equal(["p2@x.com"], view.GetProperty("emails").EnumerateArray().Where(e => e.GetProperty("isPrimary").GetBoolean()).Select(e => e.GetProperty("address").GetString()));
+        Assert.Single(view.GetProperty("phones").EnumerateArray(), p => p.GetProperty("isPrimary").GetBoolean());
+
+        // Deleting the primary promotes another one, never leaving two.
+        var primaryEmail = view.GetProperty("emails").EnumerateArray().Single(e => e.GetProperty("isPrimary").GetBoolean()).GetProperty("id").GetGuid();
+        Assert.Equal(HttpStatusCode.NoContent, (await user.Client.DeleteAsync($"/api/customers/{id}/emails/{primaryEmail}")).StatusCode);
+        view = await JsonAsync(await user.Client.GetAsync($"/api/customers/{id}"), HttpStatusCode.OK);
+        Assert.Equal(["p1@x.com"], view.GetProperty("emails").EnumerateArray().Where(e => e.GetProperty("isPrimary").GetBoolean()).Select(e => e.GetProperty("address").GetString()));
     }
 
     [Fact]

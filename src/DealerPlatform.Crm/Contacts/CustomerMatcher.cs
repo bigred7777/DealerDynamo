@@ -12,13 +12,16 @@ public sealed record MatchResult(Guid? CustomerId, bool Ambiguous);
 
 /// <summary>
 /// Finds the existing customer a person is, by normalised contact points, in the context's tenant (RLS). Soft-deleted customers
-/// and soft-deleted contact points never match. Rules, in order:
+/// and soft-deleted contact points never match. Rules:
 /// <list type="number">
 /// <item>Exactly one customer has the normalised email → that customer.</item>
-/// <item>Otherwise, exactly one customer has the normalised phone AND the same last name (case-insensitive) → that customer.</item>
-/// <item>More than one candidate at either rule (and no match from an earlier rule) → <c>Ambiguous</c>, no match: the caller must
-/// not attach anything to any of them (Review Focus 1); <see cref="CustomerService.CreateFromMatchAsync"/> creates a new customer
-/// flagged <c>PossibleDuplicate</c>.</item>
+/// <item>No customer has the email (or none was given): exactly one customer has the normalised phone AND the same last name
+/// (case-insensitive) → that customer.</item>
+/// <item>Several customers have the email (ruling R14): match only when phone + last name identify exactly one of THOSE email
+/// candidates; a phone pointing at anyone else, or at several of them, is a conflicting signal.</item>
+/// <item>Otherwise, more than one candidate at either rule → <c>Ambiguous</c>, no match: the caller must not attach anything to any
+/// of them (Review Focus 1); <see cref="CustomerService.CreateFromMatchAsync"/> creates a new customer flagged
+/// <c>PossibleDuplicate</c>.</item>
 /// <item>Otherwise no match.</item>
 /// </list>
 /// A phone alone (no last name) never matches: shared household and business lines are common.
@@ -29,37 +32,48 @@ public static class CustomerMatcher
     {
         ArgumentNullException.ThrowIfNull(db);
         ArgumentNullException.ThrowIfNull(input);
-        var ambiguous = false;
 
+        // Rule 1. The candidates are kept (all of them: a shared address is a handful of customers) for rule 3.
+        List<Guid> byEmail = [];
         if (input.Email is { } rawEmail && ContactPoints.NormalizeEmail(rawEmail) is { } email)
         {
-            // Customer joined so its soft-delete filter applies too. Two rows are enough to know it is not unique.
-            var byEmail = await (
+            // Customer joined so its soft-delete filter applies too.
+            byEmail = await (
                     from e in db.Set<CustomerEmail>()
                     join c in db.Set<Customer>() on e.CustomerId equals c.Id
                     where e.Address == email
                     select c.Id)
-                .Distinct().Take(2).ToListAsync(ct);
+                .Distinct().ToListAsync(ct);
             if (byEmail.Count == 1)
                 return new MatchResult(byEmail[0], false);
-            ambiguous = byEmail.Count > 1;
         }
 
-        if (input.Phone is { } rawPhone && ContactPoints.NormalizePhone(rawPhone) is { } phone
-            && !string.IsNullOrWhiteSpace(input.LastName))
+        var emailAmbiguous = byEmail.Count > 1;
+        if (input.Phone is not { } rawPhone || ContactPoints.NormalizePhone(rawPhone) is not { } phone || string.IsNullOrWhiteSpace(input.LastName))
+            return new MatchResult(null, emailAmbiguous);
+
+        var lastName = input.LastName.Trim().ToUpperInvariant();
+        var byPhone = await (
+                from p in db.Set<CustomerPhone>()
+                join c in db.Set<Customer>() on p.CustomerId equals c.Id
+                where p.Number == phone && c.LastName != null && c.LastName.ToUpper() == lastName
+                select c.Id)
+            .Where(id => !emailAmbiguous || byEmail.Contains(id))
+            .Distinct().Take(2).ToListAsync(ct);
+
+        if (emailAmbiguous)
         {
-            var lastName = input.LastName.Trim().ToUpperInvariant();
-            var byPhone = await (
-                    from p in db.Set<CustomerPhone>()
-                    join c in db.Set<Customer>() on p.CustomerId equals c.Id
-                    where p.Number == phone && c.LastName != null && c.LastName.ToUpper() == lastName
-                    select c.Id)
-                .Distinct().Take(2).ToListAsync(ct);
-            if (byPhone.Count == 1)
-                return new MatchResult(byPhone[0], false);
-            ambiguous |= byPhone.Count > 1;
+            // Rule 3: phone + last name may only choose among the customers sharing the email.
+            // byPhone is already limited to the email candidates: customers outside them who share the phone count neither way.
+            return byPhone.Count == 1 ? new MatchResult(byPhone[0], false) : new MatchResult(null, true);
         }
 
-        return new MatchResult(null, ambiguous);
+        // Rule 2.
+        return byPhone.Count switch
+        {
+            1 => new MatchResult(byPhone[0], false),
+            > 1 => new MatchResult(null, true),
+            _ => new MatchResult(null, false),
+        };
     }
 }

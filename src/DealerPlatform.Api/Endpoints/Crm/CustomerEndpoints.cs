@@ -96,7 +96,8 @@ public static class CustomerEndpoints
             return RooftopNotFound();
 
         var customer = customers.Create(db, input);
-        await db.SaveChangesAsync(ct);
+        if (!await SaveOrConflictAsync(db, ct))
+            return Problems.Result(StatusCodes.Status409Conflict, ProblemTypes.Conflict, "The customer conflicts with a concurrent change.");
         return TypedResults.Created($"/api/customers/{customer.Id}", new CreatedResponse(customer.Id));
     }
 
@@ -333,10 +334,12 @@ public static class CustomerEndpoints
         if (errors.Count > 0)
             return Invalid(errors);
 
+        // One transaction: AddEmailAsync demotes the old primary immediately; a failed insert must undo that.
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
         var added = await customers.AddEmailAsync(db, id, new NewEmail(body.Address!, label, body.IsPrimary), ct);
-        if (added.Duplicate)
-            return Problems.Result(StatusCodes.Status409Conflict, ProblemTypes.Conflict, "The customer already has this email address.");
-        await db.SaveChangesAsync(ct);
+        if (added.Duplicate || !await SaveOrConflictAsync(db, ct))
+            return Problems.Result(StatusCodes.Status409Conflict, ProblemTypes.Conflict, "The customer already has this email address, or it was changed at the same time.");
+        await tx.CommitAsync(ct);
         return TypedResults.Created($"/api/customers/{id}/emails/{added.Id}", new CreatedResponse(added.Id!.Value));
     }
 
@@ -351,10 +354,12 @@ public static class CustomerEndpoints
         if (errors.Count > 0)
             return Invalid(errors);
 
+        // One transaction: AddPhoneAsync demotes the old primary immediately; a failed insert must undo that.
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
         var added = await customers.AddPhoneAsync(db, id, new NewPhone(body.Number!, label, body.IsPrimary), ct);
-        if (added.Duplicate)
-            return Problems.Result(StatusCodes.Status409Conflict, ProblemTypes.Conflict, "The customer already has this phone number.");
-        await db.SaveChangesAsync(ct);
+        if (added.Duplicate || !await SaveOrConflictAsync(db, ct))
+            return Problems.Result(StatusCodes.Status409Conflict, ProblemTypes.Conflict, "The customer already has this phone number, or it was changed at the same time.");
+        await tx.CommitAsync(ct);
         return TypedResults.Created($"/api/customers/{id}/phones/{added.Id}", new CreatedResponse(added.Id!.Value));
     }
 
@@ -364,10 +369,19 @@ public static class CustomerEndpoints
         var email = emails.SingleOrDefault(e => e.Id == pointId);
         if (email is null || !await db.Set<Customer>().AnyAsync(c => c.Id == id, ct))
             return Problems.Result(StatusCodes.Status404NotFound, ProblemTypes.NotFound, "The email address was not found.");
+        // Two saves in one transaction: the soft delete first, then the promotion, or the one-primary index could see two.
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
         db.Remove(email); // soft delete (ISoftDeletable)
+        if (!await SaveOrConflictAsync(db, ct))
+            return Problems.Result(StatusCodes.Status409Conflict, ProblemTypes.Conflict, "The email address was changed at the same time.");
         if (email.IsPrimary && emails.Where(e => e.Id != pointId).OrderBy(e => e.Address, StringComparer.Ordinal).FirstOrDefault() is { } next)
+        {
             next.IsPrimary = true;
-        await db.SaveChangesAsync(ct);
+            if (!await SaveOrConflictAsync(db, ct))
+                return Problems.Result(StatusCodes.Status409Conflict, ProblemTypes.Conflict, "The email address was changed at the same time.");
+        }
+
+        await tx.CommitAsync(ct);
         return TypedResults.NoContent();
     }
 
@@ -377,10 +391,19 @@ public static class CustomerEndpoints
         var phone = phones.SingleOrDefault(x => x.Id == pointId);
         if (phone is null || !await db.Set<Customer>().AnyAsync(c => c.Id == id, ct))
             return Problems.Result(StatusCodes.Status404NotFound, ProblemTypes.NotFound, "The phone number was not found.");
+        // Two saves in one transaction: the soft delete first, then the promotion, or the one-primary index could see two.
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
         db.Remove(phone); // soft delete (ISoftDeletable)
+        if (!await SaveOrConflictAsync(db, ct))
+            return Problems.Result(StatusCodes.Status409Conflict, ProblemTypes.Conflict, "The phone number was changed at the same time.");
         if (phone.IsPrimary && phones.Where(x => x.Id != pointId).OrderBy(x => x.Number, StringComparer.Ordinal).FirstOrDefault() is { } next)
+        {
             next.IsPrimary = true;
-        await db.SaveChangesAsync(ct);
+            if (!await SaveOrConflictAsync(db, ct))
+                return Problems.Result(StatusCodes.Status409Conflict, ProblemTypes.Conflict, "The phone number was changed at the same time.");
+        }
+
+        await tx.CommitAsync(ct);
         return TypedResults.NoContent();
     }
 
@@ -395,6 +418,21 @@ public static class CustomerEndpoints
             return Invalid(new Dictionary<string, string>(recorded.Errors));
         await db.SaveChangesAsync(ct);
         return TypedResults.Created($"/api/customers/{id}/consents/{recorded.Id}", new CreatedResponse(recorded.Id!.Value));
+    }
+
+    /// <summary>Saves; false (and the context's pending changes discarded) when a unique index refused the write (2601/2627).</summary>
+    private static async Task<bool> SaveOrConflictAsync(PlatformDbContext db, CancellationToken ct)
+    {
+        try
+        {
+            await db.SaveChangesAsync(ct);
+            return true;
+        }
+        catch (DbUpdateException e) when (CustomerService.IsUniqueViolation(e))
+        {
+            db.ChangeTracker.Clear();
+            return false;
+        }
     }
 
     /// <summary>An enum value by name (case-insensitive); numbers are refused, so only the documented names are accepted.</summary>

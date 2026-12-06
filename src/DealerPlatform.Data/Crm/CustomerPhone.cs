@@ -24,5 +24,10 @@ public class CustomerPhoneConfiguration : IEntityTypeConfiguration<CustomerPhone
         b.Property(x => x.Number).HasMaxLength(32);
         b.HasOne<Customer>().WithMany().HasForeignKey(x => x.CustomerId).OnDelete(DeleteBehavior.Cascade);
         b.HasIndex(x => new { x.TenantId, x.Number });
+        // The database enforces what the API promises: a live contact point once per customer, and one live primary.
+        // Named indexes: the unnamed (TenantId, CustomerId) one is the FK's index and stays unfiltered.
+        b.HasIndex(x => new { x.TenantId, x.CustomerId, x.Number }, "UX_CustomerPhone_Customer_Number").IsUnique().HasFilter("[IsDeleted] = 0");
+        b.HasIndex(x => new { x.TenantId, x.CustomerId }, "UX_CustomerPhone_Customer_Primary").IsUnique()
+            .HasFilter("[IsPrimary] = 1 AND [IsDeleted] = 0");
     }
 }

@@ -1,7 +1,7 @@
 using System.Collections.Concurrent;
 using Microsoft.Extensions.Logging;
 
-namespace DealerPlatform.Platform.Tests.Api;
+namespace DealerPlatform.Testing.Api;
 
 /// <summary>One captured log entry: the rendered message, the structured values and every scope value active at the time.</summary>
 public sealed record CapturedLog(string Category, LogLevel Level, string Message, string? Exception, IReadOnlyList<KeyValuePair<string, object?>> Values, IReadOnlyList<KeyValuePair<string, object?>> Scopes)

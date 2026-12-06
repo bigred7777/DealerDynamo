@@ -1,6 +1,5 @@
 using DealerPlatform.Api.Hosting;
 using DealerPlatform.Identity;
-using DealerPlatform.Platform.Tests.Identity;
 using DealerPlatform.Security.Encryption;
 using DealerPlatform.Testing;
 using Microsoft.AspNetCore.Hosting;
@@ -9,7 +8,7 @@ using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
-namespace DealerPlatform.Platform.Tests.Api;
+namespace DealerPlatform.Testing.Api;
 
 /// <summary>
 /// The real API host over the fixture containers (SQL logins dp_app_test / dp_identity_test / dp_platform_test, Redis) with the run's

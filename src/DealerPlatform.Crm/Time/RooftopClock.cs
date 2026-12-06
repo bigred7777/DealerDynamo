@@ -8,11 +8,9 @@ namespace DealerPlatform.Crm.Time;
 /// A rooftop's local time. Times are stored in UTC; local days, quiet hours and dashboards convert here, DST-correctly.
 /// <para>
 /// Zone source: the <c>TenantSetting</c> <see cref="SettingKey"/> (a Windows id, validated against <c>sys.time_zone_info</c> when the
-/// tenant is created), read through <see cref="ITenantSettingsCache"/> for the scope's tenant (<see cref="ITenantContext"/>), and
-/// resolved with <see cref="TimeZoneInfo.FindSystemTimeZoneById"/> (ICU maps Windows ids on Linux). The global constraint's "a
-/// rooftop row overrides the tenant row" cannot apply yet: <c>platform.TenantSetting</c> has no RooftopId column, so every rooftop
-/// of a tenant shares the tenant's zone and <c>rooftopId</c> is not consulted. When a rooftop override arrives, only
-/// <see cref="ZoneForAsync"/> changes.
+/// tenant is created), read through <see cref="ITenantSettingsCache"/> for the scope's tenant (<see cref="ITenantContext"/>): the
+/// rooftop's own row first, then the tenant row (ruling R13), resolved with <see cref="TimeZoneInfo.FindSystemTimeZoneById"/> (ICU
+/// maps Windows ids on Linux).
 /// </para>
 /// <para>
 /// A missing or unknown zone throws rather than falling back to UTC: a silent fallback would move quiet hours by several hours.
@@ -26,13 +24,14 @@ public sealed class RooftopClock(ITenantSettingsCache settings, ITenantContext t
     // TimeZoneInfo lookups by id are not free; the ids in use are few. Process-wide, keyed by the id string only.
     private static readonly ConcurrentDictionary<string, TimeZoneInfo> Zones = new(StringComparer.Ordinal);
 
-    /// <summary>The rooftop's zone (the tenant's, see the class remarks).</summary>
+    /// <summary>The rooftop's zone: its own <see cref="SettingKey"/> row, else the tenant's.</summary>
     public async Task<TimeZoneInfo> ZoneForAsync(Guid rooftopId, CancellationToken ct)
     {
         var tenantId = tenant.TenantId ?? throw new InvalidOperationException("RooftopClock needs a tenant context.");
         var snapshot = await settings.GetAsync(tenantId, ct);
-        if (!snapshot.Settings.TryGetValue(SettingKey, out var id) || string.IsNullOrWhiteSpace(id))
-            throw new InvalidOperationException($"Tenant {tenantId} has no {SettingKey} setting.");
+        var id = snapshot.Setting(SettingKey, rooftopId);
+        if (string.IsNullOrWhiteSpace(id))
+            throw new InvalidOperationException($"Rooftop {rooftopId} of tenant {tenantId} has no {SettingKey} setting (rooftop or tenant).");
         return Zones.GetOrAdd(id, static key =>
         {
             try

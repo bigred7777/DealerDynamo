@@ -10,6 +10,14 @@ public sealed class ContactPointsTests
     [InlineData("+1 555 123 4567", "+15551234567")]
     [InlineData("1-555-123-4567 x12", "+15551234567")]
     [InlineData("123", null)]
+    // Junk (R16): one digit repeated, or an area code / exchange starting with 0 or 1.
+    [InlineData("(000) 000-0000", null)]
+    [InlineData("111-111-1111", null)]
+    [InlineData("(155) 123-4567", null)]
+    [InlineData("(212) 055-1234", null)]
+    [InlineData("(212) 155-1234", null)]
+    [InlineData("+1 055 123 4567", null)]
+    [InlineData("(212) 555-0123", "+12125550123")]
     public void Phone_formats_normalise_to_e164(string raw, string? expected) =>
         Assert.Equal(expected, ContactPoints.NormalizePhone(raw));
 
@@ -19,6 +27,7 @@ public sealed class ContactPointsTests
     [InlineData("not a phone", null)]
     [InlineData("+44 20 7946 0958", "+442079460958")]
     [InlineData("020 7946 0958", null)] // a UK national number is not a US number
+    [InlineData("+44 7777 777777", null)] // repeated digit outside NANP too
     public void Phone_edge_cases(string raw, string? expected) => Assert.Equal(expected, ContactPoints.NormalizePhone(raw));
 
     [Fact]
