@@ -40,7 +40,7 @@ public class AdfParserTests
     {
         var lead = Ok(AdfParser.Parse(Fixture("full.xml")));
         Assert.Equal("LeadHub", lead.SourceName);
-        Assert.Equal("LH-20260314-0042", lead.ProviderLeadId);
+        Assert.Equal("LeadHub:LH-20260314-0042", lead.ProviderLeadId);
         Assert.Equal("Jordan", lead.Person.FirstName);
         Assert.Equal("Sample", lead.Person.LastName);
         Assert.Equal("+15551234567", lead.Person.Phone);
@@ -59,7 +59,7 @@ public class AdfParserTests
         Assert.Equal("LeadHub", received.SourceName);
         Assert.Equal(LeadSourceCategory.Internet, received.Category);
         Assert.Equal(LeadType.Sales, received.Type);
-        Assert.Equal("LH-20260314-0042", received.ProviderLeadId);
+        Assert.Equal("LeadHub:LH-20260314-0042", received.ProviderLeadId);
         Assert.Null(received.Consent);
     }
 
@@ -166,5 +166,62 @@ public class AdfParserTests
             $"<name part=\"first\">{new string('a', 500)}</name><email>a@b.test</email><address><postalcode>{new string('9', 50)}</postalcode></address>"))));
         Assert.Equal(AdfParser.MaxNameLength, lead.Person.FirstName!.Length);
         Assert.Equal(AdfParser.MaxPostalCodeLength, lead.Person.PostalCode!.Length);
+    }
+
+    [Fact]
+    public void Deeply_nested_document_is_rejected_without_crash()
+    {
+        var n = 100_000;
+        var xml = "<adf><prospect><customer><contact><email>a@b.test</email></contact>" +
+                  "<comments>" + string.Concat(Enumerable.Repeat("<a>", n)) + "x" + string.Concat(Enumerable.Repeat("</a>", n)) +
+                  "</comments></customer></prospect></adf>";
+        Assert.Equal("xml", Rejected(AdfParser.Parse(Utf8(xml))));
+    }
+
+    private sealed class ThrowingStream(Exception ex) : Stream
+    {
+        public override int Read(byte[] buffer, int offset, int count) => throw ex;
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    [Fact]
+    public void Stream_failures_are_rejected_not_thrown()
+    {
+        Assert.Equal("io", Rejected(AdfParser.Parse(new ThrowingStream(new InvalidOperationException("sync read")))));
+        Assert.Equal("io", Rejected(AdfParser.Parse(new ThrowingStream(new TimeoutException()))));
+        Assert.Equal("io", Rejected(AdfParser.Parse(new ThrowingStream(new OperationCanceledException()))));
+    }
+
+    [Fact]
+    public void Uppercase_declaration_from_adf_spec_sample_parses()
+    {
+        var lead = Ok(AdfParser.Parse(Fixture("uppercase-declaration.xml")));
+        Assert.Equal("casey@example.test", lead.Person.Email);
+        Assert.Equal("Casey", lead.Person.FirstName);
+        // Same in UTF-16, with a BOM.
+        var xml = new StreamReader(Fixture("uppercase-declaration.xml")).ReadToEnd().Replace("UTF-8", "UTF-16", StringComparison.Ordinal);
+        var enc = new UnicodeEncoding(false, true);
+        var lead16 = Ok(AdfParser.Parse(new MemoryStream(enc.GetPreamble().Concat(enc.GetBytes(xml)).ToArray())));
+        Assert.Equal("casey@example.test", lead16.Person.Email);
+    }
+
+    [Fact]
+    public void Only_first_ten_contact_elements_are_examined()
+    {
+        var phones = string.Concat(Enumerable.Repeat("<phone>junk</phone>", 50_000));
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        Assert.Equal("no-contact-point", Rejected(AdfParser.Parse(Utf8(Adf(phones)))));
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(5));
+        // A valid phone beyond the 10th element is ignored.
+        var late = string.Concat(Enumerable.Repeat("<phone>junk</phone>", 10)) + "<phone>555-123-4567</phone>";
+        Assert.Equal("no-contact-point", Rejected(AdfParser.Parse(Utf8(Adf(late)))));
     }
 }

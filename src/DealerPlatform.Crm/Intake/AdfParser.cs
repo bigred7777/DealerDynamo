@@ -15,7 +15,7 @@ namespace DealerPlatform.Crm.Intake;
 /// <param name="RequestDate">prospect/requestdate in UTC (a value without an offset is taken as UTC); null when absent or unparseable.</param>
 /// <param name="VendorName">vendor/vendorname: the rooftop hint the caller resolves to a rooftop.</param>
 /// <param name="SourceName">provider/name, or null (ToLeadReceived falls back to "ADF").</param>
-/// <param name="ProviderLeadId">The provider's own id (id element, any source attribute).</param>
+/// <param name="ProviderLeadId">The provider's id: "{source}:{id}" when the id element has a source attribute, else the bare id.</param>
 /// <param name="TradeIn">Text for the vehicle with interest="trade-in" ("2015 Hondo Civix EX"), or null.</param>
 /// <param name="Warnings">Short codes, never input text. Currently only <c>multiple-prospects</c>.</param>
 public sealed record AdfLead(
@@ -66,16 +66,37 @@ public static class AdfParser
 
     public const long DefaultMaxBytes = 1_048_576;
 
+    /// <summary>Longest element nesting accepted (ADF is about 5 deep). Deeper documents are rejected as <c>xml</c> before any tree is built.</summary>
+    public const int MaxDepth = 32;
+
+    /// <summary>At most this many <c>name</c>, <c>email</c> and <c>phone</c> elements per contact are examined (bounds parse cost on hostile input).</summary>
+    public const int MaxContactElements = 10;
+
+    /// <summary>
+    /// Parses an ADF payload. Never throws (except <see cref="OutOfMemoryException"/>): any failure is a <see cref="AdfParseResult.Rejected"/>.
+    /// Reasons: <c>io</c> when reading the stream fails (including timeouts, cancellation, or a synchronous read the host forbids);
+    /// <c>xml</c> for any other unexpected failure. Callers should pass a buffered, synchronously readable stream (for example a
+    /// <see cref="MemoryStream"/> filled asynchronously from <c>Request.Body</c>, or <c>EnableBuffering</c>): Kestrel's body stream
+    /// refuses synchronous reads, which this method would report as <c>io</c>.
+    /// </summary>
     public static AdfParseResult Parse(Stream xml, long maxBytes = DefaultMaxBytes)
     {
+        byte[]? bytes;
         try
         {
-            var bytes = ReadBounded(xml, maxBytes);
-            if (bytes is null)
-                return new AdfParseResult.Rejected("too-large");
+            bytes = ReadBounded(xml, maxBytes);
+        }
+        catch (Exception ex) when (ex is not OutOfMemoryException)
+        {
+            return new AdfParseResult.Rejected("io");
+        }
+        if (bytes is null)
+            return new AdfParseResult.Rejected("too-large");
+        try
+        {
             return ParseBytes(bytes);
         }
-        catch (Exception ex) when (ex is IOException or NotSupportedException or ObjectDisposedException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             return new AdfParseResult.Rejected("xml");
         }
@@ -103,17 +124,17 @@ public static class AdfParser
         XDocument doc;
         try
         {
-            var settings = new XmlReaderSettings
+            var normalized = NormalizeDeclaration(bytes);
+            // Pre-pass: reject deep documents before the recursive XDocument machinery sees them.
+            using (var scan = CreateReader(bytes, normalized))
             {
-                DtdProcessing = DtdProcessing.Prohibit,
-                XmlResolver = null,
-                MaxCharactersFromEntities = 0,
-                MaxCharactersInDocument = 0,
-                IgnoreComments = true,
-                IgnoreProcessingInstructions = true,
-                CloseInput = true,
-            };
-            using var reader = XmlReader.Create(new MemoryStream(bytes), settings);
+                while (scan.Read())
+                {
+                    if (scan.Depth > MaxDepth)
+                        return new AdfParseResult.Rejected("xml");
+                }
+            }
+            using var reader = CreateReader(bytes, normalized);
             doc = XDocument.Load(reader, LoadOptions.None);
         }
         catch (XmlException)
@@ -137,6 +158,55 @@ public static class AdfParser
             warnings.Add("multiple-prospects");
         return Map(prospects[0], warnings);
     }
+
+    private static XmlReader CreateReader(byte[] bytes, string? normalizedText)
+    {
+        var settings = new XmlReaderSettings
+        {
+            DtdProcessing = DtdProcessing.Prohibit,
+            XmlResolver = null,
+            MaxCharactersFromEntities = 0,
+            MaxCharactersInDocument = 0,
+            IgnoreComments = true,
+            IgnoreProcessingInstructions = true,
+            CloseInput = true,
+        };
+        return normalizedText is null
+            ? XmlReader.Create(new MemoryStream(bytes), settings)
+            : XmlReader.Create(new StringReader(normalizedText), settings);
+    }
+
+    /// <summary>
+    /// The published ADF 1.0 samples start with an upper-case declaration (<c>&lt;?XML VERSION="1.0"?&gt;</c>), which XmlReader refuses.
+    /// When the (UTF-8 or UTF-16, decoded strictly) text starts, after an optional BOM and whitespace, with such a declaration, returns
+    /// the whole text with that one declaration lower-cased; the caller then parses the text, so the declared encoding is not consulted
+    /// (only UTF-8 and UTF-16 are supported on this path). Returns null when no normalisation is needed or the bytes do not decode.
+    /// </summary>
+    private static string? NormalizeDeclaration(byte[] bytes)
+    {
+        string text;
+        try
+        {
+            text = Decode(bytes, strict: true);
+        }
+        catch (DecoderFallbackException)
+        {
+            return null;
+        }
+        var m = UpperDeclaration.Match(text);
+        if (!m.Success)
+            return null;
+        var decl = m.Groups["decl"];
+        if (decl.Value.StartsWith("<?xml", StringComparison.Ordinal))
+            return null;
+        // The declaration must be the first thing in the text, so the BOM and leading whitespace go.
+        return decl.Value.ToLowerInvariant() + text[(decl.Index + decl.Length)..];
+    }
+
+    private static readonly System.Text.RegularExpressions.Regex UpperDeclaration = new(
+        @"\A\uFEFF?\s*(?<decl><\?xml\s[^?>]*\?>)",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant,
+        TimeSpan.FromSeconds(1));
 
     /// <summary>Why an XmlException happened, without ever looking at the message (it can quote input).</summary>
     private static string Classify(byte[] bytes)
@@ -174,7 +244,7 @@ public static class AdfParser
         var contact = Child(Child(prospect, "customer"), "contact");
 
         string? first = null, last = null, full = null;
-        foreach (var name in Children(contact, "name"))
+        foreach (var name in Children(contact, "name").Take(MaxContactElements))
         {
             var part = Attr(name, "part")?.ToLowerInvariant();
             var value = Text(name, MaxNameLength);
@@ -194,13 +264,13 @@ public static class AdfParser
         }
 
         string? email = null;
-        foreach (var e in Children(contact, "email"))
+        foreach (var e in Children(contact, "email").Take(MaxContactElements))
         {
             email = ContactPoints.NormalizeEmail(Text(e, 400) ?? "");
             if (email is not null) break;
         }
 
-        var phones = Children(contact, "phone")
+        var phones = Children(contact, "phone").Take(MaxContactElements)
             .Select(p => (Voice: string.Equals(Attr(p, "type"), "voice", StringComparison.OrdinalIgnoreCase),
                           Number: ContactPoints.NormalizePhone(Text(p, 64) ?? "")))
             .Where(p => p.Number is not null)
@@ -228,7 +298,11 @@ public static class AdfParser
 
         var providerName = Text(Child(Child(prospect, "provider"), "name"), MaxSourceNameLength);
         var vendor = Text(Child(Child(prospect, "vendor"), "vendorname"), MaxVendorNameLength);
-        var providerId = Text(Child(prospect, "id"), MaxProviderLeadIdLength);
+        var idElement = Child(prospect, "id");
+        var idValue = Text(idElement, MaxProviderLeadIdLength);
+        var idSource = idElement is null ? null : Cap(Attr(idElement, "source"), MaxSourceNameLength);
+        // "{source}:{id}" so two providers' ids cannot collide in dedupe (R19).
+        var providerId = idValue is null ? null : Cap(idSource is null ? idValue : $"{idSource}:{idValue}", MaxProviderLeadIdLength);
         var comments = Text(Child(Child(prospect, "customer"), "comments"), MaxCommentsLength);
 
         return new AdfParseResult.Ok(new AdfLead(
@@ -274,7 +348,17 @@ public static class AdfParser
     private static string? Attr(XElement e, string name) =>
         e.Attributes().FirstOrDefault(a => string.Equals(a.Name.LocalName, name, StringComparison.OrdinalIgnoreCase))?.Value;
 
-    private static string? Text(XElement? e, int max) => e is null ? null : Cap(e.Value, max);
+    /// <summary>Direct text/CDATA children only, read iteratively (XElement.Value recurses and could overflow the stack).</summary>
+    private static string? Text(XElement? e, int max)
+    {
+        if (e is null) return null;
+        var sb = new StringBuilder();
+        for (var n = e.FirstNode; n is not null; n = n.NextNode)
+        {
+            if (n is XText t) sb.Append(t.Value);
+        }
+        return Cap(sb.ToString(), max);
+    }
 
     private static string? Cap(string? s, int max)
     {

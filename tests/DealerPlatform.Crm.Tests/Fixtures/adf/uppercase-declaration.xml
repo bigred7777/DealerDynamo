@@ -1,0 +1,20 @@
+<?XML VERSION="1.0" ENCODING="UTF-8"?>
+<?ADF VERSION "1.0"?>
+<ADF>
+  <PROSPECT>
+    <REQUESTDATE>2026-04-02T08:30:00-07:00</REQUESTDATE>
+    <VEHICLE INTEREST="buy" STATUS="new">
+      <YEAR>2027</YEAR>
+      <MAKE>Subaro</MAKE>
+      <MODEL>Outlander</MODEL>
+    </VEHICLE>
+    <CUSTOMER>
+      <CONTACT>
+        <NAME PART="first">Casey</NAME>
+        <NAME PART="last">Tester</NAME>
+        <EMAIL>Casey@Example.test</EMAIL>
+      </CONTACT>
+    </CUSTOMER>
+    <VENDOR><VENDORNAME>Springfield Motors</VENDORNAME></VENDOR>
+  </PROSPECT>
+</ADF>
