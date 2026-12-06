@@ -16,8 +16,10 @@ namespace DealerPlatform.Crm.Handlers;
 
 /// <summary>
 /// Job <see cref="CrmEvents.CampaignSendJob"/> (refId = <c>crm.Campaign</c> id, Plan 3 Task 16): sends a campaign in batches. Runs inside
-/// <c>SchedulerHost</c>'s transaction (which saves and commits), through <see cref="LeadTransaction.RunAsync{T}"/> (which joins it; a
-/// deadlock fails the attempt and the scheduler retries it with backoff). Stateless.
+/// <c>SchedulerHost</c>'s transaction (which saves and commits), through <see cref="LeadTransaction.RunAsync{T}"/> (which joins it). A
+/// deadlock (1205) rolls the run back and SchedulerHost releases the job without counting the attempt, so it runs again at once, while
+/// the job has been due for at most <c>SchedulerOptions.MaxTransientAge</c>; after that the failure counts (backoff, given up at the 10th).
+/// Nothing is sent twice either way: every send commits with its <see cref="CampaignSend"/> row. Stateless.
 /// <list type="number">
 /// <item><b>Guard (exactly once, ruling 1).</b> The campaign row is read with UPDLOCK, held to commit, so two runs (a lease expiry) take
 /// turns and the second sees what the first committed. Nothing happens unless the campaign is <c>Scheduled</c> or <c>Sending</c> (a

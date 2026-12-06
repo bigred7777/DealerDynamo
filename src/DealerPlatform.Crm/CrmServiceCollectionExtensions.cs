@@ -95,7 +95,7 @@ public static class CrmServiceCollectionExtensions
         // Task 15: appointment reminders.
         services.AddScheduledJobHandler<AppointmentReminderJobHandler>();
         // Task 16: campaign batches (issues unsubscribe tokens: Crm:Unsubscribe is validated at the Workers' startup).
-        services.TryAddSingleton(new CampaignSendOptions());
+        services.TryAddSingleton(sp => CampaignSendOptions.From(sp.GetRequiredService<IConfiguration>()));
         services.AddScheduledJobHandler<CampaignSendJobHandler>();
         return services;
     }

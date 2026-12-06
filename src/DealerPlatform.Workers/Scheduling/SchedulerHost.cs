@@ -33,7 +33,8 @@ namespace DealerPlatform.Workers.Scheduling;
 /// <para>
 /// After the commit the job is completed; a crash in between leaves it leased, so it runs again once the lease expires (handlers are
 /// idempotent). A transient handler failure (<see cref="ConsumerHost.IsTransient"/>: a 1205 deadlock victim, a dropped connection, a
-/// timeout) rolls back and releases the job (<c>usp_ReleaseJob</c>: the attempt is not counted, it is due again at once). Any other handler
+/// timeout) rolls back and releases the job (<c>usp_ReleaseJob</c>: the attempt is not counted, it is due again at once) while it has been due
+/// for at most <see cref="SchedulerOptions.MaxTransientAge"/> (database clock); after that it is counted like any other failure. Any other handler
 /// exception rolls back and fails the attempt with backoff min(1 min × 2^(attempts-1), 1 h), Warning log; the
 /// 10th failed attempt gives it up (FailedAt, Error log). A job whose kind no registered handler runs is treated the same way (ruling
 /// R10: an older worker in a rolling deploy must not kill jobs of a new kind): Warning "no handler for kind" on each retry, Error at
@@ -68,7 +69,11 @@ public sealed partial class SchedulerHost : BackgroundService
     }
 
     /// <summary>A claimed job; (<see cref="Attempts"/>, <see cref="LeaseUntil"/>) is its claim token (database time).</summary>
-    private sealed record ClaimedJob(Guid Id, Guid TenantId, string Kind, Guid RefId, int Attempts, DateTime LeaseUntil);
+    private sealed record ClaimedJob(Guid Id, Guid TenantId, string Kind, Guid RefId, int Attempts, DateTime LeaseUntil, DateTime DueAt)
+    {
+        /// <summary>When the claim was made, on the database clock: the procedure sets LeaseUntil = now + the lease seconds it was given.</summary>
+        public DateTime ClaimedAt(int leaseSeconds) => LeaseUntil.AddSeconds(-leaseSeconds);
+    }
 
     /// <summary>The wait before attempt <paramref name="attempts"/> + 1: min(1 min × 2^(attempts-1), 1 h).</summary>
     public static TimeSpan Backoff(int attempts)
@@ -189,11 +194,12 @@ public sealed partial class SchedulerHost : BackgroundService
         {
             throw; // shutting down: rolled back, still leased, runs again after the lease
         }
-        catch (Exception ex) when (ConsumerHost.IsTransient(ex))
+        catch (Exception ex) when (ConsumerHost.IsTransient(ex) && WithinTransientAge(job))
         {
             // Task 16 fix round 1 (I2): a transient failure (1205 deadlock victim, dropped connection, timeout; ConsumerHost's
             // classifier) rolled back and is not the job's fault. Released like a job left too little lease: the claim's attempt is not
-            // counted toward the give-up and the job is due again at once.
+            // counted toward the give-up and the job is due again at once. Fix round 2: only within MaxTransientAge of its DueAt; after
+            // that it falls through to the counted failure below (backoff moves DueAt, starting a new window; the 10th gives up).
             var released = await ReleaseAsync(job, ct);
             LogTransientReleased(_logger, job.Kind, job.Id, job.TenantId, Describe(ex), released);
             return;
@@ -232,12 +238,12 @@ public sealed partial class SchedulerHost : BackgroundService
         await conn.OpenAsync(ct);
         await using var cmd = new SqlCommand("platform.usp_ClaimDueJobs", conn) { CommandType = CommandType.StoredProcedure };
         cmd.Parameters.Add(new SqlParameter("@Batch", SqlDbType.Int) { Value = _options.BatchSize });
-        cmd.Parameters.Add(new SqlParameter("@LeaseSeconds", SqlDbType.Int) { Value = (int)Math.Ceiling(_options.LeaseDuration.TotalSeconds) });
+        cmd.Parameters.Add(new SqlParameter("@LeaseSeconds", SqlDbType.Int) { Value = LeaseSeconds });
 
         var jobs = new List<ClaimedJob>();
         await using var reader = await cmd.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct))
-            jobs.Add(new ClaimedJob(reader.GetGuid(0), reader.GetGuid(1), reader.GetString(2), reader.GetGuid(3), reader.GetInt32(4), reader.GetDateTime(5)));
+            jobs.Add(new ClaimedJob(reader.GetGuid(0), reader.GetGuid(1), reader.GetString(2), reader.GetGuid(3), reader.GetInt32(4), reader.GetDateTime(5), reader.GetDateTime(6)));
         return jobs;
     }
 
@@ -267,6 +273,15 @@ public sealed partial class SchedulerHost : BackgroundService
         await using var cmd = TokenCommand(conn, "platform.usp_ReleaseJob", job);
         return Convert.ToInt32(await cmd.ExecuteScalarAsync(ct), System.Globalization.CultureInfo.InvariantCulture) == 1;
     }
+
+    private int LeaseSeconds => (int)Math.Ceiling(_options.LeaseDuration.TotalSeconds);
+
+    /// <summary>
+    /// Whether a transient failure may still be released uncounted: the job has been due (DueAt; a release leaves it unchanged) for at
+    /// most <see cref="SchedulerOptions.MaxTransientAge"/> at the claim. Both instants are on the database clock, the clock the claim
+    /// compares DueAt with.
+    /// </summary>
+    private bool WithinTransientAge(ClaimedJob job) => job.ClaimedAt(LeaseSeconds) - job.DueAt <= _options.MaxTransientAge;
 
     private enum FailOutcome { Retry, GaveUp, Stale }
 

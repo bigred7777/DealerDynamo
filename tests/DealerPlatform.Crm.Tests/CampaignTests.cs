@@ -21,6 +21,7 @@ using DealerPlatform.Testing;
 using DealerPlatform.Testing.Api;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -84,6 +85,10 @@ public sealed class CampaignTests(PlatformFixture platform) : IAsyncLifetime
             return Task.FromResult(new ProviderSendResult("e-" + Guid.NewGuid()));
         }
     }
+
+    private static Microsoft.Extensions.Configuration.IConfiguration Config(params (string Key, string Value)[] values) =>
+        new Microsoft.Extensions.Configuration.ConfigurationBuilder()
+            .AddInMemoryCollection(values.Select(v => new KeyValuePair<string, string?>(v.Key, v.Value))).Build();
 
     private static UnsubscribeTokens Tokens(string? key = ApiFactory.UnsubscribeSigningKey, string? previous = null) =>
         new(new UnsubscribeOptions { SigningKey = key, PreviousSigningKey = previous, PublicBaseUrl = PublicBaseUrl });
@@ -787,8 +792,14 @@ public sealed class CampaignTests(PlatformFixture platform) : IAsyncLifetime
         await EmailCustomersAsync(c.TenantId, 3);
         var id = await CreateOkAsync(c, Definition("lifecycleStage", "eq", "Customer"));
         await ScheduleNowAsync(c, id);
-        var tight = new CampaignSendOptions { BatchTimeBudget = TimeSpan.Zero };
-        Assert.Equal(TimeSpan.FromSeconds(20), new CampaignSendOptions().BatchTimeBudget);
+        var tight = CampaignSendOptions.From(Config(("Crm:Campaigns:BatchTimeBudget", "00:00:00.0000001")));
+        Assert.Equal(TimeSpan.FromTicks(1), tight.BatchTimeBudget);
+        Assert.Equal(TimeSpan.FromSeconds(20), CampaignSendOptions.From(Config()).BatchTimeBudget);
+        foreach (var bad in new[] { "00:00:00", "-00:00:01", "soon", "01:00:00" })
+        {
+            var e = Assert.Throws<InvalidOperationException>(() => CampaignSendOptions.From(Config(("Crm:Campaigns:BatchTimeBudget", bad))));
+            Assert.Contains("'Crm:Campaigns:BatchTimeBudget'", e.Message, StringComparison.Ordinal);
+        }
 
         for (var run = 1; run <= 3; run++)
         {
@@ -838,6 +849,28 @@ public sealed class CampaignTests(PlatformFixture platform) : IAsyncLifetime
         await ProblemAsync(await SendAsync(c, HttpMethod.Patch, $"/api/campaigns/{id}", new { rooftopId = c.B }, null, current: true), HttpStatusCode.NotFound, NotFound);
         Assert.Equal(c.A, (await CampaignAsync(c, id)).RooftopId);
         Assert.Equal(CampaignStatus.Draft, (await CampaignAsync(c, id)).Status);
+    }
+
+    [Fact]
+    public async Task Patch_of_scheduled_email_campaign_rechecks_email_rules()
+    {
+        // Fix round 2: an edit of a Scheduled email campaign runs the schedule-time email checks. Rooftop B has no postal address.
+        var c = await SetupAsync();
+        await CrmTestData.GrantAsync(Sql, c.TenantId, c.User.UserId, ["campaign.manage"], c.B);
+        var id = await CreateOkAsync(c, Definition("lifecycleStage", "eq", "Customer"));
+        Assert.Equal(HttpStatusCode.NoContent, (await ScheduleAsync(c, id, DateTime.UtcNow.AddDays(1))).StatusCode);
+
+        var problem = await ProblemAsync(await SendAsync(c, HttpMethod.Patch, $"/api/campaigns/{id}", new { rooftopId = c.B }, null, current: true),
+            HttpStatusCode.BadRequest, ValidationFailed);
+        Assert.True(problem.GetProperty("errors").TryGetProperty("rooftopId", out _));
+        Assert.Equal((c.A, CampaignStatus.Scheduled), ((await CampaignAsync(c, id)).RooftopId, (await CampaignAsync(c, id)).Status));
+
+        // A Draft may move there (it is checked when it is scheduled), and an SMS campaign needs no address.
+        var draft = await CreateOkAsync(c, Definition("lifecycleStage", "eq", "Customer"));
+        Assert.Equal(HttpStatusCode.NoContent, (await SendAsync(c, HttpMethod.Patch, $"/api/campaigns/{draft}", new { rooftopId = c.B }, null, current: true)).StatusCode);
+        var sms = await CreateOkAsync(c, Definition("lifecycleStage", "eq", "Customer"), sms: true);
+        Assert.Equal(HttpStatusCode.NoContent, (await ScheduleAsync(c, sms, DateTime.UtcNow.AddDays(1))).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await SendAsync(c, HttpMethod.Patch, $"/api/campaigns/{sms}", new { rooftopId = c.B }, null, current: true)).StatusCode);
     }
 
     // ---------------------------------------------------------------- unsubscribe
@@ -958,6 +991,32 @@ public sealed class CampaignTests(PlatformFixture platform) : IAsyncLifetime
         var parent = await CustomerAsync(tenantId, "Pam", "Parent", address);
         var child = await CustomerAsync(tenantId, "Kit", "Child", address);
         var childEmail = await ReadAsync(tenantId, db => db.Set<CustomerEmail>().Where(e => e.CustomerId == child).Select(e => e.Id).SingleAsync());
+        // Each has a lead in an active sales process (fix round 2: the stop goes to the row's customer only).
+        var enrollments = new Dictionary<Guid, Guid>();
+        await using (var db = TenantScope.Create(Sql, tenantId))
+        {
+            var process = new SalesProcess { TenantId = tenantId, Name = "P" + Guid.NewGuid().ToString("N")[..8] };
+            var source = new LeadSource { TenantId = tenantId, Name = "S" + Guid.NewGuid().ToString("N")[..8], Category = LeadSourceCategory.Internet };
+            db.AddRange(process, source);
+            var rooftop = await db.Set<Rooftop>().Select(r => r.Id).FirstAsync();
+            foreach (var customer in new[] { parent, child })
+            {
+                var lead = new Lead
+                {
+                    TenantId = tenantId, RooftopId = rooftop, CustomerId = customer, LeadSourceId = source.Id, Type = LeadType.Sales, Status = LeadStatus.Working,
+                    ReceivedAt = DateTime.UtcNow.AddHours(-1),
+                };
+                db.Add(lead); // assigns its id
+                var enrollment = new ProcessEnrollment
+                {
+                    TenantId = tenantId, SalesProcessId = process.Id, LeadId = lead.Id, Status = EnrollmentStatus.Active, EnrolledAt = DateTime.UtcNow.AddHours(-1),
+                };
+                db.Add(enrollment);
+                enrollments[customer] = enrollment.Id;
+            }
+
+            await db.SaveChangesAsync();
+        }
 
         await PageAsync(await _api.NewClient().GetAsync($"/u/{Tokens().Issue(tenantId, childEmail)}"), HttpStatusCode.OK);
 
@@ -967,6 +1026,9 @@ public sealed class CampaignTests(PlatformFixture platform) : IAsyncLifetime
             .Select(a => a.CustomerId).ToListAsync());
         Assert.Equal([(Guid?)child], notes);
         Assert.DoesNotContain((Guid?)parent, notes);
+        var states = await ReadAsync(tenantId, db => db.Set<ProcessEnrollment>().AsNoTracking().ToDictionaryAsync(e => e.Id, e => new { e.Status, e.StopReason }));
+        Assert.Equal((EnrollmentStatus.Paused, EnrollmentStopReasons.OptedOut), (states[enrollments[child]].Status, states[enrollments[child]].StopReason));
+        Assert.Equal(EnrollmentStatus.Active, states[enrollments[parent]].Status);
     }
 
     [Fact]

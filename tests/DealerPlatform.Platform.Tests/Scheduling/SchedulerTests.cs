@@ -431,6 +431,34 @@ public sealed class SchedulerTests(PlatformFixture platform)
     }
 
     [Fact]
+    public async Task Transient_failure_older_than_the_cap_counts_the_attempt()
+    {
+        // Fix round 2: a release leaves DueAt alone, so (claim time - DueAt) is how long the job has been failing transiently. Past
+        // MaxTransientAge (default 15 min) the failure is counted like any other: attempt kept, backoff, and in the end given up.
+        Assert.Equal(TimeSpan.FromMinutes(15), new SchedulerOptions().MaxTransientAge);
+        var (t, _) = await TestData.SeedTenantAsync(Sql, "Transient cap " + Unique());
+        var deadlock = await CaptureDeadlockAsync(t);
+        var kind = NewKind("transientcap");
+        var refId = Guid.NewGuid();
+        await ScheduleAsync(t, kind, refId, DateTime.UtcNow.AddMinutes(-20));
+        var handler = new RecordingHandler(kind, (_, _, _) => throw deadlock);
+        await using var scheduler = NewScheduler(handler);
+
+        var before = DateTime.UtcNow;
+        await scheduler.Host.RunOnceAsync(Ct);
+        var after = DateTime.UtcNow;
+
+        var row = await RowAsync(t, kind, refId);
+        Assert.Equal(1, handler.Runs.Count(r => r.Job.RefId == refId));
+        Assert.Equal((1, (DateTime?)null, (DateTime?)null, (DateTime?)null), (row.Attempts, row.LeaseUntil, row.CompletedAt, row.FailedAt));
+        var backoff = SchedulerHost.Backoff(1);
+        Assert.InRange(row.DueAt, before + backoff - TimeSpan.FromMilliseconds(2), after + backoff + TimeSpan.FromMilliseconds(2));
+
+        // The cap is validated like the other scheduler options.
+        Assert.Throws<InvalidOperationException>(() => new SchedulerOptions { MaxTransientAge = TimeSpan.Zero }.Validate());
+    }
+
+    [Fact]
     public async Task Job_whose_tenth_claim_never_settles_is_given_up_not_reclaimed()
     {
         var (t, _) = await TestData.SeedTenantAsync(Sql, "Crashloop " + Unique());

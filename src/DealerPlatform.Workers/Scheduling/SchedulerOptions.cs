@@ -23,6 +23,13 @@ public sealed class SchedulerOptions
     /// <summary>A job is started only if at least this much of its lease (after <see cref="LeaseMargin"/>) is left; otherwise it is released.</summary>
     public TimeSpan MinimumRunTime { get; set; } = TimeSpan.FromSeconds(10);
 
+    /// <summary>
+    /// How long a job may keep failing transiently (1205, dropped connection, timeout) and be released without counting the attempt,
+    /// measured from its DueAt (a release leaves DueAt unchanged) to the claim, both on the database clock. Past it a transient failure
+    /// counts like any other (backoff, given up at the 10th). Positive, at most 1 day.
+    /// </summary>
+    public TimeSpan MaxTransientAge { get; set; } = TimeSpan.FromMinutes(15);
+
     /// <exception cref="InvalidOperationException">A value is out of range.</exception>
     public void Validate()
     {
@@ -36,6 +43,8 @@ public sealed class SchedulerOptions
             throw new InvalidOperationException($"Setting '{SectionName}:{nameof(LeaseMargin)}' must not be negative.");
         if (MinimumRunTime <= TimeSpan.Zero)
             throw new InvalidOperationException($"Setting '{SectionName}:{nameof(MinimumRunTime)}' must be positive.");
+        if (MaxTransientAge <= TimeSpan.Zero || MaxTransientAge > TimeSpan.FromDays(1))
+            throw new InvalidOperationException($"Setting '{SectionName}:{nameof(MaxTransientAge)}' must be positive and at most 1 day.");
         if (LeaseMargin + MinimumRunTime >= LeaseDuration)
             throw new InvalidOperationException(
                 $"Settings '{SectionName}:{nameof(LeaseMargin)}' + '{SectionName}:{nameof(MinimumRunTime)}' must be shorter than '{SectionName}:{nameof(LeaseDuration)}'.");

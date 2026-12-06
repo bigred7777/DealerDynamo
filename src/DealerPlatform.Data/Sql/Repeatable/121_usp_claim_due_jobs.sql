@@ -11,7 +11,8 @@
 -- reschedule (LeaseUntil cleared) or a cancel (row gone).
 --
 -- Claims up to @Batch due jobs: pending (not completed, not given up), DueAt <= now, lease NULL or expired, fewer than 10 attempts.
--- Each claim sets LeaseUntil = now + @LeaseSeconds and increments Attempts. UPDLOCK + READPAST: concurrent claimers skip each
+-- Each claim sets LeaseUntil = now + @LeaseSeconds and increments Attempts; DueAt is returned too (the host caps transient releases by
+-- how long the job has been due, Task 16 fix round 2). UPDLOCK + READPAST: concurrent claimers skip each
 -- other's locked rows instead of waiting, and never claim the same row twice. A job whose worker dies is claimed again once its
 -- lease expires (handlers are idempotent), at most 10 claims in all.
 CREATE OR ALTER PROCEDURE platform.usp_ClaimDueJobs
@@ -38,7 +39,7 @@ BEGIN
 
     -- Served by the filtered index IX_ScheduledJob_Due (pending rows only).
     WITH Due AS (
-        SELECT TOP (@Batch) Id, TenantId, Kind, RefId, LeaseUntil, Attempts
+        SELECT TOP (@Batch) Id, TenantId, Kind, RefId, LeaseUntil, Attempts, DueAt
         FROM platform.ScheduledJob WITH (UPDLOCK, READPAST, ROWLOCK)
         WHERE CompletedAt IS NULL AND FailedAt IS NULL
           AND DueAt <= @Now
@@ -48,7 +49,7 @@ BEGIN
     )
     UPDATE Due
     SET LeaseUntil = DATEADD(SECOND, @LeaseSeconds, @Now), Attempts = Attempts + 1
-    OUTPUT inserted.Id, inserted.TenantId, inserted.Kind, inserted.RefId, inserted.Attempts, inserted.LeaseUntil;
+    OUTPUT inserted.Id, inserted.TenantId, inserted.Kind, inserted.RefId, inserted.Attempts, inserted.LeaseUntil, inserted.DueAt;
 END
 GO
 GRANT EXECUTE ON OBJECT::platform.usp_ClaimDueJobs TO dp_scheduler;

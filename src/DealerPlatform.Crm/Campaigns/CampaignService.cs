@@ -65,7 +65,8 @@ public sealed record CampaignPreview(int Count, IReadOnlyList<PreviewCustomer> S
 /// <item><b>Fields.</b> Name (required, at most <see cref="MaxNameLength"/>), type, rooftop, a saved segment <i>or</i> an inline definition
 /// (both is 400; an inline definition must compile, <see cref="SegmentCompiler"/>), and the message template (it must exist, be SMS or
 /// email, and be tenant-wide or this rooftop's; its channel is the campaign's). A draft may lack the segment and the template.</item>
-/// <item><b>Lifecycle (ruling 5).</b> Edits (PATCH) in Draft or Scheduled only; schedule from Draft or Scheduled (again = reschedule; a
+/// <item><b>Lifecycle (ruling 5).</b> Edits (PATCH) in Draft or Scheduled only (a Scheduled email campaign's edit runs the schedule-time
+/// email checks again); schedule from Draft or Scheduled (again = reschedule; a
 /// past time means now; needs exactly one segment that compiles and a template, else 400; an email template also needs unsubscribe
 /// links to be issuable, the rooftop's postal address and room for the footer, see <c>EmailErrorsAsync</c>); cancel from Scheduled or Sending (the job is
 /// cancelled; a run already claimed stops at its guard); delete (soft) in Draft, Sent or Cancelled. Anything else is 409
@@ -133,6 +134,17 @@ public sealed partial class CampaignService(
             campaign.SegmentId = segmentId;
             campaign.SegmentDefinitionJson = definitionJson;
             campaign.MessageTemplateId = templateId;
+
+            // Fix round 2: a Scheduled campaign is checked again as scheduling checks it (postal address, signing key, footer room), so
+            // an edit cannot slip past them. A Draft is checked when it is scheduled.
+            if (campaign.Status == CampaignStatus.Scheduled && campaign.MessageTemplateId is not null)
+            {
+                var emailErrors = new Dictionary<string, string>(StringComparer.Ordinal);
+                await EmailErrorsAsync(campaign, emailErrors, token);
+                if (emailErrors.Count > 0)
+                    return CampaignResult.Invalid(emailErrors);
+            }
+
             return null;
         }, ct);
     }
