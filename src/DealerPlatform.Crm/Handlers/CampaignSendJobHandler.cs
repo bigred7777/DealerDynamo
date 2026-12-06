@@ -27,12 +27,13 @@ namespace DealerPlatform.Crm.Handlers;
 /// whose host cannot issue unsubscribe links (no signing key or base URL), is cancelled with an id-only log, before anything is sent.
 /// Scheduling refuses both already; this covers a setting removed afterwards.</item>
 /// <item><b>Snapshot</b> (first run): the segment (the saved one, else the inline definition) is compiled by <see cref="SegmentCompiler"/>
-/// and every matching customer (tenant-wide) becomes a <see cref="CampaignAudience"/> row; the definition used is kept on the campaign and
+/// and every matching customer inside the campaign's stored <see cref="AudienceScope"/> (U8) becomes a <see cref="CampaignAudience"/> row; the definition used is kept on the campaign and
 /// its status becomes <c>Sending</c>. A segment that is gone or no longer valid cancels the campaign (logged).</item>
 /// <item><b>Batch.</b> Up to <see cref="BatchSize"/> pending recipients (no <see cref="CampaignSend"/> row, <c>NotBefore</c> null or
 /// passed), by customer id, and for at most <see cref="CampaignSendOptions.BatchTimeBudget"/> (always one recipient at least; the rest
 /// wait for the next run). The channel is the template's: email to the customer's primary address, SMS to their primary phone when it is
-/// labelled Mobile. None → <c>Skipped(no-contact)</c>. Otherwise <see cref="MessageService.QueueAsync"/> with purpose
+/// labelled Mobile. None → <c>Skipped(no-contact)</c>. An address or number this campaign already sent to (customers sharing it, M8) →
+/// <c>Skipped(duplicate-contact)</c>, across batches (<see cref="CampaignSend.ContactHash"/>). Otherwise <see cref="MessageService.QueueAsync"/> with purpose
 /// <c>Marketing</c> (consent, written SMS opt-in, quiet hours across the phone's zones and the rooftop's; the SMS STOP footer) and
 /// <c>CountsAsResponse = false</c>; MessageService gives an email its <see cref="EmailFooter"/> (unsubscribe link, the rooftop's
 /// <see cref="PostalAddressKey"/> setting) and the RFC 8058 headers. Queued → <c>Sent</c> with the message id, written in the same transaction as the queued message, so a
@@ -57,6 +58,17 @@ public sealed partial class CampaignSendJobHandler(
 
     /// <summary>The skip reason for a recipient without a usable contact point for the campaign's channel.</summary>
     public const string NoContactReason = "no-contact";
+
+    /// <summary>The skip reason for a recipient whose address or number this campaign already sent to (another customer shares it; M8).</summary>
+    public const string DuplicateContactReason = "duplicate-contact";
+
+    /// <summary>
+    /// <see cref="CampaignSend.ContactHash"/>: hex SHA-256 of the campaign id, the channel and the normalised point (keyed by the campaign,
+    /// so hashes do not link one campaign's recipients to another's).
+    /// </summary>
+    public static string ContactHash(Guid campaignId, ContactChannel channel, string normalizedPoint) =>
+        Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(
+            System.Text.Encoding.UTF8.GetBytes($"{campaignId:N}|{channel}|{normalizedPoint}")));
 
     public string Kind => CrmEvents.CampaignSendJob;
 
@@ -165,7 +177,9 @@ public sealed partial class CampaignSendJobHandler(
             return false;
         }
 
-        var customers = await db.Set<Customer>().AsNoTracking().Where(predicate).Select(c => c.Id).ToListAsync(ct);
+        // U8: only the scheduling user's stores (stored at schedule time; none stored = nobody).
+        var customers = await db.Set<Customer>().AsNoTracking().Where(predicate).Where(AudienceScope.Of(campaign).Predicate())
+            .Select(c => c.Id).ToListAsync(ct);
         var existing = (await db.Set<CampaignAudience>().AsNoTracking().Where(a => a.CampaignId == campaign.Id).Select(a => a.CustomerId).ToListAsync(ct)).ToHashSet();
         foreach (var customerId in customers.Where(id => !existing.Contains(id)))
             db.Add(new CampaignAudience { TenantId = campaign.TenantId, CampaignId = campaign.Id, CustomerId = customerId });
@@ -196,6 +210,14 @@ public sealed partial class CampaignSendJobHandler(
                 .GroupBy(p => p.CustomerId).ToDictionary(g => g.Key, g => (g.First().Id, g.First().Number));
         }
 
+        // M8: one send per address or number per campaign, across batches: the hashes already sent (this batch's only) and those sent
+        // earlier in this batch. The unique index UX_CampaignSend_Campaign_Contact backs it up.
+        var hashes = points.Values.Select(p => ContactHash(campaign.Id, channel, p.Point)).Distinct().ToList();
+        var sentContacts = (await db.Set<CampaignSend>().AsNoTracking()
+                .Where(s => s.CampaignId == campaign.Id && s.ContactHash != null && hashes.Contains(s.ContactHash))
+                .Select(s => s.ContactHash!).ToListAsync(ct))
+            .ToHashSet(StringComparer.Ordinal);
+
         var rooftops = new HashSet<Guid> { campaign.RooftopId };
         var processed = 0;
         foreach (var recipient in batch)
@@ -213,6 +235,13 @@ public sealed partial class CampaignSendJobHandler(
                 continue;
             }
 
+            var contact = ContactHash(campaign.Id, channel, point.Point);
+            if (sentContacts.Contains(contact))
+            {
+                Record(db, campaign, recipient, channel, CampaignSendStatus.Skipped, DuplicateContactReason, null, now, counts);
+                continue;
+            }
+
             // MessageService adds the email footer and the unsubscribe headers to every Marketing email (final review I3).
             var input = new SendMessageInput(recipient.CustomerId, campaign.RooftopId, channel, point.Point, campaign.MessageTemplateId, null, null,
                 CountsAsResponse: false);
@@ -220,7 +249,8 @@ public sealed partial class CampaignSendJobHandler(
             switch (result)
             {
                 case { Outcome: QueueOutcome.Queued }:
-                    Record(db, campaign, recipient, channel, CampaignSendStatus.Sent, null, result.MessageId, now, counts);
+                    Record(db, campaign, recipient, channel, CampaignSendStatus.Sent, null, result.MessageId, now, counts, contact);
+                    sentContacts.Add(contact);
                     break;
                 case { Outcome: QueueOutcome.Deferred, NotBeforeUtc: { } notBefore }:
                     recipient.NotBefore = notBefore;
@@ -241,11 +271,12 @@ public sealed partial class CampaignSendJobHandler(
 
     private static void Record(
         PlatformDbContext db, Campaign campaign, CampaignAudience recipient, ContactChannel channel, CampaignSendStatus status, string? reason,
-        Guid? messageId, DateTime now, Dictionary<string, int> counts)
+        Guid? messageId, DateTime now, Dictionary<string, int> counts, string? contactHash = null)
     {
         db.Add(new CampaignSend
         {
             TenantId = campaign.TenantId, CampaignId = campaign.Id, CustomerId = recipient.CustomerId, Channel = channel, Status = status,
+            ContactHash = contactHash,
             Error = reason is { Length: > 500 } ? reason[..500] : reason, MessageId = messageId, SentAt = status == CampaignSendStatus.Sent ? now : null,
         });
         Count(counts, status == CampaignSendStatus.Sent ? "sent" : $"{status.ToString().ToLowerInvariant()}:{reason}");

@@ -72,7 +72,9 @@ public sealed record CampaignPreview(int Count, IReadOnlyList<PreviewCustomer> S
 /// cancelled; a run already claimed stops at its guard); delete (soft) in Draft, Sent or Cancelled. Anything else is 409
 /// <c>invalid-status</c>. Every change needs the current row version (412) and locks the campaign row (UPDLOCK), so it serialises with a
 /// running batch.</item>
-/// <item><b>Audience.</b> Tenant-wide: the rooftop decides the sender, the footer address and the quiet-hours rooftop zone, not who receives it.</item>
+/// <item><b>Audience (user decision U8).</b> The segment, limited to the scheduling user's own stores (<see cref="AudienceScope"/>):
+/// stored on schedule, recomputed on every reschedule and on every edit while Scheduled, applied by the send job; the preview applies
+/// the caller's scope. The rooftop decides the sender, the footer address and the quiet-hours rooftop zone.</item>
 /// </list>
 /// </summary>
 public sealed partial class CampaignService(
@@ -134,6 +136,9 @@ public sealed partial class CampaignService(
             campaign.SegmentId = segmentId;
             campaign.SegmentDefinitionJson = definitionJson;
             campaign.MessageTemplateId = templateId;
+            // U8: an edit while Scheduled recomputes the audience scope from the editor's current permissions.
+            if (campaign.Status == CampaignStatus.Scheduled)
+                (await ScopeAsync(campaign.TenantId, allowedRooftops, token)).StoreOn(campaign, db.Tenant.UserId);
 
             // Fix round 2: a Scheduled campaign is checked again as scheduling checks it (postal address, signing key, footer room), so
             // an edit cannot slip past them. A Draft is checked when it is scheduled.
@@ -171,6 +176,8 @@ public sealed partial class CampaignService(
             var due = at < now ? now : at;
             campaign.Status = CampaignStatus.Scheduled;
             campaign.ScheduledAt = due;
+            // U8: the audience is the scheduling user's own stores, recomputed on every (re)schedule so a revoked permission narrows it.
+            (await ScopeAsync(campaign.TenantId, allowedRooftops, token)).StoreOn(campaign, db.Tenant.UserId);
             await jobs.ScheduleAsync(CrmEvents.CampaignSendJob, campaign.Id, due, token);
             return null;
         }, ct);
@@ -208,13 +215,19 @@ public sealed partial class CampaignService(
         if (predicate is null)
             return (CampaignResult.Invalid(error!.Value.Field, error.Value.Error), null);
 
-        var matching = db.Set<Customer>().AsNoTracking().Where(predicate);
+        // U8: the same scope scheduling would store, from the caller's permissions.
+        var scope = await ScopeAsync(campaign.TenantId, allowedRooftops, ct);
+        var matching = db.Set<Customer>().AsNoTracking().Where(predicate).Where(scope.Predicate());
         var count = await matching.CountAsync(ct);
         var sample = await matching.OrderBy(c => c.LastName).ThenBy(c => c.FirstName).ThenBy(c => c.Id).Take(SampleSize)
             .Select(c => new { c.Id, c.FirstName, c.LastName, c.CompanyName }).ToListAsync(ct);
         return (CampaignResult.Of(CampaignOutcome.Ok),
             new CampaignPreview(count, [.. sample.Select(c => new PreviewCustomer(c.Id, DisplayName(c.FirstName, c.LastName, c.CompanyName)))]));
     }
+
+    /// <summary>U8: the audience scope for a caller holding <c>campaign.manage</c> at <paramref name="allowedRooftops"/>, under the tenant's setting.</summary>
+    private async Task<AudienceScope> ScopeAsync(Guid tenantId, IReadOnlySet<Guid> allowedRooftops, CancellationToken ct) =>
+        await AudienceScope.ForAsync(db, allowedRooftops, await settings.GetAsync(tenantId, ct), logger, ct);
 
     private static string DisplayName(string? first, string? last, string? company)
     {

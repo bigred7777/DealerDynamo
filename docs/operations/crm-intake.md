@@ -297,6 +297,23 @@ Required configuration, in the API **and** the Workers host (Workers issue the l
 - `Crm:Unsubscribe:PublicBaseUrl`: the public https origin of the API (no query), for example `https://<api-host>`. Links are
   `<PublicBaseUrl>/u/<token>`. Outside Development it must be https on a real host (not localhost).
 
+**Audience scope (user decision U8).** Scheduling needs `campaign.manage` at the campaign's rooftop (otherwise 404). Who the
+campaign reaches is the segment limited by the tenant setting `CampaignAudienceScope` (tenant row only):
+
+- `OwnStores` (the default when unset): the customers whose primary rooftop is one where the scheduling user holds
+  `campaign.manage`. Customers with no primary rooftop are included only when that user holds `campaign.manage` at every rooftop
+  of the tenant.
+- `Group`: every customer of the tenant, including those with no primary rooftop.
+
+The effective scope is stored on the campaign when it is scheduled, and recomputed from the user's current permissions and the
+current setting on every reschedule and every edit (PATCH) while Scheduled; a campaign already sending keeps its snapshotted
+audience. So a revoked permission or a changed setting applies at the next schedule or edit. The preview applies the same rule
+with the caller's permissions, so its count matches what scheduling would send to. There is no API that writes tenant settings
+yet: an unknown value is treated as `OwnStores` and the key (never the value) is logged once per host.
+
+**One send per address or number.** Customers who share an email address (or mobile number) get a campaign once: the first
+customer processed is sent to and the others are recorded `Skipped` with reason `duplicate-contact`, across batches.
+
 Other rules:
 
 - **Postal address (CAN-SPAM).** An email campaign cannot be scheduled unless the rooftop has a `PostalAddress` tenant setting
@@ -359,6 +376,7 @@ Per tenant, optionally overridden per rooftop (`platform.TenantSetting`, rooftop
 | `AppointmentReminderHours` | reminder lead time, 1 to 720 | `24` |
 | `AppointmentReminderTemplateId` | template for reminders | built-in text |
 | `PostalAddress` | CAN-SPAM postal address for marketing and automatic cadence email | none (email campaigns and active processes with automatic email steps refused) |
+| `CampaignAudienceScope` | **tenant row only** (a rooftop row is ignored). `OwnStores`: a campaign reaches the customers of the scheduling user's own stores; `Group`: every customer of the tenant. See section 5 | `OwnStores` |
 
 ---
 

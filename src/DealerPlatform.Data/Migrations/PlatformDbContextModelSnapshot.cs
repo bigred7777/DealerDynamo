@@ -920,6 +920,15 @@ namespace DealerPlatform.Data.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<bool>("AudienceAllRooftops")
+                        .HasColumnType("bit");
+
+                    b.Property<string>("AudienceRooftopIdsJson")
+                        .HasColumnType("nvarchar(max)");
+
+                    b.Property<Guid?>("AudienceScopedBy")
+                        .HasColumnType("uniqueidentifier");
+
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("datetime2(3)");
 
@@ -993,6 +1002,8 @@ namespace DealerPlatform.Data.Migrations
 
                     b.ToTable("Campaign", "crm", t =>
                         {
+                            t.HasCheckConstraint("CK_Campaign_AudienceRooftopIdsJson", "ISJSON([AudienceRooftopIdsJson]) = 1");
+
                             t.HasCheckConstraint("CK_Campaign_SegmentDefinitionJson", "ISJSON([SegmentDefinitionJson]) = 1");
                         });
                 });
@@ -1072,6 +1083,11 @@ namespace DealerPlatform.Data.Migrations
                         .HasMaxLength(32)
                         .HasColumnType("nvarchar(32)");
 
+                    b.Property<string>("ContactHash")
+                        .HasMaxLength(64)
+                        .IsUnicode(false)
+                        .HasColumnType("varchar(64)");
+
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("datetime2(3)");
 
@@ -1136,6 +1152,10 @@ namespace DealerPlatform.Data.Migrations
                     b.HasIndex("TenantId", "MessageId");
 
                     b.HasIndex("TenantId", "CampaignId", "Status");
+
+                    b.HasIndex(new[] { "TenantId", "CampaignId", "ContactHash" }, "UX_CampaignSend_Campaign_Contact")
+                        .IsUnique()
+                        .HasFilter("[ContactHash] IS NOT NULL AND [IsDeleted] = 0");
 
                     b.HasIndex(new[] { "TenantId", "CampaignId", "CustomerId" }, "UX_CampaignSend_Campaign_Customer")
                         .IsUnique()

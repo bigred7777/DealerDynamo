@@ -105,7 +105,8 @@ public sealed class CampaignTests(PlatformFixture platform) : IAsyncLifetime
     /// A tenant (zone Eastern) with crm sender addresses at rooftop A, a postal address setting at A, a signed-in user holding
     /// <paramref name="permissions"/> (default <c>campaign.manage</c>) at A, and an SMS and an email template.
     /// </summary>
-    private async Task<Ctx> SetupAsync(string[]? permissions = null, bool postalAddress = true, Func<HttpClient>? newClient = null, int? emailBodyLength = null)
+    private async Task<Ctx> SetupAsync(
+        string[]? permissions = null, bool postalAddress = true, Func<HttpClient>? newClient = null, int? emailBodyLength = null, bool groupWide = true)
     {
         var (tenantId, a, b) = await CrmTestData.TenantAsync(Sql, "Camp");
         var settings = new Dictionary<string, string>(StringComparer.Ordinal) { [RooftopClock.SettingKey] = Eastern };
@@ -131,7 +132,8 @@ public sealed class CampaignTests(PlatformFixture platform) : IAsyncLifetime
         await Routing.AssignInboundAddressAsync(Sql, tenantId, a, "Sms", FictionalPhone(), "crm");
         await Routing.AssignInboundAddressAsync(Sql, tenantId, a, "Email", $"crm-{Guid.NewGuid():N}@dealer.example", "crm");
         var user = await TestSignIn.CreateAsync(Sql, newClient ?? _api.NewClient, tenantId, _api.Time);
-        await CrmTestData.GrantAsync(Sql, tenantId, user.UserId, permissions ?? ["campaign.manage"], a);
+        // Group-wide by default (U8: such a user's campaigns reach every customer, as these tests assume); rooftop A only otherwise.
+        await CrmTestData.GrantAsync(Sql, tenantId, user.UserId, permissions ?? ["campaign.manage"], groupWide ? [a, b] : [a]);
         return new Ctx(user, tenantId, a, b, sms, email, settings);
     }
 
@@ -842,7 +844,7 @@ public sealed class CampaignTests(PlatformFixture platform) : IAsyncLifetime
     public async Task Changes_need_if_match_and_rooftop_in_scope()
     {
         // Fix round 1 (M8): 428 without If-Match on schedule, cancel and delete; a PATCH moving the campaign out of scope is 404.
-        var c = await SetupAsync();
+        var c = await SetupAsync(groupWide: false);
         var id = await CreateOkAsync(c, Definition("lifecycleStage", "eq", "Customer"));
         await ProblemAsync(await SendAsync(c, HttpMethod.Post, $"/api/campaigns/{id}/schedule", new { scheduledAt = DateTime.UtcNow }, null),
             HttpStatusCode.PreconditionRequired, PreconditionRequired);
@@ -1001,6 +1003,9 @@ public sealed class CampaignTests(PlatformFixture platform) : IAsyncLifetime
             var process = new SalesProcess { TenantId = tenantId, Name = "P" + Guid.NewGuid().ToString("N")[..8] };
             var source = new LeadSource { TenantId = tenantId, Name = "S" + Guid.NewGuid().ToString("N")[..8], Category = LeadSourceCategory.Internet };
             db.AddRange(process, source);
+            // An automated step is pending (an all-manual enrollment has nothing to pause and stays Active).
+            var step = new SalesProcessStep { TenantId = tenantId, SalesProcessId = process.Id, Sequence = 1, StepType = TaskType.Email, OffsetMinutes = 60, AutoSend = true };
+            db.Add(step);
             var rooftop = await db.Set<Rooftop>().Select(r => r.Id).FirstAsync();
             foreach (var customer in new[] { parent, child })
             {
@@ -1013,6 +1018,7 @@ public sealed class CampaignTests(PlatformFixture platform) : IAsyncLifetime
                 var enrollment = new ProcessEnrollment
                 {
                     TenantId = tenantId, SalesProcessId = process.Id, LeadId = lead.Id, Status = EnrollmentStatus.Active, EnrolledAt = DateTime.UtcNow.AddHours(-1),
+                    CurrentStepId = step.Id, CurrentStepDueAt = DateTime.UtcNow.AddHours(1),
                 };
                 db.Add(enrollment);
                 enrollments[customer] = enrollment.Id;
@@ -1147,5 +1153,188 @@ public sealed class CampaignTests(PlatformFixture platform) : IAsyncLifetime
         await ProblemAsync(await c.User.Client.PostAsJsonAsync("/api/campaigns", new { name = "X", type = "Nope", rooftopId = c.A }), HttpStatusCode.BadRequest, ValidationFailed);
         await ProblemAsync(await c.User.Client.PostAsJsonAsync("/api/campaigns", new { name = "X", type = "Other", rooftopId = c.A, messageTemplateId = Guid.NewGuid() }),
             HttpStatusCode.BadRequest, ValidationFailed);
+    }
+
+    // ---------------------------------------------------------------- audience scope (user decision U8) and shared contacts (M8)
+
+    private async Task<(Guid AtA, Guid AtB, Guid Unassigned)> ScopedCustomersAsync(Ctx c)
+    {
+        var atA = await CustomerAsync(c.TenantId, "Ann", "AtA", $"a{Guid.NewGuid():N}@customer.example", stage: LifecycleStage.Customer, rooftopId: c.A);
+        var atB = await CustomerAsync(c.TenantId, "Bob", "AtB", $"b{Guid.NewGuid():N}@customer.example", stage: LifecycleStage.Customer, rooftopId: c.B);
+        var none = await CustomerAsync(c.TenantId, "Nia", "Nowhere", $"n{Guid.NewGuid():N}@customer.example", stage: LifecycleStage.Customer);
+        return (atA, atB, none);
+    }
+
+    private Task<List<Guid>> AudienceAsync(Ctx c, Guid id) =>
+        ReadAsync(c.TenantId, db => db.Set<CampaignAudience>().Where(a => a.CampaignId == id).Select(a => a.CustomerId).ToListAsync());
+
+    [Fact]
+    public async Task Rooftop_manager_reaches_only_their_rooftops_customers_in_preview_and_send()
+    {
+        var c = await SetupAsync(groupWide: false);
+        var (atA, _, _) = await ScopedCustomersAsync(c);
+        var id = await CreateOkAsync(c, Definition("lifecycleStage", "eq", "Customer"));
+
+        var preview = await JsonAsync(await c.User.Client.PostAsync($"/api/campaigns/{id}/preview", null), HttpStatusCode.OK);
+        Assert.Equal(1, preview.GetProperty("count").GetInt32());
+        Assert.Equal(atA, Assert.Single(preview.GetProperty("sample").EnumerateArray()).GetProperty("id").GetGuid());
+
+        await ScheduleNowAsync(c, id);
+        var campaign = await CampaignAsync(c, id);
+        Assert.Equal((false, (Guid?)c.User.UserId), (campaign.AudienceAllRooftops, campaign.AudienceScopedBy));
+        await RunJobAsync(c, id, Daytime);
+        Assert.Equal([atA], await AudienceAsync(c, id));
+        Assert.Equal([atA], (await SendsAsync(c, id)).Select(x => x.CustomerId));
+    }
+
+    [Fact]
+    public async Task Group_wide_manager_reaches_every_customer_including_unassigned()
+    {
+        var c = await SetupAsync();
+        var (atA, atB, none) = await ScopedCustomersAsync(c);
+        var id = await CreateOkAsync(c, Definition("lifecycleStage", "eq", "Customer"));
+
+        Assert.Equal(3, (await JsonAsync(await c.User.Client.PostAsync($"/api/campaigns/{id}/preview", null), HttpStatusCode.OK)).GetProperty("count").GetInt32());
+        await ScheduleNowAsync(c, id);
+        Assert.True((await CampaignAsync(c, id)).AudienceAllRooftops);
+        await RunJobAsync(c, id, Daytime);
+        Assert.Equal(new[] { atA, atB, none }.Order(), (await AudienceAsync(c, id)).Order());
+    }
+
+    [Fact]
+    public async Task Scheduling_at_a_rooftop_without_campaign_manage_is_404()
+    {
+        var c = await SetupAsync();
+        var atB = await JsonAsync(await CreateAsync(c, Definition("lifecycleStage", "eq", "Customer"), rooftopId: c.B), HttpStatusCode.Created);
+        var id = atB.GetProperty("id").GetGuid();
+        var etag = await ETagAsync(c, id);
+        var managerAtA = await TestSignIn.CreateAsync(Sql, _api.NewClient, c.TenantId, _api.Time);
+        await CrmTestData.GrantAsync(Sql, c.TenantId, managerAtA.UserId, ["campaign.manage"], c.A);
+
+        var request = new HttpRequestMessage(HttpMethod.Post, $"/api/campaigns/{id}/schedule") { Content = JsonContent.Create(new { scheduledAt = DateTime.UtcNow }) };
+        request.Headers.TryAddWithoutValidation("If-Match", etag);
+        await ProblemAsync(await managerAtA.Client.SendAsync(request), HttpStatusCode.NotFound, NotFound);
+        Assert.Equal(CampaignStatus.Draft, (await CampaignAsync(c, id)).Status);
+    }
+
+    [Fact]
+    public async Task Reschedule_or_edit_after_a_permission_change_narrows_the_scope()
+    {
+        var c = await SetupAsync();
+        var (atA, _, _) = await ScopedCustomersAsync(c);
+        var id = await CreateOkAsync(c, Definition("lifecycleStage", "eq", "Customer"));
+        Assert.Equal(HttpStatusCode.NoContent, (await ScheduleAsync(c, id, DateTime.UtcNow.AddDays(1))).StatusCode);
+        Assert.True((await CampaignAsync(c, id)).AudienceAllRooftops);
+
+        // campaign.manage at rooftop B is revoked.
+        await using (var db = TenantScope.Create(Sql, c.TenantId))
+            await db.Set<UserRooftopRole>().Where(r => r.UserId == c.User.UserId && r.RooftopId == c.B).ExecuteDeleteAsync();
+        await _api.Services.GetRequiredService<DealerPlatform.Api.Authorization.PermissionCache>().InvalidateAsync(c.TenantId, c.User.UserId);
+
+        // An edit while Scheduled recomputes it...
+        Assert.Equal(HttpStatusCode.NoContent, (await SendAsync(c, HttpMethod.Patch, $"/api/campaigns/{id}", new { name = "Spring v2" }, null, current: true)).StatusCode);
+        var edited = await CampaignAsync(c, id);
+        Assert.False(edited.AudienceAllRooftops);
+        Assert.Equal(JsonSerializer.Serialize(new[] { c.A }), edited.AudienceRooftopIdsJson);
+
+        // ...and so does a reschedule; the send reaches rooftop A's customer only.
+        Assert.Equal(HttpStatusCode.NoContent, (await ScheduleAsync(c, id, DateTime.UtcNow.AddHours(-1))).StatusCode);
+        Assert.False((await CampaignAsync(c, id)).AudienceAllRooftops);
+        await RunJobAsync(c, id, Daytime);
+        Assert.Equal([atA], await AudienceAsync(c, id));
+    }
+
+    [Fact]
+    public async Task Customers_sharing_an_address_get_one_send_across_batches()
+    {
+        var c = await SetupAsync();
+        var shared = $"family{Guid.NewGuid():N}@customer.example";
+        var first = await CustomerAsync(c.TenantId, "Pat", "One", shared, stage: LifecycleStage.Customer);
+        var second = await CustomerAsync(c.TenantId, "Sam", "Two", shared, stage: LifecycleStage.Customer);
+        var own = await CustomerAsync(c.TenantId, "Lee", "Three", $"own{Guid.NewGuid():N}@customer.example", stage: LifecycleStage.Customer);
+        var id = await CreateOkAsync(c, Definition("lifecycleStage", "eq", "Customer"));
+        await ScheduleNowAsync(c, id);
+
+        // One recipient per run: the duplicate is caught in a later batch than the first send to that address.
+        var tight = CampaignSendOptions.From(Config(("Crm:Campaigns:BatchTimeBudget", "00:00:00.0000001")));
+        for (var run = 1; run <= 3; run++)
+            await RunJobAsync(c, id, Daytime.AddSeconds(run), options: tight);
+
+        Assert.Equal(CampaignStatus.Sent, (await CampaignAsync(c, id)).Status);
+        var sends = await SendsAsync(c, id);
+        Assert.Equal(3, sends.Count);
+        Assert.Equal(2, sends.Count(x => x.Status == CampaignSendStatus.Sent));
+        var skipped = Assert.Single(sends, x => x.Status == CampaignSendStatus.Skipped);
+        Assert.Equal(CampaignSendJobHandler.DuplicateContactReason, skipped.Error);
+        Assert.Contains(skipped.CustomerId, new[] { first, second });
+        Assert.Contains(sends, x => x.CustomerId == own && x.Status == CampaignSendStatus.Sent);
+        Assert.Single(await OutboundAsync(c), m => m.ToAddress == shared);
+        Assert.All(sends.Where(x => x.Status == CampaignSendStatus.Sent), x => Assert.Matches("^[0-9a-f]{64}$", x.ContactHash!));
+    }
+
+    // ---------------------------------------------------------------- the tenant's CampaignAudienceScope setting (U8 amendment)
+
+    private async Task SetAudienceSettingAsync(Ctx c, string? value)
+    {
+        await using (var admin = await Db.OpenAsync(Sql.AdminConnectionString, c.TenantId))
+            await Db.ExecAsync(admin, "DELETE platform.TenantSetting WHERE TenantId = @t AND [Key] = @k", ("@t", c.TenantId), ("@k", AudienceScope.SettingKey));
+        if (value is not null)
+        {
+            await using var db = TenantScope.Create(Sql, c.TenantId);
+            db.Add(new TenantSetting { TenantId = c.TenantId, Key = AudienceScope.SettingKey, Value = value });
+            await db.SaveChangesAsync();
+        }
+
+        await _api.Services.GetRequiredService<ITenantSettingsCache>().InvalidateAsync(c.TenantId, Ct);
+    }
+
+    private static async Task<int> PreviewCountAsync(Ctx c, Guid id) =>
+        (await JsonAsync(await c.User.Client.PostAsync($"/api/campaigns/{id}/preview", null), HttpStatusCode.OK)).GetProperty("count").GetInt32();
+
+    [Fact]
+    public async Task Group_setting_lets_a_rooftop_manager_reach_every_customer()
+    {
+        var c = await SetupAsync(groupWide: false);
+        var (atA, atB, none) = await ScopedCustomersAsync(c);
+        var id = await CreateOkAsync(c, Definition("lifecycleStage", "eq", "Customer"));
+        Assert.Equal(1, await PreviewCountAsync(c, id)); // unset = OwnStores
+
+        await SetAudienceSettingAsync(c, AudienceScope.Group);
+        Assert.Equal(3, await PreviewCountAsync(c, id));
+        await ScheduleNowAsync(c, id);
+        Assert.True((await CampaignAsync(c, id)).AudienceAllRooftops);
+        await RunJobAsync(c, id, Daytime);
+        Assert.Equal(new[] { atA, atB, none }.Order(), (await AudienceAsync(c, id)).Order());
+    }
+
+    [Fact]
+    public async Task Switching_the_setting_applies_at_the_next_schedule_or_edit()
+    {
+        var c = await SetupAsync(groupWide: false);
+        await ScopedCustomersAsync(c);
+        var id = await CreateOkAsync(c, Definition("lifecycleStage", "eq", "Customer"));
+        Assert.Equal(HttpStatusCode.NoContent, (await ScheduleAsync(c, id, DateTime.UtcNow.AddDays(1))).StatusCode);
+        Assert.False((await CampaignAsync(c, id)).AudienceAllRooftops);
+
+        await SetAudienceSettingAsync(c, AudienceScope.Group);
+        Assert.False((await CampaignAsync(c, id)).AudienceAllRooftops); // not before the next schedule or edit
+        Assert.Equal(HttpStatusCode.NoContent, (await ScheduleAsync(c, id, DateTime.UtcNow.AddDays(1))).StatusCode);
+        Assert.True((await CampaignAsync(c, id)).AudienceAllRooftops);
+
+        await SetAudienceSettingAsync(c, AudienceScope.OwnStores);
+        Assert.Equal(HttpStatusCode.NoContent, (await SendAsync(c, HttpMethod.Patch, $"/api/campaigns/{id}", new { name = "Narrow" }, null, current: true)).StatusCode);
+        var narrowed = await CampaignAsync(c, id);
+        Assert.Equal((false, JsonSerializer.Serialize(new[] { c.A })), (narrowed.AudienceAllRooftops, narrowed.AudienceRooftopIdsJson));
+    }
+
+    [Fact]
+    public async Task Unknown_setting_value_is_own_stores_and_logs_only_the_key()
+    {
+        var c = await SetupAsync(groupWide: false);
+        await ScopedCustomersAsync(c);
+        var id = await CreateOkAsync(c, Definition("lifecycleStage", "eq", "Customer"));
+        await SetAudienceSettingAsync(c, "EveryoneZq7");
+        Assert.Equal(1, await PreviewCountAsync(c, id));
+        Assert.DoesNotContain(_api.Logs.Entries, e => e.AllText.Contains("EveryoneZq7", StringComparison.Ordinal));
     }
 }
