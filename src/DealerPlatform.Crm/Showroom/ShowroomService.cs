@@ -35,6 +35,12 @@ public sealed class ShowroomService(
     public const int MaxOutcomeLength = 200;
     public const string CustomerSource = "Showroom";
 
+    /// <summary>The board's accepted dates: wide, but far enough from DateOnly's ends that the UTC day range never overflows in any zone.</summary>
+    public static readonly DateOnly MinBoardDate = new(1900, 1, 1);
+
+    /// <inheritdoc cref="MinBoardDate"/>
+    public static readonly DateOnly MaxBoardDate = new(9998, 12, 31);
+
     /// <summary>
     /// Logs a walk-in. With no salesperson named, the first <c>Available</c> queue member takes the up (409 when there is none). A
     /// named salesperson must be an active user holding <c>lead.write</c> at the rooftop (400 otherwise); when they are a queue member
@@ -82,8 +88,20 @@ public sealed class ShowroomService(
         }
         else
         {
-            taker = queue.FirstOrDefault(q => q.Status == UpQueueStatus.Available)
-                    ?? throw new ShowroomAbort(ShowroomResult.Of(ShowroomOutcome.NoSalespersonAvailable));
+            // In position order, the first Available member still eligible (active, lead.write at the rooftop, checked against the
+            // tables). Ineligible members are skipped and their rows left as they are; a manager removes them (UpQueueService.RemoveAsync).
+            taker = null;
+            foreach (var candidate in queue.Where(q => q.Status == UpQueueStatus.Available))
+            {
+                if (await LeadRouter.IsEligibleAsync(db, candidate.UserId, rooftopId, ct))
+                {
+                    taker = candidate;
+                    break;
+                }
+            }
+
+            if (taker is null)
+                throw new ShowroomAbort(ShowroomResult.Of(ShowroomOutcome.NoSalespersonAvailable));
             salespersonId = taker.UserId;
         }
 
@@ -119,7 +137,7 @@ public sealed class ShowroomService(
         var now = time.GetUtcNow().UtcDateTime;
         var visit = new ShowroomVisit
         {
-            Id = Guid.NewGuid(), TenantId = tenantId, RooftopId = rooftopId, CustomerId = customerId, OpportunityId = opportunity.Id,
+            TenantId = tenantId, RooftopId = rooftopId, CustomerId = customerId, OpportunityId = opportunity.Id,
             ArrivedAt = now, SalespersonId = salespersonId, UpType = input.UpType,
         };
         db.Add(visit);
@@ -180,9 +198,14 @@ public sealed class ShowroomService(
         }
     }
 
-    /// <summary>The rooftop's visits that arrived on the rooftop-local <paramref name="date"/> (default: today there), newest first.</summary>
+    /// <summary>
+    /// The rooftop's visits that arrived on the rooftop-local <paramref name="date"/> (default: today there), newest first.
+    /// <paramref name="date"/> must lie in <see cref="MinBoardDate"/>..<see cref="MaxBoardDate"/> (the endpoint answers 400 otherwise).
+    /// </summary>
     public async Task<IReadOnlyList<BoardVisit>> BoardAsync(Guid rooftopId, DateOnly? date, CancellationToken ct)
     {
+        if (date is { } d && (d < MinBoardDate || d > MaxBoardDate))
+            throw new ArgumentOutOfRangeException(nameof(date), d, "Outside the board's date range.");
         var zone = await clock.ZoneForAsync(rooftopId, ct);
         var day = date ?? DateOnly.FromDateTime(RooftopClock.ToLocal(zone, time.GetUtcNow().UtcDateTime));
         var (from, to) = RooftopClock.DayRange(zone, day, day);

@@ -15,13 +15,14 @@ namespace DealerPlatform.Api.Endpoints.Crm;
 /// <item><c>GET /api/showroom/{rooftopId}/up-queue</c> (<c>lead.read</c>) → <c>[{userId, displayName, position, status}]</c>.</item>
 /// <item><c>POST …/up-queue/join|leave|away|back</c> (<c>lead.write</c> at the rooftop) act on the caller; <c>POST …/up-queue/reorder
 /// {userIds}</c> (<c>lead.assign</c>) must list exactly the current members (400 otherwise). Each answers 200 with the queue; 409 for a
-/// join by a member or a leave/away/back by a non-member.</item>
+/// join by a member or a leave/away/back by a non-member. <c>DELETE …/up-queue/{userId}</c> (<c>lead.assign</c>): a manager removes a
+/// member (404 for a non-member).</item>
 /// <item><c>POST /api/showroom/visits {rooftopId, customerId?|newCustomer{firstName,lastName,phone?,email?}, upType, salespersonId?,
 /// opportunityId?}</c> (<c>lead.write</c>) → 201 <c>{visitId, customerId, opportunityId, salespersonId}</c>; 409
 /// <c>no-salesperson-available</c>. See <see cref="ShowroomService.StartVisitAsync"/>.</item>
 /// <item><c>POST /api/showroom/visits/{id}/depart {outcome}</c> (<c>lead.write</c>) → 200; 409 <c>visit-already-ended</c>.</item>
 /// <item><c>GET /api/showroom/{rooftopId}/board?date=yyyy-MM-dd</c> (<c>lead.read</c>): that rooftop-local day's visits (default today
-/// there), newest first.</item>
+/// there), newest first; dates outside 1900-01-01..9998-12-31 are 400.</item>
 /// </list>
 /// The path segment is bound as <c>{rooftop}</c>, not <c>{rooftopId}</c>, on purpose: <c>RequirePermission</c> answers 403 for a route
 /// value named <c>rooftopId</c> outside the caller's roles, while the CRM rule is 404 for a rooftop outside scope. So the filter checks
@@ -57,6 +58,7 @@ public static class ShowroomEndpoints
         showroom.MapPost("/{rooftop:guid}/up-queue/back", (Guid rooftop, UpQueueService q, PlatformDbContext db, IRooftopScope s, CancellationToken ct) =>
             SelfAsync(rooftop, q, db, s, (user, token) => q.BackAsync(rooftop, user, token), ct)).RequirePermission("lead.write");
         showroom.MapPost("/{rooftop:guid}/up-queue/reorder", ReorderAsync).RequirePermission("lead.assign");
+        showroom.MapDelete("/{rooftop:guid}/up-queue/{userId:guid}", RemoveAsync).RequirePermission("lead.assign");
         showroom.MapPost("/visits", StartAsync).RequirePermission("lead.write");
         showroom.MapPost("/visits/{id:guid}/depart", DepartAsync).RequirePermission("lead.write");
         showroom.MapGet("/{rooftop:guid}/board", BoardAsync).RequirePermission("lead.read");
@@ -87,6 +89,17 @@ public static class ShowroomEndpoints
         if (body.UserIds is not { } userIds)
             return PipelineHttp.Invalid(new() { ["userIds"] = "Required." });
         return await AnswerQueueAsync(await queue.ReorderAsync(rooftop, userIds, ct), queue, rooftop, ct);
+    }
+
+    /// <summary>A manager removes a member (for example one disabled or no longer holding lead.write); a non-member is 404.</summary>
+    private static async Task<IResult> RemoveAsync(Guid rooftop, Guid userId, UpQueueService queue, IRooftopScope scope, CancellationToken ct)
+    {
+        if (!scope.AllowedRooftops("lead.assign").Contains(rooftop))
+            return PipelineHttp.NotFound("The rooftop was not found.");
+        var result = await queue.RemoveAsync(rooftop, userId, ct);
+        return result.Outcome == ShowroomOutcome.NotInQueue
+            ? PipelineHttp.NotFound("No such member of the up queue.")
+            : await AnswerQueueAsync(result, queue, rooftop, ct);
     }
 
     private static async Task<IResult> AnswerQueueAsync(ShowroomResult result, UpQueueService queue, Guid rooftopId, CancellationToken ct) =>
@@ -158,8 +171,12 @@ public static class ShowroomEndpoints
         DateOnly? day = null;
         if (date is not null)
         {
-            if (!DateOnly.TryParseExact(date, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsed))
-                return PipelineHttp.Invalid(new() { ["date"] = "Must be a date (yyyy-MM-dd)." });
+            if (!DateOnly.TryParseExact(date, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsed)
+                || parsed < ShowroomService.MinBoardDate || parsed > ShowroomService.MaxBoardDate)
+                return PipelineHttp.Invalid(new()
+                {
+                    ["date"] = $"Must be a date (yyyy-MM-dd) from {ShowroomService.MinBoardDate:yyyy-MM-dd} to {ShowroomService.MaxBoardDate:yyyy-MM-dd}.",
+                });
             day = parsed;
         }
 

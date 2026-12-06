@@ -31,7 +31,8 @@ public sealed class OpportunityService(PlatformDbContext db, EnrollmentService e
 
     /// <summary>
     /// A new opportunity (added to <paramref name="db"/>, not saved): the one creation path, used by lead processing (Task 7, at
-    /// <c>New</c>) and showroom visits (Task 14, at <c>Showed</c>). Creating emits no event, as lead processing never did.
+    /// <c>New</c>) and showroom visits (Task 14, at <c>Showed</c>). Creating emits no event, as lead processing never did. The key comes
+    /// from EF's sequential GUID generator, assigned by <c>Add</c>, so <see cref="Data.Common.Entity.Id"/> is readable on return.
     /// </summary>
     public static Opportunity Create(
         PlatformDbContext db, Guid tenantId, Guid rooftopId, Guid customerId, Guid? leadId, OpportunityStage stage, Guid? salespersonId)
@@ -41,7 +42,7 @@ public sealed class OpportunityService(PlatformDbContext db, EnrollmentService e
             throw new ArgumentException("A new opportunity starts at an open stage.", nameof(stage));
         var opportunity = new Opportunity
         {
-            Id = Guid.NewGuid(), TenantId = tenantId, RooftopId = rooftopId, CustomerId = customerId, LeadId = leadId, Stage = stage,
+            TenantId = tenantId, RooftopId = rooftopId, CustomerId = customerId, LeadId = leadId, Stage = stage,
             SalespersonId = salespersonId,
         };
         db.Add(opportunity);

@@ -35,19 +35,25 @@ public sealed class UpQueueService(PlatformDbContext db)
         return [.. rows.Select(r => new UpQueueEntry(r.UserId, r.DisplayName, r.Position, r.Status.ToString()))];
     }
 
-    /// <summary>Adds <paramref name="userId"/> at the bottom as <c>Available</c>.</summary>
+    /// <summary>
+    /// Adds <paramref name="userId"/> at the bottom: <c>WithCustomer</c> while they have an open visit at the rooftop, else <c>Available</c>.
+    /// </summary>
     public Task<ShowroomResult> JoinAsync(Guid rooftopId, Guid userId, CancellationToken ct) =>
-        ChangeAsync(rooftopId, queue =>
+        ChangeAsync(rooftopId, async queue =>
         {
             if (queue.Any(q => q.UserId == userId))
                 throw new ShowroomAbort(ShowroomResult.Of(ShowroomOutcome.AlreadyInQueue));
             var tenantId = db.Tenant.TenantId ?? throw new InvalidOperationException("The up queue needs a tenant context.");
-            db.Add(new UpQueue
-            {
-                TenantId = tenantId, RooftopId = rooftopId, UserId = userId, Position = queue.Count + 1, Status = UpQueueStatus.Available,
-            });
-            return Task.CompletedTask;
+            var status = await HasOpenVisitAsync(db, rooftopId, userId, null, ct) ? UpQueueStatus.WithCustomer : UpQueueStatus.Available;
+            db.Add(new UpQueue { TenantId = tenantId, RooftopId = rooftopId, UserId = userId, Position = queue.Count + 1, Status = status });
         }, ct);
+
+    /// <summary>
+    /// Removes <paramref name="userId"/> (soft delete) and closes the gap: a member leaving, or a manager removing someone (for
+    /// example a salesperson who was disabled or lost <c>lead.write</c> while in the queue). <see cref="ShowroomOutcome.NotInQueue"/>
+    /// for a non-member.
+    /// </summary>
+    public Task<ShowroomResult> RemoveAsync(Guid rooftopId, Guid userId, CancellationToken ct) => LeaveAsync(rooftopId, userId, ct);
 
     /// <summary>Removes <paramref name="userId"/> (soft delete) and closes the gap.</summary>
     public Task<ShowroomResult> LeaveAsync(Guid rooftopId, Guid userId, CancellationToken ct) =>
@@ -95,13 +101,19 @@ public sealed class UpQueueService(PlatformDbContext db)
 
     /// <summary>
     /// The rooftop's live queue rows, in order, tracked and locked (<c>UPDLOCK, HOLDLOCK</c>) until the caller's transaction ends.
-    /// Must be the first lock a showroom transaction takes.
+    /// Must be the first lock a showroom transaction takes. <c>FORCESEEK</c> on <c>IX_UpQueue_TenantId_RooftopId</c>: left to itself the
+    /// optimizer seeks the clustered (TenantId, Id) key on TenantId alone and range-locks every rooftop's queue of the tenant (checked
+    /// in the actual plan, fix round 1), so a walk-in at one rooftop waited on another's. The forced seek locks this rooftop's key range only
+    /// (still covering a concurrent join's insert there).
     /// </summary>
     internal static async Task<List<UpQueue>> LockAsync(PlatformDbContext db, Guid rooftopId, CancellationToken ct)
     {
         var tenantId = db.Tenant.TenantId ?? throw new InvalidOperationException("The up queue needs a tenant context.");
         return await db.Set<UpQueue>()
-            .FromSql($"SELECT * FROM crm.UpQueue WITH (UPDLOCK, HOLDLOCK) WHERE TenantId = {tenantId} AND RooftopId = {rooftopId}")
+            .FromSql($"""
+                SELECT * FROM crm.UpQueue WITH (UPDLOCK, HOLDLOCK, FORCESEEK (IX_UpQueue_TenantId_RooftopId (TenantId, RooftopId)))
+                WHERE TenantId = {tenantId} AND RooftopId = {rooftopId}
+                """)
             .OrderBy(q => q.Position).ThenBy(q => q.CreatedAt).ThenBy(q => q.Id)
             .ToListAsync(ct);
     }

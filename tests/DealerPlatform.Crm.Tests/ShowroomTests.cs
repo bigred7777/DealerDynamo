@@ -7,8 +7,11 @@ using DealerPlatform.Data;
 using DealerPlatform.Data.Crm;
 using DealerPlatform.Data.Platform;
 using DealerPlatform.Testing;
+using DealerPlatform.Identity;
 using DealerPlatform.Testing.Api;
+using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace DealerPlatform.Crm.Tests;
 
@@ -324,6 +327,14 @@ public sealed class ShowroomTests(PlatformFixture platform) : IAsyncLifetime
     [Fact]
     public async Task Board_uses_rooftop_local_day()
     {
+        // Pin the host clock to 03:00Z two days ahead: in New York that is 22:00 (EST) or 23:00 (EDT) the evening BEFORE, so the UTC
+        // date and the rooftop-local date differ. Pinned before sign-in, so the session is issued on the pinned clock.
+        var pinnedUtc = DateTime.SpecifyKind(DateTime.UtcNow.Date.AddDays(2).AddHours(3), DateTimeKind.Utc);
+        _api.Time.Advance(pinnedUtc - _api.Time.GetUtcNow().UtcDateTime);
+        var zone = TimeZoneInfo.FindSystemTimeZoneById(Eastern);
+        var localToday = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(pinnedUtc, zone));
+        Assert.NotEqual(DateOnly.FromDateTime(pinnedUtc), localToday);
+
         var (user, tenantId, a, b) = await SetupAsync();
         var customer = await CrmTestData.CustomerAsync(Sql, tenantId, "Bo", "Ard", [$"b{Guid.NewGuid():N}@x.example"]);
         var rep = await RepAsync(tenantId, Sales, a);
@@ -334,7 +345,9 @@ public sealed class ShowroomTests(PlatformFixture platform) : IAsyncLifetime
             new DateTime(2026, 11, 10, 5, 30, 0, DateTimeKind.Utc),  // 00:30 on the 10th
             new DateTime(2026, 11, 11, 4, 30, 0, DateTimeKind.Utc),  // 23:30 on the 10th
             new DateTime(2026, 11, 11, 5, 30, 0, DateTimeKind.Utc),  // 00:30 on the 11th
-            DateTime.UtcNow.AddMinutes(-5),                          // today
+            pinnedUtc.AddHours(-1),                                  // local today (evening); same UTC date as "now"
+            pinnedUtc.AddHours(3),                                   // same UTC date as "now", but local TOMORROW (01:00 or 02:00)
+            pinnedUtc.AddHours(-12),                                 // local today (morning); the PREVIOUS UTC date
         };
         var ids = new List<Guid>();
         await using (var db = TenantScope.Create(Sql, tenantId))
@@ -348,6 +361,7 @@ public sealed class ShowroomTests(PlatformFixture platform) : IAsyncLifetime
 
             // Same local day at another rooftop: never on A's board.
             db.Add(new ShowroomVisit { TenantId = tenantId, RooftopId = b, CustomerId = customer, ArrivedAt = times[1].AddHours(1), UpType = UpType.Fresh });
+            db.Add(new ShowroomVisit { TenantId = tenantId, RooftopId = b, CustomerId = customer, ArrivedAt = pinnedUtc.AddHours(-2), UpType = UpType.Fresh });
             await db.SaveChangesAsync();
         }
 
@@ -358,12 +372,17 @@ public sealed class ShowroomTests(PlatformFixture platform) : IAsyncLifetime
         Assert.Equal(rep, items[0].GetProperty("salespersonId").GetGuid());
         Assert.Equal("BeBack", items[0].GetProperty("upType").GetString());
 
-        // No date: today in the rooftop's zone.
+        // No date: today in the rooftop's zone, bucketed by the local day (a UTC-day board would show ids[5] and miss ids[6]).
         var today = await JsonAsync(await user.Client.GetAsync($"/api/showroom/{a}/board"), HttpStatusCode.OK);
-        Assert.Contains(ids[4], today.EnumerateArray().Select(i => i.GetProperty("id").GetGuid()));
+        Assert.Equal([ids[4], ids[6]], today.EnumerateArray().Select(i => i.GetProperty("id").GetGuid()));
+        var explicitToday = await JsonAsync(await user.Client.GetAsync($"/api/showroom/{a}/board?date={localToday:yyyy-MM-dd}"), HttpStatusCode.OK);
+        Assert.Equal([ids[4], ids[6]], explicitToday.EnumerateArray().Select(i => i.GetProperty("id").GetGuid()));
 
         await ProblemAsync(await user.Client.GetAsync($"/api/showroom/{a}/board?date=10-11-2026x"), HttpStatusCode.BadRequest, ValidationFailed);
         await ProblemAsync(await user.Client.GetAsync($"/api/showroom/{b}/board?date=2026-11-10"), HttpStatusCode.NotFound, NotFound);
+        // Dates whose day range cannot be computed are refused, not a 500 (M4).
+        await ProblemAsync(await user.Client.GetAsync($"/api/showroom/{a}/board?date=9999-12-31"), HttpStatusCode.BadRequest, ValidationFailed);
+        await ProblemAsync(await user.Client.GetAsync($"/api/showroom/{a}/board?date=0001-01-01"), HttpStatusCode.BadRequest, ValidationFailed);
     }
 
     [Fact]
@@ -584,5 +603,178 @@ public sealed class ShowroomTests(PlatformFixture platform) : IAsyncLifetime
         await JsonAsync(await reader.Client.GetAsync($"/api/showroom/{a}/up-queue"), HttpStatusCode.OK);
         await ProblemAsync(await reader.Client.GetAsync($"/api/showroom/{b}/up-queue"), HttpStatusCode.NotFound, NotFound);
         Assert.Empty(await QueueAsync(tenantId, a));
+    }
+
+    // ---------------------------------------------------------------- fix round 1
+
+    [Fact]
+    public async Task Walk_in_skips_ineligible_available_members()
+    {
+        var (user, tenantId, a, _) = await SetupAsync();
+        var disabled = await RepAsync(tenantId, Sales, a);
+        var revoked = await RepAsync(tenantId, ReadOnly, a); // still in the queue, no longer holds lead.write here
+        var eligible = await RepAsync(tenantId, Sales, a);
+        await using (var db = TenantScope.Create(Sql, tenantId))
+            await db.Set<User>().Where(u => u.Id == disabled).ExecuteUpdateAsync(u => u.SetProperty(x => x.Status, UserStatus.Disabled));
+        await SeedQueueAsync(tenantId, a, (disabled, UpQueueStatus.Available), (revoked, UpQueueStatus.Available), (eligible, UpQueueStatus.Available));
+
+        var visit = await WalkInOkAsync(user, a);
+
+        Assert.Equal(eligible, visit.SalespersonId);
+        // Skipped members' rows are left as they are.
+        Assert.Equal(
+            [(disabled, 1, UpQueueStatus.Available), (revoked, 2, UpQueueStatus.Available), (eligible, 3, UpQueueStatus.WithCustomer)],
+            await QueueAsync(tenantId, a));
+        // Nobody eligible left: 409, nothing written.
+        await ProblemAsync(await WalkInAsync(user, a), HttpStatusCode.Conflict, NoSalespersonAvailable);
+        Assert.Equal(1, await ReadAsync(tenantId, db => db.Set<ShowroomVisit>().CountAsync()));
+    }
+
+    [Fact]
+    public async Task Manager_removes_member_and_positions_compact()
+    {
+        var (manager, tenantId, a, b) = await SetupAsync();
+        var x = await RepAsync(tenantId, Sales, a);
+        var y = await RepAsync(tenantId, Sales, a);
+        var z = await RepAsync(tenantId, Sales, a);
+        await SeedQueueAsync(tenantId, a, (x, UpQueueStatus.Available), (y, UpQueueStatus.Away), (z, UpQueueStatus.WithCustomer));
+
+        var left = await JsonAsync(await manager.Client.DeleteAsync($"/api/showroom/{a}/up-queue/{x}"), HttpStatusCode.OK);
+        Assert.Equal([y, z], left.EnumerateArray().Select(i => i.GetProperty("userId").GetGuid()));
+        Assert.Equal([(y, 1, UpQueueStatus.Away), (z, 2, UpQueueStatus.WithCustomer)], await QueueAsync(tenantId, a));
+        Assert.Single(await OutboxAsync(tenantId, "crm.upqueue.changed"));
+
+        // A non-member, or a rooftop outside scope: 404, and nothing changes.
+        await ProblemAsync(await manager.Client.DeleteAsync($"/api/showroom/{a}/up-queue/{x}"), HttpStatusCode.NotFound, NotFound);
+        await ProblemAsync(await manager.Client.DeleteAsync($"/api/showroom/{b}/up-queue/{y}"), HttpStatusCode.NotFound, NotFound);
+        Assert.Single(await OutboxAsync(tenantId, "crm.upqueue.changed"));
+
+        // A salesperson (no lead.assign) cannot remove anyone.
+        var (rep, repTenant, repRooftop, _) = await SetupAsync(Sales);
+        var other = await RepAsync(repTenant, Sales, repRooftop);
+        await SeedQueueAsync(repTenant, repRooftop, (other, UpQueueStatus.Available));
+        Assert.Equal(HttpStatusCode.Forbidden, (await rep.Client.DeleteAsync($"/api/showroom/{repRooftop}/up-queue/{other}")).StatusCode);
+        Assert.Equal([(other, 1, UpQueueStatus.Available)], await QueueAsync(repTenant, repRooftop));
+    }
+
+    [Fact]
+    public async Task Depart_of_visit_at_out_of_scope_rooftop_is_404()
+    {
+        var (user, tenantId, _, b) = await SetupAsync();
+        var customer = await CrmTestData.CustomerAsync(Sql, tenantId, "Ou", "Tside", [$"o{Guid.NewGuid():N}@x.example"]);
+        Guid visitId;
+        await using (var db = TenantScope.Create(Sql, tenantId))
+        {
+            var v = new ShowroomVisit { TenantId = tenantId, RooftopId = b, CustomerId = customer, ArrivedAt = DateTime.UtcNow.AddMinutes(-10), UpType = UpType.Fresh };
+            db.Add(v);
+            await db.SaveChangesAsync();
+            visitId = v.Id;
+        }
+
+        await ProblemAsync(await DepartAsync(user, visitId), HttpStatusCode.NotFound, NotFound);
+
+        Assert.Null(await ReadAsync(tenantId, db => db.Set<ShowroomVisit>().Where(v => v.Id == visitId).Select(v => v.DepartedAt).SingleAsync()));
+        Assert.Empty(await OutboxAsync(tenantId, "crm.showroom.visit_ended"));
+    }
+
+    [Fact]
+    public async Task Join_while_on_open_visit_is_with_customer()
+    {
+        var (user, tenantId, a, _) = await SetupAsync(Sales);
+        var customer = await CrmTestData.CustomerAsync(Sql, tenantId, "Op", "En", [$"v{Guid.NewGuid():N}@x.example"]);
+        await using (var db = TenantScope.Create(Sql, tenantId))
+        {
+            db.Add(new ShowroomVisit
+            {
+                TenantId = tenantId, RooftopId = a, CustomerId = customer, ArrivedAt = DateTime.UtcNow.AddMinutes(-10), SalespersonId = user.UserId,
+                UpType = UpType.Appointment,
+            });
+            await db.SaveChangesAsync();
+        }
+
+        await JsonAsync(await user.Client.PostAsJsonAsync($"/api/showroom/{a}/up-queue/join", new { }), HttpStatusCode.OK);
+
+        Assert.Equal([(user.UserId, 1, UpQueueStatus.WithCustomer)], await QueueAsync(tenantId, a));
+    }
+
+    [Fact]
+    public async Task Queue_lock_covers_the_rooftop_range_not_the_tenant()
+    {
+        var (user, tenantId, a, b) = await SetupAsync();
+        var c = Guid.NewGuid();
+        await using (var db = TenantScope.Create(Sql, tenantId))
+        {
+            db.Add(new Rooftop { Id = c, TenantId = tenantId, Name = "Third", DealerCode = "D-" + c.ToString("N")[..8] });
+            await db.SaveChangesAsync();
+        }
+
+        // The rooftops in index (uniqueidentifier) order. A HOLDLOCK range scan also locks the first key after its range, which is the
+        // next rooftop's; the first and the third never touch.
+        List<Guid> ordered;
+        await using (var conn = await Db.OpenAsync(Sql.AppConnectionString, tenantId))
+            ordered = (await Db.QueryAsync(conn, "SELECT Id FROM platform.Rooftop WHERE TenantId = @t ORDER BY Id", ("@t", tenantId)))
+                .Select(r => (Guid)r[0]!).ToList();
+        Assert.Equal(new[] { a, b, c }.Order(), ordered.Order());
+        var (first, third) = (ordered[0], ordered[2]);
+        await CrmTestData.GrantAsync(Sql, tenantId, user.UserId, Desk, b, c);
+        var reps = new Dictionary<Guid, Guid>();
+        foreach (var rooftop in ordered)
+        {
+            reps[rooftop] = await RepAsync(tenantId, Sales, rooftop);
+            await SeedQueueAsync(tenantId, rooftop, (reps[rooftop], UpQueueStatus.Available));
+        }
+
+        // Another transaction holds the first rooftop's queue lock.
+        await using var holder = TenantScope.Create(Sql, tenantId);
+        await using var tx = await holder.Database.BeginTransactionAsync();
+        await Showroom.UpQueueService.LockAsync(holder, first, CancellationToken.None);
+
+        // A walk-in at the third rooftop is not blocked by it (before fix round 1 the lock covered the whole tenant's queue)...
+        var otherTask = WalkInAsync(user, third);
+        Assert.Same(otherTask, await Task.WhenAny(otherTask, Task.Delay(TimeSpan.FromSeconds(15))));
+        Assert.Equal(reps[third], (await JsonAsync(await otherTask, HttpStatusCode.Created)).GetProperty("salespersonId").GetGuid());
+
+        // ...while one at the locked rooftop waits for it.
+        var sameTask = WalkInAsync(user, first);
+        Assert.NotSame(sameTask, await Task.WhenAny(sameTask, Task.Delay(TimeSpan.FromSeconds(2))));
+        await tx.RollbackAsync();
+        Assert.Equal(reps[first], (await JsonAsync(await sameTask, HttpStatusCode.Created)).GetProperty("salespersonId").GetGuid());
+    }
+
+    [Fact]
+    public async Task Impersonating_operator_cannot_change_the_queue()
+    {
+        var (_, tenantId, a, _) = await SetupAsync();
+        var op = await OperatorClientAsync();
+        HttpRequestMessage As(HttpMethod method, string path)
+        {
+            var request = new HttpRequestMessage(method, path) { Content = method == HttpMethod.Get ? null : JsonContent.Create(new { }) };
+            request.Headers.Add("X-Impersonate-Tenant", tenantId.ToString());
+            return request;
+        }
+
+        // Support reads work; the impersonated request has no tenant User (UserId is null), and writes are refused cleanly.
+        await JsonAsync(await op.SendAsync(As(HttpMethod.Get, $"/api/showroom/{a}/up-queue")), HttpStatusCode.OK);
+        foreach (var action in new[] { "join", "leave", "away", "back" })
+            Assert.Equal(HttpStatusCode.Forbidden, (await op.SendAsync(As(HttpMethod.Post, $"/api/showroom/{a}/up-queue/{action}"))).StatusCode);
+        Assert.Empty(await QueueAsync(tenantId, a));
+    }
+
+    /// <summary>A platform operator account (as the migrator creates it) with an enrolled authenticator and a full session.</summary>
+    private async Task<HttpClient> OperatorClientAsync()
+    {
+        var email = TestSignIn.NewEmail();
+        await using (var scope = _api.Services.CreateAsyncScope())
+        {
+            var account = new IdentityAccount { UserName = email, Email = email, EmailConfirmed = true, IsPlatformOperator = true, CreatedAt = DateTime.UtcNow };
+            Assert.True((await scope.ServiceProvider.GetRequiredService<UserManager<IdentityAccount>>().CreateAsync(account, TestSignIn.Password)).Succeeded);
+        }
+
+        var client = _api.NewClient();
+        Assert.True((await TestSignIn.LoginAsync(client, email, TestSignIn.Password)).MfaEnrollmentRequired);
+        var key = await TestSignIn.GetAuthenticatorKeyAsync(client);
+        await TestSignIn.VerifyAuthenticatorAsync(client, Totp.Code(key, _api.Time.GetUtcNow()));
+        await TestSignIn.RefreshAntiforgeryAsync(client);
+        return client;
     }
 }
