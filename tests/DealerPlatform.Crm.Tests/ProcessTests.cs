@@ -992,12 +992,13 @@ public sealed class ProcessTests(PlatformFixture platform) : IAsyncLifetime
     }
 
     /// <summary>
-    /// R40 Minor 5. The race itself (an enroll committing between the status change's read of the lead and its UPDATE) has no seam to
-    /// hold it open deterministically; this proves the ordering the fix creates: the status change locks the lead row first, so with an
-    /// enroll in flight it waits, then sees and stops the new enrollment.
+    /// R40 Minor 5, made to discriminate (final review): the enroll transaction takes the lead row's UPDLOCK first and enrolls only
+    /// after the status change has started. Without the UPDLOCK in <c>ChangeStatusAsync</c> the change reads the lead, finds no
+    /// enrollment to stop, then waits only for its UPDATE; the enroll commits an Active enrollment and the lead ends Lost with it. With
+    /// the lock the change waits before reading, then sees the enrollment and stops it.
     /// </summary>
     [Fact]
-    public async Task Status_change_waits_for_inflight_enroll()
+    public async Task Status_change_stops_an_enrollment_committed_while_it_waits()
     {
         var c = await SetupAsync();
         var (processId, _) = await ProcessAsync(c, LeadSourceCategory.Internet, new StepSpec(TaskType.Call, 0, Title: "Call"));
@@ -1013,9 +1014,10 @@ public sealed class ProcessTests(PlatformFixture platform) : IAsyncLifetime
         var row = await ReadAsync(c.TenantId, db => db.Set<Lead>().AsNoTracking().SingleAsync(l => l.Id == lead.LeadId));
         await using var enrolling = TenantScope.Create(Sql, c.TenantId);
         await using var enrollTx = await enrolling.Database.BeginTransactionAsync(Ct);
-        Assert.Equal(EnrollOutcome.Enrolled, (await c.Enrollments.EnrollAsync(enrolling, lead.LeadId, processId, Ct)).Outcome);
-        await enrolling.SaveChangesAsync(Ct);
+        // 1. Only the lead row's update lock, as EnrollAsync takes it first; nothing enrolled yet.
+        await enrolling.Database.ExecuteSqlAsync($"SELECT TOP (1) 1 FROM crm.Lead WITH (UPDLOCK, ROWLOCK) WHERE Id = {lead.LeadId}", Ct);
 
+        // 2. The status change starts while the lock is held.
         var change = Task.Run(async () =>
         {
             await using var db = TenantScope.Create(Sql, c.TenantId);
@@ -1023,12 +1025,109 @@ public sealed class ProcessTests(PlatformFixture platform) : IAsyncLifetime
             return await service.ChangeStatusAsync(lead.LeadId, row.RowVersion, LeadStatus.Lost, "Gone", new HashSet<Guid> { c.A }, Ct);
         });
         await Task.Delay(500);
-        Assert.False(change.IsCompleted, "the status change must wait for the enroll's lock on the lead");
+
+        // 3. Now the enroll, in the same transaction; saved and committed.
+        Assert.Equal(EnrollOutcome.Enrolled, (await c.Enrollments.EnrollAsync(enrolling, lead.LeadId, processId, Ct)).Outcome);
+        await enrolling.SaveChangesAsync(Ct);
         await enrollTx.CommitAsync(Ct);
         Assert.Equal(PipelineOutcome.Ok, (await change).Outcome);
 
+        Assert.Equal(LeadStatus.Lost, (await ReadAsync(c.TenantId, db => db.Set<Lead>().AsNoTracking().SingleAsync(l => l.Id == lead.LeadId))).Status);
         Assert.DoesNotContain(await EnrollmentsAsync(c, lead.LeadId), e => e.Status is EnrollmentStatus.Active or EnrollmentStatus.Paused);
         Assert.All(await TasksAsync(c, lead.LeadId), t => Assert.Equal(TaskStatus.Cancelled, t.Status));
+    }
+
+    // ---------------------------------------------------------------- all-manual enrollments and replies (final review)
+
+    [Fact]
+    public async Task Reply_leaves_an_all_manual_enrollment_active()
+    {
+        var c = await SetupAsync();
+        await ProcessAsync(c, LeadSourceCategory.Internet, new StepSpec(TaskType.Call, 5, Title: "Call"), new StepSpec(TaskType.Email, 60, Title: "Email"));
+        var lead = await LeadAsync(c);
+        var before = await EnrollmentAsync(c, lead.LeadId);
+        Assert.Equal((EnrollmentStatus.Active, (Guid?)null), (before.Status, before.CurrentStepId));
+
+        await using (var db = TenantScope.Create(Sql, c.TenantId))
+        {
+            await using var tx = await db.Database.BeginTransactionAsync(Ct);
+            Assert.Equal(0, await c.Enrollments.StopAsync(db, lead.LeadId, "customer-replied", autoOnly: true, Ct));
+            await db.SaveChangesAsync(Ct);
+            await tx.CommitAsync(Ct);
+        }
+
+        var after = await EnrollmentAsync(c, lead.LeadId);
+        Assert.Equal((EnrollmentStatus.Active, (string?)null), (after.Status, after.StopReason));
+        Assert.Empty(await ReadAsync(c.TenantId, db => db.Set<Activity>().AsNoTracking()
+            .Where(a => a.LeadId == lead.LeadId && a.Outcome == EnrollmentService.StoppedOutcome).ToListAsync()));
+        Assert.All(await TasksAsync(c, lead.LeadId), t => Assert.Equal(TaskStatus.Open, t.Status));
+
+        // A staff or terminal stop still stops it.
+        await using (var db = TenantScope.Create(Sql, c.TenantId))
+        {
+            await using var tx = await db.Database.BeginTransactionAsync(Ct);
+            Assert.Equal(1, await c.Enrollments.StopAsync(db, lead.LeadId, "staff", autoOnly: false, Ct));
+            await db.SaveChangesAsync(Ct);
+            await tx.CommitAsync(Ct);
+        }
+
+        Assert.Equal(EnrollmentStatus.Stopped, (await EnrollmentAsync(c, lead.LeadId)).Status);
+    }
+
+    // ---------------------------------------------------------------- tasks follow the lead's assignment (final review I4)
+
+    private async Task<PipelineResult> AssignAsync(Ctx c, Guid leadId, Guid userId, Guid? bdc = null)
+    {
+        var row = await ReadAsync(c.TenantId, db => db.Set<Lead>().AsNoTracking().SingleAsync(l => l.Id == leadId));
+        await using var db = TenantScope.Create(Sql, c.TenantId);
+        var service = new LeadService(db, new SqlJobScheduler(db), new LeadIntake(c.Time), c.Processor, c.Enrollments, c.Time);
+        return await service.AssignAsync(leadId, row.RowVersion, userId, bdc, new HashSet<Guid> { c.A }, Ct);
+    }
+
+    [Fact]
+    public async Task Unassigned_enrollment_tasks_follow_the_lead_assignment()
+    {
+        var c = await SetupAsync(ruleCategory: LeadSourceCategory.Internet);
+        await ProcessAsync(c, null, new StepSpec(TaskType.Call, 5, Title: "Call"), new StepSpec(TaskType.Email, 60, Title: "Email"));
+        // No rule matches Phone: the lead and its cadence tasks are created unassigned.
+        var lead = await LeadAsync(c, LeadSourceCategory.Phone);
+        Assert.All(await TasksAsync(c, lead.LeadId), t => Assert.Null(t.AssignedUserId));
+
+        Assert.Equal(PipelineOutcome.Ok, (await AssignAsync(c, lead.LeadId, c.Rep)).Outcome);
+
+        var tasks = await TasksAsync(c, lead.LeadId);
+        Assert.Equal(2, tasks.Count);
+        Assert.All(tasks, t => Assert.Equal((Guid?)c.Rep, t.AssignedUserId));
+    }
+
+    [Fact]
+    public async Task Reassignment_moves_the_previous_owners_open_tasks_only()
+    {
+        var c = await SetupAsync(ruleCategory: LeadSourceCategory.Internet);
+        await ProcessAsync(c, LeadSourceCategory.Internet,
+            new StepSpec(TaskType.Call, 5, Title: "Call"), new StepSpec(TaskType.Email, 60, Title: "Email"), new StepSpec(TaskType.Call, 120, Title: "Again"));
+        var lead = await LeadAsync(c);
+        var tasks = await TasksAsync(c, lead.LeadId);
+        Assert.All(tasks, t => Assert.Equal((Guid?)c.Rep, t.AssignedUserId));
+        var other = await UserAsync(c.TenantId, c.A, "Other");
+        var next = await UserAsync(c.TenantId, c.A, "Next");
+        await using (var db = TenantScope.Create(Sql, c.TenantId))
+        {
+            // One task was handed to someone else; one is already done.
+            await db.Set<CrmTask>().Where(t => t.Id == tasks[1].Id).ExecuteUpdateAsync(u => u.SetProperty(t => t.AssignedUserId, (Guid?)other));
+            await db.Set<CrmTask>().Where(t => t.Id == tasks[2].Id).ExecuteUpdateAsync(u => u.SetProperty(t => t.Status, TaskStatus.Completed));
+        }
+
+        Assert.Equal(PipelineOutcome.Ok, (await AssignAsync(c, lead.LeadId, next)).Outcome);
+
+        var after = (await TasksAsync(c, lead.LeadId)).ToDictionary(t => t.Id);
+        Assert.Equal((Guid?)next, after[tasks[0].Id].AssignedUserId);
+        Assert.Equal((Guid?)other, after[tasks[1].Id].AssignedUserId);
+        Assert.Equal((Guid?)c.Rep, after[tasks[2].Id].AssignedUserId);
+
+        // A BDC-only change (same salesperson) moves nothing.
+        Assert.Equal(PipelineOutcome.Ok, (await AssignAsync(c, lead.LeadId, next, c.Bdc)).Outcome);
+        Assert.Equal((Guid?)next, (await TasksAsync(c, lead.LeadId)).Single(t => t.Id == tasks[0].Id).AssignedUserId);
     }
 
     // ---------------------------------------------------------------- automated email footer (final review I3)

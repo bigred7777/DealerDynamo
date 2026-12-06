@@ -6,6 +6,7 @@ using DealerPlatform.Data;
 using DealerPlatform.Data.Crm;
 using DealerPlatform.Messaging.Scheduling;
 using Microsoft.EntityFrameworkCore;
+using TaskStatus = DealerPlatform.Data.Crm.TaskStatus;
 
 namespace DealerPlatform.Crm.Pipeline;
 
@@ -144,6 +145,11 @@ public sealed class LeadService(
         }
     }
 
+    /// <summary>
+    /// Assigns the lead (and its BDC user). Cascade (R31/U3, final review I4) when the salesperson changes: the lead's open opportunity
+    /// (not Sold or Lost) and its Open tasks move to the new assignee when they have no owner or the previous assignee owns them; ones
+    /// that diverged stay. A BDC-only change moves nothing. Lock order: lead row (UPDLOCK), opportunities, tasks.
+    /// </summary>
     public async Task<PipelineResult> AssignAsync(
         Guid leadId, byte[] rowVersion, Guid userId, Guid? bdcUserId, IReadOnlySet<Guid> allowedRooftops, CancellationToken ct)
     {
@@ -151,7 +157,10 @@ public sealed class LeadService(
         {
             return await LeadTransaction.RunAsync(db, async token =>
             {
-                var lead = await db.Set<Lead>().SingleOrDefaultAsync(l => l.Id == leadId, token);
+                // Lock order as in ChangeStatusAsync and EnrollmentService (lead row first, UPDLOCK held to commit), then the open
+                // opportunity, then the open tasks: an enroll creating tasks for this lead commits first (its tasks are then moved) or waits.
+                var lead = await db.Set<Lead>().FromSql($"SELECT * FROM crm.Lead WITH (UPDLOCK, ROWLOCK) WHERE Id = {leadId}")
+                    .SingleOrDefaultAsync(token);
                 if (lead is null || !allowedRooftops.Contains(lead.RooftopId))
                     return PipelineResult.Of(PipelineOutcome.NotFound);
                 if (!lead.RowVersion.AsSpan().SequenceEqual(rowVersion))
@@ -179,6 +188,14 @@ public sealed class LeadService(
                         opportunity.SalespersonId = userId;
                         moved = true;
                     }
+
+                    // Final review I4, same rule: the lead's Open tasks (cadence follow-ups made at enrollment, unassigned when routing
+                    // found nobody) follow when nobody owns them or the previous assignee does; one handed to someone else stays.
+                    var tasks = await db.Set<CrmTask>().Where(t => t.LeadId == lead.Id && t.Status == TaskStatus.Open
+                            && (t.AssignedUserId == null || t.AssignedUserId == previous))
+                        .OrderBy(t => t.Id).ToListAsync(token);
+                    foreach (var task in tasks)
+                        task.AssignedUserId = userId;
                 }
 
                 lead.AssignedUserId = userId;

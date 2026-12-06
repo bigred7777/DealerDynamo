@@ -133,7 +133,8 @@ public sealed partial class EnrollmentService(TimeProvider time, ILogger<Enrollm
     /// <list type="bullet">
     /// <item><paramref name="autoOnly"/> (customer reply, opt-out: <see cref="Messaging.IEnrollmentStopper"/>; ruling R40): an Active
     /// enrollment becomes <c>Paused</c>: <c>CurrentStepId</c> cleared, <c>StopReason</c> records why, its tasks stay open (staff still
-    /// follow up). An already Paused one is left as it is.</item>
+    /// follow up). An already Paused one is left as it is, and so is an Active one with no automated step left to run (no
+    /// <c>CurrentStepId</c>: an all-manual process), which has nothing to pause.</item>
     /// <item>Otherwise (terminal lead or opportunity states, staff stop): Active or Paused, the enrollment becomes <c>Stopped</c> with
     /// <paramref name="reason"/> and its open process tasks become <c>Cancelled</c> (completed ones are kept).</item>
     /// </list>
@@ -156,6 +157,10 @@ public sealed partial class EnrollmentService(TimeProvider time, ILogger<Enrollm
         foreach (var enrollment in enrollments)
         {
             if (autoOnly && enrollment.Status == EnrollmentStatus.Paused)
+                continue;
+            // Final review: an Active enrollment with no automated step to run (an all-manual process: no CurrentStepId) has nothing
+            // to pause; pausing it would only write a misleading note and let a re-enroll replace its tasks.
+            if (autoOnly && enrollment.CurrentStepId is null)
                 continue;
             await StopOneAsync(db, enrollment, stopReason, autoOnly, ct);
             changed++;
