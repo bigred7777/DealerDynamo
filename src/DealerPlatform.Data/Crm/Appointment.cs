@@ -41,5 +41,7 @@ public class AppointmentConfiguration : IEntityTypeConfiguration<Appointment>
         b.HasOne<Customer>().WithMany().HasForeignKey(x => x.CustomerId);
         b.HasOne<User>().WithMany().HasForeignKey(x => x.UserId);
         b.HasIndex(x => new { x.TenantId, x.RooftopId, x.ScheduledStart });
+        // The per-user overlap check (Task 15 fix round 1).
+        b.HasIndex(x => new { x.TenantId, x.UserId, x.ScheduledStart });
     }
 }

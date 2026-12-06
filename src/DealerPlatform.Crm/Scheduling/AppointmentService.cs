@@ -182,7 +182,7 @@ public sealed partial class AppointmentService(
 
     /// <summary>
     /// A reschedule or edit (<c>If-Match</c>): the same validation and overlap rules as a create, for the appointment as it would be.
-    /// A user named in <paramref name="changes"/> is checked for eligibility. Moving the start moves (or cancels) the reminder and clears
+    /// The effective user (the one named in <paramref name="changes"/>, else the current one) is checked for eligibility. Moving the start moves (or cancels) the reminder and clears
     /// <c>ReminderSentAt</c>. Cancelled, Showed and NoShow appointments are <see cref="AppointmentOutcome.InvalidStatus"/>. Enqueues
     /// <c>crm.appointment.changed</c>.
     /// </summary>
@@ -223,11 +223,12 @@ public sealed partial class AppointmentService(
                 var end = changes.ScheduledEnd is { } e ? ToStoredUtc(e) : row.ScheduledEnd;
                 var notes = changes.Notes is null ? row.Notes : string.IsNullOrWhiteSpace(changes.Notes) ? null : changes.Notes.Trim();
                 var errors = Validate(start, end, notes);
-                if (changes.UserId is { } named && !await LeadRouter.IsEligibleAsync(db, named, row.RooftopId, WritePermission, token))
+                // M5: the effective assignee (the one named, else the current one) must still be eligible.
+                var userId = changes.UserId ?? row.UserId;
+                if (userId is { } assignee && !await LeadRouter.IsEligibleAsync(db, assignee, row.RooftopId, WritePermission, token))
                     errors["userId"] = UserError()["userId"];
                 if (errors.Count > 0)
                     throw new AppointmentAbort(AppointmentResult.Invalid(errors));
-                var userId = changes.UserId ?? row.UserId;
                 if (userId is { } user && !changes.AllowOverlap && await OverlapsAsync(user, start, end, row.Id, token))
                     throw new AppointmentAbort(AppointmentResult.Of(AppointmentOutcome.Overlap));
 
@@ -260,10 +261,11 @@ public sealed partial class AppointmentService(
     }
 
     /// <summary>
-    /// A status change (see <see cref="IsAllowedTransition"/>). Cancelled, Showed and NoShow cancel the reminder; Showed moves the
+    /// A status change (see <see cref="IsAllowedTransition"/>), <c>If-Match</c> (<paramref name="rowVersion"/>; 412 when stale). Cancelled, Showed and NoShow cancel the reminder; Showed moves the
     /// customer's open opportunity at the rooftop forward to <c>Showed</c>. Enqueues <c>crm.appointment.changed</c>.
     /// </summary>
-    public async Task<AppointmentResult> ChangeStatusAsync(Guid id, AppointmentStatus to, IReadOnlySet<Guid> allowedRooftops, CancellationToken ct)
+    public async Task<AppointmentResult> ChangeStatusAsync(
+        Guid id, byte[] rowVersion, AppointmentStatus to, IReadOnlySet<Guid> allowedRooftops, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(allowedRooftops);
         var current = await db.Set<Appointment>().AsNoTracking().Where(a => a.Id == id)
@@ -282,10 +284,13 @@ public sealed partial class AppointmentService(
                 var row = await LockAppointmentAsync(id, token);
                 if (row is null)
                     throw new AppointmentAbort(AppointmentResult.NotFound("The appointment was not found."));
+                if (!row.RowVersion.AsSpan().SequenceEqual(rowVersion))
+                    throw new AppointmentAbort(AppointmentResult.Of(AppointmentOutcome.Stale));
                 if (!IsAllowedTransition(row.Status, to))
                     throw new AppointmentAbort(AppointmentResult.Of(AppointmentOutcome.InvalidTransition));
 
                 row.Status = to;
+                db.Entry(row).Property(a => a.RowVersion).OriginalValue = rowVersion;
                 if (!IsLive(to))
                 {
                     await jobs.CancelAsync(CrmEvents.AppointmentReminderJob, row.Id, token);
@@ -303,6 +308,10 @@ public sealed partial class AppointmentService(
         catch (AppointmentAbort abort)
         {
             return abort.Result;
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            return AppointmentResult.Of(AppointmentOutcome.Stale);
         }
     }
 

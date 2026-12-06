@@ -902,6 +902,8 @@ namespace DealerPlatform.Data.Migrations
 
                     b.HasIndex("TenantId", "RooftopId", "ScheduledStart");
 
+                    b.HasIndex("TenantId", "UserId", "ScheduledStart");
+
                     b.ToTable("Appointment", "crm", t =>
                         {
                             t.HasCheckConstraint("CK_Appointment_Times", "[ScheduledEnd] >= [ScheduledStart]");
@@ -2479,6 +2481,11 @@ namespace DealerPlatform.Data.Migrations
 
                     b.Property<Guid>("ConversationId")
                         .HasColumnType("uniqueidentifier");
+
+                    b.Property<bool>("CountsAsResponse")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bit")
+                        .HasDefaultValue(true);
 
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("datetime2(3)");

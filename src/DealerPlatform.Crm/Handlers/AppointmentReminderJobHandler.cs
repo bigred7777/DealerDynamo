@@ -29,6 +29,8 @@ namespace DealerPlatform.Crm.Handlers;
 /// not deleted, is for the channel being used and is tenant-wide or this rooftop's; otherwise <see cref="BuiltInText"/> (email subject
 /// <see cref="EmailSubject"/>). <c>{{appointment.start}}</c> is this appointment's start in rooftop-local time,
 /// <see cref="TemplateRenderer.ReminderFormat"/>.</item>
+/// <item><b>Not a response.</b> Sent with <c>CountsAsResponse = false</c>: a reminder never records a lead's first response or cancels
+/// its SLA job (fix round 1, I1).</item>
 /// <item><b>Sent.</b> <c>ReminderSentAt</c> = now on the tracked row, committed by the host with the queued message.</item>
 /// </list>
 /// Logs ids, channels and reason slugs only.
@@ -149,7 +151,7 @@ public sealed partial class AppointmentReminderJobHandler(
 
         return new SendMessageInput(appointment.CustomerId, appointment.RooftopId, channel, point, use,
             use is null ? BuiltInText : null, use is null && channel == ContactChannel.Email ? EmailSubject : null,
-            AppointmentStartUtc: appointment.ScheduledStart);
+            AppointmentStartUtc: appointment.ScheduledStart, CountsAsResponse: false);
     }
 
     /// <summary>A slug for a refusal: the consent reason or the outcome (with invalid field names, never their messages or values).</summary>

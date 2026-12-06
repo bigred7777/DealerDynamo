@@ -18,11 +18,13 @@ namespace DealerPlatform.Crm.Messaging;
 /// <summary>
 /// A staff send request, already shape-parsed by the endpoint. Personal data: prints the ids only. <see cref="AppointmentStartUtc"/>
 /// (Task 15 reminders): the appointment the message is about; <c>{{appointment.start}}</c> then renders that start in the readable
-/// <see cref="TemplateRenderer.ReminderFormat"/> instead of the customer's next appointment.
+/// <see cref="TemplateRenderer.ReminderFormat"/> instead of the customer's next appointment. <see cref="CountsAsResponse"/> (Task 15
+/// fix round 1, stored on <see cref="Message.CountsAsResponse"/>): false for automated transactional texts (reminders), which then never
+/// record a lead's first response or cancel its SLA job when sent.
 /// </summary>
 public sealed record SendMessageInput(
     Guid CustomerId, Guid RooftopId, ContactChannel Channel, string? ContactPoint, Guid? TemplateId, string? Body, string? Subject,
-    Guid? LeadId = null, DateTime? AppointmentStartUtc = null)
+    Guid? LeadId = null, DateTime? AppointmentStartUtc = null, bool CountsAsResponse = true)
 {
     private bool PrintMembers(System.Text.StringBuilder builder)
     {
@@ -189,6 +191,7 @@ public sealed partial class MessageService(
         {
             TenantId = tenantId, ConversationId = conversationId, Direction = Direction.Outbound, FromAddress = sender, ToAddress = point,
             Subject = subject, Body = body, DeliveryStatus = DeliveryStatus.Queued, SentAt = now, Purpose = purpose, LeadId = input.LeadId,
+            CountsAsResponse = input.CountsAsResponse,
         };
         db.Add(message);
         db.Outbox.Enqueue(CrmEvents.MessageQueued, new MessageQueuedEvent(message.Id), input.RooftopId);
@@ -210,7 +213,7 @@ public sealed partial class MessageService(
     /// <c>Conversational</c> or <c>Transactional</c> message only, the first response
     /// (<see cref="LeadService.RecordFirstResponseAsync(Guid, DateTime, CancellationToken)"/>, which also cancels the SLA job): of the
     /// message's <c>LeadId</c> when set, otherwise of the customer's open (New/Working) leads at the conversation's rooftop that have none.
-    /// Automated and marketing messages are never a response. All of it rolls back if the provider throws.</item>
+    /// Automated and marketing messages are never a response, nor is one stored with <c>CountsAsResponse = false</c> (reminders). All of it rolls back if the provider throws.</item>
     /// <item><b>Send.</b> The provider is called with the stored From/To/Subject/Body and the message id as idempotency key; afterwards
     /// only <c>Sent</c>, <c>ProviderMessageId</c> and <c>SentAt</c> = now are set in memory (no database call); the host commits them. A
     /// provider exception propagates (the host rolls back and retries).</item>
@@ -268,7 +271,8 @@ public sealed partial class MessageService(
         // fails the host's commit after the provider call; it waits for this transaction instead. Still before the provider call (I2).
         await Conversations.TouchAsync(db, conversation.Id, now, ct);
         var answered = 0;
-        if (purpose is MessagePurpose.Conversational or MessagePurpose.Transactional)
+        // Task 15 fix round 1: a message queued with CountsAsResponse = false (an appointment reminder) is never a response.
+        if (purpose is MessagePurpose.Conversational or MessagePurpose.Transactional && message.CountsAsResponse)
         {
             List<Guid> leads = message.LeadId is { } leadId
                 ? [leadId]

@@ -24,6 +24,11 @@ public class Message : TenantEntity, ISoftDeletable
     /// Transactional message records that lead's first response (and no other). Composite tenant FK to crm.Lead.
     /// </summary>
     public Guid? LeadId { get; set; }
+    /// <summary>
+    /// Outbound only (Task 15 fix round 1): whether sending this message records a first response on the customer's leads (Conversational
+    /// and Transactional purposes only). False for automated transactional texts such as appointment reminders. Default 1 in the database.
+    /// </summary>
+    public bool CountsAsResponse { get; set; } = true;
     public bool IsDeleted { get; set; }
 }
 
@@ -41,6 +46,8 @@ public class MessageConfiguration : IEntityTypeConfiguration<Message>
         b.Property(x => x.Body).HasColumnType("nvarchar(max)");
         b.Property(x => x.ProviderMessageId).HasMaxLength(200);
         b.Property(x => x.SentAt).HasColumnType("datetime2(3)");
+        // Default 1 for existing rows; the sentinel is true so EF sends an explicit false and lets the default supply true.
+        b.Property(x => x.CountsAsResponse).HasDefaultValue(true).HasSentinel(true);
         b.HasOne<Lead>().WithMany().HasForeignKey(x => x.LeadId);
         b.HasOne<Conversation>().WithMany().HasForeignKey(x => x.ConversationId).OnDelete(DeleteBehavior.Cascade);
         b.HasIndex(x => new { x.TenantId, x.ProviderMessageId }).HasFilter("[ProviderMessageId] IS NOT NULL");

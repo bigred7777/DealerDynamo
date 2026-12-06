@@ -19,7 +19,7 @@ namespace DealerPlatform.Api.Endpoints.Crm;
 /// (<c>lead.read</c>): <c>from</c>/<c>to</c> bound <c>scheduledStart</c> (<c>[from, to)</c>); oldest first. The detail carries the ETag.</item>
 /// <item><c>PATCH /api/appointments/{id} {scheduledStart?, scheduledEnd?, userId?, notes?, allowOverlap?}</c> (<c>appointment.write</c>,
 /// <c>If-Match</c>) → 204 with the new ETag; 409 <c>invalid-status</c> for Cancelled, Showed and NoShow appointments.</item>
-/// <item><c>POST /api/appointments/{id}/status {status}</c> (<c>appointment.write</c>) → 204 with the new ETag; 409
+/// <item><c>POST /api/appointments/{id}/status {status}</c> (<c>appointment.write</c>, <c>If-Match</c>: 428 / 412) → 204 with the new ETag; 409
 /// <c>invalid-transition</c> outside the table (<see cref="AppointmentService.IsAllowedTransition"/>).</item>
 /// </list>
 /// </summary>
@@ -139,11 +139,14 @@ public static class AppointmentEndpoints
     }
 
     private static async Task<IResult> StatusAsync(
-        Guid id, StatusRequest body, HttpResponse response, AppointmentService appointments, IRooftopScope scope, CancellationToken ct)
+        Guid id, StatusRequest body, HttpRequest request, HttpResponse response, AppointmentService appointments, IRooftopScope scope,
+        CancellationToken ct)
     {
+        if (!IfMatch.TryRead(request, out var rowVersion, out var precondition))
+            return precondition!;
         if (PipelineHttp.ParseEnum<AppointmentStatus>(body.Status) is not { } to)
             return PipelineHttp.Invalid(new() { ["status"] = $"Must be one of {string.Join(", ", Enum.GetNames<AppointmentStatus>())}." });
-        var result = await appointments.ChangeStatusAsync(id, to, scope.AllowedRooftops(AppointmentService.WritePermission), ct);
+        var result = await appointments.ChangeStatusAsync(id, rowVersion, to, scope.AllowedRooftops(AppointmentService.WritePermission), ct);
         return Answer(result, response);
     }
 

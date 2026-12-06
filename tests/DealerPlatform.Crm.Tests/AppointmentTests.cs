@@ -186,8 +186,29 @@ public sealed class AppointmentTests(PlatformFixture platform) : IAsyncLifetime
         return response.Headers.ETag!.Tag;
     }
 
-    private static Task<HttpResponseMessage> StatusAsync(Ctx c, Guid id, string status, SignedInUser? as_ = null) =>
-        (as_ ?? c.User).Client.PostAsJsonAsync($"/api/appointments/{id}/status", new { status });
+    /// <summary>
+    /// POST …/status. If-Match: <paramref name="etag"/> when given; otherwise the current ETag read by <c>c.User</c> (a dummy one when that
+    /// read is 404); none at all when <paramref name="sendETag"/> is false.
+    /// </summary>
+    private static async Task<HttpResponseMessage> StatusAsync(
+        Ctx c, Guid id, string status, SignedInUser? as_ = null, string? etag = null, bool sendETag = true)
+    {
+        var request = new HttpRequestMessage(HttpMethod.Post, $"/api/appointments/{id}/status") { Content = JsonContent.Create(new { status }) };
+        if (sendETag)
+        {
+            if (etag is null)
+            {
+                var current = await c.User.Client.GetAsync($"/api/appointments/{id}");
+                etag = current.IsSuccessStatusCode ? current.Headers.ETag!.Tag : DummyETag;
+            }
+
+            request.Headers.TryAddWithoutValidation("If-Match", etag);
+        }
+
+        return await (as_ ?? c.User).Client.SendAsync(request);
+    }
+
+    private const string DummyETag = "\"AAAAAAAAB9E=\"";
 
     private Task<Appointment> AppointmentAsync(Ctx c, Guid id) =>
         ReadAsync(c.TenantId, db => db.Set<Appointment>().AsNoTracking().SingleAsync(a => a.Id == id));
@@ -228,6 +249,22 @@ public sealed class AppointmentTests(PlatformFixture platform) : IAsyncLifetime
         await handler.HandleAsync(new ScheduledJobContext(Guid.NewGuid(), c.TenantId, handler.Kind, appointmentId, 1, Guid.NewGuid()), db, Ct);
         await db.SaveChangesAsync(Ct);
         await tx.CommitAsync(Ct);
+    }
+
+    private async Task<Guid> LeadAsync(Ctx c)
+    {
+        await using var db = TenantScope.Create(Sql, c.TenantId);
+        var source = new LeadSource { TenantId = c.TenantId, Name = "S" + Guid.NewGuid().ToString("N")[..8], Category = LeadSourceCategory.Internet };
+        db.Add(source);
+        var lead = new Lead
+        {
+            TenantId = c.TenantId, RooftopId = c.A, CustomerId = c.CustomerId, LeadSourceId = source.Id, Type = LeadType.Sales, Status = LeadStatus.New,
+            ReceivedAt = DateTime.UtcNow.AddMinutes(-20),
+        };
+        db.Add(lead);
+        await db.SaveChangesAsync();
+        await new SqlJobScheduler(db).ScheduleAsync(CrmEvents.FirstResponseDueJob, lead.Id, Start, Ct);
+        return lead.Id;
     }
 
     private string BuiltIn(Ctx c, string start) => $"Reminder: your appointment at {c.RooftopName} is {start}.";
@@ -632,5 +669,135 @@ public sealed class AppointmentTests(PlatformFixture platform) : IAsyncLifetime
         var (third, _) = await CreateOkAsync(c, Start.AddDays(2));
         await RunReminderAsync(c, third, Start.AddDays(2).AddHours(-24));
         Assert.Equal(BuiltIn(c, "Thu, Dec 12 at 2:30 PM"), (await OutboundAsync(c))[2].Body);
+    }
+
+    // ---------------------------------------------------------------- fix round 1
+
+    /// <summary>I1: a sent reminder is not the lead's first response: FirstResponseAt stays null and the SLA job stays.</summary>
+    [Fact]
+    public async Task Reminder_does_not_count_as_first_response()
+    {
+        var c = await SetupAsync();
+        await SmsOptInAsync(c);
+        var leadId = await LeadAsync(c);
+        var (id, _) = await CreateOkAsync(c, Start, type: "Service");
+        await RunReminderAsync(c, id, Start.AddHours(-24));
+        var message = Assert.Single(await OutboundAsync(c));
+        Assert.False(message.CountsAsResponse);
+
+        // Send it as the crm-messages consumer would.
+        var time = new FixedTime(Start.AddHours(-24));
+        var settings = new FakeSettings(c.Settings);
+        var messages = new MessageService(settings, new NullEmail(), new NullSms(), time, NullLogger<MessageService>.Instance);
+        await using (var db = TenantScope.Create(Sql, c.TenantId))
+        {
+            await using var tx = await db.Database.BeginTransactionAsync(Ct);
+            Assert.Equal(SendOutcome.Sent, await messages.SendQueuedAsync(db, message.Id, Ct));
+            await db.SaveChangesAsync(Ct);
+            await tx.CommitAsync(Ct);
+        }
+
+        Assert.Equal(DeliveryStatus.Sent, (await OutboundAsync(c))[0].DeliveryStatus);
+        Assert.Null(await ReadAsync(c.TenantId, db => db.Set<Lead>().Where(l => l.Id == leadId).Select(l => l.FirstResponseAt).SingleAsync()));
+        Assert.Single(await Db.QueryAsync(Sql.AdminConnectionString,
+            "SELECT 1 FROM platform.ScheduledJob WHERE TenantId = @t AND Kind = @k AND RefId = @r",
+            ("@t", c.TenantId), ("@k", CrmEvents.FirstResponseDueJob), ("@r", leadId)));
+    }
+
+    /// <summary>I2: the status endpoint needs a current If-Match.</summary>
+    [Fact]
+    public async Task Status_requires_if_match()
+    {
+        var c = await SetupAsync();
+        var (id, etag) = await CreateOkAsync(c, Start);
+        await ProblemAsync(await StatusAsync(c, id, "Confirmed", sendETag: false), HttpStatusCode.PreconditionRequired, ErrorBase + "precondition-required");
+        Assert.Equal(HttpStatusCode.NoContent, (await StatusAsync(c, id, "Confirmed", etag: etag)).StatusCode);
+        // The ETag from before the change is stale now.
+        await ProblemAsync(await StatusAsync(c, id, "Cancelled", etag: etag), HttpStatusCode.PreconditionFailed, ErrorBase + "precondition-failed");
+        Assert.Equal(AppointmentStatus.Confirmed, (await AppointmentAsync(c, id)).Status);
+        var showed = await StatusAsync(c, id, "Showed");
+        Assert.Equal(HttpStatusCode.NoContent, showed.StatusCode);
+        Assert.Equal(await ETagAsync(c, id), showed.Headers.ETag!.Tag);
+    }
+
+    /// <summary>M1: Showed with no open opportunity creates none.</summary>
+    [Fact]
+    public async Task Showed_without_open_opportunity_creates_none()
+    {
+        var c = await SetupAsync();
+        var lost = await OpportunityAsync(c, OpportunityStage.New);
+        await using (var db = TenantScope.Create(Sql, c.TenantId))
+            await db.Set<Opportunity>().Where(o => o.Id == lost).ExecuteUpdateAsync(u => u.SetProperty(o => o.Stage, OpportunityStage.Lost)
+                .SetProperty(o => o.LostReason, "gone").SetProperty(o => o.ClosedAt, DateTime.UtcNow));
+        var (id, _) = await CreateOkAsync(c, Start, type: "Service");
+        Assert.Equal(HttpStatusCode.NoContent, (await StatusAsync(c, id, "Showed")).StatusCode);
+        Assert.Equal(AppointmentStatus.Showed, (await AppointmentAsync(c, id)).Status);
+        Assert.Equal(1, await ReadAsync(c.TenantId, db => db.Set<Opportunity>().CountAsync()));
+        Assert.Equal(OpportunityStage.Lost, await StageAsync(c, lost));
+        Assert.Empty(await OutboxAsync(c.TenantId, CrmEvents.OpportunityStatusChanged));
+    }
+
+    /// <summary>M2: rooftop isolation, a deleted appointment's job, and overlap across rooftops.</summary>
+    [Fact]
+    public async Task Rooftop_isolation_deleted_appointment_and_cross_rooftop_overlap()
+    {
+        var c = await SetupAsync();
+        await SmsOptInAsync(c);
+        // A user scheduling at B only books an appointment there; the caller (A only) cannot see or change it.
+        var atB = await TestSignIn.CreateAsync(Sql, _api.NewClient, c.TenantId, _api.Time);
+        await CrmTestData.GrantAsync(Sql, c.TenantId, atB.UserId, Scheduler, c.B);
+        var created = await CreateAsync(c, Start, rooftopId: c.B, as_: atB);
+        var hidden = (await JsonAsync(created, HttpStatusCode.Created)).GetProperty("id").GetGuid();
+        var hiddenTag = created.Headers.ETag!.Tag;
+        var (visible, _) = await CreateOkAsync(c, Start.AddDays(1));
+
+        await ProblemAsync(await c.User.Client.GetAsync($"/api/appointments/{hidden}"), HttpStatusCode.NotFound, NotFound);
+        await ProblemAsync(await PatchAsync(c, hidden, new { notes = "x" }, hiddenTag), HttpStatusCode.NotFound, NotFound);
+        await ProblemAsync(await StatusAsync(c, hidden, "Cancelled", etag: hiddenTag), HttpStatusCode.NotFound, NotFound);
+        Assert.Equal(AppointmentStatus.Scheduled, (await AppointmentAsync(c, hidden)).Status);
+        var list = await JsonAsync(await c.User.Client.GetAsync("/api/appointments"), HttpStatusCode.OK);
+        Assert.Equal(1, list.GetProperty("total").GetInt32());
+        Assert.Equal(visible, list.GetProperty("items")[0].GetProperty("id").GetGuid());
+
+        // Overlap is per user, whatever the rooftop: a rep at both rooftops is busy at A while booked at B.
+        var rep = await UserAsync(c.TenantId, ["appointment.write"], c.A, c.B);
+        await JsonAsync(await CreateAsync(c, Start.AddDays(2), userId: rep, rooftopId: c.B, as_: atB), HttpStatusCode.Created);
+        await ProblemAsync(await CreateAsync(c, Start.AddDays(2).AddMinutes(30), userId: rep), HttpStatusCode.Conflict, Overlap);
+
+        // A deleted appointment's reminder job does nothing.
+        await using (var db = TenantScope.Create(Sql, c.TenantId))
+            await db.Set<Appointment>().Where(a => a.Id == visible).ExecuteUpdateAsync(u => u.SetProperty(a => a.IsDeleted, true));
+        await RunReminderAsync(c, visible, Start.AddDays(1).AddHours(-24));
+        Assert.Empty(await OutboundAsync(c));
+    }
+
+    /// <summary>M5: a reschedule re-checks the current assignee even when it is not being changed.</summary>
+    [Fact]
+    public async Task Reschedule_revalidates_current_assignee()
+    {
+        var c = await SetupAsync();
+        var disabled = await UserAsync(c.TenantId, ["appointment.write"], c.A);
+        var (first, firstTag) = await CreateOkAsync(c, Start, userId: disabled);
+        var (second, secondTag) = await CreateOkAsync(c, Start, userId: c.Rep);
+        await using (var db = TenantScope.Create(Sql, c.TenantId))
+        {
+            await db.Set<User>().Where(u => u.Id == disabled).ExecuteUpdateAsync(u => u.SetProperty(x => x.Status, UserStatus.Disabled));
+            // The rep loses appointment.write at A (their role there is removed).
+            await db.Set<UserRooftopRole>().Where(r => r.UserId == c.Rep).ExecuteDeleteAsync();
+        }
+
+        var later = Start.AddDays(1);
+        foreach (var (id, tag) in new[] { (first, firstTag), (second, secondTag) })
+        {
+            var problem = await ProblemAsync(await PatchAsync(c, id, new { scheduledStart = later, scheduledEnd = later.AddHours(1) }, tag),
+                HttpStatusCode.BadRequest, ValidationFailed);
+            Assert.True(problem.GetProperty("errors").TryGetProperty("userId", out _));
+            Assert.Equal(Start, (await AppointmentAsync(c, id)).ScheduledStart);
+        }
+
+        // Reassigning to an eligible user lets the reschedule through.
+        var other = await UserAsync(c.TenantId, ["appointment.write"], c.A);
+        Assert.Equal(HttpStatusCode.NoContent,
+            (await PatchAsync(c, first, new { userId = other, scheduledStart = later, scheduledEnd = later.AddHours(1) }, firstTag)).StatusCode);
     }
 }
