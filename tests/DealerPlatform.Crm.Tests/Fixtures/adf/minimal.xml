@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<?adf version="1.0"?>
+<adf>
+  <prospect>
+    <requestdate>2026-03-14T10:22:00-05:00</requestdate>
+    <vehicle interest="buy" status="new">
+      <year>2026</year>
+      <make>Tovota</make>
+      <model>Ridgeline</model>
+    </vehicle>
+    <customer>
+      <contact>
+        <name part="full">Pat Example</name>
+        <email>  Pat.Example@Example.test </email>
+      </contact>
+    </customer>
+    <vendor><vendorname>Springfield Motors</vendorname></vendor>
+  </prospect>
+</adf>

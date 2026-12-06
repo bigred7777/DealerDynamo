@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<?adf version="1.0"?>
+<ADF>
+  <Prospect>
+    <Id Source="LeadHub">LH-20260314-0042</Id>
+    <RequestDate>2026-03-14T09:05:00Z</RequestDate>
+    <Vehicle Interest="buy" Status="used">
+      <Year>2022</Year>
+      <Make>Fordson</Make>
+      <Model>Trailblaze</Model>
+      <Trim>LX</Trim>
+      <VIN>1ABCD23EFGH456789</VIN>
+      <Stock>A1234</Stock>
+    </Vehicle>
+    <Vehicle Interest="trade-in">
+      <Year>2015</Year>
+      <Make>Hondo</Make>
+      <Model>Civix</Model>
+      <Trim>EX</Trim>
+    </Vehicle>
+    <Customer>
+      <Contact>
+        <Name Part="first">Jordan</Name>
+        <Name Part="last">Sample</Name>
+        <Email>jordan@example.test</Email>
+        <Phone Type="cellphone">(555) 222-3333</Phone>
+        <Phone Type="voice">555-123-4567</Phone>
+        <Address>
+          <Street>1 Test Lane</Street>
+          <PostalCode>90210</PostalCode>
+        </Address>
+      </Contact>
+      <Comments>Interested in financing options.</Comments>
+    </Customer>
+    <Vendor><VendorName>Springfield Motors</VendorName></Vendor>
+    <Provider><Name>LeadHub</Name></Provider>
+  </Prospect>
+</ADF>
