@@ -35,7 +35,7 @@ public sealed record Detection(InboundIntent Intent, RevocationTier Tier, string
     public PossibleRevocationTrigger? Trigger => Tier != RevocationTier.Tier3 ? null : Rule switch
     {
         OptOutDetector.Rules.Phrase or OptOutDetector.Rules.PhraseLong or OptOutDetector.Rules.PhraseNegated or OptOutDetector.Rules.PhraseQuestion
-            => PossibleRevocationTrigger.Phrase,
+            or OptOutDetector.Rules.PhraseWeak => PossibleRevocationTrigger.Phrase,
         OptOutDetector.Rules.KeywordInText => PossibleRevocationTrigger.Word,
         OptOutDetector.Rules.WrongNumber => PossibleRevocationTrigger.WrongNumber,
         OptOutDetector.Rules.WhoIsThis => PossibleRevocationTrigger.WhoIsThis,
@@ -66,7 +66,9 @@ public sealed record Detection(InboundIntent Intent, RevocationTier Tier, string
 /// demoted to Tier 3 when the original message ends with <c>?</c>, or when every hit is negated (<c>dont</c>, <c>do not</c>,
 /// <c>never</c> or <c>not</c> immediately before it; <c>don't</c> normalises to <c>dont</c>). Spanish phrases (U6, accent- and
 /// case-insensitive, same cap) are demoted the same way, with the Spanish negators <c>no</c> and <c>nunca</c> (which never demote an
-/// English phrase: "No, stop texting me" opts out).
+/// English phrase: "No, stop texting me" opts out). A Spanish sending verb needs a messaging object (<c>mensajes</c>, <c>textos</c>,
+/// <c>sms</c>, <c>mas …</c>, <c>nada</c>) for an automatic opt-out; <c>texteen</c> may stand alone, <c>escriban</c>/<c>escribirme</c> only at
+/// the end of the message; any other bare sending verb is a Tier 3 phrase flag (<see cref="Rules.PhraseWeak"/>, fix round 2, NI2).
 /// </para>
 /// <para>
 /// <b>Tier 3</b> (flag only): a phrase in a longer message, a demoted phrase, a Tier 1 opt-out word as a token inside a longer message
@@ -95,6 +97,7 @@ public static class OptOutDetector
         public const string PhraseLong = "phrase-long";
         public const string PhraseNegated = "phrase-negated";
         public const string PhraseQuestion = "phrase-question";
+        public const string PhraseWeak = "phrase-weak";
         public const string KeywordInText = "keyword-in-text";
         public const string WrongNumber = "wrong-number";
         public const string WhoIsThis = "who-is-this";
@@ -140,20 +143,40 @@ public static class OptOutDetector
         Phrase("opt out of", "texts|messages"),
         Phrase("leave me alone"),
         Phrase("lose my number"),
-        // Spanish (U6), on accent-folded tokens; an empty alternative makes a slot optional (tried last; only trailing slots are optional
-        // or followed by required ones that a shorter match cannot steal, so no backtracking is needed).
-        Spanish("no me", "envie|envies|mande|mandes|escriba|escriban|texteen", "mas|", "mensajes|textos|"),
+        // Spanish (U6), on accent-folded tokens; an empty alternative makes a slot optional (tried last). Fix round 2 (NI2): after a
+        // sending verb an automatic match needs a messaging object (MessagingObject); "texteen" may stand bare; "escriban" and
+        // "escribirme" only at the very end of the message. Any other bare sending verb is a weak match: a Tier 3 phrase flag.
+        Spanish("no me", "envie|envies|mande|mandes|escriba|escriban", MessagingObject),
+        Spanish("no me", "texteen"),
+        Spanish("no me", "escriban") with { AtEnd = true },
         Spanish("no", "quiero|deseo", "recibir|", "mas|", "mensajes|textos"),
-        Spanish("ya no me", "manden|envien"),
-        Spanish("dejen|deje", "de", "enviar|mandar|escribir|enviarme|mandarme|escribirme", "mensajes|textos|"),
-        Spanish("dejen de escribirme"),
+        Spanish("ya no me", "manden|envien|escriban", MessagingObject),
+        Spanish("ya no me", "texteen"),
+        Spanish("ya no me", "escriban") with { AtEnd = true },
+        Spanish("dejen|deje", "de", "enviar|mandar|escribir|enviarme|mandarme|escribirme", MessagingObject),
+        Spanish("dejen|deje", "de", "escribirme") with { AtEnd = true },
         Spanish("darme de baja"),
         Spanish("borren|eliminen", "mi numero"),
         Spanish("quitenme|quiteme", "de", "la|su", "lista"),
         Spanish("no mas", "mensajes|textos"),
+        Spanish("no me", "envie|envies|mande|mandes|escriba|escriban") with { Weak = true },
+        Spanish("ya no me", "manden|envien|escriban") with { Weak = true },
+        Spanish("dejen|deje", "de", "enviar|mandar|escribir|enviarme|mandarme|escribirme") with { Weak = true },
     ];
 
-    private sealed record PhraseSpec(string[][][] Slots, bool IsSpanish);
+    /// <summary>
+    /// A Tier 2 phrase. <see cref="AtEnd"/>: matches only when it ends the message. <see cref="Weak"/>: a match is never an automatic
+    /// opt-out, only a Tier 3 phrase flag (a Spanish sending verb with no messaging object, NI2).
+    /// </summary>
+    private sealed record PhraseSpec(string[][][] Slots, bool IsSpanish)
+    {
+        public bool AtEnd { get; init; }
+
+        public bool Weak { get; init; }
+    }
+
+    /// <summary>What must follow a Spanish sending verb for an automatic opt-out (NI2).</summary>
+    private const string MessagingObject = "mensajes|textos|sms|mas mensajes|mas textos|mas sms|nada";
 
     private static PhraseSpec Phrase(params string[] slots) => new(Slots(slots), false);
 
@@ -309,9 +332,9 @@ public static class OptOutDetector
                 return Flag(Rules.PhraseLong);
             if (question)
                 return Flag(Rules.PhraseQuestion);
-            if (!phrase.AnyUnnegated)
-                return Flag(Rules.PhraseNegated);
-            return new Detection(InboundIntent.OptOut, RevocationTier.Tier2, Rules.Phrase);
+            if (phrase.AnyUnnegated)
+                return new Detection(InboundIntent.OptOut, RevocationTier.Tier2, Rules.Phrase);
+            return Flag(phrase.AnyWeakUnnegated ? Rules.PhraseWeak : Rules.PhraseNegated);
         }
 
         if (HasKeywordInText(tokens))
@@ -325,21 +348,27 @@ public static class OptOutDetector
 
     private static Detection Flag(string rule) => new(InboundIntent.Message, RevocationTier.Tier3, rule);
 
-    private readonly record struct PhraseHits(bool Found, bool AnyUnnegated);
+    /// <summary>Whether any phrase matched, and whether any strong (or only weak) match is not negated.</summary>
+    private readonly record struct PhraseHits(bool Found, bool AnyUnnegated, bool AnyWeakUnnegated = false);
 
     /// <summary>Every Tier 2 phrase occurrence: whether there is one, and whether any is not immediately preceded by a negation.</summary>
     private static PhraseHits FindPhrases(IReadOnlyList<string> tokens)
     {
         var found = false;
+        var weak = false;
         for (var i = 0; i < tokens.Count; i++)
         {
             foreach (var phrase in Phrases)
             {
-                if (!MatchesAt(tokens, i, phrase.Slots))
+                var end = MatchEnd(tokens, i, phrase.Slots);
+                if (end < 0 || (phrase.AtEnd && end != tokens.Count))
                     continue;
                 found = true;
-                if (!NegatedBefore(tokens, i, phrase.IsSpanish))
+                if (NegatedBefore(tokens, i, phrase.IsSpanish))
+                    continue;
+                if (!phrase.Weak)
                     return new PhraseHits(true, true);
+                weak = true;
             }
 
             if (RevokeConsentAt(tokens, i))
@@ -350,10 +379,11 @@ public static class OptOutDetector
             }
         }
 
-        return new PhraseHits(found, false);
+        return new PhraseHits(found, false, weak);
     }
 
-    private static bool MatchesAt(IReadOnlyList<string> tokens, int at, string[][][] slots)
+    /// <summary>The token index just past a match of <paramref name="slots"/> at <paramref name="at"/>, or -1.</summary>
+    private static int MatchEnd(IReadOnlyList<string> tokens, int at, string[][][] slots)
     {
         var position = at;
         foreach (var slot in slots)
@@ -370,10 +400,10 @@ public static class OptOutDetector
             }
 
             if (!matched)
-                return false;
+                return -1;
         }
 
-        return true;
+        return position;
     }
 
     /// <summary><c>revoke</c> at <paramref name="at"/> with <c>consent</c> within 3 tokens either side.</summary>

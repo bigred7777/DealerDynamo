@@ -295,7 +295,8 @@ public sealed partial class InboundMessageService(
         Guid? revocationId = null;
         if (detection.IsFlag)
             revocationId = await revocations.FlagAsync(db, channel, from, customerId, message.Id, rooftopId,
-                detection.Trigger ?? PossibleRevocationTrigger.Phrase, now, ct);
+                // R38: an unmapped rule escalates rather than auto-converts (every rule is mapped today; a test asserts it).
+                detection.Trigger ?? PossibleRevocationTrigger.Word, now, ct);
         return new InboundResult(outcome, message.Id, customerId, revocationId);
     }
 

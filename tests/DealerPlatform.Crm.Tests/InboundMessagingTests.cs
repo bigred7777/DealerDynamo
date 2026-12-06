@@ -302,7 +302,7 @@ public sealed class InboundMessagingTests(PlatformFixture platform) : IAsyncLife
 
     private async Task RunAutoConvertAsync(Guid tenantId, Guid revocationId, RevocationService revocations)
     {
-        var handler = new RevocationAutoConvertJobHandler(revocations);
+        var handler = new RevocationAutoConvertJobHandler(revocations, NullLogger<RevocationAutoConvertJobHandler>.Instance);
         await using var db = TenantScope.Create(Sql, tenantId);
         await using var tx = await db.Database.BeginTransactionAsync();
         await handler.HandleAsync(new ScheduledJobContext(Guid.NewGuid(), tenantId, CrmEvents.RevocationAutoConvertJob, revocationId, 1, Guid.NewGuid()), db, Ct);
@@ -1385,5 +1385,55 @@ public sealed class InboundMessagingTests(PlatformFixture platform) : IAsyncLife
         Assert.Equal(0, (await JsonAsync(await outsider.Client.GetAsync("/api/crm/possible-revocations"), HttpStatusCode.OK)).GetProperty("total").GetInt32());
         await ProblemAsync(await outsider.Client.GetAsync($"/api/crm/possible-revocations/{flag.Id}"), HttpStatusCode.NotFound, "not-found");
         Assert.Equal(2, await ReadAsync(s.TenantId, db => db.Set<AuditLog>().CountAsync(a => a.EntityId == flag.Id && a.Action == "Read:RevocationText")));
+    }
+
+    // ---------------------------------------------------------------- fix round 2
+
+    /// <summary>
+    /// NI1: phrase-level evidence after an Open word flag upgrades it to a Phrase flag (escalation cleared, the flag now points at the
+    /// phrase message) and the auto-convert is rescheduled two business days from the new detection.
+    /// </summary>
+    [Fact]
+    public async Task Phrase_evidence_upgrades_an_open_word_flag()
+    {
+        var s = await StoreAsync();
+        var time = new FixedTime(new DateTime(2026, 12, 4, 22, 0, 0, DateTimeKind.Utc)); // Friday 17:00 New York
+        var (inbound, revocations) = Services(time);
+
+        InboundResult first;
+        await using (var db = TenantScope.Create(Sql, s.TenantId))
+            first = await inbound.HandleSmsAsync(db, s.A, new InboundSms(s.Phone, s.OurNumber, "please stop calling", "SMw1"), Ct);
+        var flagId = first.RevocationId!.Value;
+        Assert.Equal(PossibleRevocationTrigger.Word, Assert.Single(await FlagsAsync(s.TenantId)).Trigger);
+
+        // Tuesday 17:00: the word flag escalates (stays Open, no opt-out).
+        time.Now = new DateTime(2026, 12, 8, 22, 0, 0, DateTimeKind.Utc);
+        await RunAutoConvertAsync(s.TenantId, flagId, revocations);
+        Assert.NotNull(Assert.Single(await FlagsAsync(s.TenantId)).EscalatedAt);
+
+        // Wednesday 10:00: a long message with a revocation phrase (a Tier 3 phrase flag on its own).
+        time.Now = new DateTime(2026, 12, 9, 15, 0, 0, DateTimeKind.Utc);
+        var longBody = string.Join(' ', Enumerable.Repeat("the car was great and the price was fair", 4)) + " but please stop texting me";
+        InboundResult second;
+        await using (var db = TenantScope.Create(Sql, s.TenantId))
+            second = await inbound.HandleSmsAsync(db, s.A, new InboundSms(s.Phone, s.OurNumber, longBody, "SMw2"), Ct);
+
+        Assert.Equal(flagId, second.RevocationId);
+        var upgraded = Assert.Single(await FlagsAsync(s.TenantId));
+        Assert.Equal((PossibleRevocationTrigger.Phrase, (DateTime?)null, second.MessageId!.Value, PossibleRevocationStatus.Open),
+            (upgraded.Trigger, upgraded.EscalatedAt, upgraded.MessageId, upgraded.Status));
+        // Two business days from the new detection: Friday 11 December 10:00 New York.
+        Assert.Equal([new DateTime(2026, 12, 11, 15, 0, 0, DateTimeKind.Utc)], await JobsAsync(s.TenantId, CrmEvents.RevocationAutoConvertJob, flagId));
+        Assert.Single(await OutboxAsync(s.TenantId, CrmEvents.RevocationFlagged)); // no second "flagged" event
+
+        // A further word-level hit changes nothing (a phrase flag is never downgraded).
+        await using (var db = TenantScope.Create(Sql, s.TenantId))
+            await inbound.HandleSmsAsync(db, s.A, new InboundSms(s.Phone, s.OurNumber, "wrong number", "SMw3"), Ct);
+        Assert.Equal((PossibleRevocationTrigger.Phrase, second.MessageId!.Value), (Assert.Single(await FlagsAsync(s.TenantId)).Trigger, Assert.Single(await FlagsAsync(s.TenantId)).MessageId));
+
+        time.Now = new DateTime(2026, 12, 11, 15, 0, 1, DateTimeKind.Utc);
+        await RunAutoConvertAsync(s.TenantId, flagId, revocations);
+        Assert.Equal(PossibleRevocationStatus.AutoConverted, Assert.Single(await FlagsAsync(s.TenantId)).Status);
+        Assert.Equal(ConsentStatus.OptOut, Assert.Single(await ConsentsAsync(s.TenantId, ContactChannel.Sms, s.Phone)).Status);
     }
 }

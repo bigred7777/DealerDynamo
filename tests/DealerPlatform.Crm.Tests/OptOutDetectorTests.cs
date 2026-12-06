@@ -314,7 +314,6 @@ public sealed class OptOutDetectorTests
     [InlineData("No quiero recibir más mensajes")]
     [InlineData("no deseo mas textos")]
     [InlineData("ya no me manden nada")]
-    [InlineData("Ya no me envíen")]
     [InlineData("dejen de enviarme mensajes")]
     [InlineData("deje de mandar textos por favor")]
     [InlineData("Dejen de escribirme")]
@@ -395,5 +394,55 @@ public sealed class OptOutDetectorTests
         Assert.Equal(PossibleRevocationTrigger.Phrase, OptOutDetector.DetectEmail("x", "please stop contacting me").Trigger);
         Assert.Null(Sms("hello").Trigger);
         Assert.Null(Sms("STOP").Trigger);
+    }
+
+    // ---------------------------------------------------------------- fix round 2: NI2 (Spanish sending verbs need a messaging object)
+
+    [Theory]
+    [InlineData("No me escriba en inglés, por favor")]
+    [InlineData("No me mande la cotización todavía")]
+    [InlineData("no me envíe el link, ya lo tengo")]
+    [InlineData("dejen de enviar la cotización")]
+    [InlineData("Ya no me envíen")]
+    [InlineData("ya no me manden la factura")]
+    [InlineData("dejen de escribirme en inglés")]
+    [InlineData("no me escriban a este correo")]
+    public void Spanish_sending_verb_without_a_messaging_object_is_never_an_automatic_opt_out(string body)
+    {
+        var d = Sms(body);
+        Assert.NotEqual(InboundIntent.OptOut, d.Intent);
+        Assert.True(d.Tier == RevocationTier.None || (d.Tier == RevocationTier.Tier3 && d.Trigger == PossibleRevocationTrigger.Phrase), $"{d}");
+    }
+
+    [Theory]
+    [InlineData("no me envíe más mensajes")]
+    [InlineData("ya no me escriban")]
+    [InlineData("dejen de escribirme")]
+    [InlineData("no me texteen")]
+    [InlineData("no me mande sms")]
+    [InlineData("ya no me manden nada")]
+    [InlineData("deje de mandarme mensajes")]
+    [InlineData("no me escriba mas textos")]
+    public void Spanish_sending_verb_with_a_messaging_object_opts_out(string body)
+    {
+        var d = Sms(body);
+        Assert.Equal((InboundIntent.OptOut, RevocationTier.Tier2), (d.Intent, d.Tier));
+    }
+
+    [Fact]
+    public void Bare_spanish_verb_is_a_weak_phrase_flag()
+    {
+        var d = Sms("No me mande la cotización todavía");
+        Assert.Equal((RevocationTier.Tier3, OptOutDetector.Rules.PhraseWeak, PossibleRevocationTrigger.Phrase), (d.Tier, d.Rule, d.Trigger));
+    }
+
+    /// <summary>R38 (Minor 3): every rule that can produce a Tier 3 flag maps to a trigger explicitly (none falls to a default).</summary>
+    [Fact]
+    public void Every_tier3_rule_maps_to_a_trigger()
+    {
+        var rules = typeof(OptOutDetector.Rules).GetFields().Where(f => f.IsLiteral).Select(f => (string)f.GetRawConstantValue()!).ToList();
+        Assert.Contains(OptOutDetector.Rules.PhraseWeak, rules);
+        foreach (var rule in rules.Where(r => r != OptOutDetector.Rules.Keyword))
+            Assert.NotNull(new Detection(InboundIntent.Message, RevocationTier.Tier3, rule).Trigger);
     }
 }

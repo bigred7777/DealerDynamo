@@ -81,9 +81,17 @@ public sealed partial class RevocationService(
     }
 
     /// <summary>
-    /// Records an Open possible revocation for the point (raised by <paramref name="messageId"/>, at <paramref name="rooftopId"/>), unless one
-    /// is already open (null then: no second record, job or event). Inserted with one statement guarded by the filtered unique index, so a
-    /// concurrent flag for the same point is absorbed. The message row must already be saved.
+    /// Records an Open possible revocation for the point (raised by <paramref name="messageId"/>, at <paramref name="rooftopId"/>), under the
+    /// point's consent lock. Inserted with one statement guarded by the filtered unique index, so a concurrent flag is absorbed. The message
+    /// row must already be saved. When one is already Open:
+    /// <list type="bullet">
+    /// <item><b>Upgrade (fix round 2, NI1)</b>: the open flag is not a Phrase flag and this detection is: its <c>Trigger</c> becomes Phrase,
+    /// <c>EscalatedAt</c> is cleared, <c>MessageId</c> moves to this message (the latest, phrase-level evidence that staff review; the earlier
+    /// message stays in the thread and the audit trail records the change; <c>DetectedAt</c> keeps the first detection), and the job is
+    /// rescheduled at <see cref="AutoConvertBusinessDays"/> business days from now (same calculation and start rule, R37). Returns the id.
+    /// No second <c>crm.revocation.flagged</c>.</item>
+    /// <item>Otherwise nothing changes (a Phrase flag is never downgraded): null.</item>
+    /// </list>
     /// </summary>
     public async Task<Guid?> FlagAsync(
         PlatformDbContext db, ContactChannel channel, string point, Guid? customerId, Guid messageId, Guid rooftopId, PossibleRevocationTrigger trigger,
@@ -91,8 +99,21 @@ public sealed partial class RevocationService(
     {
         ArgumentNullException.ThrowIfNull(db);
         var tenantId = db.Tenant.TenantId ?? throw new InvalidOperationException("A possible revocation needs a tenant context.");
-        if (await HasOpenFlagAsync(db, channel, point, ct))
-            return null;
+        await LockPointAsync(db, channel, point, ct);
+        var existing = await db.Set<PossibleRevocation>()
+            .SingleOrDefaultAsync(r => r.Channel == channel && r.ContactPoint == point && r.Status == PossibleRevocationStatus.Open, ct);
+        if (existing is not null)
+        {
+            if (existing.Trigger == PossibleRevocationTrigger.Phrase || trigger != PossibleRevocationTrigger.Phrase)
+                return null;
+            existing.Trigger = PossibleRevocationTrigger.Phrase;
+            existing.EscalatedAt = null;
+            existing.MessageId = messageId;
+            var upgradeDue = await DueAsync(tenantId, rooftopId, now, ct);
+            await new SqlJobScheduler(db).ScheduleAsync(CrmEvents.RevocationAutoConvertJob, existing.Id, upgradeDue, ct);
+            LogUpgraded(logger, existing.Id, upgradeDue);
+            return existing.Id;
+        }
 
         var id = Guid.NewGuid();
         var channelText = channel.ToString();
@@ -111,13 +132,15 @@ public sealed partial class RevocationService(
         if (inserted <= 0)
             return null;
 
-        var zone = RooftopClock.Zone(await settings.GetAsync(tenantId, ct), tenantId, rooftopId);
-        var due = BusinessDays.AddBusinessDays(now, AutoConvertBusinessDays, zone);
+        var due = await DueAsync(tenantId, rooftopId, now, ct);
         await new SqlJobScheduler(db).ScheduleAsync(CrmEvents.RevocationAutoConvertJob, id, due, ct);
         db.Outbox.Enqueue(CrmEvents.RevocationFlagged, new RevocationFlaggedEvent(id, customerId, rooftopId), rooftopId);
         LogFlagged(logger, id, channel, trigger, due);
         return id;
     }
+
+    private async Task<DateTime> DueAsync(Guid tenantId, Guid rooftopId, DateTime now, CancellationToken ct) =>
+        BusinessDays.AddBusinessDays(now, AutoConvertBusinessDays, RooftopClock.Zone(await settings.GetAsync(tenantId, ct), tenantId, rooftopId));
 
     /// <summary>
     /// Closes the point's Open flag, if any, as <paramref name="status"/> (Confirmed after an opt-out, Dismissed after a re-opt-in) and
@@ -340,6 +363,9 @@ public sealed partial class RevocationService(
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Possible revocation {RevocationId} flagged on {Channel} ({Trigger}); due at {DueUtc:O} unless resolved.")]
     private static partial void LogFlagged(ILogger logger, Guid revocationId, ContactChannel channel, PossibleRevocationTrigger trigger, DateTime dueUtc);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Possible revocation {RevocationId} upgraded to a phrase flag; due again at {DueUtc:O}.")]
+    private static partial void LogUpgraded(ILogger logger, Guid revocationId, DateTime dueUtc);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Possible revocation {RevocationId} ({Trigger}) escalated to managers; it stays open.")]
     private static partial void LogEscalated(ILogger logger, Guid revocationId, PossibleRevocationTrigger trigger);
