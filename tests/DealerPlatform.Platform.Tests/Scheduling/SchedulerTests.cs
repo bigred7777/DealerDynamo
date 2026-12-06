@@ -367,6 +367,69 @@ public sealed class SchedulerTests(PlatformFixture platform)
         Assert.DoesNotContain(scheduler.Logger.Entries, e => e.Exception is not null);
     }
 
+    /// <summary>A real SqlException 1205 (they cannot be constructed): two dp_app sessions deadlocking on two of the tenant's settings.</summary>
+    private async Task<SqlException> CaptureDeadlockAsync(Guid tenantId)
+    {
+        var x = new TenantSetting { TenantId = tenantId, Key = "dl-x-" + Unique(), Value = "0" };
+        var y = new TenantSetting { TenantId = tenantId, Key = "dl-y-" + Unique(), Value = "0" };
+        await using (var db = TenantScope.Create(Sql, tenantId))
+        {
+            db.AddRange(x, y);
+            await db.SaveChangesAsync();
+        }
+
+        const string update = "UPDATE platform.TenantSetting SET Value = @v WHERE Id = @id";
+        await using var c1 = await Db.OpenAsync(Sql.AppConnectionString, tenantId);
+        await using var c2 = await Db.OpenAsync(Sql.AppConnectionString, tenantId);
+        await Db.ExecAsync(c1, "SET DEADLOCK_PRIORITY LOW; BEGIN TRAN;");
+        await Db.ExecAsync(c1, update, ("@v", "1"), ("@id", x.Id));
+        await Db.ExecAsync(c2, "SET DEADLOCK_PRIORITY HIGH; BEGIN TRAN;");
+        await Db.ExecAsync(c2, update, ("@v", "2"), ("@id", y.Id));
+        var t2 = Task.Run(async () =>
+        {
+            await Db.ExecAsync(c2, update, ("@v", "2"), ("@id", x.Id));
+            await Db.ExecAsync(c2, "ROLLBACK");
+        });
+        await Task.Delay(300);
+        var e = await Assert.ThrowsAsync<SqlException>(() => Db.ExecAsync(c1, update, ("@v", "1"), ("@id", y.Id)));
+        await t2;
+        Assert.Equal(1205, e.Number);
+        return e;
+    }
+
+    [Fact]
+    public async Task Deadlock_victim_is_released_without_counting_the_attempt()
+    {
+        // Task 16 fix round 1 (I2): a 1205 is transient (ConsumerHost's classifier): the job is released, not failed with backoff.
+        var (t, _) = await TestData.SeedTenantAsync(Sql, "Deadlock " + Unique());
+        var deadlock = await CaptureDeadlockAsync(t);
+        var kind = NewKind("deadlock");
+        var refId = Guid.NewGuid();
+        var due = Past;
+        await ScheduleAsync(t, kind, refId, due);
+        var throws = 2;
+        var handler = new RecordingHandler(kind, (_, _, _) => Interlocked.Decrement(ref throws) >= 0 ? throw deadlock : Task.CompletedTask);
+        await using var scheduler = NewScheduler(handler);
+
+        for (var i = 1; i <= 2; i++)
+        {
+            await scheduler.Host.RunOnceAsync(Ct);
+            var row = await RowAsync(t, kind, refId);
+            Assert.Equal(i, handler.Runs.Count(r => r.Job.RefId == refId));
+            Assert.Equal((0, (DateTime?)null, (DateTime?)null, (DateTime?)null), (row.Attempts, row.LeaseUntil, row.CompletedAt, row.FailedAt));
+            Assert.InRange(row.DueAt, due.AddMilliseconds(-2), due.AddMilliseconds(2)); // still due: claimable again at once
+        }
+
+        Assert.Contains(scheduler.Logger.Entries, e => e.Level == LogLevel.Warning && e.Message.Contains(kind, StringComparison.Ordinal)
+            && e.Message.Contains("SqlException #1205", StringComparison.Ordinal));
+
+        // The next claim runs it for real and completes it.
+        await scheduler.Host.RunOnceAsync(Ct);
+        var done = await RowAsync(t, kind, refId);
+        Assert.Equal(1, done.Attempts);
+        Assert.NotNull(done.CompletedAt);
+    }
+
     [Fact]
     public async Task Job_whose_tenth_claim_never_settles_is_given_up_not_reclaimed()
     {

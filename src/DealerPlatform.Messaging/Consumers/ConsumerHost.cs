@@ -402,7 +402,11 @@ public sealed class ConsumerHost(
     internal static bool IsTransientSql(int number, int maxClass) =>
         TransientSqlNumbers.Contains(number) || (TransientWhenConnectionLevel.Contains(number) && maxClass >= 20);
 
-    internal static bool IsTransient(Exception ex) => ex switch
+    /// <summary>
+    /// Whether <paramref name="ex"/> is a transient failure (a timeout, or a SQL error such as 1205 deadlock victim or a dropped
+    /// connection, directly or wrapped by EF): the work is retried without consuming a retry. Shared with the Workers' SchedulerHost.
+    /// </summary>
+    public static bool IsTransient(Exception ex) => ex switch
     {
         TimeoutException => true,
         SqlException sql => IsTransientSql(sql.Number, sql.Errors.Cast<SqlError>().Select(e => (int)e.Class).DefaultIfEmpty(0).Max()),

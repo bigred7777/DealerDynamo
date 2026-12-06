@@ -36,6 +36,9 @@ public sealed class ApiFactory(PlatformFixture platform) : WebApplicationFactory
     /// <summary>The test host's <c>Crm:Unsubscribe:SigningKey</c> (HMAC key of unsubscribe tokens, Task 16); test-only, never a real secret.</summary>
     public const string UnsubscribeSigningKey = "test-only-unsubscribe-signing-key-0123456789abcdef";
 
+    /// <summary>The test host's <c>Crm:Unsubscribe:PublicBaseUrl</c> (not a secret; the committed default lives only in appsettings.Development.json).</summary>
+    public const string UnsubscribePublicBaseUrl = "https://links.dealer.example";
+
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         builder.UseEnvironment(IdentityTestHost.EnvironmentName);
@@ -54,6 +57,7 @@ public sealed class ApiFactory(PlatformFixture platform) : WebApplicationFactory
         builder.UseSetting("Logging:LogLevel:Microsoft.EntityFrameworkCore.Database.Command", "Information");
         builder.UseSetting("Crm:Webhooks:SigningKey", WebhookSigningKey);
         builder.UseSetting("Crm:Unsubscribe:SigningKey", UnsubscribeSigningKey);
+        builder.UseSetting("Crm:Unsubscribe:PublicBaseUrl", UnsubscribePublicBaseUrl);
         builder.ConfigureTestServices(services =>
         {
             services.AddSingleton<TimeProvider>(Time);

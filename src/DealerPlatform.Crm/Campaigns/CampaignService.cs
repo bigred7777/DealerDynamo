@@ -1,8 +1,12 @@
 using System.Text.Json;
+using DealerPlatform.Caching;
+using DealerPlatform.Crm.Handlers;
+using DealerPlatform.Crm.Messaging;
 using DealerPlatform.Crm.Contracts;
 using DealerPlatform.Crm.Intake;
 using DealerPlatform.Data;
 using DealerPlatform.Data.Crm;
+using DealerPlatform.Data.Platform;
 using DealerPlatform.Messaging.Scheduling;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
@@ -62,14 +66,16 @@ public sealed record CampaignPreview(int Count, IReadOnlyList<PreviewCustomer> S
 /// (both is 400; an inline definition must compile, <see cref="SegmentCompiler"/>), and the message template (it must exist, be SMS or
 /// email, and be tenant-wide or this rooftop's; its channel is the campaign's). A draft may lack the segment and the template.</item>
 /// <item><b>Lifecycle (ruling 5).</b> Edits (PATCH) in Draft or Scheduled only; schedule from Draft or Scheduled (again = reschedule; a
-/// past time means now; needs exactly one segment that compiles and a template, else 400); cancel from Scheduled or Sending (the job is
+/// past time means now; needs exactly one segment that compiles and a template, else 400; an email template also needs unsubscribe
+/// links to be issuable, the rooftop's postal address and room for the footer, see <c>EmailErrorsAsync</c>); cancel from Scheduled or Sending (the job is
 /// cancelled; a run already claimed stops at its guard); delete (soft) in Draft, Sent or Cancelled. Anything else is 409
 /// <c>invalid-status</c>. Every change needs the current row version (412) and locks the campaign row (UPDLOCK), so it serialises with a
 /// running batch.</item>
 /// <item><b>Audience.</b> Tenant-wide: the rooftop decides the sender, the footer address and the quiet-hours rooftop zone, not who receives it.</item>
 /// </list>
 /// </summary>
-public sealed partial class CampaignService(PlatformDbContext db, IJobScheduler jobs, TimeProvider time, ILogger<CampaignService> logger)
+public sealed partial class CampaignService(
+    PlatformDbContext db, IJobScheduler jobs, ITenantSettingsCache settings, UnsubscribeTokens tokens, TimeProvider time, ILogger<CampaignService> logger)
 {
     public const string Permission = "campaign.manage";
     public const int MaxNameLength = 100;
@@ -143,6 +149,8 @@ public sealed partial class CampaignService(PlatformDbContext db, IJobScheduler 
                 errors["messageTemplateId"] = "Required to schedule.";
             else if (await TemplateErrorAsync(campaign.MessageTemplateId.Value, campaign.RooftopId, token) is { } templateError)
                 errors["messageTemplateId"] = templateError;
+            else
+                await EmailErrorsAsync(campaign, errors, token);
             if (errors.Count > 0)
                 return CampaignResult.Invalid(errors);
 
@@ -274,6 +282,34 @@ public sealed partial class CampaignService(PlatformDbContext db, IJobScheduler 
         if (templateId is { } template && await TemplateErrorAsync(template, rooftopId, ct) is { } templateError)
             errors["messageTemplateId"] = templateError;
         return errors;
+    }
+
+    /// <summary>
+    /// Fix round 1, for an email template only: unsubscribe links can be issued (M1: signing key and public base URL configured), the
+    /// rooftop has an effective postal address (I1, CAN-SPAM: the rooftop's <c>PostalAddress</c> setting, else the tenant's), and the
+    /// template body plus the longest footer fits <see cref="TemplateRenderer.MaxEmailLength"/> (M5). Messages name settings, never values.
+    /// </summary>
+    private async Task EmailErrorsAsync(Campaign campaign, Dictionary<string, string> errors, CancellationToken ct)
+    {
+        var template = await db.Set<MessageTemplate>().AsNoTracking().Where(t => t.Id == campaign.MessageTemplateId)
+            .Select(t => new { t.Channel, BodyLength = t.Body.Length }).SingleAsync(ct);
+        if (template.Channel != ContactChannel.Email)
+            return;
+        if (!tokens.CanIssueLinks)
+            errors["unsubscribe"] =
+                $"Email campaigns need unsubscribe links, and '{UnsubscribeOptions.SigningKeyKey}' (or '{UnsubscribeOptions.PublicBaseUrlKey}') is not configured on this server.";
+        var postalAddress = (await settings.GetAsync(campaign.TenantId, ct)).Setting(CampaignSendJobHandler.PostalAddressKey, campaign.RooftopId);
+        if (string.IsNullOrWhiteSpace(postalAddress))
+            errors["rooftopId"] =
+                $"The rooftop has no postal address (setting '{CampaignSendJobHandler.PostalAddressKey}' on the rooftop or the tenant); marketing email must carry one.";
+        else if (tokens.CanIssueLinks)
+        {
+            var rooftopName = await db.Set<Rooftop>().AsNoTracking().Where(r => r.Id == campaign.RooftopId).Select(r => r.Name).SingleOrDefaultAsync(ct);
+            var footer = CampaignSendJobHandler.FooterLength(rooftopName, postalAddress, tokens.LinkLength);
+            if (template.BodyLength + footer > TemplateRenderer.MaxEmailLength)
+                errors["messageTemplateId"] =
+                    $"The template is too long for the unsubscribe footer: at most {TemplateRenderer.MaxEmailLength - footer} characters for this rooftop.";
+        }
     }
 
     private async Task<string?> TemplateErrorAsync(Guid templateId, Guid rooftopId, CancellationToken ct)

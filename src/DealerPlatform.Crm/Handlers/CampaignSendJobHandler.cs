@@ -22,12 +22,16 @@ namespace DealerPlatform.Crm.Handlers;
 /// <item><b>Guard (exactly once, ruling 1).</b> The campaign row is read with UPDLOCK, held to commit, so two runs (a lease expiry) take
 /// turns and the second sees what the first committed. Nothing happens unless the campaign is <c>Scheduled</c> or <c>Sending</c> (a
 /// cancelled one stops here). A <c>Scheduled</c> campaign run before <c>ScheduledAt</c> (database vs app clock) reschedules the job at it.</item>
+/// <item><b>Email guards (fix round 1).</b> An email campaign whose rooftop has no effective <see cref="PostalAddressKey"/> (CAN-SPAM), or
+/// whose host cannot issue unsubscribe links (no signing key or base URL), is cancelled with an id-only log, before anything is sent.
+/// Scheduling refuses both already; this covers a setting removed afterwards.</item>
 /// <item><b>Snapshot</b> (first run): the segment (the saved one, else the inline definition) is compiled by <see cref="SegmentCompiler"/>
 /// and every matching customer (tenant-wide) becomes a <see cref="CampaignAudience"/> row; the definition used is kept on the campaign and
 /// its status becomes <c>Sending</c>. A segment that is gone or no longer valid cancels the campaign (logged).</item>
 /// <item><b>Batch.</b> Up to <see cref="BatchSize"/> pending recipients (no <see cref="CampaignSend"/> row, <c>NotBefore</c> null or
-/// passed), by customer id. The channel is the template's: email to the customer's primary address, SMS to their mobile-labelled phone
-/// (the primary one first). None → <c>Skipped(no-contact)</c>. Otherwise <see cref="MessageService.QueueAsync"/> with purpose
+/// passed), by customer id, and for at most <see cref="CampaignSendOptions.BatchTimeBudget"/> (always one recipient at least; the rest
+/// wait for the next run). The channel is the template's: email to the customer's primary address, SMS to their primary phone when it is
+/// labelled Mobile. None → <c>Skipped(no-contact)</c>. Otherwise <see cref="MessageService.QueueAsync"/> with purpose
 /// <c>Marketing</c> (consent, written SMS opt-in, quiet hours across the phone's zones and the rooftop's; the SMS STOP footer) and
 /// <c>CountsAsResponse = false</c>; an email also gets <see cref="Footer"/> (unsubscribe link, the rooftop's <see cref="PostalAddressKey"/>
 /// setting) and the RFC 8058 headers. Queued → <c>Sent</c> with the message id, written in the same transaction as the queued message, so a
@@ -40,7 +44,8 @@ namespace DealerPlatform.Crm.Handlers;
 /// Logs ids, counts and reason slugs only.
 /// </summary>
 public sealed partial class CampaignSendJobHandler(
-    MessageService messages, UnsubscribeTokens tokens, ITenantSettingsCache settings, TimeProvider time, ILogger<CampaignSendJobHandler> logger)
+    MessageService messages, UnsubscribeTokens tokens, ITenantSettingsCache settings, TimeProvider time, CampaignSendOptions options,
+    ILogger<CampaignSendJobHandler> logger)
     : IScheduledJobHandler
 {
     public const int BatchSize = 200;
@@ -79,28 +84,38 @@ public sealed partial class CampaignSendJobHandler(
 
         var now = time.GetUtcNow().UtcDateTime;
         var jobs = new SqlJobScheduler(db);
-        if (campaign.Status == CampaignStatus.Scheduled)
+        if (campaign.Status == CampaignStatus.Scheduled && campaign.ScheduledAt is { } at && now < at)
         {
-            if (campaign.ScheduledAt is { } at && now < at)
-            {
-                await jobs.ScheduleAsync(Kind, campaign.Id, at, ct);
-                LogNotDue(logger, campaign.Id);
-                return;
-            }
-
-            if (!await SnapshotAsync(db, campaign, ct))
-                return;
+            await jobs.ScheduleAsync(Kind, campaign.Id, at, ct);
+            LogNotDue(logger, campaign.Id);
+            return;
         }
 
         var channel = campaign.MessageTemplateId is { } templateId
             ? await db.Set<MessageTemplate>().AsNoTracking().Where(t => t.Id == templateId).Select(t => (ContactChannel?)t.Channel).SingleOrDefaultAsync(ct)
             : null;
-        if (channel is not (ContactChannel.Sms or ContactChannel.Email))
+        string? postalAddress = null;
+        var unusable = channel is not (ContactChannel.Sms or ContactChannel.Email) ? "template-unusable" : null;
+        if (unusable is null && channel == ContactChannel.Email)
+        {
+            // Fix round 1 (I1, M1): checked at schedule time, and again here in case the setting or the key went away since. Without
+            // them a marketing email would break CAN-SPAM or the job would throw on every run: stop instead.
+            postalAddress = (await settings.GetAsync(tenantId, ct)).Setting(PostalAddressKey, campaign.RooftopId);
+            if (!tokens.CanIssueLinks)
+                unusable = "unsubscribe-key-missing";
+            else if (string.IsNullOrWhiteSpace(postalAddress))
+                unusable = "postal-address-missing";
+        }
+
+        if (unusable is not null)
         {
             campaign.Status = CampaignStatus.Cancelled;
-            LogUnusable(logger, campaign.Id, "template-unusable");
+            LogUnusable(logger, campaign.Id, unusable);
             return;
         }
+
+        if (campaign.Status == CampaignStatus.Scheduled && !await SnapshotAsync(db, campaign, ct))
+            return;
 
         var sends = db.Set<CampaignSend>();
         var batch = await db.Set<CampaignAudience>()
@@ -112,7 +127,7 @@ public sealed partial class CampaignSendJobHandler(
 
         var counts = new Dictionary<string, int>(StringComparer.Ordinal);
         if (batch.Count > 0)
-            await SendBatchAsync(db, tenantId, campaign, channel.Value, batch, now, counts, ct);
+            await SendBatchAsync(db, tenantId, campaign, channel!.Value, postalAddress, batch, now, counts, ct);
         await db.SaveChangesAsync(ct);
 
         var pending = db.Set<CampaignAudience>()
@@ -161,9 +176,10 @@ public sealed partial class CampaignSendJobHandler(
     }
 
     private async Task SendBatchAsync(
-        PlatformDbContext db, Guid tenantId, Campaign campaign, ContactChannel channel, List<CampaignAudience> batch, DateTime now,
-        Dictionary<string, int> counts, CancellationToken ct)
+        PlatformDbContext db, Guid tenantId, Campaign campaign, ContactChannel channel, string? postalAddress, List<CampaignAudience> batch,
+        DateTime now, Dictionary<string, int> counts, CancellationToken ct)
     {
+        var started = time.GetTimestamp();
         var ids = batch.Select(a => a.CustomerId).ToList();
         Dictionary<Guid, (Guid Id, string Point)> points;
         if (channel == ContactChannel.Email)
@@ -174,23 +190,29 @@ public sealed partial class CampaignSendJobHandler(
         }
         else
         {
-            points = (await db.Set<CustomerPhone>().AsNoTracking().Where(p => ids.Contains(p.CustomerId) && p.Label == ContactLabel.Mobile)
-                    .Select(p => new { p.CustomerId, p.Id, p.Number, p.IsPrimary }).ToListAsync(ct))
-                .GroupBy(p => p.CustomerId)
-                .ToDictionary(g => g.Key, g => g.OrderByDescending(p => p.IsPrimary).ThenBy(p => p.Id).Select(p => (p.Id, p.Number)).First());
+            points = (await db.Set<CustomerPhone>().AsNoTracking().Where(p => ids.Contains(p.CustomerId) && p.IsPrimary && p.Label == ContactLabel.Mobile)
+                    .Select(p => new { p.CustomerId, p.Id, p.Number }).ToListAsync(ct))
+                .GroupBy(p => p.CustomerId).ToDictionary(g => g.Key, g => (g.First().Id, g.First().Number));
         }
 
         string? footerStart = null;
         if (channel == ContactChannel.Email)
         {
-            var snapshot = await settings.GetAsync(tenantId, ct);
             var rooftopName = await db.Set<Rooftop>().AsNoTracking().Where(r => r.Id == campaign.RooftopId).Select(r => r.Name).SingleOrDefaultAsync(ct);
-            footerStart = FooterStart(rooftopName, snapshot.Setting(PostalAddressKey, campaign.RooftopId));
+            footerStart = FooterStart(rooftopName, postalAddress);
         }
 
         var rooftops = new HashSet<Guid> { campaign.RooftopId };
+        var processed = 0;
         foreach (var recipient in batch)
         {
+            // Fix round 1 (I2): the time budget; the rest stay pending and the job comes back in NextBatchDelay.
+            if (processed++ > 0 && time.GetElapsedTime(started) >= options.BatchTimeBudget)
+            {
+                Count(counts, "budget-stop");
+                break;
+            }
+
             if (!points.TryGetValue(recipient.CustomerId, out var point))
             {
                 Record(db, campaign, recipient, channel, CampaignSendStatus.Skipped, NoContactReason, null, now, counts);
@@ -253,6 +275,13 @@ public sealed partial class CampaignSendJobHandler(
         var address = string.IsNullOrWhiteSpace(postalAddress) ? "" : "<br>" + WebUtility.HtmlEncode(postalAddress.Trim());
         return $"<hr><p style=\"font-size:12px;color:#666666\">You are receiving this email from {sender}.{address}<br>";
     }
+
+    /// <summary>
+    /// The longest footer a recipient can get (fix round 1, M5): <paramref name="linkLength"/> is every link's length
+    /// (<see cref="UnsubscribeTokens.LinkLength"/>). The schedule check adds it to the template body against <c>MaxEmailLength</c>.
+    /// </summary>
+    public static int FooterLength(string? rooftopName, string? postalAddress, int linkLength) =>
+        Footer(FooterStart(rooftopName, postalAddress), new string('x', linkLength)).Length;
 
     /// <summary>The marketing email footer: <see cref="FooterStart"/> and the recipient's unsubscribe link.</summary>
     internal static string Footer(string footerStart, string unsubscribeLink) =>

@@ -21,6 +21,7 @@ using DealerPlatform.Testing;
 using DealerPlatform.Testing.Api;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace DealerPlatform.Crm.Tests;
@@ -99,19 +100,23 @@ public sealed class CampaignTests(PlatformFixture platform) : IAsyncLifetime
     /// A tenant (zone Eastern) with crm sender addresses at rooftop A, a postal address setting at A, a signed-in user holding
     /// <paramref name="permissions"/> (default <c>campaign.manage</c>) at A, and an SMS and an email template.
     /// </summary>
-    private async Task<Ctx> SetupAsync(string[]? permissions = null)
+    private async Task<Ctx> SetupAsync(string[]? permissions = null, bool postalAddress = true, Func<HttpClient>? newClient = null, int? emailBodyLength = null)
     {
         var (tenantId, a, b) = await CrmTestData.TenantAsync(Sql, "Camp");
-        var settings = new Dictionary<string, string>(StringComparer.Ordinal) { [RooftopClock.SettingKey] = Eastern, [CampaignSendJobHandler.PostalAddressKey] = PostalAddress };
+        var settings = new Dictionary<string, string>(StringComparer.Ordinal) { [RooftopClock.SettingKey] = Eastern };
+        if (postalAddress)
+            settings[CampaignSendJobHandler.PostalAddressKey] = PostalAddress;
         Guid sms, email;
         await using (var db = TenantScope.Create(Sql, tenantId))
         {
             db.Add(new TenantSetting { TenantId = tenantId, Key = RooftopClock.SettingKey, Value = Eastern });
-            db.Add(new TenantSetting { TenantId = tenantId, RooftopId = a, Key = CampaignSendJobHandler.PostalAddressKey, Value = PostalAddress });
+            if (postalAddress)
+                db.Add(new TenantSetting { TenantId = tenantId, RooftopId = a, Key = CampaignSendJobHandler.PostalAddressKey, Value = PostalAddress });
             var smsTemplate = new MessageTemplate { TenantId = tenantId, Name = "Spring SMS", Channel = ContactChannel.Sms, Body = "Hi {{customer.firstName}}, spring deals at {{rooftop.name}}!" };
             var emailTemplate = new MessageTemplate
             {
-                TenantId = tenantId, Name = "Spring email", Channel = ContactChannel.Email, Subject = "Spring deals", Body = "<p>Hi {{customer.firstName}}, spring deals!</p>",
+                TenantId = tenantId, Name = "Spring email", Channel = ContactChannel.Email, Subject = "Spring deals",
+                Body = emailBodyLength is { } length ? new string('x', length) : "<p>Hi {{customer.firstName}}, spring deals!</p>",
             };
             db.AddRange(smsTemplate, emailTemplate);
             await db.SaveChangesAsync();
@@ -120,7 +125,7 @@ public sealed class CampaignTests(PlatformFixture platform) : IAsyncLifetime
 
         await Routing.AssignInboundAddressAsync(Sql, tenantId, a, "Sms", FictionalPhone(), "crm");
         await Routing.AssignInboundAddressAsync(Sql, tenantId, a, "Email", $"crm-{Guid.NewGuid():N}@dealer.example", "crm");
-        var user = await TestSignIn.CreateAsync(Sql, _api.NewClient, tenantId, _api.Time);
+        var user = await TestSignIn.CreateAsync(Sql, newClient ?? _api.NewClient, tenantId, _api.Time);
         await CrmTestData.GrantAsync(Sql, tenantId, user.UserId, permissions ?? ["campaign.manage"], a);
         return new Ctx(user, tenantId, a, b, sms, email, settings);
     }
@@ -243,11 +248,14 @@ public sealed class CampaignTests(PlatformFixture platform) : IAsyncLifetime
         new(new FakeSettings(c.Settings), email ?? new CapturingEmail(), new NullSms(), new FixedTime(now), NullLogger<MessageService>.Instance);
 
     /// <summary>Runs the campaign job as SchedulerHost does (one transaction: handler, save, commit), at <paramref name="now"/>; rolled back when <paramref name="commit"/> is false.</summary>
-    private async Task RunJobAsync(Ctx c, Guid campaignId, DateTime now, IEmailProvider? email = null, bool commit = true)
+    private async Task RunJobAsync(
+        Ctx c, Guid campaignId, DateTime now, IEmailProvider? email = null, bool commit = true, CampaignSendOptions? options = null,
+        UnsubscribeTokens? tokens = null, Dictionary<string, string>? settingsOverride = null)
     {
         var time = new FixedTime(now);
-        var settings = new FakeSettings(c.Settings);
-        var handler = new CampaignSendJobHandler(Messages(c, now, email), Tokens(), settings, time, NullLogger<CampaignSendJobHandler>.Instance);
+        var settings = new FakeSettings(settingsOverride ?? c.Settings);
+        var handler = new CampaignSendJobHandler(
+            Messages(c, now, email), tokens ?? Tokens(), settings, time, options ?? new CampaignSendOptions(), NullLogger<CampaignSendJobHandler>.Instance);
         Assert.Equal(CrmEvents.CampaignSendJob, handler.Kind);
         await using var db = TenantScope.Create(Sql, c.TenantId);
         await using var tx = await db.Database.BeginTransactionAsync(Ct);
@@ -279,7 +287,7 @@ public sealed class CampaignTests(PlatformFixture platform) : IAsyncLifetime
     /// <summary>
     /// Ann (Prospect, rooftop A, email + mobile, owns a 2015 Honda, bought 2018 and 2020, serviced 2024), Ben (Customer, rooftop B, email,
     /// owns a 2022 Toyota, bought 2024), Cat (Lost, no rooftop, mobile, created 2020), Dan (Customer, rooftop A, home phone, a previous
-    /// 2010 Ford, a quoted deal and an open repair order only).
+    /// 2010 Ford, a quoted deal and an open repair order only), Eli (Lost, no rooftop, a non-primary email and a non-primary mobile).
     /// </summary>
     private async Task<Dictionary<string, Guid>> SegmentDataAsync(Guid tenantId, Guid a, Guid b)
     {
@@ -288,6 +296,11 @@ public sealed class CampaignTests(PlatformFixture platform) : IAsyncLifetime
         var cat = await CustomerAsync(tenantId, "Cat", "Cole", null, FictionalPhone(), LifecycleStage.Lost);
         var dan = await CustomerAsync(tenantId, "Dan", "Dorn", null, FictionalPhone(), LifecycleStage.Customer, a, ContactLabel.Home);
         await using var db = TenantScope.Create(Sql, tenantId);
+        // Eli has an email address and a mobile, neither primary: nothing a campaign would send to (fix round 1, M4).
+        var eli = new Customer { TenantId = tenantId, Type = CustomerType.Individual, FirstName = "Eli", LastName = "Eck", LifecycleStage = LifecycleStage.Lost };
+        db.Add(eli);
+        db.Add(new CustomerEmail { TenantId = tenantId, CustomerId = eli.Id, Address = "eli@customer.example", Label = ContactLabel.Work, IsPrimary = false });
+        db.Add(new CustomerPhone { TenantId = tenantId, CustomerId = eli.Id, Number = FictionalPhone(), Label = ContactLabel.Mobile, IsPrimary = false });
         await db.Set<Customer>().Where(x => x.Id == cat).ExecuteUpdateAsync(u => u.SetProperty(x => x.CreatedAt, new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc)));
 
         Vehicle Car(int year, string make) => new() { TenantId = tenantId, Year = year, Make = make, Model = "M" };
@@ -329,7 +342,7 @@ public sealed class CampaignTests(PlatformFixture platform) : IAsyncLifetime
             OpenedAt = Utc(2025, 2, 28), Status = RoStatus.Open,
         });
         await db.SaveChangesAsync();
-        return new Dictionary<string, Guid>(StringComparer.Ordinal) { ["Ann"] = ann, ["Ben"] = ben, ["Cat"] = cat, ["Dan"] = dan };
+        return new Dictionary<string, Guid>(StringComparer.Ordinal) { ["Ann"] = ann, ["Ben"] = ben, ["Cat"] = cat, ["Dan"] = dan, ["Eli"] = eli.Id };
     }
 
     private static DateTime Utc(int y, int m, int d) => new(y, m, d, 12, 0, 0, DateTimeKind.Utc);
@@ -339,7 +352,7 @@ public sealed class CampaignTests(PlatformFixture platform) : IAsyncLifetime
 
     [Theory]
     [InlineData("""{"all":[{"field":"lifecycleStage","op":"eq","value":"Prospect"}]}""", "Ann")]
-    [InlineData("""{"all":[{"field":"lifecycleStage","op":"in","value":["Customer","lost"]}]}""", "Ben,Cat,Dan")]
+    [InlineData("""{"all":[{"field":"lifecycleStage","op":"in","value":["Customer","lost"]}]}""", "Ben,Cat,Dan,Eli")]
     [InlineData("""{"all":[{"field":"primaryRooftopId","op":"eq","value":"{A}"}]}""", "Ann,Dan")]
     [InlineData("""{"all":[{"field":"primaryRooftopId","op":"in","value":["{B}"]}]}""", "Ben")]
     [InlineData("""{"all":[{"field":"ownsVehicleYear","op":"lt","value":2020}]}""", "Ann")]
@@ -355,12 +368,12 @@ public sealed class CampaignTests(PlatformFixture platform) : IAsyncLifetime
     [InlineData("""{"all":[{"field":"lastServiceDate","op":"after","value":"2024-01-01"}]}""", "Ann")]
     [InlineData("""{"all":[{"field":"lastServiceDate","op":"before","value":"2024-01-01"}]}""", "")]
     [InlineData("""{"all":[{"field":"createdAt","op":"before","value":"2021-01-01"}]}""", "Cat")]
-    [InlineData("""{"all":[{"field":"createdAt","op":"after","value":"2021-01-01T00:00:00+02:00"}]}""", "Ann,Ben,Dan")]
+    [InlineData("""{"all":[{"field":"createdAt","op":"after","value":"2021-01-01T00:00:00+02:00"}]}""", "Ann,Ben,Dan,Eli")]
     [InlineData("""{"all":[{"field":"hasEmail","op":"eq","value":true}]}""", "Ann,Ben")]
-    [InlineData("""{"all":[{"field":"hasEmail","op":"eq","value":false}]}""", "Cat,Dan")]
+    [InlineData("""{"all":[{"field":"hasEmail","op":"eq","value":false}]}""", "Cat,Dan,Eli")]
     [InlineData("""{"all":[{"field":"hasMobile","op":"eq","value":true}]}""", "Ann,Cat")]
-    [InlineData("""{"all":[{"field":"hasMobile","op":"eq","value":false}]}""", "Ben,Dan")]
-    [InlineData("""{"any":[{"field":"lifecycleStage","op":"eq","value":"Lost"},{"all":[{"field":"hasEmail","op":"eq","value":true},{"field":"ownsVehicleYear","op":"gt","value":2020}]}]}""", "Ben,Cat")]
+    [InlineData("""{"all":[{"field":"hasMobile","op":"eq","value":false}]}""", "Ben,Dan,Eli")]
+    [InlineData("""{"any":[{"field":"lifecycleStage","op":"eq","value":"Lost"},{"all":[{"field":"hasEmail","op":"eq","value":true},{"field":"ownsVehicleYear","op":"gt","value":2020}]}]}""", "Ben,Cat,Eli")]
     [InlineData("""{"all":[{"field":"primaryRooftopId","op":"eq","value":"{A}"},{"field":"lifecycleStage","op":"eq","value":"Customer"}]}""", "Dan")]
     public async Task Segment_compiles_whitelisted_fields(string definition, string expected)
     {
@@ -687,6 +700,146 @@ public sealed class CampaignTests(PlatformFixture platform) : IAsyncLifetime
         Assert.DoesNotContain("hed@customer.example", sent.ToString(), StringComparison.Ordinal);
     }
 
+    [Fact]
+    public async Task Email_campaign_requires_postal_address()
+    {
+        // Fix round 1 (I1): CAN-SPAM. No PostalAddress on the rooftop or the tenant → an email campaign cannot be scheduled.
+        var c = await SetupAsync(postalAddress: false);
+        await EmailCustomersAsync(c.TenantId, 2);
+        var email = await CreateOkAsync(c, Definition("lifecycleStage", "eq", "Customer"));
+        var problem = await ProblemAsync(await ScheduleAsync(c, email, DateTime.UtcNow), HttpStatusCode.BadRequest, ValidationFailed);
+        Assert.True(problem.GetProperty("errors").TryGetProperty("rooftopId", out _));
+        Assert.Equal(CampaignStatus.Draft, (await CampaignAsync(c, email)).Status);
+        Assert.Empty(await JobsAsync(c, email));
+
+        // SMS carries no postal address: it schedules.
+        var sms = await CreateOkAsync(c, Definition("lifecycleStage", "eq", "Customer"), sms: true);
+        Assert.Equal(HttpStatusCode.NoContent, (await ScheduleAsync(c, sms, DateTime.UtcNow)).StatusCode);
+
+        // A tenant-wide row is enough.
+        await using (var db = TenantScope.Create(Sql, c.TenantId))
+        {
+            db.Add(new TenantSetting { TenantId = c.TenantId, Key = CampaignSendJobHandler.PostalAddressKey, Value = PostalAddress });
+            await db.SaveChangesAsync();
+            await _api.Services.GetRequiredService<ITenantSettingsCache>().InvalidateAsync(c.TenantId, Ct);
+        }
+
+        Assert.Equal(HttpStatusCode.NoContent, (await ScheduleAsync(c, email, DateTime.UtcNow)).StatusCode);
+    }
+
+    [Fact]
+    public async Task Send_job_cancels_email_campaign_without_postal_address()
+    {
+        var c = await SetupAsync();
+        await EmailCustomersAsync(c.TenantId, 2);
+        var id = await CreateOkAsync(c, Definition("lifecycleStage", "eq", "Customer"));
+        await ScheduleNowAsync(c, id);
+        var withoutAddress = new Dictionary<string, string>(c.Settings, StringComparer.Ordinal);
+        withoutAddress.Remove(CampaignSendJobHandler.PostalAddressKey);
+        var due = await JobsAsync(c, id);
+
+        // The address was removed after scheduling: nothing is sent, the campaign is cancelled and the job not re-armed.
+        await RunJobAsync(c, id, Daytime, settingsOverride: withoutAddress);
+
+        Assert.Equal(CampaignStatus.Cancelled, (await CampaignAsync(c, id)).Status);
+        Assert.Empty(await SendsAsync(c, id));
+        Assert.Empty(await OutboundAsync(c));
+        Assert.Equal(due, await JobsAsync(c, id));
+    }
+
+    [Fact]
+    public async Task Email_campaign_requires_unsubscribe_signing_key()
+    {
+        // Fix round 1 (M1): without a signing key no unsubscribe link can be made, so scheduling an email campaign is a 400 whose message
+        // names the setting (never a value), instead of a job that throws on every run.
+        await using var keyless = _api.WithWebHostBuilder(b => b.UseSetting(UnsubscribeOptions.SigningKeyKey, ""));
+        HttpClient NewClient() => keyless.CreateClient(new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactoryClientOptions
+        {
+            BaseAddress = new Uri("https://localhost"), AllowAutoRedirect = false, HandleCookies = true,
+        });
+        var c = await SetupAsync(newClient: NewClient);
+        await EmailCustomersAsync(c.TenantId, 1);
+        var email = await CreateOkAsync(c, Definition("lifecycleStage", "eq", "Customer"));
+        var problem = await ProblemAsync(await ScheduleAsync(c, email, DateTime.UtcNow), HttpStatusCode.BadRequest, ValidationFailed);
+        var message = problem.GetProperty("errors").GetProperty("unsubscribe").GetString();
+        Assert.Contains(UnsubscribeOptions.SigningKeyKey, message, StringComparison.Ordinal);
+        Assert.DoesNotContain(ApiFactory.UnsubscribeSigningKey, problem.ToString(), StringComparison.Ordinal);
+        var sms = await CreateOkAsync(c, Definition("lifecycleStage", "eq", "Customer"), sms: true);
+        Assert.Equal(HttpStatusCode.NoContent, (await ScheduleAsync(c, sms, DateTime.UtcNow)).StatusCode);
+
+        // The job guards it too: a key missing at send time cancels the campaign instead of throwing.
+        var c2 = await SetupAsync();
+        await EmailCustomersAsync(c2.TenantId, 1);
+        var id = await CreateOkAsync(c2, Definition("lifecycleStage", "eq", "Customer"));
+        await ScheduleNowAsync(c2, id);
+        await RunJobAsync(c2, id, Daytime, tokens: Tokens(key: null));
+        Assert.Equal(CampaignStatus.Cancelled, (await CampaignAsync(c2, id)).Status);
+        Assert.Empty(await SendsAsync(c2, id));
+        Assert.Empty(await OutboundAsync(c2));
+    }
+
+    [Fact]
+    public async Task Batch_stops_at_its_time_budget()
+    {
+        // Fix round 1 (I2): a run stops sending once its time budget is spent (always after at least one recipient) and comes back in 1 s,
+        // so a slow batch never overruns the scheduler's lease. 200 stays the most per run.
+        var c = await SetupAsync();
+        await EmailCustomersAsync(c.TenantId, 3);
+        var id = await CreateOkAsync(c, Definition("lifecycleStage", "eq", "Customer"));
+        await ScheduleNowAsync(c, id);
+        var tight = new CampaignSendOptions { BatchTimeBudget = TimeSpan.Zero };
+        Assert.Equal(TimeSpan.FromSeconds(20), new CampaignSendOptions().BatchTimeBudget);
+
+        for (var run = 1; run <= 3; run++)
+        {
+            var now = Daytime.AddSeconds(run);
+            await RunJobAsync(c, id, now, options: tight);
+            Assert.Equal(run, (await SendsAsync(c, id)).Count);
+            Assert.Equal(run, (await OutboundAsync(c)).Count);
+            if (run < 3)
+            {
+                Assert.Equal(CampaignStatus.Sending, (await CampaignAsync(c, id)).Status);
+                Assert.Equal([now.AddSeconds(1)], await JobsAsync(c, id));
+            }
+        }
+
+        Assert.Equal(CampaignStatus.Sent, (await CampaignAsync(c, id)).Status);
+    }
+
+    [Fact]
+    public async Task Email_template_too_long_for_footer_400()
+    {
+        // Fix round 1 (M5): the body plus the worst-case footer (longest link, postal address) must fit MaxEmailLength.
+        var c = await SetupAsync(emailBodyLength: TemplateRenderer.MaxEmailLength - 100);
+        await EmailCustomersAsync(c.TenantId, 1);
+        var id = await CreateOkAsync(c, Definition("lifecycleStage", "eq", "Customer"));
+        var problem = await ProblemAsync(await ScheduleAsync(c, id, DateTime.UtcNow), HttpStatusCode.BadRequest, ValidationFailed);
+        Assert.True(problem.GetProperty("errors").TryGetProperty("messageTemplateId", out _));
+        Assert.Equal(CampaignStatus.Draft, (await CampaignAsync(c, id)).Status);
+
+        // With room for the footer it schedules.
+        await using (var db = TenantScope.Create(Sql, c.TenantId))
+            await db.Set<MessageTemplate>().Where(t => t.Id == c.EmailTemplateId)
+                .ExecuteUpdateAsync(u => u.SetProperty(t => t.Body, new string('x', TemplateRenderer.MaxEmailLength - 1000)));
+        Assert.Equal(HttpStatusCode.NoContent, (await ScheduleAsync(c, id, DateTime.UtcNow)).StatusCode);
+    }
+
+    [Fact]
+    public async Task Changes_need_if_match_and_rooftop_in_scope()
+    {
+        // Fix round 1 (M8): 428 without If-Match on schedule, cancel and delete; a PATCH moving the campaign out of scope is 404.
+        var c = await SetupAsync();
+        var id = await CreateOkAsync(c, Definition("lifecycleStage", "eq", "Customer"));
+        await ProblemAsync(await SendAsync(c, HttpMethod.Post, $"/api/campaigns/{id}/schedule", new { scheduledAt = DateTime.UtcNow }, null),
+            HttpStatusCode.PreconditionRequired, PreconditionRequired);
+        await ProblemAsync(await SendAsync(c, HttpMethod.Post, $"/api/campaigns/{id}/cancel", null, null), HttpStatusCode.PreconditionRequired, PreconditionRequired);
+        await ProblemAsync(await SendAsync(c, HttpMethod.Delete, $"/api/campaigns/{id}", null, null), HttpStatusCode.PreconditionRequired, PreconditionRequired);
+
+        await ProblemAsync(await SendAsync(c, HttpMethod.Patch, $"/api/campaigns/{id}", new { rooftopId = c.B }, null, current: true), HttpStatusCode.NotFound, NotFound);
+        Assert.Equal(c.A, (await CampaignAsync(c, id)).RooftopId);
+        Assert.Equal(CampaignStatus.Draft, (await CampaignAsync(c, id)).Status);
+    }
+
     // ---------------------------------------------------------------- unsubscribe
 
     private async Task<(Guid TenantId, Guid CustomerId, Guid EmailId, string Address)> EmailRowAsync()
@@ -717,7 +870,11 @@ public sealed class CampaignTests(PlatformFixture platform) : IAsyncLifetime
         Assert.StartsWith("v1.", token, StringComparison.Ordinal);
         var anonymous = _api.NewClient();
 
-        var page = await PageAsync(await anonymous.GetAsync($"/u/{token}"), HttpStatusCode.OK);
+        var response = await anonymous.GetAsync($"/u/{token}");
+        var page = await PageAsync(response, HttpStatusCode.OK);
+        // The URL is a bearer token: the page is never cached and sends no referrer (fix round 1, M8).
+        Assert.True(response.Headers.CacheControl?.NoStore);
+        Assert.Equal("no-referrer", Assert.Single(response.Headers.GetValues("Referrer-Policy")));
         Assert.DoesNotContain(address, page, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("Una", page, StringComparison.Ordinal);
         var optOut = Assert.Single(await EmailConsentsAsync(tenantId, address));
@@ -765,11 +922,51 @@ public sealed class CampaignTests(PlatformFixture platform) : IAsyncLifetime
         var real = await PageAsync(await anonymous.GetAsync($"/u/{Tokens().Issue(tenantId, emailId)}"), HttpStatusCode.OK);
 
         var missing = await PageAsync(await anonymous.GetAsync($"/u/{Tokens().Issue(tenantId, Guid.NewGuid())}"), HttpStatusCode.OK);
-        var otherTenant = await PageAsync(await anonymous.GetAsync($"/u/{Tokens().Issue(Guid.NewGuid(), emailId)}"), HttpStatusCode.OK);
+        var unknownTenant = await PageAsync(await anonymous.GetAsync($"/u/{Tokens().Issue(Guid.NewGuid(), emailId)}"), HttpStatusCode.OK);
 
         Assert.Equal(real, missing);
-        Assert.Equal(real, otherTenant);
+        Assert.Equal(real, unknownTenant);
         Assert.Single(await EmailConsentsAsync(tenantId, address));
+    }
+
+    [Fact]
+    public async Task Unsubscribe_token_cannot_reach_another_tenants_row()
+    {
+        // Fix round 1 (M8): tenant A's id with tenant B's real email row id, validly signed. The context is opened as A, so RLS hides
+        // B's row: the same confirmation page, and nothing is written for either tenant.
+        var (tenantA, _, emailA, addressA) = await EmailRowAsync();
+        var (tenantB, _, emailB, addressB) = await EmailRowAsync();
+        var anonymous = _api.NewClient();
+        var real = await PageAsync(await anonymous.GetAsync($"/u/{Tokens().Issue(tenantA, emailA)}"), HttpStatusCode.OK);
+        Assert.Single(await EmailConsentsAsync(tenantA, addressA));
+
+        var crossed = await PageAsync(await anonymous.GetAsync($"/u/{Tokens().Issue(tenantA, emailB)}"), HttpStatusCode.OK);
+
+        Assert.Equal(real, crossed);
+        Assert.Empty(await EmailConsentsAsync(tenantB, addressB));
+        Assert.Empty(await EmailConsentsAsync(tenantA, addressB));
+        Assert.Single(await EmailConsentsAsync(tenantA, addressA));
+    }
+
+    [Fact]
+    public async Task Unsubscribe_shared_address_credits_the_rows_customer()
+    {
+        // Fix round 1 (M3): two customers share an address. The opt-out, the enrollment stop and the timeline note go to the customer
+        // whose email row the link was issued for (CustomerMatcher would give none for a shared address).
+        var (tenantId, _, _) = await CrmTestData.TenantAsync(Sql, "Shared");
+        var address = $"family{Guid.NewGuid():N}@customer.example";
+        var parent = await CustomerAsync(tenantId, "Pam", "Parent", address);
+        var child = await CustomerAsync(tenantId, "Kit", "Child", address);
+        var childEmail = await ReadAsync(tenantId, db => db.Set<CustomerEmail>().Where(e => e.CustomerId == child).Select(e => e.Id).SingleAsync());
+
+        await PageAsync(await _api.NewClient().GetAsync($"/u/{Tokens().Issue(tenantId, childEmail)}"), HttpStatusCode.OK);
+
+        var optOut = Assert.Single(await EmailConsentsAsync(tenantId, address));
+        Assert.Equal((ConsentStatus.OptOut, (Guid?)child), (optOut.Status, optOut.CustomerId));
+        var notes = await ReadAsync(tenantId, db => db.Set<Activity>().AsNoTracking().Where(a => a.Outcome == InboundMessageService.OptOutNoteOutcome)
+            .Select(a => a.CustomerId).ToListAsync());
+        Assert.Equal([(Guid?)child], notes);
+        Assert.DoesNotContain((Guid?)parent, notes);
     }
 
     [Fact]

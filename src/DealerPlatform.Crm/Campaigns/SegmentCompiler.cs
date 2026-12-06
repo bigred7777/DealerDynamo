@@ -28,7 +28,8 @@ public sealed class SegmentDefinitionException(string message) : Exception(messa
 /// <item><c>ownsVehicleMake</c> <c>eq</c>/<c>in</c>: strings, case-insensitive.</item>
 /// <item><c>lastPurchaseDate</c>, <c>lastServiceDate</c>, <c>createdAt</c> <c>before</c>/<c>after</c>: ISO-8601 date or date-time strings
 /// (no offset = UTC). Purchases and service visits come from <see cref="CrmReadQueries"/> (module boundary).</item>
-/// <item><c>hasEmail</c>, <c>hasMobile</c> <c>eq</c>: true/false (a live email address; a live phone labelled Mobile).</item>
+/// <item><c>hasEmail</c>, <c>hasMobile</c> <c>eq</c>: true/false: a live primary email address; a live primary phone labelled Mobile (what
+/// the send job sends to, so counts never include customers a campaign cannot reach).</item>
 /// </list>
 /// The expression captures queryables of the context given to the constructor: run it only on that context.
 /// </summary>
@@ -224,15 +225,15 @@ public sealed class SegmentCompiler
             {
                 var emails = _db.Set<CustomerEmail>();
                 return BoolValue(value, valuePath)
-                    ? c => emails.Any(e => e.CustomerId == c.Id)
-                    : c => !emails.Any(e => e.CustomerId == c.Id);
+                    ? c => emails.Any(e => e.CustomerId == c.Id && e.IsPrimary)
+                    : c => !emails.Any(e => e.CustomerId == c.Id && e.IsPrimary);
             }
             case "hasMobile" when op == "eq":
             {
                 var phones = _db.Set<CustomerPhone>();
                 return BoolValue(value, valuePath)
-                    ? c => phones.Any(p => p.CustomerId == c.Id && p.Label == ContactLabel.Mobile)
-                    : c => !phones.Any(p => p.CustomerId == c.Id && p.Label == ContactLabel.Mobile);
+                    ? c => phones.Any(p => p.CustomerId == c.Id && p.IsPrimary && p.Label == ContactLabel.Mobile)
+                    : c => !phones.Any(p => p.CustomerId == c.Id && p.IsPrimary && p.Label == ContactLabel.Mobile);
             }
             case "lastPurchaseDate" or "lastServiceDate" or "createdAt" or "hasEmail" or "hasMobile":
                 break;

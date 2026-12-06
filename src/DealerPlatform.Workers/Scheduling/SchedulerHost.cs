@@ -32,7 +32,9 @@ namespace DealerPlatform.Workers.Scheduling;
 /// </para>
 /// <para>
 /// After the commit the job is completed; a crash in between leaves it leased, so it runs again once the lease expires (handlers are
-/// idempotent). A handler exception rolls back and fails the attempt with backoff min(1 min × 2^(attempts-1), 1 h), Warning log; the
+/// idempotent). A transient handler failure (<see cref="ConsumerHost.IsTransient"/>: a 1205 deadlock victim, a dropped connection, a
+/// timeout) rolls back and releases the job (<c>usp_ReleaseJob</c>: the attempt is not counted, it is due again at once). Any other handler
+/// exception rolls back and fails the attempt with backoff min(1 min × 2^(attempts-1), 1 h), Warning log; the
 /// 10th failed attempt gives it up (FailedAt, Error log). A job whose kind no registered handler runs is treated the same way (ruling
 /// R10: an older worker in a rolling deploy must not kill jobs of a new kind): Warning "no handler for kind" on each retry, Error at
 /// give-up. A job whose 10th claim expires unsettled (its worker died every time) is given up by the next claim instead of being
@@ -187,6 +189,15 @@ public sealed partial class SchedulerHost : BackgroundService
         {
             throw; // shutting down: rolled back, still leased, runs again after the lease
         }
+        catch (Exception ex) when (ConsumerHost.IsTransient(ex))
+        {
+            // Task 16 fix round 1 (I2): a transient failure (1205 deadlock victim, dropped connection, timeout; ConsumerHost's
+            // classifier) rolled back and is not the job's fault. Released like a job left too little lease: the claim's attempt is not
+            // counted toward the give-up and the job is due again at once.
+            var released = await ReleaseAsync(job, ct);
+            LogTransientReleased(_logger, job.Kind, job.Id, job.TenantId, Describe(ex), released);
+            return;
+        }
         catch (Exception ex)
         {
             await FailWithBackoffAsync(job, Describe(ex), ct);
@@ -310,6 +321,9 @@ public sealed partial class SchedulerHost : BackgroundService
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Scheduled job {JobId} ({Kind}, tenant {TenantId}) not started: too little of its batch's lease left; released for another claim ({Released}).")]
     private static partial void LogReleased(ILogger logger, string kind, Guid jobId, Guid tenantId, bool released);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Scheduled job {JobId} ({Kind}, tenant {TenantId}) hit a transient failure ({Error}); released without counting the attempt ({Released}).")]
+    private static partial void LogTransientReleased(ILogger logger, string kind, Guid jobId, Guid tenantId, string error, bool released);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Scheduled job {JobId} ({Kind}) attempt {Attempts} was re-claimed, rescheduled or cancelled while it ran; left as it is.")]
     private static partial void LogStaleClaim(ILogger logger, string kind, Guid jobId, int attempts);

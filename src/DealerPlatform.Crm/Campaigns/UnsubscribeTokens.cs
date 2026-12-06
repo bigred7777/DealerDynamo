@@ -98,8 +98,19 @@ public sealed class UnsubscribeTokens(UnsubscribeOptions options)
 
     private readonly UnsubscribeOptions _options = options ?? throw new ArgumentNullException(nameof(options));
 
+    /// <summary>Length of every v1 token: the prefix and 64 bytes in unpadded base64url.</summary>
+    public const int TokenLength = 3 + 86;
+
     /// <summary>Whether tokens can be issued (a usable signing key is configured).</summary>
     public bool CanIssue => UnsubscribeOptions.IsUsableKey(_options.SigningKey);
+
+    /// <summary>Whether links can be issued: a usable signing key and a public base URL.</summary>
+    public bool CanIssueLinks => CanIssue && BaseUrl is not null;
+
+    /// <summary>The length of every link <see cref="LinkFor"/> makes (0 when links cannot be issued).</summary>
+    public int LinkLength => BaseUrl is { } baseUrl ? baseUrl.Length + "/u/".Length + TokenLength : 0;
+
+    private string? BaseUrl => _options.PublicBaseUrl?.Trim().TrimEnd('/') is { Length: > 0 } url ? url : null;
 
     /// <summary>The token for (<paramref name="tenantId"/>, <paramref name="customerEmailId"/>), signed with the current key.</summary>
     /// <exception cref="InvalidOperationException">No usable signing key is configured.</exception>
@@ -117,8 +128,8 @@ public sealed class UnsubscribeTokens(UnsubscribeOptions options)
     /// <exception cref="InvalidOperationException">No usable signing key or no public base URL is configured.</exception>
     public string LinkFor(Guid tenantId, Guid customerEmailId)
     {
-        var baseUrl = _options.PublicBaseUrl?.Trim().TrimEnd('/');
-        if (string.IsNullOrEmpty(baseUrl))
+        var baseUrl = BaseUrl;
+        if (baseUrl is null)
             throw new InvalidOperationException($"Setting '{UnsubscribeOptions.PublicBaseUrlKey}' is not configured; unsubscribe links cannot be issued.");
         return baseUrl + "/u/" + Issue(tenantId, customerEmailId);
     }

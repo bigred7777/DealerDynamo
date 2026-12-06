@@ -20,7 +20,7 @@ public enum UnsubscribeOutcome { OptedOut, AlreadyOptedOut, NotFound }
 /// a row that no longer exists (or belongs to another tenant) is <see cref="UnsubscribeOutcome.NotFound"/> and nothing is written.</item>
 /// <item>Under the address's consent lock (<see cref="RevocationService.LockPointAsync"/>): when the latest consent for the address is already
 /// an opt-out, nothing more (idempotent). Otherwise an append-only <c>OptOut</c> row (<see cref="Source"/>, basis InboundInitiated, evidence
-/// <c>customer-email:{id}</c>, the customer the address matches when there is exactly one) as <see cref="InboundMessageService"/> writes
+/// <c>customer-email:{id}</c>, credited to the email row's own customer, also when others share the address) as <see cref="InboundMessageService"/> writes
 /// an email keyword opt-out, any open possible revocation for the address is confirmed, automated sales-process steps stop and a system note
 /// goes on the customer's timeline.</item>
 /// </list>
@@ -39,7 +39,7 @@ public sealed partial class UnsubscribeService(
         {
             var row = await db.Set<CustomerEmail>().IgnoreQueryFilters().AsNoTracking()
                 .Where(e => e.Id == customerEmailId && e.TenantId == tenantId)
-                .Select(e => new { e.Address }).SingleOrDefaultAsync(token);
+                .Select(e => new { e.Address, e.CustomerId }).SingleOrDefaultAsync(token);
             if (row is null)
                 return UnsubscribeOutcome.NotFound;
             var point = ContactPoints.NormalizeEmail(row.Address) ?? row.Address;
@@ -50,11 +50,12 @@ public sealed partial class UnsubscribeService(
                 return UnsubscribeOutcome.AlreadyOptedOut;
 
             var now = time.GetUtcNow().UtcDateTime;
-            var match = await CustomerMatcher.MatchContactPointAsync(db, ContactChannel.Email, point, token);
-            customers.RecordPointConsent(db, match.CustomerId, ContactChannel.Email, point, ConsentStatus.OptOut, ConsentBasis.InboundInitiated, Source,
+            // Fix round 1 (M3): the link was issued for this row, so its customer is the one who asked, even when others share the
+            // address (CustomerMatcher would give none for a shared address).
+            var customerId = row.CustomerId;
+            customers.RecordPointConsent(db, customerId, ContactChannel.Email, point, ConsentStatus.OptOut, ConsentBasis.InboundInitiated, Source,
                 $"customer-email:{customerEmailId}");
             await revocations.CloseOpenAsync(db, ContactChannel.Email, point, PossibleRevocationStatus.Confirmed, null, null, now, token);
-            if (match.CustomerId is { } customerId)
             {
                 await stopper.StopForCustomerAsync(db, customerId, EnrollmentStopReasons.OptedOut, autoOnly: true, token);
                 db.Add(new Activity
