@@ -348,8 +348,11 @@ public sealed class InboundMessagingTests(PlatformFixture platform) : IAsyncLife
         Assert.Equal((ConsentStatus.OptOut, InboundMessageService.SmsKeywordSource, s.CustomerId), (optOut.Status, optOut.Source, optOut.CustomerId));
         Assert.StartsWith("sms:SM", optOut.EvidenceRef, StringComparison.Ordinal);
         Assert.Empty(await InboundAsync(s.TenantId));
-        var confirmation = Payload(Assert.Single(await OutboxAsync(s.TenantId, CrmEvents.SystemSmsRequested)));
-        Assert.Equal((SystemSmsKinds.OptOutConfirmation, s.Phone), (confirmation.GetProperty("kind").GetString(), confirmation.GetProperty("to").GetString()));
+        var row = Assert.Single(await OutboxAsync(s.TenantId, CrmEvents.SystemSmsRequested));
+        var confirmation = Payload(row);
+        // M2 (R36): ids only; the consumer reads the number from the OptOut row.
+        Assert.Equal((SystemSmsKinds.OptOutConfirmation, optOut.Id), (confirmation.GetProperty("kind").GetString(), confirmation.GetProperty("consentId").GetGuid()));
+        Assert.DoesNotContain(s.Phone[2..], row.PayloadJson, StringComparison.Ordinal);
         // The customer's timeline gets a system note (no direction: never counted as contact).
         var note = await ReadAsync(s.TenantId, db => db.Set<Activity>().AsNoTracking().SingleAsync(a => a.CustomerId == s.CustomerId));
         Assert.Equal((InboundMessageService.OptOutNoteOutcome, (Direction?)null), (note.Outcome, note.Direction));
@@ -820,9 +823,9 @@ public sealed class InboundMessagingTests(PlatformFixture platform) : IAsyncLife
         var newYork = TimeZoneInfo.FindSystemTimeZoneById(Eastern);
         // Friday 17:00 EST → Tuesday 17:00 EST.
         Assert.Equal(new DateTime(2026, 12, 8, 22, 0, 0, DateTimeKind.Utc), BusinessDays.AddBusinessDays(new DateTime(2026, 12, 4, 22, 0, 0, DateTimeKind.Utc), 2, newYork));
-        // Saturday and Sunday: Monday is the first business day.
-        Assert.Equal(new DateTime(2026, 12, 8, 15, 0, 0, DateTimeKind.Utc), BusinessDays.AddBusinessDays(new DateTime(2026, 12, 5, 15, 0, 0, DateTimeKind.Utc), 2, newYork));
-        Assert.Equal(new DateTime(2026, 12, 8, 15, 0, 0, DateTimeKind.Utc), BusinessDays.AddBusinessDays(new DateTime(2026, 12, 6, 15, 0, 0, DateTimeKind.Utc), 2, newYork));
+        // Fix round 1: a start on a non-business day (Saturday, Sunday, holiday) counts from the next business day: Monday → Wednesday.
+        Assert.Equal(new DateTime(2026, 12, 9, 15, 0, 0, DateTimeKind.Utc), BusinessDays.AddBusinessDays(new DateTime(2026, 12, 5, 15, 0, 0, DateTimeKind.Utc), 2, newYork));
+        Assert.Equal(new DateTime(2026, 12, 9, 15, 0, 0, DateTimeKind.Utc), BusinessDays.AddBusinessDays(new DateTime(2026, 12, 6, 15, 0, 0, DateTimeKind.Utc), 2, newYork));
         // Wednesday → Friday.
         Assert.Equal(new DateTime(2026, 12, 4, 14, 0, 0, DateTimeKind.Utc), BusinessDays.AddBusinessDays(new DateTime(2026, 12, 2, 14, 0, 0, DateTimeKind.Utc), 2, newYork));
         // Across the fall-back weekend: Friday 2026-10-30 17:00 EDT (21:00Z) → Tuesday 2026-11-03 17:00 EST (22:00Z): local time kept.
@@ -842,7 +845,7 @@ public sealed class InboundMessagingTests(PlatformFixture platform) : IAsyncLife
 
         InboundResult result;
         await using (var db = TenantScope.Create(Sql, s.TenantId))
-            result = await inbound.HandleSmsAsync(db, s.A, new InboundSms(s.Phone, s.OurNumber, "wrong number", "SMflag1"), Ct);
+            result = await inbound.HandleSmsAsync(db, s.A, new InboundSms(s.Phone, s.OurNumber, "Can you remove me?", "SMflag1"), Ct); // a phrase flag
 
         var flagId = result.RevocationId!.Value;
         Assert.Equal([new DateTime(2026, 12, 8, 22, 0, 0, DateTimeKind.Utc)], await JobsAsync(s.TenantId, CrmEvents.RevocationAutoConvertJob, flagId));
@@ -853,7 +856,7 @@ public sealed class InboundMessagingTests(PlatformFixture platform) : IAsyncLife
         Assert.Equal((ConsentStatus.OptOut, ConsentBasis.Verbal, RevocationService.AutoConvertSource, $"revocation:{flagId}", (Guid?)s.CustomerId),
             (optOut.Status, optOut.Basis, optOut.Source, optOut.EvidenceRef, optOut.CustomerId));
         var flag = Assert.Single(await FlagsAsync(s.TenantId));
-        Assert.Equal((PossibleRevocationStatus.AutoConverted, (Guid?)null), (flag.Status, flag.ResolvedBy));
+        Assert.Equal((PossibleRevocationStatus.AutoConverted, (Guid?)null, PossibleRevocationTrigger.Phrase), (flag.Status, flag.ResolvedBy, flag.Trigger));
         Assert.NotNull(flag.ResolvedAt);
         Assert.Contains(stopper.Calls, c => c == (s.CustomerId, EnrollmentStopReasons.OptedOut, true));
 
@@ -866,7 +869,7 @@ public sealed class InboundMessagingTests(PlatformFixture platform) : IAsyncLife
             result = await inbound.HandleSmsAsync(db, s.A, new InboundSms(s.Phone, s.OurNumber, "who is this", "SMflag2"), Ct);
         Assert.Null(result.RevocationId); // the number has sent inbound messages before: "who is this" is not a trigger then
         await using (var db = TenantScope.Create(Sql, s.TenantId))
-            result = await inbound.HandleSmsAsync(db, s.A, new InboundSms(s.Phone, s.OurNumber, "please stop calling", "SMflag3"), Ct);
+            result = await inbound.HandleSmsAsync(db, s.A, new InboundSms(s.Phone, s.OurNumber, "dont stop texting me", "SMflag3"), Ct);
         var second = result.RevocationId!.Value;
         await using (var db = TenantScope.Create(Sql, s.TenantId))
             await inbound.HandleSmsAsync(db, s.A, new InboundSms(s.Phone, s.OurNumber, "START", "SMflag4"), Ct);
@@ -1135,5 +1138,252 @@ public sealed class InboundMessagingTests(PlatformFixture platform) : IAsyncLife
         Assert.EndsWith(InboundFailure.TruncationMarker, capped, StringComparison.Ordinal);
         var exact = new string('y', InboundFailure.MaxRawLength);
         Assert.Same(exact, InboundFailure.Cap(exact));
+    }
+
+    // ---------------------------------------------------------------- fix round 1
+
+    private async Task WrittenOptInAsync(Store s)
+    {
+        await using var db = TenantScope.Create(Sql, s.TenantId);
+        db.Add(new ContactConsent
+        {
+            TenantId = s.TenantId, CustomerId = s.CustomerId, Channel = ContactChannel.Sms, ContactPoint = s.Phone, Status = ConsentStatus.OptIn,
+            Basis = ConsentBasis.Written, EvidenceRef = "form:11", CapturedAt = DateTime.UtcNow.AddDays(-1), Source = "test",
+        });
+        await db.SaveChangesAsync();
+    }
+
+    /// <summary>I1 (R36): START/UNSTOP on an opted-in number writes no consent row but still dismisses the point's Open flag.</summary>
+    [Fact]
+    public async Task Start_dismisses_open_flag_when_already_opted_in()
+    {
+        var s = await StoreAsync();
+        await WrittenOptInAsync(s);
+        await AcceptedAsync(SmsAsync(s, "please stop calling"));
+        var flag = Assert.Single(await FlagsAsync(s.TenantId));
+        Assert.Single(await JobsAsync(s.TenantId, CrmEvents.RevocationAutoConvertJob, flag.Id));
+
+        // "yes" is an ordinary reply and does not dismiss.
+        await AcceptedAsync(SmsAsync(s, "yes"));
+        Assert.Equal(PossibleRevocationStatus.Open, Assert.Single(await FlagsAsync(s.TenantId)).Status);
+
+        await AcceptedAsync(SmsAsync(s, "START"));
+
+        var closed = Assert.Single(await FlagsAsync(s.TenantId));
+        Assert.Equal((PossibleRevocationStatus.Dismissed, RevocationService.OptedInReason), (closed.Status, closed.DismissReason));
+        Assert.Empty(await JobsAsync(s.TenantId, CrmEvents.RevocationAutoConvertJob, flag.Id));
+        // The written opt-in is still the latest row (no inbound-initiated row outranks it).
+        Assert.Equal(ConsentBasis.Written, Assert.Single(await ConsentsAsync(s.TenantId, ContactChannel.Sms, s.Phone)).Basis);
+    }
+
+    private sealed class TouchingSms(Func<Task> during) : ISmsProvider
+    {
+        public Task? External { get; private set; }
+
+        public async Task<ProviderSendResult> SendAsync(OutboundSms sms, CancellationToken ct)
+        {
+            External = Task.Run(during, CancellationToken.None);
+            // Either it commits at once (no lock held on the conversation) or it waits for this send's commit.
+            await Task.WhenAny(External, Task.Delay(500, CancellationToken.None));
+            return new ProviderSendResult("sms-" + Guid.NewGuid().ToString("N"));
+        }
+    }
+
+    /// <summary>I3: an inbound reply touching the conversation while a send is in flight never fails the send after the provider call.</summary>
+    [Fact]
+    public async Task Inbound_touch_during_send_does_not_fail_it()
+    {
+        var zoneId = DaytimeZone();
+        var s = await StoreAsync(zoneId: zoneId);
+        await WrittenOptInAsync(s);
+        QueueResult queued;
+        await using (var db = TenantScope.Create(Sql, s.TenantId))
+            queued = await Messages(TimeProvider.System, zoneId).QueueAsync(db,
+                new SendMessageInput(s.CustomerId, s.A, ContactChannel.Sms, s.Phone, null, "On my way", null), MessagePurpose.Conversational, new HashSet<Guid> { s.A }, Ct);
+        Assert.Equal(QueueOutcome.Queued, queued.Outcome);
+        var later = DateTime.UtcNow.AddMinutes(5);
+        var sms = new TouchingSms(async () =>
+        {
+            await using var other = TenantScope.Create(Sql, s.TenantId);
+            await Conversations.TouchAsync(other, queued.ConversationId!.Value, later, CancellationToken.None);
+        });
+        var service = new MessageService(new FakeSettings(zoneId), new LoggingEmailProviderStub(), sms, TimeProvider.System, NullLogger<MessageService>.Instance);
+
+        var handler = new MessageQueuedHandler(service);
+        var e = new IntegrationEvent(Guid.NewGuid(), CrmEvents.MessageQueued, CrmEvents.MessageQueued, s.TenantId, null, Guid.NewGuid(), DateTime.UtcNow,
+            JsonSerializer.SerializeToElement(new MessageQueuedEvent(queued.MessageId!.Value), IntegrationEvent.JsonOptions));
+        await using (var db = TenantScope.Create(Sql, s.TenantId))
+        {
+            await using var tx = await db.Database.BeginTransactionAsync();
+            await handler.HandleAsync(e, db, Ct);
+            await db.SaveChangesAsync(); // before the fix: DbUpdateConcurrencyException (the touch changed the RowVersion)
+            await tx.CommitAsync();
+        }
+
+        await sms.External!;
+        Assert.Equal(DeliveryStatus.Sent, await ReadAsync(s.TenantId, db => db.Set<Message>().Where(m => m.Id == queued.MessageId).Select(m => m.DeliveryStatus).SingleAsync()));
+        var last = await ReadAsync(s.TenantId, db => db.Set<Conversation>().Where(c => c.Id == queued.ConversationId).Select(c => c.LastMessageAt).SingleAsync());
+        Assert.Equal(later, last!.Value, TimeSpan.FromMilliseconds(5));
+    }
+
+    /// <summary>M2 (R36): HELP is recorded in crm.SystemSmsRequest (unique per provider message) and sent once.</summary>
+    [Fact]
+    public async Task Duplicate_help_webhooks_reply_once()
+    {
+        var s = await StoreAsync();
+
+        await AcceptedAsync(SmsAsync(s, "HELP", id: "SMhelp1"));
+        await AcceptedAsync(SmsAsync(s, "help", id: "SMhelp1"));
+        await Task.WhenAll(SmsAsync(s, "HELP", id: "SMhelp2"), SmsAsync(s, "HELP", id: "SMhelp2"));
+
+        var requests = await ReadAsync(s.TenantId, db => db.Set<SystemSmsRequest>().AsNoTracking().OrderBy(r => r.CreatedAt).ToListAsync());
+        Assert.Equal(["SMhelp1", "SMhelp2"], requests.Select(r => r.ProviderMessageId).Order());
+        Assert.All(requests, r => Assert.Equal((SystemSmsKinds.Help, s.Phone, (Guid?)s.A), (r.Kind, r.To, r.RooftopId)));
+        var rows = await OutboxAsync(s.TenantId, CrmEvents.SystemSmsRequested);
+        Assert.Equal(2, rows.Count);
+        Assert.All(rows, r => Assert.DoesNotContain(s.Phone[2..], r.PayloadJson, StringComparison.Ordinal));
+
+        // A redelivered event (or a second consumer) sends nothing more: SentAt is the marker.
+        var sms = new RecordingSms();
+        var first = rows.Single(r => Payload(r).GetProperty("systemSmsRequestId").GetGuid() == requests.Single(q => q.ProviderMessageId == "SMhelp1").Id);
+        await RunSystemSmsAsync(s.TenantId, first, sms);
+        await RunSystemSmsAsync(s.TenantId, first, sms);
+        Assert.Single(sms.Sent);
+        Assert.NotNull(await ReadAsync(s.TenantId, db => db.Set<SystemSmsRequest>().Where(r => r.ProviderMessageId == "SMhelp1").Select(r => r.SentAt).SingleAsync()));
+        Assert.Equal("ReadWrite", await Db.ScalarAsync(Sql.AdminConnectionString,
+            "SELECT AppAccess FROM security.TableAccess WHERE SchemaName = N'crm' AND TableName = N'SystemSmsRequest'"));
+    }
+
+    /// <summary>U6: a single-word (or wrong-number) flag never auto-converts; it escalates to managers and stays Open.</summary>
+    [Fact]
+    public async Task Word_flag_escalates_and_stays_open()
+    {
+        var zoneId = DaytimeZone();
+        var s = await StoreAsync(zoneId: zoneId);
+        await WrittenOptInAsync(s);
+        var (_, revocations) = Services(TimeProvider.System, zoneId);
+        await AcceptedAsync(SmsAsync(s, "please stop calling"));
+        var flag = Assert.Single(await FlagsAsync(s.TenantId));
+        Assert.Equal(PossibleRevocationTrigger.Word, flag.Trigger);
+
+        await RunAutoConvertAsync(s.TenantId, flag.Id, revocations);
+        await RunAutoConvertAsync(s.TenantId, flag.Id, revocations); // idempotent: one escalation
+
+        Assert.Single(await ConsentsAsync(s.TenantId, ContactChannel.Sms, s.Phone)); // only the written opt-in: no OptOut
+        var escalated = Assert.Single(await FlagsAsync(s.TenantId));
+        Assert.Equal(PossibleRevocationStatus.Open, escalated.Status);
+        Assert.NotNull(escalated.EscalatedAt);
+        var e = Payload(Assert.Single(await OutboxAsync(s.TenantId, CrmEvents.RevocationEscalated)));
+        Assert.Equal((flag.Id, s.CustomerId, s.A), (e.GetProperty("revocationId").GetGuid(), e.GetProperty("customerId").GetGuid(), e.GetProperty("rooftopId").GetGuid()));
+        Assert.All(e.EnumerateObject(), p => Assert.EndsWith("Id", p.Name, StringComparison.Ordinal));
+        // Still pausing automated sends.
+        await using (var db = TenantScope.Create(Sql, s.TenantId))
+            Assert.Equal(ConsentPolicy.PossibleRevocationPending, (await Messages(TimeProvider.System, zoneId).QueueAsync(db,
+                new SendMessageInput(s.CustomerId, s.A, ContactChannel.Sms, s.Phone, null, "Service due", null), MessagePurpose.Automated, new HashSet<Guid> { s.A }, Ct)).Reason);
+
+        // A wrong-number flag escalates too; a phrase flag converts.
+        var other = FictionalPhone();
+        await CrmTestData.CustomerAsync(Sql, s.TenantId, "W", "Rong", phones: [other]);
+        await AcceptedAsync(SmsAsync(s, "wrong number", from: other));
+        var wrong = (await FlagsAsync(s.TenantId)).Single(f => f.ContactPoint == other);
+        Assert.Equal(PossibleRevocationTrigger.WrongNumber, wrong.Trigger);
+        await RunAutoConvertAsync(s.TenantId, wrong.Id, revocations);
+        Assert.Equal(PossibleRevocationStatus.Open, (await FlagsAsync(s.TenantId)).Single(f => f.Id == wrong.Id).Status);
+        Assert.Empty(await ConsentsAsync(s.TenantId, ContactChannel.Sms, other));
+    }
+
+    [Fact]
+    public async Task Phrase_flag_auto_converts()
+    {
+        var zoneId = DaytimeZone();
+        var s = await StoreAsync(zoneId: zoneId);
+        var (_, revocations) = Services(TimeProvider.System, zoneId);
+        await AcceptedAsync(SmsAsync(s, "¿Pueden quitarme? dejen de escribirme?"));
+        var flag = Assert.Single(await FlagsAsync(s.TenantId));
+        Assert.Equal(PossibleRevocationTrigger.Phrase, flag.Trigger);
+
+        await RunAutoConvertAsync(s.TenantId, flag.Id, revocations);
+
+        Assert.Equal(PossibleRevocationStatus.AutoConverted, Assert.Single(await FlagsAsync(s.TenantId)).Status);
+        Assert.Equal(ConsentStatus.OptOut, Assert.Single(await ConsentsAsync(s.TenantId, ContactChannel.Sms, s.Phone)).Status);
+        Assert.Empty(await OutboxAsync(s.TenantId, CrmEvents.RevocationEscalated));
+    }
+
+    /// <summary>U6: US federal holidays (OPM, observed dates) are not business days.</summary>
+    [Fact]
+    public void Federal_holidays_are_not_business_days()
+    {
+        var newYork = TimeZoneInfo.FindSystemTimeZoneById(Eastern);
+        // Friday 3 July 2026 17:00 EDT is the observed Independence Day: counting starts Monday → due Wednesday 8 July 17:00 EDT.
+        Assert.Equal(new DateTime(2026, 7, 8, 21, 0, 0, DateTimeKind.Utc), BusinessDays.AddBusinessDays(new DateTime(2026, 7, 3, 21, 0, 0, DateTimeKind.Utc), 2, newYork));
+        // Wednesday before Thanksgiving 2026 (26 Nov) 17:00 EST → Friday (1), Monday 30 Nov (2).
+        Assert.Equal(new DateTime(2026, 11, 30, 22, 0, 0, DateTimeKind.Utc), BusinessDays.AddBusinessDays(new DateTime(2026, 11, 25, 22, 0, 0, DateTimeKind.Utc), 2, newYork));
+
+        DateOnly[] observed2026 =
+        [
+            new(2026, 1, 1), new(2026, 1, 19), new(2026, 2, 16), new(2026, 5, 25), new(2026, 6, 19), new(2026, 7, 3), new(2026, 9, 7),
+            new(2026, 10, 12), new(2026, 11, 11), new(2026, 11, 26), new(2026, 12, 25),
+        ];
+        Assert.Equal(observed2026, BusinessDays.FederalHolidays(2026));
+        // Observed-date rules: Christmas 2027 is a Saturday → Friday 24 Dec; New Year 2028 is a Saturday → Friday 31 Dec 2027;
+        // Juneteenth 2027 is a Saturday → Friday 18 June; Independence Day 2027 is a Sunday → Monday 5 July.
+        foreach (var day in new DateOnly[] { new(2027, 12, 24), new(2027, 12, 31), new(2027, 6, 18), new(2027, 7, 5) })
+            Assert.True(BusinessDays.IsFederalHoliday(day), day.ToString("O", CultureInfo.InvariantCulture));
+        foreach (var day in new DateOnly[] { new(2027, 12, 25), new(2027, 7, 4), new(2026, 7, 4), new(2026, 11, 27) })
+            Assert.False(BusinessDays.IsFederalHoliday(day), day.ToString("O", CultureInfo.InvariantCulture));
+    }
+
+    [Theory]
+    [InlineData("call 312-555-0199 now", "call •••99 now")]
+    [InlineData("my number is 312 555 0199.", "my number is •••99.")]
+    [InlineData("code 123456 is fine", "code 123456 is fine")]
+    [InlineData("1234567", "•••67")]
+    [InlineData("acct 4111 1111 1111 1111 and 99", "acct •••11 and 99")]
+    public void Flag_text_masks_long_digit_runs(string text, string expected) => Assert.Equal(expected, RevocationText.Display(text));
+
+    [Fact]
+    public void Flag_text_is_truncated_to_300_characters()
+    {
+        var shown = RevocationText.Display(new string('a', 301));
+        Assert.Equal(new string('a', RevocationText.MaxLength) + RevocationText.Ellipsis, shown);
+        Assert.Equal(new string('b', 300), RevocationText.Display(new string('b', 300)));
+        Assert.Null(RevocationText.Display(null));
+    }
+
+    /// <summary>U7: the flagged message only (masked, truncated), only where the caller holds lead.assign, and every view audited.</summary>
+    [Fact]
+    public async Task Flag_text_is_masked_scoped_and_audited()
+    {
+        var s = await StoreAsync();
+        var body = "wrong number, I am 312-555-0199 " + new string('x', 400);
+        await AcceptedAsync(SmsAsync(s, body));
+        await AcceptedAsync(SmsAsync(s, "a later reply in the same thread"));
+        var flag = Assert.Single(await FlagsAsync(s.TenantId));
+
+        var list = await JsonAsync(await s.User.Client.GetAsync("/api/crm/possible-revocations"), HttpStatusCode.OK);
+        var shown = Assert.Single(list.GetProperty("items").EnumerateArray()).GetProperty("message").GetString()!;
+        Assert.Equal(RevocationText.Display(body), shown);
+        Assert.StartsWith("wrong number, I am •••99 ", shown, StringComparison.Ordinal);
+        Assert.EndsWith(RevocationText.Ellipsis, shown, StringComparison.Ordinal);
+        Assert.DoesNotContain("0199", shown, StringComparison.Ordinal);
+        Assert.DoesNotContain("later reply", shown, StringComparison.Ordinal);
+
+        var single = await s.User.Client.GetAsync($"/api/crm/possible-revocations/{flag.Id}");
+        var view = await JsonAsync(single, HttpStatusCode.OK);
+        Assert.Equal(shown, view.GetProperty("message").GetString());
+        Assert.NotNull(single.Headers.ETag);
+
+        var reads = await ReadAsync(s.TenantId, db => db.Set<AuditLog>().AsNoTracking()
+            .Where(a => a.EntityId == flag.Id && a.Action == "Read:RevocationText").ToListAsync());
+        Assert.Equal(2, reads.Count);
+        Assert.All(reads, r => Assert.Equal((nameof(PossibleRevocation), (Guid?)s.User.UserId), (r.EntityType, r.UserId)));
+
+        // Outside lead.assign scope: not listed, single view 404, and no audit row.
+        var outsider = await TestSignIn.CreateAsync(Sql, _api.NewClient, s.TenantId, _api.Time);
+        await CrmTestData.GrantAsync(Sql, s.TenantId, outsider.UserId, Staff, s.B);
+        await CrmTestData.GrantAsync(Sql, s.TenantId, outsider.UserId, ["lead.read", "lead.write", "customer.read"], s.A);
+        Assert.Equal(0, (await JsonAsync(await outsider.Client.GetAsync("/api/crm/possible-revocations"), HttpStatusCode.OK)).GetProperty("total").GetInt32());
+        await ProblemAsync(await outsider.Client.GetAsync($"/api/crm/possible-revocations/{flag.Id}"), HttpStatusCode.NotFound, "not-found");
+        Assert.Equal(2, await ReadAsync(s.TenantId, db => db.Set<AuditLog>().CountAsync(a => a.EntityId == flag.Id && a.Action == "Read:RevocationText")));
     }
 }

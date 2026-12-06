@@ -44,17 +44,31 @@ public static class CrmEvents
 
     /// <summary>
     /// <c>crm.sms.system_reply</c> (Task 12): send the one-time opt-out confirmation or the HELP reply to a number, whatever its consent
-    /// (TCPA allows the confirmation; CTIA requires HELP). Payload <see cref="SystemSmsRequestedEvent"/>, which carries the recipient
-    /// number (personal data, like <c>crm.lead.received</c>): consumed only by <c>crm-system-sms</c>, never bound by the realtime layer.
+    /// (TCPA allows the confirmation; CTIA requires HELP). Payload <see cref="SystemSmsRequestedEvent"/>, ids only (fix round 1, R36 M2):
+    /// the consumer <c>crm-system-sms</c> reads the number from the OptOut <c>ContactConsent</c> row or the <c>crm.SystemSmsRequest</c> row.
+    /// Not bound by the realtime layer.
     /// </summary>
     public const string SystemSmsRequested = "crm.sms.system_reply";
 
-    /// <summary>The scheduled job (kind) that turns a still-open possible revocation into an opt-out: refId is the record id (R35).</summary>
+    /// <summary>
+    /// <c>crm.revocation.escalated</c> (fix round 1, U6): a word, wrong-number or who-is-this flag reached its two-business-day mark
+    /// unresolved; it stays Open (automated and marketing sends stay paused) and managers are told. Payload <see cref="RevocationEscalatedEvent"/>,
+    /// ids only; bound by the realtime layer.
+    /// </summary>
+    public const string RevocationEscalated = "crm.revocation.escalated";
+
+    /// <summary>
+    /// The scheduled job (kind) due two business days after a possible revocation (refId = record id, R35): a phrase flag still Open is
+    /// turned into an opt-out, any other flag is escalated (U6).
+    /// </summary>
     public const string RevocationAutoConvertJob = "crm.revocation.autoconvert";
 }
 
 /// <summary><c>crm.message.received</c>: identifiers only. <see cref="AssignedUserId"/> is the newest open lead's salesperson at the rooftop, else the customer's owner.</summary>
 public sealed record MessageReceivedEvent(Guid MessageId, Guid CustomerId, Guid RooftopId, Guid? AssignedUserId);
+
+/// <summary><c>crm.revocation.escalated</c>: identifiers only.</summary>
+public sealed record RevocationEscalatedEvent(Guid RevocationId, Guid? CustomerId, Guid RooftopId);
 
 /// <summary><c>crm.revocation.flagged</c>: identifiers only.</summary>
 public sealed record RevocationFlaggedEvent(Guid RevocationId, Guid? CustomerId, Guid RooftopId);
@@ -70,17 +84,11 @@ public static class SystemSmsKinds
 }
 
 /// <summary>
-/// <c>crm.sms.system_reply</c>. <see cref="RequestId"/> is the provider idempotency key; <see cref="To"/> is the recipient (E.164, personal
-/// data: never log); the sending rooftop is the envelope's <c>RooftopId</c>. Prints the ids only.
+/// <c>crm.sms.system_reply</c>, identifiers only (R36 M2). <see cref="RequestId"/> is the provider idempotency key. The recipient is read by
+/// the consumer: for <see cref="SystemSmsKinds.OptOutConfirmation"/> from the OptOut row <see cref="ConsentId"/>, for
+/// <see cref="SystemSmsKinds.Help"/> from the <c>crm.SystemSmsRequest</c> row <see cref="SystemSmsRequestId"/>.
 /// </summary>
-public sealed record SystemSmsRequestedEvent(Guid RequestId, string Kind, string To, Guid RooftopId)
-{
-    private bool PrintMembers(System.Text.StringBuilder builder)
-    {
-        builder.Append("RequestId = ").Append(RequestId).Append(", Kind = ").Append(Kind).Append(", RooftopId = ").Append(RooftopId);
-        return true;
-    }
-}
+public sealed record SystemSmsRequestedEvent(Guid RequestId, string Kind, Guid RooftopId, Guid? ConsentId = null, Guid? SystemSmsRequestId = null);
 
 /// <summary><c>crm.message.queued</c>: identifiers only; the consumer reads the message row (body, recipient) itself.</summary>
 public sealed record MessageQueuedEvent(Guid MessageId);

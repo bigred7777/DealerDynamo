@@ -3,6 +3,7 @@ using System.Text;
 using DealerPlatform.Caching;
 using DealerPlatform.Crm.Contacts;
 using DealerPlatform.Crm.Contracts;
+using DealerPlatform.Crm.Intake;
 using DealerPlatform.Crm.Time;
 using DealerPlatform.Data;
 using DealerPlatform.Data.Crm;
@@ -13,6 +14,9 @@ using Microsoft.Extensions.Logging;
 namespace DealerPlatform.Crm.Messaging;
 
 public enum RevocationOutcome { Ok, NotFound, Stale, Invalid, NotOpen }
+
+/// <summary>What the two-business-day job did.</summary>
+public enum AutoConvertOutcome { Nothing, Converted, Escalated }
 
 /// <param name="RowVersion">The record's new row version (confirm/dismiss).</param>
 /// <param name="ConsentId">The OptOut row written (confirm, staff opt-out).</param>
@@ -35,7 +39,8 @@ public sealed record RevocationResult(
 /// re-opt-in closes it as Dismissed (the customer asked to be texted), and the auto-convert job is cancelled. So a flag can never turn
 /// into an opt-out after a later explicit START.</item>
 /// <item><b>Staff</b> (<see cref="ConfirmAsync"/>, <see cref="DismissAsync"/>, <see cref="StaffOptOutAsync"/>): see each.</item>
-/// <item><b>Auto-convert</b> (<see cref="AutoConvertAsync"/>): the job's work, idempotent.</item>
+/// <item><b>Auto-convert or escalate</b> (<see cref="AutoConvertAsync"/>): the job's work, idempotent. Only phrase flags become an opt-out;
+/// word, wrong-number and who-is-this flags are escalated to managers and stay Open (fix round 1, U6).</item>
 /// </list>
 /// Every opt-out here is written through <see cref="CustomerService.RecordPointConsent"/> with the basis chosen by this code path.
 /// </summary>
@@ -81,7 +86,8 @@ public sealed partial class RevocationService(
     /// concurrent flag for the same point is absorbed. The message row must already be saved.
     /// </summary>
     public async Task<Guid?> FlagAsync(
-        PlatformDbContext db, ContactChannel channel, string point, Guid? customerId, Guid messageId, Guid rooftopId, DateTime now, CancellationToken ct)
+        PlatformDbContext db, ContactChannel channel, string point, Guid? customerId, Guid messageId, Guid rooftopId, PossibleRevocationTrigger trigger,
+        DateTime now, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(db);
         var tenantId = db.Tenant.TenantId ?? throw new InvalidOperationException("A possible revocation needs a tenant context.");
@@ -91,11 +97,12 @@ public sealed partial class RevocationService(
         var id = Guid.NewGuid();
         var channelText = channel.ToString();
         var open = nameof(PossibleRevocationStatus.Open);
+        var triggerText = trigger.ToString();
         var actor = db.Tenant.UserId;
         var inserted = await db.Database.ExecuteSqlAsync($"""
             BEGIN TRY
-                INSERT crm.PossibleRevocation (Id, TenantId, ContactPoint, Channel, CustomerId, MessageId, DetectedAt, Status, CreatedAt, UpdatedAt, CreatedBy, UpdatedBy)
-                VALUES ({id}, {tenantId}, {point}, {channelText}, {customerId}, {messageId}, {now}, {open}, {now}, {now}, {actor}, {actor});
+                INSERT crm.PossibleRevocation (Id, TenantId, ContactPoint, Channel, CustomerId, MessageId, DetectedAt, Status, [Trigger], CreatedAt, UpdatedAt, CreatedBy, UpdatedBy)
+                VALUES ({id}, {tenantId}, {point}, {channelText}, {customerId}, {messageId}, {now}, {open}, {triggerText}, {now}, {now}, {actor}, {actor});
             END TRY
             BEGIN CATCH
                 IF ERROR_NUMBER() NOT IN (2601, 2627) OR XACT_STATE() = -1 THROW;
@@ -108,7 +115,7 @@ public sealed partial class RevocationService(
         var due = BusinessDays.AddBusinessDays(now, AutoConvertBusinessDays, zone);
         await new SqlJobScheduler(db).ScheduleAsync(CrmEvents.RevocationAutoConvertJob, id, due, ct);
         db.Outbox.Enqueue(CrmEvents.RevocationFlagged, new RevocationFlaggedEvent(id, customerId, rooftopId), rooftopId);
-        LogFlagged(logger, id, channel, due);
+        LogFlagged(logger, id, channel, trigger, due);
         return id;
     }
 
@@ -171,6 +178,11 @@ public sealed partial class RevocationService(
         }, ct);
     }
 
+    /// <summary>
+    /// Confirm/dismiss in one transaction run by <see cref="LeadTransaction.RunAsync{T}"/> (M1, R36: a deadlock victim is redone, not a 500).
+    /// Lock order, as for inbound opt-outs: the record is read, then the point's consent lock is taken, then the UPDATE carries the
+    /// caller's row version (a concurrent change, or the job, since the caller's read is Stale).
+    /// </summary>
     private async Task<RevocationResult> ResolveAsync(
         PlatformDbContext db, Guid id, byte[] rowVersion, IReadOnlySet<Guid> allowedRooftops,
         Func<PossibleRevocation, DateTime, CancellationToken, Task<Guid?>> apply, CancellationToken ct)
@@ -180,37 +192,42 @@ public sealed partial class RevocationService(
         if (rooftop is not { } at || !allowedRooftops.Contains(at))
             return new RevocationResult(RevocationOutcome.NotFound);
 
-        await using var tx = await db.Database.BeginTransactionAsync(ct);
-        var flag = await db.Set<PossibleRevocation>().SingleOrDefaultAsync(r => r.Id == id, ct);
-        if (flag is null)
-            return new RevocationResult(RevocationOutcome.NotFound);
-        if (!flag.RowVersion.AsSpan().SequenceEqual(rowVersion))
-            return new RevocationResult(RevocationOutcome.Stale);
-        if (flag.Status != PossibleRevocationStatus.Open)
-            return new RevocationResult(RevocationOutcome.NotOpen);
-
-        // The UPDATE carries the caller's row version: a concurrent change (or the auto-convert job) since this read is Stale.
-        db.Entry(flag).Property(r => r.RowVersion).OriginalValue = rowVersion;
-        var now = time.GetUtcNow().UtcDateTime;
-        await LockPointAsync(db, flag.Channel, flag.ContactPoint, ct);
-        var consentId = await apply(flag, now, ct);
-        flag.ResolvedBy = db.Tenant.UserId;
-        flag.ResolvedAt = now;
-        await new SqlJobScheduler(db).CancelAsync(CrmEvents.RevocationAutoConvertJob, flag.Id, ct);
+        PossibleRevocation? resolved = null;
+        RevocationResult result;
         try
         {
-            await db.SaveChangesAsync(ct);
+            result = await LeadTransaction.RunAsync(db, async token =>
+            {
+                var flag = await db.Set<PossibleRevocation>().SingleOrDefaultAsync(r => r.Id == id, token);
+                if (flag is null)
+                    return new RevocationResult(RevocationOutcome.NotFound);
+                if (!flag.RowVersion.AsSpan().SequenceEqual(rowVersion))
+                    return new RevocationResult(RevocationOutcome.Stale);
+                if (flag.Status != PossibleRevocationStatus.Open)
+                    return new RevocationResult(RevocationOutcome.NotOpen);
+
+                db.Entry(flag).Property(r => r.RowVersion).OriginalValue = rowVersion;
+                var now = time.GetUtcNow().UtcDateTime;
+                await LockPointAsync(db, flag.Channel, flag.ContactPoint, token);
+                var consentId = await apply(flag, now, token);
+                flag.ResolvedBy = db.Tenant.UserId;
+                flag.ResolvedAt = now;
+                await new SqlJobScheduler(db).CancelAsync(CrmEvents.RevocationAutoConvertJob, flag.Id, token);
+                resolved = flag;
+                return new RevocationResult(RevocationOutcome.Ok, ConsentId: consentId);
+            }, ct);
         }
         catch (DbUpdateConcurrencyException)
         {
-            await tx.RollbackAsync(CancellationToken.None);
-            db.ChangeTracker.Clear();
+            // RunAsync rolled back and cleared the tracker.
             return new RevocationResult(RevocationOutcome.Stale);
         }
 
-        await tx.CommitAsync(ct);
-        LogClosed(logger, flag.Id, flag.Status);
-        return new RevocationResult(RevocationOutcome.Ok, flag.RowVersion, consentId);
+        if (result.Outcome != RevocationOutcome.Ok || resolved is null)
+            return result;
+        LogClosed(logger, resolved.Id, resolved.Status);
+        // The row version after the commit (RunAsync saved the tracked entity).
+        return result with { RowVersion = resolved.RowVersion };
     }
 
     /// <summary>The rooftop of the flagged message's conversation (where the record is scoped), or null when the record does not exist.</summary>
@@ -245,52 +262,87 @@ public sealed partial class RevocationService(
             return RevocationResult.Invalid("contactPoint", channel == ContactChannel.Sms
                 ? "Not one of the customer's phone numbers." : "Not one of the customer's email addresses.");
 
-        await using var tx = await db.Database.BeginTransactionAsync(ct);
-        await LockPointAsync(db, channel.Value, point, ct);
-        var now = time.GetUtcNow().UtcDateTime;
-        var userId = db.Tenant.UserId;
-        var consent = customers.RecordPointConsent(db, customerId, channel.Value, point, ConsentStatus.OptOut, ConsentBasis.Verbal,
-            StaffSource(userId), StaffRequestEvidence);
-        await CloseOpenAsync(db, channel.Value, point, PossibleRevocationStatus.Confirmed, userId, null, now, ct);
-        await stopper.StopForCustomerAsync(db, customerId, EnrollmentStopReasons.OptedOut, autoOnly: true, ct);
-        await db.SaveChangesAsync(ct);
-        await tx.CommitAsync(ct);
+        var consentId = await LeadTransaction.RunAsync(db, async token =>
+        {
+            await LockPointAsync(db, channel.Value, point, token);
+            var now = time.GetUtcNow().UtcDateTime;
+            var userId = db.Tenant.UserId;
+            var consent = customers.RecordPointConsent(db, customerId, channel.Value, point, ConsentStatus.OptOut, ConsentBasis.Verbal,
+                StaffSource(userId), StaffRequestEvidence);
+            await CloseOpenAsync(db, channel.Value, point, PossibleRevocationStatus.Confirmed, userId, null, now, token);
+            await stopper.StopForCustomerAsync(db, customerId, EnrollmentStopReasons.OptedOut, autoOnly: true, token);
+            return consent.Id;
+        }, ct);
         LogStaffOptOut(logger, customerId, channel.Value);
-        return new RevocationResult(RevocationOutcome.Ok, ConsentId: consent.Id);
+        return new RevocationResult(RevocationOutcome.Ok, ConsentId: consentId);
     }
 
     /// <summary>
-    /// The <see cref="CrmEvents.RevocationAutoConvertJob"/> work, in the job host's transaction (the host saves and commits): the record is
-    /// locked (UPDLOCK); still Open → an OptOut (<c>Verbal</c>, <c>Source system:auto-convert</c>, <c>EvidenceRef revocation:{id}</c>), status
-    /// AutoConverted, automated cadence steps stopped. Anything else (gone, confirmed, dismissed, already converted) → nothing. Idempotent:
-    /// a second run sees AutoConverted. Returns whether it converted.
+    /// The <see cref="CrmEvents.RevocationAutoConvertJob"/> work, in the job host's transaction (the host saves and commits). Lock order
+    /// (M1, R36), the same as staff confirm and inbound opt-outs: the record is read without a lock, the point's consent lock is taken, then
+    /// the record is read again with UPDLOCK. Still Open, then:
+    /// <list type="bullet">
+    /// <item><see cref="PossibleRevocationTrigger.Phrase"/> → an OptOut (<c>Verbal</c>, <c>Source system:auto-convert</c>,
+    /// <c>EvidenceRef revocation:{id}</c>), status AutoConverted, automated cadence steps stopped.</item>
+    /// <item>Any other trigger (a single word, wrong number, who is this; U6) → never an opt-out by timeout: <c>EscalatedAt</c> is set and
+    /// <c>crm.revocation.escalated</c> enqueued (once); the record stays Open, so automated and marketing sends stay paused until staff
+    /// resolve it.</item>
+    /// </list>
+    /// Anything else (gone, confirmed, dismissed, converted, already escalated) → nothing. Idempotent.
     /// </summary>
-    public async Task<bool> AutoConvertAsync(PlatformDbContext db, Guid revocationId, CancellationToken ct)
+    public async Task<AutoConvertOutcome> AutoConvertAsync(PlatformDbContext db, Guid revocationId, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(db);
+        var point = await db.Set<PossibleRevocation>().AsNoTracking().Where(r => r.Id == revocationId)
+            .Select(r => new { r.Channel, r.ContactPoint }).SingleOrDefaultAsync(ct);
+        if (point is null)
+        {
+            LogNotConverted(logger, revocationId);
+            return AutoConvertOutcome.Nothing;
+        }
+
+        await LockPointAsync(db, point.Channel, point.ContactPoint, ct);
         var flag = await db.Set<PossibleRevocation>()
             .FromSql($"SELECT * FROM crm.PossibleRevocation WITH (UPDLOCK, ROWLOCK) WHERE Id = {revocationId}")
             .SingleOrDefaultAsync(ct);
         if (flag is not { Status: PossibleRevocationStatus.Open })
         {
             LogNotConverted(logger, revocationId);
-            return false;
+            return AutoConvertOutcome.Nothing;
         }
 
-        await LockPointAsync(db, flag.Channel, flag.ContactPoint, ct);
+        var now = time.GetUtcNow().UtcDateTime;
+        if (flag.Trigger != PossibleRevocationTrigger.Phrase)
+        {
+            if (flag.EscalatedAt is not null)
+            {
+                LogNotConverted(logger, revocationId);
+                return AutoConvertOutcome.Nothing;
+            }
+
+            flag.EscalatedAt = now;
+            if (await RooftopOfAsync(db, flag.Id, ct) is { } rooftopId)
+                db.Outbox.Enqueue(CrmEvents.RevocationEscalated, new RevocationEscalatedEvent(flag.Id, flag.CustomerId, rooftopId), rooftopId);
+            LogEscalated(logger, flag.Id, flag.Trigger);
+            return AutoConvertOutcome.Escalated;
+        }
+
         customers.RecordPointConsent(db, flag.CustomerId, flag.Channel, flag.ContactPoint, ConsentStatus.OptOut, ConsentBasis.Verbal,
             AutoConvertSource, EvidenceFor(flag.Id));
         flag.Status = PossibleRevocationStatus.AutoConverted;
-        flag.ResolvedAt = time.GetUtcNow().UtcDateTime;
+        flag.ResolvedAt = now;
         flag.ResolvedBy = null;
         if (flag.CustomerId is { } customerId)
             await stopper.StopForCustomerAsync(db, customerId, EnrollmentStopReasons.OptedOut, autoOnly: true, ct);
         LogClosed(logger, flag.Id, flag.Status);
-        return true;
+        return AutoConvertOutcome.Converted;
     }
 
-    [LoggerMessage(Level = LogLevel.Information, Message = "Possible revocation {RevocationId} flagged on {Channel}; auto-converts at {DueUtc:O} unless resolved.")]
-    private static partial void LogFlagged(ILogger logger, Guid revocationId, ContactChannel channel, DateTime dueUtc);
+    [LoggerMessage(Level = LogLevel.Information, Message = "Possible revocation {RevocationId} flagged on {Channel} ({Trigger}); due at {DueUtc:O} unless resolved.")]
+    private static partial void LogFlagged(ILogger logger, Guid revocationId, ContactChannel channel, PossibleRevocationTrigger trigger, DateTime dueUtc);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Possible revocation {RevocationId} ({Trigger}) escalated to managers; it stays open.")]
+    private static partial void LogEscalated(ILogger logger, Guid revocationId, PossibleRevocationTrigger trigger);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Possible revocation {RevocationId} closed as {Status}.")]
     private static partial void LogClosed(ILogger logger, Guid revocationId, PossibleRevocationStatus status);

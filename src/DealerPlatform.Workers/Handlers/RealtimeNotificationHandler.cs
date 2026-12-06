@@ -34,7 +34,7 @@ public sealed partial class RealtimeNotificationHandler(IHubContext<Notification
     [
         "crm:crm.lead.created", "crm:crm.lead.assigned", "crm:crm.lead.unassigned", "crm:crm.lead.sla_breached",
         "crm:crm.opportunity.*", "sales:sales.deal.*",
-        "crm:crm.message.received", "crm:crm.revocation.flagged",
+        "crm:crm.message.received", "crm:crm.revocation.flagged", "crm:crm.revocation.escalated",
     ];
 
     public async Task HandleAsync(IntegrationEvent e, PlatformDbContext db, CancellationToken ct)

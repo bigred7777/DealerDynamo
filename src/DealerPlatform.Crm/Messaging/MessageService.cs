@@ -258,7 +258,9 @@ public sealed partial class MessageService(
         // all of it back. After the call only the message's own fields change, in memory, and the host's SaveChanges/commit writes them.
         // FOLLOW-UP (before any real provider): a two-phase design (commit a "Sending" state before the call, then "Sent" after it, with
         // a reaper for rows stuck in Sending) is required; until then a provider success followed by a failed commit can resend.
-        conversation.LastMessageAt = now;
+        // I3: a set-based, forward-only UPDATE (not the tracked entity), so an inbound reply touching the thread during this send never
+        // fails the host's commit after the provider call; it waits for this transaction instead. Still before the provider call (I2).
+        await Conversations.TouchAsync(db, conversation.Id, now, ct);
         var answered = 0;
         if (purpose is MessagePurpose.Conversational or MessagePurpose.Transactional)
         {

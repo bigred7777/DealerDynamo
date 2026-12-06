@@ -3,6 +3,7 @@ using DealerPlatform.Api.Hosting;
 using DealerPlatform.Crm.Messaging;
 using DealerPlatform.Data;
 using DealerPlatform.Data.Crm;
+using DealerPlatform.Data.Interceptors;
 using Microsoft.EntityFrameworkCore;
 
 namespace DealerPlatform.Api.Endpoints.Crm;
@@ -12,8 +13,13 @@ namespace DealerPlatform.Api.Endpoints.Crm;
 /// scoped to the rooftop of the flagged message's conversation: outside the caller's scope it is 404.
 /// <list type="bullet">
 /// <item><c>GET /api/crm/possible-revocations?status=Open&amp;page&amp;pageSize</c> (<c>lead.assign</c>): newest first, paged
-/// <c>{items, page, pageSize, total}</c>; each item has the ids, status, resolution, the flagged message's text (what staff review) and
+/// <c>{items, page, pageSize, total}</c>; each item has the ids, status, trigger, escalation, resolution, the flagged message's text and
 /// <c>rowVersion</c> (send it back quoted as <c>If-Match</c>). <c>status</c> is optional (all statuses).</item>
+/// <item><c>GET /api/crm/possible-revocations/{id}</c> (<c>lead.assign</c>): one record, the same view, with its ETag.</item>
+/// <item><b>Flagged text (fix round 1, user decision U7).</b> Only the one flagged inbound message, never the thread; only for records at
+/// rooftops where the caller holds <c>lead.assign</c> (the query filters on it: others are neither listed nor found); masked and cut by
+/// <see cref="RevocationText.Display"/> (digit runs of 7+ as <c>•••</c> + last two digits, at most 300 characters plus <c>…</c>). Every record
+/// returned with its text writes one <c>platform.AuditLog</c> row <c>Read:RevocationText</c> (tracker-free insert).</item>
 /// <item><c>POST /api/crm/possible-revocations/{id}/confirm</c> (<c>lead.assign</c>, <c>If-Match</c>): an OptOut with <c>Verbal</c> basis,
 /// <c>Source staff:{userId}</c>, <c>EvidenceRef revocation:{id}</c>; 204 with the new ETag. 409 <c>invalid-transition</c> when it is no
 /// longer Open; 412/428 per If-Match.</item>
@@ -27,8 +33,11 @@ namespace DealerPlatform.Api.Endpoints.Crm;
 public static class RevocationEndpoints
 {
     public sealed record RevocationView(
-        Guid Id, string Channel, Guid? CustomerId, Guid MessageId, Guid RooftopId, DateTime DetectedAt, string Status, Guid? ResolvedBy,
-        DateTime? ResolvedAt, string? DismissReason, string? Message, string RowVersion);
+        Guid Id, string Channel, Guid? CustomerId, Guid MessageId, Guid RooftopId, DateTime DetectedAt, string Status, string Trigger,
+        DateTime? EscalatedAt, Guid? ResolvedBy, DateTime? ResolvedAt, string? DismissReason, string? Message, string RowVersion);
+
+    /// <summary>The audited field name: <c>Read:RevocationText</c>.</summary>
+    public const string TextField = "RevocationText";
 
     public sealed record DismissRequest(string? Reason);
 
@@ -40,6 +49,7 @@ public static class RevocationEndpoints
     {
         var group = app.MapGroup("/api/crm/possible-revocations");
         group.MapGet("", ListAsync).RequirePermission("lead.assign");
+        group.MapGet("/{id:guid}", GetAsync).RequirePermission("lead.assign");
         group.MapPost("/{id:guid}/confirm", ConfirmAsync).RequirePermission("lead.assign");
         group.MapPost("/{id:guid}/dismiss", DismissAsync).RequirePermission("lead.assign");
         app.MapPost("/api/customers/{id:guid}/opt-out", OptOutAsync).RequirePermission("lead.write");
@@ -67,20 +77,51 @@ public static class RevocationEndpoints
         if (errors.Count > 0)
             return PipelineHttp.Invalid(errors);
 
-        var allowed = scope.AllowedRooftops("lead.assign").ToList();
-        var query =
-            from r in db.Set<PossibleRevocation>().AsNoTracking()
-            join m in db.Set<Message>().IgnoreQueryFilters() on r.MessageId equals m.Id
-            join c in db.Set<Conversation>().IgnoreQueryFilters() on m.ConversationId equals c.Id
-            where c.RooftopId != null && allowed.Contains(c.RooftopId.Value) && (wanted == null || r.Status == wanted)
-            select new { r, m.Body, RooftopId = c.RooftopId!.Value };
+        var query = Scoped(db, scope).Where(x => wanted == null || x.Flag.Status == wanted);
         var total = await query.CountAsync(ct);
-        var rows = await query.OrderByDescending(x => x.r.DetectedAt).ThenBy(x => x.r.Id)
+        var rows = await query.OrderByDescending(x => x.Flag.DetectedAt).ThenBy(x => x.Flag.Id)
             .Skip((number - 1) * size).Take(size).ToListAsync(ct);
-        var items = rows.Select(x => new RevocationView(
-            x.r.Id, x.r.Channel.ToString(), x.r.CustomerId, x.r.MessageId, x.RooftopId, x.r.DetectedAt, x.r.Status.ToString(), x.r.ResolvedBy,
-            x.r.ResolvedAt, x.r.DismissReason, x.Body, Convert.ToBase64String(x.r.RowVersion))).ToList();
+        var items = new List<RevocationView>(rows.Count);
+        foreach (var row in rows)
+            items.Add(await ViewAsync(db, row, ct));
         return TypedResults.Ok(new CustomerEndpoints.PagedResult<RevocationView>(items, number, size, total));
+    }
+
+    private static async Task<IResult> GetAsync(Guid id, HttpResponse response, PlatformDbContext db, IRooftopScope scope, CancellationToken ct)
+    {
+        var row = await Scoped(db, scope).SingleOrDefaultAsync(x => x.Flag.Id == id, ct);
+        if (row is null)
+            return PipelineHttp.NotFound("The possible revocation was not found.");
+        IfMatch.SetETag(response, row.Flag.RowVersion);
+        return TypedResults.Ok(await ViewAsync(db, row, ct));
+    }
+
+    // Member-init (not a constructor) so EF can keep composing Where/OrderBy over the projection.
+    private sealed class Row
+    {
+        public required PossibleRevocation Flag { get; init; }
+        public required string Body { get; init; }
+        public required Guid RooftopId { get; init; }
+    }
+
+    /// <summary>Records at rooftops where the caller holds <c>lead.assign</c> (through the flagged message's conversation), with that one message's text.</summary>
+    private static IQueryable<Row> Scoped(PlatformDbContext db, IRooftopScope scope)
+    {
+        var allowed = scope.AllowedRooftops("lead.assign").ToList();
+        return from r in db.Set<PossibleRevocation>().AsNoTracking()
+               join m in db.Set<Message>().IgnoreQueryFilters() on r.MessageId equals m.Id
+               join c in db.Set<Conversation>().IgnoreQueryFilters() on m.ConversationId equals c.Id
+               where c.RooftopId != null && allowed.Contains(c.RooftopId.Value)
+               select new Row { Flag = r, Body = m.Body, RooftopId = c.RooftopId!.Value };
+    }
+
+    /// <summary>The view with the masked, truncated text; writes the <c>Read:RevocationText</c> audit row.</summary>
+    private static async Task<RevocationView> ViewAsync(PlatformDbContext db, Row row, CancellationToken ct)
+    {
+        var r = row.Flag;
+        await db.AuditReadAsync(nameof(PossibleRevocation), r.Id, TextField, ct);
+        return new RevocationView(r.Id, r.Channel.ToString(), r.CustomerId, r.MessageId, row.RooftopId, r.DetectedAt, r.Status.ToString(), r.Trigger.ToString(),
+            r.EscalatedAt, r.ResolvedBy, r.ResolvedAt, r.DismissReason, RevocationText.Display(row.Body), Convert.ToBase64String(r.RowVersion));
     }
 
     private static async Task<IResult> ConfirmAsync(

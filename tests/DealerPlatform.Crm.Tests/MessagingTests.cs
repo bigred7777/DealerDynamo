@@ -921,8 +921,11 @@ public sealed class MessagingTests(PlatformFixture platform) : IAsyncLifetime
             Assert.Empty(await Db.QueryAsync(Sql.AdminConnectionString,
                 "SELECT 1 FROM platform.ScheduledJob WITH (NOLOCK) WHERE TenantId = @t AND Kind = @k AND RefId = @r",
                 ("@t", s.TenantId), ("@k", CrmEvents.FirstResponseDueJob), ("@r", leadId)));
-            var conversation = db.ChangeTracker.Entries<Conversation>().Single().Entity;
-            Assert.Equal(sentAt, conversation.LastMessageAt!.Value, TimeSpan.FromMilliseconds(5));
+            // Task 12 fix round 1 (I3): written by a set-based, forward-only UPDATE in the open transaction, read back through it. This
+            // test's fixed clock is earlier than the real queue time, so LastMessageAt keeps the later (queue) instant: never moved back.
+            var conversationId = db.ChangeTracker.Entries<Conversation>().Single().Entity.Id;
+            var last = (await db.Set<Conversation>().AsNoTracking().Where(c => c.Id == conversationId).Select(c => c.LastMessageAt).SingleAsync())!.Value;
+            Assert.True(last >= sentAt.AddMilliseconds(-5), $"{last:O} < {sentAt:O}");
             var message = db.ChangeTracker.Entries<Message>().Single(m => m.Entity.Id == sms.MessageId).Entity;
             Assert.Equal((DeliveryStatus.Queued, (string?)null), (message.DeliveryStatus, message.ProviderMessageId));
             checkedAtCall = true;

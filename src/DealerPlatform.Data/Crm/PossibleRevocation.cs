@@ -22,7 +22,8 @@ public enum PossibleRevocationTrigger { Phrase, Word, WrongNumber, WhoIsThis }
 /// (<see cref="Channel"/>, <see cref="ContactPoint"/>) with <c>possible-revocation-pending</c>; staff confirm it (an OptOut) or dismiss it
 /// (with a reason), and a job auto-converts it to an OptOut two business days after detection. At most one Open record per (tenant,
 /// channel, point): filtered unique index <c>UX_PossibleRevocation_Open_Point</c>. Rooftop scope comes from the flagged message's
-/// conversation. Audited (dismissals and confirmations are in the trail). Grant ReadWrite (never deleted).
+/// conversation. Audited (dismissals and confirmations are in the trail). Grant ReadWrite (never deleted). Fix round 1 (U6): only
+/// <see cref="PossibleRevocationTrigger.Phrase"/> flags auto-convert; the others get <see cref="EscalatedAt"/> and stay Open.
 /// </summary>
 public class PossibleRevocation : TenantEntity, IAudited
 {
@@ -38,6 +39,10 @@ public class PossibleRevocation : TenantEntity, IAudited
     public Guid? ResolvedBy { get; set; }
     public DateTime? ResolvedAt { get; set; }
     public string? DismissReason { get; set; }
+    /// <summary>What raised it (fix round 1, U6). Only <see cref="PossibleRevocationTrigger.Phrase"/> auto-converts.</summary>
+    public PossibleRevocationTrigger Trigger { get; set; }
+    /// <summary>When a non-phrase flag reached its two-business-day mark and was escalated to managers (it stays Open).</summary>
+    public DateTime? EscalatedAt { get; set; }
 }
 
 public class PossibleRevocationConfiguration : IEntityTypeConfiguration<PossibleRevocation>
@@ -53,6 +58,8 @@ public class PossibleRevocationConfiguration : IEntityTypeConfiguration<Possible
         b.Property(x => x.DetectedAt).HasColumnType("datetime2(3)");
         b.Property(x => x.ResolvedAt).HasColumnType("datetime2(3)");
         b.Property(x => x.DismissReason).HasMaxLength(MaxDismissReasonLength);
+        b.Property(x => x.Trigger).AsStringEnum();
+        b.Property(x => x.EscalatedAt).HasColumnType("datetime2(3)");
         b.HasOne<Customer>().WithMany().HasForeignKey(x => x.CustomerId);
         b.HasOne<Message>().WithMany().HasForeignKey(x => x.MessageId);
         b.HasIndex(x => new { x.TenantId, x.Channel, x.ContactPoint }).IsUnique()

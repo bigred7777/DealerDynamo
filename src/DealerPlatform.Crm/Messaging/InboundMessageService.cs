@@ -53,9 +53,10 @@ public enum DeliveryUpdate { Updated, Unchanged, UnknownMessage, IgnoredStatus }
 /// The message itself is not appended to a conversation.</item>
 /// <item><b>Re-opt-in</b> (<c>start</c>, <c>unstop</c>, <c>yes</c>) when the number is opted out or has no consent: an <c>OptIn</c> with
 /// <c>ConsentBasis.InboundInitiated</c> (restores Transactional and Conversational texts only, R32) and any Open flag is Dismissed. When the
-/// number is already opted in nothing is written (a later inbound-initiated row would otherwise outrank a written opt-in and stop automated
-/// texts); <c>yes</c> is then an ordinary reply.</item>
-/// <item><b>HELP</b>: the canned reply (rooftop name and number) via <c>crm.sms.system_reply</c>.</item>
+/// number is already opted in no consent row is written (a later inbound-initiated row would otherwise outrank a written opt-in and stop
+/// automated texts), but START/UNSTOP still dismiss the Open flag (fix round 1, I1/R36); <c>yes</c> is then an ordinary reply.</item>
+/// <item><b>HELP</b>: the canned reply (rooftop name and number) via <c>crm.sms.system_reply</c>, recorded in <c>crm.SystemSmsRequest</c>
+/// (unique per inbound provider message, so a resent HELP replies once).</item>
 /// <item><b>Otherwise</b> (Tier 3 or none) the message is appended (see <see cref="AppendAsync"/>), and a Tier 3 hit also raises a
 /// possible revocation (<see cref="RevocationService.FlagAsync"/>).</item>
 /// </list>
@@ -113,7 +114,13 @@ public sealed partial class InboundMessageService(
                     return Done(await OptOutAsync(db, ContactChannel.Sms, from, detection.Tier == RevocationTier.Tier1 ? SmsKeywordSource : SmsPhraseSource,
                         evidence, rooftopId, now, token), detection.Rule);
                 case InboundIntent.Help:
-                    db.Outbox.Enqueue(CrmEvents.SystemSmsRequested, new SystemSmsRequestedEvent(Guid.NewGuid(), SystemSmsKinds.Help, from, rooftopId), rooftopId);
+                    // R36 M2: the reply's recipient lives in crm.SystemSmsRequest (one row per inbound provider message), the event
+                    // carries its id. A concurrent resend of the same HELP loses the unique index and sends nothing.
+                    var requestRowId = Guid.NewGuid();
+                    if (!await InsertSystemSmsRequestAsync(db, requestRowId, rooftopId, from, SystemSmsKinds.Help, providerId, now, token))
+                        return Done(new InboundResult(InboundOutcome.Duplicate), detection.Rule);
+                    db.Outbox.Enqueue(CrmEvents.SystemSmsRequested,
+                        new SystemSmsRequestedEvent(Guid.NewGuid(), SystemSmsKinds.Help, rooftopId, SystemSmsRequestId: requestRowId), rooftopId);
                     return Done(new InboundResult(InboundOutcome.Help), detection.Rule);
                 case InboundIntent.OptIn:
                     await RevocationService.LockPointAsync(db, ContactChannel.Sms, from, token);
@@ -127,9 +134,16 @@ public sealed partial class InboundMessageService(
                         return Done(new InboundResult(InboundOutcome.OptedIn, CustomerId: match.CustomerId), detection.Rule);
                     }
 
-                    // Already opted in: START/UNSTOP change nothing; "yes" is an ordinary reply.
+                    // Already opted in (R36): START/UNSTOP write no consent row (a newer inbound-initiated row would outrank a written
+                    // opt-in), but they are still an explicit "keep texting me", so the point's Open flag is dismissed and its job
+                    // cancelled (I1). "yes" is an ordinary reply and dismisses nothing.
                     if (OptOutDetector.Normalize(body) != "yes")
+                    {
+                        await revocations.CloseOpenAsync(db, ContactChannel.Sms, from, PossibleRevocationStatus.Dismissed, null,
+                            RevocationService.OptedInReason, now, token);
                         return Done(new InboundResult(InboundOutcome.OptedIn), detection.Rule);
+                    }
+
                     detection = Detection.None;
                     break;
             }
@@ -206,14 +220,15 @@ public sealed partial class InboundMessageService(
         await RevocationService.LockPointAsync(db, channel, point, ct);
         var wasOptedOut = await LatestAsync(db, channel, point, ct) is { Status: ConsentStatus.OptOut };
         var match = await CustomerMatcher.MatchContactPointAsync(db, channel, point, ct);
-        customers.RecordPointConsent(db, match.CustomerId, channel, point, ConsentStatus.OptOut, ConsentBasis.InboundInitiated, source, evidence);
+        var optOut = customers.RecordPointConsent(db, match.CustomerId, channel, point, ConsentStatus.OptOut, ConsentBasis.InboundInitiated, source, evidence);
         await revocations.CloseOpenAsync(db, channel, point, PossibleRevocationStatus.Confirmed, null, null, now, ct);
 
-        // U4: one confirmation, only on a transition into opt-out, and only for SMS.
+        // U4: one confirmation, only on a transition into opt-out, and only for SMS. R36 M2: the event names the OptOut row, whose
+        // ContactPoint is the recipient (no number in the payload).
         var confirm = channel == ContactChannel.Sms && !wasOptedOut;
         if (confirm)
             db.Outbox.Enqueue(CrmEvents.SystemSmsRequested,
-                new SystemSmsRequestedEvent(Guid.NewGuid(), SystemSmsKinds.OptOutConfirmation, point, rooftopId), rooftopId);
+                new SystemSmsRequestedEvent(Guid.NewGuid(), SystemSmsKinds.OptOutConfirmation, rooftopId, ConsentId: optOut.Id), rooftopId);
 
         if (match.CustomerId is { } customerId)
         {
@@ -279,7 +294,8 @@ public sealed partial class InboundMessageService(
 
         Guid? revocationId = null;
         if (detection.IsFlag)
-            revocationId = await revocations.FlagAsync(db, channel, from, customerId, message.Id, rooftopId, now, ct);
+            revocationId = await revocations.FlagAsync(db, channel, from, customerId, message.Id, rooftopId,
+                detection.Trigger ?? PossibleRevocationTrigger.Phrase, now, ct);
         return new InboundResult(outcome, message.Id, customerId, revocationId);
     }
 
@@ -316,7 +332,26 @@ public sealed partial class InboundMessageService(
     private static async Task<bool> AlreadyHandledAsync(
         PlatformDbContext db, string providerId, ContactChannel channel, string point, string evidence, CancellationToken ct) =>
         await db.Set<Message>().IgnoreQueryFilters().AnyAsync(m => m.ProviderMessageId == providerId && m.Direction == Direction.Inbound, ct)
-        || await db.Set<ContactConsent>().AnyAsync(c => c.Channel == channel && c.ContactPoint == point && c.EvidenceRef == evidence, ct);
+        || await db.Set<ContactConsent>().AnyAsync(c => c.Channel == channel && c.ContactPoint == point && c.EvidenceRef == evidence, ct)
+        || (channel == ContactChannel.Sms && await db.Set<SystemSmsRequest>().AnyAsync(r => r.ProviderMessageId == providerId, ct));
+
+    /// <summary>Inserts the system-SMS request unless one exists for the provider message (unique index; a race is absorbed): false then.</summary>
+    private static async Task<bool> InsertSystemSmsRequestAsync(
+        PlatformDbContext db, Guid id, Guid rooftopId, string to, string kind, string providerId, DateTime now, CancellationToken ct)
+    {
+        var tenantId = db.Tenant.TenantId ?? throw new InvalidOperationException("A system SMS needs a tenant context.");
+        var actor = db.Tenant.UserId;
+        var inserted = await db.Database.ExecuteSqlAsync($"""
+            BEGIN TRY
+                INSERT crm.SystemSmsRequest (Id, TenantId, RooftopId, [To], Kind, ProviderMessageId, SentAt, CreatedAt, UpdatedAt, CreatedBy, UpdatedBy)
+                VALUES ({id}, {tenantId}, {rooftopId}, {to}, {kind}, {providerId}, NULL, {now}, {now}, {actor}, {actor});
+            END TRY
+            BEGIN CATCH
+                IF ERROR_NUMBER() NOT IN (2601, 2627) OR XACT_STATE() = -1 THROW;
+            END CATCH
+            """, ct);
+        return inserted > 0;
+    }
 
     private static string? ProviderId(string? value)
     {
