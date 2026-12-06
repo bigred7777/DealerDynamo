@@ -34,6 +34,8 @@ public class AccountsDbContext(DbContextOptions<AccountsDbContext> options)
         optionsBuilder.UseSqlServer(o => o.MigrationsHistoryTable(MigrationsHistoryTable, Schema));
         // The model depends on whether personal data is protected (and on the protector instance its converters capture).
         optionsBuilder.ReplaceService<IModelCacheKeyFactory, AccountsModelCacheKeyFactory>();
+        // A unique violation quotes the duplicate user name or email: never let EF log it.
+        EfFailureLogging.SuppressFailureEvents(optionsBuilder);
     }
 
     protected override void OnModelCreating(ModelBuilder builder)

@@ -1,0 +1,3 @@
+<?xml version="1.0"?>
+<!DOCTYPE adf [<!ENTITY xxe SYSTEM "file:///etc/passwd">]>
+<adf><prospect><customer><contact><name part="full">&xxe;</name><email>x@example.test</email></contact></customer></prospect></adf>

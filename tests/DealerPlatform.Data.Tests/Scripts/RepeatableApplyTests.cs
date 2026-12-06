@@ -26,6 +26,7 @@ public class RepeatableApplyTests(SqlServerFixture sql)
         Assert.Contains("identity.usp_CreateInvite", fresh);
         Assert.Contains("dp_identity|1|G|EXECUTE|platform.usp_AcceptInviteLink", fresh);
         Assert.Contains("dp_identity|3|G|SELECT|identity", fresh);
+        Assert.Contains("dp_scheduler|1|G|EXECUTE|platform.usp_ClaimDueJobs", fresh);
 
         // Exactly what a deploy does on an existing database (MigrateAsync re-applies every repeatable), done twice.
         await DatabaseMigrator.MigrateAsync(sql.AdminConnectionString);

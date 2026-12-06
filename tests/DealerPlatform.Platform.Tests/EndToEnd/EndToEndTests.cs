@@ -4,6 +4,7 @@ using DealerPlatform.Messaging;
 using DealerPlatform.Platform.Tests.Api;
 using DealerPlatform.Platform.Tests.Realtime;
 using DealerPlatform.Testing;
+using DealerPlatform.Testing.Api;
 using DealerPlatform.Workers;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -40,8 +41,11 @@ public sealed class EndToEndTests(PlatformFixture platform) : IAsyncLifetime
     {
         var builder = WorkersHost.CreateBuilder([], new Dictionary<string, string?>
         {
+            ["Crm:Unsubscribe:SigningKey"] = ApiFactory.UnsubscribeSigningKey,
+            ["Crm:Unsubscribe:PublicBaseUrl"] = "https://api.dealer.example",
             ["ConnectionStrings:App"] = Sql.AppConnectionString,
             ["ConnectionStrings:Relay"] = Sql.RelayConnectionString,
+            ["ConnectionStrings:Scheduler"] = Sql.SchedulerConnectionString,
             ["RabbitMq:Uri"] = platform.Rabbit.AmqpUri,
             ["RabbitMq:ClientName"] = "e2e-workers",
             ["Redis:ConnectionString"] = platform.Redis.ConnectionString,
@@ -116,15 +120,15 @@ public sealed class EndToEndTests(PlatformFixture platform) : IAsyncLifetime
 
         var leadId = Guid.NewGuid();
         var clock = Stopwatch.StartNew();
-        await EnqueueAsync(a.TenantId, "crm.lead.received",
+        await EnqueueAsync(a.TenantId, "crm.lead.assigned",
             new { leadId, assignedUserId = a.UserId, firstName = "Pat", email = "pat@example.test", rooftopId = Guid.NewGuid() });
         var received = await clientA.WaitForAsync(Lead(leadId), Window);
         Assert.True(clock.Elapsed < Window, $"took {clock.Elapsed}");
         // The assignee's personal copy arrives as assigned(type, payload), not as a second notify.
         var personal = await clientA.WaitForAssignedAsync(Lead(leadId), Window);
-        Assert.Equal("crm.lead.received", personal.Type);
+        Assert.Equal("crm.lead.assigned", personal.Type);
         Assert.False(personal.Payload.TryGetProperty("email", out _));
-        Assert.Equal("crm.lead.received", received.Type);
+        Assert.Equal("crm.lead.assigned", received.Type);
         // Identifiers only: no personal data travels to every browser of the tenant.
         Assert.False(received.Payload.TryGetProperty("email", out _));
         Assert.False(received.Payload.TryGetProperty("firstName", out _));
@@ -134,7 +138,7 @@ public sealed class EndToEndTests(PlatformFixture platform) : IAsyncLifetime
         var crossId = Guid.NewGuid();
         await EnqueueAsync(a.TenantId, "crm.lead.assigned", new { leadId = crossId, assignedUserId = b.UserId });
         var markerId = Guid.NewGuid();
-        await EnqueueAsync(b.TenantId, "crm.lead.received", new { leadId = markerId });
+        await EnqueueAsync(b.TenantId, "crm.lead.created", new { leadId = markerId });
         await clientB.WaitForAsync(Lead(markerId), Window);
         await clientA.WaitForAsync(Lead(crossId), Window);
         await Task.Delay(Grace);
@@ -159,9 +163,9 @@ public sealed class EndToEndTests(PlatformFixture platform) : IAsyncLifetime
         using var workers = await StartWorkersAsync();
 
         var rolledBack = Guid.NewGuid();
-        await EnqueueAsync(a.TenantId, "crm.lead.received", new { leadId = rolledBack }, commit: false);
+        await EnqueueAsync(a.TenantId, "crm.lead.created", new { leadId = rolledBack }, commit: false);
         var marker = Guid.NewGuid();
-        await EnqueueAsync(a.TenantId, "crm.lead.received", new { leadId = marker });
+        await EnqueueAsync(a.TenantId, "crm.lead.created", new { leadId = marker });
         await client.WaitForAsync(Lead(marker), Window);
         await Task.Delay(Grace);
 
@@ -181,7 +185,7 @@ public sealed class EndToEndTests(PlatformFixture platform) : IAsyncLifetime
 
         // The relay runs: a committed event is dispatched.
         var leadId = Guid.NewGuid();
-        await EnqueueAsync(t, "crm.lead.received", new { leadId });
+        await EnqueueAsync(t, "crm.lead.created", new { leadId });
         await using (var admin = await Db.OpenAsync(Sql.AdminConnectionString, t))
         {
             var deadline = DateTime.UtcNow + Window;

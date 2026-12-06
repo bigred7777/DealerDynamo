@@ -21,7 +21,7 @@ public class RoutingClaimTests(SqlServerFixture sql)
     [
         "EXEC web.usp_VerifySiteDomain @SiteDomainId = @id",
         "EXEC platform.usp_LinkIdentity @UserId = @id, @Subject = N'x'",
-        "EXEC integration.usp_AssignInboundAddress @RooftopId = @id, @Kind = N'Email', @Address = N'x@y.test', @Purpose = N'SalesLeads'",
+        "EXEC integration.usp_AssignInboundAddress @RooftopId = @id, @Kind = N'Email', @Address = N'x@y.test', @Purpose = N'leads'",
         "EXEC integration.usp_RetireInboundAddress @InboundAddressId = @id",
     ];
 
@@ -321,7 +321,7 @@ public class RoutingClaimTests(SqlServerFixture sql)
         await using var conn = await Db.OpenAsync(sql.AppConnectionString, attacker);
         AssertDenied(await Assert.ThrowsAsync<SqlException>(() => Db.ExecAsync(conn, """
             INSERT integration.InboundAddress (Id, TenantId, RooftopId, Kind, Address, Purpose, CreatedAt, UpdatedAt)
-            VALUES (NEWID(), @t, @r, N'Email', @a, N'SalesLeads', SYSUTCDATETIME(), SYSUTCDATETIME());
+            VALUES (NEWID(), @t, @r, N'Email', @a, N'leads', SYSUTCDATETIME(), SYSUTCDATETIME());
             """, ("@t", attacker), ("@r", ar), ("@a", "other-" + address))));
         Assert.Equal(victim, await InboundRouteTenantAsync("Email", address));
 

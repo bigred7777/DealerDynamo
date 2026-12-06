@@ -1,22 +1,31 @@
 using DealerPlatform.Api.Realtime;
 using DealerPlatform.Caching;
+using DealerPlatform.Crm;
+using DealerPlatform.Data;
+using DealerPlatform.Data.Tenancy;
 using DealerPlatform.Messaging;
 using DealerPlatform.Messaging.Consumers;
 using DealerPlatform.Messaging.Outbox;
+using DealerPlatform.Messaging.Scheduling;
 using DealerPlatform.Workers.Handlers;
+using DealerPlatform.Workers.Scheduling;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using StackExchange.Redis;
 
 namespace DealerPlatform.Workers;
 
 /// <summary>
-/// The Workers generic host: <see cref="OutboxRelay"/> (dp_relay) and <see cref="ConsumerHost"/> with every registered
-/// <see cref="IIntegrationEventHandler"/> (dp_app, one scope and tenant per message), plus SignalR in send-only mode over the Redis
+/// The Workers generic host: <see cref="OutboxRelay"/> (dp_relay), <see cref="ConsumerHost"/> with every registered
+/// <see cref="IIntegrationEventHandler"/> (dp_app, one scope and tenant per message) and <see cref="SchedulerHost"/> with every registered
+/// <see cref="IScheduledJobHandler"/> (claims as dp_scheduler; handlers run on dp_app, one scope and tenant per job), plus SignalR in send-only mode over the Redis
 /// backplane (<see cref="RealtimeSetup.AddPlatformSignalR"/>), and the broker health check (<see cref="BrokerHealth"/>). Configuration keys are the API's: <c>ConnectionStrings:App</c>,
-/// <c>ConnectionStrings:Relay</c>, <c>RabbitMq</c>, <c>Redis</c>, plus <c>OutboxRelay</c> and <c>Consumers</c>.
+/// <c>ConnectionStrings:Relay</c>, <c>ConnectionStrings:Scheduler</c>, <c>RabbitMq</c>, <c>Redis</c>, plus <c>OutboxRelay</c>, <c>Consumers</c>
+/// and <c>Scheduler</c>.
 /// </summary>
 public static class WorkersHost
 {
@@ -50,7 +59,7 @@ public static class WorkersHost
         return builder;
     }
 
-    /// <summary>Registers the relay, the consumers and their handlers, and the send-only SignalR backplane.</summary>
+    /// <summary>Registers the relay, the consumers, the job scheduler and their handlers, and the send-only SignalR backplane.</summary>
     public static IServiceCollection AddWorkerServices(this IServiceCollection services, IConfiguration configuration)
     {
         var connections = WorkersConnectionStrings.From(configuration);
@@ -69,8 +78,21 @@ public static class WorkersHost
         services.AddHostedService(sp => new OutboxRelay(
             sp.GetRequiredKeyedService<EventPublisher>(RelayKey), connections.Relay, relayOptions, sp.GetRequiredService<ILogger<OutboxRelay>>()));
 
-        services.AddConsumerHost(connections.App, o => configuration.GetSection(ConsumerOptions.SectionName).Bind(o));
+        services.AddConsumerHost(connections.App, o => ConsumerOptionsConfiguration.Bind(configuration, o));
         services.AddIntegrationEventHandler<RealtimeNotificationHandler>();
+
+        // Consumers and job handlers can schedule follow-up jobs in their own transaction.
+        services.AddJobScheduler();
+        // Job scopes reuse the consumers' per-scope MessageTenantContext and dp_app PlatformDbContext (AddConsumerHost above).
+        // Without the dp_scheduler login (Development/Test only; WorkersStartupValidation) no job runs.
+        if (connections.Scheduler is { } scheduler)
+            services.AddSchedulerHost(scheduler, o => configuration.GetSection(SchedulerOptions.SectionName).Bind(o));
+
+        // Tenant settings (lead SLA minutes, later time zones) read as in the API: local copy -> Redis -> SQL as the tenant (dp_app).
+        services.AddWorkerTenantSettings(connections.App);
+
+        // The CRM module's handlers and services (ruling R7: each Plan 3 task extends AddCrmWorkers).
+        services.AddCrmWorkers(configuration);
 
         services.AddPlatformSignalR();
         services.AddBrokerHealthCheck();
@@ -78,4 +100,28 @@ public static class WorkersHost
     }
 
     private const string RelayKey = "relay";
+
+    /// <summary>
+    /// <see cref="ITenantSettingsCache"/> for handlers (Plan 3 Task 7), wired as the API wires it: a platform Redis connection (fails
+    /// fast while Redis is down; the cache then reads SQL), the invalidation subscriber, and a factory of NEW, never pooled dp_app contexts
+    /// bound to the tenant asked for. Separate from SignalR's backplane connection.
+    /// </summary>
+    internal static IServiceCollection AddWorkerTenantSettings(this IServiceCollection services, string appConnectionString)
+    {
+        services.TryAddSingleton<IConnectionMultiplexer>(sp => ConnectionMultiplexer.Connect(sp.GetRequiredService<RedisOptions>().ToConfiguration()));
+        services.TryAddSingleton(sp => new RedisKeys(sp.GetRequiredService<RedisOptions>()));
+        services.TryAddSingleton<CacheInvalidation>();
+        services.TryAddSingleton<Func<Guid, PlatformDbContext>>(_ =>
+        {
+            var options = new DbContextOptionsBuilder<PlatformDbContext>().UseSqlServer(appConnectionString).Options;
+            return tenantId => new PlatformDbContext(options, new FixedTenantContext(tenantId));
+        });
+        services.TryAddSingleton<ITenantSettingsCache, TenantSettingsCache>();
+        return services;
+    }
+
+    private sealed record FixedTenantContext(Guid? TenantId) : ITenantContext
+    {
+        public Guid? UserId => null;
+    }
 }

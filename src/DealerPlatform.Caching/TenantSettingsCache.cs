@@ -8,10 +8,24 @@ using StackExchange.Redis;
 
 namespace DealerPlatform.Caching;
 
+/// <summary>
+/// A tenant's status, enabled modules and settings. <see cref="Settings"/> holds the tenant-wide rows (RooftopId NULL);
+/// <see cref="RooftopSettings"/> the rooftop overrides by rooftop (ruling R13), null or missing when there are none (and in entries
+/// cached before overrides existed). Read a value with <see cref="Setting"/>: the rooftop row first, then the tenant row. The whole
+/// snapshot is cached per tenant, so <see cref="ITenantSettingsCache.InvalidateAsync"/> drops the overrides with it.
+/// </summary>
 public sealed record TenantSettingsSnapshot(
     TenantStatus Status,
     IReadOnlyDictionary<string, string> Settings,
-    IReadOnlyList<ModuleKey> Modules);
+    IReadOnlyList<ModuleKey> Modules,
+    IReadOnlyDictionary<Guid, IReadOnlyDictionary<string, string>>? RooftopSettings = null)
+{
+    /// <summary>The rooftop's value for <paramref name="key"/> if it overrides it, else the tenant's, else null.</summary>
+    public string? Setting(string key, Guid? rooftopId = null) =>
+        rooftopId is { } rooftop && RooftopSettings is { } overrides && overrides.TryGetValue(rooftop, out var own) && own.TryGetValue(key, out var value)
+            ? value
+            : Settings.TryGetValue(key, out var tenantValue) ? tenantValue : null;
+}
 
 public interface ITenantSettingsCache
 {
@@ -166,11 +180,15 @@ public sealed class TenantSettingsCache : ITenantSettingsCache
         await using var db = _dbFactory(tenantId);
         var status = await db.Set<Tenant>().Where(t => t.Id == tenantId).Select(t => (TenantStatus?)t.Status).SingleOrDefaultAsync(ct)
             ?? throw new KeyNotFoundException($"Tenant {tenantId} not found.");
-        var settings = await db.Set<TenantSetting>().Where(s => s.TenantId == tenantId).OrderBy(s => s.Key)
-            .ToDictionaryAsync(s => s.Key, s => s.Value, ct);
+        var rows = await db.Set<TenantSetting>().Where(s => s.TenantId == tenantId).OrderBy(s => s.Key)
+            .Select(s => new { s.RooftopId, s.Key, s.Value }).ToListAsync(ct);
+        var settings = rows.Where(r => r.RooftopId is null).ToDictionary(r => r.Key, r => r.Value);
+        var rooftopSettings = rows.Where(r => r.RooftopId is not null)
+            .GroupBy(r => r.RooftopId!.Value)
+            .ToDictionary(g => g.Key, g => (IReadOnlyDictionary<string, string>)g.ToDictionary(r => r.Key, r => r.Value));
         var modules = await db.Set<FeatureFlag>().Where(f => f.TenantId == tenantId && f.IsEnabled)
             .Select(f => f.Module).ToListAsync(ct);
         modules.Sort();
-        return new TenantSettingsSnapshot(status, settings, modules);
+        return new TenantSettingsSnapshot(status, settings, modules, rooftopSettings);
     }
 }

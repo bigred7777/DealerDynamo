@@ -28,7 +28,18 @@ public sealed partial class RealtimeNotificationHandler(IHubContext<Notification
 {
     public string Name => "realtime";
 
-    public IReadOnlyList<string> Bindings { get; } = ["crm:crm.lead.*", "crm:crm.opportunity.*", "sales:sales.deal.*"];
+    // Lead events by name, never crm.lead.*: crm.lead.received carries the whole lead (personal data) and is not a UI event (R25).
+    // Task 12: message and revocation events by name too, never crm.message.* or crm.sms.* (crm.sms.system_reply carries a number).
+    public IReadOnlyList<string> Bindings { get; } =
+    [
+        "crm:crm.lead.created", "crm:crm.lead.assigned", "crm:crm.lead.unassigned", "crm:crm.lead.sla_breached",
+        "crm:crm.opportunity.*", "sales:sales.deal.*",
+        "crm:crm.message.received", "crm:crm.revocation.flagged", "crm:crm.revocation.escalated",
+        // Task 14: showroom and up-queue events carry ids only (visit, rooftop, salesperson), so the wildcards are safe.
+        "crm:crm.showroom.*", "crm:crm.upqueue.*",
+        // Task 15: appointment events carry ids only (appointment, rooftop, user).
+        "crm:crm.appointment.*",
+    ];
 
     public async Task HandleAsync(IntegrationEvent e, PlatformDbContext db, CancellationToken ct)
     {

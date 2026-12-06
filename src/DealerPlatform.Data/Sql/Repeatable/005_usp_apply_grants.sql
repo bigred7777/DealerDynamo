@@ -1,6 +1,7 @@
 -- Makes dp_app's permissions match the manifests exactly: revoke everything dp_app holds, then grant what
 -- security.TableAccess and security.ProcAccess say, then apply security.ColumnDeny. One transaction, so no
 -- session ever observes the gap between revoke and grant, and a failure leaves the previous grants in place.
+-- Errors: 50020-50029 (manifest and role hygiene checks below), 50073 (dp_scheduler holds more than its procedures; Plan 3 Task 2).
 CREATE OR ALTER PROCEDURE security.usp_ApplyGrants
 AS
 BEGIN
@@ -68,12 +69,12 @@ BEGIN
     -- Role hygiene: the runtime roles hold exactly what the manifests give them. A role they were added to
     -- (db_datareader, db_owner, ...) or a schema they own would carry permissions this procedure never revokes.
     -- The intended topology: dp_platform is a member of dp_app, and nothing else is a member of any role. dp_identity
-    -- (the account store, schema identity only) is held to the same rule.
+    -- (the account store, schema identity only) and dp_scheduler (the job claimer) are held to the same rule.
     SET @msg = (SELECT STRING_AGG(CAST(m.name COLLATE DATABASE_DEFAULT + N' in ' + r.name COLLATE DATABASE_DEFAULT AS nvarchar(max)), N', ')
                 FROM sys.database_role_members rm
                 JOIN sys.database_principals m ON m.principal_id = rm.member_principal_id
                 JOIN sys.database_principals r ON r.principal_id = rm.role_principal_id
-                WHERE m.name IN (N'dp_app', N'dp_relay', N'dp_platform', N'dp_identity')
+                WHERE m.name IN (N'dp_app', N'dp_relay', N'dp_platform', N'dp_identity', N'dp_scheduler')
                   AND NOT (m.name = N'dp_platform' AND r.name = N'dp_app'));
     IF @msg IS NOT NULL
     BEGIN
@@ -84,11 +85,28 @@ BEGIN
     SET @msg = (SELECT STRING_AGG(CAST(QUOTENAME(s.name) + N' (owner ' + o.name COLLATE DATABASE_DEFAULT + N')' AS nvarchar(max)), N', ')
                 FROM sys.schemas s
                 JOIN sys.database_principals o ON o.principal_id = s.principal_id
-                WHERE o.name IN (N'dp_app', N'dp_relay', N'dp_platform', N'dp_identity'));
+                WHERE o.name IN (N'dp_app', N'dp_relay', N'dp_platform', N'dp_identity', N'dp_scheduler'));
     IF @msg IS NOT NULL
     BEGIN
         SET @msg = LEFT(N'usp_ApplyGrants: runtime roles own schemas: ' + @msg, 2048);
         THROW 50028, @msg, 1;
+    END;
+
+    -- dp_scheduler (frozen 007, Repeatable/121) holds EXECUTE on the four job-claim procedures (claim, complete, fail, release) and
+    -- nothing else: it claims every
+    -- tenant's jobs, so any further permission (a table, a schema, a DENY that masks a grant elsewhere) is refused.
+    SET @msg = (SELECT STRING_AGG(CAST(p.state_desc COLLATE DATABASE_DEFAULT + N' ' + p.permission_name COLLATE DATABASE_DEFAULT + N' '
+                                       + CASE p.class WHEN 1 THEN QUOTENAME(OBJECT_SCHEMA_NAME(p.major_id)) + N'.' + QUOTENAME(OBJECT_NAME(p.major_id))
+                                                      ELSE p.class_desc COLLATE DATABASE_DEFAULT END AS nvarchar(max)), N', ')
+                FROM sys.database_permissions p
+                WHERE p.grantee_principal_id = DATABASE_PRINCIPAL_ID(N'dp_scheduler')
+                  AND NOT (p.class = 1 AND p.minor_id = 0 AND p.state = N'G' AND p.permission_name = N'EXECUTE'
+                           AND p.major_id IN (OBJECT_ID(N'platform.usp_ClaimDueJobs', N'P'), OBJECT_ID(N'platform.usp_CompleteJob', N'P'),
+                                              OBJECT_ID(N'platform.usp_FailJob', N'P'), OBJECT_ID(N'platform.usp_ReleaseJob', N'P'))));
+    IF @msg IS NOT NULL
+    BEGIN
+        SET @msg = LEFT(N'usp_ApplyGrants: dp_scheduler holds permissions beyond the job-claim procedures: ' + @msg, 2048);
+        THROW 50073, @msg, 1;
     END;
 
     -- public reaches every user, so it may hold nothing on user objects, schemas or types. What SQL Server itself

@@ -34,7 +34,7 @@ public sealed class ContainerResourcesTests(PlatformFixture platform)
         Assert.Equal(TimeSpan.FromSeconds(5), RedisFixture.CommandTimeout);
         Assert.Equal(TimeSpan.FromMilliseconds(500), new DealerPlatform.Caching.RedisOptions().SyncTimeout);
         Assert.Equal(TimeSpan.FromMilliseconds(500), new DealerPlatform.Caching.RedisOptions().AsyncTimeout);
-        using var api = new Api.ApiFactory(platform);
+        using var api = new ApiFactory(platform);
         var options = Microsoft.Extensions.DependencyInjection.ServiceProviderServiceExtensions
             .GetRequiredService<DealerPlatform.Caching.RedisOptions>(api.Services);
         Assert.Equal(RedisFixture.CommandTimeout, options.SyncTimeout);

@@ -1,0 +1,5 @@
+<?xml version="1.0"?>
+<adf>
+  <prospect><customer><contact><name part="full">First Person</name><email>first@example.test</email></contact></customer></prospect>
+  <prospect><customer><contact><name part="full">Second Person</name><email>second@example.test</email></contact></customer></prospect>
+</adf>

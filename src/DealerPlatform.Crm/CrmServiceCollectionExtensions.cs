@@ -1,0 +1,132 @@
+using DealerPlatform.Crm.Campaigns;
+using DealerPlatform.Crm.Contacts;
+using DealerPlatform.Crm.Handlers;
+using DealerPlatform.Crm.Intake;
+using DealerPlatform.Crm.Messaging;
+using DealerPlatform.Crm.Pipeline;
+using DealerPlatform.Crm.Processes;
+using DealerPlatform.Crm.Reporting;
+using DealerPlatform.Crm.Scheduling;
+using DealerPlatform.Crm.Showroom;
+using DealerPlatform.Crm.Time;
+using DealerPlatform.Messaging.Consumers;
+using DealerPlatform.Messaging.Scheduling;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+
+namespace DealerPlatform.Crm;
+
+/// <summary>
+/// The CRM module's registrations (ruling R7): created in Plan 3 Task 3 and extended by each later task as it builds services,
+/// providers and handlers. The API host calls <see cref="AddCrm"/>, the Workers host <see cref="AddCrmWorkers"/>; the API maps the
+/// endpoints with <c>MapCrmEndpoints()</c> (DealerPlatform.Api, Endpoints/Crm).
+/// </summary>
+public static class CrmServiceCollectionExtensions
+{
+    /// <summary>
+    /// API side. Needs what the API host already registers: the scoped <c>PlatformDbContext</c> and <c>ITenantContext</c>,
+    /// <c>ITenantSettingsCache</c> (for <see cref="RooftopClock"/> and <see cref="LeadProcessor"/>), <see cref="TimeProvider"/>, logging,
+    /// and <c>IFieldEncryptor</c> with <c>SensitiveFieldReader</c> (for <see cref="SensitiveDataService"/>). Also registers the scoped
+    /// <see cref="IJobScheduler"/> (manual leads schedule their SLA job from the API, Task 9).
+    /// </summary>
+    public static IServiceCollection AddCrm(this IServiceCollection services, IConfiguration configuration)
+    {
+        ArgumentNullException.ThrowIfNull(configuration);
+        services.AddCrmCore();
+        services.TryAddScoped<RooftopClock>();
+        // Needs IFieldEncryptor and SensitiveFieldReader (the API host's PlatformServices registers both).
+        services.TryAddScoped<SensitiveDataService>();
+        services.AddJobScheduler();
+        // Inbound SMS and crm email replies (Task 12). The IInboundEmailHandler that uses it is registered by the API host
+        // (AddPublicIntake), because it needs the API's pre-tenant routing to open the routed tenant's context.
+        services.TryAddSingleton<InboundMessageService>();
+        // Parsing seams for public intake (Task 8): any exception they throw is stored as a parse-error rejection.
+        services.TryAddSingleton<IAdfLeadParser, AdfLeadParser>();
+        services.TryAddSingleton<IMimeLeadExtractor, DefaultMimeLeadExtractor>();
+        // Staff API services (Task 9); each works on the request's PlatformDbContext.
+        services.TryAddScoped<LeadService>();
+        services.TryAddScoped<OpportunityService>();
+        services.TryAddScoped<RawLeadReprocessor>();
+        // Activities, timeline and tasks (Task 10).
+        services.TryAddScoped<ActivityService>();
+        services.TryAddScoped<TaskService>();
+        // Sales processes (Task 13): configuration on the request's context.
+        services.TryAddScoped<SalesProcessService>();
+        // Showroom log and up queue (Task 14): on the request's context; the board reads rooftop-local days through RooftopClock.
+        services.TryAddScoped<UpQueueService>();
+        services.TryAddScoped<ShowroomService>();
+        // Appointments (Task 15): on the request's context; schedules the reminder job through the scoped IJobScheduler.
+        services.TryAddScoped<AppointmentService>();
+        // Campaigns (Task 16): on the request's context; schedules the send job through the scoped IJobScheduler. The public
+        // unsubscribe link (/u/{token}) opts out through the stateless UnsubscribeService on a context opened as the token's tenant.
+        services.TryAddScoped<CampaignService>();
+        services.TryAddSingleton<UnsubscribeService>();
+        // Manager dashboard (Task 17): reads through the read-only ReportingDbContext, which the API host's PlatformServices registers.
+        services.TryAddScoped<CrmDashboardQueries>();
+        // Templates and outbound messages (Task 11): queueing runs on the request's context; providers are validated at startup.
+        services.AddCrmMessaging(configuration);
+        return services;
+    }
+
+    /// <summary>
+    /// Workers side. Needs the per-message scoped <c>PlatformDbContext</c> (AddConsumerHost), <see cref="TimeProvider"/>, logging and
+    /// a singleton <c>ITenantSettingsCache</c> (the Workers host registers it since Task 7, for <see cref="LeadProcessor"/>'s SLA
+    /// setting). Handlers: consumer <see cref="LeadReceivedHandler"/> (<c>crm-leads</c>) and jobs <see cref="LeadSlaJobHandler"/> and
+    /// <see cref="LeadReconcileJobHandler"/>; outbound messages (Task 11): consumer <see cref="MessageQueuedHandler"/> (<c>crm-messages</c>)
+    /// and job <see cref="MessageSendJobHandler"/>, with the providers <paramref name="configuration"/> selects (refused at startup unless
+    /// <c>Logging</c>); Task 12: consumer <see cref="SystemSmsHandler"/> (<c>crm-system-sms</c>: opt-out confirmations and HELP replies) and
+    /// job <see cref="RevocationAutoConvertJobHandler"/>; Task 13: job <see cref="ProcessStepJobHandler"/> (<c>crm.process.step</c>); Task 15: job <see cref="AppointmentReminderJobHandler"/> (<c>crm.appointment.reminder</c>); Task 16: job <see cref="CampaignSendJobHandler"/> (<c>crm.campaign.send</c>). <see cref="RooftopClock"/> is not registered here: message sending is stateless and resolves zones from the
+    /// settings snapshot (<see cref="RooftopClock.Zone"/>).
+    /// </summary>
+    public static IServiceCollection AddCrmWorkers(this IServiceCollection services, IConfiguration configuration)
+    {
+        ArgumentNullException.ThrowIfNull(configuration);
+        services.AddCrmCore();
+        services.AddCrmMessaging(configuration);
+        services.AddIntegrationEventHandler<LeadReceivedHandler>();
+        services.AddIntegrationEventHandler<MessageQueuedHandler>();
+        services.AddScheduledJobHandler<LeadSlaJobHandler>();
+        services.AddScheduledJobHandler<LeadReconcileJobHandler>();
+        services.AddScheduledJobHandler<MessageSendJobHandler>();
+        // Task 12: opt-out confirmations and HELP replies; possible-revocation auto-convert.
+        services.AddIntegrationEventHandler<SystemSmsHandler>();
+        services.AddScheduledJobHandler<RevocationAutoConvertJobHandler>();
+        // Task 13: automated sales-process steps.
+        services.AddScheduledJobHandler<ProcessStepJobHandler>();
+        // Task 15: appointment reminders.
+        services.AddScheduledJobHandler<AppointmentReminderJobHandler>();
+        // Task 16: campaign batches (issues unsubscribe tokens: Crm:Unsubscribe is validated at the Workers' startup).
+        services.TryAddSingleton(sp => CampaignSendOptions.From(sp.GetRequiredService<IConfiguration>()));
+        services.AddScheduledJobHandler<CampaignSendJobHandler>();
+        return services;
+    }
+
+    /// <summary>Providers (validated: only <c>Logging</c>) and the stateless <see cref="MessageService"/> (needs <c>ITenantSettingsCache</c> and logging from the host).</summary>
+    private static void AddCrmMessaging(this IServiceCollection services, IConfiguration configuration)
+    {
+        services.AddMessagingProviders(configuration);
+        services.TryAddSingleton<MessageService>();
+    }
+
+    private static void AddCrmCore(this IServiceCollection services)
+    {
+        services.TryAddSingleton(TimeProvider.System);
+        services.TryAddSingleton<CustomerService>();
+        services.TryAddScoped<CrmReadQueries>();
+        // Stateless: works on the caller's PlatformDbContext inside the caller's transaction (lead processing, Task 7).
+        services.TryAddSingleton<LeadRouter>();
+        // Stateless; each runs on the caller's context (Task 7). LeadProcessor needs ITenantSettingsCache and logging from the host.
+        services.TryAddSingleton<LeadIntake>();
+        services.TryAddSingleton<LeadProcessor>();
+        // Task 13: enrollments (stateless; lead processing enrolls new leads, staff and terminal states stop them). The Task 12 stop hook
+        // (customer reply, opt-out) stops automated steps through it.
+        services.TryAddSingleton<EnrollmentService>();
+        services.TryAddSingleton<IEnrollmentStopper, ProcessEnrollmentStopper>();
+        // Task 12: possible revocations (API, inbound webhooks and the auto-convert job).
+        services.TryAddSingleton<RevocationService>();
+        // Task 16 (ruling R6): unsubscribe tokens, HMAC keyed by Crm:Unsubscribe:SigningKey (env or user secrets; checked at startup by
+        // UnsubscribeOptions.Validate in the Api and Workers hosts). Read from the host's configuration when first resolved.
+        services.TryAddSingleton(sp => new UnsubscribeTokens(UnsubscribeOptions.From(sp.GetRequiredService<IConfiguration>())));
+    }
+}

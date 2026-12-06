@@ -11,6 +11,7 @@
     <ProjectReference Include="../DealerPlatform.Api/DealerPlatform.Api.csproj" />
     <ProjectReference Include="../DealerPlatform.Messaging/DealerPlatform.Messaging.csproj" />
     <ProjectReference Include="../DealerPlatform.Caching/DealerPlatform.Caching.csproj" />
+    <ProjectReference Include="../DealerPlatform.Crm/DealerPlatform.Crm.csproj" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="DealerPlatform.Platform.Tests" />

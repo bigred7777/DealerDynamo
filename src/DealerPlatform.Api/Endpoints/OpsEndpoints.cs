@@ -44,7 +44,8 @@ public static partial class OpsEndpoints
 
     public sealed record InboundAddressRequest(Guid? RooftopId, string? Kind, string? Address, string? Purpose);
 
-    public sealed record InboundAddressResponse(Guid Id);
+    /// <summary><see cref="Token"/>: only for a Webhook address, the generated ADF token, returned this once (a bearer secret).</summary>
+    public sealed record InboundAddressResponse(Guid Id, string? Token = null);
 
     public static IEndpointRouteBuilder MapOpsEndpoints(this IEndpointRouteBuilder app)
     {
@@ -214,10 +215,17 @@ public static partial class OpsEndpoints
         Guid tenantId, InboundAddressRequest body, HttpContext context, ApiConnectionStrings connections, RequestTenantContext request,
         ILoggerFactory loggers, CancellationToken ct)
     {
-        if (body.RooftopId is not { } rooftopId || Invalid(body.Kind, 32) || Invalid(body.Address, 320) || Invalid(body.Purpose, 40))
-            return Problems.Validation("rooftopId, kind, address and purpose are required.");
+        if (body.RooftopId is not { } rooftopId || Invalid(body.Kind, 32) || Invalid(body.Purpose, 40))
+            return Problems.Validation("rooftopId, kind and purpose are required.");
         if (!Enum.TryParse<DealerPlatform.Data.Integration.InboundAddressKind>(body.Kind, ignoreCase: false, out var kind) || !Enum.IsDefined(kind))
             return Problems.Validation("kind must be Email, Sms or Webhook.");
+        // Final review M4: a Webhook address is the ADF bearer token; the server generates it (32 random bytes) and returns it once.
+        var webhook = kind == DealerPlatform.Data.Integration.InboundAddressKind.Webhook;
+        if (webhook && body.Address is not null)
+            return Problems.Validation("address must be omitted for a Webhook address: the server generates the token.");
+        if (!webhook && Invalid(body.Address, 320))
+            return Problems.Validation("address is required for an Email or Sms address.");
+        var address = webhook ? NewAdfToken() : body.Address!.Trim();
 
         var subject = Subject(context);
         Guid addressId;
@@ -229,14 +237,14 @@ public static partial class OpsEndpoints
             {
                 command.Parameters.Add(new SqlParameter("@RooftopId", SqlDbType.UniqueIdentifier) { Value = rooftopId });
                 command.Parameters.Add(new SqlParameter("@Kind", SqlDbType.NVarChar, 32) { Value = kind.ToString() });
-                command.Parameters.Add(new SqlParameter("@Address", SqlDbType.NVarChar, 320) { Value = body.Address!.Trim() });
+                command.Parameters.Add(new SqlParameter("@Address", SqlDbType.NVarChar, 320) { Value = address });
                 command.Parameters.Add(new SqlParameter("@Purpose", SqlDbType.NVarChar, 40) { Value = body.Purpose!.Trim() });
                 var id = command.Parameters.Add(new SqlParameter("@InboundAddressId", SqlDbType.UniqueIdentifier) { Direction = ParameterDirection.Output });
                 await command.ExecuteNonQueryAsync(ct);
                 addressId = (Guid)id.Value;
             }
             await AuditAsync(connection, tx, tenantId, request, "InboundAddress", addressId, "AssignInboundAddress",
-                new { RooftopId = rooftopId, Kind = kind.ToString(), Address = body.Address.Trim().ToLowerInvariant(), Purpose = body.Purpose.Trim(), Operator = subject }, ct);
+                new { RooftopId = rooftopId, Kind = kind.ToString(), Address = webhook ? RedactToken(address) : address.ToLowerInvariant(), Purpose = body.Purpose!.Trim(), Operator = subject }, ct);
             await tx.CommitAsync(ct);
         }
         catch (SqlException e) when (Map(e) is { } problem)
@@ -244,8 +252,15 @@ public static partial class OpsEndpoints
             return problem;
         }
         LogChanged(Logger(loggers), subject, "AssignInboundAddress", tenantId);
-        return TypedResults.Created($"/ops/tenants/{tenantId:D}/inbound-addresses/{addressId:D}", new InboundAddressResponse(addressId));
+        return TypedResults.Created($"/ops/tenants/{tenantId:D}/inbound-addresses/{addressId:D}", new InboundAddressResponse(addressId, webhook ? address : null));
     }
+
+    /// <summary>A new ADF token: 32 random bytes as 64 lower-case hex characters (inbound addresses are stored lower-case).</summary>
+    internal static string NewAdfToken() => Convert.ToHexStringLower(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
+
+    /// <summary>What the audit row keeps of a Webhook token (final review M9): a SHA-256 prefix, enough to tell tokens apart, never the token.</summary>
+    internal static string RedactToken(string token) =>
+        "sha256:" + Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(token)))[..12];
 
     private static async Task<IResult> ResendInviteAsync(
         Guid tenantId, Guid userId, HttpContext context, ApiConnectionStrings connections, RequestTenantContext request, IAccountEmailSender emails,

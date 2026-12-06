@@ -1,3 +1,4 @@
+using DealerPlatform.Data.Auditing;
 using DealerPlatform.Data.Common;
 using DealerPlatform.Data.Platform;
 using DealerPlatform.Data.Sales;
@@ -6,7 +7,8 @@ using Microsoft.EntityFrameworkCore.Metadata.Builders;
 
 namespace DealerPlatform.Data.Crm;
 
-public class Opportunity : RooftopEntity, ISoftDeletable
+/// <summary>Audited (final review): salesperson and stage changes decide commission. No property needs redacting.</summary>
+public class Opportunity : RooftopEntity, ISoftDeletable, IAudited
 {
     public Guid CustomerId { get; set; }
     public Guid? LeadId { get; set; }
@@ -17,6 +19,8 @@ public class Opportunity : RooftopEntity, ISoftDeletable
     public string? LostReason { get; set; }
     /// <summary>Set once desked. FK (TenantId, RooftopId, DealId) → sales.Deal, so it can't point at another rooftop's deal.</summary>
     public Guid? DealId { get; set; }
+    /// <summary>When the opportunity reached Sold or Lost (UTC).</summary>
+    public DateTime? ClosedAt { get; set; }
     public bool IsDeleted { get; set; }
 }
 
@@ -27,6 +31,7 @@ public class OpportunityConfiguration : IEntityTypeConfiguration<Opportunity>
         b.ToTable("Opportunity", "crm");
         b.Property(x => x.Stage).AsStringEnum();
         b.Property(x => x.LostReason).HasMaxLength(200);
+        b.Property(x => x.ClosedAt).HasColumnType("datetime2(3)");
         b.HasOne<Rooftop>().WithMany().HasForeignKey(x => x.RooftopId);
         b.HasOne<Customer>().WithMany().HasForeignKey(x => x.CustomerId);
         b.HasOne<Lead>().WithMany().HasForeignKey(x => x.LeadId);

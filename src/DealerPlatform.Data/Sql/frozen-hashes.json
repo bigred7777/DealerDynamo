@@ -4,5 +4,8 @@
   "004_db_roles.sql": "9a1683381bfd36dae17813499dde872d04f4a4b6bb7cf9a4599b3800091493a3",
   "005_table_access_manifest.sql": "9fc38e1c7db86876c05945c437ddb806cc9507f6b590be8dc7e2000b1e549fc7",
   "006_identity_role.sql": "3307fc5cdeb028ce1d80bde8c904e28aca743b2aaa42121a0aa9752096c6c200",
+  "007_scheduled_jobs.sql": "978b688e844fe356e438fa94ca36ffeb372390a2591516bedeb1ea8227a495fa",
+  "008_crm_permissions_backfill.sql": "b15afec4c4e91dd4f430f08dabcdf600c1b3a77728cca596234a776f1ec0263f",
+  "008_crm_permissions_backfill_down.sql": "d6150d69936ee23b5b8b8378d0592332b15d1fdd2eff1a0cc8a11fedbb6a1b48",
   "700_journal_line_tvp.sql": "fc01127cab9338ffbab698b533910e7fc40afcad65e8914f97196a645a900290"
 }

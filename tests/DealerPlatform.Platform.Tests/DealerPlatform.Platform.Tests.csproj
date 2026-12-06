@@ -16,9 +16,11 @@
   </ItemGroup>
   <ItemGroup>
     <Using Include="Xunit" />
+    <Using Include="DealerPlatform.Testing.Api" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../DealerPlatform.Testing/DealerPlatform.Testing.csproj" />
+    <ProjectReference Include="../DealerPlatform.Testing.Api/DealerPlatform.Testing.Api.csproj" />
     <ProjectReference Include="..\..\src\DealerPlatform.Messaging\DealerPlatform.Messaging.csproj" />
     <ProjectReference Include="..\..\src\DealerPlatform.Caching\DealerPlatform.Caching.csproj" />
     <ProjectReference Include="..\..\src\DealerPlatform.Security\DealerPlatform.Security.csproj" />

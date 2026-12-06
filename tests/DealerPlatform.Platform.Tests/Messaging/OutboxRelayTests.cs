@@ -250,6 +250,77 @@ public class OutboxRelayTests(PlatformFixture platform)
         Assert.Single(logger.Entries, e => e.Level == LogLevel.Error && e.Message.Contains(poison.ToString()));
     }
 
+    private async Task<long> UndispatchedIndexRowsAsync()
+    {
+        // Rows physically present in the filtered index (RLS does not apply to catalog views).
+        var rows = await Db.QueryAsync(platform.Sql.AdminConnectionString, """
+            SELECT SUM(ps.row_count)
+            FROM sys.indexes i
+            JOIN sys.dm_db_partition_stats ps ON ps.object_id = i.object_id AND ps.index_id = i.index_id
+            WHERE i.object_id = OBJECT_ID(N'platform.OutboxMessage') AND i.name = N'IX_Outbox_Undispatched'
+            """);
+        return Convert.ToInt64(rows.Single()[0]);
+    }
+
+    [Fact]
+    public async Task Poisoned_row_leaves_the_undispatched_index()
+    {
+        await DrainAsync();
+        await using var connection = NewConnection();
+        await using var publisher = new EventPublisher(connection);
+        var (ta, _) = await TwoTenantsAsync();
+        var options = new OutboxRelayOptions();
+        var filter = (string)(await Db.ScalarAsync(platform.Sql.AdminConnectionString,
+            "SELECT filter_definition FROM sys.indexes WHERE object_id = OBJECT_ID(N'platform.OutboxMessage') AND name = N'IX_Outbox_Undispatched'"))!;
+        Assert.Contains("PoisonedAt", filter);
+
+        Assert.Equal(0, await UndispatchedIndexRowsAsync());
+        var poison = await InsertAsync(ta, $"nodomain{Guid.NewGuid():N}.lead.created", DateTime.UtcNow, attempts: options.MaxAttempts - 1);
+        Assert.Equal(1, await UndispatchedIndexRowsAsync());
+
+        Assert.Equal(0, await NewRelay(publisher, options: options).RelayOnceAsync(Ct));
+
+        Assert.Equal(0, await UndispatchedIndexRowsAsync());
+        var rows = await Db.QueryAsync(platform.Sql.RelayConnectionString,
+            "SELECT PoisonedAt, DispatchedAt, Attempts FROM platform.OutboxMessage WHERE Id = @id", ("@id", poison));
+        Assert.NotNull(rows.Single()[0]);
+        Assert.Null(rows.Single()[1]);
+        Assert.Equal(options.MaxAttempts, (int)rows.Single()[2]!);
+        // A row below MaxAttempts is not poisoned.
+        var other = await InsertAsync(ta, $"nodomain{Guid.NewGuid():N}.lead.created", DateTime.UtcNow);
+        await NewRelay(publisher, options: options).RelayOnceAsync(Ct);
+        var again = await Db.QueryAsync(platform.Sql.RelayConnectionString,
+            "SELECT PoisonedAt, Attempts FROM platform.OutboxMessage WHERE Id = @id", ("@id", other));
+        Assert.Null(again.Single()[0]);
+        Assert.Equal(1, (int)again.Single()[1]!);
+    }
+
+    [Fact]
+    public async Task Relay_login_can_set_only_dispatch_columns()
+    {
+        var (ta, _) = await TwoTenantsAsync();
+        var id = await InsertAsync(ta, "crm.lead.created", DateTime.UtcNow);
+
+        var updatable = (await Db.QueryAsync(platform.Sql.RelayConnectionString, """
+            SELECT c.name FROM sys.columns c
+            WHERE c.object_id = OBJECT_ID(N'platform.OutboxMessage')
+              AND HAS_PERMS_BY_NAME(N'platform.OutboxMessage', N'OBJECT', N'UPDATE', c.name, N'COLUMN') = 1
+            """)).Select(r => (string)r[0]!).Order().ToArray();
+        Assert.Equal(new[] { "Attempts", "DispatchedAt", "PoisonedAt" }, updatable);
+
+        await using var conn = await Db.OpenAsync(platform.Sql.RelayConnectionString);
+        foreach (var column in new[] { "PayloadJson", "TenantId", "RoutingKey", "OccurredAt" })
+        {
+            var denied = await Assert.ThrowsAsync<Microsoft.Data.SqlClient.SqlException>(() =>
+                Db.ExecAsync(conn, $"UPDATE platform.OutboxMessage SET [{column}] = [{column}] WHERE Id = @i", ("@i", id)));
+            Assert.Equal(230, denied.Number);
+        }
+
+        Assert.Equal(1, await Db.ExecAsync(conn,
+            "UPDATE platform.OutboxMessage SET PoisonedAt = SYSUTCDATETIME(), Attempts = Attempts + 1, DispatchedAt = NULL WHERE Id = @i", ("@i", id)));
+        await DrainAsync();
+    }
+
     [Fact]
     public async Task Event_nobody_listens_to_is_marked_dispatched_and_lands_in_unrouted()
     {
@@ -406,5 +477,54 @@ public class OutboxRelayTests(PlatformFixture platform)
             await using var conn = await Db.OpenAsync(platform.Sql.AdminConnectionString, ta);
             await Db.ExecAsync(conn, "DELETE platform.OutboxMessage WHERE TenantId = @t", ("@t", ta));
         }
+    }
+
+    /// <summary>A logger that keeps the rendered message and whether an exception object was attached.</summary>
+    private sealed class ExceptionLogger : ILogger<OutboxRelay>
+    {
+        public List<(LogLevel Level, string Message, Exception? Exception)> Entries { get; } = [];
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            lock (Entries) Entries.Add((logLevel, formatter(state, exception), exception));
+        }
+    }
+
+    private sealed class ThrowingPublisher(Exception error, bool healthy) : IEventPublisher, IBrokerProbe
+    {
+        public Task PublishAsync(IntegrationEvent e, CancellationToken ct) => throw error;
+        public Task<bool> IsHealthyAsync(string exchange, CancellationToken ct) => Task.FromResult(healthy);
+    }
+
+    /// <summary>
+    /// Final review: the relay never logs an exception object or message (a serialiser or broker error can quote payload bytes); it
+    /// logs the exception type chain and the outbox row id.
+    /// </summary>
+    [Theory]
+    [InlineData("argument", true)]
+    [InlineData("broker-healthy", true)]
+    [InlineData("broker-down", false)]
+    public async Task Relay_logs_exception_types_never_messages(string kind, bool healthy)
+    {
+        await DrainAsync();
+        var (ta, _) = await TwoTenantsAsync();
+        var id = await InsertAsync(ta, "crm.leak.created", DateTime.UtcNow);
+        const string marker = "leaky.payload@pii.example";
+        Exception error = kind == "argument"
+            ? new ArgumentException("bad " + marker, new FormatException("inner " + marker))
+            : new InvalidOperationException("broker said " + marker);
+        var logger = new ExceptionLogger();
+
+        await new OutboxRelay(new ThrowingPublisher(error, healthy), platform.Sql.RelayConnectionString, new OutboxRelayOptions(), logger).RelayOnceAsync(Ct);
+
+        var entry = Assert.Single(logger.Entries, e => e.Level >= LogLevel.Warning);
+        Assert.Null(entry.Exception);
+        Assert.DoesNotContain(marker, entry.Message, StringComparison.Ordinal);
+        Assert.Contains(id.ToString(), entry.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(error.GetType().Name, entry.Message, StringComparison.Ordinal);
+        if (kind == "argument")
+            Assert.Contains("ArgumentException > FormatException", entry.Message, StringComparison.Ordinal);
+        Assert.All(logger.Entries, e => Assert.Null(e.Exception));
     }
 }
