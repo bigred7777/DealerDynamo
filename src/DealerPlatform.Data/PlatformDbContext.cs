@@ -44,6 +44,8 @@ public class PlatformDbContext : DbContext
         // Soft delete first, so the denied-column check sees the final set of modified columns and the audit sees soft deletes as such.
         optionsBuilder.AddInterceptors(
             new TenantSessionInterceptor(Tenant), new SoftDeleteInterceptor(), new DeniedColumnInterceptor(), new AuditInterceptor());
+        // Failure events carry SQL Server's message, which can quote contact points (final review I1). Derived contexts inherit this.
+        EfFailureLogging.SuppressFailureEvents(optionsBuilder);
     }
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
