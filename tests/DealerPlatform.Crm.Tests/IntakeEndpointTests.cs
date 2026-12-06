@@ -388,6 +388,29 @@ public sealed class IntakeEndpointTests(PlatformFixture platform) : IAsyncLifeti
         Assert.Empty(await RawAsync(tenantId));
     }
 
+    /// <summary>Final review M1: during a key rotation the previous key still verifies; any other key does not.</summary>
+    [Fact]
+    public async Task Previous_signing_key_verifies_during_rotation()
+    {
+        const string previous = "test-only-previous-webhook-key-0123456789abcdef";
+        await using var api = _api.WithWebHostBuilder(b => b.UseSetting("Crm:Webhooks:PreviousSigningKey", previous));
+        var client = api.CreateClient();
+        var (tenantId, _, _, address) = await EmailAddressAsync("leads");
+
+        var withPrevious = Mime(address, Adf(UniqueEmail()));
+        Assert.Equal(HttpStatusCode.Accepted, (await PostEmailAsync(withPrevious, address, Sign(address, withPrevious, previous), client)).StatusCode);
+        var withCurrent = Mime(address, Adf(UniqueEmail()));
+        Assert.Equal(HttpStatusCode.Accepted, (await PostEmailAsync(withCurrent, address, Sign(address, withCurrent), client)).StatusCode);
+        var withOther = Mime(address, Adf(UniqueEmail()));
+        await JsonAsync(await PostEmailAsync(withOther, address, Sign(address, withOther, "another-key-of-sufficient-length-0123456789"), client),
+            HttpStatusCode.Unauthorized);
+        Assert.Equal(2, (await RawAsync(tenantId)).Count);
+
+        // Without the setting, the previous key is just another wrong key.
+        var after = Mime(address, Adf(UniqueEmail()));
+        await JsonAsync(await PostEmailAsync(after, address, Sign(address, after, previous)), HttpStatusCode.Unauthorized);
+    }
+
     [Fact]
     public async Task Email_with_adf_attachment_creates_lead()
     {

@@ -127,6 +127,33 @@ public sealed class StartupValidationTests(PlatformFixture platform)
     }
 
     [Fact]
+    public void A_short_previous_webhook_signing_key_is_refused_in_development_too()
+    {
+        var e = Assert.Throws<InvalidOperationException>(() =>
+            StartupValidation.Validate(Config([], "Crm:Webhooks:PreviousSigningKey", "s3cret-short"), new Env("Development")));
+        Assert.Contains("'Crm:Webhooks:PreviousSigningKey'", e.Message, StringComparison.Ordinal);
+        AssertNoValues(e.Message, "s3cret-short");
+        StartupValidation.Validate(Config(ValidApi, "Crm:Webhooks:PreviousSigningKey", "s3cret-previous-webhook-key-0123456789abcdef"), new Env("Production"));
+    }
+
+    [Fact]
+    public void Webhook_signature_accepts_the_current_or_previous_key_only()
+    {
+        const string current = "s3cret-current-webhook-key-0123456789abcdef";
+        const string previous = "s3cret-previous-webhook-key-0123456789abcdef";
+        var body = "{\"x\":1}"u8.ToArray();
+        var options = new DealerPlatform.Api.Webhooks.WebhookOptions { SigningKey = current, PreviousSigningKey = previous };
+        Assert.True(DealerPlatform.Api.Webhooks.WebhookSignature.Verify(options, null, body, DealerPlatform.Api.Webhooks.WebhookSignature.Compute(current, body)));
+        Assert.True(DealerPlatform.Api.Webhooks.WebhookSignature.Verify(options, null, body, DealerPlatform.Api.Webhooks.WebhookSignature.Compute(previous, body)));
+        Assert.False(DealerPlatform.Api.Webhooks.WebhookSignature.Verify(options, null, body,
+            DealerPlatform.Api.Webhooks.WebhookSignature.Compute("s3cret-other-webhook-key-0123456789abcdef", body)));
+        Assert.True(DealerPlatform.Api.Webhooks.WebhookSignature.Verify(options, "r@x", body, DealerPlatform.Api.Webhooks.WebhookSignature.Compute(previous, "r@x", body)));
+        // A short previous key never verifies (startup refuses it anyway).
+        var shortPrevious = new DealerPlatform.Api.Webhooks.WebhookOptions { SigningKey = current, PreviousSigningKey = "short" };
+        Assert.False(DealerPlatform.Api.Webhooks.WebhookSignature.Verify(shortPrevious, null, body, DealerPlatform.Api.Webhooks.WebhookSignature.Compute("short", body)));
+    }
+
+    [Fact]
     public void A_short_unsubscribe_key_is_refused_in_development_too()
     {
         foreach (var key in new[] { "Crm:Unsubscribe:SigningKey", "Crm:Unsubscribe:PreviousSigningKey" })

@@ -28,7 +28,7 @@ namespace DealerPlatform.Api.Endpoints.Crm;
 /// carries <c>RequestPath</c> into every log line written during the request (the platform's own <c>CorrelationId</c> scope remains).
 /// Rate-limit keys use <see cref="ClientIpKey"/> (an IPv6 client is limited by its /64) and the rate limiter logs only the bucket.
 /// <para>
-/// <b><c>POST /intake/adf/{token}</c></b> (ADF/XML). In order: 300/min per client IP (429); the token must be 32 lower-case hex
+/// <b><c>POST /intake/adf/{token}</c></b> (ADF/XML). In order: 300/min per client IP (429); the token must be 64 (or, issued before final review M4, 32) lower-case hex
 /// characters and resolve as a <c>Webhook</c> address (else 404); 60/min per token (429); <c>application/xml</c> or <c>text/xml</c>
 /// (else 415); the body is read bounded to 1 MiB (413, nothing stored); then the parser (<see cref="IAdfLeadParser"/>) on the
 /// buffered bytes and <see cref="LeadIntake.AcceptAsync(PlatformDbContext, IntakeInput, CancellationToken)"/> as the routed tenant,
@@ -257,7 +257,7 @@ public static partial class IntakeEndpoints
         var key = webhooks.Value.SigningKey;
         if (!WebhookSignature.IsUsableKey(key))
             LogNoSigningKey(logger);
-        if (!WebhookSignature.Verify(key, recipient, body, signatures[0]))
+        if (!WebhookSignature.Verify(webhooks.Value, recipient, body, signatures[0]))
             return await FailedAsync(limiter, ipKey, InvalidSignature());
 
         try
@@ -370,9 +370,12 @@ public static partial class IntakeEndpoints
     internal static int InitialBufferCapacity(long? contentLength) =>
         (int)Math.Min(contentLength ?? InitialBufferBytes, InitialBufferBytes);
 
-    /// <summary>32 lower-case hex characters (what ops assigns as a Webhook address).</summary>
+    /// <summary>
+    /// 64 lower-case hex characters (what ops generates for a Webhook address: 32 random bytes, final review M4), or 32 (tokens issued
+    /// before that, operator-chosen).
+    /// </summary>
     internal static bool IsToken(string? token) =>
-        token is { Length: 32 } && token.All(c => c is (>= '0' and <= '9') or (>= 'a' and <= 'f'));
+        token is { Length: 32 or 64 } && token.All(c => c is (>= '0' and <= '9') or (>= 'a' and <= 'f'));
 
     /// <summary>
     /// The client part of a per-IP rate-limit key: an IPv4 address (IPv4-mapped IPv6 included) as is, an IPv6 address as its /64

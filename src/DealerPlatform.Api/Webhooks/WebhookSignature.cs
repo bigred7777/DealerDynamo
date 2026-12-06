@@ -6,14 +6,18 @@ namespace DealerPlatform.Api.Webhooks;
 /// <summary>
 /// <c>Crm:Webhooks</c>. <see cref="SigningKey"/> is a secret: environment variable <c>Crm__Webhooks__SigningKey</c> or user secrets,
 /// never committed config; at least <see cref="WebhookSignature.MinKeyBytes"/> bytes (UTF-8). Required outside Development/Test
-/// (<see cref="Hosting.StartupValidation"/>); without it every signed webhook is refused (401).
+/// (<see cref="Hosting.StartupValidation"/>); without it every signed webhook is refused (401). <see cref="PreviousSigningKey"/>
+/// (final review M1, same rules, optional) only verifies: during a rotation the relay may still sign with the old key.
 /// </summary>
 public sealed class WebhookOptions
 {
     public const string SectionName = "Crm:Webhooks";
     public const string SigningKeyKey = SectionName + ":SigningKey";
+    public const string PreviousSigningKeyKey = SectionName + ":PreviousSigningKey";
 
     public string? SigningKey { get; set; }
+
+    public string? PreviousSigningKey { get; set; }
 }
 
 /// <summary>
@@ -80,6 +84,19 @@ public static class WebhookSignature
         Span<byte> expected = stackalloc byte[HMACSHA256.HashSizeInBytes];
         Mac(key!, prefix, body, expected);
         return CryptographicOperations.FixedTimeEquals(given, expected);
+    }
+
+    /// <summary>
+    /// <see cref="Verify(string?, string?, ReadOnlySpan{byte}, string?)"/> against <see cref="WebhookOptions.SigningKey"/> or
+    /// <see cref="WebhookOptions.PreviousSigningKey"/> (key rotation, mirroring the unsubscribe tokens). Both are always computed, each
+    /// compared in constant time, so the time taken does not tell which key matched.
+    /// </summary>
+    public static bool Verify(WebhookOptions options, string? prefix, ReadOnlySpan<byte> body, string? header)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        var current = Verify(options.SigningKey, prefix, body, header);
+        var previous = !string.IsNullOrEmpty(options.PreviousSigningKey) && Verify(options.PreviousSigningKey, prefix, body, header);
+        return current | previous;
     }
 
     /// <summary>A key of at least <see cref="MinKeyBytes"/> UTF-8 bytes.</summary>

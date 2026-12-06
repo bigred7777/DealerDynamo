@@ -191,7 +191,7 @@ public static partial class MessageWebhookEndpoints
         var key = webhooks.Value.SigningKey;
         if (!WebhookSignature.IsUsableKey(key))
             LogNoSigningKey(logger, route);
-        if (!WebhookSignature.Verify(key, body, signatures[0]))
+        if (!WebhookSignature.Verify(webhooks.Value, null, body, signatures[0]))
             return (null, await IntakeEndpoints.FailedAsync(limiter, ipKey, IntakeEndpoints.InvalidSignature(), PerIpFailureLimit));
         return (body, null);
     }
