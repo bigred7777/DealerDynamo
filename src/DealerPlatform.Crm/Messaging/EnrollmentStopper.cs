@@ -14,16 +14,16 @@ public static class EnrollmentStopReasons
 
 /// <summary>
 /// <b>Task 13 hook.</b> Stops sales-process (cadence) steps for a customer: called by inbound messaging when the customer replies and
-/// when they opt out, always with <c>autoOnly: true</c> (only automated steps stop; tasks for staff stay). Task 13 implements it with
-/// <c>EnrollmentService.StopAsync</c> over the active enrollments on the customer's open leads; until then <see cref="NoOpEnrollmentStopper"/>
-/// is registered. Runs inside the caller's transaction on the caller's context, so the stop commits with the inbound message or opt-out.
+/// when they opt out, always with <c>autoOnly: true</c> (only automated steps stop; tasks for staff stay). Task 13 implements it
+/// (<c>Processes.ProcessEnrollmentStopper</c>, registered by <c>AddCrm</c>/<c>AddCrmWorkers</c>) with <c>EnrollmentService.StopAsync</c> over
+/// the customer's leads that have an Active enrollment. Runs inside the caller's transaction on the caller's context, so the stop commits with the inbound message or opt-out.
 /// </summary>
 public interface IEnrollmentStopper
 {
     Task StopForCustomerAsync(PlatformDbContext db, Guid customerId, string reason, bool autoOnly, CancellationToken ct);
 }
 
-/// <summary>Placeholder until Task 13 builds enrollments: does nothing.</summary>
+/// <summary>Does nothing: for tests and hosts that do not run sales processes (no longer the default registration since Task 13).</summary>
 public sealed class NoOpEnrollmentStopper : IEnrollmentStopper
 {
     public Task StopForCustomerAsync(PlatformDbContext db, Guid customerId, string reason, bool autoOnly, CancellationToken ct) => Task.CompletedTask;

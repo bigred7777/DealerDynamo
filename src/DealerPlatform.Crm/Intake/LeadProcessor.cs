@@ -2,6 +2,7 @@ using System.Globalization;
 using DealerPlatform.Caching;
 using DealerPlatform.Crm.Contacts;
 using DealerPlatform.Crm.Contracts;
+using DealerPlatform.Crm.Processes;
 using DealerPlatform.Data;
 using DealerPlatform.Data.Crm;
 using DealerPlatform.Messaging.Scheduling;
@@ -30,7 +31,8 @@ public sealed record ProcessResult(Guid LeadId, LeadProcessingOutcome Outcome);
 /// <c>DuplicateOfLeadId</c>, a note goes on the original, and nothing is routed or scheduled.</item>
 /// <item>Otherwise the lead is <c>New</c>; a <c>Sales</c> lead also gets an <see cref="Opportunity"/> (<c>New</c>). It is routed
 /// (<see cref="LeadRouter"/>) and the job <see cref="CrmEvents.FirstResponseDueJob"/> is scheduled at <c>ReceivedAt</c> +
-/// <c>TenantSetting "LeadResponseSlaMinutes"</c> (rooftop row first, then tenant; default 15).</item>
+/// <c>TenantSetting "LeadResponseSlaMinutes"</c> (rooftop row first, then tenant; default 15). Then the lead is enrolled in the matching
+/// sales process (<see cref="EnrollmentService.EnrollAsync"/>, Task 13); a duplicate never is.</item>
 /// <item>Marks the raw payload <c>Processed</c> and enqueues <c>crm.lead.created</c>, then (not for a duplicate)
 /// <c>crm.lead.assigned</c> or <c>crm.lead.unassigned</c>. Payloads carry ids only.</item>
 /// </list>
@@ -42,7 +44,8 @@ public sealed record ProcessResult(Guid LeadId, LeadProcessingOutcome Outcome);
 /// its locks only for database work. Never logs personal data: ids and outcomes only.
 /// </summary>
 public sealed class LeadProcessor(
-    CustomerService customers, LeadRouter router, ITenantSettingsCache settings, TimeProvider time, ILogger<LeadProcessor> logger)
+    CustomerService customers, LeadRouter router, EnrollmentService enrollments, ITenantSettingsCache settings, TimeProvider time,
+    ILogger<LeadProcessor> logger)
 {
     public const string SlaSettingKey = "LeadResponseSlaMinutes";
     public const int DefaultSlaMinutes = 15;
@@ -194,6 +197,11 @@ public sealed class LeadProcessor(
             // On this context's connection and transaction (SqlJobScheduler wraps exactly that), whoever owns the transaction.
             await new SqlJobScheduler(db).ScheduleAsync(CrmEvents.FirstResponseDueJob, row.Id, receivedAt + sla, ct);
             await Step("after-schedule", db, ct);
+
+            // 7b. Sales process (Task 13): only a New lead (never a linked duplicate, which takes this other branch) is enrolled, in
+            //     this transaction. The lead row is saved first: enrolling locks and reads it.
+            await db.SaveChangesAsync(ct);
+            await enrollments.EnrollAsync(db, row.Id, null, ct);
         }
 
         // 8. Processed (with the rows above, or not at all).

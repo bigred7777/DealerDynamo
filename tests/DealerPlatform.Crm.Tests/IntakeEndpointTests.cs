@@ -5,10 +5,11 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using DealerPlatform.Caching;
+using DealerPlatform.Crm.Contacts;
 using DealerPlatform.Crm.Contracts;
 using DealerPlatform.Crm.Handlers;
 using DealerPlatform.Crm.Intake;
-using DealerPlatform.Crm.Contacts;
+using DealerPlatform.Crm.Processes;
 using DealerPlatform.Crm.Tests.Infrastructure;
 using DealerPlatform.Data.Crm;
 using DealerPlatform.Data.Platform;
@@ -201,7 +202,8 @@ public sealed class IntakeEndpointTests(PlatformFixture platform) : IAsyncLifeti
     {
         var rows = await ReadAsync(tenantId, db => db.Set<OutboxMessage>().AsNoTracking()
             .Where(m => m.RoutingKey == CrmEvents.LeadReceived).ToListAsync());
-        var handler = new LeadReceivedHandler(new LeadProcessor(new CustomerService(TimeProvider.System), new LeadRouter(), new FakeSettings(),
+        var handler = new LeadReceivedHandler(new LeadProcessor(new CustomerService(TimeProvider.System), new LeadRouter(),
+            new EnrollmentService(TimeProvider.System, NullLogger<EnrollmentService>.Instance), new FakeSettings(),
             TimeProvider.System, NullLogger<LeadProcessor>.Instance));
         foreach (var row in rows)
         {

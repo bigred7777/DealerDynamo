@@ -1,6 +1,7 @@
 using System.Text.Json;
 using DealerPlatform.Crm.Contracts;
 using DealerPlatform.Crm.Intake;
+using DealerPlatform.Crm.Processes;
 using DealerPlatform.Data;
 using DealerPlatform.Data.Crm;
 using DealerPlatform.Messaging.Scheduling;
@@ -23,7 +24,8 @@ public sealed record ManualLeadResult(Guid LeadId, LeadProcessingOutcome Outcome
 /// and the lead exists when the request answers. The unit runs in <see cref="LeadTransaction.RunAsync{T}"/>: a deadlock victim is retried.</item>
 /// <item><b>Status</b> (<see cref="ChangeStatusAsync"/>): <c>New→Working|Bad|Lost</c>, <c>Working→Converted|Bad|Lost</c>,
 /// <c>Duplicate→Working</c>; anything else is an invalid transition. <c>Bad</c> and <c>Lost</c> need a reason, kept as a note on
-/// the lead's timeline. Leaving the funnel (<c>Converted</c>, <c>Bad</c>, <c>Lost</c>) cancels the first-response job.</item>
+/// the lead's timeline. Leaving the funnel (<c>Converted</c>, <c>Bad</c>, <c>Lost</c>) cancels the first-response job and stops the
+/// lead's sales process (Task 13: enrollment <c>Stopped</c>, open process tasks <c>Cancelled</c>, step job cancelled).</item>
 /// <item><b>Assign</b> (<see cref="AssignAsync"/>): the target (and BDC user) must be an active user holding <c>lead.write</c> at the
 /// lead's rooftop, checked with <see cref="LeadRouter.IsEligibleAsync"/> (tables, not the 60 s permission cache). Enqueues
 /// <c>crm.lead.assigned</c> (no separate event for the opportunity). Cascade: see <see cref="AssignAsync"/>.</item>
@@ -31,7 +33,8 @@ public sealed record ManualLeadResult(Guid LeadId, LeadProcessingOutcome Outcome
 /// </list>
 /// Updates carry the caller's <c>If-Match</c> row version into the UPDATE, so a concurrent change is <see cref="PipelineOutcome.Stale"/>.
 /// </summary>
-public sealed class LeadService(PlatformDbContext db, IJobScheduler jobs, LeadIntake intake, LeadProcessor processor, TimeProvider time)
+public sealed class LeadService(
+    PlatformDbContext db, IJobScheduler jobs, LeadIntake intake, LeadProcessor processor, EnrollmentService enrollments, TimeProvider time)
 {
     public const int MaxReasonLength = 500;
 
@@ -125,6 +128,9 @@ public sealed class LeadService(PlatformDbContext db, IJobScheduler jobs, LeadIn
                 });
                 if (to is LeadStatus.Converted or LeadStatus.Bad or LeadStatus.Lost)
                     await jobs.CancelAsync(CrmEvents.FirstResponseDueJob, lead.Id, token);
+                // Task 13: a terminal state (Duplicate is not reachable here, handled defensively) stops the sales process outright.
+                if (to is LeadStatus.Converted or LeadStatus.Bad or LeadStatus.Lost or LeadStatus.Duplicate)
+                    await enrollments.StopAsync(db, lead.Id, EnrollmentService.LeadStopReason(to), autoOnly: false, token);
                 await db.SaveChangesAsync(token);
                 return new PipelineResult(PipelineOutcome.Ok, RowVersion: lead.RowVersion);
             }, ct);

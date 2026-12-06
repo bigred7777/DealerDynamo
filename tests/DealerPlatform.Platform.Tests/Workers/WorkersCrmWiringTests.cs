@@ -2,6 +2,7 @@ using DealerPlatform.Caching;
 using DealerPlatform.Crm.Handlers;
 using DealerPlatform.Crm.Intake;
 using DealerPlatform.Crm.Messaging;
+using DealerPlatform.Crm.Processes;
 using DealerPlatform.Data;
 using DealerPlatform.Data.Platform;
 using DealerPlatform.Messaging.Consumers;
@@ -59,7 +60,7 @@ public sealed class WorkersCrmWiringTests(PlatformFixture platform)
         // (Task 12 narrowed "ends with received" to the lead event: crm.message.received is an ids-only UI event and IS bound.)
         Assert.DoesNotContain(realtime.Bindings, b => b.Contains("crm.lead.*", StringComparison.Ordinal) || b.EndsWith("crm.lead.received", StringComparison.Ordinal));
         Assert.NotNull(host.Services.GetRequiredService<LeadProcessor>());
-        Assert.IsType<NoOpEnrollmentStopper>(host.Services.GetRequiredService<IEnrollmentStopper>()); // Task 13 replaces it
+        Assert.IsType<ProcessEnrollmentStopper>(host.Services.GetRequiredService<IEnrollmentStopper>()); // Task 13
         // Task 11: outbound messages have their own consumer. Task 12: the realtime layer binds exactly crm.message.received and
         // crm.revocation.flagged (ids only) by name; never crm.message.queued, a crm.message.* / crm.sms.* wildcard or
         // crm.sms.system_reply (it carries the recipient number), and no crm-wide wildcard.
@@ -82,6 +83,7 @@ public sealed class WorkersCrmWiringTests(PlatformFixture platform)
             Assert.Single(jobs.OfType<LeadReconcileJobHandler>());
             Assert.Equal("crm.message.send", Assert.Single(jobs.OfType<MessageSendJobHandler>()).Kind);
             Assert.Equal("crm.revocation.autoconvert", Assert.Single(jobs.OfType<RevocationAutoConvertJobHandler>()).Kind);
+            Assert.Equal("crm.process.step", Assert.Single(jobs.OfType<ProcessStepJobHandler>()).Kind); // Task 13
             Assert.Equal(jobs.Count, jobs.Select(j => j.Kind).Distinct(StringComparer.Ordinal).Count());
             Assert.IsType<SqlJobScheduler>(scope.ServiceProvider.GetRequiredService<IJobScheduler>());
         }

@@ -2949,6 +2949,10 @@ namespace DealerPlatform.Data.Migrations
 
                     b.HasIndex("TenantId", "SalesProcessId");
 
+                    b.HasIndex(new[] { "TenantId", "LeadId" }, "UX_ProcessEnrollment_Lead_Active")
+                        .IsUnique()
+                        .HasFilter("[Status] = N'Active' AND [LeadId] IS NOT NULL AND [IsDeleted] = 0");
+
                     b.ToTable("ProcessEnrollment", "crm", t =>
                         {
                             t.HasCheckConstraint("CK_ProcessEnrollment_Subject", "[LeadId] IS NOT NULL OR [OpportunityId] IS NOT NULL");
@@ -3077,6 +3081,9 @@ namespace DealerPlatform.Data.Migrations
                     b.Property<Guid>("Id")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uniqueidentifier");
+
+                    b.Property<bool>("AutoSend")
+                        .HasColumnType("bit");
 
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("datetime2(3)");

@@ -19,6 +19,7 @@ public static class CrmEndpoints
         app.MapMessageEndpoints();
         app.MapMessageWebhookEndpoints();
         app.MapRevocationEndpoints();
+        app.MapSalesProcessEndpoints();
         return app;
     }
 }

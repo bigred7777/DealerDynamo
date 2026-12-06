@@ -30,5 +30,8 @@ public class ProcessEnrollmentConfiguration : IEntityTypeConfiguration<ProcessEn
         b.HasOne<Lead>().WithMany().HasForeignKey(x => x.LeadId);
         b.HasOne<Opportunity>().WithMany().HasForeignKey(x => x.OpportunityId);
         b.HasOne<SalesProcessStep>().WithMany().HasForeignKey(x => x.CurrentStepId);
+        // Plan 3 Task 13: at most one Active enrollment per lead (the enrollment service checks first; this is the backstop).
+        b.HasIndex(x => new { x.TenantId, x.LeadId }, "UX_ProcessEnrollment_Lead_Active").IsUnique()
+            .HasFilter("[Status] = N'Active' AND [LeadId] IS NOT NULL AND [IsDeleted] = 0");
     }
 }

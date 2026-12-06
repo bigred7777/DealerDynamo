@@ -6,6 +6,7 @@ using DealerPlatform.Crm.Contacts;
 using DealerPlatform.Crm.Contracts;
 using DealerPlatform.Crm.Handlers;
 using DealerPlatform.Crm.Intake;
+using DealerPlatform.Crm.Processes;
 using DealerPlatform.Crm.Tests.Infrastructure;
 using DealerPlatform.Data;
 using DealerPlatform.Data.Crm;
@@ -47,7 +48,8 @@ public sealed class LeadProcessingTests(PlatformFixture platform)
     }
 
     private static LeadProcessor Processor(ITenantSettingsCache? settings = null) =>
-        new(new CustomerService(TimeProvider.System), new LeadRouter(), settings ?? new FakeSettings(), TimeProvider.System,
+        new(new CustomerService(TimeProvider.System), new LeadRouter(), new EnrollmentService(TimeProvider.System, NullLogger<EnrollmentService>.Instance),
+            settings ?? new FakeSettings(), TimeProvider.System,
             NullLogger<LeadProcessor>.Instance);
 
     private static readonly LeadIntake Intake = new(TimeProvider.System);

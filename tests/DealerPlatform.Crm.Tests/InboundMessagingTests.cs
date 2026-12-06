@@ -12,6 +12,7 @@ using DealerPlatform.Crm.Contracts;
 using DealerPlatform.Crm.Handlers;
 using DealerPlatform.Crm.Intake;
 using DealerPlatform.Crm.Messaging;
+using DealerPlatform.Crm.Processes;
 using DealerPlatform.Crm.Tests.Infrastructure;
 using DealerPlatform.Crm.Time;
 using DealerPlatform.Data;
@@ -258,7 +259,8 @@ public sealed class InboundMessagingTests(PlatformFixture platform) : IAsyncLife
         var customers = new CustomerService(time);
         stopper ??= new NoOpEnrollmentStopper();
         var revocations = new RevocationService(customers, settings, stopper, time, NullLogger<RevocationService>.Instance);
-        var processor = new LeadProcessor(customers, new LeadRouter(), settings, time, NullLogger<LeadProcessor>.Instance);
+        var processor = new LeadProcessor(customers, new LeadRouter(), new EnrollmentService(time, NullLogger<EnrollmentService>.Instance), settings, time,
+            NullLogger<LeadProcessor>.Instance);
         return (new InboundMessageService(customers, new LeadIntake(time), processor, revocations, stopper, time, NullLogger<InboundMessageService>.Instance), revocations);
     }
 

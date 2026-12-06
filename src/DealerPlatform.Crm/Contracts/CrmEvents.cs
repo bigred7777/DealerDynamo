@@ -62,6 +62,12 @@ public static class CrmEvents
     /// turned into an opt-out, any other flag is escalated (U6).
     /// </summary>
     public const string RevocationAutoConvertJob = "crm.revocation.autoconvert";
+
+    /// <summary>
+    /// The scheduled job (kind) that runs a sales-process enrollment's current automated step (Plan 3 Task 13): refId is the
+    /// <c>crm.ProcessEnrollment</c> id. One job per enrollment; it is rescheduled for each later auto step.
+    /// </summary>
+    public const string ProcessStepJob = "crm.process.step";
 }
 
 /// <summary><c>crm.message.received</c>: identifiers only. <see cref="AssignedUserId"/> is the newest open lead's salesperson at the rooftop, else the customer's owner.</summary>

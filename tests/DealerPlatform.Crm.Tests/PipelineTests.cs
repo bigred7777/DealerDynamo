@@ -5,6 +5,7 @@ using System.Text.Json;
 using DealerPlatform.Crm.Contracts;
 using DealerPlatform.Crm.Intake;
 using DealerPlatform.Crm.Pipeline;
+using DealerPlatform.Crm.Processes;
 using DealerPlatform.Crm.Tests.Infrastructure;
 using DealerPlatform.Data;
 using DealerPlatform.Data.Crm;
@@ -13,6 +14,7 @@ using DealerPlatform.Messaging.Scheduling;
 using Microsoft.Extensions.DependencyInjection;
 using DealerPlatform.Testing;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace DealerPlatform.Crm.Tests;
 
@@ -483,7 +485,8 @@ public sealed class PipelineTests(PlatformFixture platform) : IAsyncLifetime
         var first = new DateTime(2031, 1, 2, 3, 4, 5, DateTimeKind.Utc);
         await using (var db = TenantScope.Create(Sql, tenantId))
         {
-            var service = new LeadService(db, new SqlJobScheduler(db), new LeadIntake(TimeProvider.System), null!, TimeProvider.System);
+            var service = new LeadService(db, new SqlJobScheduler(db), new LeadIntake(TimeProvider.System), null!,
+                new EnrollmentService(TimeProvider.System, NullLogger<EnrollmentService>.Instance), TimeProvider.System);
             await using var tx = await db.Database.BeginTransactionAsync(Ct);
             Assert.True(await service.RecordFirstResponseAsync(leadId, first));
             Assert.False(await service.RecordFirstResponseAsync(leadId, first.AddHours(1)));
@@ -653,7 +656,8 @@ public sealed class PipelineTests(PlatformFixture platform) : IAsyncLifetime
             ManualLeadResult result;
             await using (var db = TenantScope.Create(Sql, tenantId))
             {
-                var service = new LeadService(db, new SqlJobScheduler(db), new LeadIntake(TimeProvider.System), processor, TimeProvider.System);
+                var service = new LeadService(db, new SqlJobScheduler(db), new LeadIntake(TimeProvider.System), processor,
+                    _api.Services.GetRequiredService<EnrollmentService>(), TimeProvider.System);
                 result = await service.CreateManualAsync(new LeadReceived(1, Guid.Empty, a, "Phone-up", LeadSourceCategory.Phone, LeadType.Sales, null,
                     new LeadPerson("Dee", "Lock", "dee@x.example", null, null), null, null, null, null, null), Ct);
             }

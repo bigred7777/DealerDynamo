@@ -3,6 +3,7 @@ using DealerPlatform.Crm.Handlers;
 using DealerPlatform.Crm.Intake;
 using DealerPlatform.Crm.Messaging;
 using DealerPlatform.Crm.Pipeline;
+using DealerPlatform.Crm.Processes;
 using DealerPlatform.Crm.Reporting;
 using DealerPlatform.Crm.Time;
 using DealerPlatform.Messaging.Consumers;
@@ -47,6 +48,8 @@ public static class CrmServiceCollectionExtensions
         // Activities, timeline and tasks (Task 10).
         services.TryAddScoped<ActivityService>();
         services.TryAddScoped<TaskService>();
+        // Sales processes (Task 13): configuration on the request's context.
+        services.TryAddScoped<SalesProcessService>();
         // Templates and outbound messages (Task 11): queueing runs on the request's context; providers are validated at startup.
         services.AddCrmMessaging(configuration);
         return services;
@@ -59,7 +62,7 @@ public static class CrmServiceCollectionExtensions
     /// <see cref="LeadReconcileJobHandler"/>; outbound messages (Task 11): consumer <see cref="MessageQueuedHandler"/> (<c>crm-messages</c>)
     /// and job <see cref="MessageSendJobHandler"/>, with the providers <paramref name="configuration"/> selects (refused at startup unless
     /// <c>Logging</c>); Task 12: consumer <see cref="SystemSmsHandler"/> (<c>crm-system-sms</c>: opt-out confirmations and HELP replies) and
-    /// job <see cref="RevocationAutoConvertJobHandler"/>. <see cref="RooftopClock"/> is not registered here: message sending is stateless and resolves zones from the
+    /// job <see cref="RevocationAutoConvertJobHandler"/>; Task 13: job <see cref="ProcessStepJobHandler"/> (<c>crm.process.step</c>). <see cref="RooftopClock"/> is not registered here: message sending is stateless and resolves zones from the
     /// settings snapshot (<see cref="RooftopClock.Zone"/>).
     /// </summary>
     public static IServiceCollection AddCrmWorkers(this IServiceCollection services, IConfiguration configuration)
@@ -75,6 +78,8 @@ public static class CrmServiceCollectionExtensions
         // Task 12: opt-out confirmations and HELP replies; possible-revocation auto-convert.
         services.AddIntegrationEventHandler<SystemSmsHandler>();
         services.AddScheduledJobHandler<RevocationAutoConvertJobHandler>();
+        // Task 13: automated sales-process steps.
+        services.AddScheduledJobHandler<ProcessStepJobHandler>();
         return services;
     }
 
@@ -95,8 +100,11 @@ public static class CrmServiceCollectionExtensions
         // Stateless; each runs on the caller's context (Task 7). LeadProcessor needs ITenantSettingsCache and logging from the host.
         services.TryAddSingleton<LeadIntake>();
         services.TryAddSingleton<LeadProcessor>();
-        // Task 12: possible revocations (API, inbound webhooks and the auto-convert job). The enrollment-stop hook is a no-op until Task 13.
-        services.TryAddSingleton<IEnrollmentStopper, NoOpEnrollmentStopper>();
+        // Task 13: enrollments (stateless; lead processing enrolls new leads, staff and terminal states stop them). The Task 12 stop hook
+        // (customer reply, opt-out) stops automated steps through it.
+        services.TryAddSingleton<EnrollmentService>();
+        services.TryAddSingleton<IEnrollmentStopper, ProcessEnrollmentStopper>();
+        // Task 12: possible revocations (API, inbound webhooks and the auto-convert job).
         services.TryAddSingleton<RevocationService>();
     }
 }

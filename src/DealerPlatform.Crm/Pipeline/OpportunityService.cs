@@ -1,5 +1,6 @@
 using DealerPlatform.Crm.Contracts;
 using DealerPlatform.Crm.Intake;
+using DealerPlatform.Crm.Processes;
 using DealerPlatform.Data;
 using DealerPlatform.Data.Crm;
 using Microsoft.EntityFrameworkCore;
@@ -15,10 +16,10 @@ namespace DealerPlatform.Crm.Pipeline;
 /// never set here (<see cref="PipelineOutcome.SoldViaDealBooking"/>; booking a deal does it, Plan 5). A <c>Lost</c> opportunity can
 /// only be reopened to <c>Contacted</c>, which needs <c>lead.assign</c> at its rooftop (<c>reopenRooftops</c>) and clears
 /// <c>ClosedAt</c> and the lost reason. Everything else is an invalid transition. Each move enqueues
-/// <c>crm.opportunity.status_changed</c> in the same save.
+/// <c>crm.opportunity.status_changed</c> in the same save. Moving to <c>Lost</c> also stops the lead's sales process (Task 13).
 /// </para>
 /// </summary>
-public sealed class OpportunityService(PlatformDbContext db, TimeProvider time)
+public sealed class OpportunityService(PlatformDbContext db, EnrollmentService enrollments, TimeProvider time)
 {
     public const int MaxLostReasonLength = 200;
 
@@ -70,7 +71,31 @@ public sealed class OpportunityService(PlatformDbContext db, TimeProvider time)
         db.Entry(opp).Property(o => o.RowVersion).OriginalValue = rowVersion;
         db.Outbox.Enqueue(CrmEvents.OpportunityStatusChanged,
             new OpportunityStatusChangedEvent(opp.Id, opp.CustomerId, opp.RooftopId, from.ToString(), to.ToString(), opp.SalespersonId), opp.RooftopId);
-        return await SaveAsync(opp, ct);
+        if (to != OpportunityStage.Lost || opp.LeadId is not { } leadId)
+            return await SaveAsync(opp, ct);
+
+        // Task 13: a Lost opportunity stops its lead's sales process. The stop cancels a scheduled job (SQL run at once), so the stop and
+        // the stage change commit together or not at all.
+        var owned = db.Database.CurrentTransaction is null ? await db.Database.BeginTransactionAsync(ct) : null;
+        try
+        {
+            await enrollments.StopAsync(db, leadId, EnrollmentService.OpportunityLostReason, autoOnly: false, ct);
+            var result = await SaveAsync(opp, ct);
+            if (owned is not null)
+            {
+                if (result.Outcome == PipelineOutcome.Ok)
+                    await owned.CommitAsync(ct);
+                else
+                    await owned.RollbackAsync(ct);
+            }
+
+            return result;
+        }
+        finally
+        {
+            if (owned is not null)
+                await owned.DisposeAsync();
+        }
     }
 
     /// <summary>Assigns the salesperson (active, <c>lead.write</c> at the opportunity's rooftop) and optionally a manager (an active user of the tenant).</summary>
