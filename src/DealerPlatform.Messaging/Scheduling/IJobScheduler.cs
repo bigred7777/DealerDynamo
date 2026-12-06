@@ -10,7 +10,7 @@ namespace DealerPlatform.Messaging.Scheduling;
 /// <para>
 /// Both calls run on the scope's <c>PlatformDbContext</c> connection and inside its current transaction, so a schedule commits or rolls
 /// back with the business change made in that transaction. Scoped. The Workers' <c>SchedulerHost</c> runs due jobs with the
-/// <c>IScheduledJobHandler</c> registered for their kind; handlers must be idempotent (a job can run twice after a lease expires).
+/// <see cref="IScheduledJobHandler"/> registered for their kind; handlers must be idempotent (a job can run twice after a lease expires).
 /// </para>
 /// </summary>
 public interface IJobScheduler

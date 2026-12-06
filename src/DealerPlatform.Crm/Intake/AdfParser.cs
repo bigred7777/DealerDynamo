@@ -32,7 +32,7 @@ public sealed record AdfLead(
     public LeadReceived ToLeadReceived(
         Guid rawPayloadId, Guid rooftopId, LeadSourceCategory category = LeadSourceCategory.Internet, LeadType type = LeadType.Sales) =>
         new(LeadReceived.CurrentVersion, rawPayloadId, rooftopId, SourceName ?? "ADF", category, type, ProviderLeadId, Person,
-            Vehicle, TradeIn, Comments, FormSubmissionId: null, Consent: null);
+            Vehicle, TradeIn, Comments, FormSubmissionId: null, Consent: null, ReceivedAt: RequestDate);
 }
 
 public abstract record AdfParseResult

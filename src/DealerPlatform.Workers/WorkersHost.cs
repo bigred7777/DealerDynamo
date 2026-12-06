@@ -1,17 +1,21 @@
 using DealerPlatform.Api.Realtime;
 using DealerPlatform.Caching;
 using DealerPlatform.Crm;
+using DealerPlatform.Data;
+using DealerPlatform.Data.Tenancy;
 using DealerPlatform.Messaging;
 using DealerPlatform.Messaging.Consumers;
 using DealerPlatform.Messaging.Outbox;
 using DealerPlatform.Messaging.Scheduling;
 using DealerPlatform.Workers.Handlers;
 using DealerPlatform.Workers.Scheduling;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using StackExchange.Redis;
 
 namespace DealerPlatform.Workers;
 
@@ -84,6 +88,9 @@ public static class WorkersHost
         if (connections.Scheduler is { } scheduler)
             services.AddSchedulerHost(scheduler, o => configuration.GetSection(SchedulerOptions.SectionName).Bind(o));
 
+        // Tenant settings (lead SLA minutes, later time zones) read as in the API: local copy -> Redis -> SQL as the tenant (dp_app).
+        services.AddWorkerTenantSettings(connections.App);
+
         // The CRM module's handlers and services (ruling R7: each Plan 3 task extends AddCrmWorkers).
         services.AddCrmWorkers();
 
@@ -93,4 +100,28 @@ public static class WorkersHost
     }
 
     private const string RelayKey = "relay";
+
+    /// <summary>
+    /// <see cref="ITenantSettingsCache"/> for handlers (Plan 3 Task 7), wired as the API wires it: a platform Redis connection (fails
+    /// fast while Redis is down; the cache then reads SQL), the invalidation subscriber, and a factory of NEW, never pooled dp_app contexts
+    /// bound to the tenant asked for. Separate from SignalR's backplane connection.
+    /// </summary>
+    internal static IServiceCollection AddWorkerTenantSettings(this IServiceCollection services, string appConnectionString)
+    {
+        services.TryAddSingleton<IConnectionMultiplexer>(sp => ConnectionMultiplexer.Connect(sp.GetRequiredService<RedisOptions>().ToConfiguration()));
+        services.TryAddSingleton(sp => new RedisKeys(sp.GetRequiredService<RedisOptions>()));
+        services.TryAddSingleton<CacheInvalidation>();
+        services.TryAddSingleton<Func<Guid, PlatformDbContext>>(_ =>
+        {
+            var options = new DbContextOptionsBuilder<PlatformDbContext>().UseSqlServer(appConnectionString).Options;
+            return tenantId => new PlatformDbContext(options, new FixedTenantContext(tenantId));
+        });
+        services.TryAddSingleton<ITenantSettingsCache, TenantSettingsCache>();
+        return services;
+    }
+
+    private sealed record FixedTenantContext(Guid? TenantId) : ITenantContext
+    {
+        public Guid? UserId => null;
+    }
 }

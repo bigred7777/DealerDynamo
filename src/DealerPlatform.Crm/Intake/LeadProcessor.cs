@@ -1,0 +1,269 @@
+using System.Globalization;
+using DealerPlatform.Caching;
+using DealerPlatform.Crm.Contacts;
+using DealerPlatform.Crm.Contracts;
+using DealerPlatform.Data;
+using DealerPlatform.Data.Crm;
+using DealerPlatform.Messaging.Scheduling;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
+
+namespace DealerPlatform.Crm.Intake;
+
+public enum LeadProcessingOutcome { Created, Duplicate, AlreadyProcessed }
+
+/// <summary>The lead made from the raw payload (for <see cref="LeadProcessingOutcome.AlreadyProcessed"/>, the one made earlier).</summary>
+public sealed record ProcessResult(Guid LeadId, LeadProcessingOutcome Outcome);
+
+/// <summary>
+/// Turns a received lead into CRM rows in ONE transaction (Plan 3 Task 7; see <see cref="LeadTransaction"/> for who owns it and how a
+/// deadlock is retried):
+/// <list type="number">
+/// <item>Locks the raw payload row (<c>UPDLOCK</c>): two deliveries of the same lead serialise; one already <c>Processed</c> answers
+/// <see cref="LeadProcessingOutcome.AlreadyProcessed"/> and writes nothing.</item>
+/// <item>Gets or creates the <see cref="LeadSource"/> named <c>SourceName</c> (one live source per name).</item>
+/// <item>Matches or creates the customer (<see cref="CustomerService.CreateFromMatchAsync"/>: missing contact points added, a new
+/// customer flagged <c>PossibleDuplicate</c> when the match was ambiguous), then appends the lead's consent as an <c>OptIn</c> row with
+/// <c>EvidenceRef = "form:{FormSubmissionId}"</c>.</item>
+/// <item>Locks the customer row, then looks for an open duplicate: a <c>New</c> or <c>Working</c> lead of the same customer, rooftop
+/// and type received within <see cref="DuplicateWindow"/> (72 h) before this one. Found: the lead is stored <c>Duplicate</c> with
+/// <c>DuplicateOfLeadId</c>, a note goes on the original, and nothing is routed or scheduled.</item>
+/// <item>Otherwise the lead is <c>New</c>; a <c>Sales</c> lead also gets an <see cref="Opportunity"/> (<c>New</c>). It is routed
+/// (<see cref="LeadRouter"/>) and the job <see cref="CrmEvents.FirstResponseDueJob"/> is scheduled at <c>ReceivedAt</c> +
+/// <c>TenantSetting "LeadResponseSlaMinutes"</c> (rooftop row first, then tenant; default 15).</item>
+/// <item>Marks the raw payload <c>Processed</c> and enqueues <c>crm.lead.created</c>, then (not for a duplicate)
+/// <c>crm.lead.assigned</c> or <c>crm.lead.unassigned</c>. Payloads carry ids only.</item>
+/// </list>
+/// <para>
+/// <c>Lead.ReceivedAt</c> is the lead's <see cref="LeadReceived.ReceivedAt"/> (ADF <c>requestdate</c>) when present and not later than
+/// the raw payload's intake time, else the intake time: a provider cannot push a lead's SLA or duplicate window into the future.
+/// </para>
+/// Stateless (singleton). The tenant settings are read BEFORE the transaction (a cache miss goes to Redis/SQL), so the transaction holds
+/// its locks only for database work. Never logs personal data: ids and outcomes only.
+/// </summary>
+public sealed class LeadProcessor(
+    CustomerService customers, LeadRouter router, ITenantSettingsCache settings, TimeProvider time, ILogger<LeadProcessor> logger)
+{
+    public const string SlaSettingKey = "LeadResponseSlaMinutes";
+    public const int DefaultSlaMinutes = 15;
+
+    /// <summary>Longest SLA setting honoured (a week); a larger, zero, negative or non-numeric value falls back to the default.</summary>
+    public const int MaxSlaMinutes = 7 * 24 * 60;
+
+    public static readonly TimeSpan DuplicateWindow = TimeSpan.FromHours(72);
+
+    private const int SourceNameMaxLength = 100;
+    private const int ConsentSourceMaxLength = 100;
+
+    /// <summary>
+    /// Test seam: awaited at named steps inside the transaction (<c>after-customer</c>, <c>after-route</c>, <c>after-schedule</c>,
+    /// <c>before-events</c>) with the processing context, so tests can fail or deadlock processing midway.
+    /// </summary>
+    internal Func<string, PlatformDbContext, CancellationToken, Task>? Checkpoint { get; set; }
+
+    /// <summary>
+    /// Processes <paramref name="lead"/> (its <c>RawPayloadId</c> names a stored raw payload of the context's tenant) as described on
+    /// <see cref="LeadProcessor"/>. Joins the context's current transaction when there is one (consumer, job, or an endpoint that just
+    /// stored the raw payload), else runs in its own with deadlock retries.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The raw payload does not exist (or is not this tenant's) or was rejected.</exception>
+    public async Task<ProcessResult> ProcessAsync(PlatformDbContext db, LeadReceived lead, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        ArgumentNullException.ThrowIfNull(lead);
+        ArgumentNullException.ThrowIfNull(lead.Person);
+        if (lead.RawPayloadId == Guid.Empty)
+            throw new ArgumentException("The lead names no raw payload.", nameof(lead));
+        var tenantId = db.Tenant.TenantId ?? throw new InvalidOperationException("Lead processing needs a tenant context.");
+
+        var sla = await SlaAsync(tenantId, lead.RooftopId, ct);
+        var result = await LeadTransaction.RunAsync(db, token => ProcessInTransactionAsync(db, tenantId, lead, sla, token), ct);
+        logger.LogInformation("Lead {LeadId} from raw payload {RawPayloadId} at rooftop {RooftopId}: {Outcome}.",
+            result.LeadId, lead.RawPayloadId, lead.RooftopId, result.Outcome);
+        return result;
+    }
+
+    private async Task<ProcessResult> ProcessInTransactionAsync(
+        PlatformDbContext db, Guid tenantId, LeadReceived lead, TimeSpan sla, CancellationToken ct)
+    {
+        // 1. The raw payload row, locked until commit: a second delivery of this lead waits here, then sees Processed.
+        var raw = (await db.Database.SqlQuery<RawState>($"""
+                SELECT ProcessingStatus, ReceivedAt
+                FROM crm.LeadRawPayload WITH (UPDLOCK, ROWLOCK)
+                WHERE Id = {lead.RawPayloadId} AND IsDeleted = 0
+                """).ToListAsync(ct)).SingleOrDefault()
+            ?? throw new InvalidOperationException($"Raw lead payload {lead.RawPayloadId} does not exist.");
+        switch (Enum.Parse<LeadRawPayloadStatus>(raw.ProcessingStatus))
+        {
+            case LeadRawPayloadStatus.Processed:
+                var earlier = await db.Set<Lead>().IgnoreQueryFilters().AsNoTracking()
+                    .Where(l => l.RawPayloadId == lead.RawPayloadId).OrderBy(l => l.CreatedAt).Select(l => l.Id).FirstOrDefaultAsync(ct);
+                return new ProcessResult(earlier, LeadProcessingOutcome.AlreadyProcessed);
+            case LeadRawPayloadStatus.Rejected:
+                throw new InvalidOperationException($"Raw lead payload {lead.RawPayloadId} was rejected at intake; it cannot be processed.");
+        }
+
+        var now = time.GetUtcNow().UtcDateTime;
+        var intakeAt = DateTime.SpecifyKind(raw.ReceivedAt, DateTimeKind.Utc);
+        var receivedAt = lead.ReceivedAt is { } claimed && ToUtc(claimed) < intakeAt ? ToUtc(claimed) : intakeAt;
+
+        // 2. Source.
+        var sourceId = await GetOrCreateSourceAsync(db, tenantId, lead, now, ct);
+
+        // 3. Customer (contact points added now, sorted), saved so the consent check and the row lock below see it.
+        var person = lead.Person;
+        var match = await customers.CreateFromMatchAsync(db, new NewCustomer(
+            CustomerType.Individual, person.FirstName, person.LastName, null, lead.RooftopId,
+            person.Email is { } email ? [new NewEmail(email, ContactLabel.Other, IsPrimary: true)] : [],
+            person.Phone is { } phone ? [new NewPhone(phone, ContactLabel.Mobile, IsPrimary: true)] : [],
+            Cap(lead.SourceName, SourceNameMaxLength)), ct);
+        var customerId = match.CustomerId;
+        await db.SaveChangesAsync(ct);
+
+        if (lead.Consent is { } consent)
+        {
+            var recorded = await customers.RecordConsentAsync(
+                db, customerId, consent.Channel, consent.ContactPoint, ConsentStatus.OptIn, Cap("lead:" + lead.SourceName, ConsentSourceMaxLength)!,
+                lead.FormSubmissionId is { } form ? $"form:{form}" : $"lead-raw:{lead.RawPayloadId}", ct, consent.CapturedAt);
+            if (recorded.Errors.Count > 0)
+                logger.LogWarning("Consent on raw lead payload {RawPayloadId} was not recorded (fields {Fields}).",
+                    lead.RawPayloadId, string.Join(",", recorded.Errors.Keys));
+        }
+
+        await Step("after-customer", db, ct);
+
+        // 4. Open duplicate? The customer row lock makes concurrent leads of one customer take turns here, so two simultaneous inquiries
+        //    cannot both become the open lead.
+        await db.Database.ExecuteSqlAsync($"SELECT TOP (1) 1 FROM crm.Customer WITH (UPDLOCK, ROWLOCK) WHERE Id = {customerId}", ct);
+        var windowStart = receivedAt - DuplicateWindow;
+        var original = await db.Set<Lead>().AsNoTracking()
+            .Where(l => l.CustomerId == customerId && l.RooftopId == lead.RooftopId && l.Type == lead.Type
+                        && (l.Status == LeadStatus.New || l.Status == LeadStatus.Working)
+                        && l.ReceivedAt >= windowStart && l.ReceivedAt <= receivedAt)
+            .OrderBy(l => l.ReceivedAt).ThenBy(l => l.Id)
+            .Select(l => (Guid?)l.Id).FirstOrDefaultAsync(ct);
+
+        var row = new Lead
+        {
+            Id = Guid.NewGuid(), TenantId = tenantId, RooftopId = lead.RooftopId, CustomerId = customerId, LeadSourceId = sourceId,
+            Type = lead.Type, Status = original is null ? LeadStatus.New : LeadStatus.Duplicate, DuplicateOfLeadId = original,
+            ReceivedAt = receivedAt, RawPayloadId = lead.RawPayloadId, DesiredYear = lead.Vehicle?.Year, DesiredMake = lead.Vehicle?.Make,
+            DesiredModel = lead.Vehicle?.Model, TradeInDescription = lead.TradeIn,
+        };
+        db.Add(row);
+        if (!string.IsNullOrWhiteSpace(lead.Comments))
+            db.Add(new Activity
+            {
+                TenantId = tenantId, CustomerId = customerId, LeadId = row.Id, Kind = ActivityKind.Note, Direction = Direction.Inbound,
+                Body = lead.Comments, OccurredAt = receivedAt,
+            });
+
+        RouteResult? route = null;
+        if (original is { } originalId)
+        {
+            db.Add(new Activity
+            {
+                TenantId = tenantId, CustomerId = customerId, LeadId = originalId, Kind = ActivityKind.Note, Direction = Direction.Inbound,
+                Body = $"Another inquiry from this customer arrived and was linked as duplicate lead {row.Id}.", OccurredAt = now,
+            });
+        }
+        else
+        {
+            // 5. Opportunity for sales leads; 6. routing; 7. the first-response SLA.
+            Opportunity? opportunity = null;
+            if (lead.Type == LeadType.Sales)
+            {
+                opportunity = new Opportunity
+                {
+                    TenantId = tenantId, RooftopId = lead.RooftopId, CustomerId = customerId, LeadId = row.Id, Stage = OpportunityStage.New,
+                };
+                db.Add(opportunity);
+            }
+
+            route = await router.RouteAsync(db, lead.RooftopId, lead.Category, lead.Type, sourceId, ct);
+            row.AssignedUserId = route.AssignedUserId;
+            row.BdcUserId = route.BdcUserId;
+            opportunity?.SalespersonId = route.AssignedUserId;
+            await Step("after-route", db, ct);
+
+            // On this context's connection and transaction (SqlJobScheduler wraps exactly that), whoever owns the transaction.
+            await new SqlJobScheduler(db).ScheduleAsync(CrmEvents.FirstResponseDueJob, row.Id, receivedAt + sla, ct);
+            await Step("after-schedule", db, ct);
+        }
+
+        // 8. Processed (with the rows above, or not at all).
+        var actor = db.Tenant.UserId;
+        await db.Set<LeadRawPayload>().Where(r => r.Id == lead.RawPayloadId).ExecuteUpdateAsync(u => u
+            .SetProperty(r => r.ProcessingStatus, LeadRawPayloadStatus.Processed)
+            .SetProperty(r => r.UpdatedAt, now)
+            .SetProperty(r => r.UpdatedBy, actor), ct);
+
+        // 9-10. Events, ids only.
+        await Step("before-events", db, ct);
+        db.Outbox.Enqueue(CrmEvents.LeadCreated, new LeadCreatedEvent(row.Id, customerId, lead.RooftopId, lead.FormSubmissionId), lead.RooftopId);
+        if (route is not null)
+        {
+            if (route.AssignedUserId is { } assignee)
+                db.Outbox.Enqueue(CrmEvents.LeadAssigned,
+                    new LeadAssignedEvent(row.Id, customerId, lead.RooftopId, assignee, route.BdcUserId), lead.RooftopId);
+            else
+                db.Outbox.Enqueue(CrmEvents.LeadUnassigned, new LeadUnassignedEvent(row.Id, lead.RooftopId), lead.RooftopId);
+        }
+
+        return new ProcessResult(row.Id, original is null ? LeadProcessingOutcome.Created : LeadProcessingOutcome.Duplicate);
+    }
+
+    /// <summary>
+    /// The live source with the lead's name (case per the column collation), created with the lead's category when there is none. The
+    /// common path is a plain read (no lock held); only a missing source takes a key-range lock on <c>UX_LeadSource_Tenant_Name</c> to
+    /// insert it once, so concurrent first leads of a new source do not both create it.
+    /// </summary>
+    private static async Task<Guid> GetOrCreateSourceAsync(PlatformDbContext db, Guid tenantId, LeadReceived lead, DateTime now, CancellationToken ct)
+    {
+        var name = Cap(lead.SourceName, SourceNameMaxLength) ?? "Unknown";
+        var existing = await db.Set<LeadSource>().AsNoTracking().Where(s => s.Name == name).Select(s => (Guid?)s.Id).FirstOrDefaultAsync(ct);
+        if (existing is { } id)
+            return id;
+
+        var category = lead.Category.ToString();
+        var actor = db.Tenant.UserId;
+        await db.Database.ExecuteSqlAsync($"""
+            IF NOT EXISTS (SELECT 1 FROM crm.LeadSource WITH (UPDLOCK, HOLDLOCK) WHERE TenantId = {tenantId} AND Name = {name} AND IsDeleted = 0)
+                INSERT crm.LeadSource (Id, TenantId, Name, Category, IsDeleted, CreatedAt, UpdatedAt, CreatedBy, UpdatedBy)
+                VALUES ({Guid.NewGuid()}, {tenantId}, {name}, {category}, 0, {now}, {now}, {actor}, {actor});
+            """, ct);
+        return await db.Set<LeadSource>().AsNoTracking().Where(s => s.Name == name).Select(s => s.Id).FirstAsync(ct);
+    }
+
+    /// <summary><see cref="SlaSettingKey"/> for the rooftop (its own row first, then the tenant's), in minutes; default 15.</summary>
+    private async Task<TimeSpan> SlaAsync(Guid tenantId, Guid rooftopId, CancellationToken ct)
+    {
+        var snapshot = await settings.GetAsync(tenantId, ct);
+        var value = snapshot.Setting(SlaSettingKey, rooftopId);
+        if (value is null)
+            return TimeSpan.FromMinutes(DefaultSlaMinutes);
+        if (int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var minutes) && minutes is > 0 and <= MaxSlaMinutes)
+            return TimeSpan.FromMinutes(minutes);
+        logger.LogWarning("Setting {Key} of tenant {TenantId} (rooftop {RooftopId}) is not a number of minutes in 1..{Max}; using {Default}.",
+            SlaSettingKey, tenantId, rooftopId, MaxSlaMinutes, DefaultSlaMinutes);
+        return TimeSpan.FromMinutes(DefaultSlaMinutes);
+    }
+
+    private Task Step(string name, PlatformDbContext db, CancellationToken ct) => Checkpoint?.Invoke(name, db, ct) ?? Task.CompletedTask;
+
+    private static DateTime ToUtc(DateTime value) => value.Kind switch
+    {
+        DateTimeKind.Local => value.ToUniversalTime(),
+        _ => DateTime.SpecifyKind(value, DateTimeKind.Utc),
+    };
+
+    private static string? Cap(string? value, int max)
+    {
+        var s = value?.Trim();
+        if (string.IsNullOrEmpty(s))
+            return null;
+        return s.Length <= max ? s : s[..max].TrimEnd();
+    }
+
+    private sealed record RawState(string ProcessingStatus, DateTime ReceivedAt);
+}

@@ -128,9 +128,11 @@ public sealed class CustomerService(TimeProvider time)
         if (match.CustomerId is { } existing)
         {
             // Written now, one idempotent statement per point: concurrent leads for the same customer may bring the same new point.
-            foreach (var email in emails)
+            // Lock order: emails then phones, each sorted by normalised value (ordinal), so two transactions bringing the same new
+            // points in a different order take their key locks in the same order and queue instead of deadlocking.
+            foreach (var email in emails.OrderBy(e => e.Address, StringComparer.Ordinal))
                 await AddPointIfMissingAsync(db, "CustomerEmail", "Address", existing, email.Address, email.Label, ct);
-            foreach (var phone in phones)
+            foreach (var phone in phones.OrderBy(p => p.Number, StringComparer.Ordinal))
                 await AddPointIfMissingAsync(db, "CustomerPhone", "Number", existing, phone.Number, phone.Label, ct);
             return new CustomerFromMatch(existing, false, false);
         }
@@ -198,11 +200,12 @@ public sealed class CustomerService(TimeProvider time)
     /// <summary>
     /// Appends a consent row (consent is append-only: the database grants dp_app no UPDATE or DELETE on it). The contact point is
     /// normalised for its channel (Email: an email; Sms and Call: a phone) and must be a current contact point of the customer.
-    /// <see cref="ContactConsent.CapturedAt"/> is now.
+    /// <see cref="ContactConsent.CapturedAt"/> is <paramref name="capturedAt"/> when given (when the customer gave it, e.g. a web form's
+    /// checkbox; never later than now, so a future-dated claim cannot outrank later consent changes), else now.
     /// </summary>
     public async Task<ConsentRecorded> RecordConsentAsync(
         PlatformDbContext db, Guid customerId, ContactChannel channel, string contactPoint, ConsentStatus status, string source,
-        string? evidenceRef, CancellationToken ct)
+        string? evidenceRef, CancellationToken ct, DateTime? capturedAt = null)
     {
         var errors = new Dictionary<string, string>(StringComparer.Ordinal);
         if (!Enum.IsDefined(channel))
@@ -235,10 +238,19 @@ public sealed class CustomerService(TimeProvider time)
         var row = new ContactConsent
         {
             TenantId = TenantOf(db), CustomerId = customerId, Channel = channel, ContactPoint = point!, Status = status,
-            Source = cleanSource!, EvidenceRef = evidence, CapturedAt = time.GetUtcNow().UtcDateTime,
+            Source = cleanSource!, EvidenceRef = evidence, CapturedAt = ConsentTime(capturedAt),
         };
         db.Add(row);
         return new ConsentRecorded(row.Id, errors);
+    }
+
+    private DateTime ConsentTime(DateTime? capturedAt)
+    {
+        var now = time.GetUtcNow().UtcDateTime;
+        if (capturedAt is not { } at)
+            return now;
+        var utc = at.Kind == DateTimeKind.Local ? at.ToUniversalTime() : DateTime.SpecifyKind(at, DateTimeKind.Utc);
+        return utc > now ? now : utc;
     }
 
     /// <summary>A unique-index violation (SQL Server 2601/2627), directly or wrapped by EF.</summary>

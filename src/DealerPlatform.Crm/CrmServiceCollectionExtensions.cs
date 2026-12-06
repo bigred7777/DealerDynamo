@@ -1,7 +1,10 @@
 using DealerPlatform.Crm.Contacts;
+using DealerPlatform.Crm.Handlers;
 using DealerPlatform.Crm.Intake;
 using DealerPlatform.Crm.Reporting;
 using DealerPlatform.Crm.Time;
+using DealerPlatform.Messaging.Consumers;
+using DealerPlatform.Messaging.Scheduling;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -17,8 +20,9 @@ public static class CrmServiceCollectionExtensions
 {
     /// <summary>
     /// API side. Needs what the API host already registers: the scoped <c>PlatformDbContext</c> and <c>ITenantContext</c>,
-    /// <c>ITenantSettingsCache</c> (for <see cref="RooftopClock"/>), <see cref="TimeProvider"/>, and <c>IFieldEncryptor</c> with
-    /// <c>SensitiveFieldReader</c> (for <see cref="SensitiveDataService"/>).
+    /// <c>ITenantSettingsCache</c> (for <see cref="RooftopClock"/> and <see cref="LeadProcessor"/>), <see cref="TimeProvider"/>, logging,
+    /// and <c>IFieldEncryptor</c> with <c>SensitiveFieldReader</c> (for <see cref="SensitiveDataService"/>). Also registers the scoped
+    /// <see cref="IJobScheduler"/> (manual leads schedule their SLA job from the API, Task 9).
     /// </summary>
     public static IServiceCollection AddCrm(this IServiceCollection services, IConfiguration configuration)
     {
@@ -27,17 +31,21 @@ public static class CrmServiceCollectionExtensions
         services.TryAddScoped<RooftopClock>();
         // Needs IFieldEncryptor and SensitiveFieldReader (the API host's PlatformServices registers both).
         services.TryAddScoped<SensitiveDataService>();
+        services.AddJobScheduler();
         return services;
     }
 
     /// <summary>
-    /// Workers side. Needs the per-message scoped <c>PlatformDbContext</c> (AddConsumerHost) and <see cref="TimeProvider"/>.
-    /// <see cref="RooftopClock"/> is not registered here yet: the Workers host has no <c>ITenantSettingsCache</c> until a task that
-    /// needs local time in a handler (quiet hours, reminders) adds both.
+    /// Workers side. Needs the per-message scoped <c>PlatformDbContext</c> (AddConsumerHost), <see cref="TimeProvider"/>, logging and
+    /// a singleton <c>ITenantSettingsCache</c> (the Workers host registers it since Task 7, for <see cref="LeadProcessor"/>'s SLA
+    /// setting). Handlers: consumer <see cref="LeadReceivedHandler"/> (<c>crm-leads</c>) and job <see cref="LeadSlaJobHandler"/>.
+    /// <see cref="RooftopClock"/> is not registered here yet (no handler needs local time so far).
     /// </summary>
     public static IServiceCollection AddCrmWorkers(this IServiceCollection services)
     {
         services.AddCrmCore();
+        services.AddIntegrationEventHandler<LeadReceivedHandler>();
+        services.AddScheduledJobHandler<LeadSlaJobHandler>();
         return services;
     }
 
@@ -48,5 +56,8 @@ public static class CrmServiceCollectionExtensions
         services.TryAddScoped<CrmReadQueries>();
         // Stateless: works on the caller's PlatformDbContext inside the caller's transaction (lead processing, Task 7).
         services.TryAddSingleton<LeadRouter>();
+        // Stateless; each runs on the caller's context (Task 7). LeadProcessor needs ITenantSettingsCache and logging from the host.
+        services.TryAddSingleton<LeadIntake>();
+        services.TryAddSingleton<LeadProcessor>();
     }
 }

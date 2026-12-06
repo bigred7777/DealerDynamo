@@ -1,0 +1,31 @@
+namespace DealerPlatform.Crm.Contracts;
+
+/// <summary>
+/// Routing keys and payloads (version 1) of the lead events lead processing writes to the outbox (Plan 3 Task 7). Payloads carry
+/// identifiers only: <c>RealtimeNotificationHandler</c> (binding <c>crm:crm.lead.*</c>) forwards their GUID-valued <c>…Id</c> fields to
+/// every browser of the tenant, and no consumer may need personal data from them (the permission-checked API has it). Serialised by
+/// the outbox with web (camelCase) JSON.
+/// </summary>
+public static class CrmEvents
+{
+    public const string LeadReceived = Contracts.LeadReceived.RoutingKey;
+    public const string LeadCreated = "crm.lead.created";
+    public const string LeadAssigned = "crm.lead.assigned";
+    public const string LeadUnassigned = "crm.lead.unassigned";
+    public const string LeadSlaBreached = "crm.lead.sla_breached";
+
+    /// <summary>The scheduled job (kind) that checks a new lead's first response: refId is the lead id.</summary>
+    public const string FirstResponseDueJob = "crm.lead.first_response_due";
+}
+
+/// <summary><c>crm.lead.created</c>: a lead row exists (also for a linked duplicate). Plan 4 links <c>FormSubmission.LeadId</c> from it.</summary>
+public sealed record LeadCreatedEvent(Guid LeadId, Guid CustomerId, Guid RooftopId, Guid? FormSubmissionId);
+
+/// <summary><c>crm.lead.assigned</c>: routing picked a salesperson (and possibly a BDC user). The realtime layer tells the assignee.</summary>
+public sealed record LeadAssignedEvent(Guid LeadId, Guid CustomerId, Guid RooftopId, Guid AssignedUserId, Guid? BdcUserId);
+
+/// <summary><c>crm.lead.unassigned</c>: no routing rule had an eligible member; the lead waits for a manager.</summary>
+public sealed record LeadUnassignedEvent(Guid LeadId, Guid RooftopId);
+
+/// <summary><c>crm.lead.sla_breached</c>: the first-response deadline passed with no response recorded.</summary>
+public sealed record LeadSlaBreachedEvent(Guid LeadId, Guid RooftopId, Guid? AssignedUserId);

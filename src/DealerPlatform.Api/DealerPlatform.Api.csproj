@@ -8,6 +8,8 @@
     <ProjectReference Include="../DealerPlatform.Identity/DealerPlatform.Identity.csproj" />
     <ProjectReference Include="../DealerPlatform.Caching/DealerPlatform.Caching.csproj" />
     <ProjectReference Include="../DealerPlatform.Crm/DealerPlatform.Crm.csproj" />
+    <!-- IJobScheduler (outbox-free scheduling in the request's transaction; manual leads' SLA job). No broker connection (R18). -->
+    <ProjectReference Include="../DealerPlatform.Messaging/DealerPlatform.Messaging.csproj" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.AspNetCore.SignalR.StackExchangeRedis" Version="10.0.15" />

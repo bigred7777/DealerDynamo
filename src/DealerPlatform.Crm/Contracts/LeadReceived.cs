@@ -5,6 +5,11 @@ namespace DealerPlatform.Crm.Contracts;
 /// <summary>
 /// Payload version 1 of <c>crm.lead.received</c>. Produced by ADF intake (Task 8, via <c>AdfLead.ToLeadReceived</c>) and by the
 /// website (Plan 4); consumed by lead processing (Task 7). Carries personal data: never log an instance.
+/// <para>
+/// <see cref="ReceivedAt"/> (added in Task 7, optional so existing producers stay valid) is when the provider says the customer made the
+/// inquiry (ADF <c>requestdate</c>), in UTC; processing uses it for <c>Lead.ReceivedAt</c>, never later than the intake time, and falls
+/// back to the intake time when it is null.
+/// </para>
 /// </summary>
 public record LeadReceived(
     int Version,
@@ -19,7 +24,8 @@ public record LeadReceived(
     string? TradeIn,
     string? Comments,
     Guid? FormSubmissionId,
-    LeadConsent? Consent)
+    LeadConsent? Consent,
+    DateTime? ReceivedAt = null)
 {
     public const int CurrentVersion = 1;
     public const string RoutingKey = "crm.lead.received";

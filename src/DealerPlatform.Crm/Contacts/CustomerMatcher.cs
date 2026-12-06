@@ -33,33 +33,36 @@ public static class CustomerMatcher
         ArgumentNullException.ThrowIfNull(db);
         ArgumentNullException.ThrowIfNull(input);
 
-        // Rule 1. The candidates are kept (all of them: a shared address is a handful of customers) for rule 3.
-        List<Guid> byEmail = [];
+        // Rule 1. The email's candidates stay a query (a subquery below), never a materialised list: a placeholder address shared by
+        // thousands of customers (noemail@dealer.com) would otherwise pull every id into an IN list. Two ids tell "one" from "several".
+        IQueryable<Guid>? emailCandidates = null;
+        var emailAmbiguous = false;
         if (input.Email is { } rawEmail && ContactPoints.NormalizeEmail(rawEmail) is { } email)
         {
             // Customer joined so its soft-delete filter applies too.
-            byEmail = await (
-                    from e in db.Set<CustomerEmail>()
-                    join c in db.Set<Customer>() on e.CustomerId equals c.Id
-                    where e.Address == email
-                    select c.Id)
-                .Distinct().ToListAsync(ct);
-            if (byEmail.Count == 1)
-                return new MatchResult(byEmail[0], false);
+            emailCandidates =
+                from e in db.Set<CustomerEmail>()
+                join c in db.Set<Customer>() on e.CustomerId equals c.Id
+                where e.Address == email
+                select c.Id;
+            var firstTwo = await emailCandidates.Distinct().Take(2).ToListAsync(ct);
+            if (firstTwo.Count == 1)
+                return new MatchResult(firstTwo[0], false);
+            emailAmbiguous = firstTwo.Count > 1;
         }
 
-        var emailAmbiguous = byEmail.Count > 1;
         if (input.Phone is not { } rawPhone || ContactPoints.NormalizePhone(rawPhone) is not { } phone || string.IsNullOrWhiteSpace(input.LastName))
             return new MatchResult(null, emailAmbiguous);
 
         var lastName = input.LastName.Trim().ToUpperInvariant();
-        var byPhone = await (
-                from p in db.Set<CustomerPhone>()
-                join c in db.Set<Customer>() on p.CustomerId equals c.Id
-                where p.Number == phone && c.LastName != null && c.LastName.ToUpper() == lastName
-                select c.Id)
-            .Where(id => !emailAmbiguous || byEmail.Contains(id))
-            .Distinct().Take(2).ToListAsync(ct);
+        var phoneCandidates =
+            from p in db.Set<CustomerPhone>()
+            join c in db.Set<Customer>() on p.CustomerId equals c.Id
+            where p.Number == phone && c.LastName != null && c.LastName.ToUpper() == lastName
+            select c.Id;
+        if (emailAmbiguous)
+            phoneCandidates = phoneCandidates.Where(id => emailCandidates!.Contains(id));
+        var byPhone = await phoneCandidates.Distinct().Take(2).ToListAsync(ct);
 
         if (emailAmbiguous)
         {

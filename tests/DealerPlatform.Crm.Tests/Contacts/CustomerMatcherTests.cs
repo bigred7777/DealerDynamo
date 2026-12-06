@@ -1,8 +1,13 @@
+using System.Collections.Concurrent;
+using System.Data.Common;
 using DealerPlatform.Crm.Contacts;
 using DealerPlatform.Crm.Tests.Infrastructure;
+using DealerPlatform.Data;
 using DealerPlatform.Data.Crm;
+using DealerPlatform.Data.Tenancy;
 using DealerPlatform.Testing;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 
 namespace DealerPlatform.Crm.Tests.Contacts;
 
@@ -178,5 +183,93 @@ public sealed class CustomerMatcherTests(PlatformFixture platform)
         await using var check = TenantScope.Create(Sql, tenantId);
         Assert.Equal(new MatchResult(null, false), await CustomerMatcher.MatchAsync(check, new MatchInput("gone@x.com", null, null, null), default));
         Assert.Equal(new MatchResult(null, false), await CustomerMatcher.MatchAsync(check, new MatchInput("moved@x.com", null, null, null), default));
+    }
+    [Fact]
+    public async Task Shared_placeholder_email_resolves_among_many_candidates_by_phone_and_last_name()
+    {
+        // A placeholder address many customers share (noemail@dealer.com): the matcher must not depend on loading them all, and R14
+        // still applies: phone + last name may pick exactly one of THOSE customers.
+        var (tenantId, _, _) = await CrmTestData.TenantAsync(Sql);
+        await using (var db = TenantScope.Create(Sql, tenantId))
+        {
+            for (var i = 0; i < 300; i++)
+            {
+                var c = new Customer { TenantId = tenantId, Type = CustomerType.Individual, FirstName = "P" + i, LastName = "Holder" + i };
+                db.Add(c);
+                db.Add(new CustomerEmail { TenantId = tenantId, CustomerId = c.Id, Address = "noemail@dealer.com", Label = ContactLabel.Other, IsPrimary = true });
+            }
+
+            await db.SaveChangesAsync();
+        }
+
+        var target = await CrmTestData.CustomerAsync(Sql, tenantId, "Real", "Person", emails: ["noemail@dealer.com"], phones: ["+15553334444"]);
+        var outsider = await CrmTestData.CustomerAsync(Sql, tenantId, "Real", "Person", emails: ["own@x.com"], phones: ["+15553335555"]);
+
+        await using var check = TenantScope.Create(Sql, tenantId);
+        Assert.Equal(new MatchResult(target, false),
+            await CustomerMatcher.MatchAsync(check, new MatchInput("NoEmail@Dealer.com", "555-333-4444", null, "person"), default));
+        // The phone points at a customer outside the email's candidates: no match, ambiguous.
+        Assert.Equal(new MatchResult(null, true),
+            await CustomerMatcher.MatchAsync(check, new MatchInput("noemail@dealer.com", "555-333-5555", null, "Person"), default));
+        Assert.NotEqual(Guid.Empty, outsider);
+        Assert.Equal(new MatchResult(null, true), await CustomerMatcher.MatchAsync(check, new MatchInput("noemail@dealer.com", null, null, null), default));
+    }
+
+    /// <summary>
+    /// Holds each context after its first contact-point INSERT that added a row until the other context has done the same (or 3 s
+    /// pass): two transactions inserting the same two points in opposite order then deadlock for certain.
+    /// </summary>
+    private sealed class FirstInsertGate : DbCommandInterceptor
+    {
+        private readonly ConcurrentDictionary<DbContext, bool> _gated = new();
+        private readonly TaskCompletionSource _both = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _arrived;
+
+        public override async ValueTask<int> NonQueryExecutedAsync(DbCommand command, CommandExecutedEventData eventData, int result, CancellationToken cancellationToken = default)
+        {
+            if (result > 0 && command.CommandText.Contains("INSERT crm.CustomerEmail", StringComparison.Ordinal)
+                && eventData.Context is { } context && _gated.TryAdd(context, true))
+            {
+                if (Interlocked.Increment(ref _arrived) == 2)
+                    _both.TrySetResult();
+                await Task.WhenAny(_both.Task, Task.Delay(TimeSpan.FromSeconds(3), cancellationToken));
+            }
+
+            return result;
+        }
+    }
+
+    private sealed record FixedTenant(Guid? TenantId) : ITenantContext
+    {
+        public Guid? UserId => null;
+    }
+
+    [Fact]
+    public async Task Concurrent_matches_adding_the_same_new_emails_in_opposite_order_do_not_deadlock()
+    {
+        var (tenantId, _, _) = await CrmTestData.TenantAsync(Sql);
+        var existing = await CrmTestData.CustomerAsync(Sql, tenantId, "Kim", "Park", emails: ["kim@x.com"]);
+        var service = new CustomerService(TimeProvider.System);
+        var gate = new FirstInsertGate();
+        var options = new DbContextOptionsBuilder<PlatformDbContext>().UseSqlServer(Sql.AppConnectionString).AddInterceptors(gate).Options;
+
+        async Task<CustomerFromMatch> LeadAsync(string[] emails)
+        {
+            await using var db = new PlatformDbContext(options, new FixedTenant(tenantId));
+            await using var tx = await db.Database.BeginTransactionAsync();
+            var outcome = await service.CreateFromMatchAsync(db, new NewCustomer(
+                CustomerType.Individual, "Kim", "Park", null, null, [new NewEmail("kim@x.com"), .. emails.Select(e => new NewEmail(e))], []), default);
+            await db.SaveChangesAsync();
+            await tx.CommitAsync();
+            return outcome;
+        }
+
+        var outcomes = await Task.WhenAll(
+            Task.Run(() => LeadAsync(["zed@x.com", "amy@x.com"])), Task.Run(() => LeadAsync(["amy@x.com", "zed@x.com"])));
+
+        Assert.All(outcomes, o => Assert.Equal(new CustomerFromMatch(existing, false, false), o));
+        await using var check = TenantScope.Create(Sql, tenantId);
+        Assert.Equal(["amy@x.com", "kim@x.com", "zed@x.com"],
+            await check.Set<CustomerEmail>().Where(e => e.CustomerId == existing).OrderBy(e => e.Address).Select(e => e.Address).ToListAsync());
     }
 }
