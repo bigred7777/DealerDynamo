@@ -42,6 +42,9 @@ public static class CrmServiceCollectionExtensions
         services.TryAddScoped<LeadService>();
         services.TryAddScoped<OpportunityService>();
         services.TryAddScoped<RawLeadReprocessor>();
+        // Activities, timeline and tasks (Task 10).
+        services.TryAddScoped<ActivityService>();
+        services.TryAddScoped<TaskService>();
         return services;
     }
 

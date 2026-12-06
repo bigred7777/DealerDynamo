@@ -17,6 +17,20 @@ public static class PermissionRequirementExtensions
     public static TBuilder RequirePermission<TBuilder>(this TBuilder builder, string code) where TBuilder : IEndpointConventionBuilder
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(code);
+        return builder.RequireAnyPermission(code);
+    }
+
+    /// <summary>
+    /// Like <see cref="RequirePermission{TBuilder}"/> but passes when the user holds ANY of <paramref name="codes"/> (at the route's
+    /// rooftop, or at any rooftop when there is none). For an endpoint whose needed permission depends on the body (for example
+    /// <c>POST /api/activities</c>: <c>lead.write</c> when linked to a lead, else <c>customer.write</c>); the handler must then
+    /// check the exact permission it needs, with <see cref="IRooftopScope"/>.
+    /// </summary>
+    public static TBuilder RequireAnyPermission<TBuilder>(this TBuilder builder, params string[] codes) where TBuilder : IEndpointConventionBuilder
+    {
+        ArgumentNullException.ThrowIfNull(codes);
+        if (codes.Length == 0 || codes.Any(string.IsNullOrWhiteSpace))
+            throw new ArgumentException("At least one permission code is required.", nameof(codes));
         return builder.AddEndpointFilter(async (context, next) =>
         {
             var http = context.HttpContext;
@@ -30,8 +44,8 @@ public static class PermissionRequirementExtensions
                 return TenantResolutionMiddleware.Denied();
 
             var allowed = http.Request.RouteValues.TryGetValue("rooftopId", out var raw)
-                ? Guid.TryParse(Convert.ToString(raw, System.Globalization.CultureInfo.InvariantCulture), out var rooftopId) && permissions.Has(code, rooftopId)
-                : permissions.HasAnywhere(code);
+                ? Guid.TryParse(Convert.ToString(raw, System.Globalization.CultureInfo.InvariantCulture), out var rooftopId) && codes.Any(code => permissions.Has(code, rooftopId))
+                : codes.Any(permissions.HasAnywhere);
             return allowed
                 ? await next(context)
                 : Problems.Result(StatusCodes.Status403Forbidden, ProblemTypes.Forbidden, "You do not have permission to do this.");
