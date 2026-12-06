@@ -68,7 +68,25 @@ public static class CrmEvents
     /// <c>crm.ProcessEnrollment</c> id. One job per enrollment; it is rescheduled for each later auto step.
     /// </summary>
     public const string ProcessStepJob = "crm.process.step";
+
+    /// <summary><c>crm.appointment.scheduled</c> (Plan 3 Task 15): an appointment was created. Payload <see cref="AppointmentEvent"/>, ids only.</summary>
+    public const string AppointmentScheduled = "crm.appointment.scheduled";
+
+    /// <summary>
+    /// <c>crm.appointment.changed</c> (Task 15): an appointment was rescheduled or edited (PATCH) or changed status. Payload
+    /// <see cref="AppointmentEvent"/>, ids only.
+    /// </summary>
+    public const string AppointmentChanged = "crm.appointment.changed";
+
+    /// <summary>
+    /// The scheduled job (kind) that sends an appointment's reminder (Task 15): refId is the <c>crm.Appointment</c> id, due at
+    /// <c>Appointment.ReminderDueAt</c>.
+    /// </summary>
+    public const string AppointmentReminderJob = "crm.appointment.reminder";
 }
+
+/// <summary><c>crm.appointment.scheduled</c> / <c>crm.appointment.changed</c>: identifiers only (<see cref="UserId"/> is the assigned user, if any).</summary>
+public sealed record AppointmentEvent(Guid AppointmentId, Guid RooftopId, Guid? UserId);
 
 /// <summary><c>crm.message.received</c>: identifiers only. <see cref="AssignedUserId"/> is the newest open lead's salesperson at the rooftop, else the customer's owner.</summary>
 public sealed record MessageReceivedEvent(Guid MessageId, Guid CustomerId, Guid RooftopId, Guid? AssignedUserId);

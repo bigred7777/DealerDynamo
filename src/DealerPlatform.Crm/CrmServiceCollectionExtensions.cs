@@ -5,6 +5,7 @@ using DealerPlatform.Crm.Messaging;
 using DealerPlatform.Crm.Pipeline;
 using DealerPlatform.Crm.Processes;
 using DealerPlatform.Crm.Reporting;
+using DealerPlatform.Crm.Scheduling;
 using DealerPlatform.Crm.Showroom;
 using DealerPlatform.Crm.Time;
 using DealerPlatform.Messaging.Consumers;
@@ -54,6 +55,8 @@ public static class CrmServiceCollectionExtensions
         // Showroom log and up queue (Task 14): on the request's context; the board reads rooftop-local days through RooftopClock.
         services.TryAddScoped<UpQueueService>();
         services.TryAddScoped<ShowroomService>();
+        // Appointments (Task 15): on the request's context; schedules the reminder job through the scoped IJobScheduler.
+        services.TryAddScoped<AppointmentService>();
         // Templates and outbound messages (Task 11): queueing runs on the request's context; providers are validated at startup.
         services.AddCrmMessaging(configuration);
         return services;
@@ -66,7 +69,7 @@ public static class CrmServiceCollectionExtensions
     /// <see cref="LeadReconcileJobHandler"/>; outbound messages (Task 11): consumer <see cref="MessageQueuedHandler"/> (<c>crm-messages</c>)
     /// and job <see cref="MessageSendJobHandler"/>, with the providers <paramref name="configuration"/> selects (refused at startup unless
     /// <c>Logging</c>); Task 12: consumer <see cref="SystemSmsHandler"/> (<c>crm-system-sms</c>: opt-out confirmations and HELP replies) and
-    /// job <see cref="RevocationAutoConvertJobHandler"/>; Task 13: job <see cref="ProcessStepJobHandler"/> (<c>crm.process.step</c>). <see cref="RooftopClock"/> is not registered here: message sending is stateless and resolves zones from the
+    /// job <see cref="RevocationAutoConvertJobHandler"/>; Task 13: job <see cref="ProcessStepJobHandler"/> (<c>crm.process.step</c>); Task 15: job <see cref="AppointmentReminderJobHandler"/> (<c>crm.appointment.reminder</c>). <see cref="RooftopClock"/> is not registered here: message sending is stateless and resolves zones from the
     /// settings snapshot (<see cref="RooftopClock.Zone"/>).
     /// </summary>
     public static IServiceCollection AddCrmWorkers(this IServiceCollection services, IConfiguration configuration)
@@ -84,6 +87,8 @@ public static class CrmServiceCollectionExtensions
         services.AddScheduledJobHandler<RevocationAutoConvertJobHandler>();
         // Task 13: automated sales-process steps.
         services.AddScheduledJobHandler<ProcessStepJobHandler>();
+        // Task 15: appointment reminders.
+        services.AddScheduledJobHandler<AppointmentReminderJobHandler>();
         return services;
     }
 

@@ -7,6 +7,7 @@ namespace DealerPlatform.Crm.Messaging;
 /// <summary>
 /// The values a template may merge (Plan 3 Task 11). Personal data: never log an instance. A null value renders as an empty string.
 /// <paramref name="AppointmentStartLocal"/> is already in the rooftop's local time (the caller converts with the rooftop's zone).
+/// <paramref name="AppointmentStartText"/>, when set, is <c>appointment.start</c> already formatted (Task 15 reminders) and wins.
 /// </summary>
 public sealed record MergeData(
     string? CustomerFirstName = null,
@@ -18,7 +19,8 @@ public sealed record MergeData(
     int? VehicleYear = null,
     string? VehicleMake = null,
     string? VehicleModel = null,
-    DateTime? AppointmentStartLocal = null)
+    DateTime? AppointmentStartLocal = null,
+    string? AppointmentStartText = null)
 {
     // Records print every member; this one holds personal data, so print nothing if it ever reaches a log by accident.
     private bool PrintMembers(System.Text.StringBuilder builder) => false;
@@ -47,6 +49,12 @@ public static class TemplateRenderer
 
     public const string AppointmentFormat = "ddd MMM d h:mm tt";
 
+    /// <summary>The readable form appointment reminders use for <c>appointment.start</c> (Task 15), e.g. <c>Tue, Dec 8 at 2:30 PM</c>.</summary>
+    public const string ReminderFormat = "ddd, MMM d 'at' h:mm tt";
+
+    /// <summary><paramref name="local"/> (rooftop wall-clock time) in <see cref="ReminderFormat"/>, invariant culture.</summary>
+    public static string FormatReminderStart(DateTime local) => local.ToString(ReminderFormat, CultureInfo.InvariantCulture);
+
     private static readonly Dictionary<string, Func<MergeData, string?>> Resolvers = new(StringComparer.OrdinalIgnoreCase)
     {
         ["customer.firstName"] = d => d.CustomerFirstName,
@@ -58,7 +66,7 @@ public static class TemplateRenderer
         ["vehicle.year"] = d => d.VehicleYear?.ToString(CultureInfo.InvariantCulture),
         ["vehicle.make"] = d => d.VehicleMake,
         ["vehicle.model"] = d => d.VehicleModel,
-        ["appointment.start"] = d => d.AppointmentStartLocal?.ToString(AppointmentFormat, CultureInfo.InvariantCulture),
+        ["appointment.start"] = d => d.AppointmentStartText ?? d.AppointmentStartLocal?.ToString(AppointmentFormat, CultureInfo.InvariantCulture),
     };
 
     /// <summary>The whitelisted merge fields.</summary>

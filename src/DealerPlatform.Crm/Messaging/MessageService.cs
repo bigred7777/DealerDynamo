@@ -15,10 +15,14 @@ using LogLevel = Microsoft.Extensions.Logging.LogLevel;
 
 namespace DealerPlatform.Crm.Messaging;
 
-/// <summary>A staff send request, already shape-parsed by the endpoint. Personal data: prints the ids only.</summary>
+/// <summary>
+/// A staff send request, already shape-parsed by the endpoint. Personal data: prints the ids only. <see cref="AppointmentStartUtc"/>
+/// (Task 15 reminders): the appointment the message is about; <c>{{appointment.start}}</c> then renders that start in the readable
+/// <see cref="TemplateRenderer.ReminderFormat"/> instead of the customer's next appointment.
+/// </summary>
 public sealed record SendMessageInput(
     Guid CustomerId, Guid RooftopId, ContactChannel Channel, string? ContactPoint, Guid? TemplateId, string? Body, string? Subject,
-    Guid? LeadId = null)
+    Guid? LeadId = null, DateTime? AppointmentStartUtc = null)
 {
     private bool PrintMembers(System.Text.StringBuilder builder)
     {
@@ -149,6 +153,8 @@ public sealed partial class MessageService(
         var zone = RooftopClock.Zone(snapshot, tenantId, input.RooftopId);
         var now = time.GetUtcNow().UtcDateTime;
         var merge = await MergeDataAsync(db, input.CustomerId, customer.FirstName, customer.LastName, input.RooftopId, zone, now, ct);
+        if (input.AppointmentStartUtc is { } appointmentStart)
+            merge = merge with { AppointmentStartText = TemplateRenderer.FormatReminderStart(RooftopClock.ToLocal(zone, appointmentStart)) };
 
         var isEmail = input.Channel == ContactChannel.Email;
         var body = TemplateRenderer.Render(bodyText!, merge, htmlEncode: isEmail);

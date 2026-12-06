@@ -72,6 +72,7 @@ public sealed class WorkersCrmWiringTests(PlatformFixture platform)
         Assert.Contains("crm:crm.revocation.escalated", realtime.Bindings); // fix round 1 (U6)
         Assert.Contains("crm:crm.showroom.*", realtime.Bindings); // Task 14 (ids only)
         Assert.Contains("crm:crm.upqueue.*", realtime.Bindings);
+        Assert.Contains("crm:crm.appointment.*", realtime.Bindings); // Task 15 (ids only)
         Assert.DoesNotContain(realtime.Bindings, b => b.Contains("crm.sms", StringComparison.Ordinal) || b.Contains('*') && b.StartsWith("crm:crm.message", StringComparison.Ordinal)
             || b == "crm:#" || b == "crm:crm.#" || b == "crm:*.*.*" || b == "crm:crm.*.*" || b == "crm:crm.revocation.*");
         var system = Assert.Single(consumers.OfType<SystemSmsHandler>());
@@ -86,6 +87,7 @@ public sealed class WorkersCrmWiringTests(PlatformFixture platform)
             Assert.Equal("crm.message.send", Assert.Single(jobs.OfType<MessageSendJobHandler>()).Kind);
             Assert.Equal("crm.revocation.autoconvert", Assert.Single(jobs.OfType<RevocationAutoConvertJobHandler>()).Kind);
             Assert.Equal("crm.process.step", Assert.Single(jobs.OfType<ProcessStepJobHandler>()).Kind); // Task 13
+            Assert.Equal("crm.appointment.reminder", Assert.Single(jobs.OfType<AppointmentReminderJobHandler>()).Kind); // Task 15
             Assert.Equal(jobs.Count, jobs.Select(j => j.Kind).Distinct(StringComparer.Ordinal).Count());
             Assert.IsType<SqlJobScheduler>(scope.ServiceProvider.GetRequiredService<IJobScheduler>());
         }

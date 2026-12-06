@@ -842,6 +842,12 @@ namespace DealerPlatform.Data.Migrations
                         .HasMaxLength(500)
                         .HasColumnType("nvarchar(500)");
 
+                    b.Property<DateTime?>("ReminderDueAt")
+                        .HasColumnType("datetime2(3)");
+
+                    b.Property<DateTime?>("ReminderSentAt")
+                        .HasColumnType("datetime2(3)");
+
                     b.Property<Guid>("RooftopId")
                         .HasColumnType("uniqueidentifier");
 

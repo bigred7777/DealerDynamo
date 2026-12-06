@@ -92,9 +92,17 @@ public sealed class LeadRouter
     /// members, read straight from the tables (never the 60 s permission cache), so manual assignment cannot name someone routing would
     /// skip. RLS limits every table to the session's tenant.
     /// </summary>
-    public static async Task<bool> IsEligibleAsync(PlatformDbContext db, Guid userId, Guid rooftopId, CancellationToken ct)
+    public static Task<bool> IsEligibleAsync(PlatformDbContext db, Guid userId, Guid rooftopId, CancellationToken ct) =>
+        IsEligibleAsync(db, userId, rooftopId, RequiredPermission, ct);
+
+    /// <summary>
+    /// The same check for another permission (Task 15: an appointment's user must hold <c>appointment.write</c> at its rooftop): an
+    /// <c>Active</c> user of the context's tenant with a role at <paramref name="rooftopId"/> granting <paramref name="permission"/>.
+    /// </summary>
+    public static async Task<bool> IsEligibleAsync(PlatformDbContext db, Guid userId, Guid rooftopId, string permission, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(db);
+        ArgumentException.ThrowIfNullOrWhiteSpace(permission);
         var active = nameof(UserStatus.Active);
         var found = await db.Database.SqlQuery<int>($"""
             SELECT TOP (1) 1 AS Value
@@ -107,7 +115,7 @@ public sealed class LeadRouter
                   JOIN platform.RolePermission AS rp ON rp.TenantId = urr.TenantId AND rp.RoleId = urr.RoleId
                   JOIN platform.Permission AS p ON p.Id = rp.PermissionId
                   WHERE urr.TenantId = u.TenantId AND urr.UserId = u.Id AND urr.RooftopId = {rooftopId}
-                    AND p.Code = {RequiredPermission})
+                    AND p.Code = {permission})
             """).ToListAsync(ct);
         return found.Count > 0;
     }

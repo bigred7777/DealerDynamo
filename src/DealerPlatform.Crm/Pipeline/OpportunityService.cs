@@ -83,14 +83,24 @@ public sealed class OpportunityService(PlatformDbContext db, EnrollmentService e
         if (existing is null)
             return Create(db, tenantId, rooftopId, customerId, null, OpportunityStage.Showed, salespersonId);
         existing.SalespersonId ??= salespersonId;
-        if (IsForward(existing.Stage, OpportunityStage.Showed))
-        {
-            var from = existing.Stage;
-            existing.Stage = OpportunityStage.Showed;
-            EnqueueStageChange(db, existing, from, OpportunityStage.Showed);
-        }
-
+        AdvanceTo(existing, OpportunityStage.Showed);
         return existing;
+    }
+
+    /// <summary>
+    /// Moves <paramref name="opportunity"/> (locked by the caller, e.g. through <see cref="FindForVisitAsync"/>) forward to
+    /// <paramref name="stage"/> when that is a forward move (<see cref="IsForward"/>), enqueueing <c>crm.opportunity.status_changed</c>;
+    /// otherwise leaves it alone (never backwards). Used by showroom visits (Task 14) and appointments (Task 15). True when it moved.
+    /// </summary>
+    public bool AdvanceTo(Opportunity opportunity, OpportunityStage stage)
+    {
+        ArgumentNullException.ThrowIfNull(opportunity);
+        if (!IsForward(opportunity.Stage, stage))
+            return false;
+        var from = opportunity.Stage;
+        opportunity.Stage = stage;
+        EnqueueStageChange(db, opportunity, from, stage);
+        return true;
     }
 
     private static void EnqueueStageChange(PlatformDbContext db, Opportunity opp, OpportunityStage from, OpportunityStage to) =>
