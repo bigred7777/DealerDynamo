@@ -23,6 +23,79 @@ public sealed class OpportunityService(PlatformDbContext db, EnrollmentService e
 {
     public const int MaxLostReasonLength = 200;
 
+    /// <summary>Open stages (everything but <c>Sold</c> and <c>Lost</c>); their order is the enum order.</summary>
+    public static bool IsOpen(OpportunityStage stage) => stage is not (OpportunityStage.Sold or OpportunityStage.Lost);
+
+    /// <summary>A forward move between open stages (skipping is fine): the only stage change allowed from an open stage, besides <c>Lost</c>.</summary>
+    public static bool IsForward(OpportunityStage from, OpportunityStage to) => IsOpen(from) && IsOpen(to) && to > from;
+
+    /// <summary>
+    /// A new opportunity (added to <paramref name="db"/>, not saved): the one creation path, used by lead processing (Task 7, at
+    /// <c>New</c>) and showroom visits (Task 14, at <c>Showed</c>). Creating emits no event, as lead processing never did.
+    /// </summary>
+    public static Opportunity Create(
+        PlatformDbContext db, Guid tenantId, Guid rooftopId, Guid customerId, Guid? leadId, OpportunityStage stage, Guid? salespersonId)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        if (!IsOpen(stage))
+            throw new ArgumentException("A new opportunity starts at an open stage.", nameof(stage));
+        var opportunity = new Opportunity
+        {
+            Id = Guid.NewGuid(), TenantId = tenantId, RooftopId = rooftopId, CustomerId = customerId, LeadId = leadId, Stage = stage,
+            SalespersonId = salespersonId,
+        };
+        db.Add(opportunity);
+        return opportunity;
+    }
+
+    /// <summary>
+    /// Showroom visits (Task 14), inside the CALLER's transaction (which has locked the up queue and the customer row first): the
+    /// opportunity a visit belongs to, locked (UPDLOCK) so a concurrent stage change waits. With <paramref name="opportunityId"/>, that
+    /// opportunity, which must be open and the customer's at the rooftop (<c>Found = false</c> otherwise: the caller answers 400 before
+    /// changing anything). Without, the customer's newest open opportunity at the rooftop, or null (<see cref="ApplyVisit"/> creates one).
+    /// </summary>
+    public async Task<(bool Found, Opportunity? Opportunity)> FindForVisitAsync(
+        Guid customerId, Guid rooftopId, Guid? opportunityId, CancellationToken ct)
+    {
+        var sold = nameof(OpportunityStage.Sold);
+        var lost = nameof(OpportunityStage.Lost);
+        var open = db.Set<Opportunity>().FromSql($"""
+            SELECT * FROM crm.Opportunity WITH (UPDLOCK, ROWLOCK)
+            WHERE CustomerId = {customerId} AND RooftopId = {rooftopId} AND Stage NOT IN ({sold}, {lost})
+            """);
+        if (opportunityId is { } id)
+        {
+            var chosen = await open.SingleOrDefaultAsync(o => o.Id == id, ct);
+            return (chosen is not null, chosen);
+        }
+
+        return (true, await open.OrderByDescending(o => o.CreatedAt).ThenByDescending(o => o.Id).FirstOrDefaultAsync(ct));
+    }
+
+    /// <summary>
+    /// A showroom visit's effect on <paramref name="existing"/> (from <see cref="FindForVisitAsync"/>): an opportunity before
+    /// <c>Showed</c> moves forward to it (<c>crm.opportunity.status_changed</c>); one at or past it stays where it is, never moved
+    /// backwards; with none, a new one is created at <c>Showed</c>. An unowned opportunity takes the visit's salesperson.
+    /// </summary>
+    public Opportunity ApplyVisit(Opportunity? existing, Guid tenantId, Guid customerId, Guid rooftopId, Guid? salespersonId)
+    {
+        if (existing is null)
+            return Create(db, tenantId, rooftopId, customerId, null, OpportunityStage.Showed, salespersonId);
+        existing.SalespersonId ??= salespersonId;
+        if (IsForward(existing.Stage, OpportunityStage.Showed))
+        {
+            var from = existing.Stage;
+            existing.Stage = OpportunityStage.Showed;
+            EnqueueStageChange(db, existing, from, OpportunityStage.Showed);
+        }
+
+        return existing;
+    }
+
+    private static void EnqueueStageChange(PlatformDbContext db, Opportunity opp, OpportunityStage from, OpportunityStage to) =>
+        db.Outbox.Enqueue(CrmEvents.OpportunityStatusChanged,
+            new OpportunityStatusChangedEvent(opp.Id, opp.CustomerId, opp.RooftopId, from.ToString(), to.ToString(), opp.SalespersonId), opp.RooftopId);
+
     public async Task<PipelineResult> ChangeStageAsync(
         Guid opportunityId, byte[] rowVersion, OpportunityStage to, string? lostReason, DateOnly? expectedCloseDate,
         IReadOnlySet<Guid> allowedRooftops, IReadOnlySet<Guid> reopenRooftops, CancellationToken ct)
@@ -78,7 +151,7 @@ public sealed class OpportunityService(PlatformDbContext db, EnrollmentService e
             opp.LostReason = reason;
             opp.ClosedAt = now;
         }
-        else if (to <= from)
+        else if (!IsForward(from, to))
         {
             return PipelineResult.Of(PipelineOutcome.InvalidTransition);
         }
@@ -87,8 +160,7 @@ public sealed class OpportunityService(PlatformDbContext db, EnrollmentService e
         if (expectedCloseDate is { } expected)
             opp.ExpectedCloseDate = expected;
         db.Entry(opp).Property(o => o.RowVersion).OriginalValue = rowVersion;
-        db.Outbox.Enqueue(CrmEvents.OpportunityStatusChanged,
-            new OpportunityStatusChangedEvent(opp.Id, opp.CustomerId, opp.RooftopId, from.ToString(), to.ToString(), opp.SalespersonId), opp.RooftopId);
+        EnqueueStageChange(db, opp, from, to);
         // Task 13: a Lost opportunity stops its lead's sales process.
         if (to == OpportunityStage.Lost && opp.LeadId is { } leadId)
             await enrollments.StopAsync(db, leadId, EnrollmentService.OpportunityLostReason, autoOnly: false, ct);

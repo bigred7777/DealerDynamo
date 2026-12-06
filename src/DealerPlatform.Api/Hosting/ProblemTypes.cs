@@ -35,6 +35,8 @@ public static class ProblemTypes
     public const string ServiceUnavailable = Base + "service-unavailable";
     public const string QuietHours = Base + "quiet-hours";
     public const string NoSenderAddress = Base + "no-sender-address";
+    public const string NoSalespersonAvailable = Base + "no-salesperson-available";
+    public const string VisitAlreadyEnded = Base + "visit-already-ended";
 
     /// <summary>The type URI for a fixed slug such as a consent-denial reason (<c>sms-no-optin</c>, <c>email-opted-out</c>, ...).</summary>
     public static string ForSlug(string slug) => Base + slug;

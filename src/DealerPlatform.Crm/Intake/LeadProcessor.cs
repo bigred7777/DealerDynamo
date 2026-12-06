@@ -181,11 +181,7 @@ public sealed class LeadProcessor(
             Opportunity? opportunity = null;
             if (lead.Type == LeadType.Sales)
             {
-                opportunity = new Opportunity
-                {
-                    TenantId = tenantId, RooftopId = lead.RooftopId, CustomerId = customerId, LeadId = row.Id, Stage = OpportunityStage.New,
-                };
-                db.Add(opportunity);
+                opportunity = Pipeline.OpportunityService.Create(db, tenantId, lead.RooftopId, customerId, row.Id, OpportunityStage.New, null);
             }
 
             route = await router.RouteAsync(db, lead.RooftopId, lead.Category, lead.Type, sourceId, ct);

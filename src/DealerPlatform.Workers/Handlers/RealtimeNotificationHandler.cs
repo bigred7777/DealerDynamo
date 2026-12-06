@@ -35,6 +35,8 @@ public sealed partial class RealtimeNotificationHandler(IHubContext<Notification
         "crm:crm.lead.created", "crm:crm.lead.assigned", "crm:crm.lead.unassigned", "crm:crm.lead.sla_breached",
         "crm:crm.opportunity.*", "sales:sales.deal.*",
         "crm:crm.message.received", "crm:crm.revocation.flagged", "crm:crm.revocation.escalated",
+        // Task 14: showroom and up-queue events carry ids only (visit, rooftop, salesperson), so the wildcards are safe.
+        "crm:crm.showroom.*", "crm:crm.upqueue.*",
     ];
 
     public async Task HandleAsync(IntegrationEvent e, PlatformDbContext db, CancellationToken ct)

@@ -1,0 +1,157 @@
+using DealerPlatform.Crm.Contracts;
+using DealerPlatform.Crm.Intake;
+using DealerPlatform.Data;
+using DealerPlatform.Data.Crm;
+using DealerPlatform.Data.Platform;
+using Microsoft.EntityFrameworkCore;
+
+namespace DealerPlatform.Crm.Showroom;
+
+/// <summary>One member of a rooftop's up queue as the API shows it.</summary>
+public sealed record UpQueueEntry(Guid UserId, string DisplayName, int Position, string Status);
+
+/// <summary>
+/// The salesperson up queue of a rooftop (Plan 3 Task 14). Scoped: works on the request's <see cref="PlatformDbContext"/>; callers
+/// have checked the permission and the rooftop scope. The lowest <c>Position</c> is next up; positions stay contiguous from 1.
+/// <para>
+/// <b>Locking.</b> Every change runs in one transaction (<see cref="LeadTransaction.RunAsync{T}"/>, which retries a deadlock victim)
+/// that first locks the rooftop's queue rows with <c>UPDLOCK, HOLDLOCK</c> (<see cref="LockAsync"/>): the key-range locks also block a
+/// concurrent join's insert, so two changes of one rooftop's queue take turns and each sees the other's result. Anything that also
+/// touches customer, opportunity, lead or visit rows (<see cref="ShowroomService"/>) takes this lock FIRST, then the rest.
+/// </para>
+/// <para>
+/// Each change enqueues <c>crm.upqueue.changed {rooftopId}</c>. Leaving soft-deletes the member's row (the unique index on
+/// (TenantId, RooftopId, UserId) is filtered on <c>IsDeleted = 0</c>, so re-joining inserts a new row). Never logs personal data.
+/// </para>
+/// </summary>
+public sealed class UpQueueService(PlatformDbContext db)
+{
+    /// <summary>The rooftop's queue in order, with each member's display name.</summary>
+    public async Task<IReadOnlyList<UpQueueEntry>> ListAsync(Guid rooftopId, CancellationToken ct)
+    {
+        var rows = await db.Set<UpQueue>().AsNoTracking().Where(q => q.RooftopId == rooftopId)
+            .Join(db.Set<User>(), q => q.UserId, u => u.Id, (q, u) => new { q.UserId, u.DisplayName, q.Position, q.Status })
+            .OrderBy(x => x.Position).ThenBy(x => x.UserId).ToListAsync(ct);
+        return [.. rows.Select(r => new UpQueueEntry(r.UserId, r.DisplayName, r.Position, r.Status.ToString()))];
+    }
+
+    /// <summary>Adds <paramref name="userId"/> at the bottom as <c>Available</c>.</summary>
+    public Task<ShowroomResult> JoinAsync(Guid rooftopId, Guid userId, CancellationToken ct) =>
+        ChangeAsync(rooftopId, queue =>
+        {
+            if (queue.Any(q => q.UserId == userId))
+                throw new ShowroomAbort(ShowroomResult.Of(ShowroomOutcome.AlreadyInQueue));
+            var tenantId = db.Tenant.TenantId ?? throw new InvalidOperationException("The up queue needs a tenant context.");
+            db.Add(new UpQueue
+            {
+                TenantId = tenantId, RooftopId = rooftopId, UserId = userId, Position = queue.Count + 1, Status = UpQueueStatus.Available,
+            });
+            return Task.CompletedTask;
+        }, ct);
+
+    /// <summary>Removes <paramref name="userId"/> (soft delete) and closes the gap.</summary>
+    public Task<ShowroomResult> LeaveAsync(Guid rooftopId, Guid userId, CancellationToken ct) =>
+        ChangeAsync(rooftopId, queue =>
+        {
+            var member = Member(queue, userId);
+            db.Remove(member);
+            queue.Remove(member);
+            Renumber(queue);
+            return Task.CompletedTask;
+        }, ct);
+
+    /// <summary>Marks <paramref name="userId"/> <c>Away</c> (skipped by walk-ins); the position is kept.</summary>
+    public Task<ShowroomResult> AwayAsync(Guid rooftopId, Guid userId, CancellationToken ct) =>
+        ChangeAsync(rooftopId, queue =>
+        {
+            Member(queue, userId).Status = UpQueueStatus.Away;
+            return Task.CompletedTask;
+        }, ct);
+
+    /// <summary>
+    /// Brings <paramref name="userId"/> back from <c>Away</c>: <c>WithCustomer</c> while they still have an open visit at the rooftop,
+    /// else <c>Available</c>. The position is kept. Someone not <c>Away</c> is left as they are.
+    /// </summary>
+    public Task<ShowroomResult> BackAsync(Guid rooftopId, Guid userId, CancellationToken ct) =>
+        ChangeAsync(rooftopId, async queue =>
+        {
+            var member = Member(queue, userId);
+            if (member.Status != UpQueueStatus.Away)
+                return;
+            member.Status = await HasOpenVisitAsync(db, rooftopId, userId, null, ct) ? UpQueueStatus.WithCustomer : UpQueueStatus.Available;
+        }, ct);
+
+    /// <summary>Puts the queue in the order of <paramref name="userIds"/>, which must list exactly the current members, each once (400 otherwise).</summary>
+    public Task<ShowroomResult> ReorderAsync(Guid rooftopId, IReadOnlyList<Guid> userIds, CancellationToken ct) =>
+        ChangeAsync(rooftopId, queue =>
+        {
+            if (userIds.Count != queue.Count || userIds.Distinct().Count() != userIds.Count || !queue.All(q => userIds.Contains(q.UserId)))
+                throw new ShowroomAbort(ShowroomResult.Invalid("userIds", "Must list exactly the current members of the up queue, each once."));
+            var order = userIds.Select((id, i) => (id, i)).ToDictionary(x => x.id, x => x.i);
+            queue.Sort((x, y) => order[x.UserId].CompareTo(order[y.UserId]));
+            Renumber(queue);
+            return Task.CompletedTask;
+        }, ct);
+
+    /// <summary>
+    /// The rooftop's live queue rows, in order, tracked and locked (<c>UPDLOCK, HOLDLOCK</c>) until the caller's transaction ends.
+    /// Must be the first lock a showroom transaction takes.
+    /// </summary>
+    internal static async Task<List<UpQueue>> LockAsync(PlatformDbContext db, Guid rooftopId, CancellationToken ct)
+    {
+        var tenantId = db.Tenant.TenantId ?? throw new InvalidOperationException("The up queue needs a tenant context.");
+        return await db.Set<UpQueue>()
+            .FromSql($"SELECT * FROM crm.UpQueue WITH (UPDLOCK, HOLDLOCK) WHERE TenantId = {tenantId} AND RooftopId = {rooftopId}")
+            .OrderBy(q => q.Position).ThenBy(q => q.CreatedAt).ThenBy(q => q.Id)
+            .ToListAsync(ct);
+    }
+
+    /// <summary>Moves <paramref name="member"/> to the bottom of <paramref name="queue"/> and renumbers.</summary>
+    internal static void MoveToBottom(List<UpQueue> queue, UpQueue member)
+    {
+        queue.Remove(member);
+        queue.Add(member);
+        Renumber(queue);
+    }
+
+    /// <summary>Whether <paramref name="userId"/> has a visit at the rooftop with no <c>DepartedAt</c> (other than <paramref name="except"/>).</summary>
+    internal static Task<bool> HasOpenVisitAsync(PlatformDbContext db, Guid rooftopId, Guid userId, Guid? except, CancellationToken ct) =>
+        db.Set<ShowroomVisit>().AnyAsync(
+            v => v.RooftopId == rooftopId && v.SalespersonId == userId && v.DepartedAt == null && (except == null || v.Id != except), ct);
+
+    internal static void EnqueueChanged(PlatformDbContext db, Guid rooftopId) =>
+        db.Outbox.Enqueue(ShowroomEvents.UpQueueChanged, new UpQueueChangedEvent(rooftopId), rooftopId);
+
+    /// <summary>Positions 1..n in list order (only rows whose position changes are updated).</summary>
+    private static void Renumber(List<UpQueue> queue)
+    {
+        for (var i = 0; i < queue.Count; i++)
+        {
+            if (queue[i].Position != i + 1)
+                queue[i].Position = i + 1;
+        }
+    }
+
+    private static UpQueue Member(List<UpQueue> queue, Guid userId) =>
+        queue.FirstOrDefault(q => q.UserId == userId) ?? throw new ShowroomAbort(ShowroomResult.Of(ShowroomOutcome.NotInQueue));
+
+    /// <summary>Locks the queue, applies <paramref name="change"/>, enqueues <c>crm.upqueue.changed</c> when anything changed, commits.</summary>
+    private async Task<ShowroomResult> ChangeAsync(Guid rooftopId, Func<List<UpQueue>, Task> change, CancellationToken ct)
+    {
+        try
+        {
+            return await LeadTransaction.RunAsync(db, async token =>
+            {
+                var queue = await LockAsync(db, rooftopId, token);
+                await change(queue);
+                if (db.ChangeTracker.Entries<UpQueue>().Any(e => e.State is EntityState.Added or EntityState.Modified or EntityState.Deleted))
+                    EnqueueChanged(db, rooftopId);
+                return ShowroomResult.Ok;
+            }, ct);
+        }
+        catch (ShowroomAbort abort)
+        {
+            return abort.Result;
+        }
+    }
+}

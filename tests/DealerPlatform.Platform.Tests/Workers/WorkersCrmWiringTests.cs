@@ -70,6 +70,8 @@ public sealed class WorkersCrmWiringTests(PlatformFixture platform)
         Assert.Equal(["crm:crm.message.received"], realtime.Bindings.Where(b => b.Contains("crm.message", StringComparison.Ordinal)));
         Assert.Contains("crm:crm.revocation.flagged", realtime.Bindings);
         Assert.Contains("crm:crm.revocation.escalated", realtime.Bindings); // fix round 1 (U6)
+        Assert.Contains("crm:crm.showroom.*", realtime.Bindings); // Task 14 (ids only)
+        Assert.Contains("crm:crm.upqueue.*", realtime.Bindings);
         Assert.DoesNotContain(realtime.Bindings, b => b.Contains("crm.sms", StringComparison.Ordinal) || b.Contains('*') && b.StartsWith("crm:crm.message", StringComparison.Ordinal)
             || b == "crm:#" || b == "crm:crm.#" || b == "crm:*.*.*" || b == "crm:crm.*.*" || b == "crm:crm.revocation.*");
         var system = Assert.Single(consumers.OfType<SystemSmsHandler>());

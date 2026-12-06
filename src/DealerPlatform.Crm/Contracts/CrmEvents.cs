@@ -116,3 +116,28 @@ public sealed record LeadSlaBreachedEvent(Guid LeadId, Guid RooftopId, Guid? Ass
 /// names (<c>OpportunityStage</c> as text); the realtime layer forwards only the GUID-valued fields.
 /// </summary>
 public sealed record OpportunityStatusChangedEvent(Guid OpportunityId, Guid CustomerId, Guid RooftopId, string From, string To, Guid? SalespersonId);
+
+/// <summary>
+/// Showroom and up-queue events (Plan 3 Task 14): identifiers only, bound by the realtime layer (<c>crm:crm.showroom.*</c>,
+/// <c>crm:crm.upqueue.*</c>) so showroom boards and queue screens refresh through the permission-checked API.
+/// </summary>
+public static class ShowroomEvents
+{
+    /// <summary><c>crm.showroom.visit_started</c>: a walk-in was logged (<see cref="ShowroomVisitStartedEvent"/>).</summary>
+    public const string VisitStarted = "crm.showroom.visit_started";
+
+    /// <summary><c>crm.showroom.visit_ended</c>: a visit's customer departed (<see cref="ShowroomVisitEndedEvent"/>).</summary>
+    public const string VisitEnded = "crm.showroom.visit_ended";
+
+    /// <summary><c>crm.upqueue.changed</c>: a rooftop's up queue changed (members, order or statuses; <see cref="UpQueueChangedEvent"/>).</summary>
+    public const string UpQueueChanged = "crm.upqueue.changed";
+}
+
+/// <summary><c>crm.showroom.visit_started</c>: identifiers only.</summary>
+public sealed record ShowroomVisitStartedEvent(Guid VisitId, Guid RooftopId, Guid SalespersonId);
+
+/// <summary><c>crm.showroom.visit_ended</c>: identifiers only.</summary>
+public sealed record ShowroomVisitEndedEvent(Guid VisitId, Guid RooftopId, Guid? SalespersonId);
+
+/// <summary><c>crm.upqueue.changed</c>: the rooftop only; clients re-read the queue.</summary>
+public sealed record UpQueueChangedEvent(Guid RooftopId);

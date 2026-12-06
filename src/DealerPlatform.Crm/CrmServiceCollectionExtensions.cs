@@ -5,6 +5,7 @@ using DealerPlatform.Crm.Messaging;
 using DealerPlatform.Crm.Pipeline;
 using DealerPlatform.Crm.Processes;
 using DealerPlatform.Crm.Reporting;
+using DealerPlatform.Crm.Showroom;
 using DealerPlatform.Crm.Time;
 using DealerPlatform.Messaging.Consumers;
 using DealerPlatform.Messaging.Scheduling;
@@ -50,6 +51,9 @@ public static class CrmServiceCollectionExtensions
         services.TryAddScoped<TaskService>();
         // Sales processes (Task 13): configuration on the request's context.
         services.TryAddScoped<SalesProcessService>();
+        // Showroom log and up queue (Task 14): on the request's context; the board reads rooftop-local days through RooftopClock.
+        services.TryAddScoped<UpQueueService>();
+        services.TryAddScoped<ShowroomService>();
         // Templates and outbound messages (Task 11): queueing runs on the request's context; providers are validated at startup.
         services.AddCrmMessaging(configuration);
         return services;
