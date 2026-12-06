@@ -253,6 +253,12 @@ no fallback to UTC, which would move quiet hours by several hours.
   cadence steps stop, already queued messages are refused when they reach the send step, and one confirmation text is sent.
 - **Re-opt-in:** `start`, `unstop` or `yes` from an opted-out number records an `InboundInitiated` opt-in. That restores
   transactional and conversational texts only; automated and marketing texts need new written consent.
+- **Staff cannot undo an opt-out.** Once a number or address is opted out, an opt-in recorded by staff
+  (`POST /api/customers/{id}/consents`, or the consent block of a manually entered lead) is refused: the endpoint answers 409
+  `opted-out`. A manual lead is still created, with a timeline note saying the opt-in was not recorded. Only the customer's own
+  START/unstop/yes, or a web form's written consent (which carries its form submission as evidence), opts the point back in. An
+  opt-out recorded through `/consents` behaves like the "customer asked to stop" button: it confirms an open possible
+  revocation and stops automated cadence steps.
 - **HELP:** a canned reply with the rooftop's name and number.
 - Email: an opt-out keyword in the subject or the first line of a reply opts the address out (no confirmation email).
 

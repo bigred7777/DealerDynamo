@@ -1,5 +1,3 @@
-using System.Security.Cryptography;
-using System.Text;
 using DealerPlatform.Caching;
 using DealerPlatform.Crm.Contacts;
 using DealerPlatform.Crm.Contracts;
@@ -63,22 +61,11 @@ public sealed partial class RevocationService(
         db.Set<PossibleRevocation>().AnyAsync(r => r.Channel == channel && r.ContactPoint == point && r.Status == PossibleRevocationStatus.Open, ct);
 
     /// <summary>
-    /// Serialises consent changes of one contact point for the rest of the caller's transaction (an exclusive application lock owned
-    /// by the transaction), so two concurrent STOPs see each other and only the first sends a confirmation. The resource name carries
-    /// the tenant, the channel and a SHA-256 of the point, never the point itself. Needs an open transaction.
+    /// The point's consent lock (<see cref="ContactPointLock"/>), so two concurrent STOPs see each other and only the first sends a
+    /// confirmation. Needs an open transaction.
     /// </summary>
-    public static async Task LockPointAsync(PlatformDbContext db, ContactChannel channel, string point, CancellationToken ct)
-    {
-        var tenantId = db.Tenant.TenantId ?? throw new InvalidOperationException("A consent change needs a tenant context.");
-        if (db.Database.CurrentTransaction is null)
-            throw new InvalidOperationException("Locking a contact point needs a transaction.");
-        var resource = $"dp:consent:{tenantId:N}:{channel}:{Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(point)))}";
-        await db.Database.ExecuteSqlAsync($"""
-            DECLARE @r int;
-            EXEC @r = sys.sp_getapplock @Resource = {resource}, @LockMode = 'Exclusive', @LockOwner = 'Transaction', @LockTimeout = 30000;
-            IF @r < 0 THROW 50120, 'Could not lock the contact point for a consent change.', 1;
-            """, ct);
-    }
+    public static Task LockPointAsync(PlatformDbContext db, ContactChannel channel, string point, CancellationToken ct) =>
+        ContactPointLock.AcquireAsync(db, channel, point, ct);
 
     /// <summary>
     /// Records an Open possible revocation for the point (raised by <paramref name="messageId"/>, at <paramref name="rooftopId"/>), under the
@@ -263,16 +250,19 @@ public sealed partial class RevocationService(
 
     /// <summary>
     /// "Customer asked to stop" (<c>POST /api/customers/{id}/opt-out</c>, <c>lead.write</c>): an OptOut for one of the customer's own
-    /// points (<c>Verbal</c>, <c>Source staff:{userId}</c>, <c>EvidenceRef staff-request</c>); the point's Open flag becomes Confirmed (resolved
+    /// points (<c>Verbal</c>, <c>Source staff:{userId}</c>, <c>EvidenceRef</c> <paramref name="evidenceRef"/> or <c>staff-request</c>); the point's Open flag becomes Confirmed (resolved
     /// by the user) and automated cadence steps stop. One transaction. NotFound for an unknown customer; Invalid for another channel than
     /// Sms/Email or a point that is not the customer's.
     /// </summary>
     public async Task<RevocationResult> StaffOptOutAsync(
-        PlatformDbContext db, Guid customerId, ContactChannel? channel, string? contactPoint, CancellationToken ct)
+        PlatformDbContext db, Guid customerId, ContactChannel? channel, string? contactPoint, CancellationToken ct, string? evidenceRef = null)
     {
         ArgumentNullException.ThrowIfNull(db);
         if (channel is not (ContactChannel.Sms or ContactChannel.Email))
             return RevocationResult.Invalid("channel", "Must be Sms or Email.");
+        var evidence = string.IsNullOrWhiteSpace(evidenceRef) ? StaffRequestEvidence : evidenceRef.Trim();
+        if (evidence.Length > 400)
+            return RevocationResult.Invalid("evidenceRef", "At most 400 characters.");
         var point = channel == ContactChannel.Sms ? ContactPoints.NormalizePhone(contactPoint ?? "") : ContactPoints.NormalizeEmail(contactPoint ?? "");
         if (point is null)
             return RevocationResult.Invalid("contactPoint", channel == ContactChannel.Sms ? "Not a valid phone number." : "Not a valid email address.");
@@ -291,7 +281,7 @@ public sealed partial class RevocationService(
             var now = time.GetUtcNow().UtcDateTime;
             var userId = db.Tenant.UserId;
             var consent = customers.RecordPointConsent(db, customerId, channel.Value, point, ConsentStatus.OptOut, ConsentBasis.Verbal,
-                StaffSource(userId), StaffRequestEvidence);
+                StaffSource(userId), evidence);
             await CloseOpenAsync(db, channel.Value, point, PossibleRevocationStatus.Confirmed, userId, null, now, token);
             await stopper.StopForCustomerAsync(db, customerId, EnrollmentStopReasons.OptedOut, autoOnly: true, token);
             return consent.Id;

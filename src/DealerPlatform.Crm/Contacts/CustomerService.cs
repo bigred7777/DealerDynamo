@@ -21,8 +21,11 @@ public sealed record CustomerFromMatch(Guid CustomerId, bool Created, bool Possi
 /// <summary>A contact point added to a customer, or <see cref="Duplicate"/> when the customer already has it.</summary>
 public sealed record ContactPointAdded(Guid? Id, bool Duplicate);
 
-/// <summary>A consent row appended, or the field errors that refused it.</summary>
-public sealed record ConsentRecorded(Guid? Id, IReadOnlyDictionary<string, string> Errors);
+/// <summary>
+/// A consent row appended, or the field errors that refused it, or <see cref="Refused"/> (<see cref="CustomerService.OptedOutRefusal"/>:
+/// the point's latest row is an opt-out and this opt-in may not override it).
+/// </summary>
+public sealed record ConsentRecorded(Guid? Id, IReadOnlyDictionary<string, string> Errors, string? Refused = null);
 
 /// <summary>
 /// Customer writes (crm only). The caller owns the unit of work (lead processing, Plan 3 Task 7, matches, creates, routes and
@@ -34,6 +37,9 @@ public sealed record ConsentRecorded(Guid? Id, IReadOnlyDictionary<string, strin
 /// </summary>
 public sealed class CustomerService(TimeProvider time)
 {
+    /// <summary><see cref="ConsentRecorded.Refused"/> when a staff-asserted opt-in meets an opt-out (final review I2).</summary>
+    public const string OptedOutRefusal = "opted-out";
+
     private const int NameMaxLength = 100;
     private const int CompanyMaxLength = 200;
 
@@ -203,6 +209,12 @@ public sealed class CustomerService(TimeProvider time)
     /// <see cref="ContactConsent.CapturedAt"/> is <paramref name="capturedAt"/> when given (when the customer gave it, e.g. a web form's
     /// checkbox; never later than now, so a future-dated claim cannot outrank later consent changes), else now.
     /// <paramref name="basis"/> is how the consent was obtained (R31) and is always chosen by the calling code path, never by an API caller.
+    /// <para>
+    /// <b>OptOut always wins (U2, final review I2).</b> The point's consent lock (<see cref="ContactPointLock"/>) is taken, so this needs
+    /// the caller's transaction. An <c>OptIn</c> that the customer did not give themselves in a way we can show (anything but
+    /// <c>InboundInitiated</c>, or <c>Written</c> with an <c>EvidenceRef</c>: R31/R32) is refused with <see cref="OptedOutRefusal"/> when the
+    /// point's latest row is an <c>OptOut</c>: staff cannot undo a customer's STOP on their own word.
+    /// </para>
     /// </summary>
     public async Task<ConsentRecorded> RecordConsentAsync(
         PlatformDbContext db, Guid customerId, ContactChannel channel, string contactPoint, ConsentStatus status, ConsentBasis basis, string source,
@@ -237,6 +249,16 @@ public sealed class CustomerService(TimeProvider time)
 
         if (errors.Count > 0)
             return new ConsentRecorded(null, errors);
+
+        await ContactPointLock.AcquireAsync(db, channel, point!, ct);
+        var customerGiven = basis == ConsentBasis.InboundInitiated || (basis == ConsentBasis.Written && evidence is not null);
+        if (status == ConsentStatus.OptIn && !customerGiven)
+        {
+            var latest = await ConsentQueries.LatestPerContactPoint(db.Set<ContactConsent>().Where(c => c.Channel == channel && c.ContactPoint == point))
+                .AsNoTracking().Select(c => (ConsentStatus?)c.Status).FirstOrDefaultAsync(ct);
+            if (latest == ConsentStatus.OptOut)
+                return new ConsentRecorded(null, errors, OptedOutRefusal);
+        }
 
         var row = new ContactConsent
         {

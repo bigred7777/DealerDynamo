@@ -123,6 +123,7 @@ public sealed class LeadProcessor(
         var customerId = match.CustomerId;
         await db.SaveChangesAsync(ct);
 
+        var consentRefused = false;
         if (lead.Consent is { } consent)
         {
             var recorded = await customers.RecordConsentAsync(
@@ -134,6 +135,10 @@ public sealed class LeadProcessor(
             if (recorded.Errors.Count > 0)
                 logger.LogWarning("Consent on raw lead payload {RawPayloadId} was not recorded (fields {Fields}).",
                     lead.RawPayloadId, string.Join(",", recorded.Errors.Keys));
+            // U2, final review I2: a relayed (Verbal) opt-in never overrides the customer's opt-out. The lead is kept; a note says why.
+            consentRefused = recorded.Refused is not null;
+            if (consentRefused)
+                logger.LogInformation("Consent on raw lead payload {RawPayloadId} was not recorded: the contact point is opted out.", lead.RawPayloadId);
         }
 
         await Step("after-customer", db, ct);
@@ -164,6 +169,14 @@ public sealed class LeadProcessor(
             {
                 TenantId = tenantId, CustomerId = customerId, LeadId = row.Id, Kind = ActivityKind.Note, Direction = Direction.Inbound,
                 Body = lead.Comments, OccurredAt = receivedAt,
+            });
+
+        if (consentRefused)
+            db.Add(new Activity
+            {
+                TenantId = tenantId, CustomerId = customerId, LeadId = row.Id, Kind = ActivityKind.Note, Direction = null,
+                Body = $"The {lead.Consent!.Channel} opt-in on this lead was not recorded: the customer opted out of that channel. Only the customer can opt back in.",
+                OccurredAt = now,
             });
 
         RouteResult? route = null;

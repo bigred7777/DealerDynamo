@@ -2,6 +2,8 @@ using System.Text.Json;
 using DealerPlatform.Api.Authorization;
 using DealerPlatform.Api.Hosting;
 using DealerPlatform.Crm.Contacts;
+using DealerPlatform.Crm.Intake;
+using DealerPlatform.Crm.Messaging;
 using DealerPlatform.Crm.Reporting;
 using DealerPlatform.Data;
 using DealerPlatform.Data.Crm;
@@ -425,17 +427,38 @@ public static class CustomerEndpoints
         return TypedResults.NoContent();
     }
 
-    private static async Task<IResult> AddConsentAsync(Guid id, ConsentRequest body, PlatformDbContext db, CustomerService customers, CancellationToken ct)
+    /// <summary>
+    /// Staff-recorded consent (Verbal, <c>staff:{userId}</c>). An <c>OptOut</c> for SMS or email takes the same path as the "customer asked
+    /// to stop" button (<see cref="RevocationService.StaffOptOutAsync"/>, final review M3): point lock, the point's Open possible
+    /// revocation confirmed, automated cadence steps stopped. An <c>OptIn</c> on a point whose latest row is an opt-out is 409
+    /// <c>opted-out</c> (U2, final review I2): only the customer's own START or a written form can opt back in.
+    /// </summary>
+    private static async Task<IResult> AddConsentAsync(
+        Guid id, ConsentRequest body, PlatformDbContext db, CustomerService customers, RevocationService revocations, CancellationToken ct)
     {
         if (!await db.Set<Customer>().AnyAsync(c => c.Id == id, ct))
             return CustomerNotFound();
-        var recorded = await customers.RecordConsentAsync(db, id,
-            ParseEnum<ContactChannel>(body.Channel) ?? (ContactChannel)(-1), body.ContactPoint ?? "",
-            ParseEnum<ConsentStatus>(body.Status) ?? (ConsentStatus)(-1), ConsentBasis.Verbal,
-            $"staff:{db.Tenant.UserId?.ToString("N") ?? "operator"}", body.EvidenceRef, ct);
+        var channel = ParseEnum<ContactChannel>(body.Channel);
+        var status = ParseEnum<ConsentStatus>(body.Status);
+        if (status == ConsentStatus.OptOut && channel is ContactChannel.Sms or ContactChannel.Email)
+        {
+            var optOut = await revocations.StaffOptOutAsync(db, id, channel, body.ContactPoint, ct, body.EvidenceRef);
+            return optOut.Outcome switch
+            {
+                RevocationOutcome.Ok => TypedResults.Created($"/api/customers/{id}/consents/{optOut.ConsentId}", new CreatedResponse(optOut.ConsentId!.Value)),
+                RevocationOutcome.NotFound => CustomerNotFound(),
+                _ => Invalid(new Dictionary<string, string>(optOut.Errors ?? new Dictionary<string, string>())),
+            };
+        }
+
+        var recorded = await LeadTransaction.RunAsync(db, token => customers.RecordConsentAsync(db, id,
+            channel ?? (ContactChannel)(-1), body.ContactPoint ?? "", status ?? (ConsentStatus)(-1), ConsentBasis.Verbal,
+            RevocationService.StaffSource(db.Tenant.UserId), body.EvidenceRef, token), ct);
         if (recorded.Errors.Count > 0)
             return Invalid(new Dictionary<string, string>(recorded.Errors));
-        await db.SaveChangesAsync(ct);
+        if (recorded.Refused == CustomerService.OptedOutRefusal)
+            return Problems.Result(StatusCodes.Status409Conflict, ProblemTypes.OptedOut, "The contact point is opted out.",
+                "The customer opted out of this channel. Only the customer can opt back in (for SMS by texting START), or a signed written consent.");
         return TypedResults.Created($"/api/customers/{id}/consents/{recorded.Id}", new CreatedResponse(recorded.Id!.Value));
     }
 

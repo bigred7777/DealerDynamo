@@ -1438,4 +1438,134 @@ public sealed class InboundMessagingTests(PlatformFixture platform) : IAsyncLife
         Assert.Equal(PossibleRevocationStatus.AutoConverted, Assert.Single(await FlagsAsync(s.TenantId)).Status);
         Assert.Equal(ConsentStatus.OptOut, Assert.Single(await ConsentsAsync(s.TenantId, ContactChannel.Sms, s.Phone)).Status);
     }
+
+    // ---------------------------------------------------------------- re-opt-in after STOP (final review I2, M3)
+
+    private static readonly string[] StaffWithConsent = [.. Staff, "customer.write"];
+
+    [Fact]
+    public async Task Staff_verbal_optin_after_stop_is_409_and_sms_stays_blocked()
+    {
+        var zoneId = DaytimeZone();
+        var s = await StoreAsync(StaffWithConsent, zoneId);
+        await AcceptedAsync(SmsAsync(s, "STOP"));
+
+        await ProblemAsync(await s.User.Client.PostAsJsonAsync($"/api/customers/{s.CustomerId}/consents",
+            new { channel = "Sms", contactPoint = s.Phone, status = "OptIn", evidenceRef = "said yes on the phone" }), HttpStatusCode.Conflict, "opted-out");
+
+        Assert.Equal([ConsentStatus.OptOut], (await ConsentsAsync(s.TenantId, ContactChannel.Sms, s.Phone)).Select(r => r.Status));
+        var service = Messages(TimeProvider.System, zoneId);
+        await using var db = TenantScope.Create(Sql, s.TenantId);
+        var refused = await service.QueueAsync(db,
+            new SendMessageInput(s.CustomerId, s.A, ContactChannel.Sms, s.Phone, null, "Still interested?", null), MessagePurpose.Conversational, new HashSet<Guid> { s.A }, Ct);
+        Assert.Equal((QueueOutcome.Denied, ConsentPolicy.SmsNoOptIn), (refused.Outcome, refused.Reason));
+
+        // An email opt-in for a point that was never opted out is still recorded.
+        await JsonAsync(await s.User.Client.PostAsJsonAsync($"/api/customers/{s.CustomerId}/consents",
+            new { channel = "Email", contactPoint = s.Email, status = "OptIn" }), HttpStatusCode.Created);
+    }
+
+    [Fact]
+    public async Task Manual_lead_consent_after_stop_is_skipped_with_a_note_and_the_lead_is_kept()
+    {
+        var s = await StoreAsync();
+        await AcceptedAsync(SmsAsync(s, "STOP"));
+
+        var created = await JsonAsync(await s.User.Client.PostAsJsonAsync("/api/leads", new
+        {
+            rooftopId = s.A, sourceName = "Phone-up", category = "Phone", type = "Sales",
+            person = new { firstName = "Pat", lastName = "Zebulon", phone = s.Phone },
+            consent = new { channel = "Sms", contactPoint = s.Phone, textShown = "Can we text you?", capturedAt = DateTime.UtcNow },
+        }), HttpStatusCode.Created);
+        var leadId = created.GetProperty("leadId").GetGuid();
+
+        Assert.Equal([ConsentStatus.OptOut], (await ConsentsAsync(s.TenantId, ContactChannel.Sms, s.Phone)).Select(r => r.Status));
+        var notes = await ReadAsync(s.TenantId, db => db.Set<Activity>().AsNoTracking()
+            .Where(a => a.LeadId == leadId && a.Kind == ActivityKind.Note).Select(a => a.Body).ToListAsync());
+        var note = Assert.Single(notes, n => n!.Contains("opted out", StringComparison.Ordinal));
+        Assert.DoesNotContain(s.Phone, note!);
+    }
+
+    [Fact]
+    public async Task Written_optin_with_evidence_after_stop_is_recorded()
+    {
+        var s = await StoreAsync();
+        await AcceptedAsync(SmsAsync(s, "STOP"));
+
+        var customers = new CustomerService(TimeProvider.System);
+        var processor = new LeadProcessor(customers, new LeadRouter(), new EnrollmentService(TimeProvider.System, NullLogger<EnrollmentService>.Instance),
+            new FakeSettings(Eastern), TimeProvider.System, NullLogger<LeadProcessor>.Instance);
+        var form = Guid.NewGuid();
+        var lead = new LeadReceived(LeadReceived.CurrentVersion, Guid.Empty, s.A, "Website", LeadSourceCategory.Internet, LeadType.Sales, null,
+            new LeadPerson("Pat", "Zebulon", null, s.Phone, null), null, null, null, form,
+            new LeadConsent(ContactChannel.Sms, s.Phone, "I agree to receive texts.", DateTime.UtcNow), null);
+        await using (var db = TenantScope.Create(Sql, s.TenantId))
+        {
+            var accepted = await new LeadIntake(TimeProvider.System).AcceptAsync(db,
+                new IntakeInput(s.A, "adf", "web-form", Encoding.UTF8.GetBytes($"<adf>{Guid.NewGuid()}</adf>"), lead, null, null), enqueue: false, Ct);
+            await processor.ProcessAsync(db, accepted.Lead!, Ct);
+        }
+
+        var latest = (await ConsentsAsync(s.TenantId, ContactChannel.Sms, s.Phone))[^1];
+        Assert.Equal((ConsentStatus.OptIn, ConsentBasis.Written, $"form:{form}"), (latest.Status, latest.Basis, latest.EvidenceRef));
+    }
+
+    [Fact]
+    public async Task Stop_then_start_reopts_in_even_after_a_refused_staff_optin()
+    {
+        var s = await StoreAsync(StaffWithConsent);
+        await AcceptedAsync(SmsAsync(s, "STOP"));
+        await ProblemAsync(await s.User.Client.PostAsJsonAsync($"/api/customers/{s.CustomerId}/consents",
+            new { channel = "Sms", contactPoint = s.Phone, status = "OptIn" }), HttpStatusCode.Conflict, "opted-out");
+
+        await AcceptedAsync(SmsAsync(s, "START"));
+        var latest = (await ConsentsAsync(s.TenantId, ContactChannel.Sms, s.Phone))[^1];
+        Assert.Equal((ConsentStatus.OptIn, ConsentBasis.InboundInitiated), (latest.Status, latest.Basis));
+
+        // Once the customer opted back in, staff may record consent again.
+        _api.Time.Advance(TimeSpan.FromSeconds(5));
+        await JsonAsync(await s.User.Client.PostAsJsonAsync($"/api/customers/{s.CustomerId}/consents",
+            new { channel = "Sms", contactPoint = s.Phone, status = "OptIn" }), HttpStatusCode.Created);
+    }
+
+    [Fact]
+    public async Task Consents_endpoint_optout_closes_the_open_flag_like_the_staff_opt_out()
+    {
+        var s = await StoreAsync(StaffWithConsent);
+        await AcceptedAsync(SmsAsync(s, "wrong number"));
+        var flagId = Assert.Single(await FlagsAsync(s.TenantId)).Id;
+        Assert.NotEmpty(await JobsAsync(s.TenantId, CrmEvents.RevocationAutoConvertJob, flagId));
+
+        var created = await JsonAsync(await s.User.Client.PostAsJsonAsync($"/api/customers/{s.CustomerId}/consents",
+            new { channel = "Sms", contactPoint = s.Phone, status = "OptOut", evidenceRef = "call:42" }), HttpStatusCode.Created);
+
+        var optOut = Assert.Single(await ConsentsAsync(s.TenantId, ContactChannel.Sms, s.Phone));
+        Assert.Equal(created.GetProperty("id").GetGuid(), optOut.Id);
+        Assert.Equal((ConsentStatus.OptOut, ConsentBasis.Verbal, $"staff:{s.User.UserId:N}", "call:42"),
+            (optOut.Status, optOut.Basis, optOut.Source, optOut.EvidenceRef));
+        var flag = Assert.Single(await FlagsAsync(s.TenantId));
+        Assert.Equal((PossibleRevocationStatus.Confirmed, (Guid?)s.User.UserId), (flag.Status, flag.ResolvedBy));
+        Assert.Empty(await JobsAsync(s.TenantId, CrmEvents.RevocationAutoConvertJob, flagId));
+    }
+
+    [Fact]
+    public async Task Consents_endpoint_optout_pauses_automated_enrollment_steps()
+    {
+        var stopper = new RecordingStopper();
+        await using var api = _api.WithWebHostBuilder(b => b.ConfigureTestServices(services => services.AddSingleton<IEnrollmentStopper>(stopper)));
+        HttpClient NewClient() => api.CreateClient(new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactoryClientOptions
+        {
+            BaseAddress = new Uri("https://localhost"), AllowAutoRedirect = false, HandleCookies = true,
+        });
+        var (tenantId, a, _) = await CrmTestData.TenantAsync(Sql, "Inbound");
+        var phone = FictionalPhone();
+        var customerId = await CrmTestData.CustomerAsync(Sql, tenantId, "Pat", "Zebulon", null, [phone]);
+        var user = await TestSignIn.CreateAsync(Sql, NewClient, tenantId, _api.Time);
+        await CrmTestData.GrantAsync(Sql, tenantId, user.UserId, StaffWithConsent, a);
+
+        await JsonAsync(await user.Client.PostAsJsonAsync($"/api/customers/{customerId}/consents",
+            new { channel = "Sms", contactPoint = phone, status = "OptOut" }), HttpStatusCode.Created);
+
+        Assert.Equal([(customerId, EnrollmentStopReasons.OptedOut, true)], stopper.Calls);
+    }
 }
