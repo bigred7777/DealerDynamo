@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
+using DealerPlatform.Data.Crm;
 
 namespace DealerPlatform.Crm.Messaging;
 
@@ -24,17 +25,35 @@ public sealed record Detection(InboundIntent Intent, RevocationTier Tier, string
 
     /// <summary>Tier 3: the message is a normal message and also a possible revocation.</summary>
     public bool IsFlag => Tier == RevocationTier.Tier3;
+
+    /// <summary>
+    /// For a Tier 3 flag, what raised it (fix round 1, U6): a demoted or long phrase → <see cref="PossibleRevocationTrigger.Phrase"/> (the
+    /// only kind that auto-converts), a single opt-out word in a sentence → <see cref="PossibleRevocationTrigger.Word"/>,
+    /// <c>wrong number</c> → <see cref="PossibleRevocationTrigger.WrongNumber"/>, <c>who is this</c> → <see cref="PossibleRevocationTrigger.WhoIsThis"/>.
+    /// Null when the message is not a flag.
+    /// </summary>
+    public PossibleRevocationTrigger? Trigger => Tier != RevocationTier.Tier3 ? null : Rule switch
+    {
+        OptOutDetector.Rules.Phrase or OptOutDetector.Rules.PhraseLong or OptOutDetector.Rules.PhraseNegated or OptOutDetector.Rules.PhraseQuestion
+            => PossibleRevocationTrigger.Phrase,
+        OptOutDetector.Rules.KeywordInText => PossibleRevocationTrigger.Word,
+        OptOutDetector.Rules.WrongNumber => PossibleRevocationTrigger.WrongNumber,
+        OptOutDetector.Rules.WhoIsThis => PossibleRevocationTrigger.WhoIsThis,
+        _ => null,
+    };
 }
 
 /// <summary>
 /// Pure opt-out / opt-in detection for inbound SMS bodies and email replies (Plan 3 Task 12; user decision U4, ruling R35). No I/O,
 /// no state, linear in the input (token scans only; the few regexes are anchored line tests over single lines).
 /// <para>
-/// <b>Normalisation</b> (<see cref="Normalize"/>), in order: trim; Unicode NFC, then invariant casefold (lower-case); curly apostrophes
-/// and quotes straightened; hyphens and dashes become spaces; apostrophes are removed (so <c>don't</c> → <c>dont</c>) and every other
-/// character that is not a letter, digit or combining mark (punctuation, symbols, emoji, controls) becomes a space; whitespace is
-/// collapsed; leading and trailing filler tokens (<c>please</c>, <c>pls</c>, <c>thanks</c>, <c>thank you</c>, <c>now</c>, <c>ok</c>)
-/// are dropped, repeatedly.
+/// <b>Normalisation</b> (<see cref="Normalize"/>), in order: trim; Unicode NFKC (so full-width letters are plain ones), then invariant
+/// casefold (lower-case); curly apostrophes and quotes straightened; hyphens and dashes become spaces; apostrophes are removed (so
+/// <c>don't</c> → <c>dont</c>); variation selectors U+FE00-FE0F are dropped; a combining mark is kept only right after a kept letter or
+/// digit (fix round 1, I2: an emoji's trailing marks never survive); every other character that is not a letter or digit (punctuation,
+/// symbols, emoji, controls) becomes a space; whitespace is collapsed; tokens with no letter or digit are removed; leading and trailing
+/// filler tokens (<c>please</c>, <c>pls</c>, <c>thanks</c>, <c>thank you</c>, <c>now</c>, <c>ok</c>) are dropped, repeatedly. For matching
+/// only, accents are also folded (<c>envíes</c> → <c>envies</c>, U6); <see cref="Normalize"/> itself keeps them.
 /// </para>
 /// <para>
 /// <b>Tier 1</b>: the whole normalised message equals a keyword. Opt-out: <c>stop</c>, <c>stopall</c>, <c>stop all</c>,
@@ -45,13 +64,17 @@ public sealed record Detection(InboundIntent Intent, RevocationTier Tier, string
 /// <b>Tier 2</b>: the normalised message is at most <see cref="MaxPhraseMessageLength"/> characters and contains an explicit revocation
 /// phrase, matched on token boundaries (see <see cref="Phrases"/>; plus <c>revoke</c> within 3 tokens of <c>consent</c>). A hit is
 /// demoted to Tier 3 when the original message ends with <c>?</c>, or when every hit is negated (<c>dont</c>, <c>do not</c>,
-/// <c>never</c> or <c>not</c> immediately before it; <c>don't</c> normalises to <c>dont</c>).
+/// <c>never</c> or <c>not</c> immediately before it; <c>don't</c> normalises to <c>dont</c>). Spanish phrases (U6, accent- and
+/// case-insensitive, same cap) are demoted the same way, with the Spanish negators <c>no</c> and <c>nunca</c> (which never demote an
+/// English phrase: "No, stop texting me" opts out).
 /// </para>
 /// <para>
 /// <b>Tier 3</b> (flag only): a phrase in a longer message, a demoted phrase, a Tier 1 opt-out word as a token inside a longer message
 /// (except <c>stop</c> followed by <c>by</c>, <c>in</c>, <c>at</c>, <c>over</c> or <c>the deal</c>; and <c>end</c>, <c>cancel</c>,
-/// <c>quit</c> unless followed by <c>texts</c> or <c>messages</c>), <c>wrong number</c>, and <c>who is this</c> (or <c>whos this</c>)
-/// from a number that has sent no earlier inbound message.
+/// <c>quit</c> unless followed by <c>texts</c> or <c>messages</c>; the Spanish <c>alto</c>, <c>baja</c>, <c>parar</c>, <c>cancelar</c> only
+/// when the message also has a messaging noun <c>mensajes</c>/<c>textos</c>/<c>sms</c> or the word takes a messaging object such as
+/// <c>parar de escribirme</c>, U6), <c>wrong number</c>, and <c>who is this</c> (or <c>whos this</c>) from a number that has sent no
+/// earlier inbound message. <see cref="Detection.Trigger"/> says which.
 /// </para>
 /// <para>
 /// <b>Email</b> (<see cref="DetectEmail"/>): quoted text and signatures are stripped first (<see cref="StripQuotedReply"/>). Tier 1
@@ -103,7 +126,7 @@ public static class OptOutDetector
     /// The Tier 2 phrases, each a sequence of slots; a slot is a set of alternative token sequences. Matched on token boundaries over the
     /// normalised message.
     /// </summary>
-    private static readonly string[][][] Phrases =
+    private static readonly PhraseSpec[] Phrases =
     [
         Phrase("stop|quit|cease", "texting|messaging|contacting|sending|these texts|the texts|these messages|the messages|all texts"),
         Phrase("do not|dont|never", "text|message|contact", "me|us|this number"),
@@ -117,9 +140,40 @@ public static class OptOutDetector
         Phrase("opt out of", "texts|messages"),
         Phrase("leave me alone"),
         Phrase("lose my number"),
+        // Spanish (U6), on accent-folded tokens; an empty alternative makes a slot optional (tried last; only trailing slots are optional
+        // or followed by required ones that a shorter match cannot steal, so no backtracking is needed).
+        Spanish("no me", "envie|envies|mande|mandes|escriba|escriban|texteen", "mas|", "mensajes|textos|"),
+        Spanish("no", "quiero|deseo", "recibir|", "mas|", "mensajes|textos"),
+        Spanish("ya no me", "manden|envien"),
+        Spanish("dejen|deje", "de", "enviar|mandar|escribir|enviarme|mandarme|escribirme", "mensajes|textos|"),
+        Spanish("dejen de escribirme"),
+        Spanish("darme de baja"),
+        Spanish("borren|eliminen", "mi numero"),
+        Spanish("quitenme|quiteme", "de", "la|su", "lista"),
+        Spanish("no mas", "mensajes|textos"),
     ];
 
-    private static string[][] Phrase(params string[] slots) => [.. slots.Select(s => s.Split('|'))];
+    private sealed record PhraseSpec(string[][][] Slots, bool IsSpanish);
+
+    private static PhraseSpec Phrase(params string[] slots) => new(Slots(slots), false);
+
+    private static PhraseSpec Spanish(params string[] slots) => new(Slots(slots), true);
+
+    /// <summary>Each slot's alternatives, each pre-split into tokens (an empty alternative is the empty sequence).</summary>
+    private static string[][][] Slots(string[] slots) =>
+        [.. slots.Select(s => s.Split('|').Select(a => a.Length == 0 ? Array.Empty<string>() : a.Split(' ')).ToArray())];
+
+    private static readonly HashSet<string> SpanishNegationTokens = new(StringComparer.Ordinal) { "no", "nunca" };
+
+    /// <summary>Spanish opt-out words that flag inside a sentence only with a messaging noun or object (U6).</summary>
+    private static readonly HashSet<string> SpanishWords = new(StringComparer.Ordinal) { "alto", "baja", "parar", "cancelar" };
+
+    private static readonly HashSet<string> MessagingNouns = new(StringComparer.Ordinal) { "mensajes", "textos", "sms" };
+
+    private static readonly HashSet<string> MessagingVerbs = new(StringComparer.Ordinal)
+    {
+        "escribirme", "enviarme", "mandarme", "textearme", "escribir", "enviar", "mandar", "textear",
+    };
 
     private static readonly string[] WrongNumberTokens = ["wrong", "number"];
     private static readonly string[][] WhoIsThisTokens = [["who", "is", "this"], ["whos", "this"]];
@@ -127,32 +181,56 @@ public static class OptOutDetector
     // ------------------------------------------------------------------ normalisation
 
     /// <summary>The normalised form of <paramref name="text"/> (see the type remarks); empty for null or blank.</summary>
-    public static string Normalize(string? text) => string.Join(' ', Tokens(text));
+    public static string Normalize(string? text) => string.Join(' ', Tokens(text, fold: false));
 
-    private static List<string> Tokens(string? text)
+    /// <summary>The normalised tokens; <paramref name="fold"/> also folds accents (matching only).</summary>
+    private static List<string> Tokens(string? text, bool fold = true)
     {
         if (string.IsNullOrWhiteSpace(text))
             return [];
-        var s = text.Trim().Normalize(NormalizationForm.FormC).ToLowerInvariant();
+        var s = text.Trim().Normalize(NormalizationForm.FormKC).ToLowerInvariant();
         var buffer = new StringBuilder(s.Length);
+        var afterLetterOrDigit = false;
         foreach (var c in s)
         {
             switch (c)
             {
-                // Apostrophes (straight or curly) are removed, so "don't" and "don’t" both become "dont".
-                case '\'' or '‘' or '’' or '‛' or 'ʼ' or '′':
+                // Apostrophes (straight or curly) are removed, so "don't" and "don\u2019t" both become "dont".
+                case '\'' or '\u2018' or '\u2019' or '\u201B' or '\u02BC' or '\u2032':
+                    continue;
+                // Variation selectors (emoji presentation, I2) are dropped outright.
+                case >= '\uFE00' and <= '\uFE0F':
                     continue;
                 // Quotes (straightened, then stripped like other punctuation) and hyphens/dashes become separators.
-                case '"' or '“' or '”' or '„' or '‟' or '-' or '‐' or '‑' or '‒' or '–' or '—' or '―' or '−':
+                case '"' or '\u201C' or '\u201D' or '\u201E' or '\u201F' or '-' or '\u2010' or '\u2011' or '\u2012' or '\u2013' or '\u2014' or '\u2015' or '\u2212':
                     buffer.Append(' ');
+                    afterLetterOrDigit = false;
                     continue;
             }
 
-            var category = CharUnicodeInfo.GetUnicodeCategory(c);
-            buffer.Append(char.IsLetterOrDigit(c) || category is UnicodeCategory.NonSpacingMark or UnicodeCategory.SpacingCombiningMark ? c : ' ');
+            if (char.IsLetterOrDigit(c))
+            {
+                buffer.Append(c);
+                afterLetterOrDigit = true;
+            }
+            else if (CharUnicodeInfo.GetUnicodeCategory(c) is UnicodeCategory.NonSpacingMark or UnicodeCategory.SpacingCombiningMark)
+            {
+                // A combining mark belongs to the letter or digit before it; anywhere else (after an emoji or punctuation) it is dropped.
+                if (afterLetterOrDigit)
+                    buffer.Append(c);
+            }
+            else
+            {
+                buffer.Append(' ');
+                afterLetterOrDigit = false;
+            }
         }
 
-        var tokens = buffer.ToString().Split(' ', StringSplitOptions.RemoveEmptyEntries).ToList();
+        var normalized = buffer.ToString();
+        if (fold)
+            normalized = FoldAccents(normalized);
+        // Safety net: a token without any letter or digit (e.g. stray marks) is never a word.
+        var tokens = normalized.Split(' ', StringSplitOptions.RemoveEmptyEntries).Where(t => t.Any(char.IsLetterOrDigit)).ToList();
         bool changed;
         do
         {
@@ -175,6 +253,19 @@ public static class OptOutDetector
         while (changed && tokens.Count > 0);
 
         return tokens;
+    }
+
+    private static string FoldAccents(string text)
+    {
+        var decomposed = text.Normalize(NormalizationForm.FormD);
+        var folded = new StringBuilder(decomposed.Length);
+        foreach (var c in decomposed)
+        {
+            if (CharUnicodeInfo.GetUnicodeCategory(c) != UnicodeCategory.NonSpacingMark)
+                folded.Append(c);
+        }
+
+        return folded.ToString().Normalize(NormalizationForm.FormC);
     }
 
     private static bool StartsWith(IReadOnlyList<string> tokens, int at, IReadOnlyList<string> sequence)
@@ -242,26 +333,34 @@ public static class OptOutDetector
         var found = false;
         for (var i = 0; i < tokens.Count; i++)
         {
-            var hit = Phrases.Any(p => MatchesAt(tokens, i, p)) || RevokeConsentAt(tokens, i);
-            if (!hit)
-                continue;
-            found = true;
-            if (!NegatedBefore(tokens, i))
-                return new PhraseHits(true, true);
+            foreach (var phrase in Phrases)
+            {
+                if (!MatchesAt(tokens, i, phrase.Slots))
+                    continue;
+                found = true;
+                if (!NegatedBefore(tokens, i, phrase.IsSpanish))
+                    return new PhraseHits(true, true);
+            }
+
+            if (RevokeConsentAt(tokens, i))
+            {
+                found = true;
+                if (!NegatedBefore(tokens, i, spanish: false))
+                    return new PhraseHits(true, true);
+            }
         }
 
         return new PhraseHits(found, false);
     }
 
-    private static bool MatchesAt(IReadOnlyList<string> tokens, int at, string[][] slots)
+    private static bool MatchesAt(IReadOnlyList<string> tokens, int at, string[][][] slots)
     {
         var position = at;
         foreach (var slot in slots)
         {
             var matched = false;
-            foreach (var alternative in slot)
+            foreach (var words in slot)
             {
-                var words = alternative.Split(' ');
                 if (StartsWith(tokens, position, words))
                 {
                     position += words.Length;
@@ -291,11 +390,13 @@ public static class OptOutDetector
         return false;
     }
 
-    private static bool NegatedBefore(IReadOnlyList<string> tokens, int at) =>
-        (at >= 1 && NegationTokens.Contains(tokens[at - 1])) || (at >= 2 && tokens[at - 2] == "do" && tokens[at - 1] == "not");
+    private static bool NegatedBefore(IReadOnlyList<string> tokens, int at, bool spanish) => spanish
+        ? at >= 1 && SpanishNegationTokens.Contains(tokens[at - 1])
+        : (at >= 1 && NegationTokens.Contains(tokens[at - 1])) || (at >= 2 && tokens[at - 2] == "do" && tokens[at - 1] == "not");
 
     private static bool HasKeywordInText(IReadOnlyList<string> tokens)
     {
+        var messagingNoun = tokens.Any(MessagingNouns.Contains);
         for (var i = 0; i < tokens.Count; i++)
         {
             var token = tokens[i];
@@ -314,6 +415,12 @@ public static class OptOutDetector
                     return true;
                 case "end" or "cancel" or "quit":
                     if (next is not null && TextNouns.Contains(next))
+                        return true;
+                    continue;
+                case var word when SpanishWords.Contains(word):
+                    // U6: common in ordinary Spanish ("el precio es muy alto", "cancelar la cita"): only with a messaging noun in the
+                    // message or a messaging object ("parar de escribirme"); a bare "me" is never enough.
+                    if (messagingNoun || (next == "de" && i + 2 < tokens.Count && MessagingVerbs.Contains(tokens[i + 2])))
                         return true;
                     continue;
                 default:

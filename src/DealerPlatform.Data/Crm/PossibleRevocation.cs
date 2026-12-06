@@ -9,6 +9,13 @@ namespace DealerPlatform.Data.Crm;
 public enum PossibleRevocationStatus { Open, Confirmed, Dismissed, AutoConverted }
 
 /// <summary>
+/// What raised a <see cref="PossibleRevocation"/> (Task 12 fix round 1, user decision U6). Only <see cref="Phrase"/> flags (a revocation
+/// phrase in a long message, or a demoted one) auto-convert to an opt-out after two business days; the others escalate to managers and
+/// stay Open until staff resolve them.
+/// </summary>
+public enum PossibleRevocationTrigger { Phrase, Word, WrongNumber, WhoIsThis }
+
+/// <summary>
 /// A possible revocation of consent (Tier 3 of the opt-out detector; user decision U4, ruling R35): an inbound message that might mean
 /// "stop contacting me" but is not explicit enough to opt out automatically. Writes no consent row by itself. While it is
 /// <see cref="PossibleRevocationStatus.Open"/>, <c>ConsentPolicy</c> refuses Automated and Marketing sends to

@@ -1,4 +1,5 @@
 using DealerPlatform.Crm.Messaging;
+using DealerPlatform.Data.Crm;
 
 namespace DealerPlatform.Crm.Tests;
 
@@ -278,5 +279,121 @@ public sealed class OptOutDetectorTests
         Assert.True(watch.Elapsed < TimeSpan.FromSeconds(2), watch.Elapsed.ToString());
         Assert.Equal(RevocationTier.Tier3, d.Tier);
         Assert.Equal(RevocationTier.None, OptOutDetector.DetectEmail("x", body).Tier);
+    }
+    // ---------------------------------------------------------------- fix round 1: I2/M11 (emoji selectors, full-width)
+
+    [Theory]
+    [InlineData("STOP \u2764\uFE0F")]
+    [InlineData("stop\u203C\uFE0F")]
+    [InlineData("STOP \u270B\uFE0F")]
+    [InlineData("\uFF33\uFF34\uFF2F\uFF30")]
+    [InlineData("\uFE0FSTOP\u20E3")]
+    [InlineData("stop \U0001F44D\U0001F3FD")]
+    public void Emoji_selectors_and_full_width_still_match_tier1(string body)
+    {
+        var d = Sms(body);
+        Assert.Equal((InboundIntent.OptOut, RevocationTier.Tier1), (d.Intent, d.Tier));
+        Assert.Equal("stop", OptOutDetector.Normalize(body));
+    }
+
+    [Fact]
+    public void Combining_marks_are_kept_only_after_a_letter_or_digit()
+    {
+        // A decomposed accent stays with its letter (NFKC composes it); a lone mark after punctuation is dropped.
+        Assert.Equal("cancelación", OptOutDetector.Normalize("cancelacio\u0301n"));
+        Assert.Equal("stop", OptOutDetector.Normalize("stop !\u0301"));
+    }
+
+    // ---------------------------------------------------------------- fix round 1: U6 (Spanish phrases)
+
+    [Theory]
+    [InlineData("No me envíes más mensajes")]
+    [InlineData("no me mandes textos")]
+    [InlineData("NO ME ESCRIBAN")]
+    [InlineData("no me texteen mas")]
+    [InlineData("No quiero recibir más mensajes")]
+    [InlineData("no deseo mas textos")]
+    [InlineData("ya no me manden nada")]
+    [InlineData("Ya no me envíen")]
+    [InlineData("dejen de enviarme mensajes")]
+    [InlineData("deje de mandar textos por favor")]
+    [InlineData("Dejen de escribirme")]
+    [InlineData("quiero darme de baja")]
+    [InlineData("Darme de baja.")]
+    [InlineData("borren mi número")]
+    [InlineData("eliminen mi numero")]
+    [InlineData("quítenme de la lista")]
+    [InlineData("quiteme de su lista")]
+    [InlineData("No más mensajes")]
+    [InlineData("no mas textos!!")]
+    public void Spanish_phrases_opt_out(string body)
+    {
+        var d = Sms(body);
+        Assert.Equal((InboundIntent.OptOut, RevocationTier.Tier2, OptOutDetector.Rules.Phrase), (d.Intent, d.Tier, d.Rule));
+    }
+
+    [Theory]
+    [InlineData("¿Cómo me doy de baja? quiero darme de baja?", OptOutDetector.Rules.PhraseQuestion)]
+    [InlineData("¿borren mi número?", OptOutDetector.Rules.PhraseQuestion)]
+    [InlineData("no dejen de enviarme mensajes", OptOutDetector.Rules.PhraseNegated)]
+    [InlineData("nunca dejen de escribirme", OptOutDetector.Rules.PhraseNegated)]
+    public void Spanish_negated_or_question_phrase_is_flag(string body, string rule)
+    {
+        var d = Sms(body);
+        Assert.Equal((InboundIntent.Message, RevocationTier.Tier3, rule, PossibleRevocationTrigger.Phrase), (d.Intent, d.Tier, d.Rule, d.Trigger));
+    }
+
+    [Fact]
+    public void English_no_is_not_a_negation()
+    {
+        // "No, stop texting me" is a clear revocation: Spanish negators only demote Spanish phrases.
+        Assert.Equal(RevocationTier.Tier2, Sms("No, stop texting me").Tier);
+    }
+
+    [Fact]
+    public void Long_spanish_phrase_is_flag()
+    {
+        var body = string.Join(' ', Enumerable.Repeat("el carro estaba bien y el precio fue justo", 4)) + " pero dejen de escribirme";
+        Assert.Equal((RevocationTier.Tier3, OptOutDetector.Rules.PhraseLong), (Sms(body).Tier, Sms(body).Rule));
+    }
+
+    // ---------------------------------------------------------------- fix round 1: U6 (Spanish words in a sentence)
+
+    [Theory]
+    [InlineData("quiero cancelar la cita del martes")]
+    [InlineData("el precio es muy alto")]
+    [InlineData("baja el precio")]
+    [InlineData("puedo parar mañana")]
+    [InlineData("me puede cancelar la cita")]
+    public void Spanish_words_in_a_sentence_raise_nothing(string body) =>
+        Assert.Equal((InboundIntent.Message, RevocationTier.None), (Sms(body).Intent, Sms(body).Tier));
+
+    [Theory]
+    [InlineData("cancelar los mensajes")]
+    [InlineData("hay que parar de escribirme")]
+    [InlineData("alto con los sms")]
+    [InlineData("baja, demasiados textos")]
+    public void Spanish_words_with_a_messaging_object_flag(string body)
+    {
+        var d = Sms(body);
+        Assert.Equal((RevocationTier.Tier3, OptOutDetector.Rules.KeywordInText, PossibleRevocationTrigger.Word), (d.Tier, d.Rule, d.Trigger));
+    }
+
+    // ---------------------------------------------------------------- fix round 1: U6 (triggers)
+
+    [Theory]
+    [InlineData("please stop calling", PossibleRevocationTrigger.Word)]
+    [InlineData("you have the wrong number", PossibleRevocationTrigger.WrongNumber)]
+    [InlineData("dont stop texting me", PossibleRevocationTrigger.Phrase)]
+    [InlineData("Can you remove me?", PossibleRevocationTrigger.Phrase)]
+    public void Flags_report_their_trigger(string body, PossibleRevocationTrigger trigger) => Assert.Equal(trigger, Sms(body).Trigger);
+
+    [Fact]
+    public void Who_is_this_and_email_phrases_have_triggers()
+    {
+        Assert.Equal(PossibleRevocationTrigger.WhoIsThis, Sms("who is this", earlierInbound: false).Trigger);
+        Assert.Equal(PossibleRevocationTrigger.Phrase, OptOutDetector.DetectEmail("x", "please stop contacting me").Trigger);
+        Assert.Null(Sms("hello").Trigger);
+        Assert.Null(Sms("STOP").Trigger);
     }
 }
