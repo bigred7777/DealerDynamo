@@ -33,6 +33,13 @@ public sealed record AdfLead(
         Guid rawPayloadId, Guid rooftopId, LeadSourceCategory category = LeadSourceCategory.Internet, LeadType type = LeadType.Sales) =>
         new(LeadReceived.CurrentVersion, rawPayloadId, rooftopId, SourceName ?? "ADF", category, type, ProviderLeadId, Person,
             Vehicle, TradeIn, Comments, FormSubmissionId: null, Consent: null, ReceivedAt: RequestDate);
+
+    /// <summary>Shape only (final review): the person, trade-in and comments are personal data.</summary>
+    private bool PrintMembers(System.Text.StringBuilder builder)
+    {
+        builder.Append("HasRequestDate = ").Append(RequestDate is not null).Append(", Warnings = ").Append(Warnings.Count);
+        return true;
+    }
 }
 
 public abstract record AdfParseResult

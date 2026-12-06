@@ -6,14 +6,37 @@ using Microsoft.EntityFrameworkCore;
 namespace DealerPlatform.Crm.Contacts;
 
 /// <summary>An email to add, raw (normalised by the service).</summary>
-public sealed record NewEmail(string Address, ContactLabel Label = ContactLabel.Other, bool IsPrimary = false);
+public sealed record NewEmail(string Address, ContactLabel Label = ContactLabel.Other, bool IsPrimary = false)
+{
+    private bool PrintMembers(System.Text.StringBuilder builder)
+    {
+        builder.Append("Label = ").Append(Label).Append(", IsPrimary = ").Append(IsPrimary);
+        return true;
+    }
+}
 
 /// <summary>A phone to add, raw (normalised by the service).</summary>
-public sealed record NewPhone(string Number, ContactLabel Label = ContactLabel.Mobile, bool IsPrimary = false);
+public sealed record NewPhone(string Number, ContactLabel Label = ContactLabel.Mobile, bool IsPrimary = false)
+{
+    private bool PrintMembers(System.Text.StringBuilder builder)
+    {
+        builder.Append("Label = ").Append(Label).Append(", IsPrimary = ").Append(IsPrimary);
+        return true;
+    }
+}
 
 public sealed record NewCustomer(
     CustomerType Type, string? FirstName, string? LastName, string? CompanyName, Guid? PrimaryRooftopId,
-    IReadOnlyList<NewEmail> Emails, IReadOnlyList<NewPhone> Phones, string? Source = null);
+    IReadOnlyList<NewEmail> Emails, IReadOnlyList<NewPhone> Phones, string? Source = null)
+{
+    /// <summary>Shape only (final review): names, emails and phones are personal data.</summary>
+    private bool PrintMembers(System.Text.StringBuilder builder)
+    {
+        builder.Append("Type = ").Append(Type).Append(", PrimaryRooftopId = ").Append(PrimaryRooftopId).Append(", Emails = ").Append(Emails.Count)
+            .Append(", Phones = ").Append(Phones.Count);
+        return true;
+    }
+}
 
 /// <summary>The customer a person was matched to or created as. <see cref="PossibleDuplicate"/> only on a created one.</summary>
 public sealed record CustomerFromMatch(Guid CustomerId, bool Created, bool PossibleDuplicate);

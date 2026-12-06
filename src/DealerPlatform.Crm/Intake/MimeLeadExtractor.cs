@@ -20,6 +20,13 @@ public sealed record MimeLeadExtract(IReadOnlyList<string> Recipients, string? A
     /// UTF-8 bytes of the trimmed text body when the ADF is the body. Null when <see cref="AdfXml"/> is.
     /// </summary>
     public byte[]? AdfBytes { get; init; }
+
+    /// <summary>Shape only (final review): recipients, ADF and body are personal data.</summary>
+    private bool PrintMembers(System.Text.StringBuilder builder)
+    {
+        builder.Append("Recipients = ").Append(Recipients.Count).Append(", HasAdf = ").Append(AdfXml is not null).Append(", HasBody = ").Append(TextBody is not null);
+        return true;
+    }
 }
 
 /// <summary>

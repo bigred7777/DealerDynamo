@@ -29,11 +29,40 @@ public record LeadReceived(
 {
     public const int CurrentVersion = 1;
     public const string RoutingKey = "crm.lead.received";
+
+    /// <summary>Ids and shape only (final review): the person, consent text and comments are personal data.</summary>
+    protected virtual bool PrintMembers(System.Text.StringBuilder builder)
+    {
+        ArgumentNullException.ThrowIfNull(builder);
+        builder.Append("Version = ").Append(Version).Append(", RawPayloadId = ").Append(RawPayloadId).Append(", RooftopId = ").Append(RooftopId)
+            .Append(", Category = ").Append(Category).Append(", Type = ").Append(Type).Append(", FormSubmissionId = ").Append(FormSubmissionId)
+            .Append(", HasConsent = ").Append(Consent is not null);
+        return true;
+    }
 }
 
 /// <summary>Email is lower-cased and Phone is E.164 (<c>ContactPoints</c>), or null.</summary>
-public record LeadPerson(string? FirstName, string? LastName, string? Email, string? Phone, string? PostalCode);
+public record LeadPerson(string? FirstName, string? LastName, string? Email, string? Phone, string? PostalCode)
+{
+    /// <summary>Which fields are present, never their values (final review).</summary>
+    protected virtual bool PrintMembers(System.Text.StringBuilder builder)
+    {
+        ArgumentNullException.ThrowIfNull(builder);
+        builder.Append("HasName = ").Append(FirstName is not null || LastName is not null).Append(", HasEmail = ").Append(Email is not null)
+            .Append(", HasPhone = ").Append(Phone is not null);
+        return true;
+    }
+}
 
 public record DesiredVehicle(int? Year, string? Make, string? Model, string? Trim, string? Vin, string? StockNumber, bool? IsNew);
 
-public record LeadConsent(ContactChannel Channel, string ContactPoint, string TextShown, DateTime CapturedAt);
+public record LeadConsent(ContactChannel Channel, string ContactPoint, string TextShown, DateTime CapturedAt)
+{
+    /// <summary>The channel and time only, never the contact point or the text shown (final review).</summary>
+    protected virtual bool PrintMembers(System.Text.StringBuilder builder)
+    {
+        ArgumentNullException.ThrowIfNull(builder);
+        builder.Append("Channel = ").Append(Channel).Append(", CapturedAt = ").Append(CapturedAt.ToString("O", System.Globalization.CultureInfo.InvariantCulture));
+        return true;
+    }
+}
