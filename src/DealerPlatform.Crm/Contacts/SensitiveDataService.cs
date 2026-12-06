@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Security.Cryptography;
 using DealerPlatform.Data;
 using DealerPlatform.Data.Crm;
+using DealerPlatform.Data.Interceptors;
 using DealerPlatform.Security.Encryption;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
@@ -16,6 +17,25 @@ public sealed record SensitiveDataInput(string? Ssn, string? DateOfBirth, string
 /// <see cref="DriverLicenseState"/> an upper-case USPS code. Null means "not stored".
 /// </summary>
 public sealed record SensitiveValues(string? Ssn, DateOnly? DateOfBirth, string? DriverLicenseNumber, string? DriverLicenseState, DateOnly? DriverLicenseExpiry);
+
+/// <summary>The JSON property names of the sensitive record, which are also the names in <see cref="SensitiveChanges.Present"/>.</summary>
+public static class SensitiveFields
+{
+    public const string Ssn = "ssn";
+    public const string DateOfBirth = "dateOfBirth";
+    public const string DriverLicenseNumber = "driverLicenseNumber";
+    public const string DriverLicenseState = "driverLicenseState";
+    public const string DriverLicenseExpiry = "driverLicenseExpiry";
+
+    public static IReadOnlySet<string> All { get; } =
+        new HashSet<string>(StringComparer.Ordinal) { Ssn, DateOfBirth, DriverLicenseNumber, DriverLicenseState, DriverLicenseExpiry };
+}
+
+/// <summary>
+/// A merge update (ruling R17): the fields named in <paramref name="Present"/> take their value from <paramref name="Values"/>
+/// (null clears); every other field keeps what is stored.
+/// </summary>
+public sealed record SensitiveChanges(SensitiveValues Values, IReadOnlySet<string> Present);
 
 /// <summary>Field errors (keys are the JSON property names; messages never contain the value), or the values when there are none.</summary>
 public sealed record SensitiveValidation(IReadOnlyDictionary<string, string> Errors, SensitiveValues? Values);
@@ -33,6 +53,9 @@ public enum SensitiveSaveStatus
 
     /// <summary>If-Match does not name the current row version, or names one when there is no row (412).</summary>
     Stale,
+
+    /// <summary>A kept field that had to be re-encrypted failed to decrypt (tampered or copied). Nothing was saved.</summary>
+    Undecryptable,
 }
 
 public sealed record SensitiveSaveResult(SensitiveSaveStatus Status, byte[]? RowVersion = null);
@@ -51,18 +74,20 @@ public sealed record SensitiveReadResult(SensitiveReadStatus Status, SensitiveRe
 /// <summary>
 /// Stores and reads <c>crm.CustomerSensitive</c> (1:1 with a customer). SSN, date of birth and driver's licence number are
 /// encrypted with <see cref="IFieldEncryptor"/>, each bound to the tenant, its column (purpose) and the row id
-/// <c>CustomerId</c>, so ciphertext copied onto another customer's row does not decrypt. All encrypted fields of one write are
-/// encrypted in one batch, so the row's single <c>EncryptionKeyId</c> is right for every one of them; that is also why a write
-/// replaces the whole record (a field left out is cleared) rather than merging into it, which would leave older fields under
-/// a key id the row no longer names after a rotation. The SSN's last four digits, the licence state and expiry are stored in
-/// clear. Reads go through <see cref="SensitiveFieldReader"/>, which writes one <c>Read:{field}</c> audit row per decrypted field
-/// before the value is returned. Nothing here logs a value, a last four or a ciphertext.
+/// <c>CustomerId</c>, so ciphertext copied onto another customer's row does not decrypt. Writes merge (absent keeps, null clears;
+/// see <see cref="SaveAsync"/>) and keep every ciphertext of the row under its one <c>EncryptionKeyId</c>. The SSN's last four
+/// digits, the licence state and expiry are stored in clear. Every successful read writes a request-level <c>Read:Record</c> audit
+/// row, plus one <c>Read:{field}</c> row per decrypted field through <see cref="SensitiveFieldReader"/>, all before anything is
+/// returned. Nothing here logs a value, a last four or a ciphertext.
 /// </summary>
 public sealed partial class SensitiveDataService(IFieldEncryptor encryptor, SensitiveFieldReader reader, TimeProvider time, ILogger<SensitiveDataService> logger)
 {
     public const int MinAge = 16;
     public const int MaxAge = 120;
     public const int LicenseNumberMaxLength = 25;
+
+    /// <summary>The request-level read audit is <c>Read:Record</c>.</summary>
+    public const string RecordField = "Record";
 
     /// <summary>
     /// The USPS codes accepted as a driver's licence state: the 50 states, the District of Columbia and the five inhabited
@@ -150,25 +175,36 @@ public sealed partial class SensitiveDataService(IFieldEncryptor encryptor, Sens
     public DateOnly Today => DateOnly.FromDateTime(time.GetUtcNow().UtcDateTime);
 
     /// <summary>
-    /// Replaces the customer's sensitive record with <paramref name="values"/> and saves. Concurrency: with no row yet,
-    /// <paramref name="ifMatch"/> must be null (a version cannot match a row that does not exist; a concurrent first write that loses
-    /// the unique index is <see cref="SensitiveSaveStatus.Stale"/>); with a row, it must equal the row's RowVersion.
+    /// Merges <paramref name="changes"/> into the customer's sensitive record and saves (ruling R17): a field named in
+    /// <see cref="SensitiveChanges.Present"/> is set to its value (null clears it); any other field keeps what is stored.
+    /// <para>
+    /// Keys: the row has one <c>EncryptionKeyId</c>. New values are encrypted under the tenant's active key; when that is the row's
+    /// key, kept ciphertexts stay as they are. When it is not (a rotation since the last write) and encrypted fields are kept, those
+    /// are decrypted here and re-encrypted with the new values in one <see cref="IFieldEncryptor.EncryptManyAsync"/> lease, so every
+    /// ciphertext ends under the one key the row names. That internal decrypt is audited as <c>Reencrypt</c> on the row (values are
+    /// never returned). A change to plain columns only encrypts nothing and leaves the key as it is.
+    /// </para>
+    /// <para>
+    /// Concurrency: with no row yet, <paramref name="ifMatch"/> must be null (a version cannot match a row that does not exist; a
+    /// concurrent first write that loses the unique index is <see cref="SensitiveSaveStatus.Stale"/>); with a row, it must equal the
+    /// row's RowVersion. The audit row and the save share one transaction.
+    /// </para>
     /// </summary>
-    public async Task<SensitiveSaveResult> SaveAsync(PlatformDbContext db, Guid customerId, SensitiveValues values, byte[]? ifMatch, CancellationToken ct)
+    public async Task<SensitiveSaveResult> SaveAsync(PlatformDbContext db, Guid customerId, SensitiveChanges changes, byte[]? ifMatch, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(db);
-        ArgumentNullException.ThrowIfNull(values);
+        ArgumentNullException.ThrowIfNull(changes);
         var tenantId = db.Tenant.TenantId ?? throw new InvalidOperationException("Storing sensitive data needs a tenant context.");
         if (!await db.Set<Customer>().AnyAsync(c => c.Id == customerId, ct))
             return new SensitiveSaveResult(SensitiveSaveStatus.CustomerNotFound);
 
         var row = await db.Set<CustomerSensitive>().SingleOrDefaultAsync(s => s.CustomerId == customerId, ct);
+        var isNew = row is null;
         if (row is null)
         {
             if (ifMatch is not null)
                 return new SensitiveSaveResult(SensitiveSaveStatus.Stale);
             row = new CustomerSensitive { TenantId = tenantId, CustomerId = customerId };
-            db.Add(row);
         }
         else
         {
@@ -180,33 +216,69 @@ public sealed partial class SensitiveDataService(IFieldEncryptor encryptor, Sens
             db.Entry(row).Property(s => s.RowVersion).OriginalValue = ifMatch;
         }
 
-        var fields = new List<FieldPlaintext>(3);
-        if (values.Ssn is not null)
-            fields.Add(new FieldPlaintext(Purposes.CustomerSsn, values.Ssn));
-        if (values.DateOfBirth is { } dob)
-            fields.Add(new FieldPlaintext(Purposes.CustomerDateOfBirth, dob.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)));
-        if (values.DriverLicenseNumber is not null)
-            fields.Add(new FieldPlaintext(Purposes.CustomerDriverLicenseNumber, values.DriverLicenseNumber));
+        var values = changes.Values;
+        var encrypted = new[]
+        {
+            new EncryptedField(SensitiveFields.Ssn, Purposes.CustomerSsn, values.Ssn,
+                () => row.SsnEncrypted, b => row.SsnEncrypted = b),
+            new EncryptedField(SensitiveFields.DateOfBirth, Purposes.CustomerDateOfBirth,
+                values.DateOfBirth?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture), () => row.DateOfBirthEncrypted, b => row.DateOfBirthEncrypted = b),
+            new EncryptedField(SensitiveFields.DriverLicenseNumber, Purposes.CustomerDriverLicenseNumber, values.DriverLicenseNumber,
+                () => row.DriverLicenseNumberEncrypted, b => row.DriverLicenseNumberEncrypted = b),
+        };
+        var replaced = encrypted.Where(f => changes.Present.Contains(f.Name) && f.NewValue is not null).ToList();
+        var kept = encrypted.Where(f => !changes.Present.Contains(f.Name) && f.Get() is not null).ToList();
 
-        row.SsnEncrypted = row.DateOfBirthEncrypted = row.DriverLicenseNumberEncrypted = null;
-        row.EncryptionKeyId = "";
-        if (fields.Count > 0)
+        await using var tx = db.Database.CurrentTransaction is null ? await db.Database.BeginTransactionAsync(ct) : null;
+        if (replaced.Count > 0)
         {
             // Row id = CustomerId: the value is bound to this customer, not to whichever row happens to hold it.
-            var batch = await encryptor.EncryptManyAsync(tenantId, customerId, fields, ct);
+            var batch = await encryptor.EncryptManyAsync(tenantId, customerId, [.. replaced.Select(f => new FieldPlaintext(f.Purpose, f.NewValue!))], ct);
+            if (kept.Count > 0 && batch.KeyId != row.EncryptionKeyId)
+            {
+                List<string> plaintexts;
+                try
+                {
+                    plaintexts = [];
+                    foreach (var f in kept)
+                        plaintexts.Add(await encryptor.DecryptAsync(tenantId, f.Purpose, customerId, new EncryptedValue(f.Get()!, row.EncryptionKeyId), ct));
+                }
+                catch (CryptographicException e)
+                {
+                    LogUndecryptable(logger, customerId, e.GetType().Name);
+                    db.ChangeTracker.Clear();
+                    return new SensitiveSaveResult(SensitiveSaveStatus.Undecryptable);
+                }
+
+                await db.AuditActionAsync(nameof(CustomerSensitive), row.Id, ReencryptAction, null, ct);
+                var all = replaced.Concat(kept).ToList();
+                var fields = replaced.Select(f => new FieldPlaintext(f.Purpose, f.NewValue!)).Concat(kept.Select((f, i) => new FieldPlaintext(f.Purpose, plaintexts[i]))).ToList();
+                batch = await encryptor.EncryptManyAsync(tenantId, customerId, fields, ct);
+                for (var i = 0; i < all.Count; i++)
+                    all[i].Set(batch.Ciphertexts[i]);
+            }
+            else
+            {
+                for (var i = 0; i < replaced.Count; i++)
+                    replaced[i].Set(batch.Ciphertexts[i]);
+            }
+
             row.EncryptionKeyId = batch.KeyId;
-            var next = 0;
-            if (values.Ssn is not null)
-                row.SsnEncrypted = batch.Ciphertexts[next++];
-            if (values.DateOfBirth is not null)
-                row.DateOfBirthEncrypted = batch.Ciphertexts[next++];
-            if (values.DriverLicenseNumber is not null)
-                row.DriverLicenseNumberEncrypted = batch.Ciphertexts[next];
         }
 
-        row.SsnLast4 = values.Ssn?[5..];
-        row.DriverLicenseState = values.DriverLicenseState;
-        row.DriverLicenseExpiry = values.DriverLicenseExpiry;
+        foreach (var f in encrypted.Where(f => changes.Present.Contains(f.Name) && f.NewValue is null))
+            f.Set(null);
+        if (encrypted.All(f => f.Get() is null))
+            row.EncryptionKeyId = "";
+
+        if (changes.Present.Contains(SensitiveFields.Ssn))
+            row.SsnLast4 = values.Ssn?[5..];
+        if (changes.Present.Contains(SensitiveFields.DriverLicenseState))
+            row.DriverLicenseState = values.DriverLicenseState;
+        if (changes.Present.Contains(SensitiveFields.DriverLicenseExpiry))
+            row.DriverLicenseExpiry = values.DriverLicenseExpiry;
+        if (isNew)
+            db.Add(row);
 
         try
         {
@@ -224,12 +296,20 @@ public sealed partial class SensitiveDataService(IFieldEncryptor encryptor, Sens
             return new SensitiveSaveResult(SensitiveSaveStatus.Stale);
         }
 
+        if (tx is not null)
+            await tx.CommitAsync(ct);
         return new SensitiveSaveResult(SensitiveSaveStatus.Saved, row.RowVersion);
     }
 
+    /// <summary>Audit action of the internal decrypt that re-encrypts kept fields under the active key.</summary>
+    public const string ReencryptAction = "Reencrypt";
+
+    private sealed record EncryptedField(string Name, string Purpose, string? NewValue, Func<byte[]?> Get, Action<byte[]?> Set);
+
     /// <summary>
-    /// Decrypts the customer's record through <see cref="SensitiveFieldReader"/> (one audit row per decrypted field, written before
-    /// the value is returned). A customer with nothing stored reads as all nulls. Any field that fails to decrypt makes the whole
+    /// Decrypts the customer's record through <see cref="SensitiveFieldReader"/> (one audit row per decrypted field), then writes
+    /// the request-level <c>Read:Record</c> row (on the <c>CustomerSensitive</c> row, or on the <c>Customer</c> when there is none),
+    /// all before anything is returned. A customer with nothing stored reads as all nulls. Any field that fails to decrypt makes the whole
     /// read <see cref="SensitiveReadStatus.Undecryptable"/>; it is logged with the customer id only.
     /// </summary>
     public async Task<SensitiveReadResult> ReadAsync(PlatformDbContext db, Guid customerId, CancellationToken ct)
@@ -240,7 +320,11 @@ public sealed partial class SensitiveDataService(IFieldEncryptor encryptor, Sens
 
         var row = await db.Set<CustomerSensitive>().AsNoTracking().SingleOrDefaultAsync(s => s.CustomerId == customerId, ct);
         if (row is null)
+        {
+            // Ruling R18: even an empty answer is a sensitive read; with no row it is recorded on the customer.
+            await db.AuditReadAsync(nameof(Customer), customerId, RecordField, ct);
             return new SensitiveReadResult(SensitiveReadStatus.Read, new SensitiveRecord(new SensitiveValues(null, null, null, null, null), null, null));
+        }
 
         try
         {
@@ -248,6 +332,8 @@ public sealed partial class SensitiveDataService(IFieldEncryptor encryptor, Sens
             var dob = await DecryptAsync(db, row, Purposes.CustomerDateOfBirth, row.DateOfBirthEncrypted, ct);
             var license = await DecryptAsync(db, row, Purposes.CustomerDriverLicenseNumber, row.DriverLicenseNumberEncrypted, ct);
             DateOnly? dateOfBirth = dob is null ? null : DateOnly.ParseExact(dob, "yyyy-MM-dd", CultureInfo.InvariantCulture);
+            // Ruling R18: one request-level row for every successful read (the plain columns and last four are returned too).
+            await db.AuditReadAsync(nameof(CustomerSensitive), row.Id, RecordField, ct);
             return new SensitiveReadResult(SensitiveReadStatus.Read, new SensitiveRecord(
                 new SensitiveValues(ssn, dateOfBirth, license, row.DriverLicenseState, row.DriverLicenseExpiry), row.SsnLast4, row.RowVersion));
         }

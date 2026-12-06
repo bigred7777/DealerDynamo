@@ -180,7 +180,7 @@ public sealed class SensitiveDataTests(PlatformFixture platform) : IAsyncLifetim
         await using (var db = TenantScope.Create(Sql, tenantId))
         {
             var reads = await db.Set<AuditLog>().AsNoTracking().Where(l => l.EntityId == row.Id && l.Action.StartsWith("Read:")).ToListAsync();
-            Assert.Equal(["Read:DateOfBirth", "Read:DriverLicenseNumber", "Read:Ssn"], reads.Select(l => l.Action).Order());
+            Assert.Equal(["Read:DateOfBirth", "Read:DriverLicenseNumber", "Read:Record", "Read:Ssn"], reads.Select(l => l.Action).Order());
             Assert.All(reads, l =>
             {
                 Assert.Equal(nameof(CustomerSensitive), l.EntityType);
@@ -236,8 +236,9 @@ public sealed class SensitiveDataTests(PlatformFixture platform) : IAsyncLifetim
         await ProblemAsync(await user.Client.SendAsync(Put(customerId, FullBody())), HttpStatusCode.PreconditionRequired, PreconditionRequired);
         await ProblemAsync(await user.Client.SendAsync(Put(customerId, FullBody(), "\"AAAAAAAAB9E=\"")), HttpStatusCode.PreconditionFailed, PreconditionFailed);
 
-        // PUT replaces the whole record: what is left out is cleared.
-        var replaced = await user.Client.SendAsync(Put(customerId, new { driverLicenseNumber = License, driverLicenseState = "DC" }, etag));
+        // Explicit nulls clear (merge semantics, ruling R17); absent properties would be kept.
+        var replaced = await user.Client.SendAsync(Put(customerId,
+            new { ssn = (string?)null, dateOfBirth = (string?)null, driverLicenseExpiry = (string?)null, driverLicenseNumber = License, driverLicenseState = "DC" }, etag));
         Assert.Equal(HttpStatusCode.NoContent, replaced.StatusCode);
         Assert.Equal("", await replaced.Content.ReadAsStringAsync());
         Assert.NotEqual(etag, replaced.Headers.ETag?.Tag);
@@ -379,5 +380,161 @@ public sealed class SensitiveDataTests(PlatformFixture platform) : IAsyncLifetim
                 Assert.False(text.Contains(value, StringComparison.OrdinalIgnoreCase), $"log entry carries a sensitive value: {entry.Category}: {entry.Message}");
             AssertNoLast4(text);
         }
+    }
+
+    // ---- Fix round 1: merge semantics (ruling R17) and a request-level read audit (ruling R18) ----
+
+    private static async Task<string> PutOkAsync(HttpClient client, Guid customerId, object body, string? etag = null)
+    {
+        var response = await client.SendAsync(Put(customerId, body, etag));
+        await JsonAsync(response, HttpStatusCode.NoContent);
+        return response.Headers.ETag!.Tag;
+    }
+
+    private async Task<List<AuditLog>> AuditAsync(Guid tenantId, Guid entityId)
+    {
+        await using var db = TenantScope.Create(Sql, tenantId);
+        return await db.Set<AuditLog>().AsNoTracking().Where(l => l.EntityId == entityId).ToListAsync();
+    }
+
+    [Fact]
+    public async Task Absent_fields_are_kept()
+    {
+        var (user, tenantId, _) = await UserAsync(WriterReader);
+        var customerId = await CrmTestData.CustomerAsync(Sql, tenantId, "Kim", "Kept");
+        var etag = await PutOkAsync(user.Client, customerId, FullBody());
+        var before = await RowAsync(tenantId, customerId);
+
+        await PutOkAsync(user.Client, customerId, new { driverLicenseExpiry = "2031-02-28" }, etag);
+
+        var after = await RowAsync(tenantId, customerId);
+        Assert.Equal(before.SsnEncrypted, after.SsnEncrypted); // same key: untouched ciphertext is left as it is
+        Assert.Equal(before.EncryptionKeyId, after.EncryptionKeyId);
+        Assert.Equal(Last4, after.SsnLast4);
+        var view = await JsonAsync(await user.Client.GetAsync($"/api/customers/{customerId}/sensitive"), HttpStatusCode.OK);
+        Assert.Equal(SsnDigits, view.GetProperty("ssn").GetString());
+        Assert.Equal(Dob, view.GetProperty("dateOfBirth").GetString());
+        Assert.Equal(License, view.GetProperty("driverLicenseNumber").GetString());
+        Assert.Equal("PR", view.GetProperty("driverLicenseState").GetString());
+        Assert.Equal("2031-02-28", view.GetProperty("driverLicenseExpiry").GetString());
+    }
+
+    [Fact]
+    public async Task Explicit_null_clears_field()
+    {
+        var (user, tenantId, _) = await UserAsync(WriterReader);
+        var customerId = await CrmTestData.CustomerAsync(Sql, tenantId, "Nell", "Nulled");
+        var etag = await PutOkAsync(user.Client, customerId, FullBody());
+
+        etag = await PutOkAsync(user.Client, customerId, new { ssn = (string?)null, driverLicenseState = (string?)null }, etag);
+        var row = await RowAsync(tenantId, customerId);
+        Assert.Null(row.SsnEncrypted);
+        Assert.Null(row.SsnLast4);
+        Assert.Null(row.DriverLicenseState);
+        Assert.NotNull(row.DateOfBirthEncrypted);
+        var view = await JsonAsync(await user.Client.GetAsync($"/api/customers/{customerId}/sensitive"), HttpStatusCode.OK);
+        Assert.Equal(JsonValueKind.Null, view.GetProperty("ssn").ValueKind);
+        Assert.Equal(JsonValueKind.Null, view.GetProperty("ssnLast4").ValueKind);
+        Assert.Equal(Dob, view.GetProperty("dateOfBirth").GetString());
+
+        // Replacing the SSN updates the last four with it.
+        await PutOkAsync(user.Client, customerId, new { ssn = "323-45-6789" }, etag);
+        Assert.Equal("6789", (await RowAsync(tenantId, customerId)).SsnLast4);
+    }
+
+    [Fact]
+    public async Task Blind_writer_cannot_erase_unseen_fields()
+    {
+        var (writer, tenantId, rooftop) = await UserAsync(Writer);
+        var (reader, _, _) = await UserAsync(WriterReader, tenantId, rooftop);
+        var customerId = await CrmTestData.CustomerAsync(Sql, tenantId, "Bea", "Blind");
+        await PutOkAsync(reader.Client, customerId, FullBody());
+        var before = await RowAsync(tenantId, customerId);
+
+        // The writer cannot read the values; it takes the version from the 360 and sends an empty update.
+        var profile = await JsonAsync(await writer.Client.GetAsync($"/api/customers/{customerId}"), HttpStatusCode.OK);
+        var etag = "\"" + profile.GetProperty("sensitiveRowVersion").GetString() + "\"";
+        etag = await PutOkAsync(writer.Client, customerId, new { }, etag);
+        await PutOkAsync(writer.Client, customerId, new { driverLicenseExpiry = "2032-01-31" }, etag);
+
+        var after = await RowAsync(tenantId, customerId);
+        Assert.Equal(before.SsnEncrypted, after.SsnEncrypted);
+        Assert.Equal(before.DateOfBirthEncrypted, after.DateOfBirthEncrypted);
+        Assert.Equal(before.DriverLicenseNumberEncrypted, after.DriverLicenseNumberEncrypted);
+        Assert.Equal(before.SsnLast4, after.SsnLast4);
+        var view = await JsonAsync(await reader.Client.GetAsync($"/api/customers/{customerId}/sensitive"), HttpStatusCode.OK);
+        Assert.Equal(SsnDigits, view.GetProperty("ssn").GetString());
+        Assert.Equal(Dob, view.GetProperty("dateOfBirth").GetString());
+        Assert.Equal(License, view.GetProperty("driverLicenseNumber").GetString());
+        Assert.Equal("2032-01-31", view.GetProperty("driverLicenseExpiry").GetString());
+    }
+
+    [Fact]
+    public async Task Kept_fields_reencrypted_under_new_key()
+    {
+        var (user, tenantId, _) = await UserAsync(WriterReader);
+        var customerId = await CrmTestData.CustomerAsync(Sql, tenantId, "Rory", "Rotated");
+        var etag = await PutOkAsync(user.Client, customerId, FullBody());
+        var oldKey = (await RowAsync(tenantId, customerId)).EncryptionKeyId;
+
+        var newKey = await _api.Services.GetRequiredService<DataKeyStore>().RotateAsync(tenantId, default);
+        Assert.NotEqual(oldKey, newKey);
+
+        // A plain-column change needs no key: the row stays wholly under the (retired, still decryptable) old key.
+        etag = await PutOkAsync(user.Client, customerId, new { driverLicenseState = "TX" }, etag);
+        var plainOnly = await RowAsync(tenantId, customerId);
+        Assert.Equal(oldKey, plainOnly.EncryptionKeyId);
+        Assert.DoesNotContain(await AuditAsync(tenantId, plainOnly.Id), l => l.Action == "Reencrypt");
+
+        // A new licence number is encrypted under the new key, so the kept SSN and DOB are re-encrypted with it.
+        await PutOkAsync(user.Client, customerId, new { driverLicenseNumber = "NEW-123" }, etag);
+        var row = await RowAsync(tenantId, customerId);
+        Assert.Equal(newKey, row.EncryptionKeyId);
+        Assert.NotEqual(plainOnly.SsnEncrypted, row.SsnEncrypted);
+        var encryptor = _api.Services.GetRequiredService<IFieldEncryptor>();
+        Assert.Equal(SsnDigits, await encryptor.DecryptAsync(tenantId, Purposes.CustomerSsn, customerId, new EncryptedValue(row.SsnEncrypted!, newKey), default));
+        Assert.Equal(Dob, await encryptor.DecryptAsync(tenantId, Purposes.CustomerDateOfBirth, customerId, new EncryptedValue(row.DateOfBirthEncrypted!, newKey), default));
+        Assert.Equal("NEW-123", await encryptor.DecryptAsync(tenantId, Purposes.CustomerDriverLicenseNumber, customerId, new EncryptedValue(row.DriverLicenseNumberEncrypted!, newKey), default));
+
+        // The internal decrypt is audited as Reencrypt (no values), and is not a Read.
+        var audit = await AuditAsync(tenantId, row.Id);
+        var reencrypt = Assert.Single(audit, l => l.Action == "Reencrypt");
+        Assert.Equal(nameof(CustomerSensitive), reencrypt.EntityType);
+        Assert.Equal(user.UserId, reencrypt.UserId);
+        Assert.Null(reencrypt.AfterJson);
+        Assert.DoesNotContain(audit, l => l.Action.StartsWith("Read:", StringComparison.Ordinal));
+
+        var view = await JsonAsync(await user.Client.GetAsync($"/api/customers/{customerId}/sensitive"), HttpStatusCode.OK);
+        Assert.Equal(SsnDigits, view.GetProperty("ssn").GetString());
+        Assert.Equal("NEW-123", view.GetProperty("driverLicenseNumber").GetString());
+    }
+
+    [Fact]
+    public async Task Every_sensitive_get_is_audited_even_without_encrypted_fields()
+    {
+        var (reader, tenantId, _) = await UserAsync(WriterReader);
+        var plainOnly = await CrmTestData.CustomerAsync(Sql, tenantId, "Tex", "Plain");
+        await PutOkAsync(reader.Client, plainOnly, new { driverLicenseState = "TX", driverLicenseExpiry = "2030-01-01" });
+        var row = await RowAsync(tenantId, plainOnly);
+
+        var view = await JsonAsync(await reader.Client.GetAsync($"/api/customers/{plainOnly}/sensitive"), HttpStatusCode.OK);
+        Assert.Equal("TX", view.GetProperty("driverLicenseState").GetString());
+        var record = Assert.Single(await AuditAsync(tenantId, row.Id), l => l.Action.StartsWith("Read:", StringComparison.Ordinal));
+        Assert.Equal("Read:Record", record.Action);
+        Assert.Equal(nameof(CustomerSensitive), record.EntityType);
+        Assert.Equal(reader.UserId, record.UserId);
+        Assert.Null(record.AfterJson);
+
+        // No row at all: still one request-level row, on the customer.
+        var nothing = await CrmTestData.CustomerAsync(Sql, tenantId, "Nil", "Stored");
+        await JsonAsync(await reader.Client.GetAsync($"/api/customers/{nothing}/sensitive"), HttpStatusCode.OK);
+        var onCustomer = Assert.Single(await AuditAsync(tenantId, nothing), l => l.Action.StartsWith("Read:", StringComparison.Ordinal));
+        Assert.Equal("Read:Record", onCustomer.Action);
+        Assert.Equal(nameof(Customer), onCustomer.EntityType);
+        Assert.Equal(reader.UserId, onCustomer.UserId);
+
+        // A second GET is a second request: a second row.
+        await JsonAsync(await reader.Client.GetAsync($"/api/customers/{plainOnly}/sensitive"), HttpStatusCode.OK);
+        Assert.Equal(2, (await AuditAsync(tenantId, row.Id)).Count(l => l.Action == "Read:Record"));
     }
 }

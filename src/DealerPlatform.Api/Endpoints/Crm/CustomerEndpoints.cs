@@ -16,9 +16,9 @@ namespace DealerPlatform.Api.Endpoints.Crm;
 /// <c>deal.read</c>, repair orders <c>ro.read</c>. A primary rooftop outside the user's <c>customer.write</c> rooftops is 404.
 /// Request and response bodies never reach the logs (PII).
 /// <para>
-/// Sensitive data (<c>/api/customers/{id}/sensitive</c>, <see cref="SensitiveDataService"/>): PUT (<c>customer.write</c>) replaces the
-/// whole record and answers 204 without echoing anything; GET (<c>customer.sensitive.read</c>) decrypts through the audited
-/// <c>SensitiveFieldReader</c>. The 360 shows only <c>ssnLast4</c> (and the sensitive row's version, so a writer who may not read
+/// Sensitive data (<c>/api/customers/{id}/sensitive</c>, <see cref="SensitiveDataService"/>): PUT (<c>customer.write</c>) merges into
+/// the record (absent keeps, null clears) and answers 204 without echoing anything; GET (<c>customer.sensitive.read</c>) decrypts
+/// through the audited <c>SensitiveFieldReader</c> and always writes a <c>Read:Record</c> audit row. The 360 shows only <c>ssnLast4</c> (and the sensitive row's version, so a writer who may not read
 /// the values can still send If-Match).
 /// </para>
 /// </summary>
@@ -437,12 +437,10 @@ public static class CustomerEndpoints
         return TypedResults.Created($"/api/customers/{id}/consents/{recorded.Id}", new CreatedResponse(recorded.Id!.Value));
     }
 
-    private static readonly HashSet<string> SensitiveProperties =
-        new(StringComparer.Ordinal) { "ssn", "dateOfBirth", "driverLicenseNumber", "driverLicenseState", "driverLicenseExpiry" };
-
     /// <summary>
-    /// Replaces the customer's sensitive record (PUT semantics: a property left out, null or blank clears that field). Unknown
-    /// properties are refused, so a typo can never clear a field by omission. If-Match: with no record yet none is needed (one sent
+    /// Merges into the customer's sensitive record (ruling R17): a property left out keeps the stored value, an explicit null (or a
+    /// blank string) clears it, a value replaces it. So a writer who may not read the values can never erase what it cannot see.
+    /// Unknown properties are refused (400). If-Match: with no record yet none is needed (one sent
     /// is 412: it cannot match); once a record exists its ETag (from this PUT's response, GET .../sensitive or the 360's
     /// <c>sensitiveRowVersion</c>) is required, 428 without, 412 when stale. 204 with the new ETag; no value is ever echoed, and
     /// validation problems name fields, never values.
@@ -456,11 +454,13 @@ public static class CustomerEndpoints
         var raw = new Dictionary<string, string?>(StringComparer.Ordinal);
         foreach (var property in body.EnumerateObject())
         {
-            if (!SensitiveProperties.Contains(property.Name))
+            if (!SensitiveFields.All.Contains(property.Name))
                 errors[property.Name] = "Unknown property.";
             else if (property.Value.ValueKind == JsonValueKind.String)
                 raw[property.Name] = property.Value.GetString();
-            else if (property.Value.ValueKind != JsonValueKind.Null)
+            else if (property.Value.ValueKind == JsonValueKind.Null)
+                raw[property.Name] = null;
+            else
                 errors[property.Name] = "Must be a string or null.";
         }
 
@@ -480,7 +480,7 @@ public static class CustomerEndpoints
             ifMatch = rowVersion;
         }
 
-        var saved = await sensitive.SaveAsync(db, id, validation.Values!, ifMatch, ct);
+        var saved = await sensitive.SaveAsync(db, id, new SensitiveChanges(validation.Values!, raw.Keys.ToHashSet(StringComparer.Ordinal)), ifMatch, ct);
         switch (saved.Status)
         {
             case SensitiveSaveStatus.CustomerNotFound:
@@ -490,6 +490,8 @@ public static class CustomerEndpoints
                     "This update needs an If-Match header.", "Send the ETag of the customer's sensitive record as If-Match.");
             case SensitiveSaveStatus.Stale:
                 return IfMatch.Stale();
+            case SensitiveSaveStatus.Undecryptable:
+                return Problems.Result(StatusCodes.Status500InternalServerError, ProblemTypes.ServerError, "An unexpected error occurred.");
         }
 
         IfMatch.SetETag(response, saved.RowVersion!);
@@ -497,7 +499,8 @@ public static class CustomerEndpoints
     }
 
     /// <summary>
-    /// The decrypted record. Each decrypted field writes a <c>Read:{field}</c> audit row first (fail closed). A customer with nothing
+    /// The decrypted record. Each decrypted field writes a <c>Read:{field}</c> audit row, and every successful read one
+    /// <c>Read:Record</c> row, before anything is returned (fail closed). A customer with nothing
     /// stored is 200 with nulls; a value that fails to decrypt (tampered, or copied from another customer) is a bare 500. Never cached.
     /// </summary>
     private static async Task<IResult> GetSensitiveAsync(Guid id, HttpResponse response, PlatformDbContext db, SensitiveDataService sensitive, CancellationToken ct)
