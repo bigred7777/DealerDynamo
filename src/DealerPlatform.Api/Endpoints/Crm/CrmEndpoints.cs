@@ -9,6 +9,7 @@ public static class CrmEndpoints
     public static IEndpointRouteBuilder MapCrmEndpoints(this IEndpointRouteBuilder app)
     {
         app.MapCustomerEndpoints();
+        app.MapRoutingRuleEndpoints();
         return app;
     }
 }

@@ -2141,6 +2141,102 @@ namespace DealerPlatform.Data.Migrations
                     b.ToTable("LeadRawPayload", "crm");
                 });
 
+            modelBuilder.Entity("DealerPlatform.Data.Crm.LeadRoutingRule", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<bool>("AlsoAssignBdc")
+                        .HasColumnType("bit");
+
+                    b.Property<Guid?>("BdcTeamId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime2(3)");
+
+                    b.Property<Guid?>("CreatedBy")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("bit");
+
+                    b.Property<bool>("IsDeleted")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bit")
+                        .HasDefaultValue(false);
+
+                    b.Property<Guid?>("LastAssignedUserId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid?>("LastBdcUserId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("MatchCategory")
+                        .HasMaxLength(32)
+                        .HasColumnType("nvarchar(32)");
+
+                    b.Property<Guid?>("MatchLeadSourceId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("MatchLeadType")
+                        .HasMaxLength(32)
+                        .HasColumnType("nvarchar(32)");
+
+                    b.Property<int>("Priority")
+                        .HasColumnType("int");
+
+                    b.Property<Guid>("RooftopId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<byte[]>("RowVersion")
+                        .IsConcurrencyToken()
+                        .IsRequired()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("rowversion");
+
+                    b.Property<Guid>("TeamId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("TenantId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("datetime2(3)");
+
+                    b.Property<Guid?>("UpdatedBy")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.HasKey("Id");
+
+                    SqlServerKeyBuilderExtensions.IsClustered(b.HasKey("Id"), false);
+
+                    b.HasAlternateKey("TenantId", "Id")
+                        .HasName("UX_LeadRoutingRule_Tenant_Id");
+
+                    SqlServerKeyBuilderExtensions.IsClustered(b.HasAlternateKey("TenantId", "Id"));
+
+                    b.HasIndex("TenantId", "BdcTeamId");
+
+                    b.HasIndex("TenantId", "LastAssignedUserId");
+
+                    b.HasIndex("TenantId", "LastBdcUserId");
+
+                    b.HasIndex("TenantId", "MatchLeadSourceId");
+
+                    b.HasIndex("TenantId", "RooftopId");
+
+                    b.HasIndex("TenantId", "TeamId");
+
+                    b.HasIndex("TenantId", "RooftopId", "Priority")
+                        .IsUnique()
+                        .HasDatabaseName("UX_LeadRoutingRule_Rooftop_Priority")
+                        .HasFilter("[IsDeleted] = 0");
+
+                    b.ToTable("LeadRoutingRule", "crm");
+                });
+
             modelBuilder.Entity("DealerPlatform.Data.Crm.LeadSource", b =>
                 {
                     b.Property<Guid>("Id")
@@ -13815,6 +13911,47 @@ namespace DealerPlatform.Data.Migrations
                         .HasForeignKey("TenantId", "VehicleOfInterestId")
                         .HasPrincipalKey("TenantId", "Id")
                         .OnDelete(DeleteBehavior.Restrict);
+                });
+
+            modelBuilder.Entity("DealerPlatform.Data.Crm.LeadRoutingRule", b =>
+                {
+                    b.HasOne("DealerPlatform.Data.Platform.Team", null)
+                        .WithMany()
+                        .HasForeignKey("TenantId", "BdcTeamId")
+                        .HasPrincipalKey("TenantId", "Id")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("DealerPlatform.Data.Platform.User", null)
+                        .WithMany()
+                        .HasForeignKey("TenantId", "LastAssignedUserId")
+                        .HasPrincipalKey("TenantId", "Id")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("DealerPlatform.Data.Platform.User", null)
+                        .WithMany()
+                        .HasForeignKey("TenantId", "LastBdcUserId")
+                        .HasPrincipalKey("TenantId", "Id")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("DealerPlatform.Data.Crm.LeadSource", null)
+                        .WithMany()
+                        .HasForeignKey("TenantId", "MatchLeadSourceId")
+                        .HasPrincipalKey("TenantId", "Id")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("DealerPlatform.Data.Platform.Rooftop", null)
+                        .WithMany()
+                        .HasForeignKey("TenantId", "RooftopId")
+                        .HasPrincipalKey("TenantId", "Id")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("DealerPlatform.Data.Platform.Team", null)
+                        .WithMany()
+                        .HasForeignKey("TenantId", "TeamId")
+                        .HasPrincipalKey("TenantId", "Id")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("DealerPlatform.Data.Crm.Message", b =>

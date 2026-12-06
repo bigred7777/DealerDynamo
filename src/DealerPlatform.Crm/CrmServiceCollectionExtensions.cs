@@ -1,4 +1,5 @@
 using DealerPlatform.Crm.Contacts;
+using DealerPlatform.Crm.Intake;
 using DealerPlatform.Crm.Reporting;
 using DealerPlatform.Crm.Time;
 using Microsoft.Extensions.Configuration;
@@ -45,5 +46,7 @@ public static class CrmServiceCollectionExtensions
         services.TryAddSingleton(TimeProvider.System);
         services.TryAddSingleton<CustomerService>();
         services.TryAddScoped<CrmReadQueries>();
+        // Stateless: works on the caller's PlatformDbContext inside the caller's transaction (lead processing, Task 7).
+        services.TryAddSingleton<LeadRouter>();
     }
 }
