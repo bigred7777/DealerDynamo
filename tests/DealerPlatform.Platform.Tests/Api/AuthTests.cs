@@ -245,10 +245,18 @@ public sealed class AuthTests(PlatformFixture platform) : IAsyncLifetime
         await ProblemAsync(await user.Client.GetAsync("/api/account/authenticator"), HttpStatusCode.Conflict, ProblemTypes.MfaAlreadyEnrolled);
         await ProblemAsync(await PostAsync(user.Client, "/api/account/authenticator/verify", new { code = Totp.Code(user.AuthenticatorKey, _api.Time.GetUtcNow().AddSeconds(60)) }), HttpStatusCode.Conflict, ProblemTypes.MfaAlreadyEnrolled);
 
-        // A TOTP code is good for one sign-in only.
+        // A TOTP code is good for one sign-in only. Real time keeps flowing under the host's clock, so "the same code" must be one
+        // string computed once: recomputing it later could land in the next 30 s step (a different, still-valid code) when a step
+        // boundary falls between the two computations. First move the host clock past every step the sign-in above spent, so the
+        // code is guaranteed fresh whatever the wall-clock phase.
+        _api.Time.Advance(PastRevalidation);
+        var spent = Totp.Code(user.AuthenticatorKey, _api.Time.GetUtcNow());
+        var firstUse = _api.NewClient();
+        Assert.True((await TestSignIn.LoginAsync(firstUse, user.Email, user.Password)).RequiresTwoFactor);
+        Assert.Equal(HttpStatusCode.NoContent, (await PostAsync(firstUse, "/api/account/login/2fa", new { code = spent, rememberMachine = false })).StatusCode);
         var replay = _api.NewClient();
         Assert.True((await TestSignIn.LoginAsync(replay, user.Email, user.Password)).RequiresTwoFactor);
-        await ProblemAsync(await PostAsync(replay, "/api/account/login/2fa", new { code = Totp.Code(user.AuthenticatorKey, _api.Time.GetUtcNow().AddSeconds(30)), rememberMachine = false }), HttpStatusCode.Unauthorized, ProblemTypes.InvalidCode);
+        await ProblemAsync(await PostAsync(replay, "/api/account/login/2fa", new { code = spent, rememberMachine = false }), HttpStatusCode.Unauthorized, ProblemTypes.InvalidCode);
 
         var second = _api.NewClient();
         Assert.True((await TestSignIn.LoginAsync(second, user.Email, user.Password)).RequiresTwoFactor);
