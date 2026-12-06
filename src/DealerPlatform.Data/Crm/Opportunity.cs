@@ -1,3 +1,4 @@
+using DealerPlatform.Data.Auditing;
 using DealerPlatform.Data.Common;
 using DealerPlatform.Data.Platform;
 using DealerPlatform.Data.Sales;
@@ -6,7 +7,8 @@ using Microsoft.EntityFrameworkCore.Metadata.Builders;
 
 namespace DealerPlatform.Data.Crm;
 
-public class Opportunity : RooftopEntity, ISoftDeletable
+/// <summary>Audited (final review): salesperson and stage changes decide commission. No property needs redacting.</summary>
+public class Opportunity : RooftopEntity, ISoftDeletable, IAudited
 {
     public Guid CustomerId { get; set; }
     public Guid? LeadId { get; set; }

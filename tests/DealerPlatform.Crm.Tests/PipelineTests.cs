@@ -8,6 +8,7 @@ using DealerPlatform.Crm.Pipeline;
 using DealerPlatform.Crm.Processes;
 using DealerPlatform.Crm.Tests.Infrastructure;
 using DealerPlatform.Data;
+using DealerPlatform.Data.Auditing;
 using DealerPlatform.Data.Crm;
 using DealerPlatform.Data.Platform;
 using DealerPlatform.Messaging.Scheduling;
@@ -470,6 +471,27 @@ public sealed class PipelineTests(PlatformFixture platform) : IAsyncLifetime
         var row = await ReadAsync(tenant2, db => db.Set<Opportunity>().AsNoTracking().SingleAsync(o => o.Id == opp2));
         Assert.Equal(good, row.SalespersonId);
         Assert.Equal(manager.UserId, row.ManagerId);
+    }
+
+    /// <summary>Final review: salesperson and stage changes decide commission, so Opportunity is audited.</summary>
+    [Fact]
+    public async Task Opportunity_salesperson_and_stage_changes_are_audited()
+    {
+        var (manager, tenantId, a, _) = await UserAtAAsync(WriteAssign);
+        var (_, _, opp) = await SeedAsync(tenantId, a, opportunity: true);
+        var rep = await RepAsync(tenantId, LeadWriteOnly, UserStatus.Active, a);
+        var uri = $"/api/opportunities/{opp}";
+
+        await JsonAsync(await ActAsync(manager, uri, "assign", new { salespersonId = rep }), HttpStatusCode.NoContent);
+        await JsonAsync(await ActAsync(manager, uri, "stage", new { stage = "Showed" }), HttpStatusCode.NoContent);
+
+        var updates = await ReadAsync(tenantId, db => db.Set<AuditLog>().AsNoTracking()
+            .Where(x => x.EntityId == opp && x.Action == AuditSettings.Update).OrderBy(x => x.At).ToListAsync());
+        Assert.Equal(2, updates.Count);
+        Assert.All(updates, u => Assert.Equal((manager.UserId, "Opportunity"), (u.UserId!.Value, u.EntityType)));
+        Assert.Contains(rep.ToString(), updates[0].AfterJson!, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("SalespersonId", updates[0].AfterJson!, StringComparison.Ordinal);
+        Assert.Contains("Showed", updates[1].AfterJson!, StringComparison.Ordinal);
     }
 
     [Theory]
