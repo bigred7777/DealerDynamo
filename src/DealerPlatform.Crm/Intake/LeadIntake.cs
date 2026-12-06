@@ -1,8 +1,11 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using DealerPlatform.Crm.Contracts;
+using DealerPlatform.Crm.Handlers;
 using DealerPlatform.Data;
 using DealerPlatform.Data.Crm;
+using DealerPlatform.Messaging.Scheduling;
 using Microsoft.EntityFrameworkCore;
 
 namespace DealerPlatform.Crm.Intake;
@@ -29,7 +32,9 @@ public sealed record IntakeResult(
 /// durable, and processing runs later from <c>crm.lead.received</c> (consumer <c>crm-leads</c>).
 /// <para>
 /// <b>Dedupe key.</b> <c>DedupeKey = lower-case hex(SHA-256(x))</c> where <c>x</c> is the UTF-8 bytes of <see cref="IntakeInput.ProviderLeadId"/>
-/// when present (ADF gives <c>"{source}:{id}"</c>, ruling R19), else the canonical raw bytes. <b>Canonical means the exact bytes as
+/// when present and the input parsed (ADF gives <c>"{source}:{id}"</c>, ruling R19), else the canonical raw bytes. A rejected input
+/// always keys on its bytes (R24), so a corrected resend under the same provider id is stored and processed, not deduped against the
+/// rejected row. <b>Canonical means the exact bytes as
 /// received</b> (ruling R2): no XML or whitespace normalisation, no re-encoding. A provider that resends the identical payload (retry,
 /// duplicate email, double click) hits the same key; one that re-serialises it differently (new timestamp, attribute order) is only
 /// caught when it carries a lead id. The key is unique per tenant (soft-deleted rows included), so a resend returns the first row with
@@ -38,6 +43,12 @@ public sealed record IntakeResult(
 /// <para>
 /// <b>Concurrency.</b> The key is looked up with <c>UPDLOCK, HOLDLOCK</c> (a key-range lock on the unique index), so two identical
 /// leads arriving at once serialise: the second waits for the first to commit and then finds its row.
+/// </para>
+/// <para>
+/// <b>Reconcile (R24).</b> A stored, parsed lead keeps its <c>LeadReceived</c> JSON in <c>ParsedJson</c>; when intake enqueues it also
+/// schedules <see cref="CrmEvents.ReconcileJob"/> (refId = raw id) 15 minutes on, in the same transaction, so a lead whose event was
+/// lost or keeps failing is re-enqueued by <see cref="LeadReconcileJobHandler"/>. Manual entry (<c>enqueue: false</c>) is processed in
+/// the caller's transaction and schedules none.
 /// </para>
 /// Stateless (singleton). Works on the caller's context, in the caller's transaction when there is one (endpoint that processes in
 /// the same transaction), else in its own.
@@ -52,6 +63,9 @@ public sealed class LeadIntake(TimeProvider time)
 
     /// <summary>Prefix of a stored payload whose bytes are base64 (bytes that are not UTF-8, or text that starts with this prefix).</summary>
     public const string Base64Prefix = "base64:";
+
+    /// <summary>How <c>LeadRawPayload.ParsedJson</c> is written: as the outbox writes the event payload (web JSON).</summary>
+    internal static readonly JsonSerializerOptions ParsedJsonOptions = new(JsonSerializerDefaults.Web);
 
     private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
 
@@ -70,7 +84,8 @@ public sealed class LeadIntake(TimeProvider time)
         ArgumentNullException.ThrowIfNull(db);
         Validate(input);
         var tenantId = db.Tenant.TenantId ?? throw new InvalidOperationException("Lead intake needs a tenant context.");
-        var key = DedupeKey(input.ProviderLeadId, input.Raw);
+        // R24: a rejected payload is keyed on its bytes only, so the provider's corrected resend with the same lead id is a new row.
+        var key = DedupeKey(input.Parsed is null ? null : input.ProviderLeadId, input.Raw);
 
         return await LeadTransaction.RunAsync(db, async token =>
         {
@@ -96,8 +111,13 @@ public sealed class LeadIntake(TimeProvider time)
                 return new IntakeResult(raw.Id, false, LeadRawPayloadStatus.Rejected);
 
             var lead = input.Parsed! with { RawPayloadId = raw.Id };
+            raw.ParsedJson = JsonSerializer.Serialize(lead, ParsedJsonOptions);
             if (enqueue)
+            {
                 db.Outbox.Enqueue(LeadReceived.RoutingKey, lead, lead.RooftopId);
+                // R24: if crm.lead.received is lost or keeps failing, the reconcile job re-enqueues it from ParsedJson.
+                await new SqlJobScheduler(db).ScheduleAsync(CrmEvents.ReconcileJob, raw.Id, raw.ReceivedAt + LeadReconcileJobHandler.Interval, token);
+            }
             return new IntakeResult(raw.Id, false, LeadRawPayloadStatus.Received, lead);
         }, ct);
     }

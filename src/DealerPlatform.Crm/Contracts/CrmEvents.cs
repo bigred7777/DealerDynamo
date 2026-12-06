@@ -2,7 +2,7 @@ namespace DealerPlatform.Crm.Contracts;
 
 /// <summary>
 /// Routing keys and payloads (version 1) of the lead events lead processing writes to the outbox (Plan 3 Task 7). Payloads carry
-/// identifiers only: <c>RealtimeNotificationHandler</c> (binding <c>crm:crm.lead.*</c>) forwards their GUID-valued <c>…Id</c> fields to
+/// identifiers only: <c>RealtimeNotificationHandler</c> (bindings <c>crm:crm.lead.created</c>, <c>.assigned</c>, <c>.unassigned</c>, <c>.sla_breached</c>) forwards their GUID-valued <c>…Id</c> fields to
 /// every browser of the tenant, and no consumer may need personal data from them (the permission-checked API has it). Serialised by
 /// the outbox with web (camelCase) JSON.
 /// </summary>
@@ -16,6 +16,9 @@ public static class CrmEvents
 
     /// <summary>The scheduled job (kind) that checks a new lead's first response: refId is the lead id.</summary>
     public const string FirstResponseDueJob = "crm.lead.first_response_due";
+
+    /// <summary>The scheduled job (kind) that re-enqueues a lead still Received after intake: refId is the raw payload id.</summary>
+    public const string ReconcileJob = "crm.lead.reconcile";
 }
 
 /// <summary><c>crm.lead.created</c>: a lead row exists (also for a linked duplicate). Plan 4 links <c>FormSubmission.LeadId</c> from it.</summary>

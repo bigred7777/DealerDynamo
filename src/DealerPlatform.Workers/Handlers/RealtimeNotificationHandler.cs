@@ -28,7 +28,12 @@ public sealed partial class RealtimeNotificationHandler(IHubContext<Notification
 {
     public string Name => "realtime";
 
-    public IReadOnlyList<string> Bindings { get; } = ["crm:crm.lead.*", "crm:crm.opportunity.*", "sales:sales.deal.*"];
+    // Lead events by name, never crm.lead.*: crm.lead.received carries the whole lead (personal data) and is not a UI event (R25).
+    public IReadOnlyList<string> Bindings { get; } =
+    [
+        "crm:crm.lead.created", "crm:crm.lead.assigned", "crm:crm.lead.unassigned", "crm:crm.lead.sla_breached",
+        "crm:crm.opportunity.*", "sales:sales.deal.*",
+    ];
 
     public async Task HandleAsync(IntegrationEvent e, PlatformDbContext db, CancellationToken ct)
     {

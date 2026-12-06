@@ -38,7 +38,8 @@ public static class CrmServiceCollectionExtensions
     /// <summary>
     /// Workers side. Needs the per-message scoped <c>PlatformDbContext</c> (AddConsumerHost), <see cref="TimeProvider"/>, logging and
     /// a singleton <c>ITenantSettingsCache</c> (the Workers host registers it since Task 7, for <see cref="LeadProcessor"/>'s SLA
-    /// setting). Handlers: consumer <see cref="LeadReceivedHandler"/> (<c>crm-leads</c>) and job <see cref="LeadSlaJobHandler"/>.
+    /// setting). Handlers: consumer <see cref="LeadReceivedHandler"/> (<c>crm-leads</c>) and jobs <see cref="LeadSlaJobHandler"/> and
+    /// <see cref="LeadReconcileJobHandler"/>.
     /// <see cref="RooftopClock"/> is not registered here yet (no handler needs local time so far).
     /// </summary>
     public static IServiceCollection AddCrmWorkers(this IServiceCollection services)
@@ -46,6 +47,7 @@ public static class CrmServiceCollectionExtensions
         services.AddCrmCore();
         services.AddIntegrationEventHandler<LeadReceivedHandler>();
         services.AddScheduledJobHandler<LeadSlaJobHandler>();
+        services.AddScheduledJobHandler<LeadReconcileJobHandler>();
         return services;
     }
 

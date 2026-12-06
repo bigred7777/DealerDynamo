@@ -12,7 +12,7 @@ namespace DealerPlatform.Crm.Handlers;
 /// converted needs no alarm), it enqueues <c>crm.lead.sla_breached</c> <c>{leadId, rooftopId, assignedUserId}</c> and records a timeline
 /// note with <see cref="Activity.Outcome"/> <see cref="BreachedOutcome"/>.
 /// <para>
-/// Idempotent: that note is the marker. A job run again (its worker died after the commit, before completing it) finds the note and
+/// Idempotent: that note is the marker, checked under an UPDLOCK on the lead row (R25), so even two concurrent runs emit one event. A job run again (its worker died after the commit, before completing it) finds the note and
 /// does nothing. A lead that no longer exists (or is soft-deleted) is ignored.
 /// </para>
 /// Runs inside <c>SchedulerHost</c>'s transaction (which saves and commits). Scoped.
@@ -27,11 +27,15 @@ public sealed class LeadSlaJobHandler(TimeProvider time) : IScheduledJobHandler
     {
         ArgumentNullException.ThrowIfNull(job);
         ArgumentNullException.ThrowIfNull(db);
-        var lead = await db.Set<Lead>().AsNoTracking()
-            .Where(l => l.Id == job.RefId)
-            .Select(l => new { l.Id, l.TenantId, l.RooftopId, l.CustomerId, l.AssignedUserId, l.FirstResponseAt, l.Status })
-            .SingleOrDefaultAsync(ct);
-        if (lead is null || lead.FirstResponseAt is not null || lead.Status is not (LeadStatus.New or LeadStatus.Working))
+        // R25: the lead row is locked first (UPDLOCK, held until the host commits), so two runs of this job at once take turns and the
+        // second sees the first one's marker note.
+        var lead = (await db.Database.SqlQuery<LeadState>($"""
+                SELECT Id, TenantId, RooftopId, CustomerId, AssignedUserId, FirstResponseAt, Status
+                FROM crm.Lead WITH (UPDLOCK, ROWLOCK)
+                WHERE Id = {job.RefId} AND IsDeleted = 0
+                """).ToListAsync(ct)).SingleOrDefault();
+        if (lead is null || lead.FirstResponseAt is not null
+            || !(lead.Status == nameof(LeadStatus.New) || lead.Status == nameof(LeadStatus.Working)))
             return;
 
         var announced = await db.Set<Activity>()
@@ -46,4 +50,7 @@ public sealed class LeadSlaJobHandler(TimeProvider time) : IScheduledJobHandler
         });
         db.Outbox.Enqueue(CrmEvents.LeadSlaBreached, new LeadSlaBreachedEvent(lead.Id, lead.RooftopId, lead.AssignedUserId), lead.RooftopId);
     }
+
+    private sealed record LeadState(
+        Guid Id, Guid TenantId, Guid RooftopId, Guid CustomerId, Guid? AssignedUserId, DateTime? FirstResponseAt, string Status);
 }

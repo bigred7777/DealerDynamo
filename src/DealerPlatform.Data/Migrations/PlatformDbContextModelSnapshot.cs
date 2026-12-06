@@ -2112,6 +2112,9 @@ namespace DealerPlatform.Data.Migrations
                         .HasColumnType("bit")
                         .HasDefaultValue(false);
 
+                    b.Property<string>("ParsedJson")
+                        .HasColumnType("nvarchar(max)");
+
                     b.Property<string>("Payload")
                         .IsRequired()
                         .HasColumnType("nvarchar(max)");
@@ -2123,6 +2126,9 @@ namespace DealerPlatform.Data.Migrations
 
                     b.Property<DateTime>("ReceivedAt")
                         .HasColumnType("datetime2(3)");
+
+                    b.Property<int>("ReconcileAttempts")
+                        .HasColumnType("int");
 
                     b.Property<string>("RejectReason")
                         .HasMaxLength(200)
@@ -2161,7 +2167,10 @@ namespace DealerPlatform.Data.Migrations
                         .IsUnique()
                         .HasDatabaseName("UX_LeadRawPayload_Tenant_DedupeKey");
 
-                    b.ToTable("LeadRawPayload", "crm");
+                    b.ToTable("LeadRawPayload", "crm", t =>
+                        {
+                            t.HasCheckConstraint("CK_LeadRawPayload_ParsedJson", "[ParsedJson] IS NULL OR ISJSON([ParsedJson]) = 1");
+                        });
                 });
 
             modelBuilder.Entity("DealerPlatform.Data.Crm.LeadRoutingCursor", b =>

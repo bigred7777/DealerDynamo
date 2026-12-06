@@ -26,6 +26,13 @@ public class LeadRawPayload : TenantEntity, ISoftDeletable
     public string? RejectReason { get; set; }
     /// <summary>The intake channel that received it (for example <c>adf-email</c>, <c>adf-http</c>, <c>website</c>, <c>manual</c>).</summary>
     public string Source { get; set; } = "";
+    /// <summary>
+    /// The parsed lead (<c>LeadReceived</c> v1, web JSON, <c>RawPayloadId</c> set) as intake enqueued it, so the reconcile job can
+    /// enqueue it again without re-parsing; null for a rejected payload. Personal data, like <see cref="Payload"/>.
+    /// </summary>
+    public string? ParsedJson { get; set; }
+    /// <summary>How many times the reconcile job re-enqueued <c>crm.lead.received</c> for this payload (at most 3).</summary>
+    public int ReconcileAttempts { get; set; }
     public bool IsDeleted { get; set; }
 }
 
@@ -33,7 +40,7 @@ public class LeadRawPayloadConfiguration : IEntityTypeConfiguration<LeadRawPaylo
 {
     public void Configure(EntityTypeBuilder<LeadRawPayload> b)
     {
-        b.ToTable("LeadRawPayload", "crm");
+        b.ToTable("LeadRawPayload", "crm", t => t.HasCheckConstraint("CK_LeadRawPayload_ParsedJson", "[ParsedJson] IS NULL OR ISJSON([ParsedJson]) = 1"));
         b.Property(x => x.Format).HasMaxLength(32);
         b.Property(x => x.Payload).HasColumnType("nvarchar(max)");
         b.Property(x => x.ReceivedAt).HasColumnType("datetime2(3)");
@@ -41,6 +48,7 @@ public class LeadRawPayloadConfiguration : IEntityTypeConfiguration<LeadRawPaylo
         b.Property(x => x.ProcessingStatus).AsStringEnum();
         b.Property(x => x.RejectReason).HasMaxLength(200);
         b.Property(x => x.Source).HasMaxLength(40);
+        b.Property(x => x.ParsedJson).HasColumnType("nvarchar(max)");
         // Not filtered on IsDeleted: a resent lead must find its row even after a soft delete, never make a second one.
         b.HasIndex(x => new { x.TenantId, x.DedupeKey }).IsUnique().HasDatabaseName("UX_LeadRawPayload_Tenant_DedupeKey");
     }

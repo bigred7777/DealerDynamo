@@ -26,7 +26,7 @@ public sealed record ProcessResult(Guid LeadId, LeadProcessingOutcome Outcome);
 /// customer flagged <c>PossibleDuplicate</c> when the match was ambiguous), then appends the lead's consent as an <c>OptIn</c> row with
 /// <c>EvidenceRef = "form:{FormSubmissionId}"</c>.</item>
 /// <item>Locks the customer row, then looks for an open duplicate: a <c>New</c> or <c>Working</c> lead of the same customer, rooftop
-/// and type received within <see cref="DuplicateWindow"/> (72 h) before this one. Found: the lead is stored <c>Duplicate</c> with
+/// and type received within <see cref="DuplicateWindow"/> (72 h) of this one, before or after (R23). Found: the lead is stored <c>Duplicate</c> with
 /// <c>DuplicateOfLeadId</c>, a note goes on the original, and nothing is routed or scheduled.</item>
 /// <item>Otherwise the lead is <c>New</c>; a <c>Sales</c> lead also gets an <see cref="Opportunity"/> (<c>New</c>). It is routed
 /// (<see cref="LeadRouter"/>) and the job <see cref="CrmEvents.FirstResponseDueJob"/> is scheduled at <c>ReceivedAt</c> +
@@ -135,11 +135,13 @@ public sealed class LeadProcessor(
         // 4. Open duplicate? The customer row lock makes concurrent leads of one customer take turns here, so two simultaneous inquiries
         //    cannot both become the open lead.
         await db.Database.ExecuteSqlAsync($"SELECT TOP (1) 1 FROM crm.Customer WITH (UPDLOCK, ROWLOCK) WHERE Id = {customerId}", ct);
+        //    Two-sided (R23): a lead processed after a newer one (redelivery after a deadlock, a backdated requestdate) still finds it.
         var windowStart = receivedAt - DuplicateWindow;
+        var windowEnd = receivedAt + DuplicateWindow;
         var original = await db.Set<Lead>().AsNoTracking()
             .Where(l => l.CustomerId == customerId && l.RooftopId == lead.RooftopId && l.Type == lead.Type
                         && (l.Status == LeadStatus.New || l.Status == LeadStatus.Working)
-                        && l.ReceivedAt >= windowStart && l.ReceivedAt <= receivedAt)
+                        && l.ReceivedAt >= windowStart && l.ReceivedAt <= windowEnd)
             .OrderBy(l => l.ReceivedAt).ThenBy(l => l.Id)
             .Select(l => (Guid?)l.Id).FirstOrDefaultAsync(ct);
 

@@ -18,6 +18,7 @@ using DealerPlatform.Testing;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace DealerPlatform.Crm.Tests;
@@ -541,7 +542,7 @@ public sealed class LeadProcessingTests(PlatformFixture platform)
         Assert.Equal(0, await ReadAsync(tenantId, db => db.Set<Activity>().CountAsync()));
         Assert.Equal(0, await ReadAsync(tenantId, db => db.Set<LeadRoutingCursor>().CountAsync(c => c.RuleId == rule)));
         Assert.Equal(0, (int)(await Db.ScalarAsync(Sql.AdminConnectionString,
-            "SELECT COUNT(*) FROM platform.ScheduledJob WHERE TenantId = @t", ("@t", tenantId)))!);
+            "SELECT COUNT(*) FROM platform.ScheduledJob WHERE TenantId = @t AND Kind = @k", ("@t", tenantId), ("@k", CrmEvents.FirstResponseDueJob)))!);
         Assert.Equal(LeadRawPayloadStatus.Received,
             await ReadAsync(tenantId, db => db.Set<LeadRawPayload>().Select(r => r.ProcessingStatus).SingleAsync()));
         Assert.Equal([CrmEvents.LeadReceived], (await OutboxAsync(tenantId)).Select(m => m.RoutingKey));
@@ -551,6 +552,181 @@ public sealed class LeadProcessingTests(PlatformFixture platform)
         await using (var db = TenantScope.Create(Sql, tenantId))
             Assert.Equal(LeadProcessingOutcome.Created, (await processor.ProcessAsync(db, accepted.Lead!, Ct)).Outcome);
         Assert.Equal(rep, await ReadAsync(tenantId, db => db.Set<Lead>().Select(l => l.AssignedUserId).SingleAsync()));
+    }
+
+    // ---------------------------------------------------------------- fix round 1 (R23, R24, R25)
+
+    [Fact]
+    public async Task Out_of_order_processing_still_links_duplicate()
+    {
+        // R23: the later inquiry is processed first (a redelivery after 1205, or a backdated requestdate); the earlier one must still
+        // be linked, not become a second open lead.
+        var (tenantId, a, _) = await CrmTestData.TenantAsync(Sql);
+        var later = await AcceptAsync(tenantId, Lead(a, email: "order@x.com", receivedAt: DateTime.UtcNow.AddMinutes(-5)));
+        var earlier = await AcceptAsync(tenantId, Lead(a, email: "order@x.com", receivedAt: DateTime.UtcNow.AddHours(-10)));
+
+        ProcessResult first, second;
+        await using (var db = TenantScope.Create(Sql, tenantId))
+            first = await Processor().ProcessAsync(db, later.Lead!, Ct);
+        await using (var db = TenantScope.Create(Sql, tenantId))
+            second = await Processor().ProcessAsync(db, earlier.Lead!, Ct);
+
+        Assert.Equal(LeadProcessingOutcome.Created, first.Outcome);
+        Assert.Equal(LeadProcessingOutcome.Duplicate, second.Outcome);
+        var dup = await ReadAsync(tenantId, db => db.Set<Lead>().AsNoTracking().SingleAsync(l => l.Id == second.LeadId));
+        Assert.Equal((LeadStatus.Duplicate, (Guid?)first.LeadId), (dup.Status, dup.DuplicateOfLeadId));
+        Assert.Equal(1, await ReadAsync(tenantId, db => db.Set<Lead>().CountAsync(l => l.Status == LeadStatus.New)));
+
+        // Still bounded: more than 72 h apart either way is a new lead.
+        var (_, far) = await IntakeAndProcessAsync(tenantId, Lead(a, email: "order@x.com", receivedAt: DateTime.UtcNow.AddHours(-90)));
+        Assert.Equal(LeadProcessingOutcome.Created, far.Outcome);
+    }
+
+    [Fact]
+    public async Task Corrected_resend_after_rejection_is_processed()
+    {
+        // R24a: a rejected payload dedupes on its bytes, never on the provider id, so the provider's corrected resend with the same id
+        // is stored and processed.
+        var (tenantId, a, _) = await CrmTestData.TenantAsync(Sql);
+        var rejected = await AcceptAsync(tenantId, lead: null, Encoding.UTF8.GetBytes("<adf><broken"), providerLeadId: "vendor:77",
+            rejectReason: "xml", rooftopId: a);
+        var corrected = await AcceptAsync(tenantId, Lead(a, email: "fixed@x.com"), providerLeadId: "vendor:77");
+
+        Assert.Equal(LeadRawPayloadStatus.Rejected, rejected.Status);
+        Assert.False(corrected.AlreadyReceived);
+        Assert.NotEqual(rejected.RawPayloadId, corrected.RawPayloadId);
+        await using (var db = TenantScope.Create(Sql, tenantId))
+            Assert.Equal(LeadProcessingOutcome.Created, (await Processor().ProcessAsync(db, corrected.Lead!, Ct)).Outcome);
+
+        // The id still dedupes parsed resends.
+        Assert.True((await AcceptAsync(tenantId, Lead(a, email: "fixed@x.com"), providerLeadId: "vendor:77")).AlreadyReceived);
+    }
+
+    private sealed class ListLogger<T> : ILogger<T>
+    {
+        public List<(LogLevel Level, string Message)> Entries { get; } = [];
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            lock (Entries) Entries.Add((logLevel, formatter(state, exception) + (exception is null ? "" : " | " + exception)));
+        }
+    }
+
+    private async Task RunReconcileAsync(Guid tenantId, Guid rawId, ILogger<LeadReconcileJobHandler> logger)
+    {
+        await using var db = TenantScope.Create(Sql, tenantId);
+        await using var tx = await db.Database.BeginTransactionAsync();
+        await new LeadReconcileJobHandler(TimeProvider.System, logger).HandleAsync(
+            new ScheduledJobContext(Guid.NewGuid(), tenantId, CrmEvents.ReconcileJob, rawId, 1, Guid.NewGuid()), db, Ct);
+        await db.SaveChangesAsync();
+        await tx.CommitAsync();
+    }
+
+    private async Task<List<DateTime>> ReconcileDueTimesAsync(Guid tenantId, Guid rawId) =>
+        (await Db.QueryAsync(Sql.AdminConnectionString,
+            "SELECT DueAt FROM platform.ScheduledJob WHERE TenantId = @t AND Kind = @k AND RefId = @r",
+            ("@t", tenantId), ("@k", CrmEvents.ReconcileJob), ("@r", rawId)))
+        .Select(r => (DateTime)r[0]!).ToList();
+
+    [Fact]
+    public async Task Stuck_received_lead_is_reenqueued_by_reconcile_job()
+    {
+        var (tenantId, a, _) = await CrmTestData.TenantAsync(Sql);
+        var before = DateTime.UtcNow;
+        var accepted = await AcceptAsync(tenantId, Lead(a, email: "stuck.person@x.com", first: "Stuck", last: "Person"));
+
+        // Intake scheduled the reconcile job +15 min, in its transaction.
+        var due = Assert.Single(await ReconcileDueTimesAsync(tenantId, accepted.RawPayloadId));
+        Assert.InRange(due, before.AddMinutes(15).AddSeconds(-1), DateTime.UtcNow.AddMinutes(15).AddSeconds(1));
+
+        var logger = new ListLogger<LeadReconcileJobHandler>();
+        for (var i = 1; i <= LeadReconcileJobHandler.MaxReenqueues; i++)
+        {
+            var started = DateTime.UtcNow;
+            await RunReconcileAsync(tenantId, accepted.RawPayloadId, logger);
+            var received = await OutboxAsync(tenantId, CrmEvents.LeadReceived);
+            Assert.Equal(1 + i, received.Count);
+            Assert.All(received, m => Assert.Equal(accepted.RawPayloadId, GuidOf(m.Payload, "rawPayloadId")));
+            Assert.Equal(a, received[^1].RooftopId);
+            // Rescheduled itself 15 min on.
+            Assert.True(Assert.Single(await ReconcileDueTimesAsync(tenantId, accepted.RawPayloadId)) >= started.AddMinutes(15).AddSeconds(-1));
+            Assert.Equal(i, await ReadAsync(tenantId, db => db.Set<LeadRawPayload>().Select(r => r.ReconcileAttempts).SingleAsync()));
+        }
+
+        Assert.Equal(LeadReconcileJobHandler.MaxReenqueues, logger.Entries.Count(e => e.Level == LogLevel.Error));
+
+        // The 4th run gives up: Critical, no more events, no reschedule.
+        var lastDue = Assert.Single(await ReconcileDueTimesAsync(tenantId, accepted.RawPayloadId));
+        await RunReconcileAsync(tenantId, accepted.RawPayloadId, logger);
+        Assert.Equal(1 + LeadReconcileJobHandler.MaxReenqueues, (await OutboxAsync(tenantId, CrmEvents.LeadReceived)).Count);
+        Assert.Equal(lastDue, Assert.Single(await ReconcileDueTimesAsync(tenantId, accepted.RawPayloadId)));
+        var critical = Assert.Single(logger.Entries, e => e.Level == LogLevel.Critical);
+        Assert.Contains(accepted.RawPayloadId.ToString(), critical.Message);
+        // Ids only.
+        Assert.All(logger.Entries, e => Assert.DoesNotContain("stuck.person@x.com", e.Message, StringComparison.OrdinalIgnoreCase));
+        Assert.All(logger.Entries, e => Assert.DoesNotContain("Person", e.Message, StringComparison.Ordinal));
+
+        // The re-enqueued event is processable.
+        await using (var db = TenantScope.Create(Sql, tenantId))
+        {
+            var envelope = (await OutboxAsync(tenantId, CrmEvents.LeadReceived))[^1];
+            var lead = envelope.Payload.Deserialize<LeadReceived>(IntegrationEvent.JsonOptions)!;
+            Assert.Equal(LeadProcessingOutcome.Created, (await Processor().ProcessAsync(db, lead, Ct)).Outcome);
+        }
+    }
+
+    [Fact]
+    public async Task Reconcile_is_noop_for_processed_lead()
+    {
+        var (tenantId, a, _) = await CrmTestData.TenantAsync(Sql);
+        var (accepted, _) = await IntakeAndProcessAsync(tenantId, Lead(a, email: "done@x.com"));
+        var due = Assert.Single(await ReconcileDueTimesAsync(tenantId, accepted.RawPayloadId));
+        var logger = new ListLogger<LeadReconcileJobHandler>();
+
+        await RunReconcileAsync(tenantId, accepted.RawPayloadId, logger);
+        await RunReconcileAsync(tenantId, accepted.RawPayloadId, logger);
+
+        Assert.Single(await OutboxAsync(tenantId, CrmEvents.LeadReceived));
+        Assert.Equal(due, Assert.Single(await ReconcileDueTimesAsync(tenantId, accepted.RawPayloadId)));
+        Assert.Equal(0, await ReadAsync(tenantId, db => db.Set<LeadRawPayload>().Select(r => r.ReconcileAttempts).SingleAsync()));
+        Assert.DoesNotContain(logger.Entries, e => e.Level >= LogLevel.Warning);
+
+        // Rejected payloads schedule no reconcile at all; a job for a missing raw does nothing.
+        var rejected = await AcceptAsync(tenantId, lead: null, [9, 9, 9], rejectReason: "xml", rooftopId: a);
+        Assert.Empty(await ReconcileDueTimesAsync(tenantId, rejected.RawPayloadId));
+        await RunReconcileAsync(tenantId, rejected.RawPayloadId, logger);
+        await RunReconcileAsync(tenantId, Guid.NewGuid(), logger);
+        Assert.Single(await OutboxAsync(tenantId, CrmEvents.LeadReceived));
+    }
+
+    [Fact]
+    public async Task Concurrent_sla_runs_emit_one_breach()
+    {
+        // R25: two runs of the same job at once (possible after a lease expiry) serialise on the lead row.
+        var (tenantId, a, _) = await CrmTestData.TenantAsync(Sql);
+        var (_, result) = await IntakeAndProcessAsync(tenantId, Lead(a, email: "race@x.com"));
+        var job = new ScheduledJobContext(Guid.NewGuid(), tenantId, CrmEvents.FirstResponseDueJob, result.LeadId, 1, Guid.NewGuid());
+
+        await using var db1 = TenantScope.Create(Sql, tenantId);
+        await using var tx1 = await db1.Database.BeginTransactionAsync();
+        await new LeadSlaJobHandler(TimeProvider.System).HandleAsync(job, db1, Ct);
+        await db1.SaveChangesAsync();
+
+        var second = Task.Run(async () =>
+        {
+            await using var db2 = TenantScope.Create(Sql, tenantId);
+            await using var tx2 = await db2.Database.BeginTransactionAsync();
+            await new LeadSlaJobHandler(TimeProvider.System).HandleAsync(job, db2, Ct);
+            await db2.SaveChangesAsync();
+            await tx2.CommitAsync();
+        });
+        await Task.Delay(500);
+        Assert.False(second.IsCompleted, "the second run must wait for the first one's lead lock");
+        await tx1.CommitAsync();
+        await second;
+
+        Assert.Single(await OutboxAsync(tenantId, CrmEvents.LeadSlaBreached));
     }
 
     // ---------------------------------------------------------------- transactions, deadlocks, consumer path
