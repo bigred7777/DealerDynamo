@@ -43,5 +43,7 @@ public class AppointmentConfiguration : IEntityTypeConfiguration<Appointment>
         b.HasIndex(x => new { x.TenantId, x.RooftopId, x.ScheduledStart });
         // The per-user overlap check (Task 15 fix round 1).
         b.HasIndex(x => new { x.TenantId, x.UserId, x.ScheduledStart });
+        // The manager dashboard counts appointments set (created) in a range at a rooftop (Plan 3 Task 17).
+        b.HasIndex(x => new { x.TenantId, x.RooftopId, x.CreatedAt });
     }
 }

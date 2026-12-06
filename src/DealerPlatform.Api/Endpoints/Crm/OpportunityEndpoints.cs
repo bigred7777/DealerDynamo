@@ -14,7 +14,8 @@ namespace DealerPlatform.Api.Endpoints.Crm;
 /// <item><c>POST /api/opportunities/{id}/stage {stage, lostReason?, expectedCloseDate?}</c> (<c>lead.write</c>): the rules are on
 /// <see cref="OpportunityService"/>. <c>Sold</c> is 409 <c>sold-via-deal-booking</c>; <c>Lost → Contacted</c> needs <c>lead.assign</c>
 /// at the opportunity's rooftop (403 otherwise, from <c>IRooftopScope</c>, which reads the same permission set as the route filter).</item>
-/// <item><c>POST /api/opportunities/{id}/assign {salespersonId, managerId?}</c> (<c>lead.assign</c>).</item>
+/// <item><c>POST /api/opportunities/{id}/assign {salespersonId, managerId?}</c> (<c>lead.assign</c>); 409 <c>invalid-stage</c> for a
+/// <c>Sold</c> or <c>Lost</c> opportunity, which keeps the owner it closed with (Task 17 fix round 1).</item>
 /// </list>
 /// </summary>
 public static class OpportunityEndpoints

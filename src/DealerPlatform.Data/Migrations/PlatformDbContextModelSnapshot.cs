@@ -802,6 +802,8 @@ namespace DealerPlatform.Data.Migrations
 
                     b.HasIndex("TenantId", "LeadId");
 
+                    b.HasIndex("TenantId", "OccurredAt");
+
                     b.HasIndex("TenantId", "OpportunityId");
 
                     b.HasIndex("TenantId", "UserId");
@@ -899,6 +901,8 @@ namespace DealerPlatform.Data.Migrations
                     b.HasIndex("TenantId", "RooftopId");
 
                     b.HasIndex("TenantId", "UserId");
+
+                    b.HasIndex("TenantId", "RooftopId", "CreatedAt");
 
                     b.HasIndex("TenantId", "RooftopId", "ScheduledStart");
 

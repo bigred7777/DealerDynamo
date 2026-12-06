@@ -11,7 +11,9 @@ namespace DealerPlatform.Crm.Reporting;
 /// <c>ConnectionStrings:Reporting</c> when that is set (the same dp_app login, <c>ApplicationIntent=ReadOnly</c> so an availability
 /// group can route it to a readable secondary), otherwise on <c>ConnectionStrings:App</c>.
 /// <para>
-/// Read-only: queries are not tracked (<see cref="QueryTrackingBehavior.NoTracking"/>) and every SaveChanges throws. Like
+/// Read-only: queries are not tracked (<see cref="QueryTrackingBehavior.NoTracking"/>), every SaveChanges throws, and
+/// <see cref="ReadOnlyCommandInterceptor"/> refuses any command that is not a read (<c>ExecuteUpdate</c>, <c>ExecuteDelete</c>, raw
+/// SQL). Like
 /// <see cref="PlatformDbContext"/>, never pooled.
 /// </para>
 /// </summary>
@@ -21,7 +23,7 @@ public sealed class ReportingDbContext(DbContextOptions<ReportingDbContext> opti
     protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder)
     {
         base.OnConfiguring(optionsBuilder);
-        optionsBuilder.UseQueryTrackingBehavior(QueryTrackingBehavior.NoTracking);
+        optionsBuilder.UseQueryTrackingBehavior(QueryTrackingBehavior.NoTracking).AddInterceptors(ReadOnlyCommandInterceptor.Instance);
     }
 
     public override int SaveChanges(bool acceptAllChangesOnSuccess) => throw ReadOnly();

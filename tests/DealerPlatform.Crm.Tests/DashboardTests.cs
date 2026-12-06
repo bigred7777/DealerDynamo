@@ -171,6 +171,7 @@ public sealed class DashboardTests(PlatformFixture platform) : IAsyncLifetime
         var alice = await UserAsync(c.TenantId, "Alice");
         var bob = await UserAsync(c.TenantId, "Bob");
         var carol = await UserAsync(c.TenantId, "Carol"); // only acts at rooftop B: never listed
+        var aaron = await UserAsync(c.TenantId, "Aaron"); // first by name, last by sold: one call only
         var web = await SourceAsync(c.TenantId, "Web");
         var phone = await SourceAsync(c.TenantId, "Phone");
         var old = await SourceAsync(c.TenantId, "Old");
@@ -187,7 +188,8 @@ public sealed class DashboardTests(PlatformFixture platform) : IAsyncLifetime
         var d1 = NewLead(c, c.A, web, t0.AddHours(5), alice, status: LeadStatus.Duplicate);
         var l6 = NewLead(c, c.A, old, before, bob, 5);               // before the range
         var l7 = NewLead(c, c.B, web, t0, carol, 1);                 // another rooftop
-        await SeedAsync(c.TenantId, null, db => db.AddRange(l1, l2, l3, l4, l5, l6, l7));
+        var l8 = NewLead(c, c.A, web, t0.AddHours(6), bob);          // Bob's third lead: puts him ahead of Alice on leads
+        await SeedAsync(c.TenantId, null, db => db.AddRange(l1, l2, l3, l4, l5, l6, l7, l8));
         d1.DuplicateOfLeadId = l1.Id; // l1 has its id now; saved after its original (self FK)
         await SeedAsync(c.TenantId, null, db => db.Add(d1));
 
@@ -226,6 +228,7 @@ public sealed class DashboardTests(PlatformFixture platform) : IAsyncLifetime
                 NewActivity(c, ActivityKind.Email, alice, t0, leadId: l2.Id),
                 NewActivity(c, ActivityKind.Sms, bob, t0, leadId: l3.Id),
                 NewActivity(c, ActivityKind.Call, bob, t0, direction: Direction.Inbound),    // customer-only: the customer's primary rooftop
+                NewActivity(c, ActivityKind.Call, aaron, t0, leadId: l5.Id),
                 NewActivity(c, ActivityKind.Call, carol, t0, leadId: l7.Id),                 // rooftop B
                 NewActivity(c, ActivityKind.Note, alice, t0, leadId: l1.Id),                 // not a contact
                 NewActivity(c, ActivityKind.Call, alice, before, leadId: l1.Id),             // before the range
@@ -234,33 +237,70 @@ public sealed class DashboardTests(PlatformFixture platform) : IAsyncLifetime
         await SeedAsync(c.TenantId, alice, db => db.AddRange(NewMessage(c, conversationSms.Id, t0), NewMessage(c, conversationEmail.Id, t0)));
 
         var d = await DashboardAsync(c.Manager.Client, c.A, "2026-11-02", "2026-11-06");
-        Assert.Equal(5, Int(d, "leads"));
+        Assert.Equal(6, Int(d, "leads"));
         Assert.Equal(1, Int(d, "duplicates"));
         var fr = d.GetProperty("firstResponse");
         Assert.Equal(25.0m, Dec(fr, "medianMinutes"));    // 10, 20, 30, 41
         Assert.Equal(25.3m, Dec(fr, "averageMinutes"));   // 25.25, half away from zero
         Assert.Equal(75.0m, Dec(fr, "withinSlaPercent")); // 10, 20, 30 within 30 minutes
-        Assert.Equal(1, Int(fr, "noResponse"));           // l4 (the duplicate is not counted)
+        Assert.Equal(2, Int(fr, "noResponse"));           // l4, l8 (the duplicate is not counted)
         var ap = d.GetProperty("appointments");
         Assert.Equal(3, Int(ap, "set"));
         Assert.Equal(1, Int(ap, "shown"));
         Assert.Equal(33.3m, Dec(ap, "showRatePercent"));
         Assert.Equal(4, Int(d, "sold"));
         Assert.Equal(1, Int(d, "lost"));
-        Assert.Equal(80.0m, Dec(d, "closeRatePercent"));
+        Assert.Equal(66.7m, Dec(d, "closeRatePercent")); // 4 / 6
 
         var sources = d.GetProperty("bySource").EnumerateArray().ToList();
         Assert.Equal([web, phone], sources.Select(s => s.GetProperty("leadSourceId").GetGuid()));
         Assert.StartsWith("Web ", sources[0].GetProperty("name").GetString(), StringComparison.Ordinal);
-        Assert.Equal([3, 2], sources.Select(s => Int(s, "leads")));
+        Assert.Equal([4, 2], sources.Select(s => Int(s, "leads")));
         Assert.Equal([1, 1], sources.Select(s => Int(s, "sold")));
 
         var people = d.GetProperty("bySalesperson").EnumerateArray().ToList();
-        Assert.Equal([alice, bob], people.Select(p => p.GetProperty("userId").GetGuid())); // sold 2/2, leads 2/2, then by name
-        Assert.Equal(["Alice", "Bob"], people.Select(p => p.GetProperty("displayName").GetString()));
-        var (a, b) = (people[0], people[1]);
+        // Sold descending first (Aaron, first by name, is last), then leads descending (Bob, 3, before Alice, 2, at sold 2 each).
+        Assert.Equal([bob, alice, aaron], people.Select(p => p.GetProperty("userId").GetGuid()));
+        Assert.Equal(["Bob", "Alice", "Aaron"], people.Select(p => p.GetProperty("displayName").GetString()));
+        var (b, a, z) = (people[0], people[1], people[2]);
         Assert.Equal((2, 2, 2, 1, 2, 2), (Int(a, "leads"), Int(a, "calls"), Int(a, "emails"), Int(a, "texts"), Int(a, "appointmentsSet"), Int(a, "sold")));
-        Assert.Equal((2, 1, 0, 1, 1, 2), (Int(b, "leads"), Int(b, "calls"), Int(b, "emails"), Int(b, "texts"), Int(b, "appointmentsSet"), Int(b, "sold")));
+        Assert.Equal((3, 1, 0, 1, 1, 2), (Int(b, "leads"), Int(b, "calls"), Int(b, "emails"), Int(b, "texts"), Int(b, "appointmentsSet"), Int(b, "sold")));
+        Assert.Equal((0, 1, 0, 0, 0, 0), (Int(z, "leads"), Int(z, "calls"), Int(z, "emails"), Int(z, "texts"), Int(z, "appointmentsSet"), Int(z, "sold")));
+    }
+
+    [Fact]
+    public async Task Displayname_breaks_ties_after_sold_and_leads()
+    {
+        var c = await SetupAsync();
+        var zoe = await UserAsync(c.TenantId, "Zoe");
+        var amy = await UserAsync(c.TenantId, "amy"); // case-insensitive: before "Zoe"
+        var source = await SourceAsync(c.TenantId, "Web");
+        var t0 = new DateTime(2026, 11, 3, 15, 0, 0, DateTimeKind.Utc);
+        await SeedAsync(c.TenantId, null, db => db.AddRange(NewLead(c, c.A, source, t0, zoe), NewLead(c, c.A, source, t0, amy)));
+        var d = await DashboardAsync(c.Manager.Client, c.A, "2026-11-02", "2026-11-06");
+        Assert.Equal([amy, zoe], d.GetProperty("bySalesperson").EnumerateArray().Select(p => p.GetProperty("userId").GetGuid()));
+    }
+
+    [Fact]
+    public async Task Appointment_without_creator_credits_assigned_user()
+    {
+        // Fix round 1 (I1): appointmentsSet credits CreatedBy, and the appointment's UserId when no creator was recorded.
+        var c = await SetupAsync();
+        var bob = await UserAsync(c.TenantId, "Bob");
+        var alice = await UserAsync(c.TenantId, "Alice");
+        var t0 = new DateTime(2026, 11, 3, 15, 0, 0, DateTimeKind.Utc);
+        var systemMade = NewAppointment(c, c.A, AppointmentStatus.Scheduled, bob);
+        var nobodys = NewAppointment(c, c.A, AppointmentStatus.Scheduled);
+        await SeedAsync(c.TenantId, null, db => db.AddRange(systemMade, nobodys));
+        var aliceMade = NewAppointment(c, c.A, AppointmentStatus.Scheduled, bob); // creator wins over the assignee
+        await SeedAsync(c.TenantId, alice, db => db.Add(aliceMade));
+        foreach (var id in new[] { systemMade.Id, nobodys.Id, aliceMade.Id })
+            await SetCreatedAtAsync<Appointment>(c.TenantId, id, t0);
+
+        var d = await DashboardAsync(c.Manager.Client, c.A, "2026-11-02", "2026-11-06");
+        Assert.Equal(3, Int(d.GetProperty("appointments"), "set"));
+        var people = d.GetProperty("bySalesperson").EnumerateArray().ToDictionary(p => p.GetProperty("userId").GetGuid(), p => Int(p, "appointmentsSet"));
+        Assert.Equal(new Dictionary<Guid, int> { [alice] = 1, [bob] = 1 }, people);
     }
 
     [Fact]
@@ -576,6 +616,54 @@ public sealed class DashboardTests(PlatformFixture platform) : IAsyncLifetime
             await ProblemAsync(await GetDashboardAsync(first.Manager.Client, second.A, "2026-11-02", "2026-11-06"), HttpStatusCode.NotFound, NotFound);
         }
     }
+
+    private sealed record FixedTenant(Guid? TenantId) : DealerPlatform.Data.Tenancy.ITenantContext
+    {
+        public Guid? UserId => null;
+    }
+
+    [Fact]
+    public async Task Reporting_context_refuses_writes()
+    {
+        // Fix round 1: the reporting context only runs reads; ExecuteDelete (which bypasses SaveChanges) is refused before SQL runs.
+        var c = await SeedOneLeadAsync(_api.NewClient);
+        var options = new DbContextOptionsBuilder<ReportingDbContext>().UseSqlServer(Sql.AppConnectionString).Options;
+        await using (var db = new ReportingDbContext(options, new FixedTenant(c.TenantId)))
+        {
+            Assert.Equal(1, await db.Set<Lead>().CountAsync());
+            await Assert.ThrowsAsync<InvalidOperationException>(() => db.Set<Lead>().ExecuteDeleteAsync());
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                db.Set<Lead>().ExecuteUpdateAsync(u => u.SetProperty(l => l.Status, LeadStatus.Bad)));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => db.Database.ExecuteSqlRawAsync("DELETE FROM crm.Lead"));
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                db.Database.SqlQueryRaw<int>("SELECT 1 AS Value; DELETE FROM crm.Lead").ToListAsync());
+            db.Add(NewLead(c, c.A, Guid.NewGuid(), DateTime.UtcNow));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => db.SaveChangesAsync());
+        }
+
+        await using (var check = TenantScope.Create(Sql, c.TenantId))
+            Assert.Equal(LeadStatus.New, (await check.Set<Lead>().SingleAsync()).Status);
+        // The dashboard, on the same context type, still reads.
+        Assert.Equal(1, Int(await DashboardAsync(c.Manager.Client, c.A, "2026-11-02", "2026-11-06"), "leads"));
+    }
+
+    [Theory]
+    [InlineData("SELECT [l].[Id] FROM [crm].[Lead] AS [l] WHERE [l].[UpdatedAt] > @p", true)]
+    [InlineData("-- tag\nSELECT 1", true)]
+    [InlineData("WITH x AS (SELECT 1 AS a) SELECT a FROM x", true)]
+    [InlineData("SELECT [l].[Id] FROM [crm].[Lead] AS [l] WHERE [l].[Status] = N'Delete it; DROP'", true)]
+    [InlineData("SELECT [x].[Delete] FROM [t] AS [x]", true)]
+    [InlineData("EXEC sp_set_session_context @key=N'TenantId', @value=@t, @read_only=1;", true)]
+    [InlineData("DELETE FROM [l] FROM [crm].[Lead] AS [l]", false)]
+    [InlineData("UPDATE [l] SET [l].[Status] = N'Bad' FROM [crm].[Lead] AS [l]", false)]
+    [InlineData("SELECT * INTO #t FROM crm.Lead", false)]
+    [InlineData("SELECT 1; DELETE FROM crm.Lead", false)]
+    [InlineData("WITH x AS (SELECT 1 AS a) DELETE FROM crm.Lead", false)]
+    [InlineData("EXEC sp_set_session_context @key=N'TenantId', @value=@t; DELETE FROM crm.Lead", false)]
+    [InlineData("EXEC dbo.usp_anything", false)]
+    [InlineData("SET NOCOUNT ON; INSERT INTO crm.Lead DEFAULT VALUES", false)]
+    public void Read_only_guard_classifies_commands(string sql, bool allowed) =>
+        Assert.Equal(allowed, ReadOnlyCommandInterceptor.IsRead(sql));
 
     private async Task<T> ReadAsync<T>(Guid tenantId, Func<PlatformDbContext, Task<T>> read)
     {

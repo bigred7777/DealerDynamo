@@ -16,6 +16,8 @@ public enum PipelineOutcome
     Forbidden,
     /// <summary><c>Sold</c> is only set by booking a deal (409 <c>sold-via-deal-booking</c>).</summary>
     SoldViaDealBooking,
+    /// <summary>The row's stage does not allow the change: a <c>Sold</c> or <c>Lost</c> opportunity keeps its owner (409 <c>invalid-stage</c>).</summary>
+    InvalidStage,
 }
 
 /// <param name="Outcome">How it ended.</param>

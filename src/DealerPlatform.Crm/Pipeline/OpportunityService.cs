@@ -179,7 +179,11 @@ public sealed class OpportunityService(PlatformDbContext db, EnrollmentService e
         return new PipelineResult(PipelineOutcome.Ok, RowVersion: opp.RowVersion);
     }
 
-    /// <summary>Assigns the salesperson (active, <c>lead.write</c> at the opportunity's rooftop) and optionally a manager (an active user of the tenant).</summary>
+    /// <summary>
+    /// Assigns the salesperson (active, <c>lead.write</c> at the opportunity's rooftop) and optionally a manager (an active user of the
+    /// tenant). A <c>Sold</c> or <c>Lost</c> opportunity is <see cref="PipelineOutcome.InvalidStage"/>: it keeps the owner it closed with,
+    /// whom the dashboard credits (Task 17); reopen a lost one first.
+    /// </summary>
     public async Task<PipelineResult> AssignAsync(
         Guid opportunityId, byte[] rowVersion, Guid salespersonId, Guid? managerId, IReadOnlySet<Guid> allowedRooftops, CancellationToken ct)
     {
@@ -188,6 +192,9 @@ public sealed class OpportunityService(PlatformDbContext db, EnrollmentService e
             return PipelineResult.Of(PipelineOutcome.NotFound);
         if (!opp.RowVersion.AsSpan().SequenceEqual(rowVersion))
             return PipelineResult.Of(PipelineOutcome.Stale);
+        // Task 17 fix round 1: sales are credited to the owner at close (dashboard), so a closed opportunity is never reassigned.
+        if (opp.Stage is OpportunityStage.Sold or OpportunityStage.Lost)
+            return PipelineResult.Of(PipelineOutcome.InvalidStage);
 
         var errors = new Dictionary<string, string>(StringComparer.Ordinal);
         if (!await LeadRouter.IsEligibleAsync(db, salespersonId, opp.RooftopId, ct))

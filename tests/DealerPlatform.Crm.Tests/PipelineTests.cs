@@ -31,6 +31,7 @@ public sealed class PipelineTests(PlatformFixture platform) : IAsyncLifetime
     private const string SoldViaDealBooking = "https://dealer-platform/errors/sold-via-deal-booking";
     private const string InvalidTransition = "https://dealer-platform/errors/invalid-transition";
     private const string AdfRejected = "https://dealer-platform/errors/adf-rejected";
+    private const string InvalidStage = "https://dealer-platform/errors/invalid-stage";
 
     private static readonly CancellationToken Ct = CancellationToken.None;
     private static readonly string[] Read = ["lead.read"];
@@ -469,6 +470,22 @@ public sealed class PipelineTests(PlatformFixture platform) : IAsyncLifetime
         var row = await ReadAsync(tenant2, db => db.Set<Opportunity>().AsNoTracking().SingleAsync(o => o.Id == opp2));
         Assert.Equal(good, row.SalespersonId);
         Assert.Equal(manager.UserId, row.ManagerId);
+    }
+
+    [Theory]
+    [InlineData(OpportunityStage.Sold)]
+    [InlineData(OpportunityStage.Lost)]
+    public async Task Closed_opportunity_keeps_its_owner(OpportunityStage stage)
+    {
+        // Task 17 fix round 1 (I2): the dashboard credits a sale to the owner at close, so a closed opportunity cannot be reassigned.
+        var (manager, tenantId, a, _) = await UserAtAAsync(WriteAssign);
+        var owner = await RepAsync(tenantId, LeadWriteOnly, UserStatus.Active, a);
+        var other = await RepAsync(tenantId, LeadWriteOnly, UserStatus.Active, a);
+        var (_, _, opp) = await SeedAsync(tenantId, a, opportunity: true, stage: stage, salesperson: owner);
+        await ProblemAsync(await ActAsync(manager, $"/api/opportunities/{opp}", "assign", new { salespersonId = other }), HttpStatusCode.Conflict, InvalidStage);
+        var row = await ReadAsync(tenantId, db => db.Set<Opportunity>().AsNoTracking().SingleAsync(o => o.Id == opp));
+        Assert.Equal(owner, row.SalespersonId);
+        Assert.Null(row.ManagerId);
     }
 
     // ---------------------------------------------------------------- first response

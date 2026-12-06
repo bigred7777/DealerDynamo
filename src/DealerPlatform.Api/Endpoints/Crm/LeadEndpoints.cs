@@ -283,6 +283,9 @@ internal static class PipelineHttp
                 return Invalid(result.Errors!.ToDictionary(e => e.Key, e => e.Value, StringComparer.Ordinal));
             case PipelineOutcome.Forbidden:
                 return Problems.Result(StatusCodes.Status403Forbidden, ProblemTypes.Forbidden, "You do not have permission to do this.");
+            case PipelineOutcome.InvalidStage:
+                return Problems.Result(StatusCodes.Status409Conflict, ProblemTypes.InvalidStage, "The opportunity is closed.",
+                    "A Sold or Lost opportunity keeps the owner it closed with; reopen it first.");
             case PipelineOutcome.SoldViaDealBooking:
                 return Problems.Result(StatusCodes.Status409Conflict, ProblemTypes.SoldViaDealBooking, "Sold is set by booking a deal.",
                     "An opportunity becomes Sold when its deal is booked; it cannot be set here.");

@@ -30,8 +30,9 @@ public sealed record SalespersonStats(Guid UserId, string DisplayName, int Leads
 /// <item><b>Leads</b>: <c>ReceivedAt</c> in range at the rooftop. A duplicate is a lead whose <c>Status</c> is <c>Duplicate</c> (how
 /// lead processing marks one, Task 7; staff moving it to <c>Working</c> un-marks it). <c>leads</c> excludes duplicates;
 /// <c>duplicates</c> counts them.</item>
-/// <item><b>First response</b>: per non-duplicate lead, <c>FirstResponseAt − ReceivedAt</c> in raw minutes (no business hours; a
-/// negative value, a response stamped before receipt, counts as 0). Median and average over leads with a response, computed here;
+/// <item><b>First response</b>: per non-duplicate lead, <c>FirstResponseAt − ReceivedAt</c> in raw minutes (no business hours). A
+/// negative value is clamped to 0: a contact logged before the lead arrived (for example a call already under way when the web lead
+/// came in) counts as an immediate response. Median and average over leads with a response, computed here;
 /// <c>withinSla</c> = minutes ≤ the rooftop's SLA in effect now (<see cref="LeadProcessor.ResponseSla"/>), over leads with a response;
 /// <c>noResponse</c> = non-duplicate leads without one.</item>
 /// <item><b>Appointments</b>: <c>CreatedAt</c> in range at the rooftop; <c>shown</c> = those now <c>Showed</c>.</item>
@@ -39,14 +40,18 @@ public sealed record SalespersonStats(Guid UserId, string DisplayName, int Leads
 /// <item><b>By source</b>: sources with at least one non-duplicate lead in range; <c>sold</c> = sold opportunities in range whose lead
 /// came from that source (opportunities without a lead count in no source). Leads descending, then name.</item>
 /// <item><b>By salesperson</b>: every user with a non-zero metric; <c>leads</c> by current <c>AssignedUserId</c>; <c>appointmentsSet</c>
-/// by the appointment's creator (<c>CreatedBy</c>, the audit column); <c>sold</c> by the opportunity's <c>SalespersonId</c> (the owner
-/// at close: reassignment never moves a closed opportunity). <c>calls</c>/<c>emails</c>/<c>texts</c> = staff <see cref="Activity"/>
+/// by the appointment's creator (<c>CreatedBy</c>, the audit column), else, when no creator was recorded (made by a job or the
+/// system), its assigned <c>UserId</c>; <c>sold</c> by the opportunity's <c>SalespersonId</c> (the owner at close: neither
+/// opportunity assignment, which refuses <c>Sold</c>/<c>Lost</c>, nor the lead-assignment cascade, which skips them, moves a closed
+/// opportunity). <c>calls</c>/<c>emails</c>/<c>texts</c> = staff <see cref="Activity"/>
 /// rows of kind Call/Email/Sms (any direction) by <c>UserId</c>, <c>OccurredAt</c> in range, belonging to the rooftop (through their
 /// lead, else their opportunity, else the customer's primary rooftop), PLUS staff-sent outbound <see cref="Message"/>s (Email/Sms) by
 /// sender (<c>CreatedBy</c>), <c>SentAt</c> in range, in a conversation at the rooftop. Sending a message writes no Email/Sms activity
 /// (only system notes without a direction), so the two sources never overlap. A staff send is <c>Conversational</c>, counts as a
-/// response, has a creator and did not fail: automated process steps, reminders, campaigns and inbound messages never count. Sold
-/// descending, then leads descending, then display name.</item>
+/// response, has a creator and did not fail: automated process steps, reminders, campaigns and inbound messages never count.
+/// <b>Inbound asymmetry:</b> a staff-logged INBOUND call, email or text activity counts for the user who logged it (they handled the
+/// contact), but an inbound <see cref="Message"/> never counts (it has no staff sender). Sold descending, then leads descending, then
+/// display name (case-insensitive, then ordinal), then user id.</item>
 /// </list>
 /// Percentages are <c>100 × numerator / denominator</c>, 0 when the denominator is 0; minutes and percentages are rounded to one decimal,
 /// half away from zero. Scoped.
@@ -75,7 +80,7 @@ public sealed class CrmDashboardQueries(ReportingDbContext db, RooftopClock cloc
 
         var appointments = await db.Set<Appointment>().AsNoTracking()
             .Where(a => a.RooftopId == rooftopId && a.CreatedAt >= start && a.CreatedAt < end)
-            .Select(a => new AppointmentRow(a.Status == AppointmentStatus.Showed, a.CreatedBy))
+            .Select(a => new AppointmentRow(a.Status == AppointmentStatus.Showed, a.CreatedBy ?? a.UserId))
             .ToListAsync(ct);
 
         var closed = await (
@@ -139,8 +144,8 @@ public sealed class CrmDashboardQueries(ReportingDbContext db, RooftopClock cloc
         Tally For(Guid id) => people.TryGetValue(id, out var t) ? t : people[id] = new Tally();
         foreach (var l in live.Where(l => l.AssignedUserId is not null))
             For(l.AssignedUserId!.Value).Leads++;
-        foreach (var a in appointments.Where(a => a.CreatedBy is not null))
-            For(a.CreatedBy!.Value).AppointmentsSet++;
+        foreach (var a in appointments.Where(a => a.SetBy is not null))
+            For(a.SetBy!.Value).AppointmentsSet++;
         foreach (var o in closed.Where(o => o.Sold && o.SalespersonId is not null))
             For(o.SalespersonId!.Value).Sold++;
         var contacts = activities
@@ -188,7 +193,8 @@ public sealed class CrmDashboardQueries(ReportingDbContext db, RooftopClock cloc
 
     private sealed record LeadRow(bool Duplicate, Guid LeadSourceId, Guid? AssignedUserId, DateTime ReceivedAt, DateTime? FirstResponseAt);
 
-    private sealed record AppointmentRow(bool Showed, Guid? CreatedBy);
+    /// <param name="SetBy">The creator (<c>CreatedBy</c>), else the appointment's assigned <c>UserId</c>.</param>
+    private sealed record AppointmentRow(bool Showed, Guid? SetBy);
 
     private sealed record ClosedRow(bool Sold, Guid? SalespersonId, Guid? LeadSourceId);
 

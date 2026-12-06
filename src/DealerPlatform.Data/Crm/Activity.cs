@@ -41,5 +41,7 @@ public class ActivityConfiguration : IEntityTypeConfiguration<Activity>
         b.HasIndex(x => new { x.TenantId, x.CustomerId, x.OccurredAt });
         b.HasIndex(x => new { x.TenantId, x.LeadId, x.OccurredAt });
         b.HasIndex(x => new { x.TenantId, x.OpportunityId, x.OccurredAt });
+        // The manager dashboard counts activities by time range (Plan 3 Task 17).
+        b.HasIndex(x => new { x.TenantId, x.OccurredAt });
     }
 }
