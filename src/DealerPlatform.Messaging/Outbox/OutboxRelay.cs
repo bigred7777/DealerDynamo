@@ -1,4 +1,5 @@
 using System.Text.Json;
+using DealerPlatform.Messaging.Consumers;
 using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -18,6 +19,8 @@ namespace DealerPlatform.Messaging.Outbox;
 /// poison valid events), the batch stops with its rows untouched, and polling backs off exponentially up to MaxBackoff.
 /// A row whose Attempts reaches MaxAttempts is stamped PoisonedAt in the same statement, which removes it from the undispatched index and from selection.
 /// ADO.NET on purpose: dp_relay may update only (DispatchedAt, Attempts, PoisonedAt), and EF would stamp UpdatedAt.
+/// Logs ids, routing keys and exception type chains (<see cref="ConsumerHost.Describe"/>), never an exception object, its message or a
+/// payload: a serialiser or broker error can quote payload bytes (final review).
 /// </summary>
 public sealed class OutboxRelay(
     IEventPublisher publisher,
@@ -57,7 +60,7 @@ public sealed class OutboxRelay(
             }
             catch (Exception ex)
             {
-                logger.LogError(ex, "Outbox relay batch failed.");
+                logger.LogError("Outbox relay batch failed ({Error}).", ConsumerHost.Describe(ex));
             }
 
             var delay = Backoff > TimeSpan.Zero ? Backoff : dispatched == 0 ? options.PollInterval : TimeSpan.Zero;
@@ -113,8 +116,8 @@ public sealed class OutboxRelay(
                 }
                 catch (Exception ex) when (ex is UnroutableMessageException or ArgumentException or JsonException)
                 {
-                    logger.LogWarning(ex, "Outbox message {MessageId} for tenant {TenantId} (correlation {CorrelationId}) cannot be published ({RoutingKey}).",
-                        row.Id, row.TenantId, row.CorrelationId, row.RoutingKey);
+                    logger.LogWarning("Outbox message {MessageId} for tenant {TenantId} (correlation {CorrelationId}) cannot be published ({RoutingKey}): {Error}.",
+                        row.Id, row.TenantId, row.CorrelationId, row.RoutingKey, ConsumerHost.Describe(ex));
                 }
                 catch (Exception ex) when (ex is not SqlException)
                 {
@@ -122,14 +125,14 @@ public sealed class OutboxRelay(
                     if (!await BrokerHealthyAsync(row, ct))
                     {
                         Backoff = Backoff == TimeSpan.Zero ? options.PollInterval : TimeSpan.FromTicks(Math.Min(Backoff.Ticks * 2, options.MaxBackoff.Ticks));
-                        logger.LogWarning(ex, "Broker unavailable while publishing outbox message {MessageId} for tenant {TenantId} (correlation {CorrelationId}); batch stopped, retrying in {Backoff}.",
-                            row.Id, row.TenantId, row.CorrelationId, Backoff);
+                        logger.LogWarning("Broker unavailable while publishing outbox message {MessageId} for tenant {TenantId} (correlation {CorrelationId}): {Error}; batch stopped, retrying in {Backoff}.",
+                            row.Id, row.TenantId, row.CorrelationId, ConsumerHost.Describe(ex), Backoff);
                         brokerDown = true;
                         break;
                     }
 
-                    logger.LogWarning(ex, "Outbox message {MessageId} for tenant {TenantId} (correlation {CorrelationId}) failed while the broker is healthy; treating it as message-specific ({RoutingKey}).",
-                        row.Id, row.TenantId, row.CorrelationId, row.RoutingKey);
+                    logger.LogWarning("Outbox message {MessageId} for tenant {TenantId} (correlation {CorrelationId}) failed while the broker is healthy ({Error}); treating it as message-specific ({RoutingKey}).",
+                        row.Id, row.TenantId, row.CorrelationId, ConsumerHost.Describe(ex), row.RoutingKey);
                 }
 
                 if (published)
@@ -154,7 +157,7 @@ public sealed class OutboxRelay(
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             // Shutdown mid-batch: keep what the broker already confirmed, avoiding routine duplicates on every deploy.
-            try { await tx.CommitAsync(CancellationToken.None); } catch (Exception ex) { logger.LogWarning(ex, "Could not commit partial outbox batch on shutdown."); }
+            try { await tx.CommitAsync(CancellationToken.None); } catch (Exception ex) { logger.LogWarning("Could not commit partial outbox batch on shutdown ({Error}).", ConsumerHost.Describe(ex)); }
             throw;
         }
 

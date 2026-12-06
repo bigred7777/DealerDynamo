@@ -24,6 +24,7 @@ public static class ConsumerHostServiceCollectionExtensions
 
         var options = new ConsumerOptions();
         configure?.Invoke(options);
+        options.Validate(); // at startup, before any consumer runs
         services.AddSingleton(options);
         services.TryAddSingleton(TimeProvider.System);
 

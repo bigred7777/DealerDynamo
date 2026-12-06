@@ -78,7 +78,7 @@ public static class WorkersHost
         services.AddHostedService(sp => new OutboxRelay(
             sp.GetRequiredKeyedService<EventPublisher>(RelayKey), connections.Relay, relayOptions, sp.GetRequiredService<ILogger<OutboxRelay>>()));
 
-        services.AddConsumerHost(connections.App, o => configuration.GetSection(ConsumerOptions.SectionName).Bind(o));
+        services.AddConsumerHost(connections.App, o => ConsumerOptionsConfiguration.Bind(configuration, o));
         services.AddIntegrationEventHandler<RealtimeNotificationHandler>();
 
         // Consumers and job handlers can schedule follow-up jobs in their own transaction.

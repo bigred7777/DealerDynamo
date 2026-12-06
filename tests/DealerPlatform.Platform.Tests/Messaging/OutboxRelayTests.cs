@@ -478,4 +478,53 @@ public class OutboxRelayTests(PlatformFixture platform)
             await Db.ExecAsync(conn, "DELETE platform.OutboxMessage WHERE TenantId = @t", ("@t", ta));
         }
     }
+
+    /// <summary>A logger that keeps the rendered message and whether an exception object was attached.</summary>
+    private sealed class ExceptionLogger : ILogger<OutboxRelay>
+    {
+        public List<(LogLevel Level, string Message, Exception? Exception)> Entries { get; } = [];
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            lock (Entries) Entries.Add((logLevel, formatter(state, exception), exception));
+        }
+    }
+
+    private sealed class ThrowingPublisher(Exception error, bool healthy) : IEventPublisher, IBrokerProbe
+    {
+        public Task PublishAsync(IntegrationEvent e, CancellationToken ct) => throw error;
+        public Task<bool> IsHealthyAsync(string exchange, CancellationToken ct) => Task.FromResult(healthy);
+    }
+
+    /// <summary>
+    /// Final review: the relay never logs an exception object or message (a serialiser or broker error can quote payload bytes); it
+    /// logs the exception type chain and the outbox row id.
+    /// </summary>
+    [Theory]
+    [InlineData("argument", true)]
+    [InlineData("broker-healthy", true)]
+    [InlineData("broker-down", false)]
+    public async Task Relay_logs_exception_types_never_messages(string kind, bool healthy)
+    {
+        await DrainAsync();
+        var (ta, _) = await TwoTenantsAsync();
+        var id = await InsertAsync(ta, "crm.leak.created", DateTime.UtcNow);
+        const string marker = "leaky.payload@pii.example";
+        Exception error = kind == "argument"
+            ? new ArgumentException("bad " + marker, new FormatException("inner " + marker))
+            : new InvalidOperationException("broker said " + marker);
+        var logger = new ExceptionLogger();
+
+        await new OutboxRelay(new ThrowingPublisher(error, healthy), platform.Sql.RelayConnectionString, new OutboxRelayOptions(), logger).RelayOnceAsync(Ct);
+
+        var entry = Assert.Single(logger.Entries, e => e.Level >= LogLevel.Warning);
+        Assert.Null(entry.Exception);
+        Assert.DoesNotContain(marker, entry.Message, StringComparison.Ordinal);
+        Assert.Contains(id.ToString(), entry.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(error.GetType().Name, entry.Message, StringComparison.Ordinal);
+        if (kind == "argument")
+            Assert.Contains("ArgumentException > FormatException", entry.Message, StringComparison.Ordinal);
+        Assert.All(logger.Entries, e => Assert.Null(e.Exception));
+    }
 }

@@ -391,8 +391,8 @@ to start without it, with a message that names the setting and never its value.
 | `Crm:Email:Provider` | `Crm__Email__Provider` | API, Workers | no | `Logging` | only `Logging` is accepted |
 | `Scheduler:MaxTransientAge` | `Scheduler__MaxTransientAge` | Workers | no | `00:15:00` | at most 1 day |
 | `Scheduler:PollInterval`, `BatchSize`, `LeaseDuration`, `LeaseMargin`, `MinimumRunTime` | `Scheduler__PollInterval`, ... | Workers | no | `00:00:05`, `50`, `00:02:00`, `00:00:10`, `00:00:10` | |
-| `Consumers:MaxTransientAge` | `Consumers__MaxTransientAge` | Workers | no | `1.00:00:00` (24 h) | a message failing transiently is retried (first retry queue, no retry used) until its first transient failure is this old, then parked |
-| `Consumers:RetryDelays` | `Consumers__RetryDelays__0`, `__1`, ... | Workers | no | `00:00:05`, `00:00:30`, `00:05:00` | one entry per counted retry before parking. **Configured entries are appended to these three defaults, not substituted** (.NET configuration binding of the list) |
+| `Consumers:MaxTransientAge` | `Consumers__MaxTransientAge` | Workers | no | `1.00:00:00` (24 h) | a message failing transiently is retried (first retry queue, no retry used) until its first transient failure is this old, then parked; positive, at most 7 days |
+| `Consumers:RetryDelays` | `Consumers__RetryDelays__0`, `__1`, ... | Workers | no | `00:00:05`, `00:00:30`, `00:05:00` | one entry per counted retry before parking. Configured entries **replace** the three defaults. Each positive and at most 24 h, at most 10 entries |
 | `Consumers:Prefetch` | `Consumers__Prefetch` | Workers | no | `16` | unacknowledged messages per consumer channel |
 | `Consumers:RepublishConfirmTimeout` | `Consumers__RepublishConfirmTimeout` | Workers | no | `00:00:05` | wait for the broker to confirm a retry or parking copy; on timeout the consumer restarts |
 | `OutboxRelay:BatchSize`, `PollInterval` | `OutboxRelay__BatchSize`, ... | Workers | no | `100`, `00:00:01` | |
