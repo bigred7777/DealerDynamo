@@ -514,17 +514,106 @@ public sealed class IntakeEndpointTests(PlatformFixture platform) : IAsyncLifeti
     [Fact]
     public async Task Email_rate_limited_per_ip_429()
     {
+        // R29: the per-IP bucket counts failures only. 120 bad-signature posts (bad HMAC: the body is read and verified) ...
         var client = _api.NewClient();
         var mime = Encoding.UTF8.GetBytes("Subject: x\r\n\r\nbody");
         for (var i = 0; i < 120; i++)
-            Assert.Equal(HttpStatusCode.Unauthorized, (await PostEmailAsync(mime, "a@b.example", signature: null, client)).StatusCode);
+            Assert.Equal(HttpStatusCode.Unauthorized, (await PostEmailAsync(mime, "a@b.example", new string('a', 64), client)).StatusCode);
 
-        var limited = await PostEmailAsync(mime, "a@b.example", signature: null, client);
+        // ... and the 121st is refused before anything else, even when it is correctly signed.
+        var limited = await PostEmailAsync(mime, "a@b.example", Sign("a@b.example", mime), client);
         await JsonAsync(limited, HttpStatusCode.TooManyRequests);
         Assert.NotNull(limited.Headers.RetryAfter);
         // The ADF route's per-IP bucket is its own.
         var (_, _, token) = await TokenAsync();
         await JsonAsync(await PostAdfAsync(token, Adf(UniqueEmail()), client), HttpStatusCode.Accepted);
+    }
+
+    [Fact]
+    public async Task Valid_signed_email_beyond_the_ip_limit_is_all_accepted()
+    {
+        // R29: the relay's few egress IPs carry all legitimate mail; verified posts never count against the IP.
+        var client = _api.NewClient();
+        var nobody = $"nobody-{Guid.NewGuid():N}@in.dealer.example";
+        var mime = Encoding.UTF8.GetBytes("Subject: x\r\n\r\nbody");
+        for (var i = 0; i < 130; i++)
+            Assert.Equal(HttpStatusCode.Accepted, (await PostEmailAsync(mime, nobody, Sign(nobody, mime), client)).StatusCode);
+    }
+
+    [Fact]
+    public async Task Missing_signature_and_bad_recipient_count_as_failures()
+    {
+        var client = _api.NewClient();
+        var mime = Encoding.UTF8.GetBytes("Subject: x\r\n\r\nbody");
+        for (var i = 0; i < 60; i++)
+            Assert.Equal(HttpStatusCode.Unauthorized, (await PostEmailAsync(mime, "a@b.example", signature: null, client)).StatusCode);
+        for (var i = 0; i < 60; i++)
+            Assert.Equal(HttpStatusCode.BadRequest, (await PostEmailAsync(mime, "a b@x.example", Sign("a b@x.example", mime), client)).StatusCode);
+
+        await JsonAsync(await PostEmailAsync(mime, "a@b.example", Sign("a@b.example", mime), client), HttpStatusCode.TooManyRequests);
+    }
+
+    [Theory]
+    [InlineData("a b@in.example")]
+    [InlineData("a\tb@in.example")]
+    [InlineData("a\u007fb@in.example")]
+    [InlineData("a\u0001b@in.example")]
+    [InlineData("jos\u00e9@in.example")]
+    [InlineData("\u0440\u043e\u0441@in.example")]
+    public void Recipient_header_with_control_space_or_non_ascii_is_invalid(string recipient) =>
+        Assert.False(DealerPlatform.Api.Endpoints.Crm.IntakeEndpoints.IsValidRecipient(recipient));
+
+    [Theory]
+    [InlineData("leads@in.dealer.example")]
+    [InlineData("Leads+Tag@In.Dealer.Example")]
+    public void Plain_ascii_recipient_is_valid(string recipient) =>
+        Assert.True(DealerPlatform.Api.Endpoints.Crm.IntakeEndpoints.IsValidRecipient(recipient));
+
+    [Fact]
+    public async Task Recipient_with_space_or_non_ascii_is_400()
+    {
+        var (tenantId, _, _, address) = await EmailAddressAsync("leads");
+        var mime = Mime(address, Adf(UniqueEmail()));
+
+        foreach (var bad in (string[])[address.Replace("@", " @", StringComparison.Ordinal), "\u00e9" + address])
+            await JsonAsync(await PostEmailAsync(mime, bad, Sign(bad, mime)), HttpStatusCode.BadRequest);
+
+        Assert.Empty(await RawAsync(tenantId));
+    }
+
+    /// <summary>Declares <see cref="Declared"/> bytes in Content-Length but sends only <see cref="Sent"/> bytes.</summary>
+    private sealed class ShortContent(long declared, byte[] sent) : HttpContent
+    {
+        protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context) => stream.WriteAsync(sent).AsTask();
+
+        protected override bool TryComputeLength(out long length)
+        {
+            length = declared;
+            return true;
+        }
+    }
+
+    [Fact]
+    public async Task Declared_10_MiB_with_a_small_body_never_allocates_the_declared_size()
+    {
+        // N1: the buffer starts at min(Content-Length, 64 KiB) and grows only with bytes actually received.
+        Assert.Equal(65_536, DealerPlatform.Api.Endpoints.Crm.IntakeEndpoints.InitialBufferCapacity(10 * 1_048_576));
+        Assert.Equal(65_536, DealerPlatform.Api.Endpoints.Crm.IntakeEndpoints.InitialBufferCapacity(null));
+        Assert.Equal(300, DealerPlatform.Api.Endpoints.Crm.IntakeEndpoints.InitialBufferCapacity(300));
+
+        // End to end: the body ends early; the request is refused (the HMAC does not match what arrived), quickly.
+        var (tenantId, _, _, address) = await EmailAddressAsync("leads");
+        var small = Encoding.UTF8.GetBytes("Subject: x\r\n\r\nbody");
+        var request = new HttpRequestMessage(HttpMethod.Post, EmailPath) { Content = new ShortContent(10 * 1_048_576, small) };
+        request.Headers.TryAddWithoutValidation(SignatureHeader, Sign(address, small));
+        request.Headers.TryAddWithoutValidation(RecipientHeader, address);
+        var started = System.Diagnostics.Stopwatch.StartNew();
+
+        var response = await _api.NewClient().SendAsync(request);
+
+        Assert.True((int)response.StatusCode is >= 400 and < 500, $"got {(int)response.StatusCode}");
+        Assert.True(started.Elapsed < TimeSpan.FromSeconds(10));
+        Assert.Empty(await RawAsync(tenantId));
     }
 
     [Fact]

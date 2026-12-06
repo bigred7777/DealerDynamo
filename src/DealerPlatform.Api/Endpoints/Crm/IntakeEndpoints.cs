@@ -11,6 +11,8 @@ using DealerPlatform.Data;
 using DealerPlatform.Data.Crm;
 using InboundAddressKind = DealerPlatform.Data.Integration.InboundAddressKind;
 using Microsoft.AspNetCore.Http.Features;
+using MinDataRate = Microsoft.AspNetCore.Server.Kestrel.Core.MinDataRate;
+using Microsoft.AspNetCore.Server.Kestrel.Core.Features;
 using Microsoft.Extensions.Options;
 using MimeKit;
 
@@ -37,10 +39,12 @@ namespace DealerPlatform.Api.Endpoints.Crm;
 /// </para>
 /// <para>
 /// <b><c>POST /webhooks/email/inbound</c></b> (raw RFC 5322 MIME from the mail relay, posted once per SMTP envelope recipient, R28).
-/// Checks before the body is read: 120/min per client IP (429); exactly one <c>X-DP-Signature</c> of 64 hex characters (else 401);
-/// exactly one non-empty <c>X-DP-Recipient</c> (the envelope recipient; else 400; it is needed to verify the signature, so a request
-/// with a malformed signature is a 401 whatever its recipient header). Then the body is read bounded to 10 MiB (413) and the
-/// signature verified as HMAC over <c>UTF-8(recipient) + "\n" + body</c> (401). Routing uses only that recipient
+/// Checks before the body is read: the client IP's failure bucket (R29: 120 failures/min, peeked; 429); exactly one
+/// <c>X-DP-Signature</c> of 64 hex characters (else 401); exactly one <c>X-DP-Recipient</c> of 1-320 printable ASCII characters
+/// (the envelope recipient, R30; else 400; it is needed to verify the signature, so a request with a malformed signature is a 401
+/// whatever its recipient header). Then the body is read bounded to 10 MiB (413) at a minimum of 4 KiB/s after 5 s (N1) and the
+/// signature verified as HMAC over <c>UTF-8(recipient) + "\n" + body</c> (401). Each 401 and 400 above counts one failure against
+/// the client IP; a request that passes the HMAC check is never counted. Routing uses only that recipient
 /// (<c>usp_ResolveInbound('Email', recipient)</c>): never To, Cc, <c>Delivered-To</c> or <c>X-Original-To</c>, which the sender
 /// writes. The address's <c>Purpose</c>, read as its tenant (<see cref="InboundPurposes"/>, exact, case-insensitive): <c>crm</c> →
 /// <see cref="IInboundEmailHandler"/> (Task 12), 202; <c>leads</c> → the message is parsed in memory (<see cref="IMimeLeadExtractor"/>;
@@ -62,6 +66,15 @@ public static partial class IntakeEndpoints
 
     /// <summary>The SMTP envelope recipient, set by the mail relay (one post per recipient) and covered by the signature.</summary>
     public const string RecipientHeader = "X-DP-Recipient";
+
+    /// <summary>The body buffer starts at most this large (N1).</summary>
+    public const int InitialBufferBytes = 64 * 1024;
+
+    /// <summary>
+    /// The email route's minimum request body data rate (N1): 4 KiB/s after a 5 s grace period, so a client cannot hold a request
+    /// (and its partial buffer) open by trickling bytes. Kestrel's default is 240 B/s.
+    /// </summary>
+    public static readonly MinDataRate EmailMinBodyDataRate = new(bytesPerSecond: 4096, gracePeriod: TimeSpan.FromSeconds(5));
     public const int MaxRecipientLength = 320;
 
     public const string AdfHttpSource = "adf-http";
@@ -142,9 +155,9 @@ public static partial class IntakeEndpoints
             return Problems.Result(StatusCodes.Status415UnsupportedMediaType, ProblemTypes.UnsupportedMediaType,
                 "The body must be application/xml or text/xml.");
 
-        var body = await ReadBoundedAsync(context, MaxAdfBytes);
+        var (body, failure) = await ReadBoundedAsync(context, MaxAdfBytes);
         if (body is null)
-            return TooLarge(MaxAdfBytes);
+            return BodyFailure(failure, MaxAdfBytes);
 
         var input = AdfInput(parser, logger, route, body, AdfHttpSource);
         return await StoreAsync(context, routing, intake, request, logger, route, input, Route.Adf);
@@ -215,26 +228,32 @@ public static partial class IntakeEndpoints
         var logger = loggers.CreateLogger(typeof(IntakeEndpoints).FullName!);
         var ct = context.RequestAborted;
 
-        // Everything up to the signature check is cheap and reads no body.
-        if (await LimitAsync(context, limiter, keys.Global($"rl:intake:email:ip:{ClientIpKey(context.Connection.RemoteIpAddress)}"), EmailPerIpLimit) is { } byIp)
-            return byIp;
+        // R29: the per-IP bucket counts failures only (the relay's few egress IPs carry all legitimate mail): peeked here, hit only
+        // on a 401 (signature shape or HMAC) or a 400 (recipient header). Everything up to the HMAC check reads no body.
+        var ipKey = keys.Global($"rl:intake:email:ip:{ClientIpKey(context.Connection.RemoteIpAddress)}");
+        var byIp = await limiter.PeekAsync(ipKey, EmailPerIpLimit, ct);
+        if (!byIp.Allowed)
+            return RateLimited(context, byIp.RetryAfter);
         var signatures = context.Request.Headers[WebhookSignature.HeaderName];
         if (signatures.Count != 1 || !WebhookSignature.IsWellFormed(signatures[0]))
-            return InvalidSignature();
+            return await FailedAsync(limiter, ipKey, InvalidSignature());
         var recipients = context.Request.Headers[RecipientHeader];
-        if (recipients.Count != 1 || recipients[0] is not { } recipient || string.IsNullOrWhiteSpace(recipient)
-            || recipient.Length > MaxRecipientLength || recipient.Contains(','))
-            return Problems.Validation($"Exactly one {RecipientHeader} header (the envelope recipient) is required.");
+        if (recipients.Count != 1 || !IsValidRecipient(recipients[0]))
+            return await FailedAsync(limiter, ipKey,
+                Problems.Validation($"Exactly one {RecipientHeader} header (the envelope recipient, printable ASCII) is required."));
+        var recipient = recipients[0]!;
 
-        var body = await ReadBoundedAsync(context, MaxEmailBytes);
+        if (context.Features.Get<IHttpMinRequestBodyDataRateFeature>() is { } rate)
+            rate.MinDataRate = EmailMinBodyDataRate;
+        var (body, failure) = await ReadBoundedAsync(context, MaxEmailBytes);
         if (body is null)
-            return TooLarge(MaxEmailBytes);
+            return BodyFailure(failure, MaxEmailBytes);
 
         var key = webhooks.Value.SigningKey;
         if (!WebhookSignature.IsUsableKey(key))
             LogNoSigningKey(logger);
         if (!WebhookSignature.Verify(key, recipient, body, signatures[0]))
-            return InvalidSignature();
+            return await FailedAsync(limiter, ipKey, InvalidSignature());
 
         try
         {
@@ -284,7 +303,7 @@ public static partial class IntakeEndpoints
                     var email = new InboundEmail(
                         message.From.Mailboxes.FirstOrDefault()?.Address?.Trim().ToLowerInvariant(), extract.Recipients, message.Subject,
                         extract.TextBody, message.MessageId);
-                    var routed = new InboundRouteResult(route.TenantId, route.RooftopId, route.InboundAddressId, recipient.Trim().ToLowerInvariant(), InboundPurposes.Crm);
+                    var routed = new InboundRouteResult(route.TenantId, route.RooftopId, route.InboundAddressId, recipient.ToLowerInvariant(), InboundPurposes.Crm);
                     await handler.HandleAsync(email, routed, ct);
                     LogHandedOver(logger);
                     return TypedResults.Accepted((string?)null);
@@ -306,6 +325,29 @@ public static partial class IntakeEndpoints
     }
 
     // ------------------------------------------------------------------ helpers
+
+    /// <summary>
+    /// R30: a usable <c>X-DP-Recipient</c> value: 1-320 printable ASCII characters (0x21-0x7E; no space, control character, DEL or
+    /// non-ASCII) and no comma (one recipient per post).
+    /// </summary>
+    internal static bool IsValidRecipient(string? recipient)
+    {
+        if (string.IsNullOrEmpty(recipient) || recipient.Length > MaxRecipientLength)
+            return false;
+        foreach (var c in recipient)
+        {
+            if (c <= '\u0020' || c >= '\u007f' || c == ',')
+                return false;
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// N1: the body buffer's starting size, <c>min(Content-Length, 64 KiB)</c>. It grows only with bytes actually received, so a
+    /// declared Content-Length never allocates up front.
+    /// </summary>
+    internal static int InitialBufferCapacity(long? contentLength) =>
+        (int)Math.Min(contentLength ?? InitialBufferBytes, InitialBufferBytes);
 
     /// <summary>32 lower-case hex characters (what ops assigns as a Webhook address).</summary>
     internal static bool IsToken(string? token) =>
@@ -332,57 +374,68 @@ public static partial class IntakeEndpoints
             || media.MediaType.Equals("text/xml", StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
-    /// The whole body, or null when it is longer than <paramref name="max"/> bytes. With a Content-Length (checked up front) the body
-    /// is read straight into an array of exactly that size; without one it is buffered and refused as soon as it passes the limit
-    /// (at most max + 1 bytes are ever held). Bodies are read asynchronously; parsers get the buffered bytes.
+    /// The whole body, or null with the status to answer: 413 when it is longer than <paramref name="max"/> bytes (by Content-Length
+    /// up front, or while reading), 400 when it ends before its Content-Length, or Kestrel's status for a bad body (408 when the
+    /// client sends slower than the minimum data rate). The buffer starts at <see cref="InitialBufferCapacity"/> and grows only with
+    /// bytes received (N1: a declared length is never allocated up front); at most max + 1 bytes are ever held.
     /// </summary>
-    private static async Task<byte[]?> ReadBoundedAsync(HttpContext context, int max)
+    private static async Task<(byte[]? Body, int Failure)> ReadBoundedAsync(HttpContext context, int max)
     {
         var request = context.Request;
         var ct = context.RequestAborted;
-        if (request.ContentLength > max)
-            return null;
+        var declared = request.ContentLength;
+        if (declared > max)
+            return (null, StatusCodes.Status413PayloadTooLarge);
         if (context.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } limit)
             limit.MaxRequestBodySize = max + 1L;
 
         try
         {
-            if (request.ContentLength is { } length)
-            {
-                var exact = new byte[length];
-                var read = 0;
-                int n;
-                while (read < exact.Length && (n = await request.Body.ReadAsync(exact.AsMemory(read), ct)) > 0)
-                    read += n;
-                if (read < exact.Length)
-                    Array.Resize(ref exact, read);
-                return exact;
-            }
-
-            using var buffer = new MemoryStream();
-            var chunk = new byte[81920];
+            using var buffer = new MemoryStream(InitialBufferCapacity(declared));
+            var chunk = new byte[16 * 1024];
             int got;
             while ((got = await request.Body.ReadAsync(chunk, ct)) > 0)
             {
                 if (buffer.Length + got > max)
-                    return null;
+                    return (null, StatusCodes.Status413PayloadTooLarge);
                 buffer.Write(chunk, 0, got);
             }
-            return buffer.ToArray();
+            if (declared is { } length && buffer.Length != length)
+                return (null, StatusCodes.Status400BadRequest);
+            // Exactly filled (a Content-Length up to 64 KiB): hand over the buffer itself, no copy.
+            return (buffer.Length == buffer.Capacity ? buffer.GetBuffer() : buffer.ToArray(), 0);
         }
-        catch (BadHttpRequestException e) when (e.StatusCode == StatusCodes.Status413PayloadTooLarge)
+        catch (BadHttpRequestException e)
         {
-            return null;
+            return (null, e.StatusCode);
         }
+    }
+
+    private static IResult BodyFailure(int status, int max) => status switch
+    {
+        StatusCodes.Status413PayloadTooLarge => TooLarge(max),
+        StatusCodes.Status400BadRequest => Problems.Validation("The body does not match its Content-Length."),
+        _ => Problems.Result(status, ProblemTypes.ValidationFailed, "The request body could not be read."),
+    };
+
+    /// <summary>R29: counts a failed (unauthenticated) email webhook request against its client IP, then answers it.</summary>
+    private static async Task<IResult> FailedAsync(IRateLimiter limiter, string ipKey, IResult answer)
+    {
+        // Not the request's token: an aborted failure still counts.
+        await limiter.HitAsync(ipKey, EmailPerIpLimit, RateWindow, CancellationToken.None);
+        return answer;
+    }
+
+    private static IResult RateLimited(HttpContext context, TimeSpan retryAfter)
+    {
+        context.Response.Headers.RetryAfter = Math.Max(1, (int)Math.Ceiling(retryAfter.TotalSeconds)).ToString(CultureInfo.InvariantCulture);
+        return Problems.Result(StatusCodes.Status429TooManyRequests, ProblemTypes.RateLimited, "Too many requests. Try again later.");
     }
 
     private static async Task<IResult?> LimitAsync(HttpContext context, IRateLimiter limiter, string key, int limit)
     {
         var hit = await limiter.HitAsync(key, limit, RateWindow, context.RequestAborted);
-        if (hit.Allowed)
-            return null;
-        context.Response.Headers.RetryAfter = Math.Max(1, (int)Math.Ceiling(hit.RetryAfter.TotalSeconds)).ToString(CultureInfo.InvariantCulture);
-        return Problems.Result(StatusCodes.Status429TooManyRequests, ProblemTypes.RateLimited, "Too many requests. Try again later.");
+        return hit.Allowed ? null : RateLimited(context, hit.RetryAfter);
     }
 
     private static IResult InvalidSignature() =>
