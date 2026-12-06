@@ -4,7 +4,6 @@ using System.Net.WebSockets;
 using System.Text.Json;
 using DealerPlatform.Api.Hosting;
 using DealerPlatform.Api.Realtime;
-using DealerPlatform.Platform.Tests.Api;
 using DealerPlatform.Testing;
 using Microsoft.AspNetCore.Http.Connections;
 using Microsoft.AspNetCore.Mvc.Testing;
@@ -13,7 +12,7 @@ using Microsoft.AspNetCore.SignalR.Client;
 using Microsoft.Extensions.DependencyInjection;
 using StackExchange.Redis;
 
-namespace DealerPlatform.Platform.Tests.Realtime;
+namespace DealerPlatform.Testing.Api;
 
 /// <summary>A user signed in through the real account endpoints whose cookies are reachable (for the WebSocket handshake).</summary>
 public sealed record CookieUser(SignedInUser User, CookieContainer Cookies)

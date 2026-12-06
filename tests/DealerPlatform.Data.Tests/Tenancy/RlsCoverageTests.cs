@@ -176,6 +176,78 @@ public class RlsCoverageTests(SqlServerFixture sql)
         Assert.True(problems.Count == 0, "EF/RLS mismatches:\n" + string.Join("\n", problems));
     }
 
+    /// <summary>
+    /// The tables Plan 3 (CRM backend) added. Every other crm.* table came with Plan 1's schema; the test below also takes every crm.*
+    /// table from the EF model, so a later table is held to the same rule without editing this list.
+    /// </summary>
+    private static readonly (string Schema, string Table)[] Plan3TenantTables =
+    [
+        ("crm", "LeadRoutingRule"), ("crm", "LeadRoutingCursor"), ("crm", "InboundFailure"), ("crm", "PossibleRevocation"), ("crm", "SystemSmsRequest"),
+    ];
+
+    /// <summary>
+    /// Plan 3 Task 18: the isolation suite enumerates the database (<see cref="TablesSql"/>, the set <see cref="Every_tenant_table_has_correct_predicates"/>
+    /// checks) and the EF model (<see cref="Every_ef_tenant_entity_maps_to_a_covered_table"/>). This proves the tables this plan added are in
+    /// both enumerations, carry the four tenant predicates, and that the one deliberate exception, the cross-tenant job queue
+    /// <c>platform.ScheduledJob</c>, is closed to dp_app instead: outside the EF model, ProcOnly, and SELECT (and every write) denied.
+    /// </summary>
+    [Fact]
+    public async Task Isolation_suite_covers_new_tables()
+    {
+        await using var conn = await Db.OpenAsync(sql.AdminConnectionString);
+        var enumerated = (await Db.QueryAsync(conn, TablesSql)).ToDictionary(r => ((string)r[0]!, (string)r[1]!), r => (int)r[3]!);
+
+        await using var db = TenantScope.Create(sql, null, connectionString: sql.AdminConnectionString);
+        var model = db.Model.GetEntityTypes().Where(e => e.GetTableName() is not null)
+            .Select(e => (Schema: e.GetSchema() ?? "dbo", Table: e.GetTableName()!, e.ClrType)).ToList();
+        var crmFromModel = model.Where(m => m.Schema == "crm").Select(m => (m.Schema, m.Table)).ToHashSet();
+        Assert.True(crmFromModel.Count >= 30, $"expected the CRM model, found {crmFromModel.Count} crm tables");
+
+        var problems = new List<string>();
+        foreach (var t in Plan3TenantTables)
+        {
+            if (!crmFromModel.Contains(t))
+                problems.Add($"{t.Schema}.{t.Table}: not in the EF model");
+        }
+
+        foreach (var t in crmFromModel.Union(Plan3TenantTables).Order())
+        {
+            if (!enumerated.TryGetValue(t, out var objectId))
+            {
+                problems.Add($"{t.Schema}.{t.Table}: not enumerated by the isolation suite (no TenantId column, or excluded from RLS)");
+                continue;
+            }
+
+            var actual = (await Db.QueryAsync(conn,
+                    "SELECT predicate_type, operation, predicate_definition FROM sys.security_predicates WHERE target_object_id = @id", ("@id", objectId)))
+                .Select(r => new Pred(Convert.ToInt32(r[0]), r[1] is null ? null : Convert.ToInt32(r[1]), (string)r[2]!)).ToHashSet();
+            var temporal = Convert.ToInt32(await Db.ScalarAsync(conn, "SELECT temporal_type FROM sys.tables WHERE object_id = @id", ("@id", objectId)));
+            if (!actual.SetEquals(Expected(t.Schema, t.Table, temporal)))
+                problems.Add($"{t.Schema}.{t.Table}: predicates [{string.Join("; ", actual)}]");
+        }
+
+        // The job queue: deliberately outside RLS (dp_scheduler claims across tenants), so it must be unreachable for dp_app.
+        Assert.DoesNotContain(model, m => m.Schema == "platform" && m.Table == "ScheduledJob");
+        Assert.False(enumerated.ContainsKey(("platform", "ScheduledJob")));
+        Assert.Equal("ProcOnly", await Db.ScalarAsync(conn,
+            "SELECT AppAccess FROM security.TableAccess WHERE SchemaName = N'platform' AND TableName = N'ScheduledJob'"));
+        Assert.True(problems.Count == 0, "Isolation suite gaps:\n" + string.Join("\n", problems));
+
+        var (tenant, _) = await TestData.SeedTenantAsync(sql, "Iso " + Guid.NewGuid().ToString("N")[..10]);
+        await using var app = await Db.OpenAsync(sql.AppConnectionString, tenant);
+        foreach (var statement in new[]
+                 {
+                     "SELECT COUNT(*) FROM platform.ScheduledJob",
+                     "SELECT TOP (1) RefId FROM platform.ScheduledJob WHERE TenantId = @t",
+                     "UPDATE platform.ScheduledJob SET DueAt = DueAt WHERE TenantId = @t",
+                     "DELETE FROM platform.ScheduledJob WHERE TenantId = @t",
+                 })
+        {
+            var e = await Assert.ThrowsAsync<SqlException>(() => Db.ScalarAsync(app, statement, ("@t", tenant)));
+            Assert.True(Db.IsPermissionDenied(e), $"{statement}: expected permission denied, got {e.Number}: {e.Message}");
+        }
+    }
+
     private const string SnapshotSql = """
         SELECT pol.name, pol.is_enabled, pol.is_schema_bound, CONVERT(varchar(30), pol.modify_date, 126),
                p.target_object_id, p.predicate_type, ISNULL(p.operation, -1), p.predicate_definition

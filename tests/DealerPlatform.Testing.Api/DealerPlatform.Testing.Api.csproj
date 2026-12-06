@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <!--
     The real API host for tests (ApiFactory over the fixture containers), its test doubles (shiftable clock, capturing email sender
-    and logger), the test-only /test/* endpoints and the run's test KEK. Shared by DealerPlatform.Platform.Tests and
+    and logger), the test-only /test/* endpoints, the run's test KEK and SignalR clients for the notifications hub (RealtimeClients). Shared by DealerPlatform.Platform.Tests and
     DealerPlatform.Crm.Tests (and later module test projects).
   -->
   <PropertyGroup>
@@ -11,6 +11,8 @@
   <ItemGroup>
     <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" Version="10.0.15" />
     <PackageReference Include="Microsoft.Extensions.Configuration" Version="10.0.15" />
+    <PackageReference Include="Microsoft.AspNetCore.SignalR.Client" Version="10.0.15" />
+    <PackageReference Include="StackExchange.Redis" Version="2.13.23" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../DealerPlatform.Testing/DealerPlatform.Testing.csproj" />
