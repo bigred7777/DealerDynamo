@@ -1,3 +1,4 @@
+using DealerPlatform.Data.Auditing;
 using DealerPlatform.Data.Common;
 using DealerPlatform.Data.Platform;
 using Microsoft.EntityFrameworkCore;
@@ -6,7 +7,7 @@ using Microsoft.EntityFrameworkCore.Metadata.Builders;
 namespace DealerPlatform.Data.Crm;
 
 /// <summary>1:1 with Customer. Encrypted columns hold app-level envelope ciphertext (Plan 2 adds the code).</summary>
-public class CustomerSensitive : TenantEntity, ISoftDeletable
+public class CustomerSensitive : TenantEntity, ISoftDeletable, IAudited
 {
     public Guid CustomerId { get; set; }
     public byte[]? SsnEncrypted { get; set; }

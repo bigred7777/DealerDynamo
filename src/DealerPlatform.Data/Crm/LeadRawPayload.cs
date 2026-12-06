@@ -27,6 +27,11 @@ public class LeadRawPayload : TenantEntity, ISoftDeletable
     /// <summary>The intake channel that received it (for example <c>adf-email</c>, <c>adf-http</c>, <c>website</c>, <c>manual</c>).</summary>
     public string Source { get; set; } = "";
     /// <summary>
+    /// The rooftop intake routed the payload to (also stored for a rejected one), so a reprocess uses it and never a caller's choice. Null only for a
+    /// row older than this column: such a row cannot be reprocessed.
+    /// </summary>
+    public Guid? RooftopId { get; set; }
+    /// <summary>
     /// The parsed lead (<c>LeadReceived</c> v1, web JSON, <c>RawPayloadId</c> set) as intake enqueued it, so the reconcile job can
     /// enqueue it again without re-parsing; null for a rejected payload. Personal data, like <see cref="Payload"/>.
     /// </summary>
@@ -48,6 +53,7 @@ public class LeadRawPayloadConfiguration : IEntityTypeConfiguration<LeadRawPaylo
         b.Property(x => x.ProcessingStatus).AsStringEnum();
         b.Property(x => x.RejectReason).HasMaxLength(200);
         b.Property(x => x.Source).HasMaxLength(40);
+        b.HasOne<Rooftop>().WithMany().HasForeignKey(x => x.RooftopId);
         b.Property(x => x.ParsedJson).HasColumnType("nvarchar(max)");
         // Not filtered on IsDeleted: a resent lead must find its row even after a soft delete, never make a second one.
         b.HasIndex(x => new { x.TenantId, x.DedupeKey }).IsUnique().HasDatabaseName("UX_LeadRawPayload_Tenant_DedupeKey");

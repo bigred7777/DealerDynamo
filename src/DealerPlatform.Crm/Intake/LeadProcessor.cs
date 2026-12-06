@@ -123,7 +123,10 @@ public sealed class LeadProcessor(
         if (lead.Consent is { } consent)
         {
             var recorded = await customers.RecordConsentAsync(
-                db, customerId, consent.Channel, consent.ContactPoint, ConsentStatus.OptIn, Cap("lead:" + lead.SourceName, ConsentSourceMaxLength)!,
+                db, customerId, consent.Channel, consent.ContactPoint, ConsentStatus.OptIn,
+                // R31: a web form's checkbox (it carries the form submission) is Written; anything else reaching here is staff relaying
+                // what the customer said (phone-up, walk-in), Verbal. The basis never comes from the payload.
+                lead.FormSubmissionId is null ? ConsentBasis.Verbal : ConsentBasis.Written, Cap("lead:" + lead.SourceName, ConsentSourceMaxLength)!,
                 lead.FormSubmissionId is { } form ? $"form:{form}" : $"lead-raw:{lead.RawPayloadId}", ct, consent.CapturedAt);
             if (recorded.Errors.Count > 0)
                 logger.LogWarning("Consent on raw lead payload {RawPayloadId} was not recorded (fields {Fields}).",

@@ -20,6 +20,8 @@ public class ContactConsent : TenantEntity, IAudited
     public string Source { get; set; } = "";
     public DateTime CapturedAt { get; set; }
     public string? EvidenceRef { get; set; }
+    /// <summary>How the consent was obtained; set by the recording code path (R31), never by a caller. Not meaningful for opt-outs.</summary>
+    public ConsentBasis Basis { get; set; }
 }
 
 public class ContactConsentConfiguration : IEntityTypeConfiguration<ContactConsent>
@@ -29,6 +31,7 @@ public class ContactConsentConfiguration : IEntityTypeConfiguration<ContactConse
         b.ToTable("ContactConsent", "crm");
         b.Property(x => x.Channel).AsStringEnum();
         b.Property(x => x.Status).AsStringEnum();
+        b.Property(x => x.Basis).HasColumnName("ConsentBasis").AsStringEnum();
         b.Property(x => x.ContactPoint).HasMaxLength(320);
         b.Property(x => x.Source).HasMaxLength(100);
         b.Property(x => x.EvidenceRef).HasMaxLength(400);

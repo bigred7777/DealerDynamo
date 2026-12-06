@@ -30,7 +30,8 @@ public sealed record ReprocessResult(ReprocessOutcome Outcome, string? Reason = 
 /// the transaction, so no lock is held while parsing.
 /// </para>
 /// <para>
-/// Raw payloads carry no rooftop, so the caller names the one to reprocess for (checked against their scope by the endpoint).
+/// The rooftop is the one intake stored on the row (never the caller's choice); it must be in <c>allowedRooftops</c> (the caller's
+/// <c>crm.configure</c> rooftops), else the payload is not found (404, before the status is revealed).
 /// Logs ids and fixed reason codes only.
 /// </para>
 /// </summary>
@@ -40,11 +41,13 @@ public sealed class RawLeadReprocessor(
 {
     private static readonly ParserOptions MimeParserOptions = new() { MaxMimeDepth = 16 };
 
-    public async Task<ReprocessResult> ReprocessAsync(Guid rawPayloadId, Guid rooftopId, CancellationToken ct)
+    public async Task<ReprocessResult> ReprocessAsync(Guid rawPayloadId, IReadOnlySet<Guid> allowedRooftops, CancellationToken ct)
     {
         var row = await db.Set<LeadRawPayload>().AsNoTracking().Where(r => r.Id == rawPayloadId)
-            .Select(r => new { r.Format, r.Payload, r.ProcessingStatus }).SingleOrDefaultAsync(ct);
-        if (row is null)
+            .Select(r => new { r.Format, r.Payload, r.ProcessingStatus, r.RooftopId }).SingleOrDefaultAsync(ct);
+        // First check, before anything about the row is revealed: a payload with no stored rooftop (older than the column) or at a
+        // rooftop the caller does not configure is simply not found.
+        if (row is null || row.RooftopId is not { } rooftopId || !allowedRooftops.Contains(rooftopId))
             return new ReprocessResult(ReprocessOutcome.NotFound);
         if (row.ProcessingStatus != LeadRawPayloadStatus.Rejected)
             return new ReprocessResult(ReprocessOutcome.NotRejected);

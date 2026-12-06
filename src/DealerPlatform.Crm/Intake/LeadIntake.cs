@@ -101,7 +101,7 @@ public sealed class LeadIntake(TimeProvider time)
             var rejected = input.Parsed is null;
             var raw = new LeadRawPayload
             {
-                Id = Guid.NewGuid(), TenantId = tenantId, Format = input.Format, Source = input.Source, Payload = EncodePayload(input.Raw),
+                Id = Guid.NewGuid(), TenantId = tenantId, RooftopId = input.RooftopId, Format = input.Format, Source = input.Source, Payload = EncodePayload(input.Raw),
                 ReceivedAt = time.GetUtcNow().UtcDateTime, DedupeKey = key,
                 ProcessingStatus = rejected ? LeadRawPayloadStatus.Rejected : LeadRawPayloadStatus.Received,
                 RejectReason = rejected ? input.RejectReason : null,

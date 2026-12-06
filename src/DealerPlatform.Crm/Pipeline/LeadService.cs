@@ -26,7 +26,7 @@ public sealed record ManualLeadResult(Guid LeadId, LeadProcessingOutcome Outcome
 /// the lead's timeline. Leaving the funnel (<c>Converted</c>, <c>Bad</c>, <c>Lost</c>) cancels the first-response job.</item>
 /// <item><b>Assign</b> (<see cref="AssignAsync"/>): the target (and BDC user) must be an active user holding <c>lead.write</c> at the
 /// lead's rooftop, checked with <see cref="LeadRouter.IsEligibleAsync"/> (tables, not the 60 s permission cache). Enqueues
-/// <c>crm.lead.assigned</c>.</item>
+/// <c>crm.lead.assigned</c> (no separate event for the opportunity). Cascade: see <see cref="AssignAsync"/>.</item>
 /// <item><b>First response</b> (<see cref="RecordFirstResponseAsync"/>): see there.</item>
 /// </list>
 /// Updates carry the caller's <c>If-Match</c> row version into the UPDATE, so a concurrent change is <see cref="PipelineOutcome.Stale"/>.
@@ -149,12 +149,28 @@ public sealed class LeadService(PlatformDbContext db, IJobScheduler jobs, LeadIn
                 if (errors.Count > 0)
                     return new PipelineResult(PipelineOutcome.Invalid, errors);
 
+                // R31/U3: the lead's open opportunity (not Sold or Lost) follows a reassignment when nobody owns it or the previous
+                // assignee does; one that has diverged (someone else was given it) is left alone. A BDC-only change (same salesperson)
+                // never touches it.
+                var previous = lead.AssignedUserId;
+                var moved = false;
+                if (previous != userId)
+                {
+                    var open = await db.Set<Opportunity>().Where(o => o.LeadId == lead.Id && o.Stage != OpportunityStage.Sold && o.Stage != OpportunityStage.Lost)
+                        .ToListAsync(token);
+                    foreach (var opportunity in open.Where(o => o.SalespersonId is null || o.SalespersonId == previous))
+                    {
+                        opportunity.SalespersonId = userId;
+                        moved = true;
+                    }
+                }
+
                 lead.AssignedUserId = userId;
                 lead.BdcUserId = bdcUserId;
                 db.Entry(lead).Property(l => l.RowVersion).OriginalValue = rowVersion;
                 db.Outbox.Enqueue(CrmEvents.LeadAssigned, new LeadAssignedEvent(lead.Id, lead.CustomerId, lead.RooftopId, userId, bdcUserId), lead.RooftopId);
                 await db.SaveChangesAsync(token);
-                return new PipelineResult(PipelineOutcome.Ok, RowVersion: lead.RowVersion);
+                return new PipelineResult(PipelineOutcome.Ok, RowVersion: lead.RowVersion, OpportunityMoved: moved);
             }, ct);
         }
         catch (DbUpdateConcurrencyException)

@@ -233,6 +233,33 @@ public sealed class CustomerApiTests(PlatformFixture platform) : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Staff_recorded_consent_is_verbal_and_a_caller_cannot_set_the_basis_or_source()
+    {
+        var (user, tenantId, _, _) = await UserAtAAsync();
+        var id = await CreateAsync(user.Client, new { type = "Individual", lastName = "Basis", phones = new[] { new { number = "555-333-4444", label = "Mobile", isPrimary = true } } });
+
+        // The caller claims Written and a source of its own choosing: both are ignored.
+        await JsonAsync(await user.Client.PostAsJsonAsync($"/api/customers/{id}/consents",
+            new { channel = "Sms", contactPoint = "+15553334444", status = "OptIn", source = "web-form", basis = "Written", consentBasis = "Written" }), HttpStatusCode.Created);
+
+        await using (var db = TenantScope.Create(Sql, tenantId))
+        {
+            var row = await db.Set<ContactConsent>().AsNoTracking().SingleAsync(c => c.CustomerId == id);
+            Assert.Equal(ConsentBasis.Verbal, row.Basis);
+            Assert.Equal($"staff:{user.UserId:N}", row.Source);
+        }
+
+        // An opt-out is recorded by staff as Verbal too; the 360 shows the latest consent's basis.
+        _api.Time.Advance(TimeSpan.FromSeconds(5));
+        await JsonAsync(await user.Client.PostAsJsonAsync($"/api/customers/{id}/consents",
+            new { channel = "Sms", contactPoint = "+15553334444", status = "OptOut" }), HttpStatusCode.Created);
+        var view = await JsonAsync(await user.Client.GetAsync($"/api/customers/{id}"), HttpStatusCode.OK);
+        var consent = Assert.Single(Assert.Single(view.GetProperty("phones").EnumerateArray()).GetProperty("consents").EnumerateArray());
+        Assert.Equal("OptOut", consent.GetProperty("status").GetString());
+        Assert.Equal("Verbal", consent.GetProperty("basis").GetString());
+    }
+
+    [Fact]
     public async Task Consent_needs_a_contact_point_of_the_customer()
     {
         var (user, tenantId, _, _) = await UserAtAAsync();

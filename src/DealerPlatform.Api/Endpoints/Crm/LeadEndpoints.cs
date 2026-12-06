@@ -17,9 +17,9 @@ namespace DealerPlatform.Api.Endpoints.Crm;
 /// <list type="bullet">
 /// <item><c>GET /api/leads?rooftopId=&amp;status=&amp;assignedTo=me|{userId}&amp;receivedFrom=&amp;receivedTo=</c> and <c>GET /api/leads/{id}</c> (<c>lead.read</c>).</item>
 /// <item><c>POST /api/leads</c> (<c>lead.write</c>): manual or phone-up entry, processed in the same transaction (<see cref="LeadService.CreateManualAsync"/>) → 201 <c>{leadId, outcome}</c>.</item>
-/// <item><c>POST /api/leads/{id}/assign {userId, bdcUserId?}</c> (<c>lead.assign</c>); the target must hold <c>lead.write</c> at the lead's rooftop (400 otherwise).</item>
+/// <item><c>POST /api/leads/{id}/assign {userId, bdcUserId?}</c> (<c>lead.assign</c>); the target must hold <c>lead.write</c> at the lead's rooftop (400 otherwise). 200 <c>{opportunityMoved}</c> with the new ETag: the lead's open opportunity follows the lead when it was unowned or owned by the previous assignee (<see cref="LeadService.AssignAsync"/>).</item>
 /// <item><c>POST /api/leads/{id}/status {status, reason?}</c> (<c>lead.write</c>): 409 <c>invalid-transition</c> for a move not allowed, 400 for a missing reason.</item>
-/// <item><c>POST /api/leads/raw/{rawId}/reprocess {rooftopId}</c> (<c>crm.configure</c>): see <see cref="RawLeadReprocessor"/>. 202 <c>{rawPayloadId}</c>; 409 when the payload is not <c>Rejected</c>; 422 <c>adf-rejected</c> with the reason when it still is.</item>
+/// <item><c>POST /api/leads/raw/{rawId}/reprocess</c> (<c>crm.configure</c>): see <see cref="RawLeadReprocessor"/>. 202 <c>{rawPayloadId}</c>; 409 when the payload is not <c>Rejected</c>; 422 <c>adf-rejected</c> with the reason when it still is.</item>
 /// </list>
 /// </summary>
 public static class LeadEndpoints
@@ -53,9 +53,9 @@ public static class LeadEndpoints
 
     public sealed record AssignRequest(Guid? UserId, Guid? BdcUserId);
 
-    public sealed record StatusRequest(string? Status, string? Reason);
+    public sealed record AssignResponse(bool OpportunityMoved);
 
-    public sealed record ReprocessRequest(Guid? RooftopId);
+    public sealed record StatusRequest(string? Status, string? Reason);
 
     public sealed record ReprocessResponse(Guid RawPayloadId);
 
@@ -218,7 +218,10 @@ public static class LeadEndpoints
         if (body.UserId is not { } userId)
             return PipelineHttp.Invalid(new() { ["userId"] = "Required." });
         var result = await leads.AssignAsync(id, rowVersion, userId, body.BdcUserId, scope.AllowedRooftops("lead.assign"), ct);
-        return PipelineHttp.Answer(result, response, "The lead was not found.");
+        if (result.Outcome != PipelineOutcome.Ok)
+            return PipelineHttp.Answer(result, response, "The lead was not found.");
+        IfMatch.SetETag(response, result.RowVersion!);
+        return TypedResults.Ok(new AssignResponse(result.OpportunityMoved));
     }
 
     private static async Task<IResult> StatusAsync(
@@ -233,14 +236,9 @@ public static class LeadEndpoints
     }
 
     private static async Task<IResult> ReprocessAsync(
-        Guid rawId, ReprocessRequest body, RawLeadReprocessor reprocessor, IRooftopScope scope, CancellationToken ct)
+        Guid rawId, RawLeadReprocessor reprocessor, IRooftopScope scope, CancellationToken ct)
     {
-        if (body.RooftopId is not { } rooftopId)
-            return PipelineHttp.Invalid(new() { ["rooftopId"] = "Required: the rooftop the payload is reprocessed for." });
-        if (!scope.AllowedRooftops("crm.configure").Contains(rooftopId))
-            return PipelineHttp.NotFound("The rooftop was not found.");
-
-        var result = await reprocessor.ReprocessAsync(rawId, rooftopId, ct);
+        var result = await reprocessor.ReprocessAsync(rawId, scope.AllowedRooftops("crm.configure"), ct);
         return result.Outcome switch
         {
             ReprocessOutcome.Accepted => TypedResults.Accepted((string?)null, new ReprocessResponse(rawId)),

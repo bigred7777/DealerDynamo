@@ -1121,6 +1121,12 @@ namespace DealerPlatform.Data.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<string>("Basis")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("nvarchar(32)")
+                        .HasColumnName("ConsentBasis");
+
                     b.Property<DateTime>("CapturedAt")
                         .HasColumnType("datetime2(3)");
 
@@ -2134,6 +2140,9 @@ namespace DealerPlatform.Data.Migrations
                         .HasMaxLength(200)
                         .HasColumnType("nvarchar(200)");
 
+                    b.Property<Guid?>("RooftopId")
+                        .HasColumnType("uniqueidentifier");
+
                     b.Property<byte[]>("RowVersion")
                         .IsConcurrencyToken()
                         .IsRequired()
@@ -2166,6 +2175,8 @@ namespace DealerPlatform.Data.Migrations
                     b.HasIndex("TenantId", "DedupeKey")
                         .IsUnique()
                         .HasDatabaseName("UX_LeadRawPayload_Tenant_DedupeKey");
+
+                    b.HasIndex("TenantId", "RooftopId");
 
                     b.ToTable("LeadRawPayload", "crm", t =>
                         {
@@ -13997,6 +14008,15 @@ namespace DealerPlatform.Data.Migrations
                     b.HasOne("DealerPlatform.Data.Inventory.Vehicle", null)
                         .WithMany()
                         .HasForeignKey("TenantId", "VehicleOfInterestId")
+                        .HasPrincipalKey("TenantId", "Id")
+                        .OnDelete(DeleteBehavior.Restrict);
+                });
+
+            modelBuilder.Entity("DealerPlatform.Data.Crm.LeadRawPayload", b =>
+                {
+                    b.HasOne("DealerPlatform.Data.Platform.Rooftop", null)
+                        .WithMany()
+                        .HasForeignKey("TenantId", "RooftopId")
                         .HasPrincipalKey("TenantId", "Id")
                         .OnDelete(DeleteBehavior.Restrict);
                 });

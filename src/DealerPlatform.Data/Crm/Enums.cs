@@ -4,6 +4,13 @@ public enum CustomerType { Individual, Business }
 public enum LifecycleStage { Prospect, Customer, Lost }
 public enum ContactChannel { Call, Sms, Email }
 public enum ConsentStatus { OptIn, OptOut }
+
+/// <summary>
+/// How a consent was obtained (ruling R31). Always set server-side by the code path that records it, never accepted from a caller:
+/// a web form checkbox is <c>Written</c>, staff recording what a customer said (phone-up lead, consent endpoint) is <c>Verbal</c>,
+/// an inbound SMS keyword opt-in is <c>InboundInitiated</c>.
+/// </summary>
+public enum ConsentBasis { Written, Verbal, InboundInitiated }
 public enum LeadSourceCategory { Internet, Phone, WalkIn, Referral, Event, Service, Marketing }
 public enum LeadType { Sales, Service, Parts, Finance }
 public enum LeadStatus { New, Working, Converted, Duplicate, Bad, Lost }

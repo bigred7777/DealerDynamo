@@ -20,8 +20,9 @@ public enum PipelineOutcome
 
 /// <param name="Outcome">How it ended.</param>
 /// <param name="Errors">Field errors for <see cref="PipelineOutcome.Invalid"/>.</param>
+/// <param name="OpportunityMoved">Lead assignment only: the lead's open opportunity was reassigned along with it.</param>
 /// <param name="RowVersion">The row's new version after <see cref="PipelineOutcome.Ok"/> (the ETag to answer with).</param>
-public sealed record PipelineResult(PipelineOutcome Outcome, IReadOnlyDictionary<string, string>? Errors = null, byte[]? RowVersion = null)
+public sealed record PipelineResult(PipelineOutcome Outcome, IReadOnlyDictionary<string, string>? Errors = null, byte[]? RowVersion = null, bool OpportunityMoved = false)
 {
     public static PipelineResult Of(PipelineOutcome outcome) => new(outcome);
 

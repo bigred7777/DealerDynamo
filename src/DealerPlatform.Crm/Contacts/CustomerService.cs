@@ -202,14 +202,17 @@ public sealed class CustomerService(TimeProvider time)
     /// normalised for its channel (Email: an email; Sms and Call: a phone) and must be a current contact point of the customer.
     /// <see cref="ContactConsent.CapturedAt"/> is <paramref name="capturedAt"/> when given (when the customer gave it, e.g. a web form's
     /// checkbox; never later than now, so a future-dated claim cannot outrank later consent changes), else now.
+    /// <paramref name="basis"/> is how the consent was obtained (R31) and is always chosen by the calling code path, never by an API caller.
     /// </summary>
     public async Task<ConsentRecorded> RecordConsentAsync(
-        PlatformDbContext db, Guid customerId, ContactChannel channel, string contactPoint, ConsentStatus status, string source,
+        PlatformDbContext db, Guid customerId, ContactChannel channel, string contactPoint, ConsentStatus status, ConsentBasis basis, string source,
         string? evidenceRef, CancellationToken ct, DateTime? capturedAt = null)
     {
         var errors = new Dictionary<string, string>(StringComparer.Ordinal);
         if (!Enum.IsDefined(channel))
             errors["channel"] = "Must be Call, Sms or Email.";
+        if (!Enum.IsDefined(basis))
+            errors["basis"] = "Must be Written, Verbal or InboundInitiated.";
         if (!Enum.IsDefined(status))
             errors["status"] = "Must be OptIn or OptOut.";
         var cleanSource = Clean(source);
@@ -238,7 +241,7 @@ public sealed class CustomerService(TimeProvider time)
         var row = new ContactConsent
         {
             TenantId = TenantOf(db), CustomerId = customerId, Channel = channel, ContactPoint = point!, Status = status,
-            Source = cleanSource!, EvidenceRef = evidence, CapturedAt = ConsentTime(capturedAt),
+            Source = cleanSource!, EvidenceRef = evidence, Basis = basis, CapturedAt = ConsentTime(capturedAt),
         };
         db.Add(row);
         return new ConsentRecorded(row.Id, errors);

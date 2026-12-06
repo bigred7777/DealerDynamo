@@ -36,7 +36,8 @@ public static class CustomerEndpoints
         string? Type, string? FirstName, string? LastName, string? CompanyName, List<EmailRequest>? Emails, List<PhoneRequest>? Phones,
         Guid? PrimaryRooftopId);
 
-    public sealed record ConsentRequest(string? Channel, string? ContactPoint, string? Status, string? Source, string? EvidenceRef);
+    /// <summary>Staff-recorded consent. The basis (always Verbal) and the source (staff:{userId}) are server-side; any sent are ignored.</summary>
+    public sealed record ConsentRequest(string? Channel, string? ContactPoint, string? Status, string? EvidenceRef);
 
     public sealed record CreatedResponse(Guid Id);
 
@@ -50,7 +51,7 @@ public static class CustomerEndpoints
         Guid Id, string Type, string? FirstName, string? LastName, string? CompanyName, string? PrimaryEmail, string? PrimaryPhone,
         Guid? PrimaryRooftopId, bool PossibleDuplicate);
 
-    public sealed record ConsentView(string Channel, string Status, DateTime CapturedAt, string Source);
+    public sealed record ConsentView(string Channel, string Status, DateTime CapturedAt, string Source, string Basis);
 
     public sealed record EmailView(Guid Id, string Address, string Label, bool IsPrimary, IReadOnlyList<ConsentView> Consents);
 
@@ -186,7 +187,7 @@ public static class CustomerEndpoints
         [
             .. channels.Select(ch => consents.Where(c => c.ContactPoint == point && c.Channel == ch).OrderByDescending(c => c.CapturedAt).ThenByDescending(c => c.CreatedAt).FirstOrDefault())
                 .OfType<ContactConsent>()
-                .Select(c => new ConsentView(c.Channel.ToString(), c.Status.ToString(), c.CapturedAt, c.Source)),
+                .Select(c => new ConsentView(c.Channel.ToString(), c.Status.ToString(), c.CapturedAt, c.Source, c.Basis.ToString())),
         ];
 
         var leadRooftops = scope.AllowedRooftops("lead.read").ToList();
@@ -430,7 +431,8 @@ public static class CustomerEndpoints
             return CustomerNotFound();
         var recorded = await customers.RecordConsentAsync(db, id,
             ParseEnum<ContactChannel>(body.Channel) ?? (ContactChannel)(-1), body.ContactPoint ?? "",
-            ParseEnum<ConsentStatus>(body.Status) ?? (ConsentStatus)(-1), body.Source ?? "", body.EvidenceRef, ct);
+            ParseEnum<ConsentStatus>(body.Status) ?? (ConsentStatus)(-1), ConsentBasis.Verbal,
+            $"staff:{db.Tenant.UserId?.ToString("N") ?? "operator"}", body.EvidenceRef, ct);
         if (recorded.Errors.Count > 0)
             return Invalid(new Dictionary<string, string>(recorded.Errors));
         await db.SaveChangesAsync(ct);

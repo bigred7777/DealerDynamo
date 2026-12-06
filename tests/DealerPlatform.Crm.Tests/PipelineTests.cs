@@ -10,6 +10,7 @@ using DealerPlatform.Data;
 using DealerPlatform.Data.Crm;
 using DealerPlatform.Data.Platform;
 using DealerPlatform.Messaging.Scheduling;
+using Microsoft.Extensions.DependencyInjection;
 using DealerPlatform.Testing;
 using Microsoft.EntityFrameworkCore;
 
@@ -321,7 +322,8 @@ public sealed class PipelineTests(PlatformFixture platform) : IAsyncLifetime
         var rep2 = await RepAsync(tenant2, LeadWriteOnly, UserStatus.Active, a2);
         var bdc = await RepAsync(tenant2, LeadWriteOnly, UserStatus.Active, a2);
         await ProblemAsync(await manager.Client.SendAsync(Post($"/api/leads/{lead2}/assign", new { userId = rep2 }, null)), HttpStatusCode.PreconditionRequired, PreconditionRequired);
-        await JsonAsync(await ActAsync(manager, $"/api/leads/{lead2}", "assign", new { userId = rep2, bdcUserId = bdc }), HttpStatusCode.NoContent);
+        var assigned = await JsonAsync(await ActAsync(manager, $"/api/leads/{lead2}", "assign", new { userId = rep2, bdcUserId = bdc }), HttpStatusCode.OK);
+        Assert.False(assigned.GetProperty("opportunityMoved").GetBoolean());
 
         var row = await ReadAsync(tenant2, db => db.Set<Lead>().AsNoTracking().SingleAsync(l => l.Id == lead2));
         Assert.Equal(rep2, row.AssignedUserId);
@@ -361,7 +363,7 @@ public sealed class PipelineTests(PlatformFixture platform) : IAsyncLifetime
 
         // Eligibility is read straight from the tables, not the 60 s permission cache: a role granted a moment ago counts at once.
         var fresh = await RepAsync(tenantId, LeadWriteOnly, UserStatus.Active, a);
-        await JsonAsync(await ActAsync(manager, uri, "assign", new { userId = fresh }), HttpStatusCode.NoContent);
+        await JsonAsync(await ActAsync(manager, uri, "assign", new { userId = fresh }), HttpStatusCode.OK);
         Assert.Single(await OutboxAsync(tenantId, CrmEvents.LeadAssigned));
     }
 
@@ -515,18 +517,16 @@ public sealed class PipelineTests(PlatformFixture platform) : IAsyncLifetime
     [Fact]
     public async Task Reprocess_rejected_raw_after_fix()
     {
-        var (admin, tenantId, a, b) = await UserAtAAsync(["crm.configure"]);
+        var (admin, tenantId, a, _) = await UserAtAAsync(["crm.configure"]);
         var adf = Encoding.UTF8.GetBytes(string.Format(GoodAdf, Guid.NewGuid().ToString("N"), $"fix{Guid.NewGuid():N}@x.example"));
         var rawId = await RejectedRawAsync(tenantId, a, "adf", adf);
 
-        // Needs crm.configure, and the rooftop it is reprocessed for must be one the caller configures.
+        // Needs crm.configure; no body is needed (the rooftop is the stored one).
         var (plain, _, _, _) = await UserAtAAsync(Write);
-        await ProblemAsync(await plain.Client.PostAsJsonAsync($"/api/leads/raw/{rawId}/reprocess", new { rooftopId = a }), HttpStatusCode.Forbidden, Forbidden);
-        await ProblemAsync(await admin.Client.PostAsJsonAsync($"/api/leads/raw/{rawId}/reprocess", new { rooftopId = b }), HttpStatusCode.NotFound, NotFound);
-        await ProblemAsync(await admin.Client.PostAsJsonAsync($"/api/leads/raw/{Guid.NewGuid()}/reprocess", new { rooftopId = a }), HttpStatusCode.NotFound, NotFound);
-        await ProblemAsync(await admin.Client.PostAsJsonAsync($"/api/leads/raw/{rawId}/reprocess", new { }), HttpStatusCode.BadRequest, ValidationFailed);
+        await ProblemAsync(await plain.Client.PostAsync($"/api/leads/raw/{rawId}/reprocess", null), HttpStatusCode.Forbidden, Forbidden);
+        await ProblemAsync(await admin.Client.PostAsync($"/api/leads/raw/{Guid.NewGuid()}/reprocess", null), HttpStatusCode.NotFound, NotFound);
 
-        var ok = await JsonAsync(await admin.Client.PostAsJsonAsync($"/api/leads/raw/{rawId}/reprocess", new { rooftopId = a }), HttpStatusCode.Accepted);
+        var ok = await JsonAsync(await admin.Client.PostAsync($"/api/leads/raw/{rawId}/reprocess", null), HttpStatusCode.Accepted);
         Assert.Equal(rawId, ok.GetProperty("rawPayloadId").GetGuid());
 
         var raw = await ReadAsync(tenantId, db => db.Set<LeadRawPayload>().AsNoTracking().SingleAsync(r => r.Id == rawId));
@@ -539,8 +539,53 @@ public sealed class PipelineTests(PlatformFixture platform) : IAsyncLifetime
         Assert.Equal(1, await JobCountAsync(tenantId, CrmEvents.ReconcileJob, rawId));
 
         // No longer Rejected: 409.
-        await ProblemAsync(await admin.Client.PostAsJsonAsync($"/api/leads/raw/{rawId}/reprocess", new { rooftopId = a }), HttpStatusCode.Conflict, Conflict);
+        await ProblemAsync(await admin.Client.PostAsync($"/api/leads/raw/{rawId}/reprocess", null), HttpStatusCode.Conflict, Conflict);
         Assert.Single(await OutboxAsync(tenantId, CrmEvents.LeadReceived));
+    }
+
+    [Fact]
+    public async Task Reprocess_uses_stored_rooftop()
+    {
+        // The caller configures both rooftops, but the payload was received for B: it is reprocessed for B whatever the caller does.
+        var (tenantId, a, b) = await CrmTestData.TenantAsync(Sql, "Pipe");
+        var admin = await TestSignIn.CreateAsync(Sql, _api.NewClient, tenantId, _api.Time);
+        await CrmTestData.GrantAsync(Sql, tenantId, admin.UserId, ["crm.configure"], a, b);
+        var adf = Encoding.UTF8.GetBytes(string.Format(GoodAdf, Guid.NewGuid().ToString("N"), $"stored{Guid.NewGuid():N}@x.example"));
+        var rawId = await RejectedRawAsync(tenantId, b, "adf", adf);
+        Assert.Equal(b, await ReadAsync(tenantId, db => db.Set<LeadRawPayload>().Where(r => r.Id == rawId).Select(r => r.RooftopId).SingleAsync()));
+
+        await JsonAsync(await admin.Client.PostAsJsonAsync($"/api/leads/raw/{rawId}/reprocess", new { rooftopId = a }), HttpStatusCode.Accepted);
+        var received = Assert.Single(await OutboxAsync(tenantId, CrmEvents.LeadReceived));
+        Assert.Equal(b, received.Payload.GetProperty("rooftopId").GetGuid());
+        Assert.Equal(b, received.RooftopId);
+
+        // Intake stores the rooftop on accepted rows too.
+        await using var db = TenantScope.Create(Sql, tenantId);
+        var accepted = await new LeadIntake(TimeProvider.System).AcceptAsync(db, new IntakeInput(a, "adf", "adf-http", adf[..^1],
+            new LeadReceived(1, Guid.Empty, a, "S", LeadSourceCategory.Internet, LeadType.Sales, null, new LeadPerson("P", "Q", "q@x.example", null, null), null, null, null, null, null),
+            null, null), Ct);
+        Assert.Equal(a, await ReadAsync(tenantId, d => d.Set<LeadRawPayload>().Where(r => r.Id == accepted.RawPayloadId).Select(r => r.RooftopId).SingleAsync()));
+    }
+
+    [Fact]
+    public async Task Reprocess_other_rooftops_raw_is_404()
+    {
+        var (admin, tenantId, a, b) = await UserAtAAsync(["crm.configure"]);
+        var adf = () => Encoding.UTF8.GetBytes(string.Format(GoodAdf, Guid.NewGuid().ToString("N"), $"o{Guid.NewGuid():N}@x.example"));
+        var rejectedAtB = await RejectedRawAsync(tenantId, b, "adf", adf());
+        var processedAtB = await RejectedRawAsync(tenantId, b, "adf", adf());
+        var unstamped = await RejectedRawAsync(tenantId, a, "adf", adf());
+        await using (var conn = await Db.OpenAsync(Sql.AppConnectionString, tenantId))
+        {
+            Assert.Equal(1, await Db.ExecAsync(conn, "UPDATE crm.LeadRawPayload SET ProcessingStatus = N'Processed' WHERE Id = @id", ("@id", processedAtB)));
+            Assert.Equal(1, await Db.ExecAsync(conn, "UPDATE crm.LeadRawPayload SET RooftopId = NULL WHERE Id = @id", ("@id", unstamped)));
+        }
+
+        // Another rooftop's payload answers 404 whatever its state (no 409/422 probing), and so does one with no stored rooftop.
+        foreach (var id in new[] { rejectedAtB, processedAtB, unstamped })
+            await ProblemAsync(await admin.Client.PostAsync($"/api/leads/raw/{id}/reprocess", null), HttpStatusCode.NotFound, NotFound);
+        Assert.Equal(LeadRawPayloadStatus.Rejected, await ReadAsync(tenantId, db => db.Set<LeadRawPayload>().Where(r => r.Id == rejectedAtB).Select(r => r.ProcessingStatus).SingleAsync()));
+        Assert.Empty(await OutboxAsync(tenantId, CrmEvents.LeadReceived));
     }
 
     [Fact]
@@ -548,7 +593,7 @@ public sealed class PipelineTests(PlatformFixture platform) : IAsyncLifetime
     {
         var (admin, tenantId, a, _) = await UserAtAAsync(["crm.configure"]);
         var rawId = await RejectedRawAsync(tenantId, a, "adf", Encoding.UTF8.GetBytes("<adf><prospect>"));
-        var problem = await ProblemAsync(await admin.Client.PostAsJsonAsync($"/api/leads/raw/{rawId}/reprocess", new { rooftopId = a }),
+        var problem = await ProblemAsync(await admin.Client.PostAsync($"/api/leads/raw/{rawId}/reprocess", null),
             HttpStatusCode.UnprocessableEntity, AdfRejected);
         Assert.False(string.IsNullOrEmpty(problem.GetProperty("reason").GetString()));
         Assert.Equal(LeadRawPayloadStatus.Rejected, (await ReadAsync(tenantId, db => db.Set<LeadRawPayload>().Where(r => r.Id == rawId).Select(r => r.ProcessingStatus).SingleAsync())));
@@ -558,8 +603,186 @@ public sealed class PipelineTests(PlatformFixture platform) : IAsyncLifetime
         var adf = string.Format(GoodAdf, Guid.NewGuid().ToString("N"), $"mail{Guid.NewGuid():N}@x.example");
         var mime = $"From: provider@x.example\r\nTo: leads@dealer.example\r\nSubject: Lead\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n{adf}";
         var mailRaw = await RejectedRawAsync(tenantId, a, "email", Encoding.UTF8.GetBytes(mime), "no-adf");
-        await JsonAsync(await admin.Client.PostAsJsonAsync($"/api/leads/raw/{mailRaw}/reprocess", new { rooftopId = a }), HttpStatusCode.Accepted);
+        await JsonAsync(await admin.Client.PostAsync($"/api/leads/raw/{mailRaw}/reprocess", null), HttpStatusCode.Accepted);
         Assert.Equal(LeadRawPayloadStatus.Received, (await ReadAsync(tenantId, db => db.Set<LeadRawPayload>().Where(r => r.Id == mailRaw).Select(r => r.ProcessingStatus).SingleAsync())));
         Assert.Single(await OutboxAsync(tenantId, CrmEvents.LeadReceived));
+    }
+
+    // ---------------------------------------------------------------- manual entry: deadlock retry
+
+    /// <summary>A real SqlException 1205 (they cannot be constructed): two sessions deadlocking on two tenant rows.</summary>
+    private async Task<Microsoft.Data.SqlClient.SqlException> CaptureDeadlockAsync(Guid tenantId)
+    {
+        var x = await CrmTestData.CustomerAsync(Sql, tenantId, "X", "X");
+        var y = await CrmTestData.CustomerAsync(Sql, tenantId, "Y", "Y");
+        await using var c1 = await Db.OpenAsync(Sql.AppConnectionString, tenantId);
+        await using var c2 = await Db.OpenAsync(Sql.AppConnectionString, tenantId);
+        await Db.ExecAsync(c1, "SET DEADLOCK_PRIORITY LOW; BEGIN TRAN;");
+        await Db.ExecAsync(c1, "UPDATE crm.Customer SET FirstName = N'1' WHERE Id = @id", ("@id", x));
+        await Db.ExecAsync(c2, "SET DEADLOCK_PRIORITY HIGH; BEGIN TRAN;");
+        await Db.ExecAsync(c2, "UPDATE crm.Customer SET FirstName = N'2' WHERE Id = @id", ("@id", y));
+        var t2 = Task.Run(async () =>
+        {
+            await Db.ExecAsync(c2, "UPDATE crm.Customer SET FirstName = N'2' WHERE Id = @id", ("@id", x));
+            await Db.ExecAsync(c2, "ROLLBACK");
+        });
+        await Task.Delay(300);
+        var e = await Assert.ThrowsAsync<Microsoft.Data.SqlClient.SqlException>(() => Db.ExecAsync(c1, "UPDATE crm.Customer SET FirstName = N'1' WHERE Id = @id", ("@id", y)));
+        await t2;
+        Assert.Equal(1205, e.Number);
+        return e;
+    }
+
+    [Fact]
+    public async Task Manual_entry_retries_a_deadlock_and_leaves_one_raw_row_and_one_lead()
+    {
+        var (_, tenantId, a, _) = await UserAtAAsync(Write);
+        var deadlock = await CaptureDeadlockAsync(tenantId);
+        var processor = _api.Services.GetRequiredService<LeadProcessor>();
+        var attempts = 0;
+        processor.Checkpoint = (step, _, _) =>
+        {
+            // First attempt: the raw row and the customer are written in the transaction, then this attempt is chosen as the victim.
+            if (step == "after-route" && ++attempts == 1)
+                throw deadlock;
+            return Task.CompletedTask;
+        };
+
+        try
+        {
+            ManualLeadResult result;
+            await using (var db = TenantScope.Create(Sql, tenantId))
+            {
+                var service = new LeadService(db, new SqlJobScheduler(db), new LeadIntake(TimeProvider.System), processor, TimeProvider.System);
+                result = await service.CreateManualAsync(new LeadReceived(1, Guid.Empty, a, "Phone-up", LeadSourceCategory.Phone, LeadType.Sales, null,
+                    new LeadPerson("Dee", "Lock", "dee@x.example", null, null), null, null, null, null, null), Ct);
+            }
+
+            Assert.Equal(2, attempts);
+            Assert.Equal(LeadProcessingOutcome.Created, result.Outcome);
+            Assert.Equal(1, await ReadAsync(tenantId, db => db.Set<LeadRawPayload>().CountAsync()));
+            Assert.Equal(1, await ReadAsync(tenantId, db => db.Set<Lead>().CountAsync()));
+            Assert.Equal(result.LeadId, await ReadAsync(tenantId, db => db.Set<Lead>().Select(l => l.Id).SingleAsync()));
+            Assert.Equal(LeadRawPayloadStatus.Processed, await ReadAsync(tenantId, db => db.Set<LeadRawPayload>().Select(r => r.ProcessingStatus).SingleAsync()));
+            Assert.Single(await OutboxAsync(tenantId, CrmEvents.LeadCreated));
+            Assert.Equal(1, await JobCountAsync(tenantId, CrmEvents.FirstResponseDueJob, result.LeadId));
+        }
+        finally
+        {
+            processor.Checkpoint = null;
+        }
+    }
+
+    // ---------------------------------------------------------------- consent basis
+
+    [Fact]
+    public async Task Consent_basis_is_set_by_the_path_never_the_caller()
+    {
+        var (user, tenantId, a, _) = await UserAtAAsync(Write);
+
+        // Phone-up / manual entry: Verbal, even if the caller claims otherwise (unknown body fields are ignored).
+        var manual = await JsonAsync(await user.Client.PostAsJsonAsync("/api/leads", new
+        {
+            rooftopId = a, sourceName = "Phone-up", category = "Phone", type = "Sales", basis = "Written", formSubmissionId = Guid.NewGuid(),
+            person = new { firstName = "Vera", lastName = "Bal", phone = "(555) 010-7777" },
+            consent = new { channel = "Sms", contactPoint = "(555) 010-7777", textShown = "Said texting is fine on the phone", capturedAt = DateTime.UtcNow.AddMinutes(-1), basis = "Written" },
+        }), HttpStatusCode.Created);
+        var customerId = await ReadAsync(tenantId, db => db.Set<Lead>().Where(l => l.Id == manual.GetProperty("leadId").GetGuid()).Select(l => l.CustomerId).SingleAsync());
+        var verbal = await ReadAsync(tenantId, db => db.Set<ContactConsent>().AsNoTracking().SingleAsync(c => c.CustomerId == customerId));
+        Assert.Equal(ConsentBasis.Verbal, verbal.Basis);
+        Assert.StartsWith("lead-raw:", verbal.EvidenceRef);
+
+        // A web form lead (it carries the form submission, produced inside the platform by Plan 4): Written, evidence form:{id}.
+        var form = Guid.NewGuid();
+        var processor = _api.Services.GetRequiredService<LeadProcessor>();
+        await using (var db = TenantScope.Create(Sql, tenantId))
+        {
+            var lead = new LeadReceived(1, Guid.Empty, a, "Website", LeadSourceCategory.Internet, LeadType.Sales, null,
+                new LeadPerson("Web", "Form", null, "+15550108888", null), null, null, null, form,
+                new LeadConsent(ContactChannel.Sms, "+15550108888", "I agree to texts", DateTime.UtcNow.AddMinutes(-2)));
+            var accepted = await new LeadIntake(TimeProvider.System).AcceptAsync(db,
+                new IntakeInput(a, "form", "website", Encoding.UTF8.GetBytes("{\"f\":\"" + form + "\"}"), lead, null, "web:" + form), enqueue: false, Ct);
+            await processor.ProcessAsync(db, accepted.Lead!, Ct);
+        }
+
+        var written = await ReadAsync(tenantId, db => db.Set<ContactConsent>().AsNoTracking().SingleAsync(c => c.ContactPoint == "+15550108888"));
+        Assert.Equal(ConsentBasis.Written, written.Basis);
+        Assert.Equal($"form:{form}", written.EvidenceRef);
+    }
+
+    // ---------------------------------------------------------------- assignment cascade (U3)
+
+    private async Task<(Guid Owner, Guid NewRep, Guid Lead, Guid Opportunity)> CascadeAsync(
+        SignedInUser manager, Guid tenantId, Guid a, Guid? opportunityOwner, bool ownedByPrevious, OpportunityStage stage = OpportunityStage.Contacted)
+    {
+        var previous = await RepAsync(tenantId, LeadWriteOnly, UserStatus.Active, a);
+        var newRep = await RepAsync(tenantId, LeadWriteOnly, UserStatus.Active, a);
+        var (leadId, _, oppId) = await SeedAsync(tenantId, a, opportunity: true, stage: stage,
+            salesperson: ownedByPrevious ? previous : opportunityOwner);
+        await using var db = TenantScope.Create(Sql, tenantId);
+        var lead = await db.Set<Lead>().SingleAsync(l => l.Id == leadId);
+        lead.AssignedUserId = previous;
+        await db.SaveChangesAsync();
+        _ = manager;
+        return (previous, newRep, leadId, oppId!.Value);
+    }
+
+    private Task<Guid?> OwnerAsync(Guid tenantId, Guid opportunityId) =>
+        ReadAsync(tenantId, db => db.Set<Opportunity>().Where(o => o.Id == opportunityId).Select(o => o.SalespersonId).SingleAsync());
+
+    [Fact]
+    public async Task Reassigning_a_lead_moves_an_unowned_opportunity()
+    {
+        var (manager, tenantId, a, _) = await UserAtAAsync(WriteAssign);
+        var (_, newRep, lead, opp) = await CascadeAsync(manager, tenantId, a, null, ownedByPrevious: false);
+        var answer = await JsonAsync(await ActAsync(manager, $"/api/leads/{lead}", "assign", new { userId = newRep }), HttpStatusCode.OK);
+        Assert.True(answer.GetProperty("opportunityMoved").GetBoolean());
+        Assert.Equal(newRep, await OwnerAsync(tenantId, opp));
+        Assert.Single(await OutboxAsync(tenantId, CrmEvents.LeadAssigned));
+        Assert.Empty(await OutboxAsync(tenantId, CrmEvents.OpportunityStatusChanged));
+    }
+
+    [Fact]
+    public async Task Reassigning_a_lead_moves_an_opportunity_owned_by_the_previous_assignee()
+    {
+        var (manager, tenantId, a, _) = await UserAtAAsync(WriteAssign);
+        var (_, newRep, lead, opp) = await CascadeAsync(manager, tenantId, a, null, ownedByPrevious: true);
+        var answer = await JsonAsync(await ActAsync(manager, $"/api/leads/{lead}", "assign", new { userId = newRep }), HttpStatusCode.OK);
+        Assert.True(answer.GetProperty("opportunityMoved").GetBoolean());
+        Assert.Equal(newRep, await OwnerAsync(tenantId, opp));
+    }
+
+    [Fact]
+    public async Task Reassigning_a_lead_leaves_a_diverged_opportunity()
+    {
+        var (manager, tenantId, a, _) = await UserAtAAsync(WriteAssign);
+        var other = await RepAsync(tenantId, LeadWriteOnly, UserStatus.Active, a);
+        var (_, newRep, lead, opp) = await CascadeAsync(manager, tenantId, a, other, ownedByPrevious: false);
+        var answer = await JsonAsync(await ActAsync(manager, $"/api/leads/{lead}", "assign", new { userId = newRep }), HttpStatusCode.OK);
+        Assert.False(answer.GetProperty("opportunityMoved").GetBoolean());
+        Assert.Equal(other, await OwnerAsync(tenantId, opp));
+    }
+
+    [Theory]
+    [InlineData(OpportunityStage.Sold)]
+    [InlineData(OpportunityStage.Lost)]
+    public async Task Reassigning_a_lead_leaves_a_closed_opportunity(OpportunityStage stage)
+    {
+        var (manager, tenantId, a, _) = await UserAtAAsync(WriteAssign);
+        var (previous, newRep, lead, opp) = await CascadeAsync(manager, tenantId, a, null, ownedByPrevious: true, stage);
+        var answer = await JsonAsync(await ActAsync(manager, $"/api/leads/{lead}", "assign", new { userId = newRep }), HttpStatusCode.OK);
+        Assert.False(answer.GetProperty("opportunityMoved").GetBoolean());
+        Assert.Equal(previous, await OwnerAsync(tenantId, opp));
+    }
+
+    [Fact]
+    public async Task A_bdc_only_change_never_touches_the_opportunity()
+    {
+        var (manager, tenantId, a, _) = await UserAtAAsync(WriteAssign);
+        var (previous, _, lead, opp) = await CascadeAsync(manager, tenantId, a, null, ownedByPrevious: true);
+        var bdc = await RepAsync(tenantId, LeadWriteOnly, UserStatus.Active, a);
+        var answer = await JsonAsync(await ActAsync(manager, $"/api/leads/{lead}", "assign", new { userId = previous, bdcUserId = bdc }), HttpStatusCode.OK);
+        Assert.False(answer.GetProperty("opportunityMoved").GetBoolean());
+        Assert.Equal(previous, await OwnerAsync(tenantId, opp));
     }
 }

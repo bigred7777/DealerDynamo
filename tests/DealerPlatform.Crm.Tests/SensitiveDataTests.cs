@@ -420,6 +420,34 @@ public sealed class SensitiveDataTests(PlatformFixture platform) : IAsyncLifetim
     }
 
     [Fact]
+    public async Task SsnLast4_never_written_to_audit()
+    {
+        var (user, tenantId, _) = await UserAsync(WriterReader);
+        var customerId = await CrmTestData.CustomerAsync(Sql, tenantId, "Audie", "Trail");
+
+        // Set, change, clear.
+        var etag = await PutOkAsync(user.Client, customerId, new { ssn = Ssn });
+        etag = await PutOkAsync(user.Client, customerId, new { ssn = "323-45-6789" }, etag);
+        await PutOkAsync(user.Client, customerId, new { ssn = (string?)null }, etag);
+        Assert.Null((await RowAsync(tenantId, customerId)).SsnLast4);
+
+        var rowId = (await RowAsync(tenantId, customerId)).Id;
+        var rows = (await AuditAsync(tenantId, rowId)).Where(l => l.EntityType == nameof(CustomerSensitive) && l.Action is "Insert" or "Update").ToList();
+        Assert.Equal(3, rows.Count);
+        var json = string.Concat(rows.Select(l => l.BeforeJson + l.AfterJson));
+        foreach (var digits in new[] { Last4, "6789" })
+            Assert.DoesNotContain(digits, json, StringComparison.Ordinal);
+
+        string? Last4Of(string? doc) => doc is null ? null : JsonDocument.Parse(doc).RootElement.TryGetProperty("SsnLast4", out var v) ? v.GetString() : null;
+        var ordered = rows.OrderBy(l => l.At).ThenBy(l => l.CreatedAt).ToList();
+        Assert.Equal("<set>", Last4Of(ordered[0].AfterJson));
+        Assert.Equal("<changed>", Last4Of(ordered[1].AfterJson));
+        Assert.Equal("<cleared>", Last4Of(ordered[2].AfterJson));
+        Assert.Equal("<changed>", Last4Of(ordered[1].BeforeJson));
+        Assert.Equal("<cleared>", Last4Of(ordered[2].BeforeJson));
+    }
+
+    [Fact]
     public async Task Explicit_null_clears_field()
     {
         var (user, tenantId, _) = await UserAsync(WriterReader);
