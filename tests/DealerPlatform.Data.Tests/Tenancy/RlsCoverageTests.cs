@@ -113,8 +113,9 @@ public class RlsCoverageTests(SqlServerFixture sql)
         var seeded = (await Db.QueryAsync(sql.AdminConnectionString,
                 "SELECT SchemaName + '.' + TableName FROM security.RlsExclusion"))
             .Select(r => (string)r[0]!).Order().ToArray();
-        // The pre-tenant routing tables, plus the account store's invites (read by dp_identity before any tenant is known).
-        Assert.Equal(["identity.Invite", "integration.InboundRoute", "platform.IdentityRoute", "web.HostnameRoute"], seeded);
+        // The pre-tenant routing tables, the account store's invites (read by dp_identity before any tenant is known) and the
+        // cross-tenant job queue (claimed by dp_scheduler; dp_app schedules through procedures that take the tenant from SESSION_CONTEXT).
+        Assert.Equal(["identity.Invite", "integration.InboundRoute", "platform.IdentityRoute", "platform.ScheduledJob", "web.HostnameRoute"], seeded);
     }
 
     [Fact]

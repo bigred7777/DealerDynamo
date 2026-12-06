@@ -3,7 +3,9 @@ using DealerPlatform.Caching;
 using DealerPlatform.Messaging;
 using DealerPlatform.Messaging.Consumers;
 using DealerPlatform.Messaging.Outbox;
+using DealerPlatform.Messaging.Scheduling;
 using DealerPlatform.Workers.Handlers;
+using DealerPlatform.Workers.Scheduling;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -13,10 +15,12 @@ using Microsoft.Extensions.Logging;
 namespace DealerPlatform.Workers;
 
 /// <summary>
-/// The Workers generic host: <see cref="OutboxRelay"/> (dp_relay) and <see cref="ConsumerHost"/> with every registered
-/// <see cref="IIntegrationEventHandler"/> (dp_app, one scope and tenant per message), plus SignalR in send-only mode over the Redis
+/// The Workers generic host: <see cref="OutboxRelay"/> (dp_relay), <see cref="ConsumerHost"/> with every registered
+/// <see cref="IIntegrationEventHandler"/> (dp_app, one scope and tenant per message) and <see cref="SchedulerHost"/> with every registered
+/// <see cref="IScheduledJobHandler"/> (claims as dp_scheduler; handlers run on dp_app, one scope and tenant per job), plus SignalR in send-only mode over the Redis
 /// backplane (<see cref="RealtimeSetup.AddPlatformSignalR"/>), and the broker health check (<see cref="BrokerHealth"/>). Configuration keys are the API's: <c>ConnectionStrings:App</c>,
-/// <c>ConnectionStrings:Relay</c>, <c>RabbitMq</c>, <c>Redis</c>, plus <c>OutboxRelay</c> and <c>Consumers</c>.
+/// <c>ConnectionStrings:Relay</c>, <c>ConnectionStrings:Scheduler</c>, <c>RabbitMq</c>, <c>Redis</c>, plus <c>OutboxRelay</c>, <c>Consumers</c>
+/// and <c>Scheduler</c>.
 /// </summary>
 public static class WorkersHost
 {
@@ -50,7 +54,7 @@ public static class WorkersHost
         return builder;
     }
 
-    /// <summary>Registers the relay, the consumers and their handlers, and the send-only SignalR backplane.</summary>
+    /// <summary>Registers the relay, the consumers, the job scheduler and their handlers, and the send-only SignalR backplane.</summary>
     public static IServiceCollection AddWorkerServices(this IServiceCollection services, IConfiguration configuration)
     {
         var connections = WorkersConnectionStrings.From(configuration);
@@ -71,6 +75,13 @@ public static class WorkersHost
 
         services.AddConsumerHost(connections.App, o => configuration.GetSection(ConsumerOptions.SectionName).Bind(o));
         services.AddIntegrationEventHandler<RealtimeNotificationHandler>();
+
+        // Consumers and job handlers can schedule follow-up jobs in their own transaction.
+        services.AddJobScheduler();
+        // Job scopes reuse the consumers' per-scope MessageTenantContext and dp_app PlatformDbContext (AddConsumerHost above).
+        // Without the dp_scheduler login (Development/Test only; WorkersStartupValidation) no job runs.
+        if (connections.Scheduler is { } scheduler)
+            services.AddSchedulerHost(scheduler, o => configuration.GetSection(SchedulerOptions.SectionName).Bind(o));
 
         services.AddPlatformSignalR();
         services.AddBrokerHealthCheck();

@@ -38,6 +38,7 @@ public sealed class StartupValidationTests(PlatformFixture platform)
         ["Redis:ConnectionString"] = "redis.internal:6380,password=s3cret-redis,ssl=true",
         ["Redis:Environment"] = "prod",
         ["RabbitMq:Uri"] = "amqps://worker:s3cret-amqp@mq.internal:5671/dealer",
+        ["ConnectionStrings:Scheduler"] = "Server=sql.internal;Database=dp;User ID=dp_scheduler;Password=s3cret-sql",
     };
 
     private static IConfiguration Config(Dictionary<string, string?> values, string? key = null, string? value = null)
@@ -89,6 +90,8 @@ public sealed class StartupValidationTests(PlatformFixture platform)
     [InlineData("RabbitMq:Uri", "")]
     [InlineData("RabbitMq:Uri", "not a uri")]
     [InlineData("RabbitMq:Uri", "https://mq.internal/")]
+    [InlineData("ConnectionStrings:Scheduler", null)]
+    [InlineData("ConnectionStrings:Scheduler", " ")]
     public void Workers_refuse_development_defaults_outside_development(string key, string? value)
     {
         var e = Assert.Throws<InvalidOperationException>(() => WorkersStartupValidation.Validate(Config(ValidWorkers, key, value), new Env("Staging")));

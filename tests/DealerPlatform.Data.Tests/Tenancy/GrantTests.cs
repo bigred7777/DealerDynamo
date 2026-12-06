@@ -166,7 +166,7 @@ public class GrantTests(SqlServerFixture sql)
         var direct = await Db.QueryAsync(sql.AdminConnectionString, """
             SELECT USER_NAME(grantee_principal_id), permission_name FROM sys.database_permissions
             WHERE grantee_principal_id IN (DATABASE_PRINCIPAL_ID(N'dp_app_test'), DATABASE_PRINCIPAL_ID(N'dp_relay_test'), DATABASE_PRINCIPAL_ID(N'dp_platform_test'),
-                                           DATABASE_PRINCIPAL_ID(N'dp_identity_test'))
+                                           DATABASE_PRINCIPAL_ID(N'dp_identity_test'), DATABASE_PRINCIPAL_ID(N'dp_scheduler_test'))
               AND permission_name <> 'CONNECT';
             """);
         Assert.Empty(direct);
@@ -183,10 +183,12 @@ public class GrantTests(SqlServerFixture sql)
                 SELECT m.name + '>' + r.name FROM sys.database_role_members rm
                 JOIN sys.database_principals r ON r.principal_id = rm.role_principal_id
                 JOIN sys.database_principals m ON m.principal_id = rm.member_principal_id
-                WHERE m.name IN (N'dp_app_test', N'dp_relay_test', N'dp_platform_test', N'dp_identity_test', N'dp_app', N'dp_relay', N'dp_platform', N'dp_identity');
+                WHERE m.name IN (N'dp_app_test', N'dp_relay_test', N'dp_platform_test', N'dp_identity_test', N'dp_scheduler_test',
+                                 N'dp_app', N'dp_relay', N'dp_platform', N'dp_identity', N'dp_scheduler');
                 """))
             .Select(r => (string)r[0]!).Order(StringComparer.Ordinal).ToArray();
-        Assert.Equal(["dp_app_test>dp_app", "dp_identity_test>dp_identity", "dp_platform>dp_app", "dp_platform_test>dp_platform", "dp_relay_test>dp_relay"], memberships);
+        Assert.Equal(["dp_app_test>dp_app", "dp_identity_test>dp_identity", "dp_platform>dp_app", "dp_platform_test>dp_platform", "dp_relay_test>dp_relay",
+                      "dp_scheduler_test>dp_scheduler"], memberships);
     }
 
     [Fact]

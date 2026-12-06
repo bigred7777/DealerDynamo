@@ -15,6 +15,13 @@ public static class DatabaseMigrator
     /// <see cref="SqlScripts.RepeatableNames"/> order) so the database runs the HEAD definitions whatever migration created them,
     /// then re-converges RLS policies and dp_app grants. Every step is idempotent, so this is safe on every deploy and repairs
     /// drift (an altered procedure, a disabled policy, a stray grant). Production deploys are roll-forward only (Sql/README.md).
+    /// <para>
+    /// Grants: dp_app's come only from the <c>security</c> manifests (<c>usp_ApplyGrants</c>, last). The other runtime roles' EXECUTE
+    /// grants sit beside their procedures in the repeatables, so re-applying them here restores a revoked one: dp_platform (operator
+    /// procedures), dp_identity (<c>usp_AcceptInviteLink</c>) and dp_scheduler (<c>usp_ClaimDueJobs</c>, <c>usp_CompleteJob</c>,
+    /// <c>usp_FailJob</c>, Repeatable/121). <c>usp_ApplyGrants</c> then refuses (and so fails the deploy) if dp_scheduler holds anything
+    /// beyond those three (50073), or any runtime role is in another role (50027) or owns a schema (50028).
+    /// </para>
     /// </summary>
     public static async Task MigrateAsync(string adminConnectionString, CancellationToken ct = default)
     {

@@ -29,6 +29,9 @@ public sealed class SqlServerFixture : IAsyncLifetime
     /// <summary>Login dp_identity_test, member of dp_identity: the account store (schema identity only).</summary>
     public string IdentityConnectionString { get; private set; } = "";
 
+    /// <summary>Login dp_scheduler_test, member of dp_scheduler: EXECUTE on the job claim/complete/fail procedures only.</summary>
+    public string SchedulerConnectionString { get; private set; } = "";
+
     public async Task InitializeAsync()
     {
         await _container.StartAsync();
@@ -62,6 +65,7 @@ public sealed class SqlServerFixture : IAsyncLifetime
         RelayConnectionString = await CreateLoginAsync("dp_relay_test", "dp_relay");
         PlatformConnectionString = await CreateLoginAsync("dp_platform_test", "dp_platform");
         IdentityConnectionString = await CreateLoginAsync("dp_identity_test", "dp_identity");
+        SchedulerConnectionString = await CreateLoginAsync("dp_scheduler_test", "dp_scheduler");
     }
 
     /// <summary>Creates a SQL login with a random strong password, maps it to a database user in <paramref name="role"/>.</summary>
