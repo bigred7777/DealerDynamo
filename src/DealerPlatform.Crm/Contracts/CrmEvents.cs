@@ -29,6 +29,57 @@ public static class CrmEvents
 
     /// <summary>The scheduled job (kind) that sends a message deferred by quiet hours: refId is the message id (Task 11).</summary>
     public const string MessageSendJob = "crm.message.send";
+
+    /// <summary>
+    /// <c>crm.message.received</c> (Task 12): an inbound SMS or email reply was appended to a customer's conversation. Payload
+    /// <see cref="MessageReceivedEvent"/>, ids only; the realtime layer binds it and tells the assignee.
+    /// </summary>
+    public const string MessageReceived = "crm.message.received";
+
+    /// <summary>
+    /// <c>crm.revocation.flagged</c> (Task 12, R35): a Tier 3 possible revocation was recorded for staff review. Payload
+    /// <see cref="RevocationFlaggedEvent"/>, ids only; bound by the realtime layer.
+    /// </summary>
+    public const string RevocationFlagged = "crm.revocation.flagged";
+
+    /// <summary>
+    /// <c>crm.sms.system_reply</c> (Task 12): send the one-time opt-out confirmation or the HELP reply to a number, whatever its consent
+    /// (TCPA allows the confirmation; CTIA requires HELP). Payload <see cref="SystemSmsRequestedEvent"/>, which carries the recipient
+    /// number (personal data, like <c>crm.lead.received</c>): consumed only by <c>crm-system-sms</c>, never bound by the realtime layer.
+    /// </summary>
+    public const string SystemSmsRequested = "crm.sms.system_reply";
+
+    /// <summary>The scheduled job (kind) that turns a still-open possible revocation into an opt-out: refId is the record id (R35).</summary>
+    public const string RevocationAutoConvertJob = "crm.revocation.autoconvert";
+}
+
+/// <summary><c>crm.message.received</c>: identifiers only. <see cref="AssignedUserId"/> is the newest open lead's salesperson at the rooftop, else the customer's owner.</summary>
+public sealed record MessageReceivedEvent(Guid MessageId, Guid CustomerId, Guid RooftopId, Guid? AssignedUserId);
+
+/// <summary><c>crm.revocation.flagged</c>: identifiers only.</summary>
+public sealed record RevocationFlaggedEvent(Guid RevocationId, Guid? CustomerId, Guid RooftopId);
+
+/// <summary>The automatic texts a <see cref="SystemSmsRequestedEvent"/> can ask for.</summary>
+public static class SystemSmsKinds
+{
+    /// <summary>The one-time confirmation after a Tier 1 or Tier 2 opt-out that changed the number's state.</summary>
+    public const string OptOutConfirmation = "optout-confirmation";
+
+    /// <summary>The canned HELP reply (rooftop name and number).</summary>
+    public const string Help = "help";
+}
+
+/// <summary>
+/// <c>crm.sms.system_reply</c>. <see cref="RequestId"/> is the provider idempotency key; <see cref="To"/> is the recipient (E.164, personal
+/// data: never log); the sending rooftop is the envelope's <c>RooftopId</c>. Prints the ids only.
+/// </summary>
+public sealed record SystemSmsRequestedEvent(Guid RequestId, string Kind, string To, Guid RooftopId)
+{
+    private bool PrintMembers(System.Text.StringBuilder builder)
+    {
+        builder.Append("RequestId = ").Append(RequestId).Append(", Kind = ").Append(Kind).Append(", RooftopId = ").Append(RooftopId);
+        return true;
+    }
 }
 
 /// <summary><c>crm.message.queued</c>: identifiers only; the consumer reads the message row (body, recipient) itself.</summary>

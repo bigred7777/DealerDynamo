@@ -828,11 +828,11 @@ public sealed class MessagingTests(PlatformFixture platform) : IAsyncLifetime
     private async Task<Guid> SeedOutboundAsync(Store s, MessagePurpose purpose, Guid? leadId = null)
     {
         await using var db = TenantScope.Create(Sql, s.TenantId);
-        var conversation = new Conversation { TenantId = s.TenantId, CustomerId = s.CustomerId, Channel = ContactChannel.Sms, RooftopId = s.A };
-        db.Add(conversation);
+        // Task 12: one live conversation per (customer, channel, rooftop).
+        var conversationId = await Conversations.GetOrCreateAsync(db, s.CustomerId, ContactChannel.Sms, s.A, null, DateTime.UtcNow, Ct);
         var message = new Message
         {
-            TenantId = s.TenantId, ConversationId = conversation.Id, Direction = Direction.Outbound, FromAddress = "+15550000000", ToAddress = s.Phone,
+            TenantId = s.TenantId, ConversationId = conversationId, Direction = Direction.Outbound, FromAddress = "+15550000000", ToAddress = s.Phone,
             Body = "Checking in", DeliveryStatus = DeliveryStatus.Queued, SentAt = DateTime.UtcNow, Purpose = purpose, LeadId = leadId,
         };
         db.Add(message);

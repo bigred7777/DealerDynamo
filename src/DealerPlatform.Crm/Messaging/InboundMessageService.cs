@@ -1,0 +1,342 @@
+using System.Text.Json;
+using DealerPlatform.Crm.Contacts;
+using DealerPlatform.Crm.Contracts;
+using DealerPlatform.Crm.Intake;
+using DealerPlatform.Data;
+using DealerPlatform.Data.Crm;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
+
+namespace DealerPlatform.Crm.Messaging;
+
+/// <summary>An inbound SMS as the provider webhook delivers it. Personal data: prints nothing but the provider id.</summary>
+public sealed record InboundSms(string? From, string? To, string? Body, string? ProviderMessageId)
+{
+    private bool PrintMembers(System.Text.StringBuilder builder)
+    {
+        builder.Append("ProviderMessageId = ").Append(ProviderMessageId);
+        return true;
+    }
+}
+
+public enum InboundOutcome { Appended, LeadCreated, OptedOut, OptedIn, Help, Duplicate }
+
+/// <summary>What an inbound message did. <see cref="RevocationId"/>: the Tier 3 flag it raised, if any.</summary>
+public sealed record InboundResult(InboundOutcome Outcome, Guid? MessageId = null, Guid? CustomerId = null, Guid? RevocationId = null);
+
+/// <summary>
+/// An inbound message that can never be handled as sent (no usable sender or message id): a deterministic failure. The webhook stores it
+/// in <c>crm.InboundFailure</c> with <see cref="Reason"/> and answers 202 (never 503, which would make the sender retry forever).
+/// </summary>
+public sealed class InboundMessageRejectedException(string reason)
+    : Exception($"The inbound message was rejected: {reason}.")
+{
+    /// <summary>A fixed reason code (never input text).</summary>
+    public string Reason { get; } = reason;
+}
+
+public enum DeliveryUpdate { Updated, Unchanged, UnknownMessage, IgnoredStatus }
+
+/// <summary>
+/// Inbound SMS and email replies (Plan 3 Task 12; user decisions U4/U5, ruling R35). Stateless (singleton): every call works on a context
+/// of the routed tenant (the webhook's), in ONE transaction run by <see cref="LeadTransaction.RunAsync{T}"/> (a deadlock victim is redone
+/// from scratch). Writes only <c>crm.*</c>, the outbox and scheduled jobs. Logs ids, outcomes and rule slugs only: never a body, number,
+/// address or subject.
+/// <para>
+/// <b>SMS</b> (<see cref="HandleSmsAsync"/>): the body is classified by <see cref="OptOutDetector"/> BEFORE the sender is matched, so an
+/// unknown sender's STOP still opts out.
+/// <list type="bullet">
+/// <item><b>Tier 1/2 opt-out</b>: an <c>OptOut</c> row for the number at once (U5: blocks every SMS purpose for the tenant, never email;
+/// queued messages die at the send-time re-check), Source <c>sms-keyword</c> or <c>sms-phrase</c>, EvidenceRef <c>sms:{providerMessageId}</c>,
+/// CustomerId only when exactly one customer has the number. Any Open flag for the number is Confirmed. Only when the number was not already
+/// opted out: one confirmation text (<c>crm.sms.system_reply</c>, consent bypassed). Automated cadence steps of the matched customer stop.
+/// The message itself is not appended to a conversation.</item>
+/// <item><b>Re-opt-in</b> (<c>start</c>, <c>unstop</c>, <c>yes</c>) when the number is opted out or has no consent: an <c>OptIn</c> with
+/// <c>ConsentBasis.InboundInitiated</c> (restores Transactional and Conversational texts only, R32) and any Open flag is Dismissed. When the
+/// number is already opted in nothing is written (a later inbound-initiated row would otherwise outrank a written opt-in and stop automated
+/// texts); <c>yes</c> is then an ordinary reply.</item>
+/// <item><b>HELP</b>: the canned reply (rooftop name and number) via <c>crm.sms.system_reply</c>.</item>
+/// <item><b>Otherwise</b> (Tier 3 or none) the message is appended (see <see cref="AppendAsync"/>), and a Tier 3 hit also raises a
+/// possible revocation (<see cref="RevocationService.FlagAsync"/>).</item>
+/// </list>
+/// </para>
+/// <para>
+/// <b>Email</b> (<see cref="HandleEmailAsync"/>): the same flow by address, on the text body (HTML already converted). A Tier 1 keyword in
+/// the subject or first non-quoted line writes an email <c>OptOut</c> (no confirmation email; SMS consent untouched); a Tier 2 phrase in the
+/// non-quoted body only flags. There are no email re-opt-in or HELP keywords.
+/// </para>
+/// <para>
+/// <b>Idempotent</b> on the provider's message id (SMS id or email Message-Id): a resend whose inbound message or consent row already exists
+/// is <see cref="InboundOutcome.Duplicate"/> and writes nothing. Consent changes of one point are serialised
+/// (<see cref="RevocationService.LockPointAsync"/>), so two concurrent STOPs send one confirmation.
+/// </para>
+/// </summary>
+public sealed partial class InboundMessageService(
+    CustomerService customers, LeadIntake intake, LeadProcessor processor, RevocationService revocations, IEnrollmentStopper stopper,
+    TimeProvider time, ILogger<InboundMessageService> logger)
+{
+    public const string InboundSmsSource = "Inbound SMS";
+    public const string InboundEmailSource = "Inbound Email";
+    public const string SmsKeywordSource = "sms-keyword";
+    public const string SmsPhraseSource = "sms-phrase";
+    public const string EmailKeywordSource = "email-keyword";
+
+    /// <summary><see cref="Activity.Outcome"/> of the timeline note written for a matched customer's inbound opt-out.</summary>
+    public const string OptOutNoteOutcome = "opted_out";
+
+    public const int MaxProviderIdLength = 200;
+    public const int MaxSubjectLength = 200;
+
+    /// <summary>Handles an inbound SMS routed to <paramref name="rooftopId"/> (the <c>to</c> number's rooftop). See the type remarks.</summary>
+    /// <exception cref="InboundMessageRejectedException">The sender is not a phone number, or there is no provider message id.</exception>
+    public async Task<InboundResult> HandleSmsAsync(PlatformDbContext db, Guid rooftopId, InboundSms sms, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        ArgumentNullException.ThrowIfNull(sms);
+        var from = ContactPoints.NormalizePhone(sms.From ?? "") ?? throw new InboundMessageRejectedException("invalid-sender");
+        var to = ContactPoints.NormalizePhone(sms.To ?? "") ?? sms.To;
+        var providerId = ProviderId(sms.ProviderMessageId) ?? throw new InboundMessageRejectedException("missing-message-id");
+        var body = sms.Body ?? "";
+        var evidence = "sms:" + providerId;
+
+        var (result, rule) = await LeadTransaction.RunAsync(db, async token =>
+        {
+            if (await AlreadyHandledAsync(db, providerId, ContactChannel.Sms, from, evidence, token))
+                return Done(new InboundResult(InboundOutcome.Duplicate), null);
+
+            var earlier = await db.Set<Message>().AnyAsync(m => m.Direction == Direction.Inbound && m.FromAddress == from, token);
+            var detection = OptOutDetector.DetectSms(body, earlier);
+            var now = time.GetUtcNow().UtcDateTime;
+            switch (detection.Intent)
+            {
+                case InboundIntent.OptOut:
+                    return Done(await OptOutAsync(db, ContactChannel.Sms, from, detection.Tier == RevocationTier.Tier1 ? SmsKeywordSource : SmsPhraseSource,
+                        evidence, rooftopId, now, token), detection.Rule);
+                case InboundIntent.Help:
+                    db.Outbox.Enqueue(CrmEvents.SystemSmsRequested, new SystemSmsRequestedEvent(Guid.NewGuid(), SystemSmsKinds.Help, from, rooftopId), rooftopId);
+                    return Done(new InboundResult(InboundOutcome.Help), detection.Rule);
+                case InboundIntent.OptIn:
+                    await RevocationService.LockPointAsync(db, ContactChannel.Sms, from, token);
+                    if (await LatestAsync(db, ContactChannel.Sms, from, token) is not { Status: ConsentStatus.OptIn })
+                    {
+                        var match = await CustomerMatcher.MatchContactPointAsync(db, ContactChannel.Sms, from, token);
+                        customers.RecordPointConsent(db, match.CustomerId, ContactChannel.Sms, from, ConsentStatus.OptIn, ConsentBasis.InboundInitiated,
+                            SmsKeywordSource, evidence);
+                        await revocations.CloseOpenAsync(db, ContactChannel.Sms, from, PossibleRevocationStatus.Dismissed, null,
+                            RevocationService.OptedInReason, now, token);
+                        return Done(new InboundResult(InboundOutcome.OptedIn, CustomerId: match.CustomerId), detection.Rule);
+                    }
+
+                    // Already opted in: START/UNSTOP change nothing; "yes" is an ordinary reply.
+                    if (OptOutDetector.Normalize(body) != "yes")
+                        return Done(new InboundResult(InboundOutcome.OptedIn), detection.Rule);
+                    detection = Detection.None;
+                    break;
+            }
+
+            return Done(await AppendAsync(db, ContactChannel.Sms, from, to, null, body, providerId, rooftopId, detection, now, token), detection.Rule);
+        }, ct);
+        return Logged(result, ContactChannel.Sms, rule);
+    }
+
+    /// <summary>
+    /// Handles an email to a <c>crm</c> inbound address (<paramref name="toAddress"/>, routed to <paramref name="rooftopId"/>). See the type
+    /// remarks.
+    /// </summary>
+    /// <exception cref="InboundMessageRejectedException">There is no usable From address.</exception>
+    public async Task<InboundResult> HandleEmailAsync(PlatformDbContext db, Guid rooftopId, string toAddress, InboundEmail email, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        ArgumentNullException.ThrowIfNull(email);
+        var from = ContactPoints.NormalizeEmail(email.From ?? "") ?? throw new InboundMessageRejectedException("invalid-sender");
+        // Without a Message-Id the email cannot be recognised when resent; it still gets a unique id.
+        var providerId = ProviderId(email.MessageId) ?? "no-message-id:" + Guid.NewGuid().ToString("N");
+        var evidence = "email:" + providerId;
+        var subject = email.Subject?.Trim() is { Length: > 0 } s ? (s.Length > MaxSubjectLength ? s[..MaxSubjectLength] : s) : null;
+        var body = email.TextBody ?? "";
+
+        var (result, rule) = await LeadTransaction.RunAsync(db, async token =>
+        {
+            if (await AlreadyHandledAsync(db, providerId, ContactChannel.Email, from, evidence, token))
+                return Done(new InboundResult(InboundOutcome.Duplicate), null);
+            var detection = OptOutDetector.DetectEmail(email.Subject, body);
+            var now = time.GetUtcNow().UtcDateTime;
+            if (detection.Intent == InboundIntent.OptOut)
+                return Done(await OptOutAsync(db, ContactChannel.Email, from, EmailKeywordSource, evidence, rooftopId, now, token), detection.Rule);
+            return Done(await AppendAsync(db, ContactChannel.Email, from, toAddress, subject, body, providerId, rooftopId, detection, now, token),
+                detection.Rule);
+        }, ct);
+        return Logged(result, ContactChannel.Email, rule);
+    }
+
+    /// <summary>
+    /// A delivery receipt for an outbound message (<c>POST /webhooks/sms/status</c>): <c>delivered</c> → <c>Delivered</c>; <c>failed</c> or
+    /// <c>undelivered</c> → <c>Failed</c> (never over <c>Delivered</c>); any other status is ignored. Looked up by <c>ProviderMessageId</c>
+    /// among the tenant's outbound messages.
+    /// </summary>
+    public static async Task<DeliveryUpdate> UpdateDeliveryStatusAsync(PlatformDbContext db, string? providerMessageId, string? status, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        DeliveryStatus? target = status?.Trim().ToLowerInvariant() switch
+        {
+            "delivered" => DeliveryStatus.Delivered,
+            "failed" or "undelivered" => DeliveryStatus.Failed,
+            _ => null,
+        };
+        var id = ProviderId(providerMessageId);
+        if (target is not { } to)
+            return DeliveryUpdate.IgnoredStatus;
+        if (id is null)
+            return DeliveryUpdate.UnknownMessage;
+
+        var messages = db.Set<Message>().Where(m => m.ProviderMessageId == id && m.Direction == Direction.Outbound);
+        if (!await messages.AnyAsync(ct))
+            return DeliveryUpdate.UnknownMessage;
+        var updated = await messages
+            .Where(m => m.DeliveryStatus != to && !(to == DeliveryStatus.Failed && m.DeliveryStatus == DeliveryStatus.Delivered))
+            .ExecuteUpdateAsync(u => u.SetProperty(m => m.DeliveryStatus, to).SetProperty(m => m.UpdatedAt, DateTime.UtcNow), ct);
+        return updated > 0 ? DeliveryUpdate.Updated : DeliveryUpdate.Unchanged;
+    }
+
+    // ------------------------------------------------------------------ steps
+
+    private async Task<InboundResult> OptOutAsync(
+        PlatformDbContext db, ContactChannel channel, string point, string source, string evidence, Guid rooftopId, DateTime now, CancellationToken ct)
+    {
+        await RevocationService.LockPointAsync(db, channel, point, ct);
+        var wasOptedOut = await LatestAsync(db, channel, point, ct) is { Status: ConsentStatus.OptOut };
+        var match = await CustomerMatcher.MatchContactPointAsync(db, channel, point, ct);
+        customers.RecordPointConsent(db, match.CustomerId, channel, point, ConsentStatus.OptOut, ConsentBasis.InboundInitiated, source, evidence);
+        await revocations.CloseOpenAsync(db, channel, point, PossibleRevocationStatus.Confirmed, null, null, now, ct);
+
+        // U4: one confirmation, only on a transition into opt-out, and only for SMS.
+        var confirm = channel == ContactChannel.Sms && !wasOptedOut;
+        if (confirm)
+            db.Outbox.Enqueue(CrmEvents.SystemSmsRequested,
+                new SystemSmsRequestedEvent(Guid.NewGuid(), SystemSmsKinds.OptOutConfirmation, point, rooftopId), rooftopId);
+
+        if (match.CustomerId is { } customerId)
+        {
+            await stopper.StopForCustomerAsync(db, customerId, EnrollmentStopReasons.OptedOut, autoOnly: true, ct);
+            db.Add(new Activity
+            {
+                // A system note (no Direction): never counted as contact.
+                TenantId = db.Tenant.TenantId!.Value, CustomerId = customerId, Kind = ActivityKind.Note, Direction = null, Outcome = OptOutNoteOutcome,
+                Body = $"The customer opted out of {channel} ({source}).{(confirm ? " A confirmation text was sent." : "")}", OccurredAt = now,
+            });
+        }
+
+        return new InboundResult(InboundOutcome.OptedOut, CustomerId: match.CustomerId);
+    }
+
+    /// <summary>
+    /// Appends an inbound message. The sender matched to exactly one customer (<see cref="CustomerMatcher.MatchContactPointAsync"/>) → that
+    /// customer. Unmatched or ambiguous → lead processing (<see cref="LeadProcessor"/>, as manual entry: raw payload stored and processed in
+    /// this transaction, ProviderLeadId <c>sms:{id}</c> / <c>email:{id}</c>) with source "Inbound SMS" (category Phone) or "Inbound Email"
+    /// (category Internet); an ambiguous number's new customer is flagged <c>PossibleDuplicate</c> (Review Focus 1). Then the message goes
+    /// into the customer's conversation at the rooftop (get-or-create, unique), automated cadence steps stop (Task 13 hook),
+    /// <c>crm.message.received</c> is enqueued, and a Tier 3 hit raises a possible revocation.
+    /// </summary>
+    private async Task<InboundResult> AppendAsync(
+        PlatformDbContext db, ContactChannel channel, string from, string? to, string? subject, string body, string providerId, Guid rooftopId,
+        Detection detection, DateTime now, CancellationToken ct)
+    {
+        var tenantId = db.Tenant.TenantId ?? throw new InvalidOperationException("Inbound messages need a tenant context.");
+        var match = await CustomerMatcher.MatchContactPointAsync(db, channel, from, ct);
+        var outcome = InboundOutcome.Appended;
+        Guid customerId;
+        if (match.CustomerId is { } matched)
+        {
+            customerId = matched;
+        }
+        else
+        {
+            customerId = await CreateLeadAsync(db, channel, from, providerId, rooftopId, ct);
+            if (match.Ambiguous)
+                await db.Set<Customer>().Where(c => c.Id == customerId)
+                    .ExecuteUpdateAsync(u => u.SetProperty(c => c.PossibleDuplicate, true).SetProperty(c => c.UpdatedAt, now), ct);
+            outcome = InboundOutcome.LeadCreated;
+        }
+
+        var conversationId = await Conversations.GetOrCreateAsync(db, customerId, channel, rooftopId, subject, now, ct);
+        await Conversations.TouchAsync(db, conversationId, now, ct);
+        var message = new Message
+        {
+            TenantId = tenantId, ConversationId = conversationId, Direction = Direction.Inbound, FromAddress = from,
+            ToAddress = to is { Length: > 320 } ? to[..320] : to, Subject = subject, Body = body, ProviderMessageId = providerId,
+            DeliveryStatus = DeliveryStatus.Received, SentAt = now,
+        };
+        db.Add(message);
+        // The flag below references the message by FK; saved now (inside the transaction).
+        await db.SaveChangesAsync(ct);
+
+        await stopper.StopForCustomerAsync(db, customerId, EnrollmentStopReasons.CustomerReplied, autoOnly: true, ct);
+        var assignee = await db.Set<Lead>().AsNoTracking()
+            .Where(l => l.CustomerId == customerId && l.RooftopId == rooftopId && (l.Status == LeadStatus.New || l.Status == LeadStatus.Working))
+            .OrderByDescending(l => l.ReceivedAt).Select(l => l.AssignedUserId).FirstOrDefaultAsync(ct)
+            ?? await db.Set<Customer>().AsNoTracking().Where(c => c.Id == customerId).Select(c => c.OwnerUserId).FirstOrDefaultAsync(ct);
+        db.Outbox.Enqueue(CrmEvents.MessageReceived, new MessageReceivedEvent(message.Id, customerId, rooftopId, assignee), rooftopId);
+
+        Guid? revocationId = null;
+        if (detection.IsFlag)
+            revocationId = await revocations.FlagAsync(db, channel, from, customerId, message.Id, rooftopId, now, ct);
+        return new InboundResult(outcome, message.Id, customerId, revocationId);
+    }
+
+    private async Task<Guid> CreateLeadAsync(PlatformDbContext db, ContactChannel channel, string from, string providerId, Guid rooftopId, CancellationToken ct)
+    {
+        var sms = channel == ContactChannel.Sms;
+        var providerLeadId = (sms ? "sms:" : "email:") + providerId;
+        var lead = new LeadReceived(
+            LeadReceived.CurrentVersion, Guid.Empty, rooftopId, sms ? InboundSmsSource : InboundEmailSource,
+            sms ? LeadSourceCategory.Phone : LeadSourceCategory.Internet, LeadType.Sales, providerLeadId,
+            new LeadPerson(null, null, sms ? null : from, sms ? from : null, null), null, null, null, null, null);
+        var raw = JsonSerializer.SerializeToUtf8Bytes(lead, LeadIntake.ParsedJsonOptions);
+        var accepted = await intake.AcceptAsync(db, new IntakeInput(rooftopId, sms ? "sms" : "email", sms ? "inbound-sms" : "inbound-email", raw, lead,
+            null, providerLeadId), enqueue: false, ct);
+        Guid leadId;
+        if (accepted.Lead is { } stored)
+        {
+            leadId = (await processor.ProcessAsync(db, stored, ct)).LeadId;
+        }
+        else
+        {
+            // The same provider message already made a lead (cannot normally happen: the message is checked first).
+            leadId = await db.Set<Lead>().IgnoreQueryFilters().Where(l => l.RawPayloadId == accepted.RawPayloadId).Select(l => l.Id).FirstAsync(ct);
+        }
+
+        return await db.Set<Lead>().IgnoreQueryFilters().Where(l => l.Id == leadId).Select(l => l.CustomerId).SingleAsync(ct);
+    }
+
+    /// <summary>The newest consent row for the point (same order as the 360 view and the policy), or null.</summary>
+    private static Task<ContactConsent?> LatestAsync(PlatformDbContext db, ContactChannel channel, string point, CancellationToken ct) =>
+        ConsentQueries.LatestPerContactPoint(db.Set<ContactConsent>().Where(c => c.Channel == channel && c.ContactPoint == point))
+            .AsNoTracking().FirstOrDefaultAsync(ct);
+
+    private static async Task<bool> AlreadyHandledAsync(
+        PlatformDbContext db, string providerId, ContactChannel channel, string point, string evidence, CancellationToken ct) =>
+        await db.Set<Message>().IgnoreQueryFilters().AnyAsync(m => m.ProviderMessageId == providerId && m.Direction == Direction.Inbound, ct)
+        || await db.Set<ContactConsent>().AnyAsync(c => c.Channel == channel && c.ContactPoint == point && c.EvidenceRef == evidence, ct);
+
+    private static string? ProviderId(string? value)
+    {
+        var s = value?.Trim().Trim('<', '>').Trim();
+        if (string.IsNullOrEmpty(s))
+            return null;
+        return s.Length <= MaxProviderIdLength ? s : s[..MaxProviderIdLength];
+    }
+
+    private static (InboundResult Result, string? Rule) Done(InboundResult result, string? rule) => (result, rule);
+
+    /// <summary>Logged once, after the transaction committed (a deadlock retry runs the work again).</summary>
+    private InboundResult Logged(InboundResult result, ContactChannel channel, string? rule)
+    {
+        LogHandled(logger, channel, result.Outcome, rule ?? "none", result.MessageId, result.CustomerId, result.RevocationId);
+        return result;
+    }
+
+    [LoggerMessage(Level = LogLevel.Information,
+        Message = "Inbound {Channel} message: {Outcome} (rule {Rule}); message {MessageId}, customer {CustomerId}, possible revocation {RevocationId}.")]
+    private static partial void LogHandled(
+        ILogger logger, ContactChannel channel, InboundOutcome outcome, string rule, Guid? messageId, Guid? customerId, Guid? revocationId);
+}

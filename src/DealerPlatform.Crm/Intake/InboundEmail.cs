@@ -20,17 +20,13 @@ public sealed record InboundEmail(string? From, IReadOnlyList<string> To, string
 /// <summary>
 /// Handles an inbound email routed to an address whose <c>Purpose</c> is <c>crm</c> (replies and conversations, Task 12). Called by
 /// <c>POST /webhooks/email/inbound</c> after the signature is verified and the route resolved; the endpoint answers 202 once this
-/// returns. Scoped: one per request. Throwing makes the endpoint answer 503 so the mail relay retries.
+/// returns. Scoped: one per request. The API registers <c>CrmInboundEmailHandler</c> (Task 12). A transient exception (SQL transient
+/// error, timeout) makes the endpoint answer 503 so the mail relay retries; any other exception (and
+/// <c>InboundMessageRejectedException</c>) is stored in <c>crm.InboundFailure</c> and answered 202, so it never loops.
 /// </summary>
 public interface IInboundEmailHandler
 {
     Task HandleAsync(InboundEmail email, InboundRouteResult route, CancellationToken ct);
-}
-
-/// <summary>The placeholder until Task 12: accepts and drops the email.</summary>
-public sealed class NoOpInboundEmailHandler : IInboundEmailHandler
-{
-    public Task HandleAsync(InboundEmail email, InboundRouteResult route, CancellationToken ct) => Task.CompletedTask;
 }
 
 /// <summary>

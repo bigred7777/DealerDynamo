@@ -244,6 +244,9 @@ public static class QuietHours
 /// opt-in must also be <c>ConsentBasis.Written</c> with a non-empty <c>EvidenceRef</c>, else <see cref="SmsRequiresWrittenConsent"/>.
 /// <c>Transactional</c> and <c>Conversational</c> accept any basis.</item>
 /// <item><b>Email.</b> Refused (<see cref="EmailOptedOut"/>) only when the latest row is <c>OptOut</c>; the basis does not matter.</item>
+/// <item><b>Possible revocation</b> (Task 12, R35). <paramref name="possibleRevocationPending"/>: an Open <c>crm.PossibleRevocation</c>
+/// exists for exactly this channel and point. Then <c>Automated</c> and <c>Marketing</c> sends are refused with
+/// <see cref="PossibleRevocationPending"/> (after the consent checks above); <c>Transactional</c> and <c>Conversational</c> are unaffected.</item>
 /// <item><b>Quiet hours</b> (after consent: a denial is reported before a deferral) apply to SMS for every purpose and to email for
 /// <c>Automated</c> and <c>Marketing</c>: outside the window in any candidate zone → <see cref="ConsentDecision.Deferred"/> at
 /// <see cref="QuietHours.EarliestAllowed"/>, or <see cref="NoCommonWindow"/> when the zones never share a moment of the window.</item>
@@ -261,10 +264,11 @@ public static class ConsentPolicy
     public const string EmailOptedOut = "email-opted-out";
     public const string NoCommonWindow = "quiet-hours-no-common-window";
     public const string UnsupportedChannel = "unsupported-channel";
+    public const string PossibleRevocationPending = "possible-revocation-pending";
 
     public static ConsentDecision Check(
         ContactChannel channel, string normalizedPoint, MessagePurpose purpose, DateTime nowUtc, QuietHoursWindow window,
-        IReadOnlyList<TimeZoneInfo> zones, IReadOnlyList<ContactConsent> history)
+        IReadOnlyList<TimeZoneInfo> zones, IReadOnlyList<ContactConsent> history, bool possibleRevocationPending = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(normalizedPoint);
         ArgumentNullException.ThrowIfNull(window);
@@ -299,6 +303,8 @@ public static class ConsentPolicy
                 return new ConsentDecision.Denied(UnsupportedChannel);
         }
 
+        if (automated && possibleRevocationPending)
+            return new ConsentDecision.Denied(PossibleRevocationPending);
         if (!quietHoursApply)
             return ConsentDecision.Allow;
         var earliest = QuietHours.EarliestAllowed(nowUtc, window, zones);

@@ -7,6 +7,7 @@ using DealerPlatform.Api.Hosting;
 using DealerPlatform.Api.Webhooks;
 using DealerPlatform.Caching;
 using DealerPlatform.Crm.Intake;
+using DealerPlatform.Crm.Messaging;
 using DealerPlatform.Data;
 using DealerPlatform.Data.Crm;
 using InboundAddressKind = DealerPlatform.Data.Integration.InboundAddressKind;
@@ -47,7 +48,9 @@ namespace DealerPlatform.Api.Endpoints.Crm;
 /// the client IP; a request that passes the HMAC check is never counted. Routing uses only that recipient
 /// (<c>usp_ResolveInbound('Email', recipient)</c>): never To, Cc, <c>Delivered-To</c> or <c>X-Original-To</c>, which the sender
 /// writes. The address's <c>Purpose</c>, read as its tenant (<see cref="InboundPurposes"/>, exact, case-insensitive): <c>crm</c> →
-/// <see cref="IInboundEmailHandler"/> (Task 12), 202; <c>leads</c> → the message is parsed in memory (<see cref="IMimeLeadExtractor"/>;
+/// <see cref="IInboundEmailHandler"/> (Task 12), 202 (a crm email that does not parse, or that the handler rejects or fails on
+/// deterministically, is stored in <c>crm.InboundFailure</c> by <see cref="InboundFailures"/> and still answered 202; a transient
+/// failure is 503); <c>leads</c> → the message is parsed in memory (<see cref="IMimeLeadExtractor"/>;
 /// no attachment touches disk) and the ADF part's bytes go to intake (format <c>adf</c>, source <c>adf-email</c>); with no ADF the
 /// whole message is stored rejected <c>no-adf</c> (format <c>email</c>), and a MIME parse or extraction failure stores it rejected
 /// <c>parse-error</c>. A stored rejection answers 202 <c>{rawPayloadId, status: "rejected", reason}</c> (R26: a relay cannot fix the
@@ -108,6 +111,8 @@ public static partial class IntakeEndpoints
     {
         services.AddSingleton<InboundRouting>();
         services.AddOptions<WebhookOptions>().Bind(configuration.GetSection(WebhookOptions.SectionName));
+        // Task 12: the crm email handler and the SMS webhooks share the routing above.
+        services.AddInboundMessaging();
         return services;
     }
 
@@ -298,13 +303,29 @@ public static partial class IntakeEndpoints
             {
                 if (crm)
                 {
+                    // Task 12 (R35): a crm email is never answered 503 for a deterministic failure (the relay would retry it forever):
+                    // unparseable mail and handler failures are stored in crm.InboundFailure and counted; transient failures (SQL
+                    // transient errors, timeouts) propagate to the 503 below.
                     if (message is null || extract is null)
-                        return TypedResults.Accepted((string?)null); // logged above; there is no raw store for conversations
+                        return await InboundFailures.StoreAsync(routing, request, logger, route.TenantId, ContactChannel.Email, ParseErrorReason, body);
                     var email = new InboundEmail(
                         message.From.Mailboxes.FirstOrDefault()?.Address?.Trim().ToLowerInvariant(), extract.Recipients, message.Subject,
                         extract.TextBody, message.MessageId);
                     var routed = new InboundRouteResult(route.TenantId, route.RooftopId, route.InboundAddressId, recipient.ToLowerInvariant(), InboundPurposes.Crm);
-                    await handler.HandleAsync(email, routed, ct);
+                    try
+                    {
+                        await handler.HandleAsync(email, routed, ct);
+                    }
+                    catch (InboundMessageRejectedException rejected)
+                    {
+                        return await InboundFailures.StoreAsync(routing, request, logger, route.TenantId, ContactChannel.Email, rejected.Reason, body);
+                    }
+                    catch (Exception ex) when (!InboundFailures.IsTransient(ex) && !ct.IsCancellationRequested)
+                    {
+                        LogParseError(logger, "crm-email-handler", ex.GetType().Name);
+                        return await InboundFailures.StoreAsync(routing, request, logger, route.TenantId, ContactChannel.Email, InboundFailures.HandlerError, body);
+                    }
+
                     LogHandedOver(logger);
                     return TypedResults.Accepted((string?)null);
                 }
@@ -379,7 +400,7 @@ public static partial class IntakeEndpoints
     /// client sends slower than the minimum data rate). The buffer starts at <see cref="InitialBufferCapacity"/> and grows only with
     /// bytes received (N1: a declared length is never allocated up front); at most max + 1 bytes are ever held.
     /// </summary>
-    private static async Task<(byte[]? Body, int Failure)> ReadBoundedAsync(HttpContext context, int max)
+    internal static async Task<(byte[]? Body, int Failure)> ReadBoundedAsync(HttpContext context, int max)
     {
         var request = context.Request;
         var ct = context.RequestAborted;
@@ -411,7 +432,7 @@ public static partial class IntakeEndpoints
         }
     }
 
-    private static IResult BodyFailure(int status, int max) => status switch
+    internal static IResult BodyFailure(int status, int max) => status switch
     {
         StatusCodes.Status413PayloadTooLarge => TooLarge(max),
         StatusCodes.Status400BadRequest => Problems.Validation("The body does not match its Content-Length."),
@@ -419,14 +440,14 @@ public static partial class IntakeEndpoints
     };
 
     /// <summary>R29: counts a failed (unauthenticated) email webhook request against its client IP, then answers it.</summary>
-    private static async Task<IResult> FailedAsync(IRateLimiter limiter, string ipKey, IResult answer)
+    internal static async Task<IResult> FailedAsync(IRateLimiter limiter, string ipKey, IResult answer, int limit = EmailPerIpLimit)
     {
         // Not the request's token: an aborted failure still counts.
-        await limiter.HitAsync(ipKey, EmailPerIpLimit, RateWindow, CancellationToken.None);
+        await limiter.HitAsync(ipKey, limit, RateWindow, CancellationToken.None);
         return answer;
     }
 
-    private static IResult RateLimited(HttpContext context, TimeSpan retryAfter)
+    internal static IResult RateLimited(HttpContext context, TimeSpan retryAfter)
     {
         context.Response.Headers.RetryAfter = Math.Max(1, (int)Math.Ceiling(retryAfter.TotalSeconds)).ToString(CultureInfo.InvariantCulture);
         return Problems.Result(StatusCodes.Status429TooManyRequests, ProblemTypes.RateLimited, "Too many requests. Try again later.");
@@ -438,7 +459,7 @@ public static partial class IntakeEndpoints
         return hit.Allowed ? null : RateLimited(context, hit.RetryAfter);
     }
 
-    private static IResult InvalidSignature() =>
+    internal static IResult InvalidSignature() =>
         Problems.Result(StatusCodes.Status401Unauthorized, ProblemTypes.InvalidSignature,
             $"The {WebhookSignature.HeaderName} signature is missing or invalid.");
 
@@ -449,11 +470,10 @@ public static partial class IntakeEndpoints
         Problems.Result(StatusCodes.Status413PayloadTooLarge, ProblemTypes.PayloadTooLarge, "The body is too large.",
             $"At most {max.ToString(CultureInfo.InvariantCulture)} bytes are accepted.");
 
-    private static IResult Unavailable(HttpContext context)
+    internal static IResult Unavailable(HttpContext context, string title = "The lead could not be accepted right now. Retry later.")
     {
         context.Response.Headers.RetryAfter = RetryAfterSeconds.ToString(CultureInfo.InvariantCulture);
-        return Problems.Result(StatusCodes.Status503ServiceUnavailable, ProblemTypes.ServiceUnavailable,
-            "The lead could not be accepted right now. Retry later.");
+        return Problems.Result(StatusCodes.Status503ServiceUnavailable, ProblemTypes.ServiceUnavailable, title);
     }
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Lead intake ({Source}) stored raw payload {RawPayloadId}: {Status} (duplicate {Duplicate})")]

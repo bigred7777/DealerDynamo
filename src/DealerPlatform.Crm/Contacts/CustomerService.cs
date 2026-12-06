@@ -247,6 +247,32 @@ public sealed class CustomerService(TimeProvider time)
         return new ConsentRecorded(row.Id, errors);
     }
 
+    /// <summary>
+    /// Appends a consent row for a contact point itself (Task 12: inbound keywords and phrases, possible-revocation resolutions and the
+    /// "customer asked to stop" button): <paramref name="normalizedPoint"/> is already normalised for <paramref name="channel"/>, and
+    /// <paramref name="customerId"/> is the customer it belongs to when there is exactly one, else null (an unknown or shared number's
+    /// STOP still opts the number out). Not checked against the customer's points: consent belongs to the point. <paramref name="basis"/>
+    /// is always chosen by the calling code path (R31). Captured now. Added to the change tracker; the caller saves.
+    /// </summary>
+    public ContactConsent RecordPointConsent(
+        PlatformDbContext db, Guid? customerId, ContactChannel channel, string normalizedPoint, ConsentStatus status, ConsentBasis basis,
+        string source, string? evidenceRef)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        ArgumentException.ThrowIfNullOrWhiteSpace(normalizedPoint);
+        ArgumentException.ThrowIfNullOrWhiteSpace(source);
+        if (!Enum.IsDefined(channel) || !Enum.IsDefined(status) || !Enum.IsDefined(basis))
+            throw new ArgumentException("Unknown channel, status or basis.");
+        var row = new ContactConsent
+        {
+            TenantId = TenantOf(db), CustomerId = customerId, Channel = channel, ContactPoint = normalizedPoint, Status = status,
+            Source = source.Length > 100 ? source[..100] : source, EvidenceRef = evidenceRef is { Length: > 400 } ? evidenceRef[..400] : evidenceRef,
+            Basis = basis, CapturedAt = time.GetUtcNow().UtcDateTime,
+        };
+        db.Add(row);
+        return row;
+    }
+
     private DateTime ConsentTime(DateTime? capturedAt)
     {
         var now = time.GetUtcNow().UtcDateTime;

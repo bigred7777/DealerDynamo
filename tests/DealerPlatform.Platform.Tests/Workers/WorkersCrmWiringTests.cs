@@ -1,6 +1,7 @@
 using DealerPlatform.Caching;
 using DealerPlatform.Crm.Handlers;
 using DealerPlatform.Crm.Intake;
+using DealerPlatform.Crm.Messaging;
 using DealerPlatform.Data;
 using DealerPlatform.Data.Platform;
 using DealerPlatform.Messaging.Consumers;
@@ -55,14 +56,22 @@ public sealed class WorkersCrmWiringTests(PlatformFixture platform)
         // R25: the realtime layer never subscribes to crm.lead.received (personal data in the payload).
         Assert.Equal(["crm:crm.lead.created", "crm:crm.lead.assigned", "crm:crm.lead.unassigned", "crm:crm.lead.sla_breached"],
             realtime.Bindings.Where(b => b.StartsWith("crm:crm.lead.", StringComparison.Ordinal)));
-        Assert.DoesNotContain(realtime.Bindings, b => b.Contains("crm.lead.*", StringComparison.Ordinal) || b.EndsWith("received", StringComparison.Ordinal));
+        // (Task 12 narrowed "ends with received" to the lead event: crm.message.received is an ids-only UI event and IS bound.)
+        Assert.DoesNotContain(realtime.Bindings, b => b.Contains("crm.lead.*", StringComparison.Ordinal) || b.EndsWith("crm.lead.received", StringComparison.Ordinal));
         Assert.NotNull(host.Services.GetRequiredService<LeadProcessor>());
-        // Task 11: outbound messages have their own consumer; the realtime layer binds no crm.message.* key (bodies, recipients).
+        Assert.IsType<NoOpEnrollmentStopper>(host.Services.GetRequiredService<IEnrollmentStopper>()); // Task 13 replaces it
+        // Task 11: outbound messages have their own consumer. Task 12: the realtime layer binds exactly crm.message.received and
+        // crm.revocation.flagged (ids only) by name; never crm.message.queued, a crm.message.* / crm.sms.* wildcard or
+        // crm.sms.system_reply (it carries the recipient number), and no crm-wide wildcard.
         var messages = Assert.Single(consumers.OfType<MessageQueuedHandler>());
         Assert.Equal("crm-messages", messages.Name);
         Assert.Equal(["crm:crm.message.queued"], messages.Bindings);
-        Assert.DoesNotContain(realtime.Bindings, b => b.Contains("crm.message", StringComparison.Ordinal) || b == "crm:#" || b == "crm:crm.#"
-            || b == "crm:*.*.*" || b == "crm:crm.*.*");
+        Assert.Equal(["crm:crm.message.received"], realtime.Bindings.Where(b => b.Contains("crm.message", StringComparison.Ordinal)));
+        Assert.Contains("crm:crm.revocation.flagged", realtime.Bindings);
+        Assert.DoesNotContain(realtime.Bindings, b => b.Contains("crm.sms", StringComparison.Ordinal) || b.Contains('*') && b.StartsWith("crm:crm.message", StringComparison.Ordinal)
+            || b == "crm:#" || b == "crm:crm.#" || b == "crm:*.*.*" || b == "crm:crm.*.*" || b == "crm:crm.revocation.*");
+        var system = Assert.Single(consumers.OfType<SystemSmsHandler>());
+        Assert.Equal(("crm-system-sms", "crm:crm.sms.system_reply"), (system.Name, Assert.Single(system.Bindings)));
 
         await using (var scope = host.Services.CreateAsyncScope())
         {
@@ -71,6 +80,7 @@ public sealed class WorkersCrmWiringTests(PlatformFixture platform)
             Assert.Single(jobs.OfType<LeadSlaJobHandler>());
             Assert.Single(jobs.OfType<LeadReconcileJobHandler>());
             Assert.Equal("crm.message.send", Assert.Single(jobs.OfType<MessageSendJobHandler>()).Kind);
+            Assert.Equal("crm.revocation.autoconvert", Assert.Single(jobs.OfType<RevocationAutoConvertJobHandler>()).Kind);
             Assert.Equal(jobs.Count, jobs.Select(j => j.Kind).Distinct(StringComparer.Ordinal).Count());
             Assert.IsType<SqlJobScheduler>(scope.ServiceProvider.GetRequiredService<IJobScheduler>());
         }

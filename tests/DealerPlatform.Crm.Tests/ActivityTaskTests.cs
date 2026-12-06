@@ -86,8 +86,14 @@ public sealed class ActivityTaskTests(PlatformFixture platform) : IAsyncLifetime
     private async Task<Guid> SeedMessageAsync(Guid tenantId, Guid customerId, DateTime at, Guid? rooftopId = null, Guid? id = null)
     {
         await using var db = TenantScope.Create(Sql, tenantId);
-        var conversation = new Conversation { TenantId = tenantId, CustomerId = customerId, Channel = ContactChannel.Sms, RooftopId = rooftopId, LastMessageAt = at };
-        db.Add(conversation);
+        // Task 12: one live conversation per (customer, channel, rooftop): reuse it.
+        var conversation = rooftopId is null ? null
+            : await db.Set<Conversation>().FirstOrDefaultAsync(c => c.CustomerId == customerId && c.Channel == ContactChannel.Sms && c.RooftopId == rooftopId);
+        if (conversation is null)
+        {
+            conversation = new Conversation { TenantId = tenantId, CustomerId = customerId, Channel = ContactChannel.Sms, RooftopId = rooftopId, LastMessageAt = at };
+            db.Add(conversation);
+        }
         var message = new Message
         {
             Id = id ?? Guid.NewGuid(), TenantId = tenantId, ConversationId = conversation.Id, Direction = Direction.Inbound, Body = "hello",

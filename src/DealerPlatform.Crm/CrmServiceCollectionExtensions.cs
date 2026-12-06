@@ -34,8 +34,9 @@ public static class CrmServiceCollectionExtensions
         // Needs IFieldEncryptor and SensitiveFieldReader (the API host's PlatformServices registers both).
         services.TryAddScoped<SensitiveDataService>();
         services.AddJobScheduler();
-        // Email to a Purpose = "crm" inbound address (Task 8 hands it over; Task 12 replaces this placeholder).
-        services.TryAddScoped<IInboundEmailHandler, NoOpInboundEmailHandler>();
+        // Inbound SMS and crm email replies (Task 12). The IInboundEmailHandler that uses it is registered by the API host
+        // (AddPublicIntake), because it needs the API's pre-tenant routing to open the routed tenant's context.
+        services.TryAddSingleton<InboundMessageService>();
         // Parsing seams for public intake (Task 8): any exception they throw is stored as a parse-error rejection.
         services.TryAddSingleton<IAdfLeadParser, AdfLeadParser>();
         services.TryAddSingleton<IMimeLeadExtractor, DefaultMimeLeadExtractor>();
@@ -57,7 +58,8 @@ public static class CrmServiceCollectionExtensions
     /// setting). Handlers: consumer <see cref="LeadReceivedHandler"/> (<c>crm-leads</c>) and jobs <see cref="LeadSlaJobHandler"/> and
     /// <see cref="LeadReconcileJobHandler"/>; outbound messages (Task 11): consumer <see cref="MessageQueuedHandler"/> (<c>crm-messages</c>)
     /// and job <see cref="MessageSendJobHandler"/>, with the providers <paramref name="configuration"/> selects (refused at startup unless
-    /// <c>Logging</c>). <see cref="RooftopClock"/> is not registered here: message sending is stateless and resolves zones from the
+    /// <c>Logging</c>); Task 12: consumer <see cref="SystemSmsHandler"/> (<c>crm-system-sms</c>: opt-out confirmations and HELP replies) and
+    /// job <see cref="RevocationAutoConvertJobHandler"/>. <see cref="RooftopClock"/> is not registered here: message sending is stateless and resolves zones from the
     /// settings snapshot (<see cref="RooftopClock.Zone"/>).
     /// </summary>
     public static IServiceCollection AddCrmWorkers(this IServiceCollection services, IConfiguration configuration)
@@ -70,6 +72,9 @@ public static class CrmServiceCollectionExtensions
         services.AddScheduledJobHandler<LeadSlaJobHandler>();
         services.AddScheduledJobHandler<LeadReconcileJobHandler>();
         services.AddScheduledJobHandler<MessageSendJobHandler>();
+        // Task 12: opt-out confirmations and HELP replies; possible-revocation auto-convert.
+        services.AddIntegrationEventHandler<SystemSmsHandler>();
+        services.AddScheduledJobHandler<RevocationAutoConvertJobHandler>();
         return services;
     }
 
@@ -90,5 +95,8 @@ public static class CrmServiceCollectionExtensions
         // Stateless; each runs on the caller's context (Task 7). LeadProcessor needs ITenantSettingsCache and logging from the host.
         services.TryAddSingleton<LeadIntake>();
         services.TryAddSingleton<LeadProcessor>();
+        // Task 12: possible revocations (API, inbound webhooks and the auto-convert job). The enrollment-stop hook is a no-op until Task 13.
+        services.TryAddSingleton<IEnrollmentStopper, NoOpEnrollmentStopper>();
+        services.TryAddSingleton<RevocationService>();
     }
 }

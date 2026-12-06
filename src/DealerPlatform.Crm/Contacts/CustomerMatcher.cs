@@ -28,6 +28,29 @@ public sealed record MatchResult(Guid? CustomerId, bool Ambiguous);
 /// </summary>
 public static class CustomerMatcher
 {
+    /// <summary>
+    /// Inbound messaging (Task 12): the customer who owns exactly this normalised contact point (an SMS sender's phone or an email
+    /// reply's address), with no name rule: <c>CustomerId</c> when exactly one live customer has it, <c>Ambiguous</c> when several do,
+    /// neither when none does. <paramref name="normalizedPoint"/> must already be normalised for <paramref name="channel"/>
+    /// (<see cref="ContactPoints"/>): Sms (or Call) a phone, Email an address.
+    /// </summary>
+    public static async Task<MatchResult> MatchContactPointAsync(PlatformDbContext db, ContactChannel channel, string normalizedPoint, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        ArgumentException.ThrowIfNullOrWhiteSpace(normalizedPoint);
+        // Customer joined so its soft-delete filter applies too; two ids tell "one" from "several".
+        var candidates = channel == ContactChannel.Email
+            ? from e in db.Set<CustomerEmail>() join c in db.Set<Customer>() on e.CustomerId equals c.Id where e.Address == normalizedPoint select c.Id
+            : from p in db.Set<CustomerPhone>() join c in db.Set<Customer>() on p.CustomerId equals c.Id where p.Number == normalizedPoint select c.Id;
+        var firstTwo = await candidates.Distinct().Take(2).ToListAsync(ct);
+        return firstTwo.Count switch
+        {
+            1 => new MatchResult(firstTwo[0], false),
+            > 1 => new MatchResult(null, true),
+            _ => new MatchResult(null, false),
+        };
+    }
+
     public static async Task<MatchResult> MatchAsync(PlatformDbContext db, MatchInput input, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(db);

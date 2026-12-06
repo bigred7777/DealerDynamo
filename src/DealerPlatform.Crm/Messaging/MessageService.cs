@@ -49,8 +49,10 @@ public enum SendOutcome { Skipped, Sent, Failed, Deferred }
 /// <item><b>Queue</b> (<see cref="QueueAsync"/>): validates, renders the template (or a free-text body, which may use the same merge
 /// fields), resolves the sender (the rooftop's <c>integration.InboundAddress</c> of the channel's kind with <c>Purpose = crm</c>, oldest
 /// first; none → <see cref="QueueOutcome.NoSenderAddress"/>), checks consent and quiet hours (<see cref="ConsentPolicy"/>), then
-/// gets or creates the <see cref="Conversation"/> (customer, channel, rooftop), adds the <see cref="Message"/> (Outbound, Queued, with its
-/// purpose) and enqueues <c>crm.message.queued {messageId}</c> in one SaveChanges.</item>
+/// gets or creates the <see cref="Conversation"/> (customer, channel, rooftop; unique, <see cref="Conversations"/>), adds the
+/// <see cref="Message"/> (Outbound, Queued, with its purpose) and enqueues <c>crm.message.queued {messageId}</c> in one SaveChanges. An
+/// <c>Automated</c> or <c>Marketing</c> SMS gets <see cref="SmsStopFooter"/> when rendered, inside the 1600-character limit (Task 12).
+/// An Open possible revocation for the point refuses <c>Automated</c>/<c>Marketing</c> sends (<c>possible-revocation-pending</c>).</item>
 /// <item><b>Send</b> (<see cref="SendQueuedAsync"/>): see there.</item>
 /// </list>
 /// </summary>
@@ -62,6 +64,12 @@ public sealed partial class MessageService(
 
     /// <summary>The reason recorded when a manual (transactional or conversational) message meets quiet hours at send time.</summary>
     public const string QuietHoursReason = "quiet-hours";
+
+    /// <summary>
+    /// Appended to every <c>Automated</c> and <c>Marketing</c> SMS when it is rendered (Task 12, R35); the 1600-character limit includes it.
+    /// Conversational and transactional texts carry none.
+    /// </summary>
+    public const string SmsStopFooter = " Reply STOP to opt out.";
 
     /// <summary>
     /// Validates and queues a message for <paramref name="input"/>'s customer. <paramref name="allowedRooftops"/> is where the caller may
@@ -144,12 +152,16 @@ public sealed partial class MessageService(
 
         var isEmail = input.Channel == ContactChannel.Email;
         var body = TemplateRenderer.Render(bodyText!, merge, htmlEncode: isEmail);
+        if (!isEmail && purpose is (MessagePurpose.Automated or MessagePurpose.Marketing) && !string.IsNullOrWhiteSpace(body))
+            body += SmsStopFooter;
         var subject = isEmail && subjectText is not null ? SingleLine(TemplateRenderer.Render(subjectText, merge, htmlEncode: false)) : null;
         if (string.IsNullOrWhiteSpace(body))
             return QueueResult.Invalid("body", "The message is empty.");
         var max = isEmail ? TemplateRenderer.MaxEmailLength : TemplateRenderer.MaxSmsLength;
         if (body.Length > max)
-            return QueueResult.Invalid("body", $"At most {max} characters after merge fields are filled in.");
+            return QueueResult.Invalid("body", isEmail
+                ? $"At most {max} characters after merge fields are filled in."
+                : $"At most {max} characters after merge fields are filled in (including any opt-out footer).");
         if (subject?.Length > TemplateRenderer.MaxSubjectLength)
             return QueueResult.Invalid("subject", $"At most {TemplateRenderer.MaxSubjectLength} characters after merge fields are filled in.");
 
@@ -164,27 +176,19 @@ public sealed partial class MessageService(
                 return new QueueResult(QueueOutcome.Deferred, NotBeforeUtc: deferred.NotBeforeUtc);
         }
 
-        var conversation = await db.Set<Conversation>()
-            .Where(c => c.CustomerId == input.CustomerId && c.Channel == input.Channel && c.RooftopId == input.RooftopId)
-            .OrderByDescending(c => c.LastMessageAt).ThenBy(c => c.CreatedAt)
-            .FirstOrDefaultAsync(ct);
-        if (conversation is null)
-        {
-            conversation = new Conversation { TenantId = tenantId, CustomerId = input.CustomerId, Channel = input.Channel, RooftopId = input.RooftopId, Subject = subject };
-            db.Add(conversation);
-        }
-
-        conversation.LastMessageAt = now;
+        // Task 12: one live conversation per (customer, channel, rooftop), safe against a concurrent first message.
+        var conversationId = await Conversations.GetOrCreateAsync(db, input.CustomerId, input.Channel, input.RooftopId, subject, now, ct);
+        await Conversations.TouchAsync(db, conversationId, now, ct);
         var message = new Message
         {
-            TenantId = tenantId, ConversationId = conversation.Id, Direction = Direction.Outbound, FromAddress = sender, ToAddress = point,
+            TenantId = tenantId, ConversationId = conversationId, Direction = Direction.Outbound, FromAddress = sender, ToAddress = point,
             Subject = subject, Body = body, DeliveryStatus = DeliveryStatus.Queued, SentAt = now, Purpose = purpose, LeadId = input.LeadId,
         };
         db.Add(message);
         db.Outbox.Enqueue(CrmEvents.MessageQueued, new MessageQueuedEvent(message.Id), input.RooftopId);
         await db.SaveChangesAsync(ct);
         LogQueued(logger, input.Channel, message.Id, purpose);
-        return new QueueResult(QueueOutcome.Queued, message.Id, conversation.Id);
+        return new QueueResult(QueueOutcome.Queued, message.Id, conversationId);
     }
 
     /// <summary>
@@ -299,14 +303,16 @@ public sealed partial class MessageService(
         LogFailed(logger, message.Id, reason);
     }
 
-    /// <summary>The consent decision for one contact point: its full consent history, the candidate zones and the rooftop's window.</summary>
+    /// <summary>The consent decision for one contact point: its full consent history, any open possible revocation, the candidate zones and the rooftop's window.</summary>
     private static async Task<ConsentDecision> DecideAsync(
         PlatformDbContext db, ContactChannel channel, string point, MessagePurpose purpose, DateTime now, QuietHoursWindow window,
         TimeZoneInfo rooftopZone, CancellationToken ct)
     {
         var history = await db.Set<ContactConsent>().AsNoTracking().Where(c => c.Channel == channel && c.ContactPoint == point).ToListAsync(ct);
+        // Task 12 (R35): an Open possible revocation pauses automated and marketing sends to the point.
+        var flagged = await RevocationService.HasOpenFlagAsync(db, channel, point, ct);
         IReadOnlyList<TimeZoneInfo> zones = channel == ContactChannel.Sms ? QuietHours.CandidateZones(point, rooftopZone) : [rooftopZone];
-        return ConsentPolicy.Check(channel, point, purpose, now, window, zones, history);
+        return ConsentPolicy.Check(channel, point, purpose, now, window, zones, history, flagged);
     }
 
     /// <summary>The rooftop's sender for the channel: its oldest live <c>Purpose = crm</c> inbound address of the matching kind.</summary>

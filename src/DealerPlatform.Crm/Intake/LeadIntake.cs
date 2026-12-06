@@ -56,7 +56,7 @@ public sealed record IntakeResult(
 public sealed class LeadIntake(TimeProvider time)
 {
     /// <summary>The <see cref="IntakeInput.Format"/> values accepted.</summary>
-    public static readonly IReadOnlySet<string> Formats = new HashSet<string>(["adf", "form", "manual", "email"], StringComparer.Ordinal);
+    public static readonly IReadOnlySet<string> Formats = new HashSet<string>(["adf", "form", "manual", "email", "sms"], StringComparer.Ordinal);
 
     public const int MaxSourceLength = 40;
     public const int MaxRejectReasonLength = 200;
@@ -165,7 +165,7 @@ public sealed class LeadIntake(TimeProvider time)
         ArgumentNullException.ThrowIfNull(input);
         ArgumentNullException.ThrowIfNull(input.Raw, nameof(input));
         if (input.Format is null || !Formats.Contains(input.Format))
-            throw new ArgumentException("Format must be adf, form, manual or email.", nameof(input));
+            throw new ArgumentException("Format must be adf, form, manual, email or sms.", nameof(input));
         if (string.IsNullOrWhiteSpace(input.Source) || input.Source.Length > MaxSourceLength)
             throw new ArgumentException($"Source is required, at most {MaxSourceLength} characters.", nameof(input));
         if (input.Parsed is null && string.IsNullOrWhiteSpace(input.RejectReason))

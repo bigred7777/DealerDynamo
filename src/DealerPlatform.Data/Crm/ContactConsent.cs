@@ -12,7 +12,11 @@ namespace DealerPlatform.Data.Crm;
 /// </summary>
 public class ContactConsent : TenantEntity, IAudited
 {
-    public Guid CustomerId { get; set; }
+    /// <summary>
+    /// The customer the point belonged to when the row was written, when there was exactly one; null when it is nobody's yet or is
+    /// shared (Task 12: an unknown sender's STOP still opts the number out). Consent itself belongs to the contact point.
+    /// </summary>
+    public Guid? CustomerId { get; set; }
     public ContactChannel Channel { get; set; }
     /// <summary>Normalized E.164 phone number or lower-cased email address.</summary>
     public string ContactPoint { get; set; } = "";
