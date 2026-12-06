@@ -65,22 +65,46 @@ public sealed class CrmFlowTests(PlatformFixture platform) : IAsyncLifetime
 
     public Task InitializeAsync() => Task.CompletedTask;
 
+    /// <summary>Stops and disposes every host and the API even when one of them throws; the failures are rethrown together at the end.</summary>
     public async Task DisposeAsync()
     {
-        foreach (var host in _hosts)
+        var failures = new List<Exception>();
+        foreach (var host in _hosts.ToList())
         {
             try
             {
                 using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(15));
                 await host.StopAsync(stop.Token);
             }
+            catch (Exception e)
+            {
+                failures.Add(e);
+            }
             finally
             {
-                host.Dispose();
+                try
+                {
+                    host.Dispose();
+                }
+                catch (Exception e)
+                {
+                    failures.Add(e);
+                }
             }
         }
 
-        await _api.DisposeAsync();
+        _hosts.Clear();
+        try
+        {
+            await _api.DisposeAsync();
+        }
+        catch (Exception e)
+        {
+            failures.Add(e);
+        }
+
+        if (failures.Count > 0)
+            throw new AggregateException("Disposing the end-to-end hosts failed.", failures);
     }
 
     // ---------------------------------------------------------------- doubles

@@ -13,15 +13,28 @@ scheduler and reporting. It ends with every setting the CRM needs, in one table.
 
 > ## Before connecting a real SMS or email provider
 >
-> **Today only the `Logging` providers exist.** They write a log line (ids only) and send nothing. `Crm:Sms:Provider` and
+> **Today only the `Logging` providers exist.** They send nothing and write one log line per message: the channel, a generated
+> provider id and a masked recipient (SMS: `**` plus the number's last two digits, for example `**67`; email: the recipient's domain
+> only). Never the body, the sender or the rest of the address. `Crm:Sms:Provider` and
 > `Crm:Email:Provider` accept only `Logging` (or unset); any other value stops both hosts at startup. Do not add a real provider
 > until the following is done:
 >
-> - **Duplicate sends are possible today.** A send calls the provider *before* the database transaction that marks the message
->   `Sent` commits. If the process crashes, or the commit fails with a transient error after the provider accepted the message,
->   the message is still `Queued` and is sent again on the retry. The job scheduler bounds these retries:
->   `Scheduler:MaxTransientAge` (15 minutes by default) caps how long a job is retried after transient failures without counting
->   attempts. Within that window a customer can receive the same text or email more than once.
+> - **Duplicate sends are possible today, for hours.** A send calls the provider *before* the database transaction that marks the
+>   message `Sent` commits. If the process crashes, or the handler or the commit fails after the provider accepted the message,
+>   the message is still `Queued`, and **every** retry calls the provider again. Nothing limits the *number* of resends, only how
+>   long retries go on. There are two paths:
+>   - **Consumer path** (`crm-messages`; every queued message is first sent here). A *transient* failure (a timeout, including a
+>     `TimeoutException` from a provider client, a deadlock victim or a dropped SQL connection) goes back to the first retry queue
+>     (5 s) without using up a retry, again and again, until its first transient failure is older than `Consumers:MaxTransientAge`
+>     (**24 hours** by default). Then it is parked. Any other exception uses one of the `Consumers:RetryDelays` (5 s, 30 s, 5 min:
+>     three retries, four attempts) and then parks the message. **Worst case: a resend attempt about every 5 seconds for 24 hours.**
+>   - **Scheduler path** (`crm.message.send`, for an automated or marketing message deferred by quiet hours; the reminder, cadence
+>     and campaign jobs queue messages, which then take the consumer path). A transient failure releases the job, so it runs again
+>     at the next poll (`Scheduler:PollInterval`, 5 s) without counting the attempt, while the job has been due for at most
+>     `Scheduler:MaxTransientAge` (**15 minutes**). After that each failure counts, with backoff
+>     min(1 min × 2^(attempt−1), 1 h): 1, 2, 4, 8, 16, 32, 60, 60 and 60 minutes. The 10th failed attempt gives the job up. Each
+>     backoff moves the due time, which opens a new 15-minute transient window. **Worst case: about 6.5 hours** (243 minutes of
+>     backoff plus ten 15-minute transient windows), with resends at the poll rate inside each window.
 > - **Required first:** a two-phase `Sending` state (marked and committed before the provider call), a reaper that resolves
 >   messages stuck in `Sending`, and provider-side de-duplication on our message id (every `OutboundSms` / `OutboundEmail` carries
 >   `MessageId`; pass it as the provider's idempotency key).
@@ -68,7 +81,9 @@ Checks run in this order:
 | Token not 32 lower-case hex, or not an active `Webhook` address | `404` |
 | More than 60 requests a minute for one token | `429` with `Retry-After` |
 | Content type not `application/xml` or `text/xml` | `415` |
-| Body larger than 1 MiB | `413` (nothing stored) |
+| Body larger than 1 MiB (by `Content-Length`, or while reading) | `413` (nothing stored) |
+| Body shorter than its `Content-Length` | `400` (nothing stored) |
+| Body sent slower than Kestrel's minimum data rate (240 bytes/s after 5 s by default) | `408`, or the connection is aborted |
 | New payload, stored | `202 {"rawPayloadId": "..."}` |
 | The same bytes again (a provider retry or double post) | `200 {"rawPayloadId": "...", "duplicate": true}` (one lead) |
 | Stored but rejected (not ADF, DOCTYPE or entities, bad encoding, no phone or email, ...) | `422` problem `https://dealer-platform/errors/adf-rejected` with the reason code and `rawPayloadId` |
@@ -113,8 +128,9 @@ but ignored on arrival (202, nothing stored, counted).
 ### What the relay must do (ruling R28)
 
 - **Post once per envelope recipient.** A message addressed to three of our addresses is three posts. Each post carries
-  **exactly one** `X-DP-Recipient` header with that SMTP envelope recipient (`RCPT TO`), 1 to 320 printable ASCII characters,
-  with no spaces or control characters.
+  **exactly one** `X-DP-Recipient` header with that one SMTP envelope recipient (`RCPT TO`). The value must be 1 to 320
+  characters, each in the ASCII range `!` (0x21) to `~` (0x7E), and **no comma**. Spaces, tabs, control characters and any
+  non-ASCII character are refused. Never send a comma-joined list of recipients, and never repeat the header: both answer 400.
 - **Route only on the envelope.** The platform routes on `X-DP-Recipient` alone. The `To`, `Cc`, `Delivered-To` and
   `X-Original-To` headers inside the message are written by the sender and are **ignored for routing**.
 - **Sign the recipient and the body together.** `X-DP-Signature` is the hex encoding (64 characters, either case) of
@@ -134,8 +150,10 @@ but ignored on arrival (202, nothing stored, counted).
 |---|---|
 | The client IP has had 120 failed requests in the last minute | `429` with `Retry-After` |
 | Missing, repeated or malformed `X-DP-Signature` | `401` |
-| Missing or repeated `X-DP-Recipient`, or one with invalid characters | `400` |
-| Body larger than 10 MiB, or sent slower than 4 KiB/s after the first 5 seconds | `413`, or the request is aborted |
+| Missing or repeated `X-DP-Recipient`, or one with invalid characters (see above) | `400` |
+| Body larger than 10 MiB (by `Content-Length`, or while reading) | `413` |
+| Body shorter than its `Content-Length` | `400` (`The body does not match its Content-Length.`) |
+| Body sent slower than 4 KiB/s after the first 5 seconds | `408`, or the connection is aborted |
 | Signature does not verify | `401` |
 | Unknown recipient, or an address with another purpose | `202`, nothing stored |
 | `leads`: stored (accepted or rejected) | `202`; a rejection answers `{"rawPayloadId", "status": "rejected", "reason"}`: a relay cannot fix content, so it gets no 4xx to retry or bounce |
@@ -175,13 +193,16 @@ Content-Type: application/json
 | 120 failed requests a minute from the client IP | `429` | `429` |
 | Missing, malformed or wrong signature | `401` | `401` |
 | Body larger than 64 KiB | `413` | `413` |
+| Body shorter than its `Content-Length` | `400` | `400` |
+| Body sent slower than Kestrel's minimum data rate | `408`, or aborted | `408`, or aborted |
 | Unknown number, malformed JSON, unknown message id, ignored status | `202` | `204` |
 | Handled | `202` | `204` |
 | A message that cannot be handled deterministically (stored in `crm.InboundFailure`) | `202` | n/a |
 | Transient database failure | `503` with `Retry-After` | `503` |
 
-Without `Crm:Webhooks:SigningKey` every signed webhook (email and SMS) is refused with 401. Outside Development the hosts refuse to
-start without it (section 8).
+Without `Crm:Webhooks:SigningKey` every signed webhook (email and SMS) is refused with 401. Only the API reads and validates this
+key (the Workers host does not use it). Outside the Development and Test environments the API refuses to start without it; in every
+environment, a key that is set must be at least 32 bytes (section 8).
 
 ---
 
@@ -287,7 +308,8 @@ job's tenant on the app login.
   fail procedures. Required outside Development: without it no job would ever run, so the host refuses to start.
 - `Scheduler:MaxTransientAge` (default `00:15:00`, at most 1 day): how long after its due time a job keeps being retried after
   transient failures (deadlocks, timeouts) without counting attempts. After that, each failure counts; a job is given up after 10
-  attempts with backoff. This is also the bound on duplicate sends described at the top of this guide.
+  attempts with backoff. Each backoff moves the due time and opens a new window, so this is **not** a bound on duplicate sends:
+  see the warning at the top of this guide for the real worst cases on the scheduler and consumer paths.
 - `Scheduler:PollInterval` (`00:00:05`), `BatchSize` (50), `LeaseDuration` (`00:02:00`), `LeaseMargin` (`00:00:10`),
   `MinimumRunTime` (`00:00:10`): defaults in `appsettings.json`.
 
@@ -337,7 +359,7 @@ to start without it, with a message that names the setting and never its value.
 | `Account:PasswordResetUrl` | `Account__PasswordResetUrl` | API | yes, https, not localhost | `https://localhost/reset-password` | |
 | `Account:InviteUrl` | `Account__InviteUrl` | API | yes, https, not localhost | `https://localhost/accept-invite` | |
 | `Security:Kek:*` | `Security__Kek__Provider`, ... | API | yes (a provider) | none | see [azure-key-vault.md](azure-key-vault.md) |
-| `Crm:Webhooks:SigningKey` | `Crm__Webhooks__SigningKey` | API | yes; at least 32 bytes wherever set | none | *secret*; signs email and SMS webhooks |
+| `Crm:Webhooks:SigningKey` | `Crm__Webhooks__SigningKey` | API only | yes (Development and Test exempt); at least 32 bytes wherever set | none | *secret*; signs email and SMS webhooks |
 | `Crm:Unsubscribe:SigningKey` | `Crm__Unsubscribe__SigningKey` | API, Workers | yes; at least 32 bytes wherever set | none | *secret* |
 | `Crm:Unsubscribe:PreviousSigningKey` | `Crm__Unsubscribe__PreviousSigningKey` | API, Workers | no; at least 32 bytes when set | none | *secret*; rotation only |
 | `Crm:Unsubscribe:PublicBaseUrl` | `Crm__Unsubscribe__PublicBaseUrl` | API, Workers | yes, https, not localhost | `https://localhost` in `appsettings.Development.json` only | |
@@ -346,6 +368,10 @@ to start without it, with a message that names the setting and never its value.
 | `Crm:Email:Provider` | `Crm__Email__Provider` | API, Workers | no | `Logging` | only `Logging` is accepted |
 | `Scheduler:MaxTransientAge` | `Scheduler__MaxTransientAge` | Workers | no | `00:15:00` | at most 1 day |
 | `Scheduler:PollInterval`, `BatchSize`, `LeaseDuration`, `LeaseMargin`, `MinimumRunTime` | `Scheduler__PollInterval`, ... | Workers | no | `00:00:05`, `50`, `00:02:00`, `00:00:10`, `00:00:10` | |
+| `Consumers:MaxTransientAge` | `Consumers__MaxTransientAge` | Workers | no | `1.00:00:00` (24 h) | a message failing transiently is retried (first retry queue, no retry used) until its first transient failure is this old, then parked |
+| `Consumers:RetryDelays` | `Consumers__RetryDelays__0`, `__1`, ... | Workers | no | `00:00:05`, `00:00:30`, `00:05:00` | one entry per counted retry before parking. **Configured entries are appended to these three defaults, not substituted** (.NET configuration binding of the list) |
+| `Consumers:Prefetch` | `Consumers__Prefetch` | Workers | no | `16` | unacknowledged messages per consumer channel |
+| `Consumers:RepublishConfirmTimeout` | `Consumers__RepublishConfirmTimeout` | Workers | no | `00:00:05` | wait for the broker to confirm a retry or parking copy; on timeout the consumer restarts |
 | `OutboxRelay:BatchSize`, `PollInterval` | `OutboxRelay__BatchSize`, ... | Workers | no | `100`, `00:00:01` | |
 
 The forwarded-headers settings (`Hosting:KnownProxies`, `Hosting:KnownNetworks`) and `Realtime:AllowedOrigins` are platform
