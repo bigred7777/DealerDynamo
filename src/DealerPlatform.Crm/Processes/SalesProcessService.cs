@@ -1,4 +1,5 @@
 using DealerPlatform.Crm.Contracts;
+using DealerPlatform.Crm.Intake;
 using DealerPlatform.Crm.Pipeline;
 using DealerPlatform.Data;
 using DealerPlatform.Data.Crm;
@@ -25,8 +26,9 @@ public sealed record SalesProcessInput(
 /// <item><b>Update</b> replaces the step list: a step whose sequence is kept is updated in place (same id, so tasks and enrollments
 /// that name it stay linked); a sequence no longer listed is soft-deleted; a new sequence is inserted. The process row is always
 /// written, so its row version (the ETag) changes with any step change.</item>
-/// <item><b>Delete</b> soft-deletes the process and its steps and stops its Active enrollments (reason <see cref="DeletedReason"/>; open
-/// process tasks are cancelled, step jobs cancelled), in one transaction.</item>
+/// <item><b>Delete</b> soft-deletes the process and its steps and stops its Active and Paused enrollments (reason
+/// <see cref="DeletedReason"/>; open process tasks are cancelled, step jobs cancelled), in one transaction with deadlock retry
+/// (<see cref="LeadTransaction"/>).</item>
 /// </list>
 /// Deactivating (<c>isActive: false</c>) only stops new enrollments; running ones continue.
 /// </summary>
@@ -102,23 +104,41 @@ public sealed class SalesProcessService(PlatformDbContext db, EnrollmentService 
 
     public async Task<PipelineResult> DeleteAsync(Guid id, byte[] rowVersion, CancellationToken ct)
     {
+        try
+        {
+            // One transaction with deadlock retry (R40): joins a caller's transaction, or owns one (LeadTransaction).
+            return await LeadTransaction.RunAsync(db, token => DeleteInTransactionAsync(id, rowVersion, token), ct);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            return PipelineResult.Of(PipelineOutcome.Stale);
+        }
+    }
+
+    private async Task<PipelineResult> DeleteInTransactionAsync(Guid id, byte[] rowVersion, CancellationToken ct)
+    {
+        // Reloaded on every attempt: a deadlock retry clears the change tracker.
         var process = await db.Set<SalesProcess>().SingleOrDefaultAsync(p => p.Id == id, ct);
         if (process is null)
             return PipelineResult.Of(PipelineOutcome.NotFound);
         if (!process.RowVersion.AsSpan().SequenceEqual(rowVersion))
             return PipelineResult.Of(PipelineOutcome.Stale);
 
-        await using var tx = db.Database.CurrentTransaction is null ? await db.Database.BeginTransactionAsync(ct) : null;
-        var leads = await db.Set<ProcessEnrollment>().Where(e => e.SalesProcessId == id && e.Status == EnrollmentStatus.Active && e.LeadId != null)
+        var leads = await db.Set<ProcessEnrollment>()
+            .Where(e => e.SalesProcessId == id && (e.Status == EnrollmentStatus.Active || e.Status == EnrollmentStatus.Paused) && e.LeadId != null)
             .Select(e => e.LeadId!.Value).Distinct().OrderBy(l => l).ToListAsync(ct);
         foreach (var leadId in leads)
             await enrollments.StopAsync(db, leadId, DeletedReason, autoOnly: false, ct);
         // An enrollment without a lead (opportunity-only; none are created yet) only needs its job cancelled.
-        foreach (var orphan in await db.Set<ProcessEnrollment>().Where(e => e.SalesProcessId == id && e.Status == EnrollmentStatus.Active && e.LeadId == null).ToListAsync(ct))
+        var orphans = await db.Set<ProcessEnrollment>()
+            .Where(e => e.SalesProcessId == id && (e.Status == EnrollmentStatus.Active || e.Status == EnrollmentStatus.Paused) && e.LeadId == null)
+            .ToListAsync(ct);
+        foreach (var orphan in orphans)
         {
             orphan.Status = EnrollmentStatus.Stopped;
             orphan.StopReason = DeletedReason;
             orphan.CurrentStepId = null;
+            orphan.CurrentStepDueAt = null;
             await new SqlJobScheduler(db).CancelAsync(CrmEvents.ProcessStepJob, orphan.Id, ct);
         }
 
@@ -126,17 +146,7 @@ public sealed class SalesProcessService(PlatformDbContext db, EnrollmentService 
             db.Remove(step);
         db.Entry(process).Property(p => p.RowVersion).OriginalValue = rowVersion;
         db.Remove(process);
-        try
-        {
-            await db.SaveChangesAsync(ct);
-        }
-        catch (DbUpdateConcurrencyException)
-        {
-            return PipelineResult.Of(PipelineOutcome.Stale); // the transaction (if ours) rolls back on dispose
-        }
-
-        if (tx is not null)
-            await tx.CommitAsync(ct);
+        await db.SaveChangesAsync(ct);
         return PipelineResult.Of(PipelineOutcome.Ok);
     }
 

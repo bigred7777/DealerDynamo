@@ -2888,6 +2888,9 @@ namespace DealerPlatform.Data.Migrations
                     b.Property<Guid?>("CreatedBy")
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<DateTime?>("CurrentStepDueAt")
+                        .HasColumnType("datetime2(3)");
+
                     b.Property<Guid?>("CurrentStepId")
                         .HasColumnType("uniqueidentifier");
 

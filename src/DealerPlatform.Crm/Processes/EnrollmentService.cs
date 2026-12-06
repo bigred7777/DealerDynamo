@@ -32,18 +32,22 @@ public sealed record EnrollResult(EnrollOutcome Outcome, Guid? EnrollmentId = nu
 /// <list type="bullet">
 /// <item><b>Enroll</b> (<see cref="EnrollAsync"/>): locks the lead row (UPDLOCK), so concurrent enrolls of one lead take turns; only an
 /// open lead (<c>New</c>/<c>Working</c>) is enrolled; an existing Active enrollment is a no-op (backstop: the filtered unique index
-/// <c>UX_ProcessEnrollment_Lead_Active</c>). The process is the one named, else the oldest active process whose
+/// <c>UX_ProcessEnrollment_Lead_Active</c>); a Paused one is stopped (<see cref="ReenrolledReason"/>, its open tasks cancelled) and
+/// replaced. The process is the one named, else the oldest active process whose
 /// <c>AppliesToSourceCategory</c> is the lead source's category, else the oldest active one with no category. Every manual step becomes a
 /// <see cref="CrmTask"/> due at <c>EnrolledAt + OffsetMinutes</c>, assigned to the lead's salesperson, else its BDC user, else nobody
 /// (unassigned; managers see it in the open-task lists). The first auto step becomes <c>CurrentStepId</c> and job
 /// <see cref="CrmEvents.ProcessStepJob"/> (refId = enrollment id) is scheduled at its due time.</item>
 /// <item><b>Stop</b> (<see cref="StopAsync"/>): see there.</item>
 /// </list>
-/// Offsets are always counted from <c>EnrolledAt</c> (not from the previous step).
+/// Offsets are counted from <c>EnrolledAt</c>; after a hold the step job keeps the spacing between steps instead (fix round 1, R40).
 /// </summary>
 public sealed partial class EnrollmentService(TimeProvider time, ILogger<EnrollmentService> logger)
 {
     public const string OpportunityLostReason = "opportunity-lost";
+
+    /// <summary>The stop reason of a Paused enrollment replaced by a new enrollment of the same lead.</summary>
+    public const string ReenrolledReason = "re-enrolled";
 
     /// <summary><see cref="ProcessEnrollment.StopReason"/> holds at most this many characters.</summary>
     public const int MaxStopReasonLength = 200;
@@ -88,6 +92,10 @@ public sealed partial class EnrollmentService(TimeProvider time, ILogger<Enrollm
         if (process is null)
             return new EnrollResult(EnrollOutcome.NoProcess);
 
+        // R40: a Paused enrollment (the customer replied or opted out) is replaced: stopped, its open tasks cancelled.
+        foreach (var paused in await db.Set<ProcessEnrollment>().Where(e => e.LeadId == leadId && e.Status == EnrollmentStatus.Paused).ToListAsync(ct))
+            await StopOneAsync(db, paused, ReenrolledReason, pauseOnly: false, ct);
+
         var steps = await db.Set<SalesProcessStep>().AsNoTracking().Where(s => s.SalesProcessId == process.Id)
             .OrderBy(s => s.Sequence).ToListAsync(ct);
         var now = time.GetUtcNow().UtcDateTime;
@@ -111,7 +119,8 @@ public sealed partial class EnrollmentService(TimeProvider time, ILogger<Enrollm
         if (steps.FirstOrDefault(IsAutomated) is { } first)
         {
             enrollment.CurrentStepId = first.Id;
-            await new SqlJobScheduler(db).ScheduleAsync(CrmEvents.ProcessStepJob, enrollment.Id, now.AddMinutes(first.OffsetMinutes), ct);
+            enrollment.CurrentStepDueAt = now.AddMinutes(first.OffsetMinutes);
+            await new SqlJobScheduler(db).ScheduleAsync(CrmEvents.ProcessStepJob, enrollment.Id, enrollment.CurrentStepDueAt.Value, ct);
         }
 
         LogEnrolled(logger, leadId, enrollment.Id, process.Id, steps.Count(s => !IsAutomated(s)), enrollment.CurrentStepId is not null);
@@ -119,13 +128,13 @@ public sealed partial class EnrollmentService(TimeProvider time, ILogger<Enrollm
     }
 
     /// <summary>
-    /// Stops the lead's Active enrollment(s), locked with UPDLOCK (so a step job running at the same moment waits, then sees the stop).
-    /// The step job is cancelled in both modes.
+    /// Stops the lead's Active and Paused enrollments, locked with UPDLOCK (so a step job running at the same moment waits, then sees the
+    /// stop). The step job is cancelled in both modes.
     /// <list type="bullet">
-    /// <item><paramref name="autoOnly"/> (customer reply, opt-out: <see cref="Messaging.IEnrollmentStopper"/>): only the automated steps
-    /// stop. <c>CurrentStepId</c> is cleared and <c>StopReason</c> records why, but the enrollment stays <c>Active</c> and its tasks stay
-    /// open: staff still follow up.</item>
-    /// <item>Otherwise (terminal lead or opportunity states, staff stop): the enrollment becomes <c>Stopped</c> with
+    /// <item><paramref name="autoOnly"/> (customer reply, opt-out: <see cref="Messaging.IEnrollmentStopper"/>; ruling R40): an Active
+    /// enrollment becomes <c>Paused</c>: <c>CurrentStepId</c> cleared, <c>StopReason</c> records why, its tasks stay open (staff still
+    /// follow up). An already Paused one is left as it is.</item>
+    /// <item>Otherwise (terminal lead or opportunity states, staff stop): Active or Paused, the enrollment becomes <c>Stopped</c> with
     /// <paramref name="reason"/> and its open process tasks become <c>Cancelled</c> (completed ones are kept).</item>
     /// </list>
     /// Changes are tracked; the caller saves. Returns how many enrollments changed.
@@ -139,52 +148,51 @@ public sealed partial class EnrollmentService(TimeProvider time, ILogger<Enrollm
             stopReason = stopReason[..MaxStopReasonLength];
 
         var active = nameof(EnrollmentStatus.Active);
+        var paused = nameof(EnrollmentStatus.Paused);
         var enrollments = await db.Set<ProcessEnrollment>()
-            .FromSql($"SELECT * FROM crm.ProcessEnrollment WITH (UPDLOCK, ROWLOCK) WHERE LeadId = {leadId} AND Status = {active}")
+            .FromSql($"SELECT * FROM crm.ProcessEnrollment WITH (UPDLOCK, ROWLOCK) WHERE LeadId = {leadId} AND Status IN ({active}, {paused})")
             .ToListAsync(ct);
-        if (enrollments.Count == 0)
-            return 0;
-
-        var lead = await db.Set<Lead>().AsNoTracking().Where(l => l.Id == leadId).Select(l => new { l.TenantId, l.CustomerId }).SingleAsync(ct);
-        var jobs = new SqlJobScheduler(db);
-        var now = time.GetUtcNow().UtcDateTime;
         var changed = 0;
         foreach (var enrollment in enrollments)
         {
-            await jobs.CancelAsync(CrmEvents.ProcessStepJob, enrollment.Id, ct);
-            if (autoOnly)
-            {
-                if (enrollment.CurrentStepId is null)
-                    continue;
-                enrollment.CurrentStepId = null;
-                enrollment.StopReason = stopReason;
-            }
-            else
-            {
-                enrollment.Status = EnrollmentStatus.Stopped;
-                enrollment.StopReason = stopReason;
-                enrollment.CurrentStepId = null;
-                var processId = enrollment.SalesProcessId;
-                var stepIds = db.Set<SalesProcessStep>().IgnoreQueryFilters().Where(s => s.SalesProcessId == processId).Select(s => (Guid?)s.Id);
-                var open = await db.Set<CrmTask>()
-                    .Where(t => t.LeadId == leadId && t.Status == TaskStatus.Open && t.ProcessStepId != null && stepIds.Contains(t.ProcessStepId))
-                    .ToListAsync(ct);
-                foreach (var task in open)
-                    task.Status = TaskStatus.Cancelled;
-            }
-
-            db.Add(new Activity
-            {
-                // A system note (no Direction): never counted as contact.
-                TenantId = lead.TenantId, CustomerId = lead.CustomerId, LeadId = leadId, Kind = ActivityKind.Note, Direction = null,
-                Outcome = StoppedOutcome, OccurredAt = now,
-                Body = autoOnly ? $"Automated sales process steps stopped: {stopReason}." : $"Sales process stopped: {stopReason}.",
-            });
+            if (autoOnly && enrollment.Status == EnrollmentStatus.Paused)
+                continue;
+            await StopOneAsync(db, enrollment, stopReason, autoOnly, ct);
             changed++;
-            LogStopped(logger, leadId, enrollment.Id, autoOnly);
         }
 
         return changed;
+    }
+
+    /// <summary>Pauses (<paramref name="pauseOnly"/>) or stops one tracked enrollment of a lead; see <see cref="StopAsync"/>.</summary>
+    private async Task StopOneAsync(PlatformDbContext db, ProcessEnrollment enrollment, string reason, bool pauseOnly, CancellationToken ct)
+    {
+        var leadId = enrollment.LeadId!.Value;
+        var lead = await db.Set<Lead>().AsNoTracking().Where(l => l.Id == leadId).Select(l => new { l.TenantId, l.CustomerId }).SingleAsync(ct);
+        await new SqlJobScheduler(db).CancelAsync(CrmEvents.ProcessStepJob, enrollment.Id, ct);
+        enrollment.Status = pauseOnly ? EnrollmentStatus.Paused : EnrollmentStatus.Stopped;
+        enrollment.StopReason = reason;
+        enrollment.CurrentStepId = null;
+        enrollment.CurrentStepDueAt = null;
+        if (!pauseOnly)
+        {
+            var processId = enrollment.SalesProcessId;
+            var stepIds = db.Set<SalesProcessStep>().IgnoreQueryFilters().Where(s => s.SalesProcessId == processId).Select(s => (Guid?)s.Id);
+            var open = await db.Set<CrmTask>()
+                .Where(t => t.LeadId == leadId && t.Status == TaskStatus.Open && t.ProcessStepId != null && stepIds.Contains(t.ProcessStepId))
+                .ToListAsync(ct);
+            foreach (var task in open)
+                task.Status = TaskStatus.Cancelled;
+        }
+
+        db.Add(new Activity
+        {
+            // A system note (no Direction): never counted as contact.
+            TenantId = lead.TenantId, CustomerId = lead.CustomerId, LeadId = leadId, Kind = ActivityKind.Note, Direction = null,
+            Outcome = StoppedOutcome, OccurredAt = time.GetUtcNow().UtcDateTime,
+            Body = pauseOnly ? $"Sales process paused (automated steps stopped): {reason}." : $"Sales process stopped: {reason}.",
+        });
+        LogStopped(logger, leadId, enrollment.Id, pauseOnly);
     }
 
     private static async Task<SalesProcess?> PickProcessAsync(PlatformDbContext db, Guid leadSourceId, Guid? salesProcessId, CancellationToken ct)
@@ -213,6 +221,6 @@ public sealed partial class EnrollmentService(TimeProvider time, ILogger<Enrollm
         Message = "Lead {LeadId} enrolled ({EnrollmentId}) in sales process {ProcessId}: {TaskCount} task(s), automated steps: {HasAutoSteps}.")]
     private static partial void LogEnrolled(ILogger logger, Guid leadId, Guid enrollmentId, Guid processId, int taskCount, bool hasAutoSteps);
 
-    [LoggerMessage(Level = LogLevel.Information, Message = "Sales process enrollment {EnrollmentId} of lead {LeadId} stopped (automated steps only: {AutoOnly}).")]
-    private static partial void LogStopped(ILogger logger, Guid leadId, Guid enrollmentId, bool autoOnly);
+    [LoggerMessage(Level = LogLevel.Information, Message = "Sales process enrollment {EnrollmentId} of lead {LeadId} stopped (paused only: {PausedOnly}).")]
+    private static partial void LogStopped(ILogger logger, Guid leadId, Guid enrollmentId, bool pausedOnly);
 }

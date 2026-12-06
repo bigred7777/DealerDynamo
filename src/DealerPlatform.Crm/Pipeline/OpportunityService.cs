@@ -27,7 +27,25 @@ public sealed class OpportunityService(PlatformDbContext db, EnrollmentService e
         Guid opportunityId, byte[] rowVersion, OpportunityStage to, string? lostReason, DateOnly? expectedCloseDate,
         IReadOnlySet<Guid> allowedRooftops, IReadOnlySet<Guid> reopenRooftops, CancellationToken ct)
     {
+        try
+        {
+            // One transaction (R40): a Lost move also stops the lead's sales process, which cancels a scheduled job (SQL run at once), so
+            // both commit together. LeadTransaction joins a caller's transaction, or owns one and retries a deadlock victim (1205).
+            return await LeadTransaction.RunAsync(db, token => ChangeStageInTransactionAsync(
+                opportunityId, rowVersion, to, lostReason, expectedCloseDate, allowedRooftops, reopenRooftops, token), ct);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            return PipelineResult.Of(PipelineOutcome.Stale);
+        }
+    }
+
+    private async Task<PipelineResult> ChangeStageInTransactionAsync(
+        Guid opportunityId, byte[] rowVersion, OpportunityStage to, string? lostReason, DateOnly? expectedCloseDate,
+        IReadOnlySet<Guid> allowedRooftops, IReadOnlySet<Guid> reopenRooftops, CancellationToken ct)
+    {
         var reason = lostReason?.Trim();
+        // Reloaded on every attempt: a deadlock retry clears the change tracker.
         var opp = await db.Set<Opportunity>().SingleOrDefaultAsync(o => o.Id == opportunityId, ct);
         if (opp is null || !allowedRooftops.Contains(opp.RooftopId))
             return PipelineResult.Of(PipelineOutcome.NotFound);
@@ -71,31 +89,11 @@ public sealed class OpportunityService(PlatformDbContext db, EnrollmentService e
         db.Entry(opp).Property(o => o.RowVersion).OriginalValue = rowVersion;
         db.Outbox.Enqueue(CrmEvents.OpportunityStatusChanged,
             new OpportunityStatusChangedEvent(opp.Id, opp.CustomerId, opp.RooftopId, from.ToString(), to.ToString(), opp.SalespersonId), opp.RooftopId);
-        if (to != OpportunityStage.Lost || opp.LeadId is not { } leadId)
-            return await SaveAsync(opp, ct);
-
-        // Task 13: a Lost opportunity stops its lead's sales process. The stop cancels a scheduled job (SQL run at once), so the stop and
-        // the stage change commit together or not at all.
-        var owned = db.Database.CurrentTransaction is null ? await db.Database.BeginTransactionAsync(ct) : null;
-        try
-        {
+        // Task 13: a Lost opportunity stops its lead's sales process.
+        if (to == OpportunityStage.Lost && opp.LeadId is { } leadId)
             await enrollments.StopAsync(db, leadId, EnrollmentService.OpportunityLostReason, autoOnly: false, ct);
-            var result = await SaveAsync(opp, ct);
-            if (owned is not null)
-            {
-                if (result.Outcome == PipelineOutcome.Ok)
-                    await owned.CommitAsync(ct);
-                else
-                    await owned.RollbackAsync(ct);
-            }
-
-            return result;
-        }
-        finally
-        {
-            if (owned is not null)
-                await owned.DisposeAsync();
-        }
+        await db.SaveChangesAsync(ct);
+        return new PipelineResult(PipelineOutcome.Ok, RowVersion: opp.RowVersion);
     }
 
     /// <summary>Assigns the salesperson (active, <c>lead.write</c> at the opportunity's rooftop) and optionally a manager (an active user of the tenant).</summary>

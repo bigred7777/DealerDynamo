@@ -21,5 +21,6 @@
     <ProjectReference Include="../DealerPlatform.Testing.Api/DealerPlatform.Testing.Api.csproj" />
     <ProjectReference Include="..\..\src\DealerPlatform.Crm\DealerPlatform.Crm.csproj" />
     <ProjectReference Include="..\..\src\DealerPlatform.Api\DealerPlatform.Api.csproj" />
+    <ProjectReference Include="..\..\src\DealerPlatform.Workers\DealerPlatform.Workers.csproj" />
   </ItemGroup>
 </Project>

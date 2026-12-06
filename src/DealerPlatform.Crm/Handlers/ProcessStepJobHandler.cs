@@ -15,18 +15,20 @@ namespace DealerPlatform.Crm.Handlers;
 /// automated step. Runs inside <c>SchedulerHost</c>'s transaction (which saves and commits). Stateless.
 /// <list type="number">
 /// <item><b>Guard.</b> The enrollment row is read with UPDLOCK (held to commit), so two runs of the job (a lease expiry) take turns; the
-/// second sees what the first did. Nothing happens unless the enrollment is still <c>Active</c> with a <c>CurrentStepId</c>, and that
-/// step is due (<c>EnrolledAt + OffsetMinutes</c> ≤ now): a stale or early run of an already-advanced enrollment finds the next step
-/// not yet due and leaves it to its own schedule. A lead no longer open stops the enrollment outright.</item>
+/// second sees what the first did. Nothing happens unless the enrollment is still <c>Active</c> (a Paused one never sends) with a
+/// <c>CurrentStepId</c>, and that step is due (<c>CurrentStepDueAt</c> ≤ now): an early run (database vs app clock skew, or a stale
+/// duplicate claim of an already-advanced enrollment) reschedules the job at the due time and returns (fix round 1, I1). A lead no
+/// longer open stops the enrollment outright.</item>
 /// <item><b>Send.</b> The step's template goes through <see cref="MessageService.QueueAsync"/> with purpose <c>Automated</c> (ruling R39:
 /// a written SMS opt-in with evidence is required, quiet hours apply to email too, an Open possible revocation refuses it) to the lead
 /// customer's <i>primary</i> phone or email, with <c>Message.LeadId</c> = the lead. No primary contact point → skipped.</item>
-/// <item><b>Outcome.</b> Queued → advance. <c>Deferred</c> (quiet hours) → the same step is rescheduled at the allowed instant.
+/// <item><b>Outcome.</b> Queued → advance. <c>Deferred</c> (quiet hours) → the same step is rescheduled at the allowed instant
+/// (<c>CurrentStepDueAt</c> moves with it).
 /// <c>Denied("possible-revocation-pending")</c> → the same step is retried in 24 h (staff may dismiss the flag). Any other refusal
 /// (no opt-in, written consent missing, email opted out, no sender address, template unusable) → a system note on the lead's timeline
 /// (<see cref="SkippedOutcome"/>, reason slug only, <c>Direction = null</c>) and advance.</item>
 /// <item><b>Advance.</b> <c>CurrentStepId</c> moves to the next live automated step (by sequence) and the job is rescheduled at its due
-/// time (now if that has passed); with none left the enrollment is <c>Completed</c>. A step deleted or made manual since enrollment is
+/// time, keeping the step spacing after a hold (see <c>AdvanceAsync</c>, R40); with none left the enrollment is <c>Completed</c>. A step deleted or made manual since enrollment is
 /// passed over.</item>
 /// </list>
 /// Logs ids and reason slugs only.
@@ -69,16 +71,19 @@ public sealed partial class ProcessStepJobHandler(
         var step = steps.FirstOrDefault(s => s.Id == stepId);
         if (step is null || !EnrollmentService.IsAutomated(step))
         {
-            // Deleted or made manual after enrollment: pass over it (its sequence still orders what comes next).
-            var sequence = step?.Sequence ?? await db.Set<SalesProcessStep>().IgnoreQueryFilters().Where(s => s.Id == stepId)
-                .Select(s => (int?)s.Sequence).SingleOrDefaultAsync(ct) ?? int.MaxValue;
-            await AdvanceAsync(db, enrollment, steps, sequence, now, ct);
+            // Deleted or made manual after enrollment: pass over it (its sequence and offset still place what comes next).
+            var passed = step ?? await db.Set<SalesProcessStep>().IgnoreQueryFilters().AsNoTracking().SingleOrDefaultAsync(s => s.Id == stepId, ct);
+            await AdvanceAsync(db, enrollment, steps, passed?.Sequence ?? int.MaxValue, passed?.OffsetMinutes ?? 0, now, ct);
             return;
         }
 
-        var due = enrollment.EnrolledAt.AddMinutes(step.OffsetMinutes);
+        var jobs = new SqlJobScheduler(db);
+        var due = enrollment.CurrentStepDueAt ?? enrollment.EnrolledAt.AddMinutes(step.OffsetMinutes);
         if (now < due)
         {
+            // I1: an early run (the scheduler claims by the database clock, this compares with the app clock, or a stale duplicate claim)
+            // puts the job back at the due time: the host completes the claim after this run, so returning alone would drop the cadence.
+            await jobs.ScheduleAsync(Kind, enrollment.Id, due, ct);
             LogNotDue(logger, enrollment.Id, step.Id);
             return;
         }
@@ -92,31 +97,32 @@ public sealed partial class ProcessStepJobHandler(
         if (point is null)
         {
             Skip(db, enrollment, lead.CustomerId, step, channel, "no-primary-contact-point", now);
-            await AdvanceAsync(db, enrollment, steps, step.Sequence, now, ct);
+            await AdvanceAsync(db, enrollment, steps, step.Sequence, step.OffsetMinutes, now, ct);
             return;
         }
 
         var result = await messages.QueueAsync(db,
             new SendMessageInput(lead.CustomerId, lead.RooftopId, channel, point, step.MessageTemplateId, null, null, leadId),
             MessagePurpose.Automated, new HashSet<Guid> { lead.RooftopId }, ct);
-        var jobs = new SqlJobScheduler(db);
         switch (result.Outcome)
         {
             case QueueOutcome.Queued:
                 LogSent(logger, enrollment.Id, step.Id, result.MessageId);
-                await AdvanceAsync(db, enrollment, steps, step.Sequence, now, ct);
+                await AdvanceAsync(db, enrollment, steps, step.Sequence, step.OffsetMinutes, now, ct);
                 return;
             case QueueOutcome.Deferred when result.NotBeforeUtc is { } notBefore:
+                enrollment.CurrentStepDueAt = notBefore;
                 await jobs.ScheduleAsync(Kind, enrollment.Id, notBefore, ct);
                 LogRescheduled(logger, enrollment.Id, step.Id, MessageService.QuietHoursReason, notBefore);
                 return;
             case QueueOutcome.Denied when result.Reason == ConsentPolicy.PossibleRevocationPending:
+                enrollment.CurrentStepDueAt = now + RevocationRetry;
                 await jobs.ScheduleAsync(Kind, enrollment.Id, now + RevocationRetry, ct);
                 LogRescheduled(logger, enrollment.Id, step.Id, ConsentPolicy.PossibleRevocationPending, now + RevocationRetry);
                 return;
             default:
                 Skip(db, enrollment, lead.CustomerId, step, channel, Reason(result), now);
-                await AdvanceAsync(db, enrollment, steps, step.Sequence, now, ct);
+                await AdvanceAsync(db, enrollment, steps, step.Sequence, step.OffsetMinutes, now, ct);
                 return;
         }
     }
@@ -144,28 +150,37 @@ public sealed partial class ProcessStepJobHandler(
         LogSkipped(logger, enrollment.Id, step.Id, reason);
     }
 
-    /// <summary>Moves to the next automated step after <paramref name="afterSequence"/> and schedules it, or completes the enrollment.</summary>
+    /// <summary>
+    /// Moves to the next automated step after <paramref name="afterSequence"/> and schedules it, or completes the enrollment. The next step
+    /// is due at <c>EnrolledAt + its offset</c> while that is still ahead; once that time has come (the current step was held by quiet
+    /// hours or a possible revocation, R40) it is due <c>its offset − <paramref name="afterOffset"/></c> minutes after now, the time the
+    /// current step actually ran, so the cadence keeps its spacing instead of firing the overdue steps back to back.
+    /// </summary>
     private async Task AdvanceAsync(
-        PlatformDbContext db, ProcessEnrollment enrollment, List<SalesProcessStep> steps, int afterSequence, DateTime now, CancellationToken ct)
+        PlatformDbContext db, ProcessEnrollment enrollment, List<SalesProcessStep> steps, int afterSequence, int afterOffset, DateTime now,
+        CancellationToken ct)
     {
         var next = steps.FirstOrDefault(s => s.Sequence > afterSequence && EnrollmentService.IsAutomated(s));
         if (next is null)
         {
             enrollment.CurrentStepId = null;
+            enrollment.CurrentStepDueAt = null;
             enrollment.Status = EnrollmentStatus.Completed;
             LogCompleted(logger, enrollment.Id);
             return;
         }
 
+        var nominal = enrollment.EnrolledAt.AddMinutes(next.OffsetMinutes);
+        var due = nominal > now ? nominal : now.AddMinutes(Math.Max(0, next.OffsetMinutes - afterOffset));
         enrollment.CurrentStepId = next.Id;
-        var due = enrollment.EnrolledAt.AddMinutes(next.OffsetMinutes);
-        await new SqlJobScheduler(db).ScheduleAsync(Kind, enrollment.Id, due > now ? due : now, ct);
+        enrollment.CurrentStepDueAt = due;
+        await new SqlJobScheduler(db).ScheduleAsync(Kind, enrollment.Id, due, ct);
     }
 
     [LoggerMessage(Level = LogLevel.Debug, Message = "Process step job for enrollment {EnrollmentId}: not active or no current step; nothing to do.")]
     private static partial void LogNothingToDo(ILogger logger, Guid enrollmentId);
 
-    [LoggerMessage(Level = LogLevel.Debug, Message = "Enrollment {EnrollmentId}: step {StepId} is not due yet; left to its schedule.")]
+    [LoggerMessage(Level = LogLevel.Debug, Message = "Enrollment {EnrollmentId}: step {StepId} is not due yet; rescheduled at its due time.")]
     private static partial void LogNotDue(ILogger logger, Guid enrollmentId, Guid stepId);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Enrollment {EnrollmentId}: step {StepId} queued message {MessageId}.")]

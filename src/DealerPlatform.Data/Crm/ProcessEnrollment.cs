@@ -11,6 +11,11 @@ public class ProcessEnrollment : TenantEntity, ISoftDeletable
     public Guid? LeadId { get; set; }
     public Guid? OpportunityId { get; set; }
     public Guid? CurrentStepId { get; set; }
+    /// <summary>
+    /// Plan 3 Task 13 fix round 1: when <see cref="CurrentStepId"/> is due (UTC). Usually <c>EnrolledAt + OffsetMinutes</c>, but later after
+    /// a quiet-hours or possible-revocation hold (the step spacing is kept). The step job never runs the step before it.
+    /// </summary>
+    public DateTime? CurrentStepDueAt { get; set; }
     public EnrollmentStatus Status { get; set; }
     public string? StopReason { get; set; }
     public DateTime EnrolledAt { get; set; }
@@ -26,6 +31,7 @@ public class ProcessEnrollmentConfiguration : IEntityTypeConfiguration<ProcessEn
         b.Property(x => x.Status).AsStringEnum();
         b.Property(x => x.StopReason).HasMaxLength(200);
         b.Property(x => x.EnrolledAt).HasColumnType("datetime2(3)");
+        b.Property(x => x.CurrentStepDueAt).HasColumnType("datetime2(3)");
         b.HasOne<SalesProcess>().WithMany().HasForeignKey(x => x.SalesProcessId);
         b.HasOne<Lead>().WithMany().HasForeignKey(x => x.LeadId);
         b.HasOne<Opportunity>().WithMany().HasForeignKey(x => x.OpportunityId);

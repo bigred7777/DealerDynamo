@@ -22,7 +22,7 @@ namespace DealerPlatform.Api.Endpoints.Crm;
 /// caller's rooftops; 400 for an unknown or inactive process; 409 when the lead already has an active enrollment, is not open, or (no
 /// process named) no process matches it.</item>
 /// <item><c>POST /api/leads/{id}/enrollment/stop {reason}</c> (<c>lead.write</c>): stops the active enrollment outright (tasks cancelled)
-/// with the staff reason (1-200 characters); 204, or 404 when the lead is out of scope or has no active enrollment.</item>
+/// with the staff reason (1-200 characters); 204, or 404 when the lead is out of scope or has no Active or Paused enrollment.</item>
 /// </list>
 /// </summary>
 public static class SalesProcessEndpoints
@@ -161,7 +161,7 @@ public static class SalesProcessEndpoints
             return PipelineHttp.NotFound("The lead was not found.");
 
         var stopped = await LeadTransaction.RunAsync(db, token => enrollments.StopAsync(db, id, reason, autoOnly: false, token), ct);
-        return stopped > 0 ? TypedResults.NoContent() : PipelineHttp.NotFound("The lead has no active sales process.");
+        return stopped > 0 ? TypedResults.NoContent() : PipelineHttp.NotFound("The lead has no active or paused sales process.");
     }
 
     private static async Task<bool> LeadInScopeAsync(PlatformDbContext db, IRooftopScope scope, Guid leadId, CancellationToken ct)

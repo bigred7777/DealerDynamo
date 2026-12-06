@@ -15,10 +15,14 @@ using DealerPlatform.Crm.Tests.Infrastructure;
 using DealerPlatform.Data;
 using DealerPlatform.Data.Crm;
 using DealerPlatform.Data.Platform;
+using DealerPlatform.Data.Tenancy;
+using DealerPlatform.Messaging.Consumers;
 using DealerPlatform.Messaging.Scheduling;
 using DealerPlatform.Testing;
 using DealerPlatform.Testing.Api;
+using DealerPlatform.Workers.Scheduling;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using TaskStatus = DealerPlatform.Data.Crm.TaskStatus;
 
@@ -84,7 +88,7 @@ public sealed class ProcessTests(PlatformFixture platform) : IAsyncLifetime
 
     private static string FictionalPhone() => "+1555" + Random.Shared.Next(2_000_000, 9_999_999).ToString(CultureInfo.InvariantCulture);
 
-    private async Task<Ctx> SetupAsync(string zoneId = Eastern, LeadSourceCategory? ruleCategory = null)
+    private async Task<Ctx> SetupAsync(string zoneId = Eastern, LeadSourceCategory? ruleCategory = null, DateTime? start = null)
     {
         var (tenantId, a, b) = await CrmTestData.TenantAsync(Sql, "Proc");
         var ours = FictionalPhone();
@@ -107,8 +111,8 @@ public sealed class ProcessTests(PlatformFixture platform) : IAsyncLifetime
             await db.SaveChangesAsync();
         }
 
-        var start = FutureStart();
-        var time = new FixedTime(start);
+        var startAt = start ?? FutureStart();
+        var time = new FixedTime(startAt);
         var settings = new FakeSettings(zoneId);
         var customers = new CustomerService(time);
         var enrollments = new EnrollmentService(time, NullLogger<EnrollmentService>.Instance);
@@ -118,7 +122,7 @@ public sealed class ProcessTests(PlatformFixture platform) : IAsyncLifetime
         var stopper = new ProcessEnrollmentStopper(enrollments);
         var revocations = new RevocationService(customers, settings, stopper, time, NullLogger<RevocationService>.Instance);
         var inbound = new InboundMessageService(customers, new LeadIntake(time), processor, revocations, stopper, time, NullLogger<InboundMessageService>.Instance);
-        return new Ctx(tenantId, a, b, rep, bdc, ours, start, time, enrollments, processor, messages, handler, inbound, customers);
+        return new Ctx(tenantId, a, b, rep, bdc, ours, startAt, time, enrollments, processor, messages, handler, inbound, customers);
     }
 
     private async Task<Guid> UserAsync(Guid tenantId, Guid rooftopId, string name)
@@ -422,7 +426,7 @@ public sealed class ProcessTests(PlatformFixture platform) : IAsyncLifetime
 
         Assert.Empty(await JobsAsync(c, enrollment.Id));
         var after = await EnrollmentAsync(c, lead.LeadId);
-        Assert.Equal((EnrollmentStatus.Active, (Guid?)null, EnrollmentStopReasons.CustomerReplied), (after.Status, after.CurrentStepId, after.StopReason));
+        Assert.Equal((EnrollmentStatus.Paused, (Guid?)null, EnrollmentStopReasons.CustomerReplied), (after.Status, after.CurrentStepId, after.StopReason));
         var task = Assert.Single(await TasksAsync(c, lead.LeadId));
         Assert.Equal(TaskStatus.Open, task.Status);
 
@@ -723,7 +727,7 @@ public sealed class ProcessTests(PlatformFixture platform) : IAsyncLifetime
 
         Assert.Empty(await JobsAsync(c, enrollment.Id));
         var after = await EnrollmentAsync(c, lead.LeadId);
-        Assert.Equal((EnrollmentStatus.Active, (Guid?)null, EnrollmentStopReasons.OptedOut), (after.Status, after.CurrentStepId, after.StopReason));
+        Assert.Equal((EnrollmentStatus.Paused, (Guid?)null, EnrollmentStopReasons.OptedOut), (after.Status, after.CurrentStepId, after.StopReason));
         Assert.Equal(TaskStatus.Open, Assert.Single(await TasksAsync(c, lead.LeadId)).Status);
 
         c.Time.Now = c.Start.AddMinutes(1440);
@@ -789,5 +793,230 @@ public sealed class ProcessTests(PlatformFixture platform) : IAsyncLifetime
         var active = Assert.Single(await EnrollmentsAsync(c, lead.LeadId), e => e.Status == EnrollmentStatus.Active);
         Assert.Equal(active.Id, enrolled.GetProperty("enrollmentId").GetGuid());
         await JsonAsync(await client.PostAsJsonAsync($"/api/leads/{lead.LeadId}/enroll", new { salesProcessId = processId }), HttpStatusCode.Conflict);
+    }
+
+    // ---------------------------------------------------------------- fix round 1
+
+    /// <summary>22:00 New York time on a day 30 days ahead (outside the 08:00-21:00 window), as UTC.</summary>
+    private static DateTime LateEveningStart()
+    {
+        var zone = TimeZoneInfo.FindSystemTimeZoneById(Eastern);
+        var day = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, zone).Date.AddDays(30);
+        return DateTime.SpecifyKind(TimeZoneInfo.ConvertTimeToUtc(day.AddHours(22), zone), DateTimeKind.Utc);
+    }
+
+    /// <summary>08:00 New York time on the day after <paramref name="utc"/>'s local day.</summary>
+    private static DateTime NextMorning(DateTime utc)
+    {
+        var zone = TimeZoneInfo.FindSystemTimeZoneById(Eastern);
+        var local = TimeZoneInfo.ConvertTimeFromUtc(utc, zone);
+        return DateTime.SpecifyKind(TimeZoneInfo.ConvertTimeToUtc(local.Date.AddDays(1).AddHours(8), zone), DateTimeKind.Utc);
+    }
+
+    private sealed record JobRow(DateTime DueAt, DateTime? CompletedAt, DateTime? LeaseUntil);
+
+    private async Task<JobRow> JobRowAsync(Ctx c, Guid refId) =>
+        Assert.Single((await Db.QueryAsync(Sql.AdminConnectionString,
+                "SELECT DueAt, CompletedAt, LeaseUntil FROM platform.ScheduledJob WHERE TenantId = @t AND Kind = @k AND RefId = @r",
+                ("@t", c.TenantId), ("@k", CrmEvents.ProcessStepJob), ("@r", refId)))
+            .Select(r => new JobRow((DateTime)r[0]!, (DateTime?)r[1], (DateTime?)r[2])));
+
+    [Fact]
+    public async Task Early_run_reschedules_the_step()
+    {
+        var c = await SetupAsync();
+        var template = await TemplateAsync(c, ContactChannel.Sms);
+        await ProcessAsync(c, LeadSourceCategory.Internet, new StepSpec(TaskType.Sms, 1440, Auto: true, TemplateId: template));
+        var lead = await LeadAsync(c);
+        await WrittenSmsConsentAsync(c, lead);
+        var enrollment = await EnrollmentAsync(c, lead.LeadId);
+        var due = c.Start.AddMinutes(1440);
+
+        // The scheduler claimed the job by the database clock and will complete it after this run (simulated: the row is gone); the app
+        // clock is a second behind the due time. The run must put the job back at the due time, not drop the cadence.
+        await Db.ExecAsync(Sql.AdminConnectionString, "DELETE platform.ScheduledJob WHERE TenantId = @t AND RefId = @r", ("@t", c.TenantId), ("@r", enrollment.Id));
+        c.Time.Now = due.AddSeconds(-1);
+        await RunJobAsync(c, enrollment.Id);
+        Assert.Empty(await OutboundAsync(c, lead.LeadId));
+        Assert.Equal([due], await JobsAsync(c, enrollment.Id));
+        Assert.Equal(due, (await EnrollmentAsync(c, lead.LeadId)).CurrentStepDueAt);
+    }
+
+    [Fact]
+    public async Task Scheduler_host_keeps_rescheduled_step_jobs()
+    {
+        var c = await SetupAsync(start: LateEveningStart());
+        var template = await TemplateAsync(c, ContactChannel.Sms);
+        await ProcessAsync(c, LeadSourceCategory.Internet,
+            new StepSpec(TaskType.Sms, 0, Auto: true, TemplateId: template),
+            new StepSpec(TaskType.Sms, 600, Auto: true, TemplateId: template));
+        var lead = await LeadAsync(c);
+        await WrittenSmsConsentAsync(c, lead);
+        var enrollment = await EnrollmentAsync(c, lead.LeadId);
+
+        var services = new ServiceCollection();
+        services.AddScoped<MessageTenantContext>();
+        services.AddScoped<ITenantContext>(sp => sp.GetRequiredService<MessageTenantContext>());
+        services.AddScoped<ICorrelationContext>(sp => sp.GetRequiredService<MessageTenantContext>());
+        services.AddDbContext<PlatformDbContext>(o => o.UseSqlServer(Sql.AppConnectionString));
+        services.AddJobScheduler();
+        services.AddSingleton<IScheduledJobHandler>(c.Handler);
+        await using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateOnBuild = true, ValidateScopes = true });
+        using var host = new SchedulerHost(provider.GetRequiredService<IServiceScopeFactory>(), Sql.SchedulerConnectionString,
+            new SchedulerOptions { BatchSize = 50 }, NullLogger<SchedulerHost>.Instance, TimeProvider.System);
+
+        // The job is due on the database clock (the host claims by it); the app clock says when the step runs.
+        async Task RunDueAsync()
+        {
+            await Db.ExecAsync(Sql.AdminConnectionString,
+                "UPDATE platform.ScheduledJob SET DueAt = DATEADD(MINUTE, -1, SYSUTCDATETIME()) WHERE TenantId = @t AND RefId = @r", ("@t", c.TenantId), ("@r", enrollment.Id));
+            for (var i = 0; i < 100 && await host.RunOnceAsync(Ct) > 0; i++) { }
+        }
+
+        // 1. 22:00: quiet hours. The handler reschedules the step; the host's complete must not erase that schedule.
+        var morning = NextMorning(c.Start);
+        await RunDueAsync();
+        Assert.Empty(await OutboundAsync(c, lead.LeadId));
+        Assert.Equal(new JobRow(morning, null, null), await JobRowAsync(c, enrollment.Id));
+
+        // 2. 08:00: the first step sends and the second is scheduled 600 minutes later (spacing kept); again the row survives the host.
+        c.Time.Now = morning;
+        await RunDueAsync();
+        Assert.Single(await OutboundAsync(c, lead.LeadId));
+        Assert.Equal(new JobRow(morning.AddMinutes(600), null, null), await JobRowAsync(c, enrollment.Id));
+
+        // 3. The last step: sent, enrollment completed, and this time the host completes the job.
+        c.Time.Now = morning.AddMinutes(600);
+        await RunDueAsync();
+        Assert.Equal(2, (await OutboundAsync(c, lead.LeadId)).Count);
+        Assert.Equal(EnrollmentStatus.Completed, (await EnrollmentAsync(c, lead.LeadId)).Status);
+        Assert.NotNull((await JobRowAsync(c, enrollment.Id)).CompletedAt);
+    }
+
+    [Fact]
+    public async Task Steps_keep_spacing_after_quiet_hours_hold()
+    {
+        var c = await SetupAsync(start: LateEveningStart());
+        var template = await TemplateAsync(c, ContactChannel.Sms);
+        var (_, steps) = await ProcessAsync(c, LeadSourceCategory.Internet,
+            new StepSpec(TaskType.Sms, 0, Auto: true, TemplateId: template),
+            new StepSpec(TaskType.Sms, 600, Auto: true, TemplateId: template));
+        var lead = await LeadAsync(c);
+        await WrittenSmsConsentAsync(c, lead);
+        var enrollment = await EnrollmentAsync(c, lead.LeadId);
+        var zone = TimeZoneInfo.FindSystemTimeZoneById(Eastern);
+
+        await RunJobAsync(c, enrollment.Id); // 22:00: deferred
+        var morning = NextMorning(c.Start);
+        Assert.Equal([morning], await JobsAsync(c, enrollment.Id));
+
+        c.Time.Now = morning;
+        await RunJobAsync(c, enrollment.Id); // 08:00: first step sends
+        Assert.Single(await OutboundAsync(c, lead.LeadId));
+        var after = await EnrollmentAsync(c, lead.LeadId);
+        // The second step's nominal time (22:00 + 600 min = 08:00) has come; it keeps its 600-minute spacing: 18:00, not 08:00.
+        Assert.Equal((steps[1], (DateTime?)morning.AddMinutes(600)), (after.CurrentStepId, after.CurrentStepDueAt));
+        Assert.Equal([morning.AddMinutes(600)], await JobsAsync(c, enrollment.Id));
+        Assert.Equal(18, TimeZoneInfo.ConvertTimeFromUtc(morning.AddMinutes(600), zone).Hour);
+
+        c.Time.Now = morning.AddMinutes(600);
+        await RunJobAsync(c, enrollment.Id);
+        Assert.Equal(2, (await OutboundAsync(c, lead.LeadId)).Count);
+    }
+
+    [Fact]
+    public async Task Reenroll_after_pause_closes_old_tasks()
+    {
+        var c = await SetupAsync();
+        var template = await TemplateAsync(c, ContactChannel.Sms);
+        var (processId, _) = await ProcessAsync(c, LeadSourceCategory.Internet,
+            new StepSpec(TaskType.Call, 0, Title: "Call"),
+            new StepSpec(TaskType.Sms, 1440, Auto: true, TemplateId: template));
+        var lead = await LeadAsync(c);
+        var paused = await EnrollmentAsync(c, lead.LeadId);
+        await using (var db = TenantScope.Create(Sql, c.TenantId))
+            await c.Inbound.HandleSmsAsync(db, c.A, new InboundSms(lead.Phone, c.OurNumber, "Thanks!", "SM" + Guid.NewGuid().ToString("N")), Ct);
+        Assert.Equal(EnrollmentStatus.Paused, (await EnrollmentAsync(c, lead.LeadId)).Status);
+
+        await using (var db = TenantScope.Create(Sql, c.TenantId))
+        {
+            var result = await LeadTransaction.RunAsync(db, t => c.Enrollments.EnrollAsync(db, lead.LeadId, processId, t), Ct);
+            Assert.Equal(EnrollOutcome.Enrolled, result.Outcome);
+        }
+
+        var all = await EnrollmentsAsync(c, lead.LeadId);
+        var old = Assert.Single(all, e => e.Id == paused.Id);
+        Assert.Equal((EnrollmentStatus.Stopped, EnrollmentService.ReenrolledReason), (old.Status, old.StopReason));
+        var fresh = Assert.Single(all, e => e.Status == EnrollmentStatus.Active);
+        Assert.NotNull(fresh.CurrentStepId);
+        var tasks = await TasksAsync(c, lead.LeadId);
+        Assert.Equal([TaskStatus.Open, TaskStatus.Cancelled], tasks.Select(t => t.Status).Order());
+        Assert.Single(await JobsAsync(c, fresh.Id));
+    }
+
+    [Fact]
+    public async Task Terminal_stop_cancels_paused_enrollment_tasks()
+    {
+        var c = await SetupAsync();
+        var template = await TemplateAsync(c, ContactChannel.Sms);
+        await ProcessAsync(c, LeadSourceCategory.Internet,
+            new StepSpec(TaskType.Call, 0, Title: "Call"),
+            new StepSpec(TaskType.Sms, 1440, Auto: true, TemplateId: template));
+        var lead = await LeadAsync(c);
+        await using (var db = TenantScope.Create(Sql, c.TenantId))
+            await c.Inbound.HandleSmsAsync(db, c.A, new InboundSms(lead.Phone, c.OurNumber, "Got it", "SM" + Guid.NewGuid().ToString("N")), Ct);
+        Assert.Equal(EnrollmentStatus.Paused, (await EnrollmentAsync(c, lead.LeadId)).Status);
+        Assert.Equal(TaskStatus.Open, Assert.Single(await TasksAsync(c, lead.LeadId)).Status);
+
+        await using (var db = TenantScope.Create(Sql, c.TenantId))
+        {
+            var row = await db.Set<Lead>().AsNoTracking().SingleAsync(l => l.Id == lead.LeadId);
+            var service = new LeadService(db, new SqlJobScheduler(db), new LeadIntake(c.Time), c.Processor, c.Enrollments, c.Time);
+            Assert.Equal(PipelineOutcome.Ok, (await service.ChangeStatusAsync(lead.LeadId, row.RowVersion, LeadStatus.Bad, "Fake", new HashSet<Guid> { c.A }, Ct)).Outcome);
+        }
+
+        var stopped = await EnrollmentAsync(c, lead.LeadId);
+        Assert.Equal((EnrollmentStatus.Stopped, "lead-bad"), (stopped.Status, stopped.StopReason));
+        Assert.Equal(TaskStatus.Cancelled, Assert.Single(await TasksAsync(c, lead.LeadId)).Status);
+    }
+
+    /// <summary>
+    /// R40 Minor 5. The race itself (an enroll committing between the status change's read of the lead and its UPDATE) has no seam to
+    /// hold it open deterministically; this proves the ordering the fix creates: the status change locks the lead row first, so with an
+    /// enroll in flight it waits, then sees and stops the new enrollment.
+    /// </summary>
+    [Fact]
+    public async Task Status_change_waits_for_inflight_enroll()
+    {
+        var c = await SetupAsync();
+        var (processId, _) = await ProcessAsync(c, LeadSourceCategory.Internet, new StepSpec(TaskType.Call, 0, Title: "Call"));
+        var lead = await LeadAsync(c);
+        await using (var db = TenantScope.Create(Sql, c.TenantId))
+        {
+            await using var tx = await db.Database.BeginTransactionAsync(Ct);
+            await c.Enrollments.StopAsync(db, lead.LeadId, "test", autoOnly: false, Ct);
+            await db.SaveChangesAsync(Ct);
+            await tx.CommitAsync(Ct);
+        }
+
+        var row = await ReadAsync(c.TenantId, db => db.Set<Lead>().AsNoTracking().SingleAsync(l => l.Id == lead.LeadId));
+        await using var enrolling = TenantScope.Create(Sql, c.TenantId);
+        await using var enrollTx = await enrolling.Database.BeginTransactionAsync(Ct);
+        Assert.Equal(EnrollOutcome.Enrolled, (await c.Enrollments.EnrollAsync(enrolling, lead.LeadId, processId, Ct)).Outcome);
+        await enrolling.SaveChangesAsync(Ct);
+
+        var change = Task.Run(async () =>
+        {
+            await using var db = TenantScope.Create(Sql, c.TenantId);
+            var service = new LeadService(db, new SqlJobScheduler(db), new LeadIntake(c.Time), c.Processor, c.Enrollments, c.Time);
+            return await service.ChangeStatusAsync(lead.LeadId, row.RowVersion, LeadStatus.Lost, "Gone", new HashSet<Guid> { c.A }, Ct);
+        });
+        await Task.Delay(500);
+        Assert.False(change.IsCompleted, "the status change must wait for the enroll's lock on the lead");
+        await enrollTx.CommitAsync(Ct);
+        Assert.Equal(PipelineOutcome.Ok, (await change).Outcome);
+
+        Assert.DoesNotContain(await EnrollmentsAsync(c, lead.LeadId), e => e.Status is EnrollmentStatus.Active or EnrollmentStatus.Paused);
+        Assert.All(await TasksAsync(c, lead.LeadId), t => Assert.Equal(TaskStatus.Cancelled, t.Status));
     }
 }

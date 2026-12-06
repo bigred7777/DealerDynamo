@@ -108,8 +108,11 @@ public sealed class LeadService(
         {
             return await LeadTransaction.RunAsync(db, async token =>
             {
-                // Reloaded on every attempt: a deadlock retry clears the change tracker.
-                var lead = await db.Set<Lead>().SingleOrDefaultAsync(l => l.Id == leadId, token);
+                // Reloaded on every attempt: a deadlock retry clears the change tracker. Locked (UPDLOCK, held to commit; R40) before the
+                // sales-process stop below, so an enroll of this lead (which locks the lead row too) either commits first and is seen by
+                // the stop, or waits and then finds the lead closed.
+                var lead = await db.Set<Lead>().FromSql($"SELECT * FROM crm.Lead WITH (UPDLOCK, ROWLOCK) WHERE Id = {leadId}")
+                    .SingleOrDefaultAsync(token);
                 if (lead is null || !allowedRooftops.Contains(lead.RooftopId))
                     return PipelineResult.Of(PipelineOutcome.NotFound);
                 if (!lead.RowVersion.AsSpan().SequenceEqual(rowVersion))
