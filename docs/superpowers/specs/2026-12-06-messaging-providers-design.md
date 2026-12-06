@@ -63,7 +63,8 @@ The user also chose, on Fable's recommendation:
 4. **Who onboards.** DealerDynamo staff (operators) only in v1. Dealer self-service comes with the admin UI plan. (U-P4-4)
 5. **Shared email reputation: a subdomain per dealer.** Each dealer group gets its own subdomain of the platform's shared sending domain, created automatically because DealerDynamo owns that DNS. One dealer's complaints don't damage the others' domain reputation. Sending IPs remain shared (dedicated IPs are deferred). (U-P4-5)
 6. **One 10DLC campaign per brand unit.** All rooftops under one tax ID share one campaign and one messaging service holding every rooftop's number. Campaign samples and HELP replies name the brand, meaning the dealer group or the separately registered store. (U-P4-6)
-7. **Consent captured by the dealer for automated and marketing texts.** `Automated` and `Marketing` SMS need consent the dealer collected itself (its own website, showroom, signed form). Consent that arrived with third-party leads (ADF posts) doesn't qualify, because carriers reject such campaigns. Replies and transactional texts are unaffected. (U-P4-7)
+7. **Consent captured by the dealer for automated and marketing texts.** `Automated` and `Marketing` SMS need consent the dealer collected itself (its own website, showroom, signed form). Consent that arrived with third-party leads (ADF posts) doesn't qualify, because carriers reject such campaigns. Replies and transactional texts are unaffected. Section 7.9 describes a narrow per-dealer Operator override with safeguards. (U-P4-7)
+9. **Per-dealer configurability (Fable's breakdown, adopted).** "Configurable per dealership" mostly means Operator-tier overrides recorded as dated, audited entitlements. Few things are dealer settings, and compliance floors and internal plumbing stay fixed. See 7.9. (U-P4-8)
 8. **Campaign audience scope** (Plan 3) stays a TenantSetting under its current key. It becomes **Operator**-tier, so dealers can't change it. It doesn't move to entitlements in v1.
 
 ## 7. Design
@@ -292,6 +293,33 @@ A rooftop with its own EIN gets its own brand and campaign, but stays in the gro
 - `Reply-To` is the rooftop's crm inbound address, so replies reach the CRM through the existing email intake.
 - **Sender source of truth (my call).** The existing `integration.InboundAddress` stays the routing truth for inbound texts, inbound email and receipts (ruling R5). `ProviderSender` records the provider-side object (number SID, messaging service, From address) and links to the rooftop's InboundAddress. Provisioning a number creates both, in one transaction.
 
+### 7.9 What is configurable per dealership (U-P4-8)
+
+Overrides are effective-dated `TenantEntitlement` rows, carrying a ContractRef, a Reason and an audit trail. They are not new catalog settings, unless the table below says "Dealer setting".
+
+| Item | Class | Mechanism |
+|---|---|---|
+| Quiet-hours window | **Dealer setting**, stricter only | Existing `QuietHoursStart/End`; validated within 08:00–21:00 |
+| Campaign pacing | System default (brand throughput); **Dealer** may only throttle down | `sms.campaignRatePerMinute` setting, clamped to brand throughput |
+| Own email domain | **Dealer opt-in** | Allowed only after verified SPF/DKIM/DMARC; the platform subdomain stays as fallback |
+| Allowance blocking of reminders and staff replies | System default (never blocked); **Operator override** | Entitlement `allowance.blockEssential` (hard ceiling for abuse or non-payment) |
+| Separate Twilio subaccount for a rooftop with its own EIN | System default (group subaccount); **Operator override** | Entitlement `sms.separateSubaccount`, chosen at onboarding |
+| Campaign per rooftop instead of per brand | System default (per brand); **Operator override** | Entitlement `sms.campaignPerRooftop`; extra fees, needs its own use case and vetting |
+| `CampaignAudienceScope` | **Operator** setting | As in 6.8 |
+| Third-party lead consent for Automated/Marketing SMS | System default (not allowed); **narrow Operator override** | See below |
+| STOP/HELP never blocked; spam-report suppression never cleared; ValidityPeriod capped at quiet hours | **Fixed** | Compliance floors |
+| Secret handling, event mapping, routing truth, allowance units, one brand per EIN, STOP behaviour derived from the subaccount's actual Twilio state | **Fixed** | Internal architecture, or required by carriers and providers |
+
+**Third-party lead consent override.** The entitlement is `sms.allowThirdPartyLeadConsent`. It is defensible only for consent that **names that specific dealer**, never for shared or sold lists. It requires all of the following:
+1. **Per-lead-source allowlist.** It names the providers (lead sources) whose consent is accepted. Consent from any other source stays `ThirdPartyLead`, which is ineligible.
+2. **Proof stored per contact.** This means the disclosure text the consumer saw, a timestamp, and an IP address or a third-party certificate reference (for example a consent-certificate id). Consent without that proof stays ineligible. The proof lives in the existing consent `EvidenceRef` plus a new evidence record.
+3. **Campaign registration that tells the truth.** The brand's campaign opt-in description includes this flow; the operator confirms it at enablement.
+4. **Contract fields.** A contract reference and an indemnity acknowledgement are recorded on the entitlement row (`ContractRef`, `Reason`).
+5. **Automatic kill switch.** A daily job checks each dealer's opt-out rate and carrier-complaint (spam) rate for texts sent on third-party consent. Above the configured thresholds, it ends the entitlement (`EffectiveTo = now`), pauses those sends, and alerts operators.
+6. **Audit.** Who granted the override, when and why, through the IAudited entitlement.
+
+The risk stays with DealerDynamo even with these safeguards. Per-brand campaigns contain carrier suspension, but carrier fines and reputation damage can reach the parent Twilio account, and TCPA exposure remains. The override is therefore off by default and Operator-only.
+
 ## 8. Constraints
 
 - Everything in Plans 1–3 holds: RLS on `SESSION_CONTEXT`, composite tenant FKs, the security manifest, roll-forward migrations, frozen and hash-locked SQL, no PII in logs, If-Match on updates, 404 for out-of-scope rooftops, and no secrets in the public repo.
@@ -333,10 +361,10 @@ A rooftop with its own EIN gets its own brand and campaign, but stays in the gro
 2. **The reaper relies on status callbacks, plus a Twilio body-hash lookup.** It does not use SendGrid's Email Activity API. Unknown outcomes fail and are never resent.
 3. **Fallback if Twilio's STOP handling stays on** for a subaccount: suppress the CRM's confirmation and record opt-outs from error 21610.
 4. **SMS allowance in segments**; email allowance in messages.
-5. **Reminders, staff replies and STOP/HELP texts are never blocked by the allowance.** They are counted.
+5. **Reminders, staff replies and STOP/HELP texts are never blocked by the allowance.** They are counted. Per 7.9, an Operator can cap reminders and staff replies for a dealer; STOP/HELP texts can never be capped.
 6. **`ValidityPeriod` capped at quiet-hours start**; campaign pacing follows brand throughput.
 7. **SendGrid `dropped`, `blocked` and `deferred` are mapped.** Re-consent clears unsubscribe and bounce suppressions, never spam reports.
-8. **A rooftop with its own EIN stays in the group's subaccount.**
+8. **A rooftop with its own EIN stays in the group's subaccount** by default; an Operator can override this per 7.9.
 9. **`InboundAddress` stays the routing truth**, with `ProviderSender` linked to it.
 10. **No setting renames.** `CampaignAudienceScope` is an Operator-tier setting, not an entitlement.
 
