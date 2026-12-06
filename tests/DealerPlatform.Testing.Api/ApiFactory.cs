@@ -30,6 +30,9 @@ public sealed class ApiFactory(PlatformFixture platform) : WebApplicationFactory
 
     public string RedisEnvironment { get; } = "t" + Guid.NewGuid().ToString("N")[..12];
 
+    /// <summary>The test host's <c>Crm:Webhooks:SigningKey</c> (HMAC key of <c>X-DP-Signature</c>); test-only, never a real secret.</summary>
+    public const string WebhookSigningKey = "test-only-webhook-signing-key-0123456789abcdef";
+
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         builder.UseEnvironment(IdentityTestHost.EnvironmentName);
@@ -46,6 +49,7 @@ public sealed class ApiFactory(PlatformFixture platform) : WebApplicationFactory
         // tests that fail on purpose never meet it, and AuthTests exercise it with a small one.
         builder.UseSetting("Account:RateLimit:PerIpFailureLimit", "100000");
         builder.UseSetting("Logging:LogLevel:Microsoft.EntityFrameworkCore.Database.Command", "Information");
+        builder.UseSetting("Crm:Webhooks:SigningKey", WebhookSigningKey);
         builder.ConfigureTestServices(services =>
         {
             services.AddSingleton<TimeProvider>(Time);

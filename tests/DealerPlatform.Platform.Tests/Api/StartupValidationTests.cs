@@ -31,6 +31,7 @@ public sealed class StartupValidationTests(PlatformFixture platform)
         ["Account:InviteUrl"] = "https://app.dealer.example/accept-invite",
         ["Security:Kek:Provider"] = "AzureKeyVault",
         ["Security:Kek:AzureKeyVault:KeyId"] = "https://kek-example.vault.azure.net/keys/dp-kek",
+        ["Crm:Webhooks:SigningKey"] = "s3cret-webhook-signing-key-0123456789abcdef",
     };
 
     private static readonly Dictionary<string, string?> ValidWorkers = new()
@@ -76,6 +77,9 @@ public sealed class StartupValidationTests(PlatformFixture platform)
     [InlineData("Account:PasswordResetUrl", "http://app.dealer.example/reset-password")]
     [InlineData("Account:PasswordResetUrl", "/reset-password")]
     [InlineData("Account:InviteUrl", "https://127.0.0.1/accept-invite")]
+    [InlineData("Crm:Webhooks:SigningKey", null)]
+    [InlineData("Crm:Webhooks:SigningKey", "")]
+    [InlineData("Crm:Webhooks:SigningKey", "s3cret-too-short")]
     public void Api_refuses_development_defaults_outside_development(string key, string? value)
     {
         var e = Assert.Throws<InvalidOperationException>(() => StartupValidation.Validate(Config(ValidApi, key, value), new Env("Production")));
@@ -97,6 +101,15 @@ public sealed class StartupValidationTests(PlatformFixture platform)
         var e = Assert.Throws<InvalidOperationException>(() => WorkersStartupValidation.Validate(Config(ValidWorkers, key, value), new Env("Staging")));
         Assert.Contains($"'{key}'", e.Message, StringComparison.Ordinal);
         AssertNoValues(e.Message, value);
+    }
+
+    [Fact]
+    public void A_short_webhook_signing_key_is_refused_in_development_too()
+    {
+        var e = Assert.Throws<InvalidOperationException>(() =>
+            StartupValidation.Validate(Config([], "Crm:Webhooks:SigningKey", "s3cret-short"), new Env("Development")));
+        Assert.Contains("'Crm:Webhooks:SigningKey'", e.Message, StringComparison.Ordinal);
+        AssertNoValues(e.Message, "s3cret-short");
     }
 
     private static void AssertNoValues(string message, string? value)

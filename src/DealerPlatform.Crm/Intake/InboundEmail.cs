@@ -1,0 +1,34 @@
+namespace DealerPlatform.Crm.Intake;
+
+/// <summary>
+/// Where <c>integration.usp_ResolveInbound</c> routed an inbound message: the tenant, rooftop and <c>integration.InboundAddress</c>
+/// row, the address that matched (normalised, lower-case) and that row's <c>Purpose</c> (<c>leads</c>, <c>crm</c>, ...), read as the
+/// tenant after resolving. The only source of the tenant for public intake: never a header or the body.
+/// </summary>
+public sealed record InboundRouteResult(Guid TenantId, Guid RooftopId, Guid InboundAddressId, string Address, string Purpose);
+
+/// <summary>
+/// An inbound email, reduced to what CRM needs (Plan 3 Task 8, ruling R4). Personal data: never log an instance.
+/// </summary>
+/// <param name="From">The first From mailbox's address, lower-cased, or null.</param>
+/// <param name="To">Every recipient address found (To, Cc and delivery headers), lower-cased, de-duplicated, in order.</param>
+/// <param name="Subject">The subject, or null.</param>
+/// <param name="TextBody">The text/plain body, or the HTML body converted to text (tags, scripts and styles removed), or null.</param>
+/// <param name="MessageId">The Message-Id header (without angle brackets), or null.</param>
+public sealed record InboundEmail(string? From, IReadOnlyList<string> To, string? Subject, string? TextBody, string? MessageId);
+
+/// <summary>
+/// Handles an inbound email routed to an address whose <c>Purpose</c> is <c>crm</c> (replies and conversations, Task 12). Called by
+/// <c>POST /webhooks/email/inbound</c> after the signature is verified and the route resolved; the endpoint answers 202 once this
+/// returns. Scoped: one per request. Throwing makes the endpoint answer 503 so the mail relay retries.
+/// </summary>
+public interface IInboundEmailHandler
+{
+    Task HandleAsync(InboundEmail email, InboundRouteResult route, CancellationToken ct);
+}
+
+/// <summary>The placeholder until Task 12: accepts and drops the email.</summary>
+public sealed class NoOpInboundEmailHandler : IInboundEmailHandler
+{
+    public Task HandleAsync(InboundEmail email, InboundRouteResult route, CancellationToken ct) => Task.CompletedTask;
+}

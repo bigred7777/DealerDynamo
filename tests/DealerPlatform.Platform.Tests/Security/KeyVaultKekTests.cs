@@ -318,6 +318,7 @@ public sealed class KeyVaultKekTests(PlatformFixture platform)
         ["Redis:Environment"] = "prod",
         ["Account:PasswordResetUrl"] = "https://app.dealer.example/reset-password",
         ["Account:InviteUrl"] = "https://app.dealer.example/accept-invite",
+        ["Crm:Webhooks:SigningKey"] = "s3cret-webhook-signing-key-0123456789abcdef",
     };
 
     private static IConfiguration Config(Dictionary<string, string?> values, params (string Key, string? Value)[] extra)

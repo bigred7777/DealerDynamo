@@ -26,4 +26,9 @@ public static class ProblemTypes
     public const string PreconditionRequired = Base + "precondition-required";
     public const string ServerError = Base + "server-error";
     public const string InviteEmailFailed = Base + "invite-email-failed";
+    public const string AdfRejected = Base + "adf-rejected";
+    public const string PayloadTooLarge = Base + "payload-too-large";
+    public const string UnsupportedMediaType = Base + "unsupported-media-type";
+    public const string InvalidSignature = Base + "invalid-signature";
+    public const string ServiceUnavailable = Base + "service-unavailable";
 }

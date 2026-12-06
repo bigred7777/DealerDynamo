@@ -10,6 +10,7 @@ public static class CrmEndpoints
     {
         app.MapCustomerEndpoints();
         app.MapRoutingRuleEndpoints();
+        app.MapIntakeEndpoints();
         return app;
     }
 }

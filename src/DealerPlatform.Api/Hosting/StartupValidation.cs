@@ -1,5 +1,6 @@
 using System.Net;
 using DealerPlatform.Api.Auth;
+using DealerPlatform.Api.Webhooks;
 using DealerPlatform.Caching;
 using DealerPlatform.Security.Encryption;
 
@@ -9,7 +10,8 @@ namespace DealerPlatform.Api.Hosting;
 /// Settings whose built-in defaults only make sense on a developer machine (M1). Outside the Development and Test environments the
 /// API refuses to start, with a message naming the setting (never its value), when <c>Redis:ConnectionString</c> is not set,
 /// <c>Redis:Environment</c> is missing or <c>dev</c>, or an account link (<c>Account:PasswordResetUrl</c>, <c>Account:InviteUrl</c>)
-/// is not an absolute https URL on a real host (the committed defaults point at https://localhost). The connection strings are
+/// is not an absolute https URL on a real host (the committed defaults point at https://localhost), or the inbound webhook signing key
+/// (<c>Crm:Webhooks:SigningKey</c>) is not set; in every environment a signing key that is set must be at least 32 bytes. The connection strings are
 /// checked in every environment by <see cref="ApiConnectionStrings"/>. The key-encryption key settings (<c>Security:Kek:*</c>, see
 /// <see cref="KeyEncryptionSetup"/>) are checked in every environment, last: outside Development and Test a provider must be chosen.
 /// </summary>
@@ -27,7 +29,15 @@ public static class StartupValidation
             RedisOptions.RequireExplicit(redis[nameof(RedisOptions.ConnectionString)], redis[nameof(RedisOptions.Environment)]);
             RequirePublicHttpsUrl(configuration, nameof(AccountLinkOptions.PasswordResetUrl));
             RequirePublicHttpsUrl(configuration, nameof(AccountLinkOptions.InviteUrl));
+            if (string.IsNullOrEmpty(configuration[WebhookOptions.SigningKeyKey]))
+                throw new InvalidOperationException(
+                    $"Setting '{WebhookOptions.SigningKeyKey}' is required outside Development (environment variable Crm__Webhooks__SigningKey or user secrets).");
         }
+
+        // Wherever it is set, a short webhook signing key refuses to start (the message never carries the value).
+        if (!string.IsNullOrEmpty(configuration[WebhookOptions.SigningKeyKey]) && !WebhookSignature.IsUsableKey(configuration[WebhookOptions.SigningKeyKey]))
+            throw new InvalidOperationException(
+                $"Setting '{WebhookOptions.SigningKeyKey}' must be at least {WebhookSignature.MinKeyBytes} bytes.");
 
         // Settings only, no network: Key Vault is first contacted on the first wrap or unwrap.
         KeyEncryptionSetup.Read(configuration, environment);

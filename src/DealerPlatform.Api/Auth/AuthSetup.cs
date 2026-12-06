@@ -179,7 +179,8 @@ public sealed class MfaEnrollmentGateMiddleware(RequestDelegate next)
 
 /// <summary>
 /// Every state-changing request (anything but GET/HEAD/OPTIONS/TRACE) must carry a valid antiforgery token in <c>X-CSRF-TOKEN</c>,
-/// bound to the current user (sign-in included: login CSRF). Tokens come from <c>GET /api/account/antiforgery</c>. Runs after
+/// bound to the current user (sign-in included: login CSRF), except public ingress endpoints (<see cref="PublicIngressMetadata"/>).
+/// Tokens come from <c>GET /api/account/antiforgery</c>. Runs after
 /// authorization (a token is bound to the authenticated user), so an unauthenticated call to a protected endpoint answers 401 first;
 /// either way the endpoint does not run.
 /// </summary>
@@ -188,7 +189,11 @@ public sealed class AntiforgeryValidationMiddleware(RequestDelegate next, IAntif
     public async Task InvokeAsync(HttpContext context)
     {
         var method = context.Request.Method;
-        if (!HttpMethods.IsGet(method) && !HttpMethods.IsHead(method) && !HttpMethods.IsOptions(method) && !HttpMethods.IsTrace(method))
+        // Public ingress (/intake, /webhooks) is not cookie-authenticated (the tenant resolution made it anonymous), so there is no
+        // session to forge a request for; providers authenticate with a token or a signature instead.
+        var publicIngress = context.GetEndpoint()?.Metadata.GetMetadata<PublicIngressMetadata>() is not null
+            && PublicIngressMetadata.IsPublicIngressPath(context.Request.Path);
+        if (!publicIngress && !HttpMethods.IsGet(method) && !HttpMethods.IsHead(method) && !HttpMethods.IsOptions(method) && !HttpMethods.IsTrace(method))
         {
             try
             {

@@ -11,8 +11,29 @@ public sealed class SkipTenantResolutionMetadata
     public static readonly SkipTenantResolutionMetadata Instance = new();
 }
 
+/// <summary>
+/// Endpoint metadata for public machine-to-machine ingress (<c>/intake/*</c>, <c>/webhooks/*</c>): anonymous, no tenant resolution,
+/// no antiforgery, and any ambient sign-in cookie is ignored (the request runs as an anonymous principal). Such an endpoint finds
+/// its tenant only through a routing procedure (<c>integration.usp_ResolveInbound</c>), never from the caller.
+/// </summary>
+public sealed class PublicIngressMetadata
+{
+    public static readonly PublicIngressMetadata Instance = new();
+
+    /// <summary>The path prefixes public ingress endpoints live under (and the only ones <see cref="TenantResolutionExtensions.PublicIngress"/> accepts).</summary>
+    public static bool IsPublicIngressPath(PathString path) =>
+        path.StartsWithSegments("/intake", StringComparison.OrdinalIgnoreCase) || path.StartsWithSegments("/webhooks", StringComparison.OrdinalIgnoreCase);
+}
+
 public static class TenantResolutionExtensions
 {
+    /// <summary>
+    /// Marks a group or endpoint as public ingress (<see cref="PublicIngressMetadata"/>): <c>AllowAnonymous</c>,
+    /// <see cref="SkipTenantResolution"/>, no antiforgery, ambient cookies ignored.
+    /// </summary>
+    public static TBuilder PublicIngress<TBuilder>(this TBuilder builder) where TBuilder : IEndpointConventionBuilder =>
+        builder.AllowAnonymous().SkipTenantResolution().WithMetadata(PublicIngressMetadata.Instance);
+
     public static TBuilder SkipTenantResolution<TBuilder>(this TBuilder builder) where TBuilder : IEndpointConventionBuilder =>
         builder.WithMetadata(SkipTenantResolutionMetadata.Instance);
 
@@ -49,6 +70,16 @@ public sealed partial class TenantResolutionMiddleware(RequestDelegate next, ILo
         HttpContext context, RequestTenantContext request, IdentityResolver resolver, UserStatusCache users, ITenantSettingsCache tenants,
         ImpersonationAudit audit)
     {
+        // Public ingress (/intake, /webhooks): not cookie-authenticated. Whatever cookie the client sent, the request is anonymous,
+        // carries no tenant and ignores X-Impersonate-Tenant; its endpoint resolves the tenant through the routing procedure only.
+        if (context.GetEndpoint()?.Metadata.GetMetadata<PublicIngressMetadata>() is not null && PublicIngressMetadata.IsPublicIngressPath(context.Request.Path))
+        {
+            context.User = new ClaimsPrincipal(new ClaimsIdentity());
+            request.MarkResolved();
+            await next(context);
+            return;
+        }
+
         var principal = context.User;
         var impersonate = context.Request.Headers[ImpersonationHeader];
         var operatorSession = principal.Identity?.IsAuthenticated == true && principal.IsPlatformOperator();
@@ -115,7 +146,8 @@ public sealed partial class TenantResolutionMiddleware(RequestDelegate next, ILo
 
     /// <summary>
     /// The operator's own surface: the console and their account endpoints. Everything else needs impersonation, except
-    /// <c>/hubs/*</c>, which operators never reach (see <see cref="OperatorAsync"/>).
+    /// <c>/hubs/*</c>, which operators never reach (see <see cref="OperatorAsync"/>). Public ingress (<c>/intake</c>,
+    /// <c>/webhooks</c>) never gets here: it is made anonymous before any operator handling.
     /// </summary>
     private static bool IsOperatorPath(PathString path) =>
         path.StartsWithSegments("/ops", StringComparison.OrdinalIgnoreCase) || path.StartsWithSegments("/api/account", StringComparison.OrdinalIgnoreCase);

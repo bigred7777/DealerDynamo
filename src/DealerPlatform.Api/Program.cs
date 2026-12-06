@@ -25,6 +25,7 @@ builder.Services.AddPlatformHealthChecks();
 builder.Services.AddPlatformForwardedHeaders(builder.Configuration);
 builder.Services.AddPlatformRealtime(builder.Configuration);
 builder.Services.AddCrm(builder.Configuration);
+builder.Services.AddPublicIntake(builder.Configuration);
 
 var app = builder.Build();
 

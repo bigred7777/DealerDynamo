@@ -32,6 +32,8 @@ public static class CrmServiceCollectionExtensions
         // Needs IFieldEncryptor and SensitiveFieldReader (the API host's PlatformServices registers both).
         services.TryAddScoped<SensitiveDataService>();
         services.AddJobScheduler();
+        // Email to a Purpose = "crm" inbound address (Task 8 hands it over; Task 12 replaces this placeholder).
+        services.TryAddScoped<IInboundEmailHandler, NoOpInboundEmailHandler>();
         return services;
     }
 

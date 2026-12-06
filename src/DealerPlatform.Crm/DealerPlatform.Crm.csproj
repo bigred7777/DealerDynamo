@@ -4,6 +4,8 @@
     <PackageReference Include="libphonenumber-csharp" Version="9.0.45" />
     <PackageReference Include="Microsoft.Extensions.Configuration.Abstractions" Version="10.0.15" />
     <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="10.0.15" />
+    <!-- MIT. Inbound lead email (raw MIME) parsed in memory, bounded (Task 8). -->
+    <PackageReference Include="MimeKit" Version="5.0.0" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../DealerPlatform.Data/DealerPlatform.Data.csproj" />
