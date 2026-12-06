@@ -1,5 +1,6 @@
 using DealerPlatform.Api.Realtime;
 using DealerPlatform.Caching;
+using DealerPlatform.Crm;
 using DealerPlatform.Messaging;
 using DealerPlatform.Messaging.Consumers;
 using DealerPlatform.Messaging.Outbox;
@@ -82,6 +83,9 @@ public static class WorkersHost
         // Without the dp_scheduler login (Development/Test only; WorkersStartupValidation) no job runs.
         if (connections.Scheduler is { } scheduler)
             services.AddSchedulerHost(scheduler, o => configuration.GetSection(SchedulerOptions.SectionName).Bind(o));
+
+        // The CRM module's handlers and services (ruling R7: each Plan 3 task extends AddCrmWorkers).
+        services.AddCrmWorkers();
 
         services.AddPlatformSignalR();
         services.AddBrokerHealthCheck();

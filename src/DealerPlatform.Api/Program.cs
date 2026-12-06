@@ -1,7 +1,9 @@
 using DealerPlatform.Api.Auth;
 using DealerPlatform.Api.Endpoints;
+using DealerPlatform.Api.Endpoints.Crm;
 using DealerPlatform.Api.Hosting;
 using DealerPlatform.Api.Realtime;
+using DealerPlatform.Crm;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -22,6 +24,7 @@ builder.Services.AddPlatformProblemDetails();
 builder.Services.AddPlatformHealthChecks();
 builder.Services.AddPlatformForwardedHeaders(builder.Configuration);
 builder.Services.AddPlatformRealtime(builder.Configuration);
+builder.Services.AddCrm(builder.Configuration);
 
 var app = builder.Build();
 
@@ -36,6 +39,7 @@ app.MapPlatformHealthChecks();
 app.MapAccountEndpoints();
 app.MapMeEndpoints();
 app.MapOpsEndpoints();
+app.MapCrmEndpoints();
 app.MapPlatformRealtime();
 
 app.Run();

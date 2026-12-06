@@ -7,11 +7,13 @@
     <ProjectReference Include="../DealerPlatform.Security/DealerPlatform.Security.csproj" />
     <ProjectReference Include="../DealerPlatform.Identity/DealerPlatform.Identity.csproj" />
     <ProjectReference Include="../DealerPlatform.Caching/DealerPlatform.Caching.csproj" />
+    <ProjectReference Include="../DealerPlatform.Crm/DealerPlatform.Crm.csproj" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.AspNetCore.SignalR.StackExchangeRedis" Version="10.0.15" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="DealerPlatform.Platform.Tests" />
+    <InternalsVisibleTo Include="DealerPlatform.Crm.Tests" />
   </ItemGroup>
 </Project>

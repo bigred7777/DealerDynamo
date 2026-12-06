@@ -48,6 +48,10 @@ public static class ReferenceData
         ("report.read", "View reports"),
         ("user.manage", "Manage users and roles"),
         ("tenant.admin", "Administer the tenant: settings, rooftops and subscriptions"),
+        // Plan 3 (CRM). Appended, never inserted: ids are assigned by list position. Tenants onboarded before the CrmCustomers
+        // migration got them through its backfill (Sql/008_crm_permissions_backfill.sql).
+        ("crm.configure", "Configure lead sources, routing rules, sales processes and message templates"),
+        ("campaign.manage", "Create and send marketing campaigns"),
     ];
 
     private static readonly string[] SalesFloor =
@@ -56,7 +60,7 @@ public static class ReferenceData
     private static readonly string[] SalesManagement =
     [
         .. SalesFloor, "customer.sensitive.read", "lead.assign", "inventory.write", "inventory.price", "deal.desk", "deal.book",
-        "fi.read", "report.read",
+        "fi.read", "report.read", "crm.configure", "campaign.manage",
     ];
 
     public static readonly IReadOnlyList<(string Code, string Name, string[] Permissions)> RoleTemplates =

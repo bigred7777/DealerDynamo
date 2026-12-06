@@ -22,6 +22,8 @@ public static class ProblemTypes
     public const string EmailInUse = Base + "email-in-use";
     public const string NotFound = Base + "not-found";
     public const string Conflict = Base + "conflict";
+    public const string PreconditionFailed = Base + "precondition-failed";
+    public const string PreconditionRequired = Base + "precondition-required";
     public const string ServerError = Base + "server-error";
     public const string InviteEmailFailed = Base + "invite-email-failed";
 }

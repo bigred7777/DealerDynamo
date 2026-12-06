@@ -1,0 +1,14 @@
+namespace DealerPlatform.Api.Endpoints.Crm;
+
+/// <summary>
+/// Maps every CRM endpoint (ruling R7). Each Plan 3 task adds its own <c>Map…Endpoints</c> call here; the module's services come
+/// from <c>services.AddCrm(configuration)</c> (DealerPlatform.Crm).
+/// </summary>
+public static class CrmEndpoints
+{
+    public static IEndpointRouteBuilder MapCrmEndpoints(this IEndpointRouteBuilder app)
+    {
+        app.MapCustomerEndpoints();
+        return app;
+    }
+}

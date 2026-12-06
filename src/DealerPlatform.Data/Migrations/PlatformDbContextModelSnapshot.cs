@@ -1401,6 +1401,11 @@ namespace DealerPlatform.Data.Migrations
                     b.Property<Guid?>("OwnerUserId")
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<bool>("PossibleDuplicate")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bit")
+                        .HasDefaultValue(false);
+
                     b.Property<string>("PreferredContactMethod")
                         .HasMaxLength(32)
                         .HasColumnType("nvarchar(32)");
@@ -1444,6 +1449,8 @@ namespace DealerPlatform.Data.Migrations
                         .HasName("UX_Customer_Tenant_Id");
 
                     SqlServerKeyBuilderExtensions.IsClustered(b.HasAlternateKey("TenantId", "Id"));
+
+                    b.HasIndex("TenantId", "CompanyName");
 
                     b.HasIndex("TenantId", "HouseholdId");
 
@@ -7131,6 +7138,24 @@ namespace DealerPlatform.Data.Migrations
                             Description = "Administer the tenant: settings, rooftops and subscriptions",
                             RowVersion = new byte[0],
                             UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000001-5eed-4000-8000-000000000020"),
+                            Code = "crm.configure",
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            Description = "Configure lead sources, routing rules, sales processes and message templates",
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000001-5eed-4000-8000-000000000021"),
+                            Code = "campaign.manage",
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            Description = "Create and send marketing campaigns",
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
                         });
                 });
 
@@ -7765,6 +7790,24 @@ namespace DealerPlatform.Data.Migrations
                         },
                         new
                         {
+                            Id = new Guid("00000003-5eed-4000-8000-000000000bd8"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000020"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000003"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000000bd9"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000021"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000003"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
                             Id = new Guid("00000003-5eed-4000-8000-000000000fa1"),
                             CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
                             PermissionId = new Guid("00000001-5eed-4000-8000-000000000001"),
@@ -8332,6 +8375,24 @@ namespace DealerPlatform.Data.Migrations
                         },
                         new
                         {
+                            Id = new Guid("00000003-5eed-4000-8000-000000002348"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000020"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000009"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000002349"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000021"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000009"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
                             Id = new Guid("00000003-5eed-4000-8000-000000002711"),
                             CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
                             PermissionId = new Guid("00000001-5eed-4000-8000-000000000001"),
@@ -8605,6 +8666,24 @@ namespace DealerPlatform.Data.Migrations
                             Id = new Guid("00000003-5eed-4000-8000-00000000272f"),
                             CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
                             PermissionId = new Guid("00000001-5eed-4000-8000-00000000001f"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-00000000000a"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000002730"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000020"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-00000000000a"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000002731"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000021"),
                             RoleTemplateId = new Guid("00000002-5eed-4000-8000-00000000000a"),
                             RowVersion = new byte[0],
                             UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
