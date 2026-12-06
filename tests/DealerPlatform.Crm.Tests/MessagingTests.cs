@@ -195,12 +195,13 @@ public sealed class MessagingTests(PlatformFixture platform) : IAsyncLifetime
             (logs ?? NullLoggerFactory.Instance).CreateLogger<MessageService>());
 
     /// <summary>Runs the consumer as ConsumerHost does: one transaction, handler, save, commit.</summary>
-    private async Task HandleQueuedAsync(Guid tenantId, Guid messageId, MessageService service)
+    private async Task HandleQueuedAsync(Guid tenantId, Guid messageId, MessageService service, Action<PlatformDbContext>? onDb = null)
     {
         var handler = new MessageQueuedHandler(service);
         var e = new IntegrationEvent(Guid.NewGuid(), CrmEvents.MessageQueued, CrmEvents.MessageQueued, tenantId, null, Guid.NewGuid(), DateTime.UtcNow,
             JsonSerializer.SerializeToElement(new MessageQueuedEvent(messageId), IntegrationEvent.JsonOptions));
         await using var db = TenantScope.Create(Sql, tenantId);
+        onDb?.Invoke(db);
         await using var tx = await db.Database.BeginTransactionAsync();
         await handler.HandleAsync(e, db, Ct);
         await db.SaveChangesAsync();
@@ -568,6 +569,7 @@ public sealed class MessagingTests(PlatformFixture platform) : IAsyncLifetime
         Assert.Null(message.ProviderMessageId);
         var note = await ReadAsync(s.TenantId, db => db.Set<Activity>().AsNoTracking().SingleAsync(a => a.CustomerId == s.CustomerId));
         Assert.Equal((ActivityKind.Note, MessageService.FailedOutcome), (note.Kind, note.Outcome));
+        Assert.Null(note.Direction); // a system note, never counted as contact (R34)
         Assert.Contains("sms-no-optin", note.Body, StringComparison.Ordinal);
         Assert.DoesNotContain("Hi there", note.Body, StringComparison.Ordinal);
 
@@ -790,5 +792,253 @@ public sealed class MessagingTests(PlatformFixture platform) : IAsyncLifetime
         Assert.DoesNotContain("twilio", e.Message, StringComparison.OrdinalIgnoreCase);
         var email = Assert.Throws<InvalidOperationException>(() => MessagingProviders.Validate(Config((MessagingProviders.EmailProviderKey, "SendGrid"))));
         Assert.DoesNotContain("SendGrid", email.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    // ---------------------------------------------------------------- fix round 1
+
+    private sealed class HookSms(Func<OutboundSms, Task> onSend) : ISmsProvider
+    {
+        public async Task<ProviderSendResult> SendAsync(OutboundSms sms, CancellationToken ct)
+        {
+            await onSend(sms);
+            return new ProviderSendResult("hook-" + Guid.NewGuid().ToString("N"));
+        }
+    }
+
+    private async Task<Guid> SeedLeadAsync(Guid tenantId, Guid rooftopId, Guid customerId)
+    {
+        await using var db = TenantScope.Create(Sql, tenantId);
+        var source = new LeadSource { TenantId = tenantId, Name = "S" + Guid.NewGuid().ToString("N")[..8], Category = LeadSourceCategory.Internet };
+        db.Add(source);
+        var lead = new Lead
+        {
+            TenantId = tenantId, RooftopId = rooftopId, CustomerId = customerId, LeadSourceId = source.Id, Type = LeadType.Sales, Status = LeadStatus.New,
+            ReceivedAt = DateTime.UtcNow.AddMinutes(-20),
+        };
+        db.Add(lead);
+        await db.SaveChangesAsync();
+        await new SqlJobScheduler(db).ScheduleAsync(CrmEvents.FirstResponseDueJob, lead.Id, DateTime.UtcNow.AddMinutes(5), Ct);
+        return lead.Id;
+    }
+
+    private Task<DateTime?> FirstResponseAsync(Guid tenantId, Guid leadId) =>
+        ReadAsync(tenantId, db => db.Set<Lead>().Where(l => l.Id == leadId).Select(l => l.FirstResponseAt).SingleAsync());
+
+    /// <summary>An outbound Queued SMS written directly (as an automated cadence step would be), optionally linked to a lead.</summary>
+    private async Task<Guid> SeedOutboundAsync(Store s, MessagePurpose purpose, Guid? leadId = null)
+    {
+        await using var db = TenantScope.Create(Sql, s.TenantId);
+        var conversation = new Conversation { TenantId = s.TenantId, CustomerId = s.CustomerId, Channel = ContactChannel.Sms, RooftopId = s.A };
+        db.Add(conversation);
+        var message = new Message
+        {
+            TenantId = s.TenantId, ConversationId = conversation.Id, Direction = Direction.Outbound, FromAddress = "+15550000000", ToAddress = s.Phone,
+            Body = "Checking in", DeliveryStatus = DeliveryStatus.Queued, SentAt = DateTime.UtcNow, Purpose = purpose, LeadId = leadId,
+        };
+        db.Add(message);
+        await db.SaveChangesAsync();
+        return message.Id;
+    }
+
+    [Fact]
+    public async Task Optout_wins_a_full_timestamp_tie()
+    {
+        var at = new DateTime(2026, 7, 1, 12, 0, 0, DateTimeKind.Utc);
+        const string phone = "+12125550123";
+        var optIn = Row(ContactChannel.Sms, phone, ConsentStatus.OptIn, at, ConsentBasis.Written, "form:1");
+        var optOut = Row(ContactChannel.Sms, phone, ConsentStatus.OptOut, at);
+        var noon = at.AddHours(4);
+        // Pairs ordered as SQL Server orders uniqueidentifiers; each test case gives the opt-out the smaller and then the larger id.
+        Guid[] Pair() => new[] { Guid.NewGuid(), Guid.NewGuid() }.OrderBy(g => new System.Data.SqlTypes.SqlGuid(g)).ToArray();
+        var (low, high) = (Pair(), Pair());
+        foreach (var (inId, outId) in new[] { (low[1], low[0]), (high[0], high[1]) })
+        {
+            optIn.Id = inId;
+            optOut.Id = outId;
+            Assert.Equal(new ConsentDecision.Denied(ConsentPolicy.SmsNoOptIn), Check(ContactChannel.Sms, phone, MessagePurpose.Transactional, noon, optIn, optOut));
+            Assert.Equal(new ConsentDecision.Denied(ConsentPolicy.SmsNoOptIn), Check(ContactChannel.Sms, phone, MessagePurpose.Transactional, noon, optOut, optIn));
+            Assert.Equal(new ConsentDecision.Denied(ConsentPolicy.EmailOptedOut), Check(ContactChannel.Email, "t@x.example", MessagePurpose.Conversational, noon,
+                Row(ContactChannel.Email, "t@x.example", ConsentStatus.OptIn, at), Row(ContactChannel.Email, "t@x.example", ConsentStatus.OptOut, at)));
+        }
+
+        // The database view (ConsentQueries, used by the customer 360) agrees, whichever row has the larger id.
+        var s = await StoreAsync(DaytimeZone());
+        var points = new[] { FictionalPhone(), FictionalPhone() };
+        ContactConsent Consent(Guid id, string point, ConsentStatus status) => new()
+        {
+            Id = id, TenantId = s.TenantId, CustomerId = s.CustomerId, Channel = ContactChannel.Sms, ContactPoint = point, Status = status, Source = "t",
+            CapturedAt = at, Basis = ConsentBasis.Written, EvidenceRef = "f",
+        };
+        await using (var db = TenantScope.Create(Sql, s.TenantId))
+        {
+            var (a, b) = (Pair(), Pair());
+            db.AddRange(
+                Consent(a[0], points[0], ConsentStatus.OptOut), Consent(a[1], points[0], ConsentStatus.OptIn),
+                Consent(b[0], points[1], ConsentStatus.OptIn), Consent(b[1], points[1], ConsentStatus.OptOut));
+            await db.SaveChangesAsync();
+        }
+
+        // Force a full tie: same CapturedAt and CreatedAt on every row.
+        await Db.ExecAsync(Sql.AdminConnectionString, "UPDATE crm.ContactConsent SET CreatedAt = @c, CapturedAt = @c WHERE TenantId = @t",
+            ("@c", at), ("@t", s.TenantId));
+        var latest = await ReadAsync(s.TenantId, db => ConsentQueries.LatestPerContactPoint(db.Set<ContactConsent>().AsNoTracking()).ToListAsync());
+        Assert.Equal(2, latest.Count);
+        Assert.All(latest, c => Assert.Equal(ConsentStatus.OptOut, c.Status));
+        var rows = await ReadAsync(s.TenantId, db => db.Set<ContactConsent>().AsNoTracking().ToListAsync());
+        foreach (var point in points)
+            Assert.Equal(new ConsentDecision.Denied(ConsentPolicy.SmsNoOptIn),
+                ConsentPolicy.Check(ContactChannel.Sms, point, MessagePurpose.Transactional, noon, Default, [Eastern], rows));
+    }
+
+    [Fact]
+    public async Task Send_writes_nothing_after_the_provider_call()
+    {
+        var zone = DaytimeZone();
+        var s = await StoreAsync(zone);
+        await ConsentAsync(s.TenantId, s.CustomerId, ContactChannel.Sms, s.Phone, ConsentStatus.OptIn, DateTime.UtcNow.AddMinutes(-10));
+        var leadId = await SeedLeadAsync(s.TenantId, s.A, s.CustomerId);
+        var settings = new FakeSettings(new() { ["TimeZone"] = zone });
+        var sentAt = DateTime.UtcNow;
+
+        // A provider that throws: everything written before the call rolls back with the transaction.
+        var failing = Service(settings, new FixedTime(sentAt), new HookSms(_ => throw new HttpRequestException("provider down")));
+        var queued = await QueueSmsAsync(s);
+        await Assert.ThrowsAsync<HttpRequestException>(() => HandleQueuedAsync(s.TenantId, queued, failing));
+        Assert.Null(await FirstResponseAsync(s.TenantId, leadId));
+        Assert.Single(await JobsAsync(s.TenantId, CrmEvents.FirstResponseDueJob, leadId));
+        Assert.Equal(DeliveryStatus.Queued, (await MessageAsync(s.TenantId, queued)).DeliveryStatus);
+
+        // At the moment the provider is called, the first response, the SLA-job cancel and the conversation's LastMessageAt are already
+        // done in the open transaction; the message is still Queued. Afterwards only the message's own fields change, in memory.
+        PlatformDbContext? sendDb = null;
+        var checkedAtCall = false;
+        var hook = new HookSms(async sms =>
+        {
+            var db = sendDb!;
+            Assert.Equal(sentAt, (await db.Set<Lead>().AsNoTracking().Where(l => l.Id == leadId).Select(l => l.FirstResponseAt).SingleAsync())!.Value,
+                TimeSpan.FromMilliseconds(5));
+            // dp_app cannot read platform.ScheduledJob: look from the admin connection, reading the open transaction's uncommitted delete.
+            Assert.Empty(await Db.QueryAsync(Sql.AdminConnectionString,
+                "SELECT 1 FROM platform.ScheduledJob WITH (NOLOCK) WHERE TenantId = @t AND Kind = @k AND RefId = @r",
+                ("@t", s.TenantId), ("@k", CrmEvents.FirstResponseDueJob), ("@r", leadId)));
+            var conversation = db.ChangeTracker.Entries<Conversation>().Single().Entity;
+            Assert.Equal(sentAt, conversation.LastMessageAt!.Value, TimeSpan.FromMilliseconds(5));
+            var message = db.ChangeTracker.Entries<Message>().Single(m => m.Entity.Id == sms.MessageId).Entity;
+            Assert.Equal((DeliveryStatus.Queued, (string?)null), (message.DeliveryStatus, message.ProviderMessageId));
+            checkedAtCall = true;
+        });
+        await HandleQueuedAsync(s.TenantId, queued, Service(settings, new FixedTime(sentAt), hook), db => sendDb = db);
+        Assert.True(checkedAtCall);
+        Assert.Equal(DeliveryStatus.Sent, (await MessageAsync(s.TenantId, queued)).DeliveryStatus);
+    }
+
+    [Fact]
+    public async Task Automated_send_does_not_record_first_response()
+    {
+        var s = await StoreAsync("Eastern Standard Time");
+        await ConsentAsync(s.TenantId, s.CustomerId, ContactChannel.Sms, s.Phone, ConsentStatus.OptIn, DateTime.UtcNow.AddDays(-1), ConsentBasis.Written, "form:7");
+        var leadId = await SeedLeadAsync(s.TenantId, s.A, s.CustomerId);
+        var settings = new FakeSettings(new() { ["TimeZone"] = "Eastern Standard Time" });
+        var noon = new DateTime(2026, 7, 1, 16, 0, 0, DateTimeKind.Utc);
+        var sms = new RecordingSms();
+        foreach (var purpose in new[] { MessagePurpose.Automated, MessagePurpose.Marketing })
+        {
+            // Linked or not, an automated message is not a response.
+            await HandleQueuedAsync(s.TenantId, await SeedOutboundAsync(s, purpose), Service(settings, new FixedTime(noon), sms));
+            await HandleQueuedAsync(s.TenantId, await SeedOutboundAsync(s, purpose, leadId), Service(settings, new FixedTime(noon), sms));
+        }
+
+        Assert.Equal(4, sms.Sent.Count);
+        Assert.Null(await FirstResponseAsync(s.TenantId, leadId));
+        Assert.Single(await JobsAsync(s.TenantId, CrmEvents.FirstResponseDueJob, leadId));
+
+        // A transactional one is.
+        await HandleQueuedAsync(s.TenantId, await SeedOutboundAsync(s, MessagePurpose.Transactional), Service(settings, new FixedTime(noon), sms));
+        Assert.Equal(noon, (await FirstResponseAsync(s.TenantId, leadId))!.Value, TimeSpan.FromMilliseconds(5));
+    }
+
+    [Fact]
+    public async Task Send_with_lead_id_attributes_only_that_lead()
+    {
+        var zone = DaytimeZone();
+        var s = await StoreAsync(zone);
+        await ConsentAsync(s.TenantId, s.CustomerId, ContactChannel.Sms, s.Phone, ConsentStatus.OptIn, DateTime.UtcNow.AddMinutes(-10));
+        var first = await SeedLeadAsync(s.TenantId, s.A, s.CustomerId);
+        var second = await SeedLeadAsync(s.TenantId, s.A, s.CustomerId);
+        var atB = await SeedLeadAsync(s.TenantId, s.B, s.CustomerId);
+        var otherCustomer = await CrmTestData.CustomerAsync(Sql, s.TenantId, "Other", "Person");
+        var foreign = await SeedLeadAsync(s.TenantId, s.A, otherCustomer);
+        var uri = $"/api/customers/{s.CustomerId}/messages";
+
+        // The lead must belong to the customer and to the message's rooftop.
+        foreach (var bad in new[] { atB, foreign, Guid.NewGuid() })
+        {
+            var problem = await ProblemAsync(await s.User.Client.PostAsJsonAsync(uri,
+                new { channel = "Sms", contactPoint = s.Phone, rooftopId = s.A, body = "Hi", leadId = bad }), HttpStatusCode.BadRequest, ValidationFailed);
+            Assert.True(problem.GetProperty("errors").TryGetProperty("leadId", out _));
+        }
+
+        var queued = await JsonAsync(await s.User.Client.PostAsJsonAsync(uri,
+            new { channel = "Sms", contactPoint = s.Phone, rooftopId = s.A, body = "Hi", leadId = first }), HttpStatusCode.Accepted);
+        var messageId = queued.GetProperty("messageId").GetGuid();
+        Assert.Equal(first, (await MessageAsync(s.TenantId, messageId)).LeadId);
+
+        var sentAt = DateTime.UtcNow;
+        await HandleQueuedAsync(s.TenantId, messageId, Service(new FakeSettings(new() { ["TimeZone"] = zone }), new FixedTime(sentAt)));
+        Assert.Equal(sentAt, (await FirstResponseAsync(s.TenantId, first))!.Value, TimeSpan.FromMilliseconds(5));
+        Assert.Null(await FirstResponseAsync(s.TenantId, second));
+        Assert.Single(await JobsAsync(s.TenantId, CrmEvents.FirstResponseDueJob, second));
+        Assert.Null(await FirstResponseAsync(s.TenantId, atB));
+    }
+
+    [Fact]
+    public void Quiet_hours_window_is_clamped_to_tcpa()
+    {
+        var rooftop = Guid.NewGuid();
+        var capture = new CapturingLoggerProvider();
+        using var factory = LoggerFactory.Create(b => b.AddProvider(capture));
+        var logger = factory.CreateLogger("test");
+
+        // Settings can only narrow the 08:00-21:00 window.
+        Assert.Equal(QuietHoursWindow.Default, QuietHoursWindow.Resolve(
+            Snapshot(new() { [QuietHoursWindow.StartKey] = "06:00", [QuietHoursWindow.EndKey] = "23:00" }), rooftop, logger));
+        Assert.Equal(new QuietHoursWindow(new TimeOnly(8, 0), new TimeOnly(20, 0)), QuietHoursWindow.Resolve(
+            Snapshot(new() { [QuietHoursWindow.StartKey] = "08:00", [QuietHoursWindow.EndKey] = "20:00" }), rooftop, logger));
+        Assert.Equal(new QuietHoursWindow(new TimeOnly(9, 30), new TimeOnly(21, 0)), QuietHoursWindow.Resolve(
+            Snapshot(new() { [QuietHoursWindow.StartKey] = "09:30", [QuietHoursWindow.EndKey] = "22:15" }), rooftop, logger));
+        Assert.Empty(capture.Entries);
+
+        // Empty after clamping (both before 08:00): the default window and a warning naming only the keys.
+        Assert.Equal(QuietHoursWindow.Default, QuietHoursWindow.Resolve(
+            Snapshot(new() { [QuietHoursWindow.StartKey] = "05:00", [QuietHoursWindow.EndKey] = "07:45" }), rooftop, logger));
+        var warning = Assert.Single(capture.Entries);
+        Assert.Equal(LogLevel.Warning, warning.Level);
+        Assert.Contains(QuietHoursWindow.StartKey, warning.AllText, StringComparison.Ordinal);
+        Assert.DoesNotContain("05:00", warning.AllText, StringComparison.Ordinal);
+        Assert.DoesNotContain("07:45", warning.AllText, StringComparison.Ordinal);
+        Assert.DoesNotContain("7:45", warning.AllText, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Oversized_body_is_rejected_before_the_merge_field_scan()
+    {
+        var s = await StoreAsync(DaytimeZone());
+        var uri = $"/api/customers/{s.CustomerId}/messages";
+        // Pathological for a naive "{{ ... }}" scan: many openers, no closer. Over the limit, it is 400 without scanning.
+        var hostile = string.Concat(Enumerable.Repeat("{{", TemplateRenderer.MaxEmailLength / 2 + 10));
+        var problem = await ProblemAsync(await s.User.Client.PostAsJsonAsync(uri,
+            new { channel = "Email", contactPoint = s.Email, rooftopId = s.A, subject = "s", body = hostile }), HttpStatusCode.BadRequest, ValidationFailed);
+        Assert.Contains("At most", problem.GetProperty("errors").GetProperty("body").GetString(), StringComparison.Ordinal);
+        await ProblemAsync(await s.User.Client.PostAsJsonAsync(uri,
+            new { channel = "Email", contactPoint = s.Email, rooftopId = s.A, subject = new string('{', 201), body = "Hi" }), HttpStatusCode.BadRequest, ValidationFailed);
+        await ProblemAsync(await s.User.Client.PostAsJsonAsync(uri,
+            new { channel = "Sms", contactPoint = s.Phone, rooftopId = s.A, body = string.Concat(Enumerable.Repeat("{{", 801)) }), HttpStatusCode.BadRequest, ValidationFailed);
+
+        // Within the limit, the scan is linear: the same shape just under 100 000 characters validates quickly.
+        var near = string.Concat(Enumerable.Repeat("{{", TemplateRenderer.MaxEmailLength / 2 - 1));
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        Assert.Empty(TemplateRenderer.Validate(near));
+        Assert.Equal(near, TemplateRenderer.Render(near, new MergeData(), htmlEncode: true));
+        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(1), $"took {watch.Elapsed}");
     }
 }

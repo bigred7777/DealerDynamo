@@ -17,7 +17,8 @@ namespace DealerPlatform.Crm.Messaging;
 
 /// <summary>A staff send request, already shape-parsed by the endpoint. Personal data: prints the ids only.</summary>
 public sealed record SendMessageInput(
-    Guid CustomerId, Guid RooftopId, ContactChannel Channel, string? ContactPoint, Guid? TemplateId, string? Body, string? Subject)
+    Guid CustomerId, Guid RooftopId, ContactChannel Channel, string? ContactPoint, Guid? TemplateId, string? Body, string? Subject,
+    Guid? LeadId = null)
 {
     private bool PrintMembers(System.Text.StringBuilder builder)
     {
@@ -82,12 +83,18 @@ public sealed partial class MessageService(
             errors["contactPoint"] = "Required.";
         else if ((point = input.Channel == ContactChannel.Sms ? ContactPoints.NormalizePhone(input.ContactPoint) : ContactPoints.NormalizeEmail(input.ContactPoint)) is null)
             errors["contactPoint"] = input.Channel == ContactChannel.Sms ? "Not a valid phone number." : "Not a valid email address.";
+        // R34: sizes are checked before any merge-field scan, so an oversized free-text body or subject is a 400 straight away.
+        var maxBody = input.Channel == ContactChannel.Sms ? TemplateRenderer.MaxSmsLength : TemplateRenderer.MaxEmailLength;
         if ((input.TemplateId is null) == string.IsNullOrEmpty(input.Body))
             errors["body"] = "Give either templateId or body.";
+        else if (input.Body?.Length > maxBody)
+            errors["body"] = $"At most {maxBody} characters.";
         else if (TemplateRenderer.Validate(input.Body) is { Count: > 0 } unknownBody)
             errors["body"] = "Unknown merge fields: " + string.Join(", ", unknownBody);
         if (input.Channel == ContactChannel.Sms && input.Subject is not null)
             errors["subject"] = "An SMS has no subject.";
+        else if (input.Subject?.Length > TemplateRenderer.MaxSubjectLength)
+            errors["subject"] = $"At most {TemplateRenderer.MaxSubjectLength} characters.";
         else if (TemplateRenderer.Validate(input.Subject) is { Count: > 0 } unknownSubject)
             errors["subject"] = "Unknown merge fields: " + string.Join(", ", unknownSubject);
         if (errors.Count > 0)
@@ -106,6 +113,10 @@ public sealed partial class MessageService(
         if (!owned)
             return QueueResult.Invalid("contactPoint", input.Channel == ContactChannel.Sms
                 ? "Not one of the customer's phone numbers." : "Not one of the customer's email addresses.");
+
+        if (input.LeadId is { } leadId
+            && !await db.Set<Lead>().AnyAsync(l => l.Id == leadId && l.CustomerId == input.CustomerId && l.RooftopId == input.RooftopId, ct))
+            return QueueResult.Invalid("leadId", "No such lead for this customer at this rooftop.");
 
         var subjectText = input.Subject;
         var bodyText = input.Body;
@@ -142,7 +153,7 @@ public sealed partial class MessageService(
         if (subject?.Length > TemplateRenderer.MaxSubjectLength)
             return QueueResult.Invalid("subject", $"At most {TemplateRenderer.MaxSubjectLength} characters after merge fields are filled in.");
 
-        var decision = await DecideAsync(db, input.Channel, point!, purpose, now, QuietHoursWindow.Resolve(snapshot, input.RooftopId), zone, ct);
+        var decision = await DecideAsync(db, input.Channel, point!, purpose, now, QuietHoursWindow.Resolve(snapshot, input.RooftopId, logger), zone, ct);
         switch (decision)
         {
             case ConsentDecision.Denied denied:
@@ -167,7 +178,7 @@ public sealed partial class MessageService(
         var message = new Message
         {
             TenantId = tenantId, ConversationId = conversation.Id, Direction = Direction.Outbound, FromAddress = sender, ToAddress = point,
-            Subject = subject, Body = body, DeliveryStatus = DeliveryStatus.Queued, SentAt = now, Purpose = purpose,
+            Subject = subject, Body = body, DeliveryStatus = DeliveryStatus.Queued, SentAt = now, Purpose = purpose, LeadId = input.LeadId,
         };
         db.Add(message);
         db.Outbox.Enqueue(CrmEvents.MessageQueued, new MessageQueuedEvent(message.Id), input.RooftopId);
@@ -185,10 +196,14 @@ public sealed partial class MessageService(
     /// <c>Failed</c> plus a timeline note (<see cref="FailedOutcome"/>, reason slug only). Deferred → for <c>Automated</c>/<c>Marketing</c>
     /// the <c>crm.message.send</c> job is (re)scheduled at the earliest allowed instant and the message stays Queued; a manual
     /// (transactional or conversational) message is <c>Failed</c> with <see cref="QuietHoursReason"/> rather than delivered hours later.</item>
-    /// <item><b>Send.</b> The provider is called with the stored From/To/Subject/Body and the message id as idempotency key; then
-    /// <c>Sent</c>, <c>ProviderMessageId</c>, <c>SentAt</c> = now, and the first response of the customer's open (New/Working) leads at the
-    /// conversation's rooftop that have none (<see cref="LeadService.RecordFirstResponseAsync(Guid, DateTime, CancellationToken)"/>). A
-    /// provider exception propagates (retried by the host; nothing was written).</item>
+    /// <item><b>Side effects first (I2).</b> Before the provider call: the conversation's <c>LastMessageAt</c> and, for a
+    /// <c>Conversational</c> or <c>Transactional</c> message only, the first response
+    /// (<see cref="LeadService.RecordFirstResponseAsync(Guid, DateTime, CancellationToken)"/>, which also cancels the SLA job): of the
+    /// message's <c>LeadId</c> when set, otherwise of the customer's open (New/Working) leads at the conversation's rooftop that have none.
+    /// Automated and marketing messages are never a response. All of it rolls back if the provider throws.</item>
+    /// <item><b>Send.</b> The provider is called with the stored From/To/Subject/Body and the message id as idempotency key; afterwards
+    /// only <c>Sent</c>, <c>ProviderMessageId</c> and <c>SentAt</c> = now are set in memory (no database call); the host commits them. A
+    /// provider exception propagates (the host rolls back and retries).</item>
     /// </list>
     /// <b>Remaining at-least-once risk:</b> if the provider accepts the message and the commit then fails (or the worker dies before it),
     /// the row is still Queued and a redelivery sends again. The guard cannot close that window (the provider is outside the transaction);
@@ -220,7 +235,7 @@ public sealed partial class MessageService(
         var purpose = message.Purpose ?? MessagePurpose.Automated;
         var snapshot = await settings.GetAsync(tenantId, ct);
         var zone = RooftopClock.Zone(snapshot, tenantId, rooftopId);
-        var decision = await DecideAsync(db, channel, message.ToAddress, purpose, now, QuietHoursWindow.Resolve(snapshot, rooftopId), zone, ct);
+        var decision = await DecideAsync(db, channel, message.ToAddress, purpose, now, QuietHoursWindow.Resolve(snapshot, rooftopId, logger), zone, ct);
         switch (decision)
         {
             case ConsentDecision.Denied denied:
@@ -235,6 +250,28 @@ public sealed partial class MessageService(
                 return SendOutcome.Failed;
         }
 
+        // I2: every database write of a send happens BEFORE the provider call, in the host's transaction, so a provider exception rolls
+        // all of it back. After the call only the message's own fields change, in memory, and the host's SaveChanges/commit writes them.
+        // FOLLOW-UP (before any real provider): a two-phase design (commit a "Sending" state before the call, then "Sent" after it, with
+        // a reaper for rows stuck in Sending) is required; until then a provider success followed by a failed commit can resend.
+        conversation.LastMessageAt = now;
+        var answered = 0;
+        if (purpose is MessagePurpose.Conversational or MessagePurpose.Transactional)
+        {
+            List<Guid> leads = message.LeadId is { } leadId
+                ? [leadId]
+                : await db.Set<Lead>()
+                    .Where(l => l.CustomerId == conversation.CustomerId && l.RooftopId == rooftopId && l.FirstResponseAt == null
+                        && (l.Status == LeadStatus.New || l.Status == LeadStatus.Working))
+                    .Select(l => l.Id).ToListAsync(ct);
+            var jobs = new SqlJobScheduler(db);
+            foreach (var id in leads)
+            {
+                if (await LeadService.RecordFirstResponseAsync(db, jobs, id, now, now, ct))
+                    answered++;
+            }
+        }
+
         var result = channel == ContactChannel.Sms
             ? await sms.SendAsync(new OutboundSms(message.Id, message.FromAddress, message.ToAddress, message.Body), ct)
             : await email.SendAsync(new OutboundEmail(message.Id, message.FromAddress, message.ToAddress, message.Subject, message.Body), ct);
@@ -242,16 +279,7 @@ public sealed partial class MessageService(
         message.ProviderMessageId = providerId.Length > 200 ? providerId[..200] : providerId;
         message.DeliveryStatus = DeliveryStatus.Sent;
         message.SentAt = now;
-        conversation.LastMessageAt = now;
-
-        var openLeads = await db.Set<Lead>()
-            .Where(l => l.CustomerId == conversation.CustomerId && l.RooftopId == rooftopId && l.FirstResponseAt == null
-                && (l.Status == LeadStatus.New || l.Status == LeadStatus.Working))
-            .Select(l => l.Id).ToListAsync(ct);
-        var jobs = new SqlJobScheduler(db);
-        foreach (var leadId in openLeads)
-            await LeadService.RecordFirstResponseAsync(db, jobs, leadId, now, now, ct);
-        LogSent(logger, channel, message.Id, openLeads.Count);
+        LogSent(logger, channel, message.Id, answered);
         return SendOutcome.Sent;
     }
 
@@ -262,7 +290,8 @@ public sealed partial class MessageService(
         {
             db.Add(new Activity
             {
-                TenantId = message.TenantId, CustomerId = conversation.CustomerId, Kind = ActivityKind.Note, Direction = Direction.Outbound,
+                // A system note: no Direction (R34), so it is never counted as contact with the customer.
+                TenantId = message.TenantId, CustomerId = conversation.CustomerId, LeadId = message.LeadId, Kind = ActivityKind.Note, Direction = null,
                 Outcome = FailedOutcome, Body = $"{channel?.ToString() ?? "Outbound"} message {message.Id} was not sent: {reason}.", OccurredAt = now,
             });
         }

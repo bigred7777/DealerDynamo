@@ -1,6 +1,8 @@
+using System.Data.SqlTypes;
 using System.Globalization;
 using DealerPlatform.Caching;
 using DealerPlatform.Data.Crm;
+using Microsoft.Extensions.Logging;
 using PhoneNumbers;
 
 namespace DealerPlatform.Crm.Messaging;
@@ -25,8 +27,9 @@ public abstract record ConsentDecision
 /// <summary>
 /// The local-time window in which SMS and automated sends are allowed (ruling R33): <c>[Start, End)</c> on the same local day.
 /// Read per rooftop from the <c>TenantSetting</c>s <see cref="StartKey"/> / <see cref="EndKey"/> (<c>HH:mm</c>, rooftop row first, then
-/// the tenant row; R13), each defaulting to <see cref="Default"/>'s value. A value that does not parse, or a start not before the end,
-/// falls back to the whole <see cref="Default"/> window, never to a wider one.
+/// the tenant row; R13), each defaulting to <see cref="Default"/>'s value, then clamped to it (R34: <c>start = max(setting, 08:00)</c>,
+/// <c>end = min(setting, 21:00)</c>), so settings can only narrow the TCPA window. A value that does not parse, or a window empty after
+/// clamping, falls back to the whole <see cref="Default"/> window with a warning that names only the setting keys.
 /// </summary>
 public sealed record QuietHoursWindow(TimeOnly Start, TimeOnly End)
 {
@@ -40,13 +43,30 @@ public sealed record QuietHoursWindow(TimeOnly Start, TimeOnly End)
     public bool Contains(TimeOnly local) => local >= Start && local < End;
 
     /// <summary>The window for <paramref name="rooftopId"/>; see the type remarks.</summary>
-    public static QuietHoursWindow Resolve(TenantSettingsSnapshot settings, Guid rooftopId)
+    public static QuietHoursWindow Resolve(TenantSettingsSnapshot settings, Guid rooftopId, ILogger? logger = null)
     {
         ArgumentNullException.ThrowIfNull(settings);
         var start = Parse(settings.Setting(StartKey, rooftopId), Default.Start);
         var end = Parse(settings.Setting(EndKey, rooftopId), Default.End);
-        return start is { } s && end is { } e && s < e ? new QuietHoursWindow(s, e) : Default;
+        // R34: settings may only narrow the TCPA window, never widen it.
+        if (start is { } s && end is { } e)
+        {
+            var clampedStart = s > Default.Start ? s : Default.Start;
+            var clampedEnd = e < Default.End ? e : Default.End;
+            if (clampedStart < clampedEnd)
+                return new QuietHoursWindow(clampedStart, clampedEnd);
+        }
+
+        if (logger is not null)
+            LogInvalid(logger, StartKey, EndKey);
+        return Default;
     }
+
+    private static readonly Action<ILogger, string, string, Exception?> InvalidSettings = LoggerMessage.Define<string, string>(LogLevel.Warning,
+        new EventId(1, nameof(InvalidSettings)),
+        "The {StartKey}/{EndKey} settings for a rooftop do not parse or leave no time inside the allowed window; using the default window.");
+
+    private static void LogInvalid(ILogger logger, string startKey, string endKey) => InvalidSettings(logger, startKey, endKey, null);
 
     private static TimeOnly? Parse(string? value, TimeOnly fallback)
     {
@@ -218,7 +238,8 @@ public static class QuietHours
 /// history and resolves the zones and window.
 /// <list type="bullet">
 /// <item><b>Latest row wins.</b> Of the rows for exactly (<paramref name="channel"/>, <paramref name="normalizedPoint"/>) the newest by
-/// <c>CapturedAt</c> (ties: later <c>CreatedAt</c>, as <c>ConsentQueries.LatestPerContactPoint</c>) decides. An opt-out wins for every purpose.</item>
+/// <c>CapturedAt</c> decides; ties go to the later <c>CreatedAt</c>, then to an opt-out, then to the larger id in SQL Server order, exactly
+/// as <c>ConsentQueries.LatestPerContactPoint</c> (so the customer 360 and this policy agree). An opt-out wins for every purpose.</item>
 /// <item><b>SMS.</b> The latest row must be <c>OptIn</c>, else <see cref="SmsNoOptIn"/>. For <c>Automated</c> and <c>Marketing</c> that
 /// opt-in must also be <c>ConsentBasis.Written</c> with a non-empty <c>EvidenceRef</c>, else <see cref="SmsRequiresWrittenConsent"/>.
 /// <c>Transactional</c> and <c>Conversational</c> accept any basis.</item>
@@ -253,6 +274,9 @@ public static class ConsentPolicy
         var latest = history
             .Where(c => c.Channel == channel && string.Equals(c.ContactPoint, normalizedPoint, StringComparison.Ordinal))
             .OrderByDescending(c => c.CapturedAt).ThenByDescending(c => c.CreatedAt)
+            // Full tie: the opt-out wins (I1), then the larger id in SQL Server's uniqueidentifier order, as ConsentQueries does.
+            .ThenBy(c => c.Status == ConsentStatus.OptOut ? 0 : 1)
+            .ThenByDescending(c => new SqlGuid(c.Id))
             .FirstOrDefault();
         var automated = purpose is MessagePurpose.Automated or MessagePurpose.Marketing;
 

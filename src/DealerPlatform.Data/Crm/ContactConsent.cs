@@ -44,9 +44,16 @@ public class ContactConsentConfiguration : IEntityTypeConfiguration<ContactConse
 
 public static class ConsentQueries
 {
-    /// <summary>The effective consent: the newest row per (TenantId, Channel, ContactPoint). Ties on CapturedAt go to the later-created row.</summary>
+    /// <summary>
+    /// The effective consent: the newest row per (TenantId, Channel, ContactPoint). Ties on CapturedAt go to the later-created row; a full
+    /// tie (same CapturedAt and CreatedAt) to an <c>OptOut</c>, then to the larger id in SQL Server's uniqueidentifier order. The CRM
+    /// consent policy (<c>ConsentPolicy.Check</c>) orders the same way, so the customer 360 and sending always agree.
+    /// </summary>
     public static IQueryable<ContactConsent> LatestPerContactPoint(IQueryable<ContactConsent> consents)
         => consents.Where(c => !consents.Any(n =>
             n.TenantId == c.TenantId && n.Channel == c.Channel && n.ContactPoint == c.ContactPoint
-            && (n.CapturedAt > c.CapturedAt || (n.CapturedAt == c.CapturedAt && n.CreatedAt > c.CreatedAt))));
+            && (n.CapturedAt > c.CapturedAt
+                || (n.CapturedAt == c.CapturedAt && n.CreatedAt > c.CreatedAt)
+                || (n.CapturedAt == c.CapturedAt && n.CreatedAt == c.CreatedAt && n.Status == ConsentStatus.OptOut && c.Status != ConsentStatus.OptOut)
+                || (n.CapturedAt == c.CapturedAt && n.CreatedAt == c.CreatedAt && n.Status == c.Status && n.Id.CompareTo(c.Id) > 0))));
 }

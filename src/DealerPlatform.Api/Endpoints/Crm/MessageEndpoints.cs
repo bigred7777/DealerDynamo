@@ -9,11 +9,12 @@ namespace DealerPlatform.Api.Endpoints.Crm;
 /// <summary>
 /// Outbound messages (Plan 3 Task 11). Bodies, subjects and contact points are customer data: they never reach the logs.
 /// <list type="bullet">
-/// <item><c>POST /api/customers/{id}/messages {channel, contactPoint, rooftopId, templateId? | body, subject?}</c> (<c>lead.write</c>): a
+/// <item><c>POST /api/customers/{id}/messages {channel, contactPoint, rooftopId, templateId? | body, subject?, leadId?}</c> (<c>lead.write</c>): a
 /// staff (<c>Conversational</c>) send. <c>channel</c> is <c>Sms</c> or <c>Email</c>; <c>contactPoint</c> must be one of the customer's
 /// numbers or addresses (normalised first); exactly one of <c>templateId</c> (same channel, tenant-wide or at <c>rooftopId</c>) and
 /// <c>body</c> (which may use the same merge fields; unknown fields are 400); an SMS is at most 1600 characters once rendered, and has no
-/// subject. 404 when the rooftop is outside the caller's <c>lead.write</c> scope or the customer does not exist. 409
+/// subject. <c>leadId</c> (optional) names the lead the message answers: it must be that customer's lead at <c>rooftopId</c> (400
+/// otherwise), and the send then records that lead's first response only. 404 when the rooftop is outside the caller's <c>lead.write</c> scope or the customer does not exist. 409
 /// <c>no-sender-address</c> when the rooftop has no <c>crm</c> inbound address for the channel; 409 <c>quiet-hours</c> with
 /// <c>notBefore</c> (UTC) when it is outside the window in any candidate zone; 409 with the consent reason (<c>sms-no-optin</c>,
 /// <c>sms-requires-written-consent</c>, <c>email-opted-out</c>, <c>quiet-hours-no-common-window</c>) as the type slug and
@@ -23,7 +24,7 @@ namespace DealerPlatform.Api.Endpoints.Crm;
 /// </summary>
 public static class MessageEndpoints
 {
-    public sealed record SendRequest(string? Channel, string? ContactPoint, Guid? RooftopId, Guid? TemplateId, string? Body, string? Subject);
+    public sealed record SendRequest(string? Channel, string? ContactPoint, Guid? RooftopId, Guid? TemplateId, string? Body, string? Subject, Guid? LeadId);
 
     public sealed record QueuedResponse(Guid MessageId, Guid ConversationId);
 
@@ -45,7 +46,7 @@ public static class MessageEndpoints
         if (errors.Count > 0)
             return PipelineHttp.Invalid(errors);
 
-        var input = new SendMessageInput(id, body.RooftopId!.Value, channel!.Value, body.ContactPoint, body.TemplateId, body.Body, body.Subject);
+        var input = new SendMessageInput(id, body.RooftopId!.Value, channel!.Value, body.ContactPoint, body.TemplateId, body.Body, body.Subject, body.LeadId);
         var result = await messages.QueueAsync(db, input, MessagePurpose.Conversational, scope.AllowedRooftops("lead.write"), ct);
         return result.Outcome switch
         {

@@ -1,6 +1,6 @@
 using System.Globalization;
 using System.Net;
-using System.Text.RegularExpressions;
+using System.Text;
 
 namespace DealerPlatform.Crm.Messaging;
 
@@ -34,7 +34,7 @@ public sealed record MergeData(
 /// <c>appointment.start</c> is formatted <see cref="AppointmentFormat"/> with the invariant culture (e.g. <c>Sun Nov 1 9:30 PM</c>).
 /// </para>
 /// </summary>
-public static partial class TemplateRenderer
+public static class TemplateRenderer
 {
     /// <summary>The longest SMS body (template text, and rendered text at send time): 10 concatenated segments.</summary>
     public const int MaxSmsLength = 1600;
@@ -64,9 +64,26 @@ public static partial class TemplateRenderer
     /// <summary>The whitelisted merge fields.</summary>
     public static IReadOnlyCollection<string> Fields => Resolvers.Keys;
 
-    // Lazy, single line: "{{" then the shortest run up to "}}". Bounded by the input; no backtracking blow-up.
-    [GeneratedRegex(@"\{\{(.*?)\}\}", RegexOptions.Singleline | RegexOptions.CultureInvariant, matchTimeoutMilliseconds: 1000)]
-    private static partial Regex Token();
+    /// <summary>
+    /// The <c>{{...}}</c> tokens of <paramref name="text"/> left to right: each from the next <c>{{</c> to the first <c>}}</c> after it
+    /// (what a lazy <c>\{\{(.*?)\}\}</c> matches). Linear: when no <c>}}</c> remains the scan stops, so no input can make it quadratic
+    /// or time out (R34).
+    /// </summary>
+    private static IEnumerable<(int Start, int End, string Name)> Tokens(string text)
+    {
+        var i = 0;
+        while (i < text.Length)
+        {
+            var open = text.IndexOf("{{", i, StringComparison.Ordinal);
+            if (open < 0)
+                yield break;
+            var close = text.IndexOf("}}", open + 2, StringComparison.Ordinal);
+            if (close < 0)
+                yield break;
+            yield return (open, close + 2, text[(open + 2)..close].Trim());
+            i = close + 2;
+        }
+    }
 
     /// <summary>Every unknown field in <paramref name="text"/> (trimmed, at most 64 characters each, distinct, in order); empty when all are whitelisted.</summary>
     public static IReadOnlyList<string> Validate(string? text)
@@ -74,9 +91,8 @@ public static partial class TemplateRenderer
         if (string.IsNullOrEmpty(text))
             return [];
         var unknown = new List<string>();
-        foreach (Match m in Token().Matches(text))
+        foreach (var (_, _, name) in Tokens(text))
         {
-            var name = m.Groups[1].Value.Trim();
             if (!Resolvers.ContainsKey(name))
             {
                 var shown = name.Length > 64 ? name[..64] : name;
@@ -93,12 +109,17 @@ public static partial class TemplateRenderer
     {
         ArgumentNullException.ThrowIfNull(text);
         ArgumentNullException.ThrowIfNull(data);
-        return Token().Replace(text, m =>
+        var result = new StringBuilder(text.Length);
+        var last = 0;
+        foreach (var (start, end, name) in Tokens(text))
         {
-            if (!Resolvers.TryGetValue(m.Groups[1].Value.Trim(), out var resolve))
-                return m.Value;
+            if (!Resolvers.TryGetValue(name, out var resolve))
+                continue;
             var value = resolve(data) ?? "";
-            return htmlEncode ? WebUtility.HtmlEncode(value) : value;
-        });
+            result.Append(text, last, start - last).Append(htmlEncode ? WebUtility.HtmlEncode(value) : value);
+            last = end;
+        }
+
+        return result.Append(text, last, text.Length - last).ToString();
     }
 }

@@ -19,6 +19,11 @@ public class Message : TenantEntity, ISoftDeletable
     public DateTime SentAt { get; set; }
     /// <summary>Outbound only (Task 11): the purpose the consent policy checks at queue and again at send time. Null for inbound.</summary>
     public MessagePurpose? Purpose { get; set; }
+    /// <summary>
+    /// Outbound only (Task 11 fix round 1): the lead this message answers, when the sender named one. A sent Conversational or
+    /// Transactional message records that lead's first response (and no other). Composite tenant FK to crm.Lead.
+    /// </summary>
+    public Guid? LeadId { get; set; }
     public bool IsDeleted { get; set; }
 }
 
@@ -36,6 +41,7 @@ public class MessageConfiguration : IEntityTypeConfiguration<Message>
         b.Property(x => x.Body).HasColumnType("nvarchar(max)");
         b.Property(x => x.ProviderMessageId).HasMaxLength(200);
         b.Property(x => x.SentAt).HasColumnType("datetime2(3)");
+        b.HasOne<Lead>().WithMany().HasForeignKey(x => x.LeadId);
         b.HasOne<Conversation>().WithMany().HasForeignKey(x => x.ConversationId).OnDelete(DeleteBehavior.Cascade);
         b.HasIndex(x => new { x.TenantId, x.ProviderMessageId }).HasFilter("[ProviderMessageId] IS NOT NULL");
         b.HasIndex(x => new { x.TenantId, x.ConversationId, x.SentAt });
