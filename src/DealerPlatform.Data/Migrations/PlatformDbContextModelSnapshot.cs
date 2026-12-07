@@ -3506,11 +3506,30 @@ namespace DealerPlatform.Data.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<byte[]>("BodyHash")
+                        .HasColumnType("binary(32)");
+
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("datetime2(3)");
 
                     b.Property<Guid?>("CreatedBy")
                         .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime?>("FailedAt")
+                        .HasColumnType("datetime2(3)");
+
+                    b.Property<string>("FailureReason")
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
+
+                    b.Property<string>("FromAddress")
+                        .HasMaxLength(32)
+                        .HasColumnType("nvarchar(32)");
+
+                    b.Property<string>("InboundProviderMessageId")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
 
                     b.Property<string>("Kind")
                         .IsRequired()
@@ -3518,7 +3537,6 @@ namespace DealerPlatform.Data.Migrations
                         .HasColumnType("nvarchar(32)");
 
                     b.Property<string>("ProviderMessageId")
-                        .IsRequired()
                         .HasMaxLength(200)
                         .HasColumnType("nvarchar(200)");
 
@@ -3530,6 +3548,15 @@ namespace DealerPlatform.Data.Migrations
                         .IsRequired()
                         .ValueGeneratedOnAddOrUpdate()
                         .HasColumnType("rowversion");
+
+                    b.Property<int>("SendAttempt")
+                        .HasColumnType("int");
+
+                    b.Property<DateTime?>("SendLeaseUntil")
+                        .HasColumnType("datetime2(3)");
+
+                    b.Property<DateTime?>("SendingStartedAt")
+                        .HasColumnType("datetime2(3)");
 
                     b.Property<DateTime?>("SentAt")
                         .HasColumnType("datetime2(3)");
@@ -3557,9 +3584,9 @@ namespace DealerPlatform.Data.Migrations
 
                     SqlServerKeyBuilderExtensions.IsClustered(b.HasAlternateKey("TenantId", "Id"));
 
-                    b.HasIndex("TenantId", "ProviderMessageId")
+                    b.HasIndex("TenantId", "InboundProviderMessageId")
                         .IsUnique()
-                        .HasDatabaseName("UX_SystemSmsRequest_Tenant_ProviderMessageId");
+                        .HasDatabaseName("UX_SystemSmsRequest_Tenant_InboundProviderMessageId");
 
                     b.HasIndex("TenantId", "RooftopId");
 

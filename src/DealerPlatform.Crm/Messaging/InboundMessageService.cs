@@ -334,7 +334,7 @@ public sealed partial class InboundMessageService(
         PlatformDbContext db, string providerId, ContactChannel channel, string point, string evidence, CancellationToken ct) =>
         await db.Set<Message>().IgnoreQueryFilters().AnyAsync(m => m.ProviderMessageId == providerId && m.Direction == Direction.Inbound, ct)
         || await db.Set<ContactConsent>().AnyAsync(c => c.Channel == channel && c.ContactPoint == point && c.EvidenceRef == evidence, ct)
-        || (channel == ContactChannel.Sms && await db.Set<SystemSmsRequest>().AnyAsync(r => r.ProviderMessageId == providerId, ct));
+        || (channel == ContactChannel.Sms && await db.Set<SystemSmsRequest>().AnyAsync(r => r.InboundProviderMessageId == providerId, ct));
 
     /// <summary>Inserts the system-SMS request unless one exists for the provider message (unique index; a race is absorbed): false then.</summary>
     private static async Task<bool> InsertSystemSmsRequestAsync(
@@ -344,7 +344,7 @@ public sealed partial class InboundMessageService(
         var actor = db.Tenant.UserId;
         var inserted = await db.Database.ExecuteSqlAsync($"""
             BEGIN TRY
-                INSERT crm.SystemSmsRequest (Id, TenantId, RooftopId, [To], Kind, ProviderMessageId, SentAt, CreatedAt, UpdatedAt, CreatedBy, UpdatedBy)
+                INSERT crm.SystemSmsRequest (Id, TenantId, RooftopId, [To], Kind, InboundProviderMessageId, SentAt, CreatedAt, UpdatedAt, CreatedBy, UpdatedBy)
                 VALUES ({id}, {tenantId}, {rooftopId}, {to}, {kind}, {providerId}, NULL, {now}, {now}, {actor}, {actor});
             END TRY
             BEGIN CATCH

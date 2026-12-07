@@ -31,6 +31,13 @@ public static class CrmEvents
     public const string MessageSendJob = "crm.message.send";
 
     /// <summary>
+    /// The scheduled job (kind) of the send reaper (Plan 4 Task 2, spec 7.1): refId is the id of a send claimed as Sending, either a
+    /// <c>crm.Message</c> or a <c>crm.SystemSmsRequest</c> (the handler tells them apart by which table holds the id). Scheduled by the claim
+    /// for its lease end; reschedules itself every minute while it waits within the grace.
+    /// </summary>
+    public const string MessageReapJob = "crm.message.reap";
+
+    /// <summary>
     /// <c>crm.message.received</c> (Task 12): an inbound SMS or email reply was appended to a customer's conversation. Payload
     /// <see cref="MessageReceivedEvent"/>, ids only; the realtime layer binds it and tells the assignee.
     /// </summary>

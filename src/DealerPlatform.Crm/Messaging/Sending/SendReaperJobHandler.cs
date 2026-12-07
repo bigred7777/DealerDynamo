@@ -1,0 +1,243 @@
+using System.Security.Cryptography;
+using System.Text;
+using DealerPlatform.Crm.Contracts;
+using DealerPlatform.Crm.Intake;
+using DealerPlatform.Crm.Messaging;
+using DealerPlatform.Crm.Messaging.Providers;
+using DealerPlatform.Data;
+using DealerPlatform.Data.Crm;
+using DealerPlatform.Messaging.Scheduling;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
+using LogLevel = Microsoft.Extensions.Logging.LogLevel;
+
+namespace DealerPlatform.Crm.Messaging.Sending;
+
+/// <summary>
+/// Job <see cref="CrmEvents.MessageReapJob"/> (Plan 4 Task 2, spec 7.1): settles a send left Sending past its lease, whose provider
+/// outcome is unknown. The refId is the claimed row's id: a <c>crm.Message</c> or a <c>crm.SystemSmsRequest</c> (one job kind for both;
+/// the handler looks for the id in <c>crm.Message</c> first, then in <c>crm.SystemSmsRequest</c>; ids are GUIDs, so they never collide).
+/// Scheduled by each claim for its lease end and cancelled by a recorded outcome; idempotent (only the attempt it read is settled).
+/// <list type="number">
+/// <item><b>Already settled</b> (no longer Sending: an outcome, a status callback or an earlier reaper run applied) → nothing.</item>
+/// <item><b>Lease not over</b> → rescheduled for the lease end.</item>
+/// <item><b>Lookup</b> (outside any lock, with the provider of the message's channel and <see cref="ProviderConnectionContext.None"/>):
+/// sender, recipient, the claim's body hash and the window <c>SendingStartedAt − 1 min</c> to <c>SendLeaseUntil + LookupGrace</c>. An
+/// exception is Unknown.</item>
+/// <item><b>Settle</b> (a transaction of its own on a sibling context, the row re-read with UPDLOCK; skipped if it is no longer Sending with
+/// the same attempt):
+/// <list type="bullet">
+/// <item>Found → Sent with the provider's id (a message through <see cref="MessageSender.MarkSentAsync"/>, so its first response is recorded
+/// with the claim's time).</item>
+/// <item>NotFound once now &gt; <c>SendLeaseUntil + LookupGrace</c> → a message goes back to Queued (resend allowed; the next claim takes the
+/// next attempt) with <see cref="CrmEvents.MessageSendJob"/> due now. A system text is never resent (ruling): Failed, as below.</item>
+/// <item>Unknown (or NotFound within the grace) → wait: the job is rescheduled a minute later, on this run's transaction. Once the grace
+/// is over: Failed with <see cref="MessageSender.UnknownOutcomeReason"/> and, for a message, one timeline note. Never resent.</item>
+/// </list></item>
+/// </list>
+/// Logs ids, attempts and result kinds only. Scoped.
+/// </summary>
+public sealed partial class SendReaperJobHandler(
+    MessageSender messages, SystemSmsSender systemTexts, ISmsProvider sms, IEmailProvider email, SendOptions options, TimeProvider time,
+    ILogger<SendReaperJobHandler> logger) : IScheduledJobHandler
+{
+    /// <summary>How long the reaper waits between lookups within the grace.</summary>
+    public static readonly TimeSpan Interval = TimeSpan.FromMinutes(1);
+
+    /// <summary>How far before the claim the lookup window starts (clock skew between us and the provider).</summary>
+    public static readonly TimeSpan WindowSlack = TimeSpan.FromMinutes(1);
+
+    public string Kind => CrmEvents.MessageReapJob;
+
+    private enum Verdict { Wait, Sent, Requeue, Fail }
+
+    public async Task HandleAsync(ScheduledJobContext job, PlatformDbContext db, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(job);
+        ArgumentNullException.ThrowIfNull(db);
+        if (await TryMessageAsync(job.RefId, db, ct) || await TrySystemTextAsync(job.RefId, db, ct))
+            return;
+        LogGone(logger, job.RefId);
+    }
+
+    // ------------------------------------------------------------------ messages
+
+    private async Task<bool> TryMessageAsync(Guid id, PlatformDbContext db, CancellationToken ct)
+    {
+        var m = await db.Set<Message>().AsNoTracking().Where(x => x.Id == id)
+            .Select(x => new
+            {
+                x.DeliveryStatus, x.SendAttempt, x.SendingStartedAt, x.SendLeaseUntil, x.FromAddress, x.ToAddress, x.BodyHash, x.Body,
+                Channel = db.Set<Conversation>().Where(c => c.Id == x.ConversationId).Select(c => (ContactChannel?)c.Channel).FirstOrDefault(),
+            })
+            .SingleOrDefaultAsync(ct);
+        if (m is null)
+            return false;
+        if (m.DeliveryStatus != DeliveryStatus.Sending)
+        {
+            LogSettled(logger, id);
+            return true;
+        }
+
+        var now = time.GetUtcNow().UtcDateTime;
+        var started = m.SendingStartedAt ?? now;
+        var lease = m.SendLeaseUntil ?? started + options.LeaseDuration;
+        if (now < lease)
+        {
+            await new SqlJobScheduler(db).ScheduleAsync(Kind, id, lease, ct);
+            return true;
+        }
+
+        var deadline = lease + options.LookupGrace;
+        SendLookupResult result = new SendLookupResult.Unknown();
+        if (m.FromAddress is not null && m.ToAddress is not null && m.Channel is ContactChannel.Sms or ContactChannel.Email)
+        {
+            var lookup = new SendLookup(id, m.FromAddress, m.ToAddress, m.BodyHash ?? SHA256.HashData(Encoding.UTF8.GetBytes(m.Body)),
+                Utc(started - WindowSlack), Utc(deadline));
+            result = await LookupAsync(m.Channel == ContactChannel.Sms ? sms.LookupAsync : email.LookupAsync, lookup, ct);
+        }
+
+        var verdict = Decide(result, now > deadline, requeueAllowed: true);
+        if (verdict == Verdict.Wait)
+        {
+            await new SqlJobScheduler(db).ScheduleAsync(Kind, id, now + Interval, ct);
+            LogWaiting(logger, id, m.SendAttempt, result.GetType().Name);
+            return true;
+        }
+
+        await using var settleDb = db.CreateSibling();
+        await LeadTransaction.RunAsync(settleDb, async token =>
+        {
+            var message = await MessageSender.LockAsync(settleDb, id, token);
+            if (message is null || message.DeliveryStatus != DeliveryStatus.Sending || message.SendAttempt != m.SendAttempt)
+            {
+                LogSettled(logger, id);
+                return false;
+            }
+
+            switch (verdict)
+            {
+                case Verdict.Sent:
+                    await messages.MarkSentAsync(settleDb, message, ((SendLookupResult.Found)result).ProviderMessageId, now, null, token);
+                    break;
+                case Verdict.Requeue:
+                    message.DeliveryStatus = DeliveryStatus.Queued;
+                    message.SendingStartedAt = null;
+                    message.SendLeaseUntil = null;
+                    await new SqlJobScheduler(settleDb).ScheduleAsync(CrmEvents.MessageSendJob, id, now, token);
+                    break;
+                default:
+                    var conversation = await settleDb.Set<Conversation>().AsNoTracking().SingleOrDefaultAsync(c => c.Id == message.ConversationId, token);
+                    var channel = conversation?.Channel;
+                    messages.Fail(settleDb, message, conversation, channel, MessageSender.UnknownOutcomeReason, now,
+                        $"{channel?.ToString() ?? "Outbound"} message {message.Id} may or may not have reached the provider; it will not be resent " +
+                        $"automatically: {MessageSender.UnknownOutcomeReason}.");
+                    break;
+            }
+
+            LogReaped(logger, id, m.SendAttempt, verdict.ToString());
+            return true;
+        }, CancellationToken.None);
+        return true;
+    }
+
+    // ------------------------------------------------------------------ system texts
+
+    private async Task<bool> TrySystemTextAsync(Guid id, PlatformDbContext db, CancellationToken ct)
+    {
+        var r = await db.Set<SystemSmsRequest>().AsNoTracking().SingleOrDefaultAsync(x => x.Id == id, ct);
+        if (r is null)
+            return false;
+        if (!SystemSmsSender.IsSending(r))
+        {
+            LogSettled(logger, id);
+            return true;
+        }
+
+        var now = time.GetUtcNow().UtcDateTime;
+        var started = r.SendingStartedAt!.Value;
+        var lease = r.SendLeaseUntil ?? started + options.LeaseDuration;
+        if (now < lease)
+        {
+            await new SqlJobScheduler(db).ScheduleAsync(Kind, id, lease, ct);
+            return true;
+        }
+
+        var deadline = lease + options.LookupGrace;
+        SendLookupResult result = new SendLookupResult.Unknown();
+        if (r.FromAddress is not null && r.BodyHash is not null)
+            result = await LookupAsync(sms.LookupAsync, new SendLookup(id, r.FromAddress, r.To, r.BodyHash, Utc(started - WindowSlack), Utc(deadline)), ct);
+
+        // Ruling: a system text is never resent, so NotFound after the grace fails it like Unknown.
+        var verdict = Decide(result, now > deadline, requeueAllowed: false);
+        if (verdict == Verdict.Wait)
+        {
+            await new SqlJobScheduler(db).ScheduleAsync(Kind, id, now + Interval, ct);
+            LogWaiting(logger, id, r.SendAttempt, result.GetType().Name);
+            return true;
+        }
+
+        await using var settleDb = db.CreateSibling();
+        await LeadTransaction.RunAsync(settleDb, async token =>
+        {
+            var row = await SystemSmsSender.LockAsync(settleDb, id, token);
+            if (row is null || !SystemSmsSender.IsSending(row) || row.SendAttempt != r.SendAttempt)
+            {
+                LogSettled(logger, id);
+                return false;
+            }
+
+            if (verdict == Verdict.Sent)
+                SystemSmsSender.MarkSent(row, ((SendLookupResult.Found)result).ProviderMessageId, started);
+            else
+                systemTexts.Fail(row, MessageSender.UnknownOutcomeReason, now);
+            LogReaped(logger, id, r.SendAttempt, verdict.ToString());
+            return true;
+        }, CancellationToken.None);
+        return true;
+    }
+
+    // ------------------------------------------------------------------ shared
+
+    private static DateTime Utc(DateTime value) => DateTime.SpecifyKind(value, DateTimeKind.Utc);
+
+    private static Verdict Decide(SendLookupResult result, bool graceOver, bool requeueAllowed) => result switch
+    {
+        SendLookupResult.Found => Verdict.Sent,
+        _ when !graceOver => Verdict.Wait,
+        SendLookupResult.NotFound when requeueAllowed => Verdict.Requeue,
+        _ => Verdict.Fail,
+    };
+
+    private async Task<SendLookupResult> LookupAsync(
+        Func<ProviderConnectionContext, SendLookup, CancellationToken, Task<SendLookupResult>> lookup, SendLookup request, CancellationToken ct)
+    {
+        try
+        {
+            var result = await lookup(ProviderConnectionContext.None, request, ct);
+            if (result is SendLookupResult.Found { ProviderMessageId: var pid } && string.IsNullOrWhiteSpace(pid))
+                return new SendLookupResult.Unknown();
+            return result ?? new SendLookupResult.Unknown();
+        }
+        catch (Exception e) when (!ct.IsCancellationRequested)
+        {
+            LogLookupFailed(logger, request.MessageId, e.GetType().Name);
+            return new SendLookupResult.Unknown();
+        }
+    }
+
+    [LoggerMessage(Level = LogLevel.Debug, Message = "Reaper: {Id} is no longer Sending (settled); nothing to do.")]
+    private static partial void LogSettled(ILogger logger, Guid id);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Reaper: {Id} is neither a message nor a system text; dropped.")]
+    private static partial void LogGone(ILogger logger, Guid id);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Reaper: {Id} attempt {Attempt} lookup answered {Result}; waiting.")]
+    private static partial void LogWaiting(ILogger logger, Guid id, int attempt, string result);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Reaper: {Id} attempt {Attempt} settled as {Verdict}.")]
+    private static partial void LogReaped(ILogger logger, Guid id, int attempt, string verdict);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Reaper: the lookup of {Id} failed with {ExceptionType}; treated as unknown.")]
+    private static partial void LogLookupFailed(ILogger logger, Guid id, string exceptionType);
+}

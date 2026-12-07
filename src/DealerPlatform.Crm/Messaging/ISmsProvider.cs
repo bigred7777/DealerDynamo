@@ -27,4 +27,14 @@ public sealed record OutboundSms(Guid MessageId, string From, string To, string 
 public interface ISmsProvider
 {
     Task<ProviderSendResult> SendAsync(OutboundSms sms, CancellationToken ct);
+
+    /// <summary>
+    /// Looks up a send whose outcome is unknown (Plan 4 Task 2, spec 7.1: the send reaper, after the claim's lease): <see cref="SendLookupResult.Found"/>
+    /// only for exactly one send matching <paramref name="lookup"/> (sender, recipient, body hash, window), <see cref="SendLookupResult.NotFound"/>
+    /// only when the provider can say for certain that there is none, otherwise <see cref="SendLookupResult.Unknown"/>. An exception counts as
+    /// Unknown. Idempotent GET only (retries allowed). The default answers Unknown, which never resends: the reaper fails the text as
+    /// <c>send-outcome-unknown</c> after the grace.
+    /// </summary>
+    Task<SendLookupResult> LookupAsync(Providers.ProviderConnectionContext connection, SendLookup lookup, CancellationToken ct) =>
+        Task.FromResult<SendLookupResult>(new SendLookupResult.Unknown());
 }

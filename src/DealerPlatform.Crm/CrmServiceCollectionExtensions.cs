@@ -77,7 +77,7 @@ public static class CrmServiceCollectionExtensions
     /// <see cref="LeadReconcileJobHandler"/>; outbound messages (Task 11): consumer <see cref="MessageQueuedHandler"/> (<c>crm-messages</c>)
     /// and job <see cref="MessageSendJobHandler"/>, with the providers <paramref name="configuration"/> selects (refused at startup unless
     /// <c>Logging</c>); Task 12: consumer <see cref="SystemSmsHandler"/> (<c>crm-system-sms</c>: opt-out confirmations and HELP replies) and
-    /// job <see cref="RevocationAutoConvertJobHandler"/>; Task 13: job <see cref="ProcessStepJobHandler"/> (<c>crm.process.step</c>); Task 15: job <see cref="AppointmentReminderJobHandler"/> (<c>crm.appointment.reminder</c>); Task 16: job <see cref="CampaignSendJobHandler"/> (<c>crm.campaign.send</c>). <see cref="RooftopClock"/> is not registered here: message sending is stateless and resolves zones from the
+    /// job <see cref="RevocationAutoConvertJobHandler"/>; Task 13: job <see cref="ProcessStepJobHandler"/> (<c>crm.process.step</c>); Task 15: job <see cref="AppointmentReminderJobHandler"/> (<c>crm.appointment.reminder</c>); Task 16: job <see cref="CampaignSendJobHandler"/> (<c>crm.campaign.send</c>); Plan 4 Task 2: job <see cref="SendReaperJobHandler"/> (<c>crm.message.reap</c>). <see cref="RooftopClock"/> is not registered here: message sending is stateless and resolves zones from the
     /// settings snapshot (<see cref="RooftopClock.Zone"/>).
     /// </summary>
     public static IServiceCollection AddCrmWorkers(this IServiceCollection services, IConfiguration configuration)
@@ -90,6 +90,8 @@ public static class CrmServiceCollectionExtensions
         services.AddScheduledJobHandler<LeadSlaJobHandler>();
         services.AddScheduledJobHandler<LeadReconcileJobHandler>();
         services.AddScheduledJobHandler<MessageSendJobHandler>();
+        // Plan 4 Task 2: the send reaper (messages and system texts left Sending past their lease).
+        services.AddScheduledJobHandler<SendReaperJobHandler>();
         // Task 12: opt-out confirmations and HELP replies; possible-revocation auto-convert.
         services.AddIntegrationEventHandler<SystemSmsHandler>();
         services.AddScheduledJobHandler<RevocationAutoConvertJobHandler>();
@@ -104,7 +106,7 @@ public static class CrmServiceCollectionExtensions
     }
 
     /// <summary>
-    /// Providers (validated: only <c>Logging</c>), the two-phase <see cref="MessageSender"/> with its <see cref="SendOptions"/>
+    /// Providers (validated: only <c>Logging</c>), the two-phase <see cref="MessageSender"/> and <see cref="SystemSmsSender"/> with their <see cref="SendOptions"/>
     /// (<c>Crm:Sending</c>, validated when first resolved) and the stateless <see cref="MessageService"/> (needs <c>ITenantSettingsCache</c>
     /// and logging from the host).
     /// </summary>
@@ -113,6 +115,7 @@ public static class CrmServiceCollectionExtensions
         services.AddMessagingProviders(configuration);
         services.TryAddSingleton(sp => SendOptions.From(sp.GetRequiredService<IConfiguration>()));
         services.TryAddSingleton<MessageSender>();
+        services.TryAddSingleton<SystemSmsSender>();
         services.TryAddSingleton<MessageService>();
     }
 

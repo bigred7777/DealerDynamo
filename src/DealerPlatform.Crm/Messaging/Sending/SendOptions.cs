@@ -3,11 +3,12 @@ using Microsoft.Extensions.Configuration;
 
 namespace DealerPlatform.Crm.Messaging.Sending;
 
-/// <summary>The two-phase send's settings (<c>Crm:Sending</c>, Plan 4 Task 1).</summary>
+/// <summary>The two-phase send's settings (<c>Crm:Sending</c>, Plan 4 Tasks 1 and 2).</summary>
 public sealed class SendOptions
 {
     public const string SectionName = "Crm:Sending";
     public const string LeaseDurationKey = SectionName + ":" + nameof(LeaseDuration);
+    public const string LookupGraceKey = SectionName + ":" + nameof(LookupGrace);
 
     /// <summary>
     /// How long a claim may take to record its outcome (<see cref="Data.Crm.Message.SendLeaseUntil"/> = claim time + this). Positive, at
@@ -15,11 +16,20 @@ public sealed class SendOptions
     /// </summary>
     public TimeSpan LeaseDuration { get; init; } = TimeSpan.FromMinutes(5);
 
+    /// <summary>
+    /// How long past the lease the send reaper keeps waiting for a callback or a definite lookup answer (Task 2, spec 7.1): after
+    /// <c>SendLeaseUntil</c> + this, NotFound requeues a message and anything else unresolved fails it (<c>send-outcome-unknown</c>). It is
+    /// also the end of the lookup window. Positive, at most 24 hours. Default 10 minutes.
+    /// </summary>
+    public TimeSpan LookupGrace { get; init; } = TimeSpan.FromMinutes(10);
+
     /// <exception cref="InvalidOperationException">A value is out of range (the message names the setting, not the value).</exception>
     public void Validate()
     {
         if (LeaseDuration <= TimeSpan.Zero || LeaseDuration > TimeSpan.FromHours(1))
             throw new InvalidOperationException($"Setting '{LeaseDurationKey}' must be a positive time span of at most 1 hour.");
+        if (LookupGrace <= TimeSpan.Zero || LookupGrace > TimeSpan.FromHours(24))
+            throw new InvalidOperationException($"Setting '{LookupGraceKey}' must be a positive time span of at most 24 hours.");
     }
 
     /// <summary>Reads and validates <c>Crm:Sending</c>; unset values keep their defaults.</summary>
@@ -27,16 +37,23 @@ public sealed class SendOptions
     public static SendOptions From(IConfiguration configuration)
     {
         ArgumentNullException.ThrowIfNull(configuration);
-        var options = new SendOptions();
-        var raw = configuration[LeaseDurationKey];
-        if (!string.IsNullOrWhiteSpace(raw))
+        var defaults = new SendOptions();
+        var options = new SendOptions
         {
-            if (!TimeSpan.TryParse(raw, CultureInfo.InvariantCulture, out var lease))
-                throw new InvalidOperationException($"Setting '{LeaseDurationKey}' must be a time span (hh:mm:ss).");
-            options = new SendOptions { LeaseDuration = lease };
-        }
-
+            LeaseDuration = Read(configuration, LeaseDurationKey) ?? defaults.LeaseDuration,
+            LookupGrace = Read(configuration, LookupGraceKey) ?? defaults.LookupGrace,
+        };
         options.Validate();
         return options;
+    }
+
+    private static TimeSpan? Read(IConfiguration configuration, string key)
+    {
+        var raw = configuration[key];
+        if (string.IsNullOrWhiteSpace(raw))
+            return null;
+        if (!TimeSpan.TryParse(raw, CultureInfo.InvariantCulture, out var value))
+            throw new InvalidOperationException($"Setting '{key}' must be a time span (hh:mm:ss).");
+        return value;
     }
 }

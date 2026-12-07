@@ -292,7 +292,7 @@ public sealed class InboundMessagingTests(PlatformFixture platform) : IAsyncLife
 
     private async Task RunSystemSmsAsync(Guid tenantId, OutboxMessage row, ISmsProvider sms)
     {
-        var handler = new SystemSmsHandler(sms, NullLogger<SystemSmsHandler>.Instance);
+        var handler = new SystemSmsHandler(CrmTestData.SystemTexts(new FakeSettings(Eastern), TimeProvider.System, sms), NullLogger<SystemSmsHandler>.Instance);
         var e = new IntegrationEvent(row.Id, row.Type, row.RoutingKey, tenantId, row.RooftopId, row.CorrelationId, row.OccurredAt,
             JsonDocument.Parse(row.PayloadJson).RootElement.Clone());
         await using var db = TenantScope.Create(Sql, tenantId);
@@ -1239,7 +1239,7 @@ public sealed class InboundMessagingTests(PlatformFixture platform) : IAsyncLife
         await Task.WhenAll(SmsAsync(s, "HELP", id: "SMhelp2"), SmsAsync(s, "HELP", id: "SMhelp2"));
 
         var requests = await ReadAsync(s.TenantId, db => db.Set<SystemSmsRequest>().AsNoTracking().OrderBy(r => r.CreatedAt).ToListAsync());
-        Assert.Equal(["SMhelp1", "SMhelp2"], requests.Select(r => r.ProviderMessageId).Order());
+        Assert.Equal(["SMhelp1", "SMhelp2"], requests.Select(r => r.InboundProviderMessageId).Order());
         Assert.All(requests, r => Assert.Equal((SystemSmsKinds.Help, s.Phone, (Guid?)s.A), (r.Kind, r.To, r.RooftopId)));
         var rows = await OutboxAsync(s.TenantId, CrmEvents.SystemSmsRequested);
         Assert.Equal(2, rows.Count);
@@ -1247,11 +1247,11 @@ public sealed class InboundMessagingTests(PlatformFixture platform) : IAsyncLife
 
         // A redelivered event (or a second consumer) sends nothing more: SentAt is the marker.
         var sms = new RecordingSms();
-        var first = rows.Single(r => Payload(r).GetProperty("systemSmsRequestId").GetGuid() == requests.Single(q => q.ProviderMessageId == "SMhelp1").Id);
+        var first = rows.Single(r => Payload(r).GetProperty("systemSmsRequestId").GetGuid() == requests.Single(q => q.InboundProviderMessageId == "SMhelp1").Id);
         await RunSystemSmsAsync(s.TenantId, first, sms);
         await RunSystemSmsAsync(s.TenantId, first, sms);
         Assert.Single(sms.Sent);
-        Assert.NotNull(await ReadAsync(s.TenantId, db => db.Set<SystemSmsRequest>().Where(r => r.ProviderMessageId == "SMhelp1").Select(r => r.SentAt).SingleAsync()));
+        Assert.NotNull(await ReadAsync(s.TenantId, db => db.Set<SystemSmsRequest>().Where(r => r.InboundProviderMessageId == "SMhelp1").Select(r => r.SentAt).SingleAsync()));
         Assert.Equal("ReadWrite", await Db.ScalarAsync(Sql.AdminConnectionString,
             "SELECT AppAccess FROM security.TableAccess WHERE SchemaName = N'crm' AND TableName = N'SystemSmsRequest'"));
     }

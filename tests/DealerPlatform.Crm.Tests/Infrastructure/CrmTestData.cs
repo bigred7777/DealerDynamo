@@ -33,6 +33,11 @@ public static class CrmTestData
         return new MessageSender(settings, email, sms, revocations, options ?? new SendOptions(), time, factory.CreateLogger<MessageSender>());
     }
 
+    /// <summary>The two-phase system-text sender (Plan 4 Task 2) built by hand, with default <see cref="SendOptions"/>.</summary>
+    public static SystemSmsSender SystemTexts(ITenantSettingsCache settings, TimeProvider time, ISmsProvider sms, SendOptions? options = null) =>
+        new(sms, new RevocationService(new CustomerService(time), settings, new NoOpEnrollmentStopper(), time, NullLogger<RevocationService>.Instance),
+            options ?? new SendOptions(), time, NullLogger<SystemSmsSender>.Instance);
+
     /// <summary>A <see cref="MessageService"/> over <see cref="Sender"/>.</summary>
     public static MessageService Messages(
         ITenantSettingsCache settings, TimeProvider time, ISmsProvider sms, IEmailProvider email, UnsubscribeTokens? tokens = null,
