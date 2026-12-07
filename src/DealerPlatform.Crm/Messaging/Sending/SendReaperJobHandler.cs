@@ -34,7 +34,8 @@ namespace DealerPlatform.Crm.Messaging.Sending;
 /// the same attempt):
 /// <list type="bullet">
 /// <item>Found → Sent with the provider's id (a message through <see cref="MessageSender.MarkSentAsync"/>, so its first response is recorded
-/// with the claim's time).</item>
+/// with the claim's time; a system text through <see cref="SystemSmsSender.MarkSentAsync"/>). Either way the send is metered there, once
+/// (Plan 4 Task 7), its units computed from the body.</item>
 /// <item>NotFound from an SMS lookup once now &gt; <c>SendLeaseUntil + LookupGrace</c> → the message goes back to Queued (resend allowed;
 /// the next claim takes the next attempt) with <see cref="CrmEvents.MessageSendJob"/> due now, unless it has had
 /// <see cref="SendOptions.MaxAttempts"/> attempts: then Failed (<see cref="MessageSender.AttemptsExhaustedReason"/>) with one note. An
@@ -204,7 +205,7 @@ public sealed partial class SendReaperJobHandler(
             }
 
             if (verdict == Verdict.Sent)
-                SystemSmsSender.MarkSent(row, ((SendLookupResult.Found)result).ProviderMessageId, started);
+                await systemTexts.MarkSentAsync(settleDb, row, ((SendLookupResult.Found)result).ProviderMessageId, started, null, token);
             else
                 systemTexts.Fail(row, MessageSender.UnknownOutcomeReason, now);
             LogReaped(logger, id, r.SendAttempt, verdict.ToString());

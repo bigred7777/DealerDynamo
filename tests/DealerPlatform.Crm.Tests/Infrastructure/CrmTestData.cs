@@ -4,6 +4,7 @@ using DealerPlatform.Crm.Contacts;
 using DealerPlatform.Crm.Messaging;
 using DealerPlatform.Crm.Messaging.Providers;
 using DealerPlatform.Crm.Messaging.Sending;
+using DealerPlatform.Crm.Messaging.Usage;
 using DealerPlatform.Crm.Onboarding;
 using DealerPlatform.Data.Integration;
 using DealerPlatform.Settings;
@@ -36,15 +37,21 @@ public static class CrmTestData
         var factory = logs ?? NullLoggerFactory.Instance;
         var revocations = new RevocationService(new CustomerService(time), settings, stopper ?? new NoOpEnrollmentStopper(), time,
             factory.CreateLogger<RevocationService>());
-        return new MessageSender(settings, Resolver(settings, time, sms, email), revocations, options ?? new SendOptions(), time,
-            factory.CreateLogger<MessageSender>());
+        return new MessageSender(settings, Resolver(settings, time, sms, email), revocations, Usage(settings), Allowance(settings),
+            options ?? new SendOptions(), time, factory.CreateLogger<MessageSender>());
     }
+
+    /// <summary>The usage meter (Plan 4 Task 7) over <paramref name="settings"/> (the rooftop zones of the periods).</summary>
+    public static UsageMeter Usage(ITenantSettingsCache settings) => new(settings, NullLogger<UsageMeter>.Instance);
+
+    /// <summary>The allowance check (Plan 4 Task 7) over <paramref name="settings"/>.</summary>
+    public static AllowanceGate Allowance(ITenantSettingsCache settings) => new(Usage(settings));
 
     /// <summary>The two-phase system-text sender (Plan 4 Task 2) built by hand, with default <see cref="SendOptions"/>.</summary>
     public static SystemSmsSender SystemTexts(ITenantSettingsCache settings, TimeProvider time, ISmsProvider sms, SendOptions? options = null) =>
         new(Resolver(settings, time, sms, new UnusedEmail()),
             new RevocationService(new CustomerService(time), settings, new NoOpEnrollmentStopper(), time, NullLogger<RevocationService>.Instance),
-            options ?? new SendOptions(), time, NullLogger<SystemSmsSender>.Instance);
+            Usage(settings), options ?? new SendOptions(), time, NullLogger<SystemSmsSender>.Instance);
 
     /// <summary>The <see cref="EffectiveSettings"/> the gate reads, over <paramref name="settings"/> and <paramref name="time"/> (entitlements are read on the caller's context).</summary>
     public static EffectiveSettings Effective(ITenantSettingsCache settings, TimeProvider time) =>

@@ -2697,6 +2697,73 @@ namespace DealerPlatform.Data.Migrations
                     b.ToTable("MessageTemplate", "crm");
                 });
 
+            modelBuilder.Entity("DealerPlatform.Data.Crm.MessageUsage", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime?>("Alerted100At")
+                        .HasColumnType("datetime2(3)");
+
+                    b.Property<DateTime?>("Alerted80At")
+                        .HasColumnType("datetime2(3)");
+
+                    b.Property<string>("Channel")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("nvarchar(32)");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime2(3)");
+
+                    b.Property<Guid?>("CreatedBy")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateOnly>("PeriodStart")
+                        .HasColumnType("date");
+
+                    b.Property<Guid?>("RooftopId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<byte[]>("RowVersion")
+                        .IsConcurrencyToken()
+                        .IsRequired()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("rowversion");
+
+                    b.Property<Guid>("TenantId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<int>("Units")
+                        .HasColumnType("int");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("datetime2(3)");
+
+                    b.Property<Guid?>("UpdatedBy")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.HasKey("Id");
+
+                    SqlServerKeyBuilderExtensions.IsClustered(b.HasKey("Id"), false);
+
+                    b.HasAlternateKey("TenantId", "Id")
+                        .HasName("UX_MessageUsage_Tenant_Id");
+
+                    SqlServerKeyBuilderExtensions.IsClustered(b.HasAlternateKey("TenantId", "Id"));
+
+                    b.HasIndex("TenantId", "RooftopId");
+
+                    b.HasIndex(new[] { "TenantId", "RooftopId", "Channel", "PeriodStart" }, "UX_MessageUsage_Period")
+                        .IsUnique();
+
+                    b.ToTable("MessageUsage", "crm", t =>
+                        {
+                            t.HasCheckConstraint("CK_MessageUsage_Units", "[Units] >= 0");
+                        });
+                });
+
             modelBuilder.Entity("DealerPlatform.Data.Crm.Opportunity", b =>
                 {
                     b.Property<Guid>("Id")
@@ -14922,6 +14989,15 @@ namespace DealerPlatform.Data.Migrations
                 });
 
             modelBuilder.Entity("DealerPlatform.Data.Crm.MessageTemplate", b =>
+                {
+                    b.HasOne("DealerPlatform.Data.Platform.Rooftop", null)
+                        .WithMany()
+                        .HasForeignKey("TenantId", "RooftopId")
+                        .HasPrincipalKey("TenantId", "Id")
+                        .OnDelete(DeleteBehavior.Restrict);
+                });
+
+            modelBuilder.Entity("DealerPlatform.Data.Crm.MessageUsage", b =>
                 {
                     b.HasOne("DealerPlatform.Data.Platform.Rooftop", null)
                         .WithMany()

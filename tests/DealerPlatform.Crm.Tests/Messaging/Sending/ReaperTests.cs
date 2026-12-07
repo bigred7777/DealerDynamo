@@ -116,7 +116,7 @@ public sealed class ReaperTests(PlatformFixture platform)
 
     /// <summary>A system-text sender whose first outcome fails to commit (thrown before its transaction does anything).</summary>
     private sealed class SystemOutcomeFailsOnce(ISmsProvider sms, TimeProvider time) : SystemSmsSender(
-        CrmTestData.Resolver(new FakeSettings(), time, sms, new NoEmail()), Revocations(time), new SendOptions(), time, NullLogger<SystemSmsSender>.Instance)
+        CrmTestData.Resolver(new FakeSettings(), time, sms, new NoEmail()), Revocations(time), CrmTestData.Usage(new FakeSettings()), new SendOptions(), time, NullLogger<SystemSmsSender>.Instance)
     {
         private int _calls;
 
@@ -192,7 +192,7 @@ public sealed class ReaperTests(PlatformFixture platform)
     }
 
     private static SendReaperJobHandler Reaper(FakeSms sms, TimeProvider time, SystemSmsSender? systemTexts = null, IEmailProvider? email = null) =>
-        new(Sender(sms, time, email), systemTexts ?? new SystemSmsSender(CrmTestData.Resolver(new FakeSettings(), time, sms, new NoEmail()), Revocations(time), new SendOptions(), time, NullLogger<SystemSmsSender>.Instance),
+        new(Sender(sms, time, email), systemTexts ?? new SystemSmsSender(CrmTestData.Resolver(new FakeSettings(), time, sms, new NoEmail()), Revocations(time), CrmTestData.Usage(new FakeSettings()), new SendOptions(), time, NullLogger<SystemSmsSender>.Instance),
             new MessagingProviderAdapters(sms, email ?? new NoEmail(), CrmTestData.NoAdapters),
             new SendOptions(), time, NullLogger<SendReaperJobHandler>.Instance);
 
@@ -450,7 +450,7 @@ public sealed class ReaperTests(PlatformFixture platform)
         var s = await SeedOptOutAsync();
         var sms = new FakeSms { OnSend = _ => throw new TimeoutException() };
         var time = new FixedTime(Noon);
-        var sender = new SystemSmsSender(CrmTestData.Resolver(new FakeSettings(), time, sms, new NoEmail()), Revocations(time), new SendOptions(), time, NullLogger<SystemSmsSender>.Instance);
+        var sender = new SystemSmsSender(CrmTestData.Resolver(new FakeSettings(), time, sms, new NoEmail()), Revocations(time), CrmTestData.Usage(new FakeSettings()), new SendOptions(), time, NullLogger<SystemSmsSender>.Instance);
 
         // An unknown outcome records nothing and does not throw: the claim stays Sending for the reaper.
         await HandleSystemSmsAsync(s, Guid.NewGuid(), sender);
@@ -470,7 +470,7 @@ public sealed class ReaperTests(PlatformFixture platform)
         var s = await SeedOptOutAsync();
         var sms = new FakeSms();
         var time = new FixedTime(Noon);
-        var sender = new SystemSmsSender(CrmTestData.Resolver(new FakeSettings(), time, sms, new NoEmail()), Revocations(time), new SendOptions(), time, NullLogger<SystemSmsSender>.Instance);
+        var sender = new SystemSmsSender(CrmTestData.Resolver(new FakeSettings(), time, sms, new NoEmail()), Revocations(time), CrmTestData.Usage(new FakeSettings()), new SendOptions(), time, NullLogger<SystemSmsSender>.Instance);
         var requestId = Guid.NewGuid();
 
         // The provider is called with no transaction open on any context (the claim committed first).
@@ -494,7 +494,7 @@ public sealed class ReaperTests(PlatformFixture platform)
     // ---------------------------------------------------------------- fix round 1
 
     private static SystemSmsSender SystemTexts(FakeSms sms, TimeProvider time) =>
-        new(CrmTestData.Resolver(new FakeSettings(), time, sms, new NoEmail()), Revocations(time), new SendOptions(), time, NullLogger<SystemSmsSender>.Instance);
+        new(CrmTestData.Resolver(new FakeSettings(), time, sms, new NoEmail()), Revocations(time), CrmTestData.Usage(new FakeSettings()), new SendOptions(), time, NullLogger<SystemSmsSender>.Instance);
 
     /// <summary>I1: the row changes while the lookup is in flight (a late outcome, or a requeue and a new claim): the reaper settles nothing.</summary>
     [Theory]

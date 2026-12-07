@@ -197,7 +197,7 @@ public sealed class ResolverGateTests(PlatformFixture platform)
         var time = new FixedTime(Daytime);
         var revocations = new RevocationService(new DealerPlatform.Crm.Contacts.CustomerService(time), settings, new NoOpEnrollmentStopper(), time,
             NullLogger<RevocationService>.Instance);
-        return new MessageSender(settings, resolver, revocations, new SendOptions(), time, NullLogger<MessageSender>.Instance);
+        return new MessageSender(settings, resolver, revocations, CrmTestData.Usage(settings), CrmTestData.Allowance(settings), new SendOptions(), time, NullLogger<MessageSender>.Instance);
     }
 
     private async Task<SendOutcome> SendAsync(Seeded s, MessagingProviderResolver resolver, ITenantSettingsCache settings)
@@ -479,7 +479,7 @@ public sealed class ResolverGateTests(PlatformFixture platform)
             var time = new FixedTime(Daytime);
             var resolver = Resolver(settings, new RecordingSms(), email, time: time);
             var messages = new MessageService(settings, Sender(resolver, settings), CrmTestData.Tokens(), time, NullLogger<MessageService>.Instance);
-            var handler = new CampaignSendJobHandler(messages, resolver, CrmTestData.Tokens(), settings, time, options, NullLogger<CampaignSendJobHandler>.Instance);
+            var handler = new CampaignSendJobHandler(messages, resolver, CrmTestData.Allowance(settings), CrmTestData.Tokens(), settings, time, options, NullLogger<CampaignSendJobHandler>.Instance);
             await using var db = TenantScope.Create(Sql, tenantId);
             await using var tx = await db.Database.BeginTransactionAsync(Ct);
             await handler.HandleAsync(new ScheduledJobContext(Guid.NewGuid(), tenantId, handler.Kind, campaignId, 1, Guid.NewGuid()), db, Ct);
@@ -558,7 +558,7 @@ public sealed class ResolverGateTests(PlatformFixture platform)
         var time = new FixedTime(Daytime);
         return new SystemSmsSender(resolver,
             new RevocationService(new DealerPlatform.Crm.Contacts.CustomerService(time), settings, new NoOpEnrollmentStopper(), time, NullLogger<RevocationService>.Instance),
-            new SendOptions(), time, (logs ?? NullLoggerFactory.Instance).CreateLogger<SystemSmsSender>());
+            CrmTestData.Usage(settings), new SendOptions(), time, (logs ?? NullLoggerFactory.Instance).CreateLogger<SystemSmsSender>());
     }
 
     private async Task<SendOutcome> SystemSendAsync(SystemSeeded s, SystemSmsSender sender, SystemSmsRequestedEvent request)
@@ -642,7 +642,7 @@ public sealed class ResolverGateTests(PlatformFixture platform)
         var time = new FixedTime(now);
         var revocations = new RevocationService(new DealerPlatform.Crm.Contacts.CustomerService(time), settings, new NoOpEnrollmentStopper(), time,
             NullLogger<RevocationService>.Instance);
-        var messages = new MessageSender(settings, resolver, revocations, new SendOptions(), time, NullLogger<MessageSender>.Instance);
+        var messages = new MessageSender(settings, resolver, revocations, CrmTestData.Usage(settings), CrmTestData.Allowance(settings), new SendOptions(), time, NullLogger<MessageSender>.Instance);
         return new SendReaperJobHandler(messages, SystemTexts(resolver, settings), new MessagingProviderAdapters(loggingSms, new RecordingEmail(), services),
             new SendOptions(), time, NullLogger<SendReaperJobHandler>.Instance);
     }
@@ -755,7 +755,7 @@ public sealed class ResolverGateTests(PlatformFixture platform)
         var time = new FixedTime(Daytime);
         var revocations = new RevocationService(new DealerPlatform.Crm.Contacts.CustomerService(time), settings, new NoOpEnrollmentStopper(), time,
             NullLogger<RevocationService>.Instance);
-        var sender = new MessageSender(settings, resolver, revocations, new SendOptions(), time, factory.CreateLogger<MessageSender>());
+        var sender = new MessageSender(settings, resolver, revocations, CrmTestData.Usage(settings), CrmTestData.Allowance(settings), new SendOptions(), time, factory.CreateLogger<MessageSender>());
 
         await using (var db = TenantScope.Create(Sql, s.TenantId))
             await Assert.ThrowsAsync<MessagingProviderConfigurationException>(() => sender.SendAsync(db, s.MessageId, Ct));

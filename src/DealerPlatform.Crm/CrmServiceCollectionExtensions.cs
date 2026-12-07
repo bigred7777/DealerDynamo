@@ -5,6 +5,7 @@ using DealerPlatform.Crm.Intake;
 using DealerPlatform.Crm.Messaging;
 using DealerPlatform.Crm.Messaging.Providers;
 using DealerPlatform.Crm.Messaging.Sending;
+using DealerPlatform.Crm.Messaging.Usage;
 using DealerPlatform.Crm.Onboarding;
 using DealerPlatform.Crm.Pipeline;
 using DealerPlatform.Crm.Processes;
@@ -117,6 +118,9 @@ public static class CrmServiceCollectionExtensions
     {
         services.AddMessagingProviders(configuration);
         services.TryAddSingleton(sp => SendOptions.From(sp.GetRequiredService<IConfiguration>()));
+        // Plan 4 Task 7: usage metering (at each Sent transition) and the allowance check (at claim and per campaign batch). Stateless.
+        services.TryAddSingleton<UsageMeter>();
+        services.TryAddSingleton<AllowanceGate>();
         services.TryAddSingleton<MessageSender>();
         services.TryAddSingleton<SystemSmsSender>();
         services.TryAddSingleton<MessageService>();

@@ -96,7 +96,20 @@ public static class CrmEvents
     /// <c>Campaign.ScheduledAt</c>; each run sends one batch and reschedules itself until every recipient is done.
     /// </summary>
     public const string CampaignSendJob = "crm.campaign.send";
+
+    /// <summary>
+    /// <c>crm.usage.threshold</c> (Plan 4 Task 7, spec 7.6): a rooftop's sent units for a channel reached 80% or 100% of its allowance in
+    /// the current period; at most once per threshold per period. Payload <see cref="UsageThresholdEvent"/>: the rooftop id, the channel and
+    /// the threshold, nothing else. Bound by the realtime layer.
+    /// </summary>
+    public const string UsageThreshold = "crm.usage.threshold";
 }
+
+/// <summary>
+/// <c>crm.usage.threshold</c>: <see cref="RooftopId"/> (null for tenant-level usage), <see cref="Channel"/> (<c>Sms</c> or <c>Email</c>) and
+/// <see cref="Threshold"/> (80 or 100, percent of the allowance). No personal data.
+/// </summary>
+public sealed record UsageThresholdEvent(Guid? RooftopId, string Channel, int Threshold);
 
 /// <summary><c>crm.appointment.scheduled</c> / <c>crm.appointment.changed</c>: identifiers only (<see cref="UserId"/> is the assigned user, if any).</summary>
 public sealed record AppointmentEvent(Guid AppointmentId, Guid RooftopId, Guid? UserId);

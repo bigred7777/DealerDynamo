@@ -4,10 +4,12 @@ using DealerPlatform.Caching;
 using DealerPlatform.Crm.Contracts;
 using DealerPlatform.Crm.Intake;
 using DealerPlatform.Crm.Messaging.Providers;
+using DealerPlatform.Crm.Messaging.Usage;
 using DealerPlatform.Crm.Pipeline;
 using DealerPlatform.Crm.Time;
 using DealerPlatform.Data;
 using DealerPlatform.Data.Crm;
+using DealerPlatform.Data.Integration;
 using DealerPlatform.Messaging.Scheduling;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
@@ -24,7 +26,8 @@ namespace DealerPlatform.Crm.Messaging.Sending;
 /// <item><b>Claim</b> (<see cref="ClaimAsync"/>): one short transaction of its own, committed before the provider is called: the status
 /// guard (the row read with UPDLOCK; only <c>Outbound</c> + <c>Queued</c> is claimed, so a redelivery of a message already Sending, Sent or
 /// Failed is skipped), the sending gate (Plan 4 Task 6, <see cref="IMessagingProviderResolver"/>: Blocked → Failed with its reason plus one
-/// timeline note; Ready gives the provider, the connection and the sender address, stored as <c>FromAddress</c>), the consent and quiet-hours decision (Denied → Failed plus a timeline note; Deferred → <c>crm.message.send</c>
+/// timeline note; Ready gives the provider, the connection and the sender address, stored as <c>FromAddress</c>), then (Plan 4 Task 7) the
+/// allowance (<see cref="AllowanceGate"/>: <see cref="AllowanceGate.ExceededReason"/> → Failed plus one timeline note, no provider call), the consent and quiet-hours decision (Denied → Failed plus a timeline note; Deferred → <c>crm.message.send</c>
 /// rescheduled for Automated/Marketing, Failed with <see cref="MessageService.QuietHoursReason"/> for manual messages) and the
 /// conversation's <c>LastMessageAt</c> (I3: set-based, forward-only). Then the message becomes <see cref="DeliveryStatus.Sending"/>:
 /// <c>SendAttempt</c> + 1, <c>SendingStartedAt</c> = now, <c>SendLeaseUntil</c> = now + <see cref="SendOptions.LeaseDuration"/>,
@@ -37,7 +40,8 @@ namespace DealerPlatform.Crm.Messaging.Sending;
 /// to connect, or <see cref="ProviderFailureKind.Unknown"/>) records nothing: the message stays Sending for the reaper (Task 2) and is
 /// never resent automatically. Any other exception is <see cref="ProviderFailureKind.Transient"/>.</item>
 /// <item><b>Outcome</b> (<see cref="RecordOutcomeAsync"/>): a second transaction of its own, applied only while the message is still
-/// Sending with the same attempt; it cancels the reaper's job (Task 2). Accepted → <see cref="MarkSentAsync"/>: Sent, provider id, <c>SentAt</c>, and (I2) the first response of
+/// Sending with the same attempt; it cancels the reaper's job (Task 2). Accepted → <see cref="MarkSentAsync"/>: Sent, provider id, <c>SentAt</c>, the usage
+/// metered (Task 7: the provider's segment count, else <see cref="SmsSegments"/>; email 1), and (I2) the first response of
 /// a Conversational/Transactional message with <c>CountsAsResponse</c>, stamped with the claim's time, with its SLA-job cancel; Transient →
 /// Queued again (attempt kept), and the exception is rethrown so the consumer or job host retries, unless the attempt has reached
 /// <see cref="SendOptions.MaxAttempts"/> (then Failed, <see cref="AttemptsExhaustedReason"/>, not rethrown); Permanent → Failed plus a note carrying
@@ -50,8 +54,8 @@ namespace DealerPlatform.Crm.Messaging.Sending;
 /// classification is shared with system texts (<see cref="ProviderCall"/>, <see cref="SystemSmsSender"/>).
 /// </summary>
 public partial class MessageSender(
-    ITenantSettingsCache settings, IMessagingProviderResolver providers, RevocationService revocations, SendOptions options,
-    TimeProvider time, ILogger<MessageSender> logger)
+    ITenantSettingsCache settings, IMessagingProviderResolver providers, RevocationService revocations, UsageMeter usage, AllowanceGate allowance,
+    SendOptions options, TimeProvider time, ILogger<MessageSender> logger)
 {
     /// <summary>The <c>ContactConsent.Source</c> of an opt-out a provider reported (<see cref="ProviderFailureKind.OptedOut"/>).</summary>
     public const string ProviderOptOutSource = "provider-optout";
@@ -182,7 +186,7 @@ public partial class MessageSender(
             await new SqlJobScheduler(db).CancelAsync(CrmEvents.MessageReapJob, messageId, token);
             if (result is not null)
             {
-                await MarkSentAsync(db, message, result.ProviderMessageId, now, now, token);
+                await MarkSentAsync(db, message, result.ProviderMessageId, now, now, token, result.Segments);
                 return SendOutcome.Sent;
             }
 
@@ -229,10 +233,17 @@ public partial class MessageSender(
     /// the conversation's rooftop that have none and were received by the claim's time (N1: a lead that arrived after the claim is not
     /// answered by it). Automated and marketing messages are never a response, nor is a reminder (<c>CountsAsResponse = false</c>). For the
     /// outcome and, later, the reaper. Returns how many leads it answered.
+    /// <para>
+    /// Plan 4 Task 7: this is the one Sending → Sent transition of a message, so it meters the send here, in the same transaction
+    /// (<see cref="UsageMeter.AddAsync"/>, at the conversation's rooftop, tenant level when it has none): an SMS counts
+    /// <paramref name="segments"/> (the provider's count) or else <see cref="SmsSegments.Count"/> of the body sent; an email counts 1. A send
+    /// settled by the reaper (no provider count) is computed from the body. Crossing alerts are written with it (outbox and ops note).
+    /// </para>
     /// </summary>
     /// <exception cref="InvalidOperationException">No transaction is open on <paramref name="db"/>, or the message is not Sending (N3).</exception>
     internal async Task<int> MarkSentAsync(
-        PlatformDbContext db, Message message, string providerMessageId, DateTime now, DateTime? sentAtUtc = null, CancellationToken ct = default)
+        PlatformDbContext db, Message message, string providerMessageId, DateTime now, DateTime? sentAtUtc = null, CancellationToken ct = default,
+        int? segments = null)
     {
         ArgumentNullException.ThrowIfNull(db);
         ArgumentNullException.ThrowIfNull(message);
@@ -246,13 +257,21 @@ public partial class MessageSender(
         message.SentAt = sentAtUtc is { } given ? DateTime.SpecifyKind(given.Kind == DateTimeKind.Local ? given.ToUniversalTime() : given, DateTimeKind.Utc)
             : message.SendingStartedAt ?? now;
         message.SendLeaseUntil = null;
+        var conversation = await db.Set<Conversation>().AsNoTracking()
+            .Where(c => c.Id == message.ConversationId).Select(c => new { c.CustomerId, c.RooftopId, c.Channel }).SingleOrDefaultAsync(ct);
+        if (conversation is { Channel: ContactChannel.Sms or ContactChannel.Email })
+        {
+            var sms = conversation.Channel == ContactChannel.Sms;
+            var units = sms ? segments is > 0 ? segments.Value : SmsSegments.Count(message.Body) : 1;
+            // Metered in the period of the send time (the reaper's settle can come after a month boundary).
+            await usage.AddAsync(db, message.TenantId, conversation.RooftopId, sms ? ProviderChannel.Sms : ProviderChannel.Email, units, message.SentAt, ct);
+        }
+
         var answered = 0;
         var purpose = message.Purpose ?? MessagePurpose.Automated;
         // Task 15 fix round 1: a message queued with CountsAsResponse = false (an appointment reminder) is never a response.
         if (purpose is MessagePurpose.Conversational or MessagePurpose.Transactional && message.CountsAsResponse)
         {
-            var conversation = await db.Set<Conversation>().AsNoTracking()
-                .Where(c => c.Id == message.ConversationId).Select(c => new { c.CustomerId, c.RooftopId }).SingleOrDefaultAsync(ct);
             var at = message.SendingStartedAt ?? now;
             List<Guid> leads = message.LeadId is { } leadId
                 ? [leadId]
@@ -311,6 +330,14 @@ public partial class MessageSender(
                     return (null, SendOutcome.Failed);
                 default:
                     throw new InvalidOperationException("Unknown provider resolution.");
+            }
+
+            // Plan 4 Task 7 (spec 7.6): the allowance, once the gate is open. Never resent: a blocked message is failed with a note.
+            var providerChannel = channel == ContactChannel.Sms ? ProviderChannel.Sms : ProviderChannel.Email;
+            if (await allowance.CheckAsync(db, tenantId, rooftopId, providerChannel, message.Purpose, isSystem: false, now, token) is { } overAllowance)
+            {
+                Fail(db, message, conversation, channel, overAllowance, now);
+                return (null, SendOutcome.Failed);
             }
 
             var purpose = message.Purpose ?? MessagePurpose.Automated;

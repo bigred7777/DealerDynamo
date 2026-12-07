@@ -91,7 +91,7 @@ public sealed class TwoPhaseSendTests(PlatformFixture platform)
         new FakeSettings(), CrmTestData.Resolver(new FakeSettings(), new FixedTime(Noon), sms, new NoEmail()),
         new RevocationService(new CustomerService(new FixedTime(Noon)), new FakeSettings(), new NoOpEnrollmentStopper(), new FixedTime(Noon),
             NullLogger<RevocationService>.Instance),
-        new SendOptions(), new FixedTime(Noon), NullLogger<MessageSender>.Instance)
+        CrmTestData.Usage(new FakeSettings()), CrmTestData.Allowance(new FakeSettings()), new SendOptions(), new FixedTime(Noon), NullLogger<MessageSender>.Instance)
     {
         private int _calls;
 

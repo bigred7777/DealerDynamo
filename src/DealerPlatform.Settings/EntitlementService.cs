@@ -1,3 +1,4 @@
+using System.Globalization;
 using DealerPlatform.Data;
 using DealerPlatform.Data.Auditing;
 using DealerPlatform.Data.Platform;
@@ -49,6 +50,27 @@ public sealed class EntitlementService(Func<Guid, PlatformDbContext> contexts, T
     {
         await using var db = contexts(tenantId);
         return await ResolveAsync(db, tenantId, rooftopId, keys, asOfUtc, ct);
+    }
+
+    /// <summary>
+    /// The allowance terms of <paramref name="channelIsSms"/>'s channel at <paramref name="rooftopId"/> (null: tenant level) as of
+    /// <paramref name="asOfUtc"/>, read on the caller's context (bound to <paramref name="tenantId"/>), so a send sees them in its own
+    /// transaction (Plan 4 Task 7): <c>sms.included</c> / <c>email.included</c>, <c>sms.monthlyAllowance</c> /
+    /// <c>email.monthlyAllowance</c> and <c>allowance.blockEssential</c>.
+    /// </summary>
+    public static async Task<AllowanceTerms> AllowanceAsync(
+        PlatformDbContext db, Guid tenantId, Guid? rooftopId, bool channelIsSms, DateTime asOfUtc, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        if (db.Tenant.TenantId != tenantId)
+            throw new InvalidOperationException("The context is not bound to the tenant asked for.");
+        var includedKey = channelIsSms ? EntitlementKeys.SmsIncluded : EntitlementKeys.EmailIncluded;
+        var allowanceKey = channelIsSms ? EntitlementKeys.SmsMonthlyAllowance : EntitlementKeys.EmailMonthlyAllowance;
+        var values = await ResolveAsync(db, tenantId, rooftopId, [includedKey, allowanceKey, EntitlementKeys.AllowanceBlockEssential], asOfUtc, ct);
+        return new AllowanceTerms(
+            values[includedKey] == "true",
+            int.Parse(values[allowanceKey], NumberStyles.None, CultureInfo.InvariantCulture),
+            values[EntitlementKeys.AllowanceBlockEssential] == "true");
     }
 
     /// <summary>As <see cref="GetManyAsync"/>, on the caller's context (bound to <paramref name="tenantId"/>).</summary>
@@ -230,4 +252,14 @@ public sealed class EntitlementService(Func<Guid, PlatformDbContext> contexts, T
         };
         return new DateTime(utc.Ticks - utc.Ticks % TimeSpan.TicksPerMillisecond, DateTimeKind.Utc);
     }
+}
+
+/// <summary>
+/// A channel's allowance terms at one rooftop (Plan 4 Task 7, spec 7.6). <see cref="Units"/> is per period, in the channel's units (SMS
+/// segments, emails). <see cref="Unlimited"/>: the channel is included with an allowance of 0 (the catalog's documented meaning), or not
+/// included at all (the sending gate blocks it first, so no allowance applies).
+/// </summary>
+public sealed record AllowanceTerms(bool Included, int Units, bool BlockEssential)
+{
+    public bool Unlimited => !Included || Units == 0;
 }

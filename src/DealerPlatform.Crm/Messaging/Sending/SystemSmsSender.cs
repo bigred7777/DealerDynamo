@@ -5,8 +5,10 @@ using DealerPlatform.Crm.Contracts;
 using DealerPlatform.Crm.Handlers;
 using DealerPlatform.Crm.Intake;
 using DealerPlatform.Crm.Messaging.Providers;
+using DealerPlatform.Crm.Messaging.Usage;
 using DealerPlatform.Data;
 using DealerPlatform.Data.Crm;
+using DealerPlatform.Data.Integration;
 using DealerPlatform.Data.Platform;
 using DealerPlatform.Messaging.Scheduling;
 using Microsoft.EntityFrameworkCore;
@@ -51,16 +53,18 @@ public sealed record SystemSmsClaim(Guid RequestId, int Attempt, string Kind, st
 /// <item><b>Provider call</b> with no transaction open and <see cref="CancellationToken.None"/>, classified by <see cref="ProviderCall"/>
 /// exactly as for messages. Unknown → nothing recorded, the row stays Sending for the reaper.</item>
 /// <item><b>Outcome</b> (<see cref="RecordOutcomeAsync"/>, a second transaction of its own): only for the current attempt of a row still
-/// Sending. Accepted → <c>SentAt</c>, <c>OutboundProviderMessageId</c>; Transient → unclaimed again and the exception rethrown (the consumer host
+/// Sending. Accepted → <see cref="MarkSentAsync"/>: <c>SentAt</c>, <c>OutboundProviderMessageId</c>, and the usage metered (Plan 4 Task 7: system texts
+/// count against the allowance but are never blocked by it); Transient → unclaimed again and the exception rethrown (the consumer host
 /// redelivers and the next claim takes the next attempt), unless the attempt has reached <see cref="SendOptions.MaxAttempts"/> (then
 /// Failed, <see cref="MessageSender.AttemptsExhaustedReason"/>); Permanent/Expired/OptedOut → <c>FailedAt</c> + <c>FailureReason</c>; an
 /// OptedOut HELP reply also records the provider opt-out (a confirmation's recipient already opted out).</item>
 /// </list>
-/// The reaper (<see cref="SendReaperJobHandler"/>) settles a row left Sending: Found → Sent; otherwise, after the grace, Failed
+/// The reaper (<see cref="SendReaperJobHandler"/>) settles a row left Sending: Found → Sent (through <see cref="MarkSentAsync"/>, so metered); otherwise, after the grace, Failed
 /// with <see cref="MessageSender.UnknownOutcomeReason"/>. A system text is never resent after an unknown outcome.
 /// </summary>
 public partial class SystemSmsSender(
-    IMessagingProviderResolver providers, RevocationService revocations, SendOptions options, TimeProvider time, ILogger<SystemSmsSender> logger)
+    IMessagingProviderResolver providers, RevocationService revocations, UsageMeter usage, SendOptions options, TimeProvider time,
+    ILogger<SystemSmsSender> logger)
 {
     /// <summary>The <see cref="SystemSmsRequest.ProviderMessageId"/> (inbound key) prefix of an opt-out confirmation's row (then the consent id).</summary>
     public const string ConfirmationKeyPrefix = "optout:";
@@ -166,8 +170,7 @@ public partial class SystemSmsSender(
                     throw new InvalidOperationException("Unknown provider resolution.");
             }
 
-            var name = await db.Set<Rooftop>().AsNoTracking().Where(r => r.Id == request.RooftopId).Select(r => r.Name).SingleOrDefaultAsync(token);
-            var text = row.Kind == SystemSmsKinds.Help ? SystemSmsHandler.HelpText(name, from) : SystemSmsHandler.ConfirmationText(name);
+            var text = await TextAsync(db, row.Kind, request.RooftopId, from, token);
 
             row.SendAttempt++;
             row.SendingStartedAt = now;
@@ -248,7 +251,7 @@ public partial class SystemSmsSender(
             await new SqlJobScheduler(db).CancelAsync(CrmEvents.MessageReapJob, requestId, token);
             if (result is not null)
             {
-                MarkSent(row, result.ProviderMessageId, now);
+                await MarkSentAsync(db, row, result.ProviderMessageId, now, result.Segments, token);
                 return SendOutcome.Sent;
             }
 
@@ -289,13 +292,38 @@ public partial class SystemSmsSender(
     /// <summary>Whether the row is claimed with no recorded outcome (Sending).</summary>
     internal static bool IsSending(SystemSmsRequest row) => row.SendingStartedAt is not null && row.SentAt is null && row.FailedAt is null;
 
-    /// <summary>Settles a Sending row as Sent: provider id (cut to 200), <c>SentAt</c> = <paramref name="sentAtUtc"/>, lease cleared.</summary>
-    internal static void MarkSent(SystemSmsRequest row, string providerMessageId, DateTime sentAtUtc)
+    /// <summary>
+    /// The one Sending → Sent transition of a system text, in the caller's open transaction (the caller saves): provider id (cut to 200),
+    /// <c>SentAt</c> = <paramref name="sentAtUtc"/>, lease cleared, and (Plan 4 Task 7) the usage metered at the row's rooftop, in the period of
+    /// <paramref name="sentAtUtc"/>:
+    /// <paramref name="segments"/> (the provider's count), or else the segments of the text, rebuilt as the claim built it. Never blocked
+    /// by the allowance (global constraint), but counted.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">No transaction is open on <paramref name="db"/>, or the row is not Sending.</exception>
+    internal async Task MarkSentAsync(
+        PlatformDbContext db, SystemSmsRequest row, string providerMessageId, DateTime sentAtUtc, int? segments, CancellationToken ct)
     {
+        ArgumentNullException.ThrowIfNull(db);
+        ArgumentNullException.ThrowIfNull(row);
         ArgumentException.ThrowIfNullOrEmpty(providerMessageId);
+        if (db.Database.CurrentTransaction is null)
+            throw new InvalidOperationException("Settling a system text as Sent needs the caller's open transaction.");
+        if (!IsSending(row))
+            throw new InvalidOperationException($"Only a Sending system text can be settled as Sent (row {row.Id}).");
         row.OutboundProviderMessageId = providerMessageId.Length > 200 ? providerMessageId[..200] : providerMessageId;
         row.SentAt = sentAtUtc;
         row.SendLeaseUntil = null;
+        var units = segments is > 0 ? segments.Value : SmsSegments.Count(await TextAsync(db, row.Kind, row.RooftopId, row.FromAddress ?? "", ct));
+        await usage.AddAsync(db, row.TenantId, row.RooftopId, ProviderChannel.Sms, units, sentAtUtc, ct);
+    }
+
+    /// <summary>The text of a system SMS of <paramref name="kind"/> from <paramref name="from"/> at <paramref name="rooftopId"/> (names the rooftop).</summary>
+    private static async Task<string> TextAsync(PlatformDbContext db, string kind, Guid? rooftopId, string from, CancellationToken ct)
+    {
+        var name = rooftopId is { } id
+            ? await db.Set<Rooftop>().AsNoTracking().Where(r => r.Id == id).Select(r => r.Name).SingleOrDefaultAsync(ct)
+            : null;
+        return kind == SystemSmsKinds.Help ? SystemSmsHandler.HelpText(name, from) : SystemSmsHandler.ConfirmationText(name);
     }
 
     /// <summary>Gives a Sending row up: <c>FailedAt</c>, <c>FailureReason</c> (cut to 100), lease cleared. Logs the request id only.</summary>

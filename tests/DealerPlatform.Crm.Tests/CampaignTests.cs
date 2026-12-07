@@ -264,7 +264,7 @@ public sealed class CampaignTests(PlatformFixture platform) : IAsyncLifetime
         var time = new FixedTime(now);
         var settings = new FakeSettings(settingsOverride ?? c.Settings);
         var handler = new CampaignSendJobHandler(
-            Messages(c, now, email, tokens), CrmTestData.Resolver(settings, time, new NullSms(), email ?? new CapturingEmail()), tokens ?? Tokens(), settings, time, options ?? new CampaignSendOptions(), NullLogger<CampaignSendJobHandler>.Instance);
+            Messages(c, now, email, tokens), CrmTestData.Resolver(settings, time, new NullSms(), email ?? new CapturingEmail()), CrmTestData.Allowance(settings), tokens ?? Tokens(), settings, time, options ?? new CampaignSendOptions(), NullLogger<CampaignSendJobHandler>.Instance);
         Assert.Equal(CrmEvents.CampaignSendJob, handler.Kind);
         await using var db = TenantScope.Create(Sql, c.TenantId);
         await using var tx = await db.Database.BeginTransactionAsync(Ct);

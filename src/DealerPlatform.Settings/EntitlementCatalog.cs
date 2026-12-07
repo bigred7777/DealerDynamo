@@ -8,13 +8,25 @@ public static class EntitlementKeys
     public const string SmsIncluded = "sms.included";
     public const string EmailIncluded = "email.included";
 
-    /// <summary>SMS segments per rooftop per period.</summary>
+    /// <summary>
+    /// SMS segments per rooftop per period (Plan 4 Task 7, spec 7.6: a calendar month in the rooftop's zone). <b>0 with
+    /// <see cref="SmsIncluded"/> = true means unlimited</b> (no allowance gate, no threshold alerts); a channel that is not included is
+    /// blocked by the sending gate before any allowance applies.
+    /// </summary>
     public const string SmsMonthlyAllowance = "sms.monthlyAllowance";
 
-    /// <summary>Emails (one per message) per rooftop per period.</summary>
+    /// <summary>
+    /// Emails (one unit per message) per rooftop per period. <b>0 with <see cref="EmailIncluded"/> = true means unlimited</b>, as for
+    /// <see cref="SmsMonthlyAllowance"/>.
+    /// </summary>
     public const string EmailMonthlyAllowance = "email.monthlyAllowance";
 
     public const string SmsNumbersPerRooftop = "sms.numbersPerRooftop";
+
+    /// <summary>
+    /// When true, a rooftop at or over its allowance is also blocked for <c>Transactional</c> and <c>Conversational</c> messages (by
+    /// default only <c>Automated</c> and <c>Marketing</c> are). System texts (STOP/HELP confirmations) are never blocked.
+    /// </summary>
     public const string AllowanceBlockEssential = "allowance.blockEssential";
     public const string SmsSeparateSubaccount = "sms.separateSubaccount";
     public const string SmsCampaignPerRooftop = "sms.campaignPerRooftop";

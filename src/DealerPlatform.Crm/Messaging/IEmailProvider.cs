@@ -1,7 +1,11 @@
 namespace DealerPlatform.Crm.Messaging;
 
-/// <summary>What a provider returns for an accepted message: its own id, kept as <c>crm.Message.ProviderMessageId</c> for status callbacks.</summary>
-public sealed record ProviderSendResult(string ProviderMessageId);
+/// <summary>
+/// What a provider returns for an accepted message: its own id, kept as <c>crm.Message.ProviderMessageId</c> for status callbacks, and
+/// (Plan 4 Task 7) the SMS segment count the provider reported (Twilio <c>num_segments</c>), when it reported one. Null: the meter
+/// computes it (<see cref="Sending.SmsSegments"/>). Ignored for email (one unit per message).
+/// </summary>
+public sealed record ProviderSendResult(string ProviderMessageId, int? Segments = null);
 
 /// <summary>
 /// One outbound email. <paramref name="MessageId"/> is the <c>crm.Message</c> id: a real provider passes it along so status callbacks can be

@@ -76,6 +76,7 @@ public sealed class WorkersCrmWiringTests(PlatformFixture platform)
         Assert.Contains("crm:crm.showroom.*", realtime.Bindings); // Task 14 (ids only)
         Assert.Contains("crm:crm.upqueue.*", realtime.Bindings);
         Assert.Contains("crm:crm.appointment.*", realtime.Bindings); // Task 15 (ids only)
+        Assert.Contains("crm:crm.usage.threshold", realtime.Bindings); // Plan 4 Task 7 (rooftop id, channel, threshold)
         Assert.DoesNotContain(realtime.Bindings, b => b.Contains("crm.sms", StringComparison.Ordinal) || b.Contains('*') && b.StartsWith("crm:crm.message", StringComparison.Ordinal)
             || b == "crm:#" || b == "crm:crm.#" || b == "crm:*.*.*" || b == "crm:crm.*.*" || b == "crm:crm.revocation.*");
         var system = Assert.Single(consumers.OfType<SystemSmsHandler>());
