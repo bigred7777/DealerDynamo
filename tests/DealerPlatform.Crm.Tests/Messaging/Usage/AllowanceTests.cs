@@ -1,7 +1,9 @@
 using System.Globalization;
 using System.Text.Json;
 using DealerPlatform.Caching;
+using DealerPlatform.Crm.Campaigns;
 using DealerPlatform.Crm.Contracts;
+using DealerPlatform.Crm.Handlers;
 using DealerPlatform.Crm.Messaging;
 using DealerPlatform.Crm.Messaging.Providers;
 using DealerPlatform.Crm.Messaging.Sending;
@@ -41,7 +43,7 @@ public sealed class AllowanceTests(PlatformFixture platform)
     {
         public Task<TenantSettingsSnapshot> GetAsync(Guid tenantId, CancellationToken ct) =>
             Task.FromResult(new TenantSettingsSnapshot(TenantStatus.Active,
-                new Dictionary<string, string> { [RooftopClock.SettingKey] = Eastern }, [], new Dictionary<Guid, IReadOnlyDictionary<string, string>>()));
+                new Dictionary<string, string> { [RooftopClock.SettingKey] = Eastern, [EmailFooter.PostalAddressKey] = "1 Main St, Springfield, IL 62701" }, [], new Dictionary<Guid, IReadOnlyDictionary<string, string>>()));
 
         public Task InvalidateAsync(Guid tenantId, CancellationToken ct) => Task.CompletedTask;
     }
@@ -480,5 +482,90 @@ public sealed class AllowanceTests(PlatformFixture platform)
         sms.Throw = new ProviderSendException(ProviderFailureKind.Permanent, "test-refused");
         Assert.Equal(SendOutcome.Failed, await SendAsync(s, await QueueAsync(s, MessagePurpose.Conversational), sms));
         Assert.Equal(2, await SmsUnitsAsync(s.TenantId));
+    }
+
+    private sealed class CountingEmail : IEmailProvider
+    {
+        public int Calls;
+
+        public Task<ProviderSendResult> SendAsync(ProviderConnectionContext connection, OutboundEmail email, CancellationToken ct)
+        {
+            Interlocked.Increment(ref Calls);
+            return Task.FromResult(new ProviderSendResult("em-" + Guid.NewGuid().ToString("N")));
+        }
+    }
+
+    [Fact]
+    public async Task Campaign_skips_recipients_at_allowance_without_cancelling()
+    {
+        var (tenantId, a, _) = await CrmTestData.TenantAsync(Sql, "AllowCamp");
+        await Routing.AssignInboundAddressAsync(Sql, tenantId, a, "Email", $"crm-{Guid.NewGuid():N}@dealer.example", "crm");
+        await CrmTestData.EnableMessagingAsync(Sql, tenantId, [a], ContactChannel.Email);
+        await GrantAsync(tenantId, EntitlementKeys.EmailMonthlyAllowance, "1");
+        Guid campaignId;
+        await using (var db = TenantScope.Create(Sql, tenantId))
+        {
+            var template = new MessageTemplate { TenantId = tenantId, Name = "Spring", Channel = ContactChannel.Email, Subject = "Spring", Body = "<p>Hi</p>" };
+            db.Add(template);
+            var campaign = new Campaign
+            {
+                TenantId = tenantId, RooftopId = a, Name = "Spring", Type = CampaignType.EquityMining, Status = CampaignStatus.Sending,
+                MessageTemplateId = template.Id, AudienceAllRooftops = true, SegmentDefinitionJson = "{}",
+            };
+            db.Add(campaign);
+            for (var i = 0; i < 3; i++)
+            {
+                var customer = new Customer { TenantId = tenantId, Type = CustomerType.Individual, FirstName = "F" + i, LastName = "L" + i };
+                db.Add(customer);
+                db.Add(new CustomerEmail
+                {
+                    TenantId = tenantId, CustomerId = customer.Id, Address = $"c{i}-{Guid.NewGuid():N}@customer.example", Label = ContactLabel.Home, IsPrimary = true,
+                });
+                db.Add(new CampaignAudience { TenantId = tenantId, CampaignId = campaign.Id, CustomerId = customer.Id });
+            }
+
+            await db.SaveChangesAsync();
+            campaignId = campaign.Id;
+        }
+
+        var settings = new FakeSettings();
+        var time = new FixedTime(Daytime);
+        var email = new CountingEmail();
+        var messages = CrmTestData.Messages(settings, time, new RecordingSms(), email);
+        var handler = new CampaignSendJobHandler(messages, CrmTestData.Resolver(settings, time, new RecordingSms(), email), CrmTestData.Allowance(settings),
+            CrmTestData.Tokens(), settings, time, new CampaignSendOptions { BatchTimeBudget = TimeSpan.FromTicks(1) }, NullLogger<CampaignSendJobHandler>.Instance);
+
+        async Task RunAsync()
+        {
+            await using var db = TenantScope.Create(Sql, tenantId);
+            await using var tx = await db.Database.BeginTransactionAsync(Ct);
+            await handler.HandleAsync(new ScheduledJobContext(Guid.NewGuid(), tenantId, handler.Kind, campaignId, 1, Guid.NewGuid()), db, Ct);
+            await db.SaveChangesAsync(Ct);
+            await tx.CommitAsync(Ct);
+        }
+
+        async Task<List<CampaignSend>> SendsAsync()
+        {
+            await using var db = TenantScope.Create(Sql, tenantId);
+            return await db.Set<CampaignSend>().AsNoTracking().Where(x => x.CampaignId == campaignId).ToListAsync();
+        }
+
+        // Under the allowance: the first batch (one recipient) is queued.
+        await RunAsync();
+        var first = Assert.Single(await SendsAsync());
+        Assert.Equal(CampaignSendStatus.Sent, first.Status);
+
+        // The allowance is used up before the next batch: its recipients are skipped with the reason, nothing is queued, and the campaign
+        // finishes normally (it is not cancelled).
+        Assert.Equal(UsageCrossing.Crossed100, await MeterAsync(tenantId, a, ProviderChannel.Email, 1));
+        await RunAsync();
+        var skipped = (await SendsAsync()).Where(x => x.Id != first.Id).ToList();
+        Assert.Equal(2, skipped.Count);
+        Assert.All(skipped, x => Assert.Equal((CampaignSendStatus.Skipped, AllowanceGate.ExceededReason, (Guid?)null), (x.Status, x.Error, x.MessageId)));
+        await using (var db = TenantScope.Create(Sql, tenantId))
+        {
+            Assert.Equal(1, await db.Set<Message>().CountAsync(m => m.Direction == Direction.Outbound));
+            Assert.Equal(CampaignStatus.Sent, (await db.Set<Campaign>().AsNoTracking().SingleAsync(c => c.Id == campaignId)).Status);
+        }
     }
 }
