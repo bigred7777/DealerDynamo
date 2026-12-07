@@ -90,6 +90,22 @@ public sealed class EntitlementService(Func<Guid, PlatformDbContext> contexts, T
         return (await ResolveAsync(db, tenantId, rooftopId, [key], asOfUtc, ct))[key] == "true";
     }
 
+    /// <summary>
+    /// The effective value of <paramref name="key"/> at <paramref name="rooftopId"/> (null: tenant level) as of <paramref name="asOfUtc"/>, read on
+    /// the caller's context (bound to <paramref name="tenantId"/>), so a check and the write it guards share one transaction (Plan 4 Task 12:
+    /// <c>sms.numbersPerRooftop</c>, <c>sms.separateSubaccount</c>).
+    /// </summary>
+    /// <exception cref="KeyNotFoundException">The key is not in <see cref="EntitlementCatalog"/>.</exception>
+    public static async Task<string> ValueAsync(PlatformDbContext db, Guid tenantId, Guid? rooftopId, string key, DateTime asOfUtc, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        if (db.Tenant.TenantId != tenantId)
+            throw new InvalidOperationException("The context is not bound to the tenant asked for.");
+        if (key is null || !EntitlementCatalog.All.ContainsKey(key))
+            throw new KeyNotFoundException($"Unknown entitlement '{key}'.");
+        return (await ResolveAsync(db, tenantId, rooftopId, [key], asOfUtc, ct))[key];
+    }
+
     /// <summary>As <see cref="GetManyAsync"/>, on the caller's context (bound to <paramref name="tenantId"/>).</summary>
     internal static async Task<IReadOnlyDictionary<string, string>> ResolveAsync(
         PlatformDbContext db, Guid tenantId, Guid? rooftopId, IReadOnlyCollection<string> keys, DateTime asOfUtc, CancellationToken ct)

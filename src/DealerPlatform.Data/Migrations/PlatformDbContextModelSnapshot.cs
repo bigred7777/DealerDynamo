@@ -4979,11 +4979,6 @@ namespace DealerPlatform.Data.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uniqueidentifier");
 
-                    b.Property<string>("City")
-                        .IsRequired()
-                        .HasMaxLength(200)
-                        .HasColumnType("nvarchar(200)");
-
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("datetime2(3)");
 
@@ -5007,25 +5002,11 @@ namespace DealerPlatform.Data.Migrations
                         .IsRequired()
                         .HasColumnType("varbinary(max)");
 
-                    b.Property<string>("PostalCode")
-                        .IsRequired()
-                        .HasMaxLength(10)
-                        .HasColumnType("nvarchar(10)");
-
                     b.Property<byte[]>("RowVersion")
                         .IsConcurrencyToken()
                         .IsRequired()
                         .ValueGeneratedOnAddOrUpdate()
                         .HasColumnType("rowversion");
-
-                    b.Property<string>("State")
-                        .IsRequired()
-                        .HasColumnType("char(2)");
-
-                    b.Property<string>("Street")
-                        .IsRequired()
-                        .HasMaxLength(200)
-                        .HasColumnType("nvarchar(200)");
 
                     b.Property<Guid>("TenantId")
                         .HasColumnType("uniqueidentifier");
@@ -5053,10 +5034,7 @@ namespace DealerPlatform.Data.Migrations
                         .IsUnique()
                         .HasDatabaseName("UX_MessagingBusinessProfile_Onboarding");
 
-                    b.ToTable("MessagingBusinessProfile", "integration", t =>
-                        {
-                            t.HasCheckConstraint("CK_MessagingBusinessProfile_State", "[State] LIKE '[A-Z][A-Z]'");
-                        });
+                    b.ToTable("MessagingBusinessProfile", "integration");
                 });
 
             modelBuilder.Entity("DealerPlatform.Data.Integration.MessagingOnboarding", b =>
@@ -5292,6 +5270,10 @@ namespace DealerPlatform.Data.Migrations
 
                     b.HasIndex(new[] { "TenantId", "ConnectionId", "Version" }, "UX_ProviderConnectionSecret_Connection_Version")
                         .IsUnique();
+
+                    b.HasIndex(new[] { "TenantId", "ConnectionId" }, "UX_ProviderConnectionSecret_Current")
+                        .IsUnique()
+                        .HasFilter("[RetiredAt] IS NULL");
 
                     b.ToTable("ProviderConnectionSecret", "integration", t =>
                         {

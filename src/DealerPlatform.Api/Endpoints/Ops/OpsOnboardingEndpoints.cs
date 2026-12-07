@@ -2,6 +2,7 @@ using System.Text.Json;
 using DealerPlatform.Api.Auth;
 using DealerPlatform.Api.Endpoints.Settings;
 using DealerPlatform.Api.Hosting;
+using DealerPlatform.Crm.Messaging.Twilio;
 using DealerPlatform.Crm.Onboarding;
 using DealerPlatform.Data;
 using DealerPlatform.Data.Auditing;
@@ -35,8 +36,27 @@ namespace DealerPlatform.Api.Endpoints.Ops;
 /// <c>SmsBrand/business-profile</c> Done needs the unit's stored profile (409 <c>onboarding-profile-missing</c>).</item>
 /// <item><c>POST /sms-brand/{rooftopId}/revert</c>, body <c>{reason}</c>: undoes a rooftop brand unit (deletes its SmsBrand step rows and its
 /// business profile; the rooftop is back on the group's brand unit). 409 <c>onboarding-brand-registered</c> once its <c>brand</c> step is Done;
-/// 404 for a rooftop outside the tenant. Audited <c>Ops:RevertBrandUnit</c> (with the reason) plus the entity deletes. 204, also when there was
-/// nothing to delete.</item>
+/// Plan 4 Task 12: 409 <c>onboarding-brand-submitted</c> (extension <c>reasonCode</c>: <c>brand-in-progress</c> or <c>provider-objects-exist</c>)
+/// while its brand step is InProgress or WaitingOnProvider or any of its rows has a ProviderRef; If-Match (the unit's business-profile step, else
+/// its first row) required once the unit has rows (428 / 412). 404 for a rooftop outside the tenant. Audited <c>Ops:RevertBrandUnit</c> (with
+/// the reason) plus the entity deletes. 204, also when there was nothing to delete (then nothing is audited).</item>
+/// <item>Plan 4 Task 12, Twilio provisioning (<see cref="TwilioProvisioning"/>), each <c>POST /sms/{action}</c>, serialised per tenant (409
+/// <c>provisioning-failed</c> / <c>provisioning-busy</c> while another runs), 503 <c>twilio-parent-not-configured</c> while the parent account's
+/// settings are missing. 200 with what the action did (<see cref="ProvisioningView"/>: the step as stored and the ids created) or a problem:
+/// 400 (field), 404 (rooftop), 409 <c>onboarding-out-of-order</c> (with <c>blockingStep</c>) or <c>provisioning-failed</c> (with
+/// <c>reasonCode</c>), 422 (Twilio refused; <c>reasonCode</c> <c>twilio-{code}</c>), 502 (<c>provider-outcome-unknown</c>: the step stays
+/// InProgress and the next call looks the object up before creating anything; <c>twilio-auth-failed</c>), 503 (<c>provider-unavailable</c>).
+/// Actions are idempotent commands, so If-Match is not required on them; <c>business-profile</c> with a profile body replaces the stored profile
+/// and needs If-Match on it once one exists, as the PUT does.
+/// <list type="bullet">
+/// <item><c>subaccount</c> <c>{rooftopId?}</c>: the group's subaccount (or a rooftop's own, with <c>sms.separateSubaccount</c>) and its Active
+/// Twilio connection, the subaccount token stored as its secret.</item>
+/// <item><c>business-profile</c> <c>{rooftopId?, legalName?, ein?, address?, contact?, website?, businessType?}</c>: stores the profile (when
+/// given) and submits the Trust Hub secondary customer profile.</item>
+/// <item><c>brand</c> <c>{rooftopId?, companyType?, stockExchange?, stockTicker?}</c>; <c>campaign</c> <c>{rooftopId?, useCase,
+/// sampleMessages[], optInDescription?}</c> (the pre-fill is <c>GET /sms/campaign-text?rooftopId=</c>); <c>messaging-service</c>
+/// <c>{rooftopId?}</c>; <c>number</c> <c>{rooftopId, areaCode?}</c>; <c>test-send</c> <c>{rooftopId, to}</c> (returns the message id).</item>
+/// </list></item>
 /// </list>
 /// </summary>
 public static partial class OpsOnboardingEndpoints
@@ -44,6 +64,25 @@ public static partial class OpsOnboardingEndpoints
     public const int MaxNoteLength = 500;
 
     public sealed record OpsRevertBrandUnitRequest(string? Reason);
+
+    public sealed record OpsUnitRequest(Guid? RooftopId);
+
+    public sealed record OpsProvisionProfileRequest(
+        Guid? RooftopId, string? LegalName, string? Ein, BusinessAddressInput? Address, BusinessContactInput? Contact, string? Website, string? BusinessType);
+
+    public sealed record OpsBrandRequest(Guid? RooftopId, string? CompanyType, string? StockExchange, string? StockTicker);
+
+    public sealed record OpsCampaignRequest(Guid? RooftopId, string? UseCase, IReadOnlyList<string>? SampleMessages, string? OptInDescription);
+
+    public sealed record OpsNumberRequest(Guid? RooftopId, string? AreaCode);
+
+    public sealed record OpsTestSendRequest(Guid? RooftopId, string? To);
+
+    public sealed record CampaignTextView(Guid? RooftopId, string OptInDescription);
+
+    /// <summary>Twilio's business types for a customer profile's business information.</summary>
+    public static readonly IReadOnlyList<string> BusinessTypes =
+        ["Limited Liability Corporation", "Corporation", "Partnership", "Sole Proprietorship", "Co-operative", "Non-profit Corporation"];
 
     public sealed record OpsSetStepRequest(Guid? RooftopId, string? Status, string? ProviderRef, string? Note, string? Reason);
 
@@ -73,6 +112,38 @@ public static partial class OpsOnboardingEndpoints
         group.MapPut("/business-profile", PutProfileAsync);
         group.MapPost("/{track}/{step}", SetStepAsync);
         group.MapPost("/sms-brand/{rooftopId:guid}/revert", RevertBrandUnitAsync);
+        // Plan 4 Task 12: Twilio provisioning (literal segments win over /{track}/{step}).
+        group.MapPost("/sms/subaccount", (Guid tenantId, OpsUnitRequest body, HttpContext context, ApiConnectionStrings connections,
+                RequestTenantContext request, TwilioProvisioning provisioning, ILoggerFactory loggers, CancellationToken ct) =>
+            ProvisionAsync(tenantId, "subaccount", context, connections, request, loggers,
+                (db, actor) => provisioning.SubaccountAsync(db, tenantId, body.RooftopId, actor, ct), ct));
+        group.MapPost("/sms/business-profile", ProvisionProfileAsync);
+        group.MapPost("/sms/brand", (Guid tenantId, OpsBrandRequest body, HttpContext context, ApiConnectionStrings connections,
+                RequestTenantContext request, TwilioProvisioning provisioning, ILoggerFactory loggers, CancellationToken ct) =>
+            ProvisionAsync(tenantId, "brand", context, connections, request, loggers,
+                (db, actor) => provisioning.BrandAsync(db, tenantId, body.RooftopId, new BrandInput(body.CompanyType, body.StockExchange, body.StockTicker), actor, ct), ct));
+        group.MapGet("/sms/campaign-text", CampaignTextAsync);
+        group.MapPost("/sms/campaign", (Guid tenantId, OpsCampaignRequest body, HttpContext context, ApiConnectionStrings connections,
+                RequestTenantContext request, TwilioProvisioning provisioning, ILoggerFactory loggers, CancellationToken ct) =>
+            ProvisionAsync(tenantId, "campaign", context, connections, request, loggers,
+                (db, actor) => provisioning.CampaignAsync(db, tenantId, body.RooftopId,
+                    new CampaignInput(body.UseCase, body.SampleMessages, body.OptInDescription), actor, ct), ct));
+        group.MapPost("/sms/messaging-service", (Guid tenantId, OpsUnitRequest body, HttpContext context, ApiConnectionStrings connections,
+                RequestTenantContext request, TwilioProvisioning provisioning, ILoggerFactory loggers, CancellationToken ct) =>
+            ProvisionAsync(tenantId, "messaging-service", context, connections, request, loggers,
+                (db, actor) => provisioning.MessagingServiceAsync(db, tenantId, body.RooftopId, actor, ct), ct));
+        group.MapPost("/sms/number", (Guid tenantId, OpsNumberRequest body, HttpContext context, ApiConnectionStrings connections,
+                RequestTenantContext request, TwilioProvisioning provisioning, ILoggerFactory loggers, CancellationToken ct) =>
+            body.RooftopId is not { } rooftopId || rooftopId == Guid.Empty
+                ? Task.FromResult(SettingsEndpoints.Invalid("rooftopId", "Required."))
+                : ProvisionAsync(tenantId, "number", context, connections, request, loggers,
+                    (db, actor) => provisioning.NumberAsync(db, tenantId, rooftopId, body.AreaCode?.Trim(), actor, ct), ct));
+        group.MapPost("/sms/test-send", (Guid tenantId, OpsTestSendRequest body, HttpContext context, ApiConnectionStrings connections,
+                RequestTenantContext request, TwilioProvisioning provisioning, ILoggerFactory loggers, CancellationToken ct) =>
+            body.RooftopId is not { } rooftopId || rooftopId == Guid.Empty
+                ? Task.FromResult(SettingsEndpoints.Invalid("rooftopId", "Required."))
+                : ProvisionAsync(tenantId, "test-send", context, connections, request, loggers,
+                    (db, actor) => provisioning.TestSendAsync(db, tenantId, rooftopId, body.To, actor, ct), ct));
         return app;
     }
 
@@ -192,8 +263,13 @@ public static partial class OpsOnboardingEndpoints
             return SettingsEndpoints.Invalid("reason", "Required to revert a brand unit.");
         if (body.Reason.Trim().Length > AuditActor.MaxReasonLength)
             return SettingsEndpoints.Invalid("reason", $"At most {AuditActor.MaxReasonLength} characters.");
+        // Plan 4 Task 12 (carried requirement 4): If-Match on the unit's anchor row (its business-profile step) once the unit has rows.
+        var precondition = ReadPrecondition(context.Request, out var badIfMatch);
+        if (badIfMatch)
+            return IfMatch.Stale();
 
         var subject = OpsEndpoints.Subject(context);
+        var changed = false;
         await using (var connection = await OpsEndpoints.OpenAsync(connections, tenantId, subject, request, ct))
         {
             await using var tx = (SqlTransaction)await connection.BeginTransactionAsync(ct);
@@ -204,18 +280,114 @@ public static partial class OpsOnboardingEndpoints
 
             using (db.BeginAuditActor(new AuditActor(nameof(EditableBy.Operator), body.Reason)))
             {
-                var result = await service.RevertBrandUnitAsync(db, tenantId, rooftopId, ct);
+                var result = await service.RevertBrandUnitAsync(db, tenantId, rooftopId, precondition, ct);
                 if (result is not OnboardingWriteResult.Reverted reverted)
                     return Respond(result);
-                // The entity id is the rooftop (the unit); the row names the deleted steps, never a profile value.
-                await db.AuditActionAsync(nameof(MessagingOnboarding), rooftopId, AuditSettings.OpsPrefix + "RevertBrandUnit",
-                    JsonSerializer.Serialize(new { Operator = subject, RooftopId = rooftopId, reverted.Steps, reverted.HadProfile }, AuditSettings.Json), ct);
+                // The entity id is the rooftop (the unit); the row names the deleted steps, never a profile value. Nothing deleted (a no-op
+                // revert): no Ops row, which would claim a revert that never happened.
+                changed = reverted.Steps.Count > 0 || reverted.HadProfile;
+                if (changed)
+                    await db.AuditActionAsync(nameof(MessagingOnboarding), rooftopId, AuditSettings.OpsPrefix + "RevertBrandUnit",
+                        JsonSerializer.Serialize(new { Operator = subject, RooftopId = rooftopId, reverted.Steps, reverted.HadProfile }, AuditSettings.Json), ct);
             }
             await tx.CommitAsync(ct);
         }
 
-        LogReverted(Logger(loggers), subject, rooftopId, tenantId);
+        if (changed)
+            LogReverted(Logger(loggers), subject, rooftopId, tenantId);
         return TypedResults.NoContent();
+    }
+
+    private static async Task<IResult> ProvisionProfileAsync(
+        Guid tenantId, OpsProvisionProfileRequest body, HttpContext context, ApiConnectionStrings connections, RequestTenantContext request,
+        TwilioProvisioning provisioning, ILoggerFactory loggers, CancellationToken ct)
+    {
+        var businessType = string.IsNullOrWhiteSpace(body.BusinessType) ? BusinessTypes[0] : BusinessTypes.FirstOrDefault(t => t == body.BusinessType.Trim());
+        if (businessType is null)
+            return SettingsEndpoints.Invalid("businessType", $"Must be one of: {string.Join(", ", BusinessTypes)}.");
+        BusinessProfileInput? input = null;
+        if (body.LegalName is not null || body.Ein is not null || body.Address is not null || body.Contact is not null || body.Website is not null)
+        {
+            // Validated before any database work; the messages name the field only.
+            input = new BusinessProfileInput(body.LegalName, body.Ein, body.Address, body.Contact, body.Website);
+            var (errors, _) = OnboardingService.ValidateProfile(input);
+            if (errors.Count > 0)
+                return Problems.Result(StatusCodes.Status400BadRequest, ProblemTypes.ValidationFailed, "The request is not valid.",
+                    "One or more fields are invalid.", new Dictionary<string, object?> { ["errors"] = errors });
+        }
+        var precondition = ReadPrecondition(context.Request, out var badIfMatch);
+        if (badIfMatch)
+            return IfMatch.Stale();
+        return await ProvisionAsync(tenantId, "business-profile", context, connections, request, loggers,
+            (db, actor) => provisioning.BusinessProfileAsync(db, tenantId, body.RooftopId, input, precondition, businessType, actor, ct), ct);
+    }
+
+    private static async Task<IResult> CampaignTextAsync(
+        Guid tenantId, Guid? rooftopId, HttpContext context, ApiConnectionStrings connections, RequestTenantContext request,
+        TwilioProvisioning provisioning, CancellationToken ct)
+    {
+        var subject = OpsEndpoints.Subject(context);
+        await using var connection = await OpsEndpoints.OpenAsync(connections, tenantId, subject, request, ct);
+        await using var db = OpsSettingsEndpoints.Context(connection, tenantId, request);
+        if (!await db.Set<Tenant>().AnyAsync(t => t.Id == tenantId, ct))
+            return OpsSettingsEndpoints.TenantNotFound();
+        if (rooftopId is { } r && !await db.Set<Rooftop>().AnyAsync(x => x.Id == r, ct))
+            return SettingsEndpoints.RooftopNotFound();
+        return TypedResults.Ok(new CampaignTextView(rooftopId, await provisioning.CampaignTextAsync(db, tenantId, rooftopId, ct)));
+    }
+
+    /// <summary>
+    /// Runs one provisioning action on the platform login with the tenant pinned and no transaction open (the service opens its own short ones,
+    /// never across a provider call), under the operator's audit actor (tier Operator); maps its result.
+    /// </summary>
+    private static async Task<IResult> ProvisionAsync(
+        Guid tenantId, string action, HttpContext context, ApiConnectionStrings connections, RequestTenantContext request, ILoggerFactory loggers,
+        Func<PlatformDbContext, string, Task<ProvisioningResult>> run, CancellationToken ct)
+    {
+        var subject = OpsEndpoints.Subject(context);
+        ProvisioningResult result;
+        await using (var connection = await OpsEndpoints.OpenAsync(connections, tenantId, subject, request, ct))
+        {
+            await using var db = OpsSettingsEndpoints.Context(connection, tenantId, request);
+            if (!await db.Set<Tenant>().AnyAsync(t => t.Id == tenantId, ct))
+                return OpsSettingsEndpoints.TenantNotFound();
+            using (db.BeginAuditActor(new AuditActor(nameof(EditableBy.Operator), null)))
+                result = await run(db, subject);
+        }
+
+        LogProvisioned(Logger(loggers), subject, action, tenantId, result is ProvisioningResult.Problem p ? p.ReasonCode : "ok");
+        return Provisioned(result);
+    }
+
+    private static IResult Provisioned(ProvisioningResult result)
+    {
+        if (result is ProvisioningResult.Ok ok)
+            return TypedResults.Ok(ok.View);
+        var problem = (ProvisioningResult.Problem)result;
+        var extensions = new Dictionary<string, object?> { ["reasonCode"] = problem.ReasonCode };
+        if (problem.View is not null)
+            extensions["step"] = problem.View;
+        return problem.Kind switch
+        {
+            ProvisioningProblemKind.Invalid => SettingsEndpoints.Invalid(problem.Field ?? "", problem.ReasonCode == "invalid" ? "Not valid." : problem.ReasonCode),
+            ProvisioningProblemKind.NotFound => SettingsEndpoints.RooftopNotFound(),
+            ProvisioningProblemKind.OutOfOrder => Problems.Result(StatusCodes.Status409Conflict, ProblemTypes.OnboardingOutOfOrder,
+                "An earlier onboarding step is not done.", $"Finish \"{problem.BlockingStep}\" first.",
+                new Dictionary<string, object?> { ["blockingStep"] = problem.BlockingStep, ["reasonCode"] = problem.ReasonCode }),
+            ProvisioningProblemKind.PreconditionRequired => Problems.Result(StatusCodes.Status428PreconditionRequired, ProblemTypes.PreconditionRequired,
+                "This update needs an If-Match header.", "Send the ETag from your last read of this resource as If-Match."),
+            ProvisioningProblemKind.PreconditionFailed => IfMatch.Stale(),
+            ProvisioningProblemKind.Forbidden => Problems.Result(StatusCodes.Status403Forbidden, ProblemTypes.Forbidden, "Not allowed while impersonating."),
+            ProvisioningProblemKind.NotConfigured => Problems.Result(StatusCodes.Status503ServiceUnavailable, ProblemTypes.ForSlug(problem.ReasonCode),
+                "Provisioning is not configured on this host.", "A platform setting it needs is missing.", extensions),
+            ProvisioningProblemKind.ProviderRejected => Problems.Result(StatusCodes.Status422UnprocessableEntity, ProblemTypes.ProvisioningFailed,
+                "The provider refused the request.", null, extensions),
+            ProvisioningProblemKind.ProviderAuthFailed or ProvisioningProblemKind.ProviderUnknown => Problems.Result(StatusCodes.Status502BadGateway,
+                ProblemTypes.ProvisioningFailed, "The provider call did not complete.", null, extensions),
+            ProvisioningProblemKind.ProviderUnavailable => Problems.Result(StatusCodes.Status503ServiceUnavailable, ProblemTypes.ProvisioningFailed,
+                "The provider is unavailable.", null, extensions),
+            _ => Problems.Result(StatusCodes.Status409Conflict, ProblemTypes.ProvisioningFailed, "The action could not run.", null, extensions),
+        };
     }
 
     /// <summary>
@@ -264,6 +436,10 @@ public static partial class OpsOnboardingEndpoints
             "The brand unit has no business profile.", "Store the business profile (PUT .../onboarding/business-profile) first."),
         OnboardingWriteResult.BrandRegistered => Problems.Result(StatusCodes.Status409Conflict, ProblemTypes.OnboardingBrandRegistered,
             "The rooftop's brand is registered.", "A rooftop brand unit can be reverted only before its brand step is done."),
+        OnboardingWriteResult.BrandSubmitted submitted => Problems.Result(StatusCodes.Status409Conflict, ProblemTypes.OnboardingBrandSubmitted,
+            "The rooftop's brand unit holds provider objects.",
+            "A rooftop brand unit can be reverted only before anything was created at the provider for it.",
+            new Dictionary<string, object?> { ["reasonCode"] = submitted.ReasonCode }),
         _ => throw new InvalidOperationException($"Unhandled onboarding result {result.GetType().Name}."),
     };
 
@@ -271,6 +447,9 @@ public static partial class OpsOnboardingEndpoints
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Operator {OperatorId} did {Action} on onboarding step {StepId} of tenant {TenantId}")]
     private static partial void LogChanged(ILogger logger, string operatorId, string action, Guid stepId, Guid tenantId);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Operator {OperatorId} ran SMS provisioning {Action} for tenant {TenantId}: {Outcome}")]
+    private static partial void LogProvisioned(ILogger logger, string operatorId, string action, Guid tenantId, string outcome);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Operator {OperatorId} reverted the brand unit of rooftop {RooftopId} of tenant {TenantId}")]
     private static partial void LogReverted(ILogger logger, string operatorId, Guid rooftopId, Guid tenantId);

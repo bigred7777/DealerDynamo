@@ -1,0 +1,262 @@
+using System.Data;
+using System.Text.Json;
+using DealerPlatform.Crm.Contracts;
+using DealerPlatform.Crm.Messaging.Providers;
+using DealerPlatform.Crm.Messaging.Twilio;
+using DealerPlatform.Data;
+using DealerPlatform.Data.Crm;
+using DealerPlatform.Data.Integration;
+using DealerPlatform.Messaging.Scheduling;
+using Microsoft.Data.SqlClient;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using LogLevel = Microsoft.Extensions.Logging.LogLevel;
+
+namespace DealerPlatform.Crm.Onboarding;
+
+/// <summary>
+/// Job <see cref="CrmEvents.OnboardingReconcileJob"/> (Plan 4 Task 12, spec 7.7: the polling backstop for brand and campaign status). refId is
+/// the tenant id. Scheduled only for a tenant with a step WaitingOnProvider (by provisioning, <see cref="ScheduleAsync"/>); each run polls
+/// every such step and reschedules itself <see cref="Interval"/> later while any still waits, else cancels itself (no next run).
+/// <list type="bullet">
+/// <item><c>SmsBrand/business-profile</c>: the Trust Hub customer profile (ProviderRef): <c>twilio-approved</c> → Done;
+/// <c>twilio-rejected</c> → ActionRequired <c>trust-hub-rejected</c>.</item>
+/// <item><c>SmsBrand/brand</c>: the A2P brand registration: <c>APPROVED</c> → Done; <c>FAILED</c> → ActionRequired <c>brand-failed</c>
+/// (with Twilio's numeric error code when it gives one: <c>brand-failed:30794</c>).</item>
+/// <item><c>SmsBrand/campaign</c>: the campaign under the unit's messaging service: <c>VERIFIED</c> → Done; <c>FAILED</c> → ActionRequired
+/// <c>campaign-failed[:code]</c>.</item>
+/// <item><c>SmsRooftop/test-send</c>: the test message (ProviderRef its id): Delivered → Done; Failed → ActionRequired
+/// <c>test-send-failed[:code]</c>.</item>
+/// </list>
+/// The provider's free text (a rejection's reason) is never stored or logged: only these codes (ruling 5). A 401 marks the unit's connection
+/// AuthFailed and the step ActionRequired <c>twilio-auth-failed</c> (ruling 6); a provider object that is gone is ActionRequired
+/// <c>provider-object-missing</c>; Twilio unavailable leaves the step waiting. Steps whose create had an unknown outcome (InProgress) are not
+/// touched: the operator's next call looks them up and reuses what was created. Runs under the tenant's provisioning application lock
+/// (transaction-owned), so it never interleaves with an operator's action; a held lock reschedules the run a minute later. Polls with the
+/// unit's own subaccount credentials (<see cref="ConnectionSecretReader"/>), never the parent account's. Logs ids and codes only. Scoped.
+/// </summary>
+public sealed partial class OnboardingReconcilerJobHandler : IScheduledJobHandler
+{
+    private readonly TwilioProvisioningClient _client;
+    private readonly Lazy<ConnectionSecretReader> _secrets;
+    private readonly Lazy<OnboardingService> _onboarding;
+    private readonly Lazy<ProviderConnectionService> _connections;
+    private readonly TimeProvider _time;
+    private readonly ILogger<OnboardingReconcilerJobHandler> _logger;
+
+    /// <summary>
+    /// The DI constructor. The scheduler instantiates every handler to read its <see cref="Kind"/>, so the services that need the field encryptor
+    /// (and so the key-encryption key) are resolved on first use, not here: listing handlers at startup never depends on the KEK.
+    /// </summary>
+    public OnboardingReconcilerJobHandler(
+        TwilioProvisioningClient client, IServiceProvider services, TimeProvider time, ILogger<OnboardingReconcilerJobHandler> logger)
+        : this(client, new Lazy<ConnectionSecretReader>(services.GetRequiredService<ConnectionSecretReader>),
+            new Lazy<OnboardingService>(services.GetRequiredService<OnboardingService>),
+            new Lazy<ProviderConnectionService>(services.GetRequiredService<ProviderConnectionService>), time, logger)
+    {
+    }
+
+    /// <summary>With explicit services (tests).</summary>
+    internal OnboardingReconcilerJobHandler(
+        TwilioProvisioningClient client, ConnectionSecretReader secrets, OnboardingService onboarding, ProviderConnectionService connections,
+        TimeProvider time, ILogger<OnboardingReconcilerJobHandler> logger)
+        : this(client, new Lazy<ConnectionSecretReader>(secrets), new Lazy<OnboardingService>(onboarding), new Lazy<ProviderConnectionService>(connections),
+            time, logger)
+    {
+    }
+
+    private OnboardingReconcilerJobHandler(
+        TwilioProvisioningClient client, Lazy<ConnectionSecretReader> secrets, Lazy<OnboardingService> onboarding,
+        Lazy<ProviderConnectionService> connections, TimeProvider time, ILogger<OnboardingReconcilerJobHandler> logger)
+    {
+        _client = client;
+        _secrets = secrets;
+        _onboarding = onboarding;
+        _connections = connections;
+        _time = time;
+        _logger = logger;
+    }
+
+    private ConnectionSecretReader Secrets => _secrets.Value;
+
+    private OnboardingService Onboarding => _onboarding.Value;
+
+    private ProviderConnectionService Connections => _connections.Value;
+
+    /// <summary>How often the reconciler polls while a step waits (global constraint: 15 minutes).</summary>
+    public static readonly TimeSpan Interval = TimeSpan.FromMinutes(15);
+
+    /// <summary>The <c>UpdatedByName</c> of the steps it moves.</summary>
+    public const string Actor = "onboarding-reconciler";
+
+    public string Kind => CrmEvents.OnboardingReconcileJob;
+
+    /// <summary>Schedules the tenant's reconciler <see cref="Interval"/> after <paramref name="nowUtc"/>, on the caller's context and transaction.</summary>
+    public static Task ScheduleAsync(PlatformDbContext db, Guid tenantId, DateTime nowUtc, CancellationToken ct) =>
+        new SqlJobScheduler(db).ScheduleAsync(CrmEvents.OnboardingReconcileJob, tenantId, DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc) + Interval, ct);
+
+    public async Task HandleAsync(ScheduledJobContext job, PlatformDbContext db, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(job);
+        ArgumentNullException.ThrowIfNull(db);
+        var tenantId = db.Tenant.TenantId ?? throw new InvalidOperationException("The onboarding reconciler needs a tenant context.");
+        var now = _time.GetUtcNow().UtcDateTime;
+        var jobs = new SqlJobScheduler(db);
+
+        var granted = (await db.Database.SqlQueryRaw<int>(
+                "DECLARE @r int; EXEC @r = sp_getapplock @Resource = @resource, @LockMode = 'Exclusive', @LockOwner = 'Transaction', @LockTimeout = 0; SELECT @r AS Value",
+                new SqlParameter("@resource", SqlDbType.NVarChar, 255) { Value = TwilioProvisioning.LockResource(tenantId) }).ToListAsync(ct)).Single() >= 0;
+        if (!granted)
+        {
+            await jobs.ScheduleAsync(Kind, job.RefId, now + TimeSpan.FromMinutes(1), ct);
+            return;
+        }
+
+        var waiting = await db.Set<MessagingOnboarding>().AsNoTracking().Where(o => o.Status == OnboardingStepStatus.WaitingOnProvider).ToListAsync(ct);
+        foreach (var step in waiting)
+        {
+            try
+            {
+                await ReconcileAsync(db, tenantId, step, ct);
+            }
+            catch (SecretAccessDeniedException)
+            {
+                // Not reachable in the Workers (no impersonation); left waiting.
+            }
+            catch (ConnectionSecretNotFoundException)
+            {
+                LogPolled(_logger, tenantId, step.Id, "secret-missing");
+            }
+        }
+
+        if (await db.Set<MessagingOnboarding>().AnyAsync(o => o.Status == OnboardingStepStatus.WaitingOnProvider, ct))
+            await jobs.ScheduleAsync(Kind, job.RefId, now + Interval, ct);
+        else
+            await jobs.CancelAsync(Kind, job.RefId, ct);
+    }
+
+    private async Task ReconcileAsync(PlatformDbContext db, Guid tenantId, MessagingOnboarding step, CancellationToken ct)
+    {
+        if (step.Track == OnboardingTrack.SmsRooftop && step.Step == OnboardingSteps.TestSend)
+        {
+            await TestSendAsync(db, tenantId, step, ct);
+            return;
+        }
+        if (step.Track != OnboardingTrack.SmsBrand || string.IsNullOrEmpty(step.ProviderRef)
+            || step.Step is not (OnboardingSteps.BusinessProfile or OnboardingSteps.Brand or OnboardingSteps.Campaign))
+            return;
+        if (await TwilioProvisioning.UnitConnectionAsync(db, step.RooftopId, ct) is not { } connection
+            || TwilioProvisioning.ConfigValue(connection, "subaccountSid") is not { Length: > 0 } subaccount || connection.SecretVersion < 1)
+        {
+            LogPolled(_logger, tenantId, step.Id, "connection-missing");
+            return;
+        }
+        var credentials = await Secrets.GetAsync(tenantId, connection.Id, connection.SecretVersion, ct);
+        if (string.IsNullOrEmpty(credentials.TwilioAuthToken))
+            return;
+        var auth = new TwilioAuth(subaccount, credentials.TwilioAuthToken);
+        var reference = Uri.EscapeDataString(step.ProviderRef);
+
+        TwilioCallResult result;
+        string statusMember;
+        switch (step.Step)
+        {
+            case OnboardingSteps.BusinessProfile:
+                result = await _client.GetAsync(TwilioApiHost.TrustHub, auth, $"/v1/CustomerProfiles/{reference}", ct);
+                statusMember = "status";
+                break;
+            case OnboardingSteps.Brand:
+                result = await _client.GetAsync(TwilioApiHost.Messaging, auth, $"/v1/a2p/BrandRegistrations/{reference}", ct);
+                statusMember = "status";
+                break;
+            default:
+                if (TwilioProvisioning.ConfigValue(connection, "messagingServiceSid") is not { Length: > 0 } service)
+                {
+                    LogPolled(_logger, tenantId, step.Id, "messaging-service-missing");
+                    return;
+                }
+                result = await _client.GetAsync(TwilioApiHost.Messaging, auth, $"/v1/Services/{Uri.EscapeDataString(service)}/Compliance/Usa2p/{reference}", ct);
+                statusMember = "campaign_status";
+                break;
+        }
+
+        switch (result)
+        {
+            case TwilioCallResult.Ok ok:
+                var status = TwilioProvisioningClient.Text(ok.Body, statusMember);
+                var (next, code) = (step.Step, status) switch
+                {
+                    (OnboardingSteps.BusinessProfile, "twilio-approved") => (OnboardingStepStatus.Done, null),
+                    (OnboardingSteps.BusinessProfile, "twilio-rejected") => (OnboardingStepStatus.ActionRequired, "trust-hub-rejected"),
+                    (OnboardingSteps.Brand, "APPROVED") => (OnboardingStepStatus.Done, null),
+                    (OnboardingSteps.Brand, "FAILED") => (OnboardingStepStatus.ActionRequired, WithCode("brand-failed", ok.Body)),
+                    (OnboardingSteps.Campaign, "VERIFIED") => (OnboardingStepStatus.Done, null),
+                    (OnboardingSteps.Campaign, "FAILED") => (OnboardingStepStatus.ActionRequired, WithCode("campaign-failed", ok.Body)),
+                    _ => (OnboardingStepStatus.WaitingOnProvider, (string?)null),
+                };
+                if (next != OnboardingStepStatus.WaitingOnProvider)
+                    await MoveAsync(db, tenantId, step, next, code, ct);
+                break;
+            case TwilioCallResult.AuthFailed:
+                await Connections.MarkAuthFailedAsync(db, connection.Id, TwilioProvisioning.AuthFailedCode, ct);
+                await MoveAsync(db, tenantId, step, OnboardingStepStatus.ActionRequired, TwilioProvisioning.AuthFailedCode, ct);
+                break;
+            case TwilioCallResult.NotFound:
+                await MoveAsync(db, tenantId, step, OnboardingStepStatus.ActionRequired, "provider-object-missing", ct);
+                break;
+            case TwilioCallResult.Rejected rejected:
+                await MoveAsync(db, tenantId, step, OnboardingStepStatus.ActionRequired, TwilioProvisioningClient.ReasonCode(rejected), ct);
+                break;
+            default:
+                LogPolled(_logger, tenantId, step.Id, TwilioProvisioning.ProviderUnavailableCode);
+                break;
+        }
+    }
+
+    private async Task TestSendAsync(PlatformDbContext db, Guid tenantId, MessagingOnboarding step, CancellationToken ct)
+    {
+        if (!Guid.TryParse(step.ProviderRef, out var messageId))
+            return;
+        var message = await db.Set<Message>().AsNoTracking().Where(m => m.Id == messageId)
+            .Select(m => new { m.DeliveryStatus, m.ProviderFailureCode }).SingleOrDefaultAsync(ct);
+        if (message is null)
+            await MoveAsync(db, tenantId, step, OnboardingStepStatus.ActionRequired, "test-send-missing", ct);
+        else if (message.DeliveryStatus == DeliveryStatus.Delivered)
+            await MoveAsync(db, tenantId, step, OnboardingStepStatus.Done, null, ct);
+        else if (message.DeliveryStatus == DeliveryStatus.Failed)
+            await MoveAsync(db, tenantId, step, OnboardingStepStatus.ActionRequired,
+                message.ProviderFailureCode is { Length: > 0 and <= 8 } c && c.All(char.IsAsciiDigit) ? "test-send-failed:" + c : "test-send-failed", ct);
+    }
+
+    private async Task MoveAsync(PlatformDbContext db, Guid tenantId, MessagingOnboarding step, OnboardingStepStatus status, string? code, CancellationToken ct)
+    {
+        var result = await Onboarding.SetAsync(db, tenantId, step.Track, step.RooftopId, step.Step, status, null, code, Actor, ct);
+        LogPolled(_logger, tenantId, step.Id, result is OnboardingWriteResult.Ok ? status.ToString() + (code is null ? "" : " " + code) : "refused:" + result.GetType().Name);
+    }
+
+    /// <summary><paramref name="prefix"/>, plus <c>:{code}</c> when the body's first error carries a numeric code (never the error's text).</summary>
+    internal static string WithCode(string prefix, JsonElement body)
+    {
+        if (body.ValueKind == JsonValueKind.Object && body.TryGetProperty("errors", out var errors) && errors.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var error in errors.EnumerateArray())
+            {
+                foreach (var name in new[] { "error_code", "code" })
+                {
+                    if (error.ValueKind == JsonValueKind.Object && error.TryGetProperty(name, out var value))
+                    {
+                        var text = value.ValueKind == JsonValueKind.Number ? value.GetRawText() : value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+                        if (text is { Length: > 0 and <= 8 } && text.All(char.IsAsciiDigit))
+                            return prefix + ":" + text;
+                    }
+                }
+                break;
+            }
+        }
+        return prefix;
+    }
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Tenant {TenantId}: onboarding step {StepId} reconciled: {Outcome}.")]
+    private static partial void LogPolled(ILogger logger, Guid tenantId, Guid stepId, string outcome);
+}

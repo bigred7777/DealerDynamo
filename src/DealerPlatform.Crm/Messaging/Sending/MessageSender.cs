@@ -440,7 +440,9 @@ public partial class MessageSender(
             var channel = conversation.Channel;
             // Plan 4 Task 6: the sending gate and the provider connection, before consent (a closed gate fails the message whatever else holds).
             ProviderResolution.Ready ready;
-            switch (await ResolveAsync(db, tenantId, rooftopId, channel, message.Id, token))
+            // Plan 4 Task 12: a Transactional SMS may be the rooftop's onboarding test text, which the gate lets through before the channel is live.
+            var testCandidate = channel == ContactChannel.Sms && message.Purpose == MessagePurpose.Transactional;
+            switch (await ResolveAsync(db, tenantId, rooftopId, channel, message.Id, testCandidate, token))
             {
                 case ProviderResolution.Ready r:
                     ready = r;
@@ -546,11 +548,11 @@ public partial class MessageSender(
     /// or setting name (never a value) and rethrown: the claim rolls back, the message stays Queued and the host retries (and parks it).
     /// </summary>
     private async Task<ProviderResolution> ResolveAsync(
-        PlatformDbContext db, Guid tenantId, Guid rooftopId, ContactChannel channel, Guid messageId, CancellationToken ct)
+        PlatformDbContext db, Guid tenantId, Guid rooftopId, ContactChannel channel, Guid messageId, bool onboardingTestCandidate, CancellationToken ct)
     {
         try
         {
-            return await providers.ResolveAsync(db, tenantId, rooftopId, channel, ct);
+            return await providers.ResolveAsync(db, tenantId, rooftopId, channel, false, onboardingTestCandidate ? messageId : null, ct);
         }
         catch (MessagingProviderConfigurationException e)
         {

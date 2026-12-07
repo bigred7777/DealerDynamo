@@ -177,8 +177,7 @@ public sealed class ThirdPartyConsentTests(PlatformFixture platform)
 
         db.Add(new MessagingBusinessProfile
         {
-            TenantId = tenantId, OnboardingId = step.Id, LegalName = legalName, Street = "1 Test Lane", City = "Springfield", State = "IL",
-            PostalCode = "62701", PiiEncrypted = [1, 2, 3], EncryptionKeyId = "test-key",
+            TenantId = tenantId, OnboardingId = step.Id, LegalName = legalName, PiiEncrypted = [1, 2, 3], EncryptionKeyId = "test-key",
         });
         await db.SaveChangesAsync();
     }

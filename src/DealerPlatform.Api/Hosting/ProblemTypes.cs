@@ -52,6 +52,15 @@ public static class ProblemTypes
     /// <summary>A rooftop brand unit cannot be reverted once its brand is registered (Plan 4 Task 10).</summary>
     public const string OnboardingBrandRegistered = Base + "onboarding-brand-registered";
 
+    /// <summary>
+    /// A rooftop brand unit cannot be reverted while it holds provider objects or its brand is being registered (Plan 4 Task 12); the
+    /// <c>reasonCode</c> extension says which.
+    /// </summary>
+    public const string OnboardingBrandSubmitted = Base + "onboarding-brand-submitted";
+
+    /// <summary>An onboarding provisioning action could not run (Plan 4 Task 12); the <c>reasonCode</c> extension says why.</summary>
+    public const string ProvisioningFailed = Base + "provisioning-failed";
+
     /// <summary>The type URI for a fixed slug such as a consent-denial reason (<c>sms-no-optin</c>, <c>email-opted-out</c>, ...).</summary>
     public static string ForSlug(string slug) => Base + slug;
 }

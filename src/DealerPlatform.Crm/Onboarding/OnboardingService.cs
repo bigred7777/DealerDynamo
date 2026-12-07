@@ -39,6 +39,13 @@ public abstract record OnboardingWriteResult
     /// <summary>A rooftop brand unit cannot be reverted: its <c>SmsBrand/brand</c> step is Done (409 <c>onboarding-brand-registered</c>).</summary>
     public sealed record BrandRegistered : OnboardingWriteResult;
 
+    /// <summary>
+    /// Plan 4 Task 12 (carried requirement 4): a rooftop brand unit cannot be reverted while it holds provider objects (any of its SmsBrand rows has a
+    /// ProviderRef: <see cref="OnboardingService.RevertProviderObjects"/>) or its brand is being registered (<c>brand</c> InProgress or
+    /// WaitingOnProvider: <see cref="OnboardingService.RevertBrandInProgress"/>) (409 <c>onboarding-brand-submitted</c>).
+    /// </summary>
+    public sealed record BrandSubmitted(string ReasonCode) : OnboardingWriteResult;
+
     /// <summary>A rooftop brand unit was reverted: the step rows deleted (<see cref="Steps"/>, possibly none) and whether a profile was deleted.</summary>
     public sealed record Reverted(IReadOnlyList<string> Steps, bool HadProfile) : OnboardingWriteResult;
 }
@@ -90,7 +97,7 @@ public sealed record OnboardingTrackView(OnboardingTrack Track, IReadOnlyList<On
 /// uses the group's. <see cref="RevertBrandUnitAsync"/> undoes a rooftop brand unit while its <c>brand</c> step is not Done.</item>
 /// <item><c>ProviderRef</c>: null keeps the stored one (a provider id outlives status changes). <c>LastError</c>: replaced on every write (null
 /// clears it), control characters flattened and truncated to 500; callers pass reason codes, never personal data or credential text.</item>
-/// <item>The business profile's EIN and contact are encrypted together (purpose
+/// <item>The business profile's EIN, address and contact are encrypted together (purpose
 /// <see cref="Purposes.MessagingOnboardingBusinessProfile"/>, AAD row id = the unit's <c>business-profile</c> step row) and read back only
 /// through <see cref="ReadProfileAsync"/>, which writes <c>Read:BusinessProfile</c> first.</item>
 /// </list>
@@ -207,7 +214,23 @@ public sealed partial class OnboardingService(IFieldEncryptor encryptor)
     /// record, not ours to forget. Nothing to delete is still <see cref="OnboardingWriteResult.Reverted"/> (with no steps). Runs in the caller's
     /// transaction or its own, with the unit's rows locked as in <see cref="SetAsync(PlatformDbContext, Guid, OnboardingTrack, Guid?, string, OnboardingStepStatus, string?, string?, string, OnboardingPrecondition?, CancellationToken)"/>.
     /// </summary>
-    public async Task<OnboardingWriteResult> RevertBrandUnitAsync(PlatformDbContext db, Guid tenantId, Guid rooftopId, CancellationToken ct)
+    public Task<OnboardingWriteResult> RevertBrandUnitAsync(PlatformDbContext db, Guid tenantId, Guid rooftopId, CancellationToken ct) =>
+        RevertBrandUnitAsync(db, tenantId, rooftopId, null, ct);
+
+    /// <summary>Reason code of <see cref="OnboardingWriteResult.BrandSubmitted"/>: a step of the unit names a provider object.</summary>
+    public const string RevertProviderObjects = "provider-objects-exist";
+
+    /// <summary>Reason code of <see cref="OnboardingWriteResult.BrandSubmitted"/>: the unit's brand registration is under way.</summary>
+    public const string RevertBrandInProgress = "brand-in-progress";
+
+    /// <summary>
+    /// As <see cref="RevertBrandUnitAsync(PlatformDbContext, Guid, Guid, CancellationToken)"/>, with an optional If-Match check (Plan 4 Task 12,
+    /// carried requirement 4) against the unit's anchor row: its <c>business-profile</c> step row, else its first step row in track order. A unit
+    /// with no rows must not be named (412); one with rows needs the version (428). Also refused (<see cref="OnboardingWriteResult.BrandSubmitted"/>)
+    /// while any of its rows has a ProviderRef or its <c>brand</c> step is InProgress or WaitingOnProvider: reverting would orphan provider objects.
+    /// </summary>
+    public async Task<OnboardingWriteResult> RevertBrandUnitAsync(
+        PlatformDbContext db, Guid tenantId, Guid rooftopId, OnboardingPrecondition? precondition, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(db);
         if (db.Tenant.TenantId != tenantId)
@@ -219,6 +242,15 @@ public sealed partial class OnboardingService(IFieldEncryptor encryptor)
         var rows = await LockUnitAsync(db, tenantId, OnboardingTrack.SmsBrand, rooftopId, ct);
         if (rows.Any(o => o.Step == OnboardingSteps.Brand && o.Status == OnboardingStepStatus.Done))
             return new OnboardingWriteResult.BrandRegistered();
+        if (rows.Any(o => o.Step == OnboardingSteps.Brand && o.Status is OnboardingStepStatus.InProgress or OnboardingStepStatus.WaitingOnProvider))
+            return new OnboardingWriteResult.BrandSubmitted(RevertBrandInProgress);
+        if (rows.Any(o => !string.IsNullOrEmpty(o.ProviderRef)))
+            return new OnboardingWriteResult.BrandSubmitted(RevertProviderObjects);
+        var anchor = rows.OrderBy(o => OnboardingSteps.IndexOf(OnboardingTrack.SmsBrand, o.Step)).FirstOrDefault();
+        if (CheckPrecondition(db, anchor, precondition) is { } failed)
+            return failed;
+        if (rows.Count == 0)
+            return new OnboardingWriteResult.Reverted([], false);
 
         var ids = rows.Select(o => o.Id).ToList();
         var profiles = await db.Set<MessagingBusinessProfile>().Where(p => ids.Contains(p.OnboardingId)).ToListAsync(ct);
@@ -426,7 +458,8 @@ public sealed partial class OnboardingService(IFieldEncryptor encryptor)
     /// <summary>
     /// Creates or replaces the brand unit's business profile (null <paramref name="rooftopId"/> is the group; a rooftop id makes that rooftop a
     /// separate-EIN brand unit). Creates the unit's <c>business-profile</c> step row (NotStarted) when it has none, without changing an existing
-    /// step's status. With a <paramref name="precondition"/>, the profile row is the one checked. Encrypts the EIN and contact under the step row's id.
+    /// step's status. With a <paramref name="precondition"/>, the profile row is the one checked. Encrypts the EIN, address and contact under the step
+    /// row's id; only the legal name and website are plain.
     /// </summary>
     public async Task<OnboardingWriteResult> PutProfileAsync(
         PlatformDbContext db, Guid tenantId, Guid? rooftopId, BusinessProfileInput? input, string updatedBy, OnboardingPrecondition? precondition,
@@ -471,14 +504,12 @@ public sealed partial class OnboardingService(IFieldEncryptor encryptor)
         }
 
         var pii = JsonSerializer.Serialize(new ProfilePii(profile.Ein, profile.ContactFirstName, profile.ContactLastName, profile.ContactEmail,
-            profile.ContactPhone), PiiJson);
+            profile.ContactPhone, profile.Street, profile.City, profile.State, profile.PostalCode), PiiJson);
         var encrypted = await encryptor.EncryptAsync(tenantId, Purposes.MessagingOnboardingBusinessProfile, step.Id, pii, ct);
         row.LegalName = profile.LegalName;
-        row.Street = profile.Street;
-        row.City = profile.City;
-        row.State = profile.State;
-        row.PostalCode = profile.PostalCode;
         row.Website = profile.Website;
+        // Plan 4 Task 12 (carried requirement 6): who last stored the profile is the step's UpdatedByName, on a replacement too.
+        step.UpdatedByName = Truncate(updatedBy.Trim(), MessagingOnboarding.MaxUpdatedByNameLength);
         row.PiiEncrypted = encrypted.Ciphertext;
         row.EncryptionKeyId = encrypted.KeyId;
 
@@ -514,10 +545,12 @@ public sealed partial class OnboardingService(IFieldEncryptor encryptor)
             new EncryptedValue(row.PiiEncrypted, row.EncryptionKeyId), ct);
         var pii = JsonSerializer.Deserialize<ProfilePii>(json, PiiJson)
             ?? throw new InvalidOperationException("The business profile's encrypted document is empty.");
-        return new BusinessProfile(row.LegalName, pii.Ein, row.Street, row.City, row.State, row.PostalCode, pii.ContactFirstName, pii.ContactLastName,
-            pii.ContactEmail, pii.ContactPhone, row.Website);
+        return new BusinessProfile(row.LegalName, pii.Ein, pii.Street ?? "", pii.City ?? "", pii.State ?? "", pii.PostalCode ?? "", pii.ContactFirstName,
+            pii.ContactLastName, pii.ContactEmail, pii.ContactPhone, row.Website);
     }
 
-    /// <summary>The encrypted part of a business profile.</summary>
-    private sealed record ProfilePii(string Ein, string ContactFirstName, string ContactLastName, string ContactEmail, string ContactPhone);
+    /// <summary>The encrypted part of a business profile: the EIN, the contact and (Plan 4 Task 12) the address.</summary>
+    private sealed record ProfilePii(
+        string Ein, string ContactFirstName, string ContactLastName, string ContactEmail, string ContactPhone, string? Street, string? City,
+        string? State, string? PostalCode);
 }

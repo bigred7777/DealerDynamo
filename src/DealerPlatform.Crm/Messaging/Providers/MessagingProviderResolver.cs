@@ -29,7 +29,8 @@ namespace DealerPlatform.Crm.Messaging.Providers;
 /// <item><b>Sender.</b> The rooftop's Active <c>integration.ProviderSender</c> for the channel (on the resolved connection when there is
 /// one), the default first. None on a real connection → <c>no-connection</c>. None on the Logging provider → the Plan 3 sender (the
 /// rooftop's oldest crm <c>InboundAddress</c> of the channel's kind); none of those either → <c>no-connection</c>.</item>
-/// <item><b>Liveness</b> (<see cref="IChannelLiveStatus"/>): every step of the channel's onboarding tracks Done, else <c>channel-not-live</c>.</item>
+/// <item><b>Liveness</b> (<see cref="IChannelLiveStatus"/>): every step of the channel's onboarding tracks Done, else <c>channel-not-live</c>.
+/// Plan 4 Task 12: the one exception is the rooftop's onboarding test text (<see cref="IChannelLiveStatus.IsOnboardingTestSendAsync"/>).</item>
 /// </list>
 /// </summary>
 public sealed partial class MessagingProviderResolver(
@@ -43,8 +44,13 @@ public sealed partial class MessagingProviderResolver(
         ResolveAsync(db, tenantId, rooftopId, channel, systemText: false, ct);
 
     /// <inheritdoc />
+    public Task<ProviderResolution> ResolveAsync(
+        PlatformDbContext db, Guid tenantId, Guid rooftopId, ContactChannel channel, bool systemText, CancellationToken ct) =>
+        ResolveAsync(db, tenantId, rooftopId, channel, systemText, null, ct);
+
+    /// <inheritdoc />
     public async Task<ProviderResolution> ResolveAsync(
-        PlatformDbContext db, Guid tenantId, Guid rooftopId, ContactChannel channel, bool systemText, CancellationToken ct)
+        PlatformDbContext db, Guid tenantId, Guid rooftopId, ContactChannel channel, bool systemText, Guid? onboardingTestMessageId, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(db);
         if (channel is not (ContactChannel.Sms or ContactChannel.Email))
@@ -106,7 +112,9 @@ public sealed partial class MessagingProviderResolver(
         if (string.IsNullOrEmpty(from))
             return Block(tenantId, rooftopId, channel, SendGateReasons.NoConnection);
 
-        if (!await live.IsLiveAsync(db, tenantId, rooftopId, channel, ct))
+        if (!await live.IsLiveAsync(db, tenantId, rooftopId, channel, ct)
+            && !(channel == ContactChannel.Sms && onboardingTestMessageId is { } testId
+                 && await live.IsOnboardingTestSendAsync(db, tenantId, rooftopId, testId, ct)))
             return Block(tenantId, rooftopId, channel, SendGateReasons.ChannelNotLive);
 
         LogResolved(logger, tenantId, rooftopId, channel, connection.Provider, connection.ConnectionId);

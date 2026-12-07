@@ -360,7 +360,6 @@ public sealed class OnboardingStateTests(PlatformFixture platform) : IAsyncLifet
         await CompleteAsync(tenantId, OnboardingTrack.SmsRooftop, rooftopB);
         await PutProfileAsync(tenantId, rooftopB);
         Assert.IsType<OnboardingWriteResult.Ok>(await SetAsync(tenantId, OnboardingTrack.SmsBrand, rooftopB, OnboardingSteps.BusinessProfile, OnboardingStepStatus.Done));
-        Assert.IsType<OnboardingWriteResult.Ok>(await SetAsync(tenantId, OnboardingTrack.SmsBrand, rooftopB, OnboardingSteps.Brand, OnboardingStepStatus.WaitingOnProvider));
         Assert.False(await IsLiveAsync(tenantId, rooftopB, ContactChannel.Sms));
 
         var op = await OperatorSignIn.CreateAsync(_api.Services, _api.NewClient, _api.Time);
@@ -371,7 +370,13 @@ public sealed class OnboardingStateTests(PlatformFixture platform) : IAsyncLifet
             HttpStatusCode.NotFound, seen, NotFound);
         await SendAsync(op.Client, Request(HttpMethod.Post, path, new { reason = "Shares the group EIN after all" }, impersonate: tenantId),
             HttpStatusCode.Forbidden, seen, Forbidden);
-        await SendAsync(op.Client, Request(HttpMethod.Post, path, new { reason = "Shares the group EIN after all" }), HttpStatusCode.NoContent, seen);
+        // Plan 4 Task 12: If-Match on the unit's business-profile step once it has rows.
+        await SendAsync(op.Client, Request(HttpMethod.Post, path, new { reason = "Shares the group EIN after all" }), HttpStatusCode.PreconditionRequired, seen,
+            PreconditionRequired);
+        var etag = "\"" + Convert.ToBase64String((byte[])(await AdminScalarAsync(tenantId,
+            "SELECT RowVersion FROM integration.MessagingOnboarding WHERE TenantId = @t AND Track = N'SmsBrand' AND RooftopId = @r AND Step = N'business-profile'",
+            ("@t", tenantId), ("@r", rooftopB)))!) + "\"";
+        await SendAsync(op.Client, Request(HttpMethod.Post, path, new { reason = "Shares the group EIN after all" }, ifMatch: etag), HttpStatusCode.NoContent, seen);
 
         // B's SmsBrand rows and its profile are gone; B is back on the group's brand unit.
         Assert.Equal(0, await AdminScalarAsync(tenantId,
@@ -394,8 +399,10 @@ public sealed class OnboardingStateTests(PlatformFixture platform) : IAsyncLifet
         AssertNoPii(string.Join("\n", audit.Select(r => string.Join(" | ", r))));
         Assert.All(seen, AssertNoPii);
 
-        // Nothing to revert any more: still 204 (idempotent). The other tenant untouched.
+        // Nothing to revert any more: still 204 (idempotent), and (Plan 4 Task 12) no second, misleading Ops row. The other tenant untouched.
         await SendAsync(op.Client, Request(HttpMethod.Post, path, new { reason = "again" }), HttpStatusCode.NoContent, seen);
+        Assert.Equal(1, await AdminScalarAsync(tenantId,
+            "SELECT COUNT(*) FROM platform.AuditLog WHERE TenantId = @t AND Action = N'Ops:RevertBrandUnit'", ("@t", tenantId)));
         Assert.Equal(0, await AdminScalarAsync(otherTenant, "SELECT COUNT(*) FROM integration.MessagingOnboarding WHERE TenantId = @t", ("@t", otherTenant)));
     }
 
@@ -498,25 +505,27 @@ public sealed class OnboardingStateTests(PlatformFixture platform) : IAsyncLifet
         Assert.Contains("Ops:PutBusinessProfile", trail, StringComparison.Ordinal);
         Assert.Contains("Fake Motors Group II LLC", trail, StringComparison.Ordinal);
 
-        // Raw columns: the PII is only ciphertext; the plain columns hold only the non-PII business fields.
+        // Raw columns: the PII is only ciphertext; the plain columns hold only the legal name and website (Plan 4 Task 12: the address too is
+        // encrypted, never a plain column).
         var row = (await AdminQueryAsync(tenantId,
             """
-            SELECT p.PiiEncrypted, p.OnboardingId, p.LegalName, p.State, o.RooftopId, p.Id, p.EncryptionKeyId
+            SELECT p.PiiEncrypted, p.OnboardingId, p.LegalName, p.Website, o.RooftopId, p.Id, p.EncryptionKeyId
             FROM integration.MessagingBusinessProfile p JOIN integration.MessagingOnboarding o ON o.TenantId = p.TenantId AND o.Id = p.OnboardingId
             WHERE p.TenantId = @t AND o.RooftopId IS NULL
             """, ("@t", tenantId))).Single();
         var blob = (byte[])row[0]!;
-        foreach (var value in new[] { EinDigits, FirstName, LastName, Email.ToLowerInvariant(), PhoneE164 })
+        foreach (var value in new[] { EinDigits, FirstName, LastName, Email.ToLowerInvariant(), PhoneE164, "1 Test Way", "Testville" })
         {
             Assert.Equal(-1, blob.AsSpan().IndexOf(Encoding.UTF8.GetBytes(value)));
             Assert.Equal(-1, blob.AsSpan().IndexOf(Encoding.Unicode.GetBytes(value)));
         }
         Assert.Equal("Fake Motors Group II LLC", row[2]);
-        Assert.Equal("OH", row[3]);
+        Assert.Equal("https://example.test", row[3]);
         var columns = (await AdminQueryAsync(tenantId,
                 "SELECT name FROM sys.columns WHERE object_id = OBJECT_ID(N'integration.MessagingBusinessProfile')"))
             .Select(r => (string)r[0]!).ToList();
         Assert.DoesNotContain(columns, c => c.Contains("Ein", StringComparison.Ordinal) || c.StartsWith("Contact", StringComparison.Ordinal));
+        Assert.DoesNotContain(columns, c => c is "Street" or "City" or "State" or "PostalCode");
 
         // The ciphertext is bound to the brand unit's onboarding row (purpose and AAD row id).
         var encryptor = _api.Services.GetRequiredService<IFieldEncryptor>();
@@ -536,6 +545,8 @@ public sealed class OnboardingStateTests(PlatformFixture platform) : IAsyncLifet
             Assert.Equal(Email.ToLowerInvariant(), profile.ContactEmail);
             Assert.Equal(FirstName, profile.ContactFirstName);
             Assert.Equal("https://example.test", profile.Website);
+            Assert.Equal("OH", profile.State);
+            Assert.Equal("1 Test Way", profile.Street);
             Assert.Null(await Service.ReadProfileAsync(db, tenantId, Guid.NewGuid(), default));
         }
         Assert.Equal(1, await AdminScalarAsync(tenantId,

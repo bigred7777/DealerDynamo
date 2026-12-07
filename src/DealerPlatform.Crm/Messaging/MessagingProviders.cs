@@ -47,6 +47,41 @@ public static class MessagingProviders
         [ProviderKind.SendGrid] = [SendGridParentApiKeyKey],
     };
 
+    /// <summary>
+    /// Plan 4 Task 12 (spec 7.3, ruling 3): the Twilio parent (ISV) account's SID and auth token, used only by onboarding provisioning to create,
+    /// find and read dealer subaccounts. Platform-level: Key Vault or environment, never the DB or the repo.
+    /// </summary>
+    public const string TwilioParentAccountSidKey = "Twilio:Parent:AccountSid";
+
+    /// <inheritdoc cref="TwilioParentAccountSidKey"/>
+    public const string TwilioParentAuthTokenKey = "Twilio:Parent:AuthToken";
+
+    /// <summary>
+    /// Plan 4 Task 12 (optional): the parent account's approved primary Trust Hub customer profile (a <c>BU…</c> SID), assigned to each dealer's
+    /// secondary customer profile when set (Twilio's ISV flow). Not a secret.
+    /// </summary>
+    public const string TwilioPrimaryCustomerProfileSidKey = "Twilio:Parent:PrimaryCustomerProfileSid";
+
+    /// <summary>
+    /// Plan 4 Task 12: the platform settings onboarding provisioning needs per provider, checked lazily by the provisioning service (its ops
+    /// actions answer 503 <c>twilio-parent-not-configured</c> while one is missing). Kept apart from <see cref="PlatformSettings"/> on purpose: a
+    /// host that only sends (the Workers) never needs the parent credentials, so it is not given them (least privilege; the reconciler polls
+    /// with each dealer's own subaccount credentials).
+    /// </summary>
+    public static IReadOnlyDictionary<ProviderKind, IReadOnlyList<string>> ProvisioningSettings { get; } = new Dictionary<ProviderKind, IReadOnlyList<string>>
+    {
+        [ProviderKind.Logging] = [],
+        [ProviderKind.Twilio] = [TwilioParentAccountSidKey, TwilioParentAuthTokenKey],
+        [ProviderKind.SendGrid] = [],
+    };
+
+    /// <summary>The first missing <see cref="ProvisioningSettings"/> key of <paramref name="provider"/>, or null when all are set (names a key, never a value).</summary>
+    public static string? MissingProvisioningSetting(IConfiguration configuration, ProviderKind provider)
+    {
+        ArgumentNullException.ThrowIfNull(configuration);
+        return (ProvisioningSettings.GetValueOrDefault(provider) ?? []).FirstOrDefault(key => string.IsNullOrWhiteSpace(configuration[key]));
+    }
+
     /// <exception cref="InvalidOperationException">A provider setting names an unknown provider, or the kill switch is not a boolean.</exception>
     public static void Validate(IConfiguration configuration)
     {

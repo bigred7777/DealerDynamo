@@ -23,5 +23,14 @@ public interface IMessagingProviderResolver
     /// not checked. The entitlement, the connection and liveness still are.
     /// </summary>
     /// <exception cref="MessagingProviderConfigurationException">A host misconfiguration (no adapter for the connection's provider, a missing platform setting).</exception>
-    Task<ProviderResolution> ResolveAsync(PlatformDbContext db, Guid tenantId, Guid rooftopId, ContactChannel channel, bool systemText, CancellationToken ct);
+    Task<ProviderResolution> ResolveAsync(PlatformDbContext db, Guid tenantId, Guid rooftopId, ContactChannel channel, bool systemText, CancellationToken ct) =>
+        ResolveAsync(db, tenantId, rooftopId, channel, systemText, null, ct);
+
+    /// <summary>
+    /// As <see cref="ResolveAsync(PlatformDbContext, Guid, Guid, ContactChannel, bool, CancellationToken)"/>. Plan 4 Task 12: with
+    /// <paramref name="onboardingTestMessageId"/> (an SMS message being claimed), liveness also passes when that message is the rooftop's onboarding
+    /// test text (<see cref="Onboarding.IChannelLiveStatus.IsOnboardingTestSendAsync"/>); every other check is unchanged.
+    /// </summary>
+    Task<ProviderResolution> ResolveAsync(
+        PlatformDbContext db, Guid tenantId, Guid rooftopId, ContactChannel channel, bool systemText, Guid? onboardingTestMessageId, CancellationToken ct);
 }

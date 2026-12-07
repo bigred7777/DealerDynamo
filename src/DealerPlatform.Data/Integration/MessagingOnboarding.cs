@@ -77,9 +77,9 @@ public class MessagingOnboardingConfiguration : IEntityTypeConfiguration<Messagi
 /// A brand unit's business profile for 10DLC registration (Plan 4 Task 10, spec 7.7), 1:1 with the unit's <c>business-profile</c>
 /// <see cref="MessagingOnboarding"/> row (<see cref="OnboardingId"/>).
 /// <para>
-/// The legal name, address and website are plain columns: they are the business's public registration details (on the EIN letter, state
-/// filings and the brand's own website, and shown to carriers by TCR), not personal data, and operators need them readable to correct a
-/// rejection. The EIN and the authorized contact's name, email and phone are personal or tax data: they are stored together as one JSON
+/// The legal name and website are plain columns: they are the business's public registration details (on the EIN letter, state filings and
+/// the brand's own website, and shown to carriers by TCR), and operators need them readable to correct a rejection. The EIN, the business
+/// address (Plan 4 Task 12, ruling: never in plain columns) and the authorized contact's name, email and phone are stored together as one JSON
 /// document in <see cref="PiiEncrypted"/>, encrypted with purpose <c>integration.MessagingOnboarding.BusinessProfile</c> and bound to the
 /// onboarding row's id (AAD row id = <see cref="OnboardingId"/>). One blob rather than one column per field: a single purpose would let
 /// same-row ciphertexts be swapped between columns undetected, and they are always read together. Byte-array columns never reach the audit
@@ -99,17 +99,9 @@ public class MessagingBusinessProfile : TenantEntity, IAudited
     public Guid OnboardingId { get; set; }
 
     public string LegalName { get; set; } = "";
-    public string Street { get; set; } = "";
-    public string City { get; set; } = "";
-
-    /// <summary>Upper-case USPS code.</summary>
-    public string State { get; set; } = "";
-
-    /// <summary>ZIP or ZIP+4 (<c>NNNNN</c> or <c>NNNNN-NNNN</c>).</summary>
-    public string PostalCode { get; set; } = "";
     public string? Website { get; set; }
 
-    /// <summary>EIN and contact (JSON), envelope ciphertext under the tenant's data key.</summary>
+    /// <summary>EIN, address and contact (JSON), envelope ciphertext under the tenant's data key.</summary>
     public byte[] PiiEncrypted { get; set; } = [];
     public string EncryptionKeyId { get; set; } = "";
 }
@@ -118,13 +110,8 @@ public class MessagingBusinessProfileConfiguration : IEntityTypeConfiguration<Me
 {
     public void Configure(EntityTypeBuilder<MessagingBusinessProfile> b)
     {
-        b.ToTable("MessagingBusinessProfile", "integration", t =>
-            t.HasCheckConstraint("CK_MessagingBusinessProfile_State", "[State] LIKE '[A-Z][A-Z]'"));
+        b.ToTable("MessagingBusinessProfile", "integration");
         b.Property(x => x.LegalName).HasMaxLength(MessagingBusinessProfile.MaxLegalNameLength);
-        b.Property(x => x.Street).HasMaxLength(MessagingBusinessProfile.MaxStreetLength);
-        b.Property(x => x.City).HasMaxLength(MessagingBusinessProfile.MaxCityLength);
-        b.Property(x => x.State).HasColumnType("char(2)");
-        b.Property(x => x.PostalCode).HasMaxLength(MessagingBusinessProfile.MaxPostalCodeLength);
         b.Property(x => x.Website).HasMaxLength(MessagingBusinessProfile.MaxWebsiteLength);
         b.Property(x => x.PiiEncrypted).HasColumnType("varbinary(max)");
         b.Property(x => x.EncryptionKeyId).HasMaxLength(100);

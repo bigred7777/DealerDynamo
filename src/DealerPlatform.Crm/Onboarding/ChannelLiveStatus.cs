@@ -25,11 +25,39 @@ public interface IChannelLiveStatus
     /// The context must be <paramref name="tenantId"/>'s (else <see cref="InvalidOperationException"/>); RLS keeps other tenants' rows out.
     /// </summary>
     Task<bool> IsLiveAsync(PlatformDbContext db, Guid tenantId, Guid rooftopId, ContactChannel channel, CancellationToken ct);
+
+    /// <summary>
+    /// Plan 4 Task 12: whether the rooftop's onboarding test text may go out before SMS is live: every step before <c>test-send</c> is Done (the
+    /// whole <c>SmsBrand</c> track of its brand unit and the rooftop's <c>number</c>) and <paramref name="messageId"/> is the rooftop's
+    /// <c>SmsRooftop/test-send</c> step's ProviderRef while that step is InProgress or WaitingOnProvider. Only an operator's <c>test-send</c>
+    /// action sets that, so exactly that one message passes.
+    /// </summary>
+    Task<bool> IsOnboardingTestSendAsync(PlatformDbContext db, Guid tenantId, Guid rooftopId, Guid messageId, CancellationToken ct);
 }
 
 /// <inheritdoc />
 public sealed class ChannelLiveStatus : IChannelLiveStatus
 {
+    /// <inheritdoc />
+    public async Task<bool> IsOnboardingTestSendAsync(PlatformDbContext db, Guid tenantId, Guid rooftopId, Guid messageId, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        if (db.Tenant.TenantId != tenantId)
+            throw new InvalidOperationException("The context's tenant is not the rooftop's tenant.");
+        var rows = await db.Set<MessagingOnboarding>().AsNoTracking()
+            .Where(o => o.TenantId == tenantId && (o.RooftopId == rooftopId || o.RooftopId == null))
+            .ToListAsync(ct);
+        var reference = messageId.ToString("D");
+        if (!rows.Any(o => o.Track == OnboardingTrack.SmsRooftop && o.RooftopId == rooftopId && o.Step == OnboardingSteps.TestSend
+                           && o.Status is OnboardingStepStatus.InProgress or OnboardingStepStatus.WaitingOnProvider && o.ProviderRef == reference))
+            return false;
+        if (!rows.Any(o => o.Track == OnboardingTrack.SmsRooftop && o.RooftopId == rooftopId && o.Step == OnboardingSteps.Number && o.Status == OnboardingStepStatus.Done))
+            return false;
+        Guid? unit = OnboardingService.IsOwnBrandUnit(rows.Where(o => o.RooftopId == rooftopId)) ? rooftopId : null;
+        return OnboardingSteps.For(OnboardingTrack.SmsBrand).All(step =>
+            rows.Any(o => o.Track == OnboardingTrack.SmsBrand && o.RooftopId == unit && o.Step == step && o.Status == OnboardingStepStatus.Done));
+    }
+
     /// <inheritdoc />
     public async Task<bool> IsLiveAsync(PlatformDbContext db, Guid tenantId, Guid rooftopId, ContactChannel channel, CancellationToken ct)
     {

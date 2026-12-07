@@ -41,5 +41,8 @@ public class ProviderConnectionSecretConfiguration : IEntityTypeConfiguration<Pr
         b.Property(x => x.RetiredAt).HasColumnType("datetime2(3)");
         b.HasOne<ProviderConnection>().WithMany().HasForeignKey(x => x.ConnectionId);
         b.HasIndex(x => new { x.TenantId, x.ConnectionId, x.Version }, "UX_ProviderConnectionSecret_Connection_Version").IsUnique();
+        // Plan 4 Task 12 (carried from the Task 5 review): at most one current (unretired) version per connection, so no write path, however
+        // it fails, can leave two current secrets.
+        b.HasIndex(x => new { x.TenantId, x.ConnectionId }, "UX_ProviderConnectionSecret_Current").IsUnique().HasFilter("[RetiredAt] IS NULL");
     }
 }

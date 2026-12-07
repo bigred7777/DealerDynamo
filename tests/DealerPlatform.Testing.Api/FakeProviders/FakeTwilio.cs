@@ -25,6 +25,12 @@ public sealed class FakeTwilio : HttpMessageHandler
 
     public IHttpClientFactory Factory => new ClientFactory(this);
 
+    /// <summary>
+    /// Plan 4 Task 12: when set, provisioning requests (subaccounts, Trust Hub, A2P, messaging services, numbers) are answered by this stateful
+    /// fake; message sends still go to <see cref="Respond"/>.
+    /// </summary>
+    public FakeTwilioProvisioning? Provisioning { get; set; }
+
     /// <summary>Twilio's 201 for <c>POST Messages.json</c> (a Messaging Service send: accepted, no <c>from</c> yet; <c>num_segments</c> is a string).</summary>
     public static string MessageCreated(string sid, int segments) => $$"""
         {"account_sid":"{{AccountSid}}","api_version":"2010-04-01","body":"(fake)","date_created":"Mon, 06 Jul 2026 16:00:01 +0000",
@@ -67,6 +73,8 @@ public sealed class FakeTwilio : HttpMessageHandler
 
         var seen = new Seen(request.Method, request.RequestUri!, request.Headers.Authorization?.ToString(), form);
         Requests.Enqueue(seen);
+        if (Provisioning?.TryHandle(seen) is { } provisioned)
+            return provisioned;
         return Respond(seen);
     }
 

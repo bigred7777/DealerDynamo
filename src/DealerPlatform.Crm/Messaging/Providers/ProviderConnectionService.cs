@@ -256,6 +256,10 @@ public sealed class ProviderConnectionService(IFieldEncryptor encryptor, TimePro
             creds.ToJson(), ct);
 
         await using var tx = db.Database.CurrentTransaction is null ? await db.Database.BeginTransactionAsync(ct) : null;
+        // Plan 4 Task 12 (carried from the Task 5 review): in a caller-owned transaction a lost race must not leave the procedure's new version
+        // (and the retirement of the previous one) behind for the caller to commit: a savepoint taken first is rolled back to on a conflict.
+        if (tx is null)
+            await db.Database.CurrentTransaction!.CreateSavepointAsync(SecretSavepoint, ct);
         var stored = (await db.Database.SqlQuery<PutSecretRow>(
                 $"EXEC integration.usp_PutProviderConnectionSecret @SecretId = {secretId}, @ConnectionId = {connectionId}, @Ciphertext = {encrypted.Ciphertext}, @EncryptionKeyId = {encrypted.KeyId}")
             .ToListAsync(ct)).Single();
@@ -270,10 +274,13 @@ public sealed class ProviderConnectionService(IFieldEncryptor encryptor, TimePro
         }
         catch (DbUpdateConcurrencyException)
         {
-            // The procedure's insert is in the same transaction: rolling back (here, or by the caller) discards it.
+            // The procedure's insert is in the same transaction: rolled back here (own transaction) or to the savepoint (the caller's), so
+            // nothing of this write survives even if the caller goes on to commit.
             db.ChangeTracker.Clear();
             if (tx is not null)
                 await tx.RollbackAsync(ct);
+            else
+                await db.Database.CurrentTransaction!.RollbackToSavepointAsync(SecretSavepoint, ct);
             return new ConnectionWriteResult.PreconditionFailed();
         }
 
@@ -333,6 +340,48 @@ public sealed class ProviderConnectionService(IFieldEncryptor encryptor, TimePro
         if (tx is not null)
             await tx.CommitAsync(ct);
         return new ConnectionWriteResult.Ok(row.Id, row.RowVersion, row.SecretVersion, row.SecretHint) { WebhookRouteKey = routeKey };
+    }
+
+    private const string SecretSavepoint = "dp_put_connection_secret";
+
+    /// <summary>
+    /// Plan 4 Task 12 (ruling 6): the provider refused the connection's credentials during provisioning or reconciliation (Twilio 401): status
+    /// <see cref="ProviderConnectionStatus.AuthFailed"/> and <c>LastError</c> = <paramref name="reasonCode"/> (a code, never provider text). In the
+    /// caller's transaction, unconditionally; a Disabled connection stays Disabled. False when there is no such connection.
+    /// </summary>
+    public async Task<bool> MarkAuthFailedAsync(PlatformDbContext db, Guid connectionId, string reasonCode, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        ArgumentException.ThrowIfNullOrWhiteSpace(reasonCode);
+        var row = await db.Set<ProviderConnection>().SingleOrDefaultAsync(c => c.Id == connectionId, ct);
+        if (row is null)
+            return false;
+        if (row.Status != ProviderConnectionStatus.Disabled)
+            row.Status = ProviderConnectionStatus.AuthFailed;
+        row.LastError = reasonCode.Length > ProviderConnection.MaxLastErrorLength ? reasonCode[..ProviderConnection.MaxLastErrorLength] : reasonCode;
+        await db.SaveChangesAsync(ct);
+        return true;
+    }
+
+    /// <summary>
+    /// Plan 4 Task 12: sets top-level members of the connection's non-secret config (provisioning records the subaccount and messaging service
+    /// SIDs here), keeping the others; checked as <see cref="ValidateConfig"/>. In the caller's transaction, unconditionally (callers serialise).
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The result is not a valid config (a secret-looking key, too long).</exception>
+    public async Task SetConfigValuesAsync(PlatformDbContext db, Guid connectionId, IReadOnlyDictionary<string, string> values, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        ArgumentNullException.ThrowIfNull(values);
+        var row = await db.Set<ProviderConnection>().SingleAsync(c => c.Id == connectionId, ct);
+        var node = System.Text.Json.Nodes.JsonNode.Parse(string.IsNullOrWhiteSpace(row.ConfigJson) ? "{}" : row.ConfigJson) as System.Text.Json.Nodes.JsonObject
+                   ?? new System.Text.Json.Nodes.JsonObject();
+        foreach (var (key, value) in values)
+            node[key] = value;
+        using var document = JsonDocument.Parse(node.ToJsonString());
+        if (ValidateConfig(document.RootElement, out var json) is { } error)
+            throw new InvalidOperationException("The provisioned connection config is not valid: " + error);
+        row.ConfigJson = json;
+        await db.SaveChangesAsync(ct);
     }
 
     /// <summary>The row <c>integration.usp_PutProviderConnectionSecret</c> returns.</summary>

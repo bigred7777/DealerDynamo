@@ -112,6 +112,12 @@ public static class CrmEvents
     public const string ThirdPartyConsentCheckJob = "crm.consent.third_party_check";
 
     /// <summary>
+    /// The scheduled job (kind) of the messaging onboarding reconciler (Plan 4 Task 12, spec 7.7): refId is the tenant id. Scheduled when a
+    /// provisioning step starts waiting on the provider; runs every 15 minutes while any step of the tenant is WaitingOnProvider, then stops.
+    /// </summary>
+    public const string OnboardingReconcileJob = "crm.onboarding.reconcile";
+
+    /// <summary>
     /// <c>crm.consent.third_party_disabled</c> (Plan 4 Task 8): the kill switch ended the tenant's third-party consent override. Payload
     /// <see cref="ThirdPartyConsentDisabledEvent"/>: ids only. Bound by the realtime layer.
     /// </summary>
