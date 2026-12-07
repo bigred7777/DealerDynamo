@@ -18,8 +18,9 @@ public sealed record ProviderWebhookRouteMatch(Guid TenantId, Guid ConnectionId,
 /// and the key encrypted under the tenant's data key (the send adapter puts it into each message's status callback URL). A connection has
 /// at most one active key: <see cref="CreateAsync(PlatformDbContext, Guid, Guid, ProviderKind, CancellationToken)"/> issues a new one and
 /// retires the previous one (rotation; the old key still resolves for <see cref="DefaultRetiredGrace"/>, configurable), <see cref="EnsureAsync"/> issues one only when the connection
-/// has none (the connection-creation hook; Task 12's provisioning calls <see cref="CreateAsync(PlatformDbContext, Guid, Guid, ProviderKind, CancellationToken)"/>
-/// to get a key it can configure). Stateless apart from a short cache of decrypted keys (singleton). Logs nothing; a key is never logged.
+/// has none (the connection-creation hook). Task 12's provisioning rotates in two phases so the live key is never retired before the provider
+/// has the new URLs: <see cref="StageAsync"/> stores a staged key (it routes, the active key stays active), and <see cref="PromoteAsync"/> makes
+/// it active once the provider confirms (only a staged key of that connection still within the grace can be promoted). Stateless apart from a short cache of decrypted keys (singleton). Logs nothing; a key is never logged.
 /// </summary>
 public sealed class ProviderWebhookRouteService(IFieldEncryptor encryptor, IMemoryCache cache, Func<Guid, PlatformDbContext>? contexts = null)
 {
@@ -110,13 +111,17 @@ public sealed class ProviderWebhookRouteService(IFieldEncryptor encryptor, IMemo
     /// Phase 2: makes the staged key <paramref name="stagedId"/> the connection's active key and retires the previous one (which still resolves for
     /// the grace), in the caller's transaction or its own.
     /// </summary>
-    public async Task PromoteAsync(PlatformDbContext db, Guid tenantId, Guid connectionId, ProviderKind provider, Guid stagedId, CancellationToken ct)
+    /// <exception cref="Microsoft.Data.SqlClient.SqlException">Error 50044: <paramref name="stagedId"/> is not a staged key of the connection within
+    /// <paramref name="retiredGrace"/> (default <see cref="DefaultRetiredGrace"/>).</exception>
+    public async Task PromoteAsync(
+        PlatformDbContext db, Guid tenantId, Guid connectionId, ProviderKind provider, Guid stagedId, CancellationToken ct, TimeSpan? retiredGrace = null)
     {
+        var hours = (int)Math.Ceiling((retiredGrace ?? DefaultRetiredGrace).TotalHours);
         ArgumentNullException.ThrowIfNull(db);
         if (db.Tenant.TenantId != tenantId)
             throw new InvalidOperationException("The context's tenant is not the connection's tenant.");
         await db.Database.SqlQuery<CreatedRow>(
-            $"EXEC integration.usp_CreateProviderWebhookRoute @ConnectionId = {connectionId}, @Provider = {provider.ToString()}, @PromoteId = {stagedId}")
+            $"EXEC integration.usp_CreateProviderWebhookRoute @ConnectionId = {connectionId}, @Provider = {provider.ToString()}, @PromoteId = {stagedId}, @RetiredGraceHours = {hours}")
             .ToListAsync(ct);
         cache.Remove(new CacheKey(tenantId, connectionId));
     }

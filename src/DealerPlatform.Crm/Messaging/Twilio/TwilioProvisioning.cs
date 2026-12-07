@@ -489,6 +489,8 @@ public sealed partial class TwilioProvisioning(
                     return new ProvisioningResult.Problem(ProvisioningProblemKind.PreconditionFailed, "precondition-failed");
                 case OnboardingWriteResult.RooftopNotFound:
                     return new ProvisioningResult.Problem(ProvisioningProblemKind.NotFound, "rooftop-not-found");
+                case OnboardingWriteResult.ProfileInReview:
+                    return new ProvisioningResult.Problem(ProvisioningProblemKind.Conflict, "business-profile-in-review");
                 case not OnboardingWriteResult.Ok:
                     return new ProvisioningResult.Problem(ProvisioningProblemKind.Conflict, "profile-refused");
             }
@@ -990,7 +992,7 @@ public sealed partial class TwilioProvisioning(
         }
         await using (var tx = await db.Database.BeginTransactionAsync(ct))
         {
-            await routes.PromoteAsync(db, tenantId, connection.Id, ProviderKind.Twilio, staged.Id, ct);
+            await routes.PromoteAsync(db, tenantId, connection.Id, ProviderKind.Twilio, staged.Id, ct, ProviderWebhookRouteService.RetiredGrace(configuration));
             await tx.CommitAsync(ct);
         }
 

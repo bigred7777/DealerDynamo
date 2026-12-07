@@ -441,6 +441,12 @@ public sealed class TwilioProvisioningTests(PlatformFixture platform) : IAsyncLi
             "SELECT RowVersion FROM integration.MessagingBusinessProfile WHERE TenantId = @t", ("@t", tenantId)))!) + "\"";
         var inReview = await ActAsync(h, tenantId, "business-profile", Profile(), HttpStatusCode.Conflict, ProvisioningFailed, ifMatch: etag);
         Assert.Equal("business-profile-in-review", inReview.GetProperty("reasonCode").GetString());
+        // The plain PUT is refused too (fix round 2), and the stored profile is unchanged.
+        var put = await SendAsync(h, HttpMethod.Put, $"/ops/tenants/{tenantId}/onboarding/business-profile", Profile(), HttpStatusCode.Conflict, ProvisioningFailed,
+            ifMatch: etag);
+        Assert.Equal("business-profile-in-review", put.GetProperty("reasonCode").GetString());
+        Assert.Equal(etag, "\"" + Convert.ToBase64String((byte[])(await AdminScalarAsync(tenantId,
+            "SELECT RowVersion FROM integration.MessagingBusinessProfile WHERE TenantId = @t", ("@t", tenantId)))!) + "\"");
         // Scheduled only now that a step waits on Twilio, 15 minutes out.
         var due = await ReconcileDueAsync(tenantId);
         Assert.NotNull(due);
@@ -1042,6 +1048,46 @@ public sealed class TwilioProvisioningTests(PlatformFixture platform) : IAsyncLi
         Assert.Contains("opt-in-must-describe-third-party", body.GetRawText(), StringComparison.Ordinal);
         // The truthful one passes these checks (and stops at the next: the brand is not registered yet).
         await ActAsync(h, tenantId, "campaign", new { useCase = "MIXED", sampleMessages = Samples(), optInDescription = withThirdParty }, HttpStatusCode.Conflict, OutOfOrder);
+    }
+
+    [Fact]
+    public async Task Promote_accepts_only_a_staged_key_within_the_grace()
+    {
+        var (tenantId, _, _) = await TenantAsync();
+        var routes = _api.Services.GetRequiredService<ProviderWebhookRouteService>();
+        var connections = _api.Services.GetRequiredService<ProviderConnectionService>();
+        Guid connectionId;
+        await using (var db = TenantScope.Create(Sql, tenantId))
+            connectionId = Assert.IsType<ConnectionWriteResult.Ok>(await connections.CreateAsync(db, tenantId, null, ProviderKind.Twilio, ProviderChannel.Sms, null, default)).ConnectionId;
+        var active = (await routes.GetActiveKeyAsync(tenantId, connectionId, default))!;
+        var activeId = (Guid)(await AdminScalarAsync(tenantId,
+            "SELECT Id FROM integration.ProviderWebhookRoute WHERE TenantId = @t AND ConnectionId = @c AND RetiredAt IS NULL", ("@t", tenantId), ("@c", connectionId)))!;
+
+        await using (var db = TenantScope.Create(Sql, tenantId))
+        {
+            // The active key is not staged: refused.
+            Assert.Equal(50044, (await Assert.ThrowsAsync<Microsoft.Data.SqlClient.SqlException>(() =>
+                routes.PromoteAsync(db, tenantId, connectionId, ProviderKind.Twilio, activeId, default))).Number);
+
+            // A staged key that aged past the grace: refused, and the active key stays.
+            var (expiredId, _) = await routes.StageAsync(db, tenantId, connectionId, ProviderKind.Twilio, default);
+            await using (var admin = await Db.OpenAsync(Sql.AdminConnectionString, tenantId))
+                await Db.ExecAsync(admin, "UPDATE integration.ProviderWebhookRoute SET RetiredAt = DATEADD(DAY, -8, SYSUTCDATETIME()) WHERE Id = @i", ("@i", expiredId));
+            Assert.Equal(50044, (await Assert.ThrowsAsync<Microsoft.Data.SqlClient.SqlException>(() =>
+                routes.PromoteAsync(db, tenantId, connectionId, ProviderKind.Twilio, expiredId, default))).Number);
+            Assert.Equal(active, await routes.GetActiveKeyAsync(tenantId, connectionId, default));
+
+            // Another connection's staged key: refused.
+            var otherId = Assert.IsType<ConnectionWriteResult.Ok>(await connections.CreateAsync(db, tenantId, null, ProviderKind.Twilio, ProviderChannel.Sms, null, default)).ConnectionId;
+            var (foreignId, _) = await routes.StageAsync(db, tenantId, otherId, ProviderKind.Twilio, default);
+            Assert.Equal(50044, (await Assert.ThrowsAsync<Microsoft.Data.SqlClient.SqlException>(() =>
+                routes.PromoteAsync(db, tenantId, connectionId, ProviderKind.Twilio, foreignId, default))).Number);
+
+            // A fresh staged key of the connection: promoted.
+            var (stagedId, stagedKey) = await routes.StageAsync(db, tenantId, connectionId, ProviderKind.Twilio, default);
+            await routes.PromoteAsync(db, tenantId, connectionId, ProviderKind.Twilio, stagedId, default);
+            Assert.Equal(stagedKey, await routes.GetActiveKeyAsync(tenantId, connectionId, default));
+        }
     }
 
     private static string TwilioTenantPhone() => "+1555" + Random.Shared.Next(2_000_000, 9_999_999).ToString(System.Globalization.CultureInfo.InvariantCulture);

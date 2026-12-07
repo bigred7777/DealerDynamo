@@ -234,7 +234,9 @@ messaging-service, number, test-send). Points to know:
   connection with the same `subaccountSid` (`PUT /ops/tenants/{id}/connections/{connectionId}/secret`). A stale copy fails webhook signature
   checks for that rooftop and marks the connection AuthFailed on its next provisioning call.
 - **Re-running `messaging-service`** issues a new webhook route key and switches to it only after Twilio confirms the new URLs. If Twilio
-  refuses, the old key stays active and the step stays Done with `LastError` `webhook-update-failed`: run it again.
+  refuses, the old key stays active and the step stays Done with `LastError` `webhook-update-failed`: run it again, and do so within
+  `Webhooks:RetiredRouteKeyGrace` (7 days by default). If the update was in fact applied at Twilio but could not be confirmed, Twilio points at
+  the staged key, which resolves only for that grace; after it, inbound texts and STOP callbacks routed to it stop resolving.
 - `Crm:Onboarding:ReconcileBatchSize` (Workers; 1 to 100, default 10): the most waiting steps one reconciler run polls per tenant.
 
 ## 4. Consent and quiet hours

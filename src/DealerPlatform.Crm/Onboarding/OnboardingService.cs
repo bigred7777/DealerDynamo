@@ -36,6 +36,12 @@ public abstract record OnboardingWriteResult
     /// <summary><c>SmsBrand/business-profile</c> Done was asked while the unit has no stored business profile (409 <c>onboarding-profile-missing</c>).</summary>
     public sealed record ProfileMissing : OnboardingWriteResult;
 
+    /// <summary>
+    /// Plan 4 Task 12 fix round 2 (M5): the profile cannot be changed while Twilio reviews it (its <c>business-profile</c> step is
+    /// WaitingOnProvider) (409 <c>business-profile-in-review</c>).
+    /// </summary>
+    public sealed record ProfileInReview : OnboardingWriteResult;
+
     /// <summary>A rooftop brand unit cannot be reverted: its <c>SmsBrand/brand</c> step is Done (409 <c>onboarding-brand-registered</c>).</summary>
     public sealed record BrandRegistered : OnboardingWriteResult;
 
@@ -492,6 +498,9 @@ public sealed partial class OnboardingService(IFieldEncryptor encryptor)
         // Locked like a step write, so a concurrent revert or business-profile Done sees either the old or the new profile.
         await using var tx = db.Database.CurrentTransaction is null ? await db.Database.BeginTransactionAsync(ct) : null;
         var step = (await LockUnitAsync(db, tenantId, OnboardingTrack.SmsBrand, rooftopId, ct)).SingleOrDefault(o => o.Step == OnboardingSteps.BusinessProfile);
+        // Fix round 2 (M5): the profile submitted for review and the stored one must not differ (covers the PUT and the provisioning action).
+        if (step is { Status: OnboardingStepStatus.WaitingOnProvider })
+            return new OnboardingWriteResult.ProfileInReview();
         var row = step is null ? null : await db.Set<MessagingBusinessProfile>().SingleOrDefaultAsync(p => p.OnboardingId == step.Id, ct);
         if (CheckPrecondition(db, row, precondition) is { } failed)
             return failed;

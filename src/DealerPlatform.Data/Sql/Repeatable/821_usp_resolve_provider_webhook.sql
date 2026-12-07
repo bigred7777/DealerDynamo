@@ -12,7 +12,8 @@
 --   @Stage = 1 stores the new key as STAGED: inserted with RetiredAt = now, so it resolves (for the grace) while the previous key stays the one
 --   active key; nothing else changes. @PromoteId (with @ConnectionId and @Provider only) makes that staged key the active one and retires the
 --   previous active key, in one transaction. A staged key never promoted simply ages out after the grace. One active key per connection always.
--- Error 50044: @PromoteId is not a key of that connection.
+-- Error 50044: @PromoteId is not a STAGED key of that connection: it must be that connection's, currently retired (staged), and retired less
+-- than @RetiredGraceHours ago (fix round 2: an old or long-expired key is never brought back).
 CREATE OR ALTER PROCEDURE integration.usp_CreateProviderWebhookRoute
     @Id              UNIQUEIDENTIFIER = NULL,
     @KeyHash         BINARY(32) = NULL,
@@ -22,7 +23,8 @@ CREATE OR ALTER PROCEDURE integration.usp_CreateProviderWebhookRoute
     @EncryptionKeyId NVARCHAR(100) = NULL,
     @OnlyIfNone      BIT = 0,
     @Stage           BIT = 0,
-    @PromoteId       UNIQUEIDENTIFIER = NULL
+    @PromoteId       UNIQUEIDENTIFIER = NULL,
+    @RetiredGraceHours INT = 168
 AS
 BEGIN
     SET NOCOUNT ON;
@@ -48,8 +50,10 @@ BEGIN
 
     IF @PromoteId IS NOT NULL
     BEGIN
-        IF NOT EXISTS (SELECT 1 FROM integration.ProviderWebhookRoute WHERE TenantId = @TenantId AND ConnectionId = @ConnectionId AND Id = @PromoteId)
-            THROW 50044, N'integration.usp_CreateProviderWebhookRoute: the key to promote is not this connection''s.', 1;
+        IF NOT EXISTS (SELECT 1 FROM integration.ProviderWebhookRoute
+                       WHERE TenantId = @TenantId AND ConnectionId = @ConnectionId AND Id = @PromoteId
+                         AND RetiredAt IS NOT NULL AND RetiredAt > DATEADD(HOUR, -@RetiredGraceHours, @Now))
+            THROW 50044, N'integration.usp_CreateProviderWebhookRoute: the key to promote is not a staged key of this connection within the grace.', 1;
         UPDATE integration.ProviderWebhookRoute
         SET RetiredAt = @Now
         WHERE TenantId = @TenantId AND ConnectionId = @ConnectionId AND RetiredAt IS NULL AND Id <> @PromoteId;
