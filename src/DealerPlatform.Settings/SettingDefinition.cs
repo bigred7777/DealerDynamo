@@ -45,15 +45,15 @@ public sealed record SettingDefinition(
     IReadOnlyList<string>? EnumValues = null);
 
 /// <summary>
-/// What a validator may consult. <see cref="Entitlement"/> reads the effective entitlement value for a key (Task 4 adds entitlements;
-/// until then it returns null). <see cref="Effective"/> reads another setting's effective value at the level being written (rooftop row, tenant
+/// What a validator may consult. <see cref="Entitlement"/> reads the effective entitlement value for a key now (rooftop row, tenant row,
+/// catalog default; null for a key not in <c>EntitlementCatalog</c>). <see cref="Effective"/> reads another setting's effective value at the level being written (rooftop row, tenant
 /// row, default, as stored before this write), for checks that span keys such as a non-empty quiet-hours window; null means the catalog default is unset.
 /// </summary>
 public sealed record EffectiveContext(Guid TenantId, Guid? RooftopId, Func<string, string?> Entitlement, Func<string, string?>? Effective = null);
 
 /// <summary>
 /// A setting's effective value for a tenant (and rooftop). <see cref="Source"/>: <c>default</c>, <c>tenant</c>, <c>rooftop</c> or
-/// <c>entitlement-clamped</c> (Task 4). <see cref="EditableByCaller"/>: whether the caller's tier may change it and the key can be
+/// <c>entitlement-clamped</c> (an entitlement turned the value off; see <c>EffectiveSettings</c>). <see cref="EditableByCaller"/>: whether the caller's tier may change it and the key can be
 /// set at the level asked for (scope).
 /// </summary>
 public sealed record EffectiveSetting(string Key, string? Value, string Source, bool EditableByCaller);

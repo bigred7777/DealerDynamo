@@ -21,4 +21,10 @@ public static class SettingKeys
     public const string EmailSenderDisplayName = "email.senderDisplayName";
     public const string SmsSenderName = "sms.senderName";
     public const string SmsCampaignRatePerMinute = "sms.campaignRatePerMinute";
+
+    /// <summary>The dealer's SMS switch at a rooftop; effective only while <c>sms.included</c> is entitled (Task 4, <see cref="EffectiveSettings"/>).</summary>
+    public const string SmsEnabled = "sms.enabled";
+
+    /// <summary>The dealer's email switch at a rooftop; effective only while <c>email.included</c> is entitled.</summary>
+    public const string EmailEnabled = "email.enabled";
 }

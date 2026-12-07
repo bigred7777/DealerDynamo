@@ -1,0 +1,108 @@
+using System.Globalization;
+
+namespace DealerPlatform.Settings;
+
+/// <summary>Every <c>platform.TenantEntitlement</c> key (Plan 4 Task 4, spec 7.5/7.9). Each constant has an <see cref="EntitlementCatalog"/> entry.</summary>
+public static class EntitlementKeys
+{
+    public const string SmsIncluded = "sms.included";
+    public const string EmailIncluded = "email.included";
+
+    /// <summary>SMS segments per rooftop per period.</summary>
+    public const string SmsMonthlyAllowance = "sms.monthlyAllowance";
+
+    /// <summary>Emails (one per message) per rooftop per period.</summary>
+    public const string EmailMonthlyAllowance = "email.monthlyAllowance";
+
+    public const string SmsNumbersPerRooftop = "sms.numbersPerRooftop";
+    public const string AllowanceBlockEssential = "allowance.blockEssential";
+    public const string SmsSeparateSubaccount = "sms.separateSubaccount";
+    public const string SmsCampaignPerRooftop = "sms.campaignPerRooftop";
+    public const string SmsAllowThirdPartyLeadConsent = "sms.allowThirdPartyLeadConsent";
+}
+
+public enum EntitlementType
+{
+    /// <summary><c>true</c> or <c>false</c> (stored lower-case).</summary>
+    Bool,
+
+    /// <summary>A whole number &gt;= 0 (stored invariant).</summary>
+    Int,
+}
+
+/// <summary>One entitlement key: its value type and the value that applies when no period covers an instant.</summary>
+public sealed record EntitlementDefinition(string Key, EntitlementType Type, string Default);
+
+/// <summary>The code catalog of entitlement keys and defaults (brief values). Entitlements are off / zero / one number unless a contract says otherwise.</summary>
+public static class EntitlementCatalog
+{
+    private static readonly IReadOnlyList<EntitlementDefinition> Ordered =
+    [
+        new(EntitlementKeys.SmsIncluded, EntitlementType.Bool, "false"),
+        new(EntitlementKeys.EmailIncluded, EntitlementType.Bool, "false"),
+        new(EntitlementKeys.SmsMonthlyAllowance, EntitlementType.Int, "0"),
+        new(EntitlementKeys.EmailMonthlyAllowance, EntitlementType.Int, "0"),
+        new(EntitlementKeys.SmsNumbersPerRooftop, EntitlementType.Int, "1"),
+        new(EntitlementKeys.AllowanceBlockEssential, EntitlementType.Bool, "false"),
+        new(EntitlementKeys.SmsSeparateSubaccount, EntitlementType.Bool, "false"),
+        new(EntitlementKeys.SmsCampaignPerRooftop, EntitlementType.Bool, "false"),
+        new(EntitlementKeys.SmsAllowThirdPartyLeadConsent, EntitlementType.Bool, "false"),
+    ];
+
+    /// <summary>Every definition, by key (ordinal).</summary>
+    public static IReadOnlyDictionary<string, EntitlementDefinition> All { get; } = Ordered.ToDictionary(d => d.Key, StringComparer.Ordinal);
+
+    /// <summary>The definitions in catalog order.</summary>
+    public static IReadOnlyList<EntitlementDefinition> Definitions => Ordered;
+
+    /// <summary>The type check: returns an error message, or null with <paramref name="normalized"/> as stored.</summary>
+    internal static string? Normalize(EntitlementDefinition definition, string? value, out string normalized)
+    {
+        normalized = value?.Trim() ?? "";
+        switch (definition.Type)
+        {
+            case EntitlementType.Bool:
+                if (!bool.TryParse(normalized, out var b))
+                    return "Must be true or false.";
+                normalized = b ? "true" : "false";
+                return null;
+            case EntitlementType.Int:
+                if (!int.TryParse(normalized, NumberStyles.None, CultureInfo.InvariantCulture, out var i) || i < 0)
+                    return "Must be a whole number, 0 or more.";
+                normalized = i.ToString(CultureInfo.InvariantCulture);
+                return null;
+            default:
+                throw new InvalidOperationException($"Unhandled entitlement type {definition.Type}.");
+        }
+    }
+}
+
+/// <summary>The outcome of <see cref="EntitlementService.GrantAsync"/> and <see cref="EntitlementService.EndAsync(Data.PlatformDbContext, Guid, DateTime, string, CancellationToken)"/>.</summary>
+public abstract record EntitlementWriteResult
+{
+    private EntitlementWriteResult() { }
+
+    /// <summary>Saved; <paramref name="RowVersion"/> is the row's new version (the ETag).</summary>
+    public sealed record Ok(Guid EntitlementId, byte[] RowVersion) : EntitlementWriteResult;
+
+    /// <summary>The key is not in <see cref="EntitlementCatalog"/>.</summary>
+    public sealed record UnknownKey : EntitlementWriteResult;
+
+    /// <summary>The period intersects another period of the same tenant, level (rooftop or tenant) and key (HTTP 409 <c>entitlement-overlap</c>).</summary>
+    public sealed record Overlap : EntitlementWriteResult;
+
+    /// <summary>A field is not acceptable. <paramref name="Field"/> is the request field (<c>value</c>, <c>effectiveTo</c>, <c>endAt</c>, <c>contractRef</c>, <c>reason</c>).</summary>
+    public sealed record Invalid(string Field, string Message) : EntitlementWriteResult;
+
+    /// <summary>The rooftop does not exist in the tenant.</summary>
+    public sealed record RooftopNotFound : EntitlementWriteResult;
+
+    /// <summary>The entitlement does not exist in the tenant.</summary>
+    public sealed record NotFound : EntitlementWriteResult;
+
+    /// <summary>A checked end without the caller's row version (HTTP 428).</summary>
+    public sealed record PreconditionRequired : EntitlementWriteResult;
+
+    /// <summary>The caller's row version is not the row's, or the row changed meanwhile (HTTP 412).</summary>
+    public sealed record PreconditionFailed : EntitlementWriteResult;
+}

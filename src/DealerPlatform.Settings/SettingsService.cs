@@ -28,14 +28,15 @@ namespace DealerPlatform.Settings;
 /// <para>
 /// <b>Reads</b> (<see cref="GetEffectiveAsync(Guid, Guid?, EditableBy, CancellationToken)"/>) go through <see cref="ITenantSettingsCache"/>,
 /// as the Plan 3 readers do: for each catalog key, the rooftop row (scope Rooftop or Both), then the tenant row (scope Tenant or Both),
-/// then the default. Task 4 adds the entitlement clamp (<see cref="SettingSources.EntitlementClamped"/>).
+/// then the default; then the entitlement clamp (Task 4): a key in <see cref="EffectiveSettings.BoolClamps"/> that is on while its
+/// entitlement is off (as of the app clock's now, <see cref="EntitlementService"/>) reads <c>false</c> with source
+/// <see cref="SettingSources.EntitlementClamped"/>. Entitlements are read from SQL (not cached), and only when a clamped key is asked for.
+/// Validators get the real entitlement values through <see cref="EffectiveContext.Entitlement"/>.
 /// </para>
 /// Stateless; a singleton.
 /// </summary>
-public sealed partial class SettingsService(ITenantSettingsCache cache, ILogger<SettingsService> logger)
+public sealed partial class SettingsService(ITenantSettingsCache cache, EntitlementService entitlements, ILogger<SettingsService> logger)
 {
-    private static readonly Func<string, string?> NoEntitlement = _ => null;
-
     /// <summary>An unchecked write (no row-version check): for internal callers that hold no ETag. See the type remarks.</summary>
     public Task<SettingWriteResult> SetAsync(
         PlatformDbContext db, Guid tenantId, Guid? rooftopId, string key, string value, EditableBy actorTier, string? reason, CancellationToken ct) =>
@@ -76,7 +77,7 @@ public sealed partial class SettingsService(ITenantSettingsCache cache, ILogger<
         // This tenant's rows at the tenant level and at the rooftop being written (RLS: the tenant's rows only).
         var rows = await db.Set<TenantSetting>().Where(s => s.TenantId == tenantId && (s.RooftopId == null || s.RooftopId == rooftopId)).ToListAsync(ct);
         var target = rows.SingleOrDefault(s => s.Key == key && s.RooftopId == rooftopId);
-        var context = new EffectiveContext(tenantId, rooftopId, NoEntitlement, other => Resolve(other, rooftopId, rows).Value);
+        var context = await BuildContextAsync(db, tenantId, rooftopId, rows, ct);
         if (definition.Validate?.Invoke(normalized, context) is { } invalid)
             return new SettingWriteResult.Invalid(invalid);
         if (rooftopId is null && key is SettingKeys.QuietHoursStart or SettingKeys.QuietHoursEnd
@@ -130,6 +131,23 @@ public sealed partial class SettingsService(ITenantSettingsCache cache, ILogger<
     }
 
     /// <summary>
+    /// What a validator sees for a write at <paramref name="rooftopId"/> on <paramref name="db"/>: the stored values at that level and the
+    /// effective entitlements now.
+    /// </summary>
+    internal async Task<EffectiveContext> ContextAsync(PlatformDbContext db, Guid tenantId, Guid? rooftopId, CancellationToken ct)
+    {
+        var rows = await db.Set<TenantSetting>().AsNoTracking().Where(s => s.TenantId == tenantId && (s.RooftopId == null || s.RooftopId == rooftopId)).ToListAsync(ct);
+        return await BuildContextAsync(db, tenantId, rooftopId, rows, ct);
+    }
+
+    private async Task<EffectiveContext> BuildContextAsync(
+        PlatformDbContext db, Guid tenantId, Guid? rooftopId, IReadOnlyList<TenantSetting> rows, CancellationToken ct)
+    {
+        var entitled = await EntitlementService.ResolveAsync(db, tenantId, rooftopId, EntitlementCatalog.All.Keys.ToList(), entitlements.UtcNow, ct);
+        return new EffectiveContext(tenantId, rooftopId, key => entitled.TryGetValue(key, out var v) ? v : null, other => Resolve(other, rooftopId, rows).Value);
+    }
+
+    /// <summary>
     /// Drops the tenant's cached settings everywhere (the existing <see cref="ITenantSettingsCache.InvalidateAsync"/> mechanism). A
     /// failure (Redis down) is logged, not thrown: the write is committed and the cache TTLs (30 s + 30 s) bound staleness.
     /// </summary>
@@ -154,21 +172,41 @@ public sealed partial class SettingsService(ITenantSettingsCache cache, ILogger<
     /// <see cref="EffectiveSetting.EditableByCaller"/> is whether <paramref name="callerTier"/> reaches the key's tier AND the key can be
     /// set at the level asked for (a Rooftop-scope key needs a rooftop; a Tenant-scope key is not set at one).
     /// </summary>
-    public async Task<IReadOnlyList<EffectiveSetting>> GetEffectiveAsync(Guid tenantId, Guid? rooftopId, EditableBy callerTier, CancellationToken ct)
+    public Task<IReadOnlyList<EffectiveSetting>> GetEffectiveAsync(Guid tenantId, Guid? rooftopId, EditableBy callerTier, CancellationToken ct) =>
+        EffectiveAsync(tenantId, rooftopId, callerTier, SettingsCatalog.Definitions, ct);
+
+    /// <summary>One catalog key's effective value at <paramref name="rooftopId"/>, for a Dealer caller (see the type remarks).</summary>
+    /// <exception cref="KeyNotFoundException">The key is not in the catalog.</exception>
+    public async Task<EffectiveSetting> GetEffectiveAsync(Guid tenantId, Guid? rooftopId, string key, CancellationToken ct)
+    {
+        if (!SettingsCatalog.All.TryGetValue(key, out var definition))
+            throw new KeyNotFoundException($"Unknown setting '{key}'.");
+        return (await EffectiveAsync(tenantId, rooftopId, EditableBy.Dealer, [definition], ct))[0];
+    }
+
+    private async Task<IReadOnlyList<EffectiveSetting>> EffectiveAsync(
+        Guid tenantId, Guid? rooftopId, EditableBy callerTier, IReadOnlyList<SettingDefinition> definitions, CancellationToken ct)
     {
         var snapshot = await cache.GetAsync(tenantId, ct);
         IReadOnlyDictionary<string, string>? own = null;
         if (rooftopId is { } r && snapshot.RooftopSettings is { } overrides)
             overrides.TryGetValue(r, out own);
 
-        var result = new List<EffectiveSetting>(SettingsCatalog.Definitions.Count);
-        foreach (var d in SettingsCatalog.Definitions)
+        var clampKeys = definitions.Where(d => EffectiveSettings.BoolClamps.ContainsKey(d.Key)).Select(d => EffectiveSettings.BoolClamps[d.Key]).ToList();
+        IReadOnlyDictionary<string, string> entitled = clampKeys.Count == 0
+            ? new Dictionary<string, string>()
+            : await entitlements.GetManyAsync(tenantId, rooftopId, clampKeys, entitlements.UtcNow, ct);
+
+        var result = new List<EffectiveSetting>(definitions.Count);
+        foreach (var d in definitions)
         {
             var (value, source) = (d.Default, SettingSources.Default);
             if (d.Scope != SettingScope.Tenant && own is not null && own.TryGetValue(d.Key, out var rooftopValue))
                 (value, source) = (rooftopValue, SettingSources.Rooftop);
             else if (d.Scope != SettingScope.Rooftop && snapshot.Settings.TryGetValue(d.Key, out var tenantValue))
                 (value, source) = (tenantValue, SettingSources.Tenant);
+            if (EffectiveSettings.BoolClamps.TryGetValue(d.Key, out var entitlementKey) && entitled.GetValueOrDefault(entitlementKey) != "true" && value != "false")
+                (value, source) = ("false", SettingSources.EntitlementClamped);
             result.Add(new EffectiveSetting(d.Key, value, source, callerTier >= d.EditableBy && FitsLevel(d.Scope, rooftopId)));
         }
         return result;

@@ -11,7 +11,8 @@ namespace DealerPlatform.Settings;
 /// Plan 3 keys keep their names and the ranges their readers already honour (a value a reader would ignore is refused on write):
 /// quiet hours may only narrow 08:00-21:00 (R34) and must leave a non-empty window; the reminder lead time is 1..720 hours; the lead
 /// SLA 1..10080 minutes; the time zone a Windows id (what <c>usp_CreateTenant</c> accepts). Tiers: <c>CampaignAudienceScope</c> and
-/// <c>TimeZone</c> are Operator, the rest Dealer.
+/// <c>TimeZone</c> are Operator, the rest Dealer. <c>sms.enabled</c> / <c>email.enabled</c> (Task 4) are Dealer switches at the rooftop
+/// whose effective value is clamped by an entitlement (<see cref="EffectiveSettings"/>).
 /// </para>
 /// </summary>
 public static partial class SettingsCatalog
@@ -46,6 +47,9 @@ public static partial class SettingsCatalog
         new(SettingKeys.SmsSenderName, SettingType.String, null, SettingScope.Both, EditableBy.Dealer, MaxLength(50)),
         // Default null: the brand's throughput (Task 14 clamps; Task 15 adds the entitlement clamp).
         new(SettingKeys.SmsCampaignRatePerMinute, SettingType.Int, null, SettingScope.Rooftop, EditableBy.Dealer, Range(1, MaxCampaignRatePerMinute)),
+        // Task 4: the dealer's channel switches; clamped by the sms.included / email.included entitlements (EffectiveSettings).
+        new(SettingKeys.SmsEnabled, SettingType.Bool, "true", SettingScope.Rooftop, EditableBy.Dealer),
+        new(SettingKeys.EmailEnabled, SettingType.Bool, "true", SettingScope.Rooftop, EditableBy.Dealer),
     ];
 
     /// <summary>Every definition, by key (ordinal).</summary>

@@ -1,0 +1,458 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Text.Json;
+using DealerPlatform.Data;
+using DealerPlatform.Data.Platform;
+using DealerPlatform.Platform.Tests.Api;
+using DealerPlatform.Settings;
+using DealerPlatform.Testing;
+using Microsoft.Data.SqlClient;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace DealerPlatform.Platform.Tests.Settings;
+
+/// <summary>
+/// Plan 4 Task 4: contract entitlements (<c>platform.TenantEntitlement</c>): effective-dated resolution (rooftop row, tenant row,
+/// default), overlap rejection, the clamp of <c>sms.enabled</c>/<c>email.enabled</c>, operator-only writes (dp_app may only read; the
+/// ops path writes as dp_platform) and ending with an audit trail.
+/// </summary>
+[Collection("platform")]
+public sealed class EntitlementTests(PlatformFixture platform) : IAsyncLifetime
+{
+    private const string Forbidden = "https://dealer-platform/errors/forbidden";
+    private const string ValidationFailed = "https://dealer-platform/errors/validation-failed";
+    private const string NotFound = "https://dealer-platform/errors/not-found";
+    private const string EntitlementOverlap = "https://dealer-platform/errors/entitlement-overlap";
+    private static readonly string[] Configure = ["crm.configure"];
+
+    /// <summary>A fixed instant on a whole second (columns are datetime2(3)).</summary>
+    private static readonly DateTime T0 = new(2027, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
+    private readonly ApiFactory _api = new(platform);
+
+    private SqlServerFixture Sql => platform.Sql;
+
+    public Task InitializeAsync() => Task.CompletedTask;
+
+    public async Task DisposeAsync() => await _api.DisposeAsync();
+
+    private EntitlementService Entitlements => _api.Services.GetRequiredService<EntitlementService>();
+
+    private EffectiveSettings Effective => _api.Services.GetRequiredService<EffectiveSettings>();
+
+    private SettingsService Settings => _api.Services.GetRequiredService<SettingsService>();
+
+    private DateTime Now => DateTime.SpecifyKind(new DateTime(_api.Time.GetUtcNow().UtcDateTime.Ticks / TimeSpan.TicksPerSecond * TimeSpan.TicksPerSecond), DateTimeKind.Utc);
+
+    private async Task<(Guid TenantId, Guid RooftopA, Guid RooftopB)> TenantAsync()
+    {
+        var (tenantId, a) = await TestData.SeedTenantAsync(Sql, "Entitlements " + Guid.NewGuid().ToString("N")[..10]);
+        var b = Guid.NewGuid();
+        await using var db = TenantScope.Create(Sql, tenantId);
+        db.Add(new Rooftop { Id = b, TenantId = tenantId, Name = "Second", DealerCode = "D-" + b.ToString("N")[..8] });
+        await db.SaveChangesAsync();
+        return (tenantId, a, b);
+    }
+
+    /// <summary>A context on the platform login (dp_platform), as the ops endpoints use.</summary>
+    private PlatformDbContext OpsDb(Guid tenantId) => TenantScope.Create(Sql, tenantId, connectionString: Sql.PlatformConnectionString);
+
+    private async Task<EntitlementWriteResult> GrantAsync(
+        Guid tenantId, Guid? rooftopId, string key, string value, DateTime from, DateTime? to, string contractRef = "MSA-TEST-1", string reason = "Signed order form")
+    {
+        await using var db = OpsDb(tenantId);
+        return await Entitlements.GrantAsync(db, tenantId, rooftopId, key, value, from, to, contractRef, reason, default);
+    }
+
+    private static Guid Granted(EntitlementWriteResult result) =>
+        Assert.IsType<EntitlementWriteResult.Ok>(result).EntitlementId;
+
+    private Task<string> GetAsync(Guid tenantId, Guid? rooftopId, string key, DateTime asOf) =>
+        Entitlements.GetAsync(tenantId, rooftopId, key, asOf, default);
+
+    private async Task<SignedInUser> DealerAsync(Guid tenantId, params Guid[] rooftops)
+    {
+        var user = await TestSignIn.CreateAsync(Sql, _api.NewClient, tenantId, _api.Time);
+        await using var db = TenantScope.Create(Sql, tenantId);
+        var role = new Role { TenantId = tenantId, Name = "Configure " + Guid.NewGuid().ToString("N")[..6] };
+        db.Add(role);
+        foreach (var permissionId in await db.Set<Permission>().Where(p => Configure.Contains(p.Code)).Select(p => p.Id).ToListAsync())
+            db.Add(new RolePermission { TenantId = tenantId, RoleId = role.Id, PermissionId = permissionId });
+        foreach (var rooftop in rooftops)
+            db.Add(new UserRooftopRole { TenantId = tenantId, UserId = user.UserId, RooftopId = rooftop, RoleId = role.Id });
+        await db.SaveChangesAsync();
+        return user;
+    }
+
+    private static async Task<JsonElement> ProblemAsync(HttpResponseMessage response, HttpStatusCode status, string? type = null)
+    {
+        var body = await response.Content.ReadAsStringAsync();
+        Assert.True(status == response.StatusCode, $"expected {(int)status}, got {(int)response.StatusCode}: {body}");
+        var root = JsonDocument.Parse(body).RootElement.Clone();
+        if (type is not null)
+            Assert.Equal(type, root.GetProperty("type").GetString());
+        return root;
+    }
+
+    private static async Task<JsonElement> JsonAsync(HttpResponseMessage response, HttpStatusCode status = HttpStatusCode.OK)
+    {
+        var body = await response.Content.ReadAsStringAsync();
+        Assert.True(response.StatusCode == status, $"expected {(int)status}, got {(int)response.StatusCode}: {body}");
+        return JsonDocument.Parse(body).RootElement.Clone();
+    }
+
+    private static async Task ExpectAsync(HttpResponseMessage response, HttpStatusCode status)
+    {
+        var body = await response.Content.ReadAsStringAsync();
+        Assert.True(status == response.StatusCode, $"expected {(int)status}, got {(int)response.StatusCode}: {body}");
+    }
+
+    private static Task<HttpResponseMessage> PostAsync(HttpClient client, string path, object body, string? ifMatch = null, Guid? impersonate = null)
+    {
+        var request = new HttpRequestMessage(HttpMethod.Post, path) { Content = JsonContent.Create(body) };
+        if (ifMatch is not null)
+            request.Headers.TryAddWithoutValidation("If-Match", ifMatch);
+        if (impersonate is { } t)
+            request.Headers.Add("X-Impersonate-Tenant", t.ToString());
+        return client.SendAsync(request);
+    }
+
+    private async Task<int> CountAsync(Guid tenantId)
+    {
+        await using var admin = await Db.OpenAsync(Sql.AdminConnectionString, tenantId);
+        return (int)(await Db.ScalarAsync(admin, "SELECT COUNT(*) FROM platform.TenantEntitlement WHERE TenantId = @t", ("@t", tenantId)))!;
+    }
+
+    [Fact]
+    public async Task Resolution_uses_period_containing_now()
+    {
+        var (tenantId, a, _) = await TenantAsync();
+        Granted(await GrantAsync(tenantId, null, EntitlementKeys.SmsMonthlyAllowance, "1000", T0, T0.AddDays(30)));
+        Granted(await GrantAsync(tenantId, null, EntitlementKeys.SmsMonthlyAllowance, "2500", T0.AddDays(30), null));
+
+        // Before any period: the catalog default; inside each half-open period: its value; the boundary belongs to the later period.
+        Assert.Equal("0", await GetAsync(tenantId, null, EntitlementKeys.SmsMonthlyAllowance, T0.AddSeconds(-1)));
+        Assert.Equal("1000", await GetAsync(tenantId, null, EntitlementKeys.SmsMonthlyAllowance, T0));
+        Assert.Equal("1000", await GetAsync(tenantId, a, EntitlementKeys.SmsMonthlyAllowance, T0.AddDays(30).AddMilliseconds(-1)));
+        Assert.Equal("2500", await GetAsync(tenantId, null, EntitlementKeys.SmsMonthlyAllowance, T0.AddDays(30)));
+        Assert.Equal("2500", await GetAsync(tenantId, a, EntitlementKeys.SmsMonthlyAllowance, T0.AddYears(5)));
+
+        // Other keys keep their defaults.
+        Assert.Equal("1", await GetAsync(tenantId, a, EntitlementKeys.SmsNumbersPerRooftop, T0));
+        Assert.Equal("false", await GetAsync(tenantId, a, EntitlementKeys.SmsIncluded, T0));
+        await Assert.ThrowsAsync<KeyNotFoundException>(() => GetAsync(tenantId, a, "sms.noSuchThing", T0));
+
+        // The catalog (brief values, verbatim).
+        Assert.Equal(
+            new Dictionary<string, (EntitlementType, string)>
+            {
+                ["sms.included"] = (EntitlementType.Bool, "false"),
+                ["email.included"] = (EntitlementType.Bool, "false"),
+                ["sms.monthlyAllowance"] = (EntitlementType.Int, "0"),
+                ["email.monthlyAllowance"] = (EntitlementType.Int, "0"),
+                ["sms.numbersPerRooftop"] = (EntitlementType.Int, "1"),
+                ["allowance.blockEssential"] = (EntitlementType.Bool, "false"),
+                ["sms.separateSubaccount"] = (EntitlementType.Bool, "false"),
+                ["sms.campaignPerRooftop"] = (EntitlementType.Bool, "false"),
+                ["sms.allowThirdPartyLeadConsent"] = (EntitlementType.Bool, "false"),
+            },
+            EntitlementCatalog.All.ToDictionary(kv => kv.Key, kv => (kv.Value.Type, kv.Value.Default)));
+
+        // "Now" is the app clock: a period around now applies, and stops applying once the clock passes its end.
+        var now = Now;
+        Granted(await GrantAsync(tenantId, null, EntitlementKeys.SmsIncluded, "true", now.AddHours(-1), now.AddHours(1)));
+        Assert.True(await Effective.SmsEnabledAsync(tenantId, a, default));
+        _api.Time.Advance(TimeSpan.FromHours(2));
+        Assert.False(await Effective.SmsEnabledAsync(tenantId, a, default));
+    }
+
+    [Fact]
+    public async Task Overlapping_periods_rejected()
+    {
+        var (tenantId, a, _) = await TenantAsync();
+        const string key = EntitlementKeys.EmailMonthlyAllowance;
+        Granted(await GrantAsync(tenantId, null, key, "500", T0, T0.AddDays(30)));
+
+        // Same tenant, level and key: any intersection of [from, to) is refused; a null end is open-ended.
+        Assert.IsType<EntitlementWriteResult.Overlap>(await GrantAsync(tenantId, null, key, "600", T0.AddDays(10), T0.AddDays(40)));
+        Assert.IsType<EntitlementWriteResult.Overlap>(await GrantAsync(tenantId, null, key, "600", T0.AddDays(-10), T0.AddDays(1)));
+        Assert.IsType<EntitlementWriteResult.Overlap>(await GrantAsync(tenantId, null, key, "600", T0.AddDays(-10), null));
+        Assert.IsType<EntitlementWriteResult.Overlap>(await GrantAsync(tenantId, null, key, "600", T0.AddDays(5), T0.AddDays(6)));
+
+        // Adjacent periods touch without overlapping (half-open).
+        Granted(await GrantAsync(tenantId, null, key, "600", T0.AddDays(30), null));
+        Granted(await GrantAsync(tenantId, null, key, "400", T0.AddDays(-10), T0));
+        Assert.IsType<EntitlementWriteResult.Overlap>(await GrantAsync(tenantId, null, key, "700", T0.AddDays(60), T0.AddDays(90)));
+
+        // Another level, another key or another tenant does not overlap.
+        Granted(await GrantAsync(tenantId, a, key, "900", T0, null));
+        Granted(await GrantAsync(tenantId, null, EntitlementKeys.SmsMonthlyAllowance, "900", T0, null));
+        var (other, _, _) = await TenantAsync();
+        Granted(await GrantAsync(other, null, key, "900", T0, null));
+        Assert.Equal(5, await CountAsync(tenantId));
+
+        // Validation (typed by the catalog; contract reference and reason required).
+        Assert.IsType<EntitlementWriteResult.UnknownKey>(await GrantAsync(tenantId, null, "sms.noSuchThing", "1", T0.AddYears(2), null));
+        foreach (var (k, v) in new[] { (EntitlementKeys.SmsNumbersPerRooftop, "-1"), (EntitlementKeys.SmsNumbersPerRooftop, "two"), (EntitlementKeys.SmsIncluded, "yes"), (EntitlementKeys.SmsIncluded, "") })
+            Assert.Equal("value", Assert.IsType<EntitlementWriteResult.Invalid>(await GrantAsync(tenantId, a, k, v, T0.AddYears(2), null)).Field);
+        Assert.Equal("effectiveTo", Assert.IsType<EntitlementWriteResult.Invalid>(await GrantAsync(tenantId, a, EntitlementKeys.SmsIncluded, "true", T0, T0)).Field);
+        Assert.Equal("contractRef", Assert.IsType<EntitlementWriteResult.Invalid>(await GrantAsync(tenantId, a, EntitlementKeys.SmsIncluded, "true", T0, null, contractRef: " ")).Field);
+        Assert.Equal("contractRef", Assert.IsType<EntitlementWriteResult.Invalid>(await GrantAsync(tenantId, a, EntitlementKeys.SmsIncluded, "true", T0, null, contractRef: new string('c', 101))).Field);
+        Assert.Equal("reason", Assert.IsType<EntitlementWriteResult.Invalid>(await GrantAsync(tenantId, a, EntitlementKeys.SmsIncluded, "true", T0, null, reason: "")).Field);
+        Assert.Equal("reason", Assert.IsType<EntitlementWriteResult.Invalid>(await GrantAsync(tenantId, a, EntitlementKeys.SmsIncluded, "true", T0, null, reason: new string('r', 501))).Field);
+        Assert.Equal(5, await CountAsync(tenantId));
+
+        // Values are stored normalised.
+        var id = Granted(await GrantAsync(tenantId, a, EntitlementKeys.SmsIncluded, " TRUE ", T0, null));
+        await using (var db = OpsDb(tenantId))
+            Assert.Equal("true", (await db.Set<TenantEntitlement>().SingleAsync(e => e.Id == id)).Value);
+
+        // Concurrent overlapping grants: exactly one wins.
+        var results = await Task.WhenAll(Enumerable.Range(0, 4).Select(i =>
+            GrantAsync(tenantId, a, EntitlementKeys.SmsCampaignPerRooftop, "true", T0.AddDays(i), null)));
+        Assert.Single(results.OfType<EntitlementWriteResult.Ok>());
+        Assert.Equal(3, results.OfType<EntitlementWriteResult.Overlap>().Count());
+    }
+
+    [Fact]
+    public async Task Rooftop_entitlement_overrides_tenant()
+    {
+        var (tenantId, a, b) = await TenantAsync();
+        const string key = EntitlementKeys.SmsNumbersPerRooftop;
+        Granted(await GrantAsync(tenantId, null, key, "2", T0, null));
+        Granted(await GrantAsync(tenantId, a, key, "5", T0.AddDays(10), T0.AddDays(20)));
+
+        Assert.Equal("5", await GetAsync(tenantId, a, key, T0.AddDays(15)));
+        Assert.Equal("2", await GetAsync(tenantId, a, key, T0.AddDays(25)));
+        Assert.Equal("2", await GetAsync(tenantId, a, key, T0.AddDays(5)));
+        Assert.Equal("2", await GetAsync(tenantId, b, key, T0.AddDays(15)));
+        Assert.Equal("2", await GetAsync(tenantId, null, key, T0.AddDays(15)));
+        Assert.Equal("1", await GetAsync(tenantId, a, key, T0.AddDays(-1)));
+
+        // A rooftop-only grant applies at that rooftop alone.
+        Granted(await GrantAsync(tenantId, b, EntitlementKeys.SmsSeparateSubaccount, "true", T0, null));
+        Assert.Equal("true", await GetAsync(tenantId, b, EntitlementKeys.SmsSeparateSubaccount, T0.AddDays(1)));
+        Assert.Equal("false", await GetAsync(tenantId, a, EntitlementKeys.SmsSeparateSubaccount, T0.AddDays(1)));
+        Assert.Equal("false", await GetAsync(tenantId, null, EntitlementKeys.SmsSeparateSubaccount, T0.AddDays(1)));
+
+        // Entitlements of another tenant are invisible, and its rooftop cannot be named.
+        var (other, otherRooftop, _) = await TenantAsync();
+        Assert.Equal("1", await GetAsync(other, otherRooftop, key, T0.AddDays(15)));
+        Assert.IsType<EntitlementWriteResult.RooftopNotFound>(await GrantAsync(tenantId, otherRooftop, key, "9", T0, null));
+    }
+
+    [Fact]
+    public async Task Sms_enabled_requires_entitlement_and_dealer_switch()
+    {
+        var (tenantId, a, b) = await TenantAsync();
+
+        // The catalog: Dealer switches at the rooftop, default on.
+        foreach (var key in new[] { SettingKeys.SmsEnabled, SettingKeys.EmailEnabled })
+        {
+            var d = SettingsCatalog.All[key];
+            Assert.Equal((SettingType.Bool, "true", SettingScope.Rooftop, EditableBy.Dealer), (d.Type, d.Default, d.Scope, d.EditableBy));
+        }
+        Assert.Equal(("sms.enabled", "email.enabled"), (SettingKeys.SmsEnabled, SettingKeys.EmailEnabled));
+
+        // Not included: off, and the effective view says the entitlement clamped the dealer's (default) switch.
+        Assert.False(await Effective.SmsEnabledAsync(tenantId, a, default));
+        Assert.False(await Effective.EmailEnabledAsync(tenantId, a, default));
+        var sms = (await Settings.GetEffectiveAsync(tenantId, a, EditableBy.Dealer, default)).Single(s => s.Key == SettingKeys.SmsEnabled);
+        Assert.Equal(("false", SettingSources.EntitlementClamped, true), (sms.Value, sms.Source, sms.EditableByCaller));
+
+        // Included from yesterday, open-ended: the dealer's default switch applies.
+        Granted(await GrantAsync(tenantId, null, EntitlementKeys.SmsIncluded, "true", Now.AddDays(-1), null));
+        Assert.True(await Effective.SmsEnabledAsync(tenantId, a, default));
+        Assert.True(await Effective.SmsEnabledAsync(tenantId, b, default));
+        sms = (await Settings.GetEffectiveAsync(tenantId, a, EditableBy.Dealer, default)).Single(s => s.Key == SettingKeys.SmsEnabled);
+        Assert.Equal(("true", SettingSources.Default), (sms.Value, sms.Source));
+
+        // Validators see the real entitlement values.
+        await using (var db = TenantScope.Create(Sql, tenantId))
+        {
+            var context = await Settings.ContextAsync(db, tenantId, a, default);
+            Assert.Equal("true", context.Entitlement(EntitlementKeys.SmsIncluded));
+            Assert.Equal("false", context.Entitlement(EntitlementKeys.EmailIncluded));
+            Assert.Null(context.Entitlement("sms.noSuchThing"));
+        }
+
+        // The dealer switches SMS off at rooftop A: off there (its own choice, not a clamp), still on at B.
+        await using (var db = TenantScope.Create(Sql, tenantId))
+            Assert.IsType<SettingWriteResult.Ok>(await Settings.SetAsync(db, tenantId, a, SettingKeys.SmsEnabled, "false", EditableBy.Dealer, null, default));
+        Assert.False(await Effective.SmsEnabledAsync(tenantId, a, default));
+        Assert.True(await Effective.SmsEnabledAsync(tenantId, b, default));
+        sms = (await Settings.GetEffectiveAsync(tenantId, a, EditableBy.Dealer, default)).Single(s => s.Key == SettingKeys.SmsEnabled);
+        Assert.Equal(("false", SettingSources.Rooftop), (sms.Value, sms.Source));
+
+        // Email: included at rooftop B only.
+        Granted(await GrantAsync(tenantId, b, EntitlementKeys.EmailIncluded, "true", Now.AddDays(-1), null));
+        Assert.False(await Effective.EmailEnabledAsync(tenantId, a, default));
+        Assert.True(await Effective.EmailEnabledAsync(tenantId, b, default));
+        var email = (await Settings.GetEffectiveAsync(tenantId, a, EditableBy.Dealer, default)).Single(s => s.Key == SettingKeys.EmailEnabled);
+        Assert.Equal(("false", SettingSources.EntitlementClamped), (email.Value, email.Source));
+    }
+
+    [Fact]
+    public async Task Dealer_cannot_read_or_write_entitlements_via_api()
+    {
+        var (tenantId, a, b) = await TenantAsync();
+        var dealer = await DealerAsync(tenantId, a, b);
+        var grant = new { key = EntitlementKeys.SmsIncluded, value = "true", effectiveFrom = Now.AddDays(-1), contractRef = "MSA-1", reason = "Order form" };
+
+        // No dealer endpoint; the ops endpoints refuse a tenant user.
+        Assert.Equal(HttpStatusCode.NotFound, (await dealer.Client.GetAsync("/api/entitlements")).StatusCode);
+        await ProblemAsync(await dealer.Client.GetAsync($"/ops/tenants/{tenantId}/entitlements"), HttpStatusCode.Forbidden, Forbidden);
+        await ProblemAsync(await PostAsync(dealer.Client, $"/ops/tenants/{tenantId}/entitlements", grant), HttpStatusCode.Forbidden, Forbidden);
+        await ProblemAsync(await PostAsync(dealer.Client, $"/ops/tenants/{tenantId}/entitlements/{Guid.NewGuid()}/end", new { endAt = T0, reason = "x" }),
+            HttpStatusCode.Forbidden, Forbidden);
+        Assert.Equal(0, await CountAsync(tenantId));
+
+        // An impersonating operator is refused too.
+        var op = await OperatorSignIn.CreateAsync(_api.Services, _api.NewClient, _api.Time);
+        await ProblemAsync(await PostAsync(op.Client, $"/ops/tenants/{tenantId}/entitlements", grant, impersonate: tenantId), HttpStatusCode.Forbidden, Forbidden);
+        var get = new HttpRequestMessage(HttpMethod.Get, $"/ops/tenants/{tenantId}/entitlements");
+        get.Headers.Add("X-Impersonate-Tenant", tenantId.ToString());
+        await ProblemAsync(await op.Client.SendAsync(get), HttpStatusCode.Forbidden, Forbidden);
+        Assert.Equal(0, await CountAsync(tenantId));
+
+        // dp_app (the dealer API's and the Workers' login) may not write the table at all: the manifest gives it SELECT only.
+        await using (var app = TenantScope.Create(Sql, tenantId))
+        {
+            var e = await Assert.ThrowsAsync<DbUpdateException>(() =>
+                Entitlements.GrantAsync(app, tenantId, null, EntitlementKeys.SmsIncluded, "true", T0, null, "MSA-1", "Order form", default));
+            Assert.True(e.InnerException is SqlException s && Db.IsPermissionDenied(s), e.InnerException?.Message);
+        }
+        Assert.Equal(0, await CountAsync(tenantId));
+
+        // The operator writes through the ops path (dp_platform).
+        var created = await JsonAsync(await PostAsync(op.Client, $"/ops/tenants/{tenantId}/entitlements", grant), HttpStatusCode.Created);
+        var id = created.GetProperty("id").GetGuid();
+        Assert.Equal(1, await CountAsync(tenantId));
+
+        await using (var app = await Db.OpenAsync(Sql.AppConnectionString, tenantId))
+        {
+            Assert.Equal(1, (int)(await Db.ScalarAsync(app, "SELECT COUNT(*) FROM platform.TenantEntitlement"))!);
+            foreach (var statement in new[]
+                     {
+                         "INSERT platform.TenantEntitlement (Id, TenantId, [Key], Value, EffectiveFrom, ContractRef, Reason, CreatedAt, UpdatedAt) VALUES (NEWID(), @t, N'sms.included', N'true', SYSUTCDATETIME(), N'x', N'x', SYSUTCDATETIME(), SYSUTCDATETIME())",
+                         "UPDATE platform.TenantEntitlement SET Value = N'false' WHERE TenantId = @t",
+                         "UPDATE platform.TenantEntitlement SET EffectiveTo = SYSUTCDATETIME() WHERE TenantId = @t",
+                         "DELETE platform.TenantEntitlement WHERE TenantId = @t",
+                     })
+            {
+                var e = await Assert.ThrowsAsync<SqlException>(() => Db.ScalarAsync(app, statement, ("@t", tenantId)));
+                Assert.True(Db.IsPermissionDenied(e), $"dp_app {statement}: expected permission denied, got {e.Number}");
+            }
+        }
+
+        // Even the platform login cannot delete an entitlement or rewrite its terms: it may only end it.
+        await using (var platformLogin = await Db.OpenAsync(Sql.PlatformConnectionString, tenantId))
+        {
+            foreach (var statement in new[]
+                     {
+                         "DELETE platform.TenantEntitlement WHERE TenantId = @t",
+                         "UPDATE platform.TenantEntitlement SET Value = N'false' WHERE TenantId = @t",
+                         "UPDATE platform.TenantEntitlement SET EffectiveFrom = SYSUTCDATETIME() WHERE TenantId = @t",
+                         "UPDATE platform.TenantEntitlement SET ContractRef = N'other' WHERE TenantId = @t",
+                     })
+            {
+                var e = await Assert.ThrowsAsync<SqlException>(() => Db.ScalarAsync(platformLogin, statement, ("@t", tenantId)));
+                Assert.True(Db.IsPermissionDenied(e), $"dp_platform {statement}: expected permission denied, got {e.Number}");
+            }
+        }
+        await using (var db = OpsDb(tenantId))
+            Assert.Equal("true", (await db.Set<TenantEntitlement>().SingleAsync(x => x.Id == id)).Value);
+
+        // The dealer sees the outcome only as the effective switch.
+        var list = await JsonAsync(await dealer.Client.GetAsync($"/api/settings?rooftopId={a}"));
+        var sms = list.EnumerateArray().Single(e => e.GetProperty("key").GetString() == SettingKeys.SmsEnabled);
+        Assert.Equal("true", sms.GetProperty("value").GetString());
+    }
+
+    [Fact]
+    public async Task End_sets_effective_to_and_audits()
+    {
+        var (tenantId, a, _) = await TenantAsync();
+        var op = await OperatorSignIn.CreateAsync(_api.Services, _api.NewClient, _api.Time);
+        var basePath = $"/ops/tenants/{tenantId}/entitlements";
+        const string key = EntitlementKeys.SmsAllowThirdPartyLeadConsent;
+
+        var created = await PostAsync(op.Client, basePath,
+            new { key, value = "true", effectiveFrom = T0, contractRef = "MSA-0042", reason = "Indemnity acknowledged" });
+        var view = await JsonAsync(created, HttpStatusCode.Created);
+        var id = view.GetProperty("id").GetGuid();
+        var etag = created.Headers.ETag?.Tag;
+        Assert.NotNull(etag);
+        Assert.Equal(JsonValueKind.Null, view.GetProperty("effectiveTo").ValueKind);
+
+        // Ops request validation and overlap.
+        await ProblemAsync(await PostAsync(op.Client, basePath, new { key, value = "true", effectiveFrom = T0.AddDays(1), contractRef = "MSA-0043", reason = "Again" }),
+            HttpStatusCode.Conflict, EntitlementOverlap);
+        await ProblemAsync(await PostAsync(op.Client, basePath, new { key = "sms.noSuchThing", value = "true", effectiveFrom = T0, contractRef = "x", reason = "x" }),
+            HttpStatusCode.BadRequest, ValidationFailed);
+        var noContract = await ProblemAsync(await PostAsync(op.Client, basePath, new { key, value = "true", effectiveFrom = T0.AddYears(3), reason = "x" }),
+            HttpStatusCode.BadRequest, ValidationFailed);
+        Assert.True(noContract.GetProperty("errors").TryGetProperty("contractRef", out _), noContract.GetRawText());
+        await ProblemAsync(await PostAsync(op.Client, basePath, new { key, value = "true", contractRef = "x", reason = "x" }), HttpStatusCode.BadRequest, ValidationFailed);
+        await ProblemAsync(await PostAsync(op.Client, $"/ops/tenants/{Guid.NewGuid()}/entitlements", new { key, value = "true", effectiveFrom = T0, contractRef = "x", reason = "x" }),
+            HttpStatusCode.NotFound, NotFound);
+        await ProblemAsync(await PostAsync(op.Client, basePath, new { rooftopId = Guid.NewGuid(), key, value = "true", effectiveFrom = T0, contractRef = "x", reason = "x" }),
+            HttpStatusCode.NotFound, NotFound);
+
+        // Ending: reason required; If-Match required (428) and checked (412); the end must lie within the period.
+        var endPath = $"{basePath}/{id}/end";
+        var noReason = await ProblemAsync(await PostAsync(op.Client, endPath, new { endAt = T0.AddDays(5) }, etag), HttpStatusCode.BadRequest, ValidationFailed);
+        Assert.True(noReason.GetProperty("errors").TryGetProperty("reason", out _), noReason.GetRawText());
+        await ProblemAsync(await PostAsync(op.Client, endPath, new { endAt = T0.AddDays(5), reason = "Complaint rate" }), HttpStatusCode.PreconditionRequired);
+        await ProblemAsync(await PostAsync(op.Client, endPath, new { endAt = T0.AddDays(5), reason = "Complaint rate" }, "\"AAAAAAAAAAE=\""), HttpStatusCode.PreconditionFailed);
+        var early = await ProblemAsync(await PostAsync(op.Client, endPath, new { endAt = T0.AddSeconds(-1), reason = "Complaint rate" }, etag),
+            HttpStatusCode.BadRequest, ValidationFailed);
+        Assert.True(early.GetProperty("errors").TryGetProperty("endAt", out _), early.GetRawText());
+        await ProblemAsync(await PostAsync(op.Client, $"{basePath}/{Guid.NewGuid()}/end", new { endAt = T0.AddDays(5), reason = "x" }, etag), HttpStatusCode.NotFound, NotFound);
+
+        var ended = await PostAsync(op.Client, endPath, new { endAt = T0.AddDays(5), reason = "Complaint rate above threshold" }, etag);
+        await ExpectAsync(ended, HttpStatusCode.NoContent);
+        Assert.NotEqual(etag, ended.Headers.ETag?.Tag);
+        Assert.Equal("true", await GetAsync(tenantId, a, key, T0.AddDays(5).AddMilliseconds(-1)));
+        Assert.Equal("false", await GetAsync(tenantId, a, key, T0.AddDays(5)));
+
+        // Never later than the current end; earlier (or exactly at the start) is fine. The kill switch uses the service directly.
+        var late = await ProblemAsync(await PostAsync(op.Client, endPath, new { endAt = T0.AddDays(6), reason = "x" }, ended.Headers.ETag!.Tag),
+            HttpStatusCode.BadRequest, ValidationFailed);
+        Assert.True(late.GetProperty("errors").TryGetProperty("endAt", out _), late.GetRawText());
+        await using (var db = OpsDb(tenantId))
+            Assert.IsType<EntitlementWriteResult.Ok>(await Entitlements.EndAsync(db, id, T0.AddDays(3), "Kill switch: opt-out rate", default));
+        Assert.Equal("false", await GetAsync(tenantId, a, key, T0.AddDays(4)));
+
+        // The list: every period, past, current and future, by key then start, each with its version and the new end.
+        Granted(await GrantAsync(tenantId, null, key, "true", T0.AddDays(10), null));
+        Granted(await GrantAsync(tenantId, a, EntitlementKeys.EmailIncluded, "true", T0.AddDays(-30), T0.AddDays(-1)));
+        var list = (await JsonAsync(await op.Client.GetAsync(basePath))).EnumerateArray().ToList();
+        Assert.Equal(
+            [(EntitlementKeys.EmailIncluded, T0.AddDays(-30)), (key, T0), (key, T0.AddDays(10))],
+            list.Select(e => (e.GetProperty("key").GetString()!, e.GetProperty("effectiveFrom").GetDateTime().ToUniversalTime())).ToList());
+        Assert.Equal(T0.AddDays(3), list[1].GetProperty("effectiveTo").GetDateTime().ToUniversalTime());
+        Assert.Equal(("MSA-0042", "Indemnity acknowledged"), (list[1].GetProperty("contractRef").GetString(), list[1].GetProperty("reason").GetString()));
+        Assert.False(string.IsNullOrEmpty(list[1].GetProperty("rowVersion").GetString()));
+        Assert.Equal(a, list[0].GetProperty("rooftopId").GetGuid());
+
+        // Audit: the entity rows carry the Operator tier and the grant's / end's reason; the Ops: rows name the operator.
+        await using var admin = await Db.OpenAsync(Sql.AdminConnectionString, tenantId);
+        var rows = await Db.QueryAsync(admin,
+            "SELECT Action, ActorTier, Reason, AfterJson FROM platform.AuditLog WHERE TenantId = @t AND EntityType = N'TenantEntitlement' AND EntityId = @id AND Action NOT LIKE N'Ops:%' ORDER BY At, Id",
+            ("@t", tenantId), ("@id", id));
+        Assert.Equal(3, rows.Count);
+        Assert.Equal(("Insert", "Operator", "Indemnity acknowledged"), ((string)rows[0][0]!, (string?)rows[0][1], (string?)rows[0][2]));
+        Assert.Equal(("Update", "Operator", "Complaint rate above threshold"), ((string)rows[1][0]!, (string?)rows[1][1], (string?)rows[1][2]));
+        Assert.Contains("EffectiveTo", (string)rows[1][3]!, StringComparison.Ordinal);
+        Assert.Equal(("Update", "Operator", "Kill switch: opt-out rate"), ((string)rows[2][0]!, (string?)rows[2][1], (string?)rows[2][2]));
+
+        var ops = await Db.QueryAsync(admin,
+            "SELECT Action, ActorTier, Reason, AfterJson FROM platform.AuditLog WHERE TenantId = @t AND EntityId = @id AND Action LIKE N'Ops:%' ORDER BY At, Id",
+            ("@t", tenantId), ("@id", id));
+        Assert.Equal(["Ops:GrantEntitlement", "Ops:EndEntitlement"], ops.Select(r => (string)r[0]!).ToArray());
+        Assert.All(ops, r => Assert.Contains(op.AccountId.ToString(), (string)r[3]!, StringComparison.OrdinalIgnoreCase));
+        Assert.Equal(("Operator", "Complaint rate above threshold"), ((string?)ops[1][1], (string?)ops[1][2]));
+    }
+}

@@ -41,6 +41,7 @@ public static class ProblemTypes
     public const string Overlap = Base + "overlap";
     public const string InvalidStatus = Base + "invalid-status";
     public const string OptedOut = Base + "opted-out";
+    public const string EntitlementOverlap = Base + "entitlement-overlap";
 
     /// <summary>The type URI for a fixed slug such as a consent-denial reason (<c>sms-no-optin</c>, <c>email-opted-out</c>, ...).</summary>
     public static string ForSlug(string slug) => Base + slug;
