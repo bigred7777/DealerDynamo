@@ -37,7 +37,8 @@ namespace DealerPlatform.Crm.Messaging.Sending;
 /// <item><b>Outcome</b> (<see cref="RecordOutcomeAsync"/>): a second transaction of its own, applied only while the message is still
 /// Sending with the same attempt; it cancels the reaper's job (Task 2). Accepted → <see cref="MarkSentAsync"/>: Sent, provider id, <c>SentAt</c>, and (I2) the first response of
 /// a Conversational/Transactional message with <c>CountsAsResponse</c>, stamped with the claim's time, with its SLA-job cancel; Transient →
-/// Queued again (attempt kept), and the exception is rethrown so the consumer or job host retries; Permanent → Failed plus a note carrying
+/// Queued again (attempt kept), and the exception is rethrown so the consumer or job host retries, unless the attempt has reached
+/// <see cref="SendOptions.MaxAttempts"/> (then Failed, <see cref="AttemptsExhaustedReason"/>, not rethrown); Permanent → Failed plus a note carrying
 /// the code; Expired → Failed (<see cref="ExpiredReason"/>); OptedOut → Failed plus a note, and a CRM OptOut
 /// (<see cref="ProviderOptOutSource"/>) through <see cref="RevocationService.ProviderOptOutAsync"/>.</item>
 /// </list>
@@ -66,6 +67,9 @@ public partial class MessageSender(
     /// The failure reason of a send whose outcome stayed unknown past the reaper's grace (Task 2, spec 7.1): never resent automatically.
     /// </summary>
     public const string UnknownOutcomeReason = "send-outcome-unknown";
+
+    /// <summary>The failure reason of a send that would be requeued at or past <see cref="SendOptions.MaxAttempts"/> (Task 2 fix round 1, M3).</summary>
+    public const string AttemptsExhaustedReason = "send-attempts-exhausted";
 
     /// <summary>
     /// Sends one queued message: claims it on a new context (<see cref="PlatformDbContext.CreateSibling"/> of <paramref name="db"/>, so the
@@ -178,7 +182,16 @@ public partial class MessageSender(
                 return SendOutcome.Sent;
             }
 
-            if (failure!.Kind == ProviderFailureKind.Transient)
+            var conversation = await db.Set<Conversation>().AsNoTracking().SingleOrDefaultAsync(c => c.Id == message.ConversationId, token);
+            if (failure!.Kind == ProviderFailureKind.Transient && attempt >= options.MaxAttempts)
+            {
+                // M3: no more attempts: failed instead of requeued (and not rethrown, so the host does not retry).
+                LogProviderRefused(logger, messageId, attempt, failure.Kind, failure.Code);
+                Fail(db, message, conversation, conversation?.Channel, AttemptsExhaustedReason, now);
+                return SendOutcome.Failed;
+            }
+
+            if (failure.Kind == ProviderFailureKind.Transient)
             {
                 // The attempt number stays: the next claim takes the next one, so a late outcome of this attempt stays stale.
                 message.DeliveryStatus = DeliveryStatus.Queued;
@@ -187,7 +200,6 @@ public partial class MessageSender(
                 return SendOutcome.Requeued;
             }
 
-            var conversation = await db.Set<Conversation>().AsNoTracking().SingleOrDefaultAsync(c => c.Id == message.ConversationId, token);
             var reason = failure.Kind switch
             {
                 ProviderFailureKind.OptedOut => $"{ProviderOptOutSource} ({failure.Code})",

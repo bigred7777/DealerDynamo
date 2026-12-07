@@ -44,8 +44,9 @@ public sealed record SystemSmsClaim(Guid RequestId, int Attempt, string Kind, st
 /// <item><b>Provider call</b> with no transaction open and <see cref="CancellationToken.None"/>, classified by <see cref="ProviderCall"/>
 /// exactly as for messages. Unknown → nothing recorded, the row stays Sending for the reaper.</item>
 /// <item><b>Outcome</b> (<see cref="RecordOutcomeAsync"/>, a second transaction of its own): only for the current attempt of a row still
-/// Sending. Accepted → <c>SentAt</c>, <c>ProviderMessageId</c>; Transient → unclaimed again and the exception rethrown (the consumer host
-/// redelivers and the next claim takes the next attempt); Permanent/Expired/OptedOut → <c>FailedAt</c> + <c>FailureReason</c>; an
+/// Sending. Accepted → <c>SentAt</c>, <c>OutboundProviderMessageId</c>; Transient → unclaimed again and the exception rethrown (the consumer host
+/// redelivers and the next claim takes the next attempt), unless the attempt has reached <see cref="SendOptions.MaxAttempts"/> (then
+/// Failed, <see cref="MessageSender.AttemptsExhaustedReason"/>); Permanent/Expired/OptedOut → <c>FailedAt</c> + <c>FailureReason</c>; an
 /// OptedOut HELP reply also records the provider opt-out (a confirmation's recipient already opted out).</item>
 /// </list>
 /// The reaper (<see cref="SendReaperJobHandler"/>) settles a row left Sending: Found → Sent; otherwise, after the grace, Failed
@@ -54,7 +55,7 @@ public sealed record SystemSmsClaim(Guid RequestId, int Attempt, string Kind, st
 public partial class SystemSmsSender(
     ISmsProvider sms, RevocationService revocations, SendOptions options, TimeProvider time, ILogger<SystemSmsSender> logger)
 {
-    /// <summary>The <see cref="SystemSmsRequest.InboundProviderMessageId"/> prefix of an opt-out confirmation's row (then the consent id).</summary>
+    /// <summary>The <see cref="SystemSmsRequest.ProviderMessageId"/> (inbound key) prefix of an opt-out confirmation's row (then the consent id).</summary>
     public const string ConfirmationKeyPrefix = "optout:";
 
     /// <summary>
@@ -214,7 +215,14 @@ public partial class SystemSmsSender(
                 return SendOutcome.Sent;
             }
 
-            if (failure!.Kind == ProviderFailureKind.Transient)
+            if (failure!.Kind == ProviderFailureKind.Transient && attempt >= options.MaxAttempts)
+            {
+                LogProviderRefused(logger, requestId, attempt, failure.Kind, failure.Code);
+                Fail(row, MessageSender.AttemptsExhaustedReason, now);
+                return SendOutcome.Failed;
+            }
+
+            if (failure.Kind == ProviderFailureKind.Transient)
             {
                 row.SendingStartedAt = null;
                 row.SendLeaseUntil = null;
@@ -248,7 +256,7 @@ public partial class SystemSmsSender(
     internal static void MarkSent(SystemSmsRequest row, string providerMessageId, DateTime sentAtUtc)
     {
         ArgumentException.ThrowIfNullOrEmpty(providerMessageId);
-        row.ProviderMessageId = providerMessageId.Length > 200 ? providerMessageId[..200] : providerMessageId;
+        row.OutboundProviderMessageId = providerMessageId.Length > 200 ? providerMessageId[..200] : providerMessageId;
         row.SentAt = sentAtUtc;
         row.SendLeaseUntil = null;
     }
@@ -266,7 +274,7 @@ public partial class SystemSmsSender(
         db.Set<SystemSmsRequest>().FromSql($"SELECT * FROM crm.SystemSmsRequest WITH (UPDLOCK, ROWLOCK) WHERE Id = {id}").SingleOrDefaultAsync(ct);
 
     private static Task<SystemSmsRequest?> LockByKeyAsync(PlatformDbContext db, string key, CancellationToken ct) =>
-        db.Set<SystemSmsRequest>().FromSql($"SELECT * FROM crm.SystemSmsRequest WITH (UPDLOCK, ROWLOCK) WHERE InboundProviderMessageId = {key}")
+        db.Set<SystemSmsRequest>().FromSql($"SELECT * FROM crm.SystemSmsRequest WITH (UPDLOCK, ROWLOCK) WHERE ProviderMessageId = {key}")
             .SingleOrDefaultAsync(ct);
 
     /// <summary>Inserts a confirmation's row unless one exists for its key (unique index; a concurrent insert is absorbed).</summary>
@@ -275,7 +283,7 @@ public partial class SystemSmsSender(
         var actor = db.Tenant.UserId;
         return db.Database.ExecuteSqlAsync($"""
             BEGIN TRY
-                INSERT crm.SystemSmsRequest (Id, TenantId, RooftopId, [To], Kind, InboundProviderMessageId, CreatedAt, UpdatedAt, CreatedBy, UpdatedBy)
+                INSERT crm.SystemSmsRequest (Id, TenantId, RooftopId, [To], Kind, ProviderMessageId, CreatedAt, UpdatedAt, CreatedBy, UpdatedBy)
                 VALUES ({Guid.NewGuid()}, {tenantId}, {rooftopId}, {to}, {SystemSmsKinds.OptOutConfirmation}, {key}, {now}, {now}, {actor}, {actor});
             END TRY
             BEGIN CATCH

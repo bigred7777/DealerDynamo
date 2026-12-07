@@ -8,9 +8,9 @@ namespace DealerPlatform.Data.Crm;
 /// <summary>
 /// An automatic reply owed to an inbound SMS (Task 12 fix round 1, ruling R36 M2), and the claim of its two-phase send (Plan 4 Task 2):
 /// the HELP reply (row inserted with the inbound message) and the opt-out confirmation (row inserted by the <c>crm-system-sms</c> consumer
-/// on its first claim, keyed by the OptOut row: <see cref="InboundProviderMessageId"/> = <c>optout:{consentId}</c>). The
+/// on its first claim, keyed by the OptOut row: <see cref="ProviderMessageId"/> = <c>optout:{consentId}</c>). The
 /// <c>crm.sms.system_reply</c> event carries only ids (no phone number in the bus). One row per inbound provider message
-/// (<c>UX_SystemSmsRequest_Tenant_InboundProviderMessageId</c>), so a provider's resend of the same HELP never replies twice.
+/// (<c>UX_SystemSmsRequest_Tenant_ProviderMessageId</c>), so a provider's resend of the same HELP never replies twice.
 /// <para>
 /// States: unclaimed (<see cref="SendingStartedAt"/> null); Sending (<see cref="SendingStartedAt"/> set, <see cref="SentAt"/> and
 /// <see cref="FailedAt"/> null: never claimed again, the reaper settles it after <see cref="SendLeaseUntil"/>); Sent (<see cref="SentAt"/>);
@@ -31,10 +31,13 @@ public class SystemSmsRequest : TenantEntity
     public string Kind { get; set; } = "";
 
     /// <summary>
-    /// The provider's id of the inbound message that asked for it (HELP), or <c>optout:{consentId}</c> for an opt-out confirmation (Plan 4
-    /// Task 2; renamed from <c>ProviderMessageId</c>, which now holds the outbound id).
+    /// The INBOUND key of the row (unique per tenant, <c>UX_SystemSmsRequest_Tenant_ProviderMessageId</c>): for a HELP reply, the provider's id
+    /// of the inbound message that asked for it; for a STOP (opt-out) confirmation, <c>optout:{consentId}</c> (Plan 4 Task 2: the
+    /// confirmation's row is created on its first claim, so one OptOut gets at most one confirmation; that key never collides with a real
+    /// provider id). Not the outbound reply's id: that is <see cref="OutboundProviderMessageId"/> (the column keeps its Plan 3 name for
+    /// rolling-deploy safety, ruling R5).
     /// </summary>
-    public string InboundProviderMessageId { get; set; } = "";
+    public string ProviderMessageId { get; set; } = "";
 
     /// <summary>When the provider accepted the reply (the claim's time when the reaper confirmed it).</summary>
     public DateTime? SentAt { get; set; }
@@ -48,8 +51,8 @@ public class SystemSmsRequest : TenantEntity
     /// <summary>Plan 4 Task 2: until when the current claim may record its outcome; cleared when it is settled.</summary>
     public DateTime? SendLeaseUntil { get; set; }
 
-    /// <summary>Plan 4 Task 2: the provider's id of the outbound reply (status callbacks, Task 9).</summary>
-    public string? ProviderMessageId { get; set; }
+    /// <summary>Plan 4 Task 2: the provider's id of the OUTBOUND reply (status callbacks, Task 9); see <see cref="ProviderMessageId"/>.</summary>
+    public string? OutboundProviderMessageId { get; set; }
 
     /// <summary>Plan 4 Task 2: the sender number used by the current claim (for the reaper's lookup).</summary>
     public string? FromAddress { get; set; }
@@ -71,17 +74,16 @@ public class SystemSmsRequestConfiguration : IEntityTypeConfiguration<SystemSmsR
         b.ToTable("SystemSmsRequest", "crm");
         b.Property(x => x.To).HasMaxLength(32);
         b.Property(x => x.Kind).HasMaxLength(32);
-        b.Property(x => x.InboundProviderMessageId).HasMaxLength(200);
+        b.Property(x => x.ProviderMessageId).HasMaxLength(200);
         b.Property(x => x.SentAt).HasColumnType("datetime2(3)");
         b.Property(x => x.SendingStartedAt).HasColumnType("datetime2(3)");
         b.Property(x => x.SendLeaseUntil).HasColumnType("datetime2(3)");
-        b.Property(x => x.ProviderMessageId).HasMaxLength(200);
+        b.Property(x => x.OutboundProviderMessageId).HasMaxLength(200);
         b.Property(x => x.FromAddress).HasMaxLength(32);
         b.Property(x => x.BodyHash).HasColumnType("binary(32)");
         b.Property(x => x.FailedAt).HasColumnType("datetime2(3)");
         b.Property(x => x.FailureReason).HasMaxLength(100);
         b.HasOne<Rooftop>().WithMany().HasForeignKey(x => x.RooftopId);
-        b.HasIndex(x => new { x.TenantId, x.InboundProviderMessageId }).IsUnique()
-            .HasDatabaseName("UX_SystemSmsRequest_Tenant_InboundProviderMessageId");
+        b.HasIndex(x => new { x.TenantId, x.ProviderMessageId }).IsUnique().HasDatabaseName("UX_SystemSmsRequest_Tenant_ProviderMessageId");
     }
 }

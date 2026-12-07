@@ -20,7 +20,8 @@ namespace DealerPlatform.Crm.Messaging.Sending;
 /// Scheduled by each claim for its lease end and cancelled by a recorded outcome; idempotent (only the attempt it read is settled).
 /// <list type="number">
 /// <item><b>Already settled</b> (no longer Sending: an outcome, a status callback or an earlier reaper run applied) → nothing.</item>
-/// <item><b>Lease not over</b> → rescheduled for the lease end.</item>
+/// <item><b>Lease not over</b> → rescheduled for the lease end. A Sending row with no lease has an expired one (from its claim time),
+/// so it is never pushed forward.</item>
 /// <item><b>Lookup</b> (outside any lock, with the provider of the message's channel and <see cref="ProviderConnectionContext.None"/>):
 /// sender, recipient, the claim's body hash and the window <c>SendingStartedAt − 1 min</c> to <c>SendLeaseUntil + LookupGrace</c>. An
 /// exception is Unknown.</item>
@@ -29,8 +30,10 @@ namespace DealerPlatform.Crm.Messaging.Sending;
 /// <list type="bullet">
 /// <item>Found → Sent with the provider's id (a message through <see cref="MessageSender.MarkSentAsync"/>, so its first response is recorded
 /// with the claim's time).</item>
-/// <item>NotFound once now &gt; <c>SendLeaseUntil + LookupGrace</c> → a message goes back to Queued (resend allowed; the next claim takes the
-/// next attempt) with <see cref="CrmEvents.MessageSendJob"/> due now. A system text is never resent (ruling): Failed, as below.</item>
+/// <item>NotFound from an SMS lookup once now &gt; <c>SendLeaseUntil + LookupGrace</c> → the message goes back to Queued (resend allowed;
+/// the next claim takes the next attempt) with <see cref="CrmEvents.MessageSendJob"/> due now, unless it has had
+/// <see cref="SendOptions.MaxAttempts"/> attempts: then Failed (<see cref="MessageSender.AttemptsExhaustedReason"/>) with one note. An
+/// email's NotFound is unreliable (spec 7.1) and counts as Unknown. A system text is never resent (ruling): Failed, as below.</item>
 /// <item>Unknown (or NotFound within the grace) → wait: the job is rescheduled a minute later, on this run's transaction. Once the grace
 /// is over: Failed with <see cref="MessageSender.UnknownOutcomeReason"/> and, for a message, one timeline note. Never resent.</item>
 /// </list></item>
@@ -80,8 +83,8 @@ public sealed partial class SendReaperJobHandler(
         }
 
         var now = time.GetUtcNow().UtcDateTime;
-        var started = m.SendingStartedAt ?? now;
-        var lease = m.SendLeaseUntil ?? started + options.LeaseDuration;
+        // M7: no lease means an expired one (at the claim's time; with no claim time at all, long ago), never pushed forward.
+        var lease = m.SendLeaseUntil ?? m.SendingStartedAt ?? DateTime.MinValue;
         if (now < lease)
         {
             await new SqlJobScheduler(db).ScheduleAsync(Kind, id, lease, ct);
@@ -90,14 +93,16 @@ public sealed partial class SendReaperJobHandler(
 
         var deadline = lease + options.LookupGrace;
         SendLookupResult result = new SendLookupResult.Unknown();
-        if (m.FromAddress is not null && m.ToAddress is not null && m.Channel is ContactChannel.Sms or ContactChannel.Email)
+        if (m.SendingStartedAt is { } started && m.FromAddress is not null && m.ToAddress is not null
+            && m.Channel is ContactChannel.Sms or ContactChannel.Email)
         {
             var lookup = new SendLookup(id, m.FromAddress, m.ToAddress, m.BodyHash ?? SHA256.HashData(Encoding.UTF8.GetBytes(m.Body)),
                 Utc(started - WindowSlack), Utc(deadline));
             result = await LookupAsync(m.Channel == ContactChannel.Sms ? sms.LookupAsync : email.LookupAsync, lookup, ct);
         }
 
-        var verdict = Decide(result, now > deadline, requeueAllowed: true);
+        // M2 (spec 7.1): only an SMS lookup's NotFound is reliable; an email's NotFound counts as Unknown.
+        var verdict = Decide(result, now > deadline, requeueAllowed: m.Channel == ContactChannel.Sms);
         if (verdict == Verdict.Wait)
         {
             await new SqlJobScheduler(db).ScheduleAsync(Kind, id, now + Interval, ct);
@@ -119,6 +124,11 @@ public sealed partial class SendReaperJobHandler(
             {
                 case Verdict.Sent:
                     await messages.MarkSentAsync(settleDb, message, ((SendLookupResult.Found)result).ProviderMessageId, now, null, token);
+                    break;
+                case Verdict.Requeue when message.SendAttempt >= options.MaxAttempts:
+                    // M3: no more attempts: failed instead of resent.
+                    var exhausted = await settleDb.Set<Conversation>().AsNoTracking().SingleOrDefaultAsync(c => c.Id == message.ConversationId, token);
+                    messages.Fail(settleDb, message, exhausted, exhausted?.Channel, MessageSender.AttemptsExhaustedReason, now);
                     break;
                 case Verdict.Requeue:
                     message.DeliveryStatus = DeliveryStatus.Queued;
@@ -156,7 +166,7 @@ public sealed partial class SendReaperJobHandler(
 
         var now = time.GetUtcNow().UtcDateTime;
         var started = r.SendingStartedAt!.Value;
-        var lease = r.SendLeaseUntil ?? started + options.LeaseDuration;
+        var lease = r.SendLeaseUntil ?? started; // M7: no lease means an expired one.
         if (now < lease)
         {
             await new SqlJobScheduler(db).ScheduleAsync(Kind, id, lease, ct);

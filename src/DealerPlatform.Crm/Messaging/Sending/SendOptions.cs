@@ -9,6 +9,7 @@ public sealed class SendOptions
     public const string SectionName = "Crm:Sending";
     public const string LeaseDurationKey = SectionName + ":" + nameof(LeaseDuration);
     public const string LookupGraceKey = SectionName + ":" + nameof(LookupGrace);
+    public const string MaxAttemptsKey = SectionName + ":" + nameof(MaxAttempts);
 
     /// <summary>
     /// How long a claim may take to record its outcome (<see cref="Data.Crm.Message.SendLeaseUntil"/> = claim time + this). Positive, at
@@ -23,6 +24,12 @@ public sealed class SendOptions
     /// </summary>
     public TimeSpan LookupGrace { get; init; } = TimeSpan.FromMinutes(10);
 
+    /// <summary>
+    /// The most claims (provider calls) one message or system text may have (Task 2 fix round 1, M3): a requeue (the reaper's NotFound or a
+    /// Transient outcome) of an attempt at or past this fails it instead (<c>send-attempts-exhausted</c>). 1 to 20. Default 3.
+    /// </summary>
+    public int MaxAttempts { get; init; } = 3;
+
     /// <exception cref="InvalidOperationException">A value is out of range (the message names the setting, not the value).</exception>
     public void Validate()
     {
@@ -30,6 +37,8 @@ public sealed class SendOptions
             throw new InvalidOperationException($"Setting '{LeaseDurationKey}' must be a positive time span of at most 1 hour.");
         if (LookupGrace <= TimeSpan.Zero || LookupGrace > TimeSpan.FromHours(24))
             throw new InvalidOperationException($"Setting '{LookupGraceKey}' must be a positive time span of at most 24 hours.");
+        if (MaxAttempts is < 1 or > 20)
+            throw new InvalidOperationException($"Setting '{MaxAttemptsKey}' must be a whole number from 1 to 20.");
     }
 
     /// <summary>Reads and validates <c>Crm:Sending</c>; unset values keep their defaults.</summary>
@@ -42,9 +51,20 @@ public sealed class SendOptions
         {
             LeaseDuration = Read(configuration, LeaseDurationKey) ?? defaults.LeaseDuration,
             LookupGrace = Read(configuration, LookupGraceKey) ?? defaults.LookupGrace,
+            MaxAttempts = ReadInt(configuration, MaxAttemptsKey) ?? defaults.MaxAttempts,
         };
         options.Validate();
         return options;
+    }
+
+    private static int? ReadInt(IConfiguration configuration, string key)
+    {
+        var raw = configuration[key];
+        if (string.IsNullOrWhiteSpace(raw))
+            return null;
+        if (!int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var value))
+            throw new InvalidOperationException($"Setting '{key}' must be a whole number.");
+        return value;
     }
 
     private static TimeSpan? Read(IConfiguration configuration, string key)

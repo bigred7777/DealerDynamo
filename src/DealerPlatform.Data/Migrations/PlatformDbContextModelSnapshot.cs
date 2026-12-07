@@ -3526,17 +3526,17 @@ namespace DealerPlatform.Data.Migrations
                         .HasMaxLength(32)
                         .HasColumnType("nvarchar(32)");
 
-                    b.Property<string>("InboundProviderMessageId")
-                        .IsRequired()
-                        .HasMaxLength(200)
-                        .HasColumnType("nvarchar(200)");
-
                     b.Property<string>("Kind")
                         .IsRequired()
                         .HasMaxLength(32)
                         .HasColumnType("nvarchar(32)");
 
+                    b.Property<string>("OutboundProviderMessageId")
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
                     b.Property<string>("ProviderMessageId")
+                        .IsRequired()
                         .HasMaxLength(200)
                         .HasColumnType("nvarchar(200)");
 
@@ -3584,9 +3584,9 @@ namespace DealerPlatform.Data.Migrations
 
                     SqlServerKeyBuilderExtensions.IsClustered(b.HasAlternateKey("TenantId", "Id"));
 
-                    b.HasIndex("TenantId", "InboundProviderMessageId")
+                    b.HasIndex("TenantId", "ProviderMessageId")
                         .IsUnique()
-                        .HasDatabaseName("UX_SystemSmsRequest_Tenant_InboundProviderMessageId");
+                        .HasDatabaseName("UX_SystemSmsRequest_Tenant_ProviderMessageId");
 
                     b.HasIndex("TenantId", "RooftopId");
 

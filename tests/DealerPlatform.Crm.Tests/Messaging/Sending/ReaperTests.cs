@@ -64,6 +64,9 @@ public sealed class ReaperTests(PlatformFixture platform)
 
         public Func<SendLookup, SendLookupResult> Lookup { get; set; } = _ => new SendLookupResult.Unknown();
 
+        /// <summary>Runs while the lookup is in flight, before it answers (the row may change meanwhile).</summary>
+        public Func<SendLookup, Task> DuringLookup { get; set; } = _ => Task.CompletedTask;
+
         public int Sends => _sends;
 
         public int Lookups => _lookups;
@@ -77,10 +80,28 @@ public sealed class ReaperTests(PlatformFixture platform)
             return new ProviderSendResult("sms-" + Guid.NewGuid().ToString("N"));
         }
 
-        public Task<SendLookupResult> LookupAsync(ProviderConnectionContext connection, SendLookup lookup, CancellationToken ct)
+        public async Task<SendLookupResult> LookupAsync(ProviderConnectionContext connection, SendLookup lookup, CancellationToken ct)
         {
             Interlocked.Increment(ref _lookups);
             lock (Asked) Asked.Add(lookup);
+            await DuringLookup(lookup);
+            return Lookup(lookup);
+        }
+    }
+
+    /// <summary>An email provider that accepts sends and answers lookups with <see cref="Lookup"/>.</summary>
+    private sealed class FakeEmail : IEmailProvider
+    {
+        public Func<SendLookup, SendLookupResult> Lookup { get; set; } = _ => new SendLookupResult.Unknown();
+
+        public int Lookups { get; private set; }
+
+        public Task<ProviderSendResult> SendAsync(OutboundEmail email, CancellationToken ct) =>
+            Task.FromResult(new ProviderSendResult("em-" + Guid.NewGuid().ToString("N")));
+
+        public Task<SendLookupResult> LookupAsync(ProviderConnectionContext connection, SendLookup lookup, CancellationToken ct)
+        {
+            Lookups++;
             return Task.FromResult(Lookup(lookup));
         }
     }
@@ -116,15 +137,16 @@ public sealed class ReaperTests(PlatformFixture platform)
         new(new CustomerService(time), new FakeSettings(), new NoOpEnrollmentStopper(), time, NullLogger<RevocationService>.Instance);
 
     /// <summary>A tenant, a customer with a written SMS opt-in and one Queued conversational SMS; with <paramref name="withLead"/>, a New lead it answers.</summary>
-    private async Task<Seeded> SeedAsync(bool withLead = false)
+    private async Task<Seeded> SeedAsync(bool withLead = false, ContactChannel channel = ContactChannel.Sms, int priorAttempts = 0)
     {
         var (tenantId, a, _) = await CrmTestData.TenantAsync(Sql, "Reap");
-        var phone = FictionalPhone();
-        var customerId = await CrmTestData.CustomerAsync(Sql, tenantId, "Pat", "Zebulon", [], [phone]);
+        var email = channel == ContactChannel.Email ? $"pat{Guid.NewGuid():N}@customer.example" : null;
+        var phone = email ?? FictionalPhone();
+        var customerId = await CrmTestData.CustomerAsync(Sql, tenantId, "Pat", "Zebulon", email is null ? [] : [email], email is null ? [phone] : []);
         await using var db = TenantScope.Create(Sql, tenantId);
         db.Add(new ContactConsent
         {
-            TenantId = tenantId, CustomerId = customerId, Channel = ContactChannel.Sms, ContactPoint = phone, Status = ConsentStatus.OptIn,
+            TenantId = tenantId, CustomerId = customerId, Channel = channel, ContactPoint = phone, Status = ConsentStatus.OptIn,
             Source = "test", CapturedAt = Noon.AddDays(-1), Basis = ConsentBasis.Written, EvidenceRef = "form:1",
         });
         Guid? leadId = null;
@@ -142,30 +164,32 @@ public sealed class ReaperTests(PlatformFixture platform)
             leadId = lead.Id;
         }
 
-        var conversationId = await Conversations.GetOrCreateAsync(db, customerId, ContactChannel.Sms, a, null, Noon.AddMinutes(-1), Ct);
+        var conversationId = await Conversations.GetOrCreateAsync(db, customerId, channel, a, null, Noon.AddMinutes(-1), Ct);
         var message = new Message
         {
-            TenantId = tenantId, ConversationId = conversationId, Direction = Direction.Outbound, FromAddress = "+15550000000", ToAddress = phone,
+            TenantId = tenantId, ConversationId = conversationId, Direction = Direction.Outbound,
+            FromAddress = email is null ? "+15550000000" : "crm@dealer.example", ToAddress = phone, Subject = email is null ? null : "Hello",
             Body = "On my way", DeliveryStatus = DeliveryStatus.Queued, SentAt = Noon.AddMinutes(-1), Purpose = MessagePurpose.Conversational,
-            LeadId = leadId,
+            LeadId = leadId, SendAttempt = priorAttempts,
         };
         db.Add(message);
         await db.SaveChangesAsync();
         return new Seeded(tenantId, a, customerId, phone, message.Id, leadId);
     }
 
-    private static MessageSender Sender(ISmsProvider sms, TimeProvider time) => CrmTestData.Sender(new FakeSettings(), time, sms, new NoEmail());
+    private static MessageSender Sender(ISmsProvider sms, TimeProvider time, IEmailProvider? email = null) =>
+        CrmTestData.Sender(new FakeSettings(), time, sms, email ?? new NoEmail());
 
     /// <summary>Claims the seeded message at <see cref="Noon"/> and leaves it Sending (the provider call's outcome never recorded).</summary>
-    private async Task ClaimAsync(Seeded s, FakeSms sms)
+    private async Task ClaimAsync(Seeded s, FakeSms sms, IEmailProvider? email = null)
     {
         await using var db = TenantScope.Create(Sql, s.TenantId);
-        Assert.NotNull(await Sender(sms, new FixedTime(Noon)).ClaimAsync(db, s.MessageId, Ct));
+        Assert.NotNull(await Sender(sms, new FixedTime(Noon), email).ClaimAsync(db, s.MessageId, Ct));
     }
 
-    private static SendReaperJobHandler Reaper(FakeSms sms, TimeProvider time, SystemSmsSender? systemTexts = null) =>
-        new(Sender(sms, time), systemTexts ?? new SystemSmsSender(sms, Revocations(time), new SendOptions(), time, NullLogger<SystemSmsSender>.Instance),
-            sms, new NoEmail(), new SendOptions(), time, NullLogger<SendReaperJobHandler>.Instance);
+    private static SendReaperJobHandler Reaper(FakeSms sms, TimeProvider time, SystemSmsSender? systemTexts = null, IEmailProvider? email = null) =>
+        new(Sender(sms, time, email), systemTexts ?? new SystemSmsSender(sms, Revocations(time), new SendOptions(), time, NullLogger<SystemSmsSender>.Instance),
+            sms, email ?? new NoEmail(), new SendOptions(), time, NullLogger<SendReaperJobHandler>.Instance);
 
     /// <summary>Runs <c>crm.message.reap</c> as SchedulerHost does: one transaction on the host's context, handler, save, commit.</summary>
     private async Task ReapAsync(Guid tenantId, Guid refId, SendReaperJobHandler handler)
@@ -349,12 +373,14 @@ public sealed class ReaperTests(PlatformFixture platform)
     }
 
     /// <summary>Delivers <c>crm.sms.system_reply</c> as ConsumerHost does: one transaction on the host's context, handler, save, commit.</summary>
-    private async Task HandleSystemSmsAsync(SystemSeeded s, Guid requestId, SystemSmsSender sender)
+    private Task HandleSystemSmsAsync(SystemSeeded s, Guid requestId, SystemSmsSender sender) =>
+        HandleSystemSmsAsync(s, new SystemSmsRequestedEvent(requestId, SystemSmsKinds.OptOutConfirmation, s.RooftopId, ConsentId: s.ConsentId), sender);
+
+    private async Task HandleSystemSmsAsync(SystemSeeded s, SystemSmsRequestedEvent request, SystemSmsSender sender)
     {
         var handler = new SystemSmsHandler(sender, NullLogger<SystemSmsHandler>.Instance);
         var e = new IntegrationEvent(Guid.NewGuid(), CrmEvents.SystemSmsRequested, CrmEvents.SystemSmsRequested, s.TenantId, s.RooftopId, Guid.NewGuid(),
-            DateTime.UtcNow, JsonSerializer.SerializeToElement(
-                new SystemSmsRequestedEvent(requestId, SystemSmsKinds.OptOutConfirmation, s.RooftopId, ConsentId: s.ConsentId), IntegrationEvent.JsonOptions));
+            DateTime.UtcNow, JsonSerializer.SerializeToElement(request, IntegrationEvent.JsonOptions));
         await using var db = TenantScope.Create(Sql, s.TenantId);
         await using var tx = await db.Database.BeginTransactionAsync();
         await handler.HandleAsync(e, db, Ct);
@@ -383,7 +409,7 @@ public sealed class ReaperTests(PlatformFixture platform)
         var row = await SystemRequestAsync(s.TenantId);
         Assert.Equal((SystemSmsKinds.OptOutConfirmation, s.Phone, (Guid?)s.RooftopId), (row.Kind, row.To, row.RooftopId));
         Assert.Equal((1, (DateTime?)Noon, (DateTime?)LeaseEnd, (DateTime?)null, (string?)null),
-            (row.SendAttempt, row.SendingStartedAt, row.SendLeaseUntil, row.SentAt, row.ProviderMessageId));
+            (row.SendAttempt, row.SendingStartedAt, row.SendLeaseUntil, row.SentAt, row.OutboundProviderMessageId));
         Assert.Equal(LeaseEnd, await JobDueAsync(s.TenantId, CrmEvents.MessageReapJob, row.Id));
 
         // The redelivery finds the claim Sending: nothing is sent again.
@@ -428,7 +454,7 @@ public sealed class ReaperTests(PlatformFixture platform)
         sms.Lookup = _ => new SendLookupResult.Found("SMsys1");
         await ReapAsync(s.TenantId, row.Id, Reaper(sms, new FixedTime(LeaseEnd.AddMinutes(1)), sender));
         row = await SystemRequestAsync(s.TenantId);
-        Assert.Equal(((DateTime?)Noon, "SMsys1", (DateTime?)null, (DateTime?)null), (row.SentAt, row.ProviderMessageId, row.FailedAt, row.SendLeaseUntil));
+        Assert.Equal(((DateTime?)Noon, "SMsys1", (DateTime?)null, (DateTime?)null), (row.SentAt, row.OutboundProviderMessageId, row.FailedAt, row.SendLeaseUntil));
         Assert.Equal(1, sms.Sends);
     }
 
@@ -454,9 +480,261 @@ public sealed class ReaperTests(PlatformFixture platform)
         Assert.Equal(1, sms.Sends);
         var row = await SystemRequestAsync(s.TenantId);
         Assert.Equal(((DateTime?)Noon, (DateTime?)null), (row.SentAt, row.SendLeaseUntil));
-        Assert.StartsWith("sms-", row.ProviderMessageId, StringComparison.Ordinal);
+        Assert.StartsWith("sms-", row.OutboundProviderMessageId, StringComparison.Ordinal);
         // A settled outcome cancels the reaper's job.
         Assert.Null(await JobDueAsync(s.TenantId, CrmEvents.MessageReapJob, row.Id));
+    }
+
+    // ---------------------------------------------------------------- fix round 1
+
+    private static SystemSmsSender SystemTexts(FakeSms sms, TimeProvider time) =>
+        new(sms, Revocations(time), new SendOptions(), time, NullLogger<SystemSmsSender>.Instance);
+
+    /// <summary>I1: the row changes while the lookup is in flight (a late outcome, or a requeue and a new claim): the reaper settles nothing.</summary>
+    [Theory]
+    [InlineData("late-outcome", "not-found")]
+    [InlineData("late-outcome", "unknown")]
+    [InlineData("reclaimed", "not-found")]
+    [InlineData("reclaimed", "unknown")]
+    public async Task Reaper_leaves_message_changed_during_lookup(string change, string answer)
+    {
+        var s = await SeedAsync();
+        var sms = new FakeSms { Lookup = _ => answer == "not-found" ? new SendLookupResult.NotFound() : new SendLookupResult.Unknown() };
+        await ClaimAsync(s, sms);
+        var late = new FixedTime(GraceEnd.AddMinutes(1));
+        sms.DuringLookup = async _ =>
+        {
+            var sender = Sender(sms, late);
+            await using var db = TenantScope.Create(Sql, s.TenantId);
+            if (change == "late-outcome")
+            {
+                Assert.Equal(SendOutcome.Sent, await sender.RecordOutcomeAsync(db, s.MessageId, 1, new ProviderSendResult("SMlate1"), null, Ct));
+                return;
+            }
+
+            Assert.Equal(SendOutcome.Requeued,
+                await sender.RecordOutcomeAsync(db, s.MessageId, 1, null, new ProviderSendException(ProviderFailureKind.Transient, "test-503"), Ct));
+            await using var claimDb = TenantScope.Create(Sql, s.TenantId);
+            Assert.Equal(2, (await sender.ClaimAsync(claimDb, s.MessageId, Ct))?.Attempt);
+        };
+
+        await ReapAsync(s.TenantId, s.MessageId, Reaper(sms, late));
+
+        Assert.Equal(1, sms.Lookups);
+        var message = await MessageAsync(s.TenantId, s.MessageId);
+        if (change == "late-outcome")
+            Assert.Equal((DeliveryStatus.Sent, 1, "SMlate1"), (message.DeliveryStatus, message.SendAttempt, message.ProviderMessageId));
+        else
+            Assert.Equal((DeliveryStatus.Sending, 2, (DateTime?)late.Now, (DateTime?)late.Now.AddMinutes(5)),
+                (message.DeliveryStatus, message.SendAttempt, message.SendingStartedAt, message.SendLeaseUntil));
+        Assert.Empty(await FailureNotesAsync(s));
+        Assert.Null(await JobDueAsync(s.TenantId, CrmEvents.MessageSendJob, s.MessageId));
+    }
+
+    /// <summary>I1 for system texts: a late outcome or a new claim during the lookup is kept; nothing is failed.</summary>
+    [Theory]
+    [InlineData("late-outcome", "not-found")]
+    [InlineData("late-outcome", "unknown")]
+    [InlineData("reclaimed", "not-found")]
+    [InlineData("reclaimed", "unknown")]
+    public async Task Reaper_leaves_system_text_changed_during_lookup(string change, string answer)
+    {
+        var s = await SeedOptOutAsync();
+        var sms = new FakeSms { OnSend = _ => throw new TimeoutException() };
+        await HandleSystemSmsAsync(s, Guid.NewGuid(), SystemTexts(sms, new FixedTime(Noon)));
+        var rowId = (await SystemRequestAsync(s.TenantId)).Id;
+        var late = new FixedTime(GraceEnd.AddMinutes(1));
+        sms.Lookup = _ => answer == "not-found" ? new SendLookupResult.NotFound() : new SendLookupResult.Unknown();
+        sms.DuringLookup = async _ =>
+        {
+            var sender = SystemTexts(sms, late);
+            await using var db = TenantScope.Create(Sql, s.TenantId);
+            if (change == "late-outcome")
+            {
+                Assert.Equal(SendOutcome.Sent, await sender.RecordOutcomeAsync(db, rowId, 1, new ProviderSendResult("SMlate1"), null, Ct));
+                return;
+            }
+
+            Assert.Equal(SendOutcome.Requeued,
+                await sender.RecordOutcomeAsync(db, rowId, 1, null, new ProviderSendException(ProviderFailureKind.Transient, "test-503"), Ct));
+            await HandleSystemSmsAsync(s, Guid.NewGuid(), sender);
+        };
+
+        await ReapAsync(s.TenantId, rowId, Reaper(sms, late, SystemTexts(sms, late)));
+
+        Assert.Equal(1, sms.Lookups);
+        var row = await SystemRequestAsync(s.TenantId);
+        Assert.Equal(((DateTime?)null, (string?)null), (row.FailedAt, row.FailureReason));
+        if (change == "late-outcome")
+            Assert.Equal((1, (DateTime?)late.Now, "SMlate1"), (row.SendAttempt, row.SentAt, row.OutboundProviderMessageId));
+        else
+            Assert.Equal((2, (DateTime?)late.Now, (DateTime?)null), (row.SendAttempt, row.SendingStartedAt, row.SentAt));
+    }
+
+    /// <summary>M1: a normal Sent outcome cancels the reaper's job.</summary>
+    [Fact]
+    public async Task Sent_outcome_cancels_reap_job()
+    {
+        var s = await SeedAsync();
+        var sms = new FakeSms();
+        var sender = Sender(sms, new FixedTime(Noon));
+        SendClaim? claim;
+        await using (var db = TenantScope.Create(Sql, s.TenantId))
+            claim = await sender.ClaimAsync(db, s.MessageId, Ct);
+        Assert.Equal(LeaseEnd, await JobDueAsync(s.TenantId, CrmEvents.MessageReapJob, s.MessageId));
+
+        Assert.Equal(SendOutcome.Sent, await sender.SendClaimedAsync(claim!, Ct));
+        Assert.Null(await JobDueAsync(s.TenantId, CrmEvents.MessageReapJob, s.MessageId));
+    }
+
+    /// <summary>M2 (spec 7.1): an email's NotFound is unreliable, so it is Unknown: never requeued, failed after the grace.</summary>
+    [Fact]
+    public async Task Reaper_email_not_found_is_unknown()
+    {
+        var s = await SeedAsync(channel: ContactChannel.Email);
+        var sms = new FakeSms();
+        var email = new FakeEmail { Lookup = _ => new SendLookupResult.NotFound() };
+        await ClaimAsync(s, sms, email);
+
+        await ReapAsync(s.TenantId, s.MessageId, Reaper(sms, new FixedTime(GraceEnd.AddSeconds(1)), email: email));
+
+        var message = await MessageAsync(s.TenantId, s.MessageId);
+        Assert.Equal((DeliveryStatus.Failed, 1), (message.DeliveryStatus, message.SendAttempt));
+        Assert.Contains(MessageSender.UnknownOutcomeReason, Assert.Single(await FailureNotesAsync(s)), StringComparison.Ordinal);
+        Assert.Null(await JobDueAsync(s.TenantId, CrmEvents.MessageSendJob, s.MessageId));
+        Assert.Equal(1, email.Lookups);
+        Assert.Equal(0, sms.Lookups);
+    }
+
+    /// <summary>M3: once SendAttempt reaches MaxAttempts (default 3), a requeue (reaper NotFound, or a Transient outcome) fails instead.</summary>
+    [Theory]
+    [InlineData("reaper-not-found")]
+    [InlineData("transient")]
+    public async Task Requeue_at_max_attempts_fails(string path)
+    {
+        Assert.Equal(3, new SendOptions().MaxAttempts);
+        var s = await SeedAsync(priorAttempts: 2);
+        var sms = new FakeSms { Lookup = _ => new SendLookupResult.NotFound() };
+        if (path == "reaper-not-found")
+        {
+            await ClaimAsync(s, sms);
+            await ReapAsync(s.TenantId, s.MessageId, Reaper(sms, new FixedTime(GraceEnd.AddSeconds(1))));
+        }
+        else
+        {
+            sms.OnSend = _ => throw new ProviderSendException(ProviderFailureKind.Transient, "test-503");
+            await using var db = TenantScope.Create(Sql, s.TenantId);
+            Assert.Equal(SendOutcome.Failed, await Sender(sms, new FixedTime(Noon)).SendAsync(db, s.MessageId, Ct));
+        }
+
+        var message = await MessageAsync(s.TenantId, s.MessageId);
+        Assert.Equal((DeliveryStatus.Failed, 3, (DateTime?)null), (message.DeliveryStatus, message.SendAttempt, message.SendLeaseUntil));
+        Assert.Equal("send-attempts-exhausted", MessageSender.AttemptsExhaustedReason);
+        Assert.Contains(MessageSender.AttemptsExhaustedReason, Assert.Single(await FailureNotesAsync(s)), StringComparison.Ordinal);
+        Assert.Null(await JobDueAsync(s.TenantId, CrmEvents.MessageSendJob, s.MessageId));
+        // The outcome cancels the reaper's job (on the reaper path, SchedulerHost completes the running job itself).
+        if (path == "transient")
+            Assert.Null(await JobDueAsync(s.TenantId, CrmEvents.MessageReapJob, s.MessageId));
+    }
+
+    /// <summary>M7: a Sending row with no lease has an expired lease: looked up now, and failed once the grace from its claim is over.</summary>
+    [Fact]
+    public async Task Reaper_treats_missing_lease_as_expired()
+    {
+        var s = await SeedAsync();
+        var sms = new FakeSms { Lookup = _ => new SendLookupResult.Unknown() };
+        await ClaimAsync(s, sms);
+        await using (var db = TenantScope.Create(Sql, s.TenantId))
+            await db.Set<Message>().Where(m => m.Id == s.MessageId).ExecuteUpdateAsync(u => u.SetProperty(m => m.SendLeaseUntil, (DateTime?)null));
+
+        var early = Noon.AddMinutes(1);
+        await ReapAsync(s.TenantId, s.MessageId, Reaper(sms, new FixedTime(early)));
+        Assert.Equal(1, sms.Lookups);
+        Assert.Equal(Noon.AddMinutes(10), Assert.Single(sms.Asked).SentBeforeUtc);
+        Assert.Equal(early.AddMinutes(1), await JobDueAsync(s.TenantId, CrmEvents.MessageReapJob, s.MessageId));
+        Assert.Equal(DeliveryStatus.Sending, (await MessageAsync(s.TenantId, s.MessageId)).DeliveryStatus);
+
+        await ReapAsync(s.TenantId, s.MessageId, Reaper(sms, new FixedTime(Noon.AddMinutes(10).AddSeconds(1))));
+        Assert.Equal(DeliveryStatus.Failed, (await MessageAsync(s.TenantId, s.MessageId)).DeliveryStatus);
+        Assert.Contains(MessageSender.UnknownOutcomeReason, Assert.Single(await FailureNotesAsync(s)), StringComparison.Ordinal);
+    }
+
+    /// <summary>M6: a Transient system-text failure unclaims the row and rethrows; the redelivery sends it as attempt 2.</summary>
+    [Fact]
+    public async Task System_text_transient_failure_unclaims_and_retries()
+    {
+        var s = await SeedOptOutAsync();
+        var calls = 0;
+        var sms = new FakeSms
+        {
+            OnSend = _ => Interlocked.Increment(ref calls) == 1
+                ? throw new ProviderSendException(ProviderFailureKind.Transient, "test-503")
+                : Task.CompletedTask,
+        };
+        var sender = SystemTexts(sms, new FixedTime(Noon));
+        var requestId = Guid.NewGuid();
+
+        var thrown = await Assert.ThrowsAsync<ProviderSendException>(() => HandleSystemSmsAsync(s, requestId, sender));
+        Assert.Equal(ProviderFailureKind.Transient, thrown.Kind);
+        var row = await SystemRequestAsync(s.TenantId);
+        Assert.Equal((1, (DateTime?)null, (DateTime?)null, (DateTime?)null, (DateTime?)null),
+            (row.SendAttempt, row.SendingStartedAt, row.SendLeaseUntil, row.SentAt, row.FailedAt));
+        Assert.Null(await JobDueAsync(s.TenantId, CrmEvents.MessageReapJob, row.Id));
+
+        await HandleSystemSmsAsync(s, requestId, sender);
+        row = await SystemRequestAsync(s.TenantId);
+        Assert.Equal((2, (DateTime?)Noon), (row.SendAttempt, row.SentAt));
+        Assert.Equal(2, sms.Sends);
+    }
+
+    /// <summary>M6: a HELP reply refused because the recipient opted out at the provider fails and records the provider OptOut.</summary>
+    [Fact]
+    public async Task Help_reply_opted_out_records_provider_optout()
+    {
+        var s = await SeedOptOutAsync();
+        var phone = FictionalPhone();
+        Guid rowId;
+        await using (var db = TenantScope.Create(Sql, s.TenantId))
+        {
+            var help = new SystemSmsRequest
+            {
+                TenantId = s.TenantId, RooftopId = s.RooftopId, To = phone, Kind = SystemSmsKinds.Help, ProviderMessageId = "SMhelp" + Guid.NewGuid().ToString("N"),
+            };
+            db.Add(help);
+            await db.SaveChangesAsync();
+            rowId = help.Id;
+        }
+
+        var sms = new FakeSms { OnSend = _ => throw new ProviderSendException(ProviderFailureKind.OptedOut, "twilio-21610") };
+        await HandleSystemSmsAsync(s, new SystemSmsRequestedEvent(Guid.NewGuid(), SystemSmsKinds.Help, s.RooftopId, SystemSmsRequestId: rowId),
+            SystemTexts(sms, new FixedTime(Noon)));
+
+        await using (var db = TenantScope.Create(Sql, s.TenantId))
+        {
+            var row = await db.Set<SystemSmsRequest>().AsNoTracking().SingleAsync(r => r.Id == rowId);
+            Assert.Equal(((DateTime?)Noon, "provider-optout (twilio-21610)", (DateTime?)null), (row.FailedAt, row.FailureReason, row.SentAt));
+            var optOut = await db.Set<ContactConsent>().AsNoTracking().SingleAsync(c => c.ContactPoint == phone);
+            Assert.Equal((ConsentStatus.OptOut, ContactChannel.Sms, MessageSender.ProviderOptOutSource, ConsentBasis.InboundInitiated, $"twilio-21610;system-sms:{rowId}"),
+                (optOut.Status, optOut.Channel, optOut.Source, optOut.Basis, optOut.EvidenceRef));
+        }
+
+        Assert.Equal(1, sms.Sends);
+    }
+
+    /// <summary>M6: concurrent first deliveries of one confirmation race to insert its optout:{consentId} row; one provider call only.</summary>
+    [Fact]
+    public async Task Confirmation_first_insert_race_sends_once()
+    {
+        var s = await SeedOptOutAsync();
+        var sms = new FakeSms();
+        var sender = SystemTexts(sms, new FixedTime(Noon));
+
+        await Task.WhenAll(Enumerable.Range(0, 4).Select(_ => Task.Run(() => HandleSystemSmsAsync(s, Guid.NewGuid(), sender))));
+
+        Assert.Equal(1, sms.Sends);
+        var row = await SystemRequestAsync(s.TenantId);
+        Assert.Equal((SystemSmsSender.ConfirmationKeyPrefix + s.ConsentId.ToString("D"), 1, (DateTime?)Noon),
+            (row.ProviderMessageId, row.SendAttempt, row.SentAt));
     }
 
     // ---------------------------------------------------------------- logging providers
