@@ -1,17 +1,19 @@
 /* Dealer Dynamo landing page */
 
 :root {
-  --ink: #07090d;
-  --ink-raised: #182033;
-  --surface: rgba(18, 22, 31, 0.86);
-  --surface-dark: rgba(12, 15, 21, 0.8);
-  --line: #262d3b;
-  --line-strong: #3a4354;
+  --ink: #eef0f3;
+  --ink-raised: #ffffff;
+  --surface: rgba(255, 255, 255, 0.92);
+  --surface-light: rgba(255, 255, 255, 0.88);
+  --line: #d3d8e0;
+  --line-strong: #aeb6c4;
   --accent: #ffd21f;
   --accent-hover: #ffe066;
-  --text: #ffffff;
-  --text-soft: #c5ccda;
-  --text-muted: #9aa3b5;
+  --accent-soft: #ffe680;
+  --accent-edge: #e0b400;
+  --text: #0e1218;
+  --text-soft: #3a4353;
+  --text-muted: #566072;
   --max-width: 1240px;
   /* Width of the car body. The image is wider because it also holds the
      headlight beam and light trails: body is 640 of 1640 viewBox units. */
@@ -38,11 +40,11 @@ body {
 }
 
 a {
-  color: var(--accent);
+  color: var(--text);
 }
 
 a:hover {
-  color: var(--accent-hover);
+  color: var(--text-soft);
 }
 
 a:focus-visible {
@@ -121,7 +123,7 @@ a:focus-visible {
 }
 
 .site-nav .nav-button:hover {
-  border-color: var(--accent);
+  border-color: var(--text);
 }
 
 /* Hero */
@@ -148,9 +150,9 @@ a:focus-visible {
   gap: 10px;
   margin: 0;
   padding: 8px 16px;
-  border: 1px solid #2b3342;
+  border: 1px solid var(--line);
   border-radius: 999px;
-  background: var(--surface-dark);
+  background: var(--surface-light);
   color: var(--text-soft);
   font-size: 13px;
   font-weight: 500;
@@ -179,11 +181,16 @@ a:focus-visible {
   line-height: 0.95;
   letter-spacing: -0.035em;
   text-transform: uppercase;
-  text-shadow: 0 2px 30px rgba(7, 9, 13, 0.9);
+  /* Page-coloured outline keeps the title readable as the car passes behind */
+  -webkit-text-stroke: 10px var(--ink);
+  paint-order: stroke fill;
 }
 
+/* Yellow highlight block behind "Dynamo" */
 .accent {
-  color: var(--accent);
+  padding: 0 0.14em 0 0.06em;
+  background: linear-gradient(transparent 12%, var(--accent) 12%, var(--accent) 86%, transparent 86%);
+  -webkit-text-stroke: 0;
 }
 
 /* Racing car: a full-width lane anchored to the title, so the car
@@ -212,8 +219,8 @@ a:focus-visible {
   background: linear-gradient(
     90deg,
     transparent,
-    rgba(255, 255, 255, 0.22) 20%,
-    rgba(255, 255, 255, 0.22) 80%,
+    rgba(14, 18, 24, 0.3) 20%,
+    rgba(14, 18, 24, 0.3) 80%,
     transparent
   );
 }
@@ -266,9 +273,9 @@ a:focus-visible {
   align-items: center;
   gap: 8px;
   padding: 9px 16px;
-  border: 1px solid rgba(255, 210, 31, 0.45);
+  border: 1px solid var(--accent-edge);
   border-radius: 999px;
-  background: rgba(255, 210, 31, 0.08);
+  background: var(--accent-soft);
   font-size: 15px;
   font-weight: 600;
 }
@@ -299,7 +306,7 @@ a:focus-visible {
   align-items: center;
   gap: 10px;
   margin: 0;
-  color: var(--accent);
+  color: var(--text);
   font-size: 13px;
   font-weight: 600;
   letter-spacing: 0.16em;
@@ -309,7 +316,7 @@ a:focus-visible {
 .card h2::before {
   content: "";
   width: 18px;
-  height: 2px;
+  height: 4px;
   background: var(--accent);
 }
 
@@ -359,12 +366,12 @@ a:focus-visible {
 
 .button-secondary {
   border: 1px solid var(--line-strong);
-  background: var(--surface-dark);
+  background: var(--surface-light);
   color: var(--text);
 }
 
 .button-secondary:hover {
-  border-color: var(--accent);
+  border-color: var(--text);
   color: var(--text);
 }
 
@@ -373,7 +380,7 @@ a:focus-visible {
 .site-footer {
   position: relative;
   z-index: 2;
-  border-top: 1px solid #1b212c;
+  border-top: 1px solid var(--line);
 }
 
 .site-footer-inner {
