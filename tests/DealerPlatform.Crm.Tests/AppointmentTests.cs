@@ -241,7 +241,7 @@ public sealed class AppointmentTests(PlatformFixture platform) : IAsyncLifetime
     {
         var time = new FixedTime(now);
         var settings = new FakeSettings(c.Settings);
-        var messages = new MessageService(settings, new NullEmail(), new NullSms(), CrmTestData.Tokens(), time, NullLogger<MessageService>.Instance);
+        var messages = CrmTestData.Messages(settings, time, new NullSms(), new NullEmail());
         var handler = new AppointmentReminderJobHandler(messages, settings, time, NullLogger<AppointmentReminderJobHandler>.Instance);
         Assert.Equal(CrmEvents.AppointmentReminderJob, handler.Kind);
         await using var db = TenantScope.Create(Sql, c.TenantId);
@@ -688,7 +688,7 @@ public sealed class AppointmentTests(PlatformFixture platform) : IAsyncLifetime
         // Send it as the crm-messages consumer would.
         var time = new FixedTime(Start.AddHours(-24));
         var settings = new FakeSettings(c.Settings);
-        var messages = new MessageService(settings, new NullEmail(), new NullSms(), CrmTestData.Tokens(), time, NullLogger<MessageService>.Instance);
+        var messages = CrmTestData.Messages(settings, time, new NullSms(), new NullEmail());
         await using (var db = TenantScope.Create(Sql, c.TenantId))
         {
             await using var tx = await db.Database.BeginTransactionAsync(Ct);

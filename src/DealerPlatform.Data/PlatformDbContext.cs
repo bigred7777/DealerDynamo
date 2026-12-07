@@ -22,11 +22,14 @@ public class PlatformDbContext : DbContext
         DbContextOptions options, ITenantContext tenant, IRequestInfo? requestInfo = null, ICorrelationContext? correlation = null)
         : base(options)
     {
+        _options = options;
         Tenant = tenant;
         RequestInfo = requestInfo;
         Correlation = correlation;
         Outbox = new OutboxCapture(this);
     }
+
+    private readonly DbContextOptions _options;
 
     public ITenantContext Tenant { get; }
     public IRequestInfo? RequestInfo { get; }
@@ -34,6 +37,15 @@ public class PlatformDbContext : DbContext
 
     /// <summary>Enqueues integration events in this unit of work (transactional outbox).</summary>
     public IOutbox Outbox { get; }
+
+    /// <summary>
+    /// A new, independent context for the same tenant, user, request info and correlation, built from the options this one was given
+    /// (connection string and login, host interceptors; <see cref="OnConfiguring"/> adds its own per-instance interceptors, so the tenant's
+    /// <c>SESSION_CONTEXT</c> is set the same way). It opens its own connection, so its transactions commit independently of any
+    /// transaction open on this context (Plan 4 Task 1: a message send commits its claim and its outcome while the consumer or job host's
+    /// transaction is still open). Only for a context created as a <see cref="PlatformDbContext"/> (not a derived type). The caller disposes it.
+    /// </summary>
+    public PlatformDbContext CreateSibling() => new(_options, Tenant, RequestInfo, Correlation);
 
     protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder)
     {

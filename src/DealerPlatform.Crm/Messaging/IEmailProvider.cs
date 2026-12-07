@@ -4,9 +4,9 @@ namespace DealerPlatform.Crm.Messaging;
 public sealed record ProviderSendResult(string ProviderMessageId);
 
 /// <summary>
-/// One outbound email. <paramref name="MessageId"/> is the <c>crm.Message</c> id: a real provider should pass it as its idempotency key
-/// so a redelivered send (provider accepted, our commit failed) is deduplicated on its side. Personal data: <see cref="ToString"/>
-/// prints the id only.
+/// One outbound email. <paramref name="MessageId"/> is the <c>crm.Message</c> id: a real provider passes it along so status callbacks can be
+/// matched to the message (no provider is assumed to deduplicate; the two-phase send never resends after an unknown outcome, Plan 4
+/// Task 1). Personal data: <see cref="ToString"/> prints the id only.
 /// </summary>
 /// <param name="HtmlBody">The rendered body (merge values HTML-encoded).</param>
 /// <param name="Headers">Extra headers (Task 16: <c>List-Unsubscribe</c> and <c>List-Unsubscribe-Post</c> on marketing email); null for none.
@@ -21,8 +21,9 @@ public sealed record OutboundEmail(Guid MessageId, string From, string To, strin
 }
 
 /// <summary>
-/// Sends email (spec 8: behind an interface; only the logging stub exists in this plan). Throwing means "not sent, try again": the
-/// <c>crm-messages</c> consumer lets the exception reach <c>ConsumerHost</c>, which retries the message. Singleton.
+/// Sends email (spec 8: behind an interface). Throwing means "not sent": a <see cref="Sending.ProviderSendException"/> says how
+/// (Transient, Permanent, OptedOut, Expired); any other exception is treated as Transient (queued again and retried by the host). See
+/// <see cref="Sending.MessageSender"/>. Singleton.
 /// </summary>
 public interface IEmailProvider
 {

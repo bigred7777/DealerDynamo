@@ -1,7 +1,7 @@
 namespace DealerPlatform.Crm.Messaging;
 
 /// <summary>
-/// One outbound text. <paramref name="MessageId"/> is the <c>crm.Message</c> id (a real provider's idempotency key, see
+/// One outbound text. <paramref name="MessageId"/> is the <c>crm.Message</c> id (for matching status callbacks, see
 /// <see cref="OutboundEmail"/>). Personal data: <see cref="ToString"/> prints the id only.
 /// </summary>
 public sealed record OutboundSms(Guid MessageId, string From, string To, string Body)
@@ -13,7 +13,7 @@ public sealed record OutboundSms(Guid MessageId, string From, string To, string 
     }
 }
 
-/// <summary>Sends SMS (spec 8; logging stub only in this plan). Throwing means "not sent, try again" (see <see cref="IEmailProvider"/>). Singleton.</summary>
+/// <summary>Sends SMS (spec 8). Throwing means "not sent", classified as for <see cref="IEmailProvider"/>. Singleton.</summary>
 public interface ISmsProvider
 {
     Task<ProviderSendResult> SendAsync(OutboundSms sms, CancellationToken ct);

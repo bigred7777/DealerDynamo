@@ -2520,6 +2520,9 @@ namespace DealerPlatform.Data.Migrations
                         .IsRequired()
                         .HasColumnType("nvarchar(max)");
 
+                    b.Property<byte[]>("BodyHash")
+                        .HasColumnType("binary(32)");
+
                     b.Property<Guid>("ConversationId")
                         .HasColumnType("uniqueidentifier");
 
@@ -2573,6 +2576,15 @@ namespace DealerPlatform.Data.Migrations
                         .IsRequired()
                         .ValueGeneratedOnAddOrUpdate()
                         .HasColumnType("rowversion");
+
+                    b.Property<int>("SendAttempt")
+                        .HasColumnType("int");
+
+                    b.Property<DateTime?>("SendLeaseUntil")
+                        .HasColumnType("datetime2(3)");
+
+                    b.Property<DateTime?>("SendingStartedAt")
+                        .HasColumnType("datetime2(3)");
 
                     b.Property<DateTime>("SentAt")
                         .HasColumnType("datetime2(3)");

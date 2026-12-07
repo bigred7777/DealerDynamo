@@ -29,7 +29,11 @@ public enum UpQueueStatus { Available, WithCustomer, Away }
 public enum TaskType { Call, Email, Sms, Visit, Other }
 public enum TaskPriority { Low, Normal, High }
 public enum EnrollmentStatus { Active, Paused, Stopped, Completed }
-public enum DeliveryStatus { Queued, Sent, Delivered, Failed, Received }
+/// <summary>
+/// <see cref="Sending"/> (Plan 4 Task 1): an outbound message claimed for one provider call (committed before the call, so a crash or a
+/// failed commit afterwards never resends it); the outcome then moves it to Sent, Failed or back to Queued. Stored as a string (no CHECK).
+/// </summary>
+public enum DeliveryStatus { Queued, Sent, Delivered, Failed, Received, Sending }
 
 /// <summary>
 /// Why an outbound message is sent (Plan 3 Task 11, ruling R32); decides the consent and quiet-hours rules (<c>ConsentPolicy</c>).

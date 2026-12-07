@@ -252,7 +252,7 @@ public sealed class CampaignTests(PlatformFixture platform) : IAsyncLifetime
     }
 
     private MessageService Messages(Ctx c, DateTime now, IEmailProvider? email = null, UnsubscribeTokens? tokens = null) =>
-        new(new FakeSettings(c.Settings), email ?? new CapturingEmail(), new NullSms(), tokens ?? Tokens(), new FixedTime(now), NullLogger<MessageService>.Instance);
+        CrmTestData.Messages(new FakeSettings(c.Settings), new FixedTime(now), new NullSms(), email ?? new CapturingEmail(), tokens ?? Tokens());
 
     /// <summary>Runs the campaign job as SchedulerHost does (one transaction: handler, save, commit), at <paramref name="now"/>; rolled back when <paramref name="commit"/> is false.</summary>
     private async Task RunJobAsync(

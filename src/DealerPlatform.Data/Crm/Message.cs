@@ -34,6 +34,20 @@ public class Message : TenantEntity, ISoftDeletable
     /// carries a token: never logged.
     /// </summary>
     public string? ListUnsubscribeUrl { get; set; }
+    /// <summary>
+    /// Outbound only (Plan 4 Task 1): how many times the message has been claimed for a provider call (0 = never). An outcome is recorded
+    /// only for the attempt that is still current, so a late outcome of an earlier attempt changes nothing.
+    /// </summary>
+    public int SendAttempt { get; set; }
+    /// <summary>Outbound only (Plan 4 Task 1): when the current (or last) claim moved the message to <see cref="DeliveryStatus.Sending"/>.</summary>
+    public DateTime? SendingStartedAt { get; set; }
+    /// <summary>
+    /// Outbound only (Plan 4 Task 1): until when the current claim may still record its outcome; a message still Sending after this has an
+    /// unknown outcome (the reaper's business). Cleared when the outcome is recorded.
+    /// </summary>
+    public DateTime? SendLeaseUntil { get; set; }
+    /// <summary>Outbound only (Plan 4 Task 1): SHA-256 of the UTF-8 body, set at claim (the reaper matches a provider's message list on it).</summary>
+    public byte[]? BodyHash { get; set; }
     public bool IsDeleted { get; set; }
 }
 
@@ -52,6 +66,9 @@ public class MessageConfiguration : IEntityTypeConfiguration<Message>
         b.Property(x => x.ProviderMessageId).HasMaxLength(200);
         b.Property(x => x.ListUnsubscribeUrl).HasMaxLength(500);
         b.Property(x => x.SentAt).HasColumnType("datetime2(3)");
+        b.Property(x => x.SendingStartedAt).HasColumnType("datetime2(3)");
+        b.Property(x => x.SendLeaseUntil).HasColumnType("datetime2(3)");
+        b.Property(x => x.BodyHash).HasColumnType("binary(32)");
         // Default 1 for existing rows; the sentinel is true so EF sends an explicit false and lets the default supply true.
         b.Property(x => x.CountsAsResponse).HasDefaultValue(true).HasSentinel(true);
         b.HasOne<Lead>().WithMany().HasForeignKey(x => x.LeadId);

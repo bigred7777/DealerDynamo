@@ -1,0 +1,49 @@
+namespace DealerPlatform.Crm.Messaging.Sending;
+
+/// <summary>
+/// How a provider refused a send (Plan 4 Task 1, spec 7.1). Each provider adapter maps its own errors to one of these.
+/// <list type="bullet">
+/// <item><see cref="Transient"/>: not sent, try again later (the message goes back to Queued and the host retries).</item>
+/// <item><see cref="Permanent"/>: never deliverable as it stands (invalid number, landline): the message is Failed.</item>
+/// <item><see cref="OptedOut"/>: the recipient opted out at the carrier or provider (Twilio 21610): Failed, and a CRM OptOut is recorded
+/// (source <see cref="MessageSender.ProviderOptOutSource"/>).</item>
+/// <item><see cref="Expired"/>: the provider could not deliver in time (the validity period ran out before quiet hours): Failed.</item>
+/// </list>
+/// </summary>
+public enum ProviderFailureKind { Transient, Permanent, OptedOut, Expired }
+
+/// <summary>
+/// A provider's classified refusal of one send. <see cref="Code"/> is a short slug such as <c>twilio-21610</c>: it goes into the
+/// timeline note and the logs, so it never carries personal data (no number, address, body or provider message text). Any other exception
+/// a provider throws is treated as <see cref="ProviderFailureKind.Transient"/>.
+/// </summary>
+public sealed class ProviderSendException : Exception
+{
+    /// <summary>The longest <see cref="Code"/> kept; a longer one is cut.</summary>
+    public const int MaxCodeLength = 64;
+
+    public ProviderSendException(ProviderFailureKind kind, string code)
+        : this(kind, code, null)
+    {
+    }
+
+    public ProviderSendException(ProviderFailureKind kind, string code, Exception? innerException)
+        : base(Describe(kind, code), innerException)
+    {
+        Kind = kind;
+        Code = Normalize(code);
+    }
+
+    public ProviderFailureKind Kind { get; }
+
+    public string Code { get; }
+
+    private static string Normalize(string code)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(code);
+        var trimmed = code.Trim();
+        return trimmed.Length > MaxCodeLength ? trimmed[..MaxCodeLength] : trimmed;
+    }
+
+    private static string Describe(ProviderFailureKind kind, string code) => $"The provider refused the send ({kind}: {Normalize(code)}).";
+}

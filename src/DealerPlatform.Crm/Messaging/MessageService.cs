@@ -3,13 +3,12 @@ using DealerPlatform.Crm.Campaigns;
 using DealerPlatform.Crm.Contacts;
 using DealerPlatform.Crm.Contracts;
 using DealerPlatform.Crm.Intake;
-using DealerPlatform.Crm.Pipeline;
+using DealerPlatform.Crm.Messaging.Sending;
 using DealerPlatform.Crm.Time;
 using DealerPlatform.Data;
 using DealerPlatform.Data.Crm;
 using DealerPlatform.Data.Integration;
 using DealerPlatform.Data.Platform;
-using DealerPlatform.Messaging.Scheduling;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using LogLevel = Microsoft.Extensions.Logging.LogLevel;
@@ -51,7 +50,11 @@ public sealed record QueueResult(
     public static QueueResult Invalid(string field, string error) => new(QueueOutcome.Invalid, Errors: new Dictionary<string, string> { [field] = error });
 }
 
-public enum SendOutcome { Skipped, Sent, Failed, Deferred }
+/// <summary>
+/// What a send did. <see cref="Requeued"/> (Plan 4 Task 1): a Transient provider failure put the message back to Queued; only
+/// <see cref="MessageSender.RecordOutcomeAsync"/> returns it (the send itself rethrows the provider's exception so the host retries).
+/// </summary>
+public enum SendOutcome { Skipped, Sent, Failed, Deferred, Requeued }
 
 /// <summary>
 /// Outbound email and SMS (Plan 3 Task 11). Stateless (singleton): every call works on the caller's <see cref="PlatformDbContext"/>, so
@@ -70,11 +73,11 @@ public enum SendOutcome { Skipped, Sent, Failed, Deferred }
 /// for the RFC 8058 headers (final review I3: cadence email as well as campaigns); with no postal address or no signing key it is
 /// <see cref="QueueOutcome.FooterUnavailable"/>.
 /// An Open possible revocation for the point refuses <c>Automated</c>/<c>Marketing</c> sends (<c>possible-revocation-pending</c>).</item>
-/// <item><b>Send</b> (<see cref="SendQueuedAsync"/>): see there.</item>
+/// <item><b>Send</b> (<see cref="SendQueuedAsync"/>): the two-phase send of <see cref="MessageSender"/>.</item>
 /// </list>
 /// </summary>
 public sealed partial class MessageService(
-    ITenantSettingsCache settings, IEmailProvider email, ISmsProvider sms, UnsubscribeTokens tokens, TimeProvider time, ILogger<MessageService> logger)
+    ITenantSettingsCache settings, MessageSender sender, UnsubscribeTokens tokens, TimeProvider time, ILogger<MessageService> logger)
 {
     /// <summary><see cref="Activity.Outcome"/> of the timeline note written when a queued message is not sent.</summary>
     public const string FailedOutcome = "message_failed";
@@ -236,103 +239,15 @@ public sealed partial class MessageService(
     }
 
     /// <summary>
-    /// Sends one queued message, inside the caller's transaction (consumer or job host; the host saves and commits).
-    /// <list type="bullet">
-    /// <item><b>Status guard.</b> The message row is read with UPDLOCK (held to the host's commit), so concurrent deliveries of the same
-    /// message take turns; anything not <c>Outbound</c> + <c>Queued</c> (already Sent, Failed, or gone) is <see cref="SendOutcome.Skipped"/>.</item>
-    /// <item><b>Consent re-check</b> with the message's stored purpose (none: <c>Automated</c>, the strictest). Denied →
-    /// <c>Failed</c> plus a timeline note (<see cref="FailedOutcome"/>, reason slug only). Deferred → for <c>Automated</c>/<c>Marketing</c>
-    /// the <c>crm.message.send</c> job is (re)scheduled at the earliest allowed instant and the message stays Queued; a manual
-    /// (transactional or conversational) message is <c>Failed</c> with <see cref="QuietHoursReason"/> rather than delivered hours later.</item>
-    /// <item><b>Side effects first (I2).</b> Before the provider call: the conversation's <c>LastMessageAt</c> and, for a
-    /// <c>Conversational</c> or <c>Transactional</c> message only, the first response
-    /// (<see cref="LeadService.RecordFirstResponseAsync(Guid, DateTime, CancellationToken)"/>, which also cancels the SLA job): of the
-    /// message's <c>LeadId</c> when set, otherwise of the customer's open (New/Working) leads at the conversation's rooftop that have none.
-    /// Automated and marketing messages are never a response, nor is one stored with <c>CountsAsResponse = false</c> (reminders). All of it rolls back if the provider throws.</item>
-    /// <item><b>Send.</b> The provider is called with the stored From/To/Subject/Body and the message id as idempotency key; afterwards
-    /// only <c>Sent</c>, <c>ProviderMessageId</c> and <c>SentAt</c> = now are set in memory (no database call); the host commits them. A
-    /// provider exception propagates (the host rolls back and retries).</item>
-    /// </list>
-    /// <b>Remaining at-least-once risk:</b> if the provider accepts the message and the commit then fails (or the worker dies before it),
-    /// the row is still Queued and a redelivery sends again. The guard cannot close that window (the provider is outside the transaction);
-    /// real providers must dedupe on <see cref="OutboundSms.MessageId"/>/<see cref="OutboundEmail.MessageId"/>.
+    /// Sends one queued message through the two-phase send (Plan 4 Task 1, <see cref="MessageSender"/>): the claim (status guard, consent
+    /// and quiet-hours decision with the message's stored purpose, the conversation's <c>LastMessageAt</c> and the first response, then
+    /// <c>Sending</c>) commits in a transaction of its own; the provider is called with no transaction open; the outcome commits in a
+    /// second one. Both run on new contexts (<see cref="PlatformDbContext.CreateSibling"/>), so <paramref name="db"/> may carry the consumer
+    /// or job host's open transaction: nothing is written through it. Deferral (Automated/Marketing: <c>crm.message.send</c> rescheduled),
+    /// denial and quiet-hours failure notes behave as before. A Transient provider failure puts the message back to Queued and is rethrown
+    /// (the host retries); a commit failure after the provider call leaves it Sending, never resent by a redelivery.
     /// </summary>
-    public async Task<SendOutcome> SendQueuedAsync(PlatformDbContext db, Guid messageId, CancellationToken ct)
-    {
-        ArgumentNullException.ThrowIfNull(db);
-        var tenantId = db.Tenant.TenantId ?? throw new InvalidOperationException("Sending a message needs a tenant context.");
-        var message = await db.Set<Message>()
-            .FromSql($"SELECT * FROM crm.Message WITH (UPDLOCK, ROWLOCK) WHERE Id = {messageId}")
-            .SingleOrDefaultAsync(ct);
-        if (message is null || message.Direction != Direction.Outbound || message.DeliveryStatus != DeliveryStatus.Queued)
-        {
-            LogSkipped(logger, messageId);
-            return SendOutcome.Skipped;
-        }
-
-        var conversation = await db.Set<Conversation>().SingleOrDefaultAsync(c => c.Id == message.ConversationId, ct);
-        var now = time.GetUtcNow().UtcDateTime;
-        if (conversation is not { RooftopId: { } rooftopId } || message.ToAddress is null || message.FromAddress is null
-            || conversation.Channel is not (ContactChannel.Sms or ContactChannel.Email))
-        {
-            Fail(db, message, conversation, conversation?.Channel, "message-incomplete", now);
-            return SendOutcome.Failed;
-        }
-
-        var channel = conversation.Channel;
-        var purpose = message.Purpose ?? MessagePurpose.Automated;
-        var snapshot = await settings.GetAsync(tenantId, ct);
-        var zone = RooftopClock.Zone(snapshot, tenantId, rooftopId);
-        var decision = await DecideAsync(db, channel, message.ToAddress, purpose, now, QuietHoursWindow.Resolve(snapshot, rooftopId, logger), zone, ct);
-        switch (decision)
-        {
-            case ConsentDecision.Denied denied:
-                Fail(db, message, conversation, channel, denied.Reason, now);
-                return SendOutcome.Failed;
-            case ConsentDecision.Deferred deferred when purpose is MessagePurpose.Automated or MessagePurpose.Marketing:
-                await new SqlJobScheduler(db).ScheduleAsync(CrmEvents.MessageSendJob, message.Id, deferred.NotBeforeUtc, ct);
-                LogDeferred(logger, channel, message.Id, deferred.NotBeforeUtc);
-                return SendOutcome.Deferred;
-            case ConsentDecision.Deferred:
-                Fail(db, message, conversation, channel, QuietHoursReason, now);
-                return SendOutcome.Failed;
-        }
-
-        // I2: every database write of a send happens BEFORE the provider call, in the host's transaction, so a provider exception rolls
-        // all of it back. After the call only the message's own fields change, in memory, and the host's SaveChanges/commit writes them.
-        // FOLLOW-UP (before any real provider): a two-phase design (commit a "Sending" state before the call, then "Sent" after it, with
-        // a reaper for rows stuck in Sending) is required; until then a provider success followed by a failed commit can resend.
-        // I3: a set-based, forward-only UPDATE (not the tracked entity), so an inbound reply touching the thread during this send never
-        // fails the host's commit after the provider call; it waits for this transaction instead. Still before the provider call (I2).
-        await Conversations.TouchAsync(db, conversation.Id, now, ct);
-        var answered = 0;
-        // Task 15 fix round 1: a message queued with CountsAsResponse = false (an appointment reminder) is never a response.
-        if (purpose is MessagePurpose.Conversational or MessagePurpose.Transactional && message.CountsAsResponse)
-        {
-            List<Guid> leads = message.LeadId is { } leadId
-                ? [leadId]
-                : await db.Set<Lead>()
-                    .Where(l => l.CustomerId == conversation.CustomerId && l.RooftopId == rooftopId && l.FirstResponseAt == null
-                        && (l.Status == LeadStatus.New || l.Status == LeadStatus.Working))
-                    .Select(l => l.Id).ToListAsync(ct);
-            var jobs = new SqlJobScheduler(db);
-            foreach (var id in leads)
-            {
-                if (await LeadService.RecordFirstResponseAsync(db, jobs, id, now, now, ct))
-                    answered++;
-            }
-        }
-
-        var result = channel == ContactChannel.Sms
-            ? await sms.SendAsync(new OutboundSms(message.Id, message.FromAddress, message.ToAddress, message.Body), ct)
-            : await email.SendAsync(new OutboundEmail(message.Id, message.FromAddress, message.ToAddress, message.Subject, message.Body, EmailHeaders(message)), ct);
-        var providerId = result.ProviderMessageId;
-        message.ProviderMessageId = providerId.Length > 200 ? providerId[..200] : providerId;
-        message.DeliveryStatus = DeliveryStatus.Sent;
-        message.SentAt = now;
-        LogSent(logger, channel, message.Id, answered);
-        return SendOutcome.Sent;
-    }
+    public Task<SendOutcome> SendQueuedAsync(PlatformDbContext db, Guid messageId, CancellationToken ct) => sender.SendAsync(db, messageId, ct);
 
     /// <summary>
     /// RFC 8058 one-click unsubscribe headers for a message that has <see cref="Message.ListUnsubscribeUrl"/> (marketing email, Task 16);
@@ -351,24 +266,8 @@ public sealed partial class MessageService(
     public const string ListUnsubscribePostHeader = "List-Unsubscribe-Post";
     public const string ListUnsubscribeOneClick = "List-Unsubscribe=One-Click";
 
-    private void Fail(PlatformDbContext db, Message message, Conversation? conversation, ContactChannel? channel, string reason, DateTime now)
-    {
-        message.DeliveryStatus = DeliveryStatus.Failed;
-        if (conversation is not null)
-        {
-            db.Add(new Activity
-            {
-                // A system note: no Direction (R34), so it is never counted as contact with the customer.
-                TenantId = message.TenantId, CustomerId = conversation.CustomerId, LeadId = message.LeadId, Kind = ActivityKind.Note, Direction = null,
-                Outcome = FailedOutcome, Body = $"{channel?.ToString() ?? "Outbound"} message {message.Id} was not sent: {reason}.", OccurredAt = now,
-            });
-        }
-
-        LogFailed(logger, message.Id, reason);
-    }
-
     /// <summary>The consent decision for one contact point: its full consent history, any open possible revocation, the candidate zones and the rooftop's window.</summary>
-    private static async Task<ConsentDecision> DecideAsync(
+    internal static async Task<ConsentDecision> DecideAsync(
         PlatformDbContext db, ContactChannel channel, string point, MessagePurpose purpose, DateTime now, QuietHoursWindow window,
         TimeZoneInfo rooftopZone, CancellationToken ct)
     {
@@ -428,16 +327,4 @@ public sealed partial class MessageService(
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Refused to queue a {Channel} message: {Reason}.")]
     private static partial void LogRefused(ILogger logger, ContactChannel channel, string reason);
-
-    [LoggerMessage(Level = LogLevel.Debug, Message = "Message {MessageId} is not a queued outbound message; nothing to send.")]
-    private static partial void LogSkipped(ILogger logger, Guid messageId);
-
-    [LoggerMessage(Level = LogLevel.Information, Message = "{Channel} message {MessageId} deferred by quiet hours until {NotBeforeUtc:O}.")]
-    private static partial void LogDeferred(ILogger logger, ContactChannel channel, Guid messageId, DateTime notBeforeUtc);
-
-    [LoggerMessage(Level = LogLevel.Warning, Message = "Message {MessageId} was not sent: {Reason}.")]
-    private static partial void LogFailed(ILogger logger, Guid messageId, string reason);
-
-    [LoggerMessage(Level = LogLevel.Information, Message = "Sent {Channel} message {MessageId}; first response recorded on {LeadCount} lead(s).")]
-    private static partial void LogSent(ILogger logger, ContactChannel channel, Guid messageId, int leadCount);
 }

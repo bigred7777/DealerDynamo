@@ -1,9 +1,15 @@
+using DealerPlatform.Caching;
 using DealerPlatform.Crm.Campaigns;
+using DealerPlatform.Crm.Contacts;
+using DealerPlatform.Crm.Messaging;
+using DealerPlatform.Crm.Messaging.Sending;
 using DealerPlatform.Data.Crm;
 using DealerPlatform.Data.Platform;
 using DealerPlatform.Testing;
 using DealerPlatform.Testing.Api;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace DealerPlatform.Crm.Tests.Infrastructure;
 
@@ -12,6 +18,27 @@ public static class CrmTestData
     /// <summary>Unsubscribe tokens keyed like the test API host (<see cref="ApiFactory.UnsubscribeSigningKey"/>).</summary>
     public static UnsubscribeTokens Tokens() =>
         new(new UnsubscribeOptions { SigningKey = ApiFactory.UnsubscribeSigningKey, PublicBaseUrl = ApiFactory.UnsubscribePublicBaseUrl });
+
+    /// <summary>
+    /// The two-phase sender (Plan 4 Task 1) built by hand, with default <see cref="SendOptions"/> and a real <see cref="RevocationService"/>
+    /// (no-op enrollment stopper unless one is given) for provider opt-outs.
+    /// </summary>
+    public static MessageSender Sender(
+        ITenantSettingsCache settings, TimeProvider time, ISmsProvider sms, IEmailProvider email, ILoggerFactory? logs = null,
+        IEnrollmentStopper? stopper = null, SendOptions? options = null)
+    {
+        var factory = logs ?? NullLoggerFactory.Instance;
+        var revocations = new RevocationService(new CustomerService(time), settings, stopper ?? new NoOpEnrollmentStopper(), time,
+            factory.CreateLogger<RevocationService>());
+        return new MessageSender(settings, email, sms, revocations, options ?? new SendOptions(), time, factory.CreateLogger<MessageSender>());
+    }
+
+    /// <summary>A <see cref="MessageService"/> over <see cref="Sender"/>.</summary>
+    public static MessageService Messages(
+        ITenantSettingsCache settings, TimeProvider time, ISmsProvider sms, IEmailProvider email, UnsubscribeTokens? tokens = null,
+        ILoggerFactory? logs = null) =>
+        new(settings, Sender(settings, time, sms, email, logs), tokens ?? Tokens(), time,
+            (logs ?? NullLoggerFactory.Instance).CreateLogger<MessageService>());
 
     /// <summary>A tenant with two rooftops (A from <see cref="TestData.SeedTenantAsync"/>, plus B).</summary>
     public static async Task<(Guid TenantId, Guid RooftopA, Guid RooftopB)> TenantAsync(SqlServerFixture sql, string prefix = "Crm")

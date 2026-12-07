@@ -128,7 +128,7 @@ public sealed class ProcessTests(PlatformFixture platform) : IAsyncLifetime
         var customers = new CustomerService(time);
         var enrollments = new EnrollmentService(time, NullLogger<EnrollmentService>.Instance);
         var processor = new LeadProcessor(customers, new LeadRouter(), enrollments, settings, time, NullLogger<LeadProcessor>.Instance);
-        var messages = new MessageService(settings, new NullEmail(), new NullSms(), Tokens(unsubscribeKey), time, NullLogger<MessageService>.Instance);
+        var messages = CrmTestData.Messages(settings, time, new NullSms(), new NullEmail(), Tokens(unsubscribeKey));
         var handler = new ProcessStepJobHandler(messages, enrollments, time, NullLogger<ProcessStepJobHandler>.Instance);
         var stopper = new ProcessEnrollmentStopper(enrollments);
         var revocations = new RevocationService(customers, settings, stopper, time, NullLogger<RevocationService>.Instance);

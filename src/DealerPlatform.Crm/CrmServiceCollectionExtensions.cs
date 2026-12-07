@@ -3,6 +3,7 @@ using DealerPlatform.Crm.Contacts;
 using DealerPlatform.Crm.Handlers;
 using DealerPlatform.Crm.Intake;
 using DealerPlatform.Crm.Messaging;
+using DealerPlatform.Crm.Messaging.Sending;
 using DealerPlatform.Crm.Pipeline;
 using DealerPlatform.Crm.Processes;
 using DealerPlatform.Crm.Reporting;
@@ -102,10 +103,16 @@ public static class CrmServiceCollectionExtensions
         return services;
     }
 
-    /// <summary>Providers (validated: only <c>Logging</c>) and the stateless <see cref="MessageService"/> (needs <c>ITenantSettingsCache</c> and logging from the host).</summary>
+    /// <summary>
+    /// Providers (validated: only <c>Logging</c>), the two-phase <see cref="MessageSender"/> with its <see cref="SendOptions"/>
+    /// (<c>Crm:Sending</c>, validated when first resolved) and the stateless <see cref="MessageService"/> (needs <c>ITenantSettingsCache</c>
+    /// and logging from the host).
+    /// </summary>
     private static void AddCrmMessaging(this IServiceCollection services, IConfiguration configuration)
     {
         services.AddMessagingProviders(configuration);
+        services.TryAddSingleton(sp => SendOptions.From(sp.GetRequiredService<IConfiguration>()));
+        services.TryAddSingleton<MessageSender>();
         services.TryAddSingleton<MessageService>();
     }
 
