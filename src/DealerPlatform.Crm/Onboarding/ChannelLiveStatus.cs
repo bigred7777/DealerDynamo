@@ -13,9 +13,16 @@ namespace DealerPlatform.Crm.Onboarding;
 public interface IChannelLiveStatus
 {
     /// <summary>
-    /// SMS: the rooftop's <c>SmsRooftop/live</c> is Done and its brand unit's <c>SmsBrand/carrier-optout</c> is Done, the brand unit being the
-    /// rooftop's own when it has any SmsBrand row (a separate EIN), otherwise the group's. Email: <c>EmailGroup/live</c> is Done, or the rooftop's
-    /// <c>EmailRooftopDomain/live</c> is Done. Any other channel: false.
+    /// Live means every step of each relevant track is Done (ruling R8), not just its last step.
+    /// <list type="bullet">
+    /// <item>SMS: the rooftop's whole <c>SmsRooftop</c> track, and the whole <c>SmsBrand</c> track of its brand unit. The brand unit is the
+    /// rooftop's own once its <c>SmsBrand/business-profile</c> is Done (a separate EIN; <see cref="OnboardingService.IsOwnBrandUnit"/>),
+    /// otherwise the group's.</item>
+    /// <item>Email: the whole <c>EmailGroup</c> track; or the rooftop's whole <c>EmailRooftopDomain</c> track plus <c>EmailGroup/subuser</c>
+    /// (the own domain is authenticated in the group's subuser).</item>
+    /// <item>Any other channel: false.</item>
+    /// </list>
+    /// The context must be <paramref name="tenantId"/>'s (else <see cref="InvalidOperationException"/>); RLS keeps other tenants' rows out.
     /// </summary>
     Task<bool> IsLiveAsync(PlatformDbContext db, Guid tenantId, Guid rooftopId, ContactChannel channel, CancellationToken ct);
 }
@@ -33,22 +40,25 @@ public sealed class ChannelLiveStatus : IChannelLiveStatus
         // One query for every row that can matter: the rooftop's rows and the group's (null rooftop) rows of the tenant.
         var rows = await db.Set<MessagingOnboarding>().AsNoTracking()
             .Where(o => o.TenantId == tenantId && (o.RooftopId == rooftopId || o.RooftopId == null))
-            .Select(o => new { o.Track, o.RooftopId, o.Step, o.Status })
             .ToListAsync(ct);
+
+        var rooftopRows = rows.Where(o => o.RooftopId == rooftopId).ToList();
 
         bool Done(OnboardingTrack track, Guid? unit, string step) =>
             rows.Any(o => o.Track == track && o.RooftopId == unit && o.Step == step && o.Status == OnboardingStepStatus.Done);
 
+        bool TrackDone(OnboardingTrack track, Guid? unit) => OnboardingSteps.For(track).All(step => Done(track, unit, step));
+
         switch (channel)
         {
             case ContactChannel.Sms:
-                if (!Done(OnboardingTrack.SmsRooftop, rooftopId, OnboardingSteps.Live))
+                if (!TrackDone(OnboardingTrack.SmsRooftop, rooftopId))
                     return false;
-                var ownBrand = rows.Any(o => o.Track == OnboardingTrack.SmsBrand && o.RooftopId == rooftopId);
-                return Done(OnboardingTrack.SmsBrand, ownBrand ? rooftopId : null, OnboardingSteps.CarrierOptOut);
+                var ownBrand = OnboardingService.IsOwnBrandUnit(rooftopRows);
+                return TrackDone(OnboardingTrack.SmsBrand, ownBrand ? rooftopId : null);
             case ContactChannel.Email:
-                return Done(OnboardingTrack.EmailGroup, null, OnboardingSteps.Live)
-                    || Done(OnboardingTrack.EmailRooftopDomain, rooftopId, OnboardingSteps.Live);
+                return TrackDone(OnboardingTrack.EmailGroup, null)
+                    || (TrackDone(OnboardingTrack.EmailRooftopDomain, rooftopId) && Done(OnboardingTrack.EmailGroup, null, OnboardingSteps.Subuser));
             default:
                 return false;
         }

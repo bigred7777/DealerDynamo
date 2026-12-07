@@ -46,6 +46,12 @@ public static class ProblemTypes
     /// <summary>An onboarding step was set Done while an earlier step of its track is not Done (Plan 4 Task 10).</summary>
     public const string OnboardingOutOfOrder = Base + "onboarding-out-of-order";
 
+    /// <summary>SmsBrand/business-profile set Done while the brand unit has no stored business profile (Plan 4 Task 10).</summary>
+    public const string OnboardingProfileMissing = Base + "onboarding-profile-missing";
+
+    /// <summary>A rooftop brand unit cannot be reverted once its brand is registered (Plan 4 Task 10).</summary>
+    public const string OnboardingBrandRegistered = Base + "onboarding-brand-registered";
+
     /// <summary>The type URI for a fixed slug such as a consent-denial reason (<c>sms-no-optin</c>, <c>email-opted-out</c>, ...).</summary>
     public static string ForSlug(string slug) => Base + slug;
 }

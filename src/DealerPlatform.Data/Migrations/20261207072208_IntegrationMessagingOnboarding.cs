@@ -8,10 +8,11 @@ namespace DealerPlatform.Data.Migrations
     /// <summary>
     /// Plan 4 Task 10: the messaging onboarding state machine (spec 7.7). New tables, under RLS with composite tenant FKs:
     /// <list type="bullet">
-    /// <item><c>integration.MessagingOnboarding</c> (IAudited; manifest ReadWrite, since provisioning runs in the app): one row per written step
+    /// <item><c>integration.MessagingOnboarding</c> (IAudited; manifest ReadWriteDelete: provisioning runs in the app, and reverting a rooftop
+    /// brand unit deletes its rows): one row per written step
     /// of one unit (track, rooftop-or-group, step); a missing row is NotStarted. Unique per (tenant, track, rooftop, step), unfiltered so the
     /// group's NULL rooftop counts as one value.</item>
-    /// <item><c>integration.MessagingBusinessProfile</c> (IAudited; manifest ReadWrite): a brand unit's 10DLC business profile, 1:1 with its
+    /// <item><c>integration.MessagingBusinessProfile</c> (IAudited; manifest ReadWriteDelete, for the same revert): a brand unit's 10DLC business profile, 1:1 with its
     /// <c>business-profile</c> step row. The EIN and contact are one ciphertext (purpose <c>integration.MessagingOnboarding.BusinessProfile</c>,
     /// AAD row id = the step row's id), read only through the CRM's OnboardingService, which audits <c>Read:BusinessProfile</c>.</item>
     /// </list>
@@ -116,8 +117,8 @@ namespace DealerPlatform.Data.Migrations
 
             migrationBuilder.Sql("""
                 INSERT security.TableAccess (SchemaName, TableName, AppAccess) VALUES
-                    (N'integration', N'MessagingOnboarding', N'ReadWrite'),
-                    (N'integration', N'MessagingBusinessProfile', N'ReadWrite');
+                    (N'integration', N'MessagingOnboarding', N'ReadWriteDelete'),
+                    (N'integration', N'MessagingBusinessProfile', N'ReadWriteDelete');
                 """);
             migrationBuilder.Sql("EXEC security.usp_RebuildTenantPolicies;");
             migrationBuilder.Sql("EXEC security.usp_ApplyGrants;");

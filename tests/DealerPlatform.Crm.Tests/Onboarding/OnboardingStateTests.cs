@@ -29,6 +29,8 @@ public sealed class OnboardingStateTests(PlatformFixture platform) : IAsyncLifet
     private const string PreconditionRequired = "https://dealer-platform/errors/precondition-required";
     private const string PreconditionFailed = "https://dealer-platform/errors/precondition-failed";
     private const string OutOfOrder = "https://dealer-platform/errors/onboarding-out-of-order";
+    private const string BrandRegistered = "https://dealer-platform/errors/onboarding-brand-registered";
+    private const string ProfileMissing = "https://dealer-platform/errors/onboarding-profile-missing";
 
     // Distinctive fake PII (the repo is public): a search of bodies, logs, audit rows and raw columns cannot match by accident.
     private const string Ein = "98-7654321";
@@ -38,6 +40,10 @@ public sealed class OnboardingStateTests(PlatformFixture platform) : IAsyncLifet
     private const string Email = "Onboarding.Contact.7731@Example.test";
     private const string Phone = "(555) 010-4477";
     private const string PhoneE164 = "+15550104477";
+
+    // Arabic-Indic digits: \d would accept them; the validators take ASCII [0-9] only.
+    private const string ArabicEin = "\u0669\u0668-\u0667\u0666\u0665\u0664\u0663\u0662\u0661";
+    private const string ArabicZip = "\u0664\u0663\u0660\u0660\u0661";
 
     private readonly ApiFactory _api = new(platform);
 
@@ -60,12 +66,27 @@ public sealed class OnboardingStateTests(PlatformFixture platform) : IAsyncLifet
         return await Service.SetAsync(db, tenantId, track, rooftopId, step, status, providerRef, lastError, "test", default);
     }
 
-    /// <summary>Sets every step of the unit Done in order, except the last <paramref name="skipLast"/>.</summary>
+    /// <summary>Sets every step of the unit Done in order, except the last <paramref name="skipLast"/> (an SmsBrand unit gets a profile first).</summary>
     private async Task CompleteAsync(Guid tenantId, OnboardingTrack track, Guid? rooftopId, int skipLast = 0)
     {
         var steps = OnboardingSteps.For(track);
         foreach (var step in steps.Take(steps.Count - skipLast))
+        {
+            if (track == OnboardingTrack.SmsBrand && step == OnboardingSteps.BusinessProfile)
+                await PutProfileAsync(tenantId, rooftopId);
             Assert.IsType<OnboardingWriteResult.Ok>(await SetAsync(tenantId, track, rooftopId, step, OnboardingStepStatus.Done));
+        }
+    }
+
+    private static BusinessProfileInput ProfileInput(string ein = Ein, string postalCode = "43001") => new(
+        "Fake Motors Group LLC", ein, new BusinessAddressInput("1 Test Way", "Testville", "OH", postalCode),
+        new BusinessContactInput(FirstName, LastName, Email, Phone), null);
+
+    /// <summary>Stores (or replaces, unconditionally) the brand unit's business profile through the service.</summary>
+    private async Task PutProfileAsync(Guid tenantId, Guid? rooftopId)
+    {
+        await using var db = TenantScope.Create(Sql, tenantId);
+        Assert.IsType<OnboardingWriteResult.Ok>(await Service.PutProfileAsync(db, tenantId, rooftopId, ProfileInput(), "test", null, default));
     }
 
     private async Task<bool> IsLiveAsync(Guid tenantId, Guid rooftopId, ContactChannel channel)
@@ -125,7 +146,12 @@ public sealed class OnboardingStateTests(PlatformFixture platform) : IAsyncLifet
 
     private static void AssertNoPii(string text)
     {
-        foreach (var value in new[] { Ein, EinDigits, FirstName, LastName, Email, Email.ToLowerInvariant(), "5550104477", "010-4477" })
+        foreach (var value in new[]
+                 {
+                     Ein, EinDigits, FirstName, LastName, Email, Email.ToLowerInvariant(), "5550104477", "010-4477",
+                     // The invalid values the tests send must not be echoed either.
+                     "98-765432", "not-an-email", ArabicEin, ArabicZip,
+                 })
             Assert.DoesNotContain(value, text, StringComparison.OrdinalIgnoreCase);
     }
 
@@ -141,7 +167,7 @@ public sealed class OnboardingStateTests(PlatformFixture platform) : IAsyncLifet
     [Fact]
     public async Task Steps_must_complete_in_order()
     {
-        var (tenantId, rooftopA, _) = await TenantAsync();
+        var (tenantId, rooftopA, rooftopB) = await TenantAsync();
 
         // Done on a later step while an earlier one is not Done: refused, naming the blocking step; nothing written.
         var refused = Assert.IsType<OnboardingWriteResult.OutOfOrder>(
@@ -151,6 +177,11 @@ public sealed class OnboardingStateTests(PlatformFixture platform) : IAsyncLifet
         // Any other status may be set on any step.
         foreach (var status in new[] { OnboardingStepStatus.InProgress, OnboardingStepStatus.WaitingOnProvider, OnboardingStepStatus.ActionRequired, OnboardingStepStatus.Failed })
             Assert.IsType<OnboardingWriteResult.Ok>(await SetAsync(tenantId, OnboardingTrack.SmsBrand, null, OnboardingSteps.Campaign, status));
+
+        // business-profile Done needs a stored profile for the unit (409 onboarding-profile-missing).
+        Assert.IsType<OnboardingWriteResult.ProfileMissing>(
+            await SetAsync(tenantId, OnboardingTrack.SmsBrand, null, OnboardingSteps.BusinessProfile, OnboardingStepStatus.Done));
+        await PutProfileAsync(tenantId, null);
 
         // The earlier step Done, the next may be Done; the one after still needs its predecessor (campaign is Failed).
         Assert.IsType<OnboardingWriteResult.Ok>(await SetAsync(tenantId, OnboardingTrack.SmsBrand, null, OnboardingSteps.BusinessProfile, OnboardingStepStatus.Done));
@@ -162,6 +193,10 @@ public sealed class OnboardingStateTests(PlatformFixture platform) : IAsyncLifet
         Assert.Equal(OnboardingSteps.Number, Assert.IsType<OnboardingWriteResult.OutOfOrder>(
             await SetAsync(tenantId, OnboardingTrack.SmsRooftop, rooftopA, OnboardingSteps.Live, OnboardingStepStatus.Done)).BlockingStep);
         await CompleteAsync(tenantId, OnboardingTrack.SmsRooftop, rooftopA);
+
+        // Rooftop against rooftop: A's Done number does not satisfy B's test-send.
+        Assert.Equal(OnboardingSteps.Number, Assert.IsType<OnboardingWriteResult.OutOfOrder>(
+            await SetAsync(tenantId, OnboardingTrack.SmsRooftop, rooftopB, OnboardingSteps.TestSend, OnboardingStepStatus.Done)).BlockingStep);
 
         // Unknown step, another track's step, wrong rooftop shape: invalid.
         Assert.IsType<OnboardingWriteResult.Invalid>(await SetAsync(tenantId, OnboardingTrack.SmsBrand, null, "nope", OnboardingStepStatus.InProgress));
@@ -188,6 +223,28 @@ public sealed class OnboardingStateTests(PlatformFixture platform) : IAsyncLifet
         var seen = new List<string>();
         await SendAsync(op.Client, Request(HttpMethod.Post, $"/ops/tenants/{tenantId}/onboarding/EmailGroup/live",
             new { status = "Done", reason = "Verified by hand" }), HttpStatusCode.Conflict, seen, OutOfOrder);
+        // And onboarding-profile-missing for a rooftop brand unit without a profile.
+        await SendAsync(op.Client, Request(HttpMethod.Post, $"/ops/tenants/{tenantId}/onboarding/SmsBrand/business-profile",
+            new { rooftopId = rooftopB, status = "Done", reason = "Approved" }), HttpStatusCode.Conflict, seen, ProfileMissing);
+    }
+
+    [Fact]
+    public async Task Group_unit_cannot_hold_duplicate_steps()
+    {
+        var (tenantId, _, _) = await TenantAsync();
+        const string insert = """
+            INSERT integration.MessagingOnboarding (Id, TenantId, Track, RooftopId, Step, Status, UpdatedByName, CreatedAt, UpdatedAt)
+            VALUES (NEWID(), @t, N'EmailGroup', NULL, N'subuser', N'InProgress', N'test', SYSUTCDATETIME(), SYSUTCDATETIME())
+            """;
+        await using var app = await Db.OpenAsync(Sql.AppConnectionString, tenantId);
+        await Db.ExecAsync(app, insert, ("@t", tenantId));
+        var e = await Assert.ThrowsAsync<Microsoft.Data.SqlClient.SqlException>(() => Db.ExecAsync(app, insert, ("@t", tenantId)));
+        Assert.True(e.Number is 2601 or 2627, e.Message);
+
+        // Through the service, the second write of the group's step updates the one row.
+        Assert.IsType<OnboardingWriteResult.Ok>(await SetAsync(tenantId, OnboardingTrack.EmailGroup, null, OnboardingSteps.Subuser, OnboardingStepStatus.Done));
+        Assert.Equal(1, await AdminScalarAsync(tenantId,
+            "SELECT COUNT(*) FROM integration.MessagingOnboarding WHERE TenantId = @t AND Track = N'EmailGroup' AND Step = N'subuser'", ("@t", tenantId)));
     }
 
     [Fact]
@@ -208,6 +265,17 @@ public sealed class OnboardingStateTests(PlatformFixture platform) : IAsyncLifet
         Assert.False(await IsLiveAsync(tenantId, rooftopA, ContactChannel.Email));
         Assert.False(await IsLiveAsync(tenantId, rooftopA, ContactChannel.Call));
 
+        // Every step of the brand track counts, not just the last: a campaign rejected after opt-out takes SMS down.
+        Assert.IsType<OnboardingWriteResult.Ok>(await SetAsync(tenantId, OnboardingTrack.SmsBrand, null, OnboardingSteps.Campaign, OnboardingStepStatus.ActionRequired));
+        Assert.False(await IsLiveAsync(tenantId, rooftopA, ContactChannel.Sms));
+        Assert.IsType<OnboardingWriteResult.Ok>(await SetAsync(tenantId, OnboardingTrack.SmsBrand, null, OnboardingSteps.Campaign, OnboardingStepStatus.Done));
+        Assert.True(await IsLiveAsync(tenantId, rooftopA, ContactChannel.Sms));
+        // Same for the rooftop track.
+        Assert.IsType<OnboardingWriteResult.Ok>(await SetAsync(tenantId, OnboardingTrack.SmsRooftop, rooftopA, OnboardingSteps.Number, OnboardingStepStatus.Failed));
+        Assert.False(await IsLiveAsync(tenantId, rooftopA, ContactChannel.Sms));
+        Assert.IsType<OnboardingWriteResult.Ok>(await SetAsync(tenantId, OnboardingTrack.SmsRooftop, rooftopA, OnboardingSteps.Number, OnboardingStepStatus.Done));
+        Assert.True(await IsLiveAsync(tenantId, rooftopA, ContactChannel.Sms));
+
         // Computed, not cached: a regressed step takes the channel down at once.
         Assert.IsType<OnboardingWriteResult.Ok>(await SetAsync(tenantId, OnboardingTrack.SmsRooftop, rooftopA, OnboardingSteps.Live, OnboardingStepStatus.Failed));
         Assert.False(await IsLiveAsync(tenantId, rooftopA, ContactChannel.Sms));
@@ -215,29 +283,62 @@ public sealed class OnboardingStateTests(PlatformFixture platform) : IAsyncLifet
         Assert.IsType<OnboardingWriteResult.Ok>(await SetAsync(tenantId, OnboardingTrack.SmsBrand, null, OnboardingSteps.CarrierOptOut, OnboardingStepStatus.ActionRequired));
         Assert.False(await IsLiveAsync(tenantId, rooftopA, ContactChannel.Sms));
 
-        // Another tenant's rows never count.
-        var (other, otherA, _) = await TenantAsync();
-        Assert.False(await IsLiveAsync(other, otherA, ContactChannel.Sms));
     }
 
     [Fact]
-    public async Task Separate_ein_rooftop_uses_own_brand_unit()
+    public async Task Liveness_is_tenant_isolated()
+    {
+        var (tenantId, rooftopA, _) = await TenantAsync();
+        await CompleteAsync(tenantId, OnboardingTrack.SmsBrand, null);
+        await CompleteAsync(tenantId, OnboardingTrack.SmsRooftop, rooftopA);
+        await CompleteAsync(tenantId, OnboardingTrack.EmailGroup, null);
+        Assert.True(await IsLiveAsync(tenantId, rooftopA, ContactChannel.Sms));
+        Assert.True(await IsLiveAsync(tenantId, rooftopA, ContactChannel.Email));
+
+        // Tenant A's live rooftop asked about from tenant B's context: RLS hides A's rows, so not live.
+        var (other, _, _) = await TenantAsync();
+        await using (var db = TenantScope.Create(Sql, other))
+        {
+            Assert.False(await Live.IsLiveAsync(db, other, rooftopA, ContactChannel.Sms, default));
+            Assert.False(await Live.IsLiveAsync(db, other, rooftopA, ContactChannel.Email, default));
+            // A tenantId that is not the context's is a programming error.
+            await Assert.ThrowsAsync<InvalidOperationException>(() => Live.IsLiveAsync(db, tenantId, rooftopA, ContactChannel.Sms, default));
+        }
+    }
+
+    [Fact]
+    public async Task Separate_ein_rooftop_stays_on_group_brand_until_business_profile_done()
     {
         var (tenantId, rooftopA, rooftopB) = await TenantAsync();
         await CompleteAsync(tenantId, OnboardingTrack.SmsBrand, null);
         await CompleteAsync(tenantId, OnboardingTrack.SmsRooftop, rooftopA);
         await CompleteAsync(tenantId, OnboardingTrack.SmsRooftop, rooftopB);
-        Assert.True(await IsLiveAsync(tenantId, rooftopA, ContactChannel.Sms));
         Assert.True(await IsLiveAsync(tenantId, rooftopB, ContactChannel.Sms));
 
-        // B gets its own brand unit (its own EIN): from its first SmsBrand row on, the group's brand no longer counts for B.
+        // Rows (and even a stored profile) for B's own brand unit do not move B off the group's brand.
+        await PutProfileAsync(tenantId, rooftopB);
         Assert.IsType<OnboardingWriteResult.Ok>(await SetAsync(tenantId, OnboardingTrack.SmsBrand, rooftopB, OnboardingSteps.BusinessProfile, OnboardingStepStatus.InProgress));
+        Assert.IsType<OnboardingWriteResult.Ok>(await SetAsync(tenantId, OnboardingTrack.SmsBrand, rooftopB, OnboardingSteps.Campaign, OnboardingStepStatus.WaitingOnProvider));
+        Assert.True(await IsLiveAsync(tenantId, rooftopB, ContactChannel.Sms));
+    }
+
+    [Fact]
+    public async Task Separate_ein_rooftop_uses_own_brand_unit_once_business_profile_done()
+    {
+        var (tenantId, rooftopA, rooftopB) = await TenantAsync();
+        await CompleteAsync(tenantId, OnboardingTrack.SmsBrand, null);
+        await CompleteAsync(tenantId, OnboardingTrack.SmsRooftop, rooftopA);
+        await CompleteAsync(tenantId, OnboardingTrack.SmsRooftop, rooftopB);
+
+        // B's business-profile Done: B is its own brand unit; the group's brand no longer counts for B.
+        await PutProfileAsync(tenantId, rooftopB);
+        Assert.IsType<OnboardingWriteResult.Ok>(await SetAsync(tenantId, OnboardingTrack.SmsBrand, rooftopB, OnboardingSteps.BusinessProfile, OnboardingStepStatus.Done));
         Assert.False(await IsLiveAsync(tenantId, rooftopB, ContactChannel.Sms));
         Assert.True(await IsLiveAsync(tenantId, rooftopA, ContactChannel.Sms));
 
         // B's brand unit has its own order: the group's Done steps do not satisfy it.
-        Assert.Equal(OnboardingSteps.BusinessProfile, Assert.IsType<OnboardingWriteResult.OutOfOrder>(
-            await SetAsync(tenantId, OnboardingTrack.SmsBrand, rooftopB, OnboardingSteps.Brand, OnboardingStepStatus.Done)).BlockingStep);
+        Assert.Equal(OnboardingSteps.Brand, Assert.IsType<OnboardingWriteResult.OutOfOrder>(
+            await SetAsync(tenantId, OnboardingTrack.SmsBrand, rooftopB, OnboardingSteps.Campaign, OnboardingStepStatus.Done)).BlockingStep);
 
         await CompleteAsync(tenantId, OnboardingTrack.SmsBrand, rooftopB, skipLast: 1);
         Assert.False(await IsLiveAsync(tenantId, rooftopB, ContactChannel.Sms));
@@ -251,15 +352,86 @@ public sealed class OnboardingStateTests(PlatformFixture platform) : IAsyncLifet
     }
 
     [Fact]
+    public async Task Revert_brand_unit_before_brand_registered()
+    {
+        var (tenantId, _, rooftopB) = await TenantAsync();
+        var (otherTenant, otherRooftop, _) = await TenantAsync();
+        await CompleteAsync(tenantId, OnboardingTrack.SmsBrand, null);
+        await CompleteAsync(tenantId, OnboardingTrack.SmsRooftop, rooftopB);
+        await PutProfileAsync(tenantId, rooftopB);
+        Assert.IsType<OnboardingWriteResult.Ok>(await SetAsync(tenantId, OnboardingTrack.SmsBrand, rooftopB, OnboardingSteps.BusinessProfile, OnboardingStepStatus.Done));
+        Assert.IsType<OnboardingWriteResult.Ok>(await SetAsync(tenantId, OnboardingTrack.SmsBrand, rooftopB, OnboardingSteps.Brand, OnboardingStepStatus.WaitingOnProvider));
+        Assert.False(await IsLiveAsync(tenantId, rooftopB, ContactChannel.Sms));
+
+        var op = await OperatorSignIn.CreateAsync(_api.Services, _api.NewClient, _api.Time);
+        var seen = new List<string>();
+        var path = $"/ops/tenants/{tenantId}/onboarding/sms-brand/{rooftopB}/revert";
+        await SendAsync(op.Client, Request(HttpMethod.Post, path, new { }), HttpStatusCode.BadRequest, seen, ValidationFailed);
+        await SendAsync(op.Client, Request(HttpMethod.Post, $"/ops/tenants/{tenantId}/onboarding/sms-brand/{otherRooftop}/revert", new { reason = "r" }),
+            HttpStatusCode.NotFound, seen, NotFound);
+        await SendAsync(op.Client, Request(HttpMethod.Post, path, new { reason = "Shares the group EIN after all" }, impersonate: tenantId),
+            HttpStatusCode.Forbidden, seen, Forbidden);
+        await SendAsync(op.Client, Request(HttpMethod.Post, path, new { reason = "Shares the group EIN after all" }), HttpStatusCode.NoContent, seen);
+
+        // B's SmsBrand rows and its profile are gone; B is back on the group's brand unit.
+        Assert.Equal(0, await AdminScalarAsync(tenantId,
+            "SELECT COUNT(*) FROM integration.MessagingOnboarding WHERE TenantId = @t AND Track = N'SmsBrand' AND RooftopId = @r", ("@t", tenantId), ("@r", rooftopB)));
+        Assert.Equal(1, await AdminScalarAsync(tenantId,
+            "SELECT COUNT(*) FROM integration.MessagingBusinessProfile WHERE TenantId = @t", ("@t", tenantId)));
+        Assert.True(await IsLiveAsync(tenantId, rooftopB, ContactChannel.Sms));
+        await using (var db = TenantScope.Create(Sql, tenantId))
+            Assert.Null(await Service.ReadProfileAsync(db, tenantId, rooftopB, default));
+
+        // Audited: the Ops row with the reason, plus the entity deletes; no PII anywhere.
+        var audit = await AdminQueryAsync(tenantId,
+            "SELECT EntityType, Action, ISNULL(BeforeJson, N''), ISNULL(AfterJson, N''), ISNULL(Reason, N''), ISNULL(ActorTier, N'') FROM platform.AuditLog WHERE TenantId = @t",
+            ("@t", tenantId));
+        var revert = Assert.Single(audit, r => (string)r[1]! == "Ops:RevertBrandUnit");
+        Assert.Equal("Shares the group EIN after all", revert[4]);
+        Assert.Equal(op.AccountId.ToString(), JsonDocument.Parse((string)revert[3]!).RootElement.GetProperty("Operator").GetString(), ignoreCase: true);
+        Assert.Contains(audit, r => (string)r[0]! == nameof(MessagingBusinessProfile) && (string)r[1]! == "Delete" && (string)r[5]! == "Operator");
+        Assert.Contains(audit, r => (string)r[0]! == nameof(MessagingOnboarding) && (string)r[1]! == "Delete" && (string)r[5]! == "Operator");
+        AssertNoPii(string.Join("\n", audit.Select(r => string.Join(" | ", r))));
+        Assert.All(seen, AssertNoPii);
+
+        // Nothing to revert any more: still 204 (idempotent). The other tenant untouched.
+        await SendAsync(op.Client, Request(HttpMethod.Post, path, new { reason = "again" }), HttpStatusCode.NoContent, seen);
+        Assert.Equal(0, await AdminScalarAsync(otherTenant, "SELECT COUNT(*) FROM integration.MessagingOnboarding WHERE TenantId = @t", ("@t", otherTenant)));
+    }
+
+    [Fact]
+    public async Task Revert_brand_unit_refused_once_brand_registered()
+    {
+        var (tenantId, _, rooftopB) = await TenantAsync();
+        await CompleteAsync(tenantId, OnboardingTrack.SmsBrand, rooftopB, skipLast: 3);
+        var op = await OperatorSignIn.CreateAsync(_api.Services, _api.NewClient, _api.Time);
+        var seen = new List<string>();
+        await SendAsync(op.Client, Request(HttpMethod.Post, $"/ops/tenants/{tenantId}/onboarding/sms-brand/{rooftopB}/revert", new { reason = "Changed our mind" }),
+            HttpStatusCode.Conflict, seen, BrandRegistered);
+        Assert.Equal(2, await AdminScalarAsync(tenantId,
+            "SELECT COUNT(*) FROM integration.MessagingOnboarding WHERE TenantId = @t AND Track = N'SmsBrand' AND RooftopId = @r", ("@t", tenantId), ("@r", rooftopB)));
+        Assert.Equal(0, await AdminScalarAsync(tenantId,
+            "SELECT COUNT(*) FROM platform.AuditLog WHERE TenantId = @t AND Action = N'Ops:RevertBrandUnit'", ("@t", tenantId)));
+    }
+
+    [Fact]
     public async Task Email_live_via_group_or_own_domain()
     {
         var (tenantId, rooftopA, rooftopB) = await TenantAsync();
         Assert.False(await IsLiveAsync(tenantId, rooftopA, ContactChannel.Email));
 
+        // The own-domain route needs the group's subuser too (the domain is authenticated in that subuser).
         await CompleteAsync(tenantId, OnboardingTrack.EmailRooftopDomain, rooftopB);
+        Assert.False(await IsLiveAsync(tenantId, rooftopB, ContactChannel.Email));
+        Assert.IsType<OnboardingWriteResult.Ok>(await SetAsync(tenantId, OnboardingTrack.EmailGroup, null, OnboardingSteps.Subuser, OnboardingStepStatus.Done));
         Assert.True(await IsLiveAsync(tenantId, rooftopB, ContactChannel.Email));
         Assert.False(await IsLiveAsync(tenantId, rooftopA, ContactChannel.Email));
         Assert.False(await IsLiveAsync(tenantId, rooftopB, ContactChannel.Sms));
+
+        // Every step of the own-domain track counts.
+        Assert.IsType<OnboardingWriteResult.Ok>(await SetAsync(tenantId, OnboardingTrack.EmailRooftopDomain, rooftopB, OnboardingSteps.DomainVerified, OnboardingStepStatus.Failed));
+        Assert.False(await IsLiveAsync(tenantId, rooftopB, ContactChannel.Email));
+        Assert.IsType<OnboardingWriteResult.Ok>(await SetAsync(tenantId, OnboardingTrack.EmailRooftopDomain, rooftopB, OnboardingSteps.DomainVerified, OnboardingStepStatus.Done));
 
         await CompleteAsync(tenantId, OnboardingTrack.EmailGroup, null, skipLast: 1);
         Assert.False(await IsLiveAsync(tenantId, rooftopA, ContactChannel.Email));
@@ -267,9 +439,10 @@ public sealed class OnboardingStateTests(PlatformFixture platform) : IAsyncLifet
         Assert.True(await IsLiveAsync(tenantId, rooftopA, ContactChannel.Email));
         Assert.True(await IsLiveAsync(tenantId, rooftopB, ContactChannel.Email));
 
-        // Either route suffices: B's own domain keeps B live when the group's subdomain is withdrawn.
-        Assert.IsType<OnboardingWriteResult.Ok>(await SetAsync(tenantId, OnboardingTrack.EmailGroup, null, OnboardingSteps.Live, OnboardingStepStatus.Failed));
+        // Every step of the group track counts: a failed subdomain after live takes the group route down.
+        Assert.IsType<OnboardingWriteResult.Ok>(await SetAsync(tenantId, OnboardingTrack.EmailGroup, null, OnboardingSteps.Subdomain, OnboardingStepStatus.Failed));
         Assert.False(await IsLiveAsync(tenantId, rooftopA, ContactChannel.Email));
+        // B's own domain keeps B live (its subuser is still Done).
         Assert.True(await IsLiveAsync(tenantId, rooftopB, ContactChannel.Email));
     }
 
@@ -284,6 +457,13 @@ public sealed class OnboardingStateTests(PlatformFixture platform) : IAsyncLifet
         // Validation failures never echo the value.
         await SendAsync(op.Client, Request(HttpMethod.Put, path, ProfileBody(ein: "98-765432")), HttpStatusCode.BadRequest, seen, ValidationFailed);
         await SendAsync(op.Client, Request(HttpMethod.Put, path, ProfileBody(email: "not-an-email")), HttpStatusCode.BadRequest, seen, ValidationFailed);
+        var (_, arabicBody) = await SendAsync(op.Client, Request(HttpMethod.Put, path, ProfileBody(ein: ArabicEin)), HttpStatusCode.BadRequest, seen, ValidationFailed);
+        Assert.True(JsonDocument.Parse(arabicBody).RootElement.GetProperty("errors").TryGetProperty("ein", out _));
+        var (einErrors, _) = OnboardingService.ValidateProfile(ProfileInput(ein: ArabicEin));
+        Assert.Contains("ein", einErrors.Keys);
+        var (zipErrors, _) = OnboardingService.ValidateProfile(ProfileInput(postalCode: ArabicZip));
+        Assert.Contains("address.postalCode", zipErrors.Keys);
+        Assert.Empty(OnboardingService.ValidateProfile(ProfileInput()).Errors);
 
         // Create (no If-Match), then update (If-Match required: 428 without, 412 stale).
         var (created, _) = await SendAsync(op.Client, Request(HttpMethod.Put, path, ProfileBody()), HttpStatusCode.OK, seen);

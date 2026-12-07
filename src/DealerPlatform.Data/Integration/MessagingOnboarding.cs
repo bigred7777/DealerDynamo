@@ -26,7 +26,8 @@ public enum OnboardingStepStatus { NotStarted, InProgress, WaitingOnProvider, Ac
 /// <see cref="UpdatedByName"/> is who set the step (an operator account id, or a system name such as a provisioning job). The brief names it
 /// <c>UpdatedBy</c>, but <see cref="Entity.UpdatedBy"/> already exists (the signed-in user's id, filled on save) and <see cref="Entity.UpdatedAt"/>
 /// is the base's. <see cref="LastError"/> is a provider reason code or short message, at most 500 characters, never personal data or credential
-/// text. IAudited; grant ReadWrite (later tasks provision from the app).
+/// text. IAudited; grant ReadWriteDelete (later tasks provision from the app; reverting a rooftop brand unit deletes its rows). A rooftop is its
+/// own brand unit only once its <c>SmsBrand/business-profile</c> row is Done.
 /// </para>
 /// </summary>
 public class MessagingOnboarding : TenantEntity, IAudited
@@ -82,7 +83,8 @@ public class MessagingOnboardingConfiguration : IEntityTypeConfiguration<Messagi
 /// document in <see cref="PiiEncrypted"/>, encrypted with purpose <c>integration.MessagingOnboarding.BusinessProfile</c> and bound to the
 /// onboarding row's id (AAD row id = <see cref="OnboardingId"/>). One blob rather than one column per field: a single purpose would let
 /// same-row ciphertexts be swapped between columns undetected, and they are always read together. Byte-array columns never reach the audit
-/// trail; the blob is read only through the CRM's onboarding service, which audits <c>Read:BusinessProfile</c>. IAudited; grant ReadWrite.
+/// trail; the blob is read only through the CRM's onboarding service, which audits <c>Read:BusinessProfile</c>. IAudited; grant ReadWriteDelete
+/// (deleted with a reverted rooftop brand unit).
 /// </para>
 /// </summary>
 public class MessagingBusinessProfile : TenantEntity, IAudited

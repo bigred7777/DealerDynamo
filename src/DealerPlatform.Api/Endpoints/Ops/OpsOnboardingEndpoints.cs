@@ -31,12 +31,19 @@ namespace DealerPlatform.Api.Endpoints.Ops;
 /// <c>carrier-optout</c>, or a correction). Track by name (<c>SmsBrand</c> or <c>sms-brand</c>, any case). Status: InProgress,
 /// WaitingOnProvider, ActionRequired, Done or Failed; Done needs every earlier step Done (409 <c>onboarding-out-of-order</c>). Reason required
 /// (on the audit rows); <c>note</c> goes only into the <c>Ops:</c> audit row. If-Match required once the step has a row (its first write has
-/// none to name). 200 with the step and its ETag. The step's LastError is cleared: an operator's change supersedes the provider's last error.</item>
+/// none to name). 200 with the step and its ETag. The step's LastError is cleared: an operator's change supersedes the provider's last error.
+/// <c>SmsBrand/business-profile</c> Done needs the unit's stored profile (409 <c>onboarding-profile-missing</c>).</item>
+/// <item><c>POST /sms-brand/{rooftopId}/revert</c>, body <c>{reason}</c>: undoes a rooftop brand unit (deletes its SmsBrand step rows and its
+/// business profile; the rooftop is back on the group's brand unit). 409 <c>onboarding-brand-registered</c> once its <c>brand</c> step is Done;
+/// 404 for a rooftop outside the tenant. Audited <c>Ops:RevertBrandUnit</c> (with the reason) plus the entity deletes. 204, also when there was
+/// nothing to delete.</item>
 /// </list>
 /// </summary>
 public static partial class OpsOnboardingEndpoints
 {
     public const int MaxNoteLength = 500;
+
+    public sealed record OpsRevertBrandUnitRequest(string? Reason);
 
     public sealed record OpsSetStepRequest(Guid? RooftopId, string? Status, string? ProviderRef, string? Note, string? Reason);
 
@@ -65,6 +72,7 @@ public static partial class OpsOnboardingEndpoints
         group.MapGet("", GetAsync);
         group.MapPut("/business-profile", PutProfileAsync);
         group.MapPost("/{track}/{step}", SetStepAsync);
+        group.MapPost("/sms-brand/{rooftopId:guid}/revert", RevertBrandUnitAsync);
         return app;
     }
 
@@ -176,6 +184,40 @@ public static partial class OpsOnboardingEndpoints
         return TypedResults.Ok(view);
     }
 
+    private static async Task<IResult> RevertBrandUnitAsync(
+        Guid tenantId, Guid rooftopId, OpsRevertBrandUnitRequest body, HttpContext context, ApiConnectionStrings connections,
+        RequestTenantContext request, OnboardingService service, ILoggerFactory loggers, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(body.Reason))
+            return SettingsEndpoints.Invalid("reason", "Required to revert a brand unit.");
+        if (body.Reason.Trim().Length > AuditActor.MaxReasonLength)
+            return SettingsEndpoints.Invalid("reason", $"At most {AuditActor.MaxReasonLength} characters.");
+
+        var subject = OpsEndpoints.Subject(context);
+        await using (var connection = await OpsEndpoints.OpenAsync(connections, tenantId, subject, request, ct))
+        {
+            await using var tx = (SqlTransaction)await connection.BeginTransactionAsync(ct);
+            await using var db = OpsSettingsEndpoints.Context(connection, tenantId, request);
+            await db.Database.UseTransactionAsync(tx, ct);
+            if (!await db.Set<Tenant>().AnyAsync(t => t.Id == tenantId, ct))
+                return OpsSettingsEndpoints.TenantNotFound();
+
+            using (db.BeginAuditActor(new AuditActor(nameof(EditableBy.Operator), body.Reason)))
+            {
+                var result = await service.RevertBrandUnitAsync(db, tenantId, rooftopId, ct);
+                if (result is not OnboardingWriteResult.Reverted reverted)
+                    return Respond(result);
+                // The entity id is the rooftop (the unit); the row names the deleted steps, never a profile value.
+                await db.AuditActionAsync(nameof(MessagingOnboarding), rooftopId, AuditSettings.OpsPrefix + "RevertBrandUnit",
+                    JsonSerializer.Serialize(new { Operator = subject, RooftopId = rooftopId, reverted.Steps, reverted.HadProfile }, AuditSettings.Json), ct);
+            }
+            await tx.CommitAsync(ct);
+        }
+
+        LogReverted(Logger(loggers), subject, rooftopId, tenantId);
+        return TypedResults.NoContent();
+    }
+
     /// <summary>
     /// The client's If-Match as a precondition: none sent is a precondition with no version (fine for a row that does not exist yet, 428 for one
     /// that does); a malformed value sets <paramref name="malformed"/> (412).
@@ -218,6 +260,10 @@ public static partial class OpsOnboardingEndpoints
         OnboardingWriteResult.OutOfOrder outOfOrder => Problems.Result(StatusCodes.Status409Conflict, ProblemTypes.OnboardingOutOfOrder,
             "An earlier onboarding step is not done.", $"Finish \"{outOfOrder.BlockingStep}\" first.",
             new Dictionary<string, object?> { ["blockingStep"] = outOfOrder.BlockingStep }),
+        OnboardingWriteResult.ProfileMissing => Problems.Result(StatusCodes.Status409Conflict, ProblemTypes.OnboardingProfileMissing,
+            "The brand unit has no business profile.", "Store the business profile (PUT .../onboarding/business-profile) first."),
+        OnboardingWriteResult.BrandRegistered => Problems.Result(StatusCodes.Status409Conflict, ProblemTypes.OnboardingBrandRegistered,
+            "The rooftop's brand is registered.", "A rooftop brand unit can be reverted only before its brand step is done."),
         _ => throw new InvalidOperationException($"Unhandled onboarding result {result.GetType().Name}."),
     };
 
@@ -225,4 +271,7 @@ public static partial class OpsOnboardingEndpoints
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Operator {OperatorId} did {Action} on onboarding step {StepId} of tenant {TenantId}")]
     private static partial void LogChanged(ILogger logger, string operatorId, string action, Guid stepId, Guid tenantId);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Operator {OperatorId} reverted the brand unit of rooftop {RooftopId} of tenant {TenantId}")]
+    private static partial void LogReverted(ILogger logger, string operatorId, Guid rooftopId, Guid tenantId);
 }

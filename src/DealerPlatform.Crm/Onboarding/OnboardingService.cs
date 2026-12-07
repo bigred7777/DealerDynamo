@@ -32,6 +32,15 @@ public abstract record OnboardingWriteResult
 
     /// <summary>Done was asked while <see cref="BlockingStep"/>, an earlier step of the same track and unit, is not Done (409 <c>onboarding-out-of-order</c>).</summary>
     public sealed record OutOfOrder(string BlockingStep) : OnboardingWriteResult;
+
+    /// <summary><c>SmsBrand/business-profile</c> Done was asked while the unit has no stored business profile (409 <c>onboarding-profile-missing</c>).</summary>
+    public sealed record ProfileMissing : OnboardingWriteResult;
+
+    /// <summary>A rooftop brand unit cannot be reverted: its <c>SmsBrand/brand</c> step is Done (409 <c>onboarding-brand-registered</c>).</summary>
+    public sealed record BrandRegistered : OnboardingWriteResult;
+
+    /// <summary>A rooftop brand unit was reverted: the step rows deleted (<see cref="Steps"/>, possibly none) and whether a profile was deleted.</summary>
+    public sealed record Reverted(IReadOnlyList<string> Steps, bool HadProfile) : OnboardingWriteResult;
 }
 
 /// <summary>
@@ -74,7 +83,11 @@ public sealed record OnboardingTrackView(OnboardingTrack Track, IReadOnlyList<On
 /// <item>Step rows are lazy: a missing row is <see cref="OnboardingStepStatus.NotStarted"/>.</item>
 /// <item><see cref="OnboardingStepStatus.Done"/> needs every earlier step of the same track and unit Done
 /// (<see cref="OnboardingWriteResult.OutOfOrder"/>); any other status may be set on any step. NotStarted is never set: it is the absence of
-/// progress, not a transition.</item>
+/// progress, not a transition. <c>SmsBrand/business-profile</c> Done also needs the unit's stored profile
+/// (<see cref="OnboardingWriteResult.ProfileMissing"/>). The check and the write run in one transaction holding <c>UPDLOCK, HOLDLOCK</c> on the
+/// unit's rows of the track (and the key range, so a concurrent lazy insert waits too): concurrent writes to one unit are serialised.</item>
+/// <item>A rooftop is its own brand unit only once its <c>SmsBrand/business-profile</c> is Done (<see cref="IsOwnBrandUnit"/>); until then it
+/// uses the group's. <see cref="RevertBrandUnitAsync"/> undoes a rooftop brand unit while its <c>brand</c> step is not Done.</item>
 /// <item><c>ProviderRef</c>: null keeps the stored one (a provider id outlives status changes). <c>LastError</c>: replaced on every write (null
 /// clears it), control characters flattened and truncated to 500; callers pass reason codes, never personal data or credential text.</item>
 /// <item>The business profile's EIN and contact are encrypted together (purpose
@@ -128,9 +141,10 @@ public sealed partial class OnboardingService(IFieldEncryptor encryptor)
         if (rooftopId is { } r && !await db.Set<Rooftop>().AnyAsync(x => x.Id == r, ct))
             return new OnboardingWriteResult.RooftopNotFound();
 
-        var unitRows = await db.Set<MessagingOnboarding>()
-            .Where(o => o.TenantId == tenantId && o.Track == track && o.RooftopId == rooftopId)
-            .ToListAsync(ct);
+        // Serialised per unit: the order check and the write see the same rows (an early return disposes, so rolls back, an own transaction).
+        await using var tx = db.Database.CurrentTransaction is null ? await db.Database.BeginTransactionAsync(ct) : null;
+        var unitRows = await LockUnitAsync(db, tenantId, track, rooftopId, ct);
+        var row = unitRows.FirstOrDefault(o => o.Step == step);
         if (status == OnboardingStepStatus.Done)
         {
             var steps = OnboardingSteps.For(track);
@@ -139,9 +153,11 @@ public sealed partial class OnboardingService(IFieldEncryptor encryptor)
                 if (unitRows.FirstOrDefault(o => o.Step == steps[i]) is not { Status: OnboardingStepStatus.Done })
                     return new OnboardingWriteResult.OutOfOrder(steps[i]);
             }
+            if (track == OnboardingTrack.SmsBrand && step == OnboardingSteps.BusinessProfile
+                && (row is null || !await db.Set<MessagingBusinessProfile>().AnyAsync(p => p.OnboardingId == row.Id, ct)))
+                return new OnboardingWriteResult.ProfileMissing();
         }
 
-        var row = unitRows.FirstOrDefault(o => o.Step == step);
         if (CheckPrecondition(db, row, precondition) is { } failed)
             return failed;
         if (row is null)
@@ -157,7 +173,64 @@ public sealed partial class OnboardingService(IFieldEncryptor encryptor)
 
         if (await SaveAsync(db, ct) is { } conflict)
             return conflict;
+        if (tx is not null)
+            await tx.CommitAsync(ct);
         return new OnboardingWriteResult.Ok(row.Id, row.RowVersion);
+    }
+
+    /// <summary>
+    /// The unit's rows of the track, read <c>WITH (UPDLOCK, HOLDLOCK)</c> and tracked: until the transaction ends no other writer can change them or
+    /// insert a step into the unit (HOLDLOCK takes the key range of the unique index's (TenantId, Track, RooftopId) prefix). Needs a transaction.
+    /// </summary>
+    private static Task<List<MessagingOnboarding>> LockUnitAsync(
+        PlatformDbContext db, Guid tenantId, OnboardingTrack track, Guid? rooftopId, CancellationToken ct)
+    {
+        var name = track.ToString();
+        var rows = rooftopId is { } r
+            ? db.Set<MessagingOnboarding>().FromSql(
+                $"SELECT * FROM integration.MessagingOnboarding WITH (UPDLOCK, HOLDLOCK) WHERE TenantId = {tenantId} AND Track = {name} AND RooftopId = {r}")
+            : db.Set<MessagingOnboarding>().FromSql(
+                $"SELECT * FROM integration.MessagingOnboarding WITH (UPDLOCK, HOLDLOCK) WHERE TenantId = {tenantId} AND Track = {name} AND RooftopId IS NULL");
+        return rows.ToListAsync(ct);
+    }
+
+    /// <summary>
+    /// Whether a rooftop is its own brand unit (a separate EIN): its <c>SmsBrand/business-profile</c> step is Done. Until then it uses the group's
+    /// brand unit, whatever other SmsBrand rows it has.
+    /// </summary>
+    public static bool IsOwnBrandUnit(IEnumerable<MessagingOnboarding> rooftopSmsBrandRows) =>
+        rooftopSmsBrandRows.Any(o => o.Track == OnboardingTrack.SmsBrand && o.Step == OnboardingSteps.BusinessProfile && o.Status == OnboardingStepStatus.Done);
+
+    /// <summary>
+    /// Undoes a rooftop brand unit: deletes the rooftop's SmsBrand step rows and its business profile, so the rooftop is back on the group's brand
+    /// unit. Refused (<see cref="OnboardingWriteResult.BrandRegistered"/>) once its <c>brand</c> step is Done: a registered brand is the provider's
+    /// record, not ours to forget. Nothing to delete is still <see cref="OnboardingWriteResult.Reverted"/> (with no steps). Runs in the caller's
+    /// transaction or its own, with the unit's rows locked as in <see cref="SetAsync(PlatformDbContext, Guid, OnboardingTrack, Guid?, string, OnboardingStepStatus, string?, string?, string, OnboardingPrecondition?, CancellationToken)"/>.
+    /// </summary>
+    public async Task<OnboardingWriteResult> RevertBrandUnitAsync(PlatformDbContext db, Guid tenantId, Guid rooftopId, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        if (db.Tenant.TenantId != tenantId)
+            throw new InvalidOperationException("The context's tenant is not the onboarding tenant.");
+        if (rooftopId == Guid.Empty || !await db.Set<Rooftop>().AnyAsync(x => x.Id == rooftopId, ct))
+            return new OnboardingWriteResult.RooftopNotFound();
+
+        await using var tx = db.Database.CurrentTransaction is null ? await db.Database.BeginTransactionAsync(ct) : null;
+        var rows = await LockUnitAsync(db, tenantId, OnboardingTrack.SmsBrand, rooftopId, ct);
+        if (rows.Any(o => o.Step == OnboardingSteps.Brand && o.Status == OnboardingStepStatus.Done))
+            return new OnboardingWriteResult.BrandRegistered();
+
+        var ids = rows.Select(o => o.Id).ToList();
+        var profiles = await db.Set<MessagingBusinessProfile>().Where(p => ids.Contains(p.OnboardingId)).ToListAsync(ct);
+        // Profiles first (they reference the step rows), in their own save.
+        db.RemoveRange(profiles);
+        await db.SaveChangesAsync(ct);
+        db.RemoveRange(rows);
+        await db.SaveChangesAsync(ct);
+        if (tx is not null)
+            await tx.CommitAsync(ct);
+        return new OnboardingWriteResult.Reverted(rows.Select(o => o.Step).OrderBy(o => OnboardingSteps.IndexOf(OnboardingTrack.SmsBrand, o)).ToList(),
+            profiles.Count > 0);
     }
 
     /// <summary>The track's rule for the unit's rooftop, or null when it holds.</summary>
@@ -263,10 +336,10 @@ public sealed partial class OnboardingService(IFieldEncryptor encryptor)
         ];
     }
 
-    [GeneratedRegex(@"^(?:\d{2}-\d{7}|\d{9})$", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"^(?:[0-9]{2}-[0-9]{7}|[0-9]{9})$", RegexOptions.CultureInvariant)]
     private static partial Regex EinPattern();
 
-    [GeneratedRegex(@"^\d{5}(?:-\d{4})?$", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"^[0-9]{5}(?:-[0-9]{4})?$", RegexOptions.CultureInvariant)]
     private static partial Regex PostalCodePattern();
 
     /// <summary>
@@ -375,8 +448,9 @@ public sealed partial class OnboardingService(IFieldEncryptor encryptor)
         if (rooftopId is { } r && !await db.Set<Rooftop>().AnyAsync(x => x.Id == r, ct))
             return new OnboardingWriteResult.RooftopNotFound();
 
-        var step = await db.Set<MessagingOnboarding>().SingleOrDefaultAsync(o =>
-            o.TenantId == tenantId && o.Track == OnboardingTrack.SmsBrand && o.RooftopId == rooftopId && o.Step == OnboardingSteps.BusinessProfile, ct);
+        // Locked like a step write, so a concurrent revert or business-profile Done sees either the old or the new profile.
+        await using var tx = db.Database.CurrentTransaction is null ? await db.Database.BeginTransactionAsync(ct) : null;
+        var step = (await LockUnitAsync(db, tenantId, OnboardingTrack.SmsBrand, rooftopId, ct)).SingleOrDefault(o => o.Step == OnboardingSteps.BusinessProfile);
         var row = step is null ? null : await db.Set<MessagingBusinessProfile>().SingleOrDefaultAsync(p => p.OnboardingId == step.Id, ct);
         if (CheckPrecondition(db, row, precondition) is { } failed)
             return failed;
@@ -408,9 +482,11 @@ public sealed partial class OnboardingService(IFieldEncryptor encryptor)
         row.PiiEncrypted = encrypted.Ciphertext;
         row.EncryptionKeyId = encrypted.KeyId;
 
-        // The step row (when new) and the profile go in one save, so one transaction.
+        // The step row (when new) and the profile go in one save.
         if (await SaveAsync(db, ct) is { } conflict)
             return conflict;
+        if (tx is not null)
+            await tx.CommitAsync(ct);
         return new OnboardingWriteResult.Ok(row.Id, row.RowVersion);
     }
 
