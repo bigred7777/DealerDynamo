@@ -68,8 +68,16 @@ public static class CrmTestData
         ITenantSettingsCache settings, TimeProvider time, ISmsProvider sms, IEmailProvider email, MessagingProviderOptions? options = null,
         IServiceProvider? services = null, IConfiguration? configuration = null) =>
         new(Effective(settings, time), new ChannelLiveStatus(), options ?? new MessagingProviderOptions { LoggingWithoutConnection = true },
-            new MessagingProviderAdapters(sms, email, services ?? new ServiceCollection().BuildServiceProvider()), configuration ?? new ConfigurationBuilder().Build(),
+            new MessagingProviderAdapters(sms, email, services ?? new ServiceCollection().BuildServiceProvider()), configuration ?? HostConfiguration,
             NullLogger<MessagingProviderResolver>.Instance);
+
+    /// <summary>
+    /// The platform settings a test host has (as <see cref="ApiFactory"/>): Plan 4 Task 9's <c>Webhooks:PublicBaseUrl</c>, which a Twilio
+    /// connection needs (<see cref="MessagingProviders.PlatformSettings"/>).
+    /// </summary>
+    public static IConfiguration HostConfiguration => new ConfigurationBuilder()
+        .AddInMemoryCollection(new Dictionary<string, string?> { [MessagingProviders.WebhooksPublicBaseUrlKey] = ApiFactory.WebhooksPublicBaseUrl })
+        .Build();
 
     /// <summary>A service provider with no keyed provider adapters (only the Logging providers exist).</summary>
     public static IServiceProvider NoAdapters => new ServiceCollection().BuildServiceProvider();

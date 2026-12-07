@@ -17,6 +17,12 @@ public sealed record SendClaim(
     /// <summary>Opens a new context for the claim's tenant (on the claim context's options) to record the outcome in.</summary>
     internal Func<PlatformDbContext> OpenContext { get; init; } = () => throw new InvalidOperationException("The claim has no context to record its outcome in.");
 
+    /// <summary>
+    /// SMS only (Plan 4 Task 9, spec 7.1): the seconds left before the recipient's quiet hours at the claim (at least
+    /// <see cref="SendOptions.MinValidityPeriod"/>), passed to the provider as the validity period; null for email.
+    /// </summary>
+    public int? ValidityPeriodSeconds { get; init; }
+
     /// <summary>The provider connection the claim's gate resolved (Plan 4 Task 6); <see cref="ProviderConnectionContext.None"/> for the Logging provider.</summary>
     public ProviderConnectionContext Connection { get; init; } = ProviderConnectionContext.None;
 

@@ -27,11 +27,18 @@ public static class Purposes
     /// </summary>
     public const string MessagingOnboardingBusinessProfile = "integration.MessagingOnboarding.BusinessProfile";
 
+    /// <summary>
+    /// A provider webhook route key (Plan 4 Task 9, spec 7.4), one per <c>integration.ProviderWebhookRoute</c> row (whose lookup column is the
+    /// key's SHA-256); the row id is that row's <c>Id</c>. Read by the send adapter to build each message's status callback URL. No read audit:
+    /// the key only routes a callback, whose provider signature is still verified.
+    /// </summary>
+    public const string ProviderWebhookRouteKey = "integration.ProviderWebhookRoute.Key";
+
     public static IReadOnlySet<string> All { get; } = new HashSet<string>(StringComparer.Ordinal)
     {
         CustomerSsn, CustomerDateOfBirth, CustomerDriverLicenseNumber,
         CreditApplicationIncome, CreditApplicationEmployer, CreditApplicationResidence, CreditReport,
-        ProviderConnectionCredentials, MessagingOnboardingBusinessProfile,
+        ProviderConnectionCredentials, MessagingOnboardingBusinessProfile, ProviderWebhookRouteKey,
     };
 
     internal static void EnsureKnown(string purpose)

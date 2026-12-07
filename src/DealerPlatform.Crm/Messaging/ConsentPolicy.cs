@@ -151,6 +151,37 @@ public static class QuietHours
     }
 
     /// <summary>
+    /// Plan 4 Task 9 (spec 7.1, ValidityPeriod): how long from <paramref name="nowUtc"/> until the window closes in the first of
+    /// <paramref name="zones"/> to close (the strictest zone), or null when <paramref name="nowUtc"/> is not inside the window in every
+    /// zone. Per zone, the close is today's local <see cref="QuietHoursWindow.End"/>: a local end skipped by a spring-forward gap closes at
+    /// the first valid minute after it, an ambiguous one at its first occurrence (the earlier, the conservative choice).
+    /// </summary>
+    public static TimeSpan? TimeUntilClose(DateTime nowUtc, QuietHoursWindow window, IReadOnlyList<TimeZoneInfo> zones)
+    {
+        ArgumentNullException.ThrowIfNull(window);
+        ArgumentNullException.ThrowIfNull(zones);
+        var now = DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc);
+        if (zones.Count == 0 || !IsAllowed(now, window, zones))
+            return null;
+        TimeSpan? least = null;
+        foreach (var zone in zones)
+        {
+            var local = TimeZoneInfo.ConvertTimeFromUtc(now, zone);
+            var close = DateOnly.FromDateTime(local).ToDateTime(window.End, DateTimeKind.Unspecified);
+            while (zone.IsInvalidTime(close))
+                close = close.AddMinutes(1);
+            var closeUtc = zone.IsAmbiguousTime(close)
+                ? zone.GetAmbiguousTimeOffsets(close).Select(o => DateTime.SpecifyKind(close - o, DateTimeKind.Utc)).Min()
+                : TimeZoneInfo.ConvertTimeToUtc(close, zone);
+            var left = closeUtc - now;
+            if (least is null || left < least)
+                least = left;
+        }
+
+        return least is { } l && l > TimeSpan.Zero ? l : TimeSpan.Zero;
+    }
+
+    /// <summary>
     /// The earliest instant at or after <paramref name="nowUtc"/> allowed in every zone (UTC), or null when there is none within
     /// <see cref="SearchDays"/> days. See the type remarks for why this is well defined.
     /// </summary>

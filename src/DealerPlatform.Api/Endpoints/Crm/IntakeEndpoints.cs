@@ -14,6 +14,7 @@ using InboundAddressKind = DealerPlatform.Data.Integration.InboundAddressKind;
 using Microsoft.AspNetCore.Http.Features;
 using MinDataRate = Microsoft.AspNetCore.Server.Kestrel.Core.MinDataRate;
 using Microsoft.AspNetCore.Server.Kestrel.Core.Features;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
 using MimeKit;
 
@@ -113,6 +114,8 @@ public static partial class IntakeEndpoints
         services.AddOptions<WebhookOptions>().Bind(configuration.GetSection(WebhookOptions.SectionName));
         // Task 12: the crm email handler and the SMS webhooks share the routing above.
         services.AddInboundMessaging();
+        // Plan 4 Task 9: provider secrets are never read for an impersonating operator (replaces the Crm default, which always allows).
+        services.Replace(ServiceDescriptor.Singleton<DealerPlatform.Crm.Messaging.Providers.ISecretAccessGuard, ImpersonationSecretAccessGuard>());
         return services;
     }
 

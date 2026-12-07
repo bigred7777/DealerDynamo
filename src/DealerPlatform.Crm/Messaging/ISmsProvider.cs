@@ -2,9 +2,11 @@ namespace DealerPlatform.Crm.Messaging;
 
 /// <summary>
 /// One outbound text. <paramref name="MessageId"/> is the <c>crm.Message</c> id (for matching status callbacks, see
-/// <see cref="OutboundEmail"/>). Personal data: <see cref="ToString"/> prints the id only.
+/// <see cref="OutboundEmail"/>), or a <c>crm.SystemSmsRequest</c> id for a system text. <paramref name="ValidityPeriodSeconds"/> (Plan 4
+/// Task 9, spec 7.1): how long the provider may keep the text queued, the seconds left before the recipient's quiet hours (computed by
+/// <see cref="Sending.MessageSender"/>, at least 60); null for no limit (system texts). Personal data: <see cref="ToString"/> prints the id only.
 /// </summary>
-public sealed record OutboundSms(Guid MessageId, string From, string To, string Body)
+public sealed record OutboundSms(Guid MessageId, string From, string To, string Body, int? ValidityPeriodSeconds = null)
 {
     private bool PrintMembers(System.Text.StringBuilder builder)
     {

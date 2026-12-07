@@ -90,7 +90,22 @@ public sealed partial class InboundMessageService(
 
     /// <summary>Handles an inbound SMS routed to <paramref name="rooftopId"/> (the <c>to</c> number's rooftop). See the type remarks.</summary>
     /// <exception cref="InboundMessageRejectedException">The sender is not a phone number, or there is no provider message id.</exception>
-    public async Task<InboundResult> HandleSmsAsync(PlatformDbContext db, Guid rooftopId, InboundSms sms, CancellationToken ct)
+    public Task<InboundResult> HandleSmsAsync(PlatformDbContext db, Guid rooftopId, InboundSms sms, CancellationToken ct) =>
+        HandleSmsCoreAsync(db, rooftopId, sms, null, ct);
+
+    /// <summary>
+    /// Plan 4 Task 9 (spec 7.2): the common inbound event from a provider's callback translator (Twilio). The same handling as
+    /// <see cref="HandleSmsAsync(PlatformDbContext, Guid, InboundSms, CancellationToken)"/>, plus the event's receipt
+    /// (<see cref="ProviderEventReceipts"/>) in the same transaction: a redelivered callback is <see cref="InboundOutcome.Duplicate"/>.
+    /// </summary>
+    /// <exception cref="InboundMessageRejectedException">The sender is not a phone number, or there is no provider message id.</exception>
+    public Task<InboundResult> HandleSmsAsync(PlatformDbContext db, Guid rooftopId, InboundSmsReceived received, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(received);
+        return HandleSmsCoreAsync(db, rooftopId, received.Sms, received, ct);
+    }
+
+    private async Task<InboundResult> HandleSmsCoreAsync(PlatformDbContext db, Guid rooftopId, InboundSms sms, InboundSmsReceived? receipt, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(db);
         ArgumentNullException.ThrowIfNull(sms);
@@ -102,6 +117,8 @@ public sealed partial class InboundMessageService(
 
         var (result, rule) = await LeadTransaction.RunAsync(db, async token =>
         {
+            if (receipt is not null && !await ProviderEventReceipts.TryRecordAsync(db, receipt.Provider, receipt.EventId, time.GetUtcNow().UtcDateTime, token))
+                return Done(new InboundResult(InboundOutcome.Duplicate), null);
             if (await AlreadyHandledAsync(db, providerId, ContactChannel.Sms, from, evidence, token))
                 return Done(new InboundResult(InboundOutcome.Duplicate), null);
 

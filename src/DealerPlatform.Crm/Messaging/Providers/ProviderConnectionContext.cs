@@ -15,6 +15,14 @@ public sealed record ProviderConnectionContext(Guid TenantId, Guid ConnectionId,
     /// <summary>No connection: the host's configured (Logging) provider. What every caller passes until Task 6.</summary>
     public static ProviderConnectionContext None { get; } = new(Guid.Empty, Guid.Empty, ProviderKind.Logging, 0, default);
 
+    /// <summary>
+    /// Plan 4 Task 9 (spec 7.4, carrier opt-out fallback): the config's <c>providerHandlesStopReply</c> (JSON <c>true</c>; anything else,
+    /// or absent, is false). True while the provider still answers STOP itself (Twilio's default handling not disabled for the subaccount):
+    /// the CRM then records the opt-out but sends no confirmation of its own, so the customer does not get two.
+    /// </summary>
+    public bool ProviderHandlesStopReply =>
+        Config.ValueKind == JsonValueKind.Object && Config.TryGetProperty("providerHandlesStopReply", out var value) && value.ValueKind == JsonValueKind.True;
+
     private bool PrintMembers(System.Text.StringBuilder builder)
     {
         builder.Append("TenantId = ").Append(TenantId).Append(", ConnectionId = ").Append(ConnectionId)

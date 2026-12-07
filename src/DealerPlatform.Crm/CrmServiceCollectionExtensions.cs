@@ -5,6 +5,7 @@ using DealerPlatform.Crm.Intake;
 using DealerPlatform.Crm.Messaging;
 using DealerPlatform.Crm.Messaging.Providers;
 using DealerPlatform.Crm.Messaging.Sending;
+using DealerPlatform.Crm.Messaging.Twilio;
 using DealerPlatform.Crm.Messaging.Usage;
 using DealerPlatform.Crm.Onboarding;
 using DealerPlatform.Crm.Pipeline;
@@ -13,6 +14,7 @@ using DealerPlatform.Crm.Reporting;
 using DealerPlatform.Crm.Scheduling;
 using DealerPlatform.Crm.Showroom;
 using DealerPlatform.Crm.Time;
+using DealerPlatform.Data.Integration;
 using DealerPlatform.Messaging.Consumers;
 using DealerPlatform.Messaging.Scheduling;
 using Microsoft.Extensions.Configuration;
@@ -128,6 +130,16 @@ public static class CrmServiceCollectionExtensions
         services.TryAddSingleton<MessageSender>();
         services.TryAddSingleton<SystemSmsSender>();
         services.TryAddSingleton<MessageService>();
+        // Plan 4 Task 9: the Twilio SMS adapter (keyed under ProviderKind.Twilio; a singleton, so HTTP goes through named clients), its
+        // webhook route keys and the delivery callbacks. The send client has a 10 s timeout and NO retrying handler (a send POST is never
+        // retried automatically); the lookup client (GETs) 30 s.
+        services.AddHttpClient(TwilioClient.SendClientName, c => c.Timeout = TwilioClient.SendTimeout);
+        services.AddHttpClient(TwilioClient.LookupClientName, c => c.Timeout = TwilioClient.LookupTimeout);
+        services.TryAddSingleton<TwilioClient>();
+        services.TryAddSingleton<ProviderWebhookRouteService>();
+        services.TryAddSingleton<DeliveryCallbackService>();
+        services.TryAddSingleton<ISecretAccessGuard, AlwaysAllowSecretAccess>();
+        services.AddSmsAdapter<TwilioSmsProvider>(ProviderKind.Twilio);
     }
 
     private static void AddCrmCore(this IServiceCollection services)

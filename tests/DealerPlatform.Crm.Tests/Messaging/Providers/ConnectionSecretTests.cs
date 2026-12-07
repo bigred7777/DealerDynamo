@@ -343,7 +343,8 @@ public sealed class ConnectionSecretTests(PlatformFixture platform) : IAsyncLife
         await AdminExecAsync(tenantId, "UPDATE integration.ProviderConnectionSecret SET Ciphertext = @c WHERE TenantId = @t AND Id = @id",
             ("@c", rows[a].Ciphertext), ("@t", tenantId), ("@id", rows[b].Id));
         await Assert.ThrowsAnyAsync<CryptographicException>(() => Reader.GetAsync(tenantId, b, 1, default));
-        await Assert.ThrowsAnyAsync<CryptographicException>(() => Reader.GetVerificationSetAsync(tenantId, b, default));
+        // Plan 4 Task 9: webhook verification skips a version that does not decrypt (logged) instead of failing outright.
+        Assert.Empty(await Reader.GetVerificationSetAsync(tenantId, b, default));
         Assert.Equal(0, await ReadAuditCountAsync(tenantId, b));
         Assert.Equal(TwilioToken, (await Reader.GetAsync(tenantId, a, 1, default)).TwilioAuthToken);
     }

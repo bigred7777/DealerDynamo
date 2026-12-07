@@ -25,7 +25,8 @@ namespace DealerPlatform.Api.Endpoints.Ops;
 /// <item><c>GET</c>: the tenant's connections, with <c>secretVersion</c>, <c>secretHint</c> (last 4, or <c>****</c>) and <c>secretSetAt</c>,
 /// never a secret. Unknown tenant: 404.</item>
 /// <item><c>POST</c>, body <c>{rooftopId?, provider, channel, config?}</c>: a Draft connection (Twilio/Sms or SendGrid/Email; config a JSON
-/// object of at most 4000 characters with no secret-looking key). 201 with the connection and its ETag. 400 / 404 (tenant or rooftop).</item>
+/// object of at most 4000 characters with no secret-looking key). 201 with the connection and its ETag, plus (Plan 4 Task 9) its webhook route
+/// key, shown only here. 400 / 404 (tenant or rooftop).</item>
 /// <item><c>PUT /{connectionId}/secret</c>, body <c>{credentials}</c>: stores a new secret version (the previous one stays valid for webhook
 /// verification for 24 h). If-Match required (428 / 412). Credentials by provider (Twilio: <c>twilioAuthToken</c>, optional API key pair;
 /// SendGrid: <c>sendGridApiKey</c>); another provider's field: 400. 204 with the new ETag. The body is never echoed or logged.</item>
@@ -41,10 +42,18 @@ public static partial class OpsConnectionEndpoints
 
     public sealed record OpsSetConnectionStatusRequest(string? Status, string? Reason);
 
-    /// <summary>A connection as operators see it: the secret's version and hint, never the secret.</summary>
+    /// <summary>
+    /// A connection as operators see it: the secret's version and hint, never the secret. <see cref="WebhookRouteKey"/> (Plan 4 Task 9) only
+    /// in the 201 of the create: the connection's webhook route key (for <c>/webhooks/twilio/{routeKey}/sms|status</c>), shown once; only its
+    /// hash and ciphertext are stored.
+    /// </summary>
     public sealed record ConnectionView(
         Guid Id, Guid? RooftopId, string Provider, string Channel, string Ownership, JsonElement Config, string Status, DateTime? LastVerifiedAt,
-        string? LastError, int SecretVersion, string? SecretHint, DateTime? SecretSetAt, string? SecretSetBy, DateTime CreatedAt, string RowVersion);
+        string? LastError, int SecretVersion, string? SecretHint, DateTime? SecretSetAt, string? SecretSetBy, DateTime CreatedAt, string RowVersion)
+    {
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public string? WebhookRouteKey { get; init; }
+    }
 
     public static IEndpointRouteBuilder MapOpsConnectionEndpoints(this IEndpointRouteBuilder app)
     {
@@ -94,7 +103,10 @@ public static partial class OpsConnectionEndpoints
                     return Respond(result, context.Response);
                 await db.AuditActionAsync(nameof(ProviderConnection), ok.ConnectionId, AuditSettings.OpsPrefix + "CreateConnection",
                     JsonSerializer.Serialize(new { Operator = subject, body.RooftopId, Provider = provider, Channel = channel }, AuditSettings.Json), ct);
-                view = View(await db.Set<ProviderConnection>().AsNoTracking().SingleAsync(c => c.Id == ok.ConnectionId, ct));
+                view = View(await db.Set<ProviderConnection>().AsNoTracking().SingleAsync(c => c.Id == ok.ConnectionId, ct)) with
+                {
+                    WebhookRouteKey = ok.WebhookRouteKey,
+                };
             }
             await tx.CommitAsync(ct);
         }

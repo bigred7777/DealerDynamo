@@ -35,6 +35,12 @@ public sealed class InboundRouting
     }
 
     /// <summary>
+    /// Plan 4 Task 9: a new dp_app context with no tenant in SESSION_CONTEXT, for pre-tenant routing procedures only
+    /// (<c>integration.usp_ResolveProviderWebhook</c>). The caller disposes it.
+    /// </summary>
+    public PlatformDbContext PreTenant() => new(_options, new NullTenantContext());
+
+    /// <summary>
     /// A new context as <paramref name="tenantId"/> (dp_app, RLS applies, no user), carrying the request's correlation id (outbox)
     /// and client IP (audit). The caller disposes it.
     /// </summary>

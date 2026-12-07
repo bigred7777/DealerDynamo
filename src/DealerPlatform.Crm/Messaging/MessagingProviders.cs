@@ -23,13 +23,19 @@ public static class MessagingProviders
     public const string Logging = "Logging";
 
     /// <summary>
+    /// Plan 4 Task 9 (spec 7.4): the API's public origin, the base of every provider callback URL (Twilio signs the exact URL it was given,
+    /// so signatures are checked against this, never against forwarded headers). An absolute http(s) URL without a query or fragment.
+    /// </summary>
+    public const string WebhooksPublicBaseUrlKey = "Webhooks:PublicBaseUrl";
+
+    /// <summary>
     /// The platform-level settings (Key Vault or configuration, never the DB) each real provider needs before its first send. Each provider
-    /// task adds its own keys here (Plan 4 Tasks 9, 11-13); none is required yet.
+    /// task adds its own keys here (Plan 4 Tasks 9, 11-13). Twilio (Task 9): <see cref="WebhooksPublicBaseUrlKey"/> (status callback URLs).
     /// </summary>
     public static IReadOnlyDictionary<ProviderKind, IReadOnlyList<string>> PlatformSettings { get; } = new Dictionary<ProviderKind, IReadOnlyList<string>>
     {
         [ProviderKind.Logging] = [],
-        [ProviderKind.Twilio] = [],
+        [ProviderKind.Twilio] = [WebhooksPublicBaseUrlKey],
         [ProviderKind.SendGrid] = [],
     };
 
@@ -46,7 +52,15 @@ public static class MessagingProviders
         }
 
         MessagingProviderOptions.ReadForceLogging(configuration);
+        // Plan 4 Task 9: when set, the webhook origin must be usable (whether it is required is checked lazily, per provider).
+        if (configuration[WebhooksPublicBaseUrlKey] is { Length: > 0 } baseUrl && !IsPublicBaseUrl(baseUrl))
+            throw new InvalidOperationException($"Setting '{WebhooksPublicBaseUrlKey}' must be an absolute http(s) URL without a query or fragment.");
     }
+
+    /// <summary>An absolute http(s) URL with no query, fragment or user info.</summary>
+    internal static bool IsPublicBaseUrl(string value) =>
+        Uri.TryCreate(value.Trim(), UriKind.Absolute, out var uri) && uri.Scheme is "https" or "http"
+        && string.IsNullOrEmpty(uri.Query) && string.IsNullOrEmpty(uri.Fragment) && string.IsNullOrEmpty(uri.UserInfo);
 
     /// <summary>A provider name (case-insensitive), not a number.</summary>
     private static bool IsKnownProvider(string value) =>

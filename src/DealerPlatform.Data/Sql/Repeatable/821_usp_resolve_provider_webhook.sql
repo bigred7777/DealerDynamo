@@ -1,0 +1,90 @@
+-- Provider webhook route keys (Plan 4 Task 9, spec 7.3/7.4). integration.ProviderWebhookRoute is outside RLS (security.RlsExclusion) and
+-- ProcOnly: dp_app reaches it only through these two procedures (EXECUTE from security.ProcAccess; dp_platform, the ops endpoints' login,
+-- inherits it as a member of dp_app). The route key reaches the database only as its SHA-256 (the lookup column) and as ciphertext made by the
+-- application under the tenant's data key (purpose integration.ProviderWebhookRoute.Key, bound to @Id), which the send adapter decrypts to
+-- build each message's status callback URL.
+-- Errors: 50040 no tenant in SESSION_CONTEXT; 50041 connection not found in this tenant; 50042 bad key hash; 50043 provider mismatch.
+
+-- Stores a new route key for one of the tenant's connections (the tenant in SESSION_CONTEXT) and retires the connection's previous active
+-- key, if any (it still resolves for 24 hours). At most one active key per connection (UX_ProviderWebhookRoute_Active). With @OnlyIfNone = 1
+-- nothing changes when the connection already has an active key; Created says whether a key was stored.
+CREATE OR ALTER PROCEDURE integration.usp_CreateProviderWebhookRoute
+    @Id              UNIQUEIDENTIFIER,
+    @KeyHash         BINARY(32),
+    @ConnectionId    UNIQUEIDENTIFIER,
+    @Provider        NVARCHAR(32),
+    @KeyCiphertext   VARBINARY(MAX),
+    @EncryptionKeyId NVARCHAR(100),
+    @OnlyIfNone      BIT = 0
+AS
+BEGIN
+    SET NOCOUNT ON;
+    SET XACT_ABORT ON;
+
+    DECLARE @TenantId UNIQUEIDENTIFIER = TRY_CONVERT(UNIQUEIDENTIFIER, SESSION_CONTEXT(N'TenantId'));
+    DECLARE @Now DATETIME2(3) = SYSUTCDATETIME();
+    DECLARE @ConnectionProvider NVARCHAR(32);
+    IF @TenantId IS NULL
+        THROW 50040, N'integration.usp_CreateProviderWebhookRoute: no TenantId in SESSION_CONTEXT.', 1;
+    IF @KeyHash IS NULL OR DATALENGTH(@KeyHash) <> 32
+        THROW 50042, N'integration.usp_CreateProviderWebhookRoute: the key hash must be 32 bytes.', 1;
+
+    -- Joins the caller's transaction if there is one. The connection row's update lock serialises concurrent creations for one connection.
+    BEGIN TRANSACTION;
+    SELECT @ConnectionProvider = Provider
+    FROM integration.ProviderConnection WITH (UPDLOCK, HOLDLOCK)
+    WHERE TenantId = @TenantId AND Id = @ConnectionId;
+    IF @ConnectionProvider IS NULL
+        THROW 50041, N'integration.usp_CreateProviderWebhookRoute: connection not found in this tenant.', 1;
+    IF @ConnectionProvider <> @Provider
+        THROW 50043, N'integration.usp_CreateProviderWebhookRoute: the connection belongs to another provider.', 1;
+
+    IF @OnlyIfNone = 1 AND EXISTS (
+        SELECT 1 FROM integration.ProviderWebhookRoute
+        WHERE TenantId = @TenantId AND ConnectionId = @ConnectionId AND RetiredAt IS NULL)
+    BEGIN
+        COMMIT TRANSACTION;
+        SELECT CAST(0 AS BIT) AS Created;
+        RETURN;
+    END
+
+    UPDATE integration.ProviderWebhookRoute
+    SET RetiredAt = @Now
+    WHERE TenantId = @TenantId AND ConnectionId = @ConnectionId AND RetiredAt IS NULL;
+
+    INSERT integration.ProviderWebhookRoute (Id, RouteKeyHash, TenantId, ConnectionId, Provider, KeyCiphertext, EncryptionKeyId, CreatedAt, RetiredAt)
+    VALUES (@Id, @KeyHash, @TenantId, @ConnectionId, @Provider, @KeyCiphertext, @EncryptionKeyId, @Now, NULL);
+    COMMIT TRANSACTION;
+
+    SELECT CAST(1 AS BIT) AS Created;
+END
+GO
+-- Pre-tenant: the tenant, connection and provider of a route key's hash, run with no tenant in SESSION_CONTEXT. The active key, or a key
+-- retired less than 24 hours ago. No row for an unknown (or long-retired) key.
+CREATE OR ALTER PROCEDURE integration.usp_ResolveProviderWebhook
+    @KeyHash BINARY(32)
+AS
+BEGIN
+    SET NOCOUNT ON;
+
+    SELECT TenantId, ConnectionId, Provider
+    FROM integration.ProviderWebhookRoute
+    WHERE RouteKeyHash = @KeyHash
+      AND (RetiredAt IS NULL OR RetiredAt > DATEADD(HOUR, -24, SYSUTCDATETIME()));
+END
+GO
+-- The active route key of one of the tenant's connections (the tenant in SESSION_CONTEXT), encrypted: no row when it has none.
+CREATE OR ALTER PROCEDURE integration.usp_GetProviderWebhookRouteKey
+    @ConnectionId UNIQUEIDENTIFIER
+AS
+BEGIN
+    SET NOCOUNT ON;
+
+    DECLARE @TenantId UNIQUEIDENTIFIER = TRY_CONVERT(UNIQUEIDENTIFIER, SESSION_CONTEXT(N'TenantId'));
+    IF @TenantId IS NULL
+        THROW 50040, N'integration.usp_GetProviderWebhookRouteKey: no TenantId in SESSION_CONTEXT.', 1;
+
+    SELECT Id, KeyCiphertext, EncryptionKeyId
+    FROM integration.ProviderWebhookRoute
+    WHERE TenantId = @TenantId AND ConnectionId = @ConnectionId AND RetiredAt IS NULL;
+END

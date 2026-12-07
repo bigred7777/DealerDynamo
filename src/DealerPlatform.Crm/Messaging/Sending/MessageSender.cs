@@ -131,7 +131,7 @@ public partial class MessageSender(
 
         var call = await ProviderCall.InvokeAsync(() => claim.Channel == ContactChannel.Sms
             ? (claim.Sms ?? throw new InvalidOperationException("The claim carries no SMS provider."))
-                .SendAsync(claim.Connection, new OutboundSms(claim.MessageId, claim.From, claim.To, claim.Body), CancellationToken.None)
+                .SendAsync(claim.Connection, new OutboundSms(claim.MessageId, claim.From, claim.To, claim.Body, claim.ValidityPeriodSeconds), CancellationToken.None)
             : (claim.Email ?? throw new InvalidOperationException("The claim carries no email provider."))
                 .SendAsync(claim.Connection, new OutboundEmail(claim.MessageId, claim.From, claim.To, claim.Subject, claim.Body, claim.Headers), CancellationToken.None));
         if (call.IsUnknown)
@@ -190,6 +190,8 @@ public partial class MessageSender(
             if (result is not null)
             {
                 await MarkSentAsync(db, message, result.ProviderMessageId, now, now, result.Segments, token);
+                // Plan 4 Task 9: a status callback that came before this outcome is applied now that the message is Sent.
+                await ApplyPendingAsync(db, message, token);
                 return SendOutcome.Sent;
             }
 
@@ -301,6 +303,71 @@ public partial class MessageSender(
         return answered;
     }
 
+    /// <summary>
+    /// Plan 4 Task 9: applies a status the provider reported for a message that is Sent (or later), in the caller's open transaction:
+    /// <see cref="DeliveryStatus.Delivered"/> over Sent; <see cref="DeliveryStatus.Failed"/> over Sent (never over Delivered) with the
+    /// provider's error code on <c>ProviderFailureCode</c> (so carrier complaints reported after acceptance reach the kill switch), and for
+    /// Twilio's opt-out code a CRM OptOut as on the send path (<see cref="ProviderOptOutSource"/>, evidence <c>{code};message:{id}</c>);
+    /// Sent changes nothing. Returns whether anything changed.
+    /// </summary>
+    internal async Task<bool> ApplyProviderStatusAsync(
+        PlatformDbContext db, Message message, DeliveryStatus status, string? errorCode, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        ArgumentNullException.ThrowIfNull(message);
+        switch (status)
+        {
+            case DeliveryStatus.Delivered when message.DeliveryStatus == DeliveryStatus.Sent:
+                message.DeliveryStatus = DeliveryStatus.Delivered;
+                return true;
+            case DeliveryStatus.Failed when message.DeliveryStatus == DeliveryStatus.Sent:
+                message.DeliveryStatus = DeliveryStatus.Failed;
+                message.ProviderFailureCode = CutCode(errorCode);
+                LogFailedAfterSent(logger, message.Id, message.ProviderFailureCode ?? "-");
+                await ProviderOptOutIfReportedAsync(db, message, errorCode, ct);
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    /// <summary>
+    /// Plan 4 Task 9: applies and clears the message's pending provider status (an early status callback), once it is Sent. Applied only
+    /// when the callback's provider id is the one the message was settled with; a different id is dropped (logged).
+    /// </summary>
+    internal async Task ApplyPendingAsync(PlatformDbContext db, Message message, CancellationToken ct)
+    {
+        if (message.PendingProviderStatus is not { } pending)
+            return;
+        var code = message.PendingProviderErrorCode;
+        var pendingId = message.PendingProviderMessageId;
+        message.PendingProviderStatus = null;
+        message.PendingProviderErrorCode = null;
+        message.PendingProviderMessageId = null;
+        if (pendingId is not null && !string.Equals(pendingId, message.ProviderMessageId, StringComparison.Ordinal))
+        {
+            LogPendingMismatch(logger, message.Id);
+            return;
+        }
+
+        await ApplyProviderStatusAsync(db, message, pending, code, ct);
+    }
+
+    /// <summary>The provider's opt-out code (Twilio 21610) reported for an SMS: a CRM OptOut of the recipient, as on the send path.</summary>
+    private async Task ProviderOptOutIfReportedAsync(PlatformDbContext db, Message message, string? errorCode, CancellationToken ct)
+    {
+        if (errorCode != Twilio.TwilioSmsProvider.OptedOutCode || message.ToAddress is not { } point)
+            return;
+        var conversation = await db.Set<Conversation>().AsNoTracking()
+            .Where(c => c.Id == message.ConversationId).Select(c => new { c.CustomerId, c.Channel }).SingleOrDefaultAsync(ct);
+        if (conversation is { Channel: ContactChannel.Sms })
+            await revocations.ProviderOptOutAsync(db, conversation.CustomerId, ContactChannel.Sms, point, ProviderOptOutSource,
+                $"{errorCode};message:{message.Id}", ct);
+    }
+
+    internal static string? CutCode(string? code) =>
+        code is { Length: > 0 } c ? c.Length > Message.MaxProviderFailureCodeLength ? c[..Message.MaxProviderFailureCodeLength] : c : null;
+
     private async Task<(SendClaim? Claim, SendOutcome Outcome)> ClaimCoreAsync(
         PlatformDbContext db, Func<PlatformDbContext> openContext, Guid messageId, CancellationToken ct)
     {
@@ -351,8 +418,27 @@ public partial class MessageSender(
             var purpose = message.Purpose ?? MessagePurpose.Automated;
             var snapshot = await settings.GetAsync(tenantId, token);
             var zone = RooftopClock.Zone(snapshot, tenantId, rooftopId);
+            var window = QuietHoursWindow.Resolve(snapshot, rooftopId, logger);
             var (decision, capturedBy) = await MessageService.DecideAsync(
-                db, tenantId, rooftopId, channel, message.ToAddress, purpose, now, QuietHoursWindow.Resolve(snapshot, rooftopId, logger), zone, token);
+                db, tenantId, rooftopId, channel, message.ToAddress, purpose, now, window, zone, token);
+            // Plan 4 Task 9 (spec 7.1): an allowed SMS may be queued by the provider only until the recipient's quiet hours begin (strictest
+            // zone). Less than MinValidityPeriod left: deferred to the next opening like a send inside quiet hours.
+            int? validity = null;
+            if (decision is ConsentDecision.Allowed && channel == ContactChannel.Sms)
+            {
+                var zones = QuietHours.CandidateZones(message.ToAddress, zone);
+                var left = QuietHours.TimeUntilClose(now, window, zones) ?? TimeSpan.Zero;
+                if (left < SendOptions.MinValidityPeriod)
+                {
+                    LogValidityTooShort(logger, message.Id, (int)left.TotalSeconds);
+                    decision = QuietHours.EarliestAllowed(now + left, window, zones) is { } next && next > now
+                        ? new ConsentDecision.Deferred(next)
+                        : new ConsentDecision.Denied(ConsentPolicy.NoCommonWindow);
+                }
+                else
+                    validity = (int)Math.Floor(left.TotalSeconds);
+            }
+
             switch (decision)
             {
                 case ConsentDecision.Denied denied:
@@ -390,6 +476,7 @@ public partial class MessageSender(
                 message.Id, message.SendAttempt, channel, message.FromAddress, message.ToAddress, message.Subject, message.Body,
                 channel == ContactChannel.Email ? MessageService.EmailHeaders(message) : null, message.SendLeaseUntil.Value)
             {
+                ValidityPeriodSeconds = validity,
                 OpenContext = openContext,
                 Connection = ready.Connection,
                 Sms = ready.Sms,
@@ -452,6 +539,15 @@ public partial class MessageSender(
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Message {MessageId} cannot be sent: provider {Provider} is misconfigured on this host (missing {Missing}); left Queued for a retry.")]
     private static partial void LogMisconfigured(ILogger logger, Guid messageId, DealerPlatform.Data.Integration.ProviderKind provider, string missing);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Message {MessageId} was reported failed by the provider after it was accepted ({Code}).")]
+    private static partial void LogFailedAfterSent(ILogger logger, Guid messageId, string code);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Message {MessageId}: a pending provider status carried another provider id than the send's; dropped.")]
+    private static partial void LogPendingMismatch(ILogger logger, Guid messageId);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "SMS message {MessageId}: only {Seconds} s left before quiet hours; not handed to the provider now.")]
+    private static partial void LogValidityTooShort(ILogger logger, Guid messageId, int seconds);
 
     [LoggerMessage(Level = LogLevel.Debug, Message = "Message {MessageId} is not a queued outbound message; nothing to send.")]
     private static partial void LogSkipped(ILogger logger, Guid messageId);

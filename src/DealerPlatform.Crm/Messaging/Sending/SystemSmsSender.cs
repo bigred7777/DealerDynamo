@@ -70,6 +70,12 @@ public partial class SystemSmsSender(
     public const string ConfirmationKeyPrefix = "optout:";
 
     /// <summary>
+    /// Plan 4 Task 9 (spec 7.4): the <c>FailureReason</c> of an opt-out confirmation not sent because the connection's provider answers STOP
+    /// itself (<see cref="ProviderConnectionContext.ProviderHandlesStopReply"/>). The opt-out itself is recorded regardless.
+    /// </summary>
+    public const string ProviderHandlesStopReplyReason = "provider-handles-stop-reply";
+
+    /// <summary>
     /// Sends the system text <paramref name="request"/> asks for: claims it on a sibling of <paramref name="db"/> (nothing is written
     /// through <paramref name="db"/>, whose transaction may be open: the consumer host's), then <see cref="SendClaimedAsync"/>.
     /// <see cref="SendOutcome.Skipped"/> when nothing was claimed (already handled, in flight, no recipient, or blocked by the sending gate:
@@ -170,6 +176,16 @@ public partial class SystemSmsSender(
                     throw new InvalidOperationException("Unknown provider resolution.");
             }
 
+            // Plan 4 Task 9 (spec 7.4, carrier opt-out fallback): the provider already confirmed the STOP, so the CRM sends no second text.
+            if (row.Kind == SystemSmsKinds.OptOutConfirmation && ready.Connection.ProviderHandlesStopReply)
+            {
+                row.FailedAt = now;
+                row.FailureReason = ProviderHandlesStopReplyReason;
+                row.SendLeaseUntil = null;
+                LogSuppressed(logger, request.RequestId, row.Id);
+                return null;
+            }
+
             var text = await TextAsync(db, row.Kind, request.RooftopId, from, token);
 
             row.SendAttempt++;
@@ -252,6 +268,8 @@ public partial class SystemSmsSender(
             if (result is not null)
             {
                 await MarkSentAsync(db, row, result.ProviderMessageId, now, result.Segments, token);
+                // Plan 4 Task 9: a status callback that came before this outcome.
+                await ApplyPendingAsync(db, row, token);
                 return SendOutcome.Sent;
             }
 
@@ -317,6 +335,44 @@ public partial class SystemSmsSender(
         await usage.AddAsync(db, row.TenantId, row.RooftopId, ProviderChannel.Sms, units, sentAtUtc, ct);
     }
 
+    /// <summary>
+    /// Plan 4 Task 9: applies a status the provider reported for a Sent system text, in the caller's open transaction. System texts have no
+    /// delivery status: Delivered changes nothing; Failed stores the provider's error code (<see cref="SystemSmsRequest.ProviderFailureCode"/>)
+    /// and, for a HELP reply refused with Twilio's opt-out code, records the provider opt-out as the send path does. Returns whether anything changed.
+    /// </summary>
+    internal async Task<bool> ApplyProviderStatusAsync(PlatformDbContext db, SystemSmsRequest row, DeliveryStatus status, string? errorCode, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        ArgumentNullException.ThrowIfNull(row);
+        if (status != DeliveryStatus.Failed || row.SentAt is null || row.ProviderFailureCode is not null)
+            return false;
+        row.ProviderFailureCode = MessageSender.CutCode(errorCode) ?? "failed";
+        LogFailedAfterSent(logger, row.Id, row.ProviderFailureCode);
+        if (errorCode == Twilio.TwilioSmsProvider.OptedOutCode && row.Kind == SystemSmsKinds.Help)
+        {
+            var match = await CustomerMatcher.MatchContactPointAsync(db, ContactChannel.Sms, row.To, ct);
+            await revocations.ProviderOptOutAsync(db, match.CustomerId, ContactChannel.Sms, row.To, MessageSender.ProviderOptOutSource,
+                $"{errorCode};system-sms:{row.Id}", ct);
+        }
+
+        return true;
+    }
+
+    /// <summary>Plan 4 Task 9: applies and clears the row's pending provider status once it is Sent (only for the same provider id).</summary>
+    internal async Task ApplyPendingAsync(PlatformDbContext db, SystemSmsRequest row, CancellationToken ct)
+    {
+        if (row.PendingProviderStatus is not { } pending)
+            return;
+        var code = row.PendingProviderErrorCode;
+        var pendingId = row.PendingProviderMessageId;
+        row.PendingProviderStatus = null;
+        row.PendingProviderErrorCode = null;
+        row.PendingProviderMessageId = null;
+        if (pendingId is not null && !string.Equals(pendingId, row.OutboundProviderMessageId, StringComparison.Ordinal))
+            return;
+        await ApplyProviderStatusAsync(db, row, pending, code, ct);
+    }
+
     /// <summary>The text of a system SMS of <paramref name="kind"/> from <paramref name="from"/> at <paramref name="rooftopId"/> (names the rooftop).</summary>
     private static async Task<string> TextAsync(PlatformDbContext db, string kind, Guid? rooftopId, string from, CancellationToken ct)
     {
@@ -366,6 +422,12 @@ public partial class SystemSmsSender(
 
     [LoggerMessage(Level = LogLevel.Error, Message = "System SMS {RequestId} cannot be sent: provider {Provider} is misconfigured on this host (missing {Missing}); left for a retry.")]
     private static partial void LogMisconfigured(ILogger logger, Guid requestId, DealerPlatform.Data.Integration.ProviderKind provider, string missing);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "System SMS {RequestId} (row {RowId}): the opt-out confirmation is not sent, the provider answers STOP itself.")]
+    private static partial void LogSuppressed(ILogger logger, Guid requestId, Guid rowId);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "System SMS row {RowId} was reported failed by the provider after it was accepted ({Code}).")]
+    private static partial void LogFailedAfterSent(ILogger logger, Guid rowId, string code);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "System SMS {RequestId} was not sent: {Reason}.")]
     private static partial void LogBlocked(ILogger logger, Guid requestId, string reason);

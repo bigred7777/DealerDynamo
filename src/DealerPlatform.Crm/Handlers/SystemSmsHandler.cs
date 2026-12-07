@@ -22,6 +22,12 @@ namespace DealerPlatform.Crm.Handlers;
 /// outcome's commit) never resends on redelivery: the row is Sending and the reaper settles it. A Transient provider failure propagates
 /// (the host retries); an unknown outcome does not. No sender number for the rooftop, or a row that is gone → logged and dropped.
 /// </para>
+/// <para>
+/// Plan 4 Task 9 (spec 7.4, carrier opt-out fallback): the STOP confirmation is skipped when the resolved connection's config has
+/// <c>providerHandlesStopReply = true</c> (the provider already answered the STOP): the row is closed with
+/// <see cref="SystemSmsSender.ProviderHandlesStopReplyReason"/> and nothing is sent or metered. The opt-out itself was recorded by the inbound
+/// handler either way. HELP replies are unaffected.
+/// </para>
 /// Texts:
 /// <list type="bullet">
 /// <item>Confirmation: <c>"{rooftop.name}: You're unsubscribed and will receive no more texts. Reply START to resubscribe."</c></item>

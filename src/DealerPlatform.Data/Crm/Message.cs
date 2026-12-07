@@ -67,6 +67,17 @@ public class Message : TenantEntity, ISoftDeletable
     /// <c>30007</c>, never message text); null otherwise. The kill switch counts carrier complaints from it.
     /// </summary>
     public string? ProviderFailureCode { get; set; }
+    /// <summary>
+    /// Plan 4 Task 9: a provider status callback that arrived while the message was still <see cref="DeliveryStatus.Sending"/> with no
+    /// provider id (before the send's outcome was recorded): the status it reported (<see cref="DeliveryStatus.Sent"/>,
+    /// <see cref="DeliveryStatus.Delivered"/> or <see cref="DeliveryStatus.Failed"/>), applied once the message is Sent (by the outcome, or by
+    /// the reaper, which settles the send with <see cref="PendingProviderMessageId"/>). Cleared when applied.
+    /// </summary>
+    public DeliveryStatus? PendingProviderStatus { get; set; }
+    /// <summary>Plan 4 Task 9: the provider's error code of a <see cref="PendingProviderStatus"/> of Failed (a code, never text).</summary>
+    public string? PendingProviderErrorCode { get; set; }
+    /// <summary>Plan 4 Task 9: the provider's message id the early callback carried (proof the provider accepted the send).</summary>
+    public string? PendingProviderMessageId { get; set; }
     public bool IsDeleted { get; set; }
 }
 
@@ -86,6 +97,9 @@ public class MessageConfiguration : IEntityTypeConfiguration<Message>
         b.Property(x => x.ListUnsubscribeUrl).HasMaxLength(500);
         b.Property(x => x.ConsentCapturedBy).AsStringEnum();
         b.Property(x => x.ProviderFailureCode).HasMaxLength(Message.MaxProviderFailureCodeLength);
+        b.Property(x => x.PendingProviderStatus).AsStringEnum();
+        b.Property(x => x.PendingProviderErrorCode).HasMaxLength(Message.MaxProviderFailureCodeLength);
+        b.Property(x => x.PendingProviderMessageId).HasMaxLength(200);
         b.Property(x => x.SentAt).HasColumnType("datetime2(3)");
         b.Property(x => x.SendingStartedAt).HasColumnType("datetime2(3)");
         b.Property(x => x.SendLeaseUntil).HasColumnType("datetime2(3)");

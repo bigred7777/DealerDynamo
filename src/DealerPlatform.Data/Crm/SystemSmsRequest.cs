@@ -72,6 +72,24 @@ public class SystemSmsRequest : TenantEntity
 
     /// <summary>Plan 4 Task 2: why it was given up: a provider code slug, <c>expired-quiet-hours</c> or <c>send-outcome-unknown</c>.</summary>
     public string? FailureReason { get; set; }
+
+    /// <summary>
+    /// Plan 4 Task 9: the provider's error code when a status callback reported the reply failed or undelivered after it was accepted (a
+    /// code, never text); null otherwise.
+    /// </summary>
+    public string? ProviderFailureCode { get; set; }
+
+    /// <summary>
+    /// Plan 4 Task 9: a status callback that arrived while the reply was still Sending with no provider id (see
+    /// <c>Message.PendingProviderStatus</c>): Sent, Delivered or Failed, applied once the reply is Sent. Cleared when applied.
+    /// </summary>
+    public DeliveryStatus? PendingProviderStatus { get; set; }
+
+    /// <summary>Plan 4 Task 9: the provider's error code of a pending Failed status.</summary>
+    public string? PendingProviderErrorCode { get; set; }
+
+    /// <summary>Plan 4 Task 9: the provider's message id the early callback carried.</summary>
+    public string? PendingProviderMessageId { get; set; }
 }
 
 public class SystemSmsRequestConfiguration : IEntityTypeConfiguration<SystemSmsRequest>
@@ -90,6 +108,12 @@ public class SystemSmsRequestConfiguration : IEntityTypeConfiguration<SystemSmsR
         b.Property(x => x.BodyHash).HasColumnType("binary(32)");
         b.Property(x => x.FailedAt).HasColumnType("datetime2(3)");
         b.Property(x => x.FailureReason).HasMaxLength(100);
+        b.Property(x => x.ProviderFailureCode).HasMaxLength(Message.MaxProviderFailureCodeLength);
+        b.Property(x => x.PendingProviderStatus).AsStringEnum();
+        b.Property(x => x.PendingProviderErrorCode).HasMaxLength(Message.MaxProviderFailureCodeLength);
+        b.Property(x => x.PendingProviderMessageId).HasMaxLength(200);
+        b.HasIndex(x => new { x.TenantId, x.OutboundProviderMessageId }).HasFilter("[OutboundProviderMessageId] IS NOT NULL")
+            .HasDatabaseName("IX_SystemSmsRequest_Tenant_OutboundProviderMessageId");
         b.HasOne<Rooftop>().WithMany().HasForeignKey(x => x.RooftopId);
         b.HasIndex(x => new { x.TenantId, x.ProviderMessageId }).IsUnique().HasDatabaseName("UX_SystemSmsRequest_Tenant_ProviderMessageId");
     }

@@ -12,6 +12,12 @@ public sealed class SendOptions
     public const string MaxAttemptsKey = SectionName + ":" + nameof(MaxAttempts);
 
     /// <summary>
+    /// The shortest validity period an SMS is handed to the provider with (global constraint, spec 7.1): with less time left before the
+    /// recipient's quiet hours the send is deferred instead (Plan 4 Task 9).
+    /// </summary>
+    public static readonly TimeSpan MinValidityPeriod = TimeSpan.FromSeconds(60);
+
+    /// <summary>
     /// How long a claim may take to record its outcome (<see cref="Data.Crm.Message.SendLeaseUntil"/> = claim time + this). Positive, at
     /// most 1 hour. Default 5 minutes.
     /// </summary>

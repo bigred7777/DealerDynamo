@@ -23,6 +23,8 @@ namespace DealerPlatform.Crm.Messaging.Sending;
 /// <item><b>Already settled</b> (no longer Sending: an outcome, a status callback or an earlier reaper run applied) → nothing.</item>
 /// <item><b>Lease not over</b> → rescheduled for the lease end. A Sending row with no lease has an expired one (from its claim time),
 /// so it is never pushed forward.</item>
+/// <item><b>Early callback</b> (Plan 4 Task 9): a status callback that arrived before the outcome left the provider's id on the row
+/// (<c>PendingProviderMessageId</c>): that counts as Found without a lookup, and the pending status is applied after the Sent transition.</item>
 /// <item><b>Lookup</b> (outside any lock) on the claim's connection (fix round 1, I2): the row's <c>ConnectionId</c> is loaded whatever its
 /// status (only a lookup) and rebuilt into a <see cref="ProviderConnectionContext"/>, and its provider's adapter
 /// (<see cref="MessagingProviderAdapters"/>) is asked; no <c>ConnectionId</c> means the Logging provider with
@@ -77,6 +79,7 @@ public sealed partial class SendReaperJobHandler(
             .Select(x => new
             {
                 x.DeliveryStatus, x.SendAttempt, x.SendingStartedAt, x.SendLeaseUntil, x.FromAddress, x.ToAddress, x.BodyHash, x.Body, x.ConnectionId,
+                x.PendingProviderMessageId,
                 Channel = db.Set<Conversation>().Where(c => c.Id == x.ConversationId).Select(c => (ContactChannel?)c.Channel).FirstOrDefault(),
             })
             .SingleOrDefaultAsync(ct);
@@ -99,7 +102,12 @@ public sealed partial class SendReaperJobHandler(
 
         var deadline = lease + options.LookupGrace;
         SendLookupResult result = new SendLookupResult.Unknown();
-        if (m.SendingStartedAt is { } started && m.FromAddress is not null && m.ToAddress is not null
+        if (m.PendingProviderMessageId is { Length: > 0 } pendingId)
+        {
+            // Plan 4 Task 9 (spec 7.1: wait for the callback first): a status callback already proved the provider accepted it.
+            result = new SendLookupResult.Found(pendingId);
+        }
+        else if (m.SendingStartedAt is { } started && m.FromAddress is not null && m.ToAddress is not null
             && m.Channel is ContactChannel.Sms or ContactChannel.Email)
         {
             var lookup = new SendLookup(id, m.FromAddress, m.ToAddress, m.BodyHash ?? SHA256.HashData(Encoding.UTF8.GetBytes(m.Body)),
@@ -130,6 +138,7 @@ public sealed partial class SendReaperJobHandler(
             {
                 case Verdict.Sent:
                     await messages.MarkSentAsync(settleDb, message, ((SendLookupResult.Found)result).ProviderMessageId, now, null, null, token);
+                    await messages.ApplyPendingAsync(settleDb, message, token);
                     break;
                 case Verdict.Requeue when message.SendAttempt >= options.MaxAttempts:
                     // M3: no more attempts: failed instead of resent.
@@ -181,7 +190,9 @@ public sealed partial class SendReaperJobHandler(
 
         var deadline = lease + options.LookupGrace;
         SendLookupResult result = new SendLookupResult.Unknown();
-        if (r.FromAddress is not null && r.BodyHash is not null)
+        if (r.PendingProviderMessageId is { Length: > 0 } pendingId)
+            result = new SendLookupResult.Found(pendingId);
+        else if (r.FromAddress is not null && r.BodyHash is not null)
             result = await LookupAsync(db, r.ConnectionId, ContactChannel.Sms,
                 new SendLookup(id, r.FromAddress, r.To, r.BodyHash, Utc(started - WindowSlack), Utc(deadline)), ct);
 
@@ -205,7 +216,10 @@ public sealed partial class SendReaperJobHandler(
             }
 
             if (verdict == Verdict.Sent)
+            {
                 await systemTexts.MarkSentAsync(settleDb, row, ((SendLookupResult.Found)result).ProviderMessageId, started, null, token);
+                await systemTexts.ApplyPendingAsync(settleDb, row, token);
+            }
             else
                 systemTexts.Fail(row, MessageSender.UnknownOutcomeReason, now);
             LogReaped(logger, id, r.SendAttempt, verdict.ToString());

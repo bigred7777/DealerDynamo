@@ -15,7 +15,14 @@ public abstract record ConnectionWriteResult
     private ConnectionWriteResult() { }
 
     /// <summary>Saved. <see cref="RowVersion"/> is the connection's new version (the ETag).</summary>
-    public sealed record Ok(Guid ConnectionId, byte[] RowVersion, int SecretVersion, string? SecretHint) : ConnectionWriteResult;
+    public sealed record Ok(Guid ConnectionId, byte[] RowVersion, int SecretVersion, string? SecretHint) : ConnectionWriteResult
+    {
+        /// <summary>
+        /// Plan 4 Task 9: the webhook route key issued when the connection was created (its only appearance in clear: only its hash and its
+        /// ciphertext are stored); null for every other write.
+        /// </summary>
+        public string? WebhookRouteKey { get; init; }
+    }
 
     /// <summary>A request field is not valid (<see cref="Field"/> is the JSON path, e.g. <c>credentials.twilioAuthToken</c>).</summary>
     public sealed record Invalid(string Field, string Message) : ConnectionWriteResult;
@@ -45,7 +52,7 @@ public abstract record ConnectionWriteResult
 /// returns a credential.
 /// </para>
 /// </summary>
-public sealed class ProviderConnectionService(IFieldEncryptor encryptor, TimeProvider time)
+public sealed class ProviderConnectionService(IFieldEncryptor encryptor, TimeProvider time, ProviderWebhookRouteService routes)
 {
     /// <summary>Longest accepted credential value.</summary>
     public const int MaxCredentialLength = 512;
@@ -172,6 +179,8 @@ public sealed class ProviderConnectionService(IFieldEncryptor encryptor, TimePro
     /// <summary>
     /// Creates a <see cref="ProviderConnectionStatus.Draft"/>, platform-owned connection with no secret. Twilio serves Sms and SendGrid Email
     /// (any other pairing, or the Logging provider: <see cref="ConnectionWriteResult.Invalid"/>); config as <see cref="ValidateConfig"/>.
+    /// Plan 4 Task 9: the connection gets its webhook route key in the same transaction (<see cref="ProviderWebhookRouteService.EnsureAsync"/>),
+    /// returned once in <see cref="ConnectionWriteResult.Ok.WebhookRouteKey"/>.
     /// </summary>
     public async Task<ConnectionWriteResult> CreateAsync(
         PlatformDbContext db, Guid tenantId, Guid? rooftopId, ProviderKind provider, ProviderChannel channel, JsonElement? config, CancellationToken ct)
@@ -197,8 +206,12 @@ public sealed class ProviderConnectionService(IFieldEncryptor encryptor, TimePro
             Status = ProviderConnectionStatus.Draft,
         };
         db.Add(row);
+        await using var tx = db.Database.CurrentTransaction is null ? await db.Database.BeginTransactionAsync(ct) : null;
         await db.SaveChangesAsync(ct);
-        return new ConnectionWriteResult.Ok(row.Id, row.RowVersion, 0, null);
+        var routeKey = await routes.EnsureAsync(db, tenantId, row.Id, provider, ct);
+        if (tx is not null)
+            await tx.CommitAsync(ct);
+        return new ConnectionWriteResult.Ok(row.Id, row.RowVersion, 0, null) { WebhookRouteKey = routeKey };
     }
 
     /// <summary>

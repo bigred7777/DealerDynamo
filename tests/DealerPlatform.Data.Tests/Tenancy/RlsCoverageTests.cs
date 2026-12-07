@@ -115,7 +115,8 @@ public class RlsCoverageTests(SqlServerFixture sql)
             .Select(r => (string)r[0]!).Order().ToArray();
         // The pre-tenant routing tables, the account store's invites (read by dp_identity before any tenant is known) and the
         // cross-tenant job queue (claimed by dp_scheduler; dp_app schedules through procedures that take the tenant from SESSION_CONTEXT).
-        Assert.Equal(["identity.Invite", "integration.InboundRoute", "platform.IdentityRoute", "platform.ScheduledJob", "web.HostnameRoute"], seeded);
+        Assert.Equal(["identity.Invite", "integration.InboundRoute", "integration.ProviderWebhookRoute", "platform.IdentityRoute", "platform.ScheduledJob",
+            "web.HostnameRoute"], seeded);
     }
 
     [Fact]
@@ -145,7 +146,7 @@ public class RlsCoverageTests(SqlServerFixture sql)
             if (excluded.Contains(key))
             {
                 // Routing tables: deliberately outside RLS, reachable only through procedures (checked in GrantTests).
-                if (clr != typeof(IdentityRoute) && clr != typeof(HostnameRoute) && clr != typeof(InboundRoute))
+                if (clr != typeof(IdentityRoute) && clr != typeof(HostnameRoute) && clr != typeof(InboundRoute) && clr != typeof(ProviderWebhookRoute))
                     problems.Add($"{name}: in RlsExclusion but not a known routing table");
                 if (filters.ContainsKey(key))
                     problems.Add($"{name}: excluded but has a filter predicate");

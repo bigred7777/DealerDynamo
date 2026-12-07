@@ -45,14 +45,28 @@ public sealed partial class ConnectionSecretReader
     private readonly SensitiveFieldReader _fields;
     private readonly IMemoryCache _cache;
     private readonly ILogger<ConnectionSecretReader> _logger;
+    private readonly ISecretAccessGuard _guard;
 
     /// <param name="contexts">Creates a dp_app context scoped to the given tenant (RLS applies); the reader disposes each one.</param>
-    public ConnectionSecretReader(Func<Guid, PlatformDbContext> contexts, IFieldEncryptor encryptor, IMemoryCache cache, ILogger<ConnectionSecretReader> logger)
+    /// <param name="guard">Plan 4 Task 9: refuses every read while an operator is impersonating (API); null means always allowed (Workers).</param>
+    public ConnectionSecretReader(
+        Func<Guid, PlatformDbContext> contexts, IFieldEncryptor encryptor, IMemoryCache cache, ILogger<ConnectionSecretReader> logger,
+        ISecretAccessGuard? guard = null)
     {
         _contexts = contexts ?? throw new ArgumentNullException(nameof(contexts));
         _fields = new SensitiveFieldReader(encryptor ?? throw new ArgumentNullException(nameof(encryptor)));
         _cache = cache ?? throw new ArgumentNullException(nameof(cache));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+        _guard = guard ?? new AlwaysAllowSecretAccess();
+    }
+
+    /// <summary>Plan 4 Task 9 (carried requirement): no secret is read, from the cache or the database, while an operator impersonates.</summary>
+    private void RequireAccess(Guid connectionId)
+    {
+        if (_guard.MayReadSecrets)
+            return;
+        LogRefused(_logger, connectionId);
+        throw new SecretAccessDeniedException(connectionId);
     }
 
     /// <summary>
@@ -61,10 +75,12 @@ public sealed partial class ConnectionSecretReader
     /// </summary>
     /// <exception cref="ConnectionSecretNotFoundException">No such readable version in this tenant.</exception>
     /// <exception cref="CryptographicException">The stored value does not decrypt (tampered, or copied from another row); nothing is cached or audited.</exception>
+    /// <exception cref="SecretAccessDeniedException">An operator is impersonating (<see cref="ISecretAccessGuard"/>).</exception>
     public async Task<ProviderCredentials> GetAsync(Guid tenantId, Guid connectionId, int secretVersion, CancellationToken ct)
     {
         if (tenantId == Guid.Empty)
             throw new ArgumentException("A tenant is required.", nameof(tenantId));
+        RequireAccess(connectionId);
         if (secretVersion < 1)
             throw new ConnectionSecretNotFoundException(connectionId, secretVersion);
         if (TryGetCached(new CacheKey(tenantId, connectionId, secretVersion)) is { } cached)
@@ -79,15 +95,36 @@ public sealed partial class ConnectionSecretReader
     /// <summary>
     /// Every credential set a webhook signature may have been made with: the current version first, then any version retired less than 24 h
     /// ago (newest first). Empty when the connection has no secret (or is not this tenant's). Each version is cached as in <see cref="GetAsync"/>.
+    /// Plan 4 Task 9 (carried requirement): a version that does not decrypt is skipped (logged at Warning with ids only) and the others are
+    /// still returned, so one damaged retired row never blocks verification with the current token.
     /// </summary>
+    /// <exception cref="SecretAccessDeniedException">An operator is impersonating (<see cref="ISecretAccessGuard"/>).</exception>
     public async Task<IReadOnlyList<ProviderCredentials>> GetVerificationSetAsync(Guid tenantId, Guid connectionId, CancellationToken ct)
     {
         if (tenantId == Guid.Empty)
             throw new ArgumentException("A tenant is required.", nameof(tenantId));
+        RequireAccess(connectionId);
         await using var db = _contexts(tenantId);
         var result = new List<ProviderCredentials>();
         foreach (var row in await ReadRowsAsync(db, connectionId, ct))
-            result.Add(TryGetCached(new CacheKey(tenantId, connectionId, row.Version)) ?? await LoadAsync(db, tenantId, connectionId, row, ct));
+        {
+            if (TryGetCached(new CacheKey(tenantId, connectionId, row.Version)) is { } cached)
+            {
+                result.Add(cached);
+                continue;
+            }
+
+            try
+            {
+                result.Add(await LoadAsync(db, tenantId, connectionId, row, ct));
+            }
+            catch (CryptographicException)
+            {
+                // LoadAsync logged it (ids only); the remaining versions may still verify the signature.
+                LogSkipped(_logger, connectionId, row.Version, tenantId);
+            }
+        }
+
         return result;
     }
 
@@ -156,6 +193,12 @@ public sealed partial class ConnectionSecretReader
         public DateTime CreatedAt { get; set; }
         public DateTime? RetiredAt { get; set; }
     }
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Secret version {SecretVersion} of connection {ConnectionId} (tenant {TenantId}) skipped for webhook verification: it does not decrypt.")]
+    private static partial void LogSkipped(ILogger logger, Guid connectionId, int secretVersion, Guid tenantId);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Secret read for connection {ConnectionId} refused: an operator is impersonating.")]
+    private static partial void LogRefused(ILogger logger, Guid connectionId);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Secret version {SecretVersion} of connection {ConnectionId} (tenant {TenantId}) could not be decrypted ({Error}).")]
     private static partial void LogUndecryptable(ILogger logger, Guid connectionId, int secretVersion, Guid tenantId, string error);

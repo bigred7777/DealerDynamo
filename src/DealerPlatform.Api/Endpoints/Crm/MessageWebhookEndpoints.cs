@@ -209,7 +209,7 @@ public static partial class MessageWebhookEndpoints
     }
 
     /// <summary>The route of one of our numbers whose address purpose is <c>crm</c>, or null.</summary>
-    private static async Task<InboundRoute?> ResolveCrmSmsAsync(InboundRouting routing, RequestTenantContext request, string number, CancellationToken ct)
+    internal static async Task<InboundRoute?> ResolveCrmSmsAsync(InboundRouting routing, RequestTenantContext request, string number, CancellationToken ct)
     {
         if (ContactPoints.NormalizePhone(number) is not { } e164)
             return null;
