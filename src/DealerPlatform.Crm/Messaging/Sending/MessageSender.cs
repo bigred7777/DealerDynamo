@@ -10,6 +10,7 @@ using DealerPlatform.Crm.Time;
 using DealerPlatform.Data;
 using DealerPlatform.Data.Crm;
 using DealerPlatform.Data.Integration;
+using DealerPlatform.Data.Platform;
 using DealerPlatform.Messaging.Scheduling;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
@@ -133,7 +134,10 @@ public partial class MessageSender(
             ? (claim.Sms ?? throw new InvalidOperationException("The claim carries no SMS provider."))
                 .SendAsync(claim.Connection, new OutboundSms(claim.MessageId, claim.From, claim.To, claim.Body, claim.ValidityPeriodSeconds), CancellationToken.None)
             : (claim.Email ?? throw new InvalidOperationException("The claim carries no email provider."))
-                .SendAsync(claim.Connection, new OutboundEmail(claim.MessageId, claim.From, claim.To, claim.Subject, claim.Body, claim.Headers), CancellationToken.None));
+                .SendAsync(claim.Connection, new OutboundEmail(claim.MessageId, claim.From, claim.To, claim.Subject, claim.Body, claim.Headers)
+                {
+                    FromName = claim.FromName, ReplyTo = claim.ReplyTo,
+                }, CancellationToken.None));
         if (call.IsUnknown)
         {
             // I1 (R3): the provider may or may not have accepted it. Nothing is recorded: the reaper settles it after the lease.
@@ -387,6 +391,25 @@ public partial class MessageSender(
                 $"{errorCode};message:{message.Id}", ct);
     }
 
+    /// <summary>
+    /// Plan 4 Task 11 (spec 7.4): an email opt-out the provider reported for <paramref name="message"/> (SendGrid <c>spamreport</c>,
+    /// <c>unsubscribe</c>, <c>group_unsubscribe</c>), recorded as Twilio's provider opt-out is (R2): <c>InboundInitiated</c>, <c>Source</c>
+    /// <paramref name="source"/>, evidence <c>{event};message:{id}</c>, the point's Open flag Confirmed and automated cadence steps Paused
+    /// (<see cref="RevocationService.ProviderOptOutAsync"/>). In the caller's open transaction. False when the message is not an email with a
+    /// recipient.
+    /// </summary>
+    internal async Task<bool> ProviderEmailOptOutAsync(PlatformDbContext db, Message message, string source, string eventName, CancellationToken ct)
+    {
+        if (message.ToAddress is not { } point)
+            return false;
+        var conversation = await db.Set<Conversation>().AsNoTracking()
+            .Where(c => c.Id == message.ConversationId).Select(c => new { c.CustomerId, c.Channel }).SingleOrDefaultAsync(ct);
+        if (conversation is not { Channel: ContactChannel.Email })
+            return false;
+        await revocations.ProviderOptOutAsync(db, conversation.CustomerId, ContactChannel.Email, point, source, $"{eventName};message:{message.Id}", ct);
+        return true;
+    }
+
     internal static string? CutCode(string? code) =>
         code is { Length: > 0 } c ? c.Length > Message.MaxProviderFailureCodeLength ? c[..Message.MaxProviderFailureCodeLength] : c : null;
 
@@ -494,11 +517,21 @@ public partial class MessageSender(
             // Task 2: the reaper settles the claim if no outcome is recorded by the lease end (committed with the claim).
             await new SqlJobScheduler(db).ScheduleAsync(CrmEvents.MessageReapJob, message.Id, message.SendLeaseUntil.Value, token);
             LogClaimed(logger, channel, message.Id, message.SendAttempt);
+            // Plan 4 Task 11 (spec 7.8): an email goes out with the rooftop's name and replies to its crm inbound address.
+            string? fromName = null, replyTo = null;
+            if (channel == ContactChannel.Email)
+            {
+                fromName = await db.Set<Rooftop>().AsNoTracking().Where(r => r.Id == rooftopId).Select(r => r.Name).SingleOrDefaultAsync(token);
+                replyTo = await MessageService.SenderAddressAsync(db, rooftopId, ContactChannel.Email, token);
+            }
+
             var claim = new SendClaim(
                 message.Id, message.SendAttempt, channel, message.FromAddress, message.ToAddress, message.Subject, message.Body,
                 channel == ContactChannel.Email ? MessageService.EmailHeaders(message) : null, message.SendLeaseUntil.Value)
             {
                 ValidityPeriodSeconds = validity,
+                FromName = fromName,
+                ReplyTo = replyTo,
                 OpenContext = openContext,
                 Connection = ready.Connection,
                 Sms = ready.Sms,

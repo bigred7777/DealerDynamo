@@ -4,6 +4,7 @@ using DealerPlatform.Crm.Handlers;
 using DealerPlatform.Crm.Intake;
 using DealerPlatform.Crm.Messaging;
 using DealerPlatform.Crm.Messaging.Providers;
+using DealerPlatform.Crm.Messaging.SendGrid;
 using DealerPlatform.Crm.Messaging.Sending;
 using DealerPlatform.Crm.Messaging.Twilio;
 using DealerPlatform.Crm.Messaging.Usage;
@@ -81,7 +82,7 @@ public static class CrmServiceCollectionExtensions
     /// setting). Handlers: consumer <see cref="LeadReceivedHandler"/> (<c>crm-leads</c>) and jobs <see cref="LeadSlaJobHandler"/> and
     /// <see cref="LeadReconcileJobHandler"/>; outbound messages (Task 11): consumer <see cref="MessageQueuedHandler"/> (<c>crm-messages</c>)
     /// and job <see cref="MessageSendJobHandler"/>, with the provider each send's connection selects (<see cref="IMessagingProviderResolver"/>, Plan 4 Task 6); Task 12: consumer <see cref="SystemSmsHandler"/> (<c>crm-system-sms</c>: opt-out confirmations and HELP replies) and
-    /// job <see cref="RevocationAutoConvertJobHandler"/>; Task 13: job <see cref="ProcessStepJobHandler"/> (<c>crm.process.step</c>); Task 15: job <see cref="AppointmentReminderJobHandler"/> (<c>crm.appointment.reminder</c>); Task 16: job <see cref="CampaignSendJobHandler"/> (<c>crm.campaign.send</c>); Plan 4 Task 2: job <see cref="SendReaperJobHandler"/> (<c>crm.message.reap</c>); Plan 4 Task 8: job <see cref="ThirdPartyConsentKillSwitchJobHandler"/> (<c>crm.consent.third_party_check</c>; needs <see cref="KillSwitchContexts"/> from the host). <see cref="RooftopClock"/> is not registered here: message sending is stateless and resolves zones from the
+    /// job <see cref="RevocationAutoConvertJobHandler"/>; Task 13: job <see cref="ProcessStepJobHandler"/> (<c>crm.process.step</c>); Task 15: job <see cref="AppointmentReminderJobHandler"/> (<c>crm.appointment.reminder</c>); Task 16: job <see cref="CampaignSendJobHandler"/> (<c>crm.campaign.send</c>); Plan 4 Task 2: job <see cref="SendReaperJobHandler"/> (<c>crm.message.reap</c>); Plan 4 Task 8: job <see cref="ThirdPartyConsentKillSwitchJobHandler"/> (<c>crm.consent.third_party_check</c>; needs <see cref="KillSwitchContexts"/> from the host); Plan 4 Task 11: consumer <see cref="EmailSuppressionSyncHandler"/> (<c>crm-email-suppression</c>). <see cref="RooftopClock"/> is not registered here: message sending is stateless and resolves zones from the
     /// settings snapshot (<see cref="RooftopClock.Zone"/>).
     /// </summary>
     public static IServiceCollection AddCrmWorkers(this IServiceCollection services, IConfiguration configuration)
@@ -110,6 +111,8 @@ public static class CrmServiceCollectionExtensions
         // host registers KillSwitchContexts (ConnectionStrings:KillSwitch, the dp_killswitch login).
         services.TryAddSingleton(sp => ThirdPartyConsentOptions.From(sp.GetRequiredService<IConfiguration>()));
         services.AddScheduledJobHandler<ThirdPartyConsentKillSwitchJobHandler>();
+        // Plan 4 Task 11: a Written email opt-in lifts the provider's unsubscribe and bounce suppressions after commit (crm.email.suppression_sync).
+        services.AddIntegrationEventHandler<EmailSuppressionSyncHandler>();
         return services;
     }
 
@@ -143,6 +146,16 @@ public static class CrmServiceCollectionExtensions
         services.TryAddSingleton<DeliveryCallbackService>();
         services.TryAddSingleton<ISecretAccessGuard, AlwaysAllowSecretAccess>();
         services.AddSmsAdapter<TwilioSmsProvider>(ProviderKind.Twilio);
+        // Plan 4 Task 11: the SendGrid email adapter (keyed under ProviderKind.SendGrid), as Twilio's: the send client has a 10 s timeout, NO
+        // retrying handler and follows no redirects; the API client (the idempotent suppression DELETEs) 30 s. The suppression sync runs from
+        // the crm-email-suppression consumer (Workers).
+        services.AddHttpClient(SendGridClient.SendClientName, c => c.Timeout = SendGridClient.SendTimeout)
+            .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false });
+        services.AddHttpClient(SendGridClient.ApiClientName, c => c.Timeout = SendGridClient.ApiTimeout)
+            .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false });
+        services.TryAddSingleton<SendGridClient>();
+        services.TryAddSingleton<ISuppressionSync, SendGridSuppressionSync>();
+        services.AddEmailAdapter<SendGridEmailProvider>(ProviderKind.SendGrid);
     }
 
     private static void AddCrmCore(this IServiceCollection services)

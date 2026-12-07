@@ -17,6 +17,15 @@ public sealed record ProviderSendResult(string ProviderMessageId, int? Segments 
 /// Values may carry tokens: a provider may log header names only.</param>
 public sealed record OutboundEmail(Guid MessageId, string From, string To, string? Subject, string HtmlBody, IReadOnlyDictionary<string, string>? Headers = null)
 {
+    /// <summary>Plan 4 Task 11 (spec 7.8): the From display name, the rooftop's name; null for none.</summary>
+    public string? FromName { get; init; }
+
+    /// <summary>
+    /// Plan 4 Task 11 (spec 7.8): the Reply-To address, the rooftop's crm inbound email address (<c>integration.InboundAddress</c> stays the
+    /// routing truth), so replies reach the existing email intake; null when the rooftop has none.
+    /// </summary>
+    public string? ReplyTo { get; init; }
+
     private bool PrintMembers(System.Text.StringBuilder builder)
     {
         builder.Append("MessageId = ").Append(MessageId);

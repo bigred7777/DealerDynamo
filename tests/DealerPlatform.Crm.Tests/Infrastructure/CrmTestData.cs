@@ -73,10 +73,14 @@ public static class CrmTestData
 
     /// <summary>
     /// The platform settings a test host has (as <see cref="ApiFactory"/>): Plan 4 Task 9's <c>Webhooks:PublicBaseUrl</c>, which a Twilio
-    /// connection needs (<see cref="MessagingProviders.PlatformSettings"/>).
+    /// connection needs, and Task 11's <c>SendGrid:ParentApiKey</c> (a SendGrid connection) (<see cref="MessagingProviders.PlatformSettings"/>).
     /// </summary>
     public static IConfiguration HostConfiguration => new ConfigurationBuilder()
-        .AddInMemoryCollection(new Dictionary<string, string?> { [MessagingProviders.WebhooksPublicBaseUrlKey] = ApiFactory.WebhooksPublicBaseUrl })
+        .AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            [MessagingProviders.WebhooksPublicBaseUrlKey] = ApiFactory.WebhooksPublicBaseUrl,
+            [MessagingProviders.SendGridParentApiKeyKey] = ApiFactory.SendGridParentApiKey,
+        })
         .Build();
 
     /// <summary>A service provider with no keyed provider adapters (only the Logging providers exist).</summary>

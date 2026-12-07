@@ -294,6 +294,10 @@ public sealed class CustomerService(TimeProvider time)
             Source = cleanSource!, EvidenceRef = evidence, Basis = basis, CapturedBy = capturedBy, CapturedAt = ConsentTime(capturedAt),
         };
         db.Add(row);
+        // Plan 4 Task 11 (spec 7.4): a Written email opt-in the dealer captured lifts the provider's unsubscribe and bounce suppressions, after
+        // commit (outbox, ids only). A third party's opt-in never does (it never counts as given by the customer to the dealer).
+        if (channel == ContactChannel.Email && status == ConsentStatus.OptIn && basis == ConsentBasis.Written && capturedBy == ConsentCapturedBy.Dealer)
+            db.Outbox.Enqueue(Contracts.CrmEvents.EmailSuppressionSync, new Contracts.EmailSuppressionSyncEvent(row.Id));
         return new ConsentRecorded(row.Id, errors);
     }
 

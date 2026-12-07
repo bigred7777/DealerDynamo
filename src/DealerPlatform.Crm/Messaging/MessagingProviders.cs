@@ -29,14 +29,22 @@ public static class MessagingProviders
     public const string WebhooksPublicBaseUrlKey = "Webhooks:PublicBaseUrl";
 
     /// <summary>
+    /// Plan 4 Task 11 (spec 7.3/7.4): the SendGrid parent account's API key, used only <c>on-behalf-of</c> a dealer's subuser to clear its
+    /// unsubscribe and bounce suppressions after a re-opt-in. Platform-level: Key Vault or environment, never the DB or the repo.
+    /// </summary>
+    public const string SendGridParentApiKeyKey = "SendGrid:ParentApiKey";
+
+    /// <summary>
     /// The platform-level settings (Key Vault or configuration, never the DB) each real provider needs before its first send. Each provider
     /// task adds its own keys here (Plan 4 Tasks 9, 11-13). Twilio (Task 9): <see cref="WebhooksPublicBaseUrlKey"/> (status callback URLs).
+    /// SendGrid (Task 11): <see cref="SendGridParentApiKeyKey"/> (a host that sends SendGrid email must be able to lift the suppressions a
+    /// re-opt-in clears; the send itself uses the subuser key from the connection secret).
     /// </summary>
     public static IReadOnlyDictionary<ProviderKind, IReadOnlyList<string>> PlatformSettings { get; } = new Dictionary<ProviderKind, IReadOnlyList<string>>
     {
         [ProviderKind.Logging] = [],
         [ProviderKind.Twilio] = [WebhooksPublicBaseUrlKey],
-        [ProviderKind.SendGrid] = [],
+        [ProviderKind.SendGrid] = [SendGridParentApiKeyKey],
     };
 
     /// <exception cref="InvalidOperationException">A provider setting names an unknown provider, or the kill switch is not a boolean.</exception>

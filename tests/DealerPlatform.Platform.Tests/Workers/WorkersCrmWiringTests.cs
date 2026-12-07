@@ -85,6 +85,13 @@ public sealed class WorkersCrmWiringTests(PlatformFixture platform)
             || b == "crm:#" || b == "crm:crm.#" || b == "crm:*.*.*" || b == "crm:crm.*.*" || b == "crm:crm.revocation.*");
         var system = Assert.Single(consumers.OfType<SystemSmsHandler>());
         Assert.Equal(("crm-system-sms", "crm:crm.sms.system_reply"), (system.Name, Assert.Single(system.Bindings)));
+        // Plan 4 Task 11: the suppression sync after a Written email opt-in (ids only; never bound by the realtime layer).
+        var suppression = Assert.Single(consumers.OfType<EmailSuppressionSyncHandler>());
+        Assert.Equal(("crm-email-suppression", "crm:crm.email.suppression_sync"), (suppression.Name, Assert.Single(suppression.Bindings)));
+        Assert.DoesNotContain(realtime.Bindings, b => b.Contains("crm.email", StringComparison.Ordinal));
+        // The SendGrid adapter is registered keyed (not resolved here: it needs the host's key-encryption key for its secret reader).
+        Assert.True(host.Services.GetRequiredService<Microsoft.Extensions.DependencyInjection.IServiceProviderIsKeyedService>()
+            .IsKeyedService(typeof(DealerPlatform.Crm.Messaging.IEmailProvider), DealerPlatform.Data.Integration.ProviderKind.SendGrid));
 
         await using (var scope = host.Services.CreateAsyncScope())
         {

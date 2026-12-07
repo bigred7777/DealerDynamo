@@ -21,6 +21,73 @@ public sealed record DeliveryStatusChanged(
     public Guid? ConnectionId { get; init; }
 }
 
+/// <summary>What a provider's email event reports (Plan 4 Task 11, spec 7.2 <c>EmailEvent</c> / 7.4's SendGrid table).</summary>
+public enum EmailEventKind
+{
+    /// <summary>The provider accepted the message (SendGrid <c>processed</c>): proof of acceptance, status Sent.</summary>
+    Processed,
+
+    /// <summary>Delivery was postponed (SendGrid <c>deferred</c>): no change (still Sent); still proof of acceptance.</summary>
+    Deferred,
+
+    /// <summary>The receiving server accepted it: <see cref="DeliveryStatus.Delivered"/>.</summary>
+    Delivered,
+
+    /// <summary>A hard bounce: Failed (<c>bounce</c>).</summary>
+    Bounce,
+
+    /// <summary>A bounce of type <c>blocked</c>: Failed (<c>blocked</c>), retry-safe later (never resent automatically).</summary>
+    Blocked,
+
+    /// <summary>The provider did not send it (SendGrid <c>dropped</c>, e.g. a suppressed address): Failed with the reason's slug.</summary>
+    Dropped,
+
+    /// <summary>The recipient reported it as spam: an email OptOut (<see cref="EmailOptOutSources.Spam"/>), marketing paused, <c>spamreport</c> code.</summary>
+    SpamReport,
+
+    /// <summary>The recipient unsubscribed through the provider: an email OptOut (<see cref="EmailOptOutSources.Unsubscribe"/>), marketing paused.</summary>
+    Unsubscribe,
+
+    /// <summary>As <see cref="Unsubscribe"/>, from an unsubscribe group (SendGrid <c>group_unsubscribe</c>).</summary>
+    GroupUnsubscribe,
+}
+
+/// <summary>The <c>ContactConsent.Source</c> of an email opt-out a provider reported (Plan 4 Task 11, spec 7.4).</summary>
+public static class EmailOptOutSources
+{
+    public const string Unsubscribe = "provider-unsubscribe";
+    public const string Spam = "provider-spam";
+}
+
+/// <summary>
+/// The common email event a provider's callback translator produces (Plan 4 Task 11, spec 7.2: <c>EmailEvent</c>): the provider's message
+/// id (SendGrid: the <c>X-Message-Id</c> the send returned, i.e. <c>sg_message_id</c> up to its first dot), our <c>crm.Message</c> id when
+/// the event carries it (<c>dp_message_id</c>), what happened, and for a failure a slug code (never provider text). <see cref="EventId"/> is the
+/// dedupe key (<see cref="ProviderEventReceipt"/>; SendGrid <c>sg_event_id</c>). Ids only: never the recipient's address.
+/// </summary>
+public sealed record EmailEvent(ProviderKind Provider, string EventId, string ProviderMessageId, Guid? OurId, EmailEventKind Kind, string? Code)
+{
+    /// <summary>The connection whose webhook delivered the event (set by the endpoint). An email sent on any other connection is never changed.</summary>
+    public Guid? ConnectionId { get; init; }
+
+    /// <summary>The opt-out source this event records, or null when it records none.</summary>
+    public string? OptOutSource => Kind switch
+    {
+        EmailEventKind.SpamReport => EmailOptOutSources.Spam,
+        EmailEventKind.Unsubscribe or EmailEventKind.GroupUnsubscribe => EmailOptOutSources.Unsubscribe,
+        _ => null,
+    };
+
+    /// <summary>The delivery status this event reports (Sent, Delivered or Failed), or null for an opt-out event.</summary>
+    public DeliveryStatus? Status => Kind switch
+    {
+        EmailEventKind.Processed or EmailEventKind.Deferred => DeliveryStatus.Sent,
+        EmailEventKind.Delivered => DeliveryStatus.Delivered,
+        EmailEventKind.Bounce or EmailEventKind.Blocked or EmailEventKind.Dropped => DeliveryStatus.Failed,
+        _ => null,
+    };
+}
+
 /// <summary>
 /// The common inbound event (spec 7.2: <c>InboundSms</c>): the text as <see cref="InboundSms"/>, with the provider and the dedupe key
 /// (Twilio: the inbound <c>MessageSid</c>). Personal data: prints the provider and event id only.

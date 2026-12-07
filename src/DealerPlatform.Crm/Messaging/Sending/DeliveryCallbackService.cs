@@ -109,6 +109,91 @@ public sealed partial class DeliveryCallbackService(MessageSender messages, Syst
         return outcome;
     }
 
+    /// <summary>
+    /// Plan 4 Task 11 (spec 7.4): applies one provider email event (<see cref="EmailEvent"/>, from SendGrid's translator) in a transaction of
+    /// its own on the routed tenant's context (which must have none open; a deadlock victim is run again). The same rules as
+    /// <see cref="ApplyAsync"/>, generalised rather than duplicated:
+    /// <list type="bullet">
+    /// <item>The target is an outbound <c>crm.Message</c> only (no system texts by email): by our id (<c>dp_message_id</c>), else by the
+    /// provider id, read with UPDLOCK. Stricter than SMS (ruling 3): it must have been claimed on the webhook's own connection; a message
+    /// of another connection, of no connection (Logging) or of another tenant (RLS: not found) is never changed and does not use up the
+    /// receipt.</item>
+    /// <item>Then the receipt (<see cref="ProviderEventReceipts"/>, keyed by <c>sg_event_id</c>): a redelivered event is
+    /// <see cref="DeliveryCallbackOutcome.Duplicate"/>.</item>
+    /// <item>A status event (processed/deferred → Sent, delivered → Delivered, bounce/blocked/dropped → Failed with its slug) takes exactly the
+    /// SMS paths: pending proof while Sending, the status over Sent, the late Sent transition (metered once) of a send the reaper failed or
+    /// requeued.</item>
+    /// <item>An opt-out event (spamreport, unsubscribe, group_unsubscribe): an email OptOut through
+    /// <see cref="MessageSender.ProviderEmailOptOutAsync"/> (marketing and automated steps paused); a spam report also stores
+    /// <c>spamreport</c> on <c>ProviderFailureCode</c> (complaint accounting). The status is left as it is.</item>
+    /// </list>
+    /// </summary>
+    public async Task<DeliveryCallbackOutcome> ApplyEmailAsync(PlatformDbContext db, EmailEvent e, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        ArgumentNullException.ThrowIfNull(e);
+        _ = db.Tenant.TenantId ?? throw new InvalidOperationException("An email event needs a tenant context.");
+        if (db.Database.CurrentTransaction is not null)
+            throw new InvalidOperationException("An email event runs in a transaction of its own: use a context with no transaction open.");
+        var outcome = await LeadTransaction.RunAsync(db, async token =>
+        {
+            var now = time.GetUtcNow().UtcDateTime;
+            Message? message = null;
+            if (e.OurId is { } id)
+            {
+                message = await MessageSender.LockAsync(db, id, token);
+                if (message is { Direction: not Direction.Outbound })
+                    message = null;
+            }
+
+            message ??= await db.Set<Message>()
+                .FromSql($"SELECT * FROM crm.Message WITH (UPDLOCK, ROWLOCK) WHERE ProviderMessageId = {e.ProviderMessageId}")
+                .Where(m => m.Direction == Direction.Outbound).FirstOrDefaultAsync(token);
+
+            if (message is not null && e.ConnectionId is { } from && message.ConnectionId != from)
+            {
+                LogOtherConnection(logger, message.Id);
+                return DeliveryCallbackOutcome.Unchanged;
+            }
+
+            if (!await ProviderEventReceipts.TryRecordAsync(db, e.Provider, e.EventId, now, token))
+                return DeliveryCallbackOutcome.Duplicate;
+            if (message is null)
+                return DeliveryCallbackOutcome.UnknownMessage;
+            if (e.Status is { } status)
+                return await MessageAsync(db, message, new DeliveryStatusChanged(e.Provider, e.EventId, e.ProviderMessageId, message.Id, status, e.Code)
+                {
+                    ConnectionId = e.ConnectionId,
+                }, now, token);
+            return await EmailOptOutAsync(db, message, e, token);
+        }, ct);
+        LogEmailApplied(logger, e.Provider, e.OurId, e.Kind, e.Code ?? "-", outcome);
+        return outcome;
+    }
+
+    private async Task<DeliveryCallbackOutcome> EmailOptOutAsync(PlatformDbContext db, Message message, EmailEvent e, CancellationToken ct)
+    {
+        if (message.ProviderMessageId is { } known && !string.Equals(known, e.ProviderMessageId, StringComparison.Ordinal))
+        {
+            LogOtherProviderId(logger, message.Id);
+            return DeliveryCallbackOutcome.Unchanged;
+        }
+
+        if (e.OptOutSource is not { } source)
+            return DeliveryCallbackOutcome.Unchanged;
+        if (e.Kind == EmailEventKind.SpamReport)
+            message.ProviderFailureCode = MessageSender.CutCode(e.Code);
+        var eventName = e.Kind switch
+        {
+            EmailEventKind.SpamReport => "spamreport",
+            EmailEventKind.GroupUnsubscribe => "group_unsubscribe",
+            _ => "unsubscribe",
+        };
+        return await messages.ProviderEmailOptOutAsync(db, message, source, eventName, ct)
+            ? DeliveryCallbackOutcome.Applied
+            : DeliveryCallbackOutcome.Unchanged;
+    }
+
     private async Task<DeliveryCallbackOutcome> MessageAsync(PlatformDbContext db, Message message, DeliveryStatusChanged e, DateTime now, CancellationToken ct)
     {
         if (message.ProviderMessageId is { } known && !string.Equals(known, e.ProviderMessageId, StringComparison.Ordinal))
@@ -231,6 +316,9 @@ public sealed partial class DeliveryCallbackService(MessageSender messages, Syst
 
     [LoggerMessage(Level = LogLevel.Information, Message = "{Provider} delivery callback (ours {OurId}): {Status} ({Code}) → {Outcome}.")]
     private static partial void LogApplied(ILogger logger, Data.Integration.ProviderKind provider, Guid? ourId, DeliveryStatus status, string code, DeliveryCallbackOutcome outcome);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "{Provider} email event (ours {OurId}): {Kind} ({Code}) → {Outcome}.")]
+    private static partial void LogEmailApplied(ILogger logger, Data.Integration.ProviderKind provider, Guid? ourId, EmailEventKind kind, string code, DeliveryCallbackOutcome outcome);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Delivery callback for {Id} came from another connection's webhook than the one it was sent on; ignored.")]
     private static partial void LogOtherConnection(ILogger logger, Guid id);

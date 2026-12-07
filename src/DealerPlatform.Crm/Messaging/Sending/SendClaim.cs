@@ -23,6 +23,12 @@ public sealed record SendClaim(
     /// </summary>
     public int? ValidityPeriodSeconds { get; init; }
 
+    /// <summary>Email only (Plan 4 Task 11, spec 7.8): the From display name (the rooftop's name).</summary>
+    public string? FromName { get; init; }
+
+    /// <summary>Email only (Plan 4 Task 11, spec 7.8): the Reply-To, the rooftop's crm inbound email address; null when it has none.</summary>
+    public string? ReplyTo { get; init; }
+
     /// <summary>The provider connection the claim's gate resolved (Plan 4 Task 6); <see cref="ProviderConnectionContext.None"/> for the Logging provider.</summary>
     public ProviderConnectionContext Connection { get; init; } = ProviderConnectionContext.None;
 

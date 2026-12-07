@@ -116,7 +116,18 @@ public static class CrmEvents
     /// <see cref="ThirdPartyConsentDisabledEvent"/>: ids only. Bound by the realtime layer.
     /// </summary>
     public const string ThirdPartyConsentDisabled = "crm.consent.third_party_disabled";
+
+    /// <summary>
+    /// <c>crm.email.suppression_sync</c> (Plan 4 Task 11, spec 7.4): a Written email opt-in was recorded, so the provider's unsubscribe and
+    /// bounce suppressions for the address are cleared (never spam reports). Written to the outbox with the consent row, so it runs after
+    /// commit and a provider failure never rolls the consent back. Payload <see cref="EmailSuppressionSyncEvent"/>: the consent id only (the
+    /// consumer <c>crm-email-suppression</c> reads the address from the row). Not bound by the realtime layer.
+    /// </summary>
+    public const string EmailSuppressionSync = "crm.email.suppression_sync";
 }
+
+/// <summary><c>crm.email.suppression_sync</c>: the Written email OptIn <c>ContactConsent</c> row; identifiers only.</summary>
+public sealed record EmailSuppressionSyncEvent(Guid ConsentId);
 
 /// <summary>
 /// <c>crm.consent.third_party_disabled</c>: <see cref="EntitlementId"/> is the <c>platform.TenantEntitlement</c> row that was in effect (the

@@ -3,12 +3,14 @@ using DealerPlatform.Api.Auth;
 using DealerPlatform.Caching;
 using DealerPlatform.Crm.Messaging;
 using DealerPlatform.Crm.Messaging.Providers;
+using DealerPlatform.Crm.Messaging.SendGrid;
 using DealerPlatform.Crm.Messaging.Sending;
 using DealerPlatform.Crm.Messaging.Twilio;
 using DealerPlatform.Data.Crm;
 using DealerPlatform.Data.Integration;
 using LogLevel = Microsoft.Extensions.Logging.LogLevel;
 using Microsoft.AspNetCore.WebUtilities;
+using Microsoft.EntityFrameworkCore;
 
 namespace DealerPlatform.Api.Endpoints.Crm;
 
@@ -51,10 +53,20 @@ public static partial class ProviderWebhookEndpoints
 
     /// <summary>The failure bucket of one route key (keyed by the key's SHA-256, never the key).</summary>
     public static string RouteKeyFailureBucket(RedisKeys keys, string routeKey) =>
-        keys.Global("rl:webhook:twilio:route:" + Convert.ToHexStringLower(ProviderWebhookRouteService.Hash(routeKey)));
+        keys.Global("rl:webhook:route:" + Convert.ToHexStringLower(ProviderWebhookRouteService.Hash(routeKey)));
 
     public const string TwilioStatusPattern = "/webhooks/twilio/{routeKey}/status";
     public const string TwilioInboundPattern = "/webhooks/twilio/{routeKey}/sms";
+    public const string SendGridEventsPattern = "/webhooks/sendgrid/{routeKey}/events";
+
+    /// <summary>
+    /// Plan 4 Task 11: the largest SendGrid event batch accepted (SendGrid posts events in batches; ruling 5: the raw body is read whole, up
+    /// to this, before anything parses it, so the signature is checked over the exact bytes).
+    /// </summary>
+    public const int MaxSendGridBodyBytes = 1024 * 1024;
+
+    /// <summary>The <c>dp.crm.inbound_failed</c> channel of a SendGrid event that could not be applied.</summary>
+    public const string EmailEventsChannel = "email-events";
 
     /// <summary>The reply to an inbound text: no message from Twilio, the CRM answers itself.</summary>
     public const string EmptyTwiml = "<Response/>";
@@ -63,6 +75,7 @@ public static partial class ProviderWebhookEndpoints
     {
         app.MapPost(TwilioStatusPattern, PostTwilioStatusAsync).PublicIngress();
         app.MapPost(TwilioInboundPattern, PostTwilioInboundAsync).PublicIngress();
+        app.MapPost(SendGridEventsPattern, PostSendGridEventsAsync).PublicIngress();
         return app;
     }
 
@@ -178,23 +191,9 @@ public static partial class ProviderWebhookEndpoints
         IConfiguration configuration, ILogger logger, string name)
     {
         var ct = context.RequestAborted;
-        var ipKey = keys.Global($"rl:intake:sms:ip:{IntakeEndpoints.ClientIpKey(context.Connection.RemoteIpAddress)}");
-
-        ProviderWebhookRouteMatch? route = null;
-        if (ProviderWebhookRouteService.IsWellFormed(routeKey))
-        {
-            await using var preTenant = routing.PreTenant();
-            route = await ProviderWebhookRouteService.ResolveAsync(preTenant, routeKey, ct, ProviderWebhookRouteService.RetiredGrace(configuration));
-        }
-
-        if (route is not { Provider: ProviderKind.Twilio })
-        {
-            var byIp = await limiter.PeekAsync(ipKey, MessageWebhookEndpoints.PerIpFailureLimit, ct);
-            if (!byIp.Allowed)
-                return (null, IntakeEndpoints.RateLimited(context, byIp.RetryAfter));
-            LogRefused(logger, name, "route-key");
-            return (null, await IntakeEndpoints.FailedAsync(limiter, ipKey, TypedResults.NotFound(), MessageWebhookEndpoints.PerIpFailureLimit));
-        }
+        var (route, unresolved) = await ResolveRouteAsync(context, routeKey, ProviderKind.Twilio, routing, limiter, keys, configuration, logger, name);
+        if (route is null)
+            return (null, unresolved);
 
         var signatures = context.Request.Headers[TwilioSignature.HeaderName];
         if (signatures.Count != 1 || string.IsNullOrWhiteSpace(signatures[0]) || !IsForm(context.Request.ContentType))
@@ -231,6 +230,33 @@ public static partial class ProviderWebhookEndpoints
         return (new Verified(route, form, body), null);
     }
 
+    /// <summary>
+    /// The route key → tenant and connection of <paramref name="provider"/>, or the answer to give. Malformed, unknown, long-retired or of
+    /// another provider: the client IP's failure-only bucket (peeked: 429 when exhausted; each such 404 counted). A key that resolves is never
+    /// refused here (I2).
+    /// </summary>
+    private static async Task<(ProviderWebhookRouteMatch? Route, IResult? Refused)> ResolveRouteAsync(
+        HttpContext context, string routeKey, ProviderKind provider, InboundRouting routing, IRateLimiter limiter, RedisKeys keys,
+        IConfiguration configuration, ILogger logger, string name)
+    {
+        var ct = context.RequestAborted;
+        var ipKey = keys.Global($"rl:intake:sms:ip:{IntakeEndpoints.ClientIpKey(context.Connection.RemoteIpAddress)}");
+        ProviderWebhookRouteMatch? route = null;
+        if (ProviderWebhookRouteService.IsWellFormed(routeKey))
+        {
+            await using var preTenant = routing.PreTenant();
+            route = await ProviderWebhookRouteService.ResolveAsync(preTenant, routeKey, ct, ProviderWebhookRouteService.RetiredGrace(configuration));
+        }
+
+        if (route is not null && route.Provider == provider)
+            return (route, null);
+        var byIp = await limiter.PeekAsync(ipKey, MessageWebhookEndpoints.PerIpFailureLimit, ct);
+        if (!byIp.Allowed)
+            return (null, IntakeEndpoints.RateLimited(context, byIp.RetryAfter));
+        LogRefused(logger, name, "route-key");
+        return (null, await IntakeEndpoints.FailedAsync(limiter, ipKey, TypedResults.NotFound(), MessageWebhookEndpoints.PerIpFailureLimit));
+    }
+
     /// <summary>A failed request on a key that resolves: counted against that key only, logged at Warning (ids only), answered 404.</summary>
     private static async Task<IResult> RefuseRouteAsync(
         IRateLimiter limiter, RedisKeys keys, string routeKey, ProviderWebhookRouteMatch route, ILogger logger, string name, string reason)
@@ -240,6 +266,122 @@ public static partial class ProviderWebhookEndpoints
         LogRouteRefused(logger, name, reason, route.TenantId, route.ConnectionId, !hit.Allowed);
         return TypedResults.NotFound();
     }
+
+    /// <summary>
+    /// <b><c>POST /webhooks/sendgrid/{routeKey}/events</c></b> (Plan 4 Task 11, spec 7.4). In order:
+    /// <list type="number">
+    /// <item>The route key → tenant and connection, which must be SendGrid's (<see cref="ResolveRouteAsync"/>: otherwise a 404 counted per
+    /// client IP).</item>
+    /// <item>Exactly one <see cref="SendGridSignature.SignatureHeader"/> and one <see cref="SendGridSignature.TimestampHeader"/>, a JSON content
+    /// type, no impersonation header (the counted 404, as for Twilio's secret reads), then the raw body read whole, at most
+    /// <see cref="MaxSendGridBodyBytes"/> (ruling 5), before any parsing.</item>
+    /// <item>The signature (<see cref="SendGridSignature.IsValid"/>: ECDSA over timestamp + raw body, timestamp within 5 minutes of the
+    /// host's clock) under the connection's current event webhook key or a key retired less than 24 h ago
+    /// (<see cref="SendGridConnectionConfig.VerificationKeys"/>; the keys live in ConfigJson, spec 7.4). No match → 404.</item>
+    /// </list>
+    /// Every failure on a key that resolves is a 404 counted against that route key only (<see cref="RefuseRouteAsync"/>), with the same body
+    /// as an unknown key's; a verified batch is never refused by a rate limit. Then, ruling 2: the batch (a JSON array) is translated event by
+    /// event (<see cref="SendGridEventTranslator"/>) and each event is applied in a transaction of its own on a new context of the route's
+    /// tenant (<see cref="DeliveryCallbackService.ApplyEmailAsync"/>, with the route's connection), so one bad event never blocks the rest: a
+    /// deterministic failure is logged (ids) and counted, and the batch is still answered 200; a transient one (database, Redis) answers 503,
+    /// so SendGrid retries the batch and the events already applied are recognised by their receipts. Ignored or unusable events and events
+    /// for no message of the connection change nothing. Logs ids, counts and reason codes only: never an address, the route key or a signature.
+    /// </summary>
+    private static async Task<IResult> PostSendGridEventsAsync(
+        string routeKey, HttpContext context, InboundRouting routing, DeliveryCallbackService callbacks, ISecretAccessGuard guard,
+        IRateLimiter limiter, RedisKeys keys, IConfiguration configuration, TimeProvider time, RequestTenantContext request, ILoggerFactory loggers)
+    {
+        var logger = Logger(loggers);
+        var ct = context.RequestAborted;
+        const string name = "sendgrid-events";
+        try
+        {
+            var (route, unresolved) = await ResolveRouteAsync(context, routeKey, ProviderKind.SendGrid, routing, limiter, keys, configuration, logger, name);
+            if (route is null)
+                return unresolved!;
+
+            var signatures = context.Request.Headers[SendGridSignature.SignatureHeader];
+            var timestamps = context.Request.Headers[SendGridSignature.TimestampHeader];
+            if (signatures.Count != 1 || string.IsNullOrWhiteSpace(signatures[0]) || timestamps.Count != 1 || string.IsNullOrWhiteSpace(timestamps[0])
+                || !IsJson(context.Request.ContentType))
+                return await RefuseRouteAsync(limiter, keys, routeKey, route, logger, name, "request-shape");
+            if (!guard.MayReadSecrets)
+                return await RefuseRouteAsync(limiter, keys, routeKey, route, logger, name, "impersonation");
+
+            var (body, failure) = await IntakeEndpoints.ReadBoundedAsync(context, MaxSendGridBodyBytes);
+            if (body is null)
+                return IntakeEndpoints.BodyFailure(failure, MaxSendGridBodyBytes);
+
+            string? configJson;
+            await using (var db = routing.ForTenant(route.TenantId, request))
+                configJson = await db.Set<ProviderConnection>().AsNoTracking()
+                    .Where(c => c.Id == route.ConnectionId && c.Provider == ProviderKind.SendGrid).Select(c => c.ConfigJson).SingleOrDefaultAsync(ct);
+            var config = configJson is null ? null : ParseSendGridConfig(configJson);
+            var now = time.GetUtcNow();
+            if (config is null || config.VerificationKeys(now.UtcDateTime) is not { Count: > 0 } verificationKeys)
+                return await RefuseRouteAsync(limiter, keys, routeKey, route, logger, name, "no-verification-key");
+            if (!verificationKeys.Any(k => SendGridSignature.IsValid(k, timestamps[0]!, body, signatures[0]!, now)))
+                return await RefuseRouteAsync(limiter, keys, routeKey, route, logger, name, "signature");
+
+            using var scope = logger.BeginScope(new Dictionary<string, object> { ["TenantId"] = route.TenantId });
+            var events = SendGridEventTranslator.Events(body);
+            if (events is null)
+            {
+                InboundFailures.Count(EmailEventsChannel, InboundFailures.Malformed);
+                LogSendGridIgnored(logger, route.TenantId, route.ConnectionId, 1);
+                return TypedResults.Ok();
+            }
+
+            var (applied, ignored, failed) = (0, 0, 0);
+            foreach (var element in events)
+            {
+                if (SendGridEventTranslator.Translate(element) is not { } e)
+                {
+                    ignored++;
+                    continue;
+                }
+
+                try
+                {
+                    await using var db = routing.ForTenant(route.TenantId, request);
+                    // Not the request's token: once SendGrid's batch is verified, an event is not abandoned half-way.
+                    await callbacks.ApplyEmailAsync(db, e with { ConnectionId = route.ConnectionId }, CancellationToken.None);
+                    applied++;
+                }
+                catch (Exception ex) when (!InboundFailures.IsTransient(ex))
+                {
+                    failed++;
+                    LogSendGridEventFailed(logger, route.TenantId, e.OurId, e.Kind, ex.GetType().Name);
+                    InboundFailures.Count(EmailEventsChannel, InboundFailures.HandlerError);
+                }
+            }
+
+            LogSendGridBatch(logger, route.TenantId, route.ConnectionId, events.Count, applied, ignored, failed);
+            return TypedResults.Ok();
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            LogUnavailable(logger, name, ex.GetType().Name);
+            return IntakeEndpoints.Unavailable(context, "The events could not be accepted right now. Retry later.");
+        }
+    }
+
+    private static SendGridConnectionConfig? ParseSendGridConfig(string json)
+    {
+        try
+        {
+            using var document = System.Text.Json.JsonDocument.Parse(json);
+            return SendGridConnectionConfig.TryParse(document.RootElement);
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return null;
+        }
+    }
+
+    private static bool IsJson(string? contentType) =>
+        Microsoft.Net.Http.Headers.MediaTypeHeaderValue.TryParse(contentType, out var media)
+        && media.MediaType.Equals("application/json", StringComparison.OrdinalIgnoreCase);
 
     private static bool IsForm(string? contentType) =>
         Microsoft.Net.Http.Headers.MediaTypeHeaderValue.TryParse(contentType, out var media)
@@ -274,10 +416,10 @@ public static partial class ProviderWebhookEndpoints
 
     private static ILogger Logger(ILoggerFactory loggers) => loggers.CreateLogger(typeof(ProviderWebhookEndpoints).FullName!);
 
-    [LoggerMessage(Level = LogLevel.Information, Message = "Twilio webhook ({Route}) refused ({Reason}); answered 404")]
+    [LoggerMessage(Level = LogLevel.Information, Message = "Provider webhook ({Route}) refused ({Reason}); answered 404")]
     private static partial void LogRefused(ILogger logger, string route, string reason);
 
-    [LoggerMessage(Level = LogLevel.Warning, Message = "Twilio webhook ({Route}) for tenant {TenantId} connection {ConnectionId} refused ({Reason}); answered 404 (route key over its failure limit: {OverLimit})")]
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Provider webhook ({Route}) for tenant {TenantId} connection {ConnectionId} refused ({Reason}); answered 404 (route key over its failure limit: {OverLimit})")]
     private static partial void LogRouteRefused(ILogger logger, string route, string reason, Guid tenantId, Guid connectionId, bool overLimit);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Twilio webhook ({Route}) for tenant {TenantId}: nothing to apply; ignored")]
@@ -289,8 +431,17 @@ public static partial class ProviderWebhookEndpoints
     [LoggerMessage(Level = LogLevel.Error, Message = "Twilio webhook ({Route}): the handler failed ({ErrorType}); answered 200")]
     private static partial void LogHandlerFailed(ILogger logger, string route, string errorType);
 
-    [LoggerMessage(Level = LogLevel.Error, Message = "Twilio webhook ({Route}) failed transiently ({ErrorType}); answered 503")]
+    [LoggerMessage(Level = LogLevel.Error, Message = "Provider webhook ({Route}) failed transiently ({ErrorType}); answered 503")]
     private static partial void LogUnavailable(ILogger logger, string route, string errorType);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "SendGrid events for tenant {TenantId} connection {ConnectionId}: {Count} event(s), {Applied} applied, {Ignored} ignored, {Failed} failed")]
+    private static partial void LogSendGridBatch(ILogger logger, Guid tenantId, Guid connectionId, int count, int applied, int ignored, int failed);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "SendGrid events for tenant {TenantId} connection {ConnectionId}: the verified body is not an event array ({Count}); ignored")]
+    private static partial void LogSendGridIgnored(ILogger logger, Guid tenantId, Guid connectionId, int count);
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "SendGrid event for tenant {TenantId} (ours {OurId}, {Kind}) could not be applied ({ErrorType}); the rest of the batch continues")]
+    private static partial void LogSendGridEventFailed(ILogger logger, Guid tenantId, Guid? ourId, EmailEventKind kind, string errorType);
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Webhooks:PublicBaseUrl is not configured; Twilio webhooks ({Route}) cannot be verified and are refused")]
     private static partial void LogNoPublicBaseUrl(ILogger logger, string route);
