@@ -146,13 +146,14 @@ public partial class MessageSender(
     /// <summary>
     /// Whether a provider exception leaves the outcome unknown (I1, ruling R3): <see cref="ProviderFailureKind.Unknown"/>; any
     /// <see cref="OperationCanceledException"/> (the call never gets a cancellable token, so this is an HTTP timeout or the like); a
-    /// <see cref="TimeoutException"/>; an <see cref="HttpRequestException"/> unless it failed before anything was sent (name resolution,
-    /// connecting, TLS, proxy tunnel). When in doubt, unknown.
+    /// <see cref="TimeoutException"/>; an <see cref="IOException"/> (including <see cref="HttpIOException"/>: the connection broke while
+    /// writing the request or reading the response, fix round 2, N2); an <see cref="HttpRequestException"/> unless it failed before anything
+    /// was sent (name resolution, connecting, TLS, proxy tunnel). When in doubt, unknown.
     /// </summary>
     internal static bool IsUnknownOutcome(Exception e) => e switch
     {
         ProviderSendException p => p.Kind == ProviderFailureKind.Unknown,
-        OperationCanceledException or TimeoutException => true,
+        OperationCanceledException or TimeoutException or IOException => true,
         HttpRequestException h => h.HttpRequestError is not (HttpRequestError.NameResolutionError or HttpRequestError.ConnectionError
             or HttpRequestError.SecureConnectionError or HttpRequestError.ProxyTunnelError),
         _ => false,
@@ -195,7 +196,7 @@ public partial class MessageSender(
             message.SendLeaseUntil = null;
             if (result is not null)
             {
-                await MarkSentAsync(db, message, result.ProviderMessageId, now, token);
+                await MarkSentAsync(db, message, result.ProviderMessageId, now, now, token);
                 return SendOutcome.Sent;
             }
 
@@ -226,17 +227,30 @@ public partial class MessageSender(
     }
 
     /// <summary>
-    /// Settles a message as Sent in the caller's open transaction (the caller saves): provider id (cut to 200 characters), <c>SentAt</c> =
-    /// <paramref name="now"/>, and (I2) for a Conversational or Transactional message with <c>CountsAsResponse</c> the first response,
-    /// stamped with the claim's time (<c>SendingStartedAt</c>), with its SLA-job cancel: of the message's <c>LeadId</c> when set, otherwise
-    /// of the customer's open (New/Working) leads at the conversation's rooftop that have none. Automated and marketing messages are never a
-    /// response, nor is a reminder (<c>CountsAsResponse = false</c>). For the outcome and, later, the reaper. Returns how many leads it answered.
+    /// Settles a Sending message as Sent in the caller's open transaction (the caller saves): provider id (cut to 200 characters),
+    /// <c>SentAt</c> = <paramref name="sentAtUtc"/> (the provider's timestamp; the outcome path passes the outcome time), else the claim's
+    /// time (<c>SendingStartedAt</c>), else <paramref name="now"/>, so the reaper never stamps its settle time as the send time (fix round 2,
+    /// N4). Then (I2), for a Conversational or Transactional message with <c>CountsAsResponse</c>, the first response stamped with the
+    /// claim's time, with its SLA-job cancel: of the message's <c>LeadId</c> when set, otherwise of the customer's open (New/Working) leads at
+    /// the conversation's rooftop that have none and were received by the claim's time (N1: a lead that arrived after the claim is not
+    /// answered by it). Automated and marketing messages are never a response, nor is a reminder (<c>CountsAsResponse = false</c>). For the
+    /// outcome and, later, the reaper. Returns how many leads it answered.
     /// </summary>
-    internal async Task<int> MarkSentAsync(PlatformDbContext db, Message message, string providerMessageId, DateTime now, CancellationToken ct)
+    /// <exception cref="InvalidOperationException">No transaction is open on <paramref name="db"/>, or the message is not Sending (N3).</exception>
+    internal async Task<int> MarkSentAsync(
+        PlatformDbContext db, Message message, string providerMessageId, DateTime now, DateTime? sentAtUtc = null, CancellationToken ct = default)
     {
+        ArgumentNullException.ThrowIfNull(db);
+        ArgumentNullException.ThrowIfNull(message);
+        ArgumentException.ThrowIfNullOrEmpty(providerMessageId);
+        if (db.Database.CurrentTransaction is null)
+            throw new InvalidOperationException("Settling a send as Sent needs the caller's open transaction.");
+        if (message.DeliveryStatus != DeliveryStatus.Sending)
+            throw new InvalidOperationException($"Only a Sending message can be settled as Sent (message {message.Id} is {message.DeliveryStatus}).");
         message.ProviderMessageId = providerMessageId.Length > 200 ? providerMessageId[..200] : providerMessageId;
         message.DeliveryStatus = DeliveryStatus.Sent;
-        message.SentAt = now;
+        message.SentAt = sentAtUtc is { } given ? DateTime.SpecifyKind(given.Kind == DateTimeKind.Local ? given.ToUniversalTime() : given, DateTimeKind.Utc)
+            : message.SendingStartedAt ?? now;
         message.SendLeaseUntil = null;
         var answered = 0;
         var purpose = message.Purpose ?? MessagePurpose.Automated;
@@ -251,7 +265,7 @@ public partial class MessageSender(
                 : conversation is { RooftopId: { } rooftopId }
                     ? await db.Set<Lead>()
                         .Where(l => l.CustomerId == conversation.CustomerId && l.RooftopId == rooftopId && l.FirstResponseAt == null
-                            && (l.Status == LeadStatus.New || l.Status == LeadStatus.Working))
+                            && (l.Status == LeadStatus.New || l.Status == LeadStatus.Working) && l.ReceivedAt <= at)
                         .Select(l => l.Id).ToListAsync(ct)
                     : [];
             var jobs = new SqlJobScheduler(db);

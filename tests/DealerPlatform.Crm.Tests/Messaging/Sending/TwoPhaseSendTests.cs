@@ -150,17 +150,39 @@ public sealed class TwoPhaseSendTests(PlatformFixture platform)
         return new Seeded(tenantId, a, customerId, phone, message.Id, leadId);
     }
 
-    private async Task<DateTime?> FirstResponseAsync(Seeded s)
+    private Task<DateTime?> FirstResponseAsync(Seeded s) => FirstResponseAsync(s, s.LeadId!.Value);
+
+    private async Task<DateTime?> FirstResponseAsync(Seeded s, Guid leadId)
     {
         await using var db = TenantScope.Create(Sql, s.TenantId);
-        return await db.Set<Lead>().AsNoTracking().Where(l => l.Id == s.LeadId).Select(l => l.FirstResponseAt).SingleAsync();
+        return await db.Set<Lead>().AsNoTracking().Where(l => l.Id == leadId).Select(l => l.FirstResponseAt).SingleAsync();
     }
 
+    private Task<bool> SlaJobPresentAsync(Seeded s) => SlaJobPresentAsync(s, s.LeadId!.Value);
+
     /// <summary>Whether the lead's first-response SLA job is still scheduled (dp_app cannot read platform.ScheduledJob: admin connection).</summary>
-    private async Task<bool> SlaJobPresentAsync(Seeded s) =>
+    private async Task<bool> SlaJobPresentAsync(Seeded s, Guid leadId) =>
         (await Db.QueryAsync(Sql.AdminConnectionString,
             "SELECT 1 FROM platform.ScheduledJob WHERE TenantId = @t AND Kind = @k AND RefId = @r",
-            ("@t", s.TenantId), ("@k", CrmEvents.FirstResponseDueJob), ("@r", s.LeadId!.Value))).Count > 0;
+            ("@t", s.TenantId), ("@k", CrmEvents.FirstResponseDueJob), ("@r", leadId))).Count > 0;
+
+    /// <summary>Another New lead of the seeded customer at its rooftop, received at <paramref name="receivedAt"/>, with its SLA job.</summary>
+    private async Task<Guid> SeedLeadAsync(Seeded s, DateTime receivedAt)
+    {
+        await using var db = TenantScope.Create(Sql, s.TenantId);
+        var source = new LeadSource { TenantId = s.TenantId, Name = "S" + Guid.NewGuid().ToString("N")[..8], Category = LeadSourceCategory.Internet };
+        db.Add(source);
+        await db.SaveChangesAsync();
+        var lead = new Lead
+        {
+            TenantId = s.TenantId, RooftopId = s.RooftopId, CustomerId = s.CustomerId, LeadSourceId = source.Id, Type = LeadType.Sales,
+            Status = LeadStatus.New, ReceivedAt = receivedAt,
+        };
+        db.Add(lead);
+        await db.SaveChangesAsync();
+        await new SqlJobScheduler(db).ScheduleAsync(CrmEvents.FirstResponseDueJob, lead.Id, receivedAt.AddMinutes(30), Ct);
+        return lead.Id;
+    }
 
     private static MessageSender Sender(ISmsProvider sms, RecordingStopper? stopper = null, TimeProvider? time = null) =>
         CrmTestData.Sender(new FakeSettings(), time ?? new FixedTime(Noon), sms, new NoEmail(), stopper: stopper);
@@ -326,6 +348,8 @@ public sealed class TwoPhaseSendTests(PlatformFixture platform)
     [InlineData("timeout")]
     [InlineData("response-ended")]
     [InlineData("http-unknown")]
+    [InlineData("io")]
+    [InlineData("http-io")]
     [InlineData("provider-unknown")]
     public async Task Unknown_outcome_stays_sending_and_is_never_resent(string kind)
     {
@@ -337,6 +361,8 @@ public sealed class TwoPhaseSendTests(PlatformFixture platform)
             "timeout" => new TimeoutException(),
             "response-ended" => new HttpRequestException(HttpRequestError.ResponseEnded, "ended"),
             "http-unknown" => new HttpRequestException("provider down"),
+            "io" => new IOException("connection reset while reading the response"),
+            "http-io" => new HttpIOException(HttpRequestError.ResponseEnded),
             _ => new ProviderSendException(ProviderFailureKind.Unknown, "test-unknown"),
         };
         var sms = new ScriptedSms(_ => throw error);
@@ -385,6 +411,91 @@ public sealed class TwoPhaseSendTests(PlatformFixture platform)
         Assert.Equal((DeliveryStatus.Sent, 2, Noon.AddMinutes(2)), (message.DeliveryStatus, message.SendAttempt, message.SentAt));
         Assert.Equal(Noon.AddMinutes(1), await FirstResponseAsync(s));
         Assert.False(await SlaJobPresentAsync(s));
+    }
+
+    /// <summary>
+    /// Fix round 2 (N1): without a <c>LeadId</c> the Sent outcome answers only the open leads that were already there at the claim (the
+    /// first response is stamped with the claim's time): a lead received between the claim and the outcome keeps its SLA job.
+    /// </summary>
+    [Fact]
+    public async Task Sent_outcome_answers_only_leads_received_by_the_claim()
+    {
+        var s = await SeedAsync();
+        var early = await SeedLeadAsync(s, Noon.AddMinutes(-20));
+        var sender = Sender(new ScriptedSms());
+        SendClaim claim;
+        await using (var db = TenantScope.Create(Sql, s.TenantId))
+            claim = (await sender.ClaimAsync(db, s.MessageId, Ct))!;
+        var late = await SeedLeadAsync(s, Noon.AddMinutes(1));
+
+        Assert.Equal(SendOutcome.Sent, await sender.SendClaimedAsync(claim, Ct));
+        Assert.Equal(Noon, await FirstResponseAsync(s, early));
+        Assert.False(await SlaJobPresentAsync(s, early));
+        Assert.Null(await FirstResponseAsync(s, late));
+        Assert.True(await SlaJobPresentAsync(s, late));
+    }
+
+    /// <summary>Fix round 2 (N3): MarkSentAsync needs the caller's open transaction and a message that is Sending.</summary>
+    [Fact]
+    public async Task Mark_sent_requires_a_transaction_and_a_sending_message()
+    {
+        var s = await SeedAsync();
+        var sender = Sender(new ScriptedSms());
+
+        // Queued (not claimed), inside a transaction: refused.
+        await using (var db = TenantScope.Create(Sql, s.TenantId))
+        {
+            await using var tx = await db.Database.BeginTransactionAsync();
+            var queued = await db.Set<Message>().SingleAsync(m => m.Id == s.MessageId);
+            await Assert.ThrowsAsync<InvalidOperationException>(() => sender.MarkSentAsync(db, queued, "p1", Noon, ct: Ct));
+        }
+
+        await using (var db = TenantScope.Create(Sql, s.TenantId))
+            Assert.NotNull(await sender.ClaimAsync(db, s.MessageId, Ct));
+
+        // Sending, but no transaction open: refused.
+        await using (var db = TenantScope.Create(Sql, s.TenantId))
+        {
+            var sending = await db.Set<Message>().SingleAsync(m => m.Id == s.MessageId);
+            await Assert.ThrowsAsync<InvalidOperationException>(() => sender.MarkSentAsync(db, sending, "p1", Noon, ct: Ct));
+        }
+
+        Assert.Equal(DeliveryStatus.Sending, (await MessageAsync(s.TenantId, s.MessageId)).DeliveryStatus);
+    }
+
+    /// <summary>
+    /// Fix round 2 (N4): the sent time is the provider's timestamp when given, else the claim's time, never the settle time (for the
+    /// reaper); the normal outcome path stamps the outcome time.
+    /// </summary>
+    [Fact]
+    public async Task Mark_sent_takes_the_send_time_from_the_provider_or_the_claim()
+    {
+        var s = await SeedAsync();
+        var sender = Sender(new ScriptedSms());
+        await using (var db = TenantScope.Create(Sql, s.TenantId))
+            Assert.NotNull(await sender.ClaimAsync(db, s.MessageId, Ct));
+        var settle = Noon.AddMinutes(30);
+
+        await using (var db = TenantScope.Create(Sql, s.TenantId))
+        {
+            await using var tx = await db.Database.BeginTransactionAsync();
+            var message = await db.Set<Message>().SingleAsync(m => m.Id == s.MessageId);
+            await sender.MarkSentAsync(db, message, "p1", settle, ct: Ct);
+            Assert.Equal((DeliveryStatus.Sent, Noon), (message.DeliveryStatus, message.SentAt)); // SendingStartedAt
+            await tx.RollbackAsync();
+        }
+
+        await using (var db = TenantScope.Create(Sql, s.TenantId))
+        {
+            await using var tx = await db.Database.BeginTransactionAsync();
+            var message = await db.Set<Message>().SingleAsync(m => m.Id == s.MessageId);
+            await sender.MarkSentAsync(db, message, "p1", settle, Noon.AddMinutes(3), Ct);
+            await db.SaveChangesAsync();
+            await tx.CommitAsync();
+        }
+
+        var sent = await MessageAsync(s.TenantId, s.MessageId);
+        Assert.Equal((DeliveryStatus.Sent, Noon.AddMinutes(3), "p1"), (sent.DeliveryStatus, sent.SentAt, sent.ProviderMessageId));
     }
 
     /// <summary>M2: cancelled after the claim committed but before the provider call → back to Queued (never stuck Sending).</summary>

@@ -21,9 +21,18 @@ public sealed record OutboundEmail(Guid MessageId, string From, string To, strin
 }
 
 /// <summary>
-/// Sends email (spec 8: behind an interface). Throwing means "not sent": a <see cref="Sending.ProviderSendException"/> says how
-/// (Transient, Permanent, OptedOut, Expired); any other exception is treated as Transient (queued again and retried by the host). See
-/// <see cref="Sending.MessageSender"/>. Singleton.
+/// Sends email (spec 8: behind an interface). Throwing means "not sent, or not known to be sent": a
+/// <see cref="Sending.ProviderSendException"/> says how (Transient, Permanent, OptedOut, Expired, Unknown); an exception that is not one
+/// is classified by <see cref="Sending.MessageSender"/> (timeouts, cancellations, I/O and most HTTP errors are Unknown, the rest
+/// Transient). Singleton.
+/// <para>
+/// <b>Provider contract (Plan 4 Task 1, fix round 2, N2).</b> Any failure after the request may have been written (a broken connection
+/// while sending or reading the response, a timeout, a failure to parse or map the provider's response, even to a 2xx) must surface as
+/// <see cref="Sending.ProviderSendException"/> with <see cref="Sending.ProviderFailureKind.Unknown"/>: the message then stays Sending and is
+/// never resent automatically. <see cref="Sending.ProviderFailureKind.Transient"/> is only for failures known to have happened before
+/// sending (name resolution, connecting) or for a classified provider status that means "not accepted". Send POSTs must not go through
+/// any retrying <c>DelegatingHandler</c>.
+/// </para>
 /// </summary>
 public interface IEmailProvider
 {

@@ -17,8 +17,15 @@ public enum ProviderFailureKind { Transient, Permanent, OptedOut, Expired, Unkno
 
 /// <summary>
 /// A provider's classified refusal of one send. <see cref="Code"/> is a short slug such as <c>twilio-21610</c>: it goes into the
-/// timeline note and the logs, so it never carries personal data (no number, address, body or provider message text). Any other exception
-/// a provider throws is treated as <see cref="ProviderFailureKind.Transient"/>.
+/// timeline note and the logs, so it never carries personal data (no number, address, body or provider message text). An exception a
+/// provider throws that is not one of these is classified by <see cref="MessageSender"/> (Unknown for timeouts, cancellations, I/O and
+/// most HTTP errors; Transient otherwise).
+/// <para>
+/// <b>Adapter contract (fix round 2, N2).</b> Throw <see cref="ProviderFailureKind.Unknown"/> for any failure after the request may have
+/// been written, including parsing or mapping the provider's response (even a 2xx). Throw <see cref="ProviderFailureKind.Transient"/> only
+/// for failures known to have happened before sending, or for a classified provider status that means "not accepted". Send POSTs must not
+/// go through any retrying <c>DelegatingHandler</c>.
+/// </para>
 /// </summary>
 public sealed class ProviderSendException : Exception
 {

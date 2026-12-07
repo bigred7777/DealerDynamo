@@ -949,7 +949,9 @@ public sealed class MessagingTests(PlatformFixture platform) : IAsyncLifetime
         await ConsentAsync(s.TenantId, s.CustomerId, ContactChannel.Sms, s.Phone, ConsentStatus.OptIn, DateTime.UtcNow.AddDays(-1), ConsentBasis.Written, "form:7");
         var leadId = await SeedLeadAsync(s.TenantId, s.A, s.CustomerId);
         var settings = new FakeSettings(new() { ["TimeZone"] = "Eastern Standard Time" });
-        var noon = new DateTime(2026, 7, 1, 16, 0, 0, DateTimeKind.Utc);
+        // 16:00 UTC tomorrow (11:00 or 12:00 Eastern): after the seeded lead's ReceivedAt (real time), since the fallback answers only
+        // leads received by the claim's time (Plan 4 Task 1 fix round 2, N1).
+        var noon = DateTime.UtcNow.Date.AddDays(1).AddHours(16);
         var sms = new RecordingSms();
         foreach (var purpose in new[] { MessagePurpose.Automated, MessagePurpose.Marketing })
         {
