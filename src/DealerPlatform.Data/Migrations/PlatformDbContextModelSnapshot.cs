@@ -1164,6 +1164,76 @@ namespace DealerPlatform.Data.Migrations
                     b.ToTable("CampaignSend", "crm");
                 });
 
+            modelBuilder.Entity("DealerPlatform.Data.Crm.ConsentEvidence", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime>("CapturedAt")
+                        .HasColumnType("datetime2(3)");
+
+                    b.Property<string>("CertificateRef")
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.Property<Guid>("ConsentId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime2(3)");
+
+                    b.Property<Guid?>("CreatedBy")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("DisclosureText")
+                        .IsRequired()
+                        .HasMaxLength(2000)
+                        .HasColumnType("nvarchar(2000)");
+
+                    b.Property<string>("IpAddress")
+                        .HasMaxLength(45)
+                        .HasColumnType("nvarchar(45)");
+
+                    b.Property<Guid>("LeadSourceId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<byte[]>("RowVersion")
+                        .IsConcurrencyToken()
+                        .IsRequired()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("rowversion");
+
+                    b.Property<Guid>("TenantId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("datetime2(3)");
+
+                    b.Property<Guid?>("UpdatedBy")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.HasKey("Id");
+
+                    SqlServerKeyBuilderExtensions.IsClustered(b.HasKey("Id"), false);
+
+                    b.HasAlternateKey("TenantId", "Id")
+                        .HasName("UX_ConsentEvidence_Tenant_Id");
+
+                    SqlServerKeyBuilderExtensions.IsClustered(b.HasAlternateKey("TenantId", "Id"));
+
+                    b.HasIndex("TenantId", "ConsentId")
+                        .IsUnique()
+                        .HasDatabaseName("UX_ConsentEvidence_Consent");
+
+                    b.HasIndex("TenantId", "LeadSourceId");
+
+                    b.ToTable("ConsentEvidence", "crm", t =>
+                        {
+                            t.HasCheckConstraint("CK_ConsentEvidence_Proof", "[IpAddress] IS NOT NULL OR [CertificateRef] IS NOT NULL");
+                        });
+                });
+
             modelBuilder.Entity("DealerPlatform.Data.Crm.ContactConsent", b =>
                 {
                     b.Property<Guid>("Id")
@@ -1178,6 +1248,11 @@ namespace DealerPlatform.Data.Migrations
 
                     b.Property<DateTime>("CapturedAt")
                         .HasColumnType("datetime2(3)");
+
+                    b.Property<string>("CapturedBy")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("nvarchar(32)");
 
                     b.Property<string>("Channel")
                         .IsRequired()
@@ -2526,6 +2601,10 @@ namespace DealerPlatform.Data.Migrations
                     b.Property<Guid?>("ConnectionId")
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<string>("ConsentCapturedBy")
+                        .HasMaxLength(32)
+                        .HasColumnType("nvarchar(32)");
+
                     b.Property<Guid>("ConversationId")
                         .HasColumnType("uniqueidentifier");
 
@@ -2565,6 +2644,10 @@ namespace DealerPlatform.Data.Migrations
                     b.Property<string>("ListUnsubscribeUrl")
                         .HasMaxLength(500)
                         .HasColumnType("nvarchar(500)");
+
+                    b.Property<string>("ProviderFailureCode")
+                        .HasMaxLength(100)
+                        .HasColumnType("nvarchar(100)");
 
                     b.Property<string>("ProviderMessageId")
                         .HasMaxLength(200)
@@ -3664,6 +3747,65 @@ namespace DealerPlatform.Data.Migrations
                     b.HasIndex("TenantId", "RooftopId");
 
                     b.ToTable("SystemSmsRequest", "crm");
+                });
+
+            modelBuilder.Entity("DealerPlatform.Data.Crm.ThirdPartyConsentSource", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime>("ApprovedAt")
+                        .HasColumnType("datetime2(3)");
+
+                    b.Property<string>("ApprovedBy")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime2(3)");
+
+                    b.Property<Guid?>("CreatedBy")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("LeadSourceId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("Reason")
+                        .IsRequired()
+                        .HasMaxLength(500)
+                        .HasColumnType("nvarchar(500)");
+
+                    b.Property<byte[]>("RowVersion")
+                        .IsConcurrencyToken()
+                        .IsRequired()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("rowversion");
+
+                    b.Property<Guid>("TenantId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("datetime2(3)");
+
+                    b.Property<Guid?>("UpdatedBy")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.HasKey("Id");
+
+                    SqlServerKeyBuilderExtensions.IsClustered(b.HasKey("Id"), false);
+
+                    b.HasAlternateKey("TenantId", "Id")
+                        .HasName("UX_ThirdPartyConsentSource_Tenant_Id");
+
+                    SqlServerKeyBuilderExtensions.IsClustered(b.HasAlternateKey("TenantId", "Id"));
+
+                    b.HasIndex("TenantId", "LeadSourceId")
+                        .IsUnique()
+                        .HasDatabaseName("UX_ThirdPartyConsentSource_Source");
+
+                    b.ToTable("ThirdPartyConsentSource", "crm");
                 });
 
             modelBuilder.Entity("DealerPlatform.Data.Crm.UpQueue", b =>
@@ -14710,6 +14852,23 @@ namespace DealerPlatform.Data.Migrations
                         .OnDelete(DeleteBehavior.Restrict);
                 });
 
+            modelBuilder.Entity("DealerPlatform.Data.Crm.ConsentEvidence", b =>
+                {
+                    b.HasOne("DealerPlatform.Data.Crm.ContactConsent", null)
+                        .WithMany()
+                        .HasForeignKey("TenantId", "ConsentId")
+                        .HasPrincipalKey("TenantId", "Id")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("DealerPlatform.Data.Crm.LeadSource", null)
+                        .WithMany()
+                        .HasForeignKey("TenantId", "LeadSourceId")
+                        .HasPrincipalKey("TenantId", "Id")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("DealerPlatform.Data.Crm.ContactConsent", b =>
                 {
                     b.HasOne("DealerPlatform.Data.Crm.Customer", null)
@@ -15193,6 +15352,16 @@ namespace DealerPlatform.Data.Migrations
                         .HasForeignKey("TenantId", "RooftopId")
                         .HasPrincipalKey("TenantId", "Id")
                         .OnDelete(DeleteBehavior.Restrict);
+                });
+
+            modelBuilder.Entity("DealerPlatform.Data.Crm.ThirdPartyConsentSource", b =>
+                {
+                    b.HasOne("DealerPlatform.Data.Crm.LeadSource", null)
+                        .WithMany()
+                        .HasForeignKey("TenantId", "LeadSourceId")
+                        .HasPrincipalKey("TenantId", "Id")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
                 });
 
             modelBuilder.Entity("DealerPlatform.Data.Crm.UpQueue", b =>

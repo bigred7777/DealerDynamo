@@ -32,6 +32,7 @@ public sealed class WorkersCrmWiringTests(PlatformFixture platform)
         ["ConnectionStrings:App"] = platform.Sql.AppConnectionString,
         ["ConnectionStrings:Relay"] = platform.Sql.RelayConnectionString,
         ["ConnectionStrings:Scheduler"] = platform.Sql.SchedulerConnectionString,
+        ["ConnectionStrings:Platform"] = platform.Sql.PlatformConnectionString,
         ["RabbitMq:Uri"] = platform.Rabbit.AmqpUri,
         ["RabbitMq:ClientName"] = "wiring-" + Guid.NewGuid().ToString("N")[..8],
         ["Redis:ConnectionString"] = platform.Redis.ConnectionString,

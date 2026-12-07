@@ -9,8 +9,9 @@ namespace DealerPlatform.Workers;
 /// <summary>
 /// The Workers' counterpart of the API's startup validation (M1): outside the Development and Test environments the host refuses to
 /// start, with a message naming the setting (never its value), when <c>Redis:ConnectionString</c> is not set, <c>Redis:Environment</c>
-/// is missing or <c>dev</c>, <c>RabbitMq:Uri</c> is not an absolute amqp:// or amqps:// URI, or <c>ConnectionStrings:Scheduler</c> is
-/// not set (without it no scheduled job would ever run). The App and Relay connection strings are checked in every environment by
+/// is missing or <c>dev</c>, <c>RabbitMq:Uri</c> is not an absolute amqp:// or amqps:// URI, <c>ConnectionStrings:Scheduler</c> is
+/// not set (without it no scheduled job would ever run), or <c>ConnectionStrings:Platform</c> is not set (Plan 4 Task 8: without it the
+/// third-party consent kill switch could not end an entitlement). The App and Relay connection strings are checked in every environment by
 /// <see cref="WorkersConnectionStrings"/>. The unsubscribe link settings (<c>Crm:Unsubscribe:*</c>, Task 16: campaign batches issue the tokens)
 /// are checked last, in every environment, by <see cref="UnsubscribeOptions.Validate"/>, then the campaign job's <c>Crm:Campaigns</c>
 /// (<see cref="CampaignSendOptions.From"/>).
@@ -36,5 +37,9 @@ public static class WorkersStartupValidation
             throw new InvalidOperationException(
                 $"Setting 'ConnectionStrings:{WorkersConnectionStrings.SchedulerName}' is required outside Development: the dp_scheduler login of the job scheduler " +
                 $"(environment variable ConnectionStrings__{WorkersConnectionStrings.SchedulerName} or user secrets).");
+        if (string.IsNullOrWhiteSpace(configuration.GetConnectionString(WorkersConnectionStrings.PlatformName)))
+            throw new InvalidOperationException(
+                $"Setting 'ConnectionStrings:{WorkersConnectionStrings.PlatformName}' is required outside Development: the dp_platform login the third-party " +
+                $"consent kill switch ends entitlements with (environment variable ConnectionStrings__{WorkersConnectionStrings.PlatformName} or user secrets).");
     }
 }

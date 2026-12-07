@@ -54,7 +54,7 @@ public sealed partial class UnsubscribeService(
             // address (CustomerMatcher would give none for a shared address).
             var customerId = row.CustomerId;
             customers.RecordPointConsent(db, customerId, ContactChannel.Email, point, ConsentStatus.OptOut, ConsentBasis.InboundInitiated, Source,
-                $"customer-email:{customerEmailId}");
+                $"customer-email:{customerEmailId}", ConsentCapturedBy.Dealer);
             await revocations.CloseOpenAsync(db, ContactChannel.Email, point, PossibleRevocationStatus.Confirmed, null, null, now, token);
             {
                 await stopper.StopForCustomerAsync(db, customerId, EnrollmentStopReasons.OptedOut, autoOnly: true, token);

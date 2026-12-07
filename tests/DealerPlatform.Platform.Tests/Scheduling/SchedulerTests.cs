@@ -800,6 +800,7 @@ public sealed class SchedulerTests(PlatformFixture platform)
             ["ConnectionStrings:App"] = Sql.AppConnectionString,
             ["ConnectionStrings:Relay"] = Sql.RelayConnectionString,
             ["ConnectionStrings:Scheduler"] = scheduler,
+            ["ConnectionStrings:Platform"] = scheduler is null ? null : Sql.PlatformConnectionString,
             ["RabbitMq:Uri"] = platform.Rabbit.AmqpUri,
             ["Redis:ConnectionString"] = platform.Redis.ConnectionString,
             ["Redis:Environment"] = "t" + Unique(),

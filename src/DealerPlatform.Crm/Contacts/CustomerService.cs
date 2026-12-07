@@ -231,17 +231,19 @@ public sealed class CustomerService(TimeProvider time)
     /// normalised for its channel (Email: an email; Sms and Call: a phone) and must be a current contact point of the customer.
     /// <see cref="ContactConsent.CapturedAt"/> is <paramref name="capturedAt"/> when given (when the customer gave it, e.g. a web form's
     /// checkbox; never later than now, so a future-dated claim cannot outrank later consent changes), else now.
-    /// <paramref name="basis"/> is how the consent was obtained (R31) and is always chosen by the calling code path, never by an API caller.
+    /// <paramref name="basis"/> is how the consent was obtained (R31) and <paramref name="capturedBy"/> who captured it (Plan 4 Task 8); both
+    /// are always chosen by the calling code path, never by an API caller.
     /// <para>
     /// <b>OptOut always wins (U2, final review I2).</b> The point's consent lock (<see cref="ContactPointLock"/>) is taken, so this needs
     /// the caller's transaction. An <c>OptIn</c> that the customer did not give themselves in a way we can show (anything but
     /// <c>InboundInitiated</c>, or <c>Written</c> with an <c>EvidenceRef</c>: R31/R32) is refused with <see cref="OptedOutRefusal"/> when the
-    /// point's latest row is an <c>OptOut</c>: staff cannot undo a customer's STOP on their own word.
+    /// point's latest row is an <c>OptOut</c>: staff cannot undo a customer's STOP on their own word. A <c>ThirdPartyLead</c> opt-in (Plan 4
+    /// Task 8) never counts as given by the customer to the dealer, so it never overrides an opt-out either.
     /// </para>
     /// </summary>
     public async Task<ConsentRecorded> RecordConsentAsync(
         PlatformDbContext db, Guid customerId, ContactChannel channel, string contactPoint, ConsentStatus status, ConsentBasis basis, string source,
-        string? evidenceRef, CancellationToken ct, DateTime? capturedAt = null)
+        string? evidenceRef, ConsentCapturedBy capturedBy, CancellationToken ct, DateTime? capturedAt = null)
     {
         var errors = new Dictionary<string, string>(StringComparer.Ordinal);
         if (!Enum.IsDefined(channel))
@@ -250,6 +252,8 @@ public sealed class CustomerService(TimeProvider time)
             errors["basis"] = "Must be Written, Verbal or InboundInitiated.";
         if (!Enum.IsDefined(status))
             errors["status"] = "Must be OptIn or OptOut.";
+        if (!Enum.IsDefined(capturedBy))
+            throw new ArgumentOutOfRangeException(nameof(capturedBy), "Unknown CapturedBy.");
         var cleanSource = Clean(source);
         if (cleanSource is null || cleanSource.Length > 100)
             errors["source"] = "Required, at most 100 characters.";
@@ -274,7 +278,8 @@ public sealed class CustomerService(TimeProvider time)
             return new ConsentRecorded(null, errors);
 
         await ContactPointLock.AcquireAsync(db, channel, point!, ct);
-        var customerGiven = basis == ConsentBasis.InboundInitiated || (basis == ConsentBasis.Written && evidence is not null);
+        var customerGiven = capturedBy == ConsentCapturedBy.Dealer
+                            && (basis == ConsentBasis.InboundInitiated || (basis == ConsentBasis.Written && evidence is not null));
         if (status == ConsentStatus.OptIn && !customerGiven)
         {
             var latest = await ConsentQueries.LatestPerContactPoint(db.Set<ContactConsent>().Where(c => c.Channel == channel && c.ContactPoint == point))
@@ -286,7 +291,7 @@ public sealed class CustomerService(TimeProvider time)
         var row = new ContactConsent
         {
             TenantId = TenantOf(db), CustomerId = customerId, Channel = channel, ContactPoint = point!, Status = status,
-            Source = cleanSource!, EvidenceRef = evidence, Basis = basis, CapturedAt = ConsentTime(capturedAt),
+            Source = cleanSource!, EvidenceRef = evidence, Basis = basis, CapturedBy = capturedBy, CapturedAt = ConsentTime(capturedAt),
         };
         db.Add(row);
         return new ConsentRecorded(row.Id, errors);
@@ -297,22 +302,23 @@ public sealed class CustomerService(TimeProvider time)
     /// "customer asked to stop" button): <paramref name="normalizedPoint"/> is already normalised for <paramref name="channel"/>, and
     /// <paramref name="customerId"/> is the customer it belongs to when there is exactly one, else null (an unknown or shared number's
     /// STOP still opts the number out). Not checked against the customer's points: consent belongs to the point. <paramref name="basis"/>
-    /// is always chosen by the calling code path (R31). Captured now. Added to the change tracker; the caller saves.
+    /// and <paramref name="capturedBy"/> are always chosen by the calling code path (R31, Plan 4 Task 8). Captured now. Added to the change
+    /// tracker; the caller saves.
     /// </summary>
     public ContactConsent RecordPointConsent(
         PlatformDbContext db, Guid? customerId, ContactChannel channel, string normalizedPoint, ConsentStatus status, ConsentBasis basis,
-        string source, string? evidenceRef)
+        string source, string? evidenceRef, ConsentCapturedBy capturedBy)
     {
         ArgumentNullException.ThrowIfNull(db);
         ArgumentException.ThrowIfNullOrWhiteSpace(normalizedPoint);
         ArgumentException.ThrowIfNullOrWhiteSpace(source);
-        if (!Enum.IsDefined(channel) || !Enum.IsDefined(status) || !Enum.IsDefined(basis))
-            throw new ArgumentException("Unknown channel, status or basis.");
+        if (!Enum.IsDefined(channel) || !Enum.IsDefined(status) || !Enum.IsDefined(basis) || !Enum.IsDefined(capturedBy))
+            throw new ArgumentException("Unknown channel, status, basis or captured-by.");
         var row = new ContactConsent
         {
             TenantId = TenantOf(db), CustomerId = customerId, Channel = channel, ContactPoint = normalizedPoint, Status = status,
             Source = source.Length > 100 ? source[..100] : source, EvidenceRef = evidenceRef is { Length: > 400 } ? evidenceRef[..400] : evidenceRef,
-            Basis = basis, CapturedAt = time.GetUtcNow().UtcDateTime,
+            Basis = basis, CapturedBy = capturedBy, CapturedAt = time.GetUtcNow().UtcDateTime,
         };
         db.Add(row);
         return row;

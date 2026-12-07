@@ -73,6 +73,23 @@ public sealed class EntitlementService(Func<Guid, PlatformDbContext> contexts, T
             values[EntitlementKeys.AllowanceBlockEssential] == "true");
     }
 
+    /// <summary>
+    /// Whether the Bool entitlement <paramref name="key"/> is effective (<c>true</c>) at <paramref name="rooftopId"/> (null: tenant level) as
+    /// of <paramref name="asOfUtc"/>, read on the caller's context (bound to <paramref name="tenantId"/>), so a send sees it in its own
+    /// transaction (Plan 4 Task 8: <c>sms.allowThirdPartyLeadConsent</c>).
+    /// </summary>
+    /// <exception cref="KeyNotFoundException">The key is not a Bool entitlement of <see cref="EntitlementCatalog"/>.</exception>
+    public static async Task<bool> IsEnabledAsync(
+        PlatformDbContext db, Guid tenantId, Guid? rooftopId, string key, DateTime asOfUtc, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        if (db.Tenant.TenantId != tenantId)
+            throw new InvalidOperationException("The context is not bound to the tenant asked for.");
+        if (key is null || !EntitlementCatalog.All.TryGetValue(key, out var definition) || definition.Type != EntitlementType.Bool)
+            throw new KeyNotFoundException($"'{key}' is not a Bool entitlement.");
+        return (await ResolveAsync(db, tenantId, rooftopId, [key], asOfUtc, ct))[key] == "true";
+    }
+
     /// <summary>As <see cref="GetManyAsync"/>, on the caller's context (bound to <paramref name="tenantId"/>).</summary>
     internal static async Task<IReadOnlyDictionary<string, string>> ResolveAsync(
         PlatformDbContext db, Guid tenantId, Guid? rooftopId, IReadOnlyCollection<string> keys, DateTime asOfUtc, CancellationToken ct)

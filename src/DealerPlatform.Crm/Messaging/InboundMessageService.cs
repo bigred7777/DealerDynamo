@@ -128,7 +128,7 @@ public sealed partial class InboundMessageService(
                     {
                         var match = await CustomerMatcher.MatchContactPointAsync(db, ContactChannel.Sms, from, token);
                         customers.RecordPointConsent(db, match.CustomerId, ContactChannel.Sms, from, ConsentStatus.OptIn, ConsentBasis.InboundInitiated,
-                            SmsKeywordSource, evidence);
+                            SmsKeywordSource, evidence, ConsentCapturedBy.Dealer);
                         await revocations.CloseOpenAsync(db, ContactChannel.Sms, from, PossibleRevocationStatus.Dismissed, null,
                             RevocationService.OptedInReason, now, token);
                         return Done(new InboundResult(InboundOutcome.OptedIn, CustomerId: match.CustomerId), detection.Rule);
@@ -220,7 +220,8 @@ public sealed partial class InboundMessageService(
         await RevocationService.LockPointAsync(db, channel, point, ct);
         var wasOptedOut = await LatestAsync(db, channel, point, ct) is { Status: ConsentStatus.OptOut };
         var match = await CustomerMatcher.MatchContactPointAsync(db, channel, point, ct);
-        var optOut = customers.RecordPointConsent(db, match.CustomerId, channel, point, ConsentStatus.OptOut, ConsentBasis.InboundInitiated, source, evidence);
+        var optOut = customers.RecordPointConsent(db, match.CustomerId, channel, point, ConsentStatus.OptOut, ConsentBasis.InboundInitiated, source, evidence,
+            ConsentCapturedBy.Dealer);
         await revocations.CloseOpenAsync(db, channel, point, PossibleRevocationStatus.Confirmed, null, null, now, ct);
 
         // U4: one confirmation, only on a transition into opt-out, and only for SMS. R36 M2: the event names the OptOut row, whose

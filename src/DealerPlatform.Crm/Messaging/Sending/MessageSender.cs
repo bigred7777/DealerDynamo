@@ -31,7 +31,8 @@ namespace DealerPlatform.Crm.Messaging.Sending;
 /// rescheduled for Automated/Marketing, Failed with <see cref="MessageService.QuietHoursReason"/> for manual messages) and the
 /// conversation's <c>LastMessageAt</c> (I3: set-based, forward-only). Then the message becomes <see cref="DeliveryStatus.Sending"/>:
 /// <c>SendAttempt</c> + 1, <c>SendingStartedAt</c> = now, <c>SendLeaseUntil</c> = now + <see cref="SendOptions.LeaseDuration"/>,
-/// <c>BodyHash</c> = SHA-256 of the body, and (Task 2) the reaper's <see cref="CrmEvents.MessageReapJob"/> is scheduled for the lease end in
+/// <c>BodyHash</c> = SHA-256 of the body, (Task 8, ruling R12) <c>ConsentCapturedBy</c> = who captured the consent that qualified an Automated or
+/// Marketing SMS (null otherwise), and (Task 2) the reaper's <see cref="CrmEvents.MessageReapJob"/> is scheduled for the lease end in
 /// the same transaction.</item>
 /// <item><b>Provider call</b> (<see cref="SendClaimedAsync"/>) with no transaction open on the send's contexts and without the caller's
 /// token (fix round 1, M1: a scheduler run budget must not cut a send short; the provider's HTTP timeout bounds it). Cancelled before the
@@ -46,7 +47,9 @@ namespace DealerPlatform.Crm.Messaging.Sending;
 /// Queued again (attempt kept), and the exception is rethrown so the consumer or job host retries, unless the attempt has reached
 /// <see cref="SendOptions.MaxAttempts"/> (then Failed, <see cref="AttemptsExhaustedReason"/>, not rethrown); Permanent → Failed plus a note carrying
 /// the code; Expired → Failed (<see cref="ExpiredReason"/>); OptedOut → Failed plus a note, and a CRM OptOut
-/// (<see cref="ProviderOptOutSource"/>) through <see cref="RevocationService.ProviderOptOutAsync"/>.</item>
+/// (<see cref="ProviderOptOutSource"/>) through <see cref="RevocationService.ProviderOptOutAsync"/>. A Permanent, Expired or OptedOut
+/// failure also stores the provider's code on <c>ProviderFailureCode</c> (Task 8: the third-party consent kill switch counts complaints by
+/// it).</item>
 /// </list>
 /// A failure between the provider call and the outcome's commit leaves the message Sending until its lease ends; it is never sent again
 /// by a redelivery (the claim only accepts Queued). Resolving such messages is the job of <see cref="SendReaperJobHandler"/> (Task 2), which
@@ -208,6 +211,10 @@ public partial class MessageSender(
                 return SendOutcome.Requeued;
             }
 
+            // Plan 4 Task 8: the provider's code (a slug, never text) for the kill switch's complaint count.
+            message.ProviderFailureCode = failure.Code is { Length: > 0 } code
+                ? code.Length > Message.MaxProviderFailureCodeLength ? code[..Message.MaxProviderFailureCodeLength] : code
+                : null;
             var reason = failure.Kind switch
             {
                 ProviderFailureKind.OptedOut => $"{ProviderOptOutSource} ({failure.Code})",
@@ -344,8 +351,8 @@ public partial class MessageSender(
             var purpose = message.Purpose ?? MessagePurpose.Automated;
             var snapshot = await settings.GetAsync(tenantId, token);
             var zone = RooftopClock.Zone(snapshot, tenantId, rooftopId);
-            var decision = await MessageService.DecideAsync(
-                db, channel, message.ToAddress, purpose, now, QuietHoursWindow.Resolve(snapshot, rooftopId, logger), zone, token);
+            var (decision, capturedBy) = await MessageService.DecideAsync(
+                db, tenantId, rooftopId, channel, message.ToAddress, purpose, now, QuietHoursWindow.Resolve(snapshot, rooftopId, logger), zone, token);
             switch (decision)
             {
                 case ConsentDecision.Denied denied:
@@ -369,6 +376,8 @@ public partial class MessageSender(
             message.SendingStartedAt = now;
             message.SendLeaseUntil = now + options.LeaseDuration;
             message.BodyHash = SHA256.HashData(Encoding.UTF8.GetBytes(message.Body));
+            // Plan 4 Task 8 (R12): which kind of consent qualified an automated or marketing SMS (null otherwise), for the kill switch.
+            message.ConsentCapturedBy = capturedBy;
             // The resolved sender (the rooftop's ProviderSender, or the Plan 3 InboundAddress on the Logging provider) is what the provider
             // sends from, so the reaper's lookup matches it.
             message.FromAddress = ready.FromAddress;

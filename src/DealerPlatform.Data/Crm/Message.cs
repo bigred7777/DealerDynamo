@@ -7,6 +7,8 @@ namespace DealerPlatform.Data.Crm;
 
 public class Message : TenantEntity, ISoftDeletable
 {
+    public const int MaxProviderFailureCodeLength = 100;
+
     public Guid ConversationId { get; set; }
     public Direction Direction { get; set; }
     public string? FromAddress { get; set; }
@@ -54,6 +56,17 @@ public class Message : TenantEntity, ISoftDeletable
     /// must still work for a Disabled connection, and a missing row only makes the lookup Unknown.
     /// </summary>
     public Guid? ConnectionId { get; set; }
+    /// <summary>
+    /// Plan 4 Task 8 (ruling R12): for an <c>Automated</c> or <c>Marketing</c> SMS, the <c>CapturedBy</c> of the consent that qualified the
+    /// send at its claim; null for every other message. The third-party consent kill switch counts the sends that relied on
+    /// <see cref="ConsentCapturedBy.ThirdPartyLead"/>.
+    /// </summary>
+    public ConsentCapturedBy? ConsentCapturedBy { get; set; }
+    /// <summary>
+    /// Plan 4 Task 8: the provider's failure code of a send the provider refused or reported failed (a code slug such as Twilio's
+    /// <c>30007</c>, never message text); null otherwise. The kill switch counts carrier complaints from it.
+    /// </summary>
+    public string? ProviderFailureCode { get; set; }
     public bool IsDeleted { get; set; }
 }
 
@@ -71,6 +84,8 @@ public class MessageConfiguration : IEntityTypeConfiguration<Message>
         b.Property(x => x.Body).HasColumnType("nvarchar(max)");
         b.Property(x => x.ProviderMessageId).HasMaxLength(200);
         b.Property(x => x.ListUnsubscribeUrl).HasMaxLength(500);
+        b.Property(x => x.ConsentCapturedBy).AsStringEnum();
+        b.Property(x => x.ProviderFailureCode).HasMaxLength(Message.MaxProviderFailureCodeLength);
         b.Property(x => x.SentAt).HasColumnType("datetime2(3)");
         b.Property(x => x.SendingStartedAt).HasColumnType("datetime2(3)");
         b.Property(x => x.SendLeaseUntil).HasColumnType("datetime2(3)");

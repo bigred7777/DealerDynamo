@@ -103,7 +103,26 @@ public static class CrmEvents
     /// the threshold, nothing else. Bound by the realtime layer.
     /// </summary>
     public const string UsageThreshold = "crm.usage.threshold";
+
+    /// <summary>
+    /// The scheduled job (kind) of the third-party consent kill switch (Plan 4 Task 8, spec 7.9 safeguard 5): refId is the tenant id. First
+    /// scheduled when an operator grants <c>sms.allowThirdPartyLeadConsent</c>; runs daily while the tenant has a current or future period of
+    /// it, and stops (no next run) once none is left.
+    /// </summary>
+    public const string ThirdPartyConsentCheckJob = "crm.consent.third_party_check";
+
+    /// <summary>
+    /// <c>crm.consent.third_party_disabled</c> (Plan 4 Task 8): the kill switch ended the tenant's third-party consent override. Payload
+    /// <see cref="ThirdPartyConsentDisabledEvent"/>: ids only. Bound by the realtime layer.
+    /// </summary>
+    public const string ThirdPartyConsentDisabled = "crm.consent.third_party_disabled";
 }
+
+/// <summary>
+/// <c>crm.consent.third_party_disabled</c>: <see cref="EntitlementId"/> is the <c>platform.TenantEntitlement</c> row that was in effect (the
+/// first one ended when none was); operators find the rates on its <c>ThirdPartyConsent:KillSwitch</c> audit row. No personal data.
+/// </summary>
+public sealed record ThirdPartyConsentDisabledEvent(Guid EntitlementId);
 
 /// <summary>
 /// <c>crm.usage.threshold</c>: <see cref="RooftopId"/> (null for tenant-level usage), <see cref="Channel"/> (<c>Sms</c> or <c>Email</c>) and

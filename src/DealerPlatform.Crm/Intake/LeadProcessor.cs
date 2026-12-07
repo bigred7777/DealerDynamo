@@ -91,7 +91,7 @@ public sealed class LeadProcessor(
     {
         // 1. The raw payload row, locked until commit: a second delivery of this lead waits here, then sees Processed.
         var raw = (await db.Database.SqlQuery<RawState>($"""
-                SELECT ProcessingStatus, ReceivedAt
+                SELECT ProcessingStatus, ReceivedAt, Format
                 FROM crm.LeadRawPayload WITH (UPDLOCK, ROWLOCK)
                 WHERE Id = {lead.RawPayloadId} AND IsDeleted = 0
                 """).ToListAsync(ct)).SingleOrDefault()
@@ -126,12 +126,30 @@ public sealed class LeadProcessor(
         var consentRefused = false;
         if (lead.Consent is { } consent)
         {
+            // Plan 4 Task 8 (U-P4-7): consent that arrived with a third-party lead (ADF, by HTTP or email) is ThirdPartyLead; the dealer's own
+            // capture (staff entry, its website forms, its own SMS line) is Dealer. Decided by the stored raw payload's format, never by a
+            // payload field; a lead that carries the dealer website's form submission is the dealer's own (as the backfill decides: form:{id}).
+            var thirdParty = raw.Format == ThirdPartyFormat && lead.FormSubmissionId is null;
+            var proof = thirdParty && HasProof(consent);
             var recorded = await customers.RecordConsentAsync(
                 db, customerId, consent.Channel, consent.ContactPoint, ConsentStatus.OptIn,
-                // R31: a web form's checkbox (it carries the form submission) is Written; anything else reaching here is staff relaying
-                // what the customer said (phone-up, walk-in), Verbal. The basis never comes from the payload.
-                lead.FormSubmissionId is null ? ConsentBasis.Verbal : ConsentBasis.Written, Cap("lead:" + lead.SourceName, ConsentSourceMaxLength)!,
-                lead.FormSubmissionId is { } form ? $"form:{form}" : $"lead-raw:{lead.RawPayloadId}", ct, consent.CapturedAt);
+                // R31: a web form's checkbox (it carries the form submission) is Written, and so (Task 8) is a third-party consent that comes
+                // with proof (the disclosure shown, plus an IP address or a consent certificate); anything else reaching here is someone relaying
+                // what the customer said (staff phone-up or walk-in, a provider without proof), Verbal. The basis never comes from the payload.
+                lead.FormSubmissionId is not null || proof ? ConsentBasis.Written : ConsentBasis.Verbal, Cap("lead:" + lead.SourceName, ConsentSourceMaxLength)!,
+                lead.FormSubmissionId is { } form ? $"form:{form}" : $"lead-raw:{lead.RawPayloadId}",
+                thirdParty ? ConsentCapturedBy.ThirdPartyLead : ConsentCapturedBy.Dealer, ct,
+                consent.CapturedAt == default ? null : consent.CapturedAt);
+            // Spec 7.9 safeguard 2: the proof, written once beside the consent (ruling R12). Without it the consent stays ineligible for
+            // automated and marketing texts.
+            if (proof && recorded.Id is { } consentId)
+                db.Add(new ConsentEvidence
+                {
+                    TenantId = tenantId, ConsentId = consentId, DisclosureText = Cap(consent.TextShown, ConsentEvidence.MaxDisclosureLength)!,
+                    CapturedAt = db.Set<ContactConsent>().Local.Single(c => c.Id == consentId).CapturedAt,
+                    IpAddress = Cap(consent.IpAddress, ConsentEvidence.MaxIpAddressLength),
+                    CertificateRef = Cap(consent.CertificateRef, ConsentEvidence.MaxCertificateRefLength), LeadSourceId = sourceId,
+                });
             if (recorded.Errors.Count > 0)
                 logger.LogWarning("Consent on raw lead payload {RawPayloadId} was not recorded (fields {Fields}).",
                     lead.RawPayloadId, string.Join(",", recorded.Errors.Keys));
@@ -294,6 +312,14 @@ public sealed class LeadProcessor(
         _ => DateTime.SpecifyKind(value, DateTimeKind.Utc),
     };
 
+    /// <summary>The raw payload format whose consent is <c>ThirdPartyLead</c> (Plan 4 Task 8): ADF from a lead provider, by HTTP or email.</summary>
+    public const string ThirdPartyFormat = "adf";
+
+    /// <summary>Whether a third-party consent carries proof (spec 7.9): the disclosure text shown, and an IP address or a certificate reference.</summary>
+    private static bool HasProof(LeadConsent consent) =>
+        !string.IsNullOrWhiteSpace(consent.TextShown)
+        && (!string.IsNullOrWhiteSpace(consent.IpAddress) || !string.IsNullOrWhiteSpace(consent.CertificateRef));
+
     private static string? Cap(string? value, int max)
     {
         var s = value?.Trim();
@@ -302,5 +328,5 @@ public sealed class LeadProcessor(
         return s.Length <= max ? s : s[..max].TrimEnd();
     }
 
-    private sealed record RawState(string ProcessingStatus, DateTime ReceivedAt);
+    private sealed record RawState(string ProcessingStatus, DateTime ReceivedAt, string Format);
 }

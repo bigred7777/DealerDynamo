@@ -243,6 +243,10 @@ public static class QuietHours
 /// <item><b>SMS.</b> The latest row must be <c>OptIn</c>, else <see cref="SmsNoOptIn"/>. For <c>Automated</c> and <c>Marketing</c> that
 /// opt-in must also be <c>ConsentBasis.Written</c> with a non-empty <c>EvidenceRef</c>, else <see cref="SmsRequiresWrittenConsent"/>.
 /// <c>Transactional</c> and <c>Conversational</c> accept any basis.</item>
+/// <item><b>Who captured it</b> (Plan 4 Task 8, U-P4-7, spec 7.7/7.9). For <c>Automated</c> and <c>Marketing</c> SMS, a written opt-in that is
+/// <c>ConsentCapturedBy.ThirdPartyLead</c> qualifies only when <paramref name="thirdParty"/> says every override condition holds
+/// (<see cref="ThirdPartyConsentFacts.Qualifies"/>); otherwise (or with no facts) <see cref="SmsConsentThirdParty"/>. Checked after the
+/// written-consent rule. <c>Transactional</c> and <c>Conversational</c> SMS and all email are unaffected.</item>
 /// <item><b>Email.</b> Refused (<see cref="EmailOptedOut"/>) only when the latest row is <c>OptOut</c>; the basis does not matter.</item>
 /// <item><b>Possible revocation</b> (Task 12, R35). <paramref name="possibleRevocationPending"/>: an Open <c>crm.PossibleRevocation</c>
 /// exists for exactly this channel and point. Then <c>Automated</c> and <c>Marketing</c> sends are refused with
@@ -266,23 +270,21 @@ public static class ConsentPolicy
     public const string UnsupportedChannel = "unsupported-channel";
     public const string PossibleRevocationPending = "possible-revocation-pending";
 
+    /// <summary>Plan 4 Task 8: an automated or marketing SMS whose opt-in came with a third-party lead and does not meet the override.</summary>
+    public const string SmsConsentThirdParty = "sms-consent-third-party";
+
     public static ConsentDecision Check(
         ContactChannel channel, string normalizedPoint, MessagePurpose purpose, DateTime nowUtc, QuietHoursWindow window,
-        IReadOnlyList<TimeZoneInfo> zones, IReadOnlyList<ContactConsent> history, bool possibleRevocationPending = false)
+        IReadOnlyList<TimeZoneInfo> zones, IReadOnlyList<ContactConsent> history, bool possibleRevocationPending = false,
+        ThirdPartyConsentFacts? thirdParty = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(normalizedPoint);
         ArgumentNullException.ThrowIfNull(window);
         ArgumentNullException.ThrowIfNull(zones);
         ArgumentNullException.ThrowIfNull(history);
 
-        var latest = history
-            .Where(c => c.Channel == channel && string.Equals(c.ContactPoint, normalizedPoint, StringComparison.Ordinal))
-            .OrderByDescending(c => c.CapturedAt).ThenByDescending(c => c.CreatedAt)
-            // Full tie: the opt-out wins (I1), then the larger id in SQL Server's uniqueidentifier order, as ConsentQueries does.
-            .ThenBy(c => c.Status == ConsentStatus.OptOut ? 0 : 1)
-            .ThenByDescending(c => new SqlGuid(c.Id))
-            .FirstOrDefault();
-        var automated = purpose is MessagePurpose.Automated or MessagePurpose.Marketing;
+        var latest = Latest(history, channel, normalizedPoint);
+        var automated = IsAutomated(purpose);
 
         bool quietHoursApply;
         switch (channel)
@@ -292,6 +294,8 @@ public static class ConsentPolicy
                     return new ConsentDecision.Denied(SmsNoOptIn);
                 if (automated && (latest.Basis != ConsentBasis.Written || string.IsNullOrWhiteSpace(latest.EvidenceRef)))
                     return new ConsentDecision.Denied(SmsRequiresWrittenConsent);
+                if (automated && latest.CapturedBy != ConsentCapturedBy.Dealer && thirdParty is not { Qualifies: true })
+                    return new ConsentDecision.Denied(SmsConsentThirdParty);
                 quietHoursApply = true;
                 break;
             case ContactChannel.Email:
@@ -311,5 +315,52 @@ public static class ConsentPolicy
         if (earliest is not { } at)
             return new ConsentDecision.Denied(NoCommonWindow);
         return at <= DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc) ? ConsentDecision.Allow : new ConsentDecision.Deferred(at);
+    }
+
+    /// <summary>Whether <paramref name="purpose"/> is one the strict consent rules apply to (<c>Automated</c>, <c>Marketing</c>).</summary>
+    public static bool IsAutomated(MessagePurpose purpose) => purpose is MessagePurpose.Automated or MessagePurpose.Marketing;
+
+    /// <summary>
+    /// The deciding row of <paramref name="history"/> for exactly (<paramref name="channel"/>, <paramref name="normalizedPoint"/>): newest
+    /// <c>CapturedAt</c>, then the later <c>CreatedAt</c>, then an opt-out, then the larger id in SQL Server order (as
+    /// <c>ConsentQueries.LatestPerContactPoint</c>); null when there is none.
+    /// </summary>
+    public static ContactConsent? Latest(IReadOnlyList<ContactConsent> history, ContactChannel channel, string normalizedPoint)
+    {
+        ArgumentNullException.ThrowIfNull(history);
+        return history
+            .Where(c => c.Channel == channel && string.Equals(c.ContactPoint, normalizedPoint, StringComparison.Ordinal))
+            .OrderByDescending(c => c.CapturedAt).ThenByDescending(c => c.CreatedAt)
+            // Full tie: the opt-out wins (I1), then the larger id in SQL Server's uniqueidentifier order, as ConsentQueries does.
+            .ThenBy(c => c.Status == ConsentStatus.OptOut ? 0 : 1)
+            .ThenByDescending(c => new SqlGuid(c.Id))
+            .FirstOrDefault();
+    }
+}
+
+/// <summary>
+/// What the third-party override (Plan 4 Task 8, spec 7.9) needs to know about one <c>ThirdPartyLead</c> opt-in, loaded by the caller
+/// (<see cref="ThirdPartyConsent.FactsAsync"/>) so <see cref="ConsentPolicy.Check"/> stays pure.
+/// </summary>
+/// <param name="EntitlementEffective"><c>sms.allowThirdPartyLeadConsent</c> is effective for the rooftop now.</param>
+/// <param name="SourceAllowlisted">The consent's lead source (from its evidence) is on the tenant's allowlist.</param>
+/// <param name="DisclosureText">The stored disclosure text, or null when the consent has no evidence row.</param>
+/// <param name="HasIpOrCertificate">The evidence carries an IP address or a certificate reference (the CHECK guarantees it for a stored row).</param>
+/// <param name="LegalNames">The rooftop's and the group's legal names, as configured (business profiles); empty when none is.</param>
+public sealed record ThirdPartyConsentFacts(
+    bool EntitlementEffective, bool SourceAllowlisted, string? DisclosureText, bool HasIpOrCertificate, IReadOnlyList<string> LegalNames)
+{
+    /// <summary>
+    /// All four conditions: the entitlement, the allowlist, proof (disclosure plus IP or certificate), and the disclosure naming the
+    /// rooftop's or the group's legal name (case-insensitive; with no legal name configured the rule fails, ruling R12).
+    /// </summary>
+    public bool Qualifies
+    {
+        get
+        {
+            if (!EntitlementEffective || !SourceAllowlisted || !HasIpOrCertificate || DisclosureText is not { } text || string.IsNullOrWhiteSpace(text))
+                return false;
+            return LegalNames.Any(n => !string.IsNullOrWhiteSpace(n) && text.Contains(n.Trim(), StringComparison.OrdinalIgnoreCase));
+        }
     }
 }

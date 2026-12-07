@@ -212,7 +212,8 @@ public sealed partial class MessageService(
         if (subject?.Length > TemplateRenderer.MaxSubjectLength)
             return QueueResult.Invalid("subject", $"At most {TemplateRenderer.MaxSubjectLength} characters after merge fields are filled in.");
 
-        var decision = await DecideAsync(db, input.Channel, point!, purpose, now, QuietHoursWindow.Resolve(snapshot, input.RooftopId, logger), zone, ct);
+        var (decision, _) = await DecideAsync(
+            db, tenantId, input.RooftopId, input.Channel, point!, purpose, now, QuietHoursWindow.Resolve(snapshot, input.RooftopId, logger), zone, ct);
         switch (decision)
         {
             case ConsentDecision.Denied denied:
@@ -273,16 +274,27 @@ public sealed partial class MessageService(
     public const string ListUnsubscribePostHeader = "List-Unsubscribe-Post";
     public const string ListUnsubscribeOneClick = "List-Unsubscribe=One-Click";
 
-    /// <summary>The consent decision for one contact point: its full consent history, any open possible revocation, the candidate zones and the rooftop's window.</summary>
-    internal static async Task<ConsentDecision> DecideAsync(
-        PlatformDbContext db, ContactChannel channel, string point, MessagePurpose purpose, DateTime now, QuietHoursWindow window,
-        TimeZoneInfo rooftopZone, CancellationToken ct)
+    /// <summary>
+    /// The consent decision for one contact point: its full consent history, any open possible revocation, the candidate zones and the
+    /// rooftop's window. For an <c>Automated</c> or <c>Marketing</c> SMS whose latest opt-in is <c>ThirdPartyLead</c>, the override's facts
+    /// at <paramref name="rooftopId"/> (Plan 4 Task 8, <see cref="ThirdPartyConsent.FactsAsync"/>). <c>CapturedBy</c> is the deciding
+    /// opt-in's, for an Automated or Marketing SMS that is allowed or deferred (ruling R12: stored on the message at claim); null otherwise.
+    /// </summary>
+    internal static async Task<(ConsentDecision Decision, ConsentCapturedBy? CapturedBy)> DecideAsync(
+        PlatformDbContext db, Guid tenantId, Guid rooftopId, ContactChannel channel, string point, MessagePurpose purpose, DateTime now,
+        QuietHoursWindow window, TimeZoneInfo rooftopZone, CancellationToken ct)
     {
         var history = await db.Set<ContactConsent>().AsNoTracking().Where(c => c.Channel == channel && c.ContactPoint == point).ToListAsync(ct);
         // Task 12 (R35): an Open possible revocation pauses automated and marketing sends to the point.
         var flagged = await RevocationService.HasOpenFlagAsync(db, channel, point, ct);
         IReadOnlyList<TimeZoneInfo> zones = channel == ContactChannel.Sms ? QuietHours.CandidateZones(point, rooftopZone) : [rooftopZone];
-        return ConsentPolicy.Check(channel, point, purpose, now, window, zones, history, flagged);
+        var strictSms = channel == ContactChannel.Sms && ConsentPolicy.IsAutomated(purpose);
+        var latest = strictSms ? ConsentPolicy.Latest(history, channel, point) : null;
+        ThirdPartyConsentFacts? facts = null;
+        if (latest is { Status: ConsentStatus.OptIn, CapturedBy: ConsentCapturedBy.ThirdPartyLead })
+            facts = await ThirdPartyConsent.FactsAsync(db, tenantId, rooftopId, latest.Id, now, ct);
+        var decision = ConsentPolicy.Check(channel, point, purpose, now, window, zones, history, flagged, facts);
+        return (decision, decision is ConsentDecision.Denied ? null : latest?.CapturedBy);
     }
 
     /// <summary>The rooftop's sender for the channel: its oldest live <c>Purpose = crm</c> inbound address of the matching kind.</summary>

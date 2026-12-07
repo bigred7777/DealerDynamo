@@ -41,6 +41,8 @@ public sealed partial class RealtimeNotificationHandler(IHubContext<Notification
         "crm:crm.appointment.*",
         // Plan 4 Task 7: an allowance threshold reached (rooftop id, channel, threshold; see SafeValues).
         "crm:crm.usage.threshold",
+        // Plan 4 Task 8: the third-party consent kill switch ended the override (the entitlement id only).
+        "crm:crm.consent.third_party_disabled",
     ];
 
     /// <summary>

@@ -40,7 +40,8 @@ public sealed record RevocationResult(
 /// <item><b>Auto-convert or escalate</b> (<see cref="AutoConvertAsync"/>): the job's work, idempotent. Only phrase flags become an opt-out;
 /// word, wrong-number and who-is-this flags are escalated to managers and stay Open (fix round 1, U6).</item>
 /// </list>
-/// Every opt-out here is written through <see cref="CustomerService.RecordPointConsent"/> with the basis chosen by this code path.
+/// Every opt-out here is written through <see cref="CustomerService.RecordPointConsent"/> with the basis chosen by this code path, as
+/// <c>ConsentCapturedBy.Dealer</c> (Plan 4 Task 8: who captured it is not meaningful for an opt-out).
 /// </summary>
 public sealed partial class RevocationService(
     CustomerService customers, ITenantSettingsCache settings, IEnrollmentStopper stopper, TimeProvider time, ILogger<RevocationService> logger)
@@ -161,7 +162,7 @@ public sealed partial class RevocationService(
         ResolveAsync(db, id, rowVersion, allowedRooftops, async (flag, now, token) =>
         {
             var consent = customers.RecordPointConsent(db, flag.CustomerId, flag.Channel, flag.ContactPoint, ConsentStatus.OptOut, ConsentBasis.Verbal,
-                StaffSource(db.Tenant.UserId), EvidenceFor(flag.Id));
+                StaffSource(db.Tenant.UserId), EvidenceFor(flag.Id), ConsentCapturedBy.Dealer);
             flag.Status = PossibleRevocationStatus.Confirmed;
             if (flag.CustomerId is { } customerId)
                 await stopper.StopForCustomerAsync(db, customerId, EnrollmentStopReasons.OptedOut, autoOnly: true, token);
@@ -309,7 +310,7 @@ public sealed partial class RevocationService(
     {
         await LockPointAsync(db, channel, point, ct);
         var now = time.GetUtcNow().UtcDateTime;
-        var consent = customers.RecordPointConsent(db, customerId, channel, point, ConsentStatus.OptOut, basis, source, evidence);
+        var consent = customers.RecordPointConsent(db, customerId, channel, point, ConsentStatus.OptOut, basis, source, evidence, ConsentCapturedBy.Dealer);
         await CloseOpenAsync(db, channel, point, PossibleRevocationStatus.Confirmed, resolvedBy, null, now, ct);
         if (customerId is { } id)
             await stopper.StopForCustomerAsync(db, id, EnrollmentStopReasons.OptedOut, autoOnly: true, ct);
@@ -367,7 +368,7 @@ public sealed partial class RevocationService(
         }
 
         customers.RecordPointConsent(db, flag.CustomerId, flag.Channel, flag.ContactPoint, ConsentStatus.OptOut, ConsentBasis.Verbal,
-            AutoConvertSource, EvidenceFor(flag.Id));
+            AutoConvertSource, EvidenceFor(flag.Id), ConsentCapturedBy.Dealer);
         flag.Status = PossibleRevocationStatus.AutoConverted;
         flag.ResolvedAt = now;
         flag.ResolvedBy = null;

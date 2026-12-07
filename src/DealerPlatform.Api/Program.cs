@@ -44,6 +44,7 @@ app.MapMeEndpoints();
 app.MapOpsEndpoints();
 app.MapOpsSettingsEndpoints();
 app.MapOpsConnectionEndpoints();
+app.MapOpsThirdPartyConsentEndpoints();
 app.MapOpsOnboardingEndpoints();
 app.MapCrmEndpoints();
 app.MapSettingsEndpoints();

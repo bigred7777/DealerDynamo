@@ -2,10 +2,12 @@ using System.Text.Json;
 using DealerPlatform.Api.Auth;
 using DealerPlatform.Api.Endpoints.Settings;
 using DealerPlatform.Api.Hosting;
+using DealerPlatform.Crm.Contracts;
 using DealerPlatform.Data;
 using DealerPlatform.Data.Auditing;
 using DealerPlatform.Data.Interceptors;
 using DealerPlatform.Data.Platform;
+using DealerPlatform.Messaging.Scheduling;
 using DealerPlatform.Settings;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
@@ -33,7 +35,8 @@ namespace DealerPlatform.Api.Endpoints.Ops;
 /// <item><c>POST</c>, body <c>{rooftopId?, key, value, effectiveFrom, effectiveTo?, contractRef, reason}</c>: through
 /// <see cref="EntitlementService.GrantAsync"/>. 201 with the entitlement and its ETag. Unknown key, a value of the wrong type, a missing
 /// or empty period, a missing or too long contract reference (100) or reason (500): 400. Unknown tenant or rooftop: 404. A period that
-/// intersects another of the same level and key: 409 <c>entitlement-overlap</c>.</item>
+/// intersects another of the same level and key: 409 <c>entitlement-overlap</c>. Granting <c>sms.allowThirdPartyLeadConsent = true</c>
+/// (Plan 4 Task 8) also schedules the tenant's daily kill switch job (<c>crm.consent.third_party_check</c>) at the period's start, or now.</item>
 /// <item><c>POST /{entitlementId}/end</c>, body <c>{endAt, reason}</c>: sets <c>effectiveTo</c> (never deletes). If-Match required
 /// (428 / 412). <c>endAt</c> before the start or after the current end, or no reason: 400. Unknown entitlement: 404. 204 with the new ETag.</item>
 /// </list>
@@ -170,6 +173,14 @@ public static partial class OpsSettingsEndpoints
                 return Respond(result, context.Response);
 
             var row = await db.Set<TenantEntitlement>().AsNoTracking().SingleAsync(e => e.Id == ok.EntitlementId, ct);
+            // Plan 4 Task 8: granting the third-party consent override starts its daily kill switch (at the period's start, or now), in the
+            // same transaction. The job keeps itself scheduled while a current or future period exists.
+            if (row.Key == EntitlementKeys.SmsAllowThirdPartyLeadConsent && row.Value == "true")
+            {
+                var now = entitlements.UtcNow;
+                await new SqlJobScheduler(db).ScheduleAsync(CrmEvents.ThirdPartyConsentCheckJob, tenantId, row.EffectiveFrom > now ? row.EffectiveFrom : now, ct);
+            }
+
             using (db.BeginAuditActor(new AuditActor(nameof(EditableBy.Operator), row.Reason)))
                 await db.AuditActionAsync(nameof(TenantEntitlement), row.Id, AuditSettings.OpsPrefix + "GrantEntitlement",
                     JsonSerializer.Serialize(new { Operator = subject, row.Key, row.RooftopId, row.Value, row.EffectiveFrom, row.EffectiveTo, row.ContractRef },

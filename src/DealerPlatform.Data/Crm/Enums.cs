@@ -11,6 +11,14 @@ public enum ConsentStatus { OptIn, OptOut }
 /// an inbound SMS keyword opt-in is <c>InboundInitiated</c>.
 /// </summary>
 public enum ConsentBasis { Written, Verbal, InboundInitiated }
+
+/// <summary>
+/// Who captured a consent (Plan 4 Task 8, U-P4-7, spec 7.7). Always set server-side by the recording code path, never by a caller:
+/// <c>Dealer</c> for the dealer's own capture (staff, its website forms, inbound START and every opt-out), <c>ThirdPartyLead</c> for consent
+/// that arrived with a third-party lead (ADF intake). <c>Automated</c> and <c>Marketing</c> SMS need <c>Dealer</c> consent, unless the narrow
+/// operator override (<c>sms.allowThirdPartyLeadConsent</c>, spec 7.9) holds in full. Stored as its name.
+/// </summary>
+public enum ConsentCapturedBy { Dealer, ThirdPartyLead }
 public enum LeadSourceCategory { Internet, Phone, WalkIn, Referral, Event, Service, Marketing }
 public enum LeadType { Sales, Service, Parts, Finance }
 public enum LeadStatus { New, Working, Converted, Duplicate, Bad, Lost }

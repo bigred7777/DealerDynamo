@@ -79,7 +79,7 @@ public static class CrmServiceCollectionExtensions
     /// setting). Handlers: consumer <see cref="LeadReceivedHandler"/> (<c>crm-leads</c>) and jobs <see cref="LeadSlaJobHandler"/> and
     /// <see cref="LeadReconcileJobHandler"/>; outbound messages (Task 11): consumer <see cref="MessageQueuedHandler"/> (<c>crm-messages</c>)
     /// and job <see cref="MessageSendJobHandler"/>, with the provider each send's connection selects (<see cref="IMessagingProviderResolver"/>, Plan 4 Task 6); Task 12: consumer <see cref="SystemSmsHandler"/> (<c>crm-system-sms</c>: opt-out confirmations and HELP replies) and
-    /// job <see cref="RevocationAutoConvertJobHandler"/>; Task 13: job <see cref="ProcessStepJobHandler"/> (<c>crm.process.step</c>); Task 15: job <see cref="AppointmentReminderJobHandler"/> (<c>crm.appointment.reminder</c>); Task 16: job <see cref="CampaignSendJobHandler"/> (<c>crm.campaign.send</c>); Plan 4 Task 2: job <see cref="SendReaperJobHandler"/> (<c>crm.message.reap</c>). <see cref="RooftopClock"/> is not registered here: message sending is stateless and resolves zones from the
+    /// job <see cref="RevocationAutoConvertJobHandler"/>; Task 13: job <see cref="ProcessStepJobHandler"/> (<c>crm.process.step</c>); Task 15: job <see cref="AppointmentReminderJobHandler"/> (<c>crm.appointment.reminder</c>); Task 16: job <see cref="CampaignSendJobHandler"/> (<c>crm.campaign.send</c>); Plan 4 Task 2: job <see cref="SendReaperJobHandler"/> (<c>crm.message.reap</c>); Plan 4 Task 8: job <see cref="ThirdPartyConsentKillSwitchJobHandler"/> (<c>crm.consent.third_party_check</c>; needs <see cref="PlatformLoginContexts"/> from the host). <see cref="RooftopClock"/> is not registered here: message sending is stateless and resolves zones from the
     /// settings snapshot (<see cref="RooftopClock.Zone"/>).
     /// </summary>
     public static IServiceCollection AddCrmWorkers(this IServiceCollection services, IConfiguration configuration)
@@ -104,6 +104,10 @@ public static class CrmServiceCollectionExtensions
         // Task 16: campaign batches (issues unsubscribe tokens: Crm:Unsubscribe is validated at the Workers' startup).
         services.TryAddSingleton(sp => CampaignSendOptions.From(sp.GetRequiredService<IConfiguration>()));
         services.AddScheduledJobHandler<CampaignSendJobHandler>();
+        // Plan 4 Task 8: the daily third-party consent kill switch (Crm:ThirdPartyConsent). It ends entitlements on the platform login, so the
+        // host registers PlatformLoginContexts (ConnectionStrings:Platform).
+        services.TryAddSingleton(sp => ThirdPartyConsentOptions.From(sp.GetRequiredService<IConfiguration>()));
+        services.AddScheduledJobHandler<ThirdPartyConsentKillSwitchJobHandler>();
         return services;
     }
 

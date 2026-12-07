@@ -42,6 +42,7 @@ public sealed class StartupValidationTests(PlatformFixture platform)
         ["Redis:Environment"] = "prod",
         ["RabbitMq:Uri"] = "amqps://worker:s3cret-amqp@mq.internal:5671/dealer",
         ["ConnectionStrings:Scheduler"] = "Server=sql.internal;Database=dp;User ID=dp_scheduler;Password=s3cret-sql",
+        ["ConnectionStrings:Platform"] = "Server=sql.internal;Database=dp;User ID=dp_platform;Password=s3cret-sql",
         ["Crm:Unsubscribe:SigningKey"] = "s3cret-unsubscribe-signing-key-0123456789abcdef",
         ["Crm:Unsubscribe:PublicBaseUrl"] = "https://api.dealer.example",
     };
@@ -107,6 +108,8 @@ public sealed class StartupValidationTests(PlatformFixture platform)
     [InlineData("RabbitMq:Uri", "https://mq.internal/")]
     [InlineData("ConnectionStrings:Scheduler", null)]
     [InlineData("ConnectionStrings:Scheduler", " ")]
+    [InlineData("ConnectionStrings:Platform", null)]
+    [InlineData("ConnectionStrings:Platform", " ")]
     [InlineData("Crm:Unsubscribe:SigningKey", null)]
     [InlineData("Crm:Unsubscribe:SigningKey", "s3cret-too-short")]
     [InlineData("Crm:Unsubscribe:PublicBaseUrl", "https://127.0.0.1")]

@@ -1,6 +1,7 @@
 using DealerPlatform.Api.Realtime;
 using DealerPlatform.Caching;
 using DealerPlatform.Crm;
+using DealerPlatform.Crm.Messaging;
 using DealerPlatform.Data;
 using DealerPlatform.Data.Tenancy;
 using DealerPlatform.Messaging;
@@ -104,6 +105,13 @@ public static class WorkersHost
         // ITenantSettingsCache and the Func<Guid, PlatformDbContext> registered above.
         services.AddSettings();
 
+        // Plan 4 Task 8: new contexts on the platform login (dp_platform), for the third-party consent kill switch only (it ends entitlements,
+        // which dp_app may not). Without ConnectionStrings:Platform (Development/Test only; WorkersStartupValidation) that job fails and retries.
+        services.TryAddSingleton(_ => new PlatformLoginContexts(connections.Platform is { } platform
+            ? PlatformContexts(platform)
+            : _ => throw new InvalidOperationException(
+                $"Connection string '{WorkersConnectionStrings.PlatformName}' is not configured: the third-party consent kill switch cannot end an entitlement.")));
+
         // The CRM module's handlers and services (ruling R7: each Plan 3 task extends AddCrmWorkers).
         services.AddCrmWorkers(configuration);
 
@@ -131,6 +139,13 @@ public static class WorkersHost
         });
         services.TryAddSingleton<ITenantSettingsCache, TenantSettingsCache>();
         return services;
+    }
+
+    /// <summary>A factory of NEW, never pooled contexts on <paramref name="connectionString"/>, bound to the tenant asked for.</summary>
+    private static Func<Guid, PlatformDbContext> PlatformContexts(string connectionString)
+    {
+        var options = new DbContextOptionsBuilder<PlatformDbContext>().UseSqlServer(connectionString).Options;
+        return tenantId => new PlatformDbContext(options, new FixedTenantContext(tenantId));
     }
 
     private sealed record FixedTenantContext(Guid? TenantId) : ITenantContext

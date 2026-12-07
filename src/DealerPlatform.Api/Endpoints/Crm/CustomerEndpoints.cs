@@ -453,7 +453,7 @@ public static class CustomerEndpoints
 
         var recorded = await LeadTransaction.RunAsync(db, token => customers.RecordConsentAsync(db, id,
             channel ?? (ContactChannel)(-1), body.ContactPoint ?? "", status ?? (ConsentStatus)(-1), ConsentBasis.Verbal,
-            RevocationService.StaffSource(db.Tenant.UserId), body.EvidenceRef, token), ct);
+            RevocationService.StaffSource(db.Tenant.UserId), body.EvidenceRef, ConsentCapturedBy.Dealer, token), ct);
         if (recorded.Errors.Count > 0)
             return Invalid(new Dictionary<string, string>(recorded.Errors));
         if (recorded.Refused == CustomerService.OptedOutRefusal)
