@@ -301,7 +301,7 @@ public partial class MessageSender(
             var channel = conversation.Channel;
             // Plan 4 Task 6: the sending gate and the provider connection, before consent (a closed gate fails the message whatever else holds).
             ProviderResolution.Ready ready;
-            switch (await providers.ResolveAsync(db, tenantId, rooftopId, channel, token))
+            switch (await ResolveAsync(db, tenantId, rooftopId, channel, message.Id, token))
             {
                 case ProviderResolution.Ready r:
                     ready = r;
@@ -344,6 +344,8 @@ public partial class MessageSender(
             // The resolved sender (the rooftop's ProviderSender, or the Plan 3 InboundAddress on the Logging provider) is what the provider
             // sends from, so the reaper's lookup matches it.
             message.FromAddress = ready.FromAddress;
+            // Fix round 1 (I2): the connection the provider is called on, so the reaper looks the send up on it (null: Logging).
+            message.ConnectionId = ready.Connection.ConnectionId == Guid.Empty ? null : ready.Connection.ConnectionId;
             // Task 2: the reaper settles the claim if no outcome is recorded by the lease end (committed with the claim).
             await new SqlJobScheduler(db).ScheduleAsync(CrmEvents.MessageReapJob, message.Id, message.SendLeaseUntil.Value, token);
             LogClaimed(logger, channel, message.Id, message.SendAttempt);
@@ -358,6 +360,24 @@ public partial class MessageSender(
             };
             return (claim, SendOutcome.Sent);
         }, ct);
+    }
+
+    /// <summary>
+    /// The gate and provider for the claim. A host misconfiguration (fix round 1, M3) is logged at Error with the message id and the provider
+    /// or setting name (never a value) and rethrown: the claim rolls back, the message stays Queued and the host retries (and parks it).
+    /// </summary>
+    private async Task<ProviderResolution> ResolveAsync(
+        PlatformDbContext db, Guid tenantId, Guid rooftopId, ContactChannel channel, Guid messageId, CancellationToken ct)
+    {
+        try
+        {
+            return await providers.ResolveAsync(db, tenantId, rooftopId, channel, ct);
+        }
+        catch (MessagingProviderConfigurationException e)
+        {
+            LogMisconfigured(logger, messageId, e.Provider, e.Setting ?? "(adapter)");
+            throw;
+        }
     }
 
     internal static Task<Message?> LockAsync(PlatformDbContext db, Guid messageId, CancellationToken ct) =>
@@ -392,6 +412,9 @@ public partial class MessageSender(
 
         LogFailed(logger, message.Id, reason);
     }
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "Message {MessageId} cannot be sent: provider {Provider} is misconfigured on this host (missing {Missing}); left Queued for a retry.")]
+    private static partial void LogMisconfigured(ILogger logger, Guid messageId, DealerPlatform.Data.Integration.ProviderKind provider, string missing);
 
     [LoggerMessage(Level = LogLevel.Debug, Message = "Message {MessageId} is not a queued outbound message; nothing to send.")]
     private static partial void LogSkipped(ILogger logger, Guid messageId);

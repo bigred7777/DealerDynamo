@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Text.Json;
 using DealerPlatform.Caching;
 using DealerPlatform.Crm.Campaigns;
+using DealerPlatform.Crm.Contracts;
 using DealerPlatform.Crm.Handlers;
 using DealerPlatform.Crm.Messaging;
 using DealerPlatform.Crm.Messaging.Providers;
@@ -19,7 +20,9 @@ using DealerPlatform.Testing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using LogLevel = Microsoft.Extensions.Logging.LogLevel;
 
 namespace DealerPlatform.Crm.Tests.Messaging.Providers;
 
@@ -68,6 +71,18 @@ public sealed class ResolverGateTests(PlatformFixture platform)
             lock (Calls)
                 Calls.Add(new SmsCall(connection, sms));
             return Task.FromResult(new ProviderSendResult("sms-" + Guid.NewGuid().ToString("N")));
+        }
+
+        /// <summary>What the lookup answers (default Unknown); every lookup's connection is recorded.</summary>
+        public Func<SendLookup, SendLookupResult> Lookup { get; set; } = _ => new SendLookupResult.Unknown();
+
+        public List<ProviderConnectionContext> Lookups { get; } = [];
+
+        public Task<SendLookupResult> LookupAsync(ProviderConnectionContext connection, SendLookup lookup, CancellationToken ct)
+        {
+            lock (Lookups)
+                Lookups.Add(connection);
+            return Task.FromResult(Lookup(lookup));
         }
     }
 
@@ -357,7 +372,7 @@ public sealed class ResolverGateTests(PlatformFixture platform)
 
         // An active connection whose provider has no adapter on this host is a misconfiguration: it throws (the claim rolls back).
         var noAdapter = Resolver(settings, logging, options: production);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => ResolveAsync(noAdapter, s.TenantId, s.A));
+        Assert.Equal(ProviderKind.Twilio, (await Assert.ThrowsAsync<MessagingProviderConfigurationException>(() => ResolveAsync(noAdapter, s.TenantId, s.A))).Provider);
     }
 
     [Fact]
@@ -500,5 +515,289 @@ public sealed class ResolverGateTests(PlatformFixture platform)
             Assert.Equal(1, await db.Set<Message>().CountAsync(m => m.Direction == Direction.Outbound));
             Assert.Equal(CampaignStatus.Sent, (await db.Set<Campaign>().AsNoTracking().SingleAsync(c => c.Id == campaignId)).Status);
         }
+    }
+
+    // ---------------------------------------------------------------- fix round 1
+
+    private sealed record SystemSeeded(Guid TenantId, Guid A, string OurNumber, string Phone, Guid ConsentId);
+
+    /// <summary>A tenant whose rooftop A has a crm SMS number (gate open for SMS) and a phone that just opted out.</summary>
+    private async Task<SystemSeeded> SeedOptOutAsync(bool enable = true)
+    {
+        var (tenantId, a, _) = await CrmTestData.TenantAsync(Sql, "GateSys");
+        if (enable)
+            await CrmTestData.EnableMessagingAsync(Sql, tenantId, [a], ContactChannel.Sms);
+        var ours = FictionalPhone();
+        await Routing.AssignInboundAddressAsync(Sql, tenantId, a, "Sms", ours, "crm");
+        var phone = FictionalPhone();
+        await using var db = TenantScope.Create(Sql, tenantId);
+        var optOut = new ContactConsent
+        {
+            TenantId = tenantId, Channel = ContactChannel.Sms, ContactPoint = phone, Status = ConsentStatus.OptOut, Source = "sms-keyword",
+            CapturedAt = Daytime.AddMinutes(-1), Basis = ConsentBasis.InboundInitiated, EvidenceRef = "sms:SMstop1",
+        };
+        db.Add(optOut);
+        await db.SaveChangesAsync();
+        return new SystemSeeded(tenantId, a, ours, phone, optOut.Id);
+    }
+
+    private async Task<Guid> HelpRowAsync(SystemSeeded s)
+    {
+        await using var db = TenantScope.Create(Sql, s.TenantId);
+        var help = new SystemSmsRequest
+        {
+            TenantId = s.TenantId, RooftopId = s.A, To = s.Phone, Kind = SystemSmsKinds.Help, ProviderMessageId = "SMhelp" + Guid.NewGuid().ToString("N"),
+        };
+        db.Add(help);
+        await db.SaveChangesAsync();
+        return help.Id;
+    }
+
+    private static SystemSmsSender SystemTexts(MessagingProviderResolver resolver, ITenantSettingsCache settings, ILoggerFactory? logs = null)
+    {
+        var time = new FixedTime(Daytime);
+        return new SystemSmsSender(resolver,
+            new RevocationService(new DealerPlatform.Crm.Contacts.CustomerService(time), settings, new NoOpEnrollmentStopper(), time, NullLogger<RevocationService>.Instance),
+            new SendOptions(), time, (logs ?? NullLoggerFactory.Instance).CreateLogger<SystemSmsSender>());
+    }
+
+    private async Task<SendOutcome> SystemSendAsync(SystemSeeded s, SystemSmsSender sender, SystemSmsRequestedEvent request)
+    {
+        await using var db = TenantScope.Create(Sql, s.TenantId);
+        return await sender.SendAsync(db, request, Ct);
+    }
+
+    private async Task<List<SystemSmsRequest>> SystemRowsAsync(Guid tenantId)
+    {
+        await using var db = TenantScope.Create(Sql, tenantId);
+        return await db.Set<SystemSmsRequest>().AsNoTracking().ToListAsync();
+    }
+
+    /// <summary>I1 (spec 7.9: a compliance floor): STOP confirmations and HELP replies ignore the dealer's switch, but not the contract, the connection or liveness.</summary>
+    [Fact]
+    public async Task System_texts_bypass_dealer_switch_but_not_entitlement()
+    {
+        var s = await SeedOptOutAsync();
+        var off = new FakeSettings(new() { [s.A] = new Dictionary<string, string> { [SettingKeys.SmsEnabled] = "false" } });
+        var sms = new RecordingSms();
+        var resolver = Resolver(off, sms);
+        Assert.Equal(SendGateReasons.ChannelDisabled, Blocked(await ResolveAsync(resolver, s.TenantId, s.A)));
+        await using (var db = TenantScope.Create(Sql, s.TenantId))
+            Assert.IsType<ProviderResolution.Ready>(await resolver.ResolveAsync(db, s.TenantId, s.A, ContactChannel.Sms, systemText: true, Ct));
+
+        var sender = SystemTexts(resolver, off);
+        Assert.Equal(SendOutcome.Sent, await SystemSendAsync(s, sender,
+            new SystemSmsRequestedEvent(Guid.NewGuid(), SystemSmsKinds.OptOutConfirmation, s.A, ConsentId: s.ConsentId)));
+        var helpId = await HelpRowAsync(s);
+        Assert.Equal(SendOutcome.Sent, await SystemSendAsync(s, sender,
+            new SystemSmsRequestedEvent(Guid.NewGuid(), SystemSmsKinds.Help, s.A, SystemSmsRequestId: helpId)));
+        Assert.Equal(2, sms.Calls.Count);
+        Assert.All(sms.Calls, c => Assert.Equal(s.OurNumber, c.Sms.From));
+        var rows = await SystemRowsAsync(s.TenantId);
+        Assert.All(rows, r => Assert.Equal((true, (DateTime?)null, (Guid?)null), (r.SentAt is not null, r.FailedAt, r.ConnectionId)));
+
+        // The contract ends: the system text is blocked, the provider never called, and only the request id is logged.
+        var t = await SeedOptOutAsync();
+        await EndAsync(t.TenantId, EntitlementKeys.SmsIncluded, Daytime.AddHours(-1));
+        var logs = new CapturingLoggerProvider();
+        using var factory = LoggerFactory.Create(b => b.AddProvider(logs).SetMinimumLevel(LogLevel.Trace));
+        var blockedSms = new RecordingSms();
+        var requestId = Guid.NewGuid();
+        Assert.Equal(SendOutcome.Skipped, await SystemSendAsync(t, SystemTexts(Resolver(off, blockedSms), off, factory),
+            new SystemSmsRequestedEvent(requestId, SystemSmsKinds.OptOutConfirmation, t.A, ConsentId: t.ConsentId)));
+        Assert.Empty(blockedSms.Calls);
+        var row = Assert.Single(await SystemRowsAsync(t.TenantId));
+        Assert.Equal((false, SendGateReasons.ChannelNotEntitled, 0), (row.FailedAt is null, row.FailureReason, row.SendAttempt));
+        var entry = Assert.Single(logs.Entries, e => e.Message.Contains(SendGateReasons.ChannelNotEntitled, StringComparison.Ordinal));
+        Assert.Equal(requestId, entry.Values.Single(v => v.Key == "RequestId").Value);
+        Assert.DoesNotContain(logs.Entries, e => e.AllText.Contains(t.Phone, StringComparison.Ordinal) || e.AllText.Contains(t.OurNumber, StringComparison.Ordinal));
+
+        // No sender number (no crm InboundAddress, no ProviderSender): the request fails with no-connection, nothing is sent.
+        var (u, ua, _) = await CrmTestData.TenantAsync(Sql, "GateSysNo");
+        await CrmTestData.EnableMessagingAsync(Sql, u, [ua], ContactChannel.Sms);
+        var phone = FictionalPhone();
+        Guid consentId;
+        await using (var db = TenantScope.Create(Sql, u))
+        {
+            var optOut = new ContactConsent
+            {
+                TenantId = u, Channel = ContactChannel.Sms, ContactPoint = phone, Status = ConsentStatus.OptOut, Source = "sms-keyword",
+                CapturedAt = Daytime.AddMinutes(-1), Basis = ConsentBasis.InboundInitiated, EvidenceRef = "sms:SMstop2",
+            };
+            db.Add(optOut);
+            await db.SaveChangesAsync();
+            consentId = optOut.Id;
+        }
+
+        var noSenderSms = new RecordingSms();
+        var noSender = new SystemSeeded(u, ua, "", phone, consentId);
+        Assert.Equal(SendOutcome.Skipped, await SystemSendAsync(noSender, SystemTexts(Resolver(off, noSenderSms), off),
+            new SystemSmsRequestedEvent(Guid.NewGuid(), SystemSmsKinds.OptOutConfirmation, ua, ConsentId: consentId)));
+        Assert.Empty(noSenderSms.Calls);
+        Assert.Equal(SendGateReasons.NoConnection, Assert.Single(await SystemRowsAsync(u)).FailureReason);
+    }
+
+    private SendReaperJobHandler Reaper(MessagingProviderResolver resolver, ITenantSettingsCache settings, ISmsProvider loggingSms, IServiceProvider services, DateTime now)
+    {
+        var time = new FixedTime(now);
+        var revocations = new RevocationService(new DealerPlatform.Crm.Contacts.CustomerService(time), settings, new NoOpEnrollmentStopper(), time,
+            NullLogger<RevocationService>.Instance);
+        var messages = new MessageSender(settings, resolver, revocations, new SendOptions(), time, NullLogger<MessageSender>.Instance);
+        return new SendReaperJobHandler(messages, SystemTexts(resolver, settings), new MessagingProviderAdapters(loggingSms, new RecordingEmail(), services),
+            new SendOptions(), time, NullLogger<SendReaperJobHandler>.Instance);
+    }
+
+    private async Task ReapAsync(Guid tenantId, Guid refId, SendReaperJobHandler handler)
+    {
+        await using var db = TenantScope.Create(Sql, tenantId);
+        await using var tx = await db.Database.BeginTransactionAsync(Ct);
+        await handler.HandleAsync(new ScheduledJobContext(Guid.NewGuid(), tenantId, CrmEvents.MessageReapJob, refId, 1, Guid.NewGuid()), db, Ct);
+        await db.SaveChangesAsync(Ct);
+        await tx.CommitAsync(Ct);
+    }
+
+    /// <summary>I2: the claim records its connection; the reaper looks the send up on that connection, through that provider's adapter.</summary>
+    [Fact]
+    public async Task Reaper_looks_up_on_the_claims_connection()
+    {
+        var s = await SeedAsync();
+        await CrmTestData.EnableMessagingAsync(Sql, s.TenantId, [s.A]);
+        var (connectionId, _) = await ConnectionAsync(s.TenantId, null, ProviderKind.Twilio, senderRooftops: [s.A]);
+        var logging = new RecordingSms();
+        var twilio = new RecordingSms { Lookup = _ => new SendLookupResult.Found("SMfound1") };
+        var services = new ServiceCollection().AddKeyedSingleton<ISmsProvider>(ProviderKind.Twilio, twilio).BuildServiceProvider();
+        // The registration Tasks 9 and 11 use: keyed by the provider (never Logging, which is the unkeyed provider).
+        var registered = Assert.Single(new ServiceCollection().AddSmsAdapter<LoggingSmsProvider>(ProviderKind.Twilio));
+        Assert.Equal((typeof(ISmsProvider), (object)ProviderKind.Twilio), (registered.ServiceType, registered.ServiceKey!));
+        Assert.Throws<ArgumentException>(() => new ServiceCollection().AddEmailAdapter<LoggingEmailProvider>(ProviderKind.Logging));
+        var settings = new FakeSettings();
+        var production = new MessagingProviderOptions { LoggingWithoutConnection = false };
+        var resolver = Resolver(settings, logging, options: production, services: services);
+
+        await using (var db = TenantScope.Create(Sql, s.TenantId))
+            Assert.NotNull(await Sender(resolver, settings).ClaimAsync(db, s.MessageId, Ct));
+        Assert.Equal(connectionId, (await MessageAsync(s)).Message.ConnectionId);
+
+        // After the lease, within the grace: Found through the Twilio adapter, on the claim's connection; the Logging stub is never asked.
+        await ReapAsync(s.TenantId, s.MessageId, Reaper(resolver, settings, logging, services, Daytime.AddMinutes(6)));
+        var message = (await MessageAsync(s)).Message;
+        Assert.Equal((DeliveryStatus.Sent, "SMfound1"), (message.DeliveryStatus, message.ProviderMessageId));
+        var asked = Assert.Single(twilio.Lookups);
+        Assert.Equal((connectionId, ProviderKind.Twilio, 3), (asked.ConnectionId, asked.Provider, asked.SecretVersion));
+        Assert.Equal("tenant", asked.Config.GetProperty("label").GetString());
+        Assert.Empty(logging.Lookups);
+
+        // The Logging path stores no connection.
+        var w = await SeedAsync();
+        await CrmTestData.EnableMessagingAsync(Sql, w.TenantId, [w.A]);
+        await using (var db = TenantScope.Create(Sql, w.TenantId))
+            Assert.NotNull(await Sender(Resolver(settings, logging), settings).ClaimAsync(db, w.MessageId, Ct));
+        Assert.Null((await MessageAsync(w)).Message.ConnectionId);
+    }
+
+    /// <summary>I2: a claim's connection whose provider has no adapter on the reaper's host is never NotFound (no requeue): Failed after the grace.</summary>
+    [Fact]
+    public async Task Reaper_without_adapter_fails_unknown_after_grace()
+    {
+        var s = await SeedAsync();
+        await CrmTestData.EnableMessagingAsync(Sql, s.TenantId, [s.A]);
+        var (connectionId, _) = await ConnectionAsync(s.TenantId, null, ProviderKind.Twilio, senderRooftops: [s.A]);
+        var logging = new RecordingSms { Lookup = _ => new SendLookupResult.NotFound() };
+        var twilio = new RecordingSms();
+        var withTwilio = new ServiceCollection().AddKeyedSingleton<ISmsProvider>(ProviderKind.Twilio, twilio).BuildServiceProvider();
+        var settings = new FakeSettings();
+        var resolver = Resolver(settings, logging, options: new MessagingProviderOptions(), services: withTwilio);
+        await using (var db = TenantScope.Create(Sql, s.TenantId))
+            Assert.NotNull(await Sender(resolver, settings).ClaimAsync(db, s.MessageId, Ct));
+        // The connection is disabled since: a lookup still uses it.
+        await using (var db = TenantScope.Create(Sql, s.TenantId))
+            await db.Set<ProviderConnection>().Where(c => c.Id == connectionId)
+                .ExecuteUpdateAsync(u => u.SetProperty(c => c.Status, ProviderConnectionStatus.Disabled));
+
+        var none = new ServiceCollection().BuildServiceProvider();
+        // Within the grace: waiting, nothing settled.
+        await ReapAsync(s.TenantId, s.MessageId, Reaper(resolver, settings, logging, none, Daytime.AddMinutes(6)));
+        Assert.Equal(DeliveryStatus.Sending, (await MessageAsync(s)).Message.DeliveryStatus);
+        // After the grace: send-outcome-unknown, one note, never requeued (the Logging stub's NotFound is never consulted).
+        await ReapAsync(s.TenantId, s.MessageId, Reaper(resolver, settings, logging, none, Daytime.AddMinutes(16)));
+        var (message, notes) = await MessageAsync(s);
+        Assert.Equal((DeliveryStatus.Failed, 1), (message.DeliveryStatus, message.SendAttempt));
+        Assert.Contains(MessageSender.UnknownOutcomeReason, Assert.Single(notes), StringComparison.Ordinal);
+        Assert.Empty(logging.Lookups);
+        Assert.Empty(twilio.Lookups);
+        Assert.Empty(twilio.Calls);
+
+        // A connection row that is gone (or another tenant's) is Unknown too.
+        var t = await SeedAsync();
+        await CrmTestData.EnableMessagingAsync(Sql, t.TenantId, [t.A]);
+        await using (var db = TenantScope.Create(Sql, t.TenantId))
+        {
+            Assert.NotNull(await Sender(Resolver(settings, logging), settings).ClaimAsync(db, t.MessageId, Ct));
+            await db.Set<Message>().Where(m => m.Id == t.MessageId).ExecuteUpdateAsync(u => u.SetProperty(m => m.ConnectionId, Guid.NewGuid()));
+        }
+
+        await ReapAsync(t.TenantId, t.MessageId, Reaper(resolver, settings, logging, withTwilio, Daytime.AddMinutes(16)));
+        Assert.Equal(DeliveryStatus.Failed, (await MessageAsync(t)).Message.DeliveryStatus);
+        Assert.Empty(logging.Lookups);
+    }
+
+    /// <summary>M3: a misconfiguration found while resolving is logged at Error with the message id and the provider name, and the message stays Queued.</summary>
+    [Fact]
+    public async Task Resolver_misconfiguration_is_logged_at_error()
+    {
+        var s = await SeedAsync();
+        await CrmTestData.EnableMessagingAsync(Sql, s.TenantId, [s.A]);
+        await ConnectionAsync(s.TenantId, null, ProviderKind.Twilio, senderRooftops: [s.A]);
+        var settings = new FakeSettings();
+        var logs = new CapturingLoggerProvider();
+        using var factory = LoggerFactory.Create(b => b.AddProvider(logs).SetMinimumLevel(LogLevel.Trace));
+        var resolver = Resolver(settings, new RecordingSms(), options: new MessagingProviderOptions());
+        var time = new FixedTime(Daytime);
+        var revocations = new RevocationService(new DealerPlatform.Crm.Contacts.CustomerService(time), settings, new NoOpEnrollmentStopper(), time,
+            NullLogger<RevocationService>.Instance);
+        var sender = new MessageSender(settings, resolver, revocations, new SendOptions(), time, factory.CreateLogger<MessageSender>());
+
+        await using (var db = TenantScope.Create(Sql, s.TenantId))
+            await Assert.ThrowsAsync<MessagingProviderConfigurationException>(() => sender.SendAsync(db, s.MessageId, Ct));
+        var (message, notes) = await MessageAsync(s);
+        Assert.Equal((DeliveryStatus.Queued, 0), (message.DeliveryStatus, message.SendAttempt));
+        Assert.Empty(notes);
+        var error = Assert.Single(logs.Entries, e => e.Level == LogLevel.Error);
+        Assert.Equal(s.MessageId, error.Values.Single(v => v.Key == "MessageId").Value);
+        Assert.Contains("Twilio", error.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>M6: under the kill switch, a ProviderSender counts only while its connection is Active; otherwise the Logging fallback sender.</summary>
+    [Fact]
+    public async Task Force_logging_sender_requires_active_connection()
+    {
+        var s = await SeedAsync();
+        await CrmTestData.EnableMessagingAsync(Sql, s.TenantId, [s.A]);
+        var (_, senders) = await ConnectionAsync(s.TenantId, null, ProviderKind.Twilio, ProviderConnectionStatus.Disabled, true, s.A);
+        var resolver = Resolver(new FakeSettings(), new RecordingSms(), options: new MessagingProviderOptions { ForceLogging = true });
+        var ready = Assert.IsType<ProviderResolution.Ready>(await ResolveAsync(resolver, s.TenantId, s.A));
+        Assert.Equal(s.Sender, ready.FromAddress);
+        Assert.NotEqual(senders[s.A], ready.FromAddress);
+    }
+
+    /// <summary>M8: the kill switch on outside Development is announced once, at startup, as a Warning.</summary>
+    [Fact]
+    public async Task Force_logging_warns_once_at_startup_outside_development()
+    {
+        async Task<List<CapturedLog>> StartAsync(MessagingProviderOptions options)
+        {
+            var logs = new CapturingLoggerProvider();
+            using var factory = LoggerFactory.Create(b => b.AddProvider(logs).SetMinimumLevel(LogLevel.Trace));
+            var check = new MessagingProviderStartupWarning(options, factory.CreateLogger<MessagingProviderStartupWarning>());
+            await check.StartAsync(Ct);
+            await check.StopAsync(Ct);
+            return logs.Entries.Where(e => e.Level >= LogLevel.Warning).ToList();
+        }
+
+        var warning = Assert.Single(await StartAsync(new MessagingProviderOptions { ForceLogging = true, Development = false }));
+        Assert.Equal(LogLevel.Warning, warning.Level);
+        Assert.Contains(MessagingProviderOptions.ForceLoggingKey, warning.Message, StringComparison.Ordinal);
+        Assert.Empty(await StartAsync(new MessagingProviderOptions { ForceLogging = true, Development = true }));
+        Assert.Empty(await StartAsync(new MessagingProviderOptions { ForceLogging = false, Development = false }));
     }
 }

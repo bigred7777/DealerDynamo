@@ -7,7 +7,6 @@ using DealerPlatform.Data.Integration;
 using DealerPlatform.Settings;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using LogLevel = Microsoft.Extensions.Logging.LogLevel;
 
@@ -34,13 +33,18 @@ namespace DealerPlatform.Crm.Messaging.Providers;
 /// </list>
 /// </summary>
 public sealed partial class MessagingProviderResolver(
-    EffectiveSettings settings, IChannelLiveStatus live, MessagingProviderOptions options, ISmsProvider loggingSms, IEmailProvider loggingEmail,
-    IServiceProvider services, IConfiguration configuration, ILogger<MessagingProviderResolver> logger) : IMessagingProviderResolver
+    EffectiveSettings settings, IChannelLiveStatus live, MessagingProviderOptions options, MessagingProviderAdapters adapters,
+    IConfiguration configuration, ILogger<MessagingProviderResolver> logger) : IMessagingProviderResolver
 {
     private readonly ConcurrentDictionary<ProviderKind, bool> _platformChecked = new();
 
     /// <inheritdoc />
-    public async Task<ProviderResolution> ResolveAsync(PlatformDbContext db, Guid tenantId, Guid rooftopId, ContactChannel channel, CancellationToken ct)
+    public Task<ProviderResolution> ResolveAsync(PlatformDbContext db, Guid tenantId, Guid rooftopId, ContactChannel channel, CancellationToken ct) =>
+        ResolveAsync(db, tenantId, rooftopId, channel, systemText: false, ct);
+
+    /// <inheritdoc />
+    public async Task<ProviderResolution> ResolveAsync(
+        PlatformDbContext db, Guid tenantId, Guid rooftopId, ContactChannel channel, bool systemText, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(db);
         if (channel is not (ContactChannel.Sms or ContactChannel.Email))
@@ -53,7 +57,7 @@ public sealed partial class MessagingProviderResolver(
         {
             case ChannelGate.NotEntitled:
                 return Block(tenantId, rooftopId, channel, SendGateReasons.ChannelNotEntitled);
-            case ChannelGate.SwitchedOff:
+            case ChannelGate.SwitchedOff when !systemText:
                 return Block(tenantId, rooftopId, channel, SendGateReasons.ChannelDisabled);
         }
 
@@ -89,6 +93,12 @@ public sealed partial class MessagingProviderResolver(
             .Where(s => s.TenantId == tenantId && s.RooftopId == rooftopId && s.Channel == providerChannel && s.Status == ProviderSenderStatus.Active);
         if (connection.ConnectionId != Guid.Empty)
             senders = senders.Where(s => s.ConnectionId == connection.ConnectionId);
+        else
+        {
+            // Fix round 1 (M6): on the Logging provider (kill switch) a sender counts only while its connection is Active.
+            var connections = db.Set<ProviderConnection>();
+            senders = senders.Where(s => connections.Any(c => c.Id == s.ConnectionId && c.Status == ProviderConnectionStatus.Active));
+        }
         var from = await senders.OrderByDescending(s => s.IsDefault).ThenBy(s => s.CreatedAt).ThenBy(s => s.Id)
             .Select(s => s.Address).FirstOrDefaultAsync(ct);
         if (from is null && connection.Provider == ProviderKind.Logging)
@@ -107,20 +117,16 @@ public sealed partial class MessagingProviderResolver(
     /// The adapter for <paramref name="provider"/> on <paramref name="channel"/>: the host's (unkeyed) providers for
     /// <see cref="ProviderKind.Logging"/>, otherwise the keyed registration, after the provider's platform settings were checked once.
     /// </summary>
-    /// <exception cref="InvalidOperationException">No adapter is registered for the provider and channel, or a platform setting it needs is missing.</exception>
+    /// <exception cref="MessagingProviderConfigurationException">No adapter is registered for the provider and channel, or a platform setting it needs is missing.</exception>
     private (ISmsProvider? Sms, IEmailProvider? Email) Providers(ProviderKind provider, ContactChannel channel)
     {
         if (provider == ProviderKind.Logging)
-            return channel == ContactChannel.Sms ? (loggingSms, null) : (null, loggingEmail);
+            return channel == ContactChannel.Sms ? (adapters.Sms(provider), null) : (null, adapters.Email(provider));
 
-        ISmsProvider? sms = null;
-        IEmailProvider? email = null;
-        if (channel == ContactChannel.Sms)
-            sms = services.GetKeyedService<ISmsProvider>(provider);
-        else
-            email = services.GetKeyedService<IEmailProvider>(provider);
+        var sms = channel == ContactChannel.Sms ? adapters.Sms(provider) : null;
+        var email = channel == ContactChannel.Email ? adapters.Email(provider) : null;
         if (sms is null && email is null)
-            throw new InvalidOperationException(
+            throw new MessagingProviderConfigurationException(provider, null,
                 $"An active {channel} connection uses provider '{provider}', but this host has no {channel} adapter registered for it.");
         if (!_platformChecked.ContainsKey(provider))
         {

@@ -6,6 +6,7 @@ using DealerPlatform.Crm.Messaging;
 using DealerPlatform.Crm.Messaging.Providers;
 using DealerPlatform.Data;
 using DealerPlatform.Data.Crm;
+using DealerPlatform.Data.Integration;
 using DealerPlatform.Messaging.Scheduling;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
@@ -22,7 +23,11 @@ namespace DealerPlatform.Crm.Messaging.Sending;
 /// <item><b>Already settled</b> (no longer Sending: an outcome, a status callback or an earlier reaper run applied) → nothing.</item>
 /// <item><b>Lease not over</b> → rescheduled for the lease end. A Sending row with no lease has an expired one (from its claim time),
 /// so it is never pushed forward.</item>
-/// <item><b>Lookup</b> (outside any lock, with the provider of the message's channel and <see cref="ProviderConnectionContext.None"/>):
+/// <item><b>Lookup</b> (outside any lock) on the claim's connection (fix round 1, I2): the row's <c>ConnectionId</c> is loaded whatever its
+/// status (only a lookup) and rebuilt into a <see cref="ProviderConnectionContext"/>, and its provider's adapter
+/// (<see cref="MessagingProviderAdapters"/>) is asked; no <c>ConnectionId</c> means the Logging provider with
+/// <see cref="ProviderConnectionContext.None"/>. A connection row that is gone, or a provider with no adapter on this host, answers Unknown
+/// (never NotFound, so never a resend):
 /// sender, recipient, the claim's body hash and the window <c>SendingStartedAt − 1 min</c> to <c>SendLeaseUntil + LookupGrace</c>. An
 /// exception is Unknown.</item>
 /// <item><b>Settle</b> (a transaction of its own on a sibling context, the row re-read with UPDLOCK; skipped if it is no longer Sending with
@@ -41,7 +46,7 @@ namespace DealerPlatform.Crm.Messaging.Sending;
 /// Logs ids, attempts and result kinds only. Scoped.
 /// </summary>
 public sealed partial class SendReaperJobHandler(
-    MessageSender messages, SystemSmsSender systemTexts, ISmsProvider sms, IEmailProvider email, SendOptions options, TimeProvider time,
+    MessageSender messages, SystemSmsSender systemTexts, MessagingProviderAdapters adapters, SendOptions options, TimeProvider time,
     ILogger<SendReaperJobHandler> logger) : IScheduledJobHandler
 {
     /// <summary>How long the reaper waits between lookups within the grace.</summary>
@@ -70,7 +75,7 @@ public sealed partial class SendReaperJobHandler(
         var m = await db.Set<Message>().AsNoTracking().Where(x => x.Id == id)
             .Select(x => new
             {
-                x.DeliveryStatus, x.SendAttempt, x.SendingStartedAt, x.SendLeaseUntil, x.FromAddress, x.ToAddress, x.BodyHash, x.Body,
+                x.DeliveryStatus, x.SendAttempt, x.SendingStartedAt, x.SendLeaseUntil, x.FromAddress, x.ToAddress, x.BodyHash, x.Body, x.ConnectionId,
                 Channel = db.Set<Conversation>().Where(c => c.Id == x.ConversationId).Select(c => (ContactChannel?)c.Channel).FirstOrDefault(),
             })
             .SingleOrDefaultAsync(ct);
@@ -98,7 +103,7 @@ public sealed partial class SendReaperJobHandler(
         {
             var lookup = new SendLookup(id, m.FromAddress, m.ToAddress, m.BodyHash ?? SHA256.HashData(Encoding.UTF8.GetBytes(m.Body)),
                 Utc(started - WindowSlack), Utc(deadline));
-            result = await LookupAsync(m.Channel == ContactChannel.Sms ? sms.LookupAsync : email.LookupAsync, lookup, ct);
+            result = await LookupAsync(db, m.ConnectionId, m.Channel.Value, lookup, ct);
         }
 
         // M2 (spec 7.1): only an SMS lookup's NotFound is reliable; an email's NotFound counts as Unknown.
@@ -176,7 +181,8 @@ public sealed partial class SendReaperJobHandler(
         var deadline = lease + options.LookupGrace;
         SendLookupResult result = new SendLookupResult.Unknown();
         if (r.FromAddress is not null && r.BodyHash is not null)
-            result = await LookupAsync(sms.LookupAsync, new SendLookup(id, r.FromAddress, r.To, r.BodyHash, Utc(started - WindowSlack), Utc(deadline)), ct);
+            result = await LookupAsync(db, r.ConnectionId, ContactChannel.Sms,
+                new SendLookup(id, r.FromAddress, r.To, r.BodyHash, Utc(started - WindowSlack), Utc(deadline)), ct);
 
         // Ruling: a system text is never resent, so NotFound after the grace fails it like Unknown.
         var verdict = Decide(result, now > deadline, requeueAllowed: false);
@@ -220,11 +226,35 @@ public sealed partial class SendReaperJobHandler(
     };
 
     private async Task<SendLookupResult> LookupAsync(
-        Func<ProviderConnectionContext, SendLookup, CancellationToken, Task<SendLookupResult>> lookup, SendLookup request, CancellationToken ct)
+        PlatformDbContext db, Guid? connectionId, ContactChannel channel, SendLookup request, CancellationToken ct)
     {
         try
         {
-            var result = await lookup(ProviderConnectionContext.None, request, ct);
+            var connection = ProviderConnectionContext.None;
+            if (connectionId is { } cid)
+            {
+                var row = await db.Set<ProviderConnection>().AsNoTracking().Where(c => c.Id == cid)
+                    .Select(c => new { c.TenantId, c.Provider, c.SecretVersion, c.ConfigJson }).SingleOrDefaultAsync(ct);
+                if (row is null)
+                {
+                    LogNoConnection(logger, request.MessageId, cid);
+                    return new SendLookupResult.Unknown();
+                }
+
+                using var config = System.Text.Json.JsonDocument.Parse(string.IsNullOrWhiteSpace(row.ConfigJson) ? "{}" : row.ConfigJson);
+                connection = new ProviderConnectionContext(row.TenantId, cid, row.Provider, row.SecretVersion, config.RootElement.Clone());
+            }
+
+            Func<ProviderConnectionContext, SendLookup, CancellationToken, Task<SendLookupResult>>? lookup = channel == ContactChannel.Sms
+                ? adapters.Sms(connection.Provider) is { } s ? s.LookupAsync : null
+                : adapters.Email(connection.Provider) is { } e ? e.LookupAsync : null;
+            if (lookup is null)
+            {
+                LogNoAdapter(logger, request.MessageId, connection.Provider, channel);
+                return new SendLookupResult.Unknown();
+            }
+
+            var result = await lookup(connection, request, ct);
             if (result is SendLookupResult.Found { ProviderMessageId: var pid } && string.IsNullOrWhiteSpace(pid))
                 return new SendLookupResult.Unknown();
             return result ?? new SendLookupResult.Unknown();
@@ -235,6 +265,12 @@ public sealed partial class SendReaperJobHandler(
             return new SendLookupResult.Unknown();
         }
     }
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "Reaper: {Id} was sent on connection {ConnectionId}, which no longer exists; the lookup is unknown.")]
+    private static partial void LogNoConnection(ILogger logger, Guid id, Guid connectionId);
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "Reaper: {Id} was sent through provider {Provider}, which has no {Channel} adapter on this host; the lookup is unknown.")]
+    private static partial void LogNoAdapter(ILogger logger, Guid id, DealerPlatform.Data.Integration.ProviderKind provider, ContactChannel channel);
 
     [LoggerMessage(Level = LogLevel.Debug, Message = "Reaper: {Id} is no longer Sending (settled); nothing to do.")]
     private static partial void LogSettled(ILogger logger, Guid id);

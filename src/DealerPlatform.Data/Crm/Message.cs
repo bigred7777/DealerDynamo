@@ -48,6 +48,12 @@ public class Message : TenantEntity, ISoftDeletable
     public DateTime? SendLeaseUntil { get; set; }
     /// <summary>Outbound only (Plan 4 Task 1): SHA-256 of the UTF-8 body, set at claim (the reaper matches a provider's message list on it).</summary>
     public byte[]? BodyHash { get; set; }
+    /// <summary>
+    /// Plan 4 Task 6 (fix round 1, I2): the <c>integration.ProviderConnection</c> the current claim sent on, so the reaper looks the send up
+    /// on the same connection and adapter; null for the host's Logging provider (<c>ProviderConnectionContext.None</c>). No FK: a lookup
+    /// must still work for a Disabled connection, and a missing row only makes the lookup Unknown.
+    /// </summary>
+    public Guid? ConnectionId { get; set; }
     public bool IsDeleted { get; set; }
 }
 

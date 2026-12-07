@@ -2523,6 +2523,9 @@ namespace DealerPlatform.Data.Migrations
                     b.Property<byte[]>("BodyHash")
                         .HasColumnType("binary(32)");
 
+                    b.Property<Guid?>("ConnectionId")
+                        .HasColumnType("uniqueidentifier");
+
                     b.Property<Guid>("ConversationId")
                         .HasColumnType("uniqueidentifier");
 
@@ -3508,6 +3511,9 @@ namespace DealerPlatform.Data.Migrations
 
                     b.Property<byte[]>("BodyHash")
                         .HasColumnType("binary(32)");
+
+                    b.Property<Guid?>("ConnectionId")
+                        .HasColumnType("uniqueidentifier");
 
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("datetime2(3)");

@@ -200,7 +200,19 @@ public sealed partial class CampaignSendJobHandler(
     {
         // Plan 4 Task 6: the sending gate, once per batch for the campaign's rooftop. Closed (an entitlement ended, the switch turned off,
         // onboarding no longer live) → every recipient of this batch is Skipped with the gate's reason; the next batches do the same.
-        if (await providers.ResolveAsync(db, campaign.TenantId, campaign.RooftopId, channel, ct) is ProviderResolution.Blocked blocked)
+        ProviderResolution gate;
+        try
+        {
+            gate = await providers.ResolveAsync(db, campaign.TenantId, campaign.RooftopId, channel, ct);
+        }
+        catch (MessagingProviderConfigurationException e)
+        {
+            // Fix round 1 (M3): logged with ids and names only; the run rolls back and the scheduler retries it.
+            LogMisconfigured(logger, campaign.Id, e.Provider, e.Setting ?? "(adapter)");
+            throw;
+        }
+
+        if (gate is ProviderResolution.Blocked blocked)
         {
             foreach (var recipient in batch)
                 Record(db, campaign, recipient, channel, CampaignSendStatus.Skipped, blocked.Reason, null, now, counts);
@@ -306,6 +318,9 @@ public sealed partial class CampaignSendJobHandler(
         QueueOutcome.FooterUnavailable => result.Reason ?? "footer-unavailable",
         _ => result.Outcome.ToString().ToLowerInvariant(),
     };
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "Campaign {CampaignId}: provider {Provider} is misconfigured on this host (missing {Missing}); the batch is retried.")]
+    private static partial void LogMisconfigured(ILogger logger, Guid campaignId, DealerPlatform.Data.Integration.ProviderKind provider, string missing);
 
     [LoggerMessage(Level = LogLevel.Debug, Message = "Campaign job for {CampaignId}: nothing to send.")]
     private static partial void LogNothingToDo(ILogger logger, Guid campaignId);

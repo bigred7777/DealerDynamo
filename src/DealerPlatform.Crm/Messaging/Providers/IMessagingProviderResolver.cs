@@ -14,5 +14,14 @@ public interface IMessagingProviderResolver
     /// through <paramref name="db"/> (bound to <paramref name="tenantId"/>; it may carry the caller's open transaction). Returns
     /// <see cref="ProviderResolution.Blocked"/> with the first failing check: entitlement, dealer switch, connection, liveness.
     /// </summary>
-    Task<ProviderResolution> ResolveAsync(PlatformDbContext db, Guid tenantId, Guid rooftopId, ContactChannel channel, CancellationToken ct);
+    Task<ProviderResolution> ResolveAsync(PlatformDbContext db, Guid tenantId, Guid rooftopId, ContactChannel channel, CancellationToken ct) =>
+        ResolveAsync(db, tenantId, rooftopId, channel, systemText: false, ct);
+
+    /// <summary>
+    /// As <see cref="ResolveAsync(PlatformDbContext, Guid, Guid, ContactChannel, CancellationToken)"/>; with <paramref name="systemText"/>
+    /// (STOP confirmations and HELP replies, a compliance floor: spec 7.9, fix round 1 I1) the dealer switch (<c>channel-disabled</c>) is
+    /// not checked. The entitlement, the connection and liveness still are.
+    /// </summary>
+    /// <exception cref="MessagingProviderConfigurationException">A host misconfiguration (no adapter for the connection's provider, a missing platform setting).</exception>
+    Task<ProviderResolution> ResolveAsync(PlatformDbContext db, Guid tenantId, Guid rooftopId, ContactChannel channel, bool systemText, CancellationToken ct);
 }

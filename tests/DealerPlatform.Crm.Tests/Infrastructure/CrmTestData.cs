@@ -60,9 +60,12 @@ public static class CrmTestData
     public static MessagingProviderResolver Resolver(
         ITenantSettingsCache settings, TimeProvider time, ISmsProvider sms, IEmailProvider email, MessagingProviderOptions? options = null,
         IServiceProvider? services = null, IConfiguration? configuration = null) =>
-        new(Effective(settings, time), new ChannelLiveStatus(), options ?? new MessagingProviderOptions { LoggingWithoutConnection = true }, sms, email,
-            services ?? new ServiceCollection().BuildServiceProvider(), configuration ?? new ConfigurationBuilder().Build(),
+        new(Effective(settings, time), new ChannelLiveStatus(), options ?? new MessagingProviderOptions { LoggingWithoutConnection = true },
+            new MessagingProviderAdapters(sms, email, services ?? new ServiceCollection().BuildServiceProvider()), configuration ?? new ConfigurationBuilder().Build(),
             NullLogger<MessagingProviderResolver>.Instance);
+
+    /// <summary>A service provider with no keyed provider adapters (only the Logging providers exist).</summary>
+    public static IServiceProvider NoAdapters => new ServiceCollection().BuildServiceProvider();
 
     /// <summary>Since when <see cref="EnableMessagingAsync"/> grants the channels: before any test clock.</summary>
     public static readonly DateTime EntitledSince = new(2000, 1, 1, 0, 0, 0, DateTimeKind.Utc);

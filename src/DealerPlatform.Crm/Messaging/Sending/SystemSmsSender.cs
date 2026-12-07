@@ -135,10 +135,22 @@ public partial class SystemSmsSender(
                 return null;
             }
 
-            // Plan 4 Task 6: the sending gate and the connection. A closed gate fails the request (never the allowance: Task 7).
+            // Plan 4 Task 6: the sending gate (minus the dealer switch) and the connection. A closed gate fails the request (never the allowance: Task 7).
             string from;
             ProviderResolution.Ready ready;
-            switch (await providers.ResolveAsync(db, tenantId, request.RooftopId, ContactChannel.Sms, token))
+            // Fix round 1 (I1): system-text mode, so the dealer's switch never blocks a STOP confirmation or a HELP reply (spec 7.9).
+            ProviderResolution resolution;
+            try
+            {
+                resolution = await providers.ResolveAsync(db, tenantId, request.RooftopId, ContactChannel.Sms, systemText: true, token);
+            }
+            catch (MessagingProviderConfigurationException e)
+            {
+                LogMisconfigured(logger, request.RequestId, e.Provider, e.Setting ?? "(adapter)");
+                throw;
+            }
+
+            switch (resolution)
             {
                 case ProviderResolution.Ready r:
                     ready = r;
@@ -161,6 +173,7 @@ public partial class SystemSmsSender(
             row.SendingStartedAt = now;
             row.SendLeaseUntil = now + options.LeaseDuration;
             row.FromAddress = from;
+            row.ConnectionId = ready.Connection.ConnectionId == Guid.Empty ? null : ready.Connection.ConnectionId;
             row.BodyHash = SHA256.HashData(Encoding.UTF8.GetBytes(text));
             await new SqlJobScheduler(db).ScheduleAsync(CrmEvents.MessageReapJob, row.Id, row.SendLeaseUntil.Value, token);
             LogClaimed(logger, row.Kind, request.RequestId, row.Id, row.SendAttempt);
@@ -322,6 +335,9 @@ public partial class SystemSmsSender(
             throw new InvalidOperationException(
                 "A system text's claim and outcome commit in transactions of their own: use a context with no transaction open (CreateSibling).");
     }
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "System SMS {RequestId} cannot be sent: provider {Provider} is misconfigured on this host (missing {Missing}); left for a retry.")]
+    private static partial void LogMisconfigured(ILogger logger, Guid requestId, DealerPlatform.Data.Integration.ProviderKind provider, string missing);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "System SMS {RequestId} was not sent: {Reason}.")]
     private static partial void LogBlocked(ILogger logger, Guid requestId, string reason);

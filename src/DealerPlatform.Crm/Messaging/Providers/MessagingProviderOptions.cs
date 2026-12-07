@@ -27,6 +27,9 @@ public sealed class MessagingProviderOptions
     /// </summary>
     public bool LoggingWithoutConnection { get; init; }
 
+    /// <summary>Whether the host runs in the Development environment (the kill switch's startup warning is skipped there).</summary>
+    public bool Development { get; init; }
+
     /// <summary>
     /// Reads <see cref="ForceLoggingKey"/> (unset: true in Development, false elsewhere) and the environment. No environment (a host without
     /// one) counts as Production.
@@ -41,6 +44,7 @@ public sealed class MessagingProviderOptions
         {
             ForceLogging = ReadForceLogging(configuration) ?? development,
             LoggingWithoutConnection = development || test,
+            Development = development,
         };
     }
 

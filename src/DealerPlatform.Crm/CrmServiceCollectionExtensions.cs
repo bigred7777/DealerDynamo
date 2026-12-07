@@ -77,8 +77,7 @@ public static class CrmServiceCollectionExtensions
     /// a singleton <c>ITenantSettingsCache</c> (the Workers host registers it since Task 7, for <see cref="LeadProcessor"/>'s SLA
     /// setting). Handlers: consumer <see cref="LeadReceivedHandler"/> (<c>crm-leads</c>) and jobs <see cref="LeadSlaJobHandler"/> and
     /// <see cref="LeadReconcileJobHandler"/>; outbound messages (Task 11): consumer <see cref="MessageQueuedHandler"/> (<c>crm-messages</c>)
-    /// and job <see cref="MessageSendJobHandler"/>, with the providers <paramref name="configuration"/> selects (refused at startup unless
-    /// <c>Logging</c>); Task 12: consumer <see cref="SystemSmsHandler"/> (<c>crm-system-sms</c>: opt-out confirmations and HELP replies) and
+    /// and job <see cref="MessageSendJobHandler"/>, with the provider each send's connection selects (<see cref="IMessagingProviderResolver"/>, Plan 4 Task 6); Task 12: consumer <see cref="SystemSmsHandler"/> (<c>crm-system-sms</c>: opt-out confirmations and HELP replies) and
     /// job <see cref="RevocationAutoConvertJobHandler"/>; Task 13: job <see cref="ProcessStepJobHandler"/> (<c>crm.process.step</c>); Task 15: job <see cref="AppointmentReminderJobHandler"/> (<c>crm.appointment.reminder</c>); Task 16: job <see cref="CampaignSendJobHandler"/> (<c>crm.campaign.send</c>); Plan 4 Task 2: job <see cref="SendReaperJobHandler"/> (<c>crm.message.reap</c>). <see cref="RooftopClock"/> is not registered here: message sending is stateless and resolves zones from the
     /// settings snapshot (<see cref="RooftopClock.Zone"/>).
     /// </summary>
@@ -108,7 +107,9 @@ public static class CrmServiceCollectionExtensions
     }
 
     /// <summary>
-    /// Providers (validated: only <c>Logging</c>), the two-phase <see cref="MessageSender"/> and <see cref="SystemSmsSender"/> with their <see cref="SendOptions"/>
+    /// Providers (<see cref="MessagingProviders.AddMessagingProviders"/>: the Logging providers as the unkeyed defaults, the adapters registry,
+    /// the kill-switch options and the sending gate, <see cref="IMessagingProviderResolver"/>, which picks each send's provider from the
+    /// connection table; real adapters are registered keyed by provider), the two-phase <see cref="MessageSender"/> and <see cref="SystemSmsSender"/> with their <see cref="SendOptions"/>
     /// (<c>Crm:Sending</c>, validated when first resolved) and the stateless <see cref="MessageService"/> (needs <c>ITenantSettingsCache</c>
     /// and logging from the host).
     /// </summary>

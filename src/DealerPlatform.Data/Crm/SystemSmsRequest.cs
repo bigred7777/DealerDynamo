@@ -60,6 +60,13 @@ public class SystemSmsRequest : TenantEntity
     /// <summary>Plan 4 Task 2: SHA-256 of the UTF-8 text sent by the current claim (for the reaper's lookup).</summary>
     public byte[]? BodyHash { get; set; }
 
+    /// <summary>
+    /// Plan 4 Task 6 (fix round 1, I2): the <c>integration.ProviderConnection</c> the current claim sent on, so the reaper looks the send up
+    /// on the same connection and adapter; null for the host's Logging provider (<c>ProviderConnectionContext.None</c>). No FK: a lookup
+    /// must still work for a Disabled connection, and a missing row only makes the lookup Unknown.
+    /// </summary>
+    public Guid? ConnectionId { get; set; }
+
     /// <summary>Plan 4 Task 2: when the reply was given up (refused by the provider, or its outcome stayed unknown).</summary>
     public DateTime? FailedAt { get; set; }
 

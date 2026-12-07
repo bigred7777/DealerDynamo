@@ -53,14 +53,14 @@ public static class MessagingProviders
         Enum.GetNames<ProviderKind>().Contains(value, StringComparer.OrdinalIgnoreCase);
 
     /// <summary>Checks the platform settings <paramref name="provider"/> needs (<see cref="PlatformSettings"/>); names a missing setting, never a value.</summary>
-    /// <exception cref="InvalidOperationException">A required platform setting is not set.</exception>
+    /// <exception cref="MessagingProviderConfigurationException">A required platform setting is not set.</exception>
     public static void ValidatePlatform(IConfiguration configuration, ProviderKind provider)
     {
         ArgumentNullException.ThrowIfNull(configuration);
         foreach (var key in PlatformSettings.GetValueOrDefault(provider) ?? [])
         {
             if (string.IsNullOrWhiteSpace(configuration[key]))
-                throw new InvalidOperationException(
+                throw new MessagingProviderConfigurationException(provider, key,
                     $"Setting '{key}' is required because a messaging connection uses provider '{provider}' (environment variable {key.Replace(":", "__", StringComparison.Ordinal)} or Key Vault).");
         }
     }
@@ -77,7 +77,10 @@ public static class MessagingProviders
         services.TryAddSingleton<IEmailProvider, LoggingEmailProvider>();
         services.TryAddSingleton<ISmsProvider, LoggingSmsProvider>();
         services.TryAddSingleton(sp => MessagingProviderOptions.From(sp.GetRequiredService<IConfiguration>(), sp.GetService<IHostEnvironment>()));
+        services.TryAddSingleton<MessagingProviderAdapters>();
         services.TryAddSingleton<IMessagingProviderResolver, MessagingProviderResolver>();
+        // Fix round 1 (M8): the kill switch on outside Development is announced once at startup.
+        services.AddHostedService<MessagingProviderStartupWarning>();
         return services;
     }
 }

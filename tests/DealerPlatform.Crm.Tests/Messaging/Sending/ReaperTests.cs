@@ -193,7 +193,8 @@ public sealed class ReaperTests(PlatformFixture platform)
 
     private static SendReaperJobHandler Reaper(FakeSms sms, TimeProvider time, SystemSmsSender? systemTexts = null, IEmailProvider? email = null) =>
         new(Sender(sms, time, email), systemTexts ?? new SystemSmsSender(CrmTestData.Resolver(new FakeSettings(), time, sms, new NoEmail()), Revocations(time), new SendOptions(), time, NullLogger<SystemSmsSender>.Instance),
-            sms, email ?? new NoEmail(), new SendOptions(), time, NullLogger<SendReaperJobHandler>.Instance);
+            new MessagingProviderAdapters(sms, email ?? new NoEmail(), CrmTestData.NoAdapters),
+            new SendOptions(), time, NullLogger<SendReaperJobHandler>.Instance);
 
     /// <summary>Runs <c>crm.message.reap</c> as SchedulerHost does: one transaction on the host's context, handler, save, commit.</summary>
     private async Task ReapAsync(Guid tenantId, Guid refId, SendReaperJobHandler handler)
