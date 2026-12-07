@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/images/dealer-dynamo-banner.png" alt="Dealer Dynamo: See You in the Winners Circle!" width="860">
+</p>
+
 # Dealer Dynamo
 
 Enterprise automotive dealership platform: **CRM**, **Dealer Websites** and a **Dealer Management System (DMS)** on one shared data foundation.

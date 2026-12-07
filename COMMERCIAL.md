@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/images/dealer-dynamo-banner.png" alt="Dealer Dynamo: See You in the Winners Circle!" width="640">
+</p>
+
 # Commercial licensing
 
 Dealer Dynamo is open source under the [GNU Affero General Public License v3.0](LICENSE) (AGPL-3.0). You may use, modify and run it free of charge under that license.
