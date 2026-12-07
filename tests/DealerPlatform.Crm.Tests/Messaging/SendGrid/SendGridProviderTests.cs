@@ -202,6 +202,44 @@ public sealed class SendGridProviderTests(PlatformFixture platform) : IAsyncLife
         Assert.Equal(TimeSpan.FromMinutes(5), SendGridSignature.ReplayWindow);
     }
 
+    /// <summary>Fix round 1 (M4): only a P-256 key verifies; another 256-bit curve, correctly signed, is refused.</summary>
+    [Fact]
+    public void Signature_requires_p256()
+    {
+        var now = new DateTimeOffset(2026, 7, 1, 16, 0, 0, TimeSpan.Zero);
+        var body = Encoding.UTF8.GetBytes("""[{"event":"delivered","sg_event_id":"e1"}]""");
+        var timestamp = FakeSendGrid.Timestamp(now);
+        using var brainpool = System.Security.Cryptography.ECDsa.Create(System.Security.Cryptography.ECCurve.NamedCurves.brainpoolP256r1);
+        Assert.Equal(256, brainpool.KeySize);
+        var publicKey = Convert.ToBase64String(brainpool.ExportSubjectPublicKeyInfo());
+        Assert.False(SendGridSignature.IsValid(publicKey, timestamp, body, FakeSendGrid.Sign(brainpool, timestamp, body), now));
+        using var p384 = System.Security.Cryptography.ECDsa.Create(System.Security.Cryptography.ECCurve.NamedCurves.nistP384);
+        Assert.False(SendGridSignature.IsValid(Convert.ToBase64String(p384.ExportSubjectPublicKeyInfo()), timestamp, body,
+            Convert.ToBase64String(p384.SignData(Encoding.UTF8.GetBytes(timestamp).Concat(body).ToArray(),
+                System.Security.Cryptography.HashAlgorithmName.SHA256, System.Security.Cryptography.DSASignatureFormat.Rfc3279DerSequence)), now));
+        // The same check accepts P-256.
+        var (key, p256) = FakeSendGrid.NewEventKey();
+        Assert.True(SendGridSignature.IsValid(p256, timestamp, body, FakeSendGrid.Sign(key, timestamp, body), now));
+    }
+
+    /// <summary>Fix round 1 (I1): the exact method and path per list: the ASM global unsubscribe and the bounce list, address escaped.</summary>
+    [Fact]
+    public async Task Suppression_paths_are_pinned()
+    {
+        const string email = "pat+promo@example.com";
+        Assert.Equal("/v3/asm/suppressions/global/pat%2Bpromo%40example.com", SendGridClient.SuppressionPath(SendGridSuppressionList.Unsubscribes, email));
+        Assert.Equal("/v3/suppression/bounces/pat%2Bpromo%40example.com", SendGridClient.SuppressionPath(SendGridSuppressionList.Bounces, email));
+        var fake = new FakeSendGrid();
+        var client = new SendGridClient(fake.Factory);
+        foreach (var list in new[] { SendGridSuppressionList.Unsubscribes, SendGridSuppressionList.Bounces })
+            using (await client.DeleteSuppressionAsync(SendGridRegion.Global, "fake-parent", FakeSendGrid.Subuser, list, email, Ct)) { }
+        Assert.Equal(
+            ["DELETE https://api.sendgrid.com/v3/asm/suppressions/global/pat%2Bpromo%40example.com",
+             "DELETE https://api.sendgrid.com/v3/suppression/bounces/pat%2Bpromo%40example.com"],
+            fake.Requests.Select(r => $"{r.Method} {r.Uri.AbsoluteUri}").ToList());
+        Assert.All(fake.Requests, r => Assert.Equal(FakeSendGrid.Subuser, r.OnBehalfOf));
+    }
+
     // ---------------------------------------------------------------- classification
 
     [Theory]

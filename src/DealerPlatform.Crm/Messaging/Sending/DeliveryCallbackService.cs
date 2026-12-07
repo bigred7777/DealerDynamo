@@ -164,7 +164,7 @@ public sealed partial class DeliveryCallbackService(MessageSender messages, Syst
                 return await MessageAsync(db, message, new DeliveryStatusChanged(e.Provider, e.EventId, e.ProviderMessageId, message.Id, status, e.Code)
                 {
                     ConnectionId = e.ConnectionId,
-                }, now, token);
+                }, now, token, failedIsTerminal: true);
             return await EmailOptOutAsync(db, message, e, token);
         }, ct);
         LogEmailApplied(logger, e.Provider, e.OurId, e.Kind, e.Code ?? "-", outcome);
@@ -194,7 +194,10 @@ public sealed partial class DeliveryCallbackService(MessageSender messages, Syst
             : DeliveryCallbackOutcome.Unchanged;
     }
 
-    private async Task<DeliveryCallbackOutcome> MessageAsync(PlatformDbContext db, Message message, DeliveryStatusChanged e, DateTime now, CancellationToken ct)
+    /// <param name="failedIsTerminal">Fix round 1 (M3), email: a pending Failed (a bounce, a drop) is final; a later Delivered never replaces it.
+    /// SMS keeps the carrier rule (a Delivered may follow a transient Failed report).</param>
+    private async Task<DeliveryCallbackOutcome> MessageAsync(
+        PlatformDbContext db, Message message, DeliveryStatusChanged e, DateTime now, CancellationToken ct, bool failedIsTerminal = false)
     {
         if (message.ProviderMessageId is { } known && !string.Equals(known, e.ProviderMessageId, StringComparison.Ordinal))
         {
@@ -206,7 +209,7 @@ public sealed partial class DeliveryCallbackService(MessageSender messages, Syst
         {
             case DeliveryStatus.Sending when message.ProviderMessageId is null:
                 (message.PendingProviderStatus, message.PendingProviderErrorCode) =
-                    Merge(message.PendingProviderStatus, message.PendingProviderErrorCode, e.Status, e.ErrorCode);
+                    Merge(message.PendingProviderStatus, message.PendingProviderErrorCode, e.Status, e.ErrorCode, failedIsTerminal);
                 message.PendingProviderMessageId = e.ProviderMessageId;
                 return DeliveryCallbackOutcome.Pending;
             case DeliveryStatus.Sent or DeliveryStatus.Delivered:
@@ -305,12 +308,16 @@ public sealed partial class DeliveryCallbackService(MessageSender messages, Syst
     private static bool OtherConnection(Guid? claimedOn, DeliveryStatusChanged e) =>
         e.ConnectionId is { } from && claimedOn is { } on && on != from;
 
-    /// <summary>Two reports for one send: Delivered and Failed outrank Sent; Failed never replaces Delivered.</summary>
-    private static (DeliveryStatus, string?) Merge(DeliveryStatus? current, string? currentCode, DeliveryStatus incoming, string? incomingCode) =>
+    /// <summary>
+    /// Two reports for one send: Delivered and Failed outrank Sent; Failed never replaces Delivered; Delivered replaces Failed only when
+    /// <paramref name="failedIsTerminal"/> is false (SMS; for email a bounce or drop is final, fix round 1 M3).
+    /// </summary>
+    private static (DeliveryStatus, string?) Merge(
+        DeliveryStatus? current, string? currentCode, DeliveryStatus incoming, string? incomingCode, bool failedIsTerminal = false) =>
         (current, incoming) switch
         {
             (null, _) or (DeliveryStatus.Sent, _) => (incoming, incoming == DeliveryStatus.Failed ? incomingCode : null),
-            (DeliveryStatus.Failed, DeliveryStatus.Delivered) => (DeliveryStatus.Delivered, null),
+            (DeliveryStatus.Failed, DeliveryStatus.Delivered) when !failedIsTerminal => (DeliveryStatus.Delivered, null),
             _ => (current.Value, currentCode),
         };
 

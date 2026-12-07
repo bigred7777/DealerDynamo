@@ -187,7 +187,7 @@ integration.ProviderWebhookRoute        -- outside RLS, ProcOnly (like InboundRo
   | `unsubscribe` / `group_unsubscribe` | Email `OptOut` (source `provider-unsubscribe`), pause marketing |
   | `spamreport` | Email `OptOut` (source `provider-spam`), pause marketing |
 
-- **Suppression sync.** When the CRM records a new Written opt-in for an address, the adapter removes it from the subuser's *unsubscribe* and *bounce* suppression lists. It never removes a *spam report* suppression; that address stays dropped and shows as `Failed (dropped)`.
+- **Suppression sync.** When the CRM records a new Written opt-in for an address, the adapter removes it from the subuser's *unsubscribe* and *bounce* suppression lists: `DELETE /v3/asm/suppressions/global/{email}` (the global unsubscribe) and `DELETE /v3/suppression/bounces/{email}`, the address URL-escaped, sent `on-behalf-of` the subuser. It never removes a *spam report* suppression; that address stays dropped and shows as `Failed (dropped)`.
 
 ### 7.5 Settings catalog and entitlements
 

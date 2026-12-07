@@ -24,6 +24,15 @@ public static class SendGridSignature
     /// <summary>A DER P-256 signature is at most 72 bytes; anything much longer is not one.</summary>
     private const int MaxSignatureBytes = 80;
 
+    /// <summary>The OID of NIST P-256 (secp256r1, prime256v1), the only curve SendGrid signs with.</summary>
+    public const string P256Oid = "1.2.840.10045.3.1.7";
+
+    private static readonly HashSet<string> P256Names = new(StringComparer.OrdinalIgnoreCase) { "nistP256", "ECDSA_P256", "secp256r1", "prime256v1" };
+
+    /// <summary>A named curve whose OID is <see cref="P256Oid"/> (some platforms report only the friendly name of a named curve).</summary>
+    internal static bool IsP256(ECCurve curve) =>
+        curve.IsNamed && (curve.Oid.Value is { } value ? value == P256Oid : curve.Oid.FriendlyName is { } name && P256Names.Contains(name));
+
     /// <summary>
     /// Whether <paramref name="signatureBase64"/> is <paramref name="publicKeyBase64"/>'s signature of <paramref name="timestamp"/> +
     /// <paramref name="rawBody"/>, and the timestamp (Unix seconds) is within <see cref="ReplayWindow"/> of <paramref name="now"/>.
@@ -70,7 +79,8 @@ public static class SendGridSignature
         {
             using var ecdsa = ECDsa.Create();
             ecdsa.ImportSubjectPublicKeyInfo(key, out _);
-            if (ecdsa.KeySize != 256)
+            // Fix round 1 (M4): P-256 exactly (OID 1.2.840.10045.3.1.7), not merely a 256-bit key (brainpoolP256r1, secp256k1).
+            if (!IsP256(ecdsa.ExportParameters(false).Curve))
                 return false;
             return ecdsa.VerifyData(data, signature[..signatureLength], HashAlgorithmName.SHA256, DSASignatureFormat.Rfc3279DerSequence);
         }

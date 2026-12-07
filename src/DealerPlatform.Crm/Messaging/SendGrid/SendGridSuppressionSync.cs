@@ -21,7 +21,8 @@ public sealed class SendGridSuppressionSyncException(Guid connectionId, string c
 
 /// <summary>
 /// The SendGrid <see cref="ISuppressionSync"/> (Plan 4 Task 11, spec 7.4). For each Active SendGrid email connection of the tenant (read on a
-/// new dp_app context bound to the tenant; distinct subuser and region), <c>DELETE /v3/suppression/unsubscribes/{email}</c> then
+/// new dp_app context bound to the tenant; distinct subuser and region), <c>DELETE /v3/asm/suppressions/global/{email}</c> (the global
+/// unsubscribe; fix round 1, I1) then
 /// <c>DELETE /v3/suppression/bounces/{email}</c>, with the platform parent key (<see cref="MessagingProviders.SendGridParentApiKeyKey"/>, Key
 /// Vault or environment) <c>on-behalf-of</c> the subuser. It never calls the spam report list. A 2xx or a 404 (not on the list) is done; any
 /// other answer or a transport failure throws <see cref="SendGridSuppressionSyncException"/>, so the consumer host retries (the DELETEs are

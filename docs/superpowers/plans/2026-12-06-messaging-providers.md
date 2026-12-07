@@ -557,7 +557,7 @@ New folders and what each is responsible for:
     - Lookup always returns `Unknown` (spec call 2).
   - `SendGridSignature.IsValid(string publicKeyBase64, string timestamp, byte[] rawBody, string signatureBase64, DateTimeOffset now) → bool`. It verifies ECDSA P-256 / SHA-256 over `timestamp + rawBody` and rejects when |now − timestamp| > 5 min.
   - `POST /webhooks/sendgrid/{routeKey}/events`: verify, then translate each event using the §7.4 table. The message is matched by `dp_message_id`. Dedupe is by `sg_event_id` through `ProviderEventReceipt`.
-  - `ISuppressionSync.OnOptInAsync(tenantId, emailAddress, ct)` is called when a Written email OptIn is recorded. It deletes the address from the subuser's `unsubscribes` and `bounces` lists (`DELETE /v3/suppression/unsubscribes/{email}` and `/v3/suppression/bounces/{email}`, sent `on-behalf-of` the subuser). It **never** touches `spam_reports`. The call runs after commit through the outbox (`crm.email.suppression_sync`), so a SendGrid failure doesn't roll back the consent.
+  - `ISuppressionSync.OnOptInAsync(tenantId, emailAddress, ct)` is called when a Written email OptIn is recorded. It deletes the address from the subuser's global unsubscribes and bounces (`DELETE /v3/asm/suppressions/global/{email}` and `DELETE /v3/suppression/bounces/{email}`, the address URL-escaped, sent `on-behalf-of` the subuser; corrected in Task 11 fix round 1: `/v3/suppression/unsubscribes` is not a delete route). It **never** touches `spam_reports`. The call runs after commit through the outbox (`crm.email.suppression_sync`), so a SendGrid failure doesn't roll back the consent.
 
 - [ ] **Step 1: Write the failing tests**
   - `Send_includes_headers_custom_args_reply_to`.

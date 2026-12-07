@@ -310,7 +310,11 @@ public static partial class ProviderWebhookEndpoints
 
             var (body, failure) = await IntakeEndpoints.ReadBoundedAsync(context, MaxSendGridBodyBytes);
             if (body is null)
+            {
+                // Fix round 1 (M5): on a key that resolves, an unreadable or oversize batch is worth an operator's look (ids only).
+                LogSendGridBodyRefused(logger, route.TenantId, route.ConnectionId, failure, MaxSendGridBodyBytes);
                 return IntakeEndpoints.BodyFailure(failure, MaxSendGridBodyBytes);
+            }
 
             string? configJson;
             await using (var db = routing.ForTenant(route.TenantId, request))
@@ -436,6 +440,9 @@ public static partial class ProviderWebhookEndpoints
 
     [LoggerMessage(Level = LogLevel.Information, Message = "SendGrid events for tenant {TenantId} connection {ConnectionId}: {Count} event(s), {Applied} applied, {Ignored} ignored, {Failed} failed")]
     private static partial void LogSendGridBatch(ILogger logger, Guid tenantId, Guid connectionId, int count, int applied, int ignored, int failed);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "SendGrid events for tenant {TenantId} connection {ConnectionId}: body refused before verification (status {Status}; limit {MaxBytes} bytes)")]
+    private static partial void LogSendGridBodyRefused(ILogger logger, Guid tenantId, Guid connectionId, int status, int maxBytes);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "SendGrid events for tenant {TenantId} connection {ConnectionId}: the verified body is not an event array ({Count}); ignored")]
     private static partial void LogSendGridIgnored(ILogger logger, Guid tenantId, Guid connectionId, int count);

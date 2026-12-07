@@ -366,6 +366,25 @@ public sealed class SendGridEventTests(PlatformFixture platform) : IAsyncLifetim
         Assert.Equal(0, await EmailUnitsAsync(s.SendGrid.TenantId));
     }
 
+    /// <summary>Fix round 1 (M3): for email a pending Failed (a bounce) is final; a later delivered event never turns it into Delivered.</summary>
+    [Fact]
+    public async Task Pending_bounce_is_not_replaced_by_delivered()
+    {
+        var s = await SeedAsync(DeliveryStatus.Sending, withProviderId: false);
+        await AssertOkAsync(await PostAsync(s.SendGrid, Batch(Event(s, "bounce", type: "bounce"))));
+        await AssertOkAsync(await PostAsync(s.SendGrid, Batch(Event(s, "delivered"))));
+        var pending = await MessageAsync(s.SendGrid.TenantId, s.MessageId);
+        Assert.Equal((DeliveryStatus.Sending, (DeliveryStatus?)DeliveryStatus.Failed, "bounce"),
+            (pending.DeliveryStatus, pending.PendingProviderStatus, pending.PendingProviderErrorCode));
+
+        // And once Failed after Sent, a later delivered changes nothing either.
+        var sent = await SeedAsync();
+        await AssertOkAsync(await PostAsync(sent.SendGrid, Batch(Event(sent, "bounce"))));
+        await AssertOkAsync(await PostAsync(sent.SendGrid, Batch(Event(sent, "delivered"))));
+        var after = await MessageAsync(sent.SendGrid.TenantId, sent.MessageId);
+        Assert.Equal((DeliveryStatus.Failed, "bounce"), (after.DeliveryStatus, after.ProviderFailureCode));
+    }
+
     [Fact]
     public async Task Event_for_message_the_reaper_failed_marks_sent_once()
     {
@@ -424,6 +443,20 @@ public sealed class SendGridEventTests(PlatformFixture platform) : IAsyncLifetim
         await AssertOkAsync(await PostAsync(s.SendGrid, json));
         Assert.Single(await OptOutsAsync(s.SendGrid.TenantId, s.Email));
         Assert.Equal(RouteLimit - 6, (await limiter.PeekAsync(Endpoints.RouteKeyFailureBucket(keys, s.SendGrid.RouteKey), RouteLimit, Ct)).Remaining);
+    }
+
+    /// <summary>Fix round 1 (M5): an oversize batch on a valid key keeps its 413 and leaves a Warning naming the tenant and connection.</summary>
+    [Fact]
+    public async Task Oversize_batch_on_valid_key_is_logged()
+    {
+        var s = await SeedAsync();
+        var big = "[" + string.Join(",", Enumerable.Repeat("{\"event\":\"open\"}", Endpoints.MaxSendGridBodyBytes / 16 + 10)) + "]";
+        Assert.True(big.Length > Endpoints.MaxSendGridBodyBytes);
+        Assert.Equal(HttpStatusCode.RequestEntityTooLarge, (await PostAsync(s.SendGrid, big)).StatusCode);
+        Assert.Contains(_api.Logs.Entries, l => l.Level == Microsoft.Extensions.Logging.LogLevel.Warning
+            && l.AllText.Contains("body refused", StringComparison.Ordinal)
+            && l.AllText.Contains(s.SendGrid.TenantId.ToString(), StringComparison.Ordinal)
+            && l.AllText.Contains(s.SendGrid.ConnectionId.ToString(), StringComparison.Ordinal));
     }
 
     private static string Problem(string body)
@@ -520,7 +553,7 @@ public sealed class SendGridEventTests(PlatformFixture platform) : IAsyncLifetim
         await HandleAsync(s, fake, consentId);
         var escaped = Uri.EscapeDataString(s.Email);
         Assert.Equal(
-            [$"DELETE https://api.sendgrid.com/v3/suppression/unsubscribes/{escaped}", $"DELETE https://api.sendgrid.com/v3/suppression/bounces/{escaped}"],
+            [$"DELETE https://api.sendgrid.com/v3/asm/suppressions/global/{escaped}", $"DELETE https://api.sendgrid.com/v3/suppression/bounces/{escaped}"],
             fake.Requests.Select(r => $"{r.Method} {r.Uri.AbsoluteUri}").ToList());
         Assert.All(fake.Requests, r =>
         {

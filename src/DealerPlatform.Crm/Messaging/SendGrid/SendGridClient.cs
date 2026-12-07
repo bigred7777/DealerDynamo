@@ -78,7 +78,10 @@ public sealed record SendGridConnectionConfig(
     }
 }
 
-/// <summary>The SendGrid suppression lists the suppression sync may clear (spec 7.4): never <c>spam_reports</c>.</summary>
+/// <summary>
+/// The SendGrid suppression lists the suppression sync may clear (spec 7.4): the global unsubscribe (<c>DELETE
+/// /v3/asm/suppressions/global/{email}</c>) and bounces (<c>DELETE /v3/suppression/bounces/{email}</c>); never <c>spam_reports</c>.
+/// </summary>
 public enum SendGridSuppressionList { Unsubscribes, Bounces }
 
 /// <summary>
@@ -110,7 +113,8 @@ public sealed class SendGridClient(IHttpClientFactory http)
     /// <summary>The path of one address on a suppression list (the address escaped as one path segment).</summary>
     public static string SuppressionPath(SendGridSuppressionList list, string email) => list switch
     {
-        SendGridSuppressionList.Unsubscribes => "/v3/suppression/unsubscribes/",
+        // Fix round 1 (I1): the global unsubscribe is removed through the ASM route (204; supports on-behalf-of).
+        SendGridSuppressionList.Unsubscribes => "/v3/asm/suppressions/global/",
         SendGridSuppressionList.Bounces => "/v3/suppression/bounces/",
         _ => throw new ArgumentOutOfRangeException(nameof(list), list, "Only the unsubscribe and bounce lists are ever cleared."),
     } + Uri.EscapeDataString(email);
