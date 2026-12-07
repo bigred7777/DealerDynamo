@@ -1,16 +1,22 @@
 /* Dealer Dynamo landing page */
 
 :root {
-  --ink: #0a0c11;
-  --ink-raised: #1a2030;
+  --ink: #07090d;
+  --ink-raised: #182033;
+  --surface: rgba(18, 22, 31, 0.86);
+  --surface-dark: rgba(12, 15, 21, 0.8);
+  --line: #262d3b;
+  --line-strong: #3a4354;
   --accent: #ffd21f;
+  --accent-hover: #ffe066;
   --text: #ffffff;
-  --text-soft: #e8ecf4;
-  --text-muted: #c9d0de;
+  --text-soft: #c5ccda;
+  --text-muted: #9aa3b5;
+  --max-width: 1240px;
   /* Width of the car body. The image is wider because it also holds the
-     headlight beam and speed trails: body is 600 of 1540 viewBox units. */
-  --car-body: clamp(280px, 46vw, 680px);
-  --car-image: calc(var(--car-body) * 1540 / 600);
+     headlight beam and light trails: body is 640 of 1640 viewBox units. */
+  --car-body: clamp(300px, 44vw, 640px);
+  --car-image: calc(var(--car-body) * 1640 / 640);
 }
 
 *,
@@ -19,34 +25,173 @@
   box-sizing: border-box;
 }
 
+html {
+  scroll-behavior: smooth;
+}
+
 body {
   margin: 0;
   background: var(--ink);
   color: var(--text);
   font-family: Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
+  -webkit-font-smoothing: antialiased;
 }
 
-.hero {
+a {
+  color: var(--accent);
+}
+
+a:hover {
+  color: var(--accent-hover);
+}
+
+a:focus-visible {
+  outline: 3px solid var(--text);
+  outline-offset: 3px;
+}
+
+.page {
   position: relative;
   display: flex;
-  align-items: center;
-  justify-content: center;
+  flex-direction: column;
   min-height: 100vh;
   min-height: 100svh;
   overflow: hidden;
-  background: radial-gradient(ellipse at 50% 58%, var(--ink-raised) 0%, var(--ink) 62%);
+  background: radial-gradient(ellipse 70% 46% at 50% 40%, var(--ink-raised) 0%, var(--ink) 70%);
 }
 
-/* Racing car, behind the title */
+/* Header */
+
+.site-header {
+  position: relative;
+  z-index: 3;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px 32px;
+  width: 100%;
+  max-width: var(--max-width);
+  margin: 0 auto;
+  padding: 22px 32px;
+}
+
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 44px;
+  color: var(--text);
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  text-decoration: none;
+}
+
+.brand:hover {
+  color: var(--text);
+}
+
+.site-nav {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 28px;
+  font-size: 15px;
+  font-weight: 500;
+}
+
+.site-nav a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  color: var(--text-soft);
+  text-decoration: none;
+}
+
+.site-nav a:hover {
+  color: var(--text);
+}
+
+.site-nav .nav-button {
+  padding: 0 18px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  color: var(--text);
+}
+
+.site-nav .nav-button:hover {
+  border-color: var(--accent);
+}
+
+/* Hero */
+
+.hero {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  flex-grow: 1;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(20px, 2.2vw, 30px);
+  width: 100%;
+  max-width: var(--max-width);
+  margin: 0 auto;
+  padding: 24px 32px 48px;
+  text-align: center;
+}
+
+.eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  padding: 8px 16px;
+  border: 1px solid #2b3342;
+  border-radius: 999px;
+  background: var(--surface-dark);
+  color: var(--text-soft);
+  font-size: 13px;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+}
+
+.eyebrow::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+}
 
 .title-wrap {
   position: relative;
 }
 
-/* Full-width lane anchored to the title, so the car always passes behind it */
+.title {
+  position: relative;
+  margin: 0;
+  font-family: "Inter Tight", Inter, sans-serif;
+  font-size: clamp(46px, 9.4vw, 142px);
+  font-style: italic;
+  font-weight: 800;
+  line-height: 0.95;
+  letter-spacing: -0.035em;
+  text-transform: uppercase;
+  text-shadow: 0 2px 30px rgba(7, 9, 13, 0.9);
+}
+
+.accent {
+  color: var(--accent);
+}
+
+/* Racing car: a full-width lane anchored to the title, so the car
+   always passes behind it */
+
 .track {
   position: absolute;
-  bottom: -4%;
+  bottom: -6%;
   left: 50%;
   width: 100vw;
   margin-left: -50vw;
@@ -58,178 +203,222 @@ body {
   width: var(--car-image);
   max-width: none;
   height: auto;
-  animation: race 4.2s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+  animation: race 4.6s cubic-bezier(0.5, 0.05, 0.5, 0.95) infinite;
 }
 
 .road {
-  height: 3px;
-  margin-top: -4px;
-  background-image: repeating-linear-gradient(
+  height: 1px;
+  margin-top: -6px;
+  background: linear-gradient(
     90deg,
-    rgba(255, 255, 255, 0.28) 0 120px,
-    transparent 120px 240px
+    transparent,
+    rgba(255, 255, 255, 0.22) 20%,
+    rgba(255, 255, 255, 0.22) 80%,
+    transparent
   );
-  animation: road 0.5s linear infinite;
 }
 
 @keyframes race {
   0% {
     transform: translateX(-100%);
   }
-  62%,
+  64%,
   100% {
     transform: translateX(100vw);
   }
 }
 
-@keyframes road {
-  to {
-    background-position: -240px 0;
-  }
-}
-
-/* Foreground content */
-
-.content {
-  position: relative;
-  z-index: 2;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: clamp(20px, 3vw, 36px);
-  padding: 48px 24px;
-  text-align: center;
-}
-
-.title {
-  position: relative;
+.pitch {
+  max-width: 620px;
   margin: 0;
-  font-family: "Chakra Petch", Inter, sans-serif;
-  font-size: clamp(52px, 11.5vw, 176px);
-  font-style: italic;
-  font-weight: 700;
-  line-height: 0.95;
-  letter-spacing: -0.02em;
-  text-transform: uppercase;
-  text-shadow: 0 0 28px var(--ink), 0 4px 0 var(--ink);
+  color: var(--text-soft);
+  font-size: clamp(16px, 1.35vw, 19px);
+  font-weight: 400;
+  line-height: 1.6;
 }
 
-.accent {
-  color: var(--accent);
+/* Built for */
+
+.built-for {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 10px 12px;
 }
+
+.built-for-label {
+  color: var(--text-muted);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+}
+
+.built-for-and {
+  color: var(--text-muted);
+  font-size: 15px;
+  font-weight: 500;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 16px;
+  border: 1px solid rgba(255, 210, 31, 0.45);
+  border-radius: 999px;
+  background: rgba(255, 210, 31, 0.08);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+/* Product cards */
 
 .products {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: 16px;
+  width: 100%;
+  max-width: 980px;
+}
+
+.card {
   display: flex;
-  flex-wrap: wrap;
+  flex-direction: column;
+  gap: 8px;
+  padding: 22px 24px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+  text-align: left;
+}
+
+.card h2 {
+  display: flex;
   align-items: center;
-  justify-content: center;
-  gap: clamp(14px, 2.4vw, 32px);
+  gap: 10px;
   margin: 0;
-  padding: 0;
-  list-style: none;
-  color: var(--text-soft);
-  font-size: clamp(15px, 1.7vw, 24px);
+  color: var(--accent);
+  font-size: 13px;
   font-weight: 600;
-  letter-spacing: 0.32em;
+  letter-spacing: 0.16em;
   text-transform: uppercase;
-  text-shadow: 0 0 16px var(--ink);
 }
 
-.products li {
-  display: flex;
-  align-items: center;
-  gap: clamp(14px, 2.4vw, 32px);
-  padding-left: 0.32em;
-}
-
-.products li + li::before {
+.card h2::before {
   content: "";
-  width: 8px;
-  height: 8px;
-  margin-left: -0.32em;
+  width: 18px;
+  height: 2px;
   background: var(--accent);
-  transform: rotate(45deg);
 }
 
-.repo-link {
-  display: inline-flex;
+.card p {
+  margin: 0;
+  color: var(--text-soft);
+  font-size: 15px;
+  line-height: 1.55;
+}
+
+/* Buttons */
+
+.actions {
+  display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: center;
-  gap: 12px;
-  min-height: 48px;
-  margin-top: clamp(4px, 1vw, 12px);
-  padding: 10px 22px;
-  border: 2px solid var(--accent);
-  border-radius: 999px;
-  background: rgba(10, 12, 17, 0.82);
-  color: var(--accent);
-  font-size: clamp(14px, 1.2vw, 17px);
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  text-decoration: none;
-  transition: background-color 0.15s ease, transform 0.15s ease;
+  gap: 14px;
 }
 
-.repo-link:hover {
-  background: rgba(255, 210, 31, 0.14);
+.button {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 50px;
+  padding: 0 24px;
+  border-radius: 12px;
+  font-size: 16px;
+  font-weight: 600;
+  text-decoration: none;
+  transition: background-color 0.15s ease, border-color 0.15s ease, transform 0.15s ease;
+}
+
+.button:hover {
   transform: translateY(-1px);
 }
 
-.repo-link:focus-visible,
-.licensing a:focus-visible {
-  outline: 3px solid var(--text);
-  outline-offset: 3px;
+.button-primary {
+  background: var(--accent);
+  color: #0a0c10;
 }
 
-.repo-link-action {
+.button-primary:hover {
+  background: var(--accent-hover);
+  color: #0a0c10;
+}
+
+.button-secondary {
+  border: 1px solid var(--line-strong);
+  background: var(--surface-dark);
   color: var(--text);
 }
 
-.divider {
-  width: 1px;
-  height: 18px;
-  background: rgba(255, 210, 31, 0.5);
+.button-secondary:hover {
+  border-color: var(--accent);
+  color: var(--text);
 }
 
-.licensing {
-  max-width: 640px;
-  margin: 0;
+/* Footer */
+
+.site-footer {
+  position: relative;
+  z-index: 2;
+  border-top: 1px solid #1b212c;
+}
+
+.site-footer-inner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 24px;
+  max-width: var(--max-width);
+  margin: 0 auto;
+  padding: 18px 32px;
   color: var(--text-muted);
-  font-size: clamp(14px, 1.1vw, 16px);
-  font-weight: 500;
-  line-height: 1.6;
-  text-shadow: 0 0 16px var(--ink);
+  font-size: 14px;
 }
 
-.licensing a {
-  display: inline-block;
-  padding: 12px 0;
-  color: var(--accent);
-  font-weight: 600;
-  text-underline-offset: 4px;
+.site-footer a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  font-weight: 500;
   overflow-wrap: anywhere;
 }
 
 @media (max-width: 480px) {
-  .divider {
-    display: none;
+  .site-header,
+  .hero,
+  .site-footer-inner {
+    padding-right: 20px;
+    padding-left: 20px;
   }
 }
 
 /* Park the car behind the title for visitors who prefer no motion.
-   The car body's centre sits 54.5% across the image. */
+   The car body's centre sits 52.4% across the image. */
 @media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+
   .car {
     animation: none;
-    transform: translateX(calc(50vw - 54.5%));
+    transform: translateX(calc(50vw - 52.4%));
   }
 
-  .road {
-    animation: none;
-  }
-
-  .repo-link {
+  .button {
     transition: none;
   }
 }

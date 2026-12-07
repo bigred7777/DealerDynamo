@@ -1,42 +1,37 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="-540 0 1540 180" width="1540" height="180">
-  <title>Dealer Dynamo racing car</title>
-  <style>
-    .wheel { transform-box: fill-box; transform-origin: center; animation: spin .28s linear infinite; }
-    .body { animation: bob .22s linear infinite; }
-    @keyframes spin { to { transform: rotate(360deg); } }
-    @keyframes bob { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-1.5px); } }
-    @media (prefers-reduced-motion: reduce) { .wheel, .body { animation: none; } }
-  </style>
-  <defs>
-    <linearGradient id="beam" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0" stop-color="#FFD21F" stop-opacity="0.55"/>
-      <stop offset="1" stop-color="#FFD21F" stop-opacity="0"/>
-    </linearGradient>
-    <linearGradient id="trail" x1="1" y1="0" x2="0" y2="0">
-      <stop offset="0" stop-color="#FFD21F" stop-opacity="0.7"/>
-      <stop offset="1" stop-color="#FFD21F" stop-opacity="0"/>
-    </linearGradient>
-  </defs>
-  <g class="body">
-    <polygon points="582,104 980,70 980,150 582,118" fill="url(#beam)"/>
-    <rect x="-420" y="70" width="440" height="3" fill="url(#trail)"/>
-    <rect x="-300" y="92" width="320" height="3" fill="url(#trail)"/>
-    <rect x="-520" y="114" width="540" height="3" fill="url(#trail)"/>
-    <path d="M18 128 L26 98 Q70 80 150 74 Q215 38 305 36 Q385 36 438 72 Q525 80 566 98 Q584 106 584 122 L584 128 Z" fill="#141925" stroke="#FFD21F" stroke-width="4" stroke-linejoin="round"/>
-    <path d="M192 74 Q238 50 304 48 Q362 48 408 74 Z" fill="#0A0C11" stroke="#FFD21F" stroke-width="2.5" stroke-linejoin="round"/>
-    <line x1="300" y1="49" x2="296" y2="74" stroke="#FFD21F" stroke-width="2.5"/>
-    <path d="M60 100 L250 96 M330 96 L540 100" stroke="#FFD21F" stroke-width="2" stroke-opacity="0.5" fill="none"/>
-    <rect x="556" y="100" width="24" height="10" rx="4" fill="#FFF3B0"/>
-    <rect x="20" y="102" width="14" height="10" rx="3" fill="#FF4D3D"/>
-    <circle cx="150" cy="130" r="36" fill="#0A0C11" stroke="#FFD21F" stroke-width="4"/>
-    <g class="wheel">
-      <circle cx="150" cy="130" r="22" fill="none" stroke="#8E97AB" stroke-width="3"/>
-      <path d="M150 108 V152 M128 130 H172 M134 114 L166 146 M166 114 L134 146" stroke="#8E97AB" stroke-width="3"/>
-    </g>
-    <circle cx="462" cy="130" r="36" fill="#0A0C11" stroke="#FFD21F" stroke-width="4"/>
-    <g class="wheel">
-      <circle cx="462" cy="130" r="22" fill="none" stroke="#8E97AB" stroke-width="3"/>
-      <path d="M462 108 V152 M440 130 H484 M446 114 L478 146 M478 114 L446 146" stroke="#8E97AB" stroke-width="3"/>
-    </g>
-  </g>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-540 0 1640 190" width="1640" height="190">
+<title>Dealer Dynamo racing car</title>
+<style>
+.dd-wheel { transform-box: fill-box; transform-origin: center; animation: spin .3s linear infinite; }
+.dd-body { animation: bob .24s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@keyframes bob { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-1px); } }
+@media (prefers-reduced-motion: reduce) { .dd-wheel, .dd-body { animation: none; } }
+</style>
+<g class="dd-body">
+<defs>
+<linearGradient id="dd-paint" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#343C4E"/><stop offset="1" stop-color="#0C0F15"/></linearGradient>
+<linearGradient id="dd-rim" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#FFD21F" stop-opacity="0"/><stop offset="0.25" stop-color="#FFD21F"/><stop offset="0.8" stop-color="#FFD21F"/><stop offset="1" stop-color="#FFD21F" stop-opacity="0.2"/></linearGradient>
+<linearGradient id="dd-beam" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#FFF3C4" stop-opacity="0.4"/><stop offset="1" stop-color="#FFF3C4" stop-opacity="0"/></linearGradient>
+<linearGradient id="dd-trail" x1="1" y1="0" x2="0" y2="0"><stop offset="0" stop-color="#FFD21F" stop-opacity="0.85"/><stop offset="1" stop-color="#FFD21F" stop-opacity="0"/></linearGradient>
+<linearGradient id="dd-tail" x1="1" y1="0" x2="0" y2="0"><stop offset="0" stop-color="#FF3B30" stop-opacity="0.9"/><stop offset="1" stop-color="#FF3B30" stop-opacity="0"/></linearGradient>
+<linearGradient id="dd-glass" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#0A0D13"/><stop offset="1" stop-color="#1C2330"/></linearGradient>
+</defs>
+<ellipse cx="320" cy="170" rx="300" ry="7" fill="#000000" opacity="0.55"/>
+<polygon points="606,116 1100,74 1100,172 606,128" fill="url(#dd-beam)"/>
+<rect x="-520" y="103" width="550" height="4" rx="2" fill="url(#dd-tail)"/>
+<rect x="-364" y="66" width="474" height="2" rx="1" fill="url(#dd-trail)"/>
+<rect x="-260" y="130" width="320" height="2" rx="1" fill="url(#dd-trail)"/>
+<path d="M30 146 C22 140 20 118 26 104 C30 96 40 92 56 90 L104 84 C160 60 214 46 272 44 C332 42 374 56 414 78 C474 82 544 92 590 108 C608 114 616 126 614 140 L610 148 L538 148 A46 46 0 0 0 446 148 L194 148 A46 46 0 0 0 102 148 Z" fill="url(#dd-paint)" stroke="#0C0F15" stroke-width="0" stroke-linejoin="round"/>
+<path d="M56 90 L104 84 C160 60 214 46 272 44 C332 42 374 56 414 78 C474 82 544 92 590 108" fill="none" stroke="url(#dd-rim)" stroke-width="3" stroke-linecap="round"/>
+<path d="M166 82 C204 62 240 54 274 53 C322 52 356 62 388 79 Z" fill="url(#dd-glass)" stroke="#434C5E" stroke-width="1.5" stroke-linejoin="round"/>
+<path d="M277 53 L271 81" stroke="#1A1F2A" stroke-width="5"/>
+<path d="M70 114 C200 105 420 105 592 122" fill="none" stroke="#FFFFFF" stroke-width="1.5" stroke-opacity="0.35"/>
+<path d="M196 148 L444 148" stroke="#FFFFFF" stroke-width="2" stroke-opacity="0.3"/>
+<path d="M564 104 L602 114 L598 119 L558 110 Z" fill="#FFF6C8"/>
+<path d="M27 104 L48 100 L48 106 L26 111 Z" fill="#FF3B30"/>
+<circle cx="148" cy="136" r="32" fill="#07080B" stroke="#2A303C" stroke-width="2"/>
+<g class="dd-wheel"><circle cx="148" cy="136" r="21" fill="#141922" stroke="#A7B0C2" stroke-width="2"/><path d="M148 115 V157 M128 129.5 L168 142.5 M135.7 153 L160.3 119 M135.7 119 L160.3 153 M128 142.5 L168 129.5" stroke="#A7B0C2" stroke-width="2.5"/><circle cx="148" cy="136" r="4.5" fill="#A7B0C2"/></g>
+<circle cx="492" cy="136" r="32" fill="#07080B" stroke="#2A303C" stroke-width="2"/>
+<g class="dd-wheel"><circle cx="492" cy="136" r="21" fill="#141922" stroke="#A7B0C2" stroke-width="2"/><path d="M492 115 V157 M472 129.5 L512 142.5 M479.7 153 L504.3 119 M479.7 119 L504.3 153 M472 142.5 L512 129.5" stroke="#A7B0C2" stroke-width="2.5"/><circle cx="492" cy="136" r="4.5" fill="#A7B0C2"/></g>
+</g>
 </svg>
