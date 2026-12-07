@@ -6,7 +6,7 @@
 -- Errors: 50040 no tenant in SESSION_CONTEXT; 50041 connection not found in this tenant; 50042 bad key hash; 50043 provider mismatch.
 
 -- Stores a new route key for one of the tenant's connections (the tenant in SESSION_CONTEXT) and retires the connection's previous active
--- key, if any (it still resolves for 24 hours). At most one active key per connection (UX_ProviderWebhookRoute_Active). With @OnlyIfNone = 1
+-- key, if any (it still resolves for the resolver's grace, 7 days by default: late delivery receipts). At most one active key per connection (UX_ProviderWebhookRoute_Active). With @OnlyIfNone = 1
 -- nothing changes when the connection already has an active key; Created says whether a key was stored.
 CREATE OR ALTER PROCEDURE integration.usp_CreateProviderWebhookRoute
     @Id              UNIQUEIDENTIFIER,
@@ -60,9 +60,11 @@ BEGIN
 END
 GO
 -- Pre-tenant: the tenant, connection and provider of a route key's hash, run with no tenant in SESSION_CONTEXT. The active key, or a key
--- retired less than 24 hours ago. No row for an unknown (or long-retired) key.
+-- retired less than @RetiredGraceHours ago (default 168 = 7 days: delivery receipts can arrive late; a route key only routes, the provider's
+-- signature is still verified). No row for an unknown (or long-retired) key.
 CREATE OR ALTER PROCEDURE integration.usp_ResolveProviderWebhook
-    @KeyHash BINARY(32)
+    @KeyHash           BINARY(32),
+    @RetiredGraceHours INT = 168
 AS
 BEGIN
     SET NOCOUNT ON;
@@ -70,7 +72,7 @@ BEGIN
     SELECT TenantId, ConnectionId, Provider
     FROM integration.ProviderWebhookRoute
     WHERE RouteKeyHash = @KeyHash
-      AND (RetiredAt IS NULL OR RetiredAt > DATEADD(HOUR, -24, SYSUTCDATETIME()));
+      AND (RetiredAt IS NULL OR RetiredAt > DATEADD(HOUR, -@RetiredGraceHours, SYSUTCDATETIME()));
 END
 GO
 -- The active route key of one of the tenant's connections (the tenant in SESSION_CONTEXT), encrypted: no row when it has none.

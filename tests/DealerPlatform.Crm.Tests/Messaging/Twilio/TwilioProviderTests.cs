@@ -88,10 +88,16 @@ public sealed class TwilioProviderTests(PlatformFixture platform) : IAsyncLifeti
         Assert.Equal(sms.Body, seen.Form["Body"]);
         Assert.Equal("600", seen.Form["ValidityPeriod"]);
         Assert.Equal($"{ApiFactory.WebhooksPublicBaseUrl}/webhooks/twilio/{t.RouteKey}/status?m={sms.MessageId:N}", seen.Form["StatusCallback"]);
-        Assert.False(seen.Form.ContainsKey("From"));
+        // Fix round 1 (I1): the rooftop's own number goes along with the Messaging Service, so replies route back to it (R5).
+        Assert.Equal(sms.From, seen.Form["From"]);
         // An API key pair is used when the connection has one (else the subaccount SID with its auth token).
         Assert.Equal(new AuthenticationHeaderValue("Basic",
             Convert.ToBase64String(Encoding.UTF8.GetBytes(TwilioTenant.ApiKeySid + ":" + TwilioTenant.ApiKeySecret))).ToString(), seen.Authorization);
+
+        // Fix round 1 (M7): a trailing slash on Webhooks:PublicBaseUrl changes nothing (one normalised base for callbacks and verification).
+        var slash = new FakeTwilio();
+        await Provider(slash, ApiFactory.WebhooksPublicBaseUrl + "/ ").SendAsync(t.Context, sms, default);
+        Assert.Equal($"{ApiFactory.WebhooksPublicBaseUrl}/webhooks/twilio/{t.RouteKey}/status?m={sms.MessageId:N}", Assert.Single(slash.Requests).Form["StatusCallback"]);
 
         // Twilio's ceiling is 36000 s; no validity (system texts) sends none.
         await Provider(fake).SendAsync(t.Context, Sms(validity: 50_000), default);
@@ -232,10 +238,17 @@ public sealed class TwilioProviderTests(PlatformFixture platform) : IAsyncLifeti
         // Another outbound text in the window whose body differs (Twilio may re-encode it) → Unknown, not NotFound.
         Assert.IsType<SendLookupResult.Unknown>(await RunAsync(FakeTwilio.ListPage([Item("SMtest00000000000000000000000007", "Your car is ready!")])));
 
-        // Nothing to the number in the window, every page read → NotFound.
+        // Fix round 1 (I1): an outbound text from ANOTHER number in the window (a pooled sender) is never ruled out: Unknown, not
+        // NotFound (which would requeue and resend), and never Found either (it is not provably ours).
+        Assert.IsType<SendLookupResult.Unknown>(await RunAsync(FakeTwilio.ListPage([
+            Item("SMtest00000000000000000000000009", body, from: "+15559999999")])));
+        Assert.IsType<SendLookupResult.Unknown>(await RunAsync(FakeTwilio.ListPage([
+            Item("SMtest00000000000000000000000011", "Something else", from: "+15559999999")])));
+
+        // Nothing outbound to the number in the window, every page read → NotFound.
         Assert.IsType<SendLookupResult.NotFound>(await RunAsync(FakeTwilio.ListPage([
             Item("SMtest00000000000000000000000008", body, at: claimed.AddDays(-1)),
-            Item("SMtest00000000000000000000000009", body, from: "+15559999999")])));
+            Item("SMtest00000000000000000000000012", body, direction: "inbound")])));
 
         // Errors are Unknown: a 4xx, garbled JSON, or a next page outside the subaccount.
         var forbidden = new FakeTwilio { Respond = _ => FakeTwilio.Json(HttpStatusCode.Forbidden, FakeTwilio.Error(20003, 403)) };

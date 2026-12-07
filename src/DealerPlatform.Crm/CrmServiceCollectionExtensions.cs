@@ -133,8 +133,11 @@ public static class CrmServiceCollectionExtensions
         // Plan 4 Task 9: the Twilio SMS adapter (keyed under ProviderKind.Twilio; a singleton, so HTTP goes through named clients), its
         // webhook route keys and the delivery callbacks. The send client has a 10 s timeout and NO retrying handler (a send POST is never
         // retried automatically); the lookup client (GETs) 30 s.
-        services.AddHttpClient(TwilioClient.SendClientName, c => c.Timeout = TwilioClient.SendTimeout);
-        services.AddHttpClient(TwilioClient.LookupClientName, c => c.Timeout = TwilioClient.LookupTimeout);
+        // Fix round 1 (M7): no redirects followed (a redirected POST could be replayed elsewhere; Twilio never redirects the API).
+        services.AddHttpClient(TwilioClient.SendClientName, c => c.Timeout = TwilioClient.SendTimeout)
+            .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false });
+        services.AddHttpClient(TwilioClient.LookupClientName, c => c.Timeout = TwilioClient.LookupTimeout)
+            .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false });
         services.TryAddSingleton<TwilioClient>();
         services.TryAddSingleton<ProviderWebhookRouteService>();
         services.TryAddSingleton<DeliveryCallbackService>();

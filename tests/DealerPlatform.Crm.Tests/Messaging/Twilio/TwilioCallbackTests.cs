@@ -136,7 +136,7 @@ public sealed class TwilioCallbackTests(PlatformFixture platform) : IAsyncLifeti
     }
 
     /// <summary>Claims the seeded message on the Twilio connection at <see cref="Noon"/> (left Sending: no provider call).</summary>
-    private async Task<SendClaim> ClaimAsync(Seeded s, RecordingSms twilio)
+    private async Task<SendClaim> ClaimAsync(Seeded s, ISmsProvider twilio)
     {
         await using var db = TenantScope.Create(Sql, s.Twilio.TenantId);
         var claim = await Sender(new FixedTime(Noon), twilio).ClaimAsync(db, s.MessageId, Ct);
@@ -235,9 +235,12 @@ public sealed class TwilioCallbackTests(PlatformFixture platform) : IAsyncLifeti
         json.Headers.TryAddWithoutValidation(TwilioSignature.HeaderName, TwilioSignature.Compute(t.AuthToken, ApiFactory.WebhooksPublicBaseUrl + TwilioSmsProvider.StatusPath(t.RouteKey), form));
         Assert.Equal(HttpStatusCode.NotFound, (await _api.NewClient().SendAsync(json)).StatusCode);
 
-        // Each counted one failure against the client IP (the shared, failure-only bucket); nothing was recorded for the tenant.
+        // Fix round 1 (I2): an unknown or malformed key counts against the client IP (the shared, failure-only bucket); a bad request on a
+        // key that resolves counts against that route key only. Nothing was recorded for the tenant.
         var after = (await limiter.PeekAsync(ipKey, MessageWebhookLimit, Ct)).Remaining;
-        Assert.Equal(before - 7, after);
+        Assert.Equal(before - 2, after);
+        var routeBucket = DealerPlatform.Api.Endpoints.Crm.ProviderWebhookEndpoints.RouteKeyFailureBucket(_api.Services.GetRequiredService<RedisKeys>(), t.RouteKey);
+        Assert.Equal(RouteLimit - 5, (await limiter.PeekAsync(routeBucket, RouteLimit, Ct)).Remaining);
         Assert.Equal(0, await ReceiptsAsync(t.TenantId));
 
         // The same request, correctly signed for the real key: 200 (an unknown message), and a verified request is never counted.
@@ -257,6 +260,8 @@ public sealed class TwilioCallbackTests(PlatformFixture platform) : IAsyncLifeti
     }
 
     private const int MessageWebhookLimit = DealerPlatform.Api.Endpoints.Crm.MessageWebhookEndpoints.PerIpFailureLimit;
+
+    private const int RouteLimit = DealerPlatform.Api.Endpoints.Crm.ProviderWebhookEndpoints.PerRouteKeyFailureLimit;
 
     [Fact]
     public async Task Callback_signed_with_rotated_token_accepted_within_24h()
@@ -578,6 +583,249 @@ public sealed class TwilioCallbackTests(PlatformFixture platform) : IAsyncLifeti
 
         // Two Sent transitions metered (the outcome's 1 segment and the late confirmation's computed count), the already-Sent row none.
         Assert.Equal(2, await SmsUnitsAsync(t.TenantId));
+    }
+
+    // ---------------------------------------------------------------- fix round 1
+
+    /// <summary>I2: Twilio's egress IPs are shared by every tenant: an exhausted IP bucket never blocks a verified request.</summary>
+    [Fact]
+    public async Task Verified_webhook_is_never_rate_limited()
+    {
+        var t = await TwilioTenant.CreateAsync(_api, Sql);
+        var limiter = _api.Services.GetRequiredService<IRateLimiter>();
+        var ipKey = _api.Services.GetRequiredService<RedisKeys>().Global("rl:intake:sms:ip:unknown");
+        for (var i = 0; i < MessageWebhookLimit; i++)
+            await limiter.HitAsync(ipKey, MessageWebhookLimit, TimeSpan.FromMinutes(1), Ct);
+
+        // Unknown keys from that IP are refused (429) ...
+        var form = new Dictionary<string, string> { ["MessageSid"] = Sid(), ["MessageStatus"] = "sent" };
+        Assert.Equal(HttpStatusCode.TooManyRequests, (await PostAsync(TwilioSmsProvider.StatusPath("AAAAAAAAAAAAAAAAAAAAAA"), "", form, t.AuthToken)).StatusCode);
+
+        // ... but a correctly signed STOP on a real key goes through and opts out.
+        var phone = TwilioTenant.FictionalPhone();
+        await AssertOkAsync(await InboundAsync(t, phone, "STOP", Sid()), TwilioCallbackTestsTwiml);
+        await using var db = TenantScope.Create(Sql, t.TenantId);
+        Assert.True(await db.Set<ContactConsent>().AnyAsync(c => c.ContactPoint == phone && c.Status == ConsentStatus.OptOut));
+    }
+
+    /// <summary>I2: bad signatures on one tenant's route key are counted against that key, never against another tenant's.</summary>
+    [Fact]
+    public async Task Bad_signatures_count_per_route_key()
+    {
+        var a = await TwilioTenant.CreateAsync(_api, Sql);
+        var b = await TwilioTenant.CreateAsync(_api, Sql);
+        var limiter = _api.Services.GetRequiredService<IRateLimiter>();
+        var keys = _api.Services.GetRequiredService<RedisKeys>();
+        var form = new Dictionary<string, string> { ["MessageSid"] = Sid(), ["MessageStatus"] = "sent" };
+        for (var i = 0; i < 3; i++)
+            Assert.Equal(HttpStatusCode.NotFound, (await PostAsync(TwilioSmsProvider.StatusPath(a.RouteKey), "", form, "fake-rotated-away-token")).StatusCode);
+
+        Assert.Equal(RouteLimit - 3, (await limiter.PeekAsync(DealerPlatform.Api.Endpoints.Crm.ProviderWebhookEndpoints.RouteKeyFailureBucket(keys, a.RouteKey), RouteLimit, Ct)).Remaining);
+        Assert.Equal(RouteLimit, (await limiter.PeekAsync(DealerPlatform.Api.Endpoints.Crm.ProviderWebhookEndpoints.RouteKeyFailureBucket(keys, b.RouteKey), RouteLimit, Ct)).Remaining);
+        Assert.Equal(MessageWebhookLimit,
+            (await limiter.PeekAsync(keys.Global("rl:intake:sms:ip:unknown"), MessageWebhookLimit, Ct)).Remaining);
+        await AssertOkAsync(await StatusAsync(b, Sid(), "sent"));
+    }
+
+    /// <summary>M2: an anonymous webhook carrying an impersonation header is the same counted 404, never a 503.</summary>
+    [Fact]
+    public async Task Impersonation_header_on_webhook_is_404()
+    {
+        var t = await TwilioTenant.CreateAsync(_api, Sql);
+        var form = new Dictionary<string, string> { ["MessageSid"] = Sid(), ["MessageStatus"] = "sent" };
+        var path = TwilioSmsProvider.StatusPath(t.RouteKey);
+        var request = new HttpRequestMessage(HttpMethod.Post, path) { Content = new FormUrlEncodedContent(form) };
+        request.Headers.TryAddWithoutValidation(TwilioSignature.HeaderName, TwilioSignature.Compute(t.AuthToken, ApiFactory.WebhooksPublicBaseUrl + path, form));
+        request.Headers.TryAddWithoutValidation(TenantResolutionMiddleware.ImpersonationHeader, t.TenantId.ToString());
+        Assert.Equal(HttpStatusCode.NotFound, (await _api.NewClient().SendAsync(request)).StatusCode);
+    }
+
+    /// <summary>M1: a refused (Transient) outcome after a callback already proved acceptance settles as Sent, never requeues.</summary>
+    [Fact]
+    public async Task Failure_outcome_with_callback_proof_settles_sent()
+    {
+        var s = await SeedAsync();
+        var twilio = new RecordingSms();
+        var claim = await ClaimAsync(s, twilio);
+        const string sid = "SMtest0000000000000000000proof1";
+        await AssertOkAsync(await StatusAsync(s.Twilio, sid, "delivered", s.MessageId));
+
+        await using (var db = TenantScope.Create(Sql, s.Twilio.TenantId))
+            Assert.Equal(SendOutcome.Sent, await Sender(new FixedTime(Noon), twilio).RecordOutcomeAsync(db, s.MessageId, claim.Attempt, null,
+                new ProviderSendException(ProviderFailureKind.Transient, "twilio-http-503"), Ct));
+
+        var message = await MessageAsync(s.Twilio.TenantId, s.MessageId);
+        Assert.Equal((DeliveryStatus.Delivered, sid, (string?)null), (message.DeliveryStatus, message.ProviderMessageId, message.PendingProviderMessageId));
+        Assert.Equal(1, await SmsUnitsAsync(s.Twilio.TenantId));
+    }
+
+    /// <summary>M1: a proving callback for a message the reaper requeued settles it as Sent and cancels the resend.</summary>
+    [Fact]
+    public async Task Callback_for_requeued_message_settles_sent_and_cancels_resend()
+    {
+        var s = await SeedAsync();
+        var twilio = new NotFoundSms();
+        await ClaimAsync(s, twilio);
+        await ReapAsync(s, twilio, Noon.AddMinutes(16));
+        var requeued = await MessageAsync(s.Twilio.TenantId, s.MessageId);
+        Assert.Equal(DeliveryStatus.Queued, requeued.DeliveryStatus);
+        Assert.NotNull(await SendJobDueAsync(s));
+
+        const string sid = "SMtest000000000000000000requeue";
+        await AssertOkAsync(await StatusAsync(s.Twilio, sid, "delivered", s.MessageId));
+
+        var message = await MessageAsync(s.Twilio.TenantId, s.MessageId);
+        Assert.Equal((DeliveryStatus.Delivered, sid, 1), (message.DeliveryStatus, message.ProviderMessageId, message.SendAttempt));
+        Assert.Null(await SendJobDueAsync(s));
+        Assert.Equal(1, await SmsUnitsAsync(s.Twilio.TenantId));
+        Assert.Equal(0, twilio.Sends);
+    }
+
+    /// <summary>M3: a late "failed 21610" for a send the reaper gave up on records the CRM opt-out, as the after-Sent path does.</summary>
+    [Fact]
+    public async Task Late_opt_out_failure_records_opt_out()
+    {
+        var s = await SeedAsync();
+        var twilio = new RecordingSms();
+        await ClaimAsync(s, twilio);
+        await ReapAsync(s, twilio, Noon.AddMinutes(16));
+        Assert.Equal(DeliveryStatus.Failed, (await MessageAsync(s.Twilio.TenantId, s.MessageId)).DeliveryStatus);
+
+        await AssertOkAsync(await StatusAsync(s.Twilio, "SMtest00000000000000000late2161", "failed", s.MessageId, errorCode: "21610"));
+
+        await using var db = TenantScope.Create(Sql, s.Twilio.TenantId);
+        var optOut = await db.Set<ContactConsent>().AsNoTracking()
+            .SingleAsync(c => c.ContactPoint == s.Phone && c.Status == ConsentStatus.OptOut);
+        Assert.Equal((MessageSender.ProviderOptOutSource, $"21610;message:{s.MessageId}"), (optOut.Source, optOut.EvidenceRef));
+        Assert.Equal("21610", (await MessageAsync(s.Twilio.TenantId, s.MessageId)).ProviderFailureCode);
+    }
+
+    /// <summary>M5: an inbound text to a number with no inbound address is stored as an inbound failure; Twilio still gets 200 and empty TwiML.</summary>
+    [Fact]
+    public async Task Unrouted_inbound_is_stored()
+    {
+        var t = await TwilioTenant.CreateAsync(_api, Sql);
+        var form = new Dictionary<string, string>
+        {
+            ["MessageSid"] = Sid(), ["From"] = TwilioTenant.FictionalPhone(), ["To"] = TwilioTenant.FictionalPhone(), ["Body"] = "hello",
+        };
+        await AssertOkAsync(await PostAsync(TwilioSmsProvider.InboundPath(t.RouteKey), "", form, t.AuthToken), TwilioCallbackTestsTwiml);
+        await using var db = TenantScope.Create(Sql, t.TenantId);
+        var failure = await db.Set<InboundFailure>().AsNoTracking().SingleAsync();
+        Assert.Equal((ContactChannel.Sms, DealerPlatform.Api.Endpoints.Crm.ProviderWebhookEndpoints.UnroutedReason), (failure.Channel, failure.Reason));
+    }
+
+    /// <summary>M6: a rotated-out route key keeps resolving for 7 days (late delivery receipts), then 404.</summary>
+    [Fact]
+    public async Task Retired_route_key_resolves_for_seven_days()
+    {
+        var t = await TwilioTenant.CreateAsync(_api, Sql);
+        string newKey;
+        await using (var db = TenantScope.Create(Sql, t.TenantId))
+            newKey = await _api.Services.GetRequiredService<ProviderWebhookRouteService>().CreateAsync(db, t.TenantId, t.ConnectionId, ProviderKind.Twilio, Ct);
+        Assert.NotEqual(t.RouteKey, newKey);
+
+        async Task SetRetiredAsync(int days)
+        {
+            await using var admin = await Db.OpenAsync(Sql.AdminConnectionString);
+            await Db.ExecAsync(admin, "UPDATE integration.ProviderWebhookRoute SET RetiredAt = DATEADD(DAY, @d, SYSUTCDATETIME()) WHERE RouteKeyHash = @h",
+                ("@d", -days), ("@h", ProviderWebhookRouteService.Hash(t.RouteKey)));
+        }
+
+        await SetRetiredAsync(6);
+        await AssertOkAsync(await StatusAsync(t, Sid(), "sent"));
+        await AssertOkAsync(await StatusAsync(t with { RouteKey = newKey }, Sid(), "sent"));
+        await SetRetiredAsync(8);
+        Assert.Equal(HttpStatusCode.NotFound, (await StatusAsync(t, Sid(), "sent")).StatusCode);
+    }
+
+    /// <summary>M8: activating a connection that has no route key (created before keys existed) issues one.</summary>
+    [Fact]
+    public async Task Activation_ensures_a_route_key()
+    {
+        var t = await TwilioTenant.CreateAsync(_api, Sql, activate: false);
+        await using (var admin = await Db.OpenAsync(Sql.AdminConnectionString))
+            await Db.ExecAsync(admin, "DELETE integration.ProviderWebhookRoute WHERE ConnectionId = @c", ("@c", t.ConnectionId));
+        var routes = new ProviderWebhookRouteService(_api.Services.GetRequiredService<DealerPlatform.Security.Encryption.IFieldEncryptor>(),
+            new MemoryCache(new MemoryCacheOptions()), _api.Services.GetRequiredService<Func<Guid, PlatformDbContext>>());
+        Assert.Null(await routes.GetActiveKeyAsync(t.TenantId, t.ConnectionId, Ct));
+
+        await using (var db = TenantScope.Create(Sql, t.TenantId))
+            Assert.IsType<ConnectionWriteResult.Ok>(await _api.Services.GetRequiredService<ProviderConnectionService>()
+                .SetStatusAsync(db, t.ConnectionId, ProviderConnectionStatus.Active, null, Ct));
+        Assert.NotNull(await routes.GetActiveKeyAsync(t.TenantId, t.ConnectionId, Ct));
+    }
+
+    /// <summary>M10: tenant A's route key naming tenant B's message id changes nothing at B.</summary>
+    [Fact]
+    public async Task Cross_tenant_message_id_changes_nothing()
+    {
+        var b = await SeedAsync();
+        var twilio = new RecordingSms();
+        await ClaimAsync(b, twilio);
+        var a = await TwilioTenant.CreateAsync(_api, Sql);
+
+        await AssertOkAsync(await StatusAsync(a, "SMtest000000000000000000xtenant", "delivered", b.MessageId));
+
+        var message = await MessageAsync(b.Twilio.TenantId, b.MessageId);
+        Assert.Equal((DeliveryStatus.Sending, (string?)null, (DeliveryStatus?)null),
+            (message.DeliveryStatus, message.ProviderMessageId, message.PendingProviderStatus));
+    }
+
+    /// <summary>M10: two identical callbacks processed at the same time apply exactly once (one Sent transition, one meter).</summary>
+    [Fact]
+    public async Task Concurrent_duplicate_callbacks_apply_once()
+    {
+        var s = await SeedAsync();
+        var twilio = new RecordingSms();
+        await ClaimAsync(s, twilio);
+        await ReapAsync(s, twilio, Noon.AddMinutes(16));
+        const string sid = "SMtest00000000000000000000conc1";
+
+        var responses = await Task.WhenAll(Enumerable.Range(0, 4).Select(_ => StatusAsync(s.Twilio, sid, "delivered", s.MessageId)));
+        foreach (var r in responses)
+            await AssertOkAsync(r);
+
+        Assert.Equal(DeliveryStatus.Delivered, (await MessageAsync(s.Twilio.TenantId, s.MessageId)).DeliveryStatus);
+        Assert.Equal(1, await SmsUnitsAsync(s.Twilio.TenantId));
+        Assert.Equal(1, await ReceiptsAsync(s.Twilio.TenantId));
+        await using var db = TenantScope.Create(Sql, s.Twilio.TenantId);
+        Assert.Single(await db.Set<Activity>().Where(x => x.CustomerId == s.CustomerId && x.Outcome == DeliveryCallbackService.ConfirmedLateOutcome).ToListAsync());
+    }
+
+    private sealed class NotFoundSms : ISmsProvider
+    {
+        public int Sends;
+
+        public Task<ProviderSendResult> SendAsync(ProviderConnectionContext connection, OutboundSms sms, CancellationToken ct)
+        {
+            Interlocked.Increment(ref Sends);
+            return Task.FromResult(new ProviderSendResult("SMtest" + Guid.NewGuid().ToString("N")[..26]));
+        }
+
+        public Task<SendLookupResult> LookupAsync(ProviderConnectionContext connection, SendLookup lookup, CancellationToken ct) =>
+            Task.FromResult<SendLookupResult>(new SendLookupResult.NotFound());
+    }
+
+    /// <summary>Runs <c>crm.message.reap</c> for the seeded message at <paramref name="at"/>, as the scheduler host does.</summary>
+    private async Task ReapAsync(Seeded s, ISmsProvider twilio, DateTime at)
+    {
+        var reaper = new SendReaperJobHandler(Sender(new FixedTime(at), twilio), SystemTexts(new FixedTime(at), twilio),
+            new MessagingProviderAdapters(new LoggingSmsProvider(NullLogger<LoggingSmsProvider>.Instance), new NoEmail(), Adapters(twilio)),
+            new SendOptions(), new FixedTime(at), NullLogger<SendReaperJobHandler>.Instance);
+        await using var db = TenantScope.Create(Sql, s.Twilio.TenantId);
+        await using var tx = await db.Database.BeginTransactionAsync();
+        await reaper.HandleAsync(new ScheduledJobContext(Guid.NewGuid(), s.Twilio.TenantId, CrmEvents.MessageReapJob, s.MessageId, 1, Guid.NewGuid()), db, Ct);
+        await db.SaveChangesAsync();
+        await tx.CommitAsync();
+    }
+
+    private async Task<DateTime?> SendJobDueAsync(Seeded s)
+    {
+        var rows = await Db.QueryAsync(Sql.AdminConnectionString,
+            "SELECT DueAt FROM platform.ScheduledJob WHERE TenantId = @t AND Kind = @k AND RefId = @r AND CompletedAt IS NULL",
+            ("@t", s.Twilio.TenantId), ("@k", CrmEvents.MessageSendJob), ("@r", s.MessageId));
+        return rows.Count == 0 ? null : (DateTime)rows[0][0]!;
     }
 
     // ---------------------------------------------------------------- secret access (carried requirement 2)

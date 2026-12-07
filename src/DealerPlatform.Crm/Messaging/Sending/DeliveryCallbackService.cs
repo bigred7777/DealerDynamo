@@ -1,6 +1,8 @@
+using DealerPlatform.Crm.Contracts;
 using DealerPlatform.Crm.Intake;
 using DealerPlatform.Data;
 using DealerPlatform.Data.Crm;
+using DealerPlatform.Messaging.Scheduling;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using LogLevel = Microsoft.Extensions.Logging.LogLevel;
@@ -43,7 +45,10 @@ public enum DeliveryCallbackOutcome
 /// <item><b>Failed with no provider id</b> after a claim (the reaper gave up on an unknown outcome, <c>send-outcome-unknown</c>, or a later
 /// attempt was refused): the callback proves the provider accepted it. Sent or Delivered → the Sent transition through
 /// <see cref="MessageSender.MarkSentAsync"/> / <see cref="SystemSmsSender.MarkSentAsync"/>, so the send is metered exactly once (it never was),
-/// then Delivered if reported, plus a timeline note for a message. Never resent. Failed → the provider id and error code are recorded.</item>
+/// then Delivered if reported, plus a timeline note for a message. Never resent. Failed → the provider id and error code are recorded (and
+/// for Twilio's opt-out code, the CRM opt-out: fix round 1, M3).</item>
+/// <item><b>Queued after a requeue</b> (fix round 1, M1: the reaper's NotFound was wrong): the pending resend is cancelled and the message
+/// takes the Sent transition as above, then the reported status.</item>
 /// </list>
 /// Logs ids, statuses and codes only. Stateless (singleton).
 /// </summary>
@@ -128,31 +133,47 @@ public sealed partial class DeliveryCallbackService(MessageSender messages, Syst
                 {
                     message.ProviderMessageId = e.ProviderMessageId;
                     message.ProviderFailureCode = MessageSender.CutCode(e.ErrorCode) ?? message.ProviderFailureCode;
+                    // Fix round 1 (M3): the same opt-out as a failure reported after Sent.
+                    await messages.ProviderOptOutIfReportedAsync(db, message, e.ErrorCode, ct);
                     return DeliveryCallbackOutcome.Applied;
                 }
 
                 // The provider accepted it after all: the one Sent transition (metered there), never a resend.
-                message.DeliveryStatus = DeliveryStatus.Sending;
-                message.ProviderFailureCode = null;
-                await messages.MarkSentAsync(db, message, e.ProviderMessageId, now, null, null, ct);
-                if (e.Status == DeliveryStatus.Delivered)
-                    message.DeliveryStatus = DeliveryStatus.Delivered;
-                var conversation = await db.Set<Conversation>().AsNoTracking()
-                    .Where(c => c.Id == message.ConversationId).Select(c => new { c.CustomerId, c.Channel }).SingleOrDefaultAsync(ct);
-                if (conversation is not null)
-                    db.Add(new Activity
-                    {
-                        // A system note (no Direction): never counted as contact.
-                        TenantId = message.TenantId, CustomerId = conversation.CustomerId, LeadId = message.LeadId, Kind = ActivityKind.Note,
-                        Direction = null, Outcome = ConfirmedLateOutcome, OccurredAt = now,
-                        Body = $"{conversation.Channel} message {message.Id} had been marked as not sent, but the provider has confirmed it was sent " +
-                               "(it was not sent again).",
-                    });
-                LogConfirmedLate(logger, message.Id);
+                await LateSentAsync(db, message, e, now, "had been marked as not sent", ct);
+                return DeliveryCallbackOutcome.Applied;
+            case DeliveryStatus.Queued when message.ProviderMessageId is null && message.SendAttempt > 0:
+                // Fix round 1 (M1): requeued (the reaper's NotFound) but proven accepted: Sent now, its pending resend cancelled.
+                await new SqlJobScheduler(db).CancelAsync(CrmEvents.MessageSendJob, message.Id, ct);
+                await LateSentAsync(db, message, e, now, "had been queued to be sent again", ct);
                 return DeliveryCallbackOutcome.Applied;
             default:
                 return DeliveryCallbackOutcome.Unchanged;
         }
+    }
+
+    /// <summary>
+    /// The Sent transition of a message a callback proved accepted after it was given up (Failed) or requeued (Queued): through
+    /// <see cref="MessageSender.MarkSentAsync"/> (metered once), then the reported Delivered or Failed, plus one timeline note. Never resent.
+    /// </summary>
+    private async Task LateSentAsync(PlatformDbContext db, Message message, DeliveryStatusChanged e, DateTime now, string what, CancellationToken ct)
+    {
+        message.DeliveryStatus = DeliveryStatus.Sending;
+        message.ProviderFailureCode = null;
+        MessageSender.ClearPending(message);
+        await messages.MarkSentAsync(db, message, e.ProviderMessageId, now, null, null, ct);
+        if (e.Status != DeliveryStatus.Sent)
+            await messages.ApplyProviderStatusAsync(db, message, e.Status, e.ErrorCode, ct);
+        var conversation = await db.Set<Conversation>().AsNoTracking()
+            .Where(c => c.Id == message.ConversationId).Select(c => new { c.CustomerId, c.Channel }).SingleOrDefaultAsync(ct);
+        if (conversation is not null)
+            db.Add(new Activity
+            {
+                // A system note (no Direction): never counted as contact.
+                TenantId = message.TenantId, CustomerId = conversation.CustomerId, LeadId = message.LeadId, Kind = ActivityKind.Note,
+                Direction = null, Outcome = ConfirmedLateOutcome, OccurredAt = now,
+                Body = $"{conversation.Channel} message {message.Id} {what}, but the provider has confirmed it was sent (it was not sent again).",
+            });
+        LogConfirmedLate(logger, message.Id);
     }
 
     private async Task<DeliveryCallbackOutcome> SystemTextAsync(PlatformDbContext db, SystemSmsRequest row, DeliveryStatusChanged e, CancellationToken ct)

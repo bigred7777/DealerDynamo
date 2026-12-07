@@ -273,6 +273,15 @@ public partial class SystemSmsSender(
                 return SendOutcome.Sent;
             }
 
+            // Fix round 1 (M1): a status callback already proved acceptance: Sent (metered once), whatever the call reported.
+            if (row.PendingProviderMessageId is { Length: > 0 } proven)
+            {
+                LogProvenDespiteFailure(logger, requestId, attempt, failure!.Kind, failure.Code);
+                await MarkSentAsync(db, row, proven, now, null, token);
+                await ApplyPendingAsync(db, row, token);
+                return SendOutcome.Sent;
+            }
+
             if (failure!.Kind == ProviderFailureKind.Transient && attempt >= options.MaxAttempts)
             {
                 LogProviderRefused(logger, requestId, attempt, failure.Kind, failure.Code);
@@ -284,6 +293,9 @@ public partial class SystemSmsSender(
             {
                 row.SendingStartedAt = null;
                 row.SendLeaseUntil = null;
+                row.PendingProviderStatus = null;
+                row.PendingProviderErrorCode = null;
+                row.PendingProviderMessageId = null;
                 LogRequeued(logger, requestId, attempt, failure.Code);
                 return SendOutcome.Requeued;
             }
@@ -422,6 +434,9 @@ public partial class SystemSmsSender(
 
     [LoggerMessage(Level = LogLevel.Error, Message = "System SMS {RequestId} cannot be sent: provider {Provider} is misconfigured on this host (missing {Missing}); left for a retry.")]
     private static partial void LogMisconfigured(ILogger logger, Guid requestId, DealerPlatform.Data.Integration.ProviderKind provider, string missing);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "System SMS row {RowId} attempt {Attempt}: the call reported {Kind} ({Code}), but a status callback already proved acceptance; settled as Sent.")]
+    private static partial void LogProvenDespiteFailure(ILogger logger, Guid rowId, int attempt, ProviderFailureKind kind, string code);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "System SMS {RequestId} (row {RowId}): the opt-out confirmation is not sent, the provider answers STOP itself.")]
     private static partial void LogSuppressed(ILogger logger, Guid requestId, Guid rowId);

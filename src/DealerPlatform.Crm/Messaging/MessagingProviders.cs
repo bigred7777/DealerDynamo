@@ -55,7 +55,15 @@ public static class MessagingProviders
         // Plan 4 Task 9: when set, the webhook origin must be usable (whether it is required is checked lazily, per provider).
         if (configuration[WebhooksPublicBaseUrlKey] is { Length: > 0 } baseUrl && !IsPublicBaseUrl(baseUrl))
             throw new InvalidOperationException($"Setting '{WebhooksPublicBaseUrlKey}' must be an absolute http(s) URL without a query or fragment.");
+        ProviderWebhookRouteService.RetiredGrace(configuration);
     }
+
+    /// <summary>
+    /// Fix round 1 (M7): the one form of <see cref="WebhooksPublicBaseUrlKey"/> every user builds URLs from (status callbacks, signature
+    /// verification): trimmed, without trailing slashes; null when unset.
+    /// </summary>
+    public static string? NormalizePublicBaseUrl(string? value) =>
+        string.IsNullOrWhiteSpace(value) ? null : value.Trim().TrimEnd('/');
 
     /// <summary>An absolute http(s) URL with no query, fragment or user info.</summary>
     internal static bool IsPublicBaseUrl(string value) =>

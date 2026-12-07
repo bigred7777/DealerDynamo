@@ -17,7 +17,7 @@ public sealed record ProviderWebhookRouteMatch(Guid TenantId, Guid ConnectionId,
 /// URLs (<c>/webhooks/twilio/{routeKey}/sms|status</c>). <c>integration.ProviderWebhookRoute</c> stores its SHA-256 (the pre-tenant lookup)
 /// and the key encrypted under the tenant's data key (the send adapter puts it into each message's status callback URL). A connection has
 /// at most one active key: <see cref="CreateAsync(PlatformDbContext, Guid, Guid, ProviderKind, CancellationToken)"/> issues a new one and
-/// retires the previous one (rotation; the old key still resolves for 24 h), <see cref="EnsureAsync"/> issues one only when the connection
+/// retires the previous one (rotation; the old key still resolves for <see cref="DefaultRetiredGrace"/>, configurable), <see cref="EnsureAsync"/> issues one only when the connection
 /// has none (the connection-creation hook; Task 12's provisioning calls <see cref="CreateAsync(PlatformDbContext, Guid, Guid, ProviderKind, CancellationToken)"/>
 /// to get a key it can configure). Stateless apart from a short cache of decrypted keys (singleton). Logs nothing; a key is never logged.
 /// </summary>
@@ -28,6 +28,26 @@ public sealed class ProviderWebhookRouteService(IFieldEncryptor encryptor, IMemo
 
     /// <summary>How long a decrypted key stays cached for the send adapter (like connection secrets: at most 5 minutes).</summary>
     public static readonly TimeSpan CacheLifetime = TimeSpan.FromMinutes(5);
+
+    /// <summary>Fix round 1 (M6): how long a retired key keeps resolving (setting; default <see cref="DefaultRetiredGrace"/>).</summary>
+    public const string RetiredGraceKey = "Webhooks:RetiredRouteKeyGrace";
+
+    /// <summary>7 days: delivery receipts can arrive long after a rotation; a route key only routes (the signature is still verified).</summary>
+    public static readonly TimeSpan DefaultRetiredGrace = TimeSpan.FromDays(7);
+
+    /// <summary><see cref="RetiredGraceKey"/>: a time span from 1 hour to 90 days, default <see cref="DefaultRetiredGrace"/>.</summary>
+    /// <exception cref="InvalidOperationException">Set but not such a time span (names the setting, never the value).</exception>
+    public static TimeSpan RetiredGrace(Microsoft.Extensions.Configuration.IConfiguration configuration)
+    {
+        ArgumentNullException.ThrowIfNull(configuration);
+        var raw = configuration[RetiredGraceKey];
+        if (string.IsNullOrWhiteSpace(raw))
+            return DefaultRetiredGrace;
+        return TimeSpan.TryParse(raw.Trim(), System.Globalization.CultureInfo.InvariantCulture, out var value)
+               && value >= TimeSpan.FromHours(1) && value <= TimeSpan.FromDays(90)
+            ? value
+            : throw new InvalidOperationException($"Setting '{RetiredGraceKey}' must be a time span from 1 hour to 90 days.");
+    }
 
     /// <summary>The SHA-256 of a key's UTF-8 text: what the route table is keyed by.</summary>
     public static byte[] Hash(string routeKey)
@@ -108,15 +128,19 @@ public sealed class ProviderWebhookRouteService(IFieldEncryptor encryptor, IMemo
 
     /// <summary>
     /// The route of <paramref name="routeKey"/>, pre-tenant: <paramref name="preTenantDb"/> must have no tenant (the procedure reads the
-    /// table outside RLS). Null for a malformed, unknown or long-retired key.
+    /// table outside RLS). Null for a malformed, unknown or long-retired key (retired more than <paramref name="retiredGrace"/> ago, default
+    /// <see cref="DefaultRetiredGrace"/>).
     /// </summary>
-    public static async Task<ProviderWebhookRouteMatch?> ResolveAsync(PlatformDbContext preTenantDb, string? routeKey, CancellationToken ct)
+    public static async Task<ProviderWebhookRouteMatch?> ResolveAsync(
+        PlatformDbContext preTenantDb, string? routeKey, CancellationToken ct, TimeSpan? retiredGrace = null)
     {
         ArgumentNullException.ThrowIfNull(preTenantDb);
         if (!IsWellFormed(routeKey))
             return null;
         var hash = Hash(routeKey!);
-        var rows = await preTenantDb.Database.SqlQuery<RouteRow>($"EXEC integration.usp_ResolveProviderWebhook @KeyHash = {hash}").ToListAsync(ct);
+        var hours = (int)Math.Ceiling((retiredGrace ?? DefaultRetiredGrace).TotalHours);
+        var rows = await preTenantDb.Database.SqlQuery<RouteRow>(
+            $"EXEC integration.usp_ResolveProviderWebhook @KeyHash = {hash}, @RetiredGraceHours = {hours}").ToListAsync(ct);
         return rows.Count == 1 && Enum.TryParse<ProviderKind>(rows[0].Provider, out var provider)
             ? new ProviderWebhookRouteMatch(rows[0].TenantId, rows[0].ConnectionId, provider)
             : null;

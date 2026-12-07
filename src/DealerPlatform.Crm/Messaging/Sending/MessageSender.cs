@@ -195,6 +195,16 @@ public partial class MessageSender(
                 return SendOutcome.Sent;
             }
 
+            // Fix round 1 (M1): a status callback already proved the provider accepted this send (e.g. a 5xx after acceptance): whatever the
+            // call reported, it is Sent (metered once), never requeued or failed.
+            if (message.PendingProviderMessageId is { Length: > 0 } proven)
+            {
+                LogProvenDespiteFailure(logger, messageId, attempt, failure!.Kind, failure.Code);
+                await MarkSentAsync(db, message, proven, now, now, null, token);
+                await ApplyPendingAsync(db, message, token);
+                return SendOutcome.Sent;
+            }
+
             var conversation = await db.Set<Conversation>().AsNoTracking().SingleOrDefaultAsync(c => c.Id == message.ConversationId, token);
             if (failure!.Kind == ProviderFailureKind.Transient && attempt >= options.MaxAttempts)
             {
@@ -209,6 +219,7 @@ public partial class MessageSender(
                 // The attempt number stays: the next claim takes the next one, so a late outcome of this attempt stays stale.
                 message.DeliveryStatus = DeliveryStatus.Queued;
                 message.SendingStartedAt = null;
+                ClearPending(message);
                 LogRequeued(logger, messageId, attempt, failure.Code);
                 return SendOutcome.Requeued;
             }
@@ -353,8 +364,19 @@ public partial class MessageSender(
         await ApplyProviderStatusAsync(db, message, pending, code, ct);
     }
 
-    /// <summary>The provider's opt-out code (Twilio 21610) reported for an SMS: a CRM OptOut of the recipient, as on the send path.</summary>
-    private async Task ProviderOptOutIfReportedAsync(PlatformDbContext db, Message message, string? errorCode, CancellationToken ct)
+    /// <summary>Fix round 1 (M1): forgets an early callback's pending status (on a requeue: the next attempt is a different send).</summary>
+    internal static void ClearPending(Message message)
+    {
+        message.PendingProviderStatus = null;
+        message.PendingProviderErrorCode = null;
+        message.PendingProviderMessageId = null;
+    }
+
+    /// <summary>
+    /// The provider's opt-out code (Twilio 21610) reported for an SMS: a CRM OptOut of the recipient, as on the send path. Shared by every
+    /// callback path that records a failure (after Sent, and a late failure of a send given up on: fix round 1, M3).
+    /// </summary>
+    internal async Task ProviderOptOutIfReportedAsync(PlatformDbContext db, Message message, string? errorCode, CancellationToken ct)
     {
         if (errorCode != Twilio.TwilioSmsProvider.OptedOutCode || message.ToAddress is not { } point)
             return;
@@ -539,6 +561,9 @@ public partial class MessageSender(
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Message {MessageId} cannot be sent: provider {Provider} is misconfigured on this host (missing {Missing}); left Queued for a retry.")]
     private static partial void LogMisconfigured(ILogger logger, Guid messageId, DealerPlatform.Data.Integration.ProviderKind provider, string missing);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Message {MessageId} attempt {Attempt}: the call reported {Kind} ({Code}), but a status callback already proved acceptance; settled as Sent.")]
+    private static partial void LogProvenDespiteFailure(ILogger logger, Guid messageId, int attempt, ProviderFailureKind kind, string code);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Message {MessageId} was reported failed by the provider after it was accepted ({Code}).")]
     private static partial void LogFailedAfterSent(ILogger logger, Guid messageId, string code);

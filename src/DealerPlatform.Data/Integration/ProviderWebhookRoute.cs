@@ -12,7 +12,7 @@ namespace DealerPlatform.Data.Integration;
 /// <c>security.RlsExclusion</c>) and ProcOnly, like <see cref="InboundRoute"/>: written only by <c>integration.usp_CreateProviderWebhookRoute</c>
 /// (as the tenant in SESSION_CONTEXT, for one of its connections) and read only by <c>integration.usp_ResolveProviderWebhook</c> (no tenant).
 /// A connection has at most one active key (<see cref="RetiredAt"/> null); creating another retires the previous one, which still resolves
-/// for 24 h (callbacks already queued at the provider). Mapped so the migration creates it; the application never touches it directly.
+/// for a grace period (7 days by default: late delivery receipts). Mapped so the migration creates it; the application never touches it directly.
 /// </summary>
 public class ProviderWebhookRoute
 {
@@ -35,7 +35,7 @@ public class ProviderWebhookRoute
 
     public DateTime CreatedAt { get; set; }
 
-    /// <summary>When a newer key replaced this one (it resolves for 24 h more); null while it is the connection's active key.</summary>
+    /// <summary>When a newer key replaced this one (it resolves for the grace period more); null while it is the connection's active key.</summary>
     public DateTime? RetiredAt { get; set; }
 }
 

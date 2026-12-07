@@ -17,22 +17,23 @@ namespace DealerPlatform.Api.Endpoints.Crm;
 /// Both routes are <see cref="TenantResolutionExtensions.PublicIngress"/> (anonymous, no antiforgery, ambient cookies ignored) and accept only
 /// <c>application/x-www-form-urlencoded</c> posts. In order:
 /// <list type="number">
-/// <item>The client IP's failure-only bucket, shared with the signed SMS webhooks (<see cref="MessageWebhookEndpoints.PerIpFailureLimit"/>
-/// failures per minute, peeked; 429).</item>
+/// <item>The route key → tenant and connection (<c>integration.usp_ResolveProviderWebhook</c>, pre-tenant; a retired key resolves for
+/// <c>Webhooks:RetiredRouteKeyGrace</c>, default 7 days). Malformed, unknown, long-retired or not Twilio → 404, counted in the client IP's
+/// failure-only bucket shared with the signed SMS webhooks (<see cref="MessageWebhookEndpoints.PerIpFailureLimit"/> per minute; 429 once
+/// exhausted, only on this path).</item>
 /// <item>Exactly one <c>X-Twilio-Signature</c> header and a form body (at most <see cref="MaxBodyBytes"/>, no repeated field) — else 404.</item>
-/// <item>The route key → tenant and connection (<c>integration.usp_ResolveProviderWebhook</c>, pre-tenant); unknown, long-retired or not a
-/// Twilio connection → 404.</item>
 /// <item>The signature, checked against the connection's current auth token and every version retired less than 24 h ago
 /// (<see cref="ConnectionSecretReader.GetVerificationSetAsync"/>), over <c>{Webhooks:PublicBaseUrl}</c> + the route's path + the request's
 /// query: the URL Twilio was given, never one rebuilt from forwarded headers. No match → 404.</item>
 /// </list>
-/// Every 404 says nothing more and counts one failure against the client IP; a verified request never does. Then, as the route's tenant:
+/// Every 404 says nothing more. Fix round 1 (I2): failures on a key that resolves count against that route key's bucket, never the client
+/// IP's, and no rate limit ever refuses a request whose key resolves and whose signature verifies. Then, as the route's tenant:
 /// <list type="bullet">
 /// <item><b><c>POST /webhooks/twilio/{routeKey}/status</c></b>: <see cref="TwilioCallbackTranslator.Status"/> (our id from <c>m</c>) →
 /// <see cref="DeliveryCallbackService.ApplyAsync"/>. 200 with no body (also for an ignored status or an unknown message).</item>
 /// <item><b><c>POST /webhooks/twilio/{routeKey}/sms</c></b>: <see cref="TwilioCallbackTranslator.Inbound"/>; the rooftop comes from the
 /// <c>To</c> number through <c>integration.InboundAddress</c> (unchanged routing, R5), which must be a crm address of the route's tenant
-/// (otherwise ignored); then <see cref="InboundMessageService.HandleSmsAsync(DealerPlatform.Data.PlatformDbContext, Guid, InboundSmsReceived, CancellationToken)"/>.
+/// (otherwise stored as an inbound failure, <see cref="UnroutedReason"/>); then <see cref="InboundMessageService.HandleSmsAsync(DealerPlatform.Data.PlatformDbContext, Guid, InboundSmsReceived, CancellationToken)"/>.
 /// 200 with empty TwiML (<see cref="EmptyTwiml"/>): the CRM sends its own replies.</item>
 /// </list>
 /// A deterministic handler failure is stored or counted (<see cref="InboundFailures"/>) and still answered 200; a transient one (database,
@@ -41,6 +42,16 @@ namespace DealerPlatform.Api.Endpoints.Crm;
 public static partial class ProviderWebhookEndpoints
 {
     public const int MaxBodyBytes = 64 * 1024;
+
+    /// <summary>Failed (unverified) requests per route key per minute (fix round 1, I2): counted, never blocks a verified request.</summary>
+    public const int PerRouteKeyFailureLimit = 120;
+
+    /// <summary>The <c>crm.InboundFailure</c> reason of a verified inbound text whose <c>To</c> matches no crm address of the tenant.</summary>
+    public const string UnroutedReason = "unrouted";
+
+    /// <summary>The failure bucket of one route key (keyed by the key's SHA-256, never the key).</summary>
+    public static string RouteKeyFailureBucket(RedisKeys keys, string routeKey) =>
+        keys.Global("rl:webhook:twilio:route:" + Convert.ToHexStringLower(ProviderWebhookRouteService.Hash(routeKey)));
 
     public const string TwilioStatusPattern = "/webhooks/twilio/{routeKey}/status";
     public const string TwilioInboundPattern = "/webhooks/twilio/{routeKey}/sms";
@@ -126,7 +137,9 @@ public static partial class ProviderWebhookEndpoints
             var route = await MessageWebhookEndpoints.ResolveCrmSmsAsync(routing, request, received.Sms.To!, ct);
             if (route is null || route.TenantId != verified.Route.TenantId)
             {
+                // M5: kept (ids-only log) in the route's tenant, for an operator to look at; Twilio still gets 200.
                 LogUnrouted(logger, verified.Route.TenantId);
+                await InboundFailures.StoreAsync(routing, request, logger, verified.Route.TenantId, ContactChannel.Sms, UnroutedReason, verified.Body);
                 return Twiml();
             }
 
@@ -154,53 +167,78 @@ public static partial class ProviderWebhookEndpoints
         }
     }
 
-    /// <summary>The checks of the type remarks: the verified form, or the answer to give (429, 413, 400 or a counted 404).</summary>
+    /// <summary>
+    /// The checks of the type remarks: the verified form, or the answer to give. Fix round 1 (I2): Twilio's egress IPs are shared by every
+    /// tenant, so the client IP's bucket applies only to route keys that do not resolve (peeked: 429 when exhausted; each such 404 counted).
+    /// A request on a key that resolves is never refused by a rate limit: a bad shape or signature there is a 404 counted against that route
+    /// key's own bucket (<see cref="RouteKeyFailureBucket"/>), so one dealer's rotated token cannot block another tenant's callbacks.
+    /// </summary>
     private static async Task<(Verified? Request, IResult? Refused)> VerifyTwilioAsync(
         HttpContext context, string routeKey, string path, InboundRouting routing, ConnectionSecretReader secrets, IRateLimiter limiter, RedisKeys keys,
         IConfiguration configuration, ILogger logger, string name)
     {
         var ct = context.RequestAborted;
         var ipKey = keys.Global($"rl:intake:sms:ip:{IntakeEndpoints.ClientIpKey(context.Connection.RemoteIpAddress)}");
-        var byIp = await limiter.PeekAsync(ipKey, MessageWebhookEndpoints.PerIpFailureLimit, ct);
-        if (!byIp.Allowed)
-            return (null, IntakeEndpoints.RateLimited(context, byIp.RetryAfter));
+
+        ProviderWebhookRouteMatch? route = null;
+        if (ProviderWebhookRouteService.IsWellFormed(routeKey))
+        {
+            await using var preTenant = routing.PreTenant();
+            route = await ProviderWebhookRouteService.ResolveAsync(preTenant, routeKey, ct, ProviderWebhookRouteService.RetiredGrace(configuration));
+        }
+
+        if (route is not { Provider: ProviderKind.Twilio })
+        {
+            var byIp = await limiter.PeekAsync(ipKey, MessageWebhookEndpoints.PerIpFailureLimit, ct);
+            if (!byIp.Allowed)
+                return (null, IntakeEndpoints.RateLimited(context, byIp.RetryAfter));
+            LogRefused(logger, name, "route-key");
+            return (null, await IntakeEndpoints.FailedAsync(limiter, ipKey, TypedResults.NotFound(), MessageWebhookEndpoints.PerIpFailureLimit));
+        }
 
         var signatures = context.Request.Headers[TwilioSignature.HeaderName];
-        if (signatures.Count != 1 || string.IsNullOrWhiteSpace(signatures[0]) || !IsForm(context.Request.ContentType)
-            || !ProviderWebhookRouteService.IsWellFormed(routeKey))
-            return (null, await RefuseAsync(limiter, ipKey, logger, name, "request-shape"));
+        if (signatures.Count != 1 || string.IsNullOrWhiteSpace(signatures[0]) || !IsForm(context.Request.ContentType))
+            return (null, await RefuseRouteAsync(limiter, keys, routeKey, route, logger, name, "request-shape"));
 
         var (body, failure) = await IntakeEndpoints.ReadBoundedAsync(context, MaxBodyBytes);
         if (body is null)
             return (null, IntakeEndpoints.BodyFailure(failure, MaxBodyBytes));
         if (ParseForm(body) is not { } form)
-            return (null, await RefuseAsync(limiter, ipKey, logger, name, "form"));
+            return (null, await RefuseRouteAsync(limiter, keys, routeKey, route, logger, name, "form"));
 
-        ProviderWebhookRouteMatch? route;
-        await using (var preTenant = routing.PreTenant())
-            route = await ProviderWebhookRouteService.ResolveAsync(preTenant, routeKey, ct);
-        if (route is not { Provider: ProviderKind.Twilio })
-            return (null, await RefuseAsync(limiter, ipKey, logger, name, "route-key"));
-
-        var baseUrl = configuration[MessagingProviders.WebhooksPublicBaseUrlKey];
-        if (string.IsNullOrWhiteSpace(baseUrl))
+        // M7: the same normalised base the status callback URLs are built from.
+        if (MessagingProviders.NormalizePublicBaseUrl(configuration[MessagingProviders.WebhooksPublicBaseUrlKey]) is not { } baseUrl)
         {
-            // Our misconfiguration, not the caller's: not counted against its IP.
+            // Our misconfiguration, not the caller's: not counted.
             LogNoPublicBaseUrl(logger, name);
             return (null, TypedResults.NotFound());
         }
 
-        var url = baseUrl.Trim().TrimEnd('/') + path + context.Request.QueryString.Value;
-        var tokens = await secrets.GetVerificationSetAsync(route.TenantId, route.ConnectionId, ct);
+        var url = baseUrl + path + context.Request.QueryString.Value;
+        IReadOnlyList<ProviderCredentials> tokens;
+        try
+        {
+            tokens = await secrets.GetVerificationSetAsync(route.TenantId, route.ConnectionId, ct);
+        }
+        catch (SecretAccessDeniedException)
+        {
+            // M2: an anonymous webhook carrying an impersonation header: the same counted 404, never a 503.
+            return (null, await RefuseRouteAsync(limiter, keys, routeKey, route, logger, name, "impersonation"));
+        }
+
         if (!tokens.Any(t => t.TwilioAuthToken is { Length: > 0 } token && TwilioSignature.IsValid(token, url, form, signatures[0]!)))
-            return (null, await RefuseAsync(limiter, ipKey, logger, name, "signature"));
+            return (null, await RefuseRouteAsync(limiter, keys, routeKey, route, logger, name, "signature"));
         return (new Verified(route, form, body), null);
     }
 
-    private static async Task<IResult> RefuseAsync(IRateLimiter limiter, string ipKey, ILogger logger, string name, string reason)
+    /// <summary>A failed request on a key that resolves: counted against that key only, logged at Warning (ids only), answered 404.</summary>
+    private static async Task<IResult> RefuseRouteAsync(
+        IRateLimiter limiter, RedisKeys keys, string routeKey, ProviderWebhookRouteMatch route, ILogger logger, string name, string reason)
     {
-        LogRefused(logger, name, reason);
-        return await IntakeEndpoints.FailedAsync(limiter, ipKey, TypedResults.NotFound(), MessageWebhookEndpoints.PerIpFailureLimit);
+        // Not the request's token: an aborted failure still counts.
+        var hit = await limiter.HitAsync(RouteKeyFailureBucket(keys, routeKey), PerRouteKeyFailureLimit, IntakeEndpoints.RateWindow, CancellationToken.None);
+        LogRouteRefused(logger, name, reason, route.TenantId, route.ConnectionId, !hit.Allowed);
+        return TypedResults.NotFound();
     }
 
     private static bool IsForm(string? contentType) =>
@@ -239,10 +277,13 @@ public static partial class ProviderWebhookEndpoints
     [LoggerMessage(Level = LogLevel.Information, Message = "Twilio webhook ({Route}) refused ({Reason}); answered 404")]
     private static partial void LogRefused(ILogger logger, string route, string reason);
 
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Twilio webhook ({Route}) for tenant {TenantId} connection {ConnectionId} refused ({Reason}); answered 404 (route key over its failure limit: {OverLimit})")]
+    private static partial void LogRouteRefused(ILogger logger, string route, string reason, Guid tenantId, Guid connectionId, bool overLimit);
+
     [LoggerMessage(Level = LogLevel.Information, Message = "Twilio webhook ({Route}) for tenant {TenantId}: nothing to apply; ignored")]
     private static partial void LogIgnored(ILogger logger, Guid tenantId, string route);
 
-    [LoggerMessage(Level = LogLevel.Information, Message = "Twilio inbound text for tenant {TenantId}: our number matched no crm inbound address of the tenant; ignored")]
+    [LoggerMessage(Level = LogLevel.Information, Message = "Twilio inbound text for tenant {TenantId}: our number matched no crm inbound address of the tenant; stored as an inbound failure")]
     private static partial void LogUnrouted(ILogger logger, Guid tenantId);
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Twilio webhook ({Route}): the handler failed ({ErrorType}); answered 200")]

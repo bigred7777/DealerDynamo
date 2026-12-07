@@ -16,7 +16,8 @@ namespace DealerPlatform.Crm.Messaging.Twilio;
 /// (current version) and its webhook route key through <see cref="ProviderWebhookRouteService"/>. Logs message ids and reason codes only:
 /// never a number, a body, a credential or a response body.
 /// <para>
-/// <b>Send</b>: <c>POST /2010-04-01/Accounts/{subaccountSid}/Messages.json</c> with <c>MessagingServiceSid</c>, <c>To</c>, <c>Body</c>,
+/// <b>Send</b>: <c>POST /2010-04-01/Accounts/{subaccountSid}/Messages.json</c> with <c>MessagingServiceSid</c>, <c>From</c> (the rooftop's
+/// number, fix round 1), <c>To</c>, <c>Body</c>,
 /// <c>StatusCallback</c> = <c>{Webhooks:PublicBaseUrl}/webhooks/twilio/{routeKey}/status?m={messageId:N}</c> and <c>ValidityPeriod</c> (the
 /// claim's seconds, capped at Twilio's <see cref="MaxValidityPeriodSeconds"/>). Returns the <c>sid</c> and <c>num_segments</c>.
 /// </para>
@@ -33,12 +34,12 @@ namespace DealerPlatform.Crm.Messaging.Twilio;
 /// </list>
 /// </para>
 /// <para>
-/// <b>Lookup</b> (the reaper): <c>GET Messages.json?To=</c>, every page (at most <see cref="MaxLookupPages"/>), then filtered here: outbound,
-/// from the claim's sender (or none yet: a Messaging Service may not have picked its sender), created inside the window. No server-side
-/// <c>From</c> or <c>DateSent</c> filter: a message Twilio still queues has no <c>date_sent</c> and may have no <c>from</c> yet, and hiding
-/// it would turn a sent message into NotFound and a resend. Exactly one with the claim's body hash → Found; several → Unknown; none, but some
-/// other outbound message to the number in the window (Twilio may have re-encoded the body) → Unknown; nothing at all, every page read →
-/// NotFound. Any error → Unknown. GETs are retried once on 429, 5xx, a connection failure or a timeout.
+/// <b>Lookup</b> (the reaper): <c>GET Messages.json?To=</c>, every page (at most <see cref="MaxLookupPages"/>), then filtered here:
+/// outbound, created inside the window, from any number. No server-side <c>From</c> or <c>DateSent</c> filter: a message Twilio still queues
+/// has no <c>date_sent</c> and may have no <c>from</c> yet, and a pooled Messaging Service may have sent it from another number; hiding it
+/// would turn a sent message into NotFound and a resend. Exactly one with the claim's body hash and from the claim's number (or no number
+/// yet) → Found; several → Unknown; any other outbound message to the number in the window (another sender, or a re-encoded body) →
+/// Unknown; nothing at all, every page read → NotFound. Any error → Unknown. GETs are retried once on 429, 5xx, a connection failure or a timeout.
 /// </para>
 /// </summary>
 public sealed partial class TwilioSmsProvider(
@@ -69,15 +70,16 @@ public sealed partial class TwilioSmsProvider(
 
     /// <summary><c>{publicBaseUrl}/webhooks/twilio/{routeKey}/status?m={messageId:N}</c>.</summary>
     public static string StatusCallbackUrl(string publicBaseUrl, string routeKey, Guid messageId) =>
-        publicBaseUrl.TrimEnd('/') + StatusPath(routeKey) + "?m=" + messageId.ToString("N");
+        (MessagingProviders.NormalizePublicBaseUrl(publicBaseUrl) ?? throw new ArgumentException("A public base URL is required.", nameof(publicBaseUrl)))
+        + StatusPath(routeKey) + "?m=" + messageId.ToString("N");
 
     public async Task<ProviderSendResult> SendAsync(ProviderConnectionContext connection, OutboundSms sms, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(connection);
         ArgumentNullException.ThrowIfNull(sms);
         var (config, credentials) = await PrepareAsync(connection, sms.MessageId, ct);
-        var baseUrl = configuration[PublicBaseUrlKey];
-        if (string.IsNullOrWhiteSpace(baseUrl))
+        var baseUrl = MessagingProviders.NormalizePublicBaseUrl(configuration[PublicBaseUrlKey]);
+        if (baseUrl is null)
             throw Refused(ProviderFailureKind.Transient, "twilio-no-public-base-url", sms.MessageId);
         string? routeKey;
         try
@@ -96,6 +98,10 @@ public sealed partial class TwilioSmsProvider(
         var form = new List<KeyValuePair<string, string>>
         {
             new("MessagingServiceSid", config.MessagingServiceSid),
+            // Fix round 1 (I1, R5): the rooftop's own number, so the text goes out on it and replies route back to the rooftop (a
+            // tenant-level Messaging Service pools several rooftops' numbers). TO VERIFY with Twilio (spec 12): that From takes precedence
+            // over the service's sender pool when both are given while the service's other settings (ValidityPeriod, callbacks) still apply.
+            new("From", sms.From),
             new("To", sms.To),
             new("Body", sms.Body),
             new("StatusCallback", StatusCallbackUrl(baseUrl, routeKey, sms.MessageId)),
@@ -193,8 +199,12 @@ public sealed partial class TwilioSmsProvider(
                 {
                     if (!IsCandidate(m, lookup))
                         continue;
+                    // Fix round 1 (I1): Found only for our body from our number (or from no number yet, while queued); every other
+                    // outbound text to the recipient in the window, whatever number it came from, makes the answer Unknown, never NotFound.
                     var body = Text(m, "body") ?? "";
-                    if (SHA256.HashData(Encoding.UTF8.GetBytes(body)).AsSpan().SequenceEqual(lookup.BodyHash) && Text(m, "sid") is { Length: > 0 } sid)
+                    var from = Text(m, "from");
+                    if (SHA256.HashData(Encoding.UTF8.GetBytes(body)).AsSpan().SequenceEqual(lookup.BodyHash) && Text(m, "sid") is { Length: > 0 } sid
+                        && (string.IsNullOrEmpty(from) || string.Equals(from, lookup.From, StringComparison.Ordinal)))
                         matches.Add(sid);
                     else
                         others++;
@@ -217,14 +227,12 @@ public sealed partial class TwilioSmsProvider(
         return new SendLookupResult.NotFound();
     }
 
-    /// <summary>An outbound message from the claim's sender (or with no sender yet), created inside the lookup window (or undated).</summary>
+    /// <summary>An outbound message (from any number: Twilio may pick a pooled sender) created inside the lookup window (or undated).</summary>
     private static bool IsCandidate(JsonElement m, SendLookup lookup)
     {
         if (m.ValueKind != JsonValueKind.Object)
             return false;
         if (Text(m, "direction") is not { } direction || !direction.StartsWith("outbound", StringComparison.OrdinalIgnoreCase))
-            return false;
-        if (Text(m, "from") is { Length: > 0 } from && !string.Equals(from, lookup.From, StringComparison.Ordinal))
             return false;
         // An unparseable date cannot rule the message out: it stays a candidate (never NotFound by mistake).
         return ParseDate(Text(m, "date_created")) is not { } created

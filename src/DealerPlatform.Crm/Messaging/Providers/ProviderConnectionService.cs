@@ -286,7 +286,8 @@ public sealed class ProviderConnectionService(IFieldEncryptor encryptor, TimePro
     /// An operator's status change: only <see cref="ProviderConnectionStatus.Active"/> or <see cref="ProviderConnectionStatus.Disabled"/>
     /// (Draft is the initial state, AuthFailed is set by the senders). Activating needs a secret, and fails with
     /// <see cref="ConnectionWriteResult.Conflict"/> while another connection is active for the same tenant-or-rooftop and channel. With
-    /// <paramref name="expectedRowVersion"/>, the connection must still be at that version.
+    /// <paramref name="expectedRowVersion"/>, the connection must still be at that version. Activating also ensures the connection has a
+    /// webhook route key (Plan 4 Task 9 fix round 1, M8), in the same transaction.
     /// </summary>
     public async Task<ConnectionWriteResult> SetStatusAsync(
         PlatformDbContext db, Guid connectionId, ProviderConnectionStatus status, byte[]? expectedRowVersion, CancellationToken ct)
@@ -308,6 +309,7 @@ public sealed class ProviderConnectionService(IFieldEncryptor encryptor, TimePro
             return new ConnectionWriteResult.Invalid("status", "Set the connection's secret before activating it.");
 
         row.Status = status;
+        await using var tx = db.Database.CurrentTransaction is null ? await db.Database.BeginTransactionAsync(ct) : null;
         try
         {
             await db.SaveChangesAsync(ct);
@@ -323,7 +325,14 @@ public sealed class ProviderConnectionService(IFieldEncryptor encryptor, TimePro
             return new ConnectionWriteResult.Conflict("Another connection is already active for this rooftop (or the tenant) and channel; disable it first.");
         }
 
-        return new ConnectionWriteResult.Ok(row.Id, row.RowVersion, row.SecretVersion, row.SecretHint);
+        // Fix round 1 (M8): a connection created before route keys existed gets one when activated (idempotent; the key is shown nowhere
+        // here: provisioning rotates with CreateAsync to get one it can configure).
+        string? routeKey = null;
+        if (status == ProviderConnectionStatus.Active)
+            routeKey = await routes.EnsureAsync(db, row.TenantId, row.Id, row.Provider, ct);
+        if (tx is not null)
+            await tx.CommitAsync(ct);
+        return new ConnectionWriteResult.Ok(row.Id, row.RowVersion, row.SecretVersion, row.SecretHint) { WebhookRouteKey = routeKey };
     }
 
     /// <summary>The row <c>integration.usp_PutProviderConnectionSecret</c> returns.</summary>

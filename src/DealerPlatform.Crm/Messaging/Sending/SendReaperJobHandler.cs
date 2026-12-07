@@ -149,6 +149,7 @@ public sealed partial class SendReaperJobHandler(
                     message.DeliveryStatus = DeliveryStatus.Queued;
                     message.SendingStartedAt = null;
                     message.SendLeaseUntil = null;
+                    MessageSender.ClearPending(message);
                     await new SqlJobScheduler(settleDb).ScheduleAsync(CrmEvents.MessageSendJob, id, now, token);
                     break;
                 default:
