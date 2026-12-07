@@ -7,8 +7,8 @@ The public landing page for Dealer Dynamo. It is plain HTML and CSS with no buil
 | Path | Contents |
 |---|---|
 | `index.html` | The landing page |
-| `css/styles.css` | All styles and the racing animation |
-| `images/` | The car, logo, favicon and icons (SVG), and the social share image (PNG) |
+| `css/styles.css` | All styles, the track and the racing animation |
+| `images/` | The race car, flag tower, logo, favicon and icons (SVG), and the social share image (PNG) |
 | `robots.txt`, `sitemap.xml` | Search engine crawl files |
 
 ## Preview locally
@@ -25,7 +25,7 @@ Then open <http://localhost:8080>.
 
 Upload the contents of this folder to any static host. All paths are relative, so it also works from a sub-path.
 
-The page loads the Inter Tight and Inter typefaces from Google Fonts.
+The page loads the Racing Sans One, JetBrains Mono and Inter typefaces from Google Fonts.
 
 ## Before going live
 
