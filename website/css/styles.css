@@ -1,0 +1,431 @@
+/* Dealer Dynamo landing page */
+
+:root {
+  --ink: #eef0f3;
+  --ink-raised: #ffffff;
+  --surface: rgba(255, 255, 255, 0.92);
+  --surface-light: rgba(255, 255, 255, 0.88);
+  --line: #d3d8e0;
+  --line-strong: #aeb6c4;
+  --accent: #ffd21f;
+  --accent-hover: #ffe066;
+  --accent-soft: #ffe680;
+  --accent-edge: #e0b400;
+  --text: #0e1218;
+  --text-soft: #3a4353;
+  --text-muted: #566072;
+  --max-width: 1240px;
+  /* Width of the car body. The image is wider because it also holds the
+     headlight beam and light trails: body is 640 of 1640 viewBox units. */
+  --car-body: clamp(300px, 44vw, 640px);
+  --car-image: calc(var(--car-body) * 1640 / 640);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html {
+  scroll-behavior: smooth;
+}
+
+body {
+  margin: 0;
+  background: var(--ink);
+  color: var(--text);
+  font-family: Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+a {
+  color: var(--text);
+}
+
+a:hover {
+  color: var(--text-soft);
+}
+
+a:focus-visible {
+  outline: 3px solid var(--text);
+  outline-offset: 3px;
+}
+
+.page {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-height: 100vh;
+  min-height: 100svh;
+  overflow: hidden;
+  background: radial-gradient(ellipse 70% 46% at 50% 40%, var(--ink-raised) 0%, var(--ink) 70%);
+}
+
+/* Header */
+
+.site-header {
+  position: relative;
+  z-index: 3;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px 32px;
+  width: 100%;
+  max-width: var(--max-width);
+  margin: 0 auto;
+  padding: 22px 32px;
+}
+
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 44px;
+  color: var(--text);
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  text-decoration: none;
+}
+
+.brand:hover {
+  color: var(--text);
+}
+
+.site-nav {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 28px;
+  font-size: 15px;
+  font-weight: 500;
+}
+
+.site-nav a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  color: var(--text-soft);
+  text-decoration: none;
+}
+
+.site-nav a:hover {
+  color: var(--text);
+}
+
+.site-nav .nav-button {
+  padding: 0 18px;
+  border: 1px solid var(--line-strong);
+  border-radius: 10px;
+  color: var(--text);
+}
+
+.site-nav .nav-button:hover {
+  border-color: var(--text);
+}
+
+/* Hero */
+
+.hero {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  flex-grow: 1;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(20px, 2.2vw, 30px);
+  width: 100%;
+  max-width: var(--max-width);
+  margin: 0 auto;
+  padding: 24px 32px 48px;
+  text-align: center;
+}
+
+.eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  padding: 8px 16px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface-light);
+  color: var(--text-soft);
+  font-size: 13px;
+  font-weight: 500;
+  letter-spacing: 0.06em;
+}
+
+.eyebrow::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.title-wrap {
+  position: relative;
+}
+
+.title {
+  position: relative;
+  margin: 0;
+  font-family: "Inter Tight", Inter, sans-serif;
+  font-size: clamp(46px, 9.4vw, 142px);
+  font-style: italic;
+  font-weight: 800;
+  line-height: 0.95;
+  letter-spacing: -0.035em;
+  text-transform: uppercase;
+  /* Page-coloured outline keeps the title readable as the car passes behind */
+  -webkit-text-stroke: 10px var(--ink);
+  paint-order: stroke fill;
+}
+
+/* Yellow highlight block behind "Dynamo" */
+.accent {
+  padding: 0 0.14em 0 0.06em;
+  background: linear-gradient(transparent 12%, var(--accent) 12%, var(--accent) 86%, transparent 86%);
+  -webkit-text-stroke: 0;
+}
+
+/* Racing car: a full-width lane anchored to the title, so the car
+   always passes behind it */
+
+.track {
+  position: absolute;
+  bottom: -6%;
+  left: 50%;
+  width: 100vw;
+  margin-left: -50vw;
+  pointer-events: none;
+}
+
+.car {
+  display: block;
+  width: var(--car-image);
+  max-width: none;
+  height: auto;
+  animation: race 4.6s cubic-bezier(0.5, 0.05, 0.5, 0.95) infinite;
+}
+
+.road {
+  height: 1px;
+  margin-top: -6px;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    rgba(14, 18, 24, 0.3) 20%,
+    rgba(14, 18, 24, 0.3) 80%,
+    transparent
+  );
+}
+
+@keyframes race {
+  0% {
+    transform: translateX(-100%);
+  }
+  64%,
+  100% {
+    transform: translateX(100vw);
+  }
+}
+
+.pitch {
+  max-width: 620px;
+  margin: 0;
+  color: var(--text-soft);
+  font-size: clamp(16px, 1.35vw, 19px);
+  font-weight: 400;
+  line-height: 1.6;
+}
+
+/* Built for */
+
+.built-for {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 10px 12px;
+}
+
+.built-for-label {
+  color: var(--text-muted);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+}
+
+.built-for-and {
+  color: var(--text-muted);
+  font-size: 15px;
+  font-weight: 500;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 16px;
+  border: 1px solid var(--accent-edge);
+  border-radius: 999px;
+  background: var(--accent-soft);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+/* Product cards */
+
+.products {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: 16px;
+  width: 100%;
+  max-width: 980px;
+}
+
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 22px 24px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--surface);
+  text-align: left;
+}
+
+.card h2 {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+}
+
+.card h2::before {
+  content: "";
+  width: 18px;
+  height: 4px;
+  background: var(--accent);
+}
+
+.card p {
+  margin: 0;
+  color: var(--text-soft);
+  font-size: 15px;
+  line-height: 1.55;
+}
+
+/* Buttons */
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+}
+
+.button {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 50px;
+  padding: 0 24px;
+  border-radius: 12px;
+  font-size: 16px;
+  font-weight: 600;
+  text-decoration: none;
+  transition: background-color 0.15s ease, border-color 0.15s ease, transform 0.15s ease;
+}
+
+.button:hover {
+  transform: translateY(-1px);
+}
+
+.button-primary {
+  background: var(--accent);
+  color: #0a0c10;
+}
+
+.button-primary:hover {
+  background: var(--accent-hover);
+  color: #0a0c10;
+}
+
+.button-secondary {
+  border: 1px solid var(--line-strong);
+  background: var(--surface-light);
+  color: var(--text);
+}
+
+.button-secondary:hover {
+  border-color: var(--text);
+  color: var(--text);
+}
+
+/* Footer */
+
+.site-footer {
+  position: relative;
+  z-index: 2;
+  border-top: 1px solid var(--line);
+}
+
+.site-footer-inner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 24px;
+  max-width: var(--max-width);
+  margin: 0 auto;
+  padding: 18px 32px;
+  color: var(--text-muted);
+  font-size: 14px;
+}
+
+.site-footer a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 480px) {
+  .site-header,
+  .hero,
+  .site-footer-inner {
+    padding-right: 20px;
+    padding-left: 20px;
+  }
+}
+
+/* Park the car behind the title for visitors who prefer no motion.
+   The car body's centre sits 52.4% across the image. */
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+
+  .car {
+    animation: none;
+    transform: translateX(calc(50vw - 52.4%));
+  }
+
+  .button {
+    transition: none;
+  }
+}
