@@ -1,0 +1,447 @@
+using System.Net.Mail;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+using DealerPlatform.Crm.Contacts;
+using DealerPlatform.Data;
+using DealerPlatform.Data.Integration;
+using DealerPlatform.Data.Platform;
+using DealerPlatform.Security.Encryption;
+using Microsoft.EntityFrameworkCore;
+
+namespace DealerPlatform.Crm.Onboarding;
+
+/// <summary>The outcome of an <see cref="OnboardingService"/> write. Messages never contain a submitted value.</summary>
+public abstract record OnboardingWriteResult
+{
+    private OnboardingWriteResult() { }
+
+    /// <summary>Saved. <see cref="RowId"/> is the step row (or, for a profile, the profile row); <see cref="RowVersion"/> its new version (the ETag).</summary>
+    public sealed record Ok(Guid RowId, byte[] RowVersion) : OnboardingWriteResult;
+
+    /// <summary>A request field is not valid (<see cref="Field"/> is the JSON path, e.g. <c>contact.email</c>).</summary>
+    public sealed record Invalid(string Field, string Message) : OnboardingWriteResult;
+
+    /// <summary>No such rooftop in the context's tenant (404).</summary>
+    public sealed record RooftopNotFound : OnboardingWriteResult;
+
+    /// <summary>The row exists and the caller sent no expected version (428).</summary>
+    public sealed record PreconditionRequired : OnboardingWriteResult;
+
+    /// <summary>The expected version is not the row's, or names one when there is no row, or the row was created concurrently (412).</summary>
+    public sealed record PreconditionFailed : OnboardingWriteResult;
+
+    /// <summary>Done was asked while <see cref="BlockingStep"/>, an earlier step of the same track and unit, is not Done (409 <c>onboarding-out-of-order</c>).</summary>
+    public sealed record OutOfOrder(string BlockingStep) : OnboardingWriteResult;
+}
+
+/// <summary>
+/// An optimistic-concurrency check for a write from the API: <see cref="IfMatch"/> is the version the client holds, or null when it sent none.
+/// An existing row needs it (else <see cref="OnboardingWriteResult.PreconditionRequired"/>); a missing row must not be named
+/// (else <see cref="OnboardingWriteResult.PreconditionFailed"/>). Internal callers pass no precondition at all and write unconditionally.
+/// </summary>
+public sealed record OnboardingPrecondition(byte[]? IfMatch);
+
+/// <summary>A business profile as submitted (raw strings; <see cref="OnboardingService.ValidateProfile"/> checks and normalises).</summary>
+public sealed record BusinessProfileInput(string? LegalName, string? Ein, BusinessAddressInput? Address, BusinessContactInput? Contact, string? Website);
+
+public sealed record BusinessAddressInput(string? Street, string? City, string? State, string? PostalCode);
+
+public sealed record BusinessContactInput(string? FirstName, string? LastName, string? Email, string? Phone);
+
+/// <summary>
+/// A validated, normalised business profile: <see cref="Ein"/> is 9 digits, <see cref="State"/> an upper-case USPS code, <see cref="ContactEmail"/>
+/// lower case, <see cref="ContactPhone"/> E.164.
+/// </summary>
+public sealed record BusinessProfile(
+    string LegalName, string Ein, string Street, string City, string State, string PostalCode,
+    string ContactFirstName, string ContactLastName, string ContactEmail, string ContactPhone, string? Website);
+
+/// <summary>A step as the ops overview shows it. Unwritten steps are NotStarted with no row (null id and version).</summary>
+public sealed record OnboardingStepView(
+    string Step, OnboardingStepStatus Status, Guid? Id, string? ProviderRef, string? LastError, DateTime? UpdatedAt, string? UpdatedBy,
+    byte[]? RowVersion, bool? HasProfile, byte[]? ProfileRowVersion);
+
+/// <summary>One unit of a track: the group (null rooftop) or a rooftop.</summary>
+public sealed record OnboardingUnitView(Guid? RooftopId, IReadOnlyList<OnboardingStepView> Steps);
+
+public sealed record OnboardingTrackView(OnboardingTrack Track, IReadOnlyList<OnboardingUnitView> Units);
+
+/// <summary>
+/// The messaging onboarding state machine (Plan 4 Task 10, spec 7.7). Stateless; every method works on the caller's context (and joins its
+/// transaction, or opens one), so the ops endpoints can add their <c>Ops:</c> audit row atomically and Tasks 12–13 can advance steps from
+/// provisioning and webhooks.
+/// <list type="bullet">
+/// <item>Step rows are lazy: a missing row is <see cref="OnboardingStepStatus.NotStarted"/>.</item>
+/// <item><see cref="OnboardingStepStatus.Done"/> needs every earlier step of the same track and unit Done
+/// (<see cref="OnboardingWriteResult.OutOfOrder"/>); any other status may be set on any step. NotStarted is never set: it is the absence of
+/// progress, not a transition.</item>
+/// <item><c>ProviderRef</c>: null keeps the stored one (a provider id outlives status changes). <c>LastError</c>: replaced on every write (null
+/// clears it), control characters flattened and truncated to 500; callers pass reason codes, never personal data or credential text.</item>
+/// <item>The business profile's EIN and contact are encrypted together (purpose
+/// <see cref="Purposes.MessagingOnboardingBusinessProfile"/>, AAD row id = the unit's <c>business-profile</c> step row) and read back only
+/// through <see cref="ReadProfileAsync"/>, which writes <c>Read:BusinessProfile</c> first.</item>
+/// </list>
+/// </summary>
+public sealed partial class OnboardingService(IFieldEncryptor encryptor)
+{
+    public const string ProfileEntityType = nameof(MessagingBusinessProfile);
+    public const int MaxContactNameLength = 100;
+
+    private static readonly JsonSerializerOptions PiiJson = new(JsonSerializerDefaults.Web);
+    private readonly SensitiveFieldReader _reader = new(encryptor);
+
+    /// <summary>Sets a step unconditionally (provisioning, webhooks, reconciler). See the overload with a precondition.</summary>
+    public Task<OnboardingWriteResult> SetAsync(
+        PlatformDbContext db, Guid tenantId, OnboardingTrack track, Guid? rooftopId, string step, OnboardingStepStatus status,
+        string? providerRef, string? lastError, string updatedBy, CancellationToken ct) =>
+        SetAsync(db, tenantId, track, rooftopId, step, status, providerRef, lastError, updatedBy, null, ct);
+
+    /// <summary>
+    /// Sets one step of one unit: validates the step for the track and the rooftop for the track's unit kind (<see cref="OnboardingSteps.NeedsRooftop"/>;
+    /// a rooftop outside the context's tenant is <see cref="OnboardingWriteResult.RooftopNotFound"/>), enforces the order for Done, then creates
+    /// or updates the row. With a <paramref name="precondition"/>, see <see cref="OnboardingPrecondition"/>.
+    /// </summary>
+    public async Task<OnboardingWriteResult> SetAsync(
+        PlatformDbContext db, Guid tenantId, OnboardingTrack track, Guid? rooftopId, string step, OnboardingStepStatus status,
+        string? providerRef, string? lastError, string updatedBy, OnboardingPrecondition? precondition, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        ArgumentException.ThrowIfNullOrWhiteSpace(updatedBy);
+        if (db.Tenant.TenantId != tenantId)
+            throw new InvalidOperationException("The context's tenant is not the onboarding tenant.");
+
+        var index = OnboardingSteps.IndexOf(track, step);
+        if (index < 0)
+            return new OnboardingWriteResult.Invalid("step", $"Must be one of: {string.Join(", ", OnboardingSteps.For(track))}.");
+        if (!Enum.IsDefined(status) || status == OnboardingStepStatus.NotStarted)
+            return new OnboardingWriteResult.Invalid("status", "Must be InProgress, WaitingOnProvider, ActionRequired, Done or Failed.");
+        if (ValidateUnit(track, rooftopId) is { } unitError)
+            return unitError;
+        string? reference = null;
+        if (providerRef is not null)
+        {
+            reference = providerRef.Trim();
+            if (reference.Length == 0 || reference.Length > MessagingOnboarding.MaxProviderRefLength || reference.Any(char.IsControl))
+                return new OnboardingWriteResult.Invalid("providerRef",
+                    $"Must be 1 to {MessagingOnboarding.MaxProviderRefLength} characters, without control characters.");
+        }
+        if (rooftopId is { } r && !await db.Set<Rooftop>().AnyAsync(x => x.Id == r, ct))
+            return new OnboardingWriteResult.RooftopNotFound();
+
+        var unitRows = await db.Set<MessagingOnboarding>()
+            .Where(o => o.TenantId == tenantId && o.Track == track && o.RooftopId == rooftopId)
+            .ToListAsync(ct);
+        if (status == OnboardingStepStatus.Done)
+        {
+            var steps = OnboardingSteps.For(track);
+            for (var i = 0; i < index; i++)
+            {
+                if (unitRows.FirstOrDefault(o => o.Step == steps[i]) is not { Status: OnboardingStepStatus.Done })
+                    return new OnboardingWriteResult.OutOfOrder(steps[i]);
+            }
+        }
+
+        var row = unitRows.FirstOrDefault(o => o.Step == step);
+        if (CheckPrecondition(db, row, precondition) is { } failed)
+            return failed;
+        if (row is null)
+        {
+            row = new MessagingOnboarding { Id = Guid.NewGuid(), TenantId = tenantId, Track = track, RooftopId = rooftopId, Step = step };
+            db.Add(row);
+        }
+        row.Status = status;
+        if (reference is not null)
+            row.ProviderRef = reference;
+        row.LastError = CleanError(lastError);
+        row.UpdatedByName = Truncate(updatedBy.Trim(), MessagingOnboarding.MaxUpdatedByNameLength);
+
+        if (await SaveAsync(db, ct) is { } conflict)
+            return conflict;
+        return new OnboardingWriteResult.Ok(row.Id, row.RowVersion);
+    }
+
+    /// <summary>The track's rule for the unit's rooftop, or null when it holds.</summary>
+    private static OnboardingWriteResult.Invalid? ValidateUnit(OnboardingTrack track, Guid? rooftopId) => OnboardingSteps.NeedsRooftop(track) switch
+    {
+        true when rooftopId is null => new("rooftopId", $"Required for the {track} track."),
+        false when rooftopId is not null => new("rooftopId", $"The {track} track is the dealer group's; leave rooftopId out."),
+        _ when rooftopId == Guid.Empty => new("rooftopId", "Must not be the empty id."),
+        _ => null,
+    };
+
+    /// <summary>
+    /// A provider error code or short reason fit for <c>LastError</c>: control characters become spaces, then trimmed and truncated to
+    /// <see cref="MessagingOnboarding.MaxLastErrorLength"/>; blank is null. It cannot recognise personal data: callers pass codes.
+    /// </summary>
+    public static string? CleanError(string? error)
+    {
+        if (error is null)
+            return null;
+        var flat = new string(error.Select(c => char.IsControl(c) ? ' ' : c).ToArray()).Trim();
+        return flat.Length == 0 ? null : Truncate(flat, MessagingOnboarding.MaxLastErrorLength).TrimEnd();
+    }
+
+    private static string Truncate(string value, int max) => value.Length > max ? value[..max] : value;
+
+    private static OnboardingWriteResult? CheckPrecondition<T>(PlatformDbContext db, T? row, OnboardingPrecondition? precondition) where T : Data.Common.Entity
+    {
+        if (precondition is null)
+            return null;
+        if (row is null)
+            return precondition.IfMatch is null ? null : new OnboardingWriteResult.PreconditionFailed();
+        if (precondition.IfMatch is null)
+            return new OnboardingWriteResult.PreconditionRequired();
+        if (!row.RowVersion.AsSpan().SequenceEqual(precondition.IfMatch))
+            return new OnboardingWriteResult.PreconditionFailed();
+        db.Entry(row).Property(x => x.RowVersion).OriginalValue = precondition.IfMatch;
+        return null;
+    }
+
+    /// <summary>Saves; a lost race (concurrent update, or a concurrent lazy create of the same step) is <see cref="OnboardingWriteResult.PreconditionFailed"/>.</summary>
+    private static async Task<OnboardingWriteResult?> SaveAsync(PlatformDbContext db, CancellationToken ct)
+    {
+        try
+        {
+            await db.SaveChangesAsync(ct);
+            return null;
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            db.ChangeTracker.Clear();
+            return new OnboardingWriteResult.PreconditionFailed();
+        }
+        catch (DbUpdateException e) when (CustomerService.IsUniqueViolation(e))
+        {
+            db.ChangeTracker.Clear();
+            return new OnboardingWriteResult.PreconditionFailed();
+        }
+    }
+
+    /// <summary>
+    /// Every track with its units and steps, for the ops console: the group's <see cref="OnboardingTrack.SmsBrand"/> unit and every separate-EIN
+    /// rooftop's; one <see cref="OnboardingTrack.SmsRooftop"/> unit per rooftop of the tenant; the <see cref="OnboardingTrack.EmailGroup"/> unit;
+    /// an <see cref="OnboardingTrack.EmailRooftopDomain"/> unit per rooftop that has started one. <c>business-profile</c> steps say whether a
+    /// profile is stored (and its version, for If-Match), never what it holds.
+    /// </summary>
+    public async Task<IReadOnlyList<OnboardingTrackView>> GetOverviewAsync(PlatformDbContext db, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        var rows = await db.Set<MessagingOnboarding>().AsNoTracking().ToListAsync(ct);
+        var profiles = await db.Set<MessagingBusinessProfile>().AsNoTracking()
+            .Select(p => new { p.OnboardingId, p.RowVersion })
+            .ToDictionaryAsync(p => p.OnboardingId, p => p.RowVersion, ct);
+        var rooftops = await db.Set<Rooftop>().AsNoTracking().OrderBy(x => x.Name).ThenBy(x => x.Id).Select(x => x.Id).ToListAsync(ct);
+
+        IEnumerable<Guid?> UnitsWithRows(OnboardingTrack track) =>
+            rooftops.Where(id => rows.Any(o => o.Track == track && o.RooftopId == id)).Select(id => (Guid?)id);
+
+        OnboardingUnitView Unit(OnboardingTrack track, Guid? rooftopId)
+        {
+            var steps = OnboardingSteps.For(track).Select(step =>
+            {
+                var row = rows.FirstOrDefault(o => o.Track == track && o.RooftopId == rooftopId && o.Step == step);
+                bool? hasProfile = null;
+                byte[]? profileVersion = null;
+                if (track == OnboardingTrack.SmsBrand && step == OnboardingSteps.BusinessProfile)
+                {
+                    hasProfile = row is not null && profiles.TryGetValue(row.Id, out profileVersion);
+                }
+                return row is null
+                    ? new OnboardingStepView(step, OnboardingStepStatus.NotStarted, null, null, null, null, null, null, hasProfile, null)
+                    : new OnboardingStepView(step, row.Status, row.Id, row.ProviderRef, row.LastError, row.UpdatedAt, row.UpdatedByName, row.RowVersion,
+                        hasProfile, profileVersion);
+            }).ToList();
+            return new OnboardingUnitView(rooftopId, steps);
+        }
+
+        return
+        [
+            new(OnboardingTrack.SmsBrand, [Unit(OnboardingTrack.SmsBrand, null), .. UnitsWithRows(OnboardingTrack.SmsBrand).Select(r => Unit(OnboardingTrack.SmsBrand, r))]),
+            new(OnboardingTrack.SmsRooftop, rooftops.Select(r => Unit(OnboardingTrack.SmsRooftop, r)).ToList()),
+            new(OnboardingTrack.EmailGroup, [Unit(OnboardingTrack.EmailGroup, null)]),
+            new(OnboardingTrack.EmailRooftopDomain, UnitsWithRows(OnboardingTrack.EmailRooftopDomain).Select(r => Unit(OnboardingTrack.EmailRooftopDomain, r)).ToList()),
+        ];
+    }
+
+    [GeneratedRegex(@"^(?:\d{2}-\d{7}|\d{9})$", RegexOptions.CultureInvariant)]
+    private static partial Regex EinPattern();
+
+    [GeneratedRegex(@"^\d{5}(?:-\d{4})?$", RegexOptions.CultureInvariant)]
+    private static partial Regex PostalCodePattern();
+
+    /// <summary>
+    /// Checks and normalises a business profile. Errors are keyed by JSON path and never contain the value. Legal name, street and city: required,
+    /// at most 200; contact names: required, at most <see cref="MaxContactNameLength"/>; none with control characters. EIN: <c>NN-NNNNNNN</c> or 9
+    /// digits, stored as 9 digits. State: a USPS code (<see cref="SensitiveDataService.UsStateCodes"/>), any case. Postal code: ZIP or ZIP+4. Email:
+    /// one address with a dotted domain, lower-cased (<see cref="ContactPoints.NormalizeEmail"/>). Phone: E.164 (<see cref="ContactPoints.NormalizePhone"/>).
+    /// Website (optional): an absolute http(s) URL of at most 200 characters.
+    /// </summary>
+    public static (IReadOnlyDictionary<string, string> Errors, BusinessProfile? Profile) ValidateProfile(BusinessProfileInput? input)
+    {
+        var errors = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (input is null)
+        {
+            errors[""] = "Required.";
+            return (errors, null);
+        }
+
+        string Text(string field, string? value, int max)
+        {
+            var trimmed = value?.Trim() ?? "";
+            if (trimmed.Length == 0)
+                errors[field] = "Required.";
+            else if (trimmed.Length > max || trimmed.Any(char.IsControl))
+                errors[field] = $"At most {max} characters, without control characters.";
+            return trimmed;
+        }
+
+        var legalName = Text("legalName", input.LegalName, MessagingBusinessProfile.MaxLegalNameLength);
+
+        var einRaw = input.Ein?.Trim() ?? "";
+        var ein = EinPattern().IsMatch(einRaw) ? einRaw.Replace("-", "", StringComparison.Ordinal) : "";
+        if (ein.Length == 0)
+            errors["ein"] = "Must be NN-NNNNNNN or 9 digits.";
+
+        if (input.Address is null)
+            errors["address"] = "Required.";
+        var street = Text("address.street", input.Address?.Street, MessagingBusinessProfile.MaxStreetLength);
+        var city = Text("address.city", input.Address?.City, MessagingBusinessProfile.MaxCityLength);
+        var state = input.Address?.State?.Trim().ToUpperInvariant() ?? "";
+        if (!SensitiveDataService.UsStateCodes.Contains(state))
+            errors["address.state"] = "Must be a 2-letter US state code.";
+        var postalCode = input.Address?.PostalCode?.Trim() ?? "";
+        if (!PostalCodePattern().IsMatch(postalCode))
+            errors["address.postalCode"] = "Must be a ZIP code (NNNNN or NNNNN-NNNN).";
+
+        if (input.Contact is null)
+            errors["contact"] = "Required.";
+        var firstName = Text("contact.firstName", input.Contact?.FirstName, MaxContactNameLength);
+        var lastName = Text("contact.lastName", input.Contact?.LastName, MaxContactNameLength);
+        var email = ValidEmail(input.Contact?.Email);
+        if (email is null)
+            errors["contact.email"] = "Must be a valid email address.";
+        var phone = string.IsNullOrWhiteSpace(input.Contact?.Phone) ? null : ContactPoints.NormalizePhone(input.Contact.Phone);
+        if (phone is null)
+            errors["contact.phone"] = "Must be a valid phone number.";
+
+        string? website = null;
+        if (!string.IsNullOrWhiteSpace(input.Website))
+        {
+            website = input.Website.Trim();
+            if (website.Length > MessagingBusinessProfile.MaxWebsiteLength
+                || !Uri.TryCreate(website, UriKind.Absolute, out var uri)
+                || uri.Scheme is not ("http" or "https")
+                || !uri.Host.Contains('.', StringComparison.Ordinal))
+                errors["website"] = $"Must be an http(s) URL of at most {MessagingBusinessProfile.MaxWebsiteLength} characters.";
+        }
+
+        return errors.Count > 0
+            ? (errors, null)
+            : (errors, new BusinessProfile(legalName, ein, street, city, state, postalCode, firstName, lastName, email!, phone!, website));
+    }
+
+    private static string? ValidEmail(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw) || ContactPoints.NormalizeEmail(raw) is not { } email)
+            return null;
+        if (email.Any(c => char.IsWhiteSpace(c) || char.IsControl(c)) || !MailAddress.TryCreate(email, out var address) || address.Address != email)
+            return null;
+        var domain = address.Host;
+        return domain.Contains('.', StringComparison.Ordinal) && !domain.StartsWith('.') && !domain.EndsWith('.') ? email : null;
+    }
+
+    /// <summary>
+    /// Creates or replaces the brand unit's business profile (null <paramref name="rooftopId"/> is the group; a rooftop id makes that rooftop a
+    /// separate-EIN brand unit). Creates the unit's <c>business-profile</c> step row (NotStarted) when it has none, without changing an existing
+    /// step's status. With a <paramref name="precondition"/>, the profile row is the one checked. Encrypts the EIN and contact under the step row's id.
+    /// </summary>
+    public async Task<OnboardingWriteResult> PutProfileAsync(
+        PlatformDbContext db, Guid tenantId, Guid? rooftopId, BusinessProfileInput? input, string updatedBy, OnboardingPrecondition? precondition,
+        CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        ArgumentException.ThrowIfNullOrWhiteSpace(updatedBy);
+        if (db.Tenant.TenantId != tenantId)
+            throw new InvalidOperationException("The context's tenant is not the onboarding tenant.");
+
+        var (errors, profile) = ValidateProfile(input);
+        if (profile is null)
+        {
+            var (field, message) = errors.OrderBy(e => e.Key, StringComparer.Ordinal).First();
+            return new OnboardingWriteResult.Invalid(field, message);
+        }
+        if (ValidateUnit(OnboardingTrack.SmsBrand, rooftopId) is { } unitError)
+            return unitError;
+        if (rooftopId is { } r && !await db.Set<Rooftop>().AnyAsync(x => x.Id == r, ct))
+            return new OnboardingWriteResult.RooftopNotFound();
+
+        var step = await db.Set<MessagingOnboarding>().SingleOrDefaultAsync(o =>
+            o.TenantId == tenantId && o.Track == OnboardingTrack.SmsBrand && o.RooftopId == rooftopId && o.Step == OnboardingSteps.BusinessProfile, ct);
+        var row = step is null ? null : await db.Set<MessagingBusinessProfile>().SingleOrDefaultAsync(p => p.OnboardingId == step.Id, ct);
+        if (CheckPrecondition(db, row, precondition) is { } failed)
+            return failed;
+
+        if (step is null)
+        {
+            step = new MessagingOnboarding
+            {
+                Id = Guid.NewGuid(), TenantId = tenantId, Track = OnboardingTrack.SmsBrand, RooftopId = rooftopId, Step = OnboardingSteps.BusinessProfile,
+                Status = OnboardingStepStatus.NotStarted, UpdatedByName = Truncate(updatedBy.Trim(), MessagingOnboarding.MaxUpdatedByNameLength),
+            };
+            db.Add(step);
+        }
+        if (row is null)
+        {
+            row = new MessagingBusinessProfile { Id = Guid.NewGuid(), TenantId = tenantId, OnboardingId = step.Id };
+            db.Add(row);
+        }
+
+        var pii = JsonSerializer.Serialize(new ProfilePii(profile.Ein, profile.ContactFirstName, profile.ContactLastName, profile.ContactEmail,
+            profile.ContactPhone), PiiJson);
+        var encrypted = await encryptor.EncryptAsync(tenantId, Purposes.MessagingOnboardingBusinessProfile, step.Id, pii, ct);
+        row.LegalName = profile.LegalName;
+        row.Street = profile.Street;
+        row.City = profile.City;
+        row.State = profile.State;
+        row.PostalCode = profile.PostalCode;
+        row.Website = profile.Website;
+        row.PiiEncrypted = encrypted.Ciphertext;
+        row.EncryptionKeyId = encrypted.KeyId;
+
+        // The step row (when new) and the profile go in one save, so one transaction.
+        if (await SaveAsync(db, ct) is { } conflict)
+            return conflict;
+        return new OnboardingWriteResult.Ok(row.Id, row.RowVersion);
+    }
+
+    /// <summary>
+    /// The brand unit's decrypted business profile, or null when it has none. Writes the <c>Read:BusinessProfile</c> audit row (entity
+    /// <see cref="MessagingBusinessProfile"/>, the profile row's id) before returning; a tampered or copied blob throws
+    /// <see cref="System.Security.Cryptography.CryptographicException"/> and audits nothing.
+    /// </summary>
+    public async Task<BusinessProfile?> ReadProfileAsync(PlatformDbContext db, Guid tenantId, Guid? rooftopId, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        if (db.Tenant.TenantId != tenantId)
+            throw new InvalidOperationException("The context's tenant is not the onboarding tenant.");
+
+        var row = await (
+                from o in db.Set<MessagingOnboarding>()
+                join p in db.Set<MessagingBusinessProfile>() on o.Id equals p.OnboardingId
+                where o.TenantId == tenantId && o.Track == OnboardingTrack.SmsBrand && o.RooftopId == rooftopId && o.Step == OnboardingSteps.BusinessProfile
+                select p)
+            .AsNoTracking().SingleOrDefaultAsync(ct);
+        if (row is null)
+            return null;
+
+        var json = await _reader.ReadAsync(db, ProfileEntityType, row.Id, Purposes.MessagingOnboardingBusinessProfile, row.OnboardingId,
+            new EncryptedValue(row.PiiEncrypted, row.EncryptionKeyId), ct);
+        var pii = JsonSerializer.Deserialize<ProfilePii>(json, PiiJson)
+            ?? throw new InvalidOperationException("The business profile's encrypted document is empty.");
+        return new BusinessProfile(row.LegalName, pii.Ein, row.Street, row.City, row.State, row.PostalCode, pii.ContactFirstName, pii.ContactLastName,
+            pii.ContactEmail, pii.ContactPhone, row.Website);
+    }
+
+    /// <summary>The encrypted part of a business profile.</summary>
+    private sealed record ProfilePii(string Ein, string ContactFirstName, string ContactLastName, string ContactEmail, string ContactPhone);
+}

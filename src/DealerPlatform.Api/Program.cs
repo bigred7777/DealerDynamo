@@ -44,6 +44,7 @@ app.MapMeEndpoints();
 app.MapOpsEndpoints();
 app.MapOpsSettingsEndpoints();
 app.MapOpsConnectionEndpoints();
+app.MapOpsOnboardingEndpoints();
 app.MapCrmEndpoints();
 app.MapSettingsEndpoints();
 app.MapPlatformRealtime();

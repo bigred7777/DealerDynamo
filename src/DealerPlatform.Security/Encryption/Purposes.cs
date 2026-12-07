@@ -20,11 +20,18 @@ public static class Purposes
     /// </summary>
     public const string ProviderConnectionCredentials = "integration.ProviderConnectionSecret.Credentials";
 
+    /// <summary>
+    /// A brand unit's 10DLC business profile PII (Plan 4 Task 10, spec 7.7): the EIN and the authorized contact's name, email and phone, as one
+    /// JSON blob per <c>integration.MessagingBusinessProfile</c> row; the row id is the brand unit's <c>business-profile</c>
+    /// <c>integration.MessagingOnboarding</c> row id. Read audit: <c>Read:BusinessProfile</c>.
+    /// </summary>
+    public const string MessagingOnboardingBusinessProfile = "integration.MessagingOnboarding.BusinessProfile";
+
     public static IReadOnlySet<string> All { get; } = new HashSet<string>(StringComparer.Ordinal)
     {
         CustomerSsn, CustomerDateOfBirth, CustomerDriverLicenseNumber,
         CreditApplicationIncome, CreditApplicationEmployer, CreditApplicationResidence, CreditReport,
-        ProviderConnectionCredentials,
+        ProviderConnectionCredentials, MessagingOnboardingBusinessProfile,
     };
 
     internal static void EnsureKnown(string purpose)

@@ -43,6 +43,9 @@ public static class ProblemTypes
     public const string OptedOut = Base + "opted-out";
     public const string EntitlementOverlap = Base + "entitlement-overlap";
 
+    /// <summary>An onboarding step was set Done while an earlier step of its track is not Done (Plan 4 Task 10).</summary>
+    public const string OnboardingOutOfOrder = Base + "onboarding-out-of-order";
+
     /// <summary>The type URI for a fixed slug such as a consent-denial reason (<c>sms-no-optin</c>, <c>email-opted-out</c>, ...).</summary>
     public static string ForSlug(string slug) => Base + slug;
 }

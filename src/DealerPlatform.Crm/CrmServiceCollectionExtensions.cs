@@ -5,6 +5,7 @@ using DealerPlatform.Crm.Intake;
 using DealerPlatform.Crm.Messaging;
 using DealerPlatform.Crm.Messaging.Providers;
 using DealerPlatform.Crm.Messaging.Sending;
+using DealerPlatform.Crm.Onboarding;
 using DealerPlatform.Crm.Pipeline;
 using DealerPlatform.Crm.Processes;
 using DealerPlatform.Crm.Reporting;
@@ -145,5 +146,9 @@ public static class CrmServiceCollectionExtensions
         services.AddMemoryCache();
         services.TryAddSingleton<ProviderConnectionService>();
         services.TryAddSingleton<ConnectionSecretReader>();
+        // Plan 4 Task 10: the onboarding state machine (stateless, on the caller's context; needs IFieldEncryptor for the business profile) and
+        // the computed channel liveness the sending gate (Task 6) reads.
+        services.TryAddSingleton<OnboardingService>();
+        services.TryAddSingleton<IChannelLiveStatus, ChannelLiveStatus>();
     }
 }
