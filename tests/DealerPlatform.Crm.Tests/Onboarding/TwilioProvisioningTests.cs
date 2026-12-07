@@ -1090,5 +1090,61 @@ public sealed class TwilioProvisioningTests(PlatformFixture platform) : IAsyncLi
         }
     }
 
+    [Fact]
+    public async Task Staged_key_expired_before_promotion_is_recorded_not_a_500()
+    {
+        var (tenantId, _, _) = await TenantAsync();
+        var h = await HostAsync();
+        var provisioning = h.Services.GetRequiredService<TwilioProvisioning>();
+        async Task AgeAsync(Guid stagedId)
+        {
+            await using var admin = await Db.OpenAsync(Sql.AdminConnectionString, tenantId);
+            await Db.ExecAsync(admin, "UPDATE integration.ProviderWebhookRoute SET RetiredAt = DATEADD(DAY, -8, SYSUTCDATETIME()) WHERE Id = @i", ("@i", stagedId));
+        }
+
+        // First run (step not Done): the staged key ages past the grace before promotion → ActionRequired webhook-promote-failed, 409.
+        await ActAsync(h, tenantId, "subaccount", new { });
+        var profile = await ActAsync(h, tenantId, "business-profile", Profile());
+        h.Twilio.CustomerProfiles[profile.GetProperty("providerRef").GetString()!].Status = "twilio-approved";
+        await ReconcileAsync(h, tenantId);
+        var brand = await ActAsync(h, tenantId, "brand", new { });
+        h.Twilio.Brands[brand.GetProperty("providerRef").GetString()!].Status = "APPROVED";
+        await ReconcileAsync(h, tenantId);
+        var campaign = await ActAsync(h, tenantId, "campaign", new { useCase = "MIXED", sampleMessages = Samples() });
+        h.Twilio.Campaigns[campaign.GetProperty("providerRef").GetString()!].Status = "VERIFIED";
+        await ReconcileAsync(h, tenantId);
+        var connection = Assert.Single(await ConnectionsAsync(tenantId));
+        var routes = h.Services.GetRequiredService<ProviderWebhookRouteService>();
+        var key0 = await routes.GetActiveKeyAsync(tenantId, connection.Id, default);
+        provisioning.BeforePromote = AgeAsync;
+        try
+        {
+            var first = await ActAsync(h, tenantId, "messaging-service", new { }, HttpStatusCode.Conflict, ProvisioningFailed);
+            Assert.Equal("webhook-promote-failed", first.GetProperty("reasonCode").GetString());
+            var step = (await StepAsync(tenantId, OnboardingTrack.SmsBrand, null, OnboardingSteps.MessagingService))!;
+            Assert.Equal((OnboardingStepStatus.ActionRequired, "webhook-promote-failed"), (step.Status, step.LastError));
+            Assert.Equal(key0, await routes.GetActiveKeyAsync(tenantId, connection.Id, default));
+
+            // A re-run that works makes it Done.
+            provisioning.BeforePromote = null;
+            await ActAsync(h, tenantId, "messaging-service", new { });
+            Assert.Equal(OnboardingStepStatus.Done, (await StepAsync(tenantId, OnboardingTrack.SmsBrand, null, OnboardingSteps.MessagingService))!.Status);
+            var key1 = await routes.GetActiveKeyAsync(tenantId, connection.Id, default);
+
+            // A re-run of the Done step that hits the same: stays Done, webhook-update-failed, the old key active, 409.
+            provisioning.BeforePromote = AgeAsync;
+            var rerun = await ActAsync(h, tenantId, "messaging-service", new { }, HttpStatusCode.Conflict, ProvisioningFailed);
+            Assert.Equal("webhook-update-failed", rerun.GetProperty("reasonCode").GetString());
+            step = (await StepAsync(tenantId, OnboardingTrack.SmsBrand, null, OnboardingSteps.MessagingService))!;
+            Assert.Equal((OnboardingStepStatus.Done, "webhook-update-failed"), (step.Status, step.LastError));
+            Assert.Equal(key1, await routes.GetActiveKeyAsync(tenantId, connection.Id, default));
+        }
+        finally
+        {
+            provisioning.BeforePromote = null;
+        }
+        Assert.DoesNotContain(_api.Logs.Entries, e => e.Level >= Microsoft.Extensions.Logging.LogLevel.Error && e.Category.Contains("Twilio", StringComparison.Ordinal));
+    }
+
     private static string TwilioTenantPhone() => "+1555" + Random.Shared.Next(2_000_000, 9_999_999).ToString(System.Globalization.CultureInfo.InvariantCulture);
 }

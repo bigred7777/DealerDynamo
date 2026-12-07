@@ -990,10 +990,23 @@ public sealed partial class TwilioProvisioning(
                 return await Fail(updated);
             return await WebhookUpdateFailedAsync(db, tenantId, rooftopId, serviceSid, connection.Id, updated, actor, ct);
         }
-        await using (var tx = await db.Database.BeginTransactionAsync(ct))
+        if (BeforePromote is { } hook)
+            await hook(staged.Id);
+        try
         {
+            await using var tx = await db.Database.BeginTransactionAsync(ct);
             await routes.PromoteAsync(db, tenantId, connection.Id, ProviderKind.Twilio, staged.Id, ct, ProviderWebhookRouteService.RetiredGrace(configuration));
             await tx.CommitAsync(ct);
+        }
+        catch (SqlException e) when (e.Number == 50044)
+        {
+            // Fix round 3: the staged key is no longer promotable (it aged past the grace between staging and promotion). Recorded on the step,
+            // never a 500: a Done step stays Done with webhook-update-failed and the old key active; otherwise ActionRequired.
+            db.ChangeTracker.Clear();
+            LogPromoteFailed(logger, tenantId, connection.Id, staged.Id);
+            if (wasDone)
+                return await WebhookUpdateFailedAsync(db, tenantId, rooftopId, serviceSid, connection.Id, updated, actor, ct, ProvisioningProblemKind.Conflict);
+            return await PromoteFailedAsync(db, tenantId, rooftopId, serviceSid, actor, ct);
         }
 
         var attached = await client.GetAsync(TwilioApiHost.Messaging, auth, $"{servicePath}/Compliance/Usa2p/{Escape(campaignSid)}", ct);
@@ -1009,7 +1022,8 @@ public sealed partial class TwilioProvisioning(
     /// active; the staged key is left to age out. The step stays Done with <c>LastError</c> <c>webhook-update-failed</c>.
     /// </summary>
     private async Task<ProvisioningResult> WebhookUpdateFailedAsync(
-        PlatformDbContext db, Guid tenantId, Guid? rooftopId, string serviceSid, Guid connectionId, TwilioCallResult result, string actor, CancellationToken ct)
+        PlatformDbContext db, Guid tenantId, Guid? rooftopId, string serviceSid, Guid connectionId, TwilioCallResult result, string actor, CancellationToken ct,
+        ProvisioningProblemKind? kindOverride = null)
     {
         const string code = "webhook-update-failed";
         LogCallFailed(logger, tenantId, OnboardingSteps.MessagingService, OnboardingSteps.MessagingService, code);
@@ -1020,7 +1034,7 @@ public sealed partial class TwilioProvisioning(
             serviceSid, code, actor, ct);
         await AuditAsync(db, row?.Id ?? tenantId, OnboardingSteps.MessagingService, rooftopId, actor, "failed:" + code, ct);
         await tx.CommitAsync(ct);
-        var kind = result switch
+        var kind = kindOverride ?? result switch
         {
             TwilioCallResult.Unavailable => ProvisioningProblemKind.ProviderUnavailable,
             TwilioCallResult.AuthFailed => ProvisioningProblemKind.ProviderAuthFailed,
@@ -1028,6 +1042,21 @@ public sealed partial class TwilioProvisioning(
             _ => ProvisioningProblemKind.ProviderRejected,
         };
         return new ProvisioningResult.Problem(kind, code, View: View(OnboardingSteps.MessagingService, rooftopId, row));
+    }
+
+    /// <summary>Test seam (fix round 3): awaited between the URL update and the promotion, with the staged key's row id.</summary>
+    internal Func<Guid, Task>? BeforePromote { get; set; }
+
+    /// <summary>A first <c>messaging-service</c> run whose staged key could not be promoted: ActionRequired <c>webhook-promote-failed</c> (409).</summary>
+    private async Task<ProvisioningResult> PromoteFailedAsync(PlatformDbContext db, Guid tenantId, Guid? rooftopId, string serviceSid, string actor, CancellationToken ct)
+    {
+        const string code = "webhook-promote-failed";
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        var row = await SetStepAsync(db, tenantId, OnboardingTrack.SmsBrand, rooftopId, OnboardingSteps.MessagingService, OnboardingStepStatus.ActionRequired,
+            serviceSid, code, actor, ct);
+        await AuditAsync(db, row?.Id ?? tenantId, OnboardingSteps.MessagingService, rooftopId, actor, "failed:" + code, ct);
+        await tx.CommitAsync(ct);
+        return new ProvisioningResult.Problem(ProvisioningProblemKind.Conflict, code, View: View(OnboardingSteps.MessagingService, rooftopId, row));
     }
 
     private async Task<ProvisioningResult> CampaignNotAttachedAsync(PlatformDbContext db, Guid tenantId, Guid? rooftopId, string serviceSid, string actor, CancellationToken ct)
@@ -1279,6 +1308,9 @@ public sealed partial class TwilioProvisioning(
         LogProvisioned(logger, tenantId, action, rooftopId);
         return new ProvisioningResult.Ok(View(action, rooftopId, row) with { MessageId = messageId });
     }
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Tenant {TenantId}: connection {ConnectionId}'s staged webhook key {RouteId} could not be promoted (not staged within the grace).")]
+    private static partial void LogPromoteFailed(ILogger logger, Guid tenantId, Guid connectionId, Guid routeId);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Tenant {TenantId}: SMS provisioning {Action} done for unit {RooftopId}.")]
     private static partial void LogProvisioned(ILogger logger, Guid tenantId, string action, Guid? rooftopId);
