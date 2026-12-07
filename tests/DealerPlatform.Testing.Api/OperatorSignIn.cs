@@ -2,13 +2,17 @@ using DealerPlatform.Identity;
 using DealerPlatform.Testing;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.Extensions.DependencyInjection;
+using Xunit;
 
-namespace DealerPlatform.Platform.Tests.Api;
+namespace DealerPlatform.Testing.Api;
 
 /// <summary>A signed-in platform operator: the client carries a full (MFA-done) operator session.</summary>
 public sealed record Operator(HttpClient Client, Guid AccountId);
 
-/// <summary>Creates platform operator accounts (as the migrator CLI does) and signs them in through the real account endpoints.</summary>
+/// <summary>
+/// Creates platform operator accounts (as the migrator CLI does) and signs them in through the real account endpoints. Shared by the
+/// Platform and Crm test projects (moved here from Platform.Tests in Plan 4 Task 5).
+/// </summary>
 public static class OperatorSignIn
 {
     /// <summary>A platform operator account with an enrolled authenticator and a full session.</summary>

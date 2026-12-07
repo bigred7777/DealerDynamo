@@ -3,6 +3,7 @@ using DealerPlatform.Crm.Contacts;
 using DealerPlatform.Crm.Handlers;
 using DealerPlatform.Crm.Intake;
 using DealerPlatform.Crm.Messaging;
+using DealerPlatform.Crm.Messaging.Providers;
 using DealerPlatform.Crm.Messaging.Sending;
 using DealerPlatform.Crm.Pipeline;
 using DealerPlatform.Crm.Processes;
@@ -138,5 +139,11 @@ public static class CrmServiceCollectionExtensions
         // Task 16 (ruling R6): unsubscribe tokens, HMAC keyed by Crm:Unsubscribe:SigningKey (env or user secrets; checked at startup by
         // UnsubscribeOptions.Validate in the Api and Workers hosts). Read from the host's configuration when first resolved.
         services.TryAddSingleton(sp => new UnsubscribeTokens(UnsubscribeOptions.From(sp.GetRequiredService<IConfiguration>())));
+        // Plan 4 Task 5: provider connections (stateless; on the caller's context) and the only decryptor of their secrets, in the API and the
+        // Workers (used by the provider adapters and webhook verification from later tasks). The reader needs IFieldEncryptor and the host's
+        // Func<Guid, PlatformDbContext> (new dp_app contexts per tenant); its decrypted-credential cache is the shared IMemoryCache.
+        services.AddMemoryCache();
+        services.TryAddSingleton<ProviderConnectionService>();
+        services.TryAddSingleton<ConnectionSecretReader>();
     }
 }

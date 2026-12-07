@@ -7,6 +7,7 @@ using DealerPlatform.Messaging;
 using DealerPlatform.Messaging.Consumers;
 using DealerPlatform.Messaging.Outbox;
 using DealerPlatform.Messaging.Scheduling;
+using DealerPlatform.Security.Encryption;
 using DealerPlatform.Workers.Handlers;
 using DealerPlatform.Workers.Scheduling;
 using Microsoft.EntityFrameworkCore;
@@ -90,6 +91,13 @@ public static class WorkersHost
 
         // Tenant settings (lead SLA minutes, later time zones) read as in the API: local copy -> Redis -> SQL as the tenant (dp_app).
         services.AddWorkerTenantSettings(connections.App);
+
+        // Field encryption, wired as in the API (Plan 4 Task 5: ConnectionSecretReader decrypts provider connection secrets here too). The KEK
+        // comes from Security:Kek:Provider (KeyEncryptionSetup); nothing contacts it until the first decrypt. Data keys are read as the tenant (dp_app).
+        services.AddKeyEncryption(configuration);
+        services.TryAddSingleton(sp => new DataKeyStore(
+            sp.GetRequiredService<Func<Guid, PlatformDbContext>>(), sp.GetRequiredService<IKeyEncryptionKeyProvider>(), sp.GetRequiredService<TimeProvider>()));
+        services.TryAddSingleton<IFieldEncryptor, AesGcmFieldEncryptor>();
 
         // The CRM module's handlers and services (ruling R7: each Plan 3 task extends AddCrmWorkers).
         services.AddCrmWorkers(configuration);

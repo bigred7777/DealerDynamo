@@ -66,7 +66,7 @@ public static partial class OpsSettingsEndpoints
     }
 
     /// <summary>A full operator session; the impersonation header is refused (403): changes are made as the operator.</summary>
-    private static RouteGroupBuilder OperatorGroup(IEndpointRouteBuilder app, string prefix, string what) =>
+    internal static RouteGroupBuilder OperatorGroup(IEndpointRouteBuilder app, string prefix, string what) =>
         app.MapGroup(prefix).RequireAuthorization(AuthSetup.OperatorPolicy)
             .AddEndpointFilter(async (context, next) =>
                 context.HttpContext.Request.Headers.ContainsKey(TenantResolutionMiddleware.ImpersonationHeader)
@@ -254,10 +254,10 @@ public static partial class OpsSettingsEndpoints
     }
 
     /// <summary>A context on the operator connection (already open, with its SESSION_CONTEXT), bound to the tenant; it does not own the connection.</summary>
-    private static PlatformDbContext Context(SqlConnection connection, Guid tenantId, IRequestInfo request) =>
+    internal static PlatformDbContext Context(SqlConnection connection, Guid tenantId, IRequestInfo request) =>
         new(new DbContextOptionsBuilder<PlatformDbContext>().UseSqlServer(connection).Options, new OpsEndpoints.OperatorTenant(tenantId), request);
 
-    private static IResult TenantNotFound() =>
+    internal static IResult TenantNotFound() =>
         Problems.Result(StatusCodes.Status404NotFound, ProblemTypes.NotFound, "The tenant or record was not found.");
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Operator {OperatorId} changed setting {Key} of tenant {TenantId}")]

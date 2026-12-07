@@ -1,4 +1,5 @@
 using System.Text.Json;
+using DealerPlatform.Data.Integration;
 
 namespace DealerPlatform.Crm.Messaging.Providers;
 

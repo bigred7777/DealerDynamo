@@ -43,6 +43,7 @@ app.MapAccountEndpoints();
 app.MapMeEndpoints();
 app.MapOpsEndpoints();
 app.MapOpsSettingsEndpoints();
+app.MapOpsConnectionEndpoints();
 app.MapCrmEndpoints();
 app.MapSettingsEndpoints();
 app.MapPlatformRealtime();

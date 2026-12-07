@@ -14,10 +14,17 @@ public static class Purposes
     public const string CreditApplicationResidence = "fi.CreditApplication.Residence";
     public const string CreditReport = "fi.CreditReport.Report";
 
+    /// <summary>
+    /// A messaging provider connection's credential JSON (Plan 4 Task 5, spec 7.3), one blob per <c>integration.ProviderConnectionSecret</c>
+    /// row; the row id is that row's <c>Id</c> (new for every version). Read audit: <c>Read:Credentials</c>.
+    /// </summary>
+    public const string ProviderConnectionCredentials = "integration.ProviderConnectionSecret.Credentials";
+
     public static IReadOnlySet<string> All { get; } = new HashSet<string>(StringComparer.Ordinal)
     {
         CustomerSsn, CustomerDateOfBirth, CustomerDriverLicenseNumber,
         CreditApplicationIncome, CreditApplicationEmployer, CreditApplicationResidence, CreditReport,
+        ProviderConnectionCredentials,
     };
 
     internal static void EnsureKnown(string purpose)
