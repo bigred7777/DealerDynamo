@@ -406,6 +406,8 @@ public sealed class EntitlementTests(PlatformFixture platform) : IAsyncLifetime
         Assert.True(noReason.GetProperty("errors").TryGetProperty("reason", out _), noReason.GetRawText());
         await ProblemAsync(await PostAsync(op.Client, endPath, new { endAt = T0.AddDays(5), reason = "Complaint rate" }), HttpStatusCode.PreconditionRequired);
         await ProblemAsync(await PostAsync(op.Client, endPath, new { endAt = T0.AddDays(5), reason = "Complaint rate" }, "\"AAAAAAAAAAE=\""), HttpStatusCode.PreconditionFailed);
+        // Plan 4 Task 8 fix round 2 (N1): a stale version is reported before the period rules (412, not 400), so a stale caller reloads.
+        await ProblemAsync(await PostAsync(op.Client, endPath, new { endAt = T0.AddSeconds(-1), reason = "Complaint rate" }, "\"AAAAAAAAAAE=\""), HttpStatusCode.PreconditionFailed);
         var early = await ProblemAsync(await PostAsync(op.Client, endPath, new { endAt = T0.AddSeconds(-1), reason = "Complaint rate" }, etag),
             HttpStatusCode.BadRequest, ValidationFailed);
         Assert.True(early.GetProperty("errors").TryGetProperty("endAt", out _), early.GetRawText());

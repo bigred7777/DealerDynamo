@@ -352,7 +352,7 @@ public static class ConsentPolicy
 public sealed record ThirdPartyConsentFacts(
     bool EntitlementEffective, bool SourceAllowlisted, string? DisclosureText, bool HasIpOrCertificate, IReadOnlyList<string> LegalNames)
 {
-    /// <summary>A legal name shorter than this (trimmed) never matches: it would name nobody in particular.</summary>
+    /// <summary>A legal name with fewer non-whitespace characters than this never matches: it would name nobody in particular.</summary>
     public const int MinLegalNameLength = 3;
 
     /// <summary>
@@ -377,7 +377,8 @@ public sealed record ThirdPartyConsentFacts(
     public static bool NamesDealer(string? disclosure, string? legalName)
     {
         var words = (legalName ?? "").Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
-        if (string.IsNullOrWhiteSpace(disclosure) || string.Join(' ', words).Length < MinLegalNameLength)
+        // Fix round 2 (N3): letters, digits and signs count, whitespace does not ("A B" is two characters).
+        if (string.IsNullOrWhiteSpace(disclosure) || words.Sum(w => w.Length) < MinLegalNameLength)
             return false;
         var pattern = @"(?<![\p{L}\p{N}])" + string.Join(@"\s+", words.Select(Regex.Escape)) + @"(?![\p{L}\p{N}])";
         return Regex.IsMatch(disclosure, pattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));

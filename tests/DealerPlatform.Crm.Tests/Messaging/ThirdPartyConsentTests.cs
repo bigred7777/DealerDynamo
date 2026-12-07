@@ -942,6 +942,8 @@ public sealed class ThirdPartyConsentTests(PlatformFixture platform)
     [InlineData("I agree that AB may text me.", "AB", false)]
     [InlineData("I agree that A B C may text me.", "  ", false)]
     [InlineData("I agree that Ace may text me.", "Ace", true)]
+    [InlineData("I agree that A B may text me.", "A B", false)]
+    [InlineData("I agree that A B C may text me.", "A B C", true)]
     public void Legal_name_matches_whole_words_and_needs_three_characters(string disclosure, string legalName, bool expected)
     {
         Assert.Equal(expected, ThirdPartyConsentFacts.NamesDealer(disclosure, legalName));
@@ -970,6 +972,60 @@ public sealed class ThirdPartyConsentTests(PlatformFixture platform)
         await RunKillSwitchAsync(s.TenantId, KillSwitch(Daytime.AddDays(1)));
         Assert.Equal("false", await EffectiveAsync(s.TenantId, Daytime.AddDays(1)));
         Assert.Equal(2, (await AuditAsync(s.TenantId, ThirdPartyConsentKillSwitchJobHandler.AlertAuditAction)).Count);
+    }
+
+    [Fact]
+    public async Task Kill_switch_survives_a_concurrent_end_of_the_current_period()
+    {
+        var s = await SeedAsync(full: true);
+        var current = Assert.Single(await OverridesAsync(s.TenantId)).Id;
+        var entitlements = new EntitlementService(_ => throw new InvalidOperationException("unused"), TimeProvider.System);
+        await using (var ops = TenantScope.Create(Sql, s.TenantId, connectionString: Sql.PlatformConnectionString))
+            Assert.IsType<EntitlementWriteResult.Ok>(await entitlements.EndAsync(ops, current, Daytime.AddDays(5), "renewal", Ct));
+        var future = await GrantOverrideAsync(s.TenantId, Daytime.AddDays(5), null);
+        var sends = await SendsAsync(s, 10);
+        await OptOutAsync(s.TenantId, sends[0].Phone, Daytime.AddHours(-1));
+
+        // Between the switch's read and its write, an operator ends the current period a minute ago. The switch's end of it is stale
+        // (PreconditionFailed, checked before the period rules, N1), so it reloads: the current period is no longer in effect, the
+        // booked future one still is, and that one is ended.
+        var handler = KillSwitch();
+        var edited = false;
+        handler.BeforeEnd = async _ =>
+        {
+            if (edited)
+                return;
+            edited = true;
+            await using var ops = TenantScope.Create(Sql, s.TenantId, connectionString: Sql.PlatformConnectionString);
+            Assert.IsType<EntitlementWriteResult.Ok>(await entitlements.EndAsync(ops, current, Daytime.AddMinutes(-1), "operator edit", Ct));
+        };
+        await RunKillSwitchAsync(s.TenantId, handler);
+
+        var rows = await OverridesAsync(s.TenantId);
+        Assert.Equal(Daytime.AddMinutes(-1), rows.Single(r => r.Id == current).EffectiveTo);
+        var booked = rows.Single(r => r.Id == future);
+        Assert.Equal(booked.EffectiveFrom, booked.EffectiveTo);
+        Assert.Equal("false", await EffectiveAsync(s.TenantId, Daytime.AddDays(6)));
+        Assert.Single(await AuditAsync(s.TenantId, ThirdPartyConsentKillSwitchJobHandler.AlertAuditAction));
+        Assert.Null(await NextCheckAsync(s.TenantId));
+    }
+
+    [Fact]
+    public async Task Kill_switch_regrant_starting_exactly_at_the_trip_does_not_retrip()
+    {
+        var s = await SeedAsync(full: true);
+        var sends = await SendsAsync(s, 10);
+        await OptOutAsync(s.TenantId, sends[0].Phone, Daytime.AddHours(-1));
+        await RunKillSwitchAsync(s.TenantId);
+        var killed = Assert.Single(await OverridesAsync(s.TenantId));
+        Assert.Equal(Daytime, killed.EffectiveTo);
+
+        // Re-granted from the very instant the switch ended it: back to back, but the walk-back stops at the killed period (N2).
+        await GrantOverrideAsync(s.TenantId, Daytime, null);
+        await RunKillSwitchAsync(s.TenantId, KillSwitch(Daytime.AddDays(1)));
+        Assert.Equal("true", await EffectiveAsync(s.TenantId, Daytime.AddDays(1)));
+        Assert.Equal(Daytime.AddDays(2), await NextCheckAsync(s.TenantId));
+        Assert.Single(await AuditAsync(s.TenantId, ThirdPartyConsentKillSwitchJobHandler.AlertAuditAction));
     }
 
     [Fact]

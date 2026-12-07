@@ -33,8 +33,9 @@ public sealed class KillSwitchContexts(Func<Guid, PlatformDbContext> open)
 /// <item><b>Nothing to watch</b>: the tenant has no current or future <c>true</c> period of the entitlement (at any level) → no-op, and the job
 /// is cancelled (no next run). The ops grant schedules it again.</item>
 /// <item><b>Measure</b> (only while a period is in effect now), over the trailing <see cref="ThirdPartyConsentOptions.Window"/> (30 days),
-/// clamped to start no earlier than the current run of contiguous periods (fix round 1, M6: after a re-grant the sends that tripped the old
-/// period are not counted again), of outbound messages that relied on third-party consent (<c>Message.ConsentCapturedBy = ThirdPartyLead</c>, ruling R12):
+/// clamped to start no earlier than the current run of contiguous periods, never reaching back past a period this switch ended (fix rounds
+/// 1 and 2, M6/N2: after a re-grant, even one starting exactly at the trip, the sends that tripped the old period are not counted again),
+/// of outbound messages that relied on third-party consent (<c>Message.ConsentCapturedBy = ThirdPartyLead</c>, ruling R12):
 /// <list type="bullet">
 /// <item><b>sends</b>: those Sent or Delivered, plus those Failed with a complaint code (a carrier-filtered message was still sent);</item>
 /// <item><b>opt-outs</b>: distinct recipients of those sends with an SMS opt-out after the send, inside the window, from a STOP keyword or
@@ -91,7 +92,7 @@ public sealed partial class ThirdPartyConsentKillSwitchJobHandler(
         // Every non-empty true period, past ones included (for the contiguous run behind the current one).
         var periods = await db.Set<TenantEntitlement>().AsNoTracking()
             .Where(e => e.Key == EntitlementKeys.SmsAllowThirdPartyLeadConsent && e.Value == "true" && (e.EffectiveTo == null || e.EffectiveTo > e.EffectiveFrom))
-            .Select(e => new Period(e.EffectiveFrom, e.EffectiveTo)).ToListAsync(ct);
+            .Select(e => new Period(e.Id, e.EffectiveFrom, e.EffectiveTo)).ToListAsync(ct);
         if (!periods.Any(p => p.To == null || p.To > now))
         {
             await jobs.CancelAsync(Kind, job.RefId, ct);
@@ -99,7 +100,13 @@ public sealed partial class ThirdPartyConsentKillSwitchJobHandler(
             return;
         }
 
-        if (CoverageStart(periods, now) is { } coveredSince)
+        // Fix round 2 (N2): periods this switch ended. Their end reason is on their audit rows (EndAsync changes EffectiveTo only).
+        var ids = periods.Select(p => p.Id).ToList();
+        var killed = (await db.Set<AuditLog>().AsNoTracking()
+                .Where(a => a.EntityType == nameof(TenantEntitlement) && a.Action == AuditSettings.Update && a.Reason == KillSwitchReason
+                            && a.ActorTier == nameof(EditableBy.System) && ids.Contains(a.EntityId))
+                .Select(a => a.EntityId).Distinct().ToListAsync(ct)).ToHashSet();
+        if (CoverageStart(periods, killed, now) is { } coveredSince)
         {
             var from = now - options.Window > coveredSince ? now - options.Window : coveredSince;
             var m = await MeasureAsync(db, from, now, ct);
@@ -124,19 +131,21 @@ public sealed partial class ThirdPartyConsentKillSwitchJobHandler(
         rows.Where(e => e.Key == EntitlementKeys.SmsAllowThirdPartyLeadConsent && e.Value == "true"
                         && (e.EffectiveTo == null || (e.EffectiveTo > now && e.EffectiveTo > e.EffectiveFrom)));
 
-    private sealed record Period(DateTime From, DateTime? To);
+    private sealed record Period(Guid Id, DateTime From, DateTime? To);
 
     /// <summary>
     /// When the override has been in effect without a break up to <paramref name="now"/>: the earliest start among the periods in effect now,
-    /// walked back through periods that end exactly where the run starts (a renewal booked back to back). Null when none is in effect now.
+    /// walked back through periods that end exactly where the run starts (a renewal booked back to back). The walk stops at a period this
+    /// switch ended (<paramref name="killed"/>, fix round 2 N2): a re-grant starting exactly at a trip's end does not inherit the sends that
+    /// tripped it. Null when none is in effect now.
     /// </summary>
-    private static DateTime? CoverageStart(IReadOnlyList<Period> periods, DateTime now)
+    private static DateTime? CoverageStart(IReadOnlyList<Period> periods, IReadOnlySet<Guid> killed, DateTime now)
     {
         var current = periods.Where(p => p.From <= now && (p.To == null || p.To > now)).ToList();
         if (current.Count == 0)
             return null;
         var start = current.Min(p => p.From);
-        while (periods.Where(p => p.To == start && p.From < start).Select(p => (DateTime?)p.From).Min() is { } earlier)
+        while (periods.Where(p => p.To == start && p.From < start && !killed.Contains(p.Id)).Select(p => (DateTime?)p.From).Min() is { } earlier)
             start = earlier;
         return start;
     }

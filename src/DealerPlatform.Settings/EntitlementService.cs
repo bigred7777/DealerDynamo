@@ -197,7 +197,8 @@ public sealed class EntitlementService(Func<Guid, PlatformDbContext> contexts, T
     /// <summary>
     /// Sets the entitlement's <c>EffectiveTo</c> to <paramref name="endAt"/>, audited with <paramref name="actorTier"/> and
     /// <paramref name="reason"/>. With <paramref name="precondition"/>, a checked write (If-Match): the caller's row version is required
-    /// (<see cref="EntitlementWriteResult.PreconditionRequired"/>) and must match (<see cref="EntitlementWriteResult.PreconditionFailed"/>).
+    /// (<see cref="EntitlementWriteResult.PreconditionRequired"/>) and must match (<see cref="EntitlementWriteResult.PreconditionFailed"/>),
+    /// checked before the reason and the period rules (a stale caller gets PreconditionFailed, not Invalid).
     /// </summary>
     public async Task<EntitlementWriteResult> EndAsync(
         PlatformDbContext db, Guid entitlementId, DateTime endAt, string reason, EditableBy actorTier, EntitlementPrecondition? precondition,
@@ -209,13 +210,8 @@ public sealed class EntitlementService(Func<Guid, PlatformDbContext> contexts, T
         var row = await db.Set<TenantEntitlement>().SingleOrDefaultAsync(e => e.TenantId == tenantId && e.Id == entitlementId, ct);
         if (row is null)
             return new EntitlementWriteResult.NotFound();
-        if (ReasonError(ref reason) is { } reasonError)
-            return reasonError;
-        var end = ToUtc(endAt);
-        if (end < row.EffectiveFrom)
-            return new EntitlementWriteResult.Invalid("endAt", "Must not be before the entitlement's start (effectiveFrom).");
-        if (row.EffectiveTo is { } current && end > current)
-            return new EntitlementWriteResult.Invalid("endAt", "Must not be after the entitlement's current end: an entitlement is only ever shortened.");
+        // Plan 4 Task 8 fix round 2 (N1): the version is checked before the period rules, so a caller acting on a stale read learns that
+        // (PreconditionFailed: reload) instead of an Invalid computed against a row it never saw.
         if (precondition is not null)
         {
             if (precondition.IfMatch is null)
@@ -225,6 +221,14 @@ public sealed class EntitlementService(Func<Guid, PlatformDbContext> contexts, T
             // The database re-checks the version: a write between our read and this save fails there.
             db.Entry(row).Property(e => e.RowVersion).OriginalValue = precondition.IfMatch;
         }
+
+        if (ReasonError(ref reason) is { } reasonError)
+            return reasonError;
+        var end = ToUtc(endAt);
+        if (end < row.EffectiveFrom)
+            return new EntitlementWriteResult.Invalid("endAt", "Must not be before the entitlement's start (effectiveFrom).");
+        if (row.EffectiveTo is { } current && end > current)
+            return new EntitlementWriteResult.Invalid("endAt", "Must not be after the entitlement's current end: an entitlement is only ever shortened.");
 
         row.EffectiveTo = end;
         using var actor = db.BeginAuditActor(new AuditActor(actorTier.ToString(), reason));
