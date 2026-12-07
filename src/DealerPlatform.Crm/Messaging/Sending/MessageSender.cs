@@ -186,7 +186,7 @@ public partial class MessageSender(
             await new SqlJobScheduler(db).CancelAsync(CrmEvents.MessageReapJob, messageId, token);
             if (result is not null)
             {
-                await MarkSentAsync(db, message, result.ProviderMessageId, now, now, token, result.Segments);
+                await MarkSentAsync(db, message, result.ProviderMessageId, now, now, result.Segments, token);
                 return SendOutcome.Sent;
             }
 
@@ -242,8 +242,8 @@ public partial class MessageSender(
     /// </summary>
     /// <exception cref="InvalidOperationException">No transaction is open on <paramref name="db"/>, or the message is not Sending (N3).</exception>
     internal async Task<int> MarkSentAsync(
-        PlatformDbContext db, Message message, string providerMessageId, DateTime now, DateTime? sentAtUtc = null, CancellationToken ct = default,
-        int? segments = null)
+        PlatformDbContext db, Message message, string providerMessageId, DateTime now, DateTime? sentAtUtc = null, int? segments = null,
+        CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(db);
         ArgumentNullException.ThrowIfNull(message);
@@ -259,14 +259,6 @@ public partial class MessageSender(
         message.SendLeaseUntil = null;
         var conversation = await db.Set<Conversation>().AsNoTracking()
             .Where(c => c.Id == message.ConversationId).Select(c => new { c.CustomerId, c.RooftopId, c.Channel }).SingleOrDefaultAsync(ct);
-        if (conversation is { Channel: ContactChannel.Sms or ContactChannel.Email })
-        {
-            var sms = conversation.Channel == ContactChannel.Sms;
-            var units = sms ? segments is > 0 ? segments.Value : SmsSegments.Count(message.Body) : 1;
-            // Metered in the period of the send time (the reaper's settle can come after a month boundary).
-            await usage.AddAsync(db, message.TenantId, conversation.RooftopId, sms ? ProviderChannel.Sms : ProviderChannel.Email, units, message.SentAt, ct);
-        }
-
         var answered = 0;
         var purpose = message.Purpose ?? MessagePurpose.Automated;
         // Task 15 fix round 1: a message queued with CountsAsResponse = false (an appointment reminder) is never a response.
@@ -287,6 +279,15 @@ public partial class MessageSender(
                 if (await LeadService.RecordFirstResponseAsync(db, jobs, id, at, now, ct))
                     answered++;
             }
+        }
+
+        // Metered last (fix round 1, M3), so the usage row's X lock is held for the shortest time; in the period of the send time (the
+        // reaper's settle can come after a month boundary).
+        if (conversation is { Channel: ContactChannel.Sms or ContactChannel.Email })
+        {
+            var sms = conversation.Channel == ContactChannel.Sms;
+            var units = sms ? segments is > 0 ? segments.Value : SmsSegments.Count(message.Body) : 1;
+            await usage.AddAsync(db, message.TenantId, conversation.RooftopId, sms ? ProviderChannel.Sms : ProviderChannel.Email, units, message.SentAt, ct);
         }
 
         LogSent(logger, message.Id, message.SendAttempt, answered);

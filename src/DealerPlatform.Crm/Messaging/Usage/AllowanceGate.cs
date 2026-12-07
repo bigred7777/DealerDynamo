@@ -14,8 +14,8 @@ namespace DealerPlatform.Crm.Messaging.Usage;
 /// <item>the purpose is <c>Automated</c> or <c>Marketing</c> (null, as everywhere in the send path, counts as Automated); or</item>
 /// <item>the purpose is <c>Transactional</c> or <c>Conversational</c> and the entitlement <c>allowance.blockEssential</c> is true.</item>
 /// </list>
-/// Never for a system text (<c>isSystem</c>: STOP/HELP confirmations; global constraint), and never with an unlimited allowance (0 with the
-/// channel included). The check is not a reservation: sends claimed concurrently just under the allowance may each go out, so usage can
+/// Never for a system text (<c>isSystem</c>: STOP/HELP confirmations; global constraint), never with an unlimited allowance (0 with the
+/// channel included), and never when the allowance entitlements cannot be read (fails open, with a Warning). The check is not a reservation: sends claimed concurrently just under the allowance may each go out, so usage can
 /// overshoot by at most the units of the sends in flight at the boundary. Stateless (a singleton).
 /// </summary>
 public sealed class AllowanceGate(UsageMeter usage)
@@ -31,8 +31,9 @@ public sealed class AllowanceGate(UsageMeter usage)
         ArgumentNullException.ThrowIfNull(db);
         if (isSystem)
             return null;
-        var terms = await EntitlementService.AllowanceAsync(db, tenantId, rooftopId, channel == ProviderChannel.Sms, nowUtc, ct);
-        if (terms.Unlimited)
+        // Fix round 1 (M2): unreadable terms (a malformed stored value) do not block: logged by the meter, the send goes ahead.
+        var terms = await usage.TryTermsAsync(db, tenantId, rooftopId, channel, nowUtc, ct);
+        if (terms is null || terms.Unlimited)
             return null;
         var essential = (purpose ?? MessagePurpose.Automated) is MessagePurpose.Transactional or MessagePurpose.Conversational;
         if (essential && !terms.BlockEssential)

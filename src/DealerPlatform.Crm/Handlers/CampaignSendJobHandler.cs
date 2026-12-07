@@ -36,8 +36,9 @@ namespace DealerPlatform.Crm.Handlers;
 /// every recipient of the batch <c>Skipped(reason)</c> (<c>channel-not-entitled</c>, <c>channel-disabled</c>, <c>no-connection</c>,
 /// <c>channel-not-live</c>), so a gate that closes mid-campaign stops it at the next batch. Each queued message passes the gate again at its claim.
 /// Then (Plan 4 Task 7) the rooftop's allowance (<see cref="AllowanceGate"/>, purpose Marketing): at or over it → every recipient of the batch
-/// <c>Skipped(allowance-exceeded)</c>; the campaign is not ended, so its later batches (next period, or after a contract change) go out
-/// once usage allows. A message queued under the allowance is checked again at its claim.</item>
+/// <c>Skipped(allowance-exceeded)</c>. A skip is final: those recipients are never retried (not in a later period, nor after a contract
+/// change). The campaign is not cancelled; it carries on to completion, so every later batch is skipped the same way while the allowance
+/// stays used up, and the campaign ends <c>Sent</c>. A message queued under the allowance is checked again at its claim.</item>
 /// <item><b>Batch.</b> Up to <see cref="BatchSize"/> pending recipients (no <see cref="CampaignSend"/> row, <c>NotBefore</c> null or
 /// passed), by customer id, and for at most <see cref="CampaignSendOptions.BatchTimeBudget"/> (always one recipient at least; the rest
 /// wait for the next run). The channel is the template's: email to the customer's primary address, SMS to their primary phone when it is

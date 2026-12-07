@@ -493,7 +493,7 @@ public sealed class TwoPhaseSendTests(PlatformFixture platform)
         {
             await using var tx = await db.Database.BeginTransactionAsync();
             var message = await db.Set<Message>().SingleAsync(m => m.Id == s.MessageId);
-            await sender.MarkSentAsync(db, message, "p1", settle, Noon.AddMinutes(3), Ct);
+            await sender.MarkSentAsync(db, message, "p1", settle, Noon.AddMinutes(3), ct: Ct);
             await db.SaveChangesAsync();
             await tx.CommitAsync();
         }

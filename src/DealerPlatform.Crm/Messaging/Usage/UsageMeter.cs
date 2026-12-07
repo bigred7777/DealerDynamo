@@ -58,9 +58,44 @@ public sealed partial class UsageMeter(ITenantSettingsCache settings, ILogger<Us
         return new DateOnly(local.Year, local.Month, 1);
     }
 
-    /// <summary>The period of <paramref name="nowUtc"/> at <paramref name="rooftopId"/> (null: the tenant's zone).</summary>
-    public async Task<DateOnly> PeriodStartAsync(Guid tenantId, Guid? rooftopId, DateTime nowUtc, CancellationToken ct) =>
-        PeriodStart(RooftopClock.Zone(await settings.GetAsync(tenantId, ct), tenantId, rooftopId), nowUtc);
+    /// <summary>
+    /// The period of <paramref name="nowUtc"/> at <paramref name="rooftopId"/> (null: the tenant's zone). Fix round 1 (M2): with no zone
+    /// configured (or an unknown one), the UTC month, with a Warning (ids only): metering must never block a Sent transition.
+    /// </summary>
+    public async Task<DateOnly> PeriodStartAsync(Guid tenantId, Guid? rooftopId, DateTime nowUtc, CancellationToken ct)
+    {
+        var snapshot = await settings.GetAsync(tenantId, ct);
+        TimeZoneInfo zone;
+        try
+        {
+            zone = RooftopClock.Zone(snapshot, tenantId, rooftopId);
+        }
+        catch (InvalidOperationException)
+        {
+            LogNoZone(logger, tenantId, rooftopId);
+            zone = TimeZoneInfo.Utc;
+        }
+
+        return PeriodStart(zone, nowUtc);
+    }
+
+    /// <summary>
+    /// The allowance terms (<see cref="EntitlementService.AllowanceAsync"/>), or null when a stored value cannot be read (malformed), with a
+    /// Warning (ids and key names only). Fix round 1 (M2): a bad entitlement never blocks a send or its Sent transition; database errors
+    /// still propagate.
+    /// </summary>
+    internal async Task<AllowanceTerms?> TryTermsAsync(PlatformDbContext db, Guid tenantId, Guid? rooftopId, ProviderChannel channel, DateTime nowUtc, CancellationToken ct)
+    {
+        try
+        {
+            return await EntitlementService.AllowanceAsync(db, tenantId, rooftopId, channel == ProviderChannel.Sms, nowUtc, ct);
+        }
+        catch (Exception e) when (e is FormatException or OverflowException)
+        {
+            LogUnreadableTerms(logger, tenantId, rooftopId, channel, e.GetType().Name);
+            return null;
+        }
+    }
 
     /// <summary>The 80% threshold of <paramref name="allowance"/>, rounded up (at least 1).</summary>
     public static int Threshold80(int allowance) => (int)Math.Max(1, ((long)allowance * 4 + 4) / 5);
@@ -94,9 +129,10 @@ public sealed partial class UsageMeter(ITenantSettingsCache settings, ILogger<Us
 
         var now = DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc);
         var period = await PeriodStartAsync(tenantId, rooftopId, now, ct);
-        var terms = await EntitlementService.AllowanceAsync(db, tenantId, rooftopId, channel == ProviderChannel.Sms, now, ct);
-        int? t80 = terms.Unlimited ? null : Threshold80(terms.Units);
-        int? t100 = terms.Unlimited ? null : terms.Units;
+        // Unreadable terms (M2): the units are still added, with no thresholds (so None).
+        var terms = await TryTermsAsync(db, tenantId, rooftopId, channel, now, ct);
+        int? t80 = terms is null || terms.Unlimited ? null : Threshold80(terms.Units);
+        int? t100 = terms is null || terms.Unlimited ? null : terms.Units;
 
         var row = await UpsertAsync(db, transaction, tenantId, rooftopId, channel, period, units, t80, t100, now, ct);
         var crossed80 = row.Alerted80Before is null && row.Alerted80After is not null;
@@ -189,6 +225,12 @@ public sealed partial class UsageMeter(ITenantSettingsCache settings, ILogger<Us
             JsonSerializer.Serialize(new { rooftopId, channel = channel.ToString(), threshold, periodStart = period.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture) }, Json), ct);
         LogThreshold(logger, tenantId, rooftopId, channel, threshold, period.ToString("yyyy-MM", System.Globalization.CultureInfo.InvariantCulture), units);
     }
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Tenant {TenantId} rooftop {RooftopId} has no usable time zone setting; usage is metered in the UTC month.")]
+    private static partial void LogNoZone(ILogger logger, Guid tenantId, Guid? rooftopId);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Tenant {TenantId} rooftop {RooftopId}: the {Channel} allowance entitlements cannot be read ({ErrorType}); usage is counted, the allowance is not applied.")]
+    private static partial void LogUnreadableTerms(ILogger logger, Guid tenantId, Guid? rooftopId, ProviderChannel channel, string errorType);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Tenant {TenantId} rooftop {RooftopId}: {Channel} usage reached {Threshold}% of the allowance for period {Period} ({Units} units).")]
     private static partial void LogThreshold(ILogger logger, Guid tenantId, Guid? rooftopId, ProviderChannel channel, int threshold, string period, int units);

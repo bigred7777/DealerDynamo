@@ -39,11 +39,16 @@ public sealed class AllowanceTests(PlatformFixture platform)
 
     // ---------------------------------------------------------------- doubles
 
-    private sealed class FakeSettings : ITenantSettingsCache
+    /// <summary>Zone Eastern (none with <paramref name="withZone"/> false) and a postal address.</summary>
+    private sealed class FakeSettings(bool withZone = true) : ITenantSettingsCache
     {
-        public Task<TenantSettingsSnapshot> GetAsync(Guid tenantId, CancellationToken ct) =>
-            Task.FromResult(new TenantSettingsSnapshot(TenantStatus.Active,
-                new Dictionary<string, string> { [RooftopClock.SettingKey] = Eastern, [EmailFooter.PostalAddressKey] = "1 Main St, Springfield, IL 62701" }, [], new Dictionary<Guid, IReadOnlyDictionary<string, string>>()));
+        public Task<TenantSettingsSnapshot> GetAsync(Guid tenantId, CancellationToken ct)
+        {
+            var values = new Dictionary<string, string> { [EmailFooter.PostalAddressKey] = "1 Main St, Springfield, IL 62701" };
+            if (withZone)
+                values[RooftopClock.SettingKey] = Eastern;
+            return Task.FromResult(new TenantSettingsSnapshot(TenantStatus.Active, values, [], new Dictionary<Guid, IReadOnlyDictionary<string, string>>()));
+        }
 
         public Task InvalidateAsync(Guid tenantId, CancellationToken ct) => Task.CompletedTask;
     }
@@ -567,5 +572,72 @@ public sealed class AllowanceTests(PlatformFixture platform)
             Assert.Equal(1, await db.Set<Message>().CountAsync(m => m.Direction == Direction.Outbound));
             Assert.Equal(CampaignStatus.Sent, (await db.Set<Campaign>().AsNoTracking().SingleAsync(c => c.Id == campaignId)).Status);
         }
+    }
+
+    // ---------------------------------------------------------------- fix round 1 (M2): metering never blocks Sent
+
+    [Fact]
+    public async Task Stop_confirmation_without_zone_is_sent_and_metered_in_utc_period()
+    {
+        var s = await SeedAsync();
+        await GrantAsync(s.TenantId, EntitlementKeys.SmsMonthlyAllowance, "100");
+        var stopped = FictionalPhone();
+        Guid consentId;
+        await using (var db = TenantScope.Create(Sql, s.TenantId))
+        {
+            var optOut = new ContactConsent
+            {
+                TenantId = s.TenantId, Channel = ContactChannel.Sms, ContactPoint = stopped, Status = ConsentStatus.OptOut, Source = "sms-keyword",
+                CapturedAt = Daytime.AddMinutes(-1), Basis = ConsentBasis.InboundInitiated, EvidenceRef = "sms:SMstop2",
+            };
+            db.Add(optOut);
+            await db.SaveChangesAsync();
+            consentId = optOut.Id;
+        }
+
+        // 1 Feb 03:00 UTC: still January in New York, but no zone is configured, so the UTC month (February) is used.
+        var at = new DateTime(2031, 2, 1, 3, 0, 0, DateTimeKind.Utc);
+        var sms = new RecordingSms();
+        var texts = CrmTestData.SystemTexts(new FakeSettings(withZone: false), new FixedTime(at), sms);
+        await using (var db = TenantScope.Create(Sql, s.TenantId))
+        {
+            Assert.Equal(SendOutcome.Sent, await texts.SendAsync(db,
+                new SystemSmsRequestedEvent(Guid.NewGuid(), SystemSmsKinds.OptOutConfirmation, s.A, ConsentId: consentId), Ct));
+        }
+
+        await using (var db = TenantScope.Create(Sql, s.TenantId))
+        {
+            var row = await db.Set<SystemSmsRequest>().AsNoTracking().SingleAsync();
+            Assert.Equal((DateTime?)at, row.SentAt);
+        }
+
+        var usage = Assert.Single(await UsageAsync(s.TenantId));
+        Assert.Equal((new DateOnly(2031, 2, 1), SmsSegments.Count(Assert.Single(sms.Calls).Body)), (usage.PeriodStart, usage.Units));
+    }
+
+    [Fact]
+    public async Task Malformed_allowance_entitlement_does_not_block_sent()
+    {
+        var s = await SeedAsync();
+        // A stored value the catalog's type check would refuse (written around EntitlementService, as a bad migration or manual fix could).
+        await using (var ops = TenantScope.Create(Sql, s.TenantId, connectionString: Sql.PlatformConnectionString))
+        {
+            ops.Add(new TenantEntitlement
+            {
+                TenantId = s.TenantId, Key = EntitlementKeys.SmsMonthlyAllowance, Value = "lots", EffectiveFrom = CrmTestData.EntitledSince,
+                ContractRef = "TEST-CONTRACT", Reason = "test",
+            });
+            await ops.SaveChangesAsync();
+        }
+
+        // The gate fails open, the send ends Sent, and its units are still counted, with no crossing.
+        Assert.Null(await CheckAsync(s, MessagePurpose.Marketing));
+        var sms = new RecordingSms { Segments = 3 };
+        var messageId = await QueueAsync(s, MessagePurpose.Automated);
+        Assert.Equal(SendOutcome.Sent, await SendAsync(s, messageId, sms));
+        Assert.Equal(DeliveryStatus.Sent, (await MessageAsync(s, messageId)).Message.DeliveryStatus);
+        Assert.Equal(3, await SmsUnitsAsync(s.TenantId));
+        Assert.Equal(UsageCrossing.None, await MeterAsync(s.TenantId, s.A, ProviderChannel.Sms, 1000));
+        Assert.Empty(await AlertsAsync(s.TenantId));
     }
 }

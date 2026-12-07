@@ -129,7 +129,7 @@ public sealed partial class SendReaperJobHandler(
             switch (verdict)
             {
                 case Verdict.Sent:
-                    await messages.MarkSentAsync(settleDb, message, ((SendLookupResult.Found)result).ProviderMessageId, now, null, token);
+                    await messages.MarkSentAsync(settleDb, message, ((SendLookupResult.Found)result).ProviderMessageId, now, null, null, token);
                     break;
                 case Verdict.Requeue when message.SendAttempt >= options.MaxAttempts:
                     // M3: no more attempts: failed instead of resent.
