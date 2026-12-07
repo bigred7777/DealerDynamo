@@ -18,26 +18,32 @@ namespace DealerPlatform.Crm.Messaging.Sending;
 /// <summary>
 /// The two-phase send of one queued outbound message (Plan 4 Task 1, spec 7.1): claim, provider call, outcome. Replaces the Plan 3 send
 /// that called the provider inside the host's transaction (a provider success followed by a failed commit resent the message). Stateless
-/// (singleton). Logs ids, channels, attempts, kinds and code slugs only: never a body, subject, address, number or name.
+/// (singleton). Logs ids, channels, attempts, kinds, code slugs and exception types only: never a body, subject, address, number, name or
+/// exception message.
 /// <list type="number">
-/// <item><b>Claim</b> (<see cref="ClaimAsync"/>): one short transaction of its own, committed before the provider is called. Everything
-/// Plan 3 did before the provider call happens here, unchanged: the status guard (the row read with UPDLOCK; only <c>Outbound</c> +
-/// <c>Queued</c> is claimed, so a redelivery of a message already Sending, Sent or Failed is skipped), the consent and quiet-hours
-/// decision (Denied → Failed plus a timeline note; Deferred → <c>crm.message.send</c> rescheduled for Automated/Marketing, Failed with
-/// <see cref="MessageService.QuietHoursReason"/> for manual messages), the conversation's <c>LastMessageAt</c> (I3: set-based,
-/// forward-only) and, for Conversational/Transactional messages with <c>CountsAsResponse</c>, the leads' first response. Then the
-/// message becomes <see cref="DeliveryStatus.Sending"/>: <c>SendAttempt</c> + 1, <c>SendingStartedAt</c> = now, <c>SendLeaseUntil</c> =
-/// now + <see cref="SendOptions.LeaseDuration"/>, <c>BodyHash</c> = SHA-256 of the body.</item>
-/// <item><b>Provider call</b> (<see cref="SendClaimedAsync"/>) with no transaction open on the claim's context. A
-/// <see cref="ProviderSendException"/> carries its kind; any other exception is <see cref="ProviderFailureKind.Transient"/>. A cancelled
-/// call (host shutdown or run budget) leaves the message Sending: the outcome is unknown, so it is never resent automatically.</item>
+/// <item><b>Claim</b> (<see cref="ClaimAsync"/>): one short transaction of its own, committed before the provider is called: the status
+/// guard (the row read with UPDLOCK; only <c>Outbound</c> + <c>Queued</c> is claimed, so a redelivery of a message already Sending, Sent or
+/// Failed is skipped), the consent and quiet-hours decision (Denied → Failed plus a timeline note; Deferred → <c>crm.message.send</c>
+/// rescheduled for Automated/Marketing, Failed with <see cref="MessageService.QuietHoursReason"/> for manual messages) and the
+/// conversation's <c>LastMessageAt</c> (I3: set-based, forward-only). Then the message becomes <see cref="DeliveryStatus.Sending"/>:
+/// <c>SendAttempt</c> + 1, <c>SendingStartedAt</c> = now, <c>SendLeaseUntil</c> = now + <see cref="SendOptions.LeaseDuration"/>,
+/// <c>BodyHash</c> = SHA-256 of the body.</item>
+/// <item><b>Provider call</b> (<see cref="SendClaimedAsync"/>) with no transaction open on the send's contexts and without the caller's
+/// token (fix round 1, M1: a scheduler run budget must not cut a send short; the provider's HTTP timeout bounds it). Cancelled before the
+/// call → back to Queued (M2). A <see cref="ProviderSendException"/> carries its kind. An outcome that cannot be known (I1, ruling R3: any
+/// <see cref="OperationCanceledException"/>, a <see cref="TimeoutException"/>, an <see cref="HttpRequestException"/> other than a failure
+/// to connect, or <see cref="ProviderFailureKind.Unknown"/>) records nothing: the message stays Sending for the reaper (Task 2) and is
+/// never resent automatically. Any other exception is <see cref="ProviderFailureKind.Transient"/>.</item>
 /// <item><b>Outcome</b> (<see cref="RecordOutcomeAsync"/>): a second transaction of its own, applied only while the message is still
-/// Sending with the same attempt. Accepted → Sent (provider id, <c>SentAt</c>); Transient → Queued again (attempt kept), and the exception
-/// is rethrown so the consumer or job host retries; Permanent/Expired → Failed plus a note carrying the code; OptedOut → Failed plus a note,
-/// and a CRM OptOut (<see cref="ProviderOptOutSource"/>) through <see cref="RevocationService.ProviderOptOutAsync"/>.</item>
+/// Sending with the same attempt. Accepted → <see cref="MarkSentAsync"/>: Sent, provider id, <c>SentAt</c>, and (I2) the first response of
+/// a Conversational/Transactional message with <c>CountsAsResponse</c>, stamped with the claim's time, with its SLA-job cancel; Transient →
+/// Queued again (attempt kept), and the exception is rethrown so the consumer or job host retries; Permanent → Failed plus a note carrying
+/// the code; Expired → Failed (<see cref="ExpiredReason"/>); OptedOut → Failed plus a note, and a CRM OptOut
+/// (<see cref="ProviderOptOutSource"/>) through <see cref="RevocationService.ProviderOptOutAsync"/>.</item>
 /// </list>
 /// A failure between the provider call and the outcome's commit leaves the message Sending until its lease ends; it is never sent again
-/// by a redelivery (the claim only accepts Queued). Resolving such messages is the reaper's job (Task 2).
+/// by a redelivery (the claim only accepts Queued). Resolving such messages is the reaper's job (Task 2), which settles a send it confirms
+/// through <see cref="MarkSentAsync"/> so the first response is recorded there too.
 /// </summary>
 public partial class MessageSender(
     ITenantSettingsCache settings, IEmailProvider email, ISmsProvider sms, RevocationService revocations, SendOptions options,
@@ -49,18 +55,31 @@ public partial class MessageSender(
     /// <summary>The code given to an exception a provider threw without classifying it (treated as Transient).</summary>
     public const string UnclassifiedCode = "provider-unclassified";
 
+    /// <summary>The code of the Transient outcome recorded when the send is cancelled after its claim, before the provider call (M2).</summary>
+    public const string CancelledBeforeSendCode = "cancelled-before-send";
+
+    /// <summary>The failure reason of an <see cref="ProviderFailureKind.Expired"/> send (spec 7.1).</summary>
+    public const string ExpiredReason = "expired-quiet-hours";
+
     /// <summary>
     /// Sends one queued message: claims it on a new context (<see cref="PlatformDbContext.CreateSibling"/> of <paramref name="db"/>, so the
     /// claim commits on its own even while a host transaction is open on <paramref name="db"/>; nothing is written through
     /// <paramref name="db"/> itself), then <see cref="SendClaimedAsync"/>. Returns what the claim decided when nothing was claimed.
+    /// <para>
+    /// <b>Self-block hazard (M7):</b> the claim and the outcome run on other connections, so a caller must not hold locks on the message, its
+    /// conversation, its leads or the recipient's consent rows in a transaction of its own on <paramref name="db"/>: the sibling would wait
+    /// for them and the send would block until the command timeout. The consumer and job hosts' transactions hold only their inbox row (or
+    /// nothing) when they call this.
+    /// </para>
     /// </summary>
     public async Task<SendOutcome> SendAsync(PlatformDbContext db, Guid messageId, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(db);
+        var openContext = db.CreateSiblingFactory();
         SendClaim? claim;
         SendOutcome outcome;
-        await using (var claimDb = db.CreateSibling())
-            (claim, outcome) = await ClaimCoreAsync(claimDb, messageId, ct);
+        await using (var claimDb = openContext())
+            (claim, outcome) = await ClaimCoreAsync(claimDb, openContext, messageId, ct);
         return claim is null ? outcome : await SendClaimedAsync(claim, ct);
     }
 
@@ -69,31 +88,43 @@ public partial class MessageSender(
     /// <see cref="MessageSender"/>. Null when nothing was claimed: the message is not Queued (skipped), was failed (denied, quiet hours for a
     /// manual message, incomplete) or was deferred. A deadlock victim is run again (<see cref="LeadTransaction"/>).
     /// </summary>
-    public async Task<SendClaim?> ClaimAsync(PlatformDbContext db, Guid messageId, CancellationToken ct) =>
-        (await ClaimCoreAsync(db, messageId, ct)).Claim;
+    public async Task<SendClaim?> ClaimAsync(PlatformDbContext db, Guid messageId, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        return (await ClaimCoreAsync(db, db.CreateSiblingFactory(), messageId, ct)).Claim;
+    }
 
     /// <summary>
-    /// Calls the provider for <paramref name="claim"/> (no transaction open), then records the outcome on a new context with
-    /// <see cref="RecordOutcomeAsync"/>. Once the provider has answered, the outcome is recorded even if <paramref name="ct"/> is cancelled.
-    /// A Transient failure that was recorded (message Queued again) is rethrown, so the host retries the message.
+    /// Calls the provider for <paramref name="claim"/> (no transaction open, and without <paramref name="ct"/>: see
+    /// <see cref="MessageSender"/>), then records the outcome on a new context with <see cref="RecordOutcomeAsync"/>, which runs to the end
+    /// even if <paramref name="ct"/> is cancelled meanwhile. <paramref name="ct"/> already cancelled → the claim is recorded as Transient
+    /// (Queued again) and the cancellation is thrown. A Transient failure that was recorded is rethrown, so the host retries the message. An
+    /// unknown outcome returns <see cref="SendOutcome.Unknown"/> without recording anything (the message stays Sending).
     /// </summary>
     public async Task<SendOutcome> SendClaimedAsync(SendClaim claim, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(claim);
+        if (ct.IsCancellationRequested)
+        {
+            await RecordAsync(claim, null, new ProviderSendException(ProviderFailureKind.Transient, CancelledBeforeSendCode));
+            ct.ThrowIfCancellationRequested();
+        }
+
         ProviderSendResult? result = null;
         ProviderSendException? failure = null;
         ExceptionDispatchInfo? thrown = null;
         try
         {
             result = claim.Channel == ContactChannel.Sms
-                ? await sms.SendAsync(new OutboundSms(claim.MessageId, claim.From, claim.To, claim.Body), ct)
-                : await email.SendAsync(new OutboundEmail(claim.MessageId, claim.From, claim.To, claim.Subject, claim.Body, claim.Headers), ct);
+                ? await sms.SendAsync(new OutboundSms(claim.MessageId, claim.From, claim.To, claim.Body), CancellationToken.None)
+                : await email.SendAsync(
+                    new OutboundEmail(claim.MessageId, claim.From, claim.To, claim.Subject, claim.Body, claim.Headers), CancellationToken.None);
         }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        catch (Exception e) when (IsUnknownOutcome(e))
         {
-            // Shutting down or out of run budget mid-call: the provider may or may not have accepted it. The message stays Sending.
-            LogOutcomeUnknown(logger, claim.Channel, claim.MessageId, claim.Attempt);
-            throw;
+            // I1 (R3): the provider may or may not have accepted it. Nothing is recorded: the reaper settles it after the lease.
+            LogOutcomeUnknown(logger, claim.MessageId, claim.Attempt, e.GetType().Name);
+            return SendOutcome.Unknown;
         }
         catch (ProviderSendException e)
         {
@@ -106,14 +137,32 @@ public partial class MessageSender(
             thrown = ExceptionDispatchInfo.Capture(e);
         }
 
-        SendOutcome outcome;
-        await using (var db = claim.OpenContext())
-            outcome = await RecordOutcomeAsync(db, claim.MessageId, claim.Attempt, result, failure, CancellationToken.None);
+        var outcome = await RecordAsync(claim, result, failure);
         if (outcome == SendOutcome.Requeued)
             thrown!.Throw();
-        if (outcome == SendOutcome.Sent)
-            LogSent(logger, claim.Channel, claim.MessageId, claim.FirstResponses);
         return outcome;
+    }
+
+    /// <summary>
+    /// Whether a provider exception leaves the outcome unknown (I1, ruling R3): <see cref="ProviderFailureKind.Unknown"/>; any
+    /// <see cref="OperationCanceledException"/> (the call never gets a cancellable token, so this is an HTTP timeout or the like); a
+    /// <see cref="TimeoutException"/>; an <see cref="HttpRequestException"/> unless it failed before anything was sent (name resolution,
+    /// connecting, TLS, proxy tunnel). When in doubt, unknown.
+    /// </summary>
+    internal static bool IsUnknownOutcome(Exception e) => e switch
+    {
+        ProviderSendException p => p.Kind == ProviderFailureKind.Unknown,
+        OperationCanceledException or TimeoutException => true,
+        HttpRequestException h => h.HttpRequestError is not (HttpRequestError.NameResolutionError or HttpRequestError.ConnectionError
+            or HttpRequestError.SecureConnectionError or HttpRequestError.ProxyTunnelError),
+        _ => false,
+    };
+
+    /// <summary>Records an outcome of <paramref name="claim"/> on a new context, to the end (no cancellation).</summary>
+    private async Task<SendOutcome> RecordAsync(SendClaim claim, ProviderSendResult? result, ProviderSendException? failure)
+    {
+        await using var db = claim.OpenContext();
+        return await RecordOutcomeAsync(db, claim.MessageId, claim.Attempt, result, failure, CancellationToken.None);
     }
 
     /// <summary>
@@ -129,6 +178,9 @@ public partial class MessageSender(
         ArgumentNullException.ThrowIfNull(db);
         if ((result is null) == (failure is null))
             throw new ArgumentException("Give exactly one of result and failure.");
+        if (failure?.Kind == ProviderFailureKind.Unknown)
+            throw new ArgumentException("An unknown outcome is not recorded: the message stays Sending for the reaper.", nameof(failure));
+        _ = db.Tenant.TenantId ?? throw new InvalidOperationException("Recording a send outcome needs a tenant context.");
         RequireNoTransaction(db);
         return await LeadTransaction.RunAsync(db, async token =>
         {
@@ -143,10 +195,7 @@ public partial class MessageSender(
             message.SendLeaseUntil = null;
             if (result is not null)
             {
-                var providerId = result.ProviderMessageId;
-                message.ProviderMessageId = providerId.Length > 200 ? providerId[..200] : providerId;
-                message.DeliveryStatus = DeliveryStatus.Sent;
-                message.SentAt = now;
+                await MarkSentAsync(db, message, result.ProviderMessageId, now, token);
                 return SendOutcome.Sent;
             }
 
@@ -163,19 +212,62 @@ public partial class MessageSender(
             var reason = failure.Kind switch
             {
                 ProviderFailureKind.OptedOut => $"{ProviderOptOutSource} ({failure.Code})",
-                ProviderFailureKind.Expired => $"expired ({failure.Code})",
+                ProviderFailureKind.Expired => ExpiredReason,
                 _ => failure.Code,
             };
+            LogProviderRefused(logger, messageId, attempt, failure.Kind, failure.Code);
             Fail(db, message, conversation, conversation?.Channel, reason, now);
             if (failure.Kind == ProviderFailureKind.OptedOut && conversation is { Channel: ContactChannel.Sms or ContactChannel.Email }
                 && message.ToAddress is { } point)
                 await revocations.ProviderOptOutAsync(db, conversation.CustomerId, conversation.Channel, point, ProviderOptOutSource,
-                    $"{failure.Code};message:{message.Id:N}", token);
+                    $"{failure.Code};message:{message.Id}", token);
             return SendOutcome.Failed;
         }, ct);
     }
 
-    private async Task<(SendClaim? Claim, SendOutcome Outcome)> ClaimCoreAsync(PlatformDbContext db, Guid messageId, CancellationToken ct)
+    /// <summary>
+    /// Settles a message as Sent in the caller's open transaction (the caller saves): provider id (cut to 200 characters), <c>SentAt</c> =
+    /// <paramref name="now"/>, and (I2) for a Conversational or Transactional message with <c>CountsAsResponse</c> the first response,
+    /// stamped with the claim's time (<c>SendingStartedAt</c>), with its SLA-job cancel: of the message's <c>LeadId</c> when set, otherwise
+    /// of the customer's open (New/Working) leads at the conversation's rooftop that have none. Automated and marketing messages are never a
+    /// response, nor is a reminder (<c>CountsAsResponse = false</c>). For the outcome and, later, the reaper. Returns how many leads it answered.
+    /// </summary>
+    internal async Task<int> MarkSentAsync(PlatformDbContext db, Message message, string providerMessageId, DateTime now, CancellationToken ct)
+    {
+        message.ProviderMessageId = providerMessageId.Length > 200 ? providerMessageId[..200] : providerMessageId;
+        message.DeliveryStatus = DeliveryStatus.Sent;
+        message.SentAt = now;
+        message.SendLeaseUntil = null;
+        var answered = 0;
+        var purpose = message.Purpose ?? MessagePurpose.Automated;
+        // Task 15 fix round 1: a message queued with CountsAsResponse = false (an appointment reminder) is never a response.
+        if (purpose is MessagePurpose.Conversational or MessagePurpose.Transactional && message.CountsAsResponse)
+        {
+            var conversation = await db.Set<Conversation>().AsNoTracking()
+                .Where(c => c.Id == message.ConversationId).Select(c => new { c.CustomerId, c.RooftopId }).SingleOrDefaultAsync(ct);
+            var at = message.SendingStartedAt ?? now;
+            List<Guid> leads = message.LeadId is { } leadId
+                ? [leadId]
+                : conversation is { RooftopId: { } rooftopId }
+                    ? await db.Set<Lead>()
+                        .Where(l => l.CustomerId == conversation.CustomerId && l.RooftopId == rooftopId && l.FirstResponseAt == null
+                            && (l.Status == LeadStatus.New || l.Status == LeadStatus.Working))
+                        .Select(l => l.Id).ToListAsync(ct)
+                    : [];
+            var jobs = new SqlJobScheduler(db);
+            foreach (var id in leads)
+            {
+                if (await LeadService.RecordFirstResponseAsync(db, jobs, id, at, now, ct))
+                    answered++;
+            }
+        }
+
+        LogSent(logger, message.Id, message.SendAttempt, answered);
+        return answered;
+    }
+
+    private async Task<(SendClaim? Claim, SendOutcome Outcome)> ClaimCoreAsync(
+        PlatformDbContext db, Func<PlatformDbContext> openContext, Guid messageId, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(db);
         var tenantId = db.Tenant.TenantId ?? throw new InvalidOperationException("Sending a message needs a tenant context.");
@@ -218,26 +310,9 @@ public partial class MessageSender(
                     return (null, SendOutcome.Failed);
             }
 
-            // Plan 3 I2, now committed with the claim: these side effects are written before the provider call. I3: a set-based,
-            // forward-only UPDATE (not the tracked entity), so an inbound reply touching the thread never conflicts with this send.
+            // I3: a set-based, forward-only UPDATE (not the tracked entity), so an inbound reply touching the thread never conflicts with this
+            // send. The first response waits for the Sent outcome (fix round 1, I2).
             await Conversations.TouchAsync(db, conversation.Id, now, token);
-            var answered = 0;
-            // Task 15 fix round 1: a message queued with CountsAsResponse = false (an appointment reminder) is never a response.
-            if (purpose is MessagePurpose.Conversational or MessagePurpose.Transactional && message.CountsAsResponse)
-            {
-                List<Guid> leads = message.LeadId is { } leadId
-                    ? [leadId]
-                    : await db.Set<Lead>()
-                        .Where(l => l.CustomerId == conversation.CustomerId && l.RooftopId == rooftopId && l.FirstResponseAt == null
-                            && (l.Status == LeadStatus.New || l.Status == LeadStatus.Working))
-                        .Select(l => l.Id).ToListAsync(token);
-                var jobs = new SqlJobScheduler(db);
-                foreach (var id in leads)
-                {
-                    if (await LeadService.RecordFirstResponseAsync(db, jobs, id, now, now, token))
-                        answered++;
-                }
-            }
 
             message.DeliveryStatus = DeliveryStatus.Sending;
             message.SendAttempt++;
@@ -249,8 +324,7 @@ public partial class MessageSender(
                 message.Id, message.SendAttempt, channel, message.FromAddress, message.ToAddress, message.Subject, message.Body,
                 channel == ContactChannel.Email ? MessageService.EmailHeaders(message) : null, message.SendLeaseUntil.Value)
             {
-                OpenContext = db.CreateSibling,
-                FirstResponses = answered,
+                OpenContext = openContext,
             };
             return (claim, SendOutcome.Sent);
         }, ct);
@@ -301,9 +375,12 @@ public partial class MessageSender(
     [LoggerMessage(Level = LogLevel.Information, Message = "Outcome of message {MessageId} attempt {Attempt} ignored: the message is no longer Sending with that attempt.")]
     private static partial void LogStaleOutcome(ILogger logger, Guid messageId, int attempt);
 
-    [LoggerMessage(Level = LogLevel.Warning, Message = "{Channel} message {MessageId} attempt {Attempt}: the provider call was cancelled; the outcome is unknown and the message stays Sending.")]
-    private static partial void LogOutcomeUnknown(ILogger logger, ContactChannel channel, Guid messageId, int attempt);
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Message {MessageId} attempt {Attempt}: the provider call ended with {ExceptionType}; the outcome is unknown and the message stays Sending.")]
+    private static partial void LogOutcomeUnknown(ILogger logger, Guid messageId, int attempt, string exceptionType);
 
-    [LoggerMessage(Level = LogLevel.Information, Message = "Sent {Channel} message {MessageId}; first response recorded on {LeadCount} lead(s).")]
-    private static partial void LogSent(ILogger logger, ContactChannel channel, Guid messageId, int leadCount);
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Message {MessageId} attempt {Attempt} refused by the provider: {Kind} ({Code}).")]
+    private static partial void LogProviderRefused(ILogger logger, Guid messageId, int attempt, ProviderFailureKind kind, string code);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Sent message {MessageId} (attempt {Attempt}); first response recorded on {LeadCount} lead(s).")]
+    private static partial void LogSent(ILogger logger, Guid messageId, int attempt, int leadCount);
 }

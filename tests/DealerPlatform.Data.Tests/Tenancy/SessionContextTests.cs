@@ -91,4 +91,29 @@ public class SessionContextTests(SqlServerFixture sql)
 
         Assert.Null(await ScalarAsync(db, ReadTenant));
     }
+
+    /// <summary>Plan 4 Task 1: a sibling carries the tenant and user on its own connection, outside the original's transaction.</summary>
+    [Fact]
+    public async Task Sibling_sets_the_same_session_values_on_its_own_connection()
+    {
+        var tenant = Guid.NewGuid();
+        var user = Guid.NewGuid();
+        await using var db = TenantScope.Create(sql, tenant, user);
+        await using var tx = await db.Database.BeginTransactionAsync();
+        await using var sibling = db.CreateSibling();
+        Assert.Equal(tenant, await ScalarAsync(sibling, ReadTenant));
+        Assert.Equal(user, await ScalarAsync(sibling, ReadUser));
+        Assert.Null(sibling.Database.CurrentTransaction);
+        Assert.NotSame(db.Database.GetDbConnection(), sibling.Database.GetDbConnection());
+    }
+
+    /// <summary>Fix round 1 (M6): a context built on an explicit connection has no sibling (it would share that connection).</summary>
+    [Fact]
+    public async Task Sibling_of_an_explicit_connection_context_is_refused()
+    {
+        await using var connection = new SqlConnection(sql.AppConnectionString);
+        var options = new DbContextOptionsBuilder<PlatformDbContext>().UseSqlServer(connection).Options;
+        await using var db = new PlatformDbContext(options, new DealerPlatform.Data.Tenancy.NullTenantContext());
+        Assert.Throws<InvalidOperationException>(() => db.CreateSibling());
+    }
 }

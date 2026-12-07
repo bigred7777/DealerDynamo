@@ -13,6 +13,7 @@ using DealerPlatform.Data;
 using DealerPlatform.Data.Crm;
 using DealerPlatform.Data.Platform;
 using DealerPlatform.Messaging;
+using DealerPlatform.Messaging.Scheduling;
 using DealerPlatform.Testing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -44,7 +45,9 @@ public sealed class TwoPhaseSendTests(PlatformFixture platform)
 
     private sealed class FixedTime(DateTime utc) : TimeProvider
     {
-        public override DateTimeOffset GetUtcNow() => new(utc, TimeSpan.Zero);
+        public DateTime Now { get; set; } = utc;
+
+        public override DateTimeOffset GetUtcNow() => new(Now, TimeSpan.Zero);
     }
 
     /// <summary>Counts calls; each call runs the next scripted step (none left: accepted).</summary>
@@ -54,8 +57,12 @@ public sealed class TwoPhaseSendTests(PlatformFixture platform)
 
         public int Calls => _calls;
 
+        /// <summary>Whether any call was given a token that can be cancelled (M1: the provider call never takes the host's token).</summary>
+        public bool SawCancellableToken { get; private set; }
+
         public async Task<ProviderSendResult> SendAsync(OutboundSms sms, CancellationToken ct)
         {
+            SawCancellableToken |= ct.CanBeCanceled;
             var call = Interlocked.Increment(ref _calls);
             if (call <= steps.Length)
                 await steps[call - 1](sms);
@@ -97,10 +104,13 @@ public sealed class TwoPhaseSendTests(PlatformFixture platform)
 
     // ---------------------------------------------------------------- helpers
 
-    private sealed record Seeded(Guid TenantId, Guid RooftopId, Guid CustomerId, string Phone, Guid MessageId);
+    private sealed record Seeded(Guid TenantId, Guid RooftopId, Guid CustomerId, string Phone, Guid MessageId, Guid? LeadId);
 
-    /// <summary>A tenant, a customer with a written SMS opt-in and one Queued conversational SMS to them.</summary>
-    private async Task<Seeded> SeedAsync()
+    /// <summary>
+    /// A tenant, a customer with a written SMS opt-in and one Queued SMS to them (<paramref name="purpose"/>). With
+    /// <paramref name="withLead"/>: a New lead with its first-response SLA job, which the message answers (<c>LeadId</c>).
+    /// </summary>
+    private async Task<Seeded> SeedAsync(MessagePurpose purpose = MessagePurpose.Conversational, bool withLead = false)
     {
         var (tenantId, a, _) = await CrmTestData.TenantAsync(Sql, "Send");
         // A fictional (+1 555) number: the time-zone mapper answers Etc/Unknown, so only the rooftop's zone counts.
@@ -112,19 +122,48 @@ public sealed class TwoPhaseSendTests(PlatformFixture platform)
             TenantId = tenantId, CustomerId = customerId, Channel = ContactChannel.Sms, ContactPoint = phone, Status = ConsentStatus.OptIn,
             Source = "test", CapturedAt = Noon.AddDays(-1), Basis = ConsentBasis.Written, EvidenceRef = "form:1",
         });
+        Guid? leadId = null;
+        if (withLead)
+        {
+            var source = new LeadSource { TenantId = tenantId, Name = "S" + Guid.NewGuid().ToString("N")[..8], Category = LeadSourceCategory.Internet };
+            db.Add(source);
+            await db.SaveChangesAsync();
+            var lead = new Lead
+            {
+                TenantId = tenantId, RooftopId = a, CustomerId = customerId, LeadSourceId = source.Id, Type = LeadType.Sales, Status = LeadStatus.New,
+                ReceivedAt = Noon.AddMinutes(-20),
+            };
+            db.Add(lead);
+            leadId = lead.Id;
+        }
+
         var conversationId = await Conversations.GetOrCreateAsync(db, customerId, ContactChannel.Sms, a, null, Noon.AddMinutes(-1), Ct);
         var message = new Message
         {
             TenantId = tenantId, ConversationId = conversationId, Direction = Direction.Outbound, FromAddress = "+15550000000", ToAddress = phone,
-            Body = "On my way", DeliveryStatus = DeliveryStatus.Queued, SentAt = Noon.AddMinutes(-1), Purpose = MessagePurpose.Conversational,
+            Body = "On my way", DeliveryStatus = DeliveryStatus.Queued, SentAt = Noon.AddMinutes(-1), Purpose = purpose, LeadId = leadId,
         };
         db.Add(message);
         await db.SaveChangesAsync();
-        return new Seeded(tenantId, a, customerId, phone, message.Id);
+        if (leadId is { } id)
+            await new SqlJobScheduler(db).ScheduleAsync(CrmEvents.FirstResponseDueJob, id, Noon.AddMinutes(10), Ct);
+        return new Seeded(tenantId, a, customerId, phone, message.Id, leadId);
     }
 
-    private static MessageSender Sender(ISmsProvider sms, RecordingStopper? stopper = null) =>
-        CrmTestData.Sender(new FakeSettings(), new FixedTime(Noon), sms, new NoEmail(), stopper: stopper);
+    private async Task<DateTime?> FirstResponseAsync(Seeded s)
+    {
+        await using var db = TenantScope.Create(Sql, s.TenantId);
+        return await db.Set<Lead>().AsNoTracking().Where(l => l.Id == s.LeadId).Select(l => l.FirstResponseAt).SingleAsync();
+    }
+
+    /// <summary>Whether the lead's first-response SLA job is still scheduled (dp_app cannot read platform.ScheduledJob: admin connection).</summary>
+    private async Task<bool> SlaJobPresentAsync(Seeded s) =>
+        (await Db.QueryAsync(Sql.AdminConnectionString,
+            "SELECT 1 FROM platform.ScheduledJob WHERE TenantId = @t AND Kind = @k AND RefId = @r",
+            ("@t", s.TenantId), ("@k", CrmEvents.FirstResponseDueJob), ("@r", s.LeadId!.Value))).Count > 0;
+
+    private static MessageSender Sender(ISmsProvider sms, RecordingStopper? stopper = null, TimeProvider? time = null) =>
+        CrmTestData.Sender(new FakeSettings(), time ?? new FixedTime(Noon), sms, new NoEmail(), stopper: stopper);
 
     private static MessageService Service(MessageSender sender) =>
         new(new FakeSettings(), sender, CrmTestData.Tokens(), new FixedTime(Noon), NullLogger<MessageService>.Instance);
@@ -138,6 +177,17 @@ public sealed class TwoPhaseSendTests(PlatformFixture platform)
         await using var db = TenantScope.Create(Sql, tenantId);
         await using var tx = await db.Database.BeginTransactionAsync();
         await handler.HandleAsync(e, db, Ct);
+        await db.SaveChangesAsync();
+        await tx.CommitAsync();
+    }
+
+    /// <summary>Runs <c>crm.message.send</c> as SchedulerHost does: one transaction on the host's context, handler, save, commit.</summary>
+    private async Task RunSendJobAsync(Guid tenantId, Guid messageId, MessageService service)
+    {
+        var handler = new MessageSendJobHandler(service);
+        await using var db = TenantScope.Create(Sql, tenantId);
+        await using var tx = await db.Database.BeginTransactionAsync();
+        await handler.HandleAsync(new ScheduledJobContext(Guid.NewGuid(), tenantId, CrmEvents.MessageSendJob, messageId, 1, Guid.NewGuid()), db, Ct);
         await db.SaveChangesAsync();
         await tx.CommitAsync();
     }
@@ -196,11 +246,14 @@ public sealed class TwoPhaseSendTests(PlatformFixture platform)
             await Assert.ThrowsAsync<InvalidOperationException>(() => sender.ClaimAsync(db, s.MessageId, Ct));
         }
 
-        Assert.Equal(SendOutcome.Sent, await sender.SendClaimedAsync(claim, Ct));
+        // M1: the provider call does not take the caller's token (a scheduler run budget must not cut a send short).
+        using var live = new CancellationTokenSource();
+        Assert.Equal(SendOutcome.Sent, await sender.SendClaimedAsync(claim, live.Token));
         message = await MessageAsync(s.TenantId, s.MessageId);
         Assert.Equal((DeliveryStatus.Sent, 1, (DateTime?)null), (message.DeliveryStatus, message.SendAttempt, message.SendLeaseUntil));
         Assert.StartsWith("sms-", message.ProviderMessageId, StringComparison.Ordinal);
         Assert.Equal(1, sms.Calls);
+        Assert.False(sms.SawCancellableToken);
     }
 
     [Fact]
@@ -241,15 +294,143 @@ public sealed class TwoPhaseSendTests(PlatformFixture platform)
         Assert.Equal(2, sms.Calls);
     }
 
-    [Fact]
-    public async Task Unclassified_provider_exception_is_transient()
+    /// <summary>Unclassified exceptions that certainly happened before the request left (or are not about the request) are Transient.</summary>
+    [Theory]
+    [InlineData("invalid-operation")]
+    [InlineData("connection-error")]
+    [InlineData("name-resolution")]
+    public async Task Unclassified_provider_exception_is_transient(string kind)
     {
         var s = await SeedAsync();
-        var sms = new ScriptedSms(_ => throw new HttpRequestException("provider down"));
+        Exception error = kind switch
+        {
+            "invalid-operation" => new InvalidOperationException("bug"),
+            "connection-error" => new HttpRequestException(HttpRequestError.ConnectionError, "refused"),
+            _ => new HttpRequestException(HttpRequestError.NameResolutionError, "no such host"),
+        };
+        var sms = new ScriptedSms(_ => throw error);
 
-        await Assert.ThrowsAsync<HttpRequestException>(() => HandleQueuedAsync(s.TenantId, s.MessageId, Service(Sender(sms))));
+        var thrown = await Assert.ThrowsAnyAsync<Exception>(() => HandleQueuedAsync(s.TenantId, s.MessageId, Service(Sender(sms))));
+        Assert.Same(error, thrown);
         var message = await MessageAsync(s.TenantId, s.MessageId);
         Assert.Equal((DeliveryStatus.Queued, 1), (message.DeliveryStatus, message.SendAttempt));
+    }
+
+    /// <summary>
+    /// I1 (R3): an outcome that cannot be known (a timeout, a cancellation that is not the host's, a failure after the request may have
+    /// been sent, or an adapter's Unknown) leaves the message Sending with its lease and records nothing; a redelivery never resends it.
+    /// </summary>
+    [Theory]
+    [InlineData("task-cancelled")]
+    [InlineData("operation-cancelled")]
+    [InlineData("timeout")]
+    [InlineData("response-ended")]
+    [InlineData("http-unknown")]
+    [InlineData("provider-unknown")]
+    public async Task Unknown_outcome_stays_sending_and_is_never_resent(string kind)
+    {
+        var s = await SeedAsync(withLead: true);
+        Exception error = kind switch
+        {
+            "task-cancelled" => new TaskCanceledException("HttpClient.Timeout elapsed"),
+            "operation-cancelled" => new OperationCanceledException(new CancellationToken(canceled: true)),
+            "timeout" => new TimeoutException(),
+            "response-ended" => new HttpRequestException(HttpRequestError.ResponseEnded, "ended"),
+            "http-unknown" => new HttpRequestException("provider down"),
+            _ => new ProviderSendException(ProviderFailureKind.Unknown, "test-unknown"),
+        };
+        var sms = new ScriptedSms(_ => throw error);
+        var service = Service(Sender(sms));
+
+        await HandleQueuedAsync(s.TenantId, s.MessageId, service);
+        var message = await MessageAsync(s.TenantId, s.MessageId);
+        Assert.Equal((DeliveryStatus.Sending, 1, Noon.AddMinutes(5), (string?)null),
+            (message.DeliveryStatus, message.SendAttempt, message.SendLeaseUntil, message.ProviderMessageId));
+        Assert.Empty(await FailureNotesAsync(s));
+        Assert.Null(await FirstResponseAsync(s));
+        Assert.True(await SlaJobPresentAsync(s));
+
+        await HandleQueuedAsync(s.TenantId, s.MessageId, service);
+        await RunSendJobAsync(s.TenantId, s.MessageId, service);
+        Assert.Equal(1, sms.Calls);
+        Assert.Equal(DeliveryStatus.Sending, (await MessageAsync(s.TenantId, s.MessageId)).DeliveryStatus);
+    }
+
+    /// <summary>I2 (R3): the first response (and the SLA-job cancel) is recorded only by the Sent outcome, at the claim's time, once.</summary>
+    [Fact]
+    public async Task First_response_is_recorded_only_when_sent()
+    {
+        // A permanent failure: never a response.
+        var failed = await SeedAsync(withLead: true);
+        await HandleQueuedAsync(failed.TenantId, failed.MessageId,
+            Service(Sender(new ScriptedSms(_ => throw new ProviderSendException(ProviderFailureKind.Permanent, "test-landline")))));
+        Assert.Equal(DeliveryStatus.Failed, (await MessageAsync(failed.TenantId, failed.MessageId)).DeliveryStatus);
+        Assert.Null(await FirstResponseAsync(failed));
+        Assert.True(await SlaJobPresentAsync(failed));
+
+        // A transient failure, then a retry that is sent. The provider moves the clock on, so the outcome's time differs from the claim's.
+        var s = await SeedAsync(withLead: true);
+        var clock = new FixedTime(Noon);
+        var sms = new ScriptedSms(
+            _ => throw new ProviderSendException(ProviderFailureKind.Transient, "test-503"),
+            _ => { clock.Now = Noon.AddMinutes(2); return Task.CompletedTask; });
+        var service = Service(Sender(sms, time: clock));
+        await Assert.ThrowsAsync<ProviderSendException>(() => HandleQueuedAsync(s.TenantId, s.MessageId, service));
+        Assert.Null(await FirstResponseAsync(s));
+        Assert.True(await SlaJobPresentAsync(s));
+
+        clock.Now = Noon.AddMinutes(1);
+        await HandleQueuedAsync(s.TenantId, s.MessageId, service);
+        var message = await MessageAsync(s.TenantId, s.MessageId);
+        Assert.Equal((DeliveryStatus.Sent, 2, Noon.AddMinutes(2)), (message.DeliveryStatus, message.SendAttempt, message.SentAt));
+        Assert.Equal(Noon.AddMinutes(1), await FirstResponseAsync(s));
+        Assert.False(await SlaJobPresentAsync(s));
+    }
+
+    /// <summary>M2: cancelled after the claim committed but before the provider call → back to Queued (never stuck Sending).</summary>
+    [Fact]
+    public async Task Cancellation_after_claim_requeues()
+    {
+        var s = await SeedAsync();
+        var sms = new ScriptedSms();
+        var sender = Sender(sms);
+        SendClaim claim;
+        await using (var db = TenantScope.Create(Sql, s.TenantId))
+            claim = (await sender.ClaimAsync(db, s.MessageId, Ct))!;
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => sender.SendClaimedAsync(claim, new CancellationToken(canceled: true)));
+        var message = await MessageAsync(s.TenantId, s.MessageId);
+        Assert.Equal((DeliveryStatus.Queued, 1, (DateTime?)null), (message.DeliveryStatus, message.SendAttempt, message.SendLeaseUntil));
+        Assert.Equal(0, sms.Calls);
+    }
+
+    [Fact]
+    public async Task Expired_failure_fails_with_quiet_hours_reason()
+    {
+        var s = await SeedAsync();
+        var sms = new ScriptedSms(_ => throw new ProviderSendException(ProviderFailureKind.Expired, "twilio-30036"));
+
+        await HandleQueuedAsync(s.TenantId, s.MessageId, Service(Sender(sms)));
+        Assert.Equal(DeliveryStatus.Failed, (await MessageAsync(s.TenantId, s.MessageId)).DeliveryStatus);
+        Assert.Contains("not sent: expired-quiet-hours.", Assert.Single(await FailureNotesAsync(s)), StringComparison.Ordinal);
+    }
+
+    /// <summary>The scheduler path (<c>crm.message.send</c>): a transient failure requeues and propagates (the job is retried), then sends.</summary>
+    [Fact]
+    public async Task Transient_failure_on_the_send_job_requeues()
+    {
+        var s = await SeedAsync(MessagePurpose.Automated);
+        var sms = new ScriptedSms(_ => throw new ProviderSendException(ProviderFailureKind.Transient, "test-429"));
+        var service = Service(Sender(sms));
+
+        await Assert.ThrowsAsync<ProviderSendException>(() => RunSendJobAsync(s.TenantId, s.MessageId, service));
+        var message = await MessageAsync(s.TenantId, s.MessageId);
+        Assert.Equal((DeliveryStatus.Queued, 1), (message.DeliveryStatus, message.SendAttempt));
+
+        await RunSendJobAsync(s.TenantId, s.MessageId, service);
+        message = await MessageAsync(s.TenantId, s.MessageId);
+        Assert.Equal((DeliveryStatus.Sent, 2), (message.DeliveryStatus, message.SendAttempt));
+        Assert.Equal(2, sms.Calls);
     }
 
     [Fact]
@@ -277,6 +458,17 @@ public sealed class TwoPhaseSendTests(PlatformFixture platform)
         var s = await SeedAsync();
         var stopper = new RecordingStopper();
         var sms = new ScriptedSms(_ => throw new ProviderSendException(ProviderFailureKind.OptedOut, "twilio-21610"));
+        Guid flagId;
+        await using (var flagDb = TenantScope.Create(Sql, s.TenantId))
+        {
+            await using var tx = await flagDb.Database.BeginTransactionAsync();
+            var revocations = new RevocationService(new CustomerService(new FixedTime(Noon)), new FakeSettings(), new NoOpEnrollmentStopper(),
+                new FixedTime(Noon), NullLogger<RevocationService>.Instance);
+            flagId = (await revocations.FlagAsync(flagDb, ContactChannel.Sms, s.Phone, s.CustomerId, s.MessageId, s.RooftopId,
+                PossibleRevocationTrigger.Phrase, Noon.AddMinutes(-5), Ct))!.Value;
+            await flagDb.SaveChangesAsync();
+            await tx.CommitAsync();
+        }
 
         await HandleQueuedAsync(s.TenantId, s.MessageId, Service(Sender(sms, stopper)));
         Assert.Equal(DeliveryStatus.Failed, (await MessageAsync(s.TenantId, s.MessageId)).DeliveryStatus);
@@ -285,7 +477,10 @@ public sealed class TwoPhaseSendTests(PlatformFixture platform)
         await using var db = TenantScope.Create(Sql, s.TenantId);
         var optOut = await db.Set<ContactConsent>().AsNoTracking()
             .SingleAsync(c => c.Channel == ContactChannel.Sms && c.ContactPoint == s.Phone && c.Status == ConsentStatus.OptOut);
-        Assert.Equal((MessageSender.ProviderOptOutSource, (Guid?)s.CustomerId), (optOut.Source, optOut.CustomerId));
+        Assert.Equal((MessageSender.ProviderOptOutSource, (Guid?)s.CustomerId, ConsentBasis.InboundInitiated, $"twilio-21610;message:{s.MessageId}"),
+            (optOut.Source, optOut.CustomerId, optOut.Basis, optOut.EvidenceRef));
+        var flag = await db.Set<PossibleRevocation>().AsNoTracking().SingleAsync(r => r.Id == flagId);
+        Assert.Equal(PossibleRevocationStatus.Confirmed, flag.Status);
         // The staff opt-out path: automated cadence steps stop for the customer.
         Assert.Equal([(s.CustomerId, EnrollmentStopReasons.OptedOut, true)], stopper.Stops);
     }

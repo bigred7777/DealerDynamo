@@ -7,10 +7,13 @@ namespace DealerPlatform.Crm.Messaging.Sending;
 /// <item><see cref="Permanent"/>: never deliverable as it stands (invalid number, landline): the message is Failed.</item>
 /// <item><see cref="OptedOut"/>: the recipient opted out at the carrier or provider (Twilio 21610): Failed, and a CRM OptOut is recorded
 /// (source <see cref="MessageSender.ProviderOptOutSource"/>).</item>
-/// <item><see cref="Expired"/>: the provider could not deliver in time (the validity period ran out before quiet hours): Failed.</item>
+/// <item><see cref="Expired"/>: the provider could not deliver in time (the validity period ran out before quiet hours): Failed
+/// (<c>expired-quiet-hours</c>).</item>
+/// <item><see cref="Unknown"/> (fix round 1, ruling R3): the provider may or may not have accepted it (a timeout, a connection lost after
+/// the request may have been sent). Nothing is recorded: the message stays Sending and the reaper settles it; never resent automatically.</item>
 /// </list>
 /// </summary>
-public enum ProviderFailureKind { Transient, Permanent, OptedOut, Expired }
+public enum ProviderFailureKind { Transient, Permanent, OptedOut, Expired, Unknown }
 
 /// <summary>
 /// A provider's classified refusal of one send. <see cref="Code"/> is a short slug such as <c>twilio-21610</c>: it goes into the

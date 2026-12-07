@@ -16,9 +16,6 @@ public sealed record SendClaim(
     /// <summary>Opens a new context for the claim's tenant (on the claim context's options) to record the outcome in.</summary>
     internal Func<PlatformDbContext> OpenContext { get; init; } = () => throw new InvalidOperationException("The claim has no context to record its outcome in.");
 
-    /// <summary>How many leads the claim recorded a first response on (for the log line).</summary>
-    internal int FirstResponses { get; init; }
-
     private bool PrintMembers(System.Text.StringBuilder builder)
     {
         builder.Append("MessageId = ").Append(MessageId).Append(", Attempt = ").Append(Attempt);

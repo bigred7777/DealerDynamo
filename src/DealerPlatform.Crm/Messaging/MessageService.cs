@@ -53,8 +53,9 @@ public sealed record QueueResult(
 /// <summary>
 /// What a send did. <see cref="Requeued"/> (Plan 4 Task 1): a Transient provider failure put the message back to Queued; only
 /// <see cref="MessageSender.RecordOutcomeAsync"/> returns it (the send itself rethrows the provider's exception so the host retries).
+/// <see cref="Unknown"/> (fix round 1): the provider call's outcome cannot be known; the message stays Sending for the reaper.
 /// </summary>
-public enum SendOutcome { Skipped, Sent, Failed, Deferred, Requeued }
+public enum SendOutcome { Skipped, Sent, Failed, Deferred, Requeued, Unknown }
 
 /// <summary>
 /// Outbound email and SMS (Plan 3 Task 11). Stateless (singleton): every call works on the caller's <see cref="PlatformDbContext"/>, so
@@ -240,12 +241,18 @@ public sealed partial class MessageService(
 
     /// <summary>
     /// Sends one queued message through the two-phase send (Plan 4 Task 1, <see cref="MessageSender"/>): the claim (status guard, consent
-    /// and quiet-hours decision with the message's stored purpose, the conversation's <c>LastMessageAt</c> and the first response, then
-    /// <c>Sending</c>) commits in a transaction of its own; the provider is called with no transaction open; the outcome commits in a
-    /// second one. Both run on new contexts (<see cref="PlatformDbContext.CreateSibling"/>), so <paramref name="db"/> may carry the consumer
-    /// or job host's open transaction: nothing is written through it. Deferral (Automated/Marketing: <c>crm.message.send</c> rescheduled),
-    /// denial and quiet-hours failure notes behave as before. A Transient provider failure puts the message back to Queued and is rethrown
-    /// (the host retries); a commit failure after the provider call leaves it Sending, never resent by a redelivery.
+    /// and quiet-hours decision with the message's stored purpose, the conversation's <c>LastMessageAt</c>, then <c>Sending</c>) commits in
+    /// a transaction of its own; the provider is called with no transaction open; the outcome (Sent with the first response, Failed, or
+    /// Queued again) commits in a second one. Both run on new contexts (<see cref="PlatformDbContext.CreateSibling"/>), so
+    /// <paramref name="db"/> may carry the consumer or job host's open transaction: nothing is written through it. Deferral
+    /// (Automated/Marketing: <c>crm.message.send</c> rescheduled), denial and quiet-hours failure notes behave as before. A Transient provider
+    /// failure puts the message back to Queued and is rethrown (the host retries); an unknown outcome, or a commit failure after the provider
+    /// call, leaves it Sending, never resent by a redelivery.
+    /// <para>
+    /// <b>Self-block hazard (M7):</b> the caller must not hold <c>crm</c> locks (the message, its conversation, its leads, the recipient's
+    /// consent rows) in its own open transaction on <paramref name="db"/>: the sibling claim and outcome would wait for them until the
+    /// command timeout. See <see cref="MessageSender.SendAsync"/>.
+    /// </para>
     /// </summary>
     public Task<SendOutcome> SendQueuedAsync(PlatformDbContext db, Guid messageId, CancellationToken ct) => sender.SendAsync(db, messageId, ct);
 

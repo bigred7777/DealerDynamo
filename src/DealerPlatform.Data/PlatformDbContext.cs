@@ -43,9 +43,26 @@ public class PlatformDbContext : DbContext
     /// (connection string and login, host interceptors; <see cref="OnConfiguring"/> adds its own per-instance interceptors, so the tenant's
     /// <c>SESSION_CONTEXT</c> is set the same way). It opens its own connection, so its transactions commit independently of any
     /// transaction open on this context (Plan 4 Task 1: a message send commits its claim and its outcome while the consumer or job host's
-    /// transaction is still open). Only for a context created as a <see cref="PlatformDbContext"/> (not a derived type). The caller disposes it.
+    /// transaction is still open). The caller disposes it.
     /// </summary>
-    public PlatformDbContext CreateSibling() => new(_options, Tenant, RequestInfo, Correlation);
+    /// <exception cref="InvalidOperationException">This context was built on an explicit <c>DbConnection</c> (a sibling would share it,
+    /// and with it this context's transaction), or is a derived type built with its own typed options.</exception>
+    public PlatformDbContext CreateSibling() => CreateSiblingFactory()();
+
+    /// <summary>
+    /// <see cref="CreateSibling"/> as a factory that captures what it needs now, so it keeps working after this context is disposed.
+    /// Checked when created (same exceptions).
+    /// </summary>
+    public Func<PlatformDbContext> CreateSiblingFactory()
+    {
+        if (_options.Extensions.OfType<RelationalOptionsExtension>().FirstOrDefault()?.Connection is not null)
+            throw new InvalidOperationException(
+                "This context was built on an explicit connection; a sibling would share it. Build it from a connection string to open siblings.");
+        if (_options.ContextType != typeof(PlatformDbContext))
+            throw new InvalidOperationException("Siblings can only be opened for a context built with PlatformDbContext options.");
+        var (options, tenant, requestInfo, correlation) = (_options, Tenant, RequestInfo, Correlation);
+        return () => new PlatformDbContext(options, tenant, requestInfo, correlation);
+    }
 
     protected override void OnConfiguring(DbContextOptionsBuilder optionsBuilder)
     {

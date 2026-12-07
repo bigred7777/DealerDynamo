@@ -890,11 +890,12 @@ public sealed class MessagingTests(PlatformFixture platform) : IAsyncLifetime
     }
 
     /// <summary>
-    /// Plan 4 Task 1 (replaces Plan 3's "writes nothing after the provider call"): the send's side effects commit with the claim, before
-    /// the provider is called, and nothing is written through the host's context.
+    /// Plan 4 Task 1 (replaces Plan 3's "writes nothing after the provider call"): the claim (Sending, the conversation's LastMessageAt)
+    /// commits before the provider is called, nothing is written through the host's context, and the first response with its SLA-job
+    /// cancel waits for the Sent outcome (fix round 1, I2), stamped with the claim's time.
     /// </summary>
     [Fact]
-    public async Task Send_side_effects_commit_with_the_claim_before_the_provider_call()
+    public async Task Send_claim_commits_before_the_provider_call_and_first_response_waits_for_sent()
     {
         var zone = DaytimeZone();
         var s = await StoreAsync(zone);
@@ -903,8 +904,8 @@ public sealed class MessagingTests(PlatformFixture platform) : IAsyncLifetime
         var settings = new FakeSettings(new() { ["TimeZone"] = zone });
         var sentAt = DateTime.UtcNow;
 
-        // At the moment the provider is called, the claim has committed: another connection sees the message Sending, the first response,
-        // the SLA job gone and the conversation's LastMessageAt. The host's context has written nothing.
+        // At the moment the provider is called, another connection sees the message Sending and the conversation's LastMessageAt; the
+        // lead has no first response yet and its SLA job is still there. The host's context has written nothing.
         PlatformDbContext? hostDb = null;
         var checkedAtCall = false;
         var hook = new HookSms(async sms =>
@@ -912,12 +913,8 @@ public sealed class MessagingTests(PlatformFixture platform) : IAsyncLifetime
             await using var other = TenantScope.Create(Sql, s.TenantId);
             var message = await other.Set<Message>().AsNoTracking().SingleAsync(m => m.Id == sms.MessageId);
             Assert.Equal((DeliveryStatus.Sending, 1, (string?)null), (message.DeliveryStatus, message.SendAttempt, message.ProviderMessageId));
-            Assert.Equal(sentAt, (await other.Set<Lead>().AsNoTracking().Where(l => l.Id == leadId).Select(l => l.FirstResponseAt).SingleAsync())!.Value,
-                TimeSpan.FromMilliseconds(5));
-            // dp_app cannot read platform.ScheduledJob: look from the admin connection (committed rows only).
-            Assert.Empty(await Db.QueryAsync(Sql.AdminConnectionString,
-                "SELECT 1 FROM platform.ScheduledJob WHERE TenantId = @t AND Kind = @k AND RefId = @r",
-                ("@t", s.TenantId), ("@k", CrmEvents.FirstResponseDueJob), ("@r", leadId)));
+            Assert.Null(await other.Set<Lead>().AsNoTracking().Where(l => l.Id == leadId).Select(l => l.FirstResponseAt).SingleAsync());
+            Assert.Single(await JobsAsync(s.TenantId, CrmEvents.FirstResponseDueJob, leadId));
             // Task 12 fix round 1 (I3): forward-only. This test's fixed clock is earlier than the real queue time, so LastMessageAt keeps
             // the later (queue) instant: never moved back.
             var last = (await other.Set<Conversation>().AsNoTracking().Where(c => c.Id == message.ConversationId).Select(c => c.LastMessageAt).SingleAsync())!.Value;
@@ -929,17 +926,20 @@ public sealed class MessagingTests(PlatformFixture platform) : IAsyncLifetime
         await HandleQueuedAsync(s.TenantId, queued, Service(settings, new FixedTime(sentAt), hook), db => hostDb = db);
         Assert.True(checkedAtCall);
         Assert.Equal(DeliveryStatus.Sent, (await MessageAsync(s.TenantId, queued)).DeliveryStatus);
+        Assert.Equal(sentAt, (await FirstResponseAsync(s.TenantId, leadId))!.Value, TimeSpan.FromMilliseconds(5));
+        Assert.Empty(await JobsAsync(s.TenantId, CrmEvents.FirstResponseDueJob, leadId));
 
-        // A provider that throws an unclassified exception: Transient. The message is Queued again (attempt kept) and the exception
-        // reaches the host, which retries; the claim's side effects stay committed (the retry's claim finds the response already recorded).
+        // A transient provider failure (the connection was refused: nothing left): Queued again with the attempt kept, the exception reaches
+        // the host, which retries; no first response is recorded for a message that did not go out.
         var otherLead = await SeedLeadAsync(s.TenantId, s.A, s.CustomerId);
-        var failing = Service(settings, new FixedTime(sentAt), new HookSms(_ => throw new HttpRequestException("provider down")));
+        var failing = Service(settings, new FixedTime(sentAt),
+            new HookSms(_ => throw new HttpRequestException(HttpRequestError.ConnectionError, "provider down")));
         var second = await QueueSmsAsync(s);
         await Assert.ThrowsAsync<HttpRequestException>(() => HandleQueuedAsync(s.TenantId, second, failing));
         var requeued = await MessageAsync(s.TenantId, second);
         Assert.Equal((DeliveryStatus.Queued, 1, (DateTime?)null), (requeued.DeliveryStatus, requeued.SendAttempt, requeued.SendLeaseUntil));
-        Assert.NotNull(await FirstResponseAsync(s.TenantId, otherLead));
-        Assert.Empty(await JobsAsync(s.TenantId, CrmEvents.FirstResponseDueJob, otherLead));
+        Assert.Null(await FirstResponseAsync(s.TenantId, otherLead));
+        Assert.Single(await JobsAsync(s.TenantId, CrmEvents.FirstResponseDueJob, otherLead));
     }
 
     [Fact]
