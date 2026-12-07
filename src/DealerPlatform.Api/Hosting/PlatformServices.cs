@@ -6,6 +6,7 @@ using DealerPlatform.Data;
 using DealerPlatform.Data.Auditing;
 using DealerPlatform.Data.Tenancy;
 using DealerPlatform.Security.Encryption;
+using DealerPlatform.Settings;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using StackExchange.Redis;
@@ -82,6 +83,8 @@ public static class PlatformServices
         services.AddSingleton(sp => new RedisKeys(sp.GetRequiredService<RedisOptions>()));
         services.AddSingleton<CacheInvalidation>();
         services.AddSingleton<ITenantSettingsCache, TenantSettingsCache>();
+        // The settings catalog (built here, so a secret-like key fails startup) and its single write path (Plan 4 Task 3).
+        services.AddSettings();
         services.AddSingleton<IDistributedLock, RedisDistributedLock>();
         services.AddSingleton<IRateLimiter, RedisRateLimiter>();
 

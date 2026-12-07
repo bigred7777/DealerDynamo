@@ -14,6 +14,12 @@ public class AuditLog : TenantEntity
     public Guid? UserId { get; set; }
     public string? IpAddress { get; set; }
     public DateTime At { get; set; }
+
+    /// <summary>The acting tier (<see cref="Auditing.AuditActor.Tier"/>) when the writer set one; null otherwise (Plan 4 Task 3).</summary>
+    public string? ActorTier { get; set; }
+
+    /// <summary>Why (<see cref="Auditing.AuditActor.Reason"/>); required by the settings service for operator writes.</summary>
+    public string? Reason { get; set; }
 }
 
 public class AuditLogConfiguration : IEntityTypeConfiguration<AuditLog>
@@ -31,6 +37,8 @@ public class AuditLogConfiguration : IEntityTypeConfiguration<AuditLog>
         b.Property(x => x.AfterJson).HasColumnType("nvarchar(max)");
         b.Property(x => x.IpAddress).HasMaxLength(45);
         b.Property(x => x.At).HasColumnType("datetime2(3)");
+        b.Property(x => x.ActorTier).HasMaxLength(Auditing.AuditActor.MaxTierLength);
+        b.Property(x => x.Reason).HasMaxLength(Auditing.AuditActor.MaxReasonLength);
         b.HasIndex(x => new { x.TenantId, x.EntityType, x.EntityId, x.At });
     }
 }

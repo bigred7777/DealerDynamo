@@ -22,7 +22,7 @@ public sealed record AudienceScope(bool AllRooftops, IReadOnlyList<Guid> Rooftop
     public static readonly AudienceScope None = new(false, []);
 
     /// <summary>Tenant setting (tenant row only; a rooftop row is ignored) choosing how campaigns are scoped.</summary>
-    public const string SettingKey = "CampaignAudienceScope";
+    public const string SettingKey = DealerPlatform.Settings.SettingKeys.CampaignAudienceScope;
 
     /// <summary><see cref="SettingKey"/> value (the default when unset): the scheduling user's own stores.</summary>
     public const string OwnStores = "OwnStores";

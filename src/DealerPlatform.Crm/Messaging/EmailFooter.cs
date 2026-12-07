@@ -11,7 +11,7 @@ namespace DealerPlatform.Crm.Messaging;
 public static class EmailFooter
 {
     /// <summary>The setting (rooftop row, then tenant) holding the postal address printed in commercial email footers (CAN-SPAM).</summary>
-    public const string PostalAddressKey = "PostalAddress";
+    public const string PostalAddressKey = DealerPlatform.Settings.SettingKeys.PostalAddress;
 
     /// <summary>Refusal reason: the rooftop has no effective <see cref="PostalAddressKey"/>.</summary>
     public const string PostalAddressMissing = "postal-address-missing";

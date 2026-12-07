@@ -33,8 +33,8 @@ public abstract record ConsentDecision
 /// </summary>
 public sealed record QuietHoursWindow(TimeOnly Start, TimeOnly End)
 {
-    public const string StartKey = "QuietHoursStart";
-    public const string EndKey = "QuietHoursEnd";
+    public const string StartKey = DealerPlatform.Settings.SettingKeys.QuietHoursStart;
+    public const string EndKey = DealerPlatform.Settings.SettingKeys.QuietHoursEnd;
 
     /// <summary>08:00-21:00 (TCPA).</summary>
     public static readonly QuietHoursWindow Default = new(new TimeOnly(8, 0), new TimeOnly(21, 0));

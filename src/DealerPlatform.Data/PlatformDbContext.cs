@@ -39,6 +39,12 @@ public class PlatformDbContext : DbContext
     public IOutbox Outbox { get; }
 
     /// <summary>
+    /// The actor tier and reason stamped onto the audit rows this context writes while set (see <see cref="AuditActor"/>). Null by
+    /// default. A writer sets it around its save and restores the previous value afterwards (<c>SettingsService</c> does).
+    /// </summary>
+    public AuditActor? AuditActor { get; set; }
+
+    /// <summary>
     /// A new, independent context for the same tenant, user, request info and correlation, built from the options this one was given
     /// (connection string and login, host interceptors; <see cref="OnConfiguring"/> adds its own per-instance interceptors, so the tenant's
     /// <c>SESSION_CONTEXT</c> is set the same way). It opens its own connection, so its transactions commit independently of any

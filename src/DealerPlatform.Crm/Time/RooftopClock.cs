@@ -19,7 +19,7 @@ namespace DealerPlatform.Crm.Time;
 /// </summary>
 public sealed class RooftopClock(ITenantSettingsCache settings, ITenantContext tenant)
 {
-    public const string SettingKey = "TimeZone";
+    public const string SettingKey = DealerPlatform.Settings.SettingKeys.TimeZone;
 
     // TimeZoneInfo lookups by id are not free; the ids in use are few. Process-wide, keyed by the id string only.
     private static readonly ConcurrentDictionary<string, TimeZoneInfo> Zones = new(StringComparer.Ordinal);

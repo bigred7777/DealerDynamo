@@ -1,6 +1,8 @@
 using DealerPlatform.Api.Auth;
 using DealerPlatform.Api.Endpoints;
 using DealerPlatform.Api.Endpoints.Crm;
+using DealerPlatform.Api.Endpoints.Ops;
+using DealerPlatform.Api.Endpoints.Settings;
 using DealerPlatform.Api.Hosting;
 using DealerPlatform.Api.Realtime;
 using DealerPlatform.Crm;
@@ -40,7 +42,9 @@ app.MapPlatformHealthChecks();
 app.MapAccountEndpoints();
 app.MapMeEndpoints();
 app.MapOpsEndpoints();
+app.MapOpsSettingsEndpoints();
 app.MapCrmEndpoints();
+app.MapSettingsEndpoints();
 app.MapPlatformRealtime();
 
 app.Run();

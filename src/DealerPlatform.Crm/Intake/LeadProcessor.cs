@@ -47,7 +47,7 @@ public sealed class LeadProcessor(
     CustomerService customers, LeadRouter router, EnrollmentService enrollments, ITenantSettingsCache settings, TimeProvider time,
     ILogger<LeadProcessor> logger)
 {
-    public const string SlaSettingKey = "LeadResponseSlaMinutes";
+    public const string SlaSettingKey = DealerPlatform.Settings.SettingKeys.LeadResponseSlaMinutes;
     public const int DefaultSlaMinutes = 15;
 
     /// <summary>Longest SLA setting honoured (a week); a larger, zero, negative or non-numeric value falls back to the default.</summary>

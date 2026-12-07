@@ -1,0 +1,189 @@
+using DealerPlatform.Caching;
+using DealerPlatform.Data;
+using DealerPlatform.Data.Auditing;
+using DealerPlatform.Data.Platform;
+using Microsoft.Data.SqlClient;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
+using StackExchange.Redis;
+
+namespace DealerPlatform.Settings;
+
+/// <summary>
+/// The one write path for <c>platform.TenantSetting</c> (spec 7.5), and the effective-value read.
+/// <para>
+/// <b>Writes</b> (<see cref="SetAsync(PlatformDbContext, Guid, Guid?, string, string, EditableBy, string?, SettingPrecondition?, CancellationToken)"/>),
+/// checked in this order: the key is in the catalog (<see cref="SettingWriteResult.UnknownKey"/>); the actor's tier reaches the
+/// definition's (<see cref="SettingWriteResult.NotEditable"/>); the rooftop matches the scope (<see cref="SettingWriteResult.WrongScope"/>);
+/// an operator gave a reason (<see cref="SettingWriteResult.ReasonRequired"/>); the rooftop exists in the tenant; the value has the
+/// type and passes the validator (<see cref="SettingWriteResult.Invalid"/>); then, for a checked write, the row version. The row is
+/// inserted or updated on the given context with <see cref="PlatformDbContext.AuditActor"/> set to the tier and reason, so the
+/// IAudited row the audit interceptor writes carries both. When the save committed (no transaction open on the context), the tenant's
+/// settings cache is invalidated; inside the caller's transaction the caller invalidates after its commit
+/// (<see cref="InvalidateAsync"/>), so no reader can re-cache the old value between the invalidation and the commit.
+/// </para>
+/// <para>
+/// <b>Reads</b> (<see cref="GetEffectiveAsync(Guid, Guid?, EditableBy, CancellationToken)"/>) go through <see cref="ITenantSettingsCache"/>,
+/// as the Plan 3 readers do: for each catalog key, the rooftop row (scope Rooftop or Both), then the tenant row (scope Tenant or Both),
+/// then the default. Task 4 adds the entitlement clamp (<see cref="SettingSources.EntitlementClamped"/>).
+/// </para>
+/// Stateless; a singleton.
+/// </summary>
+public sealed partial class SettingsService(ITenantSettingsCache cache, ILogger<SettingsService> logger)
+{
+    private static readonly Func<string, string?> NoEntitlement = _ => null;
+
+    /// <summary>An unchecked write (no row-version check): for internal callers that hold no ETag. See the type remarks.</summary>
+    public Task<SettingWriteResult> SetAsync(
+        PlatformDbContext db, Guid tenantId, Guid? rooftopId, string key, string value, EditableBy actorTier, string? reason, CancellationToken ct) =>
+        SetAsync(db, tenantId, rooftopId, key, value, actorTier, reason, null, ct);
+
+    /// <summary>
+    /// A write; with <paramref name="precondition"/>, a checked one (HTTP If-Match): an existing row needs the caller's version
+    /// (<see cref="SettingWriteResult.PreconditionRequired"/> without it, <see cref="SettingWriteResult.PreconditionFailed"/> when stale);
+    /// a missing row is created without one. See the type remarks.
+    /// </summary>
+    public async Task<SettingWriteResult> SetAsync(
+        PlatformDbContext db, Guid tenantId, Guid? rooftopId, string key, string value, EditableBy actorTier, string? reason,
+        SettingPrecondition? precondition, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        ArgumentNullException.ThrowIfNull(key);
+        ArgumentNullException.ThrowIfNull(value);
+        if (db.Tenant.TenantId != tenantId || tenantId == Guid.Empty)
+            throw new InvalidOperationException("The context is not bound to the tenant being written.");
+
+        if (!SettingsCatalog.All.TryGetValue(key, out var definition))
+            return new SettingWriteResult.UnknownKey();
+        if (actorTier < definition.EditableBy)
+            return new SettingWriteResult.NotEditable();
+        if ((rooftopId is null && definition.Scope == SettingScope.Rooftop) || (rooftopId is not null && definition.Scope == SettingScope.Tenant))
+            return new SettingWriteResult.WrongScope();
+        reason = string.IsNullOrWhiteSpace(reason) ? null : reason.Trim();
+        if (actorTier == EditableBy.Operator && reason is null)
+            return new SettingWriteResult.ReasonRequired();
+        if (reason?.Length > AuditActor.MaxReasonLength)
+            return new SettingWriteResult.Invalid($"The reason is at most {AuditActor.MaxReasonLength} characters.");
+        if (rooftopId is { } rooftop && !await db.Set<Rooftop>().AnyAsync(r => r.Id == rooftop, ct))
+            return new SettingWriteResult.RooftopNotFound();
+
+        if (SettingsCatalog.Normalize(definition, value, out var normalized) is { } typeError)
+            return new SettingWriteResult.Invalid(typeError);
+
+        // This tenant's rows at the tenant level and at the rooftop being written (RLS: the tenant's rows only).
+        var rows = await db.Set<TenantSetting>().Where(s => s.TenantId == tenantId && (s.RooftopId == null || s.RooftopId == rooftopId)).ToListAsync(ct);
+        var target = rows.SingleOrDefault(s => s.Key == key && s.RooftopId == rooftopId);
+        var context = new EffectiveContext(tenantId, rooftopId, NoEntitlement, other => Resolve(other, rooftopId, rows).Value);
+        if (definition.Validate?.Invoke(normalized, context) is { } invalid)
+            return new SettingWriteResult.Invalid(invalid);
+
+        if (precondition is not null)
+        {
+            if (target is null && precondition.IfMatch is not null)
+                return new SettingWriteResult.PreconditionFailed();
+            if (target is not null && precondition.IfMatch is null)
+                return new SettingWriteResult.PreconditionRequired();
+            if (target is not null && !target.RowVersion.AsSpan().SequenceEqual(precondition.IfMatch))
+                return new SettingWriteResult.PreconditionFailed();
+        }
+
+        var created = target is null;
+        if (target is null)
+        {
+            target = new TenantSetting { Id = Guid.NewGuid(), TenantId = tenantId, RooftopId = rooftopId, Key = key, Value = normalized };
+            db.Add(target);
+        }
+        else
+        {
+            target.Value = normalized;
+            // The database re-checks the version: a write between our read and this save fails here.
+            if (precondition?.IfMatch is { } version)
+                db.Entry(target).Property(s => s.RowVersion).OriginalValue = version;
+        }
+
+        var previous = db.AuditActor;
+        db.AuditActor = new AuditActor(actorTier.ToString(), reason);
+        try
+        {
+            await db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            db.Entry(target).State = EntityState.Detached;
+            return new SettingWriteResult.PreconditionFailed();
+        }
+        catch (DbUpdateException e) when (e.InnerException is SqlException { Number: 2601 or 2627 })
+        {
+            // Someone created the row between our read and our insert.
+            db.Entry(target).State = EntityState.Detached;
+            return new SettingWriteResult.PreconditionFailed();
+        }
+        finally
+        {
+            db.AuditActor = previous;
+        }
+
+        if (db.Database.CurrentTransaction is null)
+            await InvalidateAsync(tenantId);
+        return new SettingWriteResult.Ok(target.Id, target.RowVersion, created);
+    }
+
+    /// <summary>
+    /// Drops the tenant's cached settings everywhere (the existing <see cref="ITenantSettingsCache.InvalidateAsync"/> mechanism). A
+    /// failure (Redis down) is logged, not thrown: the write is committed and the cache TTLs (30 s + 30 s) bound staleness.
+    /// </summary>
+    public async Task InvalidateAsync(Guid tenantId)
+    {
+        try
+        {
+            await cache.InvalidateAsync(tenantId, CancellationToken.None);
+        }
+        catch (Exception e) when (e is RedisException or TimeoutException)
+        {
+            LogInvalidationFailed(logger, e, tenantId);
+        }
+    }
+
+    /// <summary>The effective settings for a Dealer caller. See the type remarks.</summary>
+    public Task<IReadOnlyList<EffectiveSetting>> GetEffectiveAsync(Guid tenantId, Guid? rooftopId, CancellationToken ct) =>
+        GetEffectiveAsync(tenantId, rooftopId, EditableBy.Dealer, ct);
+
+    /// <summary>
+    /// Every catalog key's effective value at <paramref name="rooftopId"/> (null: the tenant level), in catalog order.
+    /// <see cref="EffectiveSetting.EditableByCaller"/> is whether <paramref name="callerTier"/> reaches the key's tier.
+    /// </summary>
+    public async Task<IReadOnlyList<EffectiveSetting>> GetEffectiveAsync(Guid tenantId, Guid? rooftopId, EditableBy callerTier, CancellationToken ct)
+    {
+        var snapshot = await cache.GetAsync(tenantId, ct);
+        IReadOnlyDictionary<string, string>? own = null;
+        if (rooftopId is { } r && snapshot.RooftopSettings is { } overrides)
+            overrides.TryGetValue(r, out own);
+
+        var result = new List<EffectiveSetting>(SettingsCatalog.Definitions.Count);
+        foreach (var d in SettingsCatalog.Definitions)
+        {
+            var (value, source) = (d.Default, SettingSources.Default);
+            if (d.Scope != SettingScope.Tenant && own is not null && own.TryGetValue(d.Key, out var rooftopValue))
+                (value, source) = (rooftopValue, SettingSources.Rooftop);
+            else if (d.Scope != SettingScope.Rooftop && snapshot.Settings.TryGetValue(d.Key, out var tenantValue))
+                (value, source) = (tenantValue, SettingSources.Tenant);
+            result.Add(new EffectiveSetting(d.Key, value, source, callerTier >= d.EditableBy));
+        }
+        return result;
+    }
+
+    /// <summary>Rooftop row (scope permitting), tenant row (scope permitting), then default, over rows already loaded.</summary>
+    private static (string? Value, string Source) Resolve(string key, Guid? rooftopId, IReadOnlyList<TenantSetting> rows)
+    {
+        if (!SettingsCatalog.All.TryGetValue(key, out var d))
+            return (null, SettingSources.Default);
+        if (rooftopId is not null && d.Scope != SettingScope.Tenant && rows.FirstOrDefault(s => s.Key == key && s.RooftopId == rooftopId) is { } own)
+            return (own.Value, SettingSources.Rooftop);
+        if (d.Scope != SettingScope.Rooftop && rows.FirstOrDefault(s => s.Key == key && s.RooftopId == null) is { } tenant)
+            return (tenant.Value, SettingSources.Tenant);
+        return (d.Default, SettingSources.Default);
+    }
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Could not invalidate the cached settings of tenant {TenantId}; they refresh within 60 s")]
+    private static partial void LogInvalidationFailed(ILogger logger, Exception exception, Guid tenantId);
+}

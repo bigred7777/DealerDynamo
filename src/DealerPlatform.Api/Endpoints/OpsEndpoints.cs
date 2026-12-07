@@ -316,7 +316,7 @@ public static partial class OpsEndpoints
     /// A new connection on the platform login. SESSION_CONTEXT, read-only: <c>OperatorSubject</c> and <c>IpAddress</c> (what the
     /// operator procedures put in their audit rows) and, when given, <c>TenantId</c>. Never <c>UserId</c>: operators are not tenant users.
     /// </summary>
-    private static async Task<SqlConnection> OpenAsync(ApiConnectionStrings connections, Guid? tenantId, string subject, IRequestInfo request, CancellationToken ct)
+    internal static async Task<SqlConnection> OpenAsync(ApiConnectionStrings connections, Guid? tenantId, string subject, IRequestInfo request, CancellationToken ct)
     {
         var connection = new SqlConnection(connections.Platform);
         try
@@ -374,7 +374,7 @@ public static partial class OpsEndpoints
     private static string InviteLink(AccountLinkOptions links, byte[] token) =>
         QueryHelpers.AddQueryString(links.InviteUrl, "token", Base64Url.EncodeToString(token));
 
-    private static string Subject(HttpContext context) =>
+    internal static string Subject(HttpContext context) =>
         context.User.FindFirstValue(ClaimTypes.NameIdentifier) ?? throw new InvalidOperationException("An operator session has no account id.");
 
     private static bool Invalid(string? value, int maxLength) => string.IsNullOrWhiteSpace(value) || value.Trim().Length > maxLength;
@@ -399,7 +399,7 @@ public static partial class OpsEndpoints
 
     private static ILogger Logger(ILoggerFactory loggers) => loggers.CreateLogger(typeof(OpsEndpoints).FullName!);
 
-    private sealed record OperatorTenant(Guid? TenantId) : ITenantContext
+    internal sealed record OperatorTenant(Guid? TenantId) : ITenantContext
     {
         public Guid? UserId => null;
     }
