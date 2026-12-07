@@ -76,7 +76,7 @@ public sealed class InboundMessagingTests(PlatformFixture platform) : IAsyncLife
     {
         public List<OutboundSms> Sent { get; } = [];
 
-        public Task<ProviderSendResult> SendAsync(OutboundSms sms, CancellationToken ct)
+        public Task<ProviderSendResult> SendAsync(DealerPlatform.Crm.Messaging.Providers.ProviderConnectionContext connection, OutboundSms sms, CancellationToken ct)
         {
             lock (Sent) Sent.Add(sms);
             return Task.FromResult(new ProviderSendResult("sms-" + Guid.NewGuid().ToString("N")));
@@ -145,6 +145,8 @@ public sealed class InboundMessagingTests(PlatformFixture platform) : IAsyncLife
     private async Task<Store> StoreAsync(string[]? permissions = null, string zoneId = Eastern)
     {
         var (tenantId, a, b) = await CrmTestData.TenantAsync(Sql, "Inbound");
+        // Plan 4 Task 6: the sending gate is open (both channels entitled and live).
+        await CrmTestData.EnableMessagingAsync(Sql, tenantId, [a, b]);
         await using (var db = TenantScope.Create(Sql, tenantId))
         {
             db.Add(new TenantSetting { TenantId = tenantId, Key = "TimeZone", Value = zoneId });
@@ -269,7 +271,7 @@ public sealed class InboundMessagingTests(PlatformFixture platform) : IAsyncLife
 
     private sealed class LoggingEmailProviderStub : IEmailProvider
     {
-        public Task<ProviderSendResult> SendAsync(OutboundEmail email, CancellationToken ct) => Task.FromResult(new ProviderSendResult("e-" + Guid.NewGuid()));
+        public Task<ProviderSendResult> SendAsync(DealerPlatform.Crm.Messaging.Providers.ProviderConnectionContext connection, OutboundEmail email, CancellationToken ct) => Task.FromResult(new ProviderSendResult("e-" + Guid.NewGuid()));
     }
 
     /// <summary>A zone (no DST today) whose local hour now and in 30 minutes is between 10 and 17, so quiet hours never interfere.</summary>
@@ -1182,7 +1184,7 @@ public sealed class InboundMessagingTests(PlatformFixture platform) : IAsyncLife
     {
         public Task? External { get; private set; }
 
-        public async Task<ProviderSendResult> SendAsync(OutboundSms sms, CancellationToken ct)
+        public async Task<ProviderSendResult> SendAsync(DealerPlatform.Crm.Messaging.Providers.ProviderConnectionContext connection, OutboundSms sms, CancellationToken ct)
         {
             External = Task.Run(during, CancellationToken.None);
             // Either it commits at once (no lock held on the conversation) or it waits for this send's commit.
@@ -1558,6 +1560,8 @@ public sealed class InboundMessagingTests(PlatformFixture platform) : IAsyncLife
             BaseAddress = new Uri("https://localhost"), AllowAutoRedirect = false, HandleCookies = true,
         });
         var (tenantId, a, _) = await CrmTestData.TenantAsync(Sql, "Inbound");
+        // Plan 4 Task 6: the sending gate is open (both channels entitled and live).
+        await CrmTestData.EnableMessagingAsync(Sql, tenantId, [a]);
         var phone = FictionalPhone();
         var customerId = await CrmTestData.CustomerAsync(Sql, tenantId, "Pat", "Zebulon", null, [phone]);
         var user = await TestSignIn.CreateAsync(Sql, NewClient, tenantId, _api.Time);

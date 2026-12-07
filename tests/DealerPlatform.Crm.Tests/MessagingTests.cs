@@ -68,7 +68,7 @@ public sealed class MessagingTests(PlatformFixture platform) : IAsyncLifetime
     {
         public List<OutboundSms> Sent { get; } = [];
 
-        public Task<ProviderSendResult> SendAsync(OutboundSms sms, CancellationToken ct)
+        public Task<ProviderSendResult> SendAsync(DealerPlatform.Crm.Messaging.Providers.ProviderConnectionContext connection, OutboundSms sms, CancellationToken ct)
         {
             Sent.Add(sms);
             return Task.FromResult(new ProviderSendResult("sms-" + Guid.NewGuid().ToString("N")));
@@ -79,7 +79,7 @@ public sealed class MessagingTests(PlatformFixture platform) : IAsyncLifetime
     {
         public List<OutboundEmail> Sent { get; } = [];
 
-        public Task<ProviderSendResult> SendAsync(OutboundEmail email, CancellationToken ct)
+        public Task<ProviderSendResult> SendAsync(DealerPlatform.Crm.Messaging.Providers.ProviderConnectionContext connection, OutboundEmail email, CancellationToken ct)
         {
             Sent.Add(email);
             return Task.FromResult(new ProviderSendResult("email-" + Guid.NewGuid().ToString("N")));
@@ -126,6 +126,8 @@ public sealed class MessagingTests(PlatformFixture platform) : IAsyncLifetime
     private async Task<Store> StoreAsync(string zoneId, bool senders = true, string[]? permissions = null, Dictionary<string, string>? settings = null)
     {
         var (tenantId, a, b) = await CrmTestData.TenantAsync(Sql, "Msg");
+        // Plan 4 Task 6: the sending gate is open (both channels entitled and live).
+        await CrmTestData.EnableMessagingAsync(Sql, tenantId, [a, b]);
         await using (var db = TenantScope.Create(Sql, tenantId))
         {
             db.Add(new TenantSetting { TenantId = tenantId, Key = "TimeZone", Value = zoneId });
@@ -786,18 +788,20 @@ public sealed class MessagingTests(PlatformFixture platform) : IAsyncLifetime
 
         MessagingProviders.Validate(Config());
         MessagingProviders.Validate(Config((MessagingProviders.EmailProviderKey, "Logging"), (MessagingProviders.SmsProviderKey, "Logging")));
+        // Plan 4 Task 6: the real providers are no longer refused (the connection table chooses); an unknown name still is, without its value.
+        MessagingProviders.Validate(Config((MessagingProviders.SmsProviderKey, "Twilio"), (MessagingProviders.EmailProviderKey, "sendgrid")));
         var e = Assert.Throws<InvalidOperationException>(() => MessagingProviders.Validate(Config((MessagingProviders.SmsProviderKey, "twilio-AC123secret"))));
         Assert.Contains(MessagingProviders.SmsProviderKey, e.Message, StringComparison.Ordinal);
-        Assert.DoesNotContain("twilio", e.Message, StringComparison.OrdinalIgnoreCase);
-        var email = Assert.Throws<InvalidOperationException>(() => MessagingProviders.Validate(Config((MessagingProviders.EmailProviderKey, "SendGrid"))));
-        Assert.DoesNotContain("SendGrid", email.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("AC123secret", e.Message, StringComparison.OrdinalIgnoreCase);
+        var email = Assert.Throws<InvalidOperationException>(() => MessagingProviders.Validate(Config((MessagingProviders.EmailProviderKey, "SG-pasted-key"))));
+        Assert.DoesNotContain("pasted", email.Message, StringComparison.OrdinalIgnoreCase);
     }
 
     // ---------------------------------------------------------------- fix round 1
 
     private sealed class HookSms(Func<OutboundSms, Task> onSend) : ISmsProvider
     {
-        public async Task<ProviderSendResult> SendAsync(OutboundSms sms, CancellationToken ct)
+        public async Task<ProviderSendResult> SendAsync(DealerPlatform.Crm.Messaging.Providers.ProviderConnectionContext connection, OutboundSms sms, CancellationToken ct)
         {
             await onSend(sms);
             return new ProviderSendResult("hook-" + Guid.NewGuid().ToString("N"));

@@ -12,7 +12,7 @@ public sealed partial class LoggingEmailProvider(ILogger<LoggingEmailProvider> l
 {
     private readonly StubSendLog _sent = new();
 
-    public Task<ProviderSendResult> SendAsync(OutboundEmail email, CancellationToken ct)
+    public Task<ProviderSendResult> SendAsync(Providers.ProviderConnectionContext connection, OutboundEmail email, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(email);
         var id = "log-" + Guid.NewGuid().ToString("N");

@@ -1,0 +1,152 @@
+using System.Collections.Concurrent;
+using System.Text.Json;
+using DealerPlatform.Crm.Onboarding;
+using DealerPlatform.Data;
+using DealerPlatform.Data.Crm;
+using DealerPlatform.Data.Integration;
+using DealerPlatform.Settings;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using LogLevel = Microsoft.Extensions.Logging.LogLevel;
+
+namespace DealerPlatform.Crm.Messaging.Providers;
+
+/// <summary>
+/// The sending gate and per-connection provider resolution (Plan 4 Task 6, spec 7.2/7.7). Stateless apart from the lazy platform check
+/// (a singleton). Reads through the caller's context; writes nothing. Logs ids, providers and reason slugs only.
+/// <list type="number">
+/// <item><b>Entitlement</b>, then <b>dealer switch</b> (<see cref="EffectiveSettings.ChannelGateAsync"/>): <c>channel-not-entitled</c>,
+/// <c>channel-disabled</c>.</item>
+/// <item><b>Connection.</b> With <see cref="MessagingProviderOptions.ForceLogging"/> (the kill switch), the host's Logging providers with
+/// <see cref="ProviderConnectionContext.None"/>. Otherwise the Active <c>integration.ProviderConnection</c> of the rooftop, else of the tenant
+/// (a rooftop row overrides). A tenant with no connection rows at all for the channel (any status, any rooftop) gets the Logging providers
+/// only where <see cref="MessagingProviderOptions.LoggingWithoutConnection"/> (Development/Test); anywhere else, and whenever rows exist but
+/// none is Active for the rooftop or tenant, <c>no-connection</c>. A real connection's adapter is the keyed <see cref="ISmsProvider"/> or
+/// <see cref="IEmailProvider"/> registered under its <see cref="ProviderKind"/>; the first resolve of each provider also checks the platform
+/// settings it needs (<see cref="MessagingProviders.ValidatePlatform"/>). A missing adapter or setting is a host misconfiguration: it throws,
+/// so the claim rolls back and the message stays Queued for a retry rather than being failed.</item>
+/// <item><b>Sender.</b> The rooftop's Active <c>integration.ProviderSender</c> for the channel (on the resolved connection when there is
+/// one), the default first. None on a real connection → <c>no-connection</c>. None on the Logging provider → the Plan 3 sender (the
+/// rooftop's oldest crm <c>InboundAddress</c> of the channel's kind); none of those either → <c>no-connection</c>.</item>
+/// <item><b>Liveness</b> (<see cref="IChannelLiveStatus"/>): every step of the channel's onboarding tracks Done, else <c>channel-not-live</c>.</item>
+/// </list>
+/// </summary>
+public sealed partial class MessagingProviderResolver(
+    EffectiveSettings settings, IChannelLiveStatus live, MessagingProviderOptions options, ISmsProvider loggingSms, IEmailProvider loggingEmail,
+    IServiceProvider services, IConfiguration configuration, ILogger<MessagingProviderResolver> logger) : IMessagingProviderResolver
+{
+    private readonly ConcurrentDictionary<ProviderKind, bool> _platformChecked = new();
+
+    /// <inheritdoc />
+    public async Task<ProviderResolution> ResolveAsync(PlatformDbContext db, Guid tenantId, Guid rooftopId, ContactChannel channel, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        if (channel is not (ContactChannel.Sms or ContactChannel.Email))
+            throw new ArgumentOutOfRangeException(nameof(channel), channel, "Only Sms and Email have providers.");
+        if (db.Tenant.TenantId != tenantId)
+            throw new InvalidOperationException("The context is not bound to the tenant asked for.");
+
+        var switchKey = channel == ContactChannel.Sms ? SettingKeys.SmsEnabled : SettingKeys.EmailEnabled;
+        switch (await settings.ChannelGateAsync(db, tenantId, rooftopId, switchKey, ct))
+        {
+            case ChannelGate.NotEntitled:
+                return Block(tenantId, rooftopId, channel, SendGateReasons.ChannelNotEntitled);
+            case ChannelGate.SwitchedOff:
+                return Block(tenantId, rooftopId, channel, SendGateReasons.ChannelDisabled);
+        }
+
+        var providerChannel = channel == ContactChannel.Sms ? ProviderChannel.Sms : ProviderChannel.Email;
+        ProviderConnectionContext connection;
+        if (options.ForceLogging)
+            connection = ProviderConnectionContext.None;
+        else
+        {
+            var rows = await db.Set<ProviderConnection>().AsNoTracking()
+                .Where(c => c.TenantId == tenantId && c.Channel == providerChannel)
+                .Select(c => new { c.Id, c.RooftopId, c.Provider, c.Status, c.SecretVersion, c.ConfigJson })
+                .ToListAsync(ct);
+            if (rows.Count == 0)
+            {
+                if (!options.LoggingWithoutConnection)
+                    return Block(tenantId, rooftopId, channel, SendGateReasons.NoConnection);
+                connection = ProviderConnectionContext.None;
+            }
+            else
+            {
+                var active = rows.Where(c => c.Status == ProviderConnectionStatus.Active).ToList();
+                var chosen = active.FirstOrDefault(c => c.RooftopId == rooftopId) ?? active.FirstOrDefault(c => c.RooftopId == null);
+                if (chosen is null)
+                    return Block(tenantId, rooftopId, channel, SendGateReasons.NoConnection);
+                connection = new ProviderConnectionContext(tenantId, chosen.Id, chosen.Provider, chosen.SecretVersion, ParseConfig(chosen.ConfigJson));
+            }
+        }
+
+        var (sms, email) = Providers(connection.Provider, channel);
+
+        var senders = db.Set<ProviderSender>().AsNoTracking()
+            .Where(s => s.TenantId == tenantId && s.RooftopId == rooftopId && s.Channel == providerChannel && s.Status == ProviderSenderStatus.Active);
+        if (connection.ConnectionId != Guid.Empty)
+            senders = senders.Where(s => s.ConnectionId == connection.ConnectionId);
+        var from = await senders.OrderByDescending(s => s.IsDefault).ThenBy(s => s.CreatedAt).ThenBy(s => s.Id)
+            .Select(s => s.Address).FirstOrDefaultAsync(ct);
+        if (from is null && connection.Provider == ProviderKind.Logging)
+            from = await MessageService.SenderAddressAsync(db, rooftopId, channel, ct);
+        if (string.IsNullOrEmpty(from))
+            return Block(tenantId, rooftopId, channel, SendGateReasons.NoConnection);
+
+        if (!await live.IsLiveAsync(db, tenantId, rooftopId, channel, ct))
+            return Block(tenantId, rooftopId, channel, SendGateReasons.ChannelNotLive);
+
+        LogResolved(logger, tenantId, rooftopId, channel, connection.Provider, connection.ConnectionId);
+        return new ProviderResolution.Ready(sms, email, connection, from);
+    }
+
+    /// <summary>
+    /// The adapter for <paramref name="provider"/> on <paramref name="channel"/>: the host's (unkeyed) providers for
+    /// <see cref="ProviderKind.Logging"/>, otherwise the keyed registration, after the provider's platform settings were checked once.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">No adapter is registered for the provider and channel, or a platform setting it needs is missing.</exception>
+    private (ISmsProvider? Sms, IEmailProvider? Email) Providers(ProviderKind provider, ContactChannel channel)
+    {
+        if (provider == ProviderKind.Logging)
+            return channel == ContactChannel.Sms ? (loggingSms, null) : (null, loggingEmail);
+
+        ISmsProvider? sms = null;
+        IEmailProvider? email = null;
+        if (channel == ContactChannel.Sms)
+            sms = services.GetKeyedService<ISmsProvider>(provider);
+        else
+            email = services.GetKeyedService<IEmailProvider>(provider);
+        if (sms is null && email is null)
+            throw new InvalidOperationException(
+                $"An active {channel} connection uses provider '{provider}', but this host has no {channel} adapter registered for it.");
+        if (!_platformChecked.ContainsKey(provider))
+        {
+            // Lazy (spec 7.2): only a host that actually has a connection on this provider needs its platform settings.
+            MessagingProviders.ValidatePlatform(configuration, provider);
+            _platformChecked.TryAdd(provider, true);
+        }
+
+        return (sms, email);
+    }
+
+    private static JsonElement ParseConfig(string? json)
+    {
+        using var document = JsonDocument.Parse(string.IsNullOrWhiteSpace(json) ? "{}" : json);
+        return document.RootElement.Clone();
+    }
+
+    private ProviderResolution.Blocked Block(Guid tenantId, Guid rooftopId, ContactChannel channel, string reason)
+    {
+        LogBlocked(logger, tenantId, rooftopId, channel, reason);
+        return new ProviderResolution.Blocked(reason);
+    }
+
+    [LoggerMessage(Level = LogLevel.Debug, Message = "Tenant {TenantId} rooftop {RooftopId}: {Channel} resolves to {Provider} (connection {ConnectionId}).")]
+    private static partial void LogResolved(ILogger logger, Guid tenantId, Guid rooftopId, ContactChannel channel, ProviderKind provider, Guid connectionId);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Tenant {TenantId} rooftop {RooftopId}: {Channel} sending is blocked ({Reason}).")]
+    private static partial void LogBlocked(ILogger logger, Guid tenantId, Guid rooftopId, ContactChannel channel, string reason);
+}

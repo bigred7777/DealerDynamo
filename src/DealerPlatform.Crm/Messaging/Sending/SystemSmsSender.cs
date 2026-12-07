@@ -4,6 +4,7 @@ using DealerPlatform.Crm.Contacts;
 using DealerPlatform.Crm.Contracts;
 using DealerPlatform.Crm.Handlers;
 using DealerPlatform.Crm.Intake;
+using DealerPlatform.Crm.Messaging.Providers;
 using DealerPlatform.Data;
 using DealerPlatform.Data.Crm;
 using DealerPlatform.Data.Platform;
@@ -22,6 +23,12 @@ public sealed record SystemSmsClaim(Guid RequestId, int Attempt, string Kind, st
 {
     /// <summary>Opens a new context for the claim's tenant to record the outcome in.</summary>
     internal Func<PlatformDbContext> OpenContext { get; init; } = () => throw new InvalidOperationException("The claim has no context to record its outcome in.");
+
+    /// <summary>The provider connection the claim's gate resolved (Plan 4 Task 6); <see cref="ProviderConnectionContext.None"/> for the Logging provider.</summary>
+    public ProviderConnectionContext Connection { get; init; } = ProviderConnectionContext.None;
+
+    /// <summary>The SMS provider for <see cref="Connection"/>.</summary>
+    internal ISmsProvider? Sms { get; init; }
 
     private bool PrintMembers(StringBuilder builder)
     {
@@ -53,7 +60,7 @@ public sealed record SystemSmsClaim(Guid RequestId, int Attempt, string Kind, st
 /// with <see cref="MessageSender.UnknownOutcomeReason"/>. A system text is never resent after an unknown outcome.
 /// </summary>
 public partial class SystemSmsSender(
-    ISmsProvider sms, RevocationService revocations, SendOptions options, TimeProvider time, ILogger<SystemSmsSender> logger)
+    IMessagingProviderResolver providers, RevocationService revocations, SendOptions options, TimeProvider time, ILogger<SystemSmsSender> logger)
 {
     /// <summary>The <see cref="SystemSmsRequest.ProviderMessageId"/> (inbound key) prefix of an opt-out confirmation's row (then the consent id).</summary>
     public const string ConfirmationKeyPrefix = "optout:";
@@ -61,7 +68,8 @@ public partial class SystemSmsSender(
     /// <summary>
     /// Sends the system text <paramref name="request"/> asks for: claims it on a sibling of <paramref name="db"/> (nothing is written
     /// through <paramref name="db"/>, whose transaction may be open: the consumer host's), then <see cref="SendClaimedAsync"/>.
-    /// <see cref="SendOutcome.Skipped"/> when nothing was claimed (already handled, in flight, no recipient or no sender number).
+    /// <see cref="SendOutcome.Skipped"/> when nothing was claimed (already handled, in flight, no recipient, or blocked by the sending gate:
+    /// Plan 4 Task 6, which fails the row with the gate's reason, <c>no-connection</c> when there is no sender number).
     /// </summary>
     public async Task<SendOutcome> SendAsync(PlatformDbContext db, SystemSmsRequestedEvent request, CancellationToken ct)
     {
@@ -127,11 +135,23 @@ public partial class SystemSmsSender(
                 return null;
             }
 
-            var from = await MessageService.SenderAddressAsync(db, request.RooftopId, ContactChannel.Sms, token);
-            if (from is null)
+            // Plan 4 Task 6: the sending gate and the connection. A closed gate fails the request (never the allowance: Task 7).
+            string from;
+            ProviderResolution.Ready ready;
+            switch (await providers.ResolveAsync(db, tenantId, request.RooftopId, ContactChannel.Sms, token))
             {
-                LogNoSender(logger, request.RequestId, request.RooftopId);
-                return null;
+                case ProviderResolution.Ready r:
+                    ready = r;
+                    from = r.FromAddress;
+                    break;
+                case ProviderResolution.Blocked blocked:
+                    row.FailedAt = now;
+                    row.FailureReason = blocked.Reason;
+                    row.SendLeaseUntil = null;
+                    LogBlocked(logger, request.RequestId, blocked.Reason);
+                    return null;
+                default:
+                    throw new InvalidOperationException("Unknown provider resolution.");
             }
 
             var name = await db.Set<Rooftop>().AsNoTracking().Where(r => r.Id == request.RooftopId).Select(r => r.Name).SingleOrDefaultAsync(token);
@@ -144,7 +164,10 @@ public partial class SystemSmsSender(
             row.BodyHash = SHA256.HashData(Encoding.UTF8.GetBytes(text));
             await new SqlJobScheduler(db).ScheduleAsync(CrmEvents.MessageReapJob, row.Id, row.SendLeaseUntil.Value, token);
             LogClaimed(logger, row.Kind, request.RequestId, row.Id, row.SendAttempt);
-            return new SystemSmsClaim(row.Id, row.SendAttempt, row.Kind, from, row.To, text, row.SendLeaseUntil.Value) { OpenContext = openContext };
+            return new SystemSmsClaim(row.Id, row.SendAttempt, row.Kind, from, row.To, text, row.SendLeaseUntil.Value)
+            {
+                OpenContext = openContext, Connection = ready.Connection, Sms = ready.Sms,
+            };
         }, ct);
     }
 
@@ -162,7 +185,8 @@ public partial class SystemSmsSender(
             ct.ThrowIfCancellationRequested();
         }
 
-        var call = await ProviderCall.InvokeAsync(() => sms.SendAsync(new OutboundSms(claim.RequestId, claim.From, claim.To, claim.Body), CancellationToken.None));
+        var sms = claim.Sms ?? throw new InvalidOperationException("The claim carries no SMS provider.");
+        var call = await ProviderCall.InvokeAsync(() => sms.SendAsync(claim.Connection, new OutboundSms(claim.RequestId, claim.From, claim.To, claim.Body), CancellationToken.None));
         if (call.IsUnknown)
         {
             LogOutcomeUnknown(logger, claim.RequestId, claim.Attempt, call.UnknownCause!.GetType().Name);
@@ -299,8 +323,8 @@ public partial class SystemSmsSender(
                 "A system text's claim and outcome commit in transactions of their own: use a context with no transaction open (CreateSibling).");
     }
 
-    [LoggerMessage(Level = LogLevel.Warning, Message = "System SMS {RequestId}: rooftop {RooftopId} has no crm SMS number; not sent.")]
-    private static partial void LogNoSender(ILogger logger, Guid requestId, Guid rooftopId);
+    [LoggerMessage(Level = LogLevel.Warning, Message = "System SMS {RequestId} was not sent: {Reason}.")]
+    private static partial void LogBlocked(ILogger logger, Guid requestId, string reason);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "System SMS {RequestId} (row {RowId}) was already sent or given up; nothing to do.")]
     private static partial void LogAlreadySettled(ILogger logger, Guid requestId, Guid rowId);

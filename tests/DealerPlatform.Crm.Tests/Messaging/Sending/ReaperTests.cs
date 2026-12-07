@@ -73,7 +73,7 @@ public sealed class ReaperTests(PlatformFixture platform)
 
         public List<SendLookup> Asked { get; } = [];
 
-        public async Task<ProviderSendResult> SendAsync(OutboundSms sms, CancellationToken ct)
+        public async Task<ProviderSendResult> SendAsync(DealerPlatform.Crm.Messaging.Providers.ProviderConnectionContext connection, OutboundSms sms, CancellationToken ct)
         {
             Interlocked.Increment(ref _sends);
             await OnSend(sms);
@@ -96,7 +96,7 @@ public sealed class ReaperTests(PlatformFixture platform)
 
         public int Lookups { get; private set; }
 
-        public Task<ProviderSendResult> SendAsync(OutboundEmail email, CancellationToken ct) =>
+        public Task<ProviderSendResult> SendAsync(DealerPlatform.Crm.Messaging.Providers.ProviderConnectionContext connection, OutboundEmail email, CancellationToken ct) =>
             Task.FromResult(new ProviderSendResult("em-" + Guid.NewGuid().ToString("N")));
 
         public Task<SendLookupResult> LookupAsync(ProviderConnectionContext connection, SendLookup lookup, CancellationToken ct)
@@ -108,7 +108,7 @@ public sealed class ReaperTests(PlatformFixture platform)
 
     private sealed class NoEmail : IEmailProvider
     {
-        public Task<ProviderSendResult> SendAsync(OutboundEmail email, CancellationToken ct) => throw new InvalidOperationException("No email expected.");
+        public Task<ProviderSendResult> SendAsync(DealerPlatform.Crm.Messaging.Providers.ProviderConnectionContext connection, OutboundEmail email, CancellationToken ct) => throw new InvalidOperationException("No email expected.");
 
         public Task<SendLookupResult> LookupAsync(ProviderConnectionContext connection, SendLookup lookup, CancellationToken ct) =>
             throw new InvalidOperationException("No email lookup expected.");
@@ -116,7 +116,7 @@ public sealed class ReaperTests(PlatformFixture platform)
 
     /// <summary>A system-text sender whose first outcome fails to commit (thrown before its transaction does anything).</summary>
     private sealed class SystemOutcomeFailsOnce(ISmsProvider sms, TimeProvider time) : SystemSmsSender(
-        sms, Revocations(time), new SendOptions(), time, NullLogger<SystemSmsSender>.Instance)
+        CrmTestData.Resolver(new FakeSettings(), time, sms, new NoEmail()), Revocations(time), new SendOptions(), time, NullLogger<SystemSmsSender>.Instance)
     {
         private int _calls;
 
@@ -129,7 +129,7 @@ public sealed class ReaperTests(PlatformFixture platform)
 
     // ---------------------------------------------------------------- helpers
 
-    private sealed record Seeded(Guid TenantId, Guid RooftopId, Guid CustomerId, string Phone, Guid MessageId, Guid? LeadId);
+    private sealed record Seeded(Guid TenantId, Guid RooftopId, Guid CustomerId, string Phone, Guid MessageId, Guid? LeadId, string Sender);
 
     private static string FictionalPhone() => "+1555" + Random.Shared.Next(2_000_000, 9_999_999).ToString(CultureInfo.InvariantCulture);
 
@@ -140,6 +140,10 @@ public sealed class ReaperTests(PlatformFixture platform)
     private async Task<Seeded> SeedAsync(bool withLead = false, ContactChannel channel = ContactChannel.Sms, int priorAttempts = 0)
     {
         var (tenantId, a, _) = await CrmTestData.TenantAsync(Sql, "Reap");
+        // Plan 4 Task 6: the gate is open (entitled, live) and rooftop A has a crm sender, the Logging provider's.
+        await CrmTestData.EnableMessagingAsync(Sql, tenantId, [a]);
+        var sender = channel == ContactChannel.Email ? $"crm-{Guid.NewGuid():N}@dealer.example" : FictionalPhone();
+        await Routing.AssignInboundAddressAsync(Sql, tenantId, a, channel == ContactChannel.Email ? "Email" : "Sms", sender, "crm");
         var email = channel == ContactChannel.Email ? $"pat{Guid.NewGuid():N}@customer.example" : null;
         var phone = email ?? FictionalPhone();
         var customerId = await CrmTestData.CustomerAsync(Sql, tenantId, "Pat", "Zebulon", email is null ? [] : [email], email is null ? [phone] : []);
@@ -168,13 +172,13 @@ public sealed class ReaperTests(PlatformFixture platform)
         var message = new Message
         {
             TenantId = tenantId, ConversationId = conversationId, Direction = Direction.Outbound,
-            FromAddress = email is null ? "+15550000000" : "crm@dealer.example", ToAddress = phone, Subject = email is null ? null : "Hello",
+            FromAddress = sender, ToAddress = phone, Subject = email is null ? null : "Hello",
             Body = "On my way", DeliveryStatus = DeliveryStatus.Queued, SentAt = Noon.AddMinutes(-1), Purpose = MessagePurpose.Conversational,
             LeadId = leadId, SendAttempt = priorAttempts,
         };
         db.Add(message);
         await db.SaveChangesAsync();
-        return new Seeded(tenantId, a, customerId, phone, message.Id, leadId);
+        return new Seeded(tenantId, a, customerId, phone, message.Id, leadId, sender);
     }
 
     private static MessageSender Sender(ISmsProvider sms, TimeProvider time, IEmailProvider? email = null) =>
@@ -188,7 +192,7 @@ public sealed class ReaperTests(PlatformFixture platform)
     }
 
     private static SendReaperJobHandler Reaper(FakeSms sms, TimeProvider time, SystemSmsSender? systemTexts = null, IEmailProvider? email = null) =>
-        new(Sender(sms, time, email), systemTexts ?? new SystemSmsSender(sms, Revocations(time), new SendOptions(), time, NullLogger<SystemSmsSender>.Instance),
+        new(Sender(sms, time, email), systemTexts ?? new SystemSmsSender(CrmTestData.Resolver(new FakeSettings(), time, sms, new NoEmail()), Revocations(time), new SendOptions(), time, NullLogger<SystemSmsSender>.Instance),
             sms, email ?? new NoEmail(), new SendOptions(), time, NullLogger<SendReaperJobHandler>.Instance);
 
     /// <summary>Runs <c>crm.message.reap</c> as SchedulerHost does: one transaction on the host's context, handler, save, commit.</summary>
@@ -251,7 +255,7 @@ public sealed class ReaperTests(PlatformFixture platform)
 
         // The lookup window: from a minute before the claim to the lease end plus the grace; matched on the stored body hash.
         var asked = Assert.Single(sms.Asked);
-        Assert.Equal((s.MessageId, "+15550000000", s.Phone, Noon.AddMinutes(-1), GraceEnd),
+        Assert.Equal((s.MessageId, s.Sender, s.Phone, Noon.AddMinutes(-1), GraceEnd),
             (asked.MessageId, asked.From, asked.To, asked.SentAfterUtc, asked.SentBeforeUtc));
         Assert.Equal(message.BodyHash, asked.BodyHash);
         Assert.Empty(await FailureNotesAsync(s));
@@ -358,6 +362,7 @@ public sealed class ReaperTests(PlatformFixture platform)
     private async Task<SystemSeeded> SeedOptOutAsync()
     {
         var (tenantId, a, _) = await CrmTestData.TenantAsync(Sql, "ReapSys");
+        await CrmTestData.EnableMessagingAsync(Sql, tenantId, [a], ContactChannel.Sms);
         var ours = FictionalPhone();
         await Routing.AssignInboundAddressAsync(Sql, tenantId, a, "Sms", ours, "crm");
         var phone = FictionalPhone();
@@ -444,7 +449,7 @@ public sealed class ReaperTests(PlatformFixture platform)
         var s = await SeedOptOutAsync();
         var sms = new FakeSms { OnSend = _ => throw new TimeoutException() };
         var time = new FixedTime(Noon);
-        var sender = new SystemSmsSender(sms, Revocations(time), new SendOptions(), time, NullLogger<SystemSmsSender>.Instance);
+        var sender = new SystemSmsSender(CrmTestData.Resolver(new FakeSettings(), time, sms, new NoEmail()), Revocations(time), new SendOptions(), time, NullLogger<SystemSmsSender>.Instance);
 
         // An unknown outcome records nothing and does not throw: the claim stays Sending for the reaper.
         await HandleSystemSmsAsync(s, Guid.NewGuid(), sender);
@@ -464,7 +469,7 @@ public sealed class ReaperTests(PlatformFixture platform)
         var s = await SeedOptOutAsync();
         var sms = new FakeSms();
         var time = new FixedTime(Noon);
-        var sender = new SystemSmsSender(sms, Revocations(time), new SendOptions(), time, NullLogger<SystemSmsSender>.Instance);
+        var sender = new SystemSmsSender(CrmTestData.Resolver(new FakeSettings(), time, sms, new NoEmail()), Revocations(time), new SendOptions(), time, NullLogger<SystemSmsSender>.Instance);
         var requestId = Guid.NewGuid();
 
         // The provider is called with no transaction open on any context (the claim committed first).
@@ -488,7 +493,7 @@ public sealed class ReaperTests(PlatformFixture platform)
     // ---------------------------------------------------------------- fix round 1
 
     private static SystemSmsSender SystemTexts(FakeSms sms, TimeProvider time) =>
-        new(sms, Revocations(time), new SendOptions(), time, NullLogger<SystemSmsSender>.Instance);
+        new(CrmTestData.Resolver(new FakeSettings(), time, sms, new NoEmail()), Revocations(time), new SendOptions(), time, NullLogger<SystemSmsSender>.Instance);
 
     /// <summary>I1: the row changes while the lookup is in flight (a late outcome, or a requeue and a new claim): the reaper settles nothing.</summary>
     [Theory]
@@ -746,8 +751,8 @@ public sealed class ReaperTests(PlatformFixture platform)
         var email = new LoggingEmailProvider(NullLogger<LoggingEmailProvider>.Instance);
         var sent = Guid.NewGuid();
         var other = Guid.NewGuid();
-        var accepted = await sms.SendAsync(new OutboundSms(sent, "+15550000000", "+15550000001", "Hi"), Ct);
-        var mailed = await email.SendAsync(new OutboundEmail(other, "a@dealer.example", "b@customer.example", "S", "<p>x</p>"), Ct);
+        var accepted = await sms.SendAsync(ProviderConnectionContext.None, new OutboundSms(sent, "+15550000000", "+15550000001", "Hi"), Ct);
+        var mailed = await email.SendAsync(ProviderConnectionContext.None, new OutboundEmail(other, "a@dealer.example", "b@customer.example", "S", "<p>x</p>"), Ct);
 
         SendLookup Ask(Guid id) => new(id, "f", "t", new byte[32], Noon, Noon.AddMinutes(15));
         Assert.Equal(new SendLookupResult.Found(accepted.ProviderMessageId), await sms.LookupAsync(ProviderConnectionContext.None, Ask(sent), Ct));

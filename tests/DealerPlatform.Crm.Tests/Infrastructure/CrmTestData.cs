@@ -2,12 +2,18 @@ using DealerPlatform.Caching;
 using DealerPlatform.Crm.Campaigns;
 using DealerPlatform.Crm.Contacts;
 using DealerPlatform.Crm.Messaging;
+using DealerPlatform.Crm.Messaging.Providers;
 using DealerPlatform.Crm.Messaging.Sending;
+using DealerPlatform.Crm.Onboarding;
+using DealerPlatform.Data.Integration;
+using DealerPlatform.Settings;
 using DealerPlatform.Data.Crm;
 using DealerPlatform.Data.Platform;
 using DealerPlatform.Testing;
 using DealerPlatform.Testing.Api;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -30,13 +36,97 @@ public static class CrmTestData
         var factory = logs ?? NullLoggerFactory.Instance;
         var revocations = new RevocationService(new CustomerService(time), settings, stopper ?? new NoOpEnrollmentStopper(), time,
             factory.CreateLogger<RevocationService>());
-        return new MessageSender(settings, email, sms, revocations, options ?? new SendOptions(), time, factory.CreateLogger<MessageSender>());
+        return new MessageSender(settings, Resolver(settings, time, sms, email), revocations, options ?? new SendOptions(), time,
+            factory.CreateLogger<MessageSender>());
     }
 
     /// <summary>The two-phase system-text sender (Plan 4 Task 2) built by hand, with default <see cref="SendOptions"/>.</summary>
     public static SystemSmsSender SystemTexts(ITenantSettingsCache settings, TimeProvider time, ISmsProvider sms, SendOptions? options = null) =>
-        new(sms, new RevocationService(new CustomerService(time), settings, new NoOpEnrollmentStopper(), time, NullLogger<RevocationService>.Instance),
+        new(Resolver(settings, time, sms, new UnusedEmail()),
+            new RevocationService(new CustomerService(time), settings, new NoOpEnrollmentStopper(), time, NullLogger<RevocationService>.Instance),
             options ?? new SendOptions(), time, NullLogger<SystemSmsSender>.Instance);
+
+    /// <summary>The <see cref="EffectiveSettings"/> the gate reads, over <paramref name="settings"/> and <paramref name="time"/> (entitlements are read on the caller's context).</summary>
+    public static EffectiveSettings Effective(ITenantSettingsCache settings, TimeProvider time) =>
+        new(new SettingsService(settings,
+            new EntitlementService(_ => throw new InvalidOperationException("The sending gate reads entitlements on the caller's context."), time),
+            NullLogger<SettingsService>.Instance));
+
+    /// <summary>
+    /// The real sending gate (Plan 4 Task 6) as a Test host has it: <paramref name="sms"/> and <paramref name="email"/> are the Logging
+    /// providers (used while the tenant has no connection rows), real adapters come from <paramref name="services"/> (keyed by
+    /// <see cref="ProviderKind"/>). Tenants that send need <see cref="EnableMessagingAsync"/>.
+    /// </summary>
+    public static MessagingProviderResolver Resolver(
+        ITenantSettingsCache settings, TimeProvider time, ISmsProvider sms, IEmailProvider email, MessagingProviderOptions? options = null,
+        IServiceProvider? services = null, IConfiguration? configuration = null) =>
+        new(Effective(settings, time), new ChannelLiveStatus(), options ?? new MessagingProviderOptions { LoggingWithoutConnection = true }, sms, email,
+            services ?? new ServiceCollection().BuildServiceProvider(), configuration ?? new ConfigurationBuilder().Build(),
+            NullLogger<MessagingProviderResolver>.Instance);
+
+    /// <summary>Since when <see cref="EnableMessagingAsync"/> grants the channels: before any test clock.</summary>
+    public static readonly DateTime EntitledSince = new(2000, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
+    /// <summary>
+    /// Opens the sending gate (Plan 4 Task 6) for <paramref name="channels"/> (default both) at <paramref name="rooftops"/>: grants the
+    /// tenant-level <c>sms.included</c> / <c>email.included</c> entitlement from <see cref="EntitledSince"/>, open-ended (as an operator, on
+    /// the platform login), and marks every onboarding step Done (the group's SmsBrand and EmailGroup tracks, each rooftop's SmsRooftop
+    /// track), as dp_app. Idempotent. The dealer switches default to on.
+    /// </summary>
+    public static async Task EnableMessagingAsync(SqlServerFixture sql, Guid tenantId, Guid[] rooftops, params ContactChannel[] channels)
+    {
+        if (channels.Length == 0)
+            channels = [ContactChannel.Sms, ContactChannel.Email];
+        var entitlements = new EntitlementService(_ => throw new InvalidOperationException("unused"), TimeProvider.System);
+        await using (var ops = TenantScope.Create(sql, tenantId, connectionString: sql.PlatformConnectionString))
+        {
+            foreach (var channel in channels.Distinct())
+            {
+                var key = channel == ContactChannel.Sms ? EntitlementKeys.SmsIncluded : EntitlementKeys.EmailIncluded;
+                var result = await entitlements.GrantAsync(ops, tenantId, null, key, "true", EntitledSince, null, "TEST-CONTRACT", "test fixture", default);
+                if (result is not (EntitlementWriteResult.Ok or EntitlementWriteResult.Overlap))
+                    throw new InvalidOperationException($"Granting {key} failed: {result}.");
+            }
+        }
+
+        var units = new List<(OnboardingTrack Track, Guid? RooftopId)>();
+        foreach (var channel in channels.Distinct())
+        {
+            if (channel == ContactChannel.Sms)
+            {
+                units.Add((OnboardingTrack.SmsBrand, null));
+                units.AddRange(rooftops.Select(r => (OnboardingTrack.SmsRooftop, (Guid?)r)));
+            }
+            else
+                units.Add((OnboardingTrack.EmailGroup, null));
+        }
+
+        await using var db = TenantScope.Create(sql, tenantId);
+        var existing = await db.Set<MessagingOnboarding>().ToListAsync();
+        foreach (var (track, rooftopId) in units)
+        {
+            foreach (var step in OnboardingSteps.For(track))
+            {
+                var row = existing.FirstOrDefault(o => o.Track == track && o.RooftopId == rooftopId && o.Step == step);
+                if (row is null)
+                    db.Add(new MessagingOnboarding
+                    {
+                        TenantId = tenantId, Track = track, RooftopId = rooftopId, Step = step, Status = OnboardingStepStatus.Done, UpdatedByName = "test-fixture",
+                    });
+                else if (row.Status != OnboardingStepStatus.Done)
+                    row.Status = OnboardingStepStatus.Done;
+            }
+        }
+
+        await db.SaveChangesAsync();
+    }
+
+    /// <summary>An email provider for senders that never send email (system texts).</summary>
+    private sealed class UnusedEmail : IEmailProvider
+    {
+        public Task<ProviderSendResult> SendAsync(ProviderConnectionContext connection, OutboundEmail email, CancellationToken ct) =>
+            throw new InvalidOperationException("System texts never send email.");
+    }
 
     /// <summary>A <see cref="MessageService"/> over <see cref="Sender"/>.</summary>
     public static MessageService Messages(

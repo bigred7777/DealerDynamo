@@ -8,6 +8,7 @@ using DealerPlatform.Messaging.Consumers;
 using DealerPlatform.Messaging.Outbox;
 using DealerPlatform.Messaging.Scheduling;
 using DealerPlatform.Security.Encryption;
+using DealerPlatform.Settings;
 using DealerPlatform.Workers.Handlers;
 using DealerPlatform.Workers.Scheduling;
 using Microsoft.EntityFrameworkCore;
@@ -98,6 +99,10 @@ public static class WorkersHost
         services.TryAddSingleton(sp => new DataKeyStore(
             sp.GetRequiredService<Func<Guid, PlatformDbContext>>(), sp.GetRequiredService<IKeyEncryptionKeyProvider>(), sp.GetRequiredService<TimeProvider>()));
         services.TryAddSingleton<IFieldEncryptor, AesGcmFieldEncryptor>();
+
+        // The settings catalog, entitlements and effective values (Plan 4 Task 6: the sending gate reads EffectiveSettings). Needs the
+        // ITenantSettingsCache and the Func<Guid, PlatformDbContext> registered above.
+        services.AddSettings();
 
         // The CRM module's handlers and services (ruling R7: each Plan 3 task extends AddCrmWorkers).
         services.AddCrmWorkers(configuration);

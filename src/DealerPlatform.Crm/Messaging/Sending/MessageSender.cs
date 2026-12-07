@@ -3,6 +3,7 @@ using System.Text;
 using DealerPlatform.Caching;
 using DealerPlatform.Crm.Contracts;
 using DealerPlatform.Crm.Intake;
+using DealerPlatform.Crm.Messaging.Providers;
 using DealerPlatform.Crm.Pipeline;
 using DealerPlatform.Crm.Time;
 using DealerPlatform.Data;
@@ -22,7 +23,8 @@ namespace DealerPlatform.Crm.Messaging.Sending;
 /// <list type="number">
 /// <item><b>Claim</b> (<see cref="ClaimAsync"/>): one short transaction of its own, committed before the provider is called: the status
 /// guard (the row read with UPDLOCK; only <c>Outbound</c> + <c>Queued</c> is claimed, so a redelivery of a message already Sending, Sent or
-/// Failed is skipped), the consent and quiet-hours decision (Denied → Failed plus a timeline note; Deferred → <c>crm.message.send</c>
+/// Failed is skipped), the sending gate (Plan 4 Task 6, <see cref="IMessagingProviderResolver"/>: Blocked → Failed with its reason plus one
+/// timeline note; Ready gives the provider, the connection and the sender address, stored as <c>FromAddress</c>), the consent and quiet-hours decision (Denied → Failed plus a timeline note; Deferred → <c>crm.message.send</c>
 /// rescheduled for Automated/Marketing, Failed with <see cref="MessageService.QuietHoursReason"/> for manual messages) and the
 /// conversation's <c>LastMessageAt</c> (I3: set-based, forward-only). Then the message becomes <see cref="DeliveryStatus.Sending"/>:
 /// <c>SendAttempt</c> + 1, <c>SendingStartedAt</c> = now, <c>SendLeaseUntil</c> = now + <see cref="SendOptions.LeaseDuration"/>,
@@ -48,7 +50,7 @@ namespace DealerPlatform.Crm.Messaging.Sending;
 /// classification is shared with system texts (<see cref="ProviderCall"/>, <see cref="SystemSmsSender"/>).
 /// </summary>
 public partial class MessageSender(
-    ITenantSettingsCache settings, IEmailProvider email, ISmsProvider sms, RevocationService revocations, SendOptions options,
+    ITenantSettingsCache settings, IMessagingProviderResolver providers, RevocationService revocations, SendOptions options,
     TimeProvider time, ILogger<MessageSender> logger)
 {
     /// <summary>The <c>ContactConsent.Source</c> of an opt-out a provider reported (<see cref="ProviderFailureKind.OptedOut"/>).</summary>
@@ -121,8 +123,10 @@ public partial class MessageSender(
         }
 
         var call = await ProviderCall.InvokeAsync(() => claim.Channel == ContactChannel.Sms
-            ? sms.SendAsync(new OutboundSms(claim.MessageId, claim.From, claim.To, claim.Body), CancellationToken.None)
-            : email.SendAsync(new OutboundEmail(claim.MessageId, claim.From, claim.To, claim.Subject, claim.Body, claim.Headers), CancellationToken.None));
+            ? (claim.Sms ?? throw new InvalidOperationException("The claim carries no SMS provider."))
+                .SendAsync(claim.Connection, new OutboundSms(claim.MessageId, claim.From, claim.To, claim.Body), CancellationToken.None)
+            : (claim.Email ?? throw new InvalidOperationException("The claim carries no email provider."))
+                .SendAsync(claim.Connection, new OutboundEmail(claim.MessageId, claim.From, claim.To, claim.Subject, claim.Body, claim.Headers), CancellationToken.None));
         if (call.IsUnknown)
         {
             // I1 (R3): the provider may or may not have accepted it. Nothing is recorded: the reaper settles it after the lease.
@@ -295,6 +299,20 @@ public partial class MessageSender(
             }
 
             var channel = conversation.Channel;
+            // Plan 4 Task 6: the sending gate and the provider connection, before consent (a closed gate fails the message whatever else holds).
+            ProviderResolution.Ready ready;
+            switch (await providers.ResolveAsync(db, tenantId, rooftopId, channel, token))
+            {
+                case ProviderResolution.Ready r:
+                    ready = r;
+                    break;
+                case ProviderResolution.Blocked blocked:
+                    Fail(db, message, conversation, channel, blocked.Reason, now);
+                    return (null, SendOutcome.Failed);
+                default:
+                    throw new InvalidOperationException("Unknown provider resolution.");
+            }
+
             var purpose = message.Purpose ?? MessagePurpose.Automated;
             var snapshot = await settings.GetAsync(tenantId, token);
             var zone = RooftopClock.Zone(snapshot, tenantId, rooftopId);
@@ -323,6 +341,9 @@ public partial class MessageSender(
             message.SendingStartedAt = now;
             message.SendLeaseUntil = now + options.LeaseDuration;
             message.BodyHash = SHA256.HashData(Encoding.UTF8.GetBytes(message.Body));
+            // The resolved sender (the rooftop's ProviderSender, or the Plan 3 InboundAddress on the Logging provider) is what the provider
+            // sends from, so the reaper's lookup matches it.
+            message.FromAddress = ready.FromAddress;
             // Task 2: the reaper settles the claim if no outcome is recorded by the lease end (committed with the claim).
             await new SqlJobScheduler(db).ScheduleAsync(CrmEvents.MessageReapJob, message.Id, message.SendLeaseUntil.Value, token);
             LogClaimed(logger, channel, message.Id, message.SendAttempt);
@@ -331,6 +352,9 @@ public partial class MessageSender(
                 channel == ContactChannel.Email ? MessageService.EmailHeaders(message) : null, message.SendLeaseUntil.Value)
             {
                 OpenContext = openContext,
+                Connection = ready.Connection,
+                Sms = ready.Sms,
+                Email = ready.Email,
             };
             return (claim, SendOutcome.Sent);
         }, ct);

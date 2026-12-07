@@ -60,7 +60,7 @@ public sealed class TwoPhaseSendTests(PlatformFixture platform)
         /// <summary>Whether any call was given a token that can be cancelled (M1: the provider call never takes the host's token).</summary>
         public bool SawCancellableToken { get; private set; }
 
-        public async Task<ProviderSendResult> SendAsync(OutboundSms sms, CancellationToken ct)
+        public async Task<ProviderSendResult> SendAsync(DealerPlatform.Crm.Messaging.Providers.ProviderConnectionContext connection, OutboundSms sms, CancellationToken ct)
         {
             SawCancellableToken |= ct.CanBeCanceled;
             var call = Interlocked.Increment(ref _calls);
@@ -72,7 +72,7 @@ public sealed class TwoPhaseSendTests(PlatformFixture platform)
 
     private sealed class NoEmail : IEmailProvider
     {
-        public Task<ProviderSendResult> SendAsync(OutboundEmail email, CancellationToken ct) => throw new InvalidOperationException("No email expected.");
+        public Task<ProviderSendResult> SendAsync(DealerPlatform.Crm.Messaging.Providers.ProviderConnectionContext connection, OutboundEmail email, CancellationToken ct) => throw new InvalidOperationException("No email expected.");
     }
 
     private sealed class RecordingStopper : IEnrollmentStopper
@@ -88,7 +88,7 @@ public sealed class TwoPhaseSendTests(PlatformFixture platform)
 
     /// <summary>A sender whose first outcome fails to commit (thrown before its transaction does anything).</summary>
     private sealed class OutcomeFailsOnce(ISmsProvider sms) : MessageSender(
-        new FakeSettings(), new NoEmail(), sms,
+        new FakeSettings(), CrmTestData.Resolver(new FakeSettings(), new FixedTime(Noon), sms, new NoEmail()),
         new RevocationService(new CustomerService(new FixedTime(Noon)), new FakeSettings(), new NoOpEnrollmentStopper(), new FixedTime(Noon),
             NullLogger<RevocationService>.Instance),
         new SendOptions(), new FixedTime(Noon), NullLogger<MessageSender>.Instance)
@@ -113,6 +113,10 @@ public sealed class TwoPhaseSendTests(PlatformFixture platform)
     private async Task<Seeded> SeedAsync(MessagePurpose purpose = MessagePurpose.Conversational, bool withLead = false)
     {
         var (tenantId, a, _) = await CrmTestData.TenantAsync(Sql, "Send");
+        // Plan 4 Task 6: the gate is open (entitled, live) and rooftop A has a crm number, the Logging provider's sender.
+        await CrmTestData.EnableMessagingAsync(Sql, tenantId, [a]);
+        var sender = "+1555" + Random.Shared.Next(2_000_000, 9_999_999).ToString(CultureInfo.InvariantCulture);
+        await Routing.AssignInboundAddressAsync(Sql, tenantId, a, "Sms", sender, "crm");
         // A fictional (+1 555) number: the time-zone mapper answers Etc/Unknown, so only the rooftop's zone counts.
         var phone = "+1555" + Random.Shared.Next(2_000_000, 9_999_999).ToString(CultureInfo.InvariantCulture);
         var customerId = await CrmTestData.CustomerAsync(Sql, tenantId, "Pat", "Zebulon", [], [phone]);
@@ -140,7 +144,7 @@ public sealed class TwoPhaseSendTests(PlatformFixture platform)
         var conversationId = await Conversations.GetOrCreateAsync(db, customerId, ContactChannel.Sms, a, null, Noon.AddMinutes(-1), Ct);
         var message = new Message
         {
-            TenantId = tenantId, ConversationId = conversationId, Direction = Direction.Outbound, FromAddress = "+15550000000", ToAddress = phone,
+            TenantId = tenantId, ConversationId = conversationId, Direction = Direction.Outbound, FromAddress = sender, ToAddress = phone,
             Body = "On my way", DeliveryStatus = DeliveryStatus.Queued, SentAt = Noon.AddMinutes(-1), Purpose = purpose, LeadId = leadId,
         };
         db.Add(message);

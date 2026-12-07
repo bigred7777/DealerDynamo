@@ -1,3 +1,4 @@
+using DealerPlatform.Crm.Messaging.Providers;
 using DealerPlatform.Data;
 using DealerPlatform.Data.Crm;
 
@@ -15,6 +16,15 @@ public sealed record SendClaim(
 {
     /// <summary>Opens a new context for the claim's tenant (on the claim context's options) to record the outcome in.</summary>
     internal Func<PlatformDbContext> OpenContext { get; init; } = () => throw new InvalidOperationException("The claim has no context to record its outcome in.");
+
+    /// <summary>The provider connection the claim's gate resolved (Plan 4 Task 6); <see cref="ProviderConnectionContext.None"/> for the Logging provider.</summary>
+    public ProviderConnectionContext Connection { get; init; } = ProviderConnectionContext.None;
+
+    /// <summary>The SMS provider for <see cref="Connection"/> (SMS claims).</summary>
+    internal ISmsProvider? Sms { get; init; }
+
+    /// <summary>The email provider for <see cref="Connection"/> (email claims).</summary>
+    internal IEmailProvider? Email { get; init; }
 
     private bool PrintMembers(System.Text.StringBuilder builder)
     {

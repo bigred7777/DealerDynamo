@@ -73,12 +73,12 @@ public sealed class ProcessTests(PlatformFixture platform) : IAsyncLifetime
 
     private sealed class NullSms : ISmsProvider
     {
-        public Task<ProviderSendResult> SendAsync(OutboundSms sms, CancellationToken ct) => Task.FromResult(new ProviderSendResult("s-" + Guid.NewGuid()));
+        public Task<ProviderSendResult> SendAsync(DealerPlatform.Crm.Messaging.Providers.ProviderConnectionContext connection, OutboundSms sms, CancellationToken ct) => Task.FromResult(new ProviderSendResult("s-" + Guid.NewGuid()));
     }
 
     private sealed class NullEmail : IEmailProvider
     {
-        public Task<ProviderSendResult> SendAsync(OutboundEmail email, CancellationToken ct) => Task.FromResult(new ProviderSendResult("e-" + Guid.NewGuid()));
+        public Task<ProviderSendResult> SendAsync(DealerPlatform.Crm.Messaging.Providers.ProviderConnectionContext connection, OutboundEmail email, CancellationToken ct) => Task.FromResult(new ProviderSendResult("e-" + Guid.NewGuid()));
     }
 
     // ---------------------------------------------------------------- setup
@@ -102,6 +102,8 @@ public sealed class ProcessTests(PlatformFixture platform) : IAsyncLifetime
         string zoneId = Eastern, LeadSourceCategory? ruleCategory = null, DateTime? start = null, bool postalAddress = true, bool unsubscribeKey = true)
     {
         var (tenantId, a, b) = await CrmTestData.TenantAsync(Sql, "Proc");
+        // Plan 4 Task 6: the sending gate is open (both channels entitled and live).
+        await CrmTestData.EnableMessagingAsync(Sql, tenantId, [a, b]);
         var ours = FictionalPhone();
         await Routing.AssignInboundAddressAsync(Sql, tenantId, a, "Sms", ours, "crm");
         await Routing.AssignInboundAddressAsync(Sql, tenantId, a, "Email", $"crm-{Guid.NewGuid():N}@dealer.example", "crm");

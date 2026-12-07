@@ -68,12 +68,12 @@ public sealed class AppointmentTests(PlatformFixture platform) : IAsyncLifetime
 
     private sealed class NullSms : ISmsProvider
     {
-        public Task<ProviderSendResult> SendAsync(OutboundSms sms, CancellationToken ct) => Task.FromResult(new ProviderSendResult("s-" + Guid.NewGuid()));
+        public Task<ProviderSendResult> SendAsync(DealerPlatform.Crm.Messaging.Providers.ProviderConnectionContext connection, OutboundSms sms, CancellationToken ct) => Task.FromResult(new ProviderSendResult("s-" + Guid.NewGuid()));
     }
 
     private sealed class NullEmail : IEmailProvider
     {
-        public Task<ProviderSendResult> SendAsync(OutboundEmail email, CancellationToken ct) => Task.FromResult(new ProviderSendResult("e-" + Guid.NewGuid()));
+        public Task<ProviderSendResult> SendAsync(DealerPlatform.Crm.Messaging.Providers.ProviderConnectionContext connection, OutboundEmail email, CancellationToken ct) => Task.FromResult(new ProviderSendResult("e-" + Guid.NewGuid()));
     }
 
     // ---------------------------------------------------------------- setup
@@ -92,6 +92,8 @@ public sealed class AppointmentTests(PlatformFixture platform) : IAsyncLifetime
     private async Task<Ctx> SetupAsync(string[]? permissions = null, int? reminderHours = null)
     {
         var (tenantId, a, b) = await CrmTestData.TenantAsync(Sql, "Appt");
+        // Plan 4 Task 6: the sending gate is open (both channels entitled and live).
+        await CrmTestData.EnableMessagingAsync(Sql, tenantId, [a, b]);
         var settings = new Dictionary<string, string>(StringComparer.Ordinal) { [RooftopClock.SettingKey] = Eastern };
         await using (var db = TenantScope.Create(Sql, tenantId))
         {

@@ -200,16 +200,44 @@ public sealed partial class SettingsService(ITenantSettingsCache cache, Entitlem
         var result = new List<EffectiveSetting>(definitions.Count);
         foreach (var d in definitions)
         {
-            var (value, source) = (d.Default, SettingSources.Default);
-            if (d.Scope != SettingScope.Tenant && own is not null && own.TryGetValue(d.Key, out var rooftopValue))
-                (value, source) = (rooftopValue, SettingSources.Rooftop);
-            else if (d.Scope != SettingScope.Rooftop && snapshot.Settings.TryGetValue(d.Key, out var tenantValue))
-                (value, source) = (tenantValue, SettingSources.Tenant);
+            var (value, source) = Unclamped(d, snapshot, own);
             if (EffectiveSettings.BoolClamps.TryGetValue(d.Key, out var entitlementKey) && entitled.GetValueOrDefault(entitlementKey) != "true" && value != "false")
                 (value, source) = ("false", SettingSources.EntitlementClamped);
             result.Add(new EffectiveSetting(d.Key, value, source, callerTier >= d.EditableBy && FitsLevel(d.Scope, rooftopId)));
         }
         return result;
+    }
+
+    /// <summary>
+    /// The sending gate's view of a channel switch (Plan 4 Task 6): whether the contract includes the channel (as of the app clock's now,
+    /// read on <paramref name="db"/>, the caller's context bound to <paramref name="tenantId"/>), then whether the dealer's switch is on.
+    /// Unlike <see cref="GetEffectiveAsync(Guid, Guid?, string, CancellationToken)"/>, which reads <c>false</c> for both, it tells the two apart.
+    /// </summary>
+    internal async Task<ChannelGate> ChannelGateAsync(PlatformDbContext db, Guid tenantId, Guid? rooftopId, string enabledKey, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        if (!EffectiveSettings.BoolClamps.TryGetValue(enabledKey, out var entitlementKey) || !SettingsCatalog.All.TryGetValue(enabledKey, out var definition))
+            throw new KeyNotFoundException($"'{enabledKey}' is not a channel switch.");
+        if (db.Tenant.TenantId != tenantId)
+            throw new InvalidOperationException("The context is not bound to the tenant asked for.");
+        var entitled = await EntitlementService.ResolveAsync(db, tenantId, rooftopId, [entitlementKey], entitlements.UtcNow, ct);
+        if (entitled.GetValueOrDefault(entitlementKey) != "true")
+            return ChannelGate.NotEntitled;
+        var snapshot = await cache.GetAsync(tenantId, ct);
+        IReadOnlyDictionary<string, string>? own = null;
+        if (rooftopId is { } r && snapshot.RooftopSettings is { } overrides)
+            overrides.TryGetValue(r, out own);
+        return Unclamped(definition, snapshot, own).Value == "true" ? ChannelGate.Open : ChannelGate.SwitchedOff;
+    }
+
+    /// <summary>The rooftop row (scope permitting), the tenant row (scope permitting), then the default, before any entitlement clamp.</summary>
+    private static (string? Value, string Source) Unclamped(SettingDefinition d, TenantSettingsSnapshot snapshot, IReadOnlyDictionary<string, string>? own)
+    {
+        if (d.Scope != SettingScope.Tenant && own is not null && own.TryGetValue(d.Key, out var rooftopValue))
+            return (rooftopValue, SettingSources.Rooftop);
+        if (d.Scope != SettingScope.Rooftop && snapshot.Settings.TryGetValue(d.Key, out var tenantValue))
+            return (tenantValue, SettingSources.Tenant);
+        return (d.Default, SettingSources.Default);
     }
 
     private static bool FitsLevel(SettingScope scope, Guid? rooftopId) =>

@@ -26,7 +26,11 @@ public sealed record OutboundSms(Guid MessageId, string From, string To, string 
 /// </summary>
 public interface ISmsProvider
 {
-    Task<ProviderSendResult> SendAsync(OutboundSms sms, CancellationToken ct);
+    /// <summary>
+    /// Sends <paramref name="sms"/> on <paramref name="connection"/> (Plan 4 Task 6: the connection the resolver chose;
+    /// <see cref="Providers.ProviderConnectionContext.None"/> for the host's Logging provider). An adapter fetches the connection's secret itself.
+    /// </summary>
+    Task<ProviderSendResult> SendAsync(Providers.ProviderConnectionContext connection, OutboundSms sms, CancellationToken ct);
 
     /// <summary>
     /// Looks up a send whose outcome is unknown (Plan 4 Task 2, spec 7.1: the send reaper, after the claim's lease): <see cref="SendLookupResult.Found"/>

@@ -71,14 +71,14 @@ public sealed class CampaignTests(PlatformFixture platform) : IAsyncLifetime
 
     private sealed class NullSms : ISmsProvider
     {
-        public Task<ProviderSendResult> SendAsync(OutboundSms sms, CancellationToken ct) => Task.FromResult(new ProviderSendResult("s-" + Guid.NewGuid()));
+        public Task<ProviderSendResult> SendAsync(DealerPlatform.Crm.Messaging.Providers.ProviderConnectionContext connection, OutboundSms sms, CancellationToken ct) => Task.FromResult(new ProviderSendResult("s-" + Guid.NewGuid()));
     }
 
     private sealed class CapturingEmail : IEmailProvider
     {
         public List<OutboundEmail> Sent { get; } = [];
 
-        public Task<ProviderSendResult> SendAsync(OutboundEmail email, CancellationToken ct)
+        public Task<ProviderSendResult> SendAsync(DealerPlatform.Crm.Messaging.Providers.ProviderConnectionContext connection, OutboundEmail email, CancellationToken ct)
         {
             lock (Sent)
                 Sent.Add(email);
@@ -109,6 +109,8 @@ public sealed class CampaignTests(PlatformFixture platform) : IAsyncLifetime
         string[]? permissions = null, bool postalAddress = true, Func<HttpClient>? newClient = null, int? emailBodyLength = null, bool groupWide = true)
     {
         var (tenantId, a, b) = await CrmTestData.TenantAsync(Sql, "Camp");
+        // Plan 4 Task 6: the sending gate is open (both channels entitled and live).
+        await CrmTestData.EnableMessagingAsync(Sql, tenantId, [a, b]);
         var settings = new Dictionary<string, string>(StringComparer.Ordinal) { [RooftopClock.SettingKey] = Eastern };
         if (postalAddress)
             settings[CampaignSendJobHandler.PostalAddressKey] = PostalAddress;
@@ -262,7 +264,7 @@ public sealed class CampaignTests(PlatformFixture platform) : IAsyncLifetime
         var time = new FixedTime(now);
         var settings = new FakeSettings(settingsOverride ?? c.Settings);
         var handler = new CampaignSendJobHandler(
-            Messages(c, now, email, tokens), tokens ?? Tokens(), settings, time, options ?? new CampaignSendOptions(), NullLogger<CampaignSendJobHandler>.Instance);
+            Messages(c, now, email, tokens), CrmTestData.Resolver(settings, time, new NullSms(), email ?? new CapturingEmail()), tokens ?? Tokens(), settings, time, options ?? new CampaignSendOptions(), NullLogger<CampaignSendJobHandler>.Instance);
         Assert.Equal(CrmEvents.CampaignSendJob, handler.Kind);
         await using var db = TenantScope.Create(Sql, c.TenantId);
         await using var tx = await db.Database.BeginTransactionAsync(Ct);

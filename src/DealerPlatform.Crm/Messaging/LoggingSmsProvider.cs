@@ -11,7 +11,7 @@ public sealed partial class LoggingSmsProvider(ILogger<LoggingSmsProvider> logge
 {
     private readonly StubSendLog _sent = new();
 
-    public Task<ProviderSendResult> SendAsync(OutboundSms sms, CancellationToken ct)
+    public Task<ProviderSendResult> SendAsync(Providers.ProviderConnectionContext connection, OutboundSms sms, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(sms);
         var id = "log-" + Guid.NewGuid().ToString("N");

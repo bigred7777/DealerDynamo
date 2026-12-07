@@ -3,6 +3,7 @@ using DealerPlatform.Crm.Campaigns;
 using DealerPlatform.Crm.Contracts;
 using DealerPlatform.Crm.Intake;
 using DealerPlatform.Crm.Messaging;
+using DealerPlatform.Crm.Messaging.Providers;
 using DealerPlatform.Data;
 using DealerPlatform.Data.Crm;
 using DealerPlatform.Data.Platform;
@@ -29,6 +30,9 @@ namespace DealerPlatform.Crm.Handlers;
 /// <item><b>Snapshot</b> (first run): the segment (the saved one, else the inline definition) is compiled by <see cref="SegmentCompiler"/>
 /// and every matching customer inside the campaign's stored <see cref="AudienceScope"/> (U8) becomes a <see cref="CampaignAudience"/> row; the definition used is kept on the campaign and
 /// its status becomes <c>Sending</c>. A segment that is gone or no longer valid cancels the campaign (logged).</item>
+/// <item><b>Gate</b> (Plan 4 Task 6): once per batch, <see cref="IMessagingProviderResolver"/> for the campaign's rooftop and channel; blocked →
+/// every recipient of the batch <c>Skipped(reason)</c> (<c>channel-not-entitled</c>, <c>channel-disabled</c>, <c>no-connection</c>,
+/// <c>channel-not-live</c>), so a gate that closes mid-campaign stops it at the next batch. Each queued message passes the gate again at its claim.</item>
 /// <item><b>Batch.</b> Up to <see cref="BatchSize"/> pending recipients (no <see cref="CampaignSend"/> row, <c>NotBefore</c> null or
 /// passed), by customer id, and for at most <see cref="CampaignSendOptions.BatchTimeBudget"/> (always one recipient at least; the rest
 /// wait for the next run). The channel is the template's: email to the customer's primary address, SMS to their primary phone when it is
@@ -46,8 +50,8 @@ namespace DealerPlatform.Crm.Handlers;
 /// Logs ids, counts and reason slugs only.
 /// </summary>
 public sealed partial class CampaignSendJobHandler(
-    MessageService messages, UnsubscribeTokens tokens, ITenantSettingsCache settings, TimeProvider time, CampaignSendOptions options,
-    ILogger<CampaignSendJobHandler> logger)
+    MessageService messages, IMessagingProviderResolver providers, UnsubscribeTokens tokens, ITenantSettingsCache settings, TimeProvider time,
+    CampaignSendOptions options, ILogger<CampaignSendJobHandler> logger)
     : IScheduledJobHandler
 {
     public const int BatchSize = 200;
@@ -194,6 +198,15 @@ public sealed partial class CampaignSendJobHandler(
         PlatformDbContext db, Campaign campaign, ContactChannel channel, List<CampaignAudience> batch, DateTime now, Dictionary<string, int> counts,
         CancellationToken ct)
     {
+        // Plan 4 Task 6: the sending gate, once per batch for the campaign's rooftop. Closed (an entitlement ended, the switch turned off,
+        // onboarding no longer live) → every recipient of this batch is Skipped with the gate's reason; the next batches do the same.
+        if (await providers.ResolveAsync(db, campaign.TenantId, campaign.RooftopId, channel, ct) is ProviderResolution.Blocked blocked)
+        {
+            foreach (var recipient in batch)
+                Record(db, campaign, recipient, channel, CampaignSendStatus.Skipped, blocked.Reason, null, now, counts);
+            return;
+        }
+
         var started = time.GetTimestamp();
         var ids = batch.Select(a => a.CustomerId).ToList();
         Dictionary<Guid, (Guid Id, string Point)> points;
