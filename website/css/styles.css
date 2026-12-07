@@ -1,0 +1,235 @@
+/* Dealer Dynamo landing page */
+
+:root {
+  --ink: #0a0c11;
+  --ink-raised: #1a2030;
+  --accent: #ffd21f;
+  --text: #ffffff;
+  --text-soft: #e8ecf4;
+  --text-muted: #c9d0de;
+  /* Width of the car body. The image is wider because it also holds the
+     headlight beam and speed trails: body is 600 of 1540 viewBox units. */
+  --car-body: clamp(280px, 46vw, 680px);
+  --car-image: calc(var(--car-body) * 1540 / 600);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--ink);
+  color: var(--text);
+  font-family: Inter, system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+.hero {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 100vh;
+  min-height: 100svh;
+  overflow: hidden;
+  background: radial-gradient(ellipse at 50% 58%, var(--ink-raised) 0%, var(--ink) 62%);
+}
+
+/* Racing car, behind the title */
+
+.title-wrap {
+  position: relative;
+}
+
+/* Full-width lane anchored to the title, so the car always passes behind it */
+.track {
+  position: absolute;
+  bottom: -4%;
+  left: 50%;
+  width: 100vw;
+  margin-left: -50vw;
+  pointer-events: none;
+}
+
+.car {
+  display: block;
+  width: var(--car-image);
+  max-width: none;
+  height: auto;
+  animation: race 4.2s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+}
+
+.road {
+  height: 3px;
+  margin-top: -4px;
+  background-image: repeating-linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0.28) 0 120px,
+    transparent 120px 240px
+  );
+  animation: road 0.5s linear infinite;
+}
+
+@keyframes race {
+  0% {
+    transform: translateX(-100%);
+  }
+  62%,
+  100% {
+    transform: translateX(100vw);
+  }
+}
+
+@keyframes road {
+  to {
+    background-position: -240px 0;
+  }
+}
+
+/* Foreground content */
+
+.content {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: clamp(20px, 3vw, 36px);
+  padding: 48px 24px;
+  text-align: center;
+}
+
+.title {
+  position: relative;
+  margin: 0;
+  font-family: "Chakra Petch", Inter, sans-serif;
+  font-size: clamp(52px, 11.5vw, 176px);
+  font-style: italic;
+  font-weight: 700;
+  line-height: 0.95;
+  letter-spacing: -0.02em;
+  text-transform: uppercase;
+  text-shadow: 0 0 28px var(--ink), 0 4px 0 var(--ink);
+}
+
+.accent {
+  color: var(--accent);
+}
+
+.products {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(14px, 2.4vw, 32px);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--text-soft);
+  font-size: clamp(15px, 1.7vw, 24px);
+  font-weight: 600;
+  letter-spacing: 0.32em;
+  text-transform: uppercase;
+  text-shadow: 0 0 16px var(--ink);
+}
+
+.products li {
+  display: flex;
+  align-items: center;
+  gap: clamp(14px, 2.4vw, 32px);
+  padding-left: 0.32em;
+}
+
+.products li + li::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  margin-left: -0.32em;
+  background: var(--accent);
+  transform: rotate(45deg);
+}
+
+.repo-link {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  min-height: 48px;
+  margin-top: clamp(4px, 1vw, 12px);
+  padding: 10px 22px;
+  border: 2px solid var(--accent);
+  border-radius: 999px;
+  background: rgba(10, 12, 17, 0.82);
+  color: var(--accent);
+  font-size: clamp(14px, 1.2vw, 17px);
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-decoration: none;
+  transition: background-color 0.15s ease, transform 0.15s ease;
+}
+
+.repo-link:hover {
+  background: rgba(255, 210, 31, 0.14);
+  transform: translateY(-1px);
+}
+
+.repo-link:focus-visible,
+.licensing a:focus-visible {
+  outline: 3px solid var(--text);
+  outline-offset: 3px;
+}
+
+.repo-link-action {
+  color: var(--text);
+}
+
+.divider {
+  width: 1px;
+  height: 18px;
+  background: rgba(255, 210, 31, 0.5);
+}
+
+.licensing {
+  max-width: 640px;
+  margin: 0;
+  color: var(--text-muted);
+  font-size: clamp(14px, 1.1vw, 16px);
+  font-weight: 500;
+  line-height: 1.6;
+  text-shadow: 0 0 16px var(--ink);
+}
+
+.licensing a {
+  display: inline-block;
+  padding: 12px 0;
+  color: var(--accent);
+  font-weight: 600;
+  text-underline-offset: 4px;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 480px) {
+  .divider {
+    display: none;
+  }
+}
+
+/* Park the car behind the title for visitors who prefer no motion.
+   The car body's centre sits 54.5% across the image. */
+@media (prefers-reduced-motion: reduce) {
+  .car {
+    animation: none;
+    transform: translateX(calc(50vw - 54.5%));
+  }
+
+  .road {
+    animation: none;
+  }
+
+  .repo-link {
+    transition: none;
+  }
+}
