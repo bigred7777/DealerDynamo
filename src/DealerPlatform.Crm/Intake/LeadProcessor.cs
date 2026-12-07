@@ -124,12 +124,16 @@ public sealed class LeadProcessor(
         await db.SaveChangesAsync(ct);
 
         var consentRefused = false;
-        if (lead.Consent is { } consent)
+        if (lead.Consent is { } offered && await KeepsDealerConsentAsync(db, lead, raw, offered, ct))
         {
-            // Plan 4 Task 8 (U-P4-7): consent that arrived with a third-party lead (ADF, by HTTP or email) is ThirdPartyLead; the dealer's own
-            // capture (staff entry, its website forms, its own SMS line) is Dealer. Decided by the stored raw payload's format, never by a
-            // payload field; a lead that carries the dealer website's form submission is the dealer's own (as the backfill decides: form:{id}).
-            var thirdParty = raw.Format == ThirdPartyFormat && lead.FormSubmissionId is null;
+            // Fix round 1 (I2): a dealer opt-in is already the point's latest row; a third-party opt-in would outrank it and cost the customer
+            // the automated texts they agreed to. Nothing is written (no consent, no evidence), as START does for an opted-in number (R36).
+            logger.LogInformation("Consent on raw lead payload {RawPayloadId} was not recorded: the contact point already has the dealer's opt-in.",
+                lead.RawPayloadId);
+        }
+        else if (lead.Consent is { } consent)
+        {
+            var thirdParty = IsThirdParty(lead, raw);
             var proof = thirdParty && HasProof(consent);
             var recorded = await customers.RecordConsentAsync(
                 db, customerId, consent.Channel, consent.ContactPoint, ConsentStatus.OptIn,
@@ -312,8 +316,35 @@ public sealed class LeadProcessor(
         _ => DateTime.SpecifyKind(value, DateTimeKind.Utc),
     };
 
-    /// <summary>The raw payload format whose consent is <c>ThirdPartyLead</c> (Plan 4 Task 8): ADF from a lead provider, by HTTP or email.</summary>
-    public const string ThirdPartyFormat = "adf";
+    /// <summary>
+    /// The raw payload formats whose consent is the dealer's own (Plan 4 Task 8): staff entry, the dealer's website forms, its own SMS line.
+    /// Every other format (ADF by HTTP or email, a reprocessed email-ADF stored as <c>email</c>) is third-party: the same deny-list as the
+    /// <c>CrmConsentCapturedBy</c> backfill (fix round 1, M4).
+    /// </summary>
+    public static readonly IReadOnlySet<string> DealerFormats = new HashSet<string>(["manual", "form", "sms"], StringComparer.Ordinal);
+
+    /// <summary>
+    /// Plan 4 Task 8 (U-P4-7): whether the lead's consent arrived with a third-party lead. Decided by the stored raw payload's format, never by
+    /// a payload field; a lead that carries the dealer website's form submission is the dealer's own (as the backfill decides: form:{id}).
+    /// </summary>
+    private static bool IsThirdParty(LeadReceived lead, RawState raw) => !DealerFormats.Contains(raw.Format) && lead.FormSubmissionId is null;
+
+    /// <summary>
+    /// Fix round 1 (I2): for a third-party consent, takes the point's consent lock (held to commit, as <c>RecordConsentAsync</c> takes it) and
+    /// answers whether the point's latest row is already a dealer opt-in, which a third-party opt-in must not outrank.
+    /// </summary>
+    private static async Task<bool> KeepsDealerConsentAsync(PlatformDbContext db, LeadReceived lead, RawState raw, LeadConsent consent, CancellationToken ct)
+    {
+        if (!IsThirdParty(lead, raw) || !Enum.IsDefined(consent.Channel))
+            return false;
+        var point = consent.Channel == ContactChannel.Email ? ContactPoints.NormalizeEmail(consent.ContactPoint ?? "") : ContactPoints.NormalizePhone(consent.ContactPoint ?? "");
+        if (point is null)
+            return false;
+        await ContactPointLock.AcquireAsync(db, consent.Channel, point, ct);
+        var latest = await ConsentQueries.LatestPerContactPoint(db.Set<ContactConsent>().Where(c => c.Channel == consent.Channel && c.ContactPoint == point))
+            .AsNoTracking().Select(c => new { c.Status, c.CapturedBy }).FirstOrDefaultAsync(ct);
+        return latest is { Status: ConsentStatus.OptIn, CapturedBy: ConsentCapturedBy.Dealer };
+    }
 
     /// <summary>Whether a third-party consent carries proof (spec 7.9): the disclosure text shown, and an IP address or a certificate reference.</summary>
     private static bool HasProof(LeadConsent consent) =>

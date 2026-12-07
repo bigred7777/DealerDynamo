@@ -1,5 +1,6 @@
 using System.Data.SqlTypes;
 using System.Globalization;
+using System.Text.RegularExpressions;
 using DealerPlatform.Caching;
 using DealerPlatform.Data.Crm;
 using Microsoft.Extensions.Logging;
@@ -245,8 +246,8 @@ public static class QuietHours
 /// <c>Transactional</c> and <c>Conversational</c> accept any basis.</item>
 /// <item><b>Who captured it</b> (Plan 4 Task 8, U-P4-7, spec 7.7/7.9). For <c>Automated</c> and <c>Marketing</c> SMS, a written opt-in that is
 /// <c>ConsentCapturedBy.ThirdPartyLead</c> qualifies only when <paramref name="thirdParty"/> says every override condition holds
-/// (<see cref="ThirdPartyConsentFacts.Qualifies"/>); otherwise (or with no facts) <see cref="SmsConsentThirdParty"/>. Checked after the
-/// written-consent rule. <c>Transactional</c> and <c>Conversational</c> SMS and all email are unaffected.</item>
+/// (<see cref="ThirdPartyConsentFacts.Qualifies"/>); otherwise (or with no facts) <see cref="SmsConsentThirdParty"/>. Checked before the
+/// written-consent rule, so unqualified third-party consent is always reported as such. <c>Transactional</c> and <c>Conversational</c> SMS and all email are unaffected.</item>
 /// <item><b>Email.</b> Refused (<see cref="EmailOptedOut"/>) only when the latest row is <c>OptOut</c>; the basis does not matter.</item>
 /// <item><b>Possible revocation</b> (Task 12, R35). <paramref name="possibleRevocationPending"/>: an Open <c>crm.PossibleRevocation</c>
 /// exists for exactly this channel and point. Then <c>Automated</c> and <c>Marketing</c> sends are refused with
@@ -292,10 +293,11 @@ public static class ConsentPolicy
             case ContactChannel.Sms:
                 if (latest is not { Status: ConsentStatus.OptIn })
                     return new ConsentDecision.Denied(SmsNoOptIn);
-                if (automated && (latest.Basis != ConsentBasis.Written || string.IsNullOrWhiteSpace(latest.EvidenceRef)))
-                    return new ConsentDecision.Denied(SmsRequiresWrittenConsent);
+                // Spec 7.7 (fix round 1, I3): third-party consent is refused for what it is, before the written-basis rule.
                 if (automated && latest.CapturedBy != ConsentCapturedBy.Dealer && thirdParty is not { Qualifies: true })
                     return new ConsentDecision.Denied(SmsConsentThirdParty);
+                if (automated && (latest.Basis != ConsentBasis.Written || string.IsNullOrWhiteSpace(latest.EvidenceRef)))
+                    return new ConsentDecision.Denied(SmsRequiresWrittenConsent);
                 quietHoursApply = true;
                 break;
             case ContactChannel.Email:
@@ -350,9 +352,12 @@ public static class ConsentPolicy
 public sealed record ThirdPartyConsentFacts(
     bool EntitlementEffective, bool SourceAllowlisted, string? DisclosureText, bool HasIpOrCertificate, IReadOnlyList<string> LegalNames)
 {
+    /// <summary>A legal name shorter than this (trimmed) never matches: it would name nobody in particular.</summary>
+    public const int MinLegalNameLength = 3;
+
     /// <summary>
     /// All four conditions: the entitlement, the allowlist, proof (disclosure plus IP or certificate), and the disclosure naming the
-    /// rooftop's or the group's legal name (case-insensitive; with no legal name configured the rule fails, ruling R12).
+    /// rooftop's or the group's legal name (<see cref="NamesDealer"/>; with no usable legal name configured the rule fails, ruling R12).
     /// </summary>
     public bool Qualifies
     {
@@ -360,7 +365,21 @@ public sealed record ThirdPartyConsentFacts(
         {
             if (!EntitlementEffective || !SourceAllowlisted || !HasIpOrCertificate || DisclosureText is not { } text || string.IsNullOrWhiteSpace(text))
                 return false;
-            return LegalNames.Any(n => !string.IsNullOrWhiteSpace(n) && text.Contains(n.Trim(), StringComparison.OrdinalIgnoreCase));
+            return LegalNames.Any(n => NamesDealer(text, n));
         }
+    }
+
+    /// <summary>
+    /// Whether <paramref name="disclosure"/> names <paramref name="legalName"/> as whole words (fix round 1, M5): case-insensitive, any run of
+    /// whitespace in the name matching any run in the text, and no letter or digit directly before or after (so "Ford" is not found in
+    /// "Stanford"). A name shorter than <see cref="MinLegalNameLength"/> never matches.
+    /// </summary>
+    public static bool NamesDealer(string? disclosure, string? legalName)
+    {
+        var words = (legalName ?? "").Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        if (string.IsNullOrWhiteSpace(disclosure) || string.Join(' ', words).Length < MinLegalNameLength)
+            return false;
+        var pattern = @"(?<![\p{L}\p{N}])" + string.Join(@"\s+", words.Select(Regex.Escape)) + @"(?![\p{L}\p{N}])";
+        return Regex.IsMatch(disclosure, pattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
     }
 }

@@ -16,13 +16,13 @@ using LogLevel = Microsoft.Extensions.Logging.LogLevel;
 namespace DealerPlatform.Crm.Messaging;
 
 /// <summary>
-/// New contexts on the platform login (dp_platform), bound to a tenant: the only login that may end an entitlement (Plan 4 Task 4 grants
-/// dp_platform UPDATE of <c>EffectiveTo</c>; dp_app may only read). The Workers register it from <c>ConnectionStrings:Platform</c>; the
-/// third-party consent kill switch is its only user there.
+/// New contexts on the kill switch's own login (role <c>dp_killswitch</c>, fix round 1 I1), bound to a tenant. The role is dp_app plus one grant:
+/// UPDATE of <c>platform.TenantEntitlement</c> (<c>EffectiveTo</c>, <c>UpdatedAt</c>, <c>UpdatedBy</c>), so it can end an entitlement and
+/// nothing else dp_app cannot do (migration <c>CrmConsentCapturedBy</c>). The Workers register it from <c>ConnectionStrings:KillSwitch</c>.
 /// </summary>
-public sealed class PlatformLoginContexts(Func<Guid, PlatformDbContext> open)
+public sealed class KillSwitchContexts(Func<Guid, PlatformDbContext> open)
 {
-    /// <summary>A new context on the platform login with <paramref name="tenantId"/> in SESSION_CONTEXT. The caller disposes it.</summary>
+    /// <summary>A new context on the kill switch login with <paramref name="tenantId"/> in SESSION_CONTEXT. The caller disposes it.</summary>
     public PlatformDbContext Open(Guid tenantId) => open(tenantId);
 }
 
@@ -32,8 +32,9 @@ public sealed class PlatformLoginContexts(Func<Guid, PlatformDbContext> open)
 /// <list type="number">
 /// <item><b>Nothing to watch</b>: the tenant has no current or future <c>true</c> period of the entitlement (at any level) → no-op, and the job
 /// is cancelled (no next run). The ops grant schedules it again.</item>
-/// <item><b>Measure</b> (only while a period is in effect now), over the trailing <see cref="ThirdPartyConsentOptions.Window"/> (30 days) of
-/// outbound messages that relied on third-party consent (<c>Message.ConsentCapturedBy = ThirdPartyLead</c>, ruling R12):
+/// <item><b>Measure</b> (only while a period is in effect now), over the trailing <see cref="ThirdPartyConsentOptions.Window"/> (30 days),
+/// clamped to start no earlier than the current run of contiguous periods (fix round 1, M6: after a re-grant the sends that tripped the old
+/// period are not counted again), of outbound messages that relied on third-party consent (<c>Message.ConsentCapturedBy = ThirdPartyLead</c>, ruling R12):
 /// <list type="bullet">
 /// <item><b>sends</b>: those Sent or Delivered, plus those Failed with a complaint code (a carrier-filtered message was still sent);</item>
 /// <item><b>opt-outs</b>: distinct recipients of those sends with an SMS opt-out after the send, inside the window, from a STOP keyword or
@@ -42,12 +43,14 @@ public sealed class PlatformLoginContexts(Func<Guid, PlatformDbContext> open)
 /// </list>
 /// Zero sends → nothing happens. Otherwise, opt-outs ÷ sends above <see cref="ThirdPartyConsentOptions.MaxOptOutRate"/> or complaints ÷
 /// sends above <see cref="ThirdPartyConsentOptions.MaxComplaintRate"/> trips the switch; below both, the next run is scheduled a day on.</item>
-/// <item><b>Trip</b>, in one transaction on the platform login (<see cref="PlatformLoginContexts"/>): every current or future <c>true</c>
+/// <item><b>Trip</b>, in one transaction on the kill switch login (<see cref="KillSwitchContexts"/>): every current or future <c>true</c>
 /// period of the key is ended through <see cref="EntitlementService.EndAsync(PlatformDbContext, Guid, DateTime, string, EditableBy, EntitlementPrecondition?, CancellationToken)"/>
 /// with tier <see cref="EditableBy.System"/> and reason <see cref="KillSwitchReason"/>: the current one at now, each future one at its own
 /// start (an empty period), so a booked later period cannot silently re-enable the override. Each end is a checked write on the row version
-/// just read; a concurrent edit (<see cref="EntitlementWriteResult.PreconditionFailed"/>) rolls the attempt back and the rows are reloaded,
-/// up to <see cref="ThirdPartyConsentOptions.MaxEndAttempts"/> times, then the run fails (the scheduler retries it). In the same transaction:
+/// just read; a concurrent edit (<see cref="EntitlementWriteResult.PreconditionFailed"/>, or the row gone) rolls the attempt back and the rows
+/// are reloaded, up to <see cref="ThirdPartyConsentOptions.MaxEndAttempts"/> times, then the run fails (the scheduler retries it). Any other
+/// refusal (<see cref="EntitlementWriteResult.Invalid"/>: a bug, not a race) is logged at Error, rolled back, and the check is simply booked for
+/// the next day (fix round 1, M7). In the same transaction:
 /// the operators' alert (a <c>platform.AuditLog</c> row with action <see cref="AlertAuditAction"/>, counts and rates only), the event
 /// <see cref="CrmEvents.ThirdPartyConsentDisabled"/>, and the pause of the automated enrollments that rest only on third-party consent (see
 /// <see cref="PauseAsync"/>). No next run.</item>
@@ -55,7 +58,7 @@ public sealed class PlatformLoginContexts(Func<Guid, PlatformDbContext> open)
 /// Logs ids, counts and rates only. Scoped.
 /// </summary>
 public sealed partial class ThirdPartyConsentKillSwitchJobHandler(
-    EntitlementService entitlements, PlatformLoginContexts platform, EnrollmentService enrollments, ThirdPartyConsentOptions options,
+    EntitlementService entitlements, KillSwitchContexts contexts, EnrollmentService enrollments, ThirdPartyConsentOptions options,
     TimeProvider time, ILogger<ThirdPartyConsentKillSwitchJobHandler> logger) : IScheduledJobHandler
 {
     /// <summary>The audit reason of the entitlement ends (carried from the Task 4 review).</summary>
@@ -85,25 +88,31 @@ public sealed partial class ThirdPartyConsentKillSwitchJobHandler(
         var now = EntitlementService.ToUtc(time.GetUtcNow().UtcDateTime);
         var jobs = new SqlJobScheduler(db);
 
-        var periods = await Watched(db.Set<TenantEntitlement>().AsNoTracking(), now).Select(e => e.EffectiveFrom).ToListAsync(ct);
-        if (periods.Count == 0)
+        // Every non-empty true period, past ones included (for the contiguous run behind the current one).
+        var periods = await db.Set<TenantEntitlement>().AsNoTracking()
+            .Where(e => e.Key == EntitlementKeys.SmsAllowThirdPartyLeadConsent && e.Value == "true" && (e.EffectiveTo == null || e.EffectiveTo > e.EffectiveFrom))
+            .Select(e => new Period(e.EffectiveFrom, e.EffectiveTo)).ToListAsync(ct);
+        if (!periods.Any(p => p.To == null || p.To > now))
         {
             await jobs.CancelAsync(Kind, job.RefId, ct);
             LogNothingToWatch(logger, tenantId);
             return;
         }
 
-        if (periods.Any(from => from <= now))
+        if (CoverageStart(periods, now) is { } coveredSince)
         {
-            var m = await MeasureAsync(db, now, ct);
+            var from = now - options.Window > coveredSince ? now - options.Window : coveredSince;
+            var m = await MeasureAsync(db, from, now, ct);
             var optOutRate = m.Sends == 0 ? 0 : (double)m.OptOuts / m.Sends;
             var complaintRate = m.Sends == 0 ? 0 : (double)m.Complaints / m.Sends;
             LogMeasured(logger, tenantId, m.Sends, m.OptOuts, m.Complaints);
             if (m.Sends > 0 && (optOutRate > options.MaxOptOutRate || complaintRate > options.MaxComplaintRate))
             {
-                await TripAsync(tenantId, now, m, optOutRate, complaintRate, ct);
-                await jobs.CancelAsync(Kind, job.RefId, ct);
-                return;
+                if (await TripAsync(tenantId, now, m, optOutRate, complaintRate, ct))
+                {
+                    await jobs.CancelAsync(Kind, job.RefId, ct);
+                    return;
+                }
             }
         }
 
@@ -115,11 +124,27 @@ public sealed partial class ThirdPartyConsentKillSwitchJobHandler(
         rows.Where(e => e.Key == EntitlementKeys.SmsAllowThirdPartyLeadConsent && e.Value == "true"
                         && (e.EffectiveTo == null || (e.EffectiveTo > now && e.EffectiveTo > e.EffectiveFrom)));
 
+    private sealed record Period(DateTime From, DateTime? To);
+
+    /// <summary>
+    /// When the override has been in effect without a break up to <paramref name="now"/>: the earliest start among the periods in effect now,
+    /// walked back through periods that end exactly where the run starts (a renewal booked back to back). Null when none is in effect now.
+    /// </summary>
+    private static DateTime? CoverageStart(IReadOnlyList<Period> periods, DateTime now)
+    {
+        var current = periods.Where(p => p.From <= now && (p.To == null || p.To > now)).ToList();
+        if (current.Count == 0)
+            return null;
+        var start = current.Min(p => p.From);
+        while (periods.Where(p => p.To == start && p.From < start).Select(p => (DateTime?)p.From).Min() is { } earlier)
+            start = earlier;
+        return start;
+    }
+
     private sealed record Measures(int Sends, int OptOuts, int Complaints);
 
-    private async Task<Measures> MeasureAsync(PlatformDbContext db, DateTime now, CancellationToken ct)
+    private async Task<Measures> MeasureAsync(PlatformDbContext db, DateTime from, DateTime now, CancellationToken ct)
     {
-        var from = now - options.Window;
         var codes = options.ComplaintCodes.ToList();
         var sources = ThirdPartyConsent.OptOutSources.ToList();
         var sends = db.Set<Message>().AsNoTracking()
@@ -138,11 +163,12 @@ public sealed partial class ThirdPartyConsentKillSwitchJobHandler(
         return new Measures(sent, optOuts, complaints);
     }
 
-    private async Task TripAsync(Guid tenantId, DateTime now, Measures m, double optOutRate, double complaintRate, CancellationToken ct)
+    /// <summary>Ends the override (see the type remarks). False when an end was refused as Invalid (logged at Error, nothing written).</summary>
+    private async Task<bool> TripAsync(Guid tenantId, DateTime now, Measures m, double optOutRate, double complaintRate, CancellationToken ct)
     {
         for (var attempt = 1; attempt <= options.MaxEndAttempts; attempt++)
         {
-            await using var ops = platform.Open(tenantId);
+            await using var ops = contexts.Open(tenantId);
             await using var tx = await ops.Database.BeginTransactionAsync(ct);
             var targets = await Watched(ops.Set<TenantEntitlement>().AsNoTracking(), now)
                 .OrderBy(e => e.EffectiveFrom).ThenBy(e => e.Id).Select(e => new { e.Id, e.EffectiveFrom, e.RowVersion }).ToListAsync(ct);
@@ -154,19 +180,19 @@ public sealed partial class ThirdPartyConsentKillSwitchJobHandler(
             {
                 var endAt = target.EffectiveFrom <= now ? now : target.EffectiveFrom;
                 var result = await entitlements.EndAsync(ops, target.Id, endAt, KillSwitchReason, EditableBy.System, new EntitlementPrecondition(target.RowVersion), ct);
-                switch (result)
+                if (result is EntitlementWriteResult.Ok)
+                    continue;
+                // A concurrent edit: changed or (not possible: no DELETE grant) removed since the read. Reload and retry.
+                if (result is EntitlementWriteResult.PreconditionFailed or EntitlementWriteResult.NotFound)
                 {
-                    case EntitlementWriteResult.Ok:
-                        continue;
-                    // A concurrent edit: shortened, ended or (not possible: no DELETE grant) removed since the read. Reload and retry.
-                    case EntitlementWriteResult.PreconditionFailed or EntitlementWriteResult.NotFound or EntitlementWriteResult.Invalid:
-                        conflict = true;
-                        break;
-                    default:
-                        throw new InvalidOperationException($"Ending entitlement {target.Id} failed: {result.GetType().Name}.");
+                    conflict = true;
+                    break;
                 }
 
-                break;
+                // Anything else is not a race: retrying would only repeat it. Nothing is written; the next daily run looks again.
+                await tx.RollbackAsync(ct);
+                LogEndRefused(logger, tenantId, target.Id, result is EntitlementWriteResult.Invalid invalid ? invalid.Field : result.GetType().Name);
+                return false;
             }
 
             if (conflict)
@@ -191,7 +217,7 @@ public sealed partial class ThirdPartyConsentKillSwitchJobHandler(
             await tx.CommitAsync(ct);
             LogTripped(logger, tenantId, targets.Count, m.Sends, optOutRate.ToString("0.####", CultureInfo.InvariantCulture),
                 complaintRate.ToString("0.####", CultureInfo.InvariantCulture), paused);
-            return;
+            return true;
         }
 
         throw new InvalidOperationException(
@@ -245,6 +271,10 @@ public sealed partial class ThirdPartyConsentKillSwitchJobHandler(
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Tenant {TenantId} third-party consent sends in the window: {Sends}, opt-outs {OptOuts}, complaints {Complaints}.")]
     private static partial void LogMeasured(ILogger logger, Guid tenantId, int sends, int optOuts, int complaints);
+
+    [LoggerMessage(Level = LogLevel.Error,
+        Message = "Tenant {TenantId}: the third-party consent kill switch could not end entitlement {EntitlementId} ({Refusal}); nothing was changed, the check runs again tomorrow.")]
+    private static partial void LogEndRefused(ILogger logger, Guid tenantId, Guid entitlementId, string refusal);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Tenant {TenantId}: ending the third-party consent override met a concurrent edit (attempt {Attempt}); reloading.")]
     private static partial void LogRetry(ILogger logger, Guid tenantId, int attempt);

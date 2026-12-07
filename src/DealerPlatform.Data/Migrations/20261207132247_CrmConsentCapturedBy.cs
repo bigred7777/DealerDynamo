@@ -18,6 +18,10 @@ namespace DealerPlatform.Data.Migrations
     /// reference is present, composite tenant FKs to the consent and the lead source.</item>
     /// <item><c>crm.ThirdPartyConsentSource</c>: the operator allowlist (manifest ReadOnly for dp_app; INSERT and DELETE granted directly to
     /// dp_platform, the ops endpoints' login, as <c>PlatformEntitlements</c> did for entitlements).</item>
+    /// <item>Role <c>dp_killswitch</c> (fix round 1, I1): the Workers' third-party consent kill switch login (<c>ConnectionStrings:KillSwitch</c>),
+    /// single-purpose like dp_scheduler. A member of dp_app (it pauses enrollments and writes the alert, outbox and audit rows as the tenant)
+    /// plus exactly one direct grant: UPDATE of <c>platform.TenantEntitlement</c> (<c>EffectiveTo</c>, <c>UpdatedAt</c>, <c>UpdatedBy</c>),
+    /// the columns <c>EntitlementService.EndAsync</c> writes. No INSERT, no DELETE, no other column; dp_app's SELECT covers the reads.</item>
     /// </list>
     /// </summary>
     public partial class CrmConsentCapturedBy : Migration
@@ -167,6 +171,9 @@ namespace DealerPlatform.Data.Migrations
 
             migrationBuilder.Sql("INSERT security.TableAccess (SchemaName, TableName, AppAccess) VALUES (N'crm', N'ConsentEvidence', N'ReadInsert'), (N'crm', N'ThirdPartyConsentSource', N'ReadOnly');");
             migrationBuilder.Sql("GRANT INSERT, DELETE ON OBJECT::crm.ThirdPartyConsentSource TO dp_platform;");
+            migrationBuilder.Sql("IF DATABASE_PRINCIPAL_ID(N'dp_killswitch') IS NULL CREATE ROLE dp_killswitch AUTHORIZATION dbo;");
+            migrationBuilder.Sql("ALTER ROLE dp_app ADD MEMBER dp_killswitch;");
+            migrationBuilder.Sql("GRANT UPDATE ON OBJECT::platform.TenantEntitlement ([EffectiveTo], [UpdatedAt], [UpdatedBy]) TO dp_killswitch;");
             migrationBuilder.Sql("EXEC security.usp_RebuildTenantPolicies;");
             migrationBuilder.Sql("EXEC security.usp_ApplyGrants;");
         }
@@ -175,6 +182,9 @@ namespace DealerPlatform.Data.Migrations
         protected override void Down(MigrationBuilder migrationBuilder)
         {
             migrationBuilder.Sql("REVOKE INSERT, DELETE ON OBJECT::crm.ThirdPartyConsentSource FROM dp_platform;");
+            migrationBuilder.Sql("IF DATABASE_PRINCIPAL_ID(N'dp_killswitch') IS NOT NULL REVOKE UPDATE ON OBJECT::platform.TenantEntitlement ([EffectiveTo], [UpdatedAt], [UpdatedBy]) FROM dp_killswitch;");
+            migrationBuilder.Sql("IF DATABASE_PRINCIPAL_ID(N'dp_killswitch') IS NOT NULL ALTER ROLE dp_app DROP MEMBER dp_killswitch;");
+            migrationBuilder.Sql("IF DATABASE_PRINCIPAL_ID(N'dp_killswitch') IS NOT NULL DROP ROLE dp_killswitch;");
             migrationBuilder.Sql("DELETE security.TableAccess WHERE SchemaName = N'crm' AND TableName IN (N'ConsentEvidence', N'ThirdPartyConsentSource');");
             migrationBuilder.Sql("EXEC security.usp_RemoveTableFromPolicies N'crm', N'ConsentEvidence';");
             migrationBuilder.Sql("EXEC security.usp_RemoveTableFromPolicies N'crm', N'ThirdPartyConsentSource';");

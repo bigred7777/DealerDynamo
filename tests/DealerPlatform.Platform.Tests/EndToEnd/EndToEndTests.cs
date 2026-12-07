@@ -46,7 +46,7 @@ public sealed class EndToEndTests(PlatformFixture platform) : IAsyncLifetime
             ["ConnectionStrings:App"] = Sql.AppConnectionString,
             ["ConnectionStrings:Relay"] = Sql.RelayConnectionString,
             ["ConnectionStrings:Scheduler"] = Sql.SchedulerConnectionString,
-            ["ConnectionStrings:Platform"] = Sql.PlatformConnectionString,
+            ["ConnectionStrings:KillSwitch"] = Sql.KillSwitchConnectionString,
             ["RabbitMq:Uri"] = platform.Rabbit.AmqpUri,
             ["RabbitMq:ClientName"] = "e2e-workers",
             ["Redis:ConnectionString"] = platform.Redis.ConnectionString,

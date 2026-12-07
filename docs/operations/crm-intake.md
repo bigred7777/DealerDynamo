@@ -345,6 +345,9 @@ job's tenant on the app login.
 
 - `ConnectionStrings:Scheduler` (*secret*): the **dp_scheduler** login. It can only execute the claim, complete, release and
   fail procedures. Required outside Development: without it no job would ever run, so the host refuses to start.
+- `ConnectionStrings:KillSwitch` (*secret*): the **dp_killswitch** login of the daily third-party consent kill switch
+  (`crm.consent.third_party_check`, Plan 4 Task 8). It is dp_app plus UPDATE of an entitlement's end (`EffectiveTo`, `UpdatedAt`,
+  `UpdatedBy`) and nothing else; `usp_ApplyGrants` fails the deploy (50074) if the role holds more. Required outside Development.
 - `Scheduler:MaxTransientAge` (default `00:15:00`, at most 1 day): how long after its due time a job keeps being retried after
   transient failures (deadlocks, timeouts) without counting attempts. After that, each failure counts; a job is given up after 10
   attempts with backoff. Each backoff moves the due time and opens a new window, so this is **not** a bound on duplicate sends:
@@ -392,6 +395,8 @@ to start without it, with a message that names the setting and never its value.
 | `ConnectionStrings:Platform` | `ConnectionStrings__Platform` | API | yes (every environment) | none | *secret*; dp_platform |
 | `ConnectionStrings:Relay` | `ConnectionStrings__Relay` | Workers | yes (every environment) | none | *secret*; dp_relay |
 | `ConnectionStrings:Scheduler` | `ConnectionStrings__Scheduler` | Workers | yes | none | *secret*; dp_scheduler |
+| `ConnectionStrings:KillSwitch` | `ConnectionStrings__KillSwitch` | Workers | yes | none | *secret*; dp_killswitch (dp_app plus UPDATE of `platform.TenantEntitlement` EffectiveTo/UpdatedAt/UpdatedBy only): the third-party consent kill switch ends entitlements with it. Create a login, map it to a user, add the user to role `dp_killswitch`. The Workers hold no dp_platform login |
+| `Crm:ThirdPartyConsent:*` | `Crm__ThirdPartyConsent__*` | Workers | no | `MaxOptOutRate` 0.02, `MaxComplaintRate` 0.003, `ComplaintCodes` 30007, 21610, `Window` 30 days, `MaxEndAttempts` 3 | kill switch thresholds (Plan 4 Task 8) |
 | `ConnectionStrings:Reporting` | `ConnectionStrings__Reporting` | API | no | falls back to `App` | *secret*; dp_app, read-only intent forced |
 | `Redis:ConnectionString` | `Redis__ConnectionString` | API, Workers | yes | `localhost:6379` (refused outside Development) | *secret* when it carries a password |
 | `Redis:Environment` | `Redis__Environment` | API, Workers | yes, not `dev` | `dev` | key prefix `dp:{env}:`; must match between API and Workers |

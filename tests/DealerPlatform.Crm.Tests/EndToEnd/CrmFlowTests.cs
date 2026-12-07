@@ -143,8 +143,8 @@ public sealed class CrmFlowTests(PlatformFixture platform) : IAsyncLifetime
             ["ConnectionStrings:App"] = Sql.AppConnectionString,
             ["ConnectionStrings:Relay"] = Sql.RelayConnectionString,
             ["ConnectionStrings:Scheduler"] = Sql.SchedulerConnectionString,
-            // Plan 4 Task 8: required outside Development (the third-party consent kill switch ends entitlements on it).
-            ["ConnectionStrings:Platform"] = Sql.PlatformConnectionString,
+            // Plan 4 Task 8: required outside Development (the third-party consent kill switch ends entitlements on it, as dp_killswitch).
+            ["ConnectionStrings:KillSwitch"] = Sql.KillSwitchConnectionString,
             ["RabbitMq:Uri"] = platform.Rabbit.AmqpUri,
             ["RabbitMq:ClientName"] = "crm-e2e-" + Guid.NewGuid().ToString("N")[..8],
             ["Redis:ConnectionString"] = platform.Redis.ConnectionString,

@@ -25,8 +25,9 @@ namespace DealerPlatform.Api.Endpoints.Ops;
 /// <item><c>POST</c>, body <c>{leadSourceId, reason}</c>: adds the source. The reason is required (the contract reference and indemnity
 /// acknowledgement). 201 with the row and its ETag; 400 for a missing field or a lead source the tenant does not have; 409 when it is already
 /// listed.</item>
-/// <item><c>DELETE /{leadSourceId}?reason=</c>: removes the source (If-Match required: 428 / 412). Future sends on that source's consent are
-/// denied; past consent rows are not changed (ruling R12). 204; 404 when it is not listed.</item>
+/// <item><c>DELETE /{leadSourceId}?reason=</c>: removes the source. The reason is required (400), as for POST; If-Match required (428 / 412).
+/// Future sends on that source's consent are denied; past consent rows are not changed (ruling R12). 204; 404 naming the lead source when it
+/// is not listed.</item>
 /// </list>
 /// </summary>
 public static partial class OpsThirdPartyConsentEndpoints
@@ -118,7 +119,9 @@ public static partial class OpsThirdPartyConsentEndpoints
         ILoggerFactory loggers, CancellationToken ct)
     {
         reason = reason?.Trim();
-        if (reason?.Length > AuditActor.MaxReasonLength)
+        if (string.IsNullOrEmpty(reason))
+            return SettingsEndpoints.Invalid("reason", "Required: why the source is removed.");
+        if (reason.Length > AuditActor.MaxReasonLength)
             return SettingsEndpoints.Invalid("reason", $"At most {AuditActor.MaxReasonLength} characters.");
         if (!IfMatch.TryRead(context.Request, out var ifMatch, out var problem))
             return problem!;
@@ -133,14 +136,14 @@ public static partial class OpsThirdPartyConsentEndpoints
                 return OpsSettingsEndpoints.TenantNotFound();
             var row = await db.Set<ThirdPartyConsentSource>().SingleOrDefaultAsync(s => s.LeadSourceId == leadSourceId, ct);
             if (row is null)
-                return OpsSettingsEndpoints.TenantNotFound();
+                return Problems.Result(StatusCodes.Status404NotFound, ProblemTypes.NotFound, $"Lead source {leadSourceId} is not on the allowlist.");
             if (!row.RowVersion.AsSpan().SequenceEqual(ifMatch))
                 return IfMatch.Stale();
 
             // The database re-checks the version: a change between this read and the delete fails there.
             db.Entry(row).Property(s => s.RowVersion).OriginalValue = ifMatch;
             db.Remove(row);
-            using (db.BeginAuditActor(new AuditActor(nameof(EditableBy.Operator), string.IsNullOrEmpty(reason) ? null : reason)))
+            using (db.BeginAuditActor(new AuditActor(nameof(EditableBy.Operator), reason)))
             {
                 try
                 {

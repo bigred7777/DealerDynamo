@@ -25,21 +25,24 @@ namespace DealerPlatform.Platform.Tests.Workers;
 [Collection("platform")]
 public sealed class WorkersCrmWiringTests(PlatformFixture platform)
 {
-    private IHost Build() => WorkersHost.CreateBuilder([], new Dictionary<string, string?>
+    private IHost Build() => Builder([], killSwitch: true).Build();
+
+    /// <summary>The host's builder; <paramref name="killSwitch"/> false leaves <c>ConnectionStrings:KillSwitch</c> out.</summary>
+    private HostApplicationBuilder Builder(string[] args, bool killSwitch) => WorkersHost.CreateBuilder(args, new Dictionary<string, string?>
     {
+        ["ConnectionStrings:KillSwitch"] = killSwitch ? platform.Sql.KillSwitchConnectionString : null,
         ["Crm:Unsubscribe:SigningKey"] = ApiFactory.UnsubscribeSigningKey,
         ["Crm:Unsubscribe:PublicBaseUrl"] = "https://api.dealer.example",
         ["ConnectionStrings:App"] = platform.Sql.AppConnectionString,
         ["ConnectionStrings:Relay"] = platform.Sql.RelayConnectionString,
         ["ConnectionStrings:Scheduler"] = platform.Sql.SchedulerConnectionString,
-        ["ConnectionStrings:Platform"] = platform.Sql.PlatformConnectionString,
         ["RabbitMq:Uri"] = platform.Rabbit.AmqpUri,
         ["RabbitMq:ClientName"] = "wiring-" + Guid.NewGuid().ToString("N")[..8],
         ["Redis:ConnectionString"] = platform.Redis.ConnectionString,
         ["Redis:Environment"] = "t" + Guid.NewGuid().ToString("N")[..12],
         ["Redis:SyncTimeout"] = RedisFixture.CommandTimeout.ToString("c"),
         ["Redis:AsyncTimeout"] = RedisFixture.CommandTimeout.ToString("c"),
-    }).Build();
+    });
 
     [Fact]
     public async Task Workers_provider_resolves_crm_handlers_and_reads_rooftop_settings_as_the_tenant()
@@ -104,5 +107,25 @@ public sealed class WorkersCrmWiringTests(PlatformFixture platform)
         var snapshot = await host.Services.GetRequiredService<ITenantSettingsCache>().GetAsync(tenantId, default);
         Assert.Equal("25", snapshot.Setting(LeadProcessor.SlaSettingKey, rooftopId));
         Assert.Equal("45", snapshot.Setting(LeadProcessor.SlaSettingKey));
+    }
+
+    /// <summary>
+    /// Plan 4 Task 8 fix round 1 (M9): without <c>ConnectionStrings:KillSwitch</c> the host refuses to start outside Development/Test, naming
+    /// the setting; in Development it starts, and the kill switch's context factory throws a clear error (the job fails and is retried).
+    /// </summary>
+    [Fact]
+    public void Kill_switch_login_is_required_outside_development_and_its_factory_throws_without_it()
+    {
+        var e = Assert.Throws<InvalidOperationException>(() => Builder(["--environment=Staging"], killSwitch: false));
+        Assert.Contains("'ConnectionStrings:KillSwitch'", e.Message, StringComparison.Ordinal);
+
+        using var host = Builder(["--environment=Development"], killSwitch: false).Build();
+        var factory = host.Services.GetRequiredService<KillSwitchContexts>();
+        var thrown = Assert.Throws<InvalidOperationException>(() => factory.Open(Guid.NewGuid()));
+        Assert.Contains("'KillSwitch'", thrown.Message, StringComparison.Ordinal);
+
+        using var configured = Build();
+        using var db = configured.Services.GetRequiredService<KillSwitchContexts>().Open(Guid.NewGuid());
+        Assert.NotNull(db);
     }
 }

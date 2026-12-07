@@ -105,12 +105,13 @@ public static class WorkersHost
         // ITenantSettingsCache and the Func<Guid, PlatformDbContext> registered above.
         services.AddSettings();
 
-        // Plan 4 Task 8: new contexts on the platform login (dp_platform), for the third-party consent kill switch only (it ends entitlements,
-        // which dp_app may not). Without ConnectionStrings:Platform (Development/Test only; WorkersStartupValidation) that job fails and retries.
-        services.TryAddSingleton(_ => new PlatformLoginContexts(connections.Platform is { } platform
-            ? PlatformContexts(platform)
+        // Plan 4 Task 8 (fix round 1, I1): new contexts on the kill switch's own login (dp_killswitch: dp_app plus UPDATE of an entitlement's end),
+        // for the third-party consent kill switch only. The Workers hold no dp_platform login. Without ConnectionStrings:KillSwitch
+        // (Development/Test only; WorkersStartupValidation) that job fails and retries.
+        services.TryAddSingleton(_ => new KillSwitchContexts(connections.KillSwitch is { } killSwitch
+            ? TenantContexts(killSwitch)
             : _ => throw new InvalidOperationException(
-                $"Connection string '{WorkersConnectionStrings.PlatformName}' is not configured: the third-party consent kill switch cannot end an entitlement.")));
+                $"Connection string '{WorkersConnectionStrings.KillSwitchName}' is not configured: the third-party consent kill switch cannot end an entitlement.")));
 
         // The CRM module's handlers and services (ruling R7: each Plan 3 task extends AddCrmWorkers).
         services.AddCrmWorkers(configuration);
@@ -142,7 +143,7 @@ public static class WorkersHost
     }
 
     /// <summary>A factory of NEW, never pooled contexts on <paramref name="connectionString"/>, bound to the tenant asked for.</summary>
-    private static Func<Guid, PlatformDbContext> PlatformContexts(string connectionString)
+    private static Func<Guid, PlatformDbContext> TenantContexts(string connectionString)
     {
         var options = new DbContextOptionsBuilder<PlatformDbContext>().UseSqlServer(connectionString).Options;
         return tenantId => new PlatformDbContext(options, new FixedTenantContext(tenantId));

@@ -24,6 +24,7 @@ using DealerPlatform.Settings;
 using DealerPlatform.Testing;
 using DealerPlatform.Testing.Api;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace DealerPlatform.Crm.Tests.Messaging;
@@ -384,9 +385,16 @@ public sealed class ThirdPartyConsentTests(PlatformFixture platform)
         Assert.False((facts with { HasIpOrCertificate = false }).Qualifies);
         Assert.False((facts with { LegalNames = [] }).Qualifies);
         Assert.False((facts with { LegalNames = ["  "] }).Qualifies);
-        // A verbal third-party opt-in still fails the written-consent rule first.
+        // Fix round 1 (I3): a third-party opt-in without proof (Verbal) is refused as third-party consent (spec 7.7), not as unwritten.
+        Assert.Equal(new ConsentDecision.Denied(ConsentPolicy.SmsConsentThirdParty),
+            Check(MessagePurpose.Automated, Consent(ConsentCapturedBy.ThirdPartyLead, ConsentBasis.Verbal)));
+        Assert.Equal(new ConsentDecision.Denied(ConsentPolicy.SmsConsentThirdParty),
+            Check(MessagePurpose.Marketing, Consent(ConsentCapturedBy.ThirdPartyLead, ConsentBasis.Verbal), facts with { HasIpOrCertificate = false }));
+        // Only once the override qualifies does the written-basis rule speak (a verbal dealer opt-in fails it as before).
         Assert.Equal(new ConsentDecision.Denied(ConsentPolicy.SmsRequiresWrittenConsent),
             Check(MessagePurpose.Automated, Consent(ConsentCapturedBy.ThirdPartyLead, ConsentBasis.Verbal), facts));
+        Assert.Equal(new ConsentDecision.Denied(ConsentPolicy.SmsRequiresWrittenConsent),
+            Check(MessagePurpose.Automated, Consent(ConsentCapturedBy.Dealer, ConsentBasis.Verbal)));
     }
 
     [Fact]
@@ -446,6 +454,10 @@ public sealed class ThirdPartyConsentTests(PlatformFixture platform)
         // No consent fields at all: no consent row, as before.
         Assert.Null((await ProcessAdfAsync(tenantId, a, "")).Consent);
 
+        // Fix round 1 (M4): an email-ADF reprocessed and stored as format "email" is third-party too (the backfill's deny-list).
+        var reprocessed = await ProcessAdfAsync(tenantId, a, "", comments: "TCPA: I agree Zephyr Motors Group LLC may text me.", format: "email");
+        Assert.Equal(ConsentCapturedBy.ThirdPartyLead, reprocessed.Consent!.CapturedBy);
+
         // A manual (staff) lead's consent is Dealer.
         var phone = FictionalPhone();
         await using (var db = TenantScope.Create(Sql, tenantId))
@@ -468,9 +480,10 @@ public sealed class ThirdPartyConsentTests(PlatformFixture platform)
 
     private sealed record AdfOutcome(ContactConsent? Consent, List<ConsentEvidence> Evidence, Guid LeadSourceId);
 
-    private async Task<AdfOutcome> ProcessAdfAsync(Guid tenantId, Guid rooftopId, string consentXml, string comments = "Interested.")
+    private async Task<AdfOutcome> ProcessAdfAsync(
+        Guid tenantId, Guid rooftopId, string consentXml, string comments = "Interested.", string? phone = null, string format = "adf")
     {
-        var phone = FictionalPhone();
+        phone ??= FictionalPhone();
         var xml = $"""
             <?xml version="1.0" encoding="UTF-8"?>
             <adf><prospect><id source="LeadHub">{Guid.NewGuid()}</id><requestdate>2026-01-05T10:00:00Z</requestdate>
@@ -484,7 +497,7 @@ public sealed class ThirdPartyConsentTests(PlatformFixture platform)
         await using (var db = TenantScope.Create(Sql, tenantId))
         {
             var accepted = await new LeadIntake(TimeProvider.System).AcceptAsync(db,
-                new IntakeInput(rooftopId, "adf", "adf-http", bytes, parsed.Lead.ToLeadReceived(Guid.Empty, rooftopId), null, parsed.Lead.ProviderLeadId),
+                new IntakeInput(rooftopId, format, "adf-http", bytes, parsed.Lead.ToLeadReceived(Guid.Empty, rooftopId), null, parsed.Lead.ProviderLeadId),
                 enqueue: false, Ct);
             leadId = (await Processor().ProcessAsync(db, accepted.Lead!, Ct)).LeadId;
         }
@@ -568,7 +581,7 @@ public sealed class ThirdPartyConsentTests(PlatformFixture platform)
 
     private ThirdPartyConsentKillSwitchJobHandler KillSwitch(DateTime? now = null) =>
         new(new EntitlementService(_ => throw new InvalidOperationException("unused"), new FixedTime(now ?? Daytime)),
-            new PlatformLoginContexts(t => TenantScope.Create(Sql, t, connectionString: Sql.PlatformConnectionString)),
+            new KillSwitchContexts(t => TenantScope.Create(Sql, t, connectionString: Sql.KillSwitchConnectionString)),
             new EnrollmentService(new FixedTime(now ?? Daytime), NullLogger<EnrollmentService>.Instance), new ThirdPartyConsentOptions(),
             new FixedTime(now ?? Daytime), NullLogger<ThirdPartyConsentKillSwitchJobHandler>.Instance);
 
@@ -862,12 +875,14 @@ public sealed class ThirdPartyConsentTests(PlatformFixture platform)
         // Removal needs If-Match (428 without, 412 stale); then the source is gone and future sends on its consent are denied.
         var etag = created.Headers.ETag!.Tag;
         await SendAsync(op.Client, Request(HttpMethod.Delete, $"{path}/{s.LeadSourceId}?reason=contract%20ended"), HttpStatusCode.PreconditionRequired);
-        await SendAsync(op.Client, Request(HttpMethod.Delete, $"{path}/{s.LeadSourceId}", ifMatch: "\"AAAAAAAAAAA=\""), HttpStatusCode.PreconditionFailed);
+        await SendAsync(op.Client, Request(HttpMethod.Delete, $"{path}/{s.LeadSourceId}", ifMatch: etag), HttpStatusCode.BadRequest);
+        await SendAsync(op.Client, Request(HttpMethod.Delete, $"{path}/{s.LeadSourceId}?reason=x", ifMatch: "\"AAAAAAAAAAA=\""), HttpStatusCode.PreconditionFailed);
         await EvidenceAsync(s.TenantId, s.ConsentId, s.LeadSourceId, $"I agree that {GroupLegalName} may text me.");
         await LegalNameAsync(s.TenantId, null, GroupLegalName);
         Assert.Equal(QueueOutcome.Queued, (await QueueAsync(s, MessagePurpose.Automated)).Outcome);
         await SendAsync(op.Client, Request(HttpMethod.Delete, $"{path}/{s.LeadSourceId}?reason=contract%20ended", ifMatch: etag), HttpStatusCode.NoContent);
-        await SendAsync(op.Client, Request(HttpMethod.Delete, $"{path}/{s.LeadSourceId}", ifMatch: etag), HttpStatusCode.NotFound);
+        var (_, missing) = await SendAsync(op.Client, Request(HttpMethod.Delete, $"{path}/{s.LeadSourceId}?reason=again", ifMatch: etag), HttpStatusCode.NotFound);
+        Assert.Contains(s.LeadSourceId.ToString(), missing.GetRawText(), StringComparison.Ordinal);
         Assert.Empty((await SendAsync(op.Client, Request(HttpMethod.Get, path), HttpStatusCode.OK)).Body.EnumerateArray());
         Assert.Equal(QueueOutcome.Denied, (await QueueAsync(s, MessagePurpose.Automated)).Outcome);
         var delete = Assert.Single(await AuditAsync(s.TenantId), x => x.EntityType == nameof(ThirdPartyConsentSource) && x.Action == "Delete");
@@ -877,5 +892,189 @@ public sealed class ThirdPartyConsentTests(PlatformFixture platform)
         await using var app = TenantScope.Create(Sql, s.TenantId);
         app.Add(new ThirdPartyConsentSource { TenantId = s.TenantId, LeadSourceId = s.LeadSourceId, ApprovedAt = Daytime, ApprovedBy = "x", Reason = "x" });
         await Assert.ThrowsAsync<DbUpdateException>(() => app.SaveChangesAsync());
+    }
+
+    // ---------------------------------------------------------------- fix round 1
+
+    [Fact]
+    public async Task Adf_disclosure_does_not_downgrade_a_dealer_written_optin()
+    {
+        var (tenantId, a, _) = await CrmTestData.TenantAsync(Sql, "Tpc");
+        await CrmTestData.EnableMessagingAsync(Sql, tenantId, [a]);
+        await Routing.AssignInboundAddressAsync(Sql, tenantId, a, "Sms", FictionalPhone(), "crm");
+        var phone = FictionalPhone();
+        var customerId = await CrmTestData.CustomerAsync(Sql, tenantId, "Jordan", "Sample", [], [phone]);
+        await using (var db = TenantScope.Create(Sql, tenantId))
+        {
+            db.Add(new ContactConsent
+            {
+                TenantId = tenantId, CustomerId = customerId, Channel = ContactChannel.Sms, ContactPoint = phone, Status = ConsentStatus.OptIn,
+                Source = "web", CapturedAt = new DateTime(2025, 6, 1, 0, 0, 0, DateTimeKind.Utc), Basis = ConsentBasis.Written, EvidenceRef = "form:1",
+                CapturedBy = ConsentCapturedBy.Dealer,
+            });
+            await db.SaveChangesAsync();
+        }
+
+        // A later ADF lead with a disclosure and proof for the same number: its third-party opt-in would be newer, so it is not written.
+        var outcome = await ProcessAdfAsync(tenantId, a, """
+            <consent><disclosure>I agree a dealer may text me.</disclosure><ipaddress>203.0.113.10</ipaddress><date>2026-01-06T10:00:00Z</date></consent>
+            """, phone: phone);
+        Assert.Equal(ConsentCapturedBy.Dealer, outcome.Consent!.CapturedBy);
+        Assert.Empty(outcome.Evidence);
+        await using (var read = TenantScope.Create(Sql, tenantId))
+        {
+            Assert.Equal(1, await read.Set<ContactConsent>().CountAsync(c => c.ContactPoint == phone));
+            Assert.Empty(await read.Set<ConsentEvidence>().ToListAsync());
+        }
+
+        // Automated texts still go: the dealer's written consent decides.
+        var s = new Seeded(tenantId, a, customerId, phone, Guid.Empty, Guid.Empty);
+        Assert.Equal(QueueOutcome.Queued, (await QueueAsync(s, MessagePurpose.Automated)).Outcome);
+    }
+
+    [Theory]
+    [InlineData("I agree that Ford of Springfield may text me.", "Ford of Springfield", true)]
+    [InlineData("I agree that FORD   OF springfield may text me.", "Ford of Springfield", true)]
+    [InlineData("I agree that Ford may text me.", "Ford", true)]
+    [InlineData("Texts from Ford.", "Ford", true)]
+    [InlineData("I agree that Stanford Motors may text me.", "Ford", false)]
+    [InlineData("I agree that Fordson Motors may text me.", "Ford", false)]
+    [InlineData("I agree that AB may text me.", "AB", false)]
+    [InlineData("I agree that A B C may text me.", "  ", false)]
+    [InlineData("I agree that Ace may text me.", "Ace", true)]
+    public void Legal_name_matches_whole_words_and_needs_three_characters(string disclosure, string legalName, bool expected)
+    {
+        Assert.Equal(expected, ThirdPartyConsentFacts.NamesDealer(disclosure, legalName));
+        Assert.Equal(expected, new ThirdPartyConsentFacts(true, true, disclosure, true, [legalName]).Qualifies);
+    }
+
+    [Fact]
+    public async Task Kill_switch_does_not_retrip_on_old_sends_after_a_regrant()
+    {
+        var s = await SeedAsync(full: true);
+        var sends = await SendsAsync(s, 10);
+        await OptOutAsync(s.TenantId, sends[0].Phone, Daytime.AddHours(-1));
+        await RunKillSwitchAsync(s.TenantId);
+        Assert.Equal("false", await EffectiveAsync(s.TenantId, Daytime));
+
+        // An operator re-grants an hour later. The next day's run sees only sends since the new period: none, so nothing trips.
+        await GrantOverrideAsync(s.TenantId, Daytime.AddHours(1), null);
+        await RunKillSwitchAsync(s.TenantId, KillSwitch(Daytime.AddDays(1)));
+        Assert.Equal("true", await EffectiveAsync(s.TenantId, Daytime.AddDays(1)));
+        Assert.Equal(Daytime.AddDays(2), await NextCheckAsync(s.TenantId));
+        Assert.Single(await AuditAsync(s.TenantId, ThirdPartyConsentKillSwitchJobHandler.AlertAuditAction));
+
+        // New sends in the new period still count: one opt-out in ten trips it again.
+        var fresh = await SendsAsync(s, 10, hoursAgo: -2);
+        await OptOutAsync(s.TenantId, fresh[0].Phone, Daytime.AddHours(3));
+        await RunKillSwitchAsync(s.TenantId, KillSwitch(Daytime.AddDays(1)));
+        Assert.Equal("false", await EffectiveAsync(s.TenantId, Daytime.AddDays(1)));
+        Assert.Equal(2, (await AuditAsync(s.TenantId, ThirdPartyConsentKillSwitchJobHandler.AlertAuditAction)).Count);
+    }
+
+    [Fact]
+    public async Task Kill_switch_login_may_only_end_entitlements()
+    {
+        var s = await SeedAsync(full: true);
+        var id = Assert.Single(await OverridesAsync(s.TenantId)).Id;
+
+        // No INSERT: it cannot grant anything.
+        await using (var db = TenantScope.Create(Sql, s.TenantId, connectionString: Sql.KillSwitchConnectionString))
+        {
+            db.Add(new TenantEntitlement
+            {
+                TenantId = s.TenantId, Key = EntitlementKeys.SmsAllowThirdPartyLeadConsent, Value = "true", EffectiveFrom = Daytime.AddYears(5),
+                ContractRef = "X", Reason = "x",
+            });
+            var e = await Assert.ThrowsAsync<DbUpdateException>(() => db.SaveChangesAsync());
+            Assert.True(e.InnerException is Microsoft.Data.SqlClient.SqlException sql && Db.IsPermissionDenied(sql), e.InnerException?.Message);
+        }
+
+        // No UPDATE of anything but the end: not the value, not the start.
+        await using (var conn = await Db.OpenAsync(Sql.KillSwitchConnectionString, s.TenantId))
+        {
+            foreach (var column in new[] { "Value = N'false'", "EffectiveFrom = EffectiveFrom", "ContractRef = N'X'" })
+            {
+                var e = await Assert.ThrowsAsync<Microsoft.Data.SqlClient.SqlException>(() =>
+                    Db.ExecAsync(conn, $"UPDATE platform.TenantEntitlement SET {column} WHERE Id = @id", ("@id", id)));
+                Assert.True(Db.IsPermissionDenied(e), e.Message);
+            }
+
+            // Nor the allowlist, nor provider secrets.
+            var allow = await Assert.ThrowsAsync<Microsoft.Data.SqlClient.SqlException>(() =>
+                Db.ExecAsync(conn, "DELETE crm.ThirdPartyConsentSource WHERE LeadSourceId = @id", ("@id", s.LeadSourceId)));
+            Assert.True(Db.IsPermissionDenied(allow), allow.Message);
+        }
+
+        // The end itself works, through EntitlementService, on this login.
+        await using var ks = TenantScope.Create(Sql, s.TenantId, connectionString: Sql.KillSwitchConnectionString);
+        var entitlements = new EntitlementService(_ => throw new InvalidOperationException("unused"), TimeProvider.System);
+        var row = await ks.Set<TenantEntitlement>().AsNoTracking().SingleAsync(e => e.Id == id);
+        Assert.IsType<EntitlementWriteResult.Ok>(await entitlements.EndAsync(ks, id, Daytime, ThirdPartyConsentKillSwitchJobHandler.KillSwitchReason,
+            EditableBy.System, new EntitlementPrecondition(row.RowVersion), Ct));
+    }
+
+    [Fact]
+    public async Task Apply_grants_refuses_more_for_the_kill_switch_role()
+    {
+        // As deployed: dp_app membership plus exactly the three column grants; usp_ApplyGrants accepts it.
+        var granted = (await Db.QueryAsync(Sql.AdminConnectionString, """
+                SELECT p.permission_name + N' ' + OBJECT_SCHEMA_NAME(p.major_id) + N'.' + OBJECT_NAME(p.major_id) + N'(' + COL_NAME(p.major_id, p.minor_id) + N')'
+                FROM sys.database_permissions p WHERE p.grantee_principal_id = DATABASE_PRINCIPAL_ID(N'dp_killswitch')
+                """)).Select(r => (string)r[0]!).Order().ToList();
+        Assert.Equal(["UPDATE platform.TenantEntitlement(EffectiveTo)", "UPDATE platform.TenantEntitlement(UpdatedAt)",
+            "UPDATE platform.TenantEntitlement(UpdatedBy)"], granted);
+        Assert.Equal(1, (int)(await Db.ScalarAsync(Sql.AdminConnectionString, """
+            SELECT COUNT(*) FROM sys.database_role_members rm
+            WHERE rm.member_principal_id = DATABASE_PRINCIPAL_ID(N'dp_killswitch') AND rm.role_principal_id = DATABASE_PRINCIPAL_ID(N'dp_app')
+            """))!);
+
+        // Anything more (here INSERT, which would let it grant) fails the deploy (50074).
+        await Db.ExecAsync(Sql.AdminConnectionString, "GRANT INSERT ON OBJECT::platform.TenantEntitlement TO dp_killswitch;");
+        try
+        {
+            var ex = await Assert.ThrowsAsync<Microsoft.Data.SqlClient.SqlException>(() => Db.ExecAsync(Sql.AdminConnectionString, "EXEC security.usp_ApplyGrants;"));
+            Assert.Equal(50074, ex.Number);
+            Assert.Contains("INSERT [platform].[TenantEntitlement]", ex.Message, StringComparison.Ordinal);
+        }
+        finally
+        {
+            await Db.ExecAsync(Sql.AdminConnectionString, "REVOKE INSERT ON OBJECT::platform.TenantEntitlement FROM dp_killswitch;");
+        }
+
+        await Db.ExecAsync(Sql.AdminConnectionString, "EXEC security.usp_ApplyGrants;");
+    }
+
+    [Fact]
+    public void Options_parse_from_configuration_and_refuse_bad_values()
+    {
+        static Microsoft.Extensions.Configuration.IConfiguration Config(Dictionary<string, string?> values) =>
+            new Microsoft.Extensions.Configuration.ConfigurationBuilder().AddInMemoryCollection(values).Build();
+
+        var defaults = ThirdPartyConsentOptions.From(Config([]));
+        Assert.Equal((0.02, 0.003, TimeSpan.FromDays(30), 3), (defaults.MaxOptOutRate, defaults.MaxComplaintRate, defaults.Window, defaults.MaxEndAttempts));
+        Assert.Equal(["30007", "21610"], defaults.ComplaintCodes);
+
+        var set = ThirdPartyConsentOptions.From(Config(new()
+        {
+            ["Crm:ThirdPartyConsent:MaxOptOutRate"] = "0.05",
+            ["Crm:ThirdPartyConsent:MaxComplaintRate"] = "0.001",
+            ["Crm:ThirdPartyConsent:ComplaintCodes:0"] = "30007",
+            ["Crm:ThirdPartyConsent:ComplaintCodes:1"] = " 30008 ",
+            ["Crm:ThirdPartyConsent:Window"] = "14.00:00:00",
+            ["Crm:ThirdPartyConsent:MaxEndAttempts"] = "5",
+        }));
+        Assert.Equal((0.05, 0.001, TimeSpan.FromDays(14), 5), (set.MaxOptOutRate, set.MaxComplaintRate, set.Window, set.MaxEndAttempts));
+        Assert.Equal(["30007", "30008"], set.ComplaintCodes);
+
+        foreach (var (key, value) in new[]
+                 {
+                     ("MaxOptOutRate", "1.5"), ("MaxOptOutRate", "lots"), ("MaxComplaintRate", "-0.1"), ("Window", "0"), ("Window", "soon"),
+                     ("MaxEndAttempts", "0"), ("MaxEndAttempts", "-2"),
+                 })
+        {
+            var e = Assert.Throws<InvalidOperationException>(() => ThirdPartyConsentOptions.From(Config(new() { [$"Crm:ThirdPartyConsent:{key}"] = value })));
+            Assert.Contains($"'Crm:ThirdPartyConsent:{key}'", e.Message, StringComparison.Ordinal);
+        }
     }
 }

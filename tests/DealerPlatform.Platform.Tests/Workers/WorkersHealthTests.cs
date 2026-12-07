@@ -18,7 +18,7 @@ public sealed class WorkersHealthTests(PlatformFixture platform)
         ["ConnectionStrings:App"] = platform.Sql.AppConnectionString,
         ["ConnectionStrings:Relay"] = platform.Sql.RelayConnectionString,
         ["ConnectionStrings:Scheduler"] = platform.Sql.SchedulerConnectionString,
-        ["ConnectionStrings:Platform"] = platform.Sql.PlatformConnectionString,
+        ["ConnectionStrings:KillSwitch"] = platform.Sql.KillSwitchConnectionString,
         ["RabbitMq:Uri"] = amqpUri,
         ["RabbitMq:ClientName"] = "health-" + Guid.NewGuid().ToString("N")[..8],
         ["Redis:ConnectionString"] = platform.Redis.ConnectionString,
