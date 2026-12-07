@@ -178,12 +178,12 @@ public sealed class TwilioProvisioningTests(PlatformFixture platform) : IAsyncLi
     }
 
     /// <summary>Runs the reconciler for the tenant as the scheduler would: in one transaction on a dp_app context.</summary>
-    private async Task ReconcileAsync(Host h, Guid tenantId)
+    private async Task ReconcileAsync(Host h, Guid tenantId, int batchSize = OnboardingReconcilerJobHandler.DefaultBatchSize)
     {
         var sp = h.Services;
         var handler = new OnboardingReconcilerJobHandler(sp.GetRequiredService<TwilioProvisioningClient>(), sp.GetRequiredService<ConnectionSecretReader>(),
             sp.GetRequiredService<OnboardingService>(), sp.GetRequiredService<ProviderConnectionService>(), _api.Time,
-            sp.GetRequiredService<ILogger<OnboardingReconcilerJobHandler>>());
+            sp.GetRequiredService<ILogger<OnboardingReconcilerJobHandler>>(), batchSize);
         await using var db = TenantScope.Create(Sql, tenantId);
         await using var tx = await db.Database.BeginTransactionAsync();
         await handler.HandleAsync(new ScheduledJobContext(Guid.NewGuid(), tenantId, CrmEvents.OnboardingReconcileJob, tenantId, 1, Guid.NewGuid()), db, default);
@@ -358,6 +358,8 @@ public sealed class TwilioProvisioningTests(PlatformFixture platform) : IAsyncLi
         h.Twilio.Available.Add(taken);
         var refused = await ActAsync(h, tenantId, "number", new { rooftopId = rooftopB }, HttpStatusCode.Conflict, ProvisioningFailed);
         Assert.Equal("number-already-assigned", refused.GetProperty("reasonCode").GetString());
+        var collided = (await StepAsync(tenantId, OnboardingTrack.SmsRooftop, rooftopB, OnboardingSteps.Number))!;
+        Assert.Equal((OnboardingStepStatus.ActionRequired, "number-already-assigned"), (collided.Status, collided.LastError));
         await using (var db = TenantScope.Create(Sql, tenantId))
         {
             Assert.False(await db.Set<ProviderSender>().AnyAsync(s => s.RooftopId == rooftopB));
@@ -411,6 +413,20 @@ public sealed class TwilioProvisioningTests(PlatformFixture platform) : IAsyncLi
         }
         await ActAsync(h, tenantId, "number", new { rooftopId = rooftopA }, HttpStatusCode.Conflict, ProvisioningFailed);
         Assert.Equal(2, h.Twilio.Numbers.Count);
+
+        // A disabled sender frees a slot, but its k is never reused: the next number is num3, not num2 again (fix round 1, M4).
+        await using (var db = TenantScope.Create(Sql, tenantId))
+        {
+            var first = await db.Set<ProviderSender>().SingleAsync(s => s.RooftopId == rooftopA && s.Address != second.GetProperty("number").GetString());
+            first.Status = ProviderSenderStatus.Disabled;
+            first.IsDefault = false;
+            await db.SaveChangesAsync();
+        }
+        await ActAsync(h, tenantId, "number", new { rooftopId = rooftopA });
+        Assert.Contains(h.Twilio.Numbers.Values, n => n.FriendlyName == TwilioProvisioning.Name(tenantId, "num3", rooftopA));
+        Assert.Equal(3, h.Twilio.Numbers.Count);
+        // A NANP area code only (fix round 1, M7).
+        await ActAsync(h, tenantId, "number", new { rooftopId = rooftopA, areaCode = "123" }, HttpStatusCode.BadRequest);
     }
 
     [Fact]
@@ -420,6 +436,11 @@ public sealed class TwilioProvisioningTests(PlatformFixture platform) : IAsyncLi
         var h = await HostAsync();
         await ActAsync(h, tenantId, "subaccount", new { });
         var profile = await ActAsync(h, tenantId, "business-profile", Profile());
+        // Not edited while Twilio reviews it (fix round 1, M5).
+        var etag = "\"" + Convert.ToBase64String((byte[])(await AdminScalarAsync(tenantId,
+            "SELECT RowVersion FROM integration.MessagingBusinessProfile WHERE TenantId = @t", ("@t", tenantId)))!) + "\"";
+        var inReview = await ActAsync(h, tenantId, "business-profile", Profile(), HttpStatusCode.Conflict, ProvisioningFailed, ifMatch: etag);
+        Assert.Equal("business-profile-in-review", inReview.GetProperty("reasonCode").GetString());
         // Scheduled only now that a step waits on Twilio, 15 minutes out.
         var due = await ReconcileDueAsync(tenantId);
         Assert.NotNull(due);
@@ -848,6 +869,179 @@ public sealed class TwilioProvisioningTests(PlatformFixture platform) : IAsyncLi
         await SendAsync(h, HttpMethod.Post, revert2, new { reason = "r" }, HttpStatusCode.PreconditionRequired);
         await SendAsync(h, HttpMethod.Post, revert2, new { reason = "r" }, HttpStatusCode.PreconditionFailed, ifMatch: "\"AAAAAAAAAAA=\"");
         Assert.Equal(1, await AdminScalarAsync(t2, "SELECT COUNT(*) FROM integration.MessagingOnboarding WHERE TenantId = @t AND RooftopId = @r", ("@t", t2), ("@r", b2)));
+    }
+
+    // ---- fix round 1 ----------------------------------------------------------------------------------------------------------------------
+
+    [Fact]
+    public async Task Campaign_per_rooftop_is_deferred_and_cannot_be_granted()
+    {
+        var (tenantId, rooftopA, rooftopB) = await TenantAsync();
+        var h = await HostAsync();
+        var grants = $"/ops/tenants/{tenantId}/entitlements";
+        object Grant(string value) => new
+        {
+            rooftopId = rooftopA, key = EntitlementKeys.SmsCampaignPerRooftop, value, effectiveFrom = DateTime.UtcNow.AddDays(-1), contractRef = "TEST", reason = "test",
+        };
+        var refused = await SendAsync(h, HttpMethod.Post, grants, Grant("true"), HttpStatusCode.Conflict, "https://dealer-platform/errors/not-supported-yet");
+        Assert.Equal("not-supported-yet", refused.GetProperty("reasonCode").GetString());
+        await SendAsync(h, HttpMethod.Post, grants, Grant("false"), HttpStatusCode.Created);
+        Assert.False(EntitlementCatalog.All[EntitlementKeys.SmsCampaignPerRooftop].Supported);
+
+        // A period granted some other way (it predates the refusal) still meets the campaign action's 409.
+        await GrantAsync(tenantId, rooftopB, EntitlementKeys.SmsCampaignPerRooftop, "true");
+        var deferred = await ActAsync(h, tenantId, "campaign", new { rooftopId = rooftopB, useCase = "MIXED", sampleMessages = Samples() },
+            HttpStatusCode.Conflict, ProvisioningFailed);
+        Assert.Equal("campaign-per-rooftop-not-supported", deferred.GetProperty("reasonCode").GetString());
+        var notUnit = await ActAsync(h, tenantId, "campaign", new { rooftopId = rooftopA, useCase = "MIXED", sampleMessages = Samples() },
+            HttpStatusCode.Conflict, ProvisioningFailed);
+        Assert.Equal("not-a-brand-unit", notUnit.GetProperty("reasonCode").GetString());
+    }
+
+    [Fact]
+    public async Task Revert_refused_while_rooftop_connection_active_or_outcome_unknown()
+    {
+        var (tenantId, _, rooftopB) = await TenantAsync();
+        var h = await HostAsync();
+        await ActAsync(h, tenantId, "subaccount", new { });
+        await SendAsync(h, HttpMethod.Put, $"/ops/tenants/{tenantId}/onboarding/business-profile", Profile(rooftopB), HttpStatusCode.OK);
+        await ActAsync(h, tenantId, "subaccount", new { rooftopId = rooftopB });
+        // No step has a ProviderRef, but the rooftop's sending now goes through its own (Active) connection: reverting would strand it.
+        var revert = $"/ops/tenants/{tenantId}/onboarding/sms-brand/{rooftopB}/revert";
+        var refused = await SendAsync(h, HttpMethod.Post, revert, new { reason = "r" }, HttpStatusCode.Conflict, BrandSubmitted);
+        Assert.Equal(OnboardingService.RevertProviderObjects, refused.GetProperty("reasonCode").GetString());
+
+        // Once the operator disables that connection, the unit reverts.
+        var rooftopConnection = (await ConnectionsAsync(tenantId)).Single(c => c.RooftopId == rooftopB);
+        await using (var db = TenantScope.Create(Sql, tenantId))
+            Assert.IsType<ConnectionWriteResult.Ok>(await h.Services.GetRequiredService<ProviderConnectionService>()
+                .SetStatusAsync(db, rooftopConnection.Id, ProviderConnectionStatus.Disabled, null, default));
+        var etag = "\"" + Convert.ToBase64String((byte[])(await AdminScalarAsync(tenantId,
+            "SELECT RowVersion FROM integration.MessagingOnboarding WHERE TenantId = @t AND RooftopId = @r AND Step = N'business-profile'",
+            ("@t", tenantId), ("@r", rooftopB)))!) + "\"";
+        await SendAsync(h, HttpMethod.Post, revert, new { reason = "r" }, HttpStatusCode.NoContent, ifMatch: etag);
+
+        // A create whose outcome is unknown may have made a real Trust Hub object: refused too.
+        var (t2, _, b2) = await TenantAsync();
+        await SendAsync(h, HttpMethod.Put, $"/ops/tenants/{t2}/onboarding/business-profile", Profile(b2), HttpStatusCode.OK);
+        await using (var db = TenantScope.Create(Sql, t2))
+            Assert.IsType<OnboardingWriteResult.Ok>(await h.Services.GetRequiredService<OnboardingService>().SetAsync(db, t2, OnboardingTrack.SmsBrand, b2,
+                OnboardingSteps.BusinessProfile, OnboardingStepStatus.InProgress, null, TwilioProvisioning.OutcomeUnknown, "test", default));
+        var unknown = await SendAsync(h, HttpMethod.Post, $"/ops/tenants/{t2}/onboarding/sms-brand/{b2}/revert", new { reason = "r" },
+            HttpStatusCode.Conflict, BrandSubmitted);
+        Assert.Equal(OnboardingService.RevertProviderObjects, unknown.GetProperty("reasonCode").GetString());
+    }
+
+    [Fact]
+    public async Task Messaging_service_rerun_switches_key_only_after_twilio_confirms()
+    {
+        var (tenantId, _, _) = await TenantAsync();
+        var h = await HostAsync();
+        await BrandUnitLiveAsync(h, tenantId);
+        var connection = Assert.Single(await ConnectionsAsync(tenantId));
+        var routes = h.Services.GetRequiredService<ProviderWebhookRouteService>();
+        var service = Assert.Single(h.Twilio.Services.Values);
+        var servicePath = "/v1/Services/" + service.Sid;
+        var key0 = (await routes.GetActiveKeyAsync(tenantId, connection.Id, default))!;
+        Assert.Contains(key0, service.Fields["inbound_request_url"], StringComparison.Ordinal);
+
+        // Twilio refuses the update: the live key stays active, Twilio keeps its URLs, the step stays Done with the reason.
+        h.Twilio.Intercept = seen => seen.Method == HttpMethod.Post && seen.Uri.AbsolutePath == servicePath
+            ? FakeTwilio.Json(HttpStatusCode.BadRequest, FakeTwilio.Error(20001, 400)) : null;
+        var failed = await ActAsync(h, tenantId, "messaging-service", new { }, HttpStatusCode.UnprocessableEntity, ProvisioningFailed);
+        Assert.Equal("webhook-update-failed", failed.GetProperty("reasonCode").GetString());
+        var step = (await StepAsync(tenantId, OnboardingTrack.SmsBrand, null, OnboardingSteps.MessagingService))!;
+        Assert.Equal((OnboardingStepStatus.Done, "webhook-update-failed"), (step.Status, step.LastError));
+        Assert.Equal(key0, await routes.GetActiveKeyAsync(tenantId, connection.Id, default));
+        Assert.Contains(key0, service.Fields["inbound_request_url"], StringComparison.Ordinal);
+        h.Twilio.Intercept = null;
+
+        // Twilio applies it but the reply is lost: a read of the service confirms the new URLs, so the new key is promoted.
+        h.Twilio.FailAfterApply = seen => seen.Uri.AbsolutePath == servicePath ? new TaskCanceledException("simulated timeout") : null;
+        await ActAsync(h, tenantId, "messaging-service", new { });
+        h.Twilio.FailAfterApply = null;
+        var key1 = (await routes.GetActiveKeyAsync(tenantId, connection.Id, default))!;
+        Assert.NotEqual(key0, key1);
+        Assert.Contains(key1, service.Fields["inbound_request_url"], StringComparison.Ordinal);
+        Assert.Contains(key1, service.Fields["status_callback"], StringComparison.Ordinal);
+
+        // A plain successful re-run: the new key is active, the old one still routes (grace), the step error is cleared.
+        await ActAsync(h, tenantId, "messaging-service", new { });
+        var key2 = (await routes.GetActiveKeyAsync(tenantId, connection.Id, default))!;
+        Assert.NotEqual(key1, key2);
+        Assert.Contains(key2, service.Fields["inbound_request_url"], StringComparison.Ordinal);
+        Assert.Null((await StepAsync(tenantId, OnboardingTrack.SmsBrand, null, OnboardingSteps.MessagingService))!.LastError);
+        await using var preTenant = TenantScope.Create(Sql, null);
+        foreach (var key in new[] { key0, key1, key2 })
+            Assert.Equal(connection.Id, (await ProviderWebhookRouteService.ResolveAsync(preTenant, key, default))?.ConnectionId);
+        Assert.Equal(1, await AdminScalarAsync(tenantId,
+            "SELECT COUNT(*) FROM integration.ProviderWebhookRoute WHERE TenantId = @t AND ConnectionId = @c AND RetiredAt IS NULL", ("@t", tenantId), ("@c", connection.Id)));
+    }
+
+    [Fact]
+    public async Task Reconciler_polls_only_its_steps_a_batch_at_a_time()
+    {
+        var (tenantId, _, rooftopB) = await TenantAsync();
+        var h = await HostAsync();
+        await ActAsync(h, tenantId, "subaccount", new { });
+        var group = await ActAsync(h, tenantId, "business-profile", Profile());
+        await SendAsync(h, HttpMethod.Put, $"/ops/tenants/{tenantId}/onboarding/business-profile", Profile(rooftopB), HttpStatusCode.OK);
+        await ActAsync(h, tenantId, "subaccount", new { rooftopId = rooftopB });
+        var rooftop = await ActAsync(h, tenantId, "business-profile", new { rooftopId = rooftopB });
+        h.Twilio.CustomerProfiles[group.GetProperty("providerRef").GetString()!].Status = "twilio-approved";
+        h.Twilio.CustomerProfiles[rooftop.GetProperty("providerRef").GetString()!].Status = "twilio-approved";
+
+        // A batch of one: one step polled, the rest continue a minute later.
+        await ReconcileAsync(h, tenantId, batchSize: 1);
+        var states = new[] { (await StepAsync(tenantId, OnboardingTrack.SmsBrand, null, OnboardingSteps.BusinessProfile))!.Status,
+            (await StepAsync(tenantId, OnboardingTrack.SmsBrand, rooftopB, OnboardingSteps.BusinessProfile))!.Status };
+        Assert.Single(states, x => x == OnboardingStepStatus.Done);
+        Assert.InRange((await ReconcileDueAsync(tenantId))!.Value - _api.Time.GetUtcNow().UtcDateTime, TimeSpan.FromSeconds(30), TimeSpan.FromMinutes(2));
+        await ReconcileAsync(h, tenantId, batchSize: 1);
+        Assert.Equal(OnboardingStepStatus.Done, (await StepAsync(tenantId, OnboardingTrack.SmsBrand, null, OnboardingSteps.BusinessProfile))!.Status);
+        Assert.Equal(OnboardingStepStatus.Done, (await StepAsync(tenantId, OnboardingTrack.SmsBrand, rooftopB, OnboardingSteps.BusinessProfile))!.Status);
+
+        // A waiting step the reconciler does not poll (here a manual one) does not keep it scheduled, and is left alone.
+        await using (var db = TenantScope.Create(Sql, tenantId))
+            Assert.IsType<OnboardingWriteResult.Ok>(await h.Services.GetRequiredService<OnboardingService>().SetAsync(db, tenantId, OnboardingTrack.SmsBrand, null,
+                OnboardingSteps.CarrierOptOut, OnboardingStepStatus.WaitingOnProvider, null, null, "test", default));
+        await ReconcileAsync(h, tenantId);
+        Assert.Null(await ReconcileDueAsync(tenantId));
+        Assert.Equal(OnboardingStepStatus.WaitingOnProvider, (await StepAsync(tenantId, OnboardingTrack.SmsBrand, null, OnboardingSteps.CarrierOptOut))!.Status);
+    }
+
+    [Fact]
+    public async Task Profile_without_address_and_untruthful_opt_in_are_refused()
+    {
+        var (tenantId, _, _) = await TenantAsync();
+        var h = await HostAsync();
+        await ActAsync(h, tenantId, "subaccount", new { });
+        await SendAsync(h, HttpMethod.Put, $"/ops/tenants/{tenantId}/onboarding/business-profile", Profile(), HttpStatusCode.OK);
+        // A document stored before the address was encrypted (no address in it): no usable profile, nothing blank is sent to Twilio (M1).
+        var row = (await AdminQueryAsync(tenantId,
+            "SELECT p.Id, p.OnboardingId FROM integration.MessagingBusinessProfile p WHERE p.TenantId = @t", ("@t", tenantId))).Single();
+        var old = await h.Services.GetRequiredService<IFieldEncryptor>().EncryptAsync(tenantId, Purposes.MessagingOnboardingBusinessProfile, (Guid)row[1]!,
+            JsonSerializer.Serialize(new { ein = EinDigits, contactFirstName = FirstName, contactLastName = LastName, contactEmail = ContactEmail, contactPhone = "+15550108812" },
+                new JsonSerializerOptions(JsonSerializerDefaults.Web)), default);
+        await using (var admin = await Db.OpenAsync(Sql.AdminConnectionString, tenantId))
+            await Db.ExecAsync(admin, "UPDATE integration.MessagingBusinessProfile SET PiiEncrypted = @b, EncryptionKeyId = @k WHERE Id = @i",
+                ("@b", old.Ciphertext), ("@k", old.KeyId), ("@i", (Guid)row[0]!));
+        var calls = h.Fake.Requests.Count;
+        var missing = await ActAsync(h, tenantId, "business-profile", new { }, HttpStatusCode.Conflict, ProvisioningFailed);
+        Assert.Equal("onboarding-profile-missing", missing.GetProperty("reasonCode").GetString());
+        Assert.Equal(calls, h.Fake.Requests.Count);
+
+        // An operator's opt-in description must describe the third-party flow exactly when the override is effective (M2).
+        var own = CampaignRegistrationText.Build(LegalName);
+        var withThirdParty = CampaignRegistrationText.Build(LegalName, ["Fake Leads Co"]);
+        var body = await ActAsync(h, tenantId, "campaign", new { useCase = "MIXED", sampleMessages = Samples(), optInDescription = withThirdParty },
+            HttpStatusCode.BadRequest);
+        Assert.Contains("opt-in-must-not-describe-third-party", body.GetRawText(), StringComparison.Ordinal);
+        await GrantAsync(tenantId, null, EntitlementKeys.SmsAllowThirdPartyLeadConsent, "true");
+        body = await ActAsync(h, tenantId, "campaign", new { useCase = "MIXED", sampleMessages = Samples(), optInDescription = own }, HttpStatusCode.BadRequest);
+        Assert.Contains("opt-in-must-describe-third-party", body.GetRawText(), StringComparison.Ordinal);
+        // The truthful one passes these checks (and stops at the next: the brand is not registered yet).
+        await ActAsync(h, tenantId, "campaign", new { useCase = "MIXED", sampleMessages = Samples(), optInDescription = withThirdParty }, HttpStatusCode.Conflict, OutOfOrder);
     }
 
     private static string TwilioTenantPhone() => "+1555" + Random.Shared.Next(2_000_000, 9_999_999).ToString(System.Globalization.CultureInfo.InvariantCulture);

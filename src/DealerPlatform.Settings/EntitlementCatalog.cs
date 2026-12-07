@@ -42,8 +42,11 @@ public enum EntitlementType
     Int,
 }
 
-/// <summary>One entitlement key: its value type and the value that applies when no period covers an instant.</summary>
-public sealed record EntitlementDefinition(string Key, EntitlementType Type, string Default);
+/// <summary>
+/// One entitlement key: its value type and the value that applies when no period covers an instant. <see cref="Supported"/> false (Plan 4 Task 12
+/// fix round 1): the platform does not act on the key yet, so granting anything but <see cref="Default"/> is refused (409 <c>not-supported-yet</c>).
+/// </summary>
+public sealed record EntitlementDefinition(string Key, EntitlementType Type, string Default, bool Supported = true);
 
 /// <summary>The code catalog of entitlement keys and defaults (brief values). Entitlements are off / zero / one number unless a contract says otherwise.</summary>
 public static class EntitlementCatalog
@@ -57,7 +60,8 @@ public static class EntitlementCatalog
         new(EntitlementKeys.SmsNumbersPerRooftop, EntitlementType.Int, "1"),
         new(EntitlementKeys.AllowanceBlockEssential, EntitlementType.Bool, "false"),
         new(EntitlementKeys.SmsSeparateSubaccount, EntitlementType.Bool, "false"),
-        new(EntitlementKeys.SmsCampaignPerRooftop, EntitlementType.Bool, "false"),
+        // Deferred (Task 12 fix round 1): per-rooftop campaigns are not built, so the override cannot be granted yet.
+        new(EntitlementKeys.SmsCampaignPerRooftop, EntitlementType.Bool, "false", Supported: false),
         new(EntitlementKeys.SmsAllowThirdPartyLeadConsent, EntitlementType.Bool, "false"),
     ];
 

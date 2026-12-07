@@ -243,7 +243,16 @@ public sealed class FakeTwilioProvisioning
             }
             else if ((m = Regex.Match(path, @"^/v1/Services(?:/([^/]+))?$")).Success)
                 response = Collection(Services, account, m.Groups[1].Success ? m.Groups[1].Value : null, "MG", "services", seen, query, post, delete,
-                    (o, form) => { foreach (var (k, v) in form) o.Fields[k] = v; }, o => Fields(o), v1: true);
+                    (o, form) =>
+                    {
+                        foreach (var (k, v) in form)
+                            o.Fields[k] = v;
+                        // Twilio's resource names for what the form sets.
+                        if (form.TryGetValue("InboundRequestUrl", out var inbound))
+                            o.Fields["inbound_request_url"] = inbound;
+                        if (form.TryGetValue("StatusCallback", out var status))
+                            o.Fields["status_callback"] = status;
+                    }, o => Fields(o), v1: true);
             else
                 return Error(HttpStatusCode.NotFound, 20404);
         }

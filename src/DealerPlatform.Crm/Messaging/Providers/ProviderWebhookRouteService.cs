@@ -85,6 +85,42 @@ public sealed class ProviderWebhookRouteService(IFieldEncryptor encryptor, IMemo
     public Task<string?> EnsureAsync(PlatformDbContext db, Guid tenantId, Guid connectionId, ProviderKind provider, CancellationToken ct) =>
         StoreAsync(db, tenantId, connectionId, provider, onlyIfNone: true, ct);
 
+    /// <summary>
+    /// Plan 4 Task 12 fix round 1, phase 1 of a rotation the provider must confirm: stores a new key as <b>staged</b> (it resolves for the retired
+    /// grace, so callbacks sent to it already route) while the connection's active key stays active. Returns the staged key's row id (for
+    /// <see cref="PromoteAsync"/>) and the key. A staged key never promoted ages out after the grace.
+    /// </summary>
+    public async Task<(Guid Id, string Key)> StageAsync(PlatformDbContext db, Guid tenantId, Guid connectionId, ProviderKind provider, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        if (db.Tenant.TenantId != tenantId)
+            throw new InvalidOperationException("The context's tenant is not the connection's tenant.");
+        var key = Base64Url.EncodeToString(RandomNumberGenerator.GetBytes(KeyBytes));
+        var id = Guid.NewGuid();
+        var encrypted = await encryptor.EncryptAsync(tenantId, Purposes.ProviderWebhookRouteKey, id, key, ct);
+        var hash = Hash(key);
+        await db.Database.SqlQuery<CreatedRow>($"""
+                EXEC integration.usp_CreateProviderWebhookRoute @Id = {id}, @KeyHash = {hash}, @ConnectionId = {connectionId},
+                    @Provider = {provider.ToString()}, @KeyCiphertext = {encrypted.Ciphertext}, @EncryptionKeyId = {encrypted.KeyId}, @Stage = {true}
+                """).ToListAsync(ct);
+        return (id, key);
+    }
+
+    /// <summary>
+    /// Phase 2: makes the staged key <paramref name="stagedId"/> the connection's active key and retires the previous one (which still resolves for
+    /// the grace), in the caller's transaction or its own.
+    /// </summary>
+    public async Task PromoteAsync(PlatformDbContext db, Guid tenantId, Guid connectionId, ProviderKind provider, Guid stagedId, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        if (db.Tenant.TenantId != tenantId)
+            throw new InvalidOperationException("The context's tenant is not the connection's tenant.");
+        await db.Database.SqlQuery<CreatedRow>(
+            $"EXEC integration.usp_CreateProviderWebhookRoute @ConnectionId = {connectionId}, @Provider = {provider.ToString()}, @PromoteId = {stagedId}")
+            .ToListAsync(ct);
+        cache.Remove(new CacheKey(tenantId, connectionId));
+    }
+
     private async Task<string?> StoreAsync(
         PlatformDbContext db, Guid tenantId, Guid connectionId, ProviderKind provider, bool onlyIfNone, CancellationToken ct)
     {

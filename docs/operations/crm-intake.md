@@ -219,6 +219,24 @@ yet, so a captured request can be replayed until its provider id is seen again (
 
 ---
 
+### Twilio onboarding provisioning (Plan 4 Task 12)
+
+Operators provision a dealer's SMS through `POST /ops/tenants/{id}/onboarding/sms/{action}` (subaccount, business-profile, brand, campaign,
+messaging-service, number, test-send). Points to know:
+
+- **A rooftop subaccount moves that rooftop's sending off the group at once.** `subaccount` with a `rooftopId` creates an Active Twilio
+  connection for the rooftop (on its own subaccount with `sms.separateSubaccount`, otherwise on the group's). The sending gate prefers a
+  rooftop's Active connection, so from that moment the rooftop sends only from numbers on *that* connection: until the rooftop's own brand unit
+  is live and it has a number there, its texts are refused (`no-connection`). Do it only for a rooftop that is being registered under its own
+  EIN. To undo it, disable the rooftop connection; the brand-unit revert refuses (`provider-objects-exist`) while one is not Disabled.
+- **A non-separate rooftop connection holds a copy of the group's subaccount token.** It is copied when the rooftop connection is created.
+  After rotating the group subaccount's auth token at Twilio, put the new token on the group connection **and** on every rooftop Twilio
+  connection with the same `subaccountSid` (`PUT /ops/tenants/{id}/connections/{connectionId}/secret`). A stale copy fails webhook signature
+  checks for that rooftop and marks the connection AuthFailed on its next provisioning call.
+- **Re-running `messaging-service`** issues a new webhook route key and switches to it only after Twilio confirms the new URLs. If Twilio
+  refuses, the old key stays active and the step stays Done with `LastError` `webhook-update-failed`: run it again.
+- `Crm:Onboarding:ReconcileBatchSize` (Workers; 1 to 100, default 10): the most waiting steps one reconciler run polls per tenant.
+
 ## 4. Consent and quiet hours
 
 > Legal or compliance review is advised before going live. Open items for counsel include state "mini-TCPA" laws (for example

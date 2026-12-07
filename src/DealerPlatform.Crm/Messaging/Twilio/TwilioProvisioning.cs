@@ -471,6 +471,9 @@ public sealed partial class TwilioProvisioning(
         // who means it sets the step back first (POST .../sms-brand/business-profile).
         if (current is { Status: OnboardingStepStatus.Done } && input is not null)
             return new ProvisioningResult.Problem(ProvisioningProblemKind.Conflict, "business-profile-approved", View: View(action, rooftopId, current));
+        // Fix round 1 (M5): nor edited while Twilio reviews it (the submitted profile and the stored one would differ).
+        if (current is { Status: OnboardingStepStatus.WaitingOnProvider } && input is not null)
+            return new ProvisioningResult.Problem(ProvisioningProblemKind.Conflict, "business-profile-in-review", View: View(action, rooftopId, current));
 
         if (input is not null)
         {
@@ -827,6 +830,18 @@ public sealed partial class TwilioProvisioning(
         var optIn = string.IsNullOrWhiteSpace(input.OptInDescription) ? null : input.OptInDescription.Trim();
         if (optIn is { Length: < MinOptInLength or > CampaignRegistrationText.MaxLength })
             return new ProvisioningResult.Problem(ProvisioningProblemKind.Invalid, "invalid", "optInDescription");
+        // Fix round 1 (M2): an operator's own description tells the truth about third-party consent: it describes the allowlisted lead-source
+        // flow exactly when the override is effective for the unit (spec 7.9 safeguard 3).
+        if (optIn is not null)
+        {
+            var thirdParty = await EntitlementService.IsEnabledAsync(db, tenantId, rooftopId, EntitlementKeys.SmsAllowThirdPartyLeadConsent,
+                EntitlementService.ToUtc(time.GetUtcNow().UtcDateTime), ct);
+            var describes = optIn.Contains(CampaignRegistrationText.ThirdPartyMarker, StringComparison.Ordinal);
+            if (thirdParty && !describes)
+                return new ProvisioningResult.Problem(ProvisioningProblemKind.Invalid, "opt-in-must-describe-third-party", "optInDescription");
+            if (!thirdParty && describes)
+                return new ProvisioningResult.Problem(ProvisioningProblemKind.Invalid, "opt-in-must-not-describe-third-party", "optInDescription");
+        }
         if (ParentAuth() is null)
             return NotConfigured(ParentNotConfigured);
         if (rooftopId is { } r && await RooftopExistsAsync(db, r, ct) && await BrandUnitOfAsync(db, r, ct) is null)
@@ -946,25 +961,71 @@ public sealed partial class TwilioProvisioning(
         Task<ProvisioningResult.Problem> Fail(TwilioCallResult result) =>
             FailAsync(db, tenantId, action, track, rooftopId, action, result, connection.Id, actor, ct, keepStatus: wasDone);
 
-        string routeKey;
+        // Two-phase key rotation (fix round 1, I2): the new key is staged (it already routes) while the live key stays active; it is promoted
+        // (the old one retired) only once Twilio has the new URLs. A failed update leaves Twilio and our active key as they were.
+        (Guid Id, string Key) staged;
         await using (var tx = await db.Database.BeginTransactionAsync(ct))
         {
-            routeKey = await routes.CreateAsync(db, tenantId, connection.Id, ProviderKind.Twilio, ct);
+            staged = await routes.StageAsync(db, tenantId, connection.Id, ProviderKind.Twilio, ct);
             await tx.CommitAsync(ct);
         }
-        var updated = await client.PostAsync(TwilioApiHost.Messaging, auth, $"/v1/Services/{Escape(serviceSid)}",
-        [
-            F("InboundRequestUrl", baseUrl + TwilioSmsProvider.InboundPath(routeKey)), F("InboundMethod", "POST"),
-            F("StatusCallback", baseUrl + TwilioSmsProvider.StatusPath(routeKey)), F("UseInboundWebhookOnNumber", "false"),
-        ], ct);
+        var inboundUrl = baseUrl + TwilioSmsProvider.InboundPath(staged.Key);
+        var statusUrl = baseUrl + TwilioSmsProvider.StatusPath(staged.Key);
+        var servicePath = $"/v1/Services/{Escape(serviceSid)}";
+        var updated = await client.PostAsync(TwilioApiHost.Messaging, auth, servicePath,
+            [F("InboundRequestUrl", inboundUrl), F("InboundMethod", "POST"), F("StatusCallback", statusUrl), F("UseInboundWebhookOnNumber", "false")], ct);
+        if (updated is TwilioCallResult.Unknown)
+        {
+            // Maybe applied: a read of the service decides. Confirmed new URLs count as success; anything else as not applied.
+            var read = await client.GetAsync(TwilioApiHost.Messaging, auth, servicePath, ct);
+            if (read is TwilioCallResult.Ok service && TwilioProvisioningClient.Text(service.Body, "inbound_request_url") == inboundUrl
+                && TwilioProvisioningClient.Text(service.Body, "status_callback") == statusUrl)
+                updated = service;
+        }
         if (updated is not TwilioCallResult.Ok)
-            return await Fail(updated);
-        var attached = await client.GetAsync(TwilioApiHost.Messaging, auth, $"/v1/Services/{Escape(serviceSid)}/Compliance/Usa2p/{Escape(campaignSid)}", ct);
+        {
+            if (!wasDone)
+                return await Fail(updated);
+            return await WebhookUpdateFailedAsync(db, tenantId, rooftopId, serviceSid, connection.Id, updated, actor, ct);
+        }
+        await using (var tx = await db.Database.BeginTransactionAsync(ct))
+        {
+            await routes.PromoteAsync(db, tenantId, connection.Id, ProviderKind.Twilio, staged.Id, ct);
+            await tx.CommitAsync(ct);
+        }
+
+        var attached = await client.GetAsync(TwilioApiHost.Messaging, auth, $"{servicePath}/Compliance/Usa2p/{Escape(campaignSid)}", ct);
         if (attached is TwilioCallResult.NotFound && !wasDone)
             return await CampaignNotAttachedAsync(db, tenantId, rooftopId, serviceSid, actor, ct);
         if (attached is not TwilioCallResult.Ok)
             return await Fail(attached);
         return await FinishAsync(db, tenantId, action, track, rooftopId, OnboardingStepStatus.Done, serviceSid, actor, ct);
+    }
+
+    /// <summary>
+    /// A re-run of a Done <c>messaging-service</c> whose URL update failed (fix round 1, I2): Twilio still has the URLs of the active key, which stays
+    /// active; the staged key is left to age out. The step stays Done with <c>LastError</c> <c>webhook-update-failed</c>.
+    /// </summary>
+    private async Task<ProvisioningResult> WebhookUpdateFailedAsync(
+        PlatformDbContext db, Guid tenantId, Guid? rooftopId, string serviceSid, Guid connectionId, TwilioCallResult result, string actor, CancellationToken ct)
+    {
+        const string code = "webhook-update-failed";
+        LogCallFailed(logger, tenantId, OnboardingSteps.MessagingService, OnboardingSteps.MessagingService, code);
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        if (result is TwilioCallResult.AuthFailed)
+            await connections.MarkAuthFailedAsync(db, connectionId, AuthFailedCode, ct);
+        var row = await SetStepAsync(db, tenantId, OnboardingTrack.SmsBrand, rooftopId, OnboardingSteps.MessagingService, OnboardingStepStatus.Done,
+            serviceSid, code, actor, ct);
+        await AuditAsync(db, row?.Id ?? tenantId, OnboardingSteps.MessagingService, rooftopId, actor, "failed:" + code, ct);
+        await tx.CommitAsync(ct);
+        var kind = result switch
+        {
+            TwilioCallResult.Unavailable => ProvisioningProblemKind.ProviderUnavailable,
+            TwilioCallResult.AuthFailed => ProvisioningProblemKind.ProviderAuthFailed,
+            TwilioCallResult.Unknown => ProvisioningProblemKind.ProviderUnknown,
+            _ => ProvisioningProblemKind.ProviderRejected,
+        };
+        return new ProvisioningResult.Problem(kind, code, View: View(OnboardingSteps.MessagingService, rooftopId, row));
     }
 
     private async Task<ProvisioningResult> CampaignNotAttachedAsync(PlatformDbContext db, Guid tenantId, Guid? rooftopId, string serviceSid, string actor, CancellationToken ct)
@@ -997,7 +1058,8 @@ public sealed partial class TwilioProvisioning(
     {
         const string action = OnboardingSteps.Number;
         const OnboardingTrack track = OnboardingTrack.SmsRooftop;
-        if (areaCode is not null && (areaCode.Length != 3 || !areaCode.All(char.IsAsciiDigit)))
+        // Fix round 1 (M7): a NANP area code (NXX: three digits, the first 2-9).
+        if (areaCode is not null && (areaCode.Length != 3 || !areaCode.All(char.IsAsciiDigit) || areaCode[0] is '0' or '1'))
             return new ProvisioningResult.Problem(ProvisioningProblemKind.Invalid, "invalid", "areaCode");
         if (ParentAuth() is null)
             return NotConfigured(ParentNotConfigured);
@@ -1024,7 +1086,10 @@ public sealed partial class TwilioProvisioning(
         if (auth is null)
             return authProblem!;
 
-        var name = Name(tenantId, "num" + (senders + 1).ToString(System.Globalization.CultureInfo.InvariantCulture), rooftopId);
+        // Fix round 1 (M4): k counts every sender the rooftop ever had, Disabled ones too (senders are disabled, never deleted), so the k-th
+        // number's FriendlyName is never reused for a different purchase.
+        var everyNumber = await db.Set<ProviderSender>().AsNoTracking().CountAsync(s => s.RooftopId == rooftopId && s.Channel == ProviderChannel.Sms, ct);
+        var name = Name(tenantId, "num" + (everyNumber + 1).ToString(System.Globalization.CultureInfo.InvariantCulture), rooftopId);
         var stepDone = await StepRowAsync(db, track, rooftopId, action, ct) is { Status: OnboardingStepStatus.Done };
         if (!stepDone && await SetStepAsync(db, tenantId, track, rooftopId, action, OnboardingStepStatus.InProgress, name, null, actor, ct) is null)
             return new ProvisioningResult.Problem(ProvisioningProblemKind.Conflict, "step-refused");
@@ -1067,8 +1132,9 @@ public sealed partial class TwilioProvisioning(
         if (inPool is not TwilioCallResult.Ok)
             return await Fail(inPool);
 
-        Guid senderId = Guid.NewGuid(), addressId;
-        MessagingOnboarding? row;
+        Guid senderId = Guid.NewGuid(), addressId = Guid.Empty;
+        MessagingOnboarding? row = null;
+        var collided = false;
         await using (var tx = await db.Database.BeginTransactionAsync(ct))
         {
             var hasDefault = await db.Set<ProviderSender>().AnyAsync(s => s.RooftopId == rooftopId && s.Channel == ProviderChannel.Sms && s.IsDefault, ct);
@@ -1084,16 +1150,33 @@ public sealed partial class TwilioProvisioning(
             }
             catch (SqlException e) when (e.Number is 2601 or 2627)
             {
-                LogCallFailed(logger, tenantId, action, action, "number-already-assigned");
-                return new ProvisioningResult.Problem(ProvisioningProblemKind.Conflict, "number-already-assigned");
+                // The whole transaction is rolled back (XACT_ABORT): no sender, no address.
+                collided = true;
             }
-            row = stepDone
+            if (!collided)
+            {
+                row = stepDone
+                    ? await StepRowAsync(db, track, rooftopId, action, ct)
+                    : await SetStepAsync(db, tenantId, track, rooftopId, action, OnboardingStepStatus.Done, numberSid, null, actor, ct);
+                if (row is null)
+                    return new ProvisioningResult.Problem(ProvisioningProblemKind.Conflict, "step-refused");
+                await AuditAsync(db, senderId, action, rooftopId, actor, "number", ct);
+                await tx.CommitAsync(ct);
+            }
+        }
+        if (collided)
+        {
+            // Fix round 1 (M4): recorded on the step (ActionRequired), as any other refusal is.
+            const string code = "number-already-assigned";
+            LogCallFailed(logger, tenantId, action, action, code);
+            db.ChangeTracker.Clear();
+            await using var tx = await db.Database.BeginTransactionAsync(ct);
+            var failed = stepDone
                 ? await StepRowAsync(db, track, rooftopId, action, ct)
-                : await SetStepAsync(db, tenantId, track, rooftopId, action, OnboardingStepStatus.Done, numberSid, null, actor, ct);
-            if (row is null)
-                return new ProvisioningResult.Problem(ProvisioningProblemKind.Conflict, "step-refused");
-            await AuditAsync(db, senderId, action, rooftopId, actor, "number", ct);
+                : await SetStepAsync(db, tenantId, track, rooftopId, action, OnboardingStepStatus.ActionRequired, numberSid, code, actor, ct);
+            await AuditAsync(db, failed?.Id ?? rooftopId, action, rooftopId, actor, "failed:" + code, ct);
             await tx.CommitAsync(ct);
+            return new ProvisioningResult.Problem(ProvisioningProblemKind.Conflict, code, View: View(action, rooftopId, failed));
         }
         LogProvisioned(logger, tenantId, action, rooftopId);
         return new ProvisioningResult.Ok(View(action, rooftopId, row) with

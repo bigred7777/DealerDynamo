@@ -156,6 +156,10 @@ public static partial class OpsSettingsEndpoints
             return SettingsEndpoints.Invalid("value", "Required.");
         if (body.EffectiveFrom is not { } from)
             return SettingsEndpoints.Invalid("effectiveFrom", "Required.");
+        // Plan 4 Task 12 fix round 1: a key the platform does not act on yet (sms.campaignPerRooftop) cannot be granted away from its default.
+        if (EntitlementCatalog.All[body.Key] is { Supported: false } unsupported && !string.Equals(body.Value.Trim(), unsupported.Default, StringComparison.OrdinalIgnoreCase))
+            return Problems.Result(StatusCodes.Status409Conflict, ProblemTypes.ForSlug("not-supported-yet"), "This entitlement is not supported yet.",
+                $"'{body.Key}' cannot be granted until the platform supports it.", new Dictionary<string, object?> { ["reasonCode"] = "not-supported-yet" });
 
         var subject = OpsEndpoints.Subject(context);
         EntitlementView view;

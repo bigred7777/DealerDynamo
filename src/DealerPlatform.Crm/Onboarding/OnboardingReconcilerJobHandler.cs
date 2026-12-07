@@ -9,6 +9,7 @@ using DealerPlatform.Data.Integration;
 using DealerPlatform.Messaging.Scheduling;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using LogLevel = Microsoft.Extensions.Logging.LogLevel;
@@ -50,26 +51,28 @@ public sealed partial class OnboardingReconcilerJobHandler : IScheduledJobHandle
     /// (and so the key-encryption key) are resolved on first use, not here: listing handlers at startup never depends on the KEK.
     /// </summary>
     public OnboardingReconcilerJobHandler(
-        TwilioProvisioningClient client, IServiceProvider services, TimeProvider time, ILogger<OnboardingReconcilerJobHandler> logger)
+        TwilioProvisioningClient client, IServiceProvider services, IConfiguration configuration, TimeProvider time,
+        ILogger<OnboardingReconcilerJobHandler> logger)
         : this(client, new Lazy<ConnectionSecretReader>(services.GetRequiredService<ConnectionSecretReader>),
             new Lazy<OnboardingService>(services.GetRequiredService<OnboardingService>),
-            new Lazy<ProviderConnectionService>(services.GetRequiredService<ProviderConnectionService>), time, logger)
+            new Lazy<ProviderConnectionService>(services.GetRequiredService<ProviderConnectionService>), time, logger, BatchSize(configuration))
     {
     }
 
     /// <summary>With explicit services (tests).</summary>
     internal OnboardingReconcilerJobHandler(
         TwilioProvisioningClient client, ConnectionSecretReader secrets, OnboardingService onboarding, ProviderConnectionService connections,
-        TimeProvider time, ILogger<OnboardingReconcilerJobHandler> logger)
+        TimeProvider time, ILogger<OnboardingReconcilerJobHandler> logger, int batchSize = DefaultBatchSize)
         : this(client, new Lazy<ConnectionSecretReader>(secrets), new Lazy<OnboardingService>(onboarding), new Lazy<ProviderConnectionService>(connections),
-            time, logger)
+            time, logger, batchSize)
     {
     }
 
     private OnboardingReconcilerJobHandler(
         TwilioProvisioningClient client, Lazy<ConnectionSecretReader> secrets, Lazy<OnboardingService> onboarding,
-        Lazy<ProviderConnectionService> connections, TimeProvider time, ILogger<OnboardingReconcilerJobHandler> logger)
+        Lazy<ProviderConnectionService> connections, TimeProvider time, ILogger<OnboardingReconcilerJobHandler> logger, int batchSize)
     {
+        _batchSize = batchSize;
         _client = client;
         _secrets = secrets;
         _onboarding = onboarding;
@@ -92,6 +95,38 @@ public sealed partial class OnboardingReconcilerJobHandler : IScheduledJobHandle
 
     public string Kind => CrmEvents.OnboardingReconcileJob;
 
+    /// <summary>Fix round 1 (M3): the most waiting steps one run polls (setting <see cref="BatchSizeKey"/>, 1 to 100, default 10).</summary>
+    public const string BatchSizeKey = "Crm:Onboarding:ReconcileBatchSize";
+
+    public const int DefaultBatchSize = 10;
+
+    /// <summary>When a run left polled steps for later (the cap), the next run is this soon.</summary>
+    public static readonly TimeSpan ContinueAfter = TimeSpan.FromMinutes(1);
+
+    private readonly int _batchSize;
+
+    /// <summary><see cref="BatchSizeKey"/>, or the default when unset.</summary>
+    /// <exception cref="InvalidOperationException">Set but not a whole number from 1 to 100 (names the setting, never the value).</exception>
+    public static int BatchSize(IConfiguration configuration)
+    {
+        var raw = configuration[BatchSizeKey];
+        if (string.IsNullOrWhiteSpace(raw))
+            return DefaultBatchSize;
+        return int.TryParse(raw.Trim(), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var n) && n is >= 1 and <= 100
+            ? n
+            : throw new InvalidOperationException($"Setting '{BatchSizeKey}' must be a whole number from 1 to 100.");
+    }
+
+    /// <summary>
+    /// The steps this reconciler handles (fix round 1, M3): SmsBrand business-profile, brand and campaign with a ProviderRef, and the rooftop's
+    /// test send with its message id, while WaitingOnProvider. Nothing else keeps it scheduled.
+    /// </summary>
+    private static IQueryable<MessagingOnboarding> Pollable(PlatformDbContext db) =>
+        db.Set<MessagingOnboarding>().Where(o => o.Status == OnboardingStepStatus.WaitingOnProvider && o.ProviderRef != null
+            && ((o.Track == OnboardingTrack.SmsBrand
+                 && (o.Step == OnboardingSteps.BusinessProfile || o.Step == OnboardingSteps.Brand || o.Step == OnboardingSteps.Campaign))
+                || (o.Track == OnboardingTrack.SmsRooftop && o.Step == OnboardingSteps.TestSend)));
+
     /// <summary>Schedules the tenant's reconciler <see cref="Interval"/> after <paramref name="nowUtc"/>, on the caller's context and transaction.</summary>
     public static Task ScheduleAsync(PlatformDbContext db, Guid tenantId, DateTime nowUtc, CancellationToken ct) =>
         new SqlJobScheduler(db).ScheduleAsync(CrmEvents.OnboardingReconcileJob, tenantId, DateTime.SpecifyKind(nowUtc, DateTimeKind.Utc) + Interval, ct);
@@ -113,7 +148,11 @@ public sealed partial class OnboardingReconcilerJobHandler : IScheduledJobHandle
             return;
         }
 
-        var waiting = await db.Set<MessagingOnboarding>().AsNoTracking().Where(o => o.Status == OnboardingStepStatus.WaitingOnProvider).ToListAsync(ct);
+        // At most the batch per run, in random order, so steps that keep waiting cannot starve the others (no polling cursor is stored).
+        var waiting = await Pollable(db).AsNoTracking().OrderBy(o => Guid.NewGuid()).Take(_batchSize + 1).ToListAsync(ct);
+        var more = waiting.Count > _batchSize;
+        if (more)
+            waiting.RemoveAt(waiting.Count - 1);
         foreach (var step in waiting)
         {
             try
@@ -130,7 +169,9 @@ public sealed partial class OnboardingReconcilerJobHandler : IScheduledJobHandle
             }
         }
 
-        if (await db.Set<MessagingOnboarding>().AnyAsync(o => o.Status == OnboardingStepStatus.WaitingOnProvider, ct))
+        if (more)
+            await jobs.ScheduleAsync(Kind, job.RefId, now + ContinueAfter, ct);
+        else if (await Pollable(db).AnyAsync(ct))
             await jobs.ScheduleAsync(Kind, job.RefId, now + Interval, ct);
         else
             await jobs.CancelAsync(Kind, job.RefId, ct);

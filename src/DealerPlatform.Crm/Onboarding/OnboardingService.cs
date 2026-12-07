@@ -228,6 +228,8 @@ public sealed partial class OnboardingService(IFieldEncryptor encryptor)
     /// carried requirement 4) against the unit's anchor row: its <c>business-profile</c> step row, else its first step row in track order. A unit
     /// with no rows must not be named (412); one with rows needs the version (428). Also refused (<see cref="OnboardingWriteResult.BrandSubmitted"/>)
     /// while any of its rows has a ProviderRef or its <c>brand</c> step is InProgress or WaitingOnProvider: reverting would orphan provider objects.
+    /// Fix round 1 (I1): also while a row is InProgress with <c>provider-outcome-unknown</c>, or the rooftop has a non-Disabled Twilio SMS
+    /// connection (disable it first: the rooftop's sending moved to it).
     /// </summary>
     public async Task<OnboardingWriteResult> RevertBrandUnitAsync(
         PlatformDbContext db, Guid tenantId, Guid rooftopId, OnboardingPrecondition? precondition, CancellationToken ct)
@@ -245,6 +247,12 @@ public sealed partial class OnboardingService(IFieldEncryptor encryptor)
         if (rows.Any(o => o.Step == OnboardingSteps.Brand && o.Status is OnboardingStepStatus.InProgress or OnboardingStepStatus.WaitingOnProvider))
             return new OnboardingWriteResult.BrandSubmitted(RevertBrandInProgress);
         if (rows.Any(o => !string.IsNullOrEmpty(o.ProviderRef)))
+            return new OnboardingWriteResult.BrandSubmitted(RevertProviderObjects);
+        // Fix round 1 (I1): a create whose outcome is unknown may have made a real object at Twilio; and a rooftop Twilio connection (its own
+        // subaccount, or its connection on the group's) moves the rooftop's sending off the group's, which a revert would leave stranded.
+        if (rows.Any(o => o.Status == OnboardingStepStatus.InProgress && o.LastError == Messaging.Twilio.TwilioProvisioning.OutcomeUnknown)
+            || await db.Set<ProviderConnection>().AnyAsync(c => c.RooftopId == rooftopId && c.Provider == ProviderKind.Twilio
+                                                             && c.Channel == ProviderChannel.Sms && c.Status != ProviderConnectionStatus.Disabled, ct))
             return new OnboardingWriteResult.BrandSubmitted(RevertProviderObjects);
         var anchor = rows.OrderBy(o => OnboardingSteps.IndexOf(OnboardingTrack.SmsBrand, o.Step)).FirstOrDefault();
         if (CheckPrecondition(db, anchor, precondition) is { } failed)
@@ -522,7 +530,7 @@ public sealed partial class OnboardingService(IFieldEncryptor encryptor)
     }
 
     /// <summary>
-    /// The brand unit's decrypted business profile, or null when it has none. Writes the <c>Read:BusinessProfile</c> audit row (entity
+    /// The brand unit's decrypted business profile, or null when it has none (or, fix round 1, when its document lacks the address). Writes the <c>Read:BusinessProfile</c> audit row (entity
     /// <see cref="MessagingBusinessProfile"/>, the profile row's id) before returning; a tampered or copied blob throws
     /// <see cref="System.Security.Cryptography.CryptographicException"/> and audits nothing.
     /// </summary>
@@ -545,7 +553,12 @@ public sealed partial class OnboardingService(IFieldEncryptor encryptor)
             new EncryptedValue(row.PiiEncrypted, row.EncryptionKeyId), ct);
         var pii = JsonSerializer.Deserialize<ProfilePii>(json, PiiJson)
             ?? throw new InvalidOperationException("The business profile's encrypted document is empty.");
-        return new BusinessProfile(row.LegalName, pii.Ein, pii.Street ?? "", pii.City ?? "", pii.State ?? "", pii.PostalCode ?? "", pii.ContactFirstName,
+        // Fix round 1 (M1): a document without the address (stored before the address was encrypted) is no usable profile: null, so callers
+        // answer onboarding-profile-missing instead of sending blank fields to the provider.
+        if (string.IsNullOrWhiteSpace(pii.Street) || string.IsNullOrWhiteSpace(pii.City) || string.IsNullOrWhiteSpace(pii.State)
+            || string.IsNullOrWhiteSpace(pii.PostalCode))
+            return null;
+        return new BusinessProfile(row.LegalName, pii.Ein, pii.Street, pii.City, pii.State, pii.PostalCode, pii.ContactFirstName,
             pii.ContactLastName, pii.ContactEmail, pii.ContactPhone, row.Website);
     }
 

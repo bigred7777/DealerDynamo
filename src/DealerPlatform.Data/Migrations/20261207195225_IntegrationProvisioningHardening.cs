@@ -20,6 +20,13 @@ namespace DealerPlatform.Data.Migrations
         /// <inheritdoc />
         protected override void Up(MigrationBuilder migrationBuilder)
         {
+            // Fix round 1 (M1): dropping the plain address columns would lose any stored address, so refuse on a database that has profiles.
+            // Counted from sys.partitions: row-level security hides every row from a session without a tenant, so COUNT(*) would read 0.
+            migrationBuilder.Sql("""
+                IF EXISTS (SELECT 1 FROM sys.partitions
+                           WHERE object_id = OBJECT_ID(N'integration.MessagingBusinessProfile') AND index_id IN (0, 1) AND rows > 0)
+                    THROW 50090, N'IntegrationProvisioningHardening: integration.MessagingBusinessProfile has rows; their plain address would be lost. Move them first.', 1;
+                """);
             migrationBuilder.DropCheckConstraint(
                 name: "CK_MessagingBusinessProfile_State",
                 schema: "integration",

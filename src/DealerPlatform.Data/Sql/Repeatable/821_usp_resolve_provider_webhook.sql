@@ -8,14 +8,21 @@
 -- Stores a new route key for one of the tenant's connections (the tenant in SESSION_CONTEXT) and retires the connection's previous active
 -- key, if any (it still resolves for the resolver's grace, 7 days by default: late delivery receipts). At most one active key per connection (UX_ProviderWebhookRoute_Active). With @OnlyIfNone = 1
 -- nothing changes when the connection already has an active key; Created says whether a key was stored.
+-- Plan 4 Task 12 fix round 1 (two-phase rotation, so the live key is never retired before the provider has the new URLs):
+--   @Stage = 1 stores the new key as STAGED: inserted with RetiredAt = now, so it resolves (for the grace) while the previous key stays the one
+--   active key; nothing else changes. @PromoteId (with @ConnectionId and @Provider only) makes that staged key the active one and retires the
+--   previous active key, in one transaction. A staged key never promoted simply ages out after the grace. One active key per connection always.
+-- Error 50044: @PromoteId is not a key of that connection.
 CREATE OR ALTER PROCEDURE integration.usp_CreateProviderWebhookRoute
-    @Id              UNIQUEIDENTIFIER,
-    @KeyHash         BINARY(32),
+    @Id              UNIQUEIDENTIFIER = NULL,
+    @KeyHash         BINARY(32) = NULL,
     @ConnectionId    UNIQUEIDENTIFIER,
     @Provider        NVARCHAR(32),
-    @KeyCiphertext   VARBINARY(MAX),
-    @EncryptionKeyId NVARCHAR(100),
-    @OnlyIfNone      BIT = 0
+    @KeyCiphertext   VARBINARY(MAX) = NULL,
+    @EncryptionKeyId NVARCHAR(100) = NULL,
+    @OnlyIfNone      BIT = 0,
+    @Stage           BIT = 0,
+    @PromoteId       UNIQUEIDENTIFIER = NULL
 AS
 BEGIN
     SET NOCOUNT ON;
@@ -26,7 +33,7 @@ BEGIN
     DECLARE @ConnectionProvider NVARCHAR(32);
     IF @TenantId IS NULL
         THROW 50040, N'integration.usp_CreateProviderWebhookRoute: no TenantId in SESSION_CONTEXT.', 1;
-    IF @KeyHash IS NULL OR DATALENGTH(@KeyHash) <> 32
+    IF @PromoteId IS NULL AND (@KeyHash IS NULL OR DATALENGTH(@KeyHash) <> 32)
         THROW 50042, N'integration.usp_CreateProviderWebhookRoute: the key hash must be 32 bytes.', 1;
 
     -- Joins the caller's transaction if there is one. The connection row's update lock serialises concurrent creations for one connection.
@@ -38,6 +45,30 @@ BEGIN
         THROW 50041, N'integration.usp_CreateProviderWebhookRoute: connection not found in this tenant.', 1;
     IF @ConnectionProvider <> @Provider
         THROW 50043, N'integration.usp_CreateProviderWebhookRoute: the connection belongs to another provider.', 1;
+
+    IF @PromoteId IS NOT NULL
+    BEGIN
+        IF NOT EXISTS (SELECT 1 FROM integration.ProviderWebhookRoute WHERE TenantId = @TenantId AND ConnectionId = @ConnectionId AND Id = @PromoteId)
+            THROW 50044, N'integration.usp_CreateProviderWebhookRoute: the key to promote is not this connection''s.', 1;
+        UPDATE integration.ProviderWebhookRoute
+        SET RetiredAt = @Now
+        WHERE TenantId = @TenantId AND ConnectionId = @ConnectionId AND RetiredAt IS NULL AND Id <> @PromoteId;
+        UPDATE integration.ProviderWebhookRoute
+        SET RetiredAt = NULL
+        WHERE TenantId = @TenantId AND ConnectionId = @ConnectionId AND Id = @PromoteId;
+        COMMIT TRANSACTION;
+        SELECT CAST(1 AS BIT) AS Created;
+        RETURN;
+    END
+
+    IF @Stage = 1
+    BEGIN
+        INSERT integration.ProviderWebhookRoute (Id, RouteKeyHash, TenantId, ConnectionId, Provider, KeyCiphertext, EncryptionKeyId, CreatedAt, RetiredAt)
+        VALUES (@Id, @KeyHash, @TenantId, @ConnectionId, @Provider, @KeyCiphertext, @EncryptionKeyId, @Now, @Now);
+        COMMIT TRANSACTION;
+        SELECT CAST(1 AS BIT) AS Created;
+        RETURN;
+    END
 
     IF @OnlyIfNone = 1 AND EXISTS (
         SELECT 1 FROM integration.ProviderWebhookRoute
