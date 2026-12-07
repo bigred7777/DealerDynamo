@@ -15,9 +15,12 @@ namespace DealerPlatform.Settings;
 /// <b>Writes</b> (<see cref="SetAsync(PlatformDbContext, Guid, Guid?, string, string, EditableBy, string?, SettingPrecondition?, CancellationToken)"/>),
 /// checked in this order: the key is in the catalog (<see cref="SettingWriteResult.UnknownKey"/>); the actor's tier reaches the
 /// definition's (<see cref="SettingWriteResult.NotEditable"/>); the rooftop matches the scope (<see cref="SettingWriteResult.WrongScope"/>);
-/// an operator gave a reason (<see cref="SettingWriteResult.ReasonRequired"/>); the rooftop exists in the tenant; the value has the
-/// type and passes the validator (<see cref="SettingWriteResult.Invalid"/>); then, for a checked write, the row version. The row is
-/// inserted or updated on the given context with <see cref="PlatformDbContext.AuditActor"/> set to the tier and reason, so the
+/// an operator gave a reason (<see cref="SettingWriteResult.ReasonRequired"/>) of at most 500 characters
+/// (<see cref="SettingWriteResult.InvalidReason"/>); the rooftop exists in the tenant; the value has the
+/// type and passes the validator (<see cref="SettingWriteResult.Invalid"/>), and a tenant-level quiet-hours value leaves every
+/// rooftop that overrides only the other quiet-hours key a valid window (<see cref="SettingWriteResult.Invalid"/>); then, for a checked write, the row version. The row is
+/// inserted or updated on the given context inside a <see cref="AuditActorExtensions.BeginAuditActor"/> scope (tier and reason; the
+/// previous actor is restored afterwards), so the
 /// IAudited row the audit interceptor writes carries both. When the save committed (no transaction open on the context), the tenant's
 /// settings cache is invalidated; inside the caller's transaction the caller invalidates after its commit
 /// (<see cref="InvalidateAsync"/>), so no reader can re-cache the old value between the invalidation and the commit.
@@ -63,7 +66,7 @@ public sealed partial class SettingsService(ITenantSettingsCache cache, ILogger<
         if (actorTier == EditableBy.Operator && reason is null)
             return new SettingWriteResult.ReasonRequired();
         if (reason?.Length > AuditActor.MaxReasonLength)
-            return new SettingWriteResult.Invalid($"The reason is at most {AuditActor.MaxReasonLength} characters.");
+            return new SettingWriteResult.InvalidReason($"At most {AuditActor.MaxReasonLength} characters.");
         if (rooftopId is { } rooftop && !await db.Set<Rooftop>().AnyAsync(r => r.Id == rooftop, ct))
             return new SettingWriteResult.RooftopNotFound();
 
@@ -76,6 +79,9 @@ public sealed partial class SettingsService(ITenantSettingsCache cache, ILogger<
         var context = new EffectiveContext(tenantId, rooftopId, NoEntitlement, other => Resolve(other, rooftopId, rows).Value);
         if (definition.Validate?.Invoke(normalized, context) is { } invalid)
             return new SettingWriteResult.Invalid(invalid);
+        if (rooftopId is null && key is SettingKeys.QuietHoursStart or SettingKeys.QuietHoursEnd
+            && await RooftopWindowConflictAsync(db, tenantId, key, normalized, ct) is { } conflict)
+            return new SettingWriteResult.Invalid(conflict);
 
         if (precondition is not null)
         {
@@ -101,8 +107,7 @@ public sealed partial class SettingsService(ITenantSettingsCache cache, ILogger<
                 db.Entry(target).Property(s => s.RowVersion).OriginalValue = version;
         }
 
-        var previous = db.AuditActor;
-        db.AuditActor = new AuditActor(actorTier.ToString(), reason);
+        using var actor = db.BeginAuditActor(new AuditActor(actorTier.ToString(), reason));
         try
         {
             await db.SaveChangesAsync(ct);
@@ -117,10 +122,6 @@ public sealed partial class SettingsService(ITenantSettingsCache cache, ILogger<
             // Someone created the row between our read and our insert.
             db.Entry(target).State = EntityState.Detached;
             return new SettingWriteResult.PreconditionFailed();
-        }
-        finally
-        {
-            db.AuditActor = previous;
         }
 
         if (db.Database.CurrentTransaction is null)
@@ -150,7 +151,8 @@ public sealed partial class SettingsService(ITenantSettingsCache cache, ILogger<
 
     /// <summary>
     /// Every catalog key's effective value at <paramref name="rooftopId"/> (null: the tenant level), in catalog order.
-    /// <see cref="EffectiveSetting.EditableByCaller"/> is whether <paramref name="callerTier"/> reaches the key's tier.
+    /// <see cref="EffectiveSetting.EditableByCaller"/> is whether <paramref name="callerTier"/> reaches the key's tier AND the key can be
+    /// set at the level asked for (a Rooftop-scope key needs a rooftop; a Tenant-scope key is not set at one).
     /// </summary>
     public async Task<IReadOnlyList<EffectiveSetting>> GetEffectiveAsync(Guid tenantId, Guid? rooftopId, EditableBy callerTier, CancellationToken ct)
     {
@@ -167,9 +169,44 @@ public sealed partial class SettingsService(ITenantSettingsCache cache, ILogger<
                 (value, source) = (rooftopValue, SettingSources.Rooftop);
             else if (d.Scope != SettingScope.Rooftop && snapshot.Settings.TryGetValue(d.Key, out var tenantValue))
                 (value, source) = (tenantValue, SettingSources.Tenant);
-            result.Add(new EffectiveSetting(d.Key, value, source, callerTier >= d.EditableBy));
+            result.Add(new EffectiveSetting(d.Key, value, source, callerTier >= d.EditableBy && FitsLevel(d.Scope, rooftopId)));
         }
         return result;
+    }
+
+    private static bool FitsLevel(SettingScope scope, Guid? rooftopId) =>
+        rooftopId is null ? scope != SettingScope.Rooftop : scope != SettingScope.Tenant;
+
+    /// <summary>
+    /// A tenant-level quiet-hours value is inherited by every rooftop that does not override that key. A rooftop that overrides only
+    /// the OTHER key gets this tenant value paired with its own: that window must stay non-empty and inside 08:00-21:00. A rooftop that
+    /// overrides both keys does not inherit it and is unaffected. Returns an error naming the rooftops (by name: business data, not
+    /// personal data), or null. A rooftop value that does not parse is skipped: its reader already falls back to the default window.
+    /// </summary>
+    private static async Task<string?> RooftopWindowConflictAsync(PlatformDbContext db, Guid tenantId, string key, string value, CancellationToken ct)
+    {
+        var otherKey = key == SettingKeys.QuietHoursStart ? SettingKeys.QuietHoursEnd : SettingKeys.QuietHoursStart;
+        var overrides = await db.Set<TenantSetting>().AsNoTracking()
+            .Where(s => s.TenantId == tenantId && s.RooftopId != null && (s.Key == SettingKeys.QuietHoursStart || s.Key == SettingKeys.QuietHoursEnd))
+            .Select(s => new { RooftopId = s.RooftopId!.Value, s.Key, s.Value })
+            .ToListAsync(ct);
+        var mine = SettingsCatalog.ParseTime(value)!.Value;
+        var conflicting = overrides
+            .GroupBy(o => o.RooftopId)
+            .Where(g => g.All(o => o.Key == otherKey)) // overrides only the other key
+            .Where(g => SettingsCatalog.ParseTime(g.Single().Value) is { } theirs
+                        && !WindowValid(key == SettingKeys.QuietHoursStart ? (mine, theirs) : (theirs, mine)))
+            .Select(g => g.Key)
+            .ToList();
+        if (conflicting.Count == 0)
+            return null;
+        var names = await db.Set<Rooftop>().AsNoTracking().Where(r => conflicting.Contains(r.Id)).OrderBy(r => r.Name)
+            .Select(r => r.Name).ToListAsync(ct);
+        return $"Rooftop {string.Join(", ", names)} overrides only {otherKey}; this tenant {key} would leave its quiet-hours window empty "
+               + $"or outside {SettingsCatalog.QuietHoursEarliest:HH\\:mm}-{SettingsCatalog.QuietHoursLatest:HH\\:mm}. Change that rooftop's {otherKey} first.";
+
+        static bool WindowValid((TimeOnly Start, TimeOnly End) w) =>
+            w.Start >= SettingsCatalog.QuietHoursEarliest && w.End <= SettingsCatalog.QuietHoursLatest && w.Start < w.End;
     }
 
     /// <summary>Rooftop row (scope permitting), tenant row (scope permitting), then default, over rows already loaded.</summary>

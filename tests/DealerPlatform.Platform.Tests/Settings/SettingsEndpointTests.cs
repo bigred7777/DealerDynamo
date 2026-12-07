@@ -190,6 +190,11 @@ public sealed class SettingsEndpointTests(PlatformFixture platform) : IAsyncLife
         await ProblemAsync(await PutAsync(op.Client, path, new { value = "Group", reason = "   " }), HttpStatusCode.BadRequest, ValidationFailed);
         await ExpectAsync(await PutAsync(op.Client, path, new { value = "Group", reason = "Signed group addendum" }), HttpStatusCode.NoContent);
 
+        // A reason over 500 characters is reported under errors.reason.
+        var tooLong = await ProblemAsync(await PutAsync(op.Client, path, new { value = "OwnStores", reason = new string('r', 501) }), HttpStatusCode.BadRequest, ValidationFailed);
+        Assert.True(tooLong.GetProperty("errors").TryGetProperty("reason", out _), tooLong.GetRawText());
+        Assert.False(tooLong.GetProperty("errors").TryGetProperty("value", out _), tooLong.GetRawText());
+
         // Unknown tenant: 404.
         await ProblemAsync(await PutAsync(op.Client, $"/ops/tenants/{Guid.NewGuid()}/settings/{SettingKeys.CampaignAudienceScope}", new { value = "Group", reason = "x" }),
             HttpStatusCode.NotFound, NotFound);

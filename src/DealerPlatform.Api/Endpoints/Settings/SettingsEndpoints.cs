@@ -14,7 +14,8 @@ namespace DealerPlatform.Api.Endpoints.Settings;
 /// spec 7.5). Writes go through <see cref="SettingsService"/> only.
 /// <list type="bullet">
 /// <item><c>GET /api/settings?rooftopId=</c>: every catalog key's effective value at the rooftop (none: the tenant level), its source
-/// (<c>default</c>/<c>tenant</c>/<c>rooftop</c>/<c>entitlement-clamped</c>), whether the Dealer tier may edit it, and the
+/// (<c>default</c>/<c>tenant</c>/<c>rooftop</c>/<c>entitlement-clamped</c>), whether the Dealer tier may edit it at this level
+/// (tier and scope), and the
 /// <c>rowVersion</c> of the row a PUT with the same <c>rooftopId</c> would update (for a Tenant-scope key, the tenant row; null when
 /// that row does not exist yet). A rooftop outside the caller's <c>crm.configure</c> rooftops is 404.</item>
 /// <item><c>PUT /api/settings/{key}</c>, body <c>{rooftopId?, value}</c>: creates (no If-Match needed) or updates (If-Match on that
@@ -126,6 +127,8 @@ public static class SettingsEndpoints
                 return Invalid("rooftopId", "This setting is not set at this level: send a rooftopId for a rooftop setting, none for a tenant setting.");
             case SettingWriteResult.Invalid invalid:
                 return Invalid("value", invalid.Message);
+            case SettingWriteResult.InvalidReason invalidReason:
+                return Invalid("reason", invalidReason.Message);
             case SettingWriteResult.ReasonRequired:
                 return Invalid("reason", "Required for an operator change.");
             case SettingWriteResult.RooftopNotFound:

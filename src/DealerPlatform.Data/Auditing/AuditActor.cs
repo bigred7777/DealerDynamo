@@ -32,3 +32,37 @@ public sealed record AuditActor
 
     public string? Reason { get; }
 }
+
+/// <summary>
+/// Sets <see cref="PlatformDbContext.AuditActor"/> for a block and restores the previous value on dispose, so a writer never leaves its
+/// tier and reason on a context that later writes something else (<see cref="AuditActorExtensions.BeginAuditActor"/>).
+/// </summary>
+public readonly struct AuditActorScope : IDisposable
+{
+    private readonly PlatformDbContext _db;
+    private readonly AuditActor? _previous;
+
+    internal AuditActorScope(PlatformDbContext db, AuditActor actor)
+    {
+        _db = db;
+        _previous = db.AuditActor;
+        db.AuditActor = actor;
+    }
+
+    public void Dispose()
+    {
+        if (_db is not null)
+            _db.AuditActor = _previous;
+    }
+}
+
+public static class AuditActorExtensions
+{
+    /// <summary>Stamps <paramref name="actor"/> on the audit rows <paramref name="db"/> writes until the returned scope is disposed.</summary>
+    public static AuditActorScope BeginAuditActor(this PlatformDbContext db, AuditActor actor)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        ArgumentNullException.ThrowIfNull(actor);
+        return new AuditActorScope(db, actor);
+    }
+}

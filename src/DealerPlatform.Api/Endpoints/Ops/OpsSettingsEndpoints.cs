@@ -85,9 +85,9 @@ public static partial class OpsSettingsEndpoints
                 return SettingsEndpoints.Respond(result, context.Response);
 
             // The Ops: row names the operator (the entity row written by the interceptor has no user: operators are not tenant users).
-            db.AuditActor = new AuditActor(nameof(EditableBy.Operator), body.Reason);
-            await db.AuditActionAsync(nameof(TenantSetting), ok.SettingId, AuditSettings.OpsPrefix + "SetSetting",
-                JsonSerializer.Serialize(new { Operator = subject, Key = key, body.RooftopId }, AuditSettings.Json), ct);
+            using (db.BeginAuditActor(new AuditActor(nameof(EditableBy.Operator), body.Reason)))
+                await db.AuditActionAsync(nameof(TenantSetting), ok.SettingId, AuditSettings.OpsPrefix + "SetSetting",
+                    JsonSerializer.Serialize(new { Operator = subject, Key = key, body.RooftopId }, AuditSettings.Json), ct);
             await tx.CommitAsync(ct);
         }
 

@@ -5,7 +5,7 @@ namespace DealerPlatform.Settings;
 
 /// <summary>
 /// The code catalog of every configurable property (spec 7.5, 7.9). Built once, at type initialisation; <see cref="Create"/> refuses a
-/// key that looks like a secret (<c>(?i)(secret|token|password|apikey)</c>) or a duplicate key, so a bad entry fails the first touch of
+/// key that looks like a secret (<c>(?i)(secret|token|password|api[_-]?key|credential|private[_-]?key)</c>) or a duplicate key, so a bad entry fails the first touch of
 /// the catalog (the hosts touch it at startup through <see cref="SettingsServiceCollectionExtensions.AddSettings"/>).
 /// <para>
 /// Plan 3 keys keep their names and the ranges their readers already honour (a value a reader would ignore is refused on write):
@@ -164,6 +164,6 @@ public static partial class SettingsCatalog
     private static string? WindowsTimeZone(string value, EffectiveContext _) =>
         TimeZoneInfo.TryConvertWindowsIdToIanaId(value, out var _) ? null : "Must be a Windows time zone id, for example \"Eastern Standard Time\".";
 
-    [GeneratedRegex("(?i)(secret|token|password|apikey)")]
+    [GeneratedRegex("(?i)(secret|token|password|api[_-]?key|credential|private[_-]?key)")]
     private static partial Regex SecretLike();
 }

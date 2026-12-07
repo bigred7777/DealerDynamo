@@ -5,6 +5,7 @@ using DealerPlatform.Crm.Intake;
 using DealerPlatform.Crm.Messaging;
 using DealerPlatform.Crm.Scheduling;
 using DealerPlatform.Crm.Time;
+using DealerPlatform.Data.Auditing;
 using DealerPlatform.Data.Platform;
 using DealerPlatform.Settings;
 using DealerPlatform.Testing;
@@ -102,6 +103,12 @@ public sealed class SettingsCatalogTests(PlatformFixture platform) : IAsyncLifet
     [InlineData("webhookSecret")]
     [InlineData("sms.authToken")]
     [InlineData("smtpPassword")]
+    [InlineData("sms.api_key")]
+    [InlineData("email.API-KEY")]
+    [InlineData("partnerCredential")]
+    [InlineData("dkim.privateKey")]
+    [InlineData("dkim.private_key")]
+    [InlineData("dkim.Private-Key")]
     public void Catalog_refuses_secret_like_keys(string key)
     {
         var e = Assert.Throws<InvalidOperationException>(() => SettingsCatalog.Create([new SettingDefinition(key, SettingType.String, null, SettingScope.Tenant, EditableBy.Dealer)]));
@@ -207,5 +214,66 @@ public sealed class SettingsCatalogTests(PlatformFixture platform) : IAsyncLifet
 
         // A rooftop of no tenant (or another tenant's) is not found.
         Assert.IsType<SettingWriteResult.RooftopNotFound>(await SetAsync(tenantId, Guid.NewGuid(), SettingKeys.SmsSenderName, "Main Street"));
+    }
+
+    [Fact]
+    public async Task Tenant_quiet_hours_write_cannot_empty_a_rooftop_window()
+    {
+        var (tenantId, a, b) = await TenantAsync();
+
+        // Rooftop A overrides only the end; rooftop B overrides both keys.
+        Assert.IsType<SettingWriteResult.Ok>(await SetAsync(tenantId, a, SettingKeys.QuietHoursEnd, "10:00"));
+        Assert.IsType<SettingWriteResult.Ok>(await SetAsync(tenantId, b, SettingKeys.QuietHoursStart, "09:00"));
+        Assert.IsType<SettingWriteResult.Ok>(await SetAsync(tenantId, b, SettingKeys.QuietHoursEnd, "10:00"));
+
+        // A tenant start of 11:00 would leave A with 11:00-10:00: refused, naming the rooftop (by name, not personal data).
+        var refused = Assert.IsType<SettingWriteResult.Invalid>(await SetAsync(tenantId, null, SettingKeys.QuietHoursStart, "11:00"));
+        Assert.Contains("Settings", refused.Message, StringComparison.Ordinal); // rooftop A's name starts with the tenant's name
+        Assert.DoesNotContain("Second", refused.Message, StringComparison.Ordinal); // B overrides both: unaffected
+
+        // Once A overrides the start too, A no longer depends on the tenant start, and B never did: the same write goes through.
+        Assert.IsType<SettingWriteResult.Ok>(await SetAsync(tenantId, a, SettingKeys.QuietHoursStart, "08:30"));
+        Assert.IsType<SettingWriteResult.Ok>(await SetAsync(tenantId, null, SettingKeys.QuietHoursStart, "11:00"));
+
+        // The reverse key: a rooftop overriding only the start blocks a tenant end at or before it.
+        var (tenant2, c, _) = await TenantAsync();
+        Assert.IsType<SettingWriteResult.Ok>(await SetAsync(tenant2, c, SettingKeys.QuietHoursStart, "15:00"));
+        Assert.IsType<SettingWriteResult.Invalid>(await SetAsync(tenant2, null, SettingKeys.QuietHoursEnd, "14:00"));
+        Assert.IsType<SettingWriteResult.Ok>(await SetAsync(tenant2, null, SettingKeys.QuietHoursEnd, "16:00"));
+    }
+
+    [Fact]
+    public async Task Effective_editable_accounts_for_scope()
+    {
+        var (tenantId, a, _) = await TenantAsync();
+        static bool Editable(IReadOnlyList<EffectiveSetting> all, string key) => Assert.Single(all, s => s.Key == key).EditableByCaller;
+
+        var tenantLevel = await Service.GetEffectiveAsync(tenantId, null, EditableBy.Operator, default);
+        var rooftopLevel = await Service.GetEffectiveAsync(tenantId, a, EditableBy.Operator, default);
+        Assert.False(Editable(tenantLevel, SettingKeys.SmsCampaignRatePerMinute)); // Rooftop scope, no rooftop
+        Assert.True(Editable(rooftopLevel, SettingKeys.SmsCampaignRatePerMinute));
+        Assert.True(Editable(tenantLevel, SettingKeys.CampaignAudienceScope));
+        Assert.False(Editable(rooftopLevel, SettingKeys.CampaignAudienceScope)); // Tenant scope, with a rooftop
+        Assert.True(Editable(tenantLevel, SettingKeys.SmsSenderName));
+        Assert.True(Editable(rooftopLevel, SettingKeys.SmsSenderName)); // Both
+    }
+
+    [Fact]
+    public async Task Reason_too_long_is_a_reason_error_and_audit_actor_scope_restores()
+    {
+        var (tenantId, _, _) = await TenantAsync();
+        var tooLong = await SetAsync(tenantId, null, SettingKeys.CampaignAudienceScope, "Group", EditableBy.Operator, new string('r', 501));
+        Assert.IsType<SettingWriteResult.InvalidReason>(tooLong);
+
+        await using var db = TenantScope.Create(Sql, tenantId);
+        var outer = new DealerPlatform.Data.Auditing.AuditActor("System", null);
+        db.AuditActor = outer;
+        using (db.BeginAuditActor(new DealerPlatform.Data.Auditing.AuditActor("Operator", "x")))
+            Assert.Equal("Operator", db.AuditActor!.Tier);
+        Assert.Same(outer, db.AuditActor);
+
+        // The service restores it too.
+        Assert.IsType<SettingWriteResult.Ok>(await Service.SetAsync(db, tenantId, null, SettingKeys.PostalAddress, "1 Main St", EditableBy.Dealer, null, default));
+        Assert.Same(outer, db.AuditActor);
     }
 }

@@ -53,7 +53,8 @@ public sealed record EffectiveContext(Guid TenantId, Guid? RooftopId, Func<strin
 
 /// <summary>
 /// A setting's effective value for a tenant (and rooftop). <see cref="Source"/>: <c>default</c>, <c>tenant</c>, <c>rooftop</c> or
-/// <c>entitlement-clamped</c> (Task 4). <see cref="EditableByCaller"/>: whether the caller's tier may change it.
+/// <c>entitlement-clamped</c> (Task 4). <see cref="EditableByCaller"/>: whether the caller's tier may change it and the key can be
+/// set at the level asked for (scope).
 /// </summary>
 public sealed record EffectiveSetting(string Key, string? Value, string Source, bool EditableByCaller);
 
@@ -85,6 +86,9 @@ public abstract record SettingWriteResult
 
     /// <summary>The value fails the type check or the validator. <paramref name="Message"/> names no secret and no personal data.</summary>
     public sealed record Invalid(string Message) : SettingWriteResult;
+
+    /// <summary>The reason is not acceptable (too long). <paramref name="Message"/> is reported against the reason, not the value.</summary>
+    public sealed record InvalidReason(string Message) : SettingWriteResult;
 
     /// <summary>An operator write without a reason.</summary>
     public sealed record ReasonRequired : SettingWriteResult;
