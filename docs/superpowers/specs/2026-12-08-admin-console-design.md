@@ -232,4 +232,11 @@ An Aspire AppHost project and a ServiceDefaults project are added:
 
 ## 11. Next project: chat
 
-Staff-to-dealer chat is required for the first public release. It will have its own design. This project prepares for it: one app shell with a reserved menu entry in both areas, the realtime hub already in the API, and the rule that a dealer can only ever reach DealerDynamo staff.
+Staff-to-dealer chat is required for the first public release. It will have its own design. This project prepares for it: one app shell with a reserved menu entry in both areas, the realtime hub already in the API, and the rule that a dealership never reaches another dealership.
+
+Requirements the user has already given for chat (to be designed then, not built here):
+
+- Staff can chat with individual dealers.
+- A dealership's users can see a list of the other users in their own dealership with each one's current status (for example online or away), and chat with them.
+- A dealership's users can chat with DealerDynamo staff.
+- Users of one dealership can never see or chat with users of another dealership.
