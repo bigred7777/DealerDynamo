@@ -5043,6 +5043,9 @@ namespace DealerPlatform.Data.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<string>("ConfigJson")
+                        .HasColumnType("nvarchar(max)");
+
                     b.Property<DateTime>("CreatedAt")
                         .HasColumnType("datetime2(3)");
 
@@ -5110,7 +5113,10 @@ namespace DealerPlatform.Data.Migrations
                         .IsUnique()
                         .HasDatabaseName("UX_MessagingOnboarding_Step");
 
-                    b.ToTable("MessagingOnboarding", "integration");
+                    b.ToTable("MessagingOnboarding", "integration", t =>
+                        {
+                            t.HasCheckConstraint("CK_MessagingOnboarding_ConfigJson", "ISJSON([ConfigJson]) = 1");
+                        });
                 });
 
             modelBuilder.Entity("DealerPlatform.Data.Integration.MessagingSlug", b =>

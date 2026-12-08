@@ -10,6 +10,7 @@ using DealerPlatform.Data.Crm;
 using DealerPlatform.Data.Integration;
 using DealerPlatform.Security.Encryption;
 using DealerPlatform.Testing;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace DealerPlatform.Crm.Tests.Onboarding;
@@ -635,5 +636,81 @@ public sealed class OnboardingStateTests(PlatformFixture platform) : IAsyncLifet
         // The other tenant saw nothing.
         Assert.Equal(0, await AdminScalarAsync(otherTenant,
             "SELECT COUNT(*) FROM integration.MessagingOnboarding WHERE TenantId = @t", ("@t", otherTenant)));
+    }
+
+    [Fact]
+    public async Task Ops_campaign_throughput_needs_if_match_validates_range_and_is_audited()
+    {
+        // Plan 4 Task 14 (ruling 2): PUT /ops/tenants/{id}/onboarding/sms/campaign/throughput, operator-only, If-Match on the campaign step.
+        var (tenantId, rooftopA, _) = await TenantAsync();
+        var (_, otherRooftop, _) = await TenantAsync();
+        var op = await OperatorSignIn.CreateAsync(_api.Services, _api.NewClient, _api.Time);
+        var seen = new List<string>();
+        var path = $"/ops/tenants/{tenantId}/onboarding/sms/campaign/throughput";
+
+        // No campaign step yet: nothing to pace (409, blocking step campaign).
+        var (_, missing) = await SendAsync(op.Client, Request(HttpMethod.Put, path, new { throughputPerMinute = 120 }), HttpStatusCode.Conflict, seen, OutOfOrder);
+        Assert.Equal("campaign", JsonDocument.Parse(missing).RootElement.GetProperty("blockingStep").GetString());
+
+        Assert.IsType<OnboardingWriteResult.Ok>(await SetAsync(tenantId, OnboardingTrack.SmsBrand, null, OnboardingSteps.Campaign, OnboardingStepStatus.WaitingOnProvider, "QEtest-ops"));
+        var (_, overviewBody) = await SendAsync(op.Client, Request(HttpMethod.Get, $"/ops/tenants/{tenantId}/onboarding"), HttpStatusCode.OK, seen);
+        var campaign = Step(Unit(JsonDocument.Parse(overviewBody).RootElement, "SmsBrand", null), OnboardingSteps.Campaign);
+        Assert.Equal(JsonValueKind.Null, campaign.GetProperty("throughputPerMinute").ValueKind);
+        var etag = "\"" + campaign.GetProperty("rowVersion").GetString() + "\"";
+
+        // Range 1..6000 and a value required: 400, checked before anything else.
+        foreach (object body in new object[] { new { throughputPerMinute = 0 }, new { throughputPerMinute = 6001 }, new { throughputPerMinute = -1 }, new { rooftopId = (Guid?)null } })
+            await SendAsync(op.Client, Request(HttpMethod.Put, path, body, etag), HttpStatusCode.BadRequest, seen, ValidationFailed);
+
+        // If-Match: 428 without, 412 stale or malformed.
+        await SendAsync(op.Client, Request(HttpMethod.Put, path, new { throughputPerMinute = 120 }), HttpStatusCode.PreconditionRequired, seen, PreconditionRequired);
+        await SendAsync(op.Client, Request(HttpMethod.Put, path, new { throughputPerMinute = 120 }, "\"AAAAAAAAAAA=\""), HttpStatusCode.PreconditionFailed, seen, PreconditionFailed);
+
+        // Operator only: a dealer user is refused; impersonation is refused (403); a rooftop outside the tenant is 404; unknown tenant 404.
+        var dealer = await TestSignIn.CreateAsync(Sql, _api.NewClient, tenantId, _api.Time);
+        var dealerResponse = await dealer.Client.SendAsync(Request(HttpMethod.Put, path, new { throughputPerMinute = 120 }, etag));
+        Assert.Contains(dealerResponse.StatusCode, new[] { HttpStatusCode.Unauthorized, HttpStatusCode.Forbidden });
+        await SendAsync(op.Client, Request(HttpMethod.Put, path, new { throughputPerMinute = 120 }, etag, impersonate: tenantId), HttpStatusCode.Forbidden, seen, Forbidden);
+        await SendAsync(op.Client, Request(HttpMethod.Put, path, new { rooftopId = otherRooftop, throughputPerMinute = 120 }, etag), HttpStatusCode.NotFound, seen, NotFound);
+        await SendAsync(op.Client, Request(HttpMethod.Put, $"/ops/tenants/{Guid.NewGuid()}/onboarding/sms/campaign/throughput", new { throughputPerMinute = 120 }, etag),
+            HttpStatusCode.NotFound, seen, NotFound);
+
+        // Stored with the current ETag: 200 with a new ETag; the step's status and provider ref are untouched.
+        var (ok, okBody) = await SendAsync(op.Client, Request(HttpMethod.Put, path, new { throughputPerMinute = 120, reason = "Carrier confirmed 2 MPS" }, etag), HttpStatusCode.OK, seen);
+        var view = JsonDocument.Parse(okBody).RootElement;
+        Assert.Equal(120, view.GetProperty("throughputPerMinute").GetInt32());
+        Assert.NotEqual(etag, ETag(ok));
+        await using (var db = TenantScope.Create(Sql, tenantId))
+        {
+            var row = await db.Set<MessagingOnboarding>().AsNoTracking().SingleAsync(o => o.Track == OnboardingTrack.SmsBrand && o.RooftopId == null && o.Step == OnboardingSteps.Campaign);
+            Assert.Equal(120, DealerPlatform.Crm.Campaigns.BrandThroughput.Read(row.ConfigJson, out _));
+            Assert.Equal((OnboardingStepStatus.WaitingOnProvider, "QEtest-ops"), (row.Status, row.ProviderRef));
+            Assert.Equal(op.AccountId.ToString(), row.UpdatedByName, ignoreCase: true);
+        }
+        // The old ETag is now stale.
+        await SendAsync(op.Client, Request(HttpMethod.Put, path, new { throughputPerMinute = 90 }, etag), HttpStatusCode.PreconditionFailed, seen, PreconditionFailed);
+
+        // GET shows it.
+        var (_, afterBody) = await SendAsync(op.Client, Request(HttpMethod.Get, $"/ops/tenants/{tenantId}/onboarding"), HttpStatusCode.OK, seen);
+        Assert.Equal(120, Step(Unit(JsonDocument.Parse(afterBody).RootElement, "SmsBrand", null), OnboardingSteps.Campaign).GetProperty("throughputPerMinute").GetInt32());
+
+        // Audited: the entity update (tier Operator, the reason) and an Ops: row naming the operator and the value.
+        var rowId = view.GetProperty("id").GetGuid();
+        var audit = await AdminQueryAsync(tenantId,
+            "SELECT Action, ISNULL(AfterJson, N''), Reason, ActorTier FROM platform.AuditLog WHERE TenantId = @t AND EntityId = @id ORDER BY At",
+            ("@t", tenantId), ("@id", rowId));
+        var opsRow = Assert.Single(audit, r => (string)r[0]! == "Ops:SetCampaignThroughput");
+        var json = JsonDocument.Parse((string)opsRow[1]!).RootElement;
+        Assert.Equal(120, json.GetProperty("ThroughputPerMinute").GetInt32());
+        Assert.Equal(op.AccountId.ToString(), json.GetProperty("Operator").GetString(), ignoreCase: true);
+        Assert.Equal("Carrier confirmed 2 MPS", opsRow[2]);
+        Assert.Contains(audit, r => !((string)r[0]!).StartsWith("Ops:", StringComparison.Ordinal) && ((string)r[1]!).Contains("throughputPerMinute", StringComparison.Ordinal)
+                                    && (string?)r[3] == "Operator");
+
+        // A rooftop that is its own brand unit is addressed by its id.
+        Assert.IsType<OnboardingWriteResult.Ok>(await SetAsync(tenantId, OnboardingTrack.SmsBrand, rooftopA, OnboardingSteps.Campaign, OnboardingStepStatus.InProgress));
+        var (_, rooftopOverview) = await SendAsync(op.Client, Request(HttpMethod.Get, $"/ops/tenants/{tenantId}/onboarding"), HttpStatusCode.OK, seen);
+        var rooftopEtag = "\"" + Step(Unit(JsonDocument.Parse(rooftopOverview).RootElement, "SmsBrand", rooftopA), OnboardingSteps.Campaign).GetProperty("rowVersion").GetString() + "\"";
+        await SendAsync(op.Client, Request(HttpMethod.Put, path, new { rooftopId = rooftopA, throughputPerMinute = 6000 }, rooftopEtag), HttpStatusCode.OK, seen);
     }
 }

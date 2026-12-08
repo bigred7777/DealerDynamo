@@ -26,7 +26,12 @@ public static partial class SettingsCatalog
     /// <summary>The audience scope values; the same strings as <c>AudienceScope.OwnStores</c> / <c>AudienceScope.Group</c> in the CRM.</summary>
     public static readonly IReadOnlyList<string> CampaignAudienceScopes = ["OwnStores", "Group"];
 
-    /// <summary>Upper bound of <c>sms.campaignRatePerMinute</c> (Task 14/15 clamp it further to the brand's throughput).</summary>
+    /// <summary>
+    /// Upper bound of <c>sms.campaignRatePerMinute</c> (Dealer, rooftop scope, 1..6000, default unset; spec 7.9). Plan 4 Task 14: an SMS campaign
+    /// run attempts at most min(the batch size, the brand's campaign throughput per minute, this setting), so the setting can only throttle a
+    /// rooftop's campaigns down: a value above the brand's throughput is clamped to it, and unset means the brand's throughput (default 60).
+    /// Task 15 adds the entitlement clamp.
+    /// </summary>
     public const int MaxCampaignRatePerMinute = 6000;
 
     // Plan 3 reader ranges (AppointmentService.MaxReminderHours, LeadProcessor.MaxSlaMinutes).
@@ -45,7 +50,7 @@ public static partial class SettingsCatalog
         new(SettingKeys.TimeZone, SettingType.String, null, SettingScope.Both, EditableBy.Operator, WindowsTimeZone),
         new(SettingKeys.EmailSenderDisplayName, SettingType.String, null, SettingScope.Rooftop, EditableBy.Dealer, MaxLength(100)),
         new(SettingKeys.SmsSenderName, SettingType.String, null, SettingScope.Both, EditableBy.Dealer, MaxLength(50)),
-        // Default null: the brand's throughput (Task 14 clamps; Task 15 adds the entitlement clamp).
+        // Default null: the brand's throughput. Only lowers the SMS campaign batch (Task 14: CampaignSendJobHandler; Task 15 adds the entitlement clamp).
         new(SettingKeys.SmsCampaignRatePerMinute, SettingType.Int, null, SettingScope.Rooftop, EditableBy.Dealer, Range(1, MaxCampaignRatePerMinute)),
         // Task 4: the dealer's channel switches; clamped by the sms.included / email.included entitlements (EffectiveSettings).
         new(SettingKeys.SmsEnabled, SettingType.Bool, "true", SettingScope.Rooftop, EditableBy.Dealer),

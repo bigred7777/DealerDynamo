@@ -220,6 +220,14 @@ public sealed class FakeTwilioProvisioning
                     {
                         ["sid"] = o.Sid, ["campaign_status"] = o.Status, ["messaging_service_sid"] = o.Fields["service"],
                         ["brand_registration_sid"] = o.Fields.GetValueOrDefault("BrandRegistrationSid"),
+                        // Plan 4 Task 14: Twilio's documented rate_limits shape, once a test sets the campaign's AT&T MPS (Fields["mps"]).
+                        ["rate_limits"] = o.Fields.TryGetValue("mps", out var mps)
+                            ? new Dictionary<string, object?>
+                            {
+                                ["att"] = new Dictionary<string, object?> { ["mps"] = decimal.Parse(mps, System.Globalization.CultureInfo.InvariantCulture), ["msg_class"] = "A" },
+                                ["tmobile"] = new Dictionary<string, object?> { ["brand_tier"] = "TOP" },
+                            }
+                            : null,
                         ["errors"] = o.ErrorCode is null ? Array.Empty<object>() : new object[] { new Dictionary<string, object?> { ["error_code"] = int.Parse(o.ErrorCode, System.Globalization.CultureInfo.InvariantCulture), ["description"] = "(fake text)" } },
                     }, v1: true, filter: o => o.Fields["service"] == service);
             }

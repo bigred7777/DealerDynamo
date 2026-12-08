@@ -2,6 +2,7 @@ using System.Text.Json;
 using DealerPlatform.Api.Auth;
 using DealerPlatform.Api.Endpoints.Settings;
 using DealerPlatform.Api.Hosting;
+using DealerPlatform.Crm.Campaigns;
 using DealerPlatform.Crm.Messaging.SendGrid;
 using DealerPlatform.Crm.Messaging.Twilio;
 using DealerPlatform.Crm.Onboarding;
@@ -41,6 +42,9 @@ namespace DealerPlatform.Api.Endpoints.Ops;
 /// while its brand step is InProgress or WaitingOnProvider or any of its rows has a ProviderRef; If-Match (the unit's business-profile step, else
 /// its first row) required once the unit has rows (428 / 412). 404 for a rooftop outside the tenant. Audited <c>Ops:RevertBrandUnit</c> (with
 /// the reason) plus the entity deletes. 204, also when there was nothing to delete (then nothing is audited).</item>
+/// <item>Plan 4 Task 14: <c>PUT /sms/campaign/throughput</c>, body <c>{rooftopId?, throughputPerMinute, reason?}</c>: the brand unit's campaign
+/// throughput (1 to 6000 per minute), which paces SMS campaigns; If-Match on the campaign step (428 / 412); 409 <c>onboarding-out-of-order</c>
+/// before the unit has a campaign step. The GET shows it as <c>throughputPerMinute</c> on <c>SmsBrand/campaign</c> steps.</item>
 /// <item>Plan 4 Task 12, Twilio provisioning (<see cref="TwilioProvisioning"/>), each <c>POST /sms/{action}</c>, serialised per tenant (409
 /// <c>provisioning-failed</c> / <c>provisioning-busy</c> while another runs), 503 <c>twilio-parent-not-configured</c> while the parent account's
 /// settings are missing. 200 with what the action did (<see cref="ProvisioningView"/>: the step as stored and the ids created) or a problem:
@@ -96,6 +100,11 @@ public static partial class OpsOnboardingEndpoints
 
     public sealed record OpsOwnDomainRequest(Guid? RooftopId, string? Domain);
 
+    /// <summary>Plan 4 Task 14: <c>PUT /sms/campaign/throughput</c>. <c>reason</c> is optional and goes on the audit rows when given.</summary>
+    public sealed record OpsCampaignThroughputRequest(Guid? RooftopId, int? ThroughputPerMinute, string? Reason);
+
+    public sealed record CampaignThroughputView(Guid Id, Guid? RooftopId, int ThroughputPerMinute, string RowVersion);
+
     /// <summary>Twilio's business types for a customer profile's business information.</summary>
     public static readonly IReadOnlyList<string> BusinessTypes =
         ["Limited Liability Corporation", "Corporation", "Partnership", "Sole Proprietorship", "Co-operative", "Non-profit Corporation"];
@@ -107,7 +116,7 @@ public static partial class OpsOnboardingEndpoints
 
     public sealed record StepView(
         string Step, string Status, Guid? Id, string? ProviderRef, string? LastError, DateTime? UpdatedAt, string? UpdatedBy, string? RowVersion,
-        bool? HasProfile, string? ProfileRowVersion);
+        bool? HasProfile, string? ProfileRowVersion, int? ThroughputPerMinute = null);
 
     public sealed record UnitView(Guid? RooftopId, IReadOnlyList<StepView> Steps);
 
@@ -139,6 +148,7 @@ public static partial class OpsOnboardingEndpoints
             ProvisionAsync(tenantId, "brand", context, connections, request, loggers,
                 (db, actor) => provisioning.BrandAsync(db, tenantId, body.RooftopId, new BrandInput(body.CompanyType, body.StockExchange, body.StockTicker), actor, ct), ct));
         group.MapGet("/sms/campaign-text", CampaignTextAsync);
+        group.MapPut("/sms/campaign/throughput", SetCampaignThroughputAsync);
         group.MapPost("/sms/campaign", (Guid tenantId, OpsCampaignRequest body, HttpContext context, ApiConnectionStrings connections,
                 RequestTenantContext request, TwilioProvisioning provisioning, ILoggerFactory loggers, CancellationToken ct) =>
             ProvisionAsync(tenantId, "campaign", context, connections, request, loggers,
@@ -198,7 +208,7 @@ public static partial class OpsOnboardingEndpoints
         var tracks = await service.GetOverviewAsync(db, ct);
         return TypedResults.Ok(new OverviewView(tracks.Select(t => new TrackView(t.Track.ToString(), t.Units.Select(u => new UnitView(u.RooftopId,
             u.Steps.Select(s => new StepView(s.Step, s.Status.ToString(), s.Id, s.ProviderRef, s.LastError, s.UpdatedAt, s.UpdatedBy, Base64(s.RowVersion),
-                s.HasProfile, Base64(s.ProfileRowVersion))).ToList())).ToList())).ToList()));
+                s.HasProfile, Base64(s.ProfileRowVersion), s.ThroughputPerMinute)).ToList())).ToList())).ToList()));
     }
 
     private static async Task<IResult> PutProfileAsync(
@@ -292,6 +302,53 @@ public static partial class OpsOnboardingEndpoints
         LogChanged(Logger(loggers), subject, "SetOnboardingStep", view.Id, tenantId);
         IfMatch.SetETag(context.Response, Convert.FromBase64String(view.RowVersion));
         return TypedResults.Ok(view);
+    }
+
+    /// <summary>
+    /// Plan 4 Task 14: <c>PUT /sms/campaign/throughput</c>, body <c>{rooftopId?, throughputPerMinute, reason?}</c>: sets the brand unit's campaign
+    /// throughput (null rooftop: the group's unit; a rooftop: that separate-EIN unit), which paces its SMS campaigns. 1 to 6000 (400 otherwise).
+    /// If-Match on the unit's <c>SmsBrand/campaign</c> step row is required (428 / 412); 409 <c>onboarding-out-of-order</c> (blockingStep
+    /// <c>campaign</c>) while the unit has no campaign step; 404 for a rooftop outside the tenant. Audited with tier Operator (the entity update)
+    /// plus <c>Ops:SetCampaignThroughput</c> naming the operator. 200 with the step's new ETag.
+    /// </summary>
+    private static async Task<IResult> SetCampaignThroughputAsync(
+        Guid tenantId, OpsCampaignThroughputRequest body, HttpContext context, ApiConnectionStrings connections, RequestTenantContext request,
+        OnboardingService service, ILoggerFactory loggers, CancellationToken ct)
+    {
+        if (body.ThroughputPerMinute is not { } perMinute || perMinute is < BrandThroughput.Min or > BrandThroughput.Max)
+            return SettingsEndpoints.Invalid("throughputPerMinute", $"Must be a whole number from {BrandThroughput.Min} to {BrandThroughput.Max}.");
+        var reason = string.IsNullOrWhiteSpace(body.Reason) ? null : body.Reason.Trim();
+        if (reason is { Length: > AuditActor.MaxReasonLength })
+            return SettingsEndpoints.Invalid("reason", $"At most {AuditActor.MaxReasonLength} characters.");
+        var precondition = ReadPrecondition(context.Request, out var badIfMatch);
+        if (badIfMatch)
+            return IfMatch.Stale();
+
+        var subject = OpsEndpoints.Subject(context);
+        OnboardingWriteResult.Ok ok;
+        await using (var connection = await OpsEndpoints.OpenAsync(connections, tenantId, subject, request, ct))
+        {
+            await using var tx = (SqlTransaction)await connection.BeginTransactionAsync(ct);
+            await using var db = OpsSettingsEndpoints.Context(connection, tenantId, request);
+            await db.Database.UseTransactionAsync(tx, ct);
+            if (!await db.Set<Tenant>().AnyAsync(t => t.Id == tenantId, ct))
+                return OpsSettingsEndpoints.TenantNotFound();
+
+            using (db.BeginAuditActor(new AuditActor(nameof(EditableBy.Operator), reason)))
+            {
+                var result = await service.SetCampaignThroughputAsync(db, tenantId, body.RooftopId, perMinute, subject, precondition, ct);
+                if (result is not OnboardingWriteResult.Ok written)
+                    return Respond(result);
+                ok = written;
+                await db.AuditActionAsync(nameof(MessagingOnboarding), ok.RowId, AuditSettings.OpsPrefix + "SetCampaignThroughput",
+                    JsonSerializer.Serialize(new { Operator = subject, body.RooftopId, ThroughputPerMinute = perMinute }, AuditSettings.Json), ct);
+            }
+            await tx.CommitAsync(ct);
+        }
+
+        LogChanged(Logger(loggers), subject, "SetCampaignThroughput", ok.RowId, tenantId);
+        IfMatch.SetETag(context.Response, ok.RowVersion);
+        return TypedResults.Ok(new CampaignThroughputView(ok.RowId, body.RooftopId, perMinute, Convert.ToBase64String(ok.RowVersion)));
     }
 
     private static async Task<IResult> RevertBrandUnitAsync(

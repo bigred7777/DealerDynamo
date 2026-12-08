@@ -81,7 +81,7 @@ public sealed record BusinessProfile(
 /// <summary>A step as the ops overview shows it. Unwritten steps are NotStarted with no row (null id and version).</summary>
 public sealed record OnboardingStepView(
     string Step, OnboardingStepStatus Status, Guid? Id, string? ProviderRef, string? LastError, DateTime? UpdatedAt, string? UpdatedBy,
-    byte[]? RowVersion, bool? HasProfile, byte[]? ProfileRowVersion);
+    byte[]? RowVersion, bool? HasProfile, byte[]? ProfileRowVersion, int? ThroughputPerMinute = null);
 
 /// <summary>One unit of a track: the group (null rooftop) or a rooftop.</summary>
 public sealed record OnboardingUnitView(Guid? RooftopId, IReadOnlyList<OnboardingStepView> Steps);
@@ -186,6 +186,46 @@ public sealed partial class OnboardingService(IFieldEncryptor encryptor)
 
         if (await SaveAsync(db, ct) is { } conflict)
             return conflict;
+        if (tx is not null)
+            await tx.CommitAsync(ct);
+        return new OnboardingWriteResult.Ok(row.Id, row.RowVersion);
+    }
+
+    /// <summary>
+    /// Plan 4 Task 14: stores a brand unit's campaign throughput (<see cref="Campaigns.BrandThroughput.ConfigMember"/> in its
+    /// <c>SmsBrand/campaign</c> step's ConfigJson, other members kept), as the reconciler (no precondition) or an operator (If-Match on the step
+    /// row: 428 / 412) sets it. The status, ProviderRef and LastError are left alone. A unit with no campaign step row yet is
+    /// <see cref="OnboardingWriteResult.OutOfOrder"/> (<c>campaign</c>): there is no campaign to pace. A rooftop outside the tenant is
+    /// <see cref="OnboardingWriteResult.RooftopNotFound"/>; a value outside 1..6000 <see cref="OnboardingWriteResult.Invalid"/>. Storing the value
+    /// already stored writes nothing. Serialised with the unit's other writes, as <c>SetAsync</c>.
+    /// </summary>
+    public async Task<OnboardingWriteResult> SetCampaignThroughputAsync(
+        PlatformDbContext db, Guid tenantId, Guid? rooftopId, int perMinute, string updatedBy, OnboardingPrecondition? precondition, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        ArgumentException.ThrowIfNullOrWhiteSpace(updatedBy);
+        if (db.Tenant.TenantId != tenantId)
+            throw new InvalidOperationException("The context's tenant is not the onboarding tenant.");
+        if (perMinute is < Campaigns.BrandThroughput.Min or > Campaigns.BrandThroughput.Max)
+            return new OnboardingWriteResult.Invalid("throughputPerMinute",
+                $"Must be a whole number from {Campaigns.BrandThroughput.Min} to {Campaigns.BrandThroughput.Max}.");
+        if (rooftopId is { } r && !await db.Set<Rooftop>().AnyAsync(x => x.Id == r, ct))
+            return new OnboardingWriteResult.RooftopNotFound();
+
+        await using var tx = db.Database.CurrentTransaction is null ? await db.Database.BeginTransactionAsync(ct) : null;
+        var unitRows = await LockUnitAsync(db, tenantId, OnboardingTrack.SmsBrand, rooftopId, ct);
+        var row = unitRows.FirstOrDefault(o => o.Step == OnboardingSteps.Campaign);
+        if (row is null)
+            return new OnboardingWriteResult.OutOfOrder(OnboardingSteps.Campaign);
+        if (CheckPrecondition(db, row, precondition) is { } failed)
+            return failed;
+        if (Campaigns.BrandThroughput.Read(row.ConfigJson, out _) != perMinute)
+        {
+            row.ConfigJson = Campaigns.BrandThroughput.With(row.ConfigJson, perMinute);
+            row.UpdatedByName = Truncate(updatedBy.Trim(), MessagingOnboarding.MaxUpdatedByNameLength);
+            if (await SaveAsync(db, ct) is { } conflict)
+                return conflict;
+        }
         if (tx is not null)
             await tx.CommitAsync(ct);
         return new OnboardingWriteResult.Ok(row.Id, row.RowVersion);
@@ -368,7 +408,9 @@ public sealed partial class OnboardingService(IFieldEncryptor encryptor)
                 return row is null
                     ? new OnboardingStepView(step, OnboardingStepStatus.NotStarted, null, null, null, null, null, null, hasProfile, null)
                     : new OnboardingStepView(step, row.Status, row.Id, row.ProviderRef, row.LastError, row.UpdatedAt, row.UpdatedByName, row.RowVersion,
-                        hasProfile, profileVersion);
+                        hasProfile, profileVersion,
+                        // Plan 4 Task 14: the campaign's stored throughput (null when unset or unusable; pacing then uses 60).
+                        track == OnboardingTrack.SmsBrand && step == OnboardingSteps.Campaign ? Campaigns.BrandThroughput.Read(row.ConfigJson, out _) : null);
             }).ToList();
             return new OnboardingUnitView(rooftopId, steps);
         }

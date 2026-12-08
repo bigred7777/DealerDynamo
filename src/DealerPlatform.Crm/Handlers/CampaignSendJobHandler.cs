@@ -39,7 +39,7 @@ namespace DealerPlatform.Crm.Handlers;
 /// <c>Skipped(allowance-exceeded)</c>. A skip is final: those recipients are never retried (not in a later period, nor after a contract
 /// change). The campaign is not cancelled; it carries on to completion, so every later batch is skipped the same way while the allowance
 /// stays used up, and the campaign ends <c>Sent</c>. A message queued under the allowance is checked again at its claim.</item>
-/// <item><b>Batch.</b> Up to <see cref="BatchSize"/> pending recipients (no <see cref="CampaignSend"/> row, <c>NotBefore</c> null or
+/// <item><b>Batch.</b> Up to the run's batch size (see Pacing) of pending recipients (no <see cref="CampaignSend"/> row, <c>NotBefore</c> null or
 /// passed), by customer id, and for at most <see cref="CampaignSendOptions.BatchTimeBudget"/> (always one recipient at least; the rest
 /// wait for the next run). The channel is the template's: email to the customer's primary address, SMS to their primary phone when it is
 /// labelled Mobile. None → <c>Skipped(no-contact)</c>. An address or number this campaign already sent to (customers sharing it, M8) →
@@ -50,8 +50,14 @@ namespace DealerPlatform.Crm.Handlers;
 /// rerun after a crash never sends twice (unique per campaign and customer). Denied → <c>Skipped(reason)</c>. Other refusals →
 /// <c>Failed(reason)</c>. Deferred by quiet hours → not a send: the recipient stays pending with <c>NotBefore</c> (ruling 2), so it is not
 /// picked again before then.</item>
-/// <item><b>Next.</b> Nobody pending → <c>Sent</c>. Someone pending and eligible now → the job again in <see cref="NextBatchDelay"/>.
-/// Otherwise (all deferred) → the job at the earliest <c>NotBefore</c>.</item>
+/// <item><b>Next.</b> Nobody pending → <c>Sent</c>. Someone pending and eligible now → the job again in <see cref="NextBatchDelay"/> (email) or
+/// <see cref="CampaignSendOptions.SmsNextBatchDelay"/> (SMS). Otherwise (all deferred) → the job at the earliest <c>NotBefore</c> (for SMS, at
+/// least a minute later).</item>
+/// <item><b>Pacing (Plan 4 Task 14).</b> The channel is the campaign's (its template's), so a campaign is all SMS or all email. An email run
+/// attempts up to <see cref="CampaignSendOptions.BatchSize"/>. An SMS run attempts up to min(<see cref="CampaignSendOptions.BatchSize"/>, the
+/// campaign rooftop's brand throughput per minute (<see cref="BrandThroughput"/>, default 60), the rooftop's <c>sms.campaignRatePerMinute</c>
+/// when set), then cuts the batch to the lowest throughput among the brand units of the recipients' stores (ruling 1). Every recipient attempted
+/// counts, skips included (pacing counts attempts per run). Claims and the exactly-once rules are unchanged: only the size and the cadence differ.</item>
 /// </list>
 /// Logs ids, counts and reason slugs only.
 /// </summary>
@@ -60,7 +66,10 @@ public sealed partial class CampaignSendJobHandler(
     CampaignSendOptions options, ILogger<CampaignSendJobHandler> logger)
     : IScheduledJobHandler
 {
-    public const int BatchSize = 200;
+    /// <summary>The default most recipients per run (<see cref="CampaignSendOptions.BatchSize"/> is what a run uses).</summary>
+    public const int BatchSize = CampaignSendOptions.DefaultBatchSize;
+
+    /// <summary>The Plan 3 cadence, kept for email campaigns. SMS campaigns use <see cref="CampaignSendOptions.SmsNextBatchDelay"/> (Plan 4 Task 14).</summary>
     public static readonly TimeSpan NextBatchDelay = TimeSpan.FromSeconds(1);
 
     /// <summary>The setting (rooftop row, then tenant) holding the postal address printed in marketing email footers (CAN-SPAM).</summary>
@@ -140,13 +149,37 @@ public sealed partial class CampaignSendJobHandler(
         if (campaign.Status == CampaignStatus.Scheduled && !await SnapshotAsync(db, campaign, ct))
             return;
 
+        // Plan 4 Task 14: an SMS run attempts at most min(BatchSize, the sending rooftop's brand throughput, the dealer's rate) recipients.
+        var sms = channel == ContactChannel.Sms;
+        BrandThroughput.Map? throughput = null;
+        var size = options.BatchSize;
+        if (sms)
+        {
+            throughput = await BrandThroughput.LoadAsync(db, logger, ct);
+            size = Math.Min(size, throughput.For([campaign.RooftopId]));
+            if (await DealerRateAsync(tenantId, campaign, ct) is { } dealerRate)
+                size = Math.Min(size, dealerRate);
+        }
+
         var sends = db.Set<CampaignSend>();
         var batch = await db.Set<CampaignAudience>()
             .Where(a => a.CampaignId == campaign.Id && (a.NotBefore == null || a.NotBefore <= now)
                 && !sends.Any(s => s.CampaignId == a.CampaignId && s.CustomerId == a.CustomerId))
             .OrderBy(a => a.CustomerId)
-            .Take(BatchSize)
+            .Take(size)
             .ToListAsync(ct);
+
+        if (sms && batch.Count > 0)
+        {
+            // Ruling 1: recipients whose store is on another brand unit pace the batch to the slowest unit involved (the conservative choice;
+            // the texts themselves all go out from the campaign's rooftop). The ones cut stay pending for the next run.
+            var ids = batch.Select(a => a.CustomerId).ToList();
+            var stores = await db.Set<Customer>().AsNoTracking().Where(c => ids.Contains(c.Id) && c.PrimaryRooftopId != null)
+                .Select(c => c.PrimaryRooftopId!.Value).Distinct().ToListAsync(ct);
+            var slowest = throughput!.For(stores.Append(campaign.RooftopId));
+            if (slowest < batch.Count)
+                batch = batch.Take(slowest).ToList();
+        }
 
         var counts = new Dictionary<string, int>(StringComparer.Ordinal);
         if (batch.Count > 0)
@@ -162,11 +195,31 @@ public sealed partial class CampaignSendJobHandler(
             return;
         }
 
+        // SMS: never sooner than a minute (ruling 3), so one run's attempts are the rate per minute. Email keeps the Plan 3 cadence.
+        var delay = sms ? CampaignSendOptions.SmsNextBatchDelay : NextBatchDelay;
         var next = await pending.AnyAsync(a => a.NotBefore == null || a.NotBefore <= now, ct)
-            ? now + NextBatchDelay
-            : await pending.MinAsync(a => a.NotBefore, ct) ?? now + NextBatchDelay;
+            ? now + delay
+            : await pending.MinAsync(a => a.NotBefore, ct) ?? now + delay;
+        if (sms && next < now + delay)
+            next = now + delay;
         await jobs.ScheduleAsync(Kind, campaign.Id, next, ct);
         LogBatch(logger, campaign.Id, batch.Count, string.Join(", ", counts.OrderBy(c => c.Key, StringComparer.Ordinal).Select(c => $"{c.Key}={c.Value}")), next);
+    }
+
+    /// <summary>
+    /// The rooftop's effective <c>sms.campaignRatePerMinute</c> (Dealer, rooftop scope; spec 7.9: it may only throttle down). Null when unset, or
+    /// when the stored value is not a whole number of at least 1 (then it is ignored with a Warning, ids only): it is only ever used to lower the
+    /// batch, so ignoring it can never raise the rate above the brand's throughput.
+    /// </summary>
+    private async Task<int?> DealerRateAsync(Guid tenantId, Campaign campaign, CancellationToken ct)
+    {
+        var raw = (await settings.GetAsync(tenantId, ct)).Setting(DealerPlatform.Settings.SettingKeys.SmsCampaignRatePerMinute, campaign.RooftopId);
+        if (string.IsNullOrWhiteSpace(raw))
+            return null;
+        if (int.TryParse(raw.Trim(), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var rate) && rate >= 1)
+            return rate;
+        LogDealerRateIgnored(logger, campaign.Id);
+        return null;
     }
 
     /// <summary>First run: snapshot the audience and move to Sending. False (campaign cancelled) when the segment is gone or invalid.</summary>
@@ -257,7 +310,7 @@ public sealed partial class CampaignSendJobHandler(
         var processed = 0;
         foreach (var recipient in batch)
         {
-            // Fix round 1 (I2): the time budget; the rest stay pending and the job comes back in NextBatchDelay.
+            // Fix round 1 (I2): the time budget; the rest stay pending for the next run (NextBatchDelay, or a minute for SMS).
             if (processed++ > 0 && time.GetElapsedTime(started) >= options.BatchTimeBudget)
             {
                 Count(counts, "budget-stop");
@@ -331,6 +384,9 @@ public sealed partial class CampaignSendJobHandler(
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Campaign {CampaignId}: provider {Provider} is misconfigured on this host (missing {Missing}); the batch is retried.")]
     private static partial void LogMisconfigured(ILogger logger, Guid campaignId, DealerPlatform.Data.Integration.ProviderKind provider, string missing);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Campaign {CampaignId}: the rooftop's sms.campaignRatePerMinute is not a whole number of at least 1; ignored.")]
+    private static partial void LogDealerRateIgnored(ILogger logger, Guid campaignId);
 
     [LoggerMessage(Level = LogLevel.Debug, Message = "Campaign job for {CampaignId}: nothing to send.")]
     private static partial void LogNothingToDo(ILogger logger, Guid campaignId);

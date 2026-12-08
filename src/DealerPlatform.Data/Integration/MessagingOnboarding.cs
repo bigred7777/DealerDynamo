@@ -54,13 +54,21 @@ public class MessagingOnboarding : TenantEntity, IAudited
 
     /// <summary>Who set the step last: an operator account id or a system name.</summary>
     public string UpdatedByName { get; set; } = "";
+
+    /// <summary>
+    /// Plan 4 Task 14: small, non-secret facts about what the step created, as one JSON object (nvarchar(max), CHECK ISJSON), null when there are
+    /// none. Today only the <c>SmsBrand/campaign</c> step uses it: <c>throughputPerMinute</c>, the campaign's registered throughput (from Twilio's
+    /// MPS, or set by an operator), which paces SMS campaigns. Never personal data or credentials.
+    /// </summary>
+    public string? ConfigJson { get; set; }
 }
 
 public class MessagingOnboardingConfiguration : IEntityTypeConfiguration<MessagingOnboarding>
 {
     public void Configure(EntityTypeBuilder<MessagingOnboarding> b)
     {
-        b.ToTable("MessagingOnboarding", "integration");
+        b.ToTable("MessagingOnboarding", "integration", t => t.HasCheckConstraint("CK_MessagingOnboarding_ConfigJson", "ISJSON([ConfigJson]) = 1"));
+        b.Property(x => x.ConfigJson).HasColumnType("nvarchar(max)");
         b.Property(x => x.Track).AsStringEnum();
         b.Property(x => x.Status).AsStringEnum();
         b.Property(x => x.Step).HasMaxLength(MessagingOnboarding.MaxStepLength);

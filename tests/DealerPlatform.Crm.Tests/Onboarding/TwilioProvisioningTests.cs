@@ -430,6 +430,54 @@ public sealed class TwilioProvisioningTests(PlatformFixture platform) : IAsyncLi
     }
 
     [Fact]
+    public async Task Reconciler_stores_campaign_throughput_from_twilio_mps()
+    {
+        // Plan 4 Task 14 (ruling 2): a polled campaign that reports an MPS stores MPS x 60 (rounded down) as the step's throughputPerMinute.
+        var (tenantId, _, _) = await TenantAsync();
+        var h = await HostAsync();
+        await ActAsync(h, tenantId, "subaccount", new { });
+        var profile = await ActAsync(h, tenantId, "business-profile", Profile());
+        h.Twilio.CustomerProfiles[profile.GetProperty("providerRef").GetString()!].Status = "twilio-approved";
+        await ReconcileAsync(h, tenantId);
+        var brand = await ActAsync(h, tenantId, "brand", new { });
+        h.Twilio.Brands[brand.GetProperty("providerRef").GetString()!].Status = "APPROVED";
+        await ReconcileAsync(h, tenantId);
+        var campaign = await ActAsync(h, tenantId, "campaign", new { useCase = "MIXED", sampleMessages = Samples() });
+        var fake = h.Twilio.Campaigns[campaign.GetProperty("providerRef").GetString()!];
+
+        // No rate limits yet: nothing stored (pacing uses the default 60).
+        await ReconcileAsync(h, tenantId);
+        var step = (await StepAsync(tenantId, OnboardingTrack.SmsBrand, null, OnboardingSteps.Campaign))!;
+        Assert.Equal(OnboardingStepStatus.WaitingOnProvider, step.Status);
+        Assert.Null(step.ConfigJson);
+
+        // Still in review but already reporting 0.5 MPS: 30 per minute stored, the step keeps waiting.
+        fake.Fields["mps"] = "0.5";
+        _api.Time.Advance(TimeSpan.FromMinutes(15));
+        await ReconcileAsync(h, tenantId);
+        step = (await StepAsync(tenantId, OnboardingTrack.SmsBrand, null, OnboardingSteps.Campaign))!;
+        Assert.Equal(OnboardingStepStatus.WaitingOnProvider, step.Status);
+        Assert.Equal(30, DealerPlatform.Crm.Campaigns.BrandThroughput.Read(step.ConfigJson, out _));
+
+        // Verified at 4.5 MPS: Done with 270 per minute.
+        fake.Fields["mps"] = "4.5";
+        fake.Status = "VERIFIED";
+        _api.Time.Advance(TimeSpan.FromMinutes(15));
+        await ReconcileAsync(h, tenantId);
+        step = (await StepAsync(tenantId, OnboardingTrack.SmsBrand, null, OnboardingSteps.Campaign))!;
+        Assert.Equal((OnboardingStepStatus.Done, OnboardingReconcilerJobHandler.Actor), (step.Status, step.UpdatedByName));
+        Assert.Equal(270, DealerPlatform.Crm.Campaigns.BrandThroughput.Read(step.ConfigJson, out var invalid));
+        Assert.False(invalid);
+
+        // The ops overview shows it on the campaign step.
+        var overview = await SendAsync(h, HttpMethod.Get, $"/ops/tenants/{tenantId}/onboarding", null, HttpStatusCode.OK);
+        var campaignStep = overview.GetProperty("tracks").EnumerateArray().Single(t => t.GetProperty("track").GetString() == "SmsBrand")
+            .GetProperty("units").EnumerateArray().Single(u => u.GetProperty("rooftopId").ValueKind == JsonValueKind.Null)
+            .GetProperty("steps").EnumerateArray().Single(s => s.GetProperty("step").GetString() == OnboardingSteps.Campaign);
+        Assert.Equal(270, campaignStep.GetProperty("throughputPerMinute").GetInt32());
+    }
+
+    [Fact]
     public async Task Reconciler_moves_brand_to_done_or_action_required()
     {
         var (tenantId, _, rooftopB) = await TenantAsync();
