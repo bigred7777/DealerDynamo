@@ -1,0 +1,278 @@
+using System.Collections.Concurrent;
+using System.Net;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
+
+namespace DealerPlatform.Testing.Api.FakeProviders;
+
+/// <summary>
+/// A stateful fake of SendGrid's provisioning APIs (Plan 4 Task 13), plugged into <see cref="FakeSendGrid.Provisioning"/>: subusers, their API
+/// keys (<c>on-behalf-of</c>), domain authentication (create, list, validate) and the signed event webhook settings. Bodies follow the shape of
+/// SendGrid's documented v3 resources. Requests are authenticated like SendGrid: the bearer parent key (401 otherwise), and a subuser-scoped
+/// call names an existing subuser in <c>on-behalf-of</c>. Domain validation passes when every CNAME is published, in <see cref="Zone"/> (the
+/// platform zone) or in <see cref="ExternalDns"/> (a dealer's own DNS). Every key and host is obviously fake (never an <c>SG.</c> string; hosts
+/// under <c>.example</c>). Tests change provider-side state through the public members and inject failures with <see cref="Intercept"/>
+/// (answer instead of the fake) or <see cref="FailAfterApply"/> (the fake applies the request, then the call fails: an outcome the client cannot
+/// know). Error bodies carry fake free text that must never reach a log, a step error or a response.
+/// </summary>
+public sealed class FakeSendGridProvisioning
+{
+    public const string ParentKey = ApiFactory.SendGridParentApiKey;
+
+    public sealed class Subuser
+    {
+        public string Username { get; init; } = "";
+        public string Email { get; init; } = "";
+        public IReadOnlyList<string> Ips { get; init; } = [];
+    }
+
+    public sealed class ApiKey
+    {
+        public string Id { get; init; } = "";
+        public string Subuser { get; init; } = "";
+        public string Name { get; init; } = "";
+        public IReadOnlyList<string> Scopes { get; init; } = [];
+        public string Secret { get; init; } = "";
+    }
+
+    public sealed class Domain
+    {
+        public long Id { get; init; }
+        public string Subuser { get; init; } = "";
+        public string Name { get; init; } = "";
+        public List<(string Key, string Host, string Type, string Data)> Records { get; } = [];
+
+        /// <summary>Overrides the published-records check when set.</summary>
+        public bool? ForceValid { get; set; }
+    }
+
+    public sealed class Webhook
+    {
+        public string? Url { get; set; }
+        public bool Enabled { get; set; }
+        public Dictionary<string, bool> Events { get; } = new(StringComparer.Ordinal);
+        public bool Signed { get; set; }
+        public ECDsa? Key { get; set; }
+        public string? PublicKey { get; set; }
+    }
+
+    public ConcurrentDictionary<string, Subuser> Subusers { get; } = new(StringComparer.Ordinal);
+    public ConcurrentDictionary<string, ApiKey> ApiKeys { get; } = new(StringComparer.Ordinal);
+    public ConcurrentDictionary<long, Domain> Domains { get; } = new();
+    public ConcurrentDictionary<string, Webhook> Webhooks { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>The platform zone the validation reads (the provisioning writes it).</summary>
+    public FakeDnsZone? Zone { get; set; }
+
+    /// <summary>Records published outside the platform zone (a dealer's own DNS): host → target.</summary>
+    public ConcurrentDictionary<string, string> ExternalDns { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>Overrides the records a new domain authentication gets (domain, n) → records; null: SendGrid's usual three CNAMEs.</summary>
+    public Func<string, long, List<(string Key, string Host, string Type, string Data)>>? RecordsFor { get; set; }
+
+    /// <summary>Answers a request instead of the fake (null: the fake handles it).</summary>
+    public Func<FakeSendGrid.Seen, HttpResponseMessage?>? Intercept { get; set; }
+
+    /// <summary>After the fake applied a request, an exception to throw instead of answering (null: answer).</summary>
+    public Func<FakeSendGrid.Seen, Exception?>? FailAfterApply { get; set; }
+
+    private long _next = 1000;
+
+    public IEnumerable<ApiKey> KeysOf(string subuser) => ApiKeys.Values.Where(k => k.Subuser == subuser);
+
+    /// <summary>SendGrid generates a new signing key pair for the subuser (as it does when signing is turned off and on again).</summary>
+    public void RotateEventKey(string subuser)
+    {
+        var hook = Webhooks.GetOrAdd(subuser, _ => new Webhook());
+        var (key, publicKey) = FakeSendGrid.NewEventKey();
+        hook.Key = key;
+        hook.PublicKey = publicKey;
+    }
+
+    /// <summary>The fake's answer to a provisioning request, or null for anything else (mail sends, suppression calls).</summary>
+    public HttpResponseMessage? TryHandle(FakeSendGrid.Seen seen)
+    {
+        var path = seen.Uri.AbsolutePath;
+        if (!(path.StartsWith("/v3/subusers", StringComparison.Ordinal) || path.StartsWith("/v3/api_keys", StringComparison.Ordinal)
+              || path.StartsWith("/v3/whitelabel/domains", StringComparison.Ordinal) || path.StartsWith("/v3/user/webhooks/event/settings", StringComparison.Ordinal)))
+            return null;
+        if (Intercept?.Invoke(seen) is { } intercepted)
+            return intercepted;
+        if (seen.Authorization != "Bearer " + ParentKey)
+            return Error(HttpStatusCode.Unauthorized);
+        var obo = seen.OnBehalfOf;
+        if (obo is not null && !Subusers.ContainsKey(obo))
+            return Error(HttpStatusCode.Unauthorized);
+        var query = System.Web.HttpUtility.ParseQueryString(seen.Uri.Query);
+        var body = seen.Body.Length > 0 ? JsonNode.Parse(seen.Body) as JsonObject : null;
+        var get = seen.Method == HttpMethod.Get;
+        var post = seen.Method == HttpMethod.Post;
+        Match m;
+        HttpResponseMessage response;
+
+        if (path == "/v3/subusers")
+        {
+            if (get)
+                response = Json(HttpStatusCode.OK, new JsonArray(Subusers.Values.Where(u => query["username"] is not { } n || u.Username == n)
+                    .Select(u => (JsonNode)new JsonObject { ["id"] = 1, ["username"] = u.Username, ["email"] = u.Email, ["disabled"] = false }).ToArray()));
+            else if (post)
+            {
+                var username = (string)body!["username"]!;
+                if (Subusers.ContainsKey(username))
+                    return Error(HttpStatusCode.BadRequest);
+                var ips = body["ips"]!.AsArray().Select(i => (string)i!).ToList();
+                if (ips.Count == 0 || string.IsNullOrEmpty((string?)body["password"]) || string.IsNullOrEmpty((string?)body["email"]))
+                    return Error(HttpStatusCode.BadRequest);
+                Subusers[username] = new Subuser { Username = username, Email = (string)body["email"]!, Ips = ips };
+                response = Json(HttpStatusCode.Created, new JsonObject
+                {
+                    ["username"] = username, ["user_id"] = Interlocked.Increment(ref _next), ["email"] = (string)body["email"]!,
+                    ["signup_session_token"] = "", ["authorization_token"] = "", ["credit_allocation"] = new JsonObject { ["type"] = "unlimited" },
+                });
+            }
+            else
+                return Error(HttpStatusCode.MethodNotAllowed);
+        }
+        else if (path == "/v3/api_keys")
+        {
+            if (obo is null)
+                return Error(HttpStatusCode.BadRequest);
+            if (get)
+                response = Json(HttpStatusCode.OK, new JsonObject
+                {
+                    ["result"] = new JsonArray(KeysOf(obo).Select(k => (JsonNode)new JsonObject { ["api_key_id"] = k.Id, ["name"] = k.Name }).ToArray()),
+                });
+            else if (post)
+            {
+                var id = "fakeKeyId" + Interlocked.Increment(ref _next);
+                var key = new ApiKey
+                {
+                    Id = id, Subuser = obo, Name = (string)body!["name"]!, Scopes = body["scopes"]!.AsArray().Select(s => (string)s!).ToList(),
+                    Secret = "fake-sendgrid-subuser-key-" + id,
+                };
+                ApiKeys[id] = key;
+                response = Json(HttpStatusCode.Created, new JsonObject
+                {
+                    ["api_key"] = key.Secret, ["api_key_id"] = id, ["name"] = key.Name, ["scopes"] = new JsonArray(key.Scopes.Select(s => (JsonNode)s).ToArray()),
+                });
+            }
+            else
+                return Error(HttpStatusCode.MethodNotAllowed);
+        }
+        else if ((m = Regex.Match(path, "^/v3/api_keys/([^/]+)$")).Success && seen.Method == HttpMethod.Delete)
+        {
+            var id = Uri.UnescapeDataString(m.Groups[1].Value);
+            if (!ApiKeys.TryGetValue(id, out var key) || key.Subuser != obo)
+                return Error(HttpStatusCode.NotFound);
+            ApiKeys.TryRemove(id, out _);
+            response = new HttpResponseMessage(HttpStatusCode.NoContent);
+        }
+        else if (path == "/v3/whitelabel/domains")
+        {
+            if (obo is null)
+                return Error(HttpStatusCode.BadRequest);
+            if (get)
+                response = Json(HttpStatusCode.OK, new JsonArray(Domains.Values.Where(d => d.Subuser == obo && (query["domain"] is not { } n || d.Name == n))
+                    .Select(d => (JsonNode)DomainJson(d)).ToArray()));
+            else if (post)
+            {
+                var name = (string)body!["domain"]!;
+                if (body["automatic_security"]?.GetValue<bool>() != true)
+                    return Error(HttpStatusCode.BadRequest);
+                var id = Interlocked.Increment(ref _next);
+                var domain = new Domain { Id = id, Subuser = obo, Name = name };
+                domain.Records.AddRange(RecordsFor?.Invoke(name, id) ??
+                [
+                    ("mail_cname", $"em{id}.{name}", "cname", $"u{id}.wl.sendgrid.example"),
+                    ("dkim1", $"s1._domainkey.{name}", "cname", $"s1.domainkey.u{id}.wl.sendgrid.example"),
+                    ("dkim2", $"s2._domainkey.{name}", "cname", $"s2.domainkey.u{id}.wl.sendgrid.example"),
+                ]);
+                Domains[id] = domain;
+                response = Json(HttpStatusCode.Created, DomainJson(domain));
+            }
+            else
+                return Error(HttpStatusCode.MethodNotAllowed);
+        }
+        else if ((m = Regex.Match(path, "^/v3/whitelabel/domains/([0-9]+)/validate$")).Success && post)
+        {
+            if (!Domains.TryGetValue(long.Parse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture), out var domain) || domain.Subuser != obo)
+                return Error(HttpStatusCode.NotFound);
+            var results = new JsonObject();
+            foreach (var r in domain.Records)
+                results[r.Key] = new JsonObject { ["valid"] = Published(r.Host, r.Data), ["reason"] = Published(r.Host, r.Data) ? null : "(fake reason text)" };
+            response = Json(HttpStatusCode.OK, new JsonObject { ["id"] = domain.Id, ["valid"] = IsValid(domain), ["validation_results"] = results });
+        }
+        else if (path == "/v3/user/webhooks/event/settings/signed")
+        {
+            if (obo is null)
+                return Error(HttpStatusCode.BadRequest);
+            var hook = Webhooks.GetOrAdd(obo, _ => new Webhook());
+            if (seen.Method == HttpMethod.Patch)
+            {
+                hook.Signed = body!["enabled"]!.GetValue<bool>();
+                if (hook.Signed && hook.PublicKey is null)
+                    RotateEventKey(obo);
+            }
+            else if (!get)
+                return Error(HttpStatusCode.MethodNotAllowed);
+            response = Json(HttpStatusCode.OK, new JsonObject { ["public_key"] = hook.Signed ? hook.PublicKey : "" });
+        }
+        else if (path == "/v3/user/webhooks/event/settings")
+        {
+            if (obo is null)
+                return Error(HttpStatusCode.BadRequest);
+            var hook = Webhooks.GetOrAdd(obo, _ => new Webhook());
+            if (seen.Method == HttpMethod.Patch)
+            {
+                foreach (var (name, value) in body!)
+                {
+                    if (name == "url")
+                        hook.Url = (string?)value;
+                    else if (name == "enabled")
+                        hook.Enabled = value!.GetValue<bool>();
+                    else
+                        hook.Events[name] = value!.GetValue<bool>();
+                }
+            }
+            else if (!get)
+                return Error(HttpStatusCode.MethodNotAllowed);
+            var settings = new JsonObject { ["enabled"] = hook.Enabled, ["url"] = hook.Url };
+            foreach (var (name, on) in hook.Events)
+                settings[name] = on;
+            response = Json(HttpStatusCode.OK, settings);
+        }
+        else
+            return Error(HttpStatusCode.NotFound);
+
+        if (FailAfterApply?.Invoke(seen) is { } failure)
+            throw failure;
+        return response;
+    }
+
+    private bool Published(string host, string data) =>
+        (Zone?.Lookup(host) is { } zoned && zoned == data) || (ExternalDns.TryGetValue(host, out var external) && external == data);
+
+    public bool IsValid(Domain domain) => domain.ForceValid ?? domain.Records.All(r => Published(r.Host, r.Data));
+
+    private JsonObject DomainJson(Domain d)
+    {
+        var dns = new JsonObject();
+        foreach (var r in d.Records)
+            dns[r.Key] = new JsonObject { ["valid"] = Published(r.Host, r.Data), ["type"] = r.Type, ["host"] = r.Host, ["data"] = r.Data };
+        return new JsonObject
+        {
+            ["id"] = d.Id, ["user_id"] = 1, ["subdomain"] = "em" + d.Id, ["domain"] = d.Name, ["username"] = d.Subuser, ["ips"] = new JsonArray(),
+            ["custom_spf"] = false, ["default"] = false, ["legacy"] = false, ["automatic_security"] = true, ["valid"] = IsValid(d), ["dns"] = dns,
+        };
+    }
+
+    public static HttpResponseMessage Json(HttpStatusCode status, JsonNode body) =>
+        new(status) { Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json") };
+
+    /// <summary>SendGrid's error body; the text is fake and must never reach a log, a code or a response.</summary>
+    public static HttpResponseMessage Error(HttpStatusCode status) =>
+        new(status) { Content = new StringContent("""{"errors":[{"field":null,"message":"(fake error text)"}]}""", Encoding.UTF8, "application/json") };
+}

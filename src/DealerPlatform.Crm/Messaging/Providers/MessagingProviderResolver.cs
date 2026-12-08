@@ -30,7 +30,8 @@ namespace DealerPlatform.Crm.Messaging.Providers;
 /// one), the default first. None on a real connection → <c>no-connection</c>. None on the Logging provider → the Plan 3 sender (the
 /// rooftop's oldest crm <c>InboundAddress</c> of the channel's kind); none of those either → <c>no-connection</c>.</item>
 /// <item><b>Liveness</b> (<see cref="IChannelLiveStatus"/>): every step of the channel's onboarding tracks Done, else <c>channel-not-live</c>.
-/// Plan 4 Task 12: the one exception is the rooftop's onboarding test text (<see cref="IChannelLiveStatus.IsOnboardingTestSendAsync"/>).</item>
+/// Plan 4 Task 12: the one exception is the rooftop's onboarding test text (<see cref="IChannelLiveStatus.IsOnboardingTestSendAsync"/>);
+/// Task 13: and the group's onboarding test email (<see cref="IChannelLiveStatus.IsOnboardingEmailTestSendAsync"/>).</item>
 /// </list>
 /// </summary>
 public sealed partial class MessagingProviderResolver(
@@ -114,7 +115,10 @@ public sealed partial class MessagingProviderResolver(
 
         if (!await live.IsLiveAsync(db, tenantId, rooftopId, channel, ct)
             && !(channel == ContactChannel.Sms && onboardingTestMessageId is { } testId
-                 && await live.IsOnboardingTestSendAsync(db, tenantId, rooftopId, testId, ct)))
+                 && await live.IsOnboardingTestSendAsync(db, tenantId, rooftopId, testId, ct))
+            // Plan 4 Task 13: the group's onboarding test email, likewise exactly that one message.
+            && !(channel == ContactChannel.Email && onboardingTestMessageId is { } emailTestId
+                 && await live.IsOnboardingEmailTestSendAsync(db, tenantId, emailTestId, ct)))
             return Block(tenantId, rooftopId, channel, SendGateReasons.ChannelNotLive);
 
         LogResolved(logger, tenantId, rooftopId, channel, connection.Provider, connection.ConnectionId);

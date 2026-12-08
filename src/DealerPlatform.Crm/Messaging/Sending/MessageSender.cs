@@ -441,7 +441,8 @@ public partial class MessageSender(
             // Plan 4 Task 6: the sending gate and the provider connection, before consent (a closed gate fails the message whatever else holds).
             ProviderResolution.Ready ready;
             // Plan 4 Task 12: a Transactional SMS may be the rooftop's onboarding test text, which the gate lets through before the channel is live.
-            var testCandidate = channel == ContactChannel.Sms && message.Purpose == MessagePurpose.Transactional;
+            // Task 13: likewise a Transactional email may be the group's onboarding test email.
+            var testCandidate = message.Purpose == MessagePurpose.Transactional;
             switch (await ResolveAsync(db, tenantId, rooftopId, channel, message.Id, testCandidate, token))
             {
                 case ProviderResolution.Ready r:

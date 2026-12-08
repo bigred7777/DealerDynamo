@@ -67,7 +67,14 @@ public enum ProvisioningProblemKind
 /// <summary>What a provisioning action did: the step it moved (as stored) and the ids it created. Never a credential or profile value.</summary>
 public sealed record ProvisioningView(
     string Action, Guid? RooftopId, string? Step, string? Status, string? ProviderRef, string? LastError, Guid? ConnectionId = null,
-    Guid? SenderId = null, Guid? InboundAddressId = null, string? Number = null, Guid? MessageId = null);
+    Guid? SenderId = null, Guid? InboundAddressId = null, string? Number = null, Guid? MessageId = null)
+{
+    /// <summary>Plan 4 Task 13: the DNS records the dealer must publish for its own domain (<c>own-domain</c>); null otherwise.</summary>
+    public IReadOnlyList<DnsRecordView>? DnsRecords { get; init; }
+}
+
+/// <summary>Plan 4 Task 13: one DNS record of a SendGrid domain authentication (<c>cname</c>), as the dealer publishes it.</summary>
+public sealed record DnsRecordView(string Host, string Type, string Data);
 
 /// <summary>The outcome of a <see cref="TwilioProvisioning"/> action.</summary>
 public abstract record ProvisioningResult

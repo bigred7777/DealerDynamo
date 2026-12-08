@@ -72,8 +72,22 @@ public static class MessagingProviders
     {
         [ProviderKind.Logging] = [],
         [ProviderKind.Twilio] = [TwilioParentAccountSidKey, TwilioParentAuthTokenKey],
-        [ProviderKind.SendGrid] = [],
+        // Plan 4 Task 13: the SendGrid parent key (the same setting as the suppression sync's, ruling 1: one name for operators). The
+        // provisioning service checks its other settings (SendGridIpsKey, EmailSharedParentDomainKey, AzureDns:*) per action.
+        [ProviderKind.SendGrid] = [SendGridParentApiKeyKey],
     };
+
+    /// <summary>
+    /// Plan 4 Task 13 (spec 7.7): the parent account's sending IPs (a string array: <c>SendGrid:Ips:0</c>, <c>SendGrid:Ips:1</c>...) assigned to
+    /// each dealer's subuser when it is created (dedicated IPs per dealer are deferred, U-P4-5). Configuration, never the repo.
+    /// </summary>
+    public const string SendGridIpsKey = "SendGrid:Ips";
+
+    /// <summary>
+    /// Plan 4 Task 13 (spec 7.8, U-P4-5): the platform-owned parent sending domain. Each dealer group gets <c>{tenantSlug}.{this}</c>,
+    /// authenticated in SendGrid for its subuser, with the CNAMEs written to the Azure DNS zone. Key Vault or configuration, never the repo.
+    /// </summary>
+    public const string EmailSharedParentDomainKey = "Email:SharedParentDomain";
 
     /// <summary>The first missing <see cref="ProvisioningSettings"/> key of <paramref name="provider"/>, or null when all are set (names a key, never a value).</summary>
     public static string? MissingProvisioningSetting(IConfiguration configuration, ProviderKind provider)

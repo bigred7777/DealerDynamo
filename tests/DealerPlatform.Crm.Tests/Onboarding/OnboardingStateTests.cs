@@ -566,7 +566,7 @@ public sealed class OnboardingStateTests(PlatformFixture platform) : IAsyncLifet
         // GET before anything: every track, lazily NotStarted; one SmsRooftop unit per rooftop.
         var (_, emptyBody) = await SendAsync(op.Client, Request(HttpMethod.Get, basePath), HttpStatusCode.OK, seen);
         var empty = JsonDocument.Parse(emptyBody).RootElement;
-        Assert.Equal<string>(["SmsBrand", "SmsRooftop", "EmailGroup", "EmailRooftopDomain"],
+        Assert.Equal<string>(["SmsBrand", "SmsRooftop", "EmailGroup", "EmailRooftopDomain", "EmailGroupDomain"],
             empty.GetProperty("tracks").EnumerateArray().Select(t => t.GetProperty("track").GetString()!).ToArray());
         var groupBrand = Unit(empty, "SmsBrand", null);
         Assert.Equal(OnboardingSteps.For(OnboardingTrack.SmsBrand), groupBrand.GetProperty("steps").EnumerateArray().Select(s => s.GetProperty("step").GetString()!).ToArray());

@@ -164,6 +164,15 @@ public static class CrmServiceCollectionExtensions
         services.TryAddSingleton<SendGridClient>();
         services.TryAddSingleton<ISuppressionSync, SendGridSuppressionSync>();
         services.AddEmailAdapter<SendGridEmailProvider>(ProviderKind.SendGrid);
+        // Plan 4 Task 13: SendGrid onboarding provisioning (ops actions, API) and the reconciler's domain validation polls (Workers), as Twilio's:
+        // 30 s, no redirects, NO retrying handler. The DNS zone client (Azure DNS, managed identity) only when AzureDns:* is configured;
+        // without it the subdomain action answers 503 dns-not-configured.
+        services.AddHttpClient(SendGridProvisioningClient.ClientName, c => c.Timeout = SendGridProvisioningClient.Timeout)
+            .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false });
+        services.TryAddSingleton<SendGridProvisioningClient>();
+        services.TryAddSingleton<SendGridProvisioning>();
+        if (AzureDnsOptions.From(configuration) is { } dns)
+            services.TryAddSingleton<IDnsZoneClient>(_ => new AzureDnsZoneClient(dns));
     }
 
     private static void AddCrmCore(this IServiceCollection services)

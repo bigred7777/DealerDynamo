@@ -2,6 +2,7 @@ using System.Text.Json;
 using DealerPlatform.Api.Auth;
 using DealerPlatform.Api.Endpoints.Settings;
 using DealerPlatform.Api.Hosting;
+using DealerPlatform.Crm.Messaging.SendGrid;
 using DealerPlatform.Crm.Messaging.Twilio;
 using DealerPlatform.Crm.Onboarding;
 using DealerPlatform.Data;
@@ -57,6 +58,19 @@ namespace DealerPlatform.Api.Endpoints.Ops;
 /// sampleMessages[], optInDescription?}</c> (the pre-fill is <c>GET /sms/campaign-text?rooftopId=</c>); <c>messaging-service</c>
 /// <c>{rooftopId?}</c>; <c>number</c> <c>{rooftopId, areaCode?}</c>; <c>test-send</c> <c>{rooftopId, to}</c> (returns the message id).</item>
 /// </list></item>
+/// <item>Plan 4 Task 13, SendGrid provisioning (<see cref="SendGridProvisioning"/>), each <c>POST /email/{action}</c>, with the same
+/// conventions and problem mapping (503 <c>sendgrid-parent-not-configured</c>, <c>sendgrid-ips-not-configured</c>,
+/// <c>email-domain-not-configured</c>, <c>dns-not-configured</c>, <c>dns-zone-mismatch</c> while a platform setting is missing):
+/// <list type="bullet">
+/// <item><c>subuser</c> <c>{}</c>: the group's subuser, its <c>mail.send</c> API key (stored as the secret of the group's Active SendGrid
+/// connection, never returned).</item>
+/// <item><c>subdomain</c> <c>{}</c>: <c>{tenantSlug}.{Email:SharedParentDomain}</c> authenticated, its CNAMEs written to the Azure DNS zone,
+/// the signed event webhook configured, the rooftops' From addresses set; Done or WaitingOnProvider (validation).</item>
+/// <item><c>test-send</c> <c>{rooftopId, to}</c>: a Transactional test email (returns the message id).</item>
+/// <item><c>own-domain</c> <c>{rooftopId?, domain}</c>: authenticates the dealer's own domain; returns <c>dnsRecords</c> for the dealer to
+/// publish (nothing is written to the platform zone). <c>own-domain/verify</c> <c>{rooftopId?}</c>: validates it and moves the From
+/// address(es) to it.</item>
+/// </list></item>
 /// </list>
 /// </summary>
 public static partial class OpsOnboardingEndpoints
@@ -79,6 +93,8 @@ public static partial class OpsOnboardingEndpoints
     public sealed record OpsTestSendRequest(Guid? RooftopId, string? To);
 
     public sealed record CampaignTextView(Guid? RooftopId, string OptInDescription);
+
+    public sealed record OpsOwnDomainRequest(Guid? RooftopId, string? Domain);
 
     /// <summary>Twilio's business types for a customer profile's business information.</summary>
     public static readonly IReadOnlyList<string> BusinessTypes =
@@ -144,6 +160,29 @@ public static partial class OpsOnboardingEndpoints
                 ? Task.FromResult(SettingsEndpoints.Invalid("rooftopId", "Required."))
                 : ProvisionAsync(tenantId, "test-send", context, connections, request, loggers,
                     (db, actor) => provisioning.TestSendAsync(db, tenantId, rooftopId, body.To, actor, ct), ct));
+        // Plan 4 Task 13: SendGrid provisioning.
+        group.MapPost("/email/subuser", (Guid tenantId, HttpContext context, ApiConnectionStrings connections, RequestTenantContext request,
+                SendGridProvisioning provisioning, ILoggerFactory loggers, CancellationToken ct) =>
+            ProvisionAsync(tenantId, "email-subuser", context, connections, request, loggers,
+                (db, actor) => provisioning.SubuserAsync(db, tenantId, actor, ct), ct));
+        group.MapPost("/email/subdomain", (Guid tenantId, HttpContext context, ApiConnectionStrings connections, RequestTenantContext request,
+                SendGridProvisioning provisioning, ILoggerFactory loggers, CancellationToken ct) =>
+            ProvisionAsync(tenantId, "email-subdomain", context, connections, request, loggers,
+                (db, actor) => provisioning.SubdomainAsync(db, tenantId, actor, ct), ct));
+        group.MapPost("/email/test-send", (Guid tenantId, OpsTestSendRequest body, HttpContext context, ApiConnectionStrings connections,
+                RequestTenantContext request, SendGridProvisioning provisioning, ILoggerFactory loggers, CancellationToken ct) =>
+            body.RooftopId is not { } rooftopId || rooftopId == Guid.Empty
+                ? Task.FromResult(SettingsEndpoints.Invalid("rooftopId", "Required."))
+                : ProvisionAsync(tenantId, "email-test-send", context, connections, request, loggers,
+                    (db, actor) => provisioning.TestSendAsync(db, tenantId, rooftopId, body.To, actor, ct), ct));
+        group.MapPost("/email/own-domain", (Guid tenantId, OpsOwnDomainRequest body, HttpContext context, ApiConnectionStrings connections,
+                RequestTenantContext request, SendGridProvisioning provisioning, ILoggerFactory loggers, CancellationToken ct) =>
+            ProvisionAsync(tenantId, "email-own-domain", context, connections, request, loggers,
+                (db, actor) => provisioning.OwnDomainAsync(db, tenantId, body.RooftopId, body.Domain, actor, ct), ct));
+        group.MapPost("/email/own-domain/verify", (Guid tenantId, OpsUnitRequest body, HttpContext context, ApiConnectionStrings connections,
+                RequestTenantContext request, SendGridProvisioning provisioning, ILoggerFactory loggers, CancellationToken ct) =>
+            ProvisionAsync(tenantId, "email-own-domain-verify", context, connections, request, loggers,
+                (db, actor) => provisioning.OwnDomainVerifyAsync(db, tenantId, body.RooftopId, actor, ct), ct));
         return app;
     }
 

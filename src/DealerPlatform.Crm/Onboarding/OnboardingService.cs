@@ -379,6 +379,7 @@ public sealed partial class OnboardingService(IFieldEncryptor encryptor)
             new(OnboardingTrack.SmsRooftop, rooftops.Select(r => Unit(OnboardingTrack.SmsRooftop, r)).ToList()),
             new(OnboardingTrack.EmailGroup, [Unit(OnboardingTrack.EmailGroup, null)]),
             new(OnboardingTrack.EmailRooftopDomain, UnitsWithRows(OnboardingTrack.EmailRooftopDomain).Select(r => Unit(OnboardingTrack.EmailRooftopDomain, r)).ToList()),
+            new(OnboardingTrack.EmailGroupDomain, [Unit(OnboardingTrack.EmailGroupDomain, null)]),
         ];
     }
 

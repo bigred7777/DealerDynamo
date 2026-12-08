@@ -30,6 +30,8 @@ public static class OnboardingSteps
         [OnboardingTrack.SmsRooftop] = [Number, TestSend, Live],
         [OnboardingTrack.EmailGroup] = [Subuser, Subdomain, TestSend, Live],
         [OnboardingTrack.EmailRooftopDomain] = [DomainRequested, DomainVerified, Live],
+        // Plan 4 Task 13: the group's own domain (spec 7.7: "per group or per rooftop").
+        [OnboardingTrack.EmailGroupDomain] = [DomainRequested, DomainVerified, Live],
     };
 
     /// <summary>The track's steps, in order.</summary>
@@ -41,13 +43,13 @@ public static class OnboardingSteps
 
     /// <summary>
     /// Whether the track's unit is a rooftop: <see cref="OnboardingTrack.SmsRooftop"/> and <see cref="OnboardingTrack.EmailRooftopDomain"/> need a
-    /// rooftop id, <see cref="OnboardingTrack.EmailGroup"/> refuses one, <see cref="OnboardingTrack.SmsBrand"/> takes either (null is the group's
+    /// rooftop id, <see cref="OnboardingTrack.EmailGroup"/> and <see cref="OnboardingTrack.EmailGroupDomain"/> refuse one, <see cref="OnboardingTrack.SmsBrand"/> takes either (null is the group's
     /// brand unit; a rooftop id makes that rooftop a separate-EIN brand unit). Null means "either".
     /// </summary>
     public static bool? NeedsRooftop(OnboardingTrack track) => track switch
     {
         OnboardingTrack.SmsRooftop or OnboardingTrack.EmailRooftopDomain => true,
-        OnboardingTrack.EmailGroup => false,
+        OnboardingTrack.EmailGroup or OnboardingTrack.EmailGroupDomain => false,
         _ => null,
     };
 }

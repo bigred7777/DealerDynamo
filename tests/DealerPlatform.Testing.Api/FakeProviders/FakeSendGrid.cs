@@ -29,6 +29,12 @@ public sealed class FakeSendGrid : HttpMessageHandler
 
     public IHttpClientFactory Factory => new ClientFactory(this);
 
+    /// <summary>
+    /// Plan 4 Task 13: when set, provisioning requests (subusers, API keys, domain authentication, event webhook settings) are answered by this
+    /// stateful fake; sends and suppression calls still go to <see cref="Respond"/>.
+    /// </summary>
+    public FakeSendGridProvisioning? Provisioning { get; set; }
+
     /// <summary>SendGrid's answer to an accepted send: 202, empty body, the message id in <c>X-Message-Id</c>.</summary>
     public static HttpResponseMessage Accepted(string? messageId)
     {
@@ -65,6 +71,8 @@ public sealed class FakeSendGrid : HttpMessageHandler
         var onBehalfOf = request.Headers.TryGetValues("on-behalf-of", out var values) ? string.Join(",", values) : null;
         var seen = new Seen(request.Method, request.RequestUri!, request.Headers.Authorization?.ToString(), onBehalfOf, body);
         Requests.Enqueue(seen);
+        if (Provisioning?.TryHandle(seen) is { } provisioned)
+            return provisioned;
         return Respond(seen);
     }
 

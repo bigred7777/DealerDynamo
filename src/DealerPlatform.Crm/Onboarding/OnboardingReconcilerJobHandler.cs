@@ -1,7 +1,9 @@
 using System.Data;
 using System.Text.Json;
 using DealerPlatform.Crm.Contracts;
+using DealerPlatform.Crm.Messaging;
 using DealerPlatform.Crm.Messaging.Providers;
+using DealerPlatform.Crm.Messaging.SendGrid;
 using DealerPlatform.Crm.Messaging.Twilio;
 using DealerPlatform.Data;
 using DealerPlatform.Data.Crm;
@@ -29,6 +31,9 @@ namespace DealerPlatform.Crm.Onboarding;
 /// <c>campaign-failed[:code]</c>.</item>
 /// <item><c>SmsRooftop/test-send</c>: the test message (ProviderRef its id): Delivered → Done; Failed → ActionRequired
 /// <c>test-send-failed[:code]</c>.</item>
+/// <item>Plan 4 Task 13, <c>EmailGroup/subdomain</c>: the domain authentication (ProviderRef its id) is validated with the SendGrid parent
+/// key <c>on-behalf-of</c> the group's subuser: valid → Done; not yet → still waiting (DNS propagating); gone → ActionRequired
+/// <c>provider-object-missing</c>; refused → ActionRequired <c>sendgrid-http-{status}</c>. <c>EmailGroup/test-send</c>: as the SMS test send.</item>
 /// </list>
 /// The provider's free text (a rejection's reason) is never stored or logged: only these codes (ruling 5). A 401 marks the unit's connection
 /// AuthFailed and the step ActionRequired <c>twilio-auth-failed</c> (ruling 6); a provider object that is gone is ActionRequired
@@ -40,6 +45,8 @@ namespace DealerPlatform.Crm.Onboarding;
 public sealed partial class OnboardingReconcilerJobHandler : IScheduledJobHandler
 {
     private readonly TwilioProvisioningClient _client;
+    private readonly SendGridProvisioningClient? _sendGrid;
+    private readonly string? _sendGridParentKey;
     private readonly Lazy<ConnectionSecretReader> _secrets;
     private readonly Lazy<OnboardingService> _onboarding;
     private readonly Lazy<ProviderConnectionService> _connections;
@@ -55,24 +62,29 @@ public sealed partial class OnboardingReconcilerJobHandler : IScheduledJobHandle
         ILogger<OnboardingReconcilerJobHandler> logger)
         : this(client, new Lazy<ConnectionSecretReader>(services.GetRequiredService<ConnectionSecretReader>),
             new Lazy<OnboardingService>(services.GetRequiredService<OnboardingService>),
-            new Lazy<ProviderConnectionService>(services.GetRequiredService<ProviderConnectionService>), time, logger, BatchSize(configuration))
+            new Lazy<ProviderConnectionService>(services.GetRequiredService<ProviderConnectionService>), time, logger, BatchSize(configuration),
+            services.GetService<SendGridProvisioningClient>(), configuration[MessagingProviders.SendGridParentApiKeyKey])
     {
     }
 
     /// <summary>With explicit services (tests).</summary>
     internal OnboardingReconcilerJobHandler(
         TwilioProvisioningClient client, ConnectionSecretReader secrets, OnboardingService onboarding, ProviderConnectionService connections,
-        TimeProvider time, ILogger<OnboardingReconcilerJobHandler> logger, int batchSize = DefaultBatchSize)
+        TimeProvider time, ILogger<OnboardingReconcilerJobHandler> logger, int batchSize = DefaultBatchSize,
+        SendGridProvisioningClient? sendGrid = null, string? sendGridParentKey = null)
         : this(client, new Lazy<ConnectionSecretReader>(secrets), new Lazy<OnboardingService>(onboarding), new Lazy<ProviderConnectionService>(connections),
-            time, logger, batchSize)
+            time, logger, batchSize, sendGrid, sendGridParentKey)
     {
     }
 
     private OnboardingReconcilerJobHandler(
         TwilioProvisioningClient client, Lazy<ConnectionSecretReader> secrets, Lazy<OnboardingService> onboarding,
-        Lazy<ProviderConnectionService> connections, TimeProvider time, ILogger<OnboardingReconcilerJobHandler> logger, int batchSize)
+        Lazy<ProviderConnectionService> connections, TimeProvider time, ILogger<OnboardingReconcilerJobHandler> logger, int batchSize,
+        SendGridProvisioningClient? sendGrid, string? sendGridParentKey)
     {
         _batchSize = batchSize;
+        _sendGrid = sendGrid;
+        _sendGridParentKey = string.IsNullOrWhiteSpace(sendGridParentKey) ? null : sendGridParentKey.Trim();
         _client = client;
         _secrets = secrets;
         _onboarding = onboarding;
@@ -125,7 +137,9 @@ public sealed partial class OnboardingReconcilerJobHandler : IScheduledJobHandle
         db.Set<MessagingOnboarding>().Where(o => o.Status == OnboardingStepStatus.WaitingOnProvider && o.ProviderRef != null
             && ((o.Track == OnboardingTrack.SmsBrand
                  && (o.Step == OnboardingSteps.BusinessProfile || o.Step == OnboardingSteps.Brand || o.Step == OnboardingSteps.Campaign))
-                || (o.Track == OnboardingTrack.SmsRooftop && o.Step == OnboardingSteps.TestSend)));
+                || (o.Track == OnboardingTrack.SmsRooftop && o.Step == OnboardingSteps.TestSend)
+                // Plan 4 Task 13: the group's subdomain validation and test email.
+                || (o.Track == OnboardingTrack.EmailGroup && o.RooftopId == null && (o.Step == OnboardingSteps.Subdomain || o.Step == OnboardingSteps.TestSend))));
 
     /// <summary>Schedules the tenant's reconciler <see cref="Interval"/> after <paramref name="nowUtc"/>, on the caller's context and transaction.</summary>
     public static Task ScheduleAsync(PlatformDbContext db, Guid tenantId, DateTime nowUtc, CancellationToken ct) =>
@@ -139,9 +153,8 @@ public sealed partial class OnboardingReconcilerJobHandler : IScheduledJobHandle
         var now = _time.GetUtcNow().UtcDateTime;
         var jobs = new SqlJobScheduler(db);
 
-        var granted = (await db.Database.SqlQueryRaw<int>(
-                "DECLARE @r int; EXEC @r = sp_getapplock @Resource = @resource, @LockMode = 'Exclusive', @LockOwner = 'Transaction', @LockTimeout = 0; SELECT @r AS Value",
-                new SqlParameter("@resource", SqlDbType.NVarChar, 255) { Value = TwilioProvisioning.LockResource(tenantId) }).ToListAsync(ct)).Single() >= 0;
+        // Both provisioning locks of the tenant (SMS and, Plan 4 Task 13, email), transaction-owned: never interleaved with an operator's action.
+        var granted = await TryLockAsync(db, TwilioProvisioning.LockResource(tenantId), ct) && await TryLockAsync(db, SendGridProvisioning.LockResource(tenantId), ct);
         if (!granted)
         {
             await jobs.ScheduleAsync(Kind, job.RefId, now + TimeSpan.FromMinutes(1), ct);
@@ -177,11 +190,21 @@ public sealed partial class OnboardingReconcilerJobHandler : IScheduledJobHandle
             await jobs.CancelAsync(Kind, job.RefId, ct);
     }
 
+    private static async Task<bool> TryLockAsync(PlatformDbContext db, string resource, CancellationToken ct) =>
+        (await db.Database.SqlQueryRaw<int>(
+            "DECLARE @r int; EXEC @r = sp_getapplock @Resource = @resource, @LockMode = 'Exclusive', @LockOwner = 'Transaction', @LockTimeout = 0; SELECT @r AS Value",
+            new SqlParameter("@resource", SqlDbType.NVarChar, 255) { Value = resource }).ToListAsync(ct)).Single() >= 0;
+
     private async Task ReconcileAsync(PlatformDbContext db, Guid tenantId, MessagingOnboarding step, CancellationToken ct)
     {
-        if (step.Track == OnboardingTrack.SmsRooftop && step.Step == OnboardingSteps.TestSend)
+        if (step.Step == OnboardingSteps.TestSend && step.Track is OnboardingTrack.SmsRooftop or OnboardingTrack.EmailGroup)
         {
             await TestSendAsync(db, tenantId, step, ct);
+            return;
+        }
+        if (step.Track == OnboardingTrack.EmailGroup && step.Step == OnboardingSteps.Subdomain)
+        {
+            await SubdomainAsync(db, tenantId, step, ct);
             return;
         }
         if (step.Track != OnboardingTrack.SmsBrand || string.IsNullOrEmpty(step.ProviderRef)
@@ -251,6 +274,42 @@ public sealed partial class OnboardingReconcilerJobHandler : IScheduledJobHandle
                 break;
             default:
                 LogPolled(_logger, tenantId, step.Id, TwilioProvisioning.ProviderUnavailableCode);
+                break;
+        }
+    }
+
+    /// <summary>Plan 4 Task 13: validates the group's waiting domain authentication (parent key <c>on-behalf-of</c> its subuser).</summary>
+    private async Task SubdomainAsync(PlatformDbContext db, Guid tenantId, MessagingOnboarding step, CancellationToken ct)
+    {
+        if (_sendGrid is null || _sendGridParentKey is null)
+        {
+            LogPolled(_logger, tenantId, step.Id, SendGridProvisioning.ParentNotConfigured);
+            return;
+        }
+        if (await SendGridProvisioning.GroupConnectionAsync(db, ct) is not { } connection || SendGridProvisioning.Config(connection) is not { } config)
+        {
+            LogPolled(_logger, tenantId, step.Id, "connection-missing");
+            return;
+        }
+        var result = await _sendGrid.PostAsync(_sendGridParentKey, config.Subuser,
+            $"/v3/whitelabel/domains/{Uri.EscapeDataString(step.ProviderRef!)}/validate", new { }, ct);
+        switch (result)
+        {
+            case SendGridCallResult.Ok ok when SendGridProvisioningClient.Flag(ok.Body, "valid"):
+                await MoveAsync(db, tenantId, step, OnboardingStepStatus.Done, null, ct);
+                break;
+            case SendGridCallResult.NotFound:
+                await MoveAsync(db, tenantId, step, OnboardingStepStatus.ActionRequired, "provider-object-missing", ct);
+                break;
+            case SendGridCallResult.Rejected rejected:
+                await MoveAsync(db, tenantId, step, OnboardingStepStatus.ActionRequired, SendGridProvisioningClient.ReasonCode(rejected), ct);
+                break;
+            case SendGridCallResult.AuthFailed:
+                // The platform's parent key, not the dealer's connection: left waiting, for the operators' attention.
+                LogPolled(_logger, tenantId, step.Id, SendGridProvisioning.ParentAuthFailedCode);
+                break;
+            default:
+                LogPolled(_logger, tenantId, step.Id, "domain-not-valid-yet");
                 break;
         }
     }

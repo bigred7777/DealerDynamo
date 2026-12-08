@@ -5113,6 +5113,70 @@ namespace DealerPlatform.Data.Migrations
                     b.ToTable("MessagingOnboarding", "integration");
                 });
 
+            modelBuilder.Entity("DealerPlatform.Data.Integration.MessagingSlug", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime2(3)");
+
+                    b.Property<Guid?>("CreatedBy")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid?>("RooftopId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<byte[]>("RowVersion")
+                        .IsConcurrencyToken()
+                        .IsRequired()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("rowversion");
+
+                    b.Property<string>("Slug")
+                        .IsRequired()
+                        .HasMaxLength(40)
+                        .HasColumnType("nvarchar(40)");
+
+                    b.Property<Guid>("TenantId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("datetime2(3)");
+
+                    b.Property<Guid?>("UpdatedBy")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.HasKey("Id");
+
+                    SqlServerKeyBuilderExtensions.IsClustered(b.HasKey("Id"), false);
+
+                    b.HasAlternateKey("TenantId", "Id")
+                        .HasName("UX_MessagingSlug_Tenant_Id");
+
+                    SqlServerKeyBuilderExtensions.IsClustered(b.HasAlternateKey("TenantId", "Id"));
+
+                    b.HasIndex("Slug")
+                        .IsUnique()
+                        .HasDatabaseName("UX_MessagingSlug_TenantSlug")
+                        .HasFilter("[RooftopId] IS NULL");
+
+                    b.HasIndex("TenantId", "RooftopId")
+                        .IsUnique()
+                        .HasDatabaseName("UX_MessagingSlug_Unit");
+
+                    b.HasIndex("TenantId", "Slug")
+                        .IsUnique()
+                        .HasDatabaseName("UX_MessagingSlug_RooftopSlug")
+                        .HasFilter("[RooftopId] IS NOT NULL");
+
+                    b.ToTable("MessagingSlug", "integration", t =>
+                        {
+                            t.HasCheckConstraint("CK_MessagingSlug_Slug", "LEN([Slug]) BETWEEN 1 AND 40 AND [Slug] NOT LIKE '%[^a-z0-9-]%' COLLATE Latin1_General_BIN2 AND [Slug] NOT LIKE '-%' AND [Slug] NOT LIKE '%-'");
+                        });
+                });
+
             modelBuilder.Entity("DealerPlatform.Data.Integration.ProviderConnection", b =>
                 {
                     b.Property<Guid>("Id")
@@ -15672,6 +15736,15 @@ namespace DealerPlatform.Data.Migrations
                 });
 
             modelBuilder.Entity("DealerPlatform.Data.Integration.MessagingOnboarding", b =>
+                {
+                    b.HasOne("DealerPlatform.Data.Platform.Rooftop", null)
+                        .WithMany()
+                        .HasForeignKey("TenantId", "RooftopId")
+                        .HasPrincipalKey("TenantId", "Id")
+                        .OnDelete(DeleteBehavior.Restrict);
+                });
+
+            modelBuilder.Entity("DealerPlatform.Data.Integration.MessagingSlug", b =>
                 {
                     b.HasOne("DealerPlatform.Data.Platform.Rooftop", null)
                         .WithMany()

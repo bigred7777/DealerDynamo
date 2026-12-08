@@ -29,7 +29,8 @@ public interface IMessagingProviderResolver
     /// <summary>
     /// As <see cref="ResolveAsync(PlatformDbContext, Guid, Guid, ContactChannel, bool, CancellationToken)"/>. Plan 4 Task 12: with
     /// <paramref name="onboardingTestMessageId"/> (an SMS message being claimed), liveness also passes when that message is the rooftop's onboarding
-    /// test text (<see cref="Onboarding.IChannelLiveStatus.IsOnboardingTestSendAsync"/>); every other check is unchanged.
+    /// test text (<see cref="Onboarding.IChannelLiveStatus.IsOnboardingTestSendAsync"/>); Task 13: for an email being claimed, when it is the
+    /// group's onboarding test email (<see cref="Onboarding.IChannelLiveStatus.IsOnboardingEmailTestSendAsync"/>). Every other check is unchanged.
     /// </summary>
     Task<ProviderResolution> ResolveAsync(
         PlatformDbContext db, Guid tenantId, Guid rooftopId, ContactChannel channel, bool systemText, Guid? onboardingTestMessageId, CancellationToken ct);

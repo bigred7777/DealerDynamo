@@ -239,6 +239,26 @@ messaging-service, number, test-send). Points to know:
   the staged key, which resolves only for that grace; after it, inbound texts and STOP callbacks routed to it stop resolving.
 - `Crm:Onboarding:ReconcileBatchSize` (Workers; 1 to 100, default 10): the most waiting steps one reconciler run polls per tenant.
 
+### SendGrid onboarding provisioning (Plan 4 Task 13)
+
+Operators provision a dealer group's email through `POST /ops/tenants/{id}/onboarding/email/{action}` (subuser, subdomain, test-send,
+own-domain, own-domain/verify). Points to know:
+
+- **Slugs are permanent.** The group's subdomain is `{tenantSlug}.{Email:SharedParentDomain}` and each rooftop sends from
+  `{rooftopSlug}@...`. Slugs are derived from the names at first use, stored (`integration.MessagingSlug`) and never changed: renaming a tenant
+  or rooftop does not move its addresses or DNS names. Collisions and reserved names (`www`, `mail`, `api`, `em123`, `s1`...) get a numeric
+  suffix.
+- **Only the tenant's own names are written to the zone.** A SendGrid record outside `{tenantSlug}.{parent}` (another dealer's name, the
+  parent, the apex) refuses the whole step (`dns-record-out-of-scope`) and nothing is written. `Email:SharedParentDomain` must be the Azure
+  DNS zone or a subdomain of it (`dns-zone-mismatch` otherwise).
+- **A rooftop added later** gets its From address from the next `subdomain` re-run or its `test-send`.
+- **Re-running `subdomain`** re-upserts the CNAMEs, re-configures the signed event webhook (a new route key, promoted only once SendGrid
+  confirms the URL; a changed signing key keeps the previous one verifying for 24 h) and refreshes the From addresses. A failed webhook update
+  leaves the step Done with `webhook-update-failed`: run it again within `Webhooks:RetiredRouteKeyGrace`.
+- **Own domains** are authenticated in the group's subuser. `own-domain` returns the CNAMEs for the dealer to publish (nothing is written to
+  our zone); `own-domain/verify` validates them and moves the From address of the rooftop (or of every group rooftop without a live domain of
+  its own) to the dealer's domain. Replies still go to the rooftop's crm inbound address.
+
 ## 4. Consent and quiet hours
 
 > Legal or compliance review is advised before going live. Open items for counsel include state "mini-TCPA" laws (for example
@@ -431,6 +451,9 @@ to start without it, with a message that names the setting and never its value.
 | `SendGrid:ParentApiKey` | `SendGrid__ParentApiKey` | Workers (and any host that sends SendGrid email) | yes wherever a SendGrid connection is active (checked on the first send that resolves to SendGrid, and by the `crm-email-suppression` consumer) | none | *secret*; the SendGrid parent account key. Used only `on-behalf-of` a dealer group's subuser, to lift its global unsubscribe and bounce suppressions after a Written re-opt-in (never spam reports). Key Vault or environment only, never the database or the repo. Sends use the subuser key stored in the connection secret |
 | `Twilio:Parent:AccountSid` | `Twilio__Parent__AccountSid` | API only | yes for SMS onboarding provisioning (the ops `.../onboarding/sms/*` actions answer 503 `twilio-parent-not-configured` while it or the token is missing); never needed for sending | none | the Twilio parent (ISV) account SID. Used only to create, find and read dealer subaccounts. Not given to the Workers: the onboarding reconciler polls with each dealer's own subaccount credentials |
 | `Twilio:Parent:AuthToken` | `Twilio__Parent__AuthToken` | API only | as `Twilio:Parent:AccountSid` | none | *secret*; the parent account's auth token. Key Vault or environment only, never the database or the repo |
+| `SendGrid:Ips` | `SendGrid__Ips__0`, `SendGrid__Ips__1`... (or one comma-separated value) | API only | yes for the ops `.../onboarding/email/subuser` action (503 `sendgrid-ips-not-configured` otherwise) | none | the SendGrid parent account's sending IPs assigned to each new subuser. Not a secret, but not committed |
+| `Email:SharedParentDomain` | `Email__SharedParentDomain` | API only | yes for email onboarding provisioning (503 `email-domain-not-configured` otherwise) | none | the platform-owned parent sending domain; each dealer group sends from `{tenantSlug}.{this}`. Must be the Azure DNS zone or a subdomain of it. Never in the repo. The SendGrid parent key for provisioning is `SendGrid:ParentApiKey` (the same setting as the suppression sync's) |
+| `AzureDns:SubscriptionId`, `AzureDns:ResourceGroup`, `AzureDns:ZoneName` | `AzureDns__SubscriptionId`... | API only | yes for the ops `.../onboarding/email/subdomain` action (503 `dns-not-configured` while any is missing) | none | the Azure DNS zone of the shared parent domain. Authentication is the API's managed identity (`DefaultAzureCredential`), which needs DNS Zone Contributor on that zone only; no secret is configured |
 | `Twilio:Parent:PrimaryCustomerProfileSid` | `Twilio__Parent__PrimaryCustomerProfileSid` | API only | no | none | the parent's approved primary Trust Hub customer profile (`BU…`); when set, assigned to each dealer's secondary customer profile (Twilio's ISV flow). Not a secret |
 | `Crm:Unsubscribe:SigningKey` | `Crm__Unsubscribe__SigningKey` | API, Workers | yes; at least 32 bytes wherever set | none | *secret* |
 | `Crm:Unsubscribe:PreviousSigningKey` | `Crm__Unsubscribe__PreviousSigningKey` | API, Workers | no; at least 32 bytes when set | none | *secret*; rotation only |

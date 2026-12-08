@@ -19,7 +19,8 @@ public interface IChannelLiveStatus
     /// rooftop's own once its <c>SmsBrand/business-profile</c> is Done (a separate EIN; <see cref="OnboardingService.IsOwnBrandUnit"/>),
     /// otherwise the group's.</item>
     /// <item>Email: the whole <c>EmailGroup</c> track; or the rooftop's whole <c>EmailRooftopDomain</c> track plus <c>EmailGroup/subuser</c>
-    /// (the own domain is authenticated in the group's subuser).</item>
+    /// (the own domain is authenticated in the group's subuser); or (Plan 4 Task 13) the group's whole <c>EmailGroupDomain</c> track plus
+    /// <c>EmailGroup/subuser</c>.</item>
     /// <item>Any other channel: false.</item>
     /// </list>
     /// The context must be <paramref name="tenantId"/>'s (else <see cref="InvalidOperationException"/>); RLS keeps other tenants' rows out.
@@ -33,6 +34,13 @@ public interface IChannelLiveStatus
     /// action sets that, so exactly that one message passes.
     /// </summary>
     Task<bool> IsOnboardingTestSendAsync(PlatformDbContext db, Guid tenantId, Guid rooftopId, Guid messageId, CancellationToken ct);
+
+    /// <summary>
+    /// Plan 4 Task 13: whether the group's onboarding test email may go out before email is live: <c>EmailGroup/subuser</c> and
+    /// <c>EmailGroup/subdomain</c> are Done and <paramref name="messageId"/> is the group's <c>EmailGroup/test-send</c> step's ProviderRef while
+    /// that step is InProgress or WaitingOnProvider. Only an operator's email <c>test-send</c> action sets that, so exactly that one message passes.
+    /// </summary>
+    Task<bool> IsOnboardingEmailTestSendAsync(PlatformDbContext db, Guid tenantId, Guid messageId, CancellationToken ct);
 }
 
 /// <inheritdoc />
@@ -56,6 +64,21 @@ public sealed class ChannelLiveStatus : IChannelLiveStatus
         Guid? unit = OnboardingService.IsOwnBrandUnit(rows.Where(o => o.RooftopId == rooftopId)) ? rooftopId : null;
         return OnboardingSteps.For(OnboardingTrack.SmsBrand).All(step =>
             rows.Any(o => o.Track == OnboardingTrack.SmsBrand && o.RooftopId == unit && o.Step == step && o.Status == OnboardingStepStatus.Done));
+    }
+
+    /// <inheritdoc />
+    public async Task<bool> IsOnboardingEmailTestSendAsync(PlatformDbContext db, Guid tenantId, Guid messageId, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        if (db.Tenant.TenantId != tenantId)
+            throw new InvalidOperationException("The context's tenant is not the rooftop's tenant.");
+        var rows = await db.Set<MessagingOnboarding>().AsNoTracking()
+            .Where(o => o.TenantId == tenantId && o.Track == OnboardingTrack.EmailGroup && o.RooftopId == null).ToListAsync(ct);
+        var reference = messageId.ToString("D");
+        return rows.Any(o => o.Step == OnboardingSteps.TestSend && o.Status is OnboardingStepStatus.InProgress or OnboardingStepStatus.WaitingOnProvider
+                             && o.ProviderRef == reference)
+               && rows.Any(o => o.Step == OnboardingSteps.Subuser && o.Status == OnboardingStepStatus.Done)
+               && rows.Any(o => o.Step == OnboardingSteps.Subdomain && o.Status == OnboardingStepStatus.Done);
     }
 
     /// <inheritdoc />
@@ -86,7 +109,8 @@ public sealed class ChannelLiveStatus : IChannelLiveStatus
                 return TrackDone(OnboardingTrack.SmsBrand, ownBrand ? rooftopId : null);
             case ContactChannel.Email:
                 return TrackDone(OnboardingTrack.EmailGroup, null)
-                    || (TrackDone(OnboardingTrack.EmailRooftopDomain, rooftopId) && Done(OnboardingTrack.EmailGroup, null, OnboardingSteps.Subuser));
+                    || (TrackDone(OnboardingTrack.EmailRooftopDomain, rooftopId) && Done(OnboardingTrack.EmailGroup, null, OnboardingSteps.Subuser))
+                    || (TrackDone(OnboardingTrack.EmailGroupDomain, null) && Done(OnboardingTrack.EmailGroup, null, OnboardingSteps.Subuser));
             default:
                 return false;
         }

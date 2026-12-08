@@ -9,9 +9,10 @@ namespace DealerPlatform.Data.Integration;
 /// <summary>
 /// The onboarding tracks (Plan 4 Task 10, spec 7.7). Each runs per unit: <see cref="SmsBrand"/> per brand unit (the dealer group, or a rooftop
 /// with its own EIN), <see cref="SmsRooftop"/> per rooftop, <see cref="EmailGroup"/> per dealer group, <see cref="EmailRooftopDomain"/> per rooftop
-/// that sends from its own domain. Stored as its name (nvarchar(32)), so new members may be added at the end.
+/// that sends from its own domain, <see cref="EmailGroupDomain"/> (Plan 4 Task 13) per dealer group that sends from its own domain. Stored as
+/// its name (nvarchar(32)), so new members may be added at the end.
 /// </summary>
-public enum OnboardingTrack { SmsBrand, SmsRooftop, EmailGroup, EmailRooftopDomain }
+public enum OnboardingTrack { SmsBrand, SmsRooftop, EmailGroup, EmailRooftopDomain, EmailGroupDomain }
 
 /// <summary>A step's state (spec 7.7). A step with no row is <see cref="NotStarted"/>. Provider rejections set <see cref="ActionRequired"/>.</summary>
 public enum OnboardingStepStatus { NotStarted, InProgress, WaitingOnProvider, ActionRequired, Done, Failed }
