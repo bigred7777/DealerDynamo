@@ -274,6 +274,7 @@ A rooftop with its own EIN gets its own brand and campaign, but stays in the gro
   - Staff, web-form and inbound START consent is `Dealer`.
   - Existing rows are backfilled from their source.
 - `ConsentPolicy` requires `Dealer` for `Automated` and `Marketing` SMS. The denial reason is `sms-consent-third-party`.
+- **Third-party consent over the dealer's own (user decision 4).** A third-party consent is *strong* when it has a Written basis with evidence (IP or certificate), which only the authenticated tokened ADF route can produce (7.9 safeguard 2). When the contact point's latest row is a `Dealer` opt-in, the third-party opt-in (and its evidence) is skipped only when that dealer opt-in is `Written`, or when the third-party consent is not strong. So a strong third-party opt-in is written over a dealer Verbal or InboundInitiated opt-in and becomes the latest row; a weak one never displaces any dealer opt-in. A third-party opt-in never overrides an opt-out.
 
 **Advancing steps.**
 - Steps advance on provider webhooks where they exist, plus a polling reconciler job (backstop, every 15 min) for brand and campaign status.
@@ -313,7 +314,7 @@ Overrides are effective-dated `TenantEntitlement` rows, carrying a ContractRef, 
 
 **Third-party lead consent override.** The entitlement is `sms.allowThirdPartyLeadConsent`. It is defensible only for consent that **names that specific dealer**, never for shared or sold lists. It requires all of the following:
 1. **Per-lead-source allowlist.** It names the providers (lead sources) whose consent is accepted. Consent from any other source stays `ThirdPartyLead`, which is ineligible.
-2. **Proof stored per contact.** This means the disclosure text the consumer saw, a timestamp, and an IP address or a third-party certificate reference (for example a consent-certificate id). Consent without that proof stays ineligible. The proof lives in the existing consent `EvidenceRef` plus a new evidence record.
+2. **Proof stored per contact.** This means the disclosure text the consumer saw, a timestamp, and an IP address or a third-party certificate reference (for example a consent-certificate id). Consent without that proof stays ineligible. The proof lives in the existing consent `EvidenceRef` plus a new evidence record. Consent with this proof (strong, from the authenticated ADF route) is recorded even over a dealer opt-in that is not Written, and becomes the deciding row (7.7, user decision 4); a dealer Written opt-in is never displaced.
 3. **Campaign registration that tells the truth.** The brand's campaign opt-in description includes this flow; the operator confirms it at enablement.
 4. **Contract fields.** A contract reference and an indemnity acknowledgement are recorded on the entitlement row (`ContractRef`, `Reason`).
 5. **Automatic kill switch.** A daily job checks each dealer's opt-out rate and carrier-complaint (spam) rate for texts sent on third-party consent. Above the configured thresholds, it ends the entitlement (`EffectiveTo = now`), pauses those sends, and alerts operators.

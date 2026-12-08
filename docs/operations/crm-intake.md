@@ -492,7 +492,8 @@ lead is `ThirdPartyLead` and is refused (`sms-consent-third-party`), because car
 2. **Proof per contact.** The disclosure text the consumer saw (from the ADF's structured `<consent>` element, never a comments line), a
    timestamp, and an IP address or a consent-certificate reference (`crm.ConsentEvidence`). Proof is recorded **only for leads that arrived
    on the tokened ADF HTTP route** (`/intake/adf/{token}`); an email-ADF's consent is kept without proof. Without it the consent stays
-   ineligible.
+   ineligible. Such strong consent also replaces a dealer opt-in that is not `Written` (Verbal, InboundInitiated) as the number's latest
+   row; a dealer `Written` opt-in is never displaced, and weak consent displaces no dealer opt-in (section 4, "Consent bases").
 3. **A truthful campaign.** `GET .../sms/campaign-text` gives the opt-in text, which includes the third-party flow only while the
    override is in force. A campaign registered before the grant does not say so: update its registration at Twilio with the new text, and
    confirm it, before anyone relies on third-party consent (and again after the override ends).
@@ -607,6 +608,22 @@ Email is refused only when the latest consent for the address is `OptOut`.
 Consent rows are append-only; the latest row for exactly that phone number or address wins. The basis is set by the code path
 that records it, never by the caller: `Written` (for example a web form with its consent text, recorded with evidence), `Verbal`
 (staff-recorded), `InboundInitiated` (the customer texted first, or texted START).
+
+**Third-party lead consent versus the dealer's own (user decision 4).** Consent that arrives with an ADF lead (`CapturedBy =
+ThirdPartyLead`) is either **strong** or **weak**. It is strong only when it came on the authenticated tokened ADF route
+(`/intake/adf/{token}`) with proof: the structured disclosure plus an IP address or a consent certificate. Strong consent is recorded
+`Written` with a `crm.ConsentEvidence` row. Everything else (no proof, or an email-ADF) is weak: recorded `Verbal`, no evidence. When the
+number or address already has a dealer opt-in as its latest row:
+
+| Dealer's latest opt-in | Strong third-party consent | Weak third-party consent |
+|---|---|---|
+| `Written` | not recorded; the dealer's row stays the latest | not recorded |
+| `Verbal`, `InboundInitiated` (any other basis) | **recorded with its evidence, and becomes the latest row** | not recorded |
+
+So a strong third-party opt-in replaces a weaker dealer opt-in as the deciding row: automated and marketing texts then go only while the
+third-party override (3A) holds in full, and are refused `sms-consent-third-party` otherwise (as they were before, for lack of written
+dealer consent). A third-party opt-in never overrides an **opt-out**, strong or not. It never triggers the SendGrid suppression sync either:
+only a dealer `Written` email opt-in does.
 
 ### Quiet hours
 
