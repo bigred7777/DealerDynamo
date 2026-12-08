@@ -37,9 +37,13 @@ public static class CampaignEndpoints
 
     public sealed record CampaignCounts(int Audience, int Sent, int Skipped, int Failed);
 
+    /// <summary>
+    /// A campaign. <c>GateBlockedSince</c> (user decision Q1): while a <c>Sending</c> campaign is paused because its sending gate is closed, when
+    /// the block began (UTC); null when not paused.
+    /// </summary>
     public sealed record CampaignItem(
         Guid Id, Guid RooftopId, string Name, string Type, string Status, Guid? SegmentId, JsonElement? SegmentDefinition, Guid? MessageTemplateId,
-        DateTime? ScheduledAt, DateTime CreatedAt, string RowVersion, CampaignCounts? Counts);
+        DateTime? ScheduledAt, DateTime CreatedAt, string RowVersion, CampaignCounts? Counts, DateTime? GateBlockedSince = null);
 
     public sealed record PreviewResponse(int Count, IReadOnlyList<PreviewCustomer> Sample);
 
@@ -177,7 +181,7 @@ public static class CampaignEndpoints
         }
 
         return new CampaignItem(c.Id, c.RooftopId, c.Name, c.Type.ToString(), c.Status.ToString(), c.SegmentId, definition, c.MessageTemplateId,
-            c.ScheduledAt, c.CreatedAt, Convert.ToBase64String(c.RowVersion), counts);
+            c.ScheduledAt, c.CreatedAt, Convert.ToBase64String(c.RowVersion), counts, c.GateBlockedSince);
     }
 
     private static IResult Answer(CampaignResult result, HttpResponse response)

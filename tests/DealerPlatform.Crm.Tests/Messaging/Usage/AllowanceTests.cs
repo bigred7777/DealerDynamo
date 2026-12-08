@@ -24,7 +24,8 @@ namespace DealerPlatform.Crm.Tests.Messaging.Usage;
 /// <summary>
 /// Plan 4 Task 7 (spec 7.6, U-P4-2): sent units are metered per rooftop, channel and month (SMS in segments, email one per message); at
 /// the allowance, automated and marketing sends are blocked at claim (essential ones only with <c>allowance.blockEssential</c>, system
-/// texts never); 80% and 100% each alert once per period, also when two sends cross the boundary together.
+/// texts never); 80% and 100% each alert once per period, also when two sends cross the boundary together, and again only after an
+/// allowance raise puts usage back below the threshold (user decision 2).
 /// </summary>
 [Collection("platform")]
 public sealed class AllowanceTests(PlatformFixture platform)
@@ -367,10 +368,11 @@ public sealed class AllowanceTests(PlatformFixture platform)
         Assert.Equal(UsageCrossing.Crossed100, await MeterAsync(s.TenantId, s.A, ProviderChannel.Email, 5));
         Assert.Equal(4, (await AlertsAsync(s.TenantId)).Count);
 
-        // Raising the allowance mid-period (usage is still past the new 80%) does not alert again: once per threshold per period.
+        // Raising the allowance mid-period re-arms the thresholds usage is now below (user decision 2): 16 of 1000 is under 800, so
+        // crossing 800 alerts again (and 916 is still under 1000).
         await GrantAsync(s.TenantId, EntitlementKeys.SmsMonthlyAllowance, "1000", s.A);
-        Assert.Equal(UsageCrossing.None, await MeterAsync(s.TenantId, s.A, ProviderChannel.Sms, 900));
-        Assert.Equal(4, (await AlertsAsync(s.TenantId)).Count);
+        Assert.Equal(UsageCrossing.Crossed80, await MeterAsync(s.TenantId, s.A, ProviderChannel.Sms, 900));
+        Assert.Equal(5, (await AlertsAsync(s.TenantId)).Count);
 
         // The period is the rooftop's month: 31 Jan 22:00 in New York (1 Feb 03:00 UTC) is still January.
         Assert.Equal(UsageCrossing.None, await MeterAsync(s.TenantId, s.A, ProviderChannel.Sms, 1, new DateTime(2031, 2, 1, 3, 0, 0, DateTimeKind.Utc)));
@@ -385,7 +387,7 @@ public sealed class AllowanceTests(PlatformFixture platform)
 
         // One ops note per alert, on the usage row, with ids, the channel, the threshold and the period only.
         var notes = await OpsNotesAsync(s.TenantId);
-        Assert.Equal(5, notes.Count);
+        Assert.Equal(6, notes.Count);
         var usage = await UsageAsync(s.TenantId);
         Assert.All(notes, n => Assert.Contains(usage, u => u.Id == n.EntityId));
         Assert.All(notes, n => Assert.Equal(nameof(MessageUsage), n.EntityType));
@@ -428,6 +430,95 @@ public sealed class AllowanceTests(PlatformFixture platform)
         Assert.Single(await UsageAsync(t.TenantId));
         Assert.Equal(2, (await AlertsAsync(t.TenantId)).Count);
         Assert.Equal(2, (await OpsNotesAsync(t.TenantId)).Count);
+    }
+
+    [Fact]
+    public async Task Raised_allowance_rearms_80_when_usage_is_back_below_it()
+    {
+        // User decision 2: 80% of 10 alerted, then the allowance is raised to 1000 mid-period. Usage (8) is under the new 80% (800),
+        // so the threshold is re-armed: crossing 800 alerts again, exactly once.
+        var s = await SeedAsync();
+        await GrantAsync(s.TenantId, EntitlementKeys.SmsMonthlyAllowance, "10");
+        Assert.Equal(UsageCrossing.Crossed80, await MeterAsync(s.TenantId, s.A, ProviderChannel.Sms, 8));
+        var firstStamp = (await UsageAsync(s.TenantId)).Single().Alerted80At;
+        Assert.NotNull(firstStamp);
+
+        await GrantAsync(s.TenantId, EntitlementKeys.SmsMonthlyAllowance, "1000", s.A);
+        Assert.Equal(UsageCrossing.None, await MeterAsync(s.TenantId, s.A, ProviderChannel.Sms, 791));
+        // Not crossed yet: the stamp is untouched by an add that stays under the threshold.
+        Assert.Equal(firstStamp, (await UsageAsync(s.TenantId)).Single().Alerted80At);
+        var later = Daytime.AddHours(1);
+        Assert.Equal(UsageCrossing.Crossed80, await MeterAsync(s.TenantId, s.A, ProviderChannel.Sms, 1, later));
+        Assert.Equal(later, (await UsageAsync(s.TenantId)).Single().Alerted80At);
+        Assert.Equal(UsageCrossing.None, await MeterAsync(s.TenantId, s.A, ProviderChannel.Sms, 1));
+        Assert.Equal([new Alert(s.A, "Sms", 80), new Alert(s.A, "Sms", 80)], await AlertsAsync(s.TenantId));
+        Assert.Equal(2, (await OpsNotesAsync(s.TenantId)).Count);
+
+        // 100% was never alerted: reaching 1000 alerts it once.
+        Assert.Equal(UsageCrossing.Crossed100, await MeterAsync(s.TenantId, s.A, ProviderChannel.Sms, 199));
+        Assert.Equal(UsageCrossing.None, await MeterAsync(s.TenantId, s.A, ProviderChannel.Sms, 1));
+        Assert.Equal(3, (await AlertsAsync(s.TenantId)).Count);
+    }
+
+    [Fact]
+    public async Task Raised_allowance_with_usage_still_at_80_does_not_alert_80_again()
+    {
+        // 9 of 10 alerted 80%. Raised to 11: the new 80% is 9 (rounded up) and usage is at it, so 80% stays alerted.
+        var s = await SeedAsync();
+        await GrantAsync(s.TenantId, EntitlementKeys.SmsMonthlyAllowance, "10");
+        Assert.Equal(UsageCrossing.Crossed80, await MeterAsync(s.TenantId, s.A, ProviderChannel.Sms, 9));
+        await GrantAsync(s.TenantId, EntitlementKeys.SmsMonthlyAllowance, "11", s.A);
+        Assert.Equal(UsageCrossing.None, await MeterAsync(s.TenantId, s.A, ProviderChannel.Sms, 1));
+        // 100% had never alerted: 11 of 11 alerts it.
+        Assert.Equal(UsageCrossing.Crossed100, await MeterAsync(s.TenantId, s.A, ProviderChannel.Sms, 1));
+        Assert.Equal([new Alert(s.A, "Sms", 80), new Alert(s.A, "Sms", 100)], await AlertsAsync(s.TenantId));
+    }
+
+    [Fact]
+    public async Task Raised_allowance_rearms_100_when_usage_is_back_below_it()
+    {
+        // 10 of 10 alerted both. Raised to 1000: both thresholds are re-armed, and each alerts again when crossed.
+        var s = await SeedAsync();
+        await GrantAsync(s.TenantId, EntitlementKeys.SmsMonthlyAllowance, "10");
+        Assert.Equal(UsageCrossing.Crossed100, await MeterAsync(s.TenantId, s.A, ProviderChannel.Sms, 10));
+        await GrantAsync(s.TenantId, EntitlementKeys.SmsMonthlyAllowance, "1000", s.A);
+        Assert.Equal(UsageCrossing.Crossed80, await MeterAsync(s.TenantId, s.A, ProviderChannel.Sms, 989));
+        Assert.Equal(UsageCrossing.Crossed100, await MeterAsync(s.TenantId, s.A, ProviderChannel.Sms, 1));
+        Assert.Equal(UsageCrossing.None, await MeterAsync(s.TenantId, s.A, ProviderChannel.Sms, 1));
+        Assert.Equal(
+            [new Alert(s.A, "Sms", 80), new Alert(s.A, "Sms", 100), new Alert(s.A, "Sms", 80), new Alert(s.A, "Sms", 100)],
+            await AlertsAsync(s.TenantId));
+        Assert.Equal(4, (await OpsNotesAsync(s.TenantId)).Count);
+    }
+
+    [Fact]
+    public async Task Raised_allowance_with_usage_still_at_100_does_not_alert_again()
+    {
+        // 12 of 10 alerted both. Raised to 12: usage is at the new allowance (and past its 80%), so neither alerts again.
+        var s = await SeedAsync();
+        await GrantAsync(s.TenantId, EntitlementKeys.SmsMonthlyAllowance, "10");
+        Assert.Equal(UsageCrossing.Crossed100, await MeterAsync(s.TenantId, s.A, ProviderChannel.Sms, 12));
+        await GrantAsync(s.TenantId, EntitlementKeys.SmsMonthlyAllowance, "12", s.A);
+        Assert.Equal(UsageCrossing.None, await MeterAsync(s.TenantId, s.A, ProviderChannel.Sms, 1));
+        Assert.Equal(UsageCrossing.None, await MeterAsync(s.TenantId, s.A, ProviderChannel.Sms, 5));
+        Assert.Equal([new Alert(s.A, "Sms", 80), new Alert(s.A, "Sms", 100)], await AlertsAsync(s.TenantId));
+    }
+
+    [Fact]
+    public async Task Concurrent_recrossing_after_a_raise_alerts_once()
+    {
+        // 10 of 10 alerted both; raised to 20 (80% = 16). Ten concurrent adds of 1 take usage from 10 to 20: the atomic before/after
+        // values give exactly one Crossed80 (the add that reaches 16) and one Crossed100 (the add that reaches 20).
+        var s = await SeedAsync();
+        await GrantAsync(s.TenantId, EntitlementKeys.SmsMonthlyAllowance, "10");
+        Assert.Equal(UsageCrossing.Crossed100, await MeterAsync(s.TenantId, s.A, ProviderChannel.Sms, 10));
+        await GrantAsync(s.TenantId, EntitlementKeys.SmsMonthlyAllowance, "20", s.A);
+        var crossings = await Task.WhenAll(Enumerable.Range(0, 10).Select(_ => Task.Run(() => MeterAsync(s.TenantId, s.A, ProviderChannel.Sms, 1))));
+        Assert.Equal(1, crossings.Count(c => c == UsageCrossing.Crossed80));
+        Assert.Equal(1, crossings.Count(c => c == UsageCrossing.Crossed100));
+        Assert.Equal(20, await SmsUnitsAsync(s.TenantId));
+        Assert.Equal(4, (await AlertsAsync(s.TenantId)).Count);
+        Assert.Equal(4, (await OpsNotesAsync(s.TenantId)).Count);
     }
 
     [Fact]
@@ -570,7 +661,10 @@ public sealed class AllowanceTests(PlatformFixture platform)
         await using (var db = TenantScope.Create(Sql, tenantId))
         {
             Assert.Equal(1, await db.Set<Message>().CountAsync(m => m.Direction == Direction.Outbound));
-            Assert.Equal(CampaignStatus.Sent, (await db.Set<Campaign>().AsNoTracking().SingleAsync(c => c.Id == campaignId)).Status);
+            var campaign = await db.Set<Campaign>().AsNoTracking().SingleAsync(c => c.Id == campaignId);
+            Assert.Equal(CampaignStatus.Sent, campaign.Status);
+            // User decision Q1 pauses a campaign only for the sending gate; the allowance still skips (an earlier ruling).
+            Assert.Null(campaign.GateBlockedSince);
         }
     }
 

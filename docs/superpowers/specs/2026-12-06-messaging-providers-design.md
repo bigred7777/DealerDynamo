@@ -180,7 +180,7 @@ integration.ProviderWebhookRoute        -- outside RLS, ProcOnly (like InboundRo
   | Event | Effect |
   |---|---|
   | `delivered` | `Delivered` |
-  | `bounce` (hard) | Contact point undeliverable; message `Failed` |
+  | `bounce` (hard: type `bounce`) | Contact point undeliverable (user decision 5): every email point of the tenant with the message's To address gets `UndeliverableAt` (event time) and `UndeliverableReason = hard-bounce`; message `Failed` (`bounce`), or, if already `Delivered`, it stays `Delivered` with a timeline note. Email to a flagged point fails at claim with `email-undeliverable` (every purpose, no provider call). Cleared by an address change, by staff (`DELETE /api/customers/{id}/emails/{emailId}/undeliverable`, audited; clears every point of the tenant with the address and, after commit, removes it from the subuser's bounce list only, never unsubscribes or spam reports), or by a dealer Written email opt-in for the address (same transaction as the consent; the suppression sync lifts the bounce list) |
   | `bounce` type `blocked` | `Failed` (`blocked`), retry-safe later |
   | `deferred` | No change (still Sent) |
   | `dropped` | `Failed` with SendGrid's reason. It is how we learn SendGrid suppressed the address. |
@@ -235,7 +235,7 @@ Existing Plan 3 keys (`QuietHoursStart/End`, `PostalAddress`, `CampaignAudienceS
 - **SMS is counted in segments**, which is how Twilio bills. The count comes from Twilio's `num_segments` on the send response, or is computed (GSM-7 vs UCS-2) when that is absent. **Email counts one per message.** Allowance entitlements are expressed in the same units.
 - At claim time, a send whose purpose is `Automated` or `Marketing` is blocked when usage ≥ allowance. It becomes `Failed` (`allowance-exceeded`) with a timeline note, and campaigns skip that recipient with that reason.
 - `Transactional` and `Conversational` messages (reminders, staff replies) and system texts (STOP/HELP confirmations) are **never** blocked by the allowance. That is a design call: blocking a legally required opt-out confirmation or an appointment reminder would harm the dealer more than the cost.
-- Crossing 80% and 100% raises one realtime alert plus a timeline/ops note per period, with ids only.
+- Crossing 80% and 100% raises one realtime alert plus a timeline/ops note per period, with ids only. **Re-arming (user decision 2):** when the allowance is raised mid-period and usage is back below a threshold under the new allowance, that threshold is re-armed, so crossing it again raises a fresh alert (and re-stamps it). A dealer still at or past a threshold after the raise is not alerted again for it. The decision is made in the same atomic statement that adds the units, from its before/after values, so each crossing alerts exactly once under concurrency.
 
 ### 7.7 Onboarding state machine
 
@@ -274,6 +274,7 @@ A rooftop with its own EIN gets its own brand and campaign, but stays in the gro
   - Staff, web-form and inbound START consent is `Dealer`.
   - Existing rows are backfilled from their source.
 - `ConsentPolicy` requires `Dealer` for `Automated` and `Marketing` SMS. The denial reason is `sms-consent-third-party`.
+- **Third-party consent over the dealer's own (user decision 4).** A third-party consent is *strong* when it has a Written basis with evidence (IP or certificate), which only the authenticated tokened ADF route can produce (7.9 safeguard 2). When the contact point's latest row is a `Dealer` opt-in, the third-party opt-in (and its evidence) is skipped only when that dealer opt-in is `Written`, or when the third-party consent is not strong. So a strong third-party opt-in is written over a dealer Verbal or InboundInitiated opt-in and becomes the latest row (it is recorded at arrival time, its claimed consent date kept on the evidence record); a weak one never displaces any dealer opt-in. A third-party opt-in never overrides an opt-out.
 
 **Advancing steps.**
 - Steps advance on provider webhooks where they exist, plus a polling reconciler job (backstop, every 15 min) for brand and campaign status.
@@ -281,6 +282,7 @@ A rooftop with its own EIN gets its own brand and campaign, but stays in the gro
 
 **Gating.**
 - `IMessagingProviderResolver` returns a provider only when the channel track is Live **and** the effective `*.enabled` is true. Otherwise sends are skipped with reason `channel-not-live`.
+- Campaigns do not skip their audience when the gate is closed (user decision Q1). The campaign pauses: no recipient is recorded, it stays `Sending` and rechecks every 15 minutes (`Crm:Campaigns:GateRecheckDelay`), and it resumes where it stopped when the gate reopens. Only after 24 hours of continuous block (`Crm:Campaigns:GateMaxWait`, tracked in `crm.Campaign.GateBlockedSince`) are the remaining recipients skipped with the gate's reason, all in one run. A campaign message that the gate fails at its claim gives its recipient back to the campaign, which sends to them when the gate reopens. The allowance block is unchanged: campaigns skip at the allowance (7.6).
 - The shared-domain From address must carry the dealer's display name and reply-to.
 
 **Rejections.** Twilio or TCR rejections set `ActionRequired` with the provider reason code. Operators correct and resubmit.
@@ -312,7 +314,7 @@ Overrides are effective-dated `TenantEntitlement` rows, carrying a ContractRef, 
 
 **Third-party lead consent override.** The entitlement is `sms.allowThirdPartyLeadConsent`. It is defensible only for consent that **names that specific dealer**, never for shared or sold lists. It requires all of the following:
 1. **Per-lead-source allowlist.** It names the providers (lead sources) whose consent is accepted. Consent from any other source stays `ThirdPartyLead`, which is ineligible.
-2. **Proof stored per contact.** This means the disclosure text the consumer saw, a timestamp, and an IP address or a third-party certificate reference (for example a consent-certificate id). Consent without that proof stays ineligible. The proof lives in the existing consent `EvidenceRef` plus a new evidence record.
+2. **Proof stored per contact.** This means the disclosure text the consumer saw, a timestamp, and an IP address or a third-party certificate reference (for example a consent-certificate id). Consent without that proof stays ineligible. The proof lives in the existing consent `EvidenceRef` plus a new evidence record. Consent with this proof (strong, from the authenticated ADF route) is recorded even over a dealer opt-in that is not Written, and becomes the deciding row (7.7, user decision 4); a dealer Written opt-in is never displaced.
 3. **Campaign registration that tells the truth.** The brand's campaign opt-in description includes this flow; the operator confirms it at enablement.
 4. **Contract fields.** A contract reference and an indemnity acknowledgement are recorded on the entitlement row (`ContractRef`, `Reason`).
 5. **Automatic kill switch.** A daily job checks each dealer's opt-out rate and carrier-complaint (spam) rate for texts sent on third-party consent. Above the configured thresholds, it ends the entitlement (`EffectiveTo = now`), pauses those sends, and alerts operators.

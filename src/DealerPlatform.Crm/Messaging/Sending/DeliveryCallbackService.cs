@@ -1,3 +1,4 @@
+using DealerPlatform.Crm.Contacts;
 using DealerPlatform.Crm.Contracts;
 using DealerPlatform.Crm.Intake;
 using DealerPlatform.Data;
@@ -56,6 +57,9 @@ public sealed partial class DeliveryCallbackService(MessageSender messages, Syst
 {
     /// <summary>The <c>Activity.Outcome</c> of the timeline note written when a message given up as unknown turns out to have been sent.</summary>
     public const string ConfirmedLateOutcome = "confirmed_sent";
+
+    /// <summary>The <c>Activity.Outcome</c> of the timeline note written when a Delivered email later hard-bounces (user decision 5).</summary>
+    public const string BouncedAfterDeliveryOutcome = "bounced_after_delivery";
 
     public async Task<DeliveryCallbackOutcome> ApplyAsync(PlatformDbContext db, DeliveryStatusChanged e, CancellationToken ct)
     {
@@ -123,6 +127,10 @@ public sealed partial class DeliveryCallbackService(MessageSender messages, Syst
     /// <item>A status event (processed/deferred → Sent, delivered → Delivered, bounce/blocked/dropped → Failed with its slug) takes exactly the
     /// SMS paths: pending proof while Sending, the status over Sent, the late Sent transition (metered once) of a send the reaper failed or
     /// requeued.</item>
+    /// <item><b>A hard bounce</b> (user decision 5, <see cref="EmailEvent.HardBounce"/>) first marks every live email point of the tenant
+    /// with the message's To address undeliverable (<see cref="UndeliverableEmails.FlagAsync"/>, reason <c>hard-bounce</c>, the event's time),
+    /// then takes the status path (Failed <c>bounce</c>). After Delivered the message stays Delivered and gets a timeline note
+    /// (<see cref="BouncedAfterDeliveryOutcome"/>); the address is flagged all the same. A redelivered bounce is a Duplicate (receipt).</item>
     /// <item>An opt-out event (spamreport, unsubscribe, group_unsubscribe): an email OptOut through
     /// <see cref="MessageSender.ProviderEmailOptOutAsync"/> (marketing and automated steps paused); a spam report also stores
     /// <c>spamreport</c> on <c>ProviderFailureCode</c> (complaint accounting). The status is left as it is.</item>
@@ -160,6 +168,20 @@ public sealed partial class DeliveryCallbackService(MessageSender messages, Syst
                 return DeliveryCallbackOutcome.Duplicate;
             if (message is null)
                 return DeliveryCallbackOutcome.UnknownMessage;
+            // User decision 5: a hard bounce marks the recipient's email points undeliverable, whatever the message's state (also after
+            // Delivered, which stays Delivered with a timeline note). Only for the send it matches (same provider id once one is recorded).
+            if (e.HardBounce && (message.ProviderMessageId is null || string.Equals(message.ProviderMessageId, e.ProviderMessageId, StringComparison.Ordinal)))
+            {
+                var at = e.OccurredAt is { } occurred && occurred <= now ? occurred : now;
+                var flagged = await UndeliverableEmails.FlagAsync(db, message.ToAddress, UndeliverableEmails.HardBounceReason, at, now, token);
+                LogUndeliverable(logger, message.Id, flagged);
+                if (message.DeliveryStatus == DeliveryStatus.Delivered)
+                {
+                    await BouncedAfterDeliveryAsync(db, message, now, token);
+                    return DeliveryCallbackOutcome.Applied;
+                }
+            }
+
             if (e.Status is { } status)
                 return await MessageAsync(db, message, new DeliveryStatusChanged(e.Provider, e.EventId, e.ProviderMessageId, message.Id, status, e.Code)
                 {
@@ -169,6 +191,26 @@ public sealed partial class DeliveryCallbackService(MessageSender messages, Syst
         }, ct);
         LogEmailApplied(logger, e.Provider, e.OurId, e.Kind, e.Code ?? "-", outcome);
         return outcome;
+    }
+
+    /// <summary>
+    /// User decision 5: a hard bounce reported after Delivered. The message stays Delivered (a status never regresses); one system timeline
+    /// note (ids only) says the address has since bounced and is marked undeliverable.
+    /// </summary>
+    private static async Task BouncedAfterDeliveryAsync(PlatformDbContext db, Message message, DateTime now, CancellationToken ct)
+    {
+        var customerId = await db.Set<Conversation>().AsNoTracking()
+            .Where(c => c.Id == message.ConversationId).Select(c => (Guid?)c.CustomerId).SingleOrDefaultAsync(ct);
+        if (customerId is null)
+            return;
+        db.Add(new Activity
+        {
+            // A system note (no Direction): never counted as contact.
+            TenantId = message.TenantId, CustomerId = customerId.Value, LeadId = message.LeadId, Kind = ActivityKind.Note, Direction = null,
+            Outcome = BouncedAfterDeliveryOutcome, OccurredAt = now,
+            Body = $"Email message {message.Id} was reported delivered, but the address has since hard-bounced: it is marked undeliverable "
+                   + $"and further email to it fails ({UndeliverableEmails.SendDeniedReason}).",
+        });
     }
 
     private async Task<DeliveryCallbackOutcome> EmailOptOutAsync(PlatformDbContext db, Message message, EmailEvent e, CancellationToken ct)
@@ -326,6 +368,9 @@ public sealed partial class DeliveryCallbackService(MessageSender messages, Syst
 
     [LoggerMessage(Level = LogLevel.Information, Message = "{Provider} email event (ours {OurId}): {Kind} ({Code}) → {Outcome}.")]
     private static partial void LogEmailApplied(ILogger logger, Data.Integration.ProviderKind provider, Guid? ourId, EmailEventKind kind, string code, DeliveryCallbackOutcome outcome);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Hard bounce for message {MessageId}: {Count} email contact point(s) newly marked undeliverable (hard-bounce).")]
+    private static partial void LogUndeliverable(ILogger logger, Guid messageId, int count);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Delivery callback for {Id} came from another connection's webhook than the one it was sent on; ignored.")]
     private static partial void LogOtherConnection(ILogger logger, Guid id);

@@ -508,24 +508,25 @@ public sealed class ResolverGateTests(PlatformFixture platform)
         var first = Assert.Single(await SendsAsync());
         Assert.Equal(CampaignSendStatus.Sent, first.Status);
 
-        // The contract ends between two batches (as of the app clock).
+        // The contract ends between two batches (as of the app clock). User decision Q1: the campaign pauses. Nobody is skipped, it stays
+        // Sending and the job comes back in GateRecheckDelay; the remaining recipients are sent when the gate reopens (CampaignGatePauseTests).
         await EndAsync(tenantId, EntitlementKeys.EmailIncluded, Daytime.AddHours(-1));
         await RunAsync();
 
-        var sends = await SendsAsync();
-        Assert.Equal(4, sends.Count);
-        var skipped = sends.Where(x => x.Id != first.Id).ToList();
-        Assert.All(skipped, x =>
-        {
-            Assert.Equal(CampaignSendStatus.Skipped, x.Status);
-            Assert.Equal(SendGateReasons.ChannelNotEntitled, x.Error);
-            Assert.Null(x.MessageId);
-        });
+        Assert.Equal(first.Id, Assert.Single(await SendsAsync()).Id);
         await using (var db = TenantScope.Create(Sql, tenantId))
         {
             Assert.Equal(1, await db.Set<Message>().CountAsync(m => m.Direction == Direction.Outbound));
-            Assert.Equal(CampaignStatus.Sent, (await db.Set<Campaign>().AsNoTracking().SingleAsync(c => c.Id == campaignId)).Status);
+            var campaign = await db.Set<Campaign>().AsNoTracking().SingleAsync(c => c.Id == campaignId);
+            Assert.Equal(CampaignStatus.Sending, campaign.Status);
+            Assert.Equal(Daytime, campaign.GateBlockedSince);
         }
+
+        var due = (await Db.QueryAsync(Sql.AdminConnectionString,
+                "SELECT DueAt FROM platform.ScheduledJob WHERE TenantId = @t AND Kind = @k AND RefId = @r AND CompletedAt IS NULL",
+                ("@t", tenantId), ("@k", CrmEvents.CampaignSendJob), ("@r", campaignId)))
+            .Select(r => (DateTime)r[0]!).ToList();
+        Assert.Equal([Daytime + options.GateRecheckDelay], due);
     }
 
     // ---------------------------------------------------------------- fix round 1

@@ -295,7 +295,9 @@ What the callbacks do:
 | Twilio inbound text | as an inbound SMS in section 4: the rooftop from `To` (its crm number), the opt-out detector, STOP/START/HELP. Answered with empty TwiML (`<Response/>`): the CRM sends its own replies |
 | SendGrid `processed`, `deferred` | `Sent` (deferred changes nothing) |
 | SendGrid `delivered` | `Delivered` |
-| SendGrid `bounce` | `Failed` (`bounce`); `type: blocked` → `Failed` (`blocked`) |
+| SendGrid `bounce`, `type: bounce` (hard bounce) | `Failed` (`bounce`), and the address is marked **undeliverable** (below); after `Delivered` the message stays `Delivered` with a timeline note, and the address is still marked |
+| SendGrid `bounce`, `type: blocked` | `Failed` (`blocked`); the address is not marked |
+| SendGrid `bounce` without a `type` | `Failed` (`bounce`); not proven hard, so the address is not marked |
 | SendGrid `dropped` | `Failed` with a slug of SendGrid's reason (`dropped-unsubscribed-address`...) |
 | SendGrid `unsubscribe`, `group_unsubscribe` | email `OptOut` (source `provider-unsubscribe`), marketing paused |
 | SendGrid `spamreport` | email `OptOut` (source `provider-spam`), marketing paused; never cleared |
@@ -303,6 +305,29 @@ What the callbacks do:
 **Suppression sync.** When the CRM records a new *Written* email opt-in for an address, the Workers (`crm-email-suppression`) remove it from
 the subuser's global-unsubscribe and bounce lists (with `SendGrid:ParentApiKey`, `on-behalf-of` the subuser). A spam report is never removed:
 that address stays `Failed (dropped)` at SendGrid.
+
+**Undeliverable email addresses (user decision 5).** A hard bounce sets `crm.CustomerEmail.UndeliverableAt` (the event's time) and
+`UndeliverableReason = hard-bounce` on every live email contact point of that tenant with the message's To address (several customers
+sharing it are all marked; other tenants never are). `blocked`, `deferred` and `dropped` never mark an address. A redelivered bounce changes
+nothing (the event receipt), and an already marked address keeps its first time. The customer API shows `undeliverableAt` and
+`undeliverableReason` on each email.
+
+- **Effect.** Any email to a marked address of that customer, whatever its purpose (conversational included: SendGrid would drop it), is
+  refused at queue (a campaign records the recipient `Skipped` with `email-undeliverable`) and, if already queued, fails at claim with
+  `email-undeliverable` and a timeline note, before any provider call. Both places check it after consent's refusal (a recipient who is
+  also opted out is reported `email-opted-out`) and before the quiet-hours deferral (an automated email fails at once instead of waiting
+  for the next window).
+- **Clearing.** (1) The contact point's address changes. (2) Staff clear it: `DELETE /api/customers/{id}/emails/{emailId}/undeliverable`
+  (`customer.write`). It clears **every** live email point of the tenant with that address (the scope a bounce marks), writes one audit
+  row `Email:UndeliverableCleared` per point (customer id, requested point id, previous reason code; never the address), and, after commit,
+  the Workers (`crm-email-bounce-clear`) remove the address from the subuser's **bounce** list only (`DELETE /v3/suppression/bounces/{email}`,
+  `on-behalf-of` the subuser). Unsubscribes and spam reports are never touched, so a customer's own unsubscribe stands. A tenant without a
+  SendGrid connection (Logging provider) is skipped; a 404 counts as done and a failure is retried; it is skipped when the address has
+  been marked again since. Like the other contact-point DELETE routes it takes no If-Match; a concurrent change of a point answers 409;
+  clearing a clear address is 204 with nothing written. (3) A dealer *Written* email opt-in for the address: in the same transaction as
+  the consent row it clears every matching point of the tenant, and the suppression sync above lifts SendGrid's unsubscribe and bounce
+  suppressions.
+- **Logs** carry the message id, the number of points marked and reason codes only, never the address.
 
 ### Onboarding runbook
 
@@ -470,6 +495,14 @@ At the allowance, `Automated` and `Marketing` sends are refused (`allowance-exce
 reminders, staff replies and STOP/HELP confirmations go on (unless `allowance.blockEssential`). Crossing 80% and 100% raises one realtime
 alert (`crm.usage.threshold`) and one timeline/ops note each per period. Usage is in `crm.MessageUsage`.
 
+**Raising an allowance mid-month re-arms its warnings.** A threshold that already alerted this period is re-armed when usage is back below
+it under the new allowance: crossing the new 80% (or 100%) alerts again, once, and re-stamps `Alerted80At` / `Alerted100At`. Example: 80% of
+10 alerted at 8 units; the allowance is raised to 1000; at 800 units the dealer gets a fresh 80% warning. A dealer still at or past a
+threshold after the raise (9 of 10, raised to 11: 80% is 9) is not alerted again for it. Lowering an allowance below current usage alerts
+any threshold not yet alerted this period on the next send. Unlimited allowances (`0`) never alert. If the allowance terms cannot be read
+at the moment a send crosses a re-armed threshold (a malformed entitlement value), that crossing is not alerted: the units are still
+counted, and the threshold is alerted on the next crossing with readable terms only if usage is again below it first.
+
 Operator-tier settings (`PUT /ops/tenants/{id}/settings/{key}` with a reason): `CampaignAudienceScope`, `TimeZone`. Dealer settings (`PUT
 /api/settings/{key}`): quiet hours (narrow only), `PostalAddress`, `email.senderDisplayName`, `sms.senderName` (HELP text),
 `sms.campaignRatePerMinute` (throttles below the brand throughput only), `sms.enabled`, `email.enabled`.
@@ -486,7 +519,8 @@ lead is `ThirdPartyLead` and is refused (`sms-consent-third-party`), because car
 2. **Proof per contact.** The disclosure text the consumer saw (from the ADF's structured `<consent>` element, never a comments line), a
    timestamp, and an IP address or a consent-certificate reference (`crm.ConsentEvidence`). Proof is recorded **only for leads that arrived
    on the tokened ADF HTTP route** (`/intake/adf/{token}`); an email-ADF's consent is kept without proof. Without it the consent stays
-   ineligible.
+   ineligible. Such strong consent also replaces a dealer opt-in that is not `Written` (Verbal, InboundInitiated) as the number's latest
+   row; a dealer `Written` opt-in is never displaced, and weak consent displaces no dealer opt-in (section 4, "Consent bases").
 3. **A truthful campaign.** `GET .../sms/campaign-text` gives the opt-in text, which includes the third-party flow only while the
    override is in force. A campaign registered before the grant does not say so: update its registration at Twilio with the new text, and
    confirm it, before anyone relies on third-party consent (and again after the override ends).
@@ -602,6 +636,25 @@ Consent rows are append-only; the latest row for exactly that phone number or ad
 that records it, never by the caller: `Written` (for example a web form with its consent text, recorded with evidence), `Verbal`
 (staff-recorded), `InboundInitiated` (the customer texted first, or texted START).
 
+**Third-party lead consent versus the dealer's own (user decision 4).** Consent that arrives with an ADF lead (`CapturedBy =
+ThirdPartyLead`) is either **strong** or **weak**. It is strong only when it came on the authenticated tokened ADF route
+(`/intake/adf/{token}`) with proof: the structured disclosure plus an IP address or a consent certificate. Strong consent is recorded
+`Written` with a `crm.ConsentEvidence` row. Everything else (no proof, or an email-ADF) is weak: recorded `Verbal`, no evidence. When the
+number or address already has a dealer opt-in as its latest row:
+
+| Dealer's latest opt-in | Strong third-party consent | Weak third-party consent |
+|---|---|---|
+| `Written` | not recorded; the dealer's row stays the latest | not recorded |
+| `Verbal`, `InboundInitiated` (any other basis) | **recorded with its evidence, and becomes the latest row** | not recorded |
+
+When it is written over a dealer opt-in, the third-party row is recorded at its **arrival** (server time), so it is the latest row even if
+the dealer's row is newer than the date the provider claims; the claimed date is kept on its `crm.ConsentEvidence` row (`CapturedAt`).
+Without a prior dealer opt-in the consent keeps the provider's date, as before. So a strong third-party opt-in replaces a weaker dealer
+opt-in as the deciding row: automated and marketing texts then go only while the
+third-party override (3A) holds in full, and are refused `sms-consent-third-party` otherwise (as they were before, for lack of written
+dealer consent). A third-party opt-in never overrides an **opt-out**, strong or not. It never triggers the SendGrid suppression sync either:
+only a dealer `Written` email opt-in does.
+
 ### Quiet hours
 
 SMS of every purpose, and automated and marketing email, are sent only between **08:00 and 21:00** local time. The window is
@@ -696,6 +749,42 @@ Other rules:
   further lowered per rooftop by the dealer setting `sms.campaignRatePerMinute`. An SMS run attempts at most what is left of the unit's budget
   for the last 60 s and comes back a minute later; when nothing is left it sends nothing and waits a minute (no recipient is skipped for
   pacing). Pacing applies when messages are queued: if dispatch falls behind, several minutes' batches can go to Twilio together.
+- **Sending gate closed: the campaign pauses (user decision Q1).** Each run checks the sending gate for the campaign's rooftop and channel
+  (entitlement, dealer switch `sms.enabled` / `email.enabled`, an active connection and sender, onboarding Live). When it is closed
+  (`channel-not-entitled`, `channel-disabled`, `no-connection`, `channel-not-live` or any other gate reason) the run writes nothing: no
+  recipient is skipped or failed, the campaign stays `Sending`, and the job checks again every `Crm:Campaigns:GateRecheckDelay` (default
+  15 minutes). The campaign API shows `gateBlockedSince` (UTC) while it is paused, null otherwise. The Workers log one Warning when the
+  campaign first pauses and one Information line when it resumes (campaign id and reason slug only). When the gate reopens the campaign
+  carries on where it stopped, with the normal batch size and SMS pacing; each recipient still gets at most one message. The pause starts a
+  clock (`crm.Campaign.GateBlockedSince`); a run that finds the gate open clears it, so a block that clears and comes back starts a new
+  clock. Once the gate has been closed for `Crm:Campaigns:GateMaxWait` (default 24 hours) without a break, the next run records every
+  remaining recipient `Skipped` with the gate's reason (not counted against SMS pacing) and the campaign ends `Sent`, with one Warning. A
+  very large audience may take a second run a second later. A paused campaign can be cancelled as usual. The allowance is different and
+  unchanged: at the allowance, recipients are skipped with `allowance-exceeded` and the campaign carries on (section 3A).
+  - **Messages already queued when the gate closes.** A campaign message is queued (and its recipient recorded `Sent`) before the Workers
+    send it, and the gate is checked again then. If the gate fails it there, the message is `Failed` with the gate's reason and a timeline
+    note ("… The campaign will send to this customer again when sending reopens"), nothing reaches the provider, and the recipient is given
+    back to the campaign: pending again, and sent once when the gate reopens. If the campaign had already finished it goes back to
+    `Sending` and its job runs again (it then pauses until the gate reopens). For a cancelled or deleted campaign the recipient stays
+    recorded, as `Failed` with the gate's reason. Only gate reasons do this: allowance, undeliverable, consent and provider failures stay final.
+  - **Quiet hours.** While every pending recipient is deferred by quiet hours, a run has nobody to attempt and does not check the gate, so
+    the 24-hour clock neither starts nor resets until a run has someone to send to.
+  - **A `Sending` campaign with no job.** The campaign job is retried with backoff and given up after 10 failed attempts (see the
+    scheduler, section 6); a campaign whose job was given up stays `Sending` and nothing sends. To spot one (an administrative database
+    connection: the app logins cannot read `platform.ScheduledJob`):
+    ```sql
+    SELECT c.TenantId, c.Id FROM crm.Campaign c
+    WHERE c.Status = N'Sending' AND c.IsDeleted = 0 AND NOT EXISTS (SELECT 1 FROM platform.ScheduledJob j
+        WHERE j.TenantId = c.TenantId AND j.Kind = N'crm.campaign.send' AND j.RefId = c.Id AND j.CompletedAt IS NULL AND j.FailedAt IS NULL);
+    ```
+    Find the cause in the Workers' log for that campaign id first. Then re-drive it by making its job due again:
+    `UPDATE platform.ScheduledJob SET DueAt = SYSUTCDATETIME(), Attempts = 0, FailedAt = NULL, CompletedAt = NULL, LeaseUntil = NULL WHERE
+    TenantId = @tenantId AND Kind = N'crm.campaign.send' AND RefId = @campaignId;` (this is what `platform.usp_ScheduleJob` does). It is
+    safe: a run never sends a recipient twice, because each send is recorded in the transaction that queues it. Cancelling the campaign
+    is the alternative.
+  - `Crm:Campaigns:GateRecheckDelay` (default `00:15:00`, 1 minute to 6 hours): how long a paused campaign waits before checking the gate again.
+  - `Crm:Campaigns:GateMaxWait` (default `1.00:00:00`, 1 hour to 7 days): how long a continuous block may last before the remaining
+    recipients are skipped.
 
 ---
 
@@ -773,7 +862,7 @@ to start without it, with a message that names the setting and never its value.
 | `Crm:Webhooks:PreviousSigningKey` | `Crm__Webhooks__PreviousSigningKey` | API only | no; at least 32 bytes when set | none | *secret*; verification only, during a key rotation |
 | `Webhooks:PublicBaseUrl` | `Webhooks__PublicBaseUrl` | API, Workers | yes wherever a Twilio connection is active (checked on the first send that resolves to Twilio, and by every Twilio webhook, and by provisioning); checked at startup when set: an absolute http(s) URL without query or fragment everywhere, and outside Development and Test an **https** origin that is not `localhost` or a loopback address | none | the API's public origin. Twilio status callback URLs and the URLs given to Twilio and SendGrid are built from it, and Twilio signatures are verified against it (never against forwarded headers). Must be the same in the API and the Workers |
 | `Webhooks:RetiredRouteKeyGrace` | `Webhooks__RetiredRouteKeyGrace` | API, Workers | no; a time span from 1 hour to 90 days, checked at startup | `7.00:00:00` (7 days) | how long a rotated-out provider webhook route key (`/webhooks/twilio/{routeKey}/...`, `/webhooks/sendgrid/{routeKey}/events`) still resolves, so late delivery receipts still arrive. The signature is verified either way |
-| `SendGrid:ParentApiKey` | `SendGrid__ParentApiKey` | API, Workers | yes wherever a SendGrid connection is active (checked on the first send that resolves to SendGrid, and by the `crm-email-suppression` consumer); the API needs it for email provisioning (`.../onboarding/email/*` answer 503 `sendgrid-parent-not-configured` without it); the Workers' reconciler uses it to validate waiting subdomains | none | *secret*; the SendGrid parent account key, used only `on-behalf-of` a dealer group's subuser: to lift its global unsubscribe and bounce suppressions after a Written re-opt-in (never spam reports), and to provision subusers, keys, domains and event webhooks. Key Vault or environment only, never the database or the repo. Sends use the subuser key stored in the connection secret |
+| `SendGrid:ParentApiKey` | `SendGrid__ParentApiKey` | API, Workers | yes wherever a SendGrid connection is active (checked on the first send that resolves to SendGrid, and by the `crm-email-suppression` and `crm-email-bounce-clear` consumers; the latter only when the tenant has a SendGrid connection); the API needs it for email provisioning (`.../onboarding/email/*` answer 503 `sendgrid-parent-not-configured` without it); the Workers' reconciler uses it to validate waiting subdomains | none | *secret*; the SendGrid parent account key, used only `on-behalf-of` a dealer group's subuser: to lift its global unsubscribe and bounce suppressions after a Written re-opt-in (never spam reports), and to provision subusers, keys, domains and event webhooks. Key Vault or environment only, never the database or the repo. Sends use the subuser key stored in the connection secret |
 | `Twilio:Parent:AccountSid` | `Twilio__Parent__AccountSid` | API only | yes for SMS onboarding provisioning (the ops `.../onboarding/sms/*` actions answer 503 `twilio-parent-not-configured` while it or the token is missing); never needed for sending | none | the Twilio parent (ISV) account SID. Used only to create, find and read dealer subaccounts. Not given to the Workers: the onboarding reconciler polls with each dealer's own subaccount credentials |
 | `Twilio:Parent:AuthToken` | `Twilio__Parent__AuthToken` | API only | as `Twilio:Parent:AccountSid` | none | *secret*; the parent account's auth token. Key Vault or environment only, never the database or the repo |
 | `SendGrid:Ips` | `SendGrid__Ips__0`, `SendGrid__Ips__1`... (or one comma-separated value) | API only | yes for the ops `.../onboarding/email/subuser` action (503 `sendgrid-ips-not-configured` otherwise) | none | the SendGrid parent account's sending IPs assigned to each new subuser. Not a secret, but not committed |
@@ -785,6 +874,8 @@ to start without it, with a message that names the setting and never its value.
 | `Crm:Unsubscribe:PublicBaseUrl` | `Crm__Unsubscribe__PublicBaseUrl` | API, Workers | yes, https, not localhost | `https://localhost` in `appsettings.Development.json` only | |
 | `Crm:Campaigns:BatchTimeBudget` | `Crm__Campaigns__BatchTimeBudget` | Workers | no | `00:00:20` | at most 10 minutes |
 | `Crm:Campaigns:BatchSize` | `Crm__Campaigns__BatchSize` | Workers | no | `200` | 1 to 1000 |
+| `Crm:Campaigns:GateRecheckDelay` | `Crm__Campaigns__GateRecheckDelay` | Workers | no; checked at Workers startup | `00:15:00` | 1 minute to 6 hours; how often a campaign paused by a closed sending gate checks again (section 5) |
+| `Crm:Campaigns:GateMaxWait` | `Crm__Campaigns__GateMaxWait` | Workers | no; checked at Workers startup | `1.00:00:00` | 1 hour to 7 days; after this much continuous block the remaining recipients are skipped with the gate's reason (section 5) |
 | `Crm:Sms:Provider` | `Crm__Sms__Provider` | API, Workers | no | `Logging` (appsettings.json) | informational only: the provider of each send comes from the tenant's connection (section 3A). When set it must name a known provider (`Logging`, `Twilio`, `SendGrid`, any case), else both hosts refuse to start |
 | `Crm:Email:Provider` | `Crm__Email__Provider` | API, Workers | no | `Logging` (appsettings.json) | as `Crm:Sms:Provider` |
 | `Crm:Messaging:ForceLogging` | `Crm__Messaging__ForceLogging` | API, Workers | no; `true` or `false` | `true` in Development, `false` elsewhere | the kill switch: every send goes to the Logging provider (no customer receives anything); the gate's entitlement, switch and liveness checks still apply. Warned at startup when on outside Development. In Development and Test a tenant with no connection at all also sends to the Logging provider; elsewhere it is refused (`no-connection`) |

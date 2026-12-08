@@ -518,7 +518,9 @@ public sealed class ThirdPartyConsentTests(PlatformFixture platform)
 
         await using var read = TenantScope.Create(Sql, tenantId);
         var sourceId = await read.Set<Lead>().Where(l => l.Id == leadId).Select(l => l.LeadSourceId).SingleAsync();
-        var consent = await read.Set<ContactConsent>().AsNoTracking().SingleOrDefaultAsync(c => c.ContactPoint == phone);
+        // The point's latest row (a dealer row may precede it: user decision 4).
+        var consent = await ConsentQueries.LatestPerContactPoint(read.Set<ContactConsent>().Where(c => c.Channel == ContactChannel.Sms && c.ContactPoint == phone))
+            .AsNoTracking().SingleOrDefaultAsync();
         var evidence = consent is null ? [] : await read.Set<ConsentEvidence>().AsNoTracking().Where(e => e.ConsentId == consent.Id).ToListAsync();
         return new AdfOutcome(consent, evidence, sourceId);
     }
@@ -1033,6 +1035,118 @@ public sealed class ThirdPartyConsentTests(PlatformFixture platform)
         // Automated texts still go: the dealer's written consent decides.
         var s = new Seeded(tenantId, a, customerId, phone, Guid.Empty, Guid.Empty);
         Assert.Equal(QueueOutcome.Queued, (await QueueAsync(s, MessagePurpose.Automated)).Outcome);
+    }
+
+    // ---------------------------------------------------------------- user decision 4: strong third-party consent over weaker dealer consent
+
+    private const string StrongProof = """
+        <consent><disclosure>By submitting I agree Zephyr Motors Group LLC may text me.</disclosure>
+        <ipaddress>203.0.113.11</ipaddress><certificate>cert-0101</certificate><date>2026-01-06T10:00:00Z</date></consent>
+        """;
+
+    /// <summary>A tenant that may send SMS at rooftop A, and a customer whose number's only consent row is the dealer's, captured in 2025.</summary>
+    private async Task<Seeded> SeedDealerPointAsync(ConsentStatus status, ConsentBasis basis, DateTime? dealerAt = null)
+    {
+        var (tenantId, a, _) = await CrmTestData.TenantAsync(Sql, "Tpc");
+        await CrmTestData.EnableMessagingAsync(Sql, tenantId, [a]);
+        await Routing.AssignInboundAddressAsync(Sql, tenantId, a, "Sms", FictionalPhone(), "crm");
+        var phone = FictionalPhone();
+        var customerId = await CrmTestData.CustomerAsync(Sql, tenantId, "Jordan", "Sample", [], [phone]);
+        var consentId = Guid.NewGuid();
+        await using var db = TenantScope.Create(Sql, tenantId);
+        db.Add(new ContactConsent
+        {
+            Id = consentId, TenantId = tenantId, CustomerId = customerId, Channel = ContactChannel.Sms, ContactPoint = phone, Status = status,
+            Source = "staff", CapturedAt = dealerAt ?? new DateTime(2025, 6, 1, 0, 0, 0, DateTimeKind.Utc), Basis = basis,
+            EvidenceRef = basis == ConsentBasis.Written ? "form:1" : null, CapturedBy = ConsentCapturedBy.Dealer,
+        });
+        await db.SaveChangesAsync();
+        return new Seeded(tenantId, a, customerId, phone, Guid.Empty, consentId);
+    }
+
+    private async Task<int> ConsentRowsAsync(Seeded s)
+    {
+        await using var read = TenantScope.Create(Sql, s.TenantId);
+        return await read.Set<ContactConsent>().CountAsync(c => c.ContactPoint == s.Phone);
+    }
+
+    [Theory]
+    [InlineData(ConsentBasis.Verbal)]
+    [InlineData(ConsentBasis.InboundInitiated)]
+    public async Task Strong_adf_consent_overrides_a_dealer_non_written_optin(ConsentBasis dealerBasis)
+    {
+        var s = await SeedDealerPointAsync(ConsentStatus.OptIn, dealerBasis);
+        var outcome = await ProcessAdfAsync(s.TenantId, s.A, StrongProof, phone: s.Phone);
+
+        // The third-party row is written beside the dealer's, with its evidence, and is now the point's latest.
+        Assert.Equal(2, await ConsentRowsAsync(s));
+        Assert.Equal((ConsentCapturedBy.ThirdPartyLead, ConsentBasis.Written, ConsentStatus.OptIn),
+            (outcome.Consent!.CapturedBy, outcome.Consent.Basis, outcome.Consent.Status));
+        var evidence = Assert.Single(outcome.Evidence);
+        Assert.Equal(("203.0.113.11", "cert-0101"), (evidence.IpAddress, evidence.CertificateRef));
+
+        // Without the override, automated SMS is refused for what the consent is.
+        var (denied, failed) = await ClaimAsync(s, MessagePurpose.Automated);
+        Assert.Equal((SendOutcome.Failed, DeliveryStatus.Failed), (denied, failed.DeliveryStatus));
+        await using (var db = TenantScope.Create(Sql, s.TenantId))
+            Assert.Contains(ConsentPolicy.SmsConsentThirdParty, await db.Set<Activity>().AsNoTracking()
+                .Where(x => x.Outcome == MessageService.FailedOutcome).Select(x => x.Body).SingleAsync());
+
+        // With the override fully in force (entitlement, allowlisted source, the stored proof naming the group), it is allowed.
+        await GrantOverrideAsync(s.TenantId, CrmTestData.EntitledSince, null);
+        await AllowlistAsync(s.TenantId, outcome.LeadSourceId);
+        await LegalNameAsync(s.TenantId, null, GroupLegalName);
+        var (sent, message) = await ClaimAsync(s, MessagePurpose.Automated);
+        Assert.Equal(SendOutcome.Sent, sent);
+        Assert.Equal(ConsentCapturedBy.ThirdPartyLead, message.ConsentCapturedBy);
+    }
+
+    [Fact]
+    public async Task Strong_adf_consent_is_recorded_at_arrival_over_a_newer_dealer_optin()
+    {
+        // Review fix round 1 (I1): the dealer's Verbal row (June 2026) is newer than the date the provider claims (6 Jan 2026). The
+        // third-party row is recorded at arrival (server time), so it is the latest; the claimed date is kept on the evidence.
+        var dealerAt = new DateTime(2026, 6, 1, 0, 0, 0, DateTimeKind.Utc);
+        var s = await SeedDealerPointAsync(ConsentStatus.OptIn, ConsentBasis.Verbal, dealerAt);
+        var before = DateTime.UtcNow.AddSeconds(-5);
+        var outcome = await ProcessAdfAsync(s.TenantId, s.A, StrongProof, phone: s.Phone);
+
+        Assert.Equal(2, await ConsentRowsAsync(s));
+        Assert.Equal((ConsentCapturedBy.ThirdPartyLead, ConsentBasis.Written), (outcome.Consent!.CapturedBy, outcome.Consent.Basis));
+        Assert.True(outcome.Consent.CapturedAt >= before, "recorded at arrival");
+        Assert.Equal(new DateTime(2026, 1, 6, 10, 0, 0, DateTimeKind.Utc), Assert.Single(outcome.Evidence).CapturedAt);
+
+        await GrantOverrideAsync(s.TenantId, CrmTestData.EntitledSince, null);
+        await AllowlistAsync(s.TenantId, outcome.LeadSourceId);
+        await LegalNameAsync(s.TenantId, null, GroupLegalName);
+        var (sent, message) = await ClaimAsync(s, MessagePurpose.Automated);
+        Assert.Equal((SendOutcome.Sent, (ConsentCapturedBy?)ConsentCapturedBy.ThirdPartyLead), (sent, message.ConsentCapturedBy));
+    }
+
+    [Theory]
+    [InlineData("no-proof")]
+    [InlineData("email-route")]
+    public async Task Weak_adf_consent_never_displaces_a_dealer_optin(string weakness)
+    {
+        var s = await SeedDealerPointAsync(ConsentStatus.OptIn, ConsentBasis.Verbal);
+        var outcome = weakness == "no-proof"
+            ? await ProcessAdfAsync(s.TenantId, s.A, "", comments: "TCPA: I agree Zephyr Motors Group LLC may text me.", phone: s.Phone)
+            : await ProcessAdfAsync(s.TenantId, s.A, StrongProof, phone: s.Phone, source: "adf-email");
+        Assert.Equal(1, await ConsentRowsAsync(s));
+        Assert.Equal((s.ConsentId, ConsentCapturedBy.Dealer, ConsentBasis.Verbal), (outcome.Consent!.Id, outcome.Consent.CapturedBy, outcome.Consent.Basis));
+        Assert.Empty(outcome.Evidence);
+    }
+
+    [Fact]
+    public async Task Strong_adf_consent_never_overrides_an_optout()
+    {
+        var s = await SeedDealerPointAsync(ConsentStatus.OptOut, ConsentBasis.InboundInitiated);
+        var outcome = await ProcessAdfAsync(s.TenantId, s.A, StrongProof, phone: s.Phone);
+        Assert.Equal(1, await ConsentRowsAsync(s));
+        Assert.Equal((s.ConsentId, ConsentStatus.OptOut), (outcome.Consent!.Id, outcome.Consent.Status));
+        Assert.Empty(outcome.Evidence);
+        await using var read = TenantScope.Create(Sql, s.TenantId);
+        Assert.Empty(await read.Set<ConsentEvidence>().ToListAsync());
     }
 
     [Theory]

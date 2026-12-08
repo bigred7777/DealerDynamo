@@ -124,10 +124,12 @@ public sealed class LeadProcessor(
         await db.SaveChangesAsync(ct);
 
         var consentRefused = false;
-        if (lead.Consent is { } offered && await KeepsDealerConsentAsync(db, lead, raw, offered, ct))
+        var dealerOptIn = lead.Consent is { } offered ? await DealerOptInAsync(db, lead, raw, offered, ct) : DealerOptIn.None;
+        if (dealerOptIn == DealerOptIn.Keeps)
         {
-            // Fix round 1 (I2): a dealer opt-in is already the point's latest row; a third-party opt-in would outrank it and cost the customer
-            // the automated texts they agreed to. Nothing is written (no consent, no evidence), as START does for an opted-in number (R36).
+            // Fix round 1 (I2), narrowed by user decision 4: the point's latest row is a dealer opt-in that this third-party consent may not
+            // outrank (a Written one, or any one when this consent is not strong). Nothing is written (no consent, no evidence), as START does
+            // for an opted-in number (R36).
             logger.LogInformation("Consent on raw lead payload {RawPayloadId} was not recorded: the contact point already has the dealer's opt-in.",
                 lead.RawPayloadId);
         }
@@ -137,7 +139,7 @@ public sealed class LeadProcessor(
             // Final fix wave (F11, ruling R26): proof (and so a qualifying Written opt-in with its evidence) only from an authenticated intake
             // route, the tokened ADF HTTP route (one token per provider). The source name in a lead is the sender's claim; an email-ADF can be
             // sent by anyone who knows the address, so its consent stays without evidence: ineligible.
-            var proof = thirdParty && raw.Source == AuthenticatedAdfSource && HasProof(consent);
+            var proof = IsStrong(lead, raw, consent);
             var recorded = await customers.RecordConsentAsync(
                 db, customerId, consent.Channel, consent.ContactPoint, ConsentStatus.OptIn,
                 // R31: a web form's checkbox (it carries the form submission) is Written, and so (Task 8) is a third-party consent that comes
@@ -146,14 +148,20 @@ public sealed class LeadProcessor(
                 lead.FormSubmissionId is not null || proof ? ConsentBasis.Written : ConsentBasis.Verbal, Cap("lead:" + lead.SourceName, ConsentSourceMaxLength)!,
                 lead.FormSubmissionId is { } form ? $"form:{form}" : $"lead-raw:{lead.RawPayloadId}",
                 thirdParty ? ConsentCapturedBy.ThirdPartyLead : ConsentCapturedBy.Dealer, ct,
-                consent.CapturedAt == default ? null : consent.CapturedAt);
+                // Review fix round 1 (I1): a strong consent written over a weaker dealer opt-in is recorded at its arrival (server time), so it
+                // becomes the point's latest row even when the dealer's row is newer than the date the provider claims; the claimed date stays on
+                // the evidence. Otherwise the consent's own date, as before.
+                dealerOptIn == DealerOptIn.Outranked || consent.CapturedAt == default ? null : consent.CapturedAt);
             // Spec 7.9 safeguard 2: the proof, written once beside the consent (ruling R12). Without it the consent stays ineligible for
             // automated and marketing texts.
             if (proof && recorded.Id is { } consentId)
                 db.Add(new ConsentEvidence
                 {
                     TenantId = tenantId, ConsentId = consentId, DisclosureText = Cap(consent.TextShown, ConsentEvidence.MaxDisclosureLength)!,
-                    CapturedAt = db.Set<ContactConsent>().Local.Single(c => c.Id == consentId).CapturedAt,
+                    // When the consumer agreed, as the provider reported it (never later than now); the consent row's time when none was given.
+                    CapturedAt = consent.CapturedAt == default
+                        ? db.Set<ContactConsent>().Local.Single(c => c.Id == consentId).CapturedAt
+                        : Min(ToUtc(consent.CapturedAt), now),
                     IpAddress = Cap(consent.IpAddress, ConsentEvidence.MaxIpAddressLength),
                     CertificateRef = Cap(consent.CertificateRef, ConsentEvidence.MaxCertificateRefLength), LeadSourceId = sourceId,
                 });
@@ -339,21 +347,41 @@ public sealed class LeadProcessor(
     private static bool IsThirdParty(LeadReceived lead, RawState raw) => !DealerFormats.Contains(raw.Format) && lead.FormSubmissionId is null;
 
     /// <summary>
-    /// Fix round 1 (I2): for a third-party consent, takes the point's consent lock (held to commit, as <c>RecordConsentAsync</c> takes it) and
-    /// answers whether the point's latest row is already a dealer opt-in, which a third-party opt-in must not outrank.
+    /// User decision 4: a <b>strong</b> third-party consent, the only kind that is written with proof (Final fix wave F11, ruling R26): it
+    /// came with a third-party lead on the authenticated tokened ADF HTTP route (<see cref="AuthenticatedAdfSource"/>) and carries proof
+    /// (<see cref="HasProof"/>: the disclosure, plus an IP address or a certificate), so it is recorded <c>Written</c> with a
+    /// <see cref="ConsentEvidence"/> row. An email-ADF, or a lead without proof, is weak (recorded <c>Verbal</c>, no evidence).
     /// </summary>
-    private static async Task<bool> KeepsDealerConsentAsync(PlatformDbContext db, LeadReceived lead, RawState raw, LeadConsent consent, CancellationToken ct)
+    private static bool IsStrong(LeadReceived lead, RawState raw, LeadConsent consent) =>
+        IsThirdParty(lead, raw) && raw.Source == AuthenticatedAdfSource && HasProof(consent);
+
+    /// <summary>
+    /// Fix round 1 (I2), narrowed by user decision 4: for a third-party consent, takes the point's consent lock (held to commit, as
+    /// <c>RecordConsentAsync</c> takes it) and answers whether the point's latest row is a dealer opt-in this consent must not outrank: a
+    /// dealer opt-in with a <c>Written</c> basis always wins; a dealer opt-in with any other basis (Verbal, InboundInitiated) wins only over a
+    /// weak third-party consent (<see cref="IsStrong"/>). A strong one is written and becomes the latest row. Opt-outs are not decided here:
+    /// <c>RecordConsentAsync</c> refuses any third-party opt-in over an opt-out.
+    /// </summary>
+    private static async Task<DealerOptIn> DealerOptInAsync(PlatformDbContext db, LeadReceived lead, RawState raw, LeadConsent consent, CancellationToken ct)
     {
         if (!IsThirdParty(lead, raw) || !Enum.IsDefined(consent.Channel))
-            return false;
+            return DealerOptIn.None;
         var point = consent.Channel == ContactChannel.Email ? ContactPoints.NormalizeEmail(consent.ContactPoint ?? "") : ContactPoints.NormalizePhone(consent.ContactPoint ?? "");
         if (point is null)
-            return false;
+            return DealerOptIn.None;
         await ContactPointLock.AcquireAsync(db, consent.Channel, point, ct);
         var latest = await ConsentQueries.LatestPerContactPoint(db.Set<ContactConsent>().Where(c => c.Channel == consent.Channel && c.ContactPoint == point))
-            .AsNoTracking().Select(c => new { c.Status, c.CapturedBy }).FirstOrDefaultAsync(ct);
-        return latest is { Status: ConsentStatus.OptIn, CapturedBy: ConsentCapturedBy.Dealer };
+            .AsNoTracking().Select(c => new { c.Status, c.CapturedBy, c.Basis }).FirstOrDefaultAsync(ct);
+        if (latest is not { Status: ConsentStatus.OptIn, CapturedBy: ConsentCapturedBy.Dealer })
+            return DealerOptIn.None;
+        return latest.Basis == ConsentBasis.Written || !IsStrong(lead, raw, consent) ? DealerOptIn.Keeps : DealerOptIn.Outranked;
     }
+
+    /// <summary>What <see cref="DealerOptInAsync"/> found: no dealer opt-in as the latest row (or not a third-party consent); one this consent may
+    /// not outrank (nothing is written); or a weaker one a strong consent outranks (written at arrival time, review fix round 1 I1).</summary>
+    private enum DealerOptIn { None, Keeps, Outranked }
+
+    private static DateTime Min(DateTime a, DateTime b) => a < b ? a : b;
 
     /// <summary>Whether a third-party consent carries proof (spec 7.9): the disclosure text shown, and an IP address or a certificate reference.</summary>
     private static bool HasProof(LeadConsent consent) =>

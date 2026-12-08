@@ -1,6 +1,8 @@
 using System.Security.Cryptography;
 using System.Text;
 using DealerPlatform.Caching;
+using DealerPlatform.Crm.Campaigns;
+using DealerPlatform.Crm.Contacts;
 using DealerPlatform.Crm.Contracts;
 using DealerPlatform.Crm.Intake;
 using DealerPlatform.Crm.Messaging.Providers;
@@ -27,8 +29,8 @@ namespace DealerPlatform.Crm.Messaging.Sending;
 /// <item><b>Claim</b> (<see cref="ClaimAsync"/>): one short transaction of its own, committed before the provider is called: the status
 /// guard (the row read with UPDLOCK; only <c>Outbound</c> + <c>Queued</c> is claimed, so a redelivery of a message already Sending, Sent or
 /// Failed is skipped), the sending gate (Plan 4 Task 6, <see cref="IMessagingProviderResolver"/>: Blocked → Failed with its reason plus one
-/// timeline note; Ready gives the provider, the connection and the sender address, stored as <c>FromAddress</c>), then (Plan 4 Task 7) the
-/// allowance (<see cref="AllowanceGate"/>: <see cref="AllowanceGate.ExceededReason"/> → Failed plus one timeline note, no provider call), the consent and quiet-hours decision (Denied → Failed plus a timeline note; Deferred → <c>crm.message.send</c>
+/// timeline note, and for a Marketing message its campaign recipient released, <see cref="CampaignRelease"/>, user decision Q1; Ready gives the provider, the connection and the sender address, stored as <c>FromAddress</c>), then (Plan 4 Task 7) the
+/// allowance (<see cref="AllowanceGate"/>: <see cref="AllowanceGate.ExceededReason"/> → Failed plus one timeline note, no provider call), the consent and quiet-hours decision (Denied → Failed plus a timeline note; then, user decision 5, for an email the recipient point's undeliverable flag: <see cref="UndeliverableEmails.SendDeniedReason"/> → Failed plus a timeline note, no provider call, any purpose; Deferred → <c>crm.message.send</c>
 /// rescheduled for Automated/Marketing, Failed with <see cref="MessageService.QuietHoursReason"/> for manual messages) and the
 /// conversation's <c>LastMessageAt</c> (I3: set-based, forward-only). Then the message becomes <see cref="DeliveryStatus.Sending"/>:
 /// <c>SendAttempt</c> + 1, <c>SendingStartedAt</c> = now, <c>SendLeaseUntil</c> = now + <see cref="SendOptions.LeaseDuration"/>,
@@ -486,6 +488,17 @@ public partial class MessageSender(
                     ready = r;
                     break;
                 case ProviderResolution.Blocked blocked:
+                    // User decision Q1, fix round 1 (I1): a campaign message the gate fails here gives its recipient back to the campaign (same
+                    // transaction; the provider was never called), which sends to them when the gate reopens. Only gate reasons: the allowance,
+                    // undeliverable, consent and provider failures below keep their final outcome.
+                    if (message.Purpose == MessagePurpose.Marketing
+                        && await CampaignRelease.ReleaseAsync(db, message.Id, blocked.Reason, now, logger, token))
+                    {
+                        Fail(db, message, conversation, channel, blocked.Reason, now,
+                            $"{channel} message {message.Id} was not sent: {blocked.Reason}. The campaign will send to this customer again when sending reopens.");
+                        return (null, SendOutcome.Failed);
+                    }
+
                     Fail(db, message, conversation, channel, blocked.Reason, now);
                     return (null, SendOutcome.Failed);
                 default:
@@ -529,6 +542,19 @@ public partial class MessageSender(
                 case ConsentDecision.Denied denied:
                     Fail(db, message, conversation, channel, denied.Reason, now);
                     return (null, SendOutcome.Failed);
+            }
+
+            // User decision 5 (review fix round 1, M4): an email to the customer's point flagged undeliverable (a hard bounce) fails here, for
+            // every purpose (SendGrid would drop it anyway). After consent's denial (an opted-out recipient is reported as opted out, as at
+            // queue) and before its deferral (an automated email in quiet hours fails now instead of being deferred to the next window).
+            if (channel == ContactChannel.Email && await UndeliverableEmails.IsFlaggedAsync(db, conversation.CustomerId, message.ToAddress, token))
+            {
+                Fail(db, message, conversation, channel, UndeliverableEmails.SendDeniedReason, now);
+                return (null, SendOutcome.Failed);
+            }
+
+            switch (decision)
+            {
                 case ConsentDecision.Deferred deferred when purpose is MessagePurpose.Automated or MessagePurpose.Marketing:
                     await new SqlJobScheduler(db).ScheduleAsync(CrmEvents.MessageSendJob, message.Id, deferred.NotBeforeUtc, token);
                     LogDeferred(logger, channel, message.Id, deferred.NotBeforeUtc);

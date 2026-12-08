@@ -214,11 +214,23 @@ public sealed partial class MessageService(
 
         var (decision, _) = await DecideAsync(
             db, tenantId, input.RooftopId, input.Channel, point!, purpose, now, QuietHoursWindow.Resolve(snapshot, input.RooftopId, logger), zone, ct);
+        if (decision is ConsentDecision.Denied denied)
+        {
+            LogRefused(logger, input.Channel, denied.Reason);
+            return new QueueResult(QueueOutcome.Denied, Reason: denied.Reason);
+        }
+
+        // User decision 5 (review fix round 1, M4): an email to the customer's point flagged undeliverable is refused, for every purpose (the
+        // claim checks again, in the same place). After consent's denial, so an opted-out recipient is reported as opted out, and before its
+        // deferral. A campaign records it as Skipped with this reason.
+        if (isEmail && await UndeliverableEmails.IsFlaggedAsync(db, input.CustomerId, point, ct))
+        {
+            LogRefused(logger, input.Channel, UndeliverableEmails.SendDeniedReason);
+            return new QueueResult(QueueOutcome.Denied, Reason: UndeliverableEmails.SendDeniedReason);
+        }
+
         switch (decision)
         {
-            case ConsentDecision.Denied denied:
-                LogRefused(logger, input.Channel, denied.Reason);
-                return new QueueResult(QueueOutcome.Denied, Reason: denied.Reason);
             case ConsentDecision.Deferred deferred:
                 LogRefused(logger, input.Channel, QuietHoursReason);
                 return new QueueResult(QueueOutcome.Deferred, NotBeforeUtc: deferred.NotBeforeUtc);

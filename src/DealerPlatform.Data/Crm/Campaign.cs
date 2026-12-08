@@ -29,6 +29,13 @@ public class Campaign : RooftopEntity, ISoftDeletable
     public string? AudienceRooftopIdsJson { get; set; }
     /// <summary>U8: the user whose permissions set the audience scope.</summary>
     public Guid? AudienceScopedBy { get; set; }
+    /// <summary>
+    /// User decision Q1: when the sending gate (entitlement, dealer switch, connection, liveness) first stopped a run of this campaign, by the
+    /// send job's clock. Null while the gate is open: a run that resolves the gate open clears it. While it is set and less than
+    /// <c>Crm:Campaigns:GateMaxWait</c> old, the campaign is paused (no recipient skipped); past it, the remaining recipients are skipped with
+    /// the gate's reason. Per campaign: the gate is evaluated for the campaign's own rooftop.
+    /// </summary>
+    public DateTime? GateBlockedSince { get; set; }
     public bool IsDeleted { get; set; }
 }
 
@@ -46,6 +53,7 @@ public class CampaignConfiguration : IEntityTypeConfiguration<Campaign>
         b.Property(x => x.Status).AsStringEnum();
         b.Property(x => x.SegmentDefinitionJson).HasColumnType("nvarchar(max)");
         b.Property(x => x.ScheduledAt).HasColumnType("datetime2(3)");
+        b.Property(x => x.GateBlockedSince).HasColumnType("datetime2(3)");
         b.HasOne<Rooftop>().WithMany().HasForeignKey(x => x.RooftopId);
         b.HasOne<Segment>().WithMany().HasForeignKey(x => x.SegmentId);
         b.HasOne<MessageTemplate>().WithMany().HasForeignKey(x => x.MessageTemplateId);

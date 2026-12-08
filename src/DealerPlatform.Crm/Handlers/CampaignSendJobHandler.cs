@@ -32,10 +32,20 @@ namespace DealerPlatform.Crm.Handlers;
 /// <item><b>Snapshot</b> (first run): the segment (the saved one, else the inline definition) is compiled by <see cref="SegmentCompiler"/>
 /// and every matching customer inside the campaign's stored <see cref="AudienceScope"/> (U8) becomes a <see cref="CampaignAudience"/> row; the definition used is kept on the campaign and
 /// its status becomes <c>Sending</c>. A segment that is gone or no longer valid cancels the campaign (logged).</item>
-/// <item><b>Gate</b> (Plan 4 Task 6): once per batch, <see cref="IMessagingProviderResolver"/> for the campaign's rooftop and channel; blocked →
-/// every recipient of the batch <c>Skipped(reason)</c> (<c>channel-not-entitled</c>, <c>channel-disabled</c>, <c>no-connection</c>,
-/// <c>channel-not-live</c>), so a gate that closes mid-campaign stops it at the next batch. Each queued message passes the gate again at its claim.
-/// Then (Plan 4 Task 7) the rooftop's allowance (<see cref="AllowanceGate"/>, purpose Marketing): at or over it → every recipient of the batch
+/// <item><b>Gate</b> (Plan 4 Task 6; user decision Q1): once per run with recipients to attempt, before pacing, <see cref="IMessagingProviderResolver"/>
+/// for the campaign's rooftop and channel (the only rooftop gated: every message of the campaign is sent from it, so a campaign is blocked or
+/// open as a whole). Blocked (<c>channel-not-entitled</c>, <c>channel-disabled</c>, <c>no-connection</c>, <c>channel-not-live</c>, or any
+/// other gate reason) → the campaign <b>pauses</b>: no <see cref="CampaignSend"/> row is written, nobody is skipped or failed, it stays
+/// <c>Sending</c> and the job runs again in <see cref="CampaignSendOptions.GateRecheckDelay"/> (15 min). The first blocked run stamps
+/// <see cref="Campaign.GateBlockedSince"/> and logs the pause once (Warning, ids and the reason slug); a run that finds the gate open clears it,
+/// logs the resume once and carries on where the campaign stopped (normal batch size and pacing). Only once the block has lasted
+/// <see cref="CampaignSendOptions.GateMaxWait"/> (24 h) without a break are the recipients skipped: every remaining one <c>Skipped(reason)</c>
+/// in that run, without pacing and with <c>AttemptedAt</c> null, and the campaign ends <c>Sent</c> (<see cref="SkipRemainingAsync"/>; one
+/// Warning). A run that finds the gate open after 24 h sends normally. <c>GateBlockedSince</c> is cleared when the campaign ends <c>Sent</c> or
+/// <c>Cancelled</c>. Cancelling a paused campaign works as for any <c>Sending</c> one (the guard stops a run already claimed). Each queued
+/// message passes the gate again at its claim; a Marketing message the gate fails there gives its recipient back to the campaign (fix round 1,
+/// I1: <see cref="CampaignRelease"/>), so it is sent when the gate reopens.
+/// Then (Plan 4 Task 7, unchanged by Q1) the rooftop's allowance (<see cref="AllowanceGate"/>, purpose Marketing): at or over it → every recipient of the batch
 /// <c>Skipped(allowance-exceeded)</c>. A skip is final: those recipients are never retried (not in a later period, nor after a contract
 /// change). The campaign is not cancelled; it carries on to completion, so every later batch is skipped the same way while the allowance
 /// stays used up, and the campaign ends <c>Sent</c>. A message queued under the allowance is checked again at its claim.</item>
@@ -50,7 +60,7 @@ namespace DealerPlatform.Crm.Handlers;
 /// rerun after a crash never sends twice (unique per campaign and customer). Denied → <c>Skipped(reason)</c>. Other refusals →
 /// <c>Failed(reason)</c>. Deferred by quiet hours → not a send: the recipient stays pending with <c>NotBefore</c> (ruling 2), so it is not
 /// picked again before then.</item>
-/// <item><b>Next.</b> Nobody pending → <c>Sent</c>. Someone pending and eligible now → the job again in <see cref="NextBatchDelay"/> (email) or
+/// <item><b>Next.</b> Paused by the gate → the job in <see cref="CampaignSendOptions.GateRecheckDelay"/> (above). Nobody pending → <c>Sent</c>. Someone pending and eligible now → the job again in <see cref="NextBatchDelay"/> (email) or
 /// <see cref="CampaignSendOptions.SmsNextBatchDelay"/> (SMS). Otherwise (all deferred) → the job at the earliest <c>NotBefore</c> (for SMS, at
 /// least a minute later).</item>
 /// <item><b>Pacing (Plan 4 Task 14).</b> The channel is the campaign's (its template's), so a campaign is all SMS or all email. An email run
@@ -146,6 +156,7 @@ public sealed partial class CampaignSendJobHandler(
         if (unusable is not null)
         {
             campaign.Status = CampaignStatus.Cancelled;
+            campaign.GateBlockedSince = null;
             LogUnusable(logger, campaign.Id, unusable);
             return;
         }
@@ -173,6 +184,38 @@ public sealed partial class CampaignSendJobHandler(
             .Take(size)
             .ToListAsync(ct);
 
+        // User decision Q1: the sending gate, once per run for the campaign's rooftop, before pacing (a paused run takes no pacing lock).
+        if (batch.Count > 0)
+        {
+            var gate = await GateAsync(db, campaign, channel!.Value, ct);
+            if (gate is ProviderResolution.Blocked blocked)
+            {
+                var first = campaign.GateBlockedSince is null;
+                var since = campaign.GateBlockedSince ??= now;
+                if (now - since < options.GateMaxWait)
+                {
+                    // Paused: nothing written for anyone (no skip, no NotBefore); the campaign stays Sending and checks again later.
+                    var recheck = now + options.GateRecheckDelay;
+                    await jobs.ScheduleAsync(Kind, campaign.Id, recheck, ct);
+                    if (first)
+                        LogGatePaused(logger, campaign.Id, blocked.Reason, recheck);
+                    else
+                        LogGateStillPaused(logger, campaign.Id, blocked.Reason, recheck);
+                    return;
+                }
+
+                // Blocked for GateMaxWait without a break (fix round 1, I2): every remaining recipient skipped with the gate's reason in this
+                // run, without pacing (nothing is sent, so no pacing lock and no AttemptedAt), and the campaign ends.
+                await SkipRemainingAsync(db, campaign, channel.Value, blocked.Reason, since, now, jobs, ct);
+                return;
+            }
+            else if (campaign.GateBlockedSince is { } pausedSince)
+            {
+                campaign.GateBlockedSince = null;
+                LogGateResumed(logger, campaign.Id, pausedSince);
+            }
+        }
+
         if (sms && batch.Count > 0)
         {
             // Fix round 1 (I1): the throughput belongs to the brand unit (spec 7.1), so every SMS campaign of a unit shares one budget per minute.
@@ -195,6 +238,7 @@ public sealed partial class CampaignSendJobHandler(
         if (!await pending.AnyAsync(ct))
         {
             campaign.Status = CampaignStatus.Sent;
+            campaign.GateBlockedSince = null;
             LogCompleted(logger, campaign.Id, batch.Count);
             return;
         }
@@ -293,6 +337,7 @@ public sealed partial class CampaignSendJobHandler(
         catch (SegmentDefinitionException)
         {
             campaign.Status = CampaignStatus.Cancelled;
+            campaign.GateBlockedSince = null;
             LogUnusable(logger, campaign.Id, "segment-invalid");
             return false;
         }
@@ -310,16 +355,15 @@ public sealed partial class CampaignSendJobHandler(
         return true;
     }
 
-    private async Task SendBatchAsync(
-        PlatformDbContext db, Campaign campaign, ContactChannel channel, List<CampaignAudience> batch, DateTime now, Dictionary<string, int> counts,
-        CancellationToken ct)
+    /// <summary>
+    /// Plan 4 Task 6: the sending gate for the campaign's rooftop and channel (<see cref="IMessagingProviderResolver"/>). A misconfigured host
+    /// is logged (ids and names) and rethrown: the run rolls back and the scheduler retries it.
+    /// </summary>
+    private async Task<ProviderResolution> GateAsync(PlatformDbContext db, Campaign campaign, ContactChannel channel, CancellationToken ct)
     {
-        // Plan 4 Task 6: the sending gate, once per batch for the campaign's rooftop. Closed (an entitlement ended, the switch turned off,
-        // onboarding no longer live) → every recipient of this batch is Skipped with the gate's reason; the next batches do the same.
-        ProviderResolution gate;
         try
         {
-            gate = await providers.ResolveAsync(db, campaign.TenantId, campaign.RooftopId, channel, ct);
+            return await providers.ResolveAsync(db, campaign.TenantId, campaign.RooftopId, channel, ct);
         }
         catch (MessagingProviderConfigurationException e)
         {
@@ -327,11 +371,72 @@ public sealed partial class CampaignSendJobHandler(
             LogMisconfigured(logger, campaign.Id, e.Provider, e.Setting ?? "(adapter)");
             throw;
         }
+    }
 
-        var skipReason = gate is ProviderResolution.Blocked blocked
-            ? blocked.Reason
-            : await allowance.CheckAsync(db, campaign.TenantId, campaign.RooftopId,
-                channel == ContactChannel.Sms ? ProviderChannel.Sms : ProviderChannel.Email, MessagePurpose.Marketing, isSystem: false, now, ct);
+    /// <summary>The most fallback skip rows written per save (<see cref="SkipRemainingAsync"/>).</summary>
+    public const int FallbackChunkSize = 1000;
+
+    /// <summary>
+    /// User decision Q1, fix round 1 (I2): the gate has been closed for <see cref="CampaignSendOptions.GateMaxWait"/> without a break. Every
+    /// remaining recipient (deferred ones included) is recorded <c>Skipped</c> with the gate's reason and <c>AttemptedAt</c> null (not an
+    /// attempt: pacing does not count it), in chunks of <see cref="FallbackChunkSize"/>, without the pacing locks, and the campaign ends
+    /// <c>Sent</c> in this run. A very large audience that outlasts <see cref="CampaignSendOptions.BatchTimeBudget"/> (always one chunk at
+    /// least) finishes in the next run, <see cref="NextBatchDelay"/> later. One Warning for the whole fallback: logged by the run that writes its
+    /// first rows (no fallback row of this reason yet).
+    /// </summary>
+    private async Task SkipRemainingAsync(
+        PlatformDbContext db, Campaign campaign, ContactChannel channel, string reason, DateTime since, DateTime now, SqlJobScheduler jobs,
+        CancellationToken ct)
+    {
+        var sends = db.Set<CampaignSend>();
+        var pending = db.Set<CampaignAudience>()
+            .Where(a => a.CampaignId == campaign.Id && !sends.Any(s => s.CampaignId == a.CampaignId && s.CustomerId == a.CustomerId));
+        var first = !await sends.AnyAsync(s => s.CampaignId == campaign.Id && s.Status == CampaignSendStatus.Skipped && s.Error == reason
+            && s.AttemptedAt == null, ct);
+        var started = time.GetTimestamp();
+        var skipped = 0;
+        while (true)
+        {
+            var chunk = await pending.OrderBy(a => a.CustomerId).Select(a => a.CustomerId).Take(FallbackChunkSize).ToListAsync(ct);
+            if (chunk.Count == 0)
+                break;
+            var rows = chunk.Select(customerId => new CampaignSend
+            {
+                TenantId = campaign.TenantId, CampaignId = campaign.Id, CustomerId = customerId, Channel = channel, Status = CampaignSendStatus.Skipped,
+                Error = reason, AttemptedAt = null,
+            }).ToList();
+            db.AddRange(rows);
+            await db.SaveChangesAsync(ct);
+            foreach (var row in rows)
+                db.Entry(row).State = EntityState.Detached;
+            skipped += rows.Count;
+            if (time.GetElapsedTime(started) >= options.BatchTimeBudget)
+                break;
+        }
+
+        if (first)
+            LogGateWaitOver(logger, campaign.Id, reason, since, skipped);
+        if (!await pending.AnyAsync(ct))
+        {
+            campaign.Status = CampaignStatus.Sent;
+            campaign.GateBlockedSince = null;
+            LogCompleted(logger, campaign.Id, skipped);
+            return;
+        }
+
+        var next = now + NextBatchDelay;
+        await jobs.ScheduleAsync(Kind, campaign.Id, next, ct);
+        LogBatch(logger, campaign.Id, skipped, $"skipped:{reason}={skipped}", next);
+    }
+
+    private async Task SendBatchAsync(
+        PlatformDbContext db, Campaign campaign, ContactChannel channel, List<CampaignAudience> batch, DateTime now, Dictionary<string, int> counts,
+        CancellationToken ct)
+    {
+        // The gate is open here (a closed gate pauses the run, or after GateMaxWait skips the rest: user decision Q1). Then (Plan 4 Task 7)
+        // the allowance: at or over it, every recipient of the batch is Skipped(allowance-exceeded) and the campaign carries on (unchanged by Q1).
+        var skipReason = await allowance.CheckAsync(db, campaign.TenantId, campaign.RooftopId,
+            channel == ContactChannel.Sms ? ProviderChannel.Sms : ProviderChannel.Email, MessagePurpose.Marketing, isSystem: false, now, ct);
         if (skipReason is not null)
         {
             foreach (var recipient in batch)
@@ -466,6 +571,18 @@ public sealed partial class CampaignSendJobHandler(
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Campaign {CampaignId}: batch of {Count} ({Outcomes}); next run at {NextAt:O}.")]
     private static partial void LogBatch(ILogger logger, Guid campaignId, int count, string outcomes, DateTime nextAt);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Campaign {CampaignId} paused: the sending gate is closed ({Reason}); nobody is skipped, next check at {NextAt:O}.")]
+    private static partial void LogGatePaused(ILogger logger, Guid campaignId, string reason, DateTime nextAt);
+
+    [LoggerMessage(Level = LogLevel.Debug, Message = "Campaign {CampaignId}: the sending gate is still closed ({Reason}); next check at {NextAt:O}.")]
+    private static partial void LogGateStillPaused(ILogger logger, Guid campaignId, string reason, DateTime nextAt);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Campaign {CampaignId}: the sending gate has been closed ({Reason}) since {Since:O}, past the maximum wait; the remaining recipients are skipped ({Count} in this run).")]
+    private static partial void LogGateWaitOver(ILogger logger, Guid campaignId, string reason, DateTime since, int count);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Campaign {CampaignId} resumed: the sending gate is open again (closed since {Since:O}).")]
+    private static partial void LogGateResumed(ILogger logger, Guid campaignId, DateTime since);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Campaign {CampaignId} sent (last batch of {Count}).")]
     private static partial void LogCompleted(ILogger logger, Guid campaignId, int count);

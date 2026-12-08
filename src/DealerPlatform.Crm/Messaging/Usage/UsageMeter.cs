@@ -32,10 +32,12 @@ public enum UsageCrossing { None, Crossed80, Crossed100 }
 /// <para>
 /// <b>Atomicity and alerts (Review Focus 5):</b> one batch, <c>UPDATE … WITH (UPDLOCK, HOLDLOCK) … OUTPUT deleted.*, inserted.*</c>, or the
 /// period's first <c>INSERT</c> (the range lock keeps a concurrent first insert out; a duplicate key is absorbed and the update rerun). The
-/// same statement stamps <c>Alerted80At</c> / <c>Alerted100At</c> when they are still null and the new total reaches the threshold
-/// (80% rounded up, and the allowance itself). The OUTPUT's before and after values of those columns decide which sender crossed: the row
-/// lock serialises concurrent adds, so exactly one sees null → set, and each threshold alerts at most once per period (also when the
-/// allowance changes mid-period). An unlimited allowance (<see cref="AllowanceTerms.Unlimited"/>) has no thresholds.
+/// same statement stamps <c>Alerted80At</c> / <c>Alerted100At</c> when the new total reaches the threshold (80% rounded up, and the
+/// allowance itself) and the threshold is armed: never stamped this period, or stamped but the units before this add were below it under
+/// the current allowance (user decision 2: after an allowance raise puts usage back below a threshold, crossing it again warns again and
+/// re-stamps it; a dealer still at or past it after the raise is not alerted again). The OUTPUT's before and after values (units and
+/// stamps) decide which sender crossed: the row lock serialises concurrent adds, so for each arming exactly one add goes from below to at
+/// or past the threshold. An unlimited allowance (<see cref="AllowanceTerms.Unlimited"/>) and unreadable terms have no thresholds.
 /// </para>
 /// <para>
 /// <b>Alert</b> per crossed threshold, in the same transaction (so it exists only if the send's settle commits): one outbox event
@@ -135,14 +137,24 @@ public sealed partial class UsageMeter(ITenantSettingsCache settings, ILogger<Us
         int? t100 = terms is null || terms.Unlimited ? null : terms.Units;
 
         var row = await UpsertAsync(db, transaction, tenantId, rooftopId, channel, period, units, t80, t100, now, ct);
-        var crossed80 = row.Alerted80Before is null && row.Alerted80After is not null;
-        var crossed100 = row.Alerted100Before is null && row.Alerted100After is not null;
+        var crossed80 = Crossed(t80, row.Before, row.After, row.Alerted80Before, row.Alerted80After);
+        var crossed100 = Crossed(t100, row.Before, row.After, row.Alerted100Before, row.Alerted100After);
         if (crossed80)
             await AlertAsync(db, row.Id, tenantId, rooftopId, channel, 80, period, row.After, ct);
         if (crossed100)
             await AlertAsync(db, row.Id, tenantId, rooftopId, channel, 100, period, row.After, ct);
         return crossed100 ? UsageCrossing.Crossed100 : crossed80 ? UsageCrossing.Crossed80 : UsageCrossing.None;
     }
+
+    /// <summary>
+    /// Whether this add stamped the threshold: the same condition as the statement's <c>CASE</c>, read from its OUTPUT. The add reached
+    /// <paramref name="threshold"/>, and the threshold was armed before it: never stamped, or stamped but the units before this add were
+    /// below it under the current allowance (re-armed by a raise, user decision 2). The row lock serialises adds, so for one arming exactly
+    /// one add sees <paramref name="before"/> below and <paramref name="after"/> at or past the threshold. A timestamp comparison would not
+    /// do: a re-stamp in the same millisecond keeps the value.
+    /// </summary>
+    private static bool Crossed(int? threshold, int before, int after, DateTime? stampBefore, DateTime? stampAfter) =>
+        threshold is { } t && after >= t && stampAfter is not null && (stampBefore is null || before < t);
 
     private sealed record Upserted(Guid Id, int Before, int After, DateTime? Alerted80Before, DateTime? Alerted80After, DateTime? Alerted100Before, DateTime? Alerted100After);
 
@@ -155,8 +167,8 @@ public sealed partial class UsageMeter(ITenantSettingsCache settings, ILogger<Us
         var update = $"""
             UPDATE crm.MessageUsage WITH (UPDLOCK, HOLDLOCK)
             SET Units = Units + @units,
-                Alerted80At = CASE WHEN Alerted80At IS NULL AND @t80 IS NOT NULL AND Units + @units >= @t80 THEN @now ELSE Alerted80At END,
-                Alerted100At = CASE WHEN Alerted100At IS NULL AND @t100 IS NOT NULL AND Units + @units >= @t100 THEN @now ELSE Alerted100At END,
+                Alerted80At = CASE WHEN @t80 IS NOT NULL AND Units + @units >= @t80 AND (Alerted80At IS NULL OR Units < @t80) THEN @now ELSE Alerted80At END,
+                Alerted100At = CASE WHEN @t100 IS NOT NULL AND Units + @units >= @t100 AND (Alerted100At IS NULL OR Units < @t100) THEN @now ELSE Alerted100At END,
                 UpdatedAt = @now, UpdatedBy = @user
             OUTPUT inserted.Id, deleted.Units, inserted.Units, deleted.Alerted80At, inserted.Alerted80At, deleted.Alerted100At, inserted.Alerted100At INTO @out
             WHERE TenantId = @tenant AND {rooftopMatch} AND Channel = @channel AND PeriodStart = @period;

@@ -92,6 +92,9 @@ public sealed class WorkersCrmWiringTests(PlatformFixture platform)
         // Plan 4 Task 11: the suppression sync after a Written email opt-in (ids only; never bound by the realtime layer).
         var suppression = Assert.Single(consumers.OfType<EmailSuppressionSyncHandler>());
         Assert.Equal(("crm-email-suppression", "crm:crm.email.suppression_sync"), (suppression.Name, Assert.Single(suppression.Bindings)));
+        // User decision 5 (review fix round 1, I2): a staff clear lifts only the bounce suppression (ids only).
+        var bounceClear = Assert.Single(consumers.OfType<EmailBounceClearHandler>());
+        Assert.Equal(("crm-email-bounce-clear", "crm:crm.email.bounce_clear"), (bounceClear.Name, Assert.Single(bounceClear.Bindings)));
         Assert.DoesNotContain(realtime.Bindings, b => b.Contains("crm.email", StringComparison.Ordinal));
         // The SendGrid adapter is registered keyed (not resolved here: it needs the host's key-encryption key for its secret reader).
         Assert.True(host.Services.GetRequiredService<Microsoft.Extensions.DependencyInjection.IServiceProviderIsKeyedService>()
