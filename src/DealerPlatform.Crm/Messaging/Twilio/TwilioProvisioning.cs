@@ -386,8 +386,9 @@ public sealed partial class TwilioProvisioning(
         if (separate)
         {
             var name = Name(tenantId, "sub", rooftopId);
+            // Final fix wave (T8): only an active subaccount is reused (a suspended or closed one under our name is never adopted).
             (account, _) = await EnsureAsync(TwilioApiHost.Api, parent, "/2010-04-01/Accounts.json?FriendlyName=" + Escape(name), "accounts",
-                FriendlyName(name), "/2010-04-01/Accounts.json", [F("FriendlyName", name)], ct);
+                item => FriendlyName(name)(item) && TwilioProvisioningClient.Text(item, "status") == "active", "/2010-04-01/Accounts.json", [F("FriendlyName", name)], ct);
         }
         else
         {
@@ -473,7 +474,7 @@ public sealed partial class TwilioProvisioning(
 
         var current = await StepRowAsync(db, track, rooftopId, action, ct);
         if (current is { Status: OnboardingStepStatus.Done or OnboardingStepStatus.WaitingOnProvider } && input is null)
-            return new ProvisioningResult.Ok(View(action, rooftopId, current));
+            return await AlreadyAsync(db, tenantId, action, rooftopId, current, ct);
         // An approved profile is never resubmitted by accident: that would take the unit's SMS down until Twilio approves it again. An operator
         // who means it sets the step back first (POST .../sms-brand/business-profile).
         if (current is { Status: OnboardingStepStatus.Done } && input is not null)
@@ -671,6 +672,17 @@ public sealed partial class TwilioProvisioning(
         return new ProvisioningResult.Ok(View(action, rooftopId, row));
     }
 
+    /// <summary>
+    /// A brand-unit action found its step already Done or WaitingOnProvider: answered as it is. Final fix wave (F7): a waiting step (re)schedules
+    /// the tenant's reconciler, so an operator's call revives a reconciler job that gave up.
+    /// </summary>
+    private async Task<ProvisioningResult> AlreadyAsync(PlatformDbContext db, Guid tenantId, string action, Guid? rooftopId, MessagingOnboarding current, CancellationToken ct)
+    {
+        if (current.Status == OnboardingStepStatus.WaitingOnProvider)
+            await OnboardingReconcilerJobHandler.ScheduleAsync(db, tenantId, time.GetUtcNow().UtcDateTime, ct);
+        return new ProvisioningResult.Ok(View(action, rooftopId, current));
+    }
+
     /// <summary>Common checks of a brand-unit action: the rooftop (404), the unit's connection, the previous step Done (409), the lock.</summary>
     private async Task<(ProviderConnection? Connection, ProvisioningResult.Problem? Problem)> BrandUnitAsync(
         PlatformDbContext db, Guid? rooftopId, string previousStep, CancellationToken ct)
@@ -711,7 +723,7 @@ public sealed partial class TwilioProvisioning(
             return problem!;
         var current = await StepRowAsync(db, track, rooftopId, action, ct);
         if (current is { Status: OnboardingStepStatus.Done or OnboardingStepStatus.WaitingOnProvider })
-            return new ProvisioningResult.Ok(View(action, rooftopId, current));
+            return await AlreadyAsync(db, tenantId, action, rooftopId, current, ct);
         var bundle = (await StepRowAsync(db, track, rooftopId, OnboardingSteps.BusinessProfile, ct))?.ProviderRef;
         if (string.IsNullOrEmpty(bundle))
             return new ProvisioningResult.Problem(ProvisioningProblemKind.Conflict, "business-profile-not-submitted");
@@ -866,7 +878,7 @@ public sealed partial class TwilioProvisioning(
             return problem!;
         var current = await StepRowAsync(db, track, rooftopId, action, ct);
         if (current is { Status: OnboardingStepStatus.Done or OnboardingStepStatus.WaitingOnProvider })
-            return new ProvisioningResult.Ok(View(action, rooftopId, current));
+            return await AlreadyAsync(db, tenantId, action, rooftopId, current, ct);
         var brandSid = (await StepRowAsync(db, track, rooftopId, OnboardingSteps.Brand, ct))?.ProviderRef;
         if (string.IsNullOrEmpty(brandSid))
             return new ProvisioningResult.Problem(ProvisioningProblemKind.Conflict, "brand-not-registered");
@@ -976,6 +988,19 @@ public sealed partial class TwilioProvisioning(
         Task<ProvisioningResult.Problem> Fail(TwilioCallResult result) =>
             FailAsync(db, tenantId, action, track, rooftopId, action, result, connection.Id, actor, ct, keepStatus: wasDone);
 
+        var servicePath = $"/v1/Services/{Escape(serviceSid)}";
+        // Final fix wave (F6): a key staged by an earlier run that Twilio already has but that was never promoted is promoted first (when Twilio
+        // still carries it), before a new key is staged.
+        if (WebhookPromotion.Read(current?.ConfigJson) is not null)
+        {
+            var outcome = await WebhookPromotion.FinishAsync(db, onboarding, routes, tenantId, track, rooftopId, action, connection.Id, ProviderKind.Twilio,
+                async c => await client.GetAsync(TwilioApiHost.Messaging, auth, servicePath, c) is TwilioCallResult.Ok ok
+                    ? (true, TwilioProvisioningClient.Text(ok.Body, "inbound_request_url")) : (false, null),
+                ProviderWebhookRouteService.RetiredGrace(configuration), time.GetUtcNow().UtcDateTime, actor, ct);
+            LogPendingPromotion(logger, tenantId, connection.Id, outcome.ToString());
+            db.ChangeTracker.Clear();
+        }
+
         // Two-phase key rotation (fix round 1, I2): the new key is staged (it already routes) while the live key stays active; it is promoted
         // (the old one retired) only once Twilio has the new URLs. A failed update leaves Twilio and our active key as they were.
         (Guid Id, string Key) staged;
@@ -986,7 +1011,6 @@ public sealed partial class TwilioProvisioning(
         }
         var inboundUrl = baseUrl + TwilioSmsProvider.InboundPath(staged.Key);
         var statusUrl = baseUrl + TwilioSmsProvider.StatusPath(staged.Key);
-        var servicePath = $"/v1/Services/{Escape(serviceSid)}";
         var updated = await client.PostAsync(TwilioApiHost.Messaging, auth, servicePath,
             [F("InboundRequestUrl", inboundUrl), F("InboundMethod", "POST"), F("StatusCallback", statusUrl), F("UseInboundWebhookOnNumber", "false")], ct);
         if (updated is TwilioCallResult.Unknown)
@@ -1003,10 +1027,11 @@ public sealed partial class TwilioProvisioning(
                 return await Fail(updated);
             return await WebhookUpdateFailedAsync(db, tenantId, rooftopId, serviceSid, connection.Id, updated, actor, ct);
         }
-        if (BeforePromote is { } hook)
-            await hook(staged.Id);
         try
         {
+            // The test seam runs inside the try, so a test can fail the promotion (F6).
+            if (BeforePromote is { } hook)
+                await hook(staged.Id);
             await using var tx = await db.Database.BeginTransactionAsync(ct);
             await routes.PromoteAsync(db, tenantId, connection.Id, ProviderKind.Twilio, staged.Id, ct, ProviderWebhookRouteService.RetiredGrace(configuration));
             await tx.CommitAsync(ct);
@@ -1020,6 +1045,16 @@ public sealed partial class TwilioProvisioning(
             if (wasDone)
                 return await WebhookUpdateFailedAsync(db, tenantId, rooftopId, serviceSid, connection.Id, updated, actor, ct, ProvisioningProblemKind.Conflict);
             return await PromoteFailedAsync(db, tenantId, rooftopId, serviceSid, actor, ct);
+        }
+        catch (Exception e) when (e is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            // Final fix wave (F6): any other promotion failure. Twilio has the staged key's URLs (it routes for the grace), so it is recorded for
+            // the reconciler (or the next re-run) to promote: LastError webhook-promote-pending, the staged key in the step's ConfigJson.
+            db.ChangeTracker.Clear();
+            LogPromotePending(logger, tenantId, connection.Id, staged.Id, e.GetType().Name);
+            var row = await PromotePendingAsync(db, tenantId, track, rooftopId, action, wasDone ? OnboardingStepStatus.Done : OnboardingStepStatus.ActionRequired,
+                serviceSid, staged, OnboardingSteps.MessagingService, actor, ct);
+            return new ProvisioningResult.Problem(ProvisioningProblemKind.Conflict, WebhookPromotion.PendingCode, View: View(action, rooftopId, row));
         }
 
         var attached = await client.GetAsync(TwilioApiHost.Messaging, auth, $"{servicePath}/Compliance/Usa2p/{Escape(campaignSid)}", ct);
@@ -1056,6 +1091,13 @@ public sealed partial class TwilioProvisioning(
         };
         return new ProvisioningResult.Problem(kind, code, View: View(OnboardingSteps.MessagingService, rooftopId, row));
     }
+
+    /// <summary>F6: records a staged key Twilio has but that could not be promoted (see <see cref="WebhookPromotion.RecordPendingAsync"/>).</summary>
+    private Task<MessagingOnboarding?> PromotePendingAsync(
+        PlatformDbContext db, Guid tenantId, OnboardingTrack track, Guid? rooftopId, string step, OnboardingStepStatus status, string? providerRef,
+        (Guid Id, string Key) staged, string action, string actor, CancellationToken ct) =>
+        WebhookPromotion.RecordPendingAsync(db, onboarding, tenantId, track, rooftopId, step, status, providerRef, staged, time.GetUtcNow().UtcDateTime, actor,
+            rowId => AuditAsync(db, rowId, action, rooftopId, actor, "failed:" + WebhookPromotion.PendingCode, ct), ct);
 
     /// <summary>Test seam (fix round 3): awaited between the URL update and the promotion, with the staged key's row id.</summary>
     internal Func<Guid, Task>? BeforePromote { get; set; }
@@ -1311,8 +1353,12 @@ public sealed partial class TwilioProvisioning(
                 return new ProvisioningResult.Problem(ProvisioningProblemKind.Conflict, "test-send-refused");
         }
         var messageId = queued.MessageId!.Value;
-        var row = await SetStepAsync(db, tenantId, OnboardingTrack.SmsRooftop, rooftopId, action, OnboardingStepStatus.WaitingOnProvider,
-            messageId.ToString("D"), null, actor, ct);
+        // Final fix wave (F1): a re-run on a Done step (a live channel) never takes the channel down: the step stays Done; it only follows the
+        // new test text (ProviderRef, LastError test-send-pending), and the reconciler records its outcome as LastError, never a demotion.
+        var wasDone = await StepRowAsync(db, OnboardingTrack.SmsRooftop, rooftopId, action, ct) is { Status: OnboardingStepStatus.Done };
+        var row = await SetStepAsync(db, tenantId, OnboardingTrack.SmsRooftop, rooftopId, action,
+            wasDone ? OnboardingStepStatus.Done : OnboardingStepStatus.WaitingOnProvider, messageId.ToString("D"),
+            wasDone ? OnboardingReconcilerJobHandler.TestSendPending : null, actor, ct);
         if (row is null)
             return new ProvisioningResult.Problem(ProvisioningProblemKind.Conflict, "step-refused");
         await OnboardingReconcilerJobHandler.ScheduleAsync(db, tenantId, time.GetUtcNow().UtcDateTime, ct);
@@ -1324,6 +1370,12 @@ public sealed partial class TwilioProvisioning(
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Tenant {TenantId}: connection {ConnectionId}'s staged webhook key {RouteId} could not be promoted (not staged within the grace).")]
     private static partial void LogPromoteFailed(ILogger logger, Guid tenantId, Guid connectionId, Guid routeId);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Tenant {TenantId}: connection {ConnectionId}'s staged webhook key {RouteId} could not be promoted ({ExceptionType}); left pending for the reconciler.")]
+    private static partial void LogPromotePending(ILogger logger, Guid tenantId, Guid connectionId, Guid routeId, string exceptionType);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Tenant {TenantId}: connection {ConnectionId}'s pending webhook key promotion finished: {Outcome}.")]
+    private static partial void LogPendingPromotion(ILogger logger, Guid tenantId, Guid connectionId, string outcome);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Tenant {TenantId}: SMS provisioning {Action} done for unit {RooftopId}.")]
     private static partial void LogProvisioned(ILogger logger, Guid tenantId, string action, Guid? rooftopId);

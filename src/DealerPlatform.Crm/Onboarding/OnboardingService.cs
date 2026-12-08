@@ -242,6 +242,42 @@ public sealed partial class OnboardingService(IFieldEncryptor encryptor)
     }
 
     /// <summary>
+    /// Final fix wave (F6): rewrites a step's ConfigJson (<paramref name="config"/>: from the stored value to the new one) and LastError
+    /// (<paramref name="lastError"/>: from the stored value to the new one, cleaned as <see cref="CleanError"/>), leaving the status and ProviderRef
+    /// alone. A step with no row is <see cref="OnboardingWriteResult.OutOfOrder"/>. Unconditional (internal callers); serialised with the unit's
+    /// other writes, in the caller's transaction or its own. Nothing changed writes nothing.
+    /// </summary>
+    public async Task<OnboardingWriteResult> SetStepConfigAsync(
+        PlatformDbContext db, Guid tenantId, OnboardingTrack track, Guid? rooftopId, string step, Func<string?, string?> config,
+        Func<string?, string?> lastError, string updatedBy, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        ArgumentNullException.ThrowIfNull(config);
+        ArgumentNullException.ThrowIfNull(lastError);
+        ArgumentException.ThrowIfNullOrWhiteSpace(updatedBy);
+        if (db.Tenant.TenantId != tenantId)
+            throw new InvalidOperationException("The context's tenant is not the onboarding tenant.");
+
+        await using var tx = db.Database.CurrentTransaction is null ? await db.Database.BeginTransactionAsync(ct) : null;
+        var row = (await LockUnitAsync(db, tenantId, track, rooftopId, ct)).FirstOrDefault(o => o.Step == step);
+        if (row is null)
+            return new OnboardingWriteResult.OutOfOrder(step);
+        var json = config(row.ConfigJson);
+        var error = CleanError(lastError(row.LastError));
+        if (json != row.ConfigJson || error != row.LastError)
+        {
+            row.ConfigJson = json;
+            row.LastError = error;
+            row.UpdatedByName = Truncate(updatedBy.Trim(), MessagingOnboarding.MaxUpdatedByNameLength);
+            if (await SaveAsync(db, ct) is { } conflict)
+                return conflict;
+        }
+        if (tx is not null)
+            await tx.CommitAsync(ct);
+        return new OnboardingWriteResult.Ok(row.Id, row.RowVersion);
+    }
+
+    /// <summary>
     /// The unit's rows of the track, read <c>WITH (UPDLOCK, HOLDLOCK)</c> and tracked: until the transaction ends no other writer can change them or
     /// insert a step into the unit (HOLDLOCK takes the key range of the unique index's (TenantId, Track, RooftopId) prefix). Needs a transaction.
     /// </summary>

@@ -54,6 +54,8 @@ public sealed partial class OnboardingReconcilerJobHandler : IScheduledJobHandle
     private readonly Lazy<ProviderConnectionService> _connections;
     private readonly TimeProvider _time;
     private readonly ILogger<OnboardingReconcilerJobHandler> _logger;
+    private readonly Lazy<ProviderWebhookRouteService>? _routes;
+    private readonly TimeSpan _retiredGrace;
 
     /// <summary>
     /// The DI constructor. The scheduler instantiates every handler to read its <see cref="Kind"/>, so the services that need the field encryptor
@@ -65,7 +67,8 @@ public sealed partial class OnboardingReconcilerJobHandler : IScheduledJobHandle
         : this(client, new Lazy<ConnectionSecretReader>(services.GetRequiredService<ConnectionSecretReader>),
             new Lazy<OnboardingService>(services.GetRequiredService<OnboardingService>),
             new Lazy<ProviderConnectionService>(services.GetRequiredService<ProviderConnectionService>), time, logger, BatchSize(configuration),
-            services.GetService<SendGridProvisioningClient>(), configuration[MessagingProviders.SendGridParentApiKeyKey])
+            services.GetService<SendGridProvisioningClient>(), configuration[MessagingProviders.SendGridParentApiKeyKey],
+            new Lazy<ProviderWebhookRouteService>(services.GetRequiredService<ProviderWebhookRouteService>), ProviderWebhookRouteService.RetiredGrace(configuration))
     {
     }
 
@@ -73,17 +76,20 @@ public sealed partial class OnboardingReconcilerJobHandler : IScheduledJobHandle
     internal OnboardingReconcilerJobHandler(
         TwilioProvisioningClient client, ConnectionSecretReader secrets, OnboardingService onboarding, ProviderConnectionService connections,
         TimeProvider time, ILogger<OnboardingReconcilerJobHandler> logger, int batchSize = DefaultBatchSize,
-        SendGridProvisioningClient? sendGrid = null, string? sendGridParentKey = null)
+        SendGridProvisioningClient? sendGrid = null, string? sendGridParentKey = null, ProviderWebhookRouteService? routes = null)
         : this(client, new Lazy<ConnectionSecretReader>(secrets), new Lazy<OnboardingService>(onboarding), new Lazy<ProviderConnectionService>(connections),
-            time, logger, batchSize, sendGrid, sendGridParentKey)
+            time, logger, batchSize, sendGrid, sendGridParentKey, routes is null ? null : new Lazy<ProviderWebhookRouteService>(routes),
+            ProviderWebhookRouteService.DefaultRetiredGrace)
     {
     }
 
     private OnboardingReconcilerJobHandler(
         TwilioProvisioningClient client, Lazy<ConnectionSecretReader> secrets, Lazy<OnboardingService> onboarding,
         Lazy<ProviderConnectionService> connections, TimeProvider time, ILogger<OnboardingReconcilerJobHandler> logger, int batchSize,
-        SendGridProvisioningClient? sendGrid, string? sendGridParentKey)
+        SendGridProvisioningClient? sendGrid, string? sendGridParentKey, Lazy<ProviderWebhookRouteService>? routes, TimeSpan retiredGrace)
     {
+        _routes = routes;
+        _retiredGrace = retiredGrace;
         _batchSize = batchSize;
         _sendGrid = sendGrid;
         _sendGridParentKey = string.IsNullOrWhiteSpace(sendGridParentKey) ? null : sendGridParentKey.Trim();
@@ -136,12 +142,35 @@ public sealed partial class OnboardingReconcilerJobHandler : IScheduledJobHandle
     /// test send with its message id, while WaitingOnProvider. Nothing else keeps it scheduled.
     /// </summary>
     private static IQueryable<MessagingOnboarding> Pollable(PlatformDbContext db) =>
-        db.Set<MessagingOnboarding>().Where(o => o.Status == OnboardingStepStatus.WaitingOnProvider && o.ProviderRef != null
-            && ((o.Track == OnboardingTrack.SmsBrand
-                 && (o.Step == OnboardingSteps.BusinessProfile || o.Step == OnboardingSteps.Brand || o.Step == OnboardingSteps.Campaign))
-                || (o.Track == OnboardingTrack.SmsRooftop && o.Step == OnboardingSteps.TestSend)
-                // Plan 4 Task 13: the group's subdomain validation and test email.
-                || (o.Track == OnboardingTrack.EmailGroup && o.RooftopId == null && (o.Step == OnboardingSteps.Subdomain || o.Step == OnboardingSteps.TestSend))));
+        db.Set<MessagingOnboarding>().Where(o =>
+            (o.Status == OnboardingStepStatus.WaitingOnProvider && o.ProviderRef != null
+             && ((o.Track == OnboardingTrack.SmsBrand
+                  && (o.Step == OnboardingSteps.BusinessProfile || o.Step == OnboardingSteps.Brand || o.Step == OnboardingSteps.Campaign))
+                 || (o.Track == OnboardingTrack.SmsRooftop && o.Step == OnboardingSteps.TestSend)
+                 // Plan 4 Task 13: the group's subdomain validation and test email.
+                 || (o.Track == OnboardingTrack.EmailGroup && o.RooftopId == null && (o.Step == OnboardingSteps.Subdomain || o.Step == OnboardingSteps.TestSend))))
+            // Final fix wave (F1): a Done test-send following the test message of a re-run (it stays Done whatever that message's outcome).
+            || (o.Status == OnboardingStepStatus.Done && o.LastError == TestSendPending && o.ProviderRef != null && o.Step == OnboardingSteps.TestSend
+                && (o.Track == OnboardingTrack.SmsRooftop || (o.Track == OnboardingTrack.EmailGroup && o.RooftopId == null)))
+            // Final fix wave (F6): a staged webhook key the provider has but that was not promoted.
+            || (o.LastError == WebhookPromotion.PendingCode
+                && ((o.Track == OnboardingTrack.SmsBrand && o.Step == OnboardingSteps.MessagingService)
+                    || (o.Track == OnboardingTrack.EmailGroup && o.RooftopId == null && o.Step == OnboardingSteps.Subdomain))));
+
+    /// <summary>
+    /// Final fix wave (F1): the LastError of a Done <c>test-send</c> step while the test message of a re-run is in flight. The reconciler replaces
+    /// it with the outcome (null when delivered, <c>test-send-failed[:code]</c>, <c>test-send-missing</c>) and never demotes the step.
+    /// </summary>
+    public const string TestSendPending = "test-send-pending";
+
+    /// <summary>Final fix wave (F7): the most one step's poll may take (the provisioning clients time out at 30 s).</summary>
+    public static readonly TimeSpan StepTimeout = TimeSpan.FromSeconds(35);
+
+    /// <summary>
+    /// Final fix wave (F7): a run starts no new poll after this long; the rest continue <see cref="ContinueAfter"/> later. With
+    /// <see cref="StepTimeout"/> a run stays under 95 s, inside the scheduler's 120 s lease less its margin, whatever the batch size.
+    /// </summary>
+    public static readonly TimeSpan RunBudget = TimeSpan.FromSeconds(60);
 
     /// <summary>Schedules the tenant's reconciler <see cref="Interval"/> after <paramref name="nowUtc"/>, on the caller's context and transaction.</summary>
     public static Task ScheduleAsync(PlatformDbContext db, Guid tenantId, DateTime nowUtc, CancellationToken ct) =>
@@ -168,11 +197,24 @@ public sealed partial class OnboardingReconcilerJobHandler : IScheduledJobHandle
         var more = waiting.Count > _batchSize;
         if (more)
             waiting.RemoveAt(waiting.Count - 1);
-        foreach (var step in waiting)
+        // Final fix wave (F7): one step's failure never ends the run or the job: every exception but the job's own cancellation is caught per
+        // step (each with its own timeout), and the run reschedules itself while anything is pollable. Only a failure that doomed the scheduler's
+        // transaction (nothing more can be written in it) is rethrown, for the scheduler's retry; an operator's next action revives a job that
+        // gave up (it reschedules the reconciler).
+        var started = _time.GetUtcNow();
+        for (var i = 0; i < waiting.Count; i++)
         {
+            if (i > 0 && _time.GetUtcNow() - started >= RunBudget)
+            {
+                more = true;
+                break;
+            }
+            var step = waiting[i];
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(StepTimeout);
             try
             {
-                await ReconcileAsync(db, tenantId, step, ct);
+                await ReconcileAsync(db, tenantId, step, timeout.Token);
             }
             catch (SecretAccessDeniedException)
             {
@@ -181,6 +223,13 @@ public sealed partial class OnboardingReconcilerJobHandler : IScheduledJobHandle
             catch (ConnectionSecretNotFoundException)
             {
                 LogPolled(_logger, tenantId, step.Id, "secret-missing");
+            }
+            catch (Exception e) when (!ct.IsCancellationRequested)
+            {
+                LogStepFailed(_logger, tenantId, step.Id, e.GetType().Name);
+                db.ChangeTracker.Clear();
+                if (await TransactionDoomedAsync(db, ct))
+                    throw;
             }
         }
 
@@ -192,6 +241,24 @@ public sealed partial class OnboardingReconcilerJobHandler : IScheduledJobHandle
             await jobs.CancelAsync(Kind, job.RefId, ct);
     }
 
+    /// <summary>
+    /// Whether the context's transaction can no longer commit: XACT_STATE() is -1 (doomed) or 0 (rolled back underneath, as a cancelled command
+    /// does under XACT_ABORT).
+    /// </summary>
+    private static async Task<bool> TransactionDoomedAsync(PlatformDbContext db, CancellationToken ct)
+    {
+        if (db.Database.CurrentTransaction is null)
+            return false;
+        try
+        {
+            return (await db.Database.SqlQueryRaw<int>("SELECT CAST(XACT_STATE() AS int) AS Value").ToListAsync(ct)).Single() != 1;
+        }
+        catch (SqlException)
+        {
+            return true;
+        }
+    }
+
     private static async Task<bool> TryLockAsync(PlatformDbContext db, string resource, CancellationToken ct) =>
         (await db.Database.SqlQueryRaw<int>(
             "DECLARE @r int; EXEC @r = sp_getapplock @Resource = @resource, @LockMode = 'Exclusive', @LockOwner = 'Transaction', @LockTimeout = 0; SELECT @r AS Value",
@@ -199,6 +266,11 @@ public sealed partial class OnboardingReconcilerJobHandler : IScheduledJobHandle
 
     private async Task ReconcileAsync(PlatformDbContext db, Guid tenantId, MessagingOnboarding step, CancellationToken ct)
     {
+        if (step.LastError == WebhookPromotion.PendingCode)
+        {
+            await PromotionAsync(db, tenantId, step, ct);
+            return;
+        }
         if (step.Step == OnboardingSteps.TestSend && step.Track is OnboardingTrack.SmsRooftop or OnboardingTrack.EmailGroup)
         {
             await TestSendAsync(db, tenantId, step, ct);
@@ -326,15 +398,71 @@ public sealed partial class OnboardingReconcilerJobHandler : IScheduledJobHandle
     {
         if (!Guid.TryParse(step.ProviderRef, out var messageId))
             return;
+        // Final fix wave (F1): a Done step (a live channel's re-run) is never demoted: the outcome is only its LastError.
+        var failed = step.Status == OnboardingStepStatus.Done ? OnboardingStepStatus.Done : OnboardingStepStatus.ActionRequired;
         var message = await db.Set<Message>().AsNoTracking().Where(m => m.Id == messageId)
             .Select(m => new { m.DeliveryStatus, m.ProviderFailureCode }).SingleOrDefaultAsync(ct);
         if (message is null)
-            await MoveAsync(db, tenantId, step, OnboardingStepStatus.ActionRequired, "test-send-missing", ct);
+            await MoveAsync(db, tenantId, step, failed, "test-send-missing", ct);
         else if (message.DeliveryStatus == DeliveryStatus.Delivered)
             await MoveAsync(db, tenantId, step, OnboardingStepStatus.Done, null, ct);
         else if (message.DeliveryStatus == DeliveryStatus.Failed)
-            await MoveAsync(db, tenantId, step, OnboardingStepStatus.ActionRequired,
+            await MoveAsync(db, tenantId, step, failed,
                 message.ProviderFailureCode is { Length: > 0 and <= 8 } c && c.All(char.IsAsciiDigit) ? "test-send-failed:" + c : "test-send-failed", ct);
+    }
+
+    /// <summary>
+    /// Final fix wave (F6): finishes a pending webhook key promotion (<see cref="WebhookPromotion.FinishAsync"/>): reads the URL the provider holds
+    /// (Twilio: the unit's messaging service with its subaccount credentials; SendGrid: the group's event webhook with the parent key
+    /// <c>on-behalf-of</c> its subuser) and promotes the staged key when the provider carries it.
+    /// </summary>
+    private async Task PromotionAsync(PlatformDbContext db, Guid tenantId, MessagingOnboarding step, CancellationToken ct)
+    {
+        if (_routes is null)
+        {
+            LogPolled(_logger, tenantId, step.Id, "routes-not-configured");
+            return;
+        }
+        WebhookPromotion.Outcome outcome;
+        if (step.Track == OnboardingTrack.SmsBrand)
+        {
+            if (await TwilioProvisioning.UnitConnectionAsync(db, step.RooftopId, ct) is not { } connection
+                || TwilioProvisioning.ConfigValue(connection, "subaccountSid") is not { Length: > 0 } subaccount || connection.SecretVersion < 1
+                || (TwilioProvisioning.ConfigValue(connection, "messagingServiceSid") ?? step.ProviderRef) is not { Length: > 0 } service)
+            {
+                LogPolled(_logger, tenantId, step.Id, "connection-missing");
+                return;
+            }
+            var credentials = await Secrets.GetAsync(tenantId, connection.Id, connection.SecretVersion, ct);
+            if (string.IsNullOrEmpty(credentials.TwilioAuthToken))
+                return;
+            var auth = new TwilioAuth(subaccount, credentials.TwilioAuthToken);
+            outcome = await WebhookPromotion.FinishAsync(db, Onboarding, _routes.Value, tenantId, step.Track, step.RooftopId, step.Step, connection.Id,
+                ProviderKind.Twilio,
+                async c => await _client.GetAsync(TwilioApiHost.Messaging, auth, $"/v1/Services/{Uri.EscapeDataString(service)}", c) is TwilioCallResult.Ok ok
+                    ? (true, TwilioProvisioningClient.Text(ok.Body, "inbound_request_url")) : (false, null),
+                _retiredGrace, _time.GetUtcNow().UtcDateTime, Actor, ct);
+        }
+        else
+        {
+            if (_sendGrid is null || _sendGridParentKey is null)
+            {
+                LogPolled(_logger, tenantId, step.Id, SendGridProvisioning.ParentNotConfigured);
+                return;
+            }
+            if (await SendGridProvisioning.GroupConnectionAsync(db, ct) is not { } connection || SendGridProvisioning.Config(connection) is not { } config)
+            {
+                LogPolled(_logger, tenantId, step.Id, "connection-missing");
+                return;
+            }
+            var parentKey = _sendGridParentKey;
+            outcome = await WebhookPromotion.FinishAsync(db, Onboarding, _routes.Value, tenantId, step.Track, step.RooftopId, step.Step, connection.Id,
+                ProviderKind.SendGrid,
+                async c => await _sendGrid.GetAsync(parentKey, config.Subuser, SendGridProvisioning.EventSettingsPath, c) is SendGridCallResult.Ok ok
+                    ? (true, SendGridProvisioningClient.Text(ok.Body, "url")) : (false, null),
+                _retiredGrace, _time.GetUtcNow().UtcDateTime, Actor, ct);
+        }
+        LogPolled(_logger, tenantId, step.Id, "webhook-promotion:" + outcome);
     }
 
     private async Task MoveAsync(PlatformDbContext db, Guid tenantId, MessagingOnboarding step, OnboardingStepStatus status, string? code, CancellationToken ct)
@@ -364,6 +492,9 @@ public sealed partial class OnboardingReconcilerJobHandler : IScheduledJobHandle
         }
         return prefix;
     }
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Tenant {TenantId}: onboarding step {StepId} could not be reconciled ({ExceptionType}); left for the next run.")]
+    private static partial void LogStepFailed(ILogger logger, Guid tenantId, Guid stepId, string exceptionType);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Tenant {TenantId}: onboarding step {StepId} reconciled: {Outcome}.")]
     private static partial void LogPolled(ILogger logger, Guid tenantId, Guid stepId, string outcome);

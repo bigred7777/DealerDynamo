@@ -35,7 +35,9 @@ namespace DealerPlatform.Api.Endpoints.Ops;
 /// WaitingOnProvider, ActionRequired, Done or Failed; Done needs every earlier step Done (409 <c>onboarding-out-of-order</c>). Reason required
 /// (on the audit rows); <c>note</c> goes only into the <c>Ops:</c> audit row. If-Match required once the step has a row (its first write has
 /// none to name). 200 with the step and its ETag. The step's LastError is cleared: an operator's change supersedes the provider's last error.
-/// <c>SmsBrand/business-profile</c> Done needs the unit's stored profile (409 <c>onboarding-profile-missing</c>).</item>
+/// Final fix wave (F5): only the manual steps (<c>SmsBrand/carrier-optout</c>, <c>SmsRooftop/live</c>, <c>EmailGroup/live</c>;
+/// <see cref="OnboardingSteps.IsProvisioned"/>) may be set to any status here; a step a provisioning action owns may only be corrected to
+/// InProgress or ActionRequired (409 <c>onboarding-step-provisioned</c> otherwise) and takes no <c>providerRef</c> (400).</item>
 /// <item><c>POST /sms-brand/{rooftopId}/revert</c>, body <c>{reason}</c>: undoes a rooftop brand unit (deletes its SmsBrand step rows and its
 /// business profile; the rooftop is back on the group's brand unit). 409 <c>onboarding-brand-registered</c> once its <c>brand</c> step is Done;
 /// Plan 4 Task 12: 409 <c>onboarding-brand-submitted</c> (extension <c>reasonCode</c>: <c>brand-in-progress</c> or <c>provider-objects-exist</c>)
@@ -80,6 +82,9 @@ namespace DealerPlatform.Api.Endpoints.Ops;
 public static partial class OpsOnboardingEndpoints
 {
     public const int MaxNoteLength = 500;
+
+    /// <summary>F5: the problem slug (and reason code) of a generic step write refused because a provisioning action owns the step.</summary>
+    public const string StepProvisionedSlug = "onboarding-step-provisioned";
 
     public sealed record OpsRevertBrandUnitRequest(string? Reason);
 
@@ -272,6 +277,17 @@ public static partial class OpsOnboardingEndpoints
         var note = string.IsNullOrWhiteSpace(body.Note) ? null : body.Note.Trim();
         if (note is { Length: > MaxNoteLength })
             return SettingsEndpoints.Invalid("note", $"At most {MaxNoteLength} characters.");
+        // Final fix wave (F5): a step a provisioning action owns is never hand-set Done here (that would mark the channel live with nothing
+        // provisioned behind it), and never given a ProviderRef; only a correction to InProgress or ActionRequired, with the reason.
+        if (OnboardingSteps.IsProvisioned(parsedTrack, step))
+        {
+            if (body.ProviderRef is not null)
+                return SettingsEndpoints.Invalid("providerRef", "Not accepted for a step a provisioning action sets.");
+            if (status is not (OnboardingStepStatus.InProgress or OnboardingStepStatus.ActionRequired))
+                return Problems.Result(StatusCodes.Status409Conflict, ProblemTypes.ForSlug(StepProvisionedSlug), "The step is set by provisioning.",
+                    $"Run its provisioning action instead; \"{step}\" may only be corrected to InProgress or ActionRequired here.",
+                    new Dictionary<string, object?> { ["reasonCode"] = StepProvisionedSlug });
+        }
         var precondition = ReadPrecondition(context.Request, out var badIfMatch);
         if (badIfMatch)
             return IfMatch.Stale();
@@ -548,7 +564,7 @@ public static partial class OpsOnboardingEndpoints
     [LoggerMessage(Level = LogLevel.Information, Message = "Operator {OperatorId} did {Action} on onboarding step {StepId} of tenant {TenantId}")]
     private static partial void LogChanged(ILogger logger, string operatorId, string action, Guid stepId, Guid tenantId);
 
-    [LoggerMessage(Level = LogLevel.Information, Message = "Operator {OperatorId} ran SMS provisioning {Action} for tenant {TenantId}: {Outcome}")]
+    [LoggerMessage(Level = LogLevel.Information, Message = "Operator {OperatorId} ran onboarding provisioning {Action} for tenant {TenantId}: {Outcome}")]
     private static partial void LogProvisioned(ILogger logger, string operatorId, string action, Guid tenantId, string outcome);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Operator {OperatorId} reverted the brand unit of rooftop {RooftopId} of tenant {TenantId}")]

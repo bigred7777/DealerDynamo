@@ -34,6 +34,24 @@ public static class OnboardingSteps
         [OnboardingTrack.EmailGroupDomain] = [DomainRequested, DomainVerified, Live],
     };
 
+    /// <summary>
+    /// Final fix wave (F5): the steps an operator completes by hand, with no provisioning action behind them: <c>SmsBrand/carrier-optout</c> (the
+    /// carrier opt-out confirmation) and the manual <c>live</c> steps of <c>SmsRooftop</c> and <c>EmailGroup</c>. Every other step is set by a
+    /// provisioning action or the reconciler (the own-domain tracks' <c>live</c> by <c>own-domain/verify</c>).
+    /// </summary>
+    private static readonly IReadOnlySet<(OnboardingTrack, string)> Manual = new HashSet<(OnboardingTrack, string)>
+    {
+        (OnboardingTrack.SmsBrand, CarrierOptOut),
+        (OnboardingTrack.SmsRooftop, Live),
+        (OnboardingTrack.EmailGroup, Live),
+    };
+
+    /// <summary>
+    /// Whether a provisioning action (or the reconciler) owns the step (F5): the generic ops step endpoint may not set it Done, nor give it a
+    /// ProviderRef; only non-Done corrections are allowed. False for the manual steps and for a step the track does not have.
+    /// </summary>
+    public static bool IsProvisioned(OnboardingTrack track, string? step) => IndexOf(track, step) >= 0 && !Manual.Contains((track, step!));
+
     /// <summary>The track's steps, in order.</summary>
     public static IReadOnlyList<string> For(OnboardingTrack track) =>
         Steps.TryGetValue(track, out var steps) ? steps : throw new ArgumentOutOfRangeException(nameof(track), track, "Unknown onboarding track.");

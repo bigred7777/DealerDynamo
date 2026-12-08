@@ -183,7 +183,7 @@ public sealed class TwilioProvisioningTests(PlatformFixture platform) : IAsyncLi
         var sp = h.Services;
         var handler = new OnboardingReconcilerJobHandler(sp.GetRequiredService<TwilioProvisioningClient>(), sp.GetRequiredService<ConnectionSecretReader>(),
             sp.GetRequiredService<OnboardingService>(), sp.GetRequiredService<ProviderConnectionService>(), _api.Time,
-            sp.GetRequiredService<ILogger<OnboardingReconcilerJobHandler>>(), batchSize);
+            sp.GetRequiredService<ILogger<OnboardingReconcilerJobHandler>>(), batchSize, routes: sp.GetRequiredService<ProviderWebhookRouteService>());
         await using var db = TenantScope.Create(Sql, tenantId);
         await using var tx = await db.Database.BeginTransactionAsync();
         await handler.HandleAsync(new ScheduledJobContext(Guid.NewGuid(), tenantId, CrmEvents.OnboardingReconcileJob, tenantId, 1, Guid.NewGuid()), db, default);
@@ -883,6 +883,40 @@ public sealed class TwilioProvisioningTests(PlatformFixture platform) : IAsyncLi
         Assert.Equal(OnboardingStepStatus.Done, (await StepAsync(tenantId, OnboardingTrack.SmsRooftop, rooftopA, OnboardingSteps.TestSend))!.Status);
         Assert.Null(await ReconcileDueAsync(tenantId));
 
+        // Final fix wave (F1): the rooftop goes live; a test-send re-run never takes it down. The step stays Done and follows the new text
+        // (test-send-pending); a failed delivery is only its LastError; a delivered one clears it.
+        await SendAsync(h, HttpMethod.Post, $"/ops/tenants/{tenantId}/onboarding/sms-rooftop/live", new { rooftopId = rooftopA, status = "Done", reason = "Test text delivered" },
+            HttpStatusCode.OK);
+        async Task<bool> SmsLiveAsync()
+        {
+            await using var db = TenantScope.Create(Sql, tenantId);
+            return await h.Services.GetRequiredService<IChannelLiveStatus>().IsLiveAsync(db, tenantId, rooftopA, ContactChannel.Sms, default);
+        }
+        Assert.True(await SmsLiveAsync());
+        foreach (var (outcome, expected) in new[] { (DeliveryStatus.Failed, "test-send-failed:30003"), (DeliveryStatus.Delivered, (string?)null) })
+        {
+            var rerun = await ActAsync(h, tenantId, "test-send", new { rooftopId = rooftopA, to });
+            var rerunId = rerun.GetProperty("messageId").GetGuid();
+            step = (await StepAsync(tenantId, OnboardingTrack.SmsRooftop, rooftopA, OnboardingSteps.TestSend))!;
+            Assert.Equal((OnboardingStepStatus.Done, rerunId.ToString("D"), OnboardingReconcilerJobHandler.TestSendPending), (step.Status, step.ProviderRef, step.LastError));
+            Assert.True(await SmsLiveAsync());
+            Assert.NotNull(await ReconcileDueAsync(tenantId));
+            await ReconcileAsync(h, tenantId);
+            Assert.Equal(OnboardingReconcilerJobHandler.TestSendPending, (await StepAsync(tenantId, OnboardingTrack.SmsRooftop, rooftopA, OnboardingSteps.TestSend))!.LastError);
+            await using (var db = TenantScope.Create(Sql, tenantId))
+            {
+                var message = await db.Set<Message>().SingleAsync(m => m.Id == rerunId);
+                message.DeliveryStatus = outcome;
+                message.ProviderFailureCode = outcome == DeliveryStatus.Failed ? "30003" : null;
+                await db.SaveChangesAsync();
+            }
+            await ReconcileAsync(h, tenantId);
+            step = (await StepAsync(tenantId, OnboardingTrack.SmsRooftop, rooftopA, OnboardingSteps.TestSend))!;
+            Assert.Equal((OnboardingStepStatus.Done, expected), (step.Status, step.LastError));
+            Assert.True(await SmsLiveAsync());
+            Assert.Null(await ReconcileDueAsync(tenantId));
+        }
+
         // No personal data or provider text in responses, logs, audit rows or step errors; the step rows say who moved them.
         var audit = string.Join("\n", (await AdminQueryAsync(tenantId,
             "SELECT EntityType, Action, ISNULL(BeforeJson, N''), ISNULL(AfterJson, N'') FROM platform.AuditLog WHERE TenantId = @t", ("@t", tenantId)))
@@ -1260,6 +1294,111 @@ public sealed class TwilioProvisioningTests(PlatformFixture platform) : IAsyncLi
             provisioning.BeforePromote = null;
         }
         Assert.DoesNotContain(_api.Logs.Entries, e => e.Level >= Microsoft.Extensions.Logging.LogLevel.Error && e.Category.Contains("Twilio", StringComparison.Ordinal));
+    }
+
+    // ---- final fix wave -------------------------------------------------------------------------------------------------------------------
+
+    [Fact]
+    public async Task Promote_failure_other_than_expiry_is_left_pending_then_promoted_by_reconciler_or_rerun()
+    {
+        // F6: Twilio has the staged key's URLs but the promotion failed (not 50044): pending, the step stays Done, the old key stays active;
+        // the reconciler (or the next re-run, before it stages a new key) reads Twilio's URL back and promotes the staged key.
+        var (tenantId, _, _) = await TenantAsync();
+        var h = await HostAsync();
+        await BrandUnitLiveAsync(h, tenantId);
+        var provisioning = h.Services.GetRequiredService<TwilioProvisioning>();
+        var routes = h.Services.GetRequiredService<ProviderWebhookRouteService>();
+        var connection = Assert.Single(await ConnectionsAsync(tenantId));
+        var service = Assert.Single(h.Twilio.Services.Values);
+        var key0 = (await routes.GetActiveKeyAsync(tenantId, connection.Id, default))!;
+        try
+        {
+            provisioning.BeforePromote = _ => throw new InvalidOperationException("simulated promotion failure");
+            var pending = await ActAsync(h, tenantId, "messaging-service", new { }, HttpStatusCode.Conflict, ProvisioningFailed);
+            Assert.Equal(WebhookPromotion.PendingCode, pending.GetProperty("reasonCode").GetString());
+            var step = (await StepAsync(tenantId, OnboardingTrack.SmsBrand, null, OnboardingSteps.MessagingService))!;
+            Assert.Equal((OnboardingStepStatus.Done, WebhookPromotion.PendingCode), (step.Status, step.LastError));
+            Assert.NotNull(WebhookPromotion.Read(step.ConfigJson));
+            Assert.Equal(key0, await routes.GetActiveKeyAsync(tenantId, connection.Id, default));
+            Assert.DoesNotContain(key0, service.Fields["inbound_request_url"], StringComparison.Ordinal);
+            Assert.NotNull(await ReconcileDueAsync(tenantId));
+            // The key never reaches the step row (only its hash).
+            Assert.DoesNotContain(service.Fields["inbound_request_url"].Split('/')[^2], step.ConfigJson!, StringComparison.Ordinal);
+
+            // The reconciler finishes it: the key Twilio carries becomes the active one; the marker and the error are cleared.
+            provisioning.BeforePromote = null;
+            await ReconcileAsync(h, tenantId);
+            var key1 = (await routes.GetActiveKeyAsync(tenantId, connection.Id, default))!;
+            Assert.NotEqual(key0, key1);
+            Assert.Contains(key1, service.Fields["inbound_request_url"], StringComparison.Ordinal);
+            step = (await StepAsync(tenantId, OnboardingTrack.SmsBrand, null, OnboardingSteps.MessagingService))!;
+            Assert.Equal((OnboardingStepStatus.Done, (string?)null), (step.Status, step.LastError));
+            Assert.Null(WebhookPromotion.Read(step.ConfigJson));
+            Assert.Null(await ReconcileDueAsync(tenantId));
+
+            // Pending again; this time the operator's next re-run finishes it first, then rotates as usual.
+            provisioning.BeforePromote = _ => throw new InvalidOperationException("simulated promotion failure");
+            await ActAsync(h, tenantId, "messaging-service", new { }, HttpStatusCode.Conflict, ProvisioningFailed);
+            var stagedUrl = service.Fields["inbound_request_url"];
+            provisioning.BeforePromote = null;
+            await ActAsync(h, tenantId, "messaging-service", new { });
+            var key2 = (await routes.GetActiveKeyAsync(tenantId, connection.Id, default))!;
+            Assert.Contains(key2, service.Fields["inbound_request_url"], StringComparison.Ordinal);
+            Assert.DoesNotContain(key2, stagedUrl, StringComparison.Ordinal);
+            step = (await StepAsync(tenantId, OnboardingTrack.SmsBrand, null, OnboardingSteps.MessagingService))!;
+            Assert.Equal((OnboardingStepStatus.Done, (string?)null), (step.Status, step.LastError));
+            Assert.Null(WebhookPromotion.Read(step.ConfigJson));
+            Assert.Contains(_api.Logs.Entries, e => e.AllText.Contains("pending webhook key promotion finished: Promoted", StringComparison.Ordinal));
+        }
+        finally
+        {
+            provisioning.BeforePromote = null;
+        }
+    }
+
+    [Fact]
+    public async Task Reconciler_survives_a_failing_step_and_operator_calls_revive_it()
+    {
+        // F7: one step's exception neither ends the run nor the job; an operator's call on a waiting step reschedules a job that gave up.
+        var (tenantId, _, rooftopB) = await TenantAsync();
+        var h = await HostAsync();
+        await ActAsync(h, tenantId, "subaccount", new { });
+        var group = await ActAsync(h, tenantId, "business-profile", Profile());
+        await SendAsync(h, HttpMethod.Put, $"/ops/tenants/{tenantId}/onboarding/business-profile", Profile(rooftopB), HttpStatusCode.OK);
+        await ActAsync(h, tenantId, "subaccount", new { rooftopId = rooftopB });
+        var rooftop = await ActAsync(h, tenantId, "business-profile", new { rooftopId = rooftopB });
+        var groupProfile = group.GetProperty("providerRef").GetString()!;
+        h.Twilio.CustomerProfiles[rooftop.GetProperty("providerRef").GetString()!].Status = "twilio-approved";
+        h.Twilio.Intercept = seen => seen.Method == HttpMethod.Get && seen.Uri.AbsolutePath == "/v1/CustomerProfiles/" + groupProfile
+            ? throw new InvalidOperationException("simulated handler failure") : null;
+
+        await ReconcileAsync(h, tenantId);
+        Assert.Equal(OnboardingStepStatus.Done, (await StepAsync(tenantId, OnboardingTrack.SmsBrand, rooftopB, OnboardingSteps.BusinessProfile))!.Status);
+        Assert.Equal(OnboardingStepStatus.WaitingOnProvider, (await StepAsync(tenantId, OnboardingTrack.SmsBrand, null, OnboardingSteps.BusinessProfile))!.Status);
+        Assert.InRange((await ReconcileDueAsync(tenantId))!.Value - _api.Time.GetUtcNow().UtcDateTime, TimeSpan.FromMinutes(14), TimeSpan.FromMinutes(16));
+        Assert.Contains(_api.Logs.Entries, e => e.AllText.Contains("could not be reconciled (InvalidOperationException)", StringComparison.Ordinal));
+        h.Twilio.Intercept = null;
+
+        // The job gave up (gone): the operator's call on the waiting step brings it back.
+        await using (var admin = await Db.OpenAsync(Sql.AdminConnectionString, tenantId))
+            await Db.ExecAsync(admin, "DELETE platform.ScheduledJob WHERE TenantId = @t AND Kind = @k", ("@t", tenantId), ("@k", CrmEvents.OnboardingReconcileJob));
+        Assert.Null(await ReconcileDueAsync(tenantId));
+        Assert.Equal("WaitingOnProvider", (await ActAsync(h, tenantId, "business-profile", new { })).GetProperty("status").GetString());
+        Assert.NotNull(await ReconcileDueAsync(tenantId));
+    }
+
+    [Fact]
+    public async Task Subaccount_lookup_reuses_only_an_active_subaccount()
+    {
+        // T8: a suspended (or closed) subaccount under our deterministic name is never adopted.
+        var (tenantId, _, _) = await TenantAsync();
+        var h = await HostAsync();
+        var suspended = h.Twilio.AddAccount(TwilioProvisioning.Name(tenantId, "sub"));
+        suspended.Status = "suspended";
+        await ActAsync(h, tenantId, "subaccount", new { });
+        var connection = Assert.Single(await ConnectionsAsync(tenantId));
+        Assert.NotEqual(suspended.Sid, SubaccountSid(connection));
+        Assert.Equal(2, h.Twilio.AccountsNamed(TwilioProvisioning.Name(tenantId, "sub")).Count());
     }
 
     private static string TwilioTenantPhone() => "+1555" + Random.Shared.Next(2_000_000, 9_999_999).ToString(System.Globalization.CultureInfo.InvariantCulture);

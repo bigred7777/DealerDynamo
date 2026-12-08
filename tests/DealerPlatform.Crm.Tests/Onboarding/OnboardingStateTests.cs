@@ -31,7 +31,7 @@ public sealed class OnboardingStateTests(PlatformFixture platform) : IAsyncLifet
     private const string PreconditionFailed = "https://dealer-platform/errors/precondition-failed";
     private const string OutOfOrder = "https://dealer-platform/errors/onboarding-out-of-order";
     private const string BrandRegistered = "https://dealer-platform/errors/onboarding-brand-registered";
-    private const string ProfileMissing = "https://dealer-platform/errors/onboarding-profile-missing";
+    private const string StepProvisioned = "https://dealer-platform/errors/onboarding-step-provisioned";
 
     // Distinctive fake PII (the repo is public): a search of bodies, logs, audit rows and raw columns cannot match by accident.
     private const string Ein = "98-7654321";
@@ -224,9 +224,10 @@ public sealed class OnboardingStateTests(PlatformFixture platform) : IAsyncLifet
         var seen = new List<string>();
         await SendAsync(op.Client, Request(HttpMethod.Post, $"/ops/tenants/{tenantId}/onboarding/EmailGroup/live",
             new { status = "Done", reason = "Verified by hand" }), HttpStatusCode.Conflict, seen, OutOfOrder);
-        // And onboarding-profile-missing for a rooftop brand unit without a profile.
+        // F5: a step a provisioning action owns (business-profile) is never hand-set Done over the endpoint (onboarding-profile-missing is the
+        // service's answer, above); the generic endpoint refuses it first.
         await SendAsync(op.Client, Request(HttpMethod.Post, $"/ops/tenants/{tenantId}/onboarding/SmsBrand/business-profile",
-            new { rooftopId = rooftopB, status = "Done", reason = "Approved" }), HttpStatusCode.Conflict, seen, ProfileMissing);
+            new { rooftopId = rooftopB, status = "Done", reason = "Approved" }), HttpStatusCode.Conflict, seen, StepProvisioned);
     }
 
     [Fact]
@@ -589,32 +590,47 @@ public sealed class OnboardingStateTests(PlatformFixture platform) : IAsyncLifet
             HttpStatusCode.NotFound, seen, NotFound);
         await SendAsync(op.Client, Request(HttpMethod.Get, basePath, impersonate: tenantId), HttpStatusCode.Forbidden, seen, Forbidden);
 
+        // F5: a step a provisioning action owns is never hand-set Done, WaitingOnProvider or Failed, and takes no providerRef; a correction to
+        // InProgress or ActionRequired (with the reason) is allowed. Nothing is written by a refusal.
+        foreach (var refused in new[] { "Done", "WaitingOnProvider", "Failed" })
+            await SendAsync(op.Client, Request(HttpMethod.Post, $"{basePath}/sms-rooftop/number", new { rooftopId = rooftopA, status = refused, reason = "r" }),
+                HttpStatusCode.Conflict, seen, StepProvisioned);
+        await SendAsync(op.Client, Request(HttpMethod.Post, $"{basePath}/sms-brand/messaging-service", new { status = "ActionRequired", providerRef = "fake-ref", reason = "r" }),
+            HttpStatusCode.BadRequest, seen, ValidationFailed);
+        Assert.Equal(0, await AdminScalarAsync(tenantId, "SELECT COUNT(*) FROM integration.MessagingOnboarding WHERE TenantId = @t", ("@t", tenantId)));
+        var (_, correctedBody) = await SendAsync(op.Client, Request(HttpMethod.Post, $"{basePath}/sms-rooftop/number",
+            new { rooftopId = rooftopA, status = "ActionRequired", reason = "Number released at the carrier" }), HttpStatusCode.OK, seen);
+        Assert.Equal("ActionRequired", JsonDocument.Parse(correctedBody).RootElement.GetProperty("status").GetString());
+
+        // The manual steps take any status. The brand track's earlier steps are provisioned (seeded through the service here).
+        await CompleteAsync(tenantId, OnboardingTrack.SmsBrand, null, skipLast: 1);
+
         // First write of a step: no If-Match needed (the row does not exist yet). Track names accept kebab case.
-        var (first, firstBody) = await SendAsync(op.Client, Request(HttpMethod.Post, $"{basePath}/sms-rooftop/number",
-            new { rooftopId = rooftopA, status = "WaitingOnProvider", providerRef = "fake-number-ref", note = "Ported number, ticket 42", reason = "Porting started" }),
+        var (first, firstBody) = await SendAsync(op.Client, Request(HttpMethod.Post, $"{basePath}/sms-brand/carrier-optout",
+            new { status = "WaitingOnProvider", providerRef = "fake-ticket-ref", note = "Support ticket 42", reason = "Asked Twilio Support" }),
             HttpStatusCode.OK, seen);
         var view = JsonDocument.Parse(firstBody).RootElement;
         Assert.Equal("WaitingOnProvider", view.GetProperty("status").GetString());
-        Assert.Equal("fake-number-ref", view.GetProperty("providerRef").GetString());
+        Assert.Equal("fake-ticket-ref", view.GetProperty("providerRef").GetString());
 
         // From then on If-Match is required (428 without, 412 stale).
-        await SendAsync(op.Client, Request(HttpMethod.Post, $"{basePath}/SmsRooftop/number", new { rooftopId = rooftopA, status = "Done", reason = "Ported" }),
+        await SendAsync(op.Client, Request(HttpMethod.Post, $"{basePath}/SmsBrand/carrier-optout", new { status = "Done", reason = "Confirmed" }),
             HttpStatusCode.PreconditionRequired, seen, PreconditionRequired);
-        var (done, doneBody) = await SendAsync(op.Client, Request(HttpMethod.Post, $"{basePath}/SmsRooftop/number",
-            new { rooftopId = rooftopA, status = "Done", reason = "Ported" }, ETag(first)), HttpStatusCode.OK, seen);
-        Assert.Equal("fake-number-ref", JsonDocument.Parse(doneBody).RootElement.GetProperty("providerRef").GetString());
-        await SendAsync(op.Client, Request(HttpMethod.Post, $"{basePath}/SmsRooftop/number",
-            new { rooftopId = rooftopA, status = "Failed", reason = "Oops" }, ETag(first)), HttpStatusCode.PreconditionFailed, seen, PreconditionFailed);
+        var (done, doneBody) = await SendAsync(op.Client, Request(HttpMethod.Post, $"{basePath}/SmsBrand/carrier-optout",
+            new { status = "Done", reason = "Confirmed" }, ETag(first)), HttpStatusCode.OK, seen);
+        Assert.Equal("fake-ticket-ref", JsonDocument.Parse(doneBody).RootElement.GetProperty("providerRef").GetString());
+        await SendAsync(op.Client, Request(HttpMethod.Post, $"{basePath}/SmsBrand/carrier-optout",
+            new { status = "Failed", reason = "Oops" }, ETag(first)), HttpStatusCode.PreconditionFailed, seen, PreconditionFailed);
         // An If-Match for a step that has no row yet is stale.
-        await SendAsync(op.Client, Request(HttpMethod.Post, $"{basePath}/SmsRooftop/test-send",
+        await SendAsync(op.Client, Request(HttpMethod.Post, $"{basePath}/SmsRooftop/live",
             new { rooftopId = rooftopA, status = "InProgress", reason = "r" }, ETag(done)), HttpStatusCode.PreconditionFailed, seen, PreconditionFailed);
 
         // GET reflects it, with the row's ETag.
         var (_, afterBody) = await SendAsync(op.Client, Request(HttpMethod.Get, basePath), HttpStatusCode.OK, seen);
-        var number = Step(Unit(JsonDocument.Parse(afterBody).RootElement, "SmsRooftop", rooftopA), "number");
-        Assert.Equal("Done", number.GetProperty("status").GetString());
-        Assert.Equal(ETag(done), "\"" + number.GetProperty("rowVersion").GetString() + "\"");
-        Assert.Equal(op.AccountId.ToString(), number.GetProperty("updatedBy").GetString(), ignoreCase: true);
+        var optOut = Step(Unit(JsonDocument.Parse(afterBody).RootElement, "SmsBrand", null), "carrier-optout");
+        Assert.Equal("Done", optOut.GetProperty("status").GetString());
+        Assert.Equal(ETag(done), "\"" + optOut.GetProperty("rowVersion").GetString() + "\"");
+        Assert.Equal(op.AccountId.ToString(), optOut.GetProperty("updatedBy").GetString(), ignoreCase: true);
 
         // The note lands only in the Ops: audit row (with the reason and the operator); the entity rows carry the operator tier.
         var rowId = view.GetProperty("id").GetGuid();
@@ -625,9 +641,9 @@ public sealed class OnboardingStateTests(PlatformFixture platform) : IAsyncLifet
         Assert.Equal(2, ops.Count);
         var firstOps = ops.Single(r => JsonDocument.Parse((string)r[1]!).RootElement.GetProperty("Status").GetString() == "WaitingOnProvider");
         var firstJson = JsonDocument.Parse((string)firstOps[1]!).RootElement;
-        Assert.Equal("Ported number, ticket 42", firstJson.GetProperty("Note").GetString());
+        Assert.Equal("Support ticket 42", firstJson.GetProperty("Note").GetString());
         Assert.Equal(op.AccountId.ToString(), firstJson.GetProperty("Operator").GetString(), ignoreCase: true);
-        Assert.Equal("Porting started", firstOps[2]);
+        Assert.Equal("Asked Twilio Support", firstOps[2]);
         var entityRows = audit.Where(r => (string)r[4]! == nameof(MessagingOnboarding) && !((string)r[0]!).StartsWith("Ops:", StringComparison.Ordinal)).ToList();
         Assert.NotEmpty(entityRows);
         Assert.All(entityRows, r => Assert.DoesNotContain("ticket 42", (string)r[1]!, StringComparison.Ordinal));

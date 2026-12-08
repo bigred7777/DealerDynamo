@@ -167,7 +167,7 @@ public sealed class SendGridProvisioningTests(PlatformFixture platform) : IAsync
         var handler = new OnboardingReconcilerJobHandler(sp.GetRequiredService<TwilioProvisioningClient>(), sp.GetRequiredService<ConnectionSecretReader>(),
             sp.GetRequiredService<OnboardingService>(), sp.GetRequiredService<ProviderConnectionService>(), _api.Time,
             sp.GetRequiredService<ILogger<OnboardingReconcilerJobHandler>>(), OnboardingReconcilerJobHandler.DefaultBatchSize,
-            sp.GetRequiredService<SendGridProvisioningClient>(), ApiFactory.SendGridParentApiKey);
+            sp.GetRequiredService<SendGridProvisioningClient>(), ApiFactory.SendGridParentApiKey, sp.GetRequiredService<ProviderWebhookRouteService>());
         await using var db = TenantScope.Create(Sql, tenantId);
         await using var tx = await db.Database.BeginTransactionAsync();
         await handler.HandleAsync(new ScheduledJobContext(Guid.NewGuid(), tenantId, CrmEvents.OnboardingReconcileJob, tenantId, 1, Guid.NewGuid()), db, default);
@@ -835,6 +835,31 @@ public sealed class SendGridProvisioningTests(PlatformFixture platform) : IAsync
         Assert.Equal(OnboardingStepStatus.Done, (await StepAsync(tenantId, OnboardingTrack.EmailGroup, null, OnboardingSteps.TestSend))!.Status);
         Assert.Null(await ReconcileDueAsync(tenantId));
 
+        // Final fix wave (F1): email goes live for the group; a test-send re-run (group-level) never takes it down for the rooftops. The step
+        // stays Done; a failed test email is only its LastError.
+        await SendAsync(h, HttpMethod.Post, $"/ops/tenants/{tenantId}/onboarding/email-group/live", new { status = "Done", reason = "Test email delivered" },
+            HttpStatusCode.OK);
+        async Task<bool> EmailLiveAsync()
+        {
+            await using var db = TenantScope.Create(Sql, tenantId);
+            return await h.Services.GetRequiredService<IChannelLiveStatus>().IsLiveAsync(db, tenantId, rooftopA, ContactChannel.Email, default);
+        }
+        Assert.True(await EmailLiveAsync());
+        var rerun = (await ActAsync(h, tenantId, "test-send", new { rooftopId = rooftopA, to })).GetProperty("messageId").GetGuid();
+        step = (await StepAsync(tenantId, OnboardingTrack.EmailGroup, null, OnboardingSteps.TestSend))!;
+        Assert.Equal((OnboardingStepStatus.Done, rerun.ToString("D"), OnboardingReconcilerJobHandler.TestSendPending), (step.Status, step.ProviderRef, step.LastError));
+        Assert.True(await EmailLiveAsync());
+        await using (var db = TenantScope.Create(Sql, tenantId))
+        {
+            (await db.Set<Message>().SingleAsync(m => m.Id == rerun)).DeliveryStatus = DeliveryStatus.Failed;
+            await db.SaveChangesAsync();
+        }
+        await ReconcileAsync(h, tenantId);
+        step = (await StepAsync(tenantId, OnboardingTrack.EmailGroup, null, OnboardingSteps.TestSend))!;
+        Assert.Equal((OnboardingStepStatus.Done, "test-send-failed"), (step.Status, step.LastError));
+        Assert.True(await EmailLiveAsync());
+        Assert.Null(await ReconcileDueAsync(tenantId));
+
         // No address, key or provider text in responses, logs or audit rows.
         var audit = await AdminQueryAsync(tenantId, "SELECT Action, ISNULL(BeforeJson, N''), ISNULL(AfterJson, N'') FROM platform.AuditLog WHERE TenantId = @t AND Action LIKE N'Ops:%'",
             ("@t", tenantId));
@@ -1007,5 +1032,133 @@ public sealed class SendGridProvisioningTests(PlatformFixture platform) : IAsync
         await using var db2 = TenantScope.Create(Sql, t2);
         var notLive = Assert.IsType<ProviderResolution.Blocked>(await resolver.ResolveAsync(db2, t2, r2, ContactChannel.Email, default));
         Assert.NotEqual(SendGateReasons.EmailSenderNotProvisioned, notLive.Reason);
+    }
+
+    // ---- final fix wave -------------------------------------------------------------------------------------------------------------------
+
+    [Fact]
+    public async Task Reverify_of_a_verified_domain_never_demotes_it()
+    {
+        // F1 (same class): a re-verify of a live own domain that hits a DMARC look-up timeout or a SendGrid blip records the code and stays Done.
+        var (tenantId, rooftopA, _) = await TenantAsync();
+        var h = await HostAsync();
+        await GroupLiveOnSubdomainAsync(h, tenantId);
+        var requested = await ActAsync(h, tenantId, "own-domain", new { rooftopId = rooftopA, domain = "fakemotors-a.example" });
+        foreach (var r in requested.GetProperty("dnsRecords").EnumerateArray())
+            h.SendGrid.ExternalDns[r.GetProperty("host").GetString()!] = r.GetProperty("data").GetString()!;
+        h.Dmarc.Publish("fakemotors-a.example");
+        await ActAsync(h, tenantId, "own-domain/verify", new { rooftopId = rooftopA });
+        var (_, slugA) = await SlugsAsync(tenantId, rooftopA);
+        async Task AssertLiveAsync(string? lastError)
+        {
+            foreach (var name in OnboardingSteps.For(OnboardingTrack.EmailRooftopDomain))
+                Assert.Equal(OnboardingStepStatus.Done, (await StepAsync(tenantId, OnboardingTrack.EmailRooftopDomain, rooftopA, name))!.Status);
+            Assert.Equal(lastError, (await StepAsync(tenantId, OnboardingTrack.EmailRooftopDomain, rooftopA, OnboardingSteps.DomainVerified))!.LastError);
+            Assert.Equal($"{slugA}@fakemotors-a.example", await SenderAsync(tenantId, rooftopA));
+            await using var db = TenantScope.Create(Sql, tenantId);
+            Assert.True(await h.Services.GetRequiredService<IChannelLiveStatus>().IsLiveAsync(db, tenantId, rooftopA, ContactChannel.Email, default));
+        }
+        await AssertLiveAsync(null);
+
+        h.Dmarc.Unavailable["fakemotors-a.example"] = true;
+        var timeout = await ActAsync(h, tenantId, "own-domain/verify", new { rooftopId = rooftopA }, HttpStatusCode.ServiceUnavailable, ProvisioningFailed);
+        Assert.Equal(SendGridProvisioning.DmarcUnavailable, timeout.GetProperty("reasonCode").GetString());
+        await AssertLiveAsync(SendGridProvisioning.DmarcUnavailable);
+        h.Dmarc.Unavailable.Clear();
+
+        h.SendGrid.Intercept = seen => seen.Uri.AbsolutePath.EndsWith("/validate", StringComparison.Ordinal)
+            ? new HttpResponseMessage(HttpStatusCode.TooManyRequests) : null;
+        await ActAsync(h, tenantId, "own-domain/verify", new { rooftopId = rooftopA }, HttpStatusCode.ServiceUnavailable, ProvisioningFailed);
+        await AssertLiveAsync(SendGridProvisioning.ProviderUnavailableCode);
+        h.SendGrid.Intercept = null;
+
+        // A clean re-verify clears the error.
+        await ActAsync(h, tenantId, "own-domain/verify", new { rooftopId = rooftopA });
+        await AssertLiveAsync(null);
+    }
+
+    [Fact]
+    public async Task Subdomain_rerun_gives_a_later_rooftop_its_sender_without_demoting()
+    {
+        // F1b: a rooftop added after the subdomain step gets its From address from a subdomain re-run; the step stays Done throughout.
+        var (tenantId, rooftopA, _) = await TenantAsync();
+        var h = await HostAsync();
+        var (_, tenantSlug) = await GroupLiveOnSubdomainAsync(h, tenantId);
+        var later = Guid.NewGuid();
+        await using (var db = TenantScope.Create(Sql, tenantId))
+        {
+            db.Add(new Rooftop { Id = later, TenantId = tenantId, Name = "Later", DealerCode = "D-" + later.ToString("N")[..8] });
+            await db.SaveChangesAsync();
+        }
+        Assert.Null(await SenderAsync(tenantId, later));
+        var before = await SenderAsync(tenantId, rooftopA);
+
+        var rerun = await ActAsync(h, tenantId, "subdomain", new { });
+        Assert.Equal("Done", rerun.GetProperty("status").GetString());
+        var step = (await StepAsync(tenantId, OnboardingTrack.EmailGroup, null, OnboardingSteps.Subdomain))!;
+        Assert.Equal((OnboardingStepStatus.Done, (string?)null), (step.Status, step.LastError));
+        var (_, slug) = await SlugsAsync(tenantId, later);
+        Assert.Equal($"{slug}@{tenantSlug}.{Parent}", await SenderAsync(tenantId, later));
+        Assert.Equal(before, await SenderAsync(tenantId, rooftopA));
+    }
+
+    [Fact]
+    public async Task Webhook_promote_failure_is_left_pending_then_promoted_by_reconciler()
+    {
+        // F6: SendGrid has the staged key's URL but the promotion failed (not 50044): pending on the Done step, finished by the reconciler.
+        var (tenantId, _, _) = await TenantAsync();
+        var h = await HostAsync();
+        var (connection, _) = await GroupLiveOnSubdomainAsync(h, tenantId);
+        var provisioning = h.Services.GetRequiredService<SendGridProvisioning>();
+        var routes = h.Services.GetRequiredService<ProviderWebhookRouteService>();
+        var key0 = (await routes.GetActiveKeyAsync(tenantId, connection.Id, default))!;
+        var webhook = Assert.Single(h.SendGrid.Webhooks.Values);
+        try
+        {
+            provisioning.BeforePromote = _ => throw new InvalidOperationException("simulated promotion failure");
+            var pending = await ActAsync(h, tenantId, "subdomain", new { }, HttpStatusCode.Conflict, ProvisioningFailed);
+            Assert.Equal(WebhookPromotion.PendingCode, pending.GetProperty("reasonCode").GetString());
+        }
+        finally
+        {
+            provisioning.BeforePromote = null;
+        }
+        var step = (await StepAsync(tenantId, OnboardingTrack.EmailGroup, null, OnboardingSteps.Subdomain))!;
+        Assert.Equal((OnboardingStepStatus.Done, WebhookPromotion.PendingCode), (step.Status, step.LastError));
+        Assert.Equal(key0, await routes.GetActiveKeyAsync(tenantId, connection.Id, default));
+        Assert.DoesNotContain(key0, webhook.Url!, StringComparison.Ordinal);
+        Assert.NotNull(await ReconcileDueAsync(tenantId));
+
+        await ReconcileAsync(h, tenantId);
+        var key1 = (await routes.GetActiveKeyAsync(tenantId, connection.Id, default))!;
+        Assert.NotEqual(key0, key1);
+        Assert.Contains(key1, webhook.Url!, StringComparison.Ordinal);
+        step = (await StepAsync(tenantId, OnboardingTrack.EmailGroup, null, OnboardingSteps.Subdomain))!;
+        Assert.Equal((OnboardingStepStatus.Done, (string?)null), (step.Status, step.LastError));
+        Assert.Null(WebhookPromotion.Read(step.ConfigJson));
+        Assert.Null(await ReconcileDueAsync(tenantId));
+    }
+
+    [Fact]
+    public async Task From_address_moves_to_an_own_domain_only_when_its_whole_track_is_done()
+    {
+        // T9: a live step alone (an earlier step set back) does not move the From addresses to the group's own domain.
+        var (tenantId, rooftopA, _) = await TenantAsync();
+        var h = await HostAsync();
+        var (_, tenantSlug) = await GroupLiveOnSubdomainAsync(h, tenantId);
+        var service = h.Services.GetRequiredService<OnboardingService>();
+        await using (var db = TenantScope.Create(Sql, tenantId))
+        {
+            Assert.IsType<OnboardingWriteResult.Ok>(await service.SetAsync(db, tenantId, OnboardingTrack.EmailGroupDomain, null, OnboardingSteps.DomainRequested,
+                OnboardingStepStatus.Done, "fakegroup-t9.example", null, "test", default));
+            foreach (var name in new[] { OnboardingSteps.DomainVerified, OnboardingSteps.Live })
+                Assert.IsType<OnboardingWriteResult.Ok>(await service.SetAsync(db, tenantId, OnboardingTrack.EmailGroupDomain, null, name, OnboardingStepStatus.Done,
+                    null, null, "test", default));
+            Assert.IsType<OnboardingWriteResult.Ok>(await service.SetAsync(db, tenantId, OnboardingTrack.EmailGroupDomain, null, OnboardingSteps.DomainVerified,
+                OnboardingStepStatus.ActionRequired, null, "domain-not-verified", "test", default));
+        }
+        await ActAsync(h, tenantId, "subdomain", new { });
+        var (_, slugA) = await SlugsAsync(tenantId, rooftopA);
+        Assert.Equal($"{slugA}@{tenantSlug}.{Parent}", await SenderAsync(tenantId, rooftopA));
     }
 }
