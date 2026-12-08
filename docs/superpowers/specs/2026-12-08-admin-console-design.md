@@ -124,7 +124,7 @@ Rules:
 
 ### 7.3 Account modes: managed and bring-your-own
 
-A new entitlement per channel, set by staff: `sms.accountMode` and `email.accountMode`, each `Managed` (default) or `DealerOwned`. Operator tier.
+A new entitlement per channel, set by staff: `sms.dealerOwnedAccount` and `email.dealerOwnedAccount` (true or false, default false, which means Managed). "DealerOwned mode" below means the entitlement is true.
 
 **Managed** is Plan 4 unchanged: the platform creates a Twilio subaccount or SendGrid subuser and stores its key.
 
@@ -179,7 +179,7 @@ The UI uses the existing `/ops/...` and `/api/settings` endpoints. New server wo
 - Dealer list for staff: extend `GET /ops/tenants` with status, trial end date, per-channel mode and onboarding summary, usage percentage, search, status filter and paging.
 - Status change: require a reason; add the trial end date.
 - Tenant status enforcement in sending, intake and the availability check (7.2).
-- `sms.accountMode` / `email.accountMode` entitlements; DealerOwned provisioning paths; key verification (7.3).
+- `sms.dealerOwnedAccount` / `email.dealerOwnedAccount` entitlements; DealerOwned provisioning paths; key verification (7.3).
 - Dealer administration API under `/api/admin/...`, requiring `tenant.admin`: read onboarding progress, read entitlements, read usage and alerts, read approved lead sources, read connection status, put provider keys (DealerOwned only, never while impersonated).
 - Usage and alerts read endpoints for staff and for the dealer.
 - Impersonation sessions (7.5).
