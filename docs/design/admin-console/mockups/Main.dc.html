@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Staff console: dealers</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap">
+<style>
+body{margin:0;font-family:Inter,system-ui,sans-serif;color:#16202b;background:#f4f6f8}
+a{color:#1257a6}a:hover{color:#0b3f7a}
+button{font:inherit;cursor:pointer}
+table{border-collapse:collapse;width:100%}
+th{text-align:left;font-size:12px;font-weight:600;color:#4a5866;padding:10px 16px;border-bottom:1px solid #d9dfe5}
+td{padding:14px 16px;border-bottom:1px solid #e8ecf0;font-size:14px}
+</style>
+</helmet>
+<div style="display: flex; flex-wrap: wrap; min-height: 760px">
+<div style="flex: 0 0 220px; background: #12202e; color: #e6edf3; padding: 20px 14px; display: flex; flex-direction: column; gap: 4px; min-height: 100%">
+<div style="font-weight: 700; font-size: 16px; padding: 4px 10px 18px">DealerDynamo <span style="font-weight: 400; color: #9fb1c1">Staff</span></div>
+<a href="#" style="display: block; padding: 10px; border-radius: 6px; font-size: 14px; text-decoration: none; color: #ffffff; background: #24384c; font-weight: 600">Dealers</a>
+<a href="#" style="display: block; padding: 10px; border-radius: 6px; font-size: 14px; text-decoration: none; color: #c3d0db; background: transparent; font-weight: 400">Onboarding</a>
+<a href="#" style="display: block; padding: 10px; border-radius: 6px; font-size: 14px; text-decoration: none; color: #c3d0db; background: transparent; font-weight: 400">Usage and alerts</a>
+<a href="#" style="display: block; padding: 10px; border-radius: 6px; font-size: 14px; text-decoration: none; color: #c3d0db; background: transparent; font-weight: 400">Lead sources</a>
+<a href="#" style="display: block; padding: 10px; border-radius: 6px; font-size: 14px; text-decoration: none; color: #c3d0db; background: transparent; font-weight: 400">Chat (coming)</a>
+<div style="margin-top: auto; padding: 10px; font-size: 13px; color: #9fb1c1">Signed in as Staff</div>
+</div>
+<div style="flex: 999 1 560px; min-width: 0; padding: 28px 32px; display: flex; flex-direction: column; gap: 20px">
+<div style="display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between">
+<h1 style="margin: 0; font-size: 26px; font-weight: 700">Dealers</h1>
+<div style="display: flex; gap: 10px; flex-wrap: wrap">
+<label style="display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: #4a5866">Search dealers<input type="search" placeholder="Name or store" style="font: inherit; font-size: 14px; padding: 9px 12px; border: 1px solid #b8c2cc; border-radius: 6px; width: 240px; min-height: 44px; box-sizing: border-box"></label>
+<label style="display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: #4a5866">Account status<select style="font: inherit; font-size: 14px; padding: 9px 12px; border: 1px solid #b8c2cc; border-radius: 6px; min-height: 44px; box-sizing: border-box; background: #ffffff"><option>All</option><option>Trial</option><option>Active</option><option>Suspended</option><option>Closed</option></select></label>
+<button style="align-self: flex-end; min-height: 44px; padding: 0 16px; border-radius: 6px; border: 0; background: #1257a6; color: #ffffff; font-weight: 600; font-size: 14px">Add dealer group</button>
+</div>
+</div>
+<div style="background: #ffffff; border: 1px solid #d9dfe5; border-radius: 10px; overflow-x: auto">
+<table>
+<thead><tr><th>Dealer group</th><th>Account</th><th>Texting</th><th>Email</th><th>Usage this month</th><th></th></tr></thead>
+<tbody>
+<tr><td><div style="font-weight: 600">Lakeside Auto Group</div><div style="font-size: 12px; color: #4a5866">4 stores</div></td>
+<td><span style="display: inline-block; padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; background: #dcefe2; color: #14532d">Active</span><div style="font-size: 12px; color: #4a5866; margin-top: 4px">Live and paid</div></td>
+<td><div style="font-size: 12px; color: #4a5866; margin-bottom: 4px">Managed</div><span style="display: inline-block; padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; background: #dcefe2; color: #14532d">Live</span></td>
+<td><div style="font-size: 12px; color: #4a5866; margin-bottom: 4px">Managed</div><span style="display: inline-block; padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; background: #dcefe2; color: #14532d">Live</span></td>
+<td>62%</td>
+<td style="white-space: nowrap"><a href="Wizard.dc.html" style="margin-right: 14px; font-weight: 600">Open onboarding</a><a href="Keys.dc.html" style="margin-right: 14px">View as dealer admin</a><a href="#">Suspend</a></td></tr>
+<tr><td><div style="font-weight: 600">Harbor Motors</div><div style="font-size: 12px; color: #4a5866">1 store</div></td>
+<td><span style="display: inline-block; padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; background: #dbe8f7; color: #0f4a8a">Trial</span><div style="font-size: 12px; color: #4a5866; margin-top: 4px">Live, not yet paying. Ends 31 Dec</div></td>
+<td><div style="font-size: 12px; color: #4a5866; margin-bottom: 4px">Own Twilio account</div><span style="display: inline-block; padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; background: #fbecd0; color: #7a4a00">Waiting on carrier</span></td>
+<td><div style="font-size: 12px; color: #4a5866; margin-bottom: 4px">Managed</div><span style="display: inline-block; padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; background: #dbe8f7; color: #0f4a8a">In progress</span></td>
+<td>—</td>
+<td style="white-space: nowrap"><a href="Wizard.dc.html" style="margin-right: 14px; font-weight: 600">Open onboarding</a><a href="Keys.dc.html" style="margin-right: 14px">View as dealer admin</a><a href="#">Suspend</a></td></tr>
+<tr><td><div style="font-weight: 600">Summit Family Dealerships</div><div style="font-size: 12px; color: #4a5866">7 stores</div></td>
+<td><span style="display: inline-block; padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; background: #dcefe2; color: #14532d">Active</span><div style="font-size: 12px; color: #4a5866; margin-top: 4px">Live and paid</div></td>
+<td><div style="font-size: 12px; color: #4a5866; margin-bottom: 4px">Managed</div><span style="display: inline-block; padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; background: #f8dada; color: #8a1c1c">Needs action</span></td>
+<td><div style="font-size: 12px; color: #4a5866; margin-bottom: 4px">Own SendGrid account</div><span style="display: inline-block; padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; background: #dcefe2; color: #14532d">Live</span></td>
+<td>91%</td>
+<td style="white-space: nowrap"><a href="Wizard.dc.html" style="margin-right: 14px; font-weight: 600">Open onboarding</a><a href="Keys.dc.html" style="margin-right: 14px">View as dealer admin</a><a href="#">Suspend</a></td></tr>
+<tr><td><div style="font-weight: 600">Ridgeline Imports</div><div style="font-size: 12px; color: #4a5866">2 stores</div></td>
+<td><span style="display: inline-block; padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; background: #f8dada; color: #8a1c1c">Suspended</span><div style="font-size: 12px; color: #4a5866; margin-top: 4px">Since 2 Dec. No sign-in, sending, leads or website. Can be reactivated</div></td>
+<td><div style="font-size: 12px; color: #4a5866; margin-bottom: 4px">Managed</div><span style="display: inline-block; padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; background: #e6eaee; color: #3d4a57">Not started</span></td>
+<td><div style="font-size: 12px; color: #4a5866; margin-bottom: 4px">Managed</div><span style="display: inline-block; padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; background: #e6eaee; color: #3d4a57">Not started</span></td>
+<td>—</td>
+<td style="white-space: nowrap"><a href="Wizard.dc.html" style="margin-right: 14px; font-weight: 600">Open onboarding</a><a href="Keys.dc.html" style="margin-right: 14px">View as dealer admin</a><a href="#">Reactivate</a></td></tr>
+</tbody>
+</table>
+</div>
+<p style="margin: 0; font-size: 13px; color: #4a5866">"View as dealer admin" shows you exactly what that dealer's administrator sees. Everything you change there is recorded as staff acting for the dealer. A suspended or closed dealer can't sign in, send messages or receive leads, and their website is offline. Suspended dealers can be reactivated; closed is final. Closed dealers are hidden unless you filter for them.</p>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":760}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

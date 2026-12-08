@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Onboarding wizard: texting</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap">
+<style>
+body{margin:0;font-family:Inter,system-ui,sans-serif;color:#16202b;background:#f4f6f8}
+a{color:#1257a6}a:hover{color:#0b3f7a}
+button{font:inherit;cursor:pointer}
+table{border-collapse:collapse;width:100%}
+th{text-align:left;font-size:12px;font-weight:600;color:#4a5866;padding:10px 16px;border-bottom:1px solid #d9dfe5}
+td{padding:14px 16px;border-bottom:1px solid #e8ecf0;font-size:14px}
+</style>
+</helmet>
+<div style="display: flex; flex-wrap: wrap; min-height: 860px">
+<div style="flex: 0 0 220px; background: #12202e; color: #e6edf3; padding: 20px 14px; display: flex; flex-direction: column; gap: 4px; min-height: 100%">
+<div style="font-weight: 700; font-size: 16px; padding: 4px 10px 18px">DealerDynamo <span style="font-weight: 400; color: #9fb1c1">Staff</span></div>
+<a href="#" style="display: block; padding: 10px; border-radius: 6px; font-size: 14px; text-decoration: none; color: #c3d0db; background: transparent; font-weight: 400">Dealers</a>
+<a href="#" style="display: block; padding: 10px; border-radius: 6px; font-size: 14px; text-decoration: none; color: #ffffff; background: #24384c; font-weight: 600">Onboarding</a>
+<a href="#" style="display: block; padding: 10px; border-radius: 6px; font-size: 14px; text-decoration: none; color: #c3d0db; background: transparent; font-weight: 400">Usage and alerts</a>
+<a href="#" style="display: block; padding: 10px; border-radius: 6px; font-size: 14px; text-decoration: none; color: #c3d0db; background: transparent; font-weight: 400">Lead sources</a>
+<a href="#" style="display: block; padding: 10px; border-radius: 6px; font-size: 14px; text-decoration: none; color: #c3d0db; background: transparent; font-weight: 400">Chat (coming)</a>
+<div style="margin-top: auto; padding: 10px; font-size: 13px; color: #9fb1c1">Signed in as Staff</div>
+</div>
+<div style="flex: 999 1 560px; min-width: 0; padding: 28px 32px; display: flex; flex-direction: column; gap: 20px">
+<div>
+<div style="font-size: 13px; color: #4a5866"><a href="Main.dc.html">Dealers</a> / Harbor Motors</div>
+<h1 style="margin: 6px 0 0; font-size: 26px; font-weight: 700">Set up texting for Harbor Motors</h1>
+</div>
+<div style="display: flex; gap: 8px; flex-wrap: wrap">
+<span style="padding: 8px 14px; border-radius: 6px; background: #12202e; color: #ffffff; font-size: 14px; font-weight: 600">Texting</span>
+<span style="padding: 8px 14px; border-radius: 6px; background: #ffffff; border: 1px solid #d9dfe5; font-size: 14px">Email</span>
+<span style="padding: 8px 14px; border-radius: 6px; background: #ffffff; border: 1px solid #d9dfe5; font-size: 14px">Contract limits</span>
+<span style="padding: 8px 14px; border-radius: 6px; background: #ffffff; border: 1px solid #d9dfe5; font-size: 14px">Settings</span>
+</div>
+<div style="display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-start">
+<div style="flex: 0 0 260px; background: #ffffff; border: 1px solid #d9dfe5; border-radius: 10px; padding: 8px">
+<div style="display: flex; gap: 10px; align-items: flex-start; padding: 10px; border-radius: 6px; background: transparent">
+<div style="flex: 0 0 24px; height: 24px; border-radius: 50%; background: #14532d; color: #ffffff; font-size: 12px; font-weight: 700; display: flex; align-items: center; justify-content: center">1</div>
+<div><div style="font-size: 14px; font-weight: 500">Business profile</div><div style="font-size: 12px; color: #14532d">Done</div></div>
+</div>
+<div style="display: flex; gap: 10px; align-items: flex-start; padding: 10px; border-radius: 6px; background: transparent">
+<div style="flex: 0 0 24px; height: 24px; border-radius: 50%; background: #14532d; color: #ffffff; font-size: 12px; font-weight: 700; display: flex; align-items: center; justify-content: center">2</div>
+<div><div style="font-size: 14px; font-weight: 500">Twilio account</div><div style="font-size: 12px; color: #14532d">Done</div></div>
+</div>
+<div style="display: flex; gap: 10px; align-items: flex-start; padding: 10px; border-radius: 6px; background: transparent">
+<div style="flex: 0 0 24px; height: 24px; border-radius: 50%; background: #14532d; color: #ffffff; font-size: 12px; font-weight: 700; display: flex; align-items: center; justify-content: center">3</div>
+<div><div style="font-size: 14px; font-weight: 500">Brand registration</div><div style="font-size: 12px; color: #14532d">Done</div></div>
+</div>
+<div style="display: flex; gap: 10px; align-items: flex-start; padding: 10px; border-radius: 6px; background: #eef4fb">
+<div style="flex: 0 0 24px; height: 24px; border-radius: 50%; background: #1257a6; color: #ffffff; font-size: 12px; font-weight: 700; display: flex; align-items: center; justify-content: center">4</div>
+<div><div style="font-size: 14px; font-weight: 600">Texting campaign</div><div style="font-size: 12px; color: #7a4a00">Waiting on carrier</div></div>
+</div>
+<div style="display: flex; gap: 10px; align-items: flex-start; padding: 10px; border-radius: 6px; background: transparent">
+<div style="flex: 0 0 24px; height: 24px; border-radius: 50%; background: #e6eaee; color: #3d4a57; font-size: 12px; font-weight: 700; display: flex; align-items: center; justify-content: center">5</div>
+<div><div style="font-size: 14px; font-weight: 500">Sending service</div><div style="font-size: 12px; color: #4a5866">Not started</div></div>
+</div>
+<div style="display: flex; gap: 10px; align-items: flex-start; padding: 10px; border-radius: 6px; background: transparent">
+<div style="flex: 0 0 24px; height: 24px; border-radius: 50%; background: #e6eaee; color: #3d4a57; font-size: 12px; font-weight: 700; display: flex; align-items: center; justify-content: center">6</div>
+<div><div style="font-size: 14px; font-weight: 500">Phone numbers</div><div style="font-size: 12px; color: #4a5866">Not started</div></div>
+</div>
+<div style="display: flex; gap: 10px; align-items: flex-start; padding: 10px; border-radius: 6px; background: transparent">
+<div style="flex: 0 0 24px; height: 24px; border-radius: 50%; background: #e6eaee; color: #3d4a57; font-size: 12px; font-weight: 700; display: flex; align-items: center; justify-content: center">7</div>
+<div><div style="font-size: 14px; font-weight: 500">Test text</div><div style="font-size: 12px; color: #4a5866">Not started</div></div>
+</div>
+</div>
+<div style="flex: 999 1 420px; min-width: 0; display: flex; flex-direction: column; gap: 16px">
+<div style="background: #ffffff; border: 1px solid #d9dfe5; border-radius: 10px; padding: 22px; display: flex; flex-direction: column; gap: 14px">
+<div style="display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px; align-items: center">
+<h2 style="margin: 0; font-size: 19px; font-weight: 700">Step 4: Texting campaign</h2>
+<span style="display: inline-block; padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; background: #fbecd0; color: #7a4a00">Waiting on carrier</span>
+</div>
+<p style="margin: 0; font-size: 14px; line-height: 1.5">The carriers are reviewing this dealer's texting campaign. This usually takes a few days. We check for an answer every 15 minutes, and this step moves on by itself when it's approved.</p>
+<div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px">
+<div style="background: #f4f6f8; border-radius: 8px; padding: 12px"><div style="font-size: 12px; color: #4a5866">Account</div><div style="font-size: 14px; font-weight: 600">Dealer's own Twilio account</div></div>
+<div style="background: #f4f6f8; border-radius: 8px; padding: 12px"><div style="font-size: 12px; color: #4a5866">Submitted</div><div style="font-size: 14px; font-weight: 600">2 days ago</div></div>
+<div style="background: #f4f6f8; border-radius: 8px; padding: 12px"><div style="font-size: 12px; color: #4a5866">Brand</div><div style="font-size: 14px; font-weight: 600">Harbor Motors LLC, approved</div></div>
+<div style="background: #f4f6f8; border-radius: 8px; padding: 12px"><div style="font-size: 12px; color: #4a5866">Last checked</div><div style="font-size: 14px; font-weight: 600">4 minutes ago</div></div>
+</div>
+<details style="font-size: 14px"><summary style="cursor: pointer; font-weight: 600; min-height: 44px; display: flex; align-items: center">What the carriers were told</summary>
+<p style="margin: 8px 0 0; line-height: 1.5; color: #3d4a57">Customers opt in on the dealer's website and in the showroom. Messages cover service reminders, replies to enquiries and promotions. Every message names the dealership and says how to stop.</p></details>
+<div style="display: flex; gap: 10px; flex-wrap: wrap">
+<button style="min-height: 44px; padding: 0 16px; border-radius: 6px; border: 1px solid #b8c2cc; background: #ffffff; font-weight: 600; font-size: 14px">Check now</button>
+<button disabled style="min-height: 44px; padding: 0 16px; border-radius: 6px; border: 0; background: #c9d2da; color: #3d4a57; font-weight: 600; font-size: 14px">Next: sending service</button>
+</div>
+</div>
+<div style="background: #fff8e8; border: 1px solid #ecd9a6; border-radius: 10px; padding: 16px; font-size: 14px; line-height: 1.5"><strong>Nothing can be sent yet.</strong> Texting goes live for this dealer only when every step is done.</div>
+</div>
+</div>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":860}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

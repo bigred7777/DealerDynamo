@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Dealer admin: messaging providers</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap">
+<style>
+body{margin:0;font-family:Inter,system-ui,sans-serif;color:#16202b;background:#f4f6f8}
+a{color:#1257a6}a:hover{color:#0b3f7a}
+button{font:inherit;cursor:pointer}
+table{border-collapse:collapse;width:100%}
+th{text-align:left;font-size:12px;font-weight:600;color:#4a5866;padding:10px 16px;border-bottom:1px solid #d9dfe5}
+td{padding:14px 16px;border-bottom:1px solid #e8ecf0;font-size:14px}
+</style>
+</helmet>
+<div style="display: flex; flex-direction: column; min-height: 800px">
+<div style="background: #7a4a00; color: #ffffff; padding: 10px 20px; display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; font-size: 14px">
+<span><strong>You are viewing as Harbor Motors' administrator.</strong> Changes are recorded as staff acting for the dealer.</span>
+<a href="Main.dc.html" style="color: #ffffff; font-weight: 600">Stop and return to staff console</a>
+</div>
+<div style="display: flex; flex-wrap: wrap; flex: 1">
+<div style="flex: 0 0 220px; background: #ffffff; border-right: 1px solid #d9dfe5; padding: 20px 14px; display: flex; flex-direction: column; gap: 4px">
+<div style="font-weight: 700; font-size: 16px; padding: 4px 10px 18px">Harbor Motors <span style="font-weight: 400; color: #4a5866">Admin</span></div>
+<a href="#" style="display: block; padding: 10px; border-radius: 6px; font-size: 14px; text-decoration: none; color: #16202b; background: transparent; font-weight: 400">Onboarding progress</a>
+<a href="#" style="display: block; padding: 10px; border-radius: 6px; font-size: 14px; text-decoration: none; color: #16202b; background: #eef4fb; font-weight: 600">Messaging providers</a>
+<a href="#" style="display: block; padding: 10px; border-radius: 6px; font-size: 14px; text-decoration: none; color: #16202b; background: transparent; font-weight: 400">Messaging settings</a>
+<a href="#" style="display: block; padding: 10px; border-radius: 6px; font-size: 14px; text-decoration: none; color: #16202b; background: transparent; font-weight: 400">Contract and limits</a>
+<a href="#" style="display: block; padding: 10px; border-radius: 6px; font-size: 14px; text-decoration: none; color: #16202b; background: transparent; font-weight: 400">Usage and alerts</a>
+<a href="#" style="display: block; padding: 10px; border-radius: 6px; font-size: 14px; text-decoration: none; color: #16202b; background: transparent; font-weight: 400">Chat with DealerDynamo (coming)</a>
+</div>
+<div style="flex: 999 1 560px; min-width: 0; padding: 28px 32px; display: flex; flex-direction: column; gap: 20px; max-width: 860px">
+<div><h1 style="margin: 0; font-size: 26px; font-weight: 700">Messaging providers</h1>
+<p style="margin: 8px 0 0; font-size: 14px; color: #3d4a57; line-height: 1.5">Only administrators can see this page. Keys are encrypted when you save them and are never shown again.</p></div>
+<div style="background: #ffffff; border: 1px solid #d9dfe5; border-radius: 10px; padding: 22px; display: flex; flex-direction: column; gap: 14px">
+<div style="display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px; align-items: center"><h2 style="margin: 0; font-size: 19px; font-weight: 700">Texting: your own Twilio account</h2><span style="display: inline-block; padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; background: #dcefe2; color: #14532d">Keys verified</span></div>
+<div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px">
+<label style="display: flex; flex-direction: column; gap: 6px; font-size: 13px; font-weight: 600">Account SID<input type="text" value="Saved, ending 4f2a" disabled style="font: inherit; font-weight: 400; font-size: 14px; padding: 10px 12px; border: 1px solid #b8c2cc; border-radius: 6px; min-height: 44px; box-sizing: border-box; background: #f4f6f8; color: #3d4a57"></label>
+<label style="display: flex; flex-direction: column; gap: 6px; font-size: 13px; font-weight: 600">Auth token<input type="text" value="Saved, ending 91c7" disabled style="font: inherit; font-weight: 400; font-size: 14px; padding: 10px 12px; border: 1px solid #b8c2cc; border-radius: 6px; min-height: 44px; box-sizing: border-box; background: #f4f6f8; color: #3d4a57"></label>
+</div>
+<div style="font-size: 13px; color: #4a5866">Last changed 3 days ago by you. The previous token keeps working for 24 hours after a change.</div>
+<div style="display: flex; gap: 10px; flex-wrap: wrap"><button style="min-height: 44px; padding: 0 16px; border-radius: 6px; border: 1px solid #b8c2cc; background: #ffffff; font-weight: 600; font-size: 14px">Replace keys</button></div>
+<div style="background: #fff8e8; border: 1px solid #ecd9a6; border-radius: 8px; padding: 12px; font-size: 13px; line-height: 1.5">While staff are viewing as you, keys can't be entered or replaced here. Staff replace keys from the staff console.</div>
+</div>
+<div style="background: #ffffff; border: 1px solid #d9dfe5; border-radius: 10px; padding: 22px; display: flex; flex-direction: column; gap: 10px">
+<div style="display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px; align-items: center"><h2 style="margin: 0; font-size: 19px; font-weight: 700">Email: managed by DealerDynamo</h2><span style="display: inline-block; padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; background: #dbe8f7; color: #0f4a8a">In progress</span></div>
+<p style="margin: 0; font-size: 14px; line-height: 1.5; color: #3d4a57">DealerDynamo runs the email account for you, so there are no keys to enter. Email goes live when onboarding finishes.</p>
+<div style="font-size: 13px; color: #4a5866">Want to use your own email provider? That's part of your contract. Ask DealerDynamo to change it.</div>
+</div>
+</div>
+</div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1280,"height":800}}'>
+class Component extends DCLogic {
+renderVals() { return {}; }
+}
+</script>
+</body>
+</html>
