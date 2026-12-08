@@ -116,6 +116,34 @@ public static class MessagingProviders
     }
 
     /// <summary>
+    /// Plan 4 Task 15 (startup, both hosts): <see cref="WebhooksPublicBaseUrlKey"/> stays optional here (it is required lazily, by the first send
+    /// or webhook on a provider that needs it: <see cref="ValidatePlatform"/>), but when it is set it must be an absolute http(s) URL without a
+    /// query, fragment or user info in every environment, and outside Development and Test it must also be https on a host that is not a loopback
+    /// (Twilio signs, and SendGrid posts to, exactly this origin; a loopback or plain-http origin in a deployed host is a misconfiguration that
+    /// would only show as refused callbacks). Development keeps any http(s) origin (a tunnel, http://localhost). Names the setting, never its value.
+    /// </summary>
+    /// <exception cref="InvalidOperationException">The setting is malformed, or not a public https origin outside Development and Test.</exception>
+    public static void ValidatePublicBaseUrl(IConfiguration configuration, bool developmentOrTest)
+    {
+        ArgumentNullException.ThrowIfNull(configuration);
+        if (configuration[WebhooksPublicBaseUrlKey] is not { } value || string.IsNullOrWhiteSpace(value))
+            return;
+        if (!IsPublicBaseUrl(value))
+            throw new InvalidOperationException($"Setting '{WebhooksPublicBaseUrlKey}' must be an absolute http(s) URL without a query or fragment.");
+        if (developmentOrTest)
+            return;
+        var url = new Uri(value.Trim(), UriKind.Absolute);
+        if (url.Scheme != Uri.UriSchemeHttps || IsLoopback(url))
+            throw new InvalidOperationException(
+                $"Setting '{WebhooksPublicBaseUrlKey}' must be the API's public https origin outside Development and Test (not http, not localhost or a loopback address).");
+    }
+
+    private static bool IsLoopback(Uri url) =>
+        url.IsLoopback || string.Equals(url.Host, "localhost", StringComparison.OrdinalIgnoreCase)
+        || url.Host.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase)
+        || (System.Net.IPAddress.TryParse(url.Host.Trim('[', ']'), out var ip) && (System.Net.IPAddress.IsLoopback(ip) || ip.Equals(System.Net.IPAddress.Any) || ip.Equals(System.Net.IPAddress.IPv6Any)));
+
+    /// <summary>
     /// Fix round 1 (M7): the one form of <see cref="WebhooksPublicBaseUrlKey"/> every user builds URLs from (status callbacks, signature
     /// verification): trimmed, without trailing slashes; null when unset.
     /// </summary>

@@ -1,6 +1,8 @@
 using DealerPlatform.Caching;
 using DealerPlatform.Crm.Campaigns;
+using DealerPlatform.Crm.Messaging;
 using DealerPlatform.Messaging;
+using DealerPlatform.Security.Encryption;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Hosting;
 
@@ -14,7 +16,9 @@ namespace DealerPlatform.Workers;
 /// login; without it the third-party consent kill switch could not end an entitlement). The App and Relay connection strings are checked in every environment by
 /// <see cref="WorkersConnectionStrings"/>. The unsubscribe link settings (<c>Crm:Unsubscribe:*</c>, Task 16: campaign batches issue the tokens)
 /// are checked last, in every environment, by <see cref="UnsubscribeOptions.Validate"/>, then the campaign job's <c>Crm:Campaigns</c>
-/// (<see cref="CampaignSendOptions.From"/>).
+/// (<see cref="CampaignSendOptions.From"/>). Plan 4 Task 15: then <c>Webhooks:PublicBaseUrl</c> when set (<see cref="MessagingProviders.ValidatePublicBaseUrl"/>:
+/// https and not a loopback outside Development and Test), and last the key-encryption key settings (<c>Security:Kek:*</c>,
+/// <see cref="KeyEncryptionSetup.Read"/>), exactly as the API checks them: outside Development and Test a provider must be chosen.
 /// </summary>
 public static class WorkersStartupValidation
 {
@@ -26,6 +30,14 @@ public static class WorkersStartupValidation
             ValidateDeployed(configuration);
         UnsubscribeOptions.Validate(configuration, developmentOrTest);
         CampaignSendOptions.From(configuration);
+        // Plan 4 Task 15: the Twilio status callback origin, when set (required lazily by the first Twilio send): https and not a loopback outside
+        // Development and Test, as the API checks it.
+        MessagingProviders.ValidatePublicBaseUrl(configuration, developmentOrTest);
+        // Plan 4 Task 15 (carried requirement 1): the Workers decrypt provider connection secrets (ConnectionSecretReader), so they choose their
+        // key-encryption key exactly as the API does, last and in every environment: outside Development and Test a provider is required, and the
+        // local KEK only with Security:AllowLocalKek. Settings only, no network (Key Vault is first contacted on the first unwrap); the message
+        // names the setting, never a value.
+        KeyEncryptionSetup.Read(configuration, environment);
     }
 
     private static void ValidateDeployed(IConfiguration configuration)

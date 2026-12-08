@@ -17,6 +17,9 @@ builder.Logging.AddJsonConsole(o =>
     o.UseUtcTimestamp = true;
     o.TimestampFormat = "yyyy-MM-ddTHH:mm:ss.fffZ";
 });
+// Plan 4 Task 15: ASP.NET Core's request log carries the raw path (webhook route keys, intake and unsubscribe tokens) and scopes it into every
+// line of the request; it stays off whatever the configuration says. RequestLoggingMiddleware logs requests with those segments redacted.
+RequestLoggingMiddleware.DisableRawRequestPathLogging(builder.Logging);
 
 // Outside Development/Test, development defaults (Redis on localhost, localhost account links) refuse to start (M1).
 StartupValidation.Validate(builder.Configuration, builder.Environment);
@@ -33,6 +36,7 @@ var app = builder.Build();
 
 app.UsePlatformForwardedHeaders();
 app.UseMiddleware<CorrelationMiddleware>();
+app.UseMiddleware<RequestLoggingMiddleware>(); // inside the correlation scope; secret path segments redacted
 app.UsePlatformExceptionHandler();
 app.UseRouting();
 app.UsePlatformRealtime(); // hub origin check, before authentication

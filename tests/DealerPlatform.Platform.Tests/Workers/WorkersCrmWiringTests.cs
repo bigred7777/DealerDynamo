@@ -31,6 +31,10 @@ public sealed class WorkersCrmWiringTests(PlatformFixture platform)
     private HostApplicationBuilder Builder(string[] args, bool killSwitch) => WorkersHost.CreateBuilder(args, new Dictionary<string, string?>
     {
         ["ConnectionStrings:KillSwitch"] = killSwitch ? platform.Sql.KillSwitchConnectionString : null,
+        // Plan 4 Task 15: outside Development the Workers choose their KEK at startup, as the API does (the run's test KEK, explicitly allowed).
+        ["Security:Kek:Provider"] = "Local",
+        ["Security:AllowLocalKek"] = "true",
+        ["Encryption:LocalKek"] = DealerPlatform.Testing.Api.IdentityTestHost.Kek,
         ["Crm:Unsubscribe:SigningKey"] = ApiFactory.UnsubscribeSigningKey,
         ["Crm:Unsubscribe:PublicBaseUrl"] = "https://api.dealer.example",
         ["ConnectionStrings:App"] = platform.Sql.AppConnectionString,

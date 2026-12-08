@@ -801,6 +801,10 @@ public sealed class SchedulerTests(PlatformFixture platform)
             ["ConnectionStrings:Relay"] = Sql.RelayConnectionString,
             ["ConnectionStrings:Scheduler"] = scheduler,
             ["ConnectionStrings:KillSwitch"] = scheduler is null ? null : Sql.KillSwitchConnectionString,
+            // Plan 4 Task 15: outside Development the Workers choose their KEK at startup, as the API does (the run's test KEK, explicitly allowed).
+            ["Security:Kek:Provider"] = "Local",
+            ["Security:AllowLocalKek"] = "true",
+            ["Encryption:LocalKek"] = DealerPlatform.Testing.Api.IdentityTestHost.Kek,
             ["RabbitMq:Uri"] = platform.Rabbit.AmqpUri,
             ["Redis:ConnectionString"] = platform.Redis.ConnectionString,
             ["Redis:Environment"] = "t" + Unique(),

@@ -216,6 +216,64 @@ public class OutboxRelayTests(PlatformFixture platform)
         Assert.NotNull((await StateAsync(id)).DispatchedAt);
     }
 
+    /// <summary>
+    /// Plan 4 Task 15 (carried requirement 2): a failure raised while the host is stopping (in production a SqlException 3980, "batch aborted",
+    /// when the stop cancels the running command) is a clean stop, logged below Warning, never at Error; the row stays pending for the next
+    /// relay. The same failure while running is still an Error.
+    /// </summary>
+    [Fact]
+    public async Task Failure_while_stopping_is_a_clean_stop_not_an_error()
+    {
+        await DrainAsync();
+        await using var connection = NewConnection();
+        await using var publisher = new EventPublisher(connection);
+        var (_, domain, entity) = await QueueAsync(connection);
+        var (ta, _) = await TwoTenantsAsync();
+        var id = await InsertAsync(ta, $"{domain}.{entity}.created", DateTime.UtcNow);
+
+        var logger = new ListLogger();
+        var relay = NewRelay(publisher, logger, new OutboxRelayOptions { PollInterval = TimeSpan.FromMilliseconds(50) });
+        Task? stopping = null;
+        relay.AfterPublishBeforeCommit = _ =>
+        {
+            // The host stops while this batch runs (StopAsync cancels the stopping token at once), and the batch then fails.
+            stopping ??= relay.StopAsync(CancellationToken.None);
+            throw new InvalidOperationException("simulated failure during shutdown");
+        };
+        await relay.StartAsync(Ct);
+        var deadline = Stopwatch.StartNew();
+        while (stopping is null && deadline.Elapsed < TimeSpan.FromSeconds(20))
+            await Task.Delay(20);
+        Assert.NotNull(stopping);
+        await stopping.WaitAsync(TimeSpan.FromSeconds(15));
+
+        lock (logger.Entries)
+        {
+            Assert.DoesNotContain(logger.Entries, e => e.Level >= LogLevel.Warning);
+            Assert.Contains(logger.Entries, e => e.Level is LogLevel.Information or LogLevel.Debug && e.Message.Contains("stopping", StringComparison.OrdinalIgnoreCase)
+                && e.Message.Contains(nameof(InvalidOperationException), StringComparison.Ordinal));
+        }
+        Assert.Equal((null, 0), await StateAsync(id));
+
+        // While running, the same failure is an Error.
+        var running = new ListLogger();
+        var failing = NewRelay(publisher, running, new OutboxRelayOptions { PollInterval = TimeSpan.FromMilliseconds(50) });
+        failing.AfterPublishBeforeCommit = _ => throw new InvalidOperationException("simulated failure");
+        await failing.StartAsync(Ct);
+        deadline.Restart();
+        while (deadline.Elapsed < TimeSpan.FromSeconds(20))
+        {
+            lock (running.Entries)
+                if (running.Entries.Any(e => e.Level == LogLevel.Error)) break;
+            await Task.Delay(20);
+        }
+
+        await failing.StopAsync(Ct);
+        lock (running.Entries)
+            Assert.Contains(running.Entries, e => e.Level == LogLevel.Error && e.Message.Contains(nameof(InvalidOperationException), StringComparison.Ordinal));
+        await DrainAsync();
+    }
+
     [Fact]
     public async Task Poisoned_message_stops_being_selected()
     {

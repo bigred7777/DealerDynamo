@@ -135,46 +135,62 @@ public static class CrmServiceCollectionExtensions
         services.TryAddSingleton<MessageSender>();
         services.TryAddSingleton<SystemSmsSender>();
         services.TryAddSingleton<MessageService>();
-        // Plan 4 Task 9: the Twilio SMS adapter (keyed under ProviderKind.Twilio; a singleton, so HTTP goes through named clients), its
-        // webhook route keys and the delivery callbacks. The send client has a 10 s timeout and NO retrying handler (a send POST is never
-        // retried automatically); the lookup client (GETs) 30 s.
-        // Fix round 1 (M7): no redirects followed (a redirected POST could be replayed elsewhere; Twilio never redirects the API).
-        services.AddHttpClient(TwilioClient.SendClientName, c => c.Timeout = TwilioClient.SendTimeout)
-            .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false });
-        services.AddHttpClient(TwilioClient.LookupClientName, c => c.Timeout = TwilioClient.LookupTimeout)
-            .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false });
-        services.TryAddSingleton<TwilioClient>();
+        // Plan 4 Task 9: the Twilio SMS adapter (keyed under ProviderKind.Twilio; a singleton, so HTTP goes through the named clients of
+        // AddProviderHttpClients), its webhook route keys and the delivery callbacks.
+        services.AddProviderHttpClients();
         services.TryAddSingleton<ProviderWebhookRouteService>();
         services.TryAddSingleton<DeliveryCallbackService>();
         services.TryAddSingleton<ISecretAccessGuard, AlwaysAllowSecretAccess>();
         services.AddSmsAdapter<TwilioSmsProvider>(ProviderKind.Twilio);
-        // Plan 4 Task 12: onboarding provisioning (ops actions, API) and its reconciler's polls (Workers). 30 s timeout (Trust Hub and provisioning),
-        // no redirects, NO retrying handler: creates are not idempotent, so the provisioning service looks objects up before creating them.
-        services.AddHttpClient(TwilioProvisioningClient.ClientName, c => c.Timeout = TwilioProvisioningClient.Timeout)
-            .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false });
-        services.TryAddSingleton<TwilioProvisioningClient>();
+        // Plan 4 Task 12: onboarding provisioning (ops actions, API) and its reconciler's polls (Workers).
         services.TryAddSingleton<TwilioProvisioning>();
-        // Plan 4 Task 11: the SendGrid email adapter (keyed under ProviderKind.SendGrid), as Twilio's: the send client has a 10 s timeout, NO
-        // retrying handler and follows no redirects; the API client (the idempotent suppression DELETEs) 30 s. The suppression sync runs from
-        // the crm-email-suppression consumer (Workers).
-        services.AddHttpClient(SendGridClient.SendClientName, c => c.Timeout = SendGridClient.SendTimeout)
-            .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false });
-        services.AddHttpClient(SendGridClient.ApiClientName, c => c.Timeout = SendGridClient.ApiTimeout)
-            .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false });
-        services.TryAddSingleton<SendGridClient>();
+        // Plan 4 Task 11: the SendGrid email adapter (keyed under ProviderKind.SendGrid). The suppression sync runs from the crm-email-suppression
+        // consumer (Workers).
         services.TryAddSingleton<ISuppressionSync, SendGridSuppressionSync>();
         services.AddEmailAdapter<SendGridEmailProvider>(ProviderKind.SendGrid);
-        // Plan 4 Task 13: SendGrid onboarding provisioning (ops actions, API) and the reconciler's domain validation polls (Workers), as Twilio's:
-        // 30 s, no redirects, NO retrying handler. The DNS zone client (Azure DNS, managed identity) only when AzureDns:* is configured;
-        // without it the subdomain action answers 503 dns-not-configured.
-        services.AddHttpClient(SendGridProvisioningClient.ClientName, c => c.Timeout = SendGridProvisioningClient.Timeout)
-            .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false });
-        services.TryAddSingleton<SendGridProvisioningClient>();
+        // Plan 4 Task 13: SendGrid onboarding provisioning (ops actions, API) and the reconciler's domain validation polls (Workers). The DNS zone
+        // client (Azure DNS, managed identity) only when AzureDns:* is configured; without it the subdomain action answers 503 dns-not-configured.
         services.TryAddSingleton<SendGridProvisioning>();
         // Fix round 1 (M1): the DMARC check before a dealer's own domain goes live (spec 7.9).
         services.TryAddSingleton<IDmarcChecker, DnsClientDmarcChecker>();
         if (AzureDnsOptions.From(configuration) is { } dns)
             services.TryAddSingleton<IDnsZoneClient>(_ => new AzureDnsZoneClient(dns));
+    }
+
+    /// <summary>
+    /// The provider HTTP clients (Plan 4 Tasks 9, 11-13; global constraints), one named client each, and the singletons that use them
+    /// (<see cref="TwilioClient"/>, <see cref="TwilioProvisioningClient"/>, <see cref="SendGridClient"/>, <see cref="SendGridProvisioningClient"/>):
+    /// <list type="bullet">
+    /// <item>sends (<see cref="TwilioClient.SendClientName"/>, <see cref="SendGridClient.SendClientName"/>): 10 s, and NO retrying handler: a send
+    /// POST is never retried automatically (an unknown outcome is the send path's business, never resent);</item>
+    /// <item>lookups and the idempotent suppression DELETEs (<see cref="TwilioClient.LookupClientName"/>, <see cref="SendGridClient.ApiClientName"/>):
+    /// 30 s; their callers may retry;</item>
+    /// <item>provisioning (<see cref="TwilioProvisioningClient.ClientName"/>, <see cref="SendGridProvisioningClient.ClientName"/>): 30 s, no retrying
+    /// handler (creates are not idempotent: the provisioning services look objects up before creating them).</item>
+    /// </list>
+    /// No client follows redirects (fix round 1, M7: a redirected POST could be replayed elsewhere; the providers never redirect their APIs), and
+    /// base URLs are fixed per region enum in the clients themselves. Used by both hosts and by the live smoke tests.
+    /// </summary>
+    public static IServiceCollection AddProviderHttpClients(this IServiceCollection services)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        foreach (var (name, timeout) in new[]
+                 {
+                     (TwilioClient.SendClientName, TwilioClient.SendTimeout), (TwilioClient.LookupClientName, TwilioClient.LookupTimeout),
+                     (TwilioProvisioningClient.ClientName, TwilioProvisioningClient.Timeout),
+                     (SendGridClient.SendClientName, SendGridClient.SendTimeout), (SendGridClient.ApiClientName, SendGridClient.ApiTimeout),
+                     (SendGridProvisioningClient.ClientName, SendGridProvisioningClient.Timeout),
+                 })
+        {
+            services.AddHttpClient(name, c => c.Timeout = timeout)
+                .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false });
+        }
+
+        services.TryAddSingleton<TwilioClient>();
+        services.TryAddSingleton<TwilioProvisioningClient>();
+        services.TryAddSingleton<SendGridClient>();
+        services.TryAddSingleton<SendGridProvisioningClient>();
+        return services;
     }
 
     private static void AddCrmCore(this IServiceCollection services)

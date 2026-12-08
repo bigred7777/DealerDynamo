@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Http.Connections;
 using Microsoft.AspNetCore.SignalR;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using StackExchange.Redis;
 using PlatformRedisOptions = DealerPlatform.Caching.RedisOptions;
 using SignalRRedisOptions = Microsoft.AspNetCore.SignalR.StackExchangeRedis.RedisOptions;
@@ -29,10 +30,15 @@ public static class RealtimeSetup
     public static ISignalRServerBuilder AddPlatformSignalR(this IServiceCollection services)
     {
         var builder = services.AddSignalR().AddStackExchangeRedis();
-        services.AddOptions<SignalRRedisOptions>().Configure<PlatformRedisOptions>((o, redis) =>
+        // Plan 4 Task 15: the backplane's connection is opened through BackplaneConnections, and its lifetime manager tolerates a Redis that
+        // does not answer the UNSUBSCRIBE sent at shutdown (TolerantRedisHubLifetimeManager): disposing the host never throws for it.
+        services.TryAddSingleton<BackplaneConnections>();
+        services.Replace(ServiceDescriptor.Singleton(typeof(HubLifetimeManager<>), typeof(TolerantRedisHubLifetimeManager<>)));
+        services.AddOptions<SignalRRedisOptions>().Configure<PlatformRedisOptions, BackplaneConnections>((o, redis, connections) =>
         {
             o.Configuration = redis.ToConfiguration();
             o.Configuration.ChannelPrefix = RedisChannel.Literal(ChannelPrefix(redis.Environment));
+            o.ConnectionFactory = log => connections.ConnectAsync(o.Configuration, log);
         });
         return builder;
     }

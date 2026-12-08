@@ -58,6 +58,14 @@ public sealed class OutboxRelay(
             {
                 return;
             }
+            catch (Exception ex) when (stoppingToken.IsCancellationRequested)
+            {
+                // Plan 4 Task 15: the host is stopping. Cancelling the batch's command surfaces as a SqlException (3980, "batch aborted"), a
+                // closed connection or similar rather than as a cancellation; the transaction rolled back and the rows stay pending for the next
+                // relay (what the broker already confirmed is redelivered and absorbed by the inbox). A clean stop, not an error.
+                logger.LogInformation("Outbox relay stopping: the batch in progress ended with {Error}; its rows stay pending.", ConsumerHost.Describe(ex));
+                return;
+            }
             catch (Exception ex)
             {
                 logger.LogError("Outbox relay batch failed ({Error}).", ConsumerHost.Describe(ex));

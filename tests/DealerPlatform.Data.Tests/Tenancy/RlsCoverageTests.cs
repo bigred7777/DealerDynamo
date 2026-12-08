@@ -249,6 +249,124 @@ public class RlsCoverageTests(SqlServerFixture sql)
         }
     }
 
+    /// <summary>
+    /// The tables Plan 4 (real SMS and email delivery) added, from its migrations since 0464843. Every one but the pre-tenant webhook route
+    /// table carries the four tenant predicates; <see cref="ProcOnlyPlan4Tables"/> are also closed to dp_app (see the test below).
+    /// </summary>
+    private static readonly (string Schema, string Table)[] Plan4TenantTables =
+    [
+        ("platform", "TenantEntitlement"),
+        ("integration", "ProviderConnection"), ("integration", "ProviderConnectionSecret"), ("integration", "ProviderSender"),
+        ("integration", "MessagingOnboarding"), ("integration", "MessagingBusinessProfile"), ("integration", "MessagingSlug"),
+        ("integration", "ProviderEventReceipt"),
+        ("crm", "MessageUsage"), ("crm", "ConsentEvidence"), ("crm", "ThirdPartyConsentSource"),
+    ];
+
+    /// <summary>Plan 4's ProcOnly tables (spec 7.3): the encrypted connection secrets (under RLS) and the pre-tenant webhook routes (outside it).</summary>
+    private static readonly (string Schema, string Table, string[] Procedures)[] ProcOnlyPlan4Tables =
+    [
+        ("integration", "ProviderConnectionSecret", ["usp_GetProviderConnectionSecret", "usp_PutProviderConnectionSecret"]),
+        ("integration", "ProviderWebhookRoute", ["usp_CreateProviderWebhookRoute", "usp_GetProviderWebhookRouteKey", "usp_ResolveProviderWebhook"]),
+    ];
+
+    /// <summary>
+    /// Plan 4 Task 15: the isolation suite covers every table Plan 4 added. Each is in the EF model and in the database enumeration, with the four
+    /// tenant predicates in its schema's policy (the webhook route table is instead a known RLS exclusion). <c>ProviderConnectionSecret</c> and
+    /// <c>ProviderWebhookRoute</c> are ProcOnly: dp_app may not read or write them directly (SELECT, INSERT, UPDATE and DELETE denied), dp_app holds
+    /// EXECUTE on their procedures, and those manifest procedures are the only code in the database that reads or writes them. dp_platform has no
+    /// access to the secrets either (spec 7.3: no dp_platform grant).
+    /// </summary>
+    [Fact]
+    public async Task Isolation_suite_covers_plan4_tables()
+    {
+        await using var conn = await Db.OpenAsync(sql.AdminConnectionString);
+        var enumerated = (await Db.QueryAsync(conn, TablesSql)).ToDictionary(r => ((string)r[0]!, (string)r[1]!), r => (int)r[3]!);
+        await using var db = TenantScope.Create(sql, null, connectionString: sql.AdminConnectionString);
+        var model = db.Model.GetEntityTypes().Where(e => e.GetTableName() is not null)
+            .Select(e => (Schema: e.GetSchema() ?? "dbo", Table: e.GetTableName()!)).ToHashSet();
+
+        var problems = new List<string>();
+        foreach (var t in Plan4TenantTables)
+        {
+            if (!model.Contains(t))
+                problems.Add($"{t.Schema}.{t.Table}: not in the EF model");
+            if (!enumerated.TryGetValue(t, out var objectId))
+            {
+                problems.Add($"{t.Schema}.{t.Table}: not enumerated by the isolation suite (no TenantId column, or excluded from RLS)");
+                continue;
+            }
+
+            var actual = (await Db.QueryAsync(conn,
+                    "SELECT predicate_type, operation, predicate_definition FROM sys.security_predicates WHERE target_object_id = @id", ("@id", objectId)))
+                .Select(r => new Pred(Convert.ToInt32(r[0]), r[1] is null ? null : Convert.ToInt32(r[1]), (string)r[2]!)).ToHashSet();
+            if (!actual.SetEquals(Expected(t.Schema, t.Table, temporalType: 0)))
+                problems.Add($"{t.Schema}.{t.Table}: predicates [{string.Join("; ", actual)}]");
+        }
+
+        // No Plan 4 table is missing from the list: every integration.* table with a TenantId column is either listed or came with Plan 1-3.
+        var plan4Integration = Plan4TenantTables.Where(t => t.Schema == "integration").ToHashSet();
+        var earlierIntegration = new HashSet<(string, string)>
+        {
+            ("integration", "InboundAddress"), ("integration", "ExternalReference"), ("integration", "IntegrationConnection"),
+            ("integration", "IntegrationLog"), ("integration", "IntegrationRun"),
+        };
+        foreach (var t in enumerated.Keys.Where(k => k.Item1 == "integration"))
+        {
+            if (!plan4Integration.Contains(t) && !earlierIntegration.Contains(t))
+                problems.Add($"{t.Item1}.{t.Item2}: an integration table this test does not classify (add it to Plan4TenantTables)");
+        }
+
+        // The webhook routes: outside RLS on purpose (resolved before any tenant is known), so outside the enumeration.
+        Assert.False(enumerated.ContainsKey(("integration", "ProviderWebhookRoute")));
+        Assert.Contains(("integration", "ProviderWebhookRoute"), model);
+        Assert.True(problems.Count == 0, "Plan 4 isolation gaps:\n" + string.Join("\n", problems));
+
+        var (tenant, _) = await TestData.SeedTenantAsync(sql, "Iso4 " + Guid.NewGuid().ToString("N")[..10]);
+        await using var app = await Db.OpenAsync(sql.AppConnectionString, tenant);
+        await using var platformLogin = await Db.OpenAsync(sql.PlatformConnectionString, tenant);
+        foreach (var (schema, table, procedures) in ProcOnlyPlan4Tables)
+        {
+            Assert.Equal("ProcOnly", await Db.ScalarAsync(conn,
+                "SELECT AppAccess FROM security.TableAccess WHERE SchemaName = @s AND TableName = @t", ("@s", schema), ("@t", table)));
+            foreach (var statement in new[]
+                     {
+                         $"SELECT COUNT(*) FROM {schema}.{table}",
+                         $"SELECT TOP (1) TenantId FROM {schema}.{table} WHERE TenantId = @t",
+                         $"UPDATE {schema}.{table} SET TenantId = TenantId WHERE TenantId = @t",
+                         $"DELETE FROM {schema}.{table} WHERE TenantId = @t",
+                     })
+            {
+                var e = await Assert.ThrowsAsync<SqlException>(() => Db.ScalarAsync(app, statement, ("@t", tenant)));
+                Assert.True(Db.IsPermissionDenied(e), $"dp_app {statement}: expected permission denied, got {e.Number}: {e.Message}");
+            }
+
+            var insert = await Assert.ThrowsAsync<SqlException>(() => Db.ScalarAsync(app,
+                $"INSERT {schema}.{table} (TenantId) VALUES (@t)", ("@t", tenant)));
+            Assert.True(Db.IsPermissionDenied(insert), $"dp_app INSERT {schema}.{table}: expected permission denied, got {insert.Number}: {insert.Message}");
+
+            // The procedures are the access path: dp_app may execute each, and they are exactly the manifest's procedures that touch the table.
+            foreach (var procedure in procedures)
+            {
+                Assert.Equal(1, await Db.ScalarAsync(app, "SELECT HAS_PERMS_BY_NAME(@p, 'OBJECT', 'EXECUTE')", ("@p", $"{schema}.{procedure}")));
+                Assert.Equal(1, await Db.ScalarAsync(conn,
+                    "SELECT COUNT(*) FROM security.ProcAccess WHERE SchemaName = @s AND ProcName = @p", ("@s", schema), ("@p", procedure)));
+            }
+
+            var touching = (await Db.QueryAsync(conn, """
+                    SELECT DISTINCT OBJECT_SCHEMA_NAME(d.referencing_id) + N'.' + OBJECT_NAME(d.referencing_id)
+                    FROM sys.sql_expression_dependencies d
+                    WHERE d.referenced_id = OBJECT_ID(@table) AND OBJECTPROPERTY(d.referencing_id, 'IsProcedure') = 1
+                    """, ("@table", $"{schema}.{table}")))
+                .Select(r => (string)r[0]!).Order(StringComparer.Ordinal).ToArray();
+            Assert.Equal(procedures.Select(p => $"{schema}.{p}").Order(StringComparer.Ordinal).ToArray(), touching);
+        }
+
+        // dp_platform holds nothing on the secrets: no table access, and the read procedure is denied to it.
+        var platformSelect = await Assert.ThrowsAsync<SqlException>(() => Db.ScalarAsync(platformLogin, "SELECT COUNT(*) FROM integration.ProviderConnectionSecret"));
+        Assert.True(Db.IsPermissionDenied(platformSelect), $"dp_platform SELECT: expected permission denied, got {platformSelect.Number}");
+        Assert.Equal(0, await Db.ScalarAsync(platformLogin, "SELECT HAS_PERMS_BY_NAME(N'integration.usp_GetProviderConnectionSecret', 'OBJECT', 'EXECUTE')"));
+    }
+
     private const string SnapshotSql = """
         SELECT pol.name, pol.is_enabled, pol.is_schema_bound, CONVERT(varchar(30), pol.modify_date, 126),
                p.target_object_id, p.predicate_type, ISNULL(p.operation, -1), p.predicate_definition

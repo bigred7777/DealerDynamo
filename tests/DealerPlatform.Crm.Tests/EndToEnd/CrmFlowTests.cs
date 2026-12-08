@@ -145,6 +145,10 @@ public sealed class CrmFlowTests(PlatformFixture platform) : IAsyncLifetime
             ["ConnectionStrings:Scheduler"] = Sql.SchedulerConnectionString,
             // Plan 4 Task 8: required outside Development (the third-party consent kill switch ends entitlements on it, as dp_killswitch).
             ["ConnectionStrings:KillSwitch"] = Sql.KillSwitchConnectionString,
+            // Plan 4 Task 15: outside Development the Workers choose their KEK at startup, as the API does (the run's test KEK, explicitly allowed).
+            ["Security:Kek:Provider"] = "Local",
+            ["Security:AllowLocalKek"] = "true",
+            ["Encryption:LocalKek"] = DealerPlatform.Testing.Api.IdentityTestHost.Kek,
             ["RabbitMq:Uri"] = platform.Rabbit.AmqpUri,
             ["RabbitMq:ClientName"] = "crm-e2e-" + Guid.NewGuid().ToString("N")[..8],
             ["Redis:ConnectionString"] = platform.Redis.ConnectionString,

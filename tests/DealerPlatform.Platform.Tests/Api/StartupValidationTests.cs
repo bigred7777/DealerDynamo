@@ -34,6 +34,7 @@ public sealed class StartupValidationTests(PlatformFixture platform)
         ["Crm:Webhooks:SigningKey"] = "s3cret-webhook-signing-key-0123456789abcdef",
         ["Crm:Unsubscribe:SigningKey"] = "s3cret-unsubscribe-signing-key-0123456789abcdef",
         ["Crm:Unsubscribe:PublicBaseUrl"] = "https://app.dealer.example",
+        ["Webhooks:PublicBaseUrl"] = "https://hooks.dealer.example",
     };
 
     private static readonly Dictionary<string, string?> ValidWorkers = new()
@@ -45,6 +46,9 @@ public sealed class StartupValidationTests(PlatformFixture platform)
         ["ConnectionStrings:KillSwitch"] = "Server=sql.internal;Database=dp;User ID=dp_killswitch;Password=s3cret-sql",
         ["Crm:Unsubscribe:SigningKey"] = "s3cret-unsubscribe-signing-key-0123456789abcdef",
         ["Crm:Unsubscribe:PublicBaseUrl"] = "https://api.dealer.example",
+        ["Security:Kek:Provider"] = "AzureKeyVault",
+        ["Security:Kek:AzureKeyVault:KeyId"] = "https://kek-example.vault.azure.net/keys/dp-kek",
+        ["Webhooks:PublicBaseUrl"] = "https://hooks.dealer.example",
     };
 
     private static IConfiguration Config(Dictionary<string, string?> values, string? key = null, string? value = null)
@@ -92,6 +96,11 @@ public sealed class StartupValidationTests(PlatformFixture platform)
     [InlineData("Crm:Unsubscribe:PublicBaseUrl", "https://localhost")]
     [InlineData("Crm:Unsubscribe:PublicBaseUrl", "http://app.dealer.example")]
     [InlineData("Crm:Unsubscribe:PublicBaseUrl", "/relative")]
+    [InlineData("Webhooks:PublicBaseUrl", "http://hooks.dealer.example")]
+    [InlineData("Webhooks:PublicBaseUrl", "https://localhost")]
+    [InlineData("Webhooks:PublicBaseUrl", "https://127.0.0.1:8443")]
+    [InlineData("Webhooks:PublicBaseUrl", "https://[::1]")]
+    [InlineData("Webhooks:PublicBaseUrl", "https://hooks.dealer.example/?x=1")]
     public void Api_refuses_development_defaults_outside_development(string key, string? value)
     {
         var e = Assert.Throws<InvalidOperationException>(() => StartupValidation.Validate(Config(ValidApi, key, value), new Env("Production")));
@@ -113,11 +122,57 @@ public sealed class StartupValidationTests(PlatformFixture platform)
     [InlineData("Crm:Unsubscribe:SigningKey", null)]
     [InlineData("Crm:Unsubscribe:SigningKey", "s3cret-too-short")]
     [InlineData("Crm:Unsubscribe:PublicBaseUrl", "https://127.0.0.1")]
+    [InlineData("Security:Kek:Provider", null)]
+    [InlineData("Security:Kek:Provider", "s3cret-provider")]
+    [InlineData("Security:Kek:AzureKeyVault:KeyId", null)]
+    [InlineData("Security:Kek:AzureKeyVault:KeyId", "https://kek-example.vault.azure.net/secrets/s3cret-name")]
+    [InlineData("Webhooks:PublicBaseUrl", "http://hooks.dealer.example")]
+    [InlineData("Webhooks:PublicBaseUrl", "https://localhost")]
+    [InlineData("Webhooks:PublicBaseUrl", "https://127.0.0.1")]
     public void Workers_refuse_development_defaults_outside_development(string key, string? value)
     {
         var e = Assert.Throws<InvalidOperationException>(() => WorkersStartupValidation.Validate(Config(ValidWorkers, key, value), new Env("Staging")));
         Assert.Contains($"'{key}'", e.Message, StringComparison.Ordinal);
         AssertNoValues(e.Message, value);
+    }
+
+    /// <summary>
+    /// Plan 4 Task 15: <c>Webhooks:PublicBaseUrl</c> stays optional (required lazily, by the first Twilio send or webhook), and Development keeps
+    /// any absolute http(s) origin (a tunnel, or http://localhost), but a malformed one is refused in every environment.
+    /// </summary>
+    [Fact]
+    public void Webhooks_public_base_url_is_optional_and_development_keeps_local_origins()
+    {
+        var withoutApi = new Dictionary<string, string?>(ValidApi);
+        withoutApi.Remove("Webhooks:PublicBaseUrl");
+        var withoutWorkers = new Dictionary<string, string?>(ValidWorkers);
+        withoutWorkers.Remove("Webhooks:PublicBaseUrl");
+        StartupValidation.Validate(Config(withoutApi), new Env("Production"));
+        WorkersStartupValidation.Validate(Config(withoutWorkers), new Env("Production"));
+        foreach (var local in new[] { "http://localhost:5000", "https://localhost", "http://127.0.0.1:8080" })
+        {
+            StartupValidation.Validate(Config([], "Webhooks:PublicBaseUrl", local), new Env("Development"));
+            WorkersStartupValidation.Validate(Config([], "Webhooks:PublicBaseUrl", local), new Env("Test"));
+        }
+
+        foreach (var environment in new[] { "Development", "Production" })
+        {
+            var e = Assert.Throws<InvalidOperationException>(() =>
+                WorkersStartupValidation.Validate(Config(environment == "Development" ? [] : ValidWorkers, "Webhooks:PublicBaseUrl", "ftp://hooks.dealer.example"), new Env(environment)));
+            Assert.Contains("'Webhooks:PublicBaseUrl'", e.Message, StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>Plan 4 Task 15 (carried requirement 1): the Workers decrypt provider secrets, so they choose their KEK as the API does.</summary>
+    [Fact]
+    public void Workers_need_a_kek_provider_outside_development_and_the_local_kek_must_be_allowed()
+    {
+        var local = new Dictionary<string, string?>(ValidWorkers) { ["Security:Kek:Provider"] = "Local", ["Security:Kek:AzureKeyVault:KeyId"] = null };
+        var e = Assert.Throws<InvalidOperationException>(() => WorkersStartupValidation.Validate(Config(local), new Env("Production")));
+        Assert.Contains("'Security:AllowLocalKek'", e.Message, StringComparison.Ordinal);
+        local["Security:AllowLocalKek"] = "true";
+        WorkersStartupValidation.Validate(Config(local), new Env("Production"));
+        WorkersStartupValidation.Validate(Config([]), new Env("Development"));
     }
 
     [Fact]
