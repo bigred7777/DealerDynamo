@@ -255,9 +255,13 @@ own-domain, own-domain/verify). Points to know:
 - **Re-running `subdomain`** re-upserts the CNAMEs, re-configures the signed event webhook (a new route key, promoted only once SendGrid
   confirms the URL; a changed signing key keeps the previous one verifying for 24 h) and refreshes the From addresses. A failed webhook update
   leaves the step Done with `webhook-update-failed`: run it again within `Webhooks:RetiredRouteKeyGrace`.
-- **Own domains** are authenticated in the group's subuser. `own-domain` returns the CNAMEs for the dealer to publish (nothing is written to
-  our zone); `own-domain/verify` validates them and moves the From address of the rooftop (or of every group rooftop without a live domain of
-  its own) to the dealer's domain. Replies still go to the rooftop's crm inbound address.
+- **Own domains** are authenticated in the group's subuser, and only after the group's `subdomain` step is Done (it configures the signed
+  event webhook; 409 `subdomain-required` otherwise). `own-domain` returns the CNAMEs for the dealer to publish (nothing is written to our
+  zone); `own-domain/verify` validates them, then requires the dealer's `_dmarc.{domain}` TXT record with `v=DMARC1` and a `p=` policy
+  (409 `dmarc-missing`; 503 `dmarc-lookup-unavailable` when DNS does not answer), and only then moves the From address of the rooftop (or
+  of every group rooftop without a live domain of its own) to the dealer's domain. Replies still go to the rooftop's crm inbound address.
+- **A rooftop with no email sender** while email is live is refused with `email-sender-not-provisioned`: re-run `subdomain` or run its
+  `test-send`.
 
 ## 4. Consent and quiet hours
 

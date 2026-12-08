@@ -3,6 +3,8 @@
     <!-- MIT. Plan 4 Task 13: the shared email parent domain's Azure DNS zone (SendGrid domain authentication CNAMEs), managed identity. -->
     <PackageReference Include="Azure.Identity" Version="1.21.0" />
     <PackageReference Include="Azure.ResourceManager.Dns" Version="1.1.1" />
+    <!-- Apache-2.0. Plan 4 Task 13 fix round 1: the DMARC TXT lookup before a dealer's own domain goes live. -->
+    <PackageReference Include="DnsClient" Version="1.8.0" />
     <!-- Apache-2.0. E.164 normalisation of phone numbers (global constraint: contact points). -->
     <PackageReference Include="libphonenumber-csharp" Version="9.0.45" />
     <PackageReference Include="Microsoft.Extensions.Caching.Memory" Version="10.0.15" />

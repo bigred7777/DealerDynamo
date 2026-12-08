@@ -41,4 +41,10 @@ public static class SendGateReasons
 
     /// <summary>The channel's onboarding tracks are not all Done (<see cref="Onboarding.IChannelLiveStatus"/>).</summary>
     public const string ChannelNotLive = "channel-not-live";
+
+    /// <summary>
+    /// Plan 4 Task 13 fix round 1 (M7): email is live for the rooftop but it has no email sender on the connection (a rooftop added after the
+    /// <c>subdomain</c> step; re-run it, or run the rooftop's email <c>test-send</c>).
+    /// </summary>
+    public const string EmailSenderNotProvisioned = "email-sender-not-provisioned";
 }

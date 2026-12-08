@@ -19,8 +19,9 @@ public interface IChannelLiveStatus
     /// rooftop's own once its <c>SmsBrand/business-profile</c> is Done (a separate EIN; <see cref="OnboardingService.IsOwnBrandUnit"/>),
     /// otherwise the group's.</item>
     /// <item>Email: the whole <c>EmailGroup</c> track; or the rooftop's whole <c>EmailRooftopDomain</c> track plus <c>EmailGroup/subuser</c>
-    /// (the own domain is authenticated in the group's subuser); or (Plan 4 Task 13) the group's whole <c>EmailGroupDomain</c> track plus
-    /// <c>EmailGroup/subuser</c>.</item>
+    /// and <c>EmailGroup/subdomain</c> (the own domain is authenticated in the group's subuser, and the signed event webhook, which brings
+    /// unsubscribes, spam reports and bounces back, is configured by the subdomain step: Task 13 fix round 1, I1); or (Plan 4 Task 13) the
+    /// group's whole <c>EmailGroupDomain</c> track plus <c>EmailGroup/subuser</c> and <c>EmailGroup/subdomain</c>.</item>
     /// <item>Any other channel: false.</item>
     /// </list>
     /// The context must be <paramref name="tenantId"/>'s (else <see cref="InvalidOperationException"/>); RLS keeps other tenants' rows out.
@@ -109,8 +110,8 @@ public sealed class ChannelLiveStatus : IChannelLiveStatus
                 return TrackDone(OnboardingTrack.SmsBrand, ownBrand ? rooftopId : null);
             case ContactChannel.Email:
                 return TrackDone(OnboardingTrack.EmailGroup, null)
-                    || (TrackDone(OnboardingTrack.EmailRooftopDomain, rooftopId) && Done(OnboardingTrack.EmailGroup, null, OnboardingSteps.Subuser))
-                    || (TrackDone(OnboardingTrack.EmailGroupDomain, null) && Done(OnboardingTrack.EmailGroup, null, OnboardingSteps.Subuser));
+                    || ((TrackDone(OnboardingTrack.EmailRooftopDomain, rooftopId) || TrackDone(OnboardingTrack.EmailGroupDomain, null))
+                        && Done(OnboardingTrack.EmailGroup, null, OnboardingSteps.Subuser) && Done(OnboardingTrack.EmailGroup, null, OnboardingSteps.Subdomain));
             default:
                 return false;
         }

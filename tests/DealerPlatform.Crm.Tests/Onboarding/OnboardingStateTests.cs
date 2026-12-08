@@ -427,10 +427,13 @@ public sealed class OnboardingStateTests(PlatformFixture platform) : IAsyncLifet
         var (tenantId, rooftopA, rooftopB) = await TenantAsync();
         Assert.False(await IsLiveAsync(tenantId, rooftopA, ContactChannel.Email));
 
-        // The own-domain route needs the group's subuser too (the domain is authenticated in that subuser).
+        // The own-domain route needs the group's subuser (the domain is authenticated in that subuser) and, Task 13 fix round 1 (I1), its
+        // subdomain step (which configures the signed event webhook: unsubscribes, spam reports and bounces).
         await CompleteAsync(tenantId, OnboardingTrack.EmailRooftopDomain, rooftopB);
         Assert.False(await IsLiveAsync(tenantId, rooftopB, ContactChannel.Email));
         Assert.IsType<OnboardingWriteResult.Ok>(await SetAsync(tenantId, OnboardingTrack.EmailGroup, null, OnboardingSteps.Subuser, OnboardingStepStatus.Done));
+        Assert.False(await IsLiveAsync(tenantId, rooftopB, ContactChannel.Email));
+        Assert.IsType<OnboardingWriteResult.Ok>(await SetAsync(tenantId, OnboardingTrack.EmailGroup, null, OnboardingSteps.Subdomain, OnboardingStepStatus.Done));
         Assert.True(await IsLiveAsync(tenantId, rooftopB, ContactChannel.Email));
         Assert.False(await IsLiveAsync(tenantId, rooftopA, ContactChannel.Email));
         Assert.False(await IsLiveAsync(tenantId, rooftopB, ContactChannel.Sms));
@@ -449,8 +452,8 @@ public sealed class OnboardingStateTests(PlatformFixture platform) : IAsyncLifet
         // Every step of the group track counts: a failed subdomain after live takes the group route down.
         Assert.IsType<OnboardingWriteResult.Ok>(await SetAsync(tenantId, OnboardingTrack.EmailGroup, null, OnboardingSteps.Subdomain, OnboardingStepStatus.Failed));
         Assert.False(await IsLiveAsync(tenantId, rooftopA, ContactChannel.Email));
-        // B's own domain keeps B live (its subuser is still Done).
-        Assert.True(await IsLiveAsync(tenantId, rooftopB, ContactChannel.Email));
+        // Task 13 fix round 1 (I1): B's own domain does not keep B live either: without the subdomain step there is no signed event webhook.
+        Assert.False(await IsLiveAsync(tenantId, rooftopB, ContactChannel.Email));
     }
 
     [Fact]

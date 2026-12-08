@@ -16,7 +16,7 @@ namespace DealerPlatform.Crm.Onboarding;
 /// that is not a letter or digit stripped to a hyphen, lower case, runs of hyphens collapsed, hyphens trimmed, at most <see cref="MaxLength"/>
 /// characters (cut at the limit, trailing hyphen trimmed again); nothing left gives the fallback (<c>dealer</c> / <c>store</c>).</item>
 /// <item><b>Reserved</b> names (<see cref="IsReserved"/>: infrastructure labels such as <c>www</c>, <c>mail</c>, <c>api</c>, <c>admin</c>,
-/// SendGrid's own <c>em{digits}</c>, <c>url{digits}</c>, <c>s1</c>, <c>s2</c>, and mailbox roles such as <c>postmaster</c>) are never used
+/// SendGrid's own <c>em{digits}</c>, <c>url{digits}</c>, <c>s1</c>, <c>s2</c>, purely numeric labels, and mailbox roles such as <c>postmaster</c>) are never used
 /// as they are: they get a numeric suffix, as a collision does.</item>
 /// <item><b>Stored once</b> (<see cref="MessagingSlug"/>, manifest ReadInsert) at first use, then always read back: renaming the tenant or
 /// rooftop never moves its addresses or DNS names.</item>
@@ -155,7 +155,8 @@ public static partial class EmailSlugs
             ? new[] { "UX_MessagingSlug_Unit", "UX_MessagingSlug_TenantSlug", "UX_MessagingSlug_RooftopSlug" }.FirstOrDefault(i => sql.Message.Contains(i, StringComparison.Ordinal)) ?? "unknown"
             : null;
 
-    [GeneratedRegex("^(?:em|url|s|o)[0-9]+$", RegexOptions.CultureInvariant)]
+    // SendGrid's own label shapes, and (fix round 1, M6) purely numeric labels.
+    [GeneratedRegex("^(?:(?:em|url|s|o)[0-9]+|[0-9]+)$", RegexOptions.CultureInvariant)]
     private static partial Regex SendGridLabel();
 
     [GeneratedRegex("^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$", RegexOptions.CultureInvariant)]

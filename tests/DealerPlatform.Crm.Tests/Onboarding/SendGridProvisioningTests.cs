@@ -63,7 +63,8 @@ public sealed class SendGridProvisioningTests(PlatformFixture platform) : IAsync
         await _api.DisposeAsync();
     }
 
-    private sealed record Host(WebApplicationFactory<ApiEntryPoint> App, FakeSendGrid Fake, FakeSendGridProvisioning SendGrid, FakeDnsZone Dns, Operator Op)
+    private sealed record Host(
+        WebApplicationFactory<ApiEntryPoint> App, FakeSendGrid Fake, FakeSendGridProvisioning SendGrid, FakeDnsZone Dns, FakeDmarcChecker Dmarc, Operator Op)
     {
         public IServiceProvider Services => App.Services;
     }
@@ -74,6 +75,7 @@ public sealed class SendGridProvisioningTests(PlatformFixture platform) : IAsync
         var zone = new FakeDnsZone();
         var sendGrid = new FakeSendGridProvisioning { Zone = zone };
         var fake = new FakeSendGrid { Provisioning = sendGrid };
+        var dmarc = new FakeDmarcChecker();
         var app = _api.WithWebHostBuilder(b =>
         {
             if (ips)
@@ -87,6 +89,7 @@ public sealed class SendGridProvisioningTests(PlatformFixture platform) : IAsync
             b.ConfigureTestServices(s =>
             {
                 s.AddSingleton<IHttpClientFactory>(fake.Factory);
+                s.AddSingleton<IDmarcChecker>(dmarc);
                 if (dns)
                     s.AddSingleton<IDnsZoneClient>(zone);
             });
@@ -96,7 +99,7 @@ public sealed class SendGridProvisioningTests(PlatformFixture platform) : IAsync
         {
             BaseAddress = new Uri("https://localhost"), AllowAutoRedirect = false, HandleCookies = true,
         }), _api.Time);
-        return new Host(app, fake, sendGrid, zone, op);
+        return new Host(app, fake, sendGrid, zone, dmarc, op);
     }
 
     private async Task<(Guid TenantId, Guid RooftopA, Guid RooftopB)> TenantAsync() => await CrmTestData.TenantAsync(Sql, "Sgp");
@@ -367,6 +370,16 @@ public sealed class SendGridProvisioningTests(PlatformFixture platform) : IAsync
         var requested = await ActAsync(h, tenantId, "own-domain", new { rooftopId = rooftopA, domain = "fakemotors-a.example" });
         foreach (var r in requested.GetProperty("dnsRecords").EnumerateArray())
             h.SendGrid.ExternalDns[r.GetProperty("host").GetString()!] = r.GetProperty("data").GetString()!;
+        // Fix round 1 (M1): SPF/DKIM valid but no DMARC policy yet: 409 dmarc-missing, nothing switches.
+        h.Dmarc.Txt["fakemotors-a.example"] = ["v=spf1 include:sendgrid.example ~all", "v=DMARC1; rua=mailto:x@reports.example"];
+        var noDmarc = await ActAsync(h, tenantId, "own-domain/verify", new { rooftopId = rooftopA }, HttpStatusCode.Conflict, ProvisioningFailed);
+        Assert.Equal(SendGridProvisioning.DmarcMissing, noDmarc.GetProperty("reasonCode").GetString());
+        Assert.Equal((OnboardingStepStatus.ActionRequired, SendGridProvisioning.DmarcMissing),
+            ((await StepAsync(tenantId, OnboardingTrack.EmailRooftopDomain, rooftopA, OnboardingSteps.DomainVerified))!.Status,
+             (await StepAsync(tenantId, OnboardingTrack.EmailRooftopDomain, rooftopA, OnboardingSteps.DomainVerified))!.LastError));
+        Assert.Null(await StepAsync(tenantId, OnboardingTrack.EmailRooftopDomain, rooftopA, OnboardingSteps.Live));
+        Assert.Equal($"{slugA}@{tenantSlug}.{Parent}", await SenderAsync(tenantId, rooftopA));
+        h.Dmarc.Publish("fakemotors-a.example");
         var verified = await ActAsync(h, tenantId, "own-domain/verify", new { rooftopId = rooftopA });
         Assert.Equal((OnboardingSteps.Live, "Done"), (verified.GetProperty("step").GetString(), verified.GetProperty("status").GetString()));
         Assert.Equal(OnboardingStepStatus.Done, (await StepAsync(tenantId, OnboardingTrack.EmailRooftopDomain, rooftopA, OnboardingSteps.DomainVerified))!.Status);
@@ -380,12 +393,22 @@ public sealed class SendGridProvisioningTests(PlatformFixture platform) : IAsync
         var group = await ActAsync(h, tenantId, "own-domain", new { domain = "fakegroup.example" });
         foreach (var r in group.GetProperty("dnsRecords").EnumerateArray())
             h.SendGrid.ExternalDns[r.GetProperty("host").GetString()!] = r.GetProperty("data").GetString()!;
+        h.Dmarc.Publish("fakegroup.example", "v=DMARC1; p=none");
         await ActAsync(h, tenantId, "own-domain/verify", new { });
         Assert.Equal(OnboardingStepStatus.Done, (await StepAsync(tenantId, OnboardingTrack.EmailGroupDomain, null, OnboardingSteps.Live))!.Status);
         Assert.Equal($"{slugB}@fakegroup.example", await SenderAsync(tenantId, rooftopB));
         Assert.Equal($"{slugA}@fakemotors-a.example", await SenderAsync(tenantId, rooftopA));
         await ActAsync(h, tenantId, "subdomain", new { });
         Assert.Equal($"{slugB}@fakegroup.example", await SenderAsync(tenantId, rooftopB));
+        Assert.Equal($"{slugA}@fakemotors-a.example", await SenderAsync(tenantId, rooftopA));
+        // Fix round 1 (M5): asking for the verified domain again returns its records without touching a step or creating anything.
+        var posts = h.Fake.Requests.Count(r => r.Method == HttpMethod.Post && r.Uri.AbsolutePath == "/v3/whitelabel/domains");
+        var again = await ActAsync(h, tenantId, "own-domain", new { rooftopId = rooftopA, domain = "fakemotors-a.example" });
+        Assert.Equal(3, again.GetProperty("dnsRecords").GetArrayLength());
+        Assert.Equal((OnboardingSteps.Live, "Done"), (again.GetProperty("step").GetString(), again.GetProperty("status").GetString()));
+        Assert.Equal(posts, h.Fake.Requests.Count(r => r.Method == HttpMethod.Post && r.Uri.AbsolutePath == "/v3/whitelabel/domains"));
+        foreach (var stepName in OnboardingSteps.For(OnboardingTrack.EmailRooftopDomain))
+            Assert.Equal(OnboardingStepStatus.Done, (await StepAsync(tenantId, OnboardingTrack.EmailRooftopDomain, rooftopA, stepName))!.Status);
         Assert.Equal($"{slugA}@fakemotors-a.example", await SenderAsync(tenantId, rooftopA));
         // Once verified, the unit's domain cannot be swapped by accident.
         var swap = await ActAsync(h, tenantId, "own-domain", new { rooftopId = rooftopA, domain = "other-a.example" }, HttpStatusCode.Conflict, ProvisioningFailed);
@@ -437,6 +460,10 @@ public sealed class SendGridProvisioningTests(PlatformFixture platform) : IAsync
             Assert.Equal(reserved + "-2", EmailSlugs.Candidates(reserved).First());
         }
         Assert.False(EmailSlugs.IsReserved("emerson-motors"));
+        // Fix round 1 (M6): purely numeric labels are reserved too; a name with digits and letters is not.
+        Assert.True(EmailSlugs.IsReserved("2024"));
+        Assert.Equal("2024-2", EmailSlugs.Candidates(EmailSlugs.Derive("2024!", "dealer")).First());
+        Assert.False(EmailSlugs.IsReserved("2024-motors"));
         Assert.Equal("emerson-motors", EmailSlugs.Candidates("emerson-motors").First());
         Assert.Equal(EmailSlugs.MaxLength, EmailSlugs.Candidate(new string('z', 40), 12).Length);
         Assert.EndsWith("-12", EmailSlugs.Candidate(new string('z', 40), 12), StringComparison.Ordinal);
@@ -842,5 +869,143 @@ public sealed class SendGridProvisioningTests(PlatformFixture platform) : IAsync
         Assert.Equal((OnboardingStepStatus.Done, OnboardingReconcilerJobHandler.Actor), (step.Status, step.UpdatedByName));
         Assert.Null(await ReconcileDueAsync(tenantId));
         AssertNoProviderText(string.Join("\n", _api.Logs.Entries.Select(e => e.AllText)));
+    }
+
+    // ---- fix round 1 ------------------------------------------------------------------------------------------------------------------------
+
+    [Fact]
+    public async Task Own_domain_before_subdomain_cannot_make_email_live()
+    {
+        var (tenantId, rooftopA, _) = await TenantAsync();
+        var h = await HostAsync();
+        await ActAsync(h, tenantId, "subuser", new { });
+        // I1: without the subdomain step there is no signed event webhook, so neither own-domain action runs.
+        var requested = await ActAsync(h, tenantId, "own-domain", new { rooftopId = rooftopA, domain = "fakemotors-a.example" }, HttpStatusCode.Conflict, OutOfOrder);
+        Assert.Equal((OnboardingSteps.Subdomain, "subdomain-required"), (requested.GetProperty("blockingStep").GetString(), requested.GetProperty("reasonCode").GetString()));
+        var verify = await ActAsync(h, tenantId, "own-domain/verify", new { rooftopId = rooftopA }, HttpStatusCode.Conflict, OutOfOrder);
+        Assert.Equal(OnboardingSteps.Subdomain, verify.GetProperty("blockingStep").GetString());
+        await ActAsync(h, tenantId, "own-domain/verify", new { }, HttpStatusCode.Conflict, OutOfOrder);
+        Assert.Empty(h.SendGrid.Domains);
+        Assert.Empty(h.Dmarc.Lookups);
+
+        // And liveness agrees: a whole own-domain track (rooftop or group) plus the subuser is not Live until the subdomain is Done.
+        var onboarding = h.Services.GetRequiredService<OnboardingService>();
+        await using (var db = TenantScope.Create(Sql, tenantId))
+        {
+            foreach (var track in new[] { OnboardingTrack.EmailRooftopDomain, OnboardingTrack.EmailGroupDomain })
+                foreach (var step in OnboardingSteps.For(track))
+                    Assert.IsType<OnboardingWriteResult.Ok>(await onboarding.SetAsync(db, tenantId, track, track == OnboardingTrack.EmailRooftopDomain ? rooftopA : null,
+                        step, OnboardingStepStatus.Done, null, null, "test", default));
+        }
+        var live = h.Services.GetRequiredService<IChannelLiveStatus>();
+        await using (var db = TenantScope.Create(Sql, tenantId))
+            Assert.False(await live.IsLiveAsync(db, tenantId, rooftopA, ContactChannel.Email, default));
+        await ActAsync(h, tenantId, "subdomain", new { });
+        await using (var db = TenantScope.Create(Sql, tenantId))
+            Assert.True(await live.IsLiveAsync(db, tenantId, rooftopA, ContactChannel.Email, default));
+    }
+
+    [Fact]
+    public async Task Dmarc_record_rule()
+    {
+        Assert.True(DmarcRecord.IsValid("v=DMARC1; p=reject"));
+        Assert.True(DmarcRecord.IsValid("V=dmarc1;P=quarantine;rua=mailto:a@reports.example"));
+        Assert.True(DmarcRecord.IsValid("v=DMARC1; p=none; pct=100"));
+        foreach (var bad in new[] { "", "v=DMARC1", "v=DMARC1; rua=mailto:a@reports.example", "p=reject; v=DMARC1", "v=spf1 -all", "v=DMARC1; p=", "v=DMARC1; p=maybe" })
+            Assert.False(DmarcRecord.IsValid(bad), bad);
+        Assert.True(DmarcRecord.AnyValid(["v=spf1 -all", "v=DMARC1; p=reject"]));
+        Assert.False(DmarcRecord.AnyValid(["v=DMARC1; p=reject", "v=DMARC1; p=none"])); // two policies: none applies (RFC 7489)
+        Assert.False(DmarcRecord.AnyValid([]));
+        var fake = new FakeDmarcChecker();
+        Assert.Equal(DmarcStatus.Missing, await fake.CheckAsync("fakemotors.example", default));
+        fake.Publish("fakemotors.example");
+        Assert.Equal(DmarcStatus.Present, await fake.CheckAsync("fakemotors.example", default));
+    }
+
+    [Fact]
+    public async Task Dmarc_lookup_failure_leaves_verify_in_progress()
+    {
+        var (tenantId, rooftopA, _) = await TenantAsync();
+        var h = await HostAsync();
+        var (_, tenantSlug) = await GroupLiveOnSubdomainAsync(h, tenantId);
+        var requested = await ActAsync(h, tenantId, "own-domain", new { rooftopId = rooftopA, domain = "fakemotors-a.example" });
+        foreach (var r in requested.GetProperty("dnsRecords").EnumerateArray())
+            h.SendGrid.ExternalDns[r.GetProperty("host").GetString()!] = r.GetProperty("data").GetString()!;
+        h.Dmarc.Unavailable["fakemotors-a.example"] = true;
+        var unavailable = await ActAsync(h, tenantId, "own-domain/verify", new { rooftopId = rooftopA }, HttpStatusCode.ServiceUnavailable, ProvisioningFailed);
+        Assert.Equal(SendGridProvisioning.DmarcUnavailable, unavailable.GetProperty("reasonCode").GetString());
+        Assert.Equal(OnboardingStepStatus.InProgress, (await StepAsync(tenantId, OnboardingTrack.EmailRooftopDomain, rooftopA, OnboardingSteps.DomainVerified))!.Status);
+        var (_, slugA) = await SlugsAsync(tenantId, rooftopA);
+        Assert.Equal($"{slugA}@{tenantSlug}.{Parent}", await SenderAsync(tenantId, rooftopA));
+    }
+
+    [Fact]
+    public async Task Subuser_rerun_never_deletes_the_key_of_an_existing_connection()
+    {
+        var (tenantId, _, _) = await TenantAsync();
+        var h = await HostAsync();
+        await ActAsync(h, tenantId, "subuser", new { });
+        var key = Assert.Single(h.SendGrid.ApiKeys.Values);
+        var connection = Assert.Single(await ConnectionsAsync(tenantId));
+        // M2: the connection's config no longer parses (no subuser): refused before any SendGrid call; its live key survives.
+        await using (var admin = await Db.OpenAsync(Sql.AdminConnectionString, tenantId))
+            await Db.ExecAsync(admin, "UPDATE integration.ProviderConnection SET ConfigJson = N'{\"region\":\"Global\"}' WHERE Id = @c", ("@c", connection.Id));
+        var calls = h.Fake.Requests.Count;
+        var refused = await ActAsync(h, tenantId, "subuser", new { }, HttpStatusCode.Conflict, ProvisioningFailed);
+        Assert.Equal(SendGridProvisioning.ConnectionConfigInvalid, refused.GetProperty("reasonCode").GetString());
+        Assert.Equal(calls, h.Fake.Requests.Count);
+        Assert.Equal(key.Id, Assert.Single(h.SendGrid.ApiKeys.Values).Id);
+        Assert.DoesNotContain(h.Fake.Requests, r => r.Method == HttpMethod.Delete);
+        Assert.Equal(1, Assert.Single(await ConnectionsAsync(tenantId)).SecretVersion);
+    }
+
+    [Fact]
+    public async Task Failed_rerun_of_done_subdomain_records_the_code_and_stays_done()
+    {
+        var (tenantId, _, _) = await TenantAsync();
+        var h = await HostAsync();
+        await GroupLiveOnSubdomainAsync(h, tenantId);
+        // M4: a DNS write failure on a re-run: Done, with the code.
+        h.Dns.Fail = _ => new DnsZoneException("dns-http-503");
+        var dns = await ActAsync(h, tenantId, "subdomain", new { }, HttpStatusCode.ServiceUnavailable, ProvisioningFailed);
+        Assert.Equal("dns-http-503", dns.GetProperty("reasonCode").GetString());
+        var step = (await StepAsync(tenantId, OnboardingTrack.EmailGroup, null, OnboardingSteps.Subdomain))!;
+        Assert.Equal((OnboardingStepStatus.Done, "dns-http-503"), (step.Status, step.LastError));
+        h.Dns.Fail = null;
+
+        // A record out of scope on a re-run: Done, with the code, nothing written.
+        var writes = h.Dns.Writes.Count;
+        var domain = Assert.Single(h.SendGrid.Domains.Values);
+        domain.Records.Add(("dkim3", $"s3._domainkey.other-dealer.{Parent}", "cname", "s3.domainkey.u1.wl.sendgrid.example"));
+        var scope = await ActAsync(h, tenantId, "subdomain", new { }, HttpStatusCode.UnprocessableEntity, ProvisioningFailed);
+        Assert.Equal(SendGridProvisioning.DnsRecordOutOfScope, scope.GetProperty("reasonCode").GetString());
+        step = (await StepAsync(tenantId, OnboardingTrack.EmailGroup, null, OnboardingSteps.Subdomain))!;
+        Assert.Equal((OnboardingStepStatus.Done, SendGridProvisioning.DnsRecordOutOfScope), (step.Status, step.LastError));
+        Assert.Equal(writes, h.Dns.Writes.Count);
+
+        // A clean re-run clears it.
+        domain.Records.RemoveAt(domain.Records.Count - 1);
+        await ActAsync(h, tenantId, "subdomain", new { });
+        Assert.Null((await StepAsync(tenantId, OnboardingTrack.EmailGroup, null, OnboardingSteps.Subdomain))!.LastError);
+    }
+
+    [Fact]
+    public async Task Live_email_without_a_sender_says_so()
+    {
+        var (tenantId, rooftopA, _) = await TenantAsync();
+        await CrmTestData.EnableMessagingAsync(Sql, tenantId, [], ContactChannel.Email); // email.included and the whole EmailGroup track Done
+        var h = await HostAsync();
+        await ActAsync(h, tenantId, "subuser", new { });
+        // M7: email is live but no rooftop has a sender yet (as for a rooftop added after the subdomain step).
+        var resolver = h.Services.GetRequiredService<IMessagingProviderResolver>();
+        await using var db = TenantScope.Create(Sql, tenantId);
+        var blocked = Assert.IsType<ProviderResolution.Blocked>(await resolver.ResolveAsync(db, tenantId, rooftopA, ContactChannel.Email, default));
+        Assert.Equal(SendGateReasons.EmailSenderNotProvisioned, blocked.Reason);
+        // Not live (another tenant, nothing Done): still no-connection.
+        var (t2, r2, _) = await TenantAsync();
+        await ActAsync(h, t2, "subuser", new { });
+        await using var db2 = TenantScope.Create(Sql, t2);
+        var notLive = Assert.IsType<ProviderResolution.Blocked>(await resolver.ResolveAsync(db2, t2, r2, ContactChannel.Email, default));
+        Assert.NotEqual(SendGateReasons.EmailSenderNotProvisioned, notLive.Reason);
     }
 }

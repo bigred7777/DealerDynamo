@@ -77,6 +77,9 @@ public sealed partial class SendGridProvisioning(
     public const string WebhookPromoteFailed = "webhook-promote-failed";
     public const string DomainNotVerified = "domain-not-verified";
     public const string PlatformDomainRefused = "own-domain-is-platform-domain";
+    public const string DmarcMissing = "dmarc-missing";
+    public const string DmarcUnavailable = "dmarc-lookup-unavailable";
+    public const string ConnectionConfigInvalid = "connection-config-invalid";
     public const string Actor = "sendgrid-provisioning";
 
     /// <summary>
@@ -368,7 +371,12 @@ public sealed partial class SendGridProvisioning(
 
         var username = SubuserName(tenantId);
         var current = await StepRowAsync(db, track, null, action, ct);
-        if (await GroupConnectionAsync(db, ct) is { } existing && existing.SecretVersion > 0 && Config(existing) is { } existingConfig)
+        // Fix round 1 (M2): a group connection that already holds a key is never re-keyed here (the key delete below would take its live key
+        // away). One whose config does not parse is refused before any SendGrid call: an operator fixes or disables it first.
+        var existing = await GroupConnectionAsync(db, ct);
+        if (existing is { SecretVersion: > 0 } && Config(existing) is null)
+            return Conflict(ConnectionConfigInvalid);
+        if (existing is { SecretVersion: > 0 } && Config(existing) is { } existingConfig)
         {
             if (current is not { Status: OnboardingStepStatus.Done })
                 return await FinishAsync(db, tenantId, action, track, null, action, OnboardingStepStatus.Done, existingConfig.Subuser, actor, ct) is ProvisioningResult.Ok ok
@@ -621,8 +629,10 @@ public sealed partial class SendGridProvisioning(
         {
             var relative = record.Type == "cname" && IsHostName(record.Data) ? ScopedRelativeName(record.Host, tenantSlug, parent, zone) : null;
             if (relative is null)
-                return await FailCodeAsync(db, tenantId, action, track, null, action, ProvisioningProblemKind.ProviderRejected, OnboardingStepStatus.ActionRequired,
-                    DnsRecordOutOfScope, actor, ct, keepStatus: wasDone);
+                return wasDone
+                    ? await KeepDoneAsync(db, tenantId, ProvisioningProblemKind.ProviderRejected, DnsRecordOutOfScope, actor, ct)
+                    : await FailCodeAsync(db, tenantId, action, track, null, action, ProvisioningProblemKind.ProviderRejected, OnboardingStepStatus.ActionRequired,
+                        DnsRecordOutOfScope, actor, ct);
             writes.Add((relative, record.Data));
         }
         foreach (var (relative, target) in writes)
@@ -633,8 +643,10 @@ public sealed partial class SendGridProvisioning(
             }
             catch (DnsZoneException e)
             {
-                return await FailCodeAsync(db, tenantId, action, track, null, action, ProvisioningProblemKind.ProviderUnavailable, OnboardingStepStatus.InProgress,
-                    e.Code, actor, ct, keepStatus: wasDone);
+                return wasDone
+                    ? await KeepDoneAsync(db, tenantId, ProvisioningProblemKind.ProviderUnavailable, e.Code, actor, ct)
+                    : await FailCodeAsync(db, tenantId, action, track, null, action, ProvisioningProblemKind.ProviderUnavailable, OnboardingStepStatus.InProgress,
+                        e.Code, actor, ct);
             }
         }
 
@@ -672,7 +684,7 @@ public sealed partial class SendGridProvisioning(
         Task<ProvisioningResult.Problem> Failed(SendGridCallResult result, ProvisioningProblemKind? kind = null, string? code = null)
         {
             if (wasDone)
-                return WebhookUpdateFailedAsync(db, tenantId, kind ?? Classify(result).Kind, actor, ct);
+                return KeepDoneAsync(db, tenantId, kind ?? Classify(result).Kind, WebhookUpdateFailed, actor, ct);
             return code is null
                 ? FailAsync(db, tenantId, action, OnboardingTrack.EmailGroup, null, action, result, actor, ct)
                 : FailCodeAsync(db, tenantId, action, OnboardingTrack.EmailGroup, null, action, kind ?? ProvisioningProblemKind.ProviderUnknown,
@@ -722,7 +734,7 @@ public sealed partial class SendGridProvisioning(
             db.ChangeTracker.Clear();
             LogPromoteFailed(logger, tenantId, connectionId, staged.Id);
             if (wasDone)
-                return await WebhookUpdateFailedAsync(db, tenantId, ProvisioningProblemKind.Conflict, actor, ct);
+                return await KeepDoneAsync(db, tenantId, ProvisioningProblemKind.Conflict, WebhookUpdateFailed, actor, ct);
             return await FailCodeAsync(db, tenantId, action, OnboardingTrack.EmailGroup, null, action, ProvisioningProblemKind.Conflict,
                 OnboardingStepStatus.ActionRequired, WebhookPromoteFailed, actor, ct);
         }
@@ -736,6 +748,10 @@ public sealed partial class SendGridProvisioning(
     /// Stores SendGrid's event webhook key in the connection's ConfigJson (carried requirement 1). A changed key: the stored one moves to
     /// <c>previousEventWebhookPublicKey</c> with <c>previousEventWebhookPublicKeyRetiredAt</c> (now, ISO 8601 UTC) first, so events signed with
     /// it keep verifying for <see cref="SendGridConnectionConfig.RetiredKeyGrace"/>. The same key: nothing changes.
+    /// <para>
+    /// Fix round 1 (M3), accepted: only one previous key is kept. A second rotation within 24 h of the first overwrites it, so events still in
+    /// flight that were signed with the first old key stop verifying before their 24 h are up.
+    /// </para>
     /// </summary>
     private async Task RotatePublicKeyAsync(PlatformDbContext db, Guid connectionId, string publicKey, CancellationToken ct)
     {
@@ -756,20 +772,24 @@ public sealed partial class SendGridProvisioning(
         db.ChangeTracker.Clear();
     }
 
-    /// <summary>A Done <c>subdomain</c> whose webhook update failed: it stays Done with <see cref="WebhookUpdateFailed"/>; the old route key stays active.</summary>
-    private async Task<ProvisioningResult.Problem> WebhookUpdateFailedAsync(PlatformDbContext db, Guid tenantId, ProvisioningProblemKind kind, string actor, CancellationToken ct)
+    /// <summary>
+    /// A re-run of a Done <c>subdomain</c> that failed (the webhook update, <see cref="WebhookUpdateFailed"/>, with the old route key still active;
+    /// fix round 1, M4: a record out of scope or a DNS write failure too): it stays Done, with <paramref name="code"/> as its LastError, so the
+    /// operator sees it.
+    /// </summary>
+    private async Task<ProvisioningResult.Problem> KeepDoneAsync(PlatformDbContext db, Guid tenantId, ProvisioningProblemKind kind, string code, string actor, CancellationToken ct)
     {
-        LogCallFailed(logger, tenantId, OnboardingSteps.Subdomain, OnboardingSteps.Subdomain, WebhookUpdateFailed);
+        LogCallFailed(logger, tenantId, OnboardingSteps.Subdomain, OnboardingSteps.Subdomain, code);
         db.ChangeTracker.Clear();
         MessagingOnboarding? row;
         await using (var tx = await db.Database.BeginTransactionAsync(ct))
         {
             row = await SetStepAsync(db, tenantId, OnboardingTrack.EmailGroup, null, OnboardingSteps.Subdomain, OnboardingStepStatus.Done, null,
-                WebhookUpdateFailed, actor, ct);
-            await AuditAsync(db, row?.Id ?? tenantId, OnboardingSteps.Subdomain, null, actor, "failed:" + WebhookUpdateFailed, ct);
+                code, actor, ct);
+            await AuditAsync(db, row?.Id ?? tenantId, OnboardingSteps.Subdomain, null, actor, "failed:" + code, ct);
             await tx.CommitAsync(ct);
         }
-        return new ProvisioningResult.Problem(kind, WebhookUpdateFailed, View: View(OnboardingSteps.Subdomain, null, row));
+        return new ProvisioningResult.Problem(kind, code, View: View(OnboardingSteps.Subdomain, null, row));
     }
 
     // ---- test send ------------------------------------------------------------------------------------------------------------------------------
@@ -838,6 +858,16 @@ public sealed partial class SendGridProvisioning(
 
     // ---- own domain ---------------------------------------------------------------------------------------------------------------------------
 
+    /// <summary>
+    /// Fix round 1 (I1): an own domain needs the group's <c>subdomain</c> Done first: that step configures the signed event webhook, without which
+    /// unsubscribes, spam reports and bounces never reach the CRM. 409 <c>onboarding-out-of-order</c> (blocking step <c>subdomain</c>,
+    /// reason code <c>subdomain-required</c>) otherwise.
+    /// </summary>
+    private static async Task<ProvisioningResult.Problem?> SubdomainRequiredAsync(PlatformDbContext db, CancellationToken ct) =>
+        await StepRowAsync(db, OnboardingTrack.EmailGroup, null, OnboardingSteps.Subdomain, ct) is { Status: OnboardingStepStatus.Done }
+            ? null
+            : new ProvisioningResult.Problem(ProvisioningProblemKind.OutOfOrder, "subdomain-required", BlockingStep: OnboardingSteps.Subdomain);
+
     private static OnboardingTrack DomainTrack(Guid? rooftopId) => rooftopId is null ? OnboardingTrack.EmailGroupDomain : OnboardingTrack.EmailRooftopDomain;
 
     /// <summary>
@@ -869,9 +899,24 @@ public sealed partial class SendGridProvisioning(
         if (await StepRowAsync(db, OnboardingTrack.EmailGroup, null, OnboardingSteps.Subuser, ct) is not { Status: OnboardingStepStatus.Done }
             || await GroupConnectionAsync(db, ct) is not { } connection || Config(connection) is not { } config)
             return new ProvisioningResult.Problem(ProvisioningProblemKind.OutOfOrder, "out-of-order", BlockingStep: OnboardingSteps.Subuser);
+        if (await SubdomainRequiredAsync(db, ct) is { } blocked)
+            return blocked;
         var requested = await StepRowAsync(db, track, rooftopId, OnboardingSteps.DomainRequested, ct);
-        if (await StepRowAsync(db, track, rooftopId, OnboardingSteps.DomainVerified, ct) is { Status: OnboardingStepStatus.Done } && requested?.ProviderRef != domain)
-            return Conflict("own-domain-already-verified");
+        if (await StepRowAsync(db, track, rooftopId, OnboardingSteps.DomainVerified, ct) is { Status: OnboardingStepStatus.Done })
+        {
+            if (requested?.ProviderRef != domain)
+                return Conflict("own-domain-already-verified");
+            // Fix round 1 (M5): the verified domain asked again: its records, read back (a look-up, never a create), and no step is touched.
+            var current = await FindDomainAsync(parentKey, config.Subuser, domain, ct);
+            if (current is not SendGridCallResult.Ok currentOk)
+            {
+                var (kind, _, code) = Classify(current);
+                return new ProvisioningResult.Problem(kind, current is SendGridCallResult.NotFound ? "provider-object-missing" : code,
+                    View: View(action, rooftopId, requested));
+            }
+            var live = await StepRowAsync(db, track, rooftopId, OnboardingSteps.Live, ct);
+            return new ProvisioningResult.Ok(View(action, rooftopId, live ?? requested) with { DnsRecords = Records(currentOk.Body) });
+        }
 
         if (await SetStepAsync(db, tenantId, track, rooftopId, OnboardingSteps.DomainRequested, OnboardingStepStatus.InProgress, domain, null, actor, ct) is null)
             return Conflict("step-refused");
@@ -909,6 +954,8 @@ public sealed partial class SendGridProvisioning(
             return Busy();
         if (await GroupConnectionAsync(db, ct) is not { } connection || Config(connection) is not { } config)
             return new ProvisioningResult.Problem(ProvisioningProblemKind.OutOfOrder, "out-of-order", BlockingStep: OnboardingSteps.Subuser);
+        if (await SubdomainRequiredAsync(db, ct) is { } blocked)
+            return blocked;
         if (await StepRowAsync(db, track, rooftopId, OnboardingSteps.DomainRequested, ct) is not { Status: OnboardingStepStatus.Done, ProviderRef: { Length: > 0 } domain })
             return new ProvisioningResult.Problem(ProvisioningProblemKind.OutOfOrder, "out-of-order", BlockingStep: OnboardingSteps.DomainRequested);
 
@@ -927,6 +974,16 @@ public sealed partial class SendGridProvisioning(
         if (!valid)
             return await FailCodeAsync(db, tenantId, action, track, rooftopId, OnboardingSteps.DomainVerified, ProvisioningProblemKind.Conflict,
                 OnboardingStepStatus.ActionRequired, DomainNotVerified, actor, ct);
+        // Fix round 1 (M1, spec 7.9): SPF/DKIM are SendGrid's (the CNAMEs above); DMARC is the dealer's own _dmarc TXT record.
+        switch (await (services.GetService<IDmarcChecker>() ?? throw new InvalidOperationException("No IDmarcChecker is registered.")).CheckAsync(domain, ct))
+        {
+            case DmarcStatus.Missing:
+                return await FailCodeAsync(db, tenantId, action, track, rooftopId, OnboardingSteps.DomainVerified, ProvisioningProblemKind.Conflict,
+                    OnboardingStepStatus.ActionRequired, DmarcMissing, actor, ct);
+            case DmarcStatus.Unavailable:
+                return await FailCodeAsync(db, tenantId, action, track, rooftopId, OnboardingSteps.DomainVerified, ProvisioningProblemKind.ProviderUnavailable,
+                    OnboardingStepStatus.InProgress, DmarcUnavailable, actor, ct);
+        }
 
         var rooftops = rooftopId is { } one ? [one] : await RooftopsAsync(db, ct);
         var addresses = await SenderAddressesAsync(db, tenantId, parent, rooftops, (rooftopId, domain), ct);

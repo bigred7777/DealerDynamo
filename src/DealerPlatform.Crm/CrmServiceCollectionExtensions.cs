@@ -171,6 +171,8 @@ public static class CrmServiceCollectionExtensions
             .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false });
         services.TryAddSingleton<SendGridProvisioningClient>();
         services.TryAddSingleton<SendGridProvisioning>();
+        // Fix round 1 (M1): the DMARC check before a dealer's own domain goes live (spec 7.9).
+        services.TryAddSingleton<IDmarcChecker, DnsClientDmarcChecker>();
         if (AzureDnsOptions.From(configuration) is { } dns)
             services.TryAddSingleton<IDnsZoneClient>(_ => new AzureDnsZoneClient(dns));
     }

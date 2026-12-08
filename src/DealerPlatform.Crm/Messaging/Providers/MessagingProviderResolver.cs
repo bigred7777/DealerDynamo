@@ -111,7 +111,12 @@ public sealed partial class MessagingProviderResolver(
         if (from is null && connection.Provider == ProviderKind.Logging)
             from = await MessageService.SenderAddressAsync(db, rooftopId, channel, ct);
         if (string.IsNullOrEmpty(from))
+        {
+            // Plan 4 Task 13 fix round 1 (M7): a live email channel whose rooftop simply has no sender yet says so.
+            if (channel == ContactChannel.Email && connection.Provider != ProviderKind.Logging && await live.IsLiveAsync(db, tenantId, rooftopId, channel, ct))
+                return Block(tenantId, rooftopId, channel, SendGateReasons.EmailSenderNotProvisioned);
             return Block(tenantId, rooftopId, channel, SendGateReasons.NoConnection);
+        }
 
         if (!await live.IsLiveAsync(db, tenantId, rooftopId, channel, ct)
             && !(channel == ContactChannel.Sms && onboardingTestMessageId is { } testId
