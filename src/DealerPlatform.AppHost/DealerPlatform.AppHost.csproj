@@ -1,0 +1,21 @@
+<Project Sdk="Aspire.AppHost.Sdk/13.6.5">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <!-- Where Aspire keeps the generated parameters (SQL and broker passwords, the development KEK) between runs: on this machine only. -->
+    <!-- ASPIRE010: the DCP and dashboard come from their NuGet packages (the SDK's default), not from an installed Aspire CLI bundle. -->
+    <MSBuildWarningsAsMessages>$(MSBuildWarningsAsMessages);ASPIRE010</MSBuildWarningsAsMessages>
+    <UserSecretsId>513f70cc-4c5a-44d9-a244-7601c6e3116d</UserSecretsId>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Aspire.Hosting.AppHost" Version="13.6.5" />
+    <PackageReference Include="Aspire.Hosting.RabbitMQ" Version="13.6.5" />
+    <PackageReference Include="Aspire.Hosting.Redis" Version="13.6.5" />
+    <PackageReference Include="Aspire.Hosting.SqlServer" Version="13.6.5" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="../DealerPlatform.Api/DealerPlatform.Api.csproj" />
+    <ProjectReference Include="../DealerPlatform.Workers/DealerPlatform.Workers.csproj" />
+    <ProjectReference Include="../DealerPlatform.Migrator/DealerPlatform.Migrator.csproj" />
+  </ItemGroup>
+</Project>

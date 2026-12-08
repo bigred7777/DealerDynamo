@@ -6,6 +6,7 @@ using DealerPlatform.Api.Endpoints.Settings;
 using DealerPlatform.Api.Hosting;
 using DealerPlatform.Api.Realtime;
 using DealerPlatform.Crm;
+using DealerPlatform.ServiceDefaults;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -20,6 +21,9 @@ builder.Logging.AddJsonConsole(o =>
 // Plan 4 Task 15: ASP.NET Core's request log carries the raw path (webhook route keys, intake and unsubscribe tokens) and scopes it into every
 // line of the request; it stays off whatever the configuration says. RequestLoggingMiddleware logs requests with those segments redacted.
 RequestLoggingMiddleware.DisableRawRequestPathLogging(builder.Logging);
+// Plan 5 Task 1: OpenTelemetry (exported only when OTEL_EXPORTER_OTLP_ENDPOINT is set, as the Aspire AppHost does) and service discovery.
+// After the logging setup above, which clears the providers; the raw-path filters apply to the OpenTelemetry log provider too.
+builder.AddServiceDefaults();
 
 // Outside Development/Test, development defaults (Redis on localhost, localhost account links) refuse to start (M1).
 StartupValidation.Validate(builder.Configuration, builder.Environment);

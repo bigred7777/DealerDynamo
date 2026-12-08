@@ -24,6 +24,26 @@ The CRM sends texts through Twilio and email through SendGrid. Each dealer group
 
 ASP.NET Core on .NET 10, SQL Server, RabbitMQ and Redis. One multi-tenant database with row-level security for tenant isolation. Twilio for SMS and SendGrid for email, with Azure DNS for per-dealer sending domains and Azure Key Vault for encryption keys.
 
+## Run it locally
+
+You need the .NET 10 SDK and Docker. From the repository root:
+
+```sh
+dotnet run --project src/DealerPlatform.AppHost
+```
+
+The .NET Aspire AppHost starts SQL Server (its data kept in a Docker volume), RabbitMQ and Redis in containers, then runs the migrator, which applies the migrations, loads the demo data and, on the first run, creates a platform operator account, `operator@example.com`. After that it starts the API and the Workers in the Development environment. Each runtime role connects through its own SQL login. The console prints the dashboard's login link, where you can follow each resource's state, logs and traces.
+
+Every password and key (the SQL logins, the operator's password, the local encryption key) is generated on the first run and kept in this machine's user secrets for the AppHost. Nothing secret is in the repository. To read the operator's password:
+
+```sh
+dotnet user-secrets list --project src/DealerPlatform.AppHost
+```
+
+The entry is `Parameters:operator-password`. Keep those secrets and the SQL volume together: the encryption key protects data in the database, so if you delete one, delete the other too (`docker volume ls` shows the volume, named after the AppHost).
+
+The tests don't use the AppHost. They start their own containers: `dotnet test`.
+
 ## Documentation
 
 - [Platform design](docs/superpowers/specs/2026-12-05-dealer-platform-design.md)

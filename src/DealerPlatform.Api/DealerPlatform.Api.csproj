@@ -11,6 +11,7 @@
     <!-- IJobScheduler (outbox-free scheduling in the request's transaction; manual leads' SLA job). No broker connection (R18). -->
     <ProjectReference Include="../DealerPlatform.Messaging/DealerPlatform.Messaging.csproj" />
     <ProjectReference Include="../DealerPlatform.Settings/DealerPlatform.Settings.csproj" />
+    <ProjectReference Include="../DealerPlatform.ServiceDefaults/DealerPlatform.ServiceDefaults.csproj" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.AspNetCore.SignalR.StackExchangeRedis" Version="10.0.15" />
