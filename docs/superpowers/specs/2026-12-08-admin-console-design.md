@@ -96,11 +96,11 @@ The release fails, even if every screen works, if any of these happen:
 
 Contract limits and approved lead sources stay staff-only to change: they are the contract and consent safeguards.
 
-"Dealer administrator" is a tenant user holding a new permission, `tenant.admin`, included in the administrator role template. The dealer administration area and its API require it.
+"Dealer administrator" is a tenant user holding the existing `tenant.admin` permission. Today only the `GroupAdmin` role template has it (`GeneralManager` deliberately does not), and that stays. The dealer administration area and its new API require `tenant.admin`. The existing `/api/settings` endpoints keep their current `crm.configure` check, so who can edit dealer settings does not change.
 
 ### 7.2 Account status
 
-The platform already has `TenantStatus { Trial, Active, Suspended, Closed }` and `POST /ops/tenants/{id}/status`. Today only sign-in checks it. This project makes it mean what the user decided:
+The platform already has `TenantStatus { Trial, Active, Suspended, Closed }` and `POST /ops/tenants/{id}/status`. Today it is checked on every signed-in request (cached up to 60 seconds), on the realtime hub and when impersonating, so an inactive dealer cannot use the application; but sending, lead intake and inbound processing ignore it. This project makes it mean what the user decided:
 
 | State | Meaning | Sign-in | Sending | Incoming leads | Website | Inbound STOP |
 |---|---|---|---|---|---|---|
@@ -111,12 +111,12 @@ The platform already has `TenantStatus { Trial, Active, Suspended, Closed }` and
 
 Rules:
 
-- Staff change status by hand, with a required reason; audited. A trial has an end date shown in the list; nothing changes automatically when it passes.
-- **Sending.** The sending gate (Plan 4's resolver) gains a first check: tenant not Trial or Active blocks with `tenant-inactive`. Campaigns pause through the existing gate-pause behaviour (recheck, resume, skip after 24 hours). STOP and HELP confirmations are also not sent while inactive (the dealer is off), but the opt-out itself is recorded.
-- **Incoming leads.** Suspended: the raw lead is stored and left unprocessed; reactivating processes them in arrival order. Closed: intake answers as it does for an unknown address.
+- Staff change status by hand, with a required reason; audited. A trial has an end date (a new nullable `TrialEndsAt` on the tenant, not the subscription's end date) shown in the list; nothing changes automatically when it passes.
+- **Sending.** The sending gate (Plan 4's resolver) gains a first check: tenant not Trial or Active blocks with `tenant-inactive`. Campaigns pause through the existing gate-pause behaviour (recheck, resume, skip after 24 hours). STOP and HELP confirmations are the one exception: they are still sent while the dealer is inactive, as Plan 4 requires (legally required, never capped or blocked), and the opt-out is recorded.
+- **Incoming leads.** Suspended: the raw lead is stored in a distinct held state and left unprocessed; the lead reconciler skips held leads (no retries, no "lead stuck" alarm); reactivating releases them in arrival order. Closed: intake answers as it does for an unknown address.
 - **Inbound texts and provider webhooks.** Always accepted and verified. Opt-outs and delivery statuses are recorded in every state.
 - **Website.** The Websites product has no serving logic yet. This project records the rule and exposes one check, `ITenantAvailability.IsOnlineAsync(tenantId)`, that website serving must use when it is built. Nothing else is built for websites here.
-- **Staff access.** Staff can still open a suspended dealer in the console and impersonate its administrator. A closed dealer is read-only to staff and hidden from the list unless filtered for.
+- **Staff access.** Staff can still open a suspended dealer in the console and impersonate its administrator. Impersonation refuses non-active tenants today; this changes to allow Suspended (read and the scoped writes of 7.5) and Closed (read only). A closed dealer is read-only to staff and hidden from the list unless filtered for.
 - Reactivating a Suspended dealer restores everything; Closed cannot be undone from the console.
 
 ### 7.3 Account modes: managed and bring-your-own
@@ -127,9 +127,10 @@ A new entitlement per channel, set by staff: `sms.accountMode` and `email.accoun
 
 **DealerOwned:**
 
-- The dealer administrator enters keys in the dealer administration area (Twilio: Account SID and Auth Token, or API key pair; SendGrid: an API key). Staff can also enter or replace them from the staff console. Stored through the existing encrypted, write-only secret path; only the last four characters and the time and actor of the last change are ever shown.
+- The dealer administrator enters keys in the dealer administration area (Twilio: Account SID and Auth Token, which is always required because Twilio signs webhooks with it, plus an optional API key pair for sending; SendGrid: an API key). Staff can also enter or replace them from the staff console. Stored through the existing encrypted, write-only secret path; only the last four characters and the time and actor of the last change are ever shown.
 - Saving runs a **verification** call against the provider (a harmless read) and records Verified or the failure reason code. Unverified keys cannot be used by the wizard.
 - The wizard skips "create subaccount / subuser" and runs the remaining steps inside the dealer's account using those keys: Trust Hub profile, brand, campaign, messaging service, numbers and webhooks for Twilio; signed event webhook and domain authentication for SendGrid. Provider objects are still found before being created and never blindly re-created.
+- Mode is set per dealer group and per channel. Keys attach to the existing connection model: one connection for the group, or one per brand unit where a store has its own. The keys screen lists each unit that needs keys.
 - Email in DealerOwned mode always uses the dealer's own domain (the existing own-domain path, DMARC required). The shared-domain subdomain is Managed only.
 - **Usage** is still metered and shown. The allowance does not block in DealerOwned mode (the provider bills the dealer); warnings still fire if an allowance is set.
 - Every Plan 4 safety rule applies unchanged: at-most-once sending, consent, quiet hours, STOP handling, signed webhooks, per-brand pacing.
@@ -152,7 +153,9 @@ One wizard per dealer group, with a tab per channel (Texting, Email) plus Contra
 Today an operator can send `X-Impersonate-Tenant` to make **read-only** requests as a tenant; all writes are refused, and secret reads are refused. This project adds a narrow, explicit write mode so staff can change dealer settings for the dealer.
 
 - Staff start impersonation from the console by choosing a dealer and giving a reason. The server issues a short-lived **impersonation session** (default 30 minutes, renewable) bound to that staff member and tenant. Writes are allowed only with a valid session; the bare header stays read-only as today.
-- While impersonating, staff act with the dealer administrator's permissions **minus**: entering, replacing or reading provider keys; managing users, roles or sign-in methods; anything outside the dealer administration area's API. The server enforces the list; the UI hides what is not allowed.
+- Today an impersonated request has no user and holds a fixed read-only permission set, and two guards refuse all writes and secret reads whenever the header is present. A valid session replaces this with an explicit **impersonation write set**: a fixed list of permissions and endpoints (dealer settings, and the dealer administration API) that the session may write. The guards are reworked to allow those writes under a valid session; secret reads stay refused always.
+- Settings changed while impersonating are limited to **Dealer-tier** keys, exactly what the dealer could change. Operator-tier settings and contract limits are changed in the staff console, not through impersonation.
+- In effect staff act with the dealer administrator's reach **minus**: entering, replacing or reading provider keys; managing users, roles or sign-in methods; anything outside the dealer administration area's API. The server enforces the list; the UI hides what is not allowed.
 - Every write is audited with actor tier Operator, the staff member, the reason and `onBehalfOf` the tenant. The dealer administration area's history shows these as "DealerDynamo staff".
 - The screen shows a banner the whole time with the dealer's name and one action to stop. Stopping, or the session expiring, returns staff to the console.
 - Suspended dealers can be impersonated; closed ones cannot be written to.
@@ -176,7 +179,7 @@ The UI uses the existing `/ops/...` and `/api/settings` endpoints. New server wo
 - Dealer administration API under `/api/admin/...`, requiring `tenant.admin`: read onboarding progress, read entitlements, read usage and alerts, read approved lead sources, read connection status, put provider keys (DealerOwned only, never while impersonated).
 - Usage and alerts read endpoints for staff and for the dealer.
 - Impersonation sessions (7.5).
-- `tenant.admin` permission and role template entry.
+- `TrialEndsAt` on the tenant; held state for leads; impersonation allowed for Suspended and Closed tenants as in 7.2.
 
 ### 7.8 Aspire
 
@@ -214,12 +217,15 @@ An Aspire AppHost project and a ServiceDefaults project are added:
 7. While impersonating, staff cannot touch keys, users, roles or sign-in methods.
 8. Status changes are manual and need a reason; trials do not expire automatically.
 9. Suspended: leads are kept and processed on reactivation. Closed: intake refuses.
-10. STOP/HELP confirmations are not sent while a dealer is inactive; the opt-out is recorded.
+10. STOP/HELP confirmations are still sent while a dealer is inactive (Plan 4's legal rule wins); the opt-out is recorded.
 11. Website offline is delivered as a rule plus one availability check, since website serving does not exist yet.
-12. `tenant.admin` is a new permission in the administrator role template.
+12. The dealer administration area requires the existing `tenant.admin` (GroupAdmin only); settings edits keep `crm.configure`.
+15. Impersonated settings writes are limited to Dealer-tier keys.
+16. Bring-your-own keys follow the existing per-group / per-brand-unit connection model.
+17. Trial end date is a new field on the tenant.
 13. Aspire is added now, for development and the dashboard only; tests stay on Testcontainers.
 14. Dealership users who are not administrators see a placeholder page until the CRM screens exist.
 
 ## 11. Next project: chat
 
-Staff-to-dealer chat is required for the first public release. It will have its own design. This project prepares for it: one app shell with a reserved menu entry in both areas, the realtime hub already in the API, the `tenant.admin` permission, and the rule that a dealer can only ever reach DealerDynamo staff.
+Staff-to-dealer chat is required for the first public release. It will have its own design. This project prepares for it: one app shell with a reserved menu entry in both areas, the realtime hub already in the API, and the rule that a dealer can only ever reach DealerDynamo staff.
