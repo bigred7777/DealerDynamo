@@ -1,6 +1,6 @@
 # Admin console and dealer administration: design
 
-Date: 2026-12-08. Status: reviewed, awaiting approval.
+Date: 2026-12-08. Status: approved 2026-12-08.
 
 Mockups: `docs/design/admin-console/` (staff dealer list, one onboarding wizard step, the dealer's provider-keys screen).
 
