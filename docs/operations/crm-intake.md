@@ -26,20 +26,26 @@ Every send, on the consumer path (`crm-messages`), the scheduler path (`crm.mess
    (`Crm:Sending:LeaseDuration`, 5 minutes). The checks run here: consent, quiet hours, the channel gate (entitlement, dealer switch,
    onboarding Live) and the allowance. A message the gate refuses is `Failed` or deferred with its reason and never reaches a provider.
 2. **Call the provider**, outside any database transaction. Our message id travels with the send (Twilio: in the status callback URL;
-   SendGrid: `custom_args.dp_message_id`), so callbacks match the message. Neither provider is assumed to de-duplicate.
+   SendGrid: `custom_args.dp_message_id`), so callbacks match the message. Neither provider is assumed to de-duplicate, and each send uses a
+   fresh connection (`Connection: close`). The provider is never called with less than its send timeout plus 5 s (15 s) left on the lease:
+   such a claim is requeued (`lease-expired-before-send`) without a call. `Crm:Sending:LeaseDuration` and `LookupGrace` are therefore at
+   least a minute each.
 3. **Record the outcome** in a second transaction: `Sent` with the provider's message id, or `Failed` with a classified reason. A
-   *transient* failure (timeout before the request left, 429, 5xx) requeues the message (at most `Crm:Sending:MaxAttempts`, 3, claims);
+   *transient* failure (timeout before the request left, 429, 5xx) requeues the message (at most `Crm:Sending:MaxAttempts`, 3, claims;
+   a failure before any provider call, such as an unreadable connection secret or route key, or an expired lease, does not count);
    a *permanent* one (invalid number, landline, Twilio 21610 "recipient opted out", which also records a CRM opt-out) fails it.
 4. **Reaper** (`crm.message.reap`). A message still `Sending` after its lease has an unknown outcome (the process died, or the provider
    accepted the call and the commit failed). A status callback settles it if one arrived; otherwise Twilio's message list is searched
-   (same To and From, the body's hash, a window around `SendingStartedAt`): exactly one match → `Sent`; clearly none once
+   (same To and From, the body's hash, a window from 5 minutes before `SendingStartedAt`): exactly one match → `Sent` (unless that provider
+   id is already another message's: then unknown); a status callback that arrives while the reaper looks still wins (`Sent`); clearly none once
    `Crm:Sending:LookupGrace` (10 minutes) has passed → `Queued` again; anything ambiguous → unknown. SendGrid has no reliable lookup, so an
    email still unresolved after the grace is unknown. **An unknown outcome is never resent automatically:** the message is `Failed`
    (`send-outcome-unknown`) with a timeline note, and staff decide.
 
 Every SMS carries Twilio's `ValidityPeriod`: the seconds left before the recipient's quiet hours begin (section 4, strictest zone; at most
 36 000 s). With less than 60 s left the claim defers the message instead, so a text Twilio queues behind a campaign's throughput expires
-rather than arriving at night. Sent messages are metered for the allowance in the outcome transaction (SMS in segments, email one per
+rather than arriving at night. System texts (STOP/HELP confirmations) carry no `ValidityPeriod`, by design: they answer the customer and
+bypass quiet hours. Sent messages are metered for the allowance in the outcome transaction (SMS in segments, email one per
 message; section 3A).
 
 ---
@@ -251,6 +257,9 @@ POST https://<api-host>/webhooks/twilio/<routeKey>/sms                    Twilio
 POST https://<api-host>/webhooks/sendgrid/<routeKey>/events               SendGrid signed event webhook (on the subuser)
 ```
 
+- Every Twilio URL also carries Twilio's connection overrides as its fragment, `#rc=5&rp=5xx,ct,rt` (retry up to 5 times on a 5xx, a
+  connect timeout or a read timeout; by default Twilio does not retry a 5xx). Twilio leaves the fragment out of the request and of the
+  signed URL, so verification is unchanged.
 - `<api-host>` is `Webhooks:PublicBaseUrl`, set identically on the API and the Workers (the Workers build the status callback URLs). Twilio
   signs the exact URL it was given, so signatures are verified against this setting, **never** against forwarded headers. Outside
   Development and Test both hosts refuse to start when it is set to anything but an https origin on a real host (not http, not
@@ -263,7 +272,13 @@ POST https://<api-host>/webhooks/sendgrid/<routeKey>/events               SendGr
   failure-only bucket (120 a minute, shared with section 3). Failures on a key that resolves count against that key, and never block a
   request that verifies.
 - A route key replaced by a re-run of `messaging-service` or `subdomain` keeps resolving for `Webhooks:RetiredRouteKeyGrace` (7 days by
-  default), so late receipts still arrive.
+  default, at most 90), so late receipts still arrive.
+- **`webhook-promote-pending`.** When the provider already has the new URL but our database could not make its key the active one (a
+  deadlock, a timeout), the step keeps its status (a Done step stays Done) with `LastError` `webhook-promote-pending`. The reconciler reads
+  the provider's URL back and promotes the key it carries (or clears the marker with `webhook-update-failed` when the provider has another
+  URL); the next re-run of the action does the same before it issues a new key. Nothing to do by hand, unless it stays pending.
+- The legacy unsigned `POST /webhooks/sms/status` (section 3) only ever changes messages sent with no provider connection (the Logging
+  provider); a Twilio or SendGrid message is updated only through its signed, route-keyed webhook.
 - **Route keys and tokens never reach the logs.** ASP.NET Core's request log (`Microsoft.AspNetCore.Hosting.Diagnostics`, which also scopes
   the raw path into every line of a request) and the route matcher's Debug lines are turned off in code whatever the configuration says. The
   API writes its own request log instead (category `DealerPlatform.Api.Hosting.RequestLoggingMiddleware`, Information): `HTTP POST
@@ -297,9 +312,31 @@ commands: re-running one looks objects up at the provider before creating anythi
 `provisioning-failed` / `provisioning-busy` (with `reasonCode`), 422 (the provider refused: `reasonCode` `twilio-<code>`), 503 when a platform
 setting is missing (`twilio-parent-not-configured`, `sendgrid-ips-not-configured`, `email-domain-not-configured`, `dns-not-configured`) or the
 provider is down. `GET /ops/tenants/{id}/onboarding` shows every track, unit and step with its status and ETag. Steps waiting on the provider
-(`WaitingOnProvider`) are advanced by the reconciler job (`crm.onboarding.reconcile`, every 15 minutes per tenant while any step waits;
-`Crm:Onboarding:ReconcileBatchSize` steps a run), or by your next call. A rejection (Twilio, TCR) sets `ActionRequired` with the provider's
-reason code (never its text): correct the data and run the action again.
+(`WaitingOnProvider`) are advanced only by the reconciler job (`crm.onboarding.reconcile`, every 15 minutes per tenant while any step
+waits; `Crm:Onboarding:ReconcileBatchSize` steps a run, at most about 60 s of polling, then it continues a minute later). Calling
+`business-profile`, `brand` or `campaign` again while its step waits does not poll Twilio: it answers the stored state and reschedules the
+reconciler (so a reconciler job that had given up is revived). One step's failure never stops the run: each step is polled with its own
+timeout and the job always reschedules while anything waits. A rejection (Twilio, TCR) sets `ActionRequired` with the provider's reason
+code (never its text): correct the data and run the action again.
+
+**The generic step endpoint** (`POST /onboarding/{track}/{step}`, `{rooftopId?, status, note?, reason}`) sets any status only on the manual
+steps: `sms-brand/carrier-optout`, `sms-rooftop/live` and `email-group/live`. A step a provisioning action owns (every other step) may only
+be corrected to `InProgress` or `ActionRequired` there (409 `onboarding-step-provisioned` otherwise) and takes no `providerRef` (400): run its
+action to complete it.
+
+**Prerequisites and remedies:**
+
+- The parent account's **primary customer profile** (`Twilio:Parent:PrimaryCustomerProfileSid`, approved in Trust Hub) must exist before
+  any `business-profile`: every secondary profile is assigned to it.
+- Moving a rooftop from the group's brand to **its own EIN** gives it a second number on its own messaging service: raise its
+  `sms.numbersPerRooftop` first, or `number` answers `numbers-per-rooftop-exceeded`.
+- A **Disabled connection** is brought back with `POST /ops/tenants/{id}/connections/{connectionId}/status` (`Active`), never by re-running
+  `subaccount` or `subuser` (they would make a new one).
+- **`number-already-assigned`** (the bought number is already another rooftop's crm inbound address): the step is `ActionRequired` and nothing
+  was created. Release or reassign that inbound address (or release the number at Twilio), then run `number` again; it reuses the number
+  already bought under the same name.
+- A rooftop whose **own connection is AuthFailed** is blocked (`connection-auth-failed`); it never falls back to the group's connection (the
+  group's brand). Fix its credentials (`PUT .../connections/{id}/secret`), or disable it to send through the group's.
 
 **Before either track:** grant the contract (`POST /ops/tenants/{id}/entitlements`, body `{rooftopId?, key, value, effectiveFrom,
 effectiveTo?, contractRef, reason}`): `sms.included` / `email.included` = `true`, and the allowances (below). Set the rooftop's `TimeZone`
@@ -315,9 +352,9 @@ effectiveTo?, contractRef, reason}`): `sms.included` / `email.included` = `true`
 | 4 | `POST /onboarding/sms/brand` `{rooftopId?, companyType?, stockExchange?, stockTicker?}` | The A2P brand. Public companies wait for Authentication+ (an email to the brand contact) |
 | 5 | `GET /onboarding/sms/campaign-text?rooftopId=` then `POST /onboarding/sms/campaign` `{rooftopId?, useCase, sampleMessages[], optInDescription?}` | One campaign per brand unit. Samples must name the brand; the opt-in text describes **the dealer's own consent capture only** (it includes the third-party flow only while that override is in force, below) |
 | 6 | `POST /onboarding/sms/messaging-service` `{rooftopId?}` | The messaging service, with its inbound and status URLs on the connection's route key. A re-run issues a new key and switches only after Twilio confirms; if Twilio refuses, the step stays Done with `LastError` `webhook-update-failed`: **run it again within `Webhooks:RetiredRouteKeyGrace`** (7 days), or texts and STOP callbacks routed to the staged key stop resolving |
-| 7 | `POST /onboarding/sms-brand/carrier-optout` `{rooftopId?, status: "Done", reason}` | Manual: only after Twilio Support confirmed the subaccount's default STOP handling is disabled (below) |
+| 7 | `POST /onboarding/sms-brand/carrier-optout` `{rooftopId?, status: "Done", reason}` | Manual: Done only once **either** Twilio Support confirmed the subaccount's default STOP handling is disabled, **or** Twilio keeps its handling and the unit's connection has `providerHandlesStopReply: true` (below) |
 | 8 | `POST /onboarding/sms/number` `{rooftopId, areaCode?}` | Buys a number, puts it in the unit's messaging service sender pool, and creates its sender and its crm inbound address in one transaction. `sms.numbersPerRooftop` caps it |
-| 9 | `POST /onboarding/sms/test-send` `{rooftopId, to}` | `to` must be a customer of the tenant with an SMS opt-in. Exactly this message passes the gate before Live; the Workers send it; Twilio's `delivered` callback, then the reconciler, mark the step Done |
+| 9 | `POST /onboarding/sms/test-send` `{rooftopId, to}` | `to` must be a customer of the tenant with an SMS opt-in. Exactly this message passes the gate before Live; the Workers send it; Twilio's `delivered` callback, then the reconciler, mark the step Done. Run again on a Done step (a live rooftop), it sends a new test text through the normal path and **never takes the step out of Done**: its `LastError` reads `test-send-pending`, then clears when delivered or becomes `test-send-failed[:code]` |
 | 10 | `POST /onboarding/sms-rooftop/live` `{rooftopId, status: "Done", reason}` | The rooftop sends from now on |
 
 Points to know:
@@ -337,7 +374,8 @@ Points to know:
   Twilio's MPS × 60 when Twilio reports one. Until a value is stored the unit paces at **60 per minute**. Set or correct it with
   `PUT /ops/tenants/{id}/onboarding/sms/campaign/throughput`, body `{rooftopId?, throughputPerMinute, reason?}` (1 to 6000; If-Match = the
   campaign step's ETag from the onboarding GET). An operator's value wins: Twilio's never replaces it.
-- `Crm:Onboarding:ReconcileBatchSize` (Workers; 1 to 100, default 10): the most waiting steps one reconciler run polls per tenant.
+- `Crm:Onboarding:ReconcileBatchSize` (Workers; 1 to 100, default 10): the most waiting steps one reconciler run polls per tenant. A bad
+  value stops the Workers at startup, naming the setting.
 
 #### Email track
 
@@ -345,9 +383,9 @@ Points to know:
 |---|---|---|
 | 1 | `POST /onboarding/email/subuser` `{}` | The group's subuser (`dd{tenantId:N}`, the parent's `SendGrid:Ips` assigned), its `mail.send` key, and its Active SendGrid connection |
 | 2 | `POST /onboarding/email/subdomain` `{}` | Authenticates `{tenantSlug}.{Email:SharedParentDomain}` in the subuser and writes its CNAMEs to the Azure DNS zone (validated at once when DNS has propagated, else WaitingOnProvider for the reconciler), configures the **signed** event webhook on the route key, and creates each rooftop's From address |
-| 3 | `POST /onboarding/email/test-send` `{rooftopId, to}` | `to` must be a customer; the rooftop needs its crm inbound email address (the Reply-To). SendGrid's `delivered` event, then the reconciler, mark the step Done |
+| 3 | `POST /onboarding/email/test-send` `{rooftopId, to}` | `to` must be a customer; the rooftop needs its crm inbound email address (the Reply-To). SendGrid's `delivered` event, then the reconciler, mark the step Done. The step is the **group's**: run again once Done, it sends a new test email and never takes email down for the group (`LastError` `test-send-pending`, then cleared or `test-send-failed`) |
 | 4 | `POST /onboarding/email-group/live` `{status: "Done", reason}` | The group sends on its subdomain from now on |
-| opt. | `POST /onboarding/email/own-domain` `{rooftopId?, domain}`, then `POST /onboarding/email/own-domain/verify` `{rooftopId?}` | The dealer's own domain, per group or per rooftop, only after `subdomain` is Done. Returns the CNAMEs for the dealer to publish (nothing is written to our zone); `verify` validates them, then requires the dealer's `_dmarc.{domain}` TXT record with `v=DMARC1` and a `p=` policy (409 `dmarc-missing`; 503 `dmarc-lookup-unavailable` when DNS does not answer) and moves the From address(es). The subdomain stays as fallback. DMARC is checked on the exact domain: an organisational-domain policy alone is not accepted |
+| opt. | `POST /onboarding/email/own-domain` `{rooftopId?, domain}`, then `POST /onboarding/email/own-domain/verify` `{rooftopId?}` | The dealer's own domain, per group or per rooftop, only after `subdomain` is Done. Returns the CNAMEs for the dealer to publish (nothing is written to our zone); `verify` validates them, then requires the dealer's `_dmarc.{domain}` TXT record with `v=DMARC1` and a `p=` policy (409 `dmarc-missing`; 503 `dmarc-lookup-unavailable` when DNS does not answer) and moves the From address(es). The subdomain stays as fallback. DMARC is checked on the exact domain: an organisational-domain policy alone is not accepted. Re-running `verify` on a verified domain never demotes it: a SendGrid blip, a DMARC timeout or a missing record is only the step's `LastError` (set the step back with the step endpoint to take it down). From addresses move to an own domain only once its whole track is Done |
 
 Points to know:
 
@@ -358,8 +396,10 @@ Points to know:
 - **Only the tenant's own names are written to the zone.** A SendGrid record outside `{tenantSlug}.{parent}` (another dealer's name, the
   parent, the apex) refuses the whole step (`dns-record-out-of-scope`) and nothing is written. `Email:SharedParentDomain` must be the Azure
   DNS zone or a subdomain of it (`dns-zone-mismatch` otherwise).
-- **A rooftop added later** gets its From address from the next `subdomain` re-run or its `test-send`; until then its email is refused with
-  `email-sender-not-provisioned`.
+- **A rooftop added later** gets its From address from a `subdomain` re-run (the only supported way; it creates the missing senders and
+  leaves the step Done); until then its email is refused with `email-sender-not-provisioned`.
+- **`email.useOwnDomain`** is not a setting: whether a rooftop sends from an own domain is derived from onboarding (its own or the group's
+  own-domain track Done).
 - **Re-running `subdomain`** re-upserts the CNAMEs, re-configures the signed event webhook (a new route key, promoted only once SendGrid
   confirms the URL; a changed signing key keeps the previous one verifying for 24 h) and refreshes the From addresses. A failed webhook update
   leaves the step Done with `webhook-update-failed`: **run it again within `Webhooks:RetiredRouteKeyGrace`**.
@@ -375,7 +415,8 @@ subaccount by API is a spec 12 item; until confirmed, ask **Twilio Support** for
 > Please disable default opt-out keyword handling (STOP/START/HELP auto-replies and blocking) for subaccount `<subaccount SID>` under our
 > ISV parent account `<parent SID>`; our application processes opt-out keywords and sends the confirmations. Please confirm when done.
 
-Mark `sms-brand/carrier-optout` Done (with the ticket number as the reason) only once Support confirms. If Twilio keeps its handling on, STOP
+Mark `sms-brand/carrier-optout` Done (with the ticket number as the reason) once Support confirms, **or**, if Twilio keeps its handling,
+once the unit's connection has `providerHandlesStopReply: true` (so the CRM does not answer STOP twice). If Twilio keeps its handling on, STOP
 still reaches the CRM (Twilio forwards the inbound text), the CRM still records the opt-out, and Twilio blocks the CRM's own confirmation
 with 21610 (recorded, harmless). A connection whose `ConfigJson` has `providerHandlesStopReply: true` suppresses the CRM's confirmation
 instead; there is no endpoint yet to set it on a provisioned connection.
@@ -417,8 +458,8 @@ periods of the same key and level may not overlap. A dealer setting never exceed
 | Key | Type (default) | Effect |
 |---|---|---|
 | `sms.included`, `email.included` | bool (`false`) | The channel is in the contract. Effective channel = this **and** the dealer switch `sms.enabled` / `email.enabled` (default on) **and** onboarding Live |
-| `sms.monthlyAllowance` | int (`0`) | SMS **segments** per rooftop per calendar month (rooftop's zone). `0` with the channel included = unlimited |
-| `email.monthlyAllowance` | int (`0`) | Emails (one per message) per rooftop per month; `0` = unlimited |
+| `sms.monthlyAllowance` | int (`0`) | SMS **segments** per rooftop per calendar month (rooftop's zone). `0` with the channel included = **unlimited**: a contract with a cap must set it; `0` is never a hard ceiling |
+| `email.monthlyAllowance` | int (`0`) | Emails (one per message) per rooftop per month; `0` = **unlimited** (not a hard ceiling) |
 | `sms.numbersPerRooftop` | int (`1`) | The most numbers the `number` action buys for a rooftop |
 | `allowance.blockEssential` | bool (`false`) | At the allowance, also block Transactional and Conversational messages (abuse, non-payment). STOP/HELP texts are never blocked |
 | `sms.separateSubaccount` | bool (`false`) | A separate-EIN rooftop gets its own Twilio subaccount instead of the group's |
@@ -440,21 +481,31 @@ lead is `ThirdPartyLead` and is refused (`sms-consent-third-party`), because car
 `sms.allowThirdPartyLeadConsent` is defensible only for consent that **names that dealer**, never for shared or sold lists, and needs all of:
 
 1. **Allowlist.** Only lead sources on `/ops/tenants/{id}/third-party-consent-sources` (`POST {leadSourceId, reason}`) count; any other
-   source's consent stays ineligible.
-2. **Proof per contact.** The disclosure text the consumer saw, a timestamp, and an IP address or a consent-certificate reference
-   (`crm.ConsentEvidence`). Without it the consent stays ineligible.
+   source's consent stays ineligible. **Precondition: give each allowlisted provider its own intake token; never share a token between
+   providers. The source name in a lead is asserted by the sender.**
+2. **Proof per contact.** The disclosure text the consumer saw (from the ADF's structured `<consent>` element, never a comments line), a
+   timestamp, and an IP address or a consent-certificate reference (`crm.ConsentEvidence`). Proof is recorded **only for leads that arrived
+   on the tokened ADF HTTP route** (`/intake/adf/{token}`); an email-ADF's consent is kept without proof. Without it the consent stays
+   ineligible.
 3. **A truthful campaign.** `GET .../sms/campaign-text` gives the opt-in text, which includes the third-party flow only while the
    override is in force. A campaign registered before the grant does not say so: update its registration at Twilio with the new text, and
    confirm it, before anyone relies on third-party consent (and again after the override ends).
 4. **Contract fields.** The entitlement row's `contractRef` and `reason` record the contract and the dealer's indemnity acknowledgement.
-5. **Automatic kill switch.** Granting it schedules `crm.consent.third_party_check` daily. Over `Crm:ThirdPartyConsent:Window` (30 days) of
-   texts sent on third-party consent, an opt-out rate above `MaxOptOutRate` (0.02) or a complaint rate (codes `ComplaintCodes`: 30007,
-   21610) above `MaxComplaintRate` (0.003) ends the entitlement (`EffectiveTo = now`, on the `dp_killswitch` login), stops those sends and
-   alerts operators.
+5. **Automatic kill switch.** Granting it schedules `crm.consent.third_party_check` at once, then daily (a later period granted while one
+   is current never postpones it). Over `Crm:ThirdPartyConsent:Window` (30 days) of texts sent on third-party consent (by claim time, so a
+   send Twilio refused at once, 21610, counts), an opt-out rate above `MaxOptOutRate` (0.02) or a complaint rate (codes `ComplaintCodes`:
+   30007, 21610) above `MaxComplaintRate` (0.003) ends the entitlement (`EffectiveTo = now`, on the `dp_killswitch` login), stops those sends
+   and alerts operators (`platform.AuditLog` action `ThirdPartyConsent:KillSwitch`). Every run first checks that the `dp_killswitch` login
+   can end an entitlement; when it cannot (connection or grant), the run writes the alert `ThirdPartyConsent:KillSwitchDown` and books the
+   next day's check. A trip that fails books its next run an hour later. The job never gives up.
 6. **Audit.** Who granted it, when and why, on the entitlement's audit trail.
 
 The risk stays with DealerDynamo: carrier fines and reputation damage can reach the parent Twilio account. Keep it off unless a contract
 requires it.
+
+**Known limitation (follow-up).** The lead source is still taken from the lead's own `SourceName`, not bound to the intake route: an
+allowlisted provider's token could post leads under another source's name. Until route-bound lead sources exist (a `LeadSourceId` on the
+inbound address), the one-token-per-provider precondition above is what keeps sources apart.
 
 ### Verification checklist (spec 12)
 
@@ -480,6 +531,10 @@ otherwise (never in CI by default).
 - [ ] **Send idempotency.** Confirm the Messages API offers none (the design assumes none; if it does, use it and simplify the reaper).
 - [ ] **Error codes.** 21610 (opted out), 21211/21612/21614 (invalid recipient) and 30007 (carrier filtered) are mapped; confirm no other
       code needs a CRM action.
+- [ ] **Connection overrides.** Confirm Twilio honours `#rc`/`#rp` on Messaging Service webhook URLs (inbound and status callback), as it
+      does on a message's `StatusCallback`.
+- [ ] **HELP under Advanced Opt-Out.** If Advanced Opt-Out stays on for a messaging service, confirm whether Twilio also answers HELP (the CRM
+      answers HELP itself; two replies would go out).
 
 **SendGrid**
 
@@ -499,7 +554,8 @@ otherwise (never in CI by default).
 ### Go-live checklist
 
 - [ ] **Logins.** Create the **dp_killswitch** login, map it to a database user in role `dp_killswitch`, and set
-      `ConnectionStrings:KillSwitch` on the Workers (they refuse to start without it). `usp_ApplyGrants` fails the deploy (50074) if the role
+      `ConnectionStrings:KillSwitch` on the Workers (they refuse to start without it, and outside Development/Test also when that login
+      cannot end an entitlement). `usp_ApplyGrants` fails the deploy (50074) if the role
       holds more than dp_app plus UPDATE of an entitlement's end.
 - [ ] **KEK on both hosts.** `Security:Kek:Provider=AzureKeyVault` and `Security:Kek:AzureKeyVault:KeyId` on the API **and** the Workers
       (both decrypt provider secrets; both refuse to start without a provider outside Development and Test), each identity with Key Vault
@@ -516,6 +572,8 @@ otherwise (never in CI by default).
       shows the campaign's MPS; per minute = MPS × 60).
 - [ ] **`webhook-update-failed` steps** (GET onboarding, `LastError`): re-run `messaging-service` or `subdomain` **within
       `Webhooks:RetiredRouteKeyGrace`** (7 days) of the failure.
+- [ ] **RCSI on.** `READ_COMMITTED_SNAPSHOT` is ON for the database (`SELECT is_read_committed_snapshot_on FROM sys.databases WHERE name =
+      DB_NAME()` answers 1): plain reads on the send, callback and onboarding paths must not wait on rows another transaction holds.
 - [ ] **Kill switch off.** `Crm:Messaging:ForceLogging` unset or `false` (a warning is logged at startup when it is on outside Development).
 - [ ] **Spec 12 checklist** above answered.
 
@@ -703,7 +761,7 @@ to start without it, with a message that names the setting and never its value.
 | `ConnectionStrings:Relay` | `ConnectionStrings__Relay` | Workers | yes (every environment) | none | *secret*; dp_relay |
 | `ConnectionStrings:Scheduler` | `ConnectionStrings__Scheduler` | Workers | yes | none | *secret*; dp_scheduler |
 | `ConnectionStrings:KillSwitch` | `ConnectionStrings__KillSwitch` | Workers | yes | none | *secret*; dp_killswitch (dp_app plus UPDATE of `platform.TenantEntitlement` EffectiveTo/UpdatedAt/UpdatedBy only): the third-party consent kill switch ends entitlements with it. Create a login, map it to a user, add the user to role `dp_killswitch`. The Workers hold no dp_platform login |
-| `Crm:ThirdPartyConsent:*` | `Crm__ThirdPartyConsent__MaxOptOutRate`, `__MaxComplaintRate`, `__ComplaintCodes__0`..., `__Window`, `__MaxEndAttempts` | Workers | no; rates 0 to 1, window a positive time span, attempts at least 1 (a bad value fails the job, naming the setting) | `MaxOptOutRate` 0.02, `MaxComplaintRate` 0.003, `ComplaintCodes` 30007, 21610, `Window` `30.00:00:00`, `MaxEndAttempts` 3 | kill switch thresholds (Plan 4 Task 8, section 3A) |
+| `Crm:ThirdPartyConsent:*` | `Crm__ThirdPartyConsent__MaxOptOutRate`, `__MaxComplaintRate`, `__ComplaintCodes__0`..., `__Window`, `__MaxEndAttempts` | Workers | no; rates 0 to 1, window a positive time span, attempts at least 1 (a bad value stops the Workers at startup, naming the setting) | `MaxOptOutRate` 0.02, `MaxComplaintRate` 0.003, `ComplaintCodes` 30007, 21610, `Window` `30.00:00:00`, `MaxEndAttempts` 3 | kill switch thresholds (Plan 4 Task 8, section 3A) |
 | `ConnectionStrings:Reporting` | `ConnectionStrings__Reporting` | API | no | falls back to `App` | *secret*; dp_app, read-only intent forced |
 | `Redis:ConnectionString` | `Redis__ConnectionString` | API, Workers | yes | `localhost:6379` (refused outside Development) | *secret* when it carries a password |
 | `Redis:Environment` | `Redis__Environment` | API, Workers | yes, not `dev` | `dev` | key prefix `dp:{env}:`; must match between API and Workers |
@@ -730,10 +788,10 @@ to start without it, with a message that names the setting and never its value.
 | `Crm:Sms:Provider` | `Crm__Sms__Provider` | API, Workers | no | `Logging` (appsettings.json) | informational only: the provider of each send comes from the tenant's connection (section 3A). When set it must name a known provider (`Logging`, `Twilio`, `SendGrid`, any case), else both hosts refuse to start |
 | `Crm:Email:Provider` | `Crm__Email__Provider` | API, Workers | no | `Logging` (appsettings.json) | as `Crm:Sms:Provider` |
 | `Crm:Messaging:ForceLogging` | `Crm__Messaging__ForceLogging` | API, Workers | no; `true` or `false` | `true` in Development, `false` elsewhere | the kill switch: every send goes to the Logging provider (no customer receives anything); the gate's entitlement, switch and liveness checks still apply. Warned at startup when on outside Development. In Development and Test a tenant with no connection at all also sends to the Logging provider; elsewhere it is refused (`no-connection`) |
-| `Crm:Sending:LeaseDuration` | `Crm__Sending__LeaseDuration` | API, Workers | no; positive, at most 1 hour | `00:05:00` | how long a claimed (`Sending`) message may take to record its outcome before the reaper looks at it |
-| `Crm:Sending:LookupGrace` | `Crm__Sending__LookupGrace` | API, Workers | no; positive, at most 24 hours | `00:10:00` | how long past the lease the reaper waits for a callback or a definite lookup; after it, unresolved is `send-outcome-unknown` |
+| `Crm:Sending:LeaseDuration` | `Crm__Sending__LeaseDuration` | API, Workers | no; 1 minute to 1 hour (checked at Workers startup) | `00:05:00` | how long a claimed (`Sending`) message may take to record its outcome before the reaper looks at it |
+| `Crm:Sending:LookupGrace` | `Crm__Sending__LookupGrace` | API, Workers | no; 1 minute to 24 hours (checked at Workers startup) | `00:10:00` | how long past the lease the reaper waits for a callback or a definite lookup; after it, unresolved is `send-outcome-unknown` |
 | `Crm:Sending:MaxAttempts` | `Crm__Sending__MaxAttempts` | API, Workers | no; 1 to 20 | `3` | the most claims (provider calls) per message; a requeue past it fails the message (`send-attempts-exhausted`) |
-| `Crm:Onboarding:ReconcileBatchSize` | `Crm__Onboarding__ReconcileBatchSize` | Workers | no; 1 to 100 (any other value fails each reconciler run, naming the setting) | `10` | the most waiting onboarding steps one reconciler run polls per tenant |
+| `Crm:Onboarding:ReconcileBatchSize` | `Crm__Onboarding__ReconcileBatchSize` | Workers | no; 1 to 100 (any other value stops the Workers at startup, naming the setting) | `10` | the most waiting onboarding steps one reconciler run polls per tenant |
 | `Scheduler:MaxTransientAge` | `Scheduler__MaxTransientAge` | Workers | no | `00:15:00` | at most 1 day |
 | `Scheduler:PollInterval`, `BatchSize`, `LeaseDuration`, `LeaseMargin`, `MinimumRunTime` | `Scheduler__PollInterval`, ... | Workers | no | `00:00:05`, `50`, `00:02:00`, `00:00:10`, `00:00:10` | |
 | `Consumers:MaxTransientAge` | `Consumers__MaxTransientAge` | Workers | no | `1.00:00:00` (24 h) | a message failing transiently is retried (first retry queue, no retry used) until its first transient failure is this old, then parked; positive, at most 7 days |
