@@ -112,6 +112,8 @@ public static class WorkersHost
             ? TenantContexts(killSwitch)
             : _ => throw new InvalidOperationException(
                 $"Connection string '{WorkersConnectionStrings.KillSwitchName}' is not configured: the third-party consent kill switch cannot end an entitlement.")));
+        // Final fix wave (F9): outside Development/Test the host refuses to start unless that login can end an entitlement.
+        services.AddHostedService<KillSwitchStartupCheck>();
 
         // The CRM module's handlers and services (ruling R7: each Plan 3 task extends AddCrmWorkers).
         services.AddCrmWorkers(configuration);

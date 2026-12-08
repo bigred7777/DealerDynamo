@@ -453,6 +453,21 @@ public sealed class ThirdPartyConsentTests(PlatformFixture platform)
         // No consent fields at all: no consent row, as before.
         Assert.Null((await ProcessAdfAsync(tenantId, a, "")).Consent);
 
+        // Final fix wave (F11): proof only on the authenticated (tokened ADF HTTP) route. The same full proof by email-ADF: relayed (Verbal),
+        // no evidence, so ineligible.
+        const string fullProof = """
+            <consent><disclosure>By submitting I agree Zephyr Motors Group LLC may text me.</disclosure>
+            <ipaddress>203.0.113.9</ipaddress><certificate>cert-0004</certificate></consent>
+            """;
+        var byEmail = await ProcessAdfAsync(tenantId, a, fullProof, source: "adf-email");
+        Assert.Equal((ConsentCapturedBy.ThirdPartyLead, ConsentBasis.Verbal), (byEmail.Consent!.CapturedBy, byEmail.Consent.Basis));
+        Assert.Empty(byEmail.Evidence);
+        // And the disclosure must come from the structured element: a comments line with a structured IP and certificate carries no proof.
+        var fromComments = await ProcessAdfAsync(tenantId, a, "<consent><ipaddress>203.0.113.9</ipaddress><certificate>cert-0005</certificate></consent>",
+            comments: "TCPA: I agree Zephyr Motors Group LLC may text me.");
+        Assert.Equal((ConsentCapturedBy.ThirdPartyLead, ConsentBasis.Verbal), (fromComments.Consent!.CapturedBy, fromComments.Consent.Basis));
+        Assert.Empty(fromComments.Evidence);
+
         // Fix round 1 (M4): an email-ADF reprocessed and stored as format "email" is third-party too (the backfill's deny-list).
         var reprocessed = await ProcessAdfAsync(tenantId, a, "", comments: "TCPA: I agree Zephyr Motors Group LLC may text me.", format: "email");
         Assert.Equal(ConsentCapturedBy.ThirdPartyLead, reprocessed.Consent!.CapturedBy);
@@ -480,7 +495,7 @@ public sealed class ThirdPartyConsentTests(PlatformFixture platform)
     private sealed record AdfOutcome(ContactConsent? Consent, List<ConsentEvidence> Evidence, Guid LeadSourceId);
 
     private async Task<AdfOutcome> ProcessAdfAsync(
-        Guid tenantId, Guid rooftopId, string consentXml, string comments = "Interested.", string? phone = null, string format = "adf")
+        Guid tenantId, Guid rooftopId, string consentXml, string comments = "Interested.", string? phone = null, string format = "adf", string source = "adf-http")
     {
         phone ??= FictionalPhone();
         var xml = $"""
@@ -496,7 +511,7 @@ public sealed class ThirdPartyConsentTests(PlatformFixture platform)
         await using (var db = TenantScope.Create(Sql, tenantId))
         {
             var accepted = await new LeadIntake(TimeProvider.System).AcceptAsync(db,
-                new IntakeInput(rooftopId, format, "adf-http", bytes, parsed.Lead.ToLeadReceived(Guid.Empty, rooftopId), null, parsed.Lead.ProviderLeadId),
+                new IntakeInput(rooftopId, format, source, bytes, parsed.Lead.ToLeadReceived(Guid.Empty, rooftopId), null, parsed.Lead.ProviderLeadId),
                 enqueue: false, Ct);
             leadId = (await Processor().ProcessAsync(db, accepted.Lead!, Ct)).LeadId;
         }
@@ -556,7 +571,7 @@ public sealed class ThirdPartyConsentTests(PlatformFixture platform)
             var message = new Message
             {
                 TenantId = s.TenantId, ConversationId = conversationId, Direction = Direction.Outbound, FromAddress = sender, ToAddress = phone, Body = "Hi",
-                DeliveryStatus = status, SentAt = Daytime.AddHours(-hoursAgo), Purpose = MessagePurpose.Automated, SendAttempt = 1,
+                DeliveryStatus = status, SentAt = Daytime.AddHours(-hoursAgo), SendingStartedAt = Daytime.AddHours(-hoursAgo), Purpose = MessagePurpose.Automated, SendAttempt = 1,
                 ConsentCapturedBy = capturedBy, ProviderFailureCode = failureCode,
             };
             db.Add(message);
@@ -804,6 +819,87 @@ public sealed class ThirdPartyConsentTests(PlatformFixture platform)
         await Assert.ThrowsAsync<InvalidOperationException>(() => RunKillSwitchAsync(t.TenantId, stubborn));
         Assert.Equal("true", await EffectiveAsync(t.TenantId, Daytime));
         Assert.Empty(await AuditAsync(t.TenantId, ThirdPartyConsentKillSwitchJobHandler.AlertAuditAction));
+        // Final fix wave (F9): the failing run booked its next one first, on its own connection: the job never runs out of attempts.
+        Assert.Equal(Daytime + ThirdPartyConsentKillSwitchJobHandler.RetryAfterFailedTrip, await NextCheckAsync(t.TenantId));
+    }
+
+    /// <summary>Final fix wave (F9): a kill switch login that cannot end an entitlement raises the operators' alert on every run and books the next one.</summary>
+    [Fact]
+    public async Task Kill_switch_alerts_when_its_login_cannot_end_entitlements()
+    {
+        var s = await SeedAsync(full: true);
+        var sends = await SendsAsync(s, 10);
+        await OptOutAsync(s.TenantId, sends[0].Phone, Daytime.AddHours(-1));
+        // The dp_app login instead of dp_killswitch: no UPDATE of an entitlement's end.
+        var crippled = new ThirdPartyConsentKillSwitchJobHandler(
+            new EntitlementService(_ => throw new InvalidOperationException("unused"), new FixedTime(Daytime)),
+            new KillSwitchContexts(t => TenantScope.Create(Sql, t)),
+            new EnrollmentService(new FixedTime(Daytime), NullLogger<EnrollmentService>.Instance), new ThirdPartyConsentOptions(),
+            new FixedTime(Daytime), NullLogger<ThirdPartyConsentKillSwitchJobHandler>.Instance);
+        await RunKillSwitchAsync(s.TenantId, crippled);
+
+        Assert.Equal("true", await EffectiveAsync(s.TenantId, Daytime));
+        var alert = Assert.Single(await AuditAsync(s.TenantId, ThirdPartyConsentKillSwitchJobHandler.UnavailableAuditAction));
+        Assert.Equal(nameof(TenantEntitlement), alert.EntityType);
+        Assert.Empty(await AuditAsync(s.TenantId, ThirdPartyConsentKillSwitchJobHandler.AlertAuditAction));
+        Assert.Equal(Daytime.AddDays(1), await NextCheckAsync(s.TenantId));
+
+        // A connection that cannot even open: the same.
+        var unreachable = new ThirdPartyConsentKillSwitchJobHandler(
+            new EntitlementService(_ => throw new InvalidOperationException("unused"), new FixedTime(Daytime)),
+            new KillSwitchContexts(_ => throw new InvalidOperationException("Connection string 'KillSwitch' is not configured.")),
+            new EnrollmentService(new FixedTime(Daytime), NullLogger<EnrollmentService>.Instance), new ThirdPartyConsentOptions(),
+            new FixedTime(Daytime), NullLogger<ThirdPartyConsentKillSwitchJobHandler>.Instance);
+        await RunKillSwitchAsync(s.TenantId, unreachable);
+        Assert.Equal(2, (await AuditAsync(s.TenantId, ThirdPartyConsentKillSwitchJobHandler.UnavailableAuditAction)).Count);
+        Assert.True(await ThirdPartyConsentKillSwitchJobHandler.CanEndEntitlementsAsync(
+            new KillSwitchContexts(t => TenantScope.Create(Sql, t, connectionString: Sql.KillSwitchConnectionString)), s.TenantId, Ct));
+    }
+
+    /// <summary>Final fix wave (F10): a send the provider refused at once is counted at its claim time, not at its (older) queue time.</summary>
+    [Fact]
+    public async Task Kill_switch_counts_a_synchronous_refusal_by_its_claim_time()
+    {
+        var s = await SeedAsync(full: true);
+        await SendsAsync(s, 99);
+        var refused = await SendsAsync(s, 1, DeliveryStatus.Failed, failureCode: DealerPlatform.Crm.Messaging.Twilio.TwilioSmsProvider.OptedOutCode);
+        // Queued 40 days ago (a deferred cadence step), claimed and refused (21610) yesterday: SentAt is still the queue time.
+        await using (var admin = await Db.OpenAsync(Sql.AdminConnectionString, s.TenantId))
+            await Db.ExecAsync(admin, "UPDATE crm.Message SET SentAt = @q, SendingStartedAt = @c WHERE Id = @m",
+                ("@q", Daytime.AddDays(-40)), ("@c", Daytime.AddDays(-1)), ("@m", refused[0].MessageId));
+        await RunKillSwitchAsync(s.TenantId);
+
+        Assert.Equal("false", await EffectiveAsync(s.TenantId, Daytime));
+        using var json = JsonDocument.Parse(Assert.Single(await AuditAsync(s.TenantId, ThirdPartyConsentKillSwitchJobHandler.AlertAuditAction)).AfterJson!);
+        Assert.Equal(100, json.RootElement.GetProperty("sends").GetInt32());
+        Assert.Equal(1, json.RootElement.GetProperty("complaints").GetInt32());
+    }
+
+    /// <summary>Final fix wave (T10): a trip that finds nothing left to end (ended meanwhile) writes no alert, no event and pauses nothing.</summary>
+    [Fact]
+    public async Task Kill_switch_trip_with_nothing_left_to_end_writes_no_alert()
+    {
+        var s = await SeedAsync(full: true);
+        var current = Assert.Single(await OverridesAsync(s.TenantId)).Id;
+        var sends = await SendsAsync(s, 10);
+        await OptOutAsync(s.TenantId, sends[0].Phone, Daytime.AddHours(-1));
+        var handler = KillSwitch();
+        var edited = false;
+        handler.BeforeEnd = async _ =>
+        {
+            if (edited)
+                return;
+            edited = true;
+            await using var ops = TenantScope.Create(Sql, s.TenantId, connectionString: Sql.PlatformConnectionString);
+            var entitlements = new EntitlementService(_ => throw new InvalidOperationException("unused"), TimeProvider.System);
+            Assert.IsType<EntitlementWriteResult.Ok>(await entitlements.EndAsync(ops, current, Daytime.AddMinutes(-1), "operator edit", Ct));
+        };
+        await RunKillSwitchAsync(s.TenantId, handler);
+
+        Assert.Empty(await AuditAsync(s.TenantId, ThirdPartyConsentKillSwitchJobHandler.AlertAuditAction));
+        await using (var db = TenantScope.Create(Sql, s.TenantId))
+            Assert.Equal(0, await db.Set<OutboxMessage>().CountAsync(m => m.RoutingKey == CrmEvents.ThirdPartyConsentDisabled));
+        Assert.Null(await NextCheckAsync(s.TenantId));
     }
 
     [Fact]
@@ -870,6 +966,14 @@ public sealed class ThirdPartyConsentTests(PlatformFixture platform)
             reason = "indemnity acknowledged",
         }), HttpStatusCode.Created);
         Assert.NotNull(await NextCheckAsync(s.TenantId));
+        // Final fix wave (F8): granting a later period (a rooftop's, starting in 60 days) while one is current never pushes the tenant's check out.
+        var apiNow = api.Time.GetUtcNow().UtcDateTime;
+        await SendAsync(op.Client, Request(HttpMethod.Post, $"/ops/tenants/{s.TenantId}/entitlements", new
+        {
+            key = EntitlementKeys.SmsAllowThirdPartyLeadConsent, rooftopId = s.A, value = "true", effectiveFrom = apiNow.AddDays(60), contractRef = "C-2",
+            reason = "renewal booked",
+        }), HttpStatusCode.Created);
+        Assert.InRange((await NextCheckAsync(s.TenantId))!.Value, apiNow.AddMinutes(-1), apiNow.AddDays(1));
 
         // Removal needs If-Match (428 without, 412 stale); then the source is gone and future sends on its consent are denied.
         var etag = created.Headers.ETag!.Tag;

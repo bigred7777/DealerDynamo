@@ -90,7 +90,7 @@ public abstract record AdfParseResult
 /// <c>&lt;consent&gt;</c> (or <c>&lt;tcpa&gt;</c>) element under <c>customer</c> (first) or <c>prospect</c>, with children
 /// <c>disclosure</c> (or <c>text</c>), <c>ipaddress</c> (or <c>ip</c>), <c>certificate</c> (or <c>certificateref</c>) and <c>date</c>. When it
 /// gives no disclosure, a line of <c>customer/comments</c> starting with <c>TCPA:</c> or <c>Consent:</c> (any case) is taken as the
-/// disclosure. An IP address that does not parse is dropped. Nothing found: <see cref="AdfLead.Consent"/> is null, so no consent is
+/// disclosure, but then (final fix wave F11) without proof: the IP address and certificate are dropped. An IP address that does not parse is dropped. Nothing found: <see cref="AdfLead.Consent"/> is null, so no consent is
 /// recorded and none is eligible.
 /// </para>
 /// </summary>
@@ -365,9 +365,14 @@ public static class AdfParser
     {
         var customer = Child(prospect, "customer");
         var element = Child(customer, "consent") ?? Child(customer, "tcpa") ?? Child(prospect, "consent") ?? Child(prospect, "tcpa");
-        var disclosure = Text(Child(element, "disclosure") ?? Child(element, "text"), MaxDisclosureLength) ?? DisclosureFromComments(comments);
+        var structured = Text(Child(element, "disclosure") ?? Child(element, "text"), MaxDisclosureLength);
+        var disclosure = structured ?? DisclosureFromComments(comments);
         var ip = NormalizeIp(Text(Child(element, "ipaddress") ?? Child(element, "ip"), 64));
         var certificate = Text(Child(element, "certificate") ?? Child(element, "certificateref"), MaxCertificateRefLength);
+        // Final fix wave (F11): proof needs the structured disclosure. A disclosure taken from a comments line still records the (relayed,
+        // Verbal) consent, but never with proof: the IP address and certificate are dropped with it.
+        if (structured is null)
+            (ip, certificate) = (null, null);
         var date = ParseDate(Text(Child(element, "date"), 64));
         return disclosure is null && ip is null && certificate is null ? null : new AdfConsent(disclosure, ip, certificate, date);
     }

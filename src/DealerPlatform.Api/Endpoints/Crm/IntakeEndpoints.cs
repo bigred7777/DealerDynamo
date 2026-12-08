@@ -81,7 +81,7 @@ public static partial class IntakeEndpoints
     public static readonly MinDataRate EmailMinBodyDataRate = new(bytesPerSecond: 4096, gracePeriod: TimeSpan.FromSeconds(5));
     public const int MaxRecipientLength = 320;
 
-    public const string AdfHttpSource = "adf-http";
+    public const string AdfHttpSource = DealerPlatform.Crm.Intake.LeadProcessor.AuthenticatedAdfSource;
     public const string AdfEmailSource = "adf-email";
     public const string NoAdfReason = "no-adf";
 

@@ -177,13 +177,11 @@ public static partial class OpsSettingsEndpoints
                 return Respond(result, context.Response);
 
             var row = await db.Set<TenantEntitlement>().AsNoTracking().SingleAsync(e => e.Id == ok.EntitlementId, ct);
-            // Plan 4 Task 8: granting the third-party consent override starts its daily kill switch (at the period's start, or now), in the
-            // same transaction. The job keeps itself scheduled while a current or future period exists.
+            // Plan 4 Task 8: granting the third-party consent override starts its daily kill switch, in the same transaction. Final fix wave
+            // (F8): always due now, never at a future period's start: the job is per tenant, so pushing it out would postpone the checks of a
+            // period that is already current. The handler reschedules itself while a current or future period exists.
             if (row.Key == EntitlementKeys.SmsAllowThirdPartyLeadConsent && row.Value == "true")
-            {
-                var now = entitlements.UtcNow;
-                await new SqlJobScheduler(db).ScheduleAsync(CrmEvents.ThirdPartyConsentCheckJob, tenantId, row.EffectiveFrom > now ? row.EffectiveFrom : now, ct);
-            }
+                await new SqlJobScheduler(db).ScheduleAsync(CrmEvents.ThirdPartyConsentCheckJob, tenantId, entitlements.UtcNow, ct);
 
             using (db.BeginAuditActor(new AuditActor(nameof(EditableBy.Operator), row.Reason)))
                 await db.AuditActionAsync(nameof(TenantEntitlement), row.Id, AuditSettings.OpsPrefix + "GrantEntitlement",

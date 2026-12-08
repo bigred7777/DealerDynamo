@@ -91,7 +91,7 @@ public sealed class LeadProcessor(
     {
         // 1. The raw payload row, locked until commit: a second delivery of this lead waits here, then sees Processed.
         var raw = (await db.Database.SqlQuery<RawState>($"""
-                SELECT ProcessingStatus, ReceivedAt, Format
+                SELECT ProcessingStatus, ReceivedAt, Format, Source
                 FROM crm.LeadRawPayload WITH (UPDLOCK, ROWLOCK)
                 WHERE Id = {lead.RawPayloadId} AND IsDeleted = 0
                 """).ToListAsync(ct)).SingleOrDefault()
@@ -134,7 +134,10 @@ public sealed class LeadProcessor(
         else if (lead.Consent is { } consent)
         {
             var thirdParty = IsThirdParty(lead, raw);
-            var proof = thirdParty && HasProof(consent);
+            // Final fix wave (F11, ruling R26): proof (and so a qualifying Written opt-in with its evidence) only from an authenticated intake
+            // route, the tokened ADF HTTP route (one token per provider). The source name in a lead is the sender's claim; an email-ADF can be
+            // sent by anyone who knows the address, so its consent stays without evidence: ineligible.
+            var proof = thirdParty && raw.Source == AuthenticatedAdfSource && HasProof(consent);
             var recorded = await customers.RecordConsentAsync(
                 db, customerId, consent.Channel, consent.ContactPoint, ConsentStatus.OptIn,
                 // R31: a web form's checkbox (it carries the form submission) is Written, and so (Task 8) is a third-party consent that comes
@@ -317,6 +320,12 @@ public sealed class LeadProcessor(
     };
 
     /// <summary>
+    /// Final fix wave (F11): the raw payload source of the tokened ADF HTTP route (<c>POST /intake/adf/{token}</c>), the one authenticated
+    /// third-party intake route: only its leads' consent may carry proof (<see cref="ConsentEvidence"/>).
+    /// </summary>
+    public const string AuthenticatedAdfSource = "adf-http";
+
+    /// <summary>
     /// The raw payload formats whose consent is the dealer's own (Plan 4 Task 8): staff entry, the dealer's website forms, its own SMS line.
     /// Every other format (ADF by HTTP or email, a reprocessed email-ADF stored as <c>email</c>) is third-party: the same deny-list as the
     /// <c>CrmConsentCapturedBy</c> backfill (fix round 1, M4).
@@ -359,5 +368,5 @@ public sealed class LeadProcessor(
         return s.Length <= max ? s : s[..max].TrimEnd();
     }
 
-    private sealed record RawState(string ProcessingStatus, DateTime ReceivedAt, string Format);
+    private sealed record RawState(string ProcessingStatus, DateTime ReceivedAt, string Format, string Source);
 }

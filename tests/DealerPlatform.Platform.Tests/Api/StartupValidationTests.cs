@@ -226,6 +226,39 @@ public sealed class StartupValidationTests(PlatformFixture platform)
         }
     }
 
+    /// <summary>Final fix wave (T14): the Workers' job settings fail at startup, in every environment, naming the setting.</summary>
+    [Theory]
+    [InlineData("Crm:Onboarding:ReconcileBatchSize", "0")]
+    [InlineData("Crm:ThirdPartyConsent:MaxOptOutRate", "2")]
+    [InlineData("Crm:ThirdPartyConsent:Window", "-1.00:00:00")]
+    [InlineData("Crm:Sending:LeaseDuration", "00:00:30")]
+    [InlineData("Crm:Sending:MaxAttempts", "0")]
+    public void Workers_job_settings_are_validated_at_startup(string key, string value)
+    {
+        var e = Assert.Throws<InvalidOperationException>(() => WorkersStartupValidation.Validate(Config([], key, value), new Env("Development")));
+        Assert.Contains($"'{key}'", e.Message, StringComparison.Ordinal);
+        Assert.Throws<InvalidOperationException>(() => WorkersStartupValidation.Validate(Config(ValidWorkers, key, value), new Env("Production")));
+    }
+
+    /// <summary>
+    /// Final fix wave (F9): outside Development and Test the Workers refuse to start unless the kill switch login can end an entitlement;
+    /// Development and Test skip the check.
+    /// </summary>
+    [Fact]
+    public async Task Workers_refuse_to_start_when_the_kill_switch_login_cannot_end_entitlements()
+    {
+        KillSwitchStartupCheck Check(string connectionString, string environment) => new(
+            new DealerPlatform.Crm.Messaging.KillSwitchContexts(t => TenantScope.Create(platform.Sql, t, connectionString: connectionString)),
+            new Env(environment), Microsoft.Extensions.Logging.Abstractions.NullLogger<KillSwitchStartupCheck>.Instance);
+        // The dp_app login lacks the grant: refused, naming the setting only.
+        var e = await Assert.ThrowsAsync<InvalidOperationException>(() => Check(platform.Sql.AppConnectionString, "Production").StartAsync(default));
+        Assert.Contains("'ConnectionStrings:KillSwitch'", e.Message, StringComparison.Ordinal);
+        AssertNoValues(e.Message, platform.Sql.AppConnectionString);
+        // The dp_killswitch login: starts. Test skips the check whatever the login.
+        await Check(platform.Sql.KillSwitchConnectionString, "Production").StartAsync(default);
+        await Check(platform.Sql.AppConnectionString, "Test").StartAsync(default);
+    }
+
     private static void AssertNoValues(string message, string? value)
     {
         Assert.DoesNotContain("s3cret", message, StringComparison.Ordinal);

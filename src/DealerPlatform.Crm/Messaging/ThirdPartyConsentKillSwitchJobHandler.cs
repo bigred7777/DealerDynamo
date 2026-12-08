@@ -68,6 +68,16 @@ public sealed partial class ThirdPartyConsentKillSwitchJobHandler(
     /// <summary>The operators' alert: <c>platform.AuditLog.Action</c>.</summary>
     public const string AlertAuditAction = "ThirdPartyConsent:KillSwitch";
 
+    /// <summary>
+    /// Final fix wave (F9): the operators' alert when the kill switch login cannot end an entitlement (it cannot connect, or lacks the UPDATE of
+    /// <c>platform.TenantEntitlement.EffectiveTo</c>): a <c>platform.AuditLog</c> row written through the job's own dp_app context. (The work
+    /// list's <c>ThirdPartyConsent:KillSwitchUnavailable</c> exceeds the 32-character audit action column.)
+    /// </summary>
+    public const string UnavailableAuditAction = "ThirdPartyConsent:KillSwitchDown";
+
+    /// <summary>F9: when a run that met a failing trip books the next one (on its own connection, so it survives the run's rollback).</summary>
+    public static readonly TimeSpan RetryAfterFailedTrip = TimeSpan.FromHours(1);
+
     /// <summary>The stop reason (and timeline note) of an enrollment paused by the kill switch.</summary>
     public const string PauseReason = "third-party-consent-disabled";
 
@@ -100,6 +110,19 @@ public sealed partial class ThirdPartyConsentKillSwitchJobHandler(
             return;
         }
 
+        // Final fix wave (F9): the kill switch login is checked on every run, not only when it trips: one that cannot end an entitlement raises
+        // the operators' alert (ids only) and the next run is booked; the job never fails for it, so it never gives up.
+        if (!await CanEndEntitlementsAsync(contexts, tenantId, ct))
+        {
+            LogKillSwitchUnavailable(logger, tenantId);
+            var anchor = periods.Where(p => p.From <= now && (p.To == null || p.To > now)).Select(p => p.Id).FirstOrDefault();
+            using (db.BeginAuditActor(new AuditActor(nameof(EditableBy.System), KillSwitchReason)))
+                await db.AuditActionAsync(nameof(TenantEntitlement), anchor, UnavailableAuditAction,
+                    JsonSerializer.Serialize(new { reason = "kill-switch-login-cannot-end-entitlements" }, Json), ct);
+            await jobs.ScheduleAsync(Kind, job.RefId, now + Interval, ct);
+            return;
+        }
+
         // Fix round 2 (N2): periods this switch ended. Their end reason is on their audit rows (EndAsync changes EffectiveTo only).
         var ids = periods.Select(p => p.Id).ToList();
         var killed = (await db.Set<AuditLog>().AsNoTracking()
@@ -115,7 +138,20 @@ public sealed partial class ThirdPartyConsentKillSwitchJobHandler(
             LogMeasured(logger, tenantId, m.Sends, m.OptOuts, m.Complaints);
             if (m.Sends > 0 && (optOutRate > options.MaxOptOutRate || complaintRate > options.MaxComplaintRate))
             {
-                if (await TripAsync(tenantId, now, m, optOutRate, complaintRate, ct))
+                bool tripped;
+                try
+                {
+                    tripped = await TripAsync(tenantId, now, m, optOutRate, complaintRate, ct);
+                }
+                catch (Exception) when (!ct.IsCancellationRequested)
+                {
+                    // F9: a failing trip books the next run on a connection of its own first (this run's transaction rolls back with the
+                    // rethrow), so the job is never given up after its attempts.
+                    await using (var booking = db.CreateSibling())
+                        await new SqlJobScheduler(booking).ScheduleAsync(Kind, job.RefId, now + RetryAfterFailedTrip, CancellationToken.None);
+                    throw;
+                }
+                if (tripped)
                 {
                     await jobs.CancelAsync(Kind, job.RefId, ct);
                     return;
@@ -150,14 +186,38 @@ public sealed partial class ThirdPartyConsentKillSwitchJobHandler(
         return start;
     }
 
+    /// <summary>
+    /// Final fix wave (F9): whether the kill switch login can end an entitlement: a context on it opens and
+    /// <c>HAS_PERMS_BY_NAME('platform.TenantEntitlement', 'OBJECT', 'UPDATE', 'EffectiveTo', 'COLUMN')</c> is 1. Any failure (a missing
+    /// connection string, a login refused, a lost grant) is false; only the caller's cancellation is thrown.
+    /// </summary>
+    public static async Task<bool> CanEndEntitlementsAsync(KillSwitchContexts contexts, Guid tenantId, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(contexts);
+        try
+        {
+            await using var killSwitch = contexts.Open(tenantId);
+            return (await killSwitch.Database.SqlQueryRaw<int>(
+                    "SELECT ISNULL(HAS_PERMS_BY_NAME(N'platform.TenantEntitlement', N'OBJECT', N'UPDATE', N'EffectiveTo', N'COLUMN'), 0) AS Value")
+                .ToListAsync(ct)).Single() == 1;
+        }
+        catch (Exception) when (!ct.IsCancellationRequested)
+        {
+            return false;
+        }
+    }
+
     private sealed record Measures(int Sends, int OptOuts, int Complaints);
 
     private async Task<Measures> MeasureAsync(PlatformDbContext db, DateTime from, DateTime now, CancellationToken ct)
     {
         var codes = options.ComplaintCodes.ToList();
         var sources = ThirdPartyConsent.OptOutSources.ToList();
+        // Final fix wave (F10): the send time is the claim's (SendingStartedAt), falling back to SentAt: a send the provider refused at once
+        // (21610) is Failed with SentAt still its queue time, which may lie outside the window.
         var sends = db.Set<Message>().AsNoTracking()
-            .Where(m => m.Direction == Direction.Outbound && m.ConsentCapturedBy == ConsentCapturedBy.ThirdPartyLead && m.SentAt >= from && m.SentAt <= now
+            .Where(m => m.Direction == Direction.Outbound && m.ConsentCapturedBy == ConsentCapturedBy.ThirdPartyLead
+                        && (m.SendingStartedAt ?? m.SentAt) >= from && (m.SendingStartedAt ?? m.SentAt) <= now
                         && (m.DeliveryStatus == DeliveryStatus.Sent || m.DeliveryStatus == DeliveryStatus.Delivered
                             || (m.DeliveryStatus == DeliveryStatus.Failed && m.ProviderFailureCode != null && codes.Contains(m.ProviderFailureCode))));
         var sent = await sends.CountAsync(ct);
@@ -167,7 +227,7 @@ public sealed partial class ThirdPartyConsentKillSwitchJobHandler(
         var optOuts = await db.Set<ContactConsent>().AsNoTracking()
             .Where(c => c.Channel == ContactChannel.Sms && c.Status == ConsentStatus.OptOut && sources.Contains(c.Source)
                         && c.CapturedAt >= from && c.CapturedAt <= now
-                        && sends.Any(m => m.ToAddress == c.ContactPoint && m.SentAt < c.CapturedAt))
+                        && sends.Any(m => m.ToAddress == c.ContactPoint && (m.SendingStartedAt ?? m.SentAt) < c.CapturedAt))
             .Select(c => c.ContactPoint).Distinct().CountAsync(ct);
         return new Measures(sent, optOuts, complaints);
     }
@@ -183,6 +243,13 @@ public sealed partial class ThirdPartyConsentKillSwitchJobHandler(
                 .OrderBy(e => e.EffectiveFrom).ThenBy(e => e.Id).Select(e => new { e.Id, e.EffectiveFrom, e.RowVersion }).ToListAsync(ct);
             if (BeforeEnd is { } hook)
                 await hook(attempt);
+            // Final fix wave (T10): nothing left to end (ended meanwhile): no alert, no event, no pauses; nothing is left to watch either.
+            if (targets.Count == 0)
+            {
+                await tx.RollbackAsync(ct);
+                LogNothingToEnd(logger, tenantId);
+                return true;
+            }
 
             var conflict = false;
             foreach (var target in targets)
@@ -274,6 +341,13 @@ public sealed partial class ThirdPartyConsentKillSwitchJobHandler(
             paused += await enrollments.StopAsync(db, lead, PauseReason, autoOnly: true, ct);
         return paused;
     }
+
+    [LoggerMessage(Level = LogLevel.Error,
+        Message = "Tenant {TenantId}: the third-party consent kill switch login cannot end entitlements (connection or grant); operators alerted, the check runs again tomorrow.")]
+    private static partial void LogKillSwitchUnavailable(ILogger logger, Guid tenantId);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Tenant {TenantId}: the third-party consent override was already ended when the kill switch tripped; nothing to do.")]
+    private static partial void LogNothingToEnd(ILogger logger, Guid tenantId);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Tenant {TenantId} has no current or future third-party consent override; the kill switch stops.")]
     private static partial void LogNothingToWatch(ILogger logger, Guid tenantId);
