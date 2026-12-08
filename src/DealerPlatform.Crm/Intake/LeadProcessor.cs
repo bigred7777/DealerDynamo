@@ -2,6 +2,7 @@ using System.Globalization;
 using DealerPlatform.Caching;
 using DealerPlatform.Crm.Contacts;
 using DealerPlatform.Crm.Contracts;
+using DealerPlatform.Crm.Messaging;
 using DealerPlatform.Crm.Processes;
 using DealerPlatform.Data;
 using DealerPlatform.Data.Crm;
@@ -128,7 +129,7 @@ public sealed class LeadProcessor(
         if (dealerOptIn == DealerOptIn.Keeps)
         {
             // Fix round 1 (I2), narrowed by user decision 4: the point's latest row is a dealer opt-in that this third-party consent may not
-            // outrank (a Written one, or any one when this consent is not strong). Nothing is written (no consent, no evidence), as START does
+            // outrank (one Written with evidence, or any one when this consent is not strong). Nothing is written (no consent, no evidence), as START does
             // for an opted-in number (R36).
             logger.LogInformation("Consent on raw lead payload {RawPayloadId} was not recorded: the contact point already has the dealer's opt-in.",
                 lead.RawPayloadId);
@@ -358,8 +359,9 @@ public sealed class LeadProcessor(
     /// <summary>
     /// Fix round 1 (I2), narrowed by user decision 4: for a third-party consent, takes the point's consent lock (held to commit, as
     /// <c>RecordConsentAsync</c> takes it) and answers whether the point's latest row is a dealer opt-in this consent must not outrank: a
-    /// dealer opt-in with a <c>Written</c> basis always wins; a dealer opt-in with any other basis (Verbal, InboundInitiated) wins only over a
-    /// weak third-party consent (<see cref="IsStrong"/>). A strong one is written and becomes the latest row. Opt-outs are not decided here:
+    /// dealer opt-in that is Written with evidence (<see cref="ConsentPolicy.IsProvenWritten"/>: a non-empty <c>EvidenceRef</c>) always wins;
+    /// any other dealer opt-in (Verbal, InboundInitiated, or Written without evidence) wins only over a weak third-party consent
+    /// (<see cref="IsStrong"/>). A strong one is written at arrival time and becomes the latest row. Opt-outs are not decided here:
     /// <c>RecordConsentAsync</c> refuses any third-party opt-in over an opt-out.
     /// </summary>
     private static async Task<DealerOptIn> DealerOptInAsync(PlatformDbContext db, LeadReceived lead, RawState raw, LeadConsent consent, CancellationToken ct)
@@ -371,14 +373,14 @@ public sealed class LeadProcessor(
             return DealerOptIn.None;
         await ContactPointLock.AcquireAsync(db, consent.Channel, point, ct);
         var latest = await ConsentQueries.LatestPerContactPoint(db.Set<ContactConsent>().Where(c => c.Channel == consent.Channel && c.ContactPoint == point))
-            .AsNoTracking().Select(c => new { c.Status, c.CapturedBy, c.Basis }).FirstOrDefaultAsync(ct);
+            .AsNoTracking().Select(c => new { c.Status, c.CapturedBy, c.Basis, c.EvidenceRef }).FirstOrDefaultAsync(ct);
         if (latest is not { Status: ConsentStatus.OptIn, CapturedBy: ConsentCapturedBy.Dealer })
             return DealerOptIn.None;
-        return latest.Basis == ConsentBasis.Written || !IsStrong(lead, raw, consent) ? DealerOptIn.Keeps : DealerOptIn.Outranked;
+        return ConsentPolicy.IsProvenWritten(latest.Basis, latest.EvidenceRef) || !IsStrong(lead, raw, consent) ? DealerOptIn.Keeps : DealerOptIn.Outranked;
     }
 
     /// <summary>What <see cref="DealerOptInAsync"/> found: no dealer opt-in as the latest row (or not a third-party consent); one this consent may
-    /// not outrank (nothing is written); or a weaker one a strong consent outranks (written at arrival time, review fix round 1 I1).</summary>
+    /// not outrank (nothing is written); or a weaker one (not Written with evidence) a strong consent outranks (written at arrival time, review fix round 1 I1).</summary>
     private enum DealerOptIn { None, Keeps, Outranked }
 
     private static DateTime Min(DateTime a, DateTime b) => a < b ? a : b;

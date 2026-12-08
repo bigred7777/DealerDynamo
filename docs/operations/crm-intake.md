@@ -519,8 +519,9 @@ lead is `ThirdPartyLead` and is refused (`sms-consent-third-party`), because car
 2. **Proof per contact.** The disclosure text the consumer saw (from the ADF's structured `<consent>` element, never a comments line), a
    timestamp, and an IP address or a consent-certificate reference (`crm.ConsentEvidence`). Proof is recorded **only for leads that arrived
    on the tokened ADF HTTP route** (`/intake/adf/{token}`); an email-ADF's consent is kept without proof. Without it the consent stays
-   ineligible. Such strong consent also replaces a dealer opt-in that is not `Written` (Verbal, InboundInitiated) as the number's latest
-   row; a dealer `Written` opt-in is never displaced, and weak consent displaces no dealer opt-in (section 4, "Consent bases").
+   ineligible. Such strong consent also replaces a dealer opt-in that is not Written with evidence (Verbal, InboundInitiated, or Written
+   without an `EvidenceRef`) as the number's latest row; a dealer opt-in that is Written with evidence is never displaced, and weak
+   consent displaces no dealer opt-in (section 4, "Consent bases").
 3. **A truthful campaign.** `GET .../sms/campaign-text` gives the opt-in text, which includes the third-party flow only while the
    override is in force. A campaign registered before the grant does not say so: update its registration at Twilio with the new text, and
    confirm it, before anyone relies on third-party consent (and again after the override ends).
@@ -644,8 +645,8 @@ number or address already has a dealer opt-in as its latest row:
 
 | Dealer's latest opt-in | Strong third-party consent | Weak third-party consent |
 |---|---|---|
-| `Written` | not recorded; the dealer's row stays the latest | not recorded |
-| `Verbal`, `InboundInitiated` (any other basis) | **recorded with its evidence, and becomes the latest row** | not recorded |
+| `Written` with evidence (a non-empty `EvidenceRef`: what automated texts need) | not recorded; the dealer's row stays the latest | not recorded |
+| `Written` without evidence, `Verbal`, `InboundInitiated` | **recorded with its evidence, and becomes the latest row** | not recorded |
 
 When it is written over a dealer opt-in, the third-party row is recorded at its **arrival** (server time), so it is the latest row even if
 the dealer's row is newer than the date the provider claims; the claimed date is kept on its `crm.ConsentEvidence` row (`CapturedAt`).

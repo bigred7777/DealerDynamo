@@ -331,7 +331,7 @@ public sealed partial class ThirdPartyConsentKillSwitchJobHandler(
         foreach (var customer in phones.GroupBy(p => p.CustomerId))
         {
             var rows = customer.Select(p => latest.GetValueOrDefault(p.Number)).Where(r => r is { Status: ConsentStatus.OptIn }).ToList();
-            var dealer = rows.Any(r => r!.CapturedBy == ConsentCapturedBy.Dealer && r.Basis == ConsentBasis.Written && !string.IsNullOrWhiteSpace(r.EvidenceRef));
+            var dealer = rows.Any(r => r!.CapturedBy == ConsentCapturedBy.Dealer && ConsentPolicy.IsProvenWritten(r.Basis, r.EvidenceRef));
             if (!dealer && rows.Any(r => r!.CapturedBy == ConsentCapturedBy.ThirdPartyLead))
                 thirdPartyOnly.Add(customer.Key);
         }
