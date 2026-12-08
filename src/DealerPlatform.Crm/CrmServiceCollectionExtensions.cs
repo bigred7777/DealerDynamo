@@ -14,6 +14,7 @@ using DealerPlatform.Crm.Processes;
 using DealerPlatform.Crm.Reporting;
 using DealerPlatform.Crm.Scheduling;
 using DealerPlatform.Crm.Showroom;
+using DealerPlatform.Crm.Tenancy;
 using DealerPlatform.Crm.Time;
 using DealerPlatform.Data.Integration;
 using DealerPlatform.Messaging.Consumers;
@@ -33,7 +34,7 @@ public static class CrmServiceCollectionExtensions
 {
     /// <summary>
     /// API side. Needs what the API host already registers: the scoped <c>PlatformDbContext</c> and <c>ITenantContext</c>,
-    /// <c>ITenantSettingsCache</c> (for <see cref="RooftopClock"/> and <see cref="LeadProcessor"/>), <see cref="TimeProvider"/>, logging,
+    /// <c>ITenantSettingsCache</c> (for <see cref="RooftopClock"/>, <see cref="LeadProcessor"/> and <see cref="ITenantAvailability"/>), <see cref="TimeProvider"/>, logging,
     /// and <c>IFieldEncryptor</c> with <c>SensitiveFieldReader</c> (for <see cref="SensitiveDataService"/>). Also registers the scoped
     /// <see cref="IJobScheduler"/> (manual leads schedule their SLA job from the API, Task 9).
     /// </summary>
@@ -71,6 +72,9 @@ public static class CrmServiceCollectionExtensions
         services.TryAddSingleton<UnsubscribeService>();
         // Manager dashboard (Task 17): reads through the read-only ReportingDbContext, which the API host's PlatformServices registers.
         services.TryAddScoped<CrmDashboardQueries>();
+        // Tenant availability (Plan 5 Task 2): cached, over ITenantSettingsCache, for website serving. The uncached read for the send,
+        // lead and inbound gates is the static TenantAvailability.StatusAsync.
+        services.TryAddSingleton<ITenantAvailability, TenantAvailabilityService>();
         // Templates and outbound messages (Task 11): queueing runs on the request's context; providers are validated at startup.
         services.AddCrmMessaging(configuration);
         return services;

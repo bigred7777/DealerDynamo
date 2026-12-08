@@ -10304,6 +10304,9 @@ namespace DealerPlatform.Data.Migrations
                         .HasMaxLength(32)
                         .HasColumnType("nvarchar(32)");
 
+                    b.Property<DateTime?>("TrialEndsAt")
+                        .HasColumnType("datetime2(3)");
+
                     b.Property<DateTime>("UpdatedAt")
                         .HasColumnType("datetime2(3)");
 

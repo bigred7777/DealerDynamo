@@ -116,7 +116,7 @@ public sealed class OpsTests(PlatformFixture platform) : IAsyncLifetime
         await ProblemAsync(await user.Client.GetAsync("/ops/tenants"), HttpStatusCode.Forbidden, Forbidden);
         await ProblemAsync(await user.Client.GetAsync("/ops/me"), HttpStatusCode.Forbidden, Forbidden);
         await ProblemAsync(await user.Client.PostAsJsonAsync("/ops/tenants", NewTenantBody(TestSignIn.NewEmail())), HttpStatusCode.Forbidden, Forbidden);
-        await ProblemAsync(await user.Client.PostAsJsonAsync($"/ops/tenants/{t}/status", new { status = "Suspended" }), HttpStatusCode.Forbidden, Forbidden);
+        await ProblemAsync(await user.Client.PostAsJsonAsync($"/ops/tenants/{t}/status", new { status = "Suspended", reason = "Ops test" }), HttpStatusCode.Forbidden, Forbidden);
         await ProblemAsync(await user.Client.PostAsJsonAsync($"/ops/tenants/{t}/feature-flags", new { module = "Dms", enabled = true }), HttpStatusCode.Forbidden, Forbidden);
         await ProblemAsync(await user.Client.PostAsJsonAsync($"/ops/tenants/{t}/users/{user.UserId}/invite", new { }), HttpStatusCode.Forbidden, Forbidden);
 
@@ -250,7 +250,7 @@ public sealed class OpsTests(PlatformFixture platform) : IAsyncLifetime
         Assert.Equal(HttpStatusCode.OK, (await user.Client.GetAsync("/api/me")).StatusCode); // tenant status now cached
 
         var op = await OperatorAsync();
-        await ExpectAsync(await op.Client.PostAsJsonAsync($"/ops/tenants/{t}/status", new { status = "Suspended" }), HttpStatusCode.NoContent);
+        await ExpectAsync(await op.Client.PostAsJsonAsync($"/ops/tenants/{t}/status", new { status = "Suspended", reason = "Ops test" }), HttpStatusCode.NoContent);
         // Immediately: the console invalidated the tenant's cached settings, no TTL wait.
         await ProblemAsync(await user.Client.GetAsync("/api/me"), HttpStatusCode.Forbidden, TenantAccessDenied);
 
@@ -259,11 +259,11 @@ public sealed class OpsTests(PlatformFixture platform) : IAsyncLifetime
         Assert.Contains("Suspended", audit.AfterJson, StringComparison.Ordinal);
         Assert.Contains(op.AccountId.ToString("D"), audit.AfterJson, StringComparison.OrdinalIgnoreCase);
 
-        await ExpectAsync(await op.Client.PostAsJsonAsync($"/ops/tenants/{t}/status", new { status = "Active" }), HttpStatusCode.NoContent);
+        await ExpectAsync(await op.Client.PostAsJsonAsync($"/ops/tenants/{t}/status", new { status = "Active", reason = "Ops test" }), HttpStatusCode.NoContent);
         Assert.Equal(HttpStatusCode.OK, (await user.Client.GetAsync("/api/me")).StatusCode);
 
-        await ProblemAsync(await op.Client.PostAsJsonAsync($"/ops/tenants/{t}/status", new { status = "Sleeping" }), HttpStatusCode.BadRequest);
-        await ProblemAsync(await op.Client.PostAsJsonAsync($"/ops/tenants/{Guid.NewGuid()}/status", new { status = "Suspended" }), HttpStatusCode.NotFound);
+        await ProblemAsync(await op.Client.PostAsJsonAsync($"/ops/tenants/{t}/status", new { status = "Sleeping", reason = "Ops test" }), HttpStatusCode.BadRequest);
+        await ProblemAsync(await op.Client.PostAsJsonAsync($"/ops/tenants/{Guid.NewGuid()}/status", new { status = "Suspended", reason = "Ops test" }), HttpStatusCode.NotFound);
     }
 
     [Fact]
@@ -278,7 +278,7 @@ public sealed class OpsTests(PlatformFixture platform) : IAsyncLifetime
         {
             BaseAddress = new Uri("https://localhost"), AllowAutoRedirect = false, HandleCookies = true,
         }), api.Time);
-        await ExpectAsync(await op.Client.PostAsJsonAsync($"/ops/tenants/{t}/status", new { status = "Suspended" }), HttpStatusCode.NoContent);
+        await ExpectAsync(await op.Client.PostAsJsonAsync($"/ops/tenants/{t}/status", new { status = "Suspended", reason = "Ops test" }), HttpStatusCode.NoContent);
         await ExpectAsync(await op.Client.PostAsJsonAsync($"/ops/tenants/{t}/feature-flags", new { module = "Crm", enabled = true }), HttpStatusCode.NoContent);
 
         await using var admin = await Db.OpenAsync(Sql.AdminConnectionString, t);
@@ -428,7 +428,7 @@ public sealed class OpsTests(PlatformFixture platform) : IAsyncLifetime
 
         // Unknown tenant: 404; suspended tenant: 403; malformed header: 400 — none of them reach the endpoint.
         await ProblemAsync(await SendAsync(op.Client, HttpMethod.Get, "/test/pay-types", Guid.NewGuid()), HttpStatusCode.NotFound);
-        await ExpectAsync(await op.Client.PostAsJsonAsync($"/ops/tenants/{other}/status", new { status = "Suspended" }), HttpStatusCode.NoContent);
+        await ExpectAsync(await op.Client.PostAsJsonAsync($"/ops/tenants/{other}/status", new { status = "Suspended", reason = "Ops test" }), HttpStatusCode.NoContent);
         await ProblemAsync(await SendAsync(op.Client, HttpMethod.Get, "/test/pay-types", other), HttpStatusCode.Forbidden, TenantAccessDenied);
         using var malformed = new HttpRequestMessage(HttpMethod.Get, "/test/pay-types");
         malformed.Headers.Add(ImpersonateHeader, "not-a-guid");
@@ -488,7 +488,7 @@ public sealed class OpsTests(PlatformFixture platform) : IAsyncLifetime
             Assert.Equal(229, (await SqlErrorAsync(() => CreateTenantProcAsync(none))).Number);
 
         await using var app = await Db.OpenAsync(Sql.AppConnectionString, t);
-        Assert.Equal(229, (await SqlErrorAsync(() => Db.ExecAsync(app, "EXEC platform.usp_SetTenantStatus @Status = N'Suspended'"))).Number);
+        Assert.Equal(229, (await SqlErrorAsync(() => Db.ExecAsync(app, "EXEC platform.usp_SetTenantStatus @Status = N'Suspended', @Reason = N'Ops test'"))).Number);
         Assert.Equal(229, (await SqlErrorAsync(() => Db.ExecAsync(app, "EXEC platform.usp_SetFeatureFlag @Module = N'Dms', @Enabled = 1"))).Number);
 
         await using var admin = await Db.OpenAsync(Sql.AdminConnectionString, t);

@@ -38,7 +38,14 @@ public static partial class OpsEndpoints
 
     public sealed record CreateTenantResponse(Guid TenantId, bool InviteSent);
 
-    public sealed record StatusRequest(string? Status);
+    /// <summary>
+    /// <see cref="Reason"/>: required, 1 to 500 characters, kept in the audit row. <see cref="TrialEndsAt"/>: only with status Trial, in
+    /// the future (UTC; a value without an offset is read as UTC); any other status clears the tenant's trial end date.
+    /// </summary>
+    public sealed record StatusRequest(string? Status, string? Reason = null, DateTime? TrialEndsAt = null);
+
+    /// <summary>The longest status change reason (<c>platform.usp_SetTenantStatus @Reason NVARCHAR(500)</c>).</summary>
+    internal const int MaxReasonLength = 500;
 
     public sealed record FeatureFlagRequest(string? Module, bool? Enabled);
 
@@ -139,16 +146,32 @@ public static partial class OpsEndpoints
 
     private static async Task<IResult> SetStatusAsync(
         Guid tenantId, StatusRequest body, HttpContext context, ApiConnectionStrings connections, RequestTenantContext request,
-        ITenantSettingsCache settings, ILoggerFactory loggers, CancellationToken ct)
+        ITenantSettingsCache settings, TimeProvider time, ILoggerFactory loggers, CancellationToken ct)
     {
+        var errors = new Dictionary<string, string>(StringComparer.Ordinal);
         if (Invalid(body.Status, 32))
-            return Problems.Validation("status is required.");
+            errors["status"] = "Required: Trial, Active, Suspended or Closed.";
+        if (Invalid(body.Reason, MaxReasonLength))
+            errors["reason"] = $"Required, 1 to {MaxReasonLength} characters.";
+        DateTime? trialEndsAt = body.TrialEndsAt is { } ends ? AsUtc(ends) : null;
+        if (trialEndsAt is { } end)
+        {
+            if (!string.Equals(body.Status?.Trim(), nameof(DealerPlatform.Data.Platform.TenantStatus.Trial), StringComparison.Ordinal))
+                errors["trialEndsAt"] = "Only with status Trial.";
+            else if (end <= time.GetUtcNow().UtcDateTime)
+                errors["trialEndsAt"] = "Must be in the future.";
+        }
+        if (errors.Count > 0)
+            return InvalidFields(errors);
+
         var subject = Subject(context);
         try
         {
             await using var connection = await OpenAsync(connections, tenantId, subject, request, ct);
             await using var command = new SqlCommand("platform.usp_SetTenantStatus", connection) { CommandType = CommandType.StoredProcedure };
             command.Parameters.Add(new SqlParameter("@Status", SqlDbType.NVarChar, 32) { Value = body.Status!.Trim() });
+            command.Parameters.Add(new SqlParameter("@Reason", SqlDbType.NVarChar, MaxReasonLength) { Value = body.Reason!.Trim() });
+            command.Parameters.Add(new SqlParameter("@TrialEndsAt", SqlDbType.DateTime2) { Scale = 3, Value = (object?)trialEndsAt ?? DBNull.Value });
             await command.ExecuteNonQueryAsync(ct);
         }
         catch (SqlException e) when (Map(e) is { } problem)
@@ -160,6 +183,14 @@ public static partial class OpsEndpoints
         await InvalidateAsync(settings, tenantId, log);
         return TypedResults.NoContent();
     }
+
+    /// <summary>A UTC instant: Local converted, Unspecified (no offset in the JSON) read as UTC.</summary>
+    private static DateTime AsUtc(DateTime value) => value.Kind switch
+    {
+        DateTimeKind.Utc => value,
+        DateTimeKind.Local => value.ToUniversalTime(),
+        _ => DateTime.SpecifyKind(value, DateTimeKind.Utc),
+    };
 
     private static async Task<IResult> SetFeatureFlagAsync(
         Guid tenantId, FeatureFlagRequest body, HttpContext context, ApiConnectionStrings connections, RequestTenantContext request,
@@ -379,6 +410,11 @@ public static partial class OpsEndpoints
 
     private static bool Invalid(string? value, int maxLength) => string.IsNullOrWhiteSpace(value) || value.Trim().Length > maxLength;
 
+    /// <summary>400 naming the invalid fields with what is wrong (never the submitted values).</summary>
+    private static IResult InvalidFields(Dictionary<string, string> errors) =>
+        Problems.Result(StatusCodes.Status400BadRequest, ProblemTypes.ValidationFailed, "The request is not valid.",
+            "One or more fields are invalid.", new Dictionary<string, object?> { ["errors"] = errors });
+
     private static IResult NotFound() =>
         Problems.Result(StatusCodes.Status404NotFound, ProblemTypes.NotFound, "The tenant or record was not found.");
 
@@ -394,6 +430,8 @@ public static partial class OpsEndpoints
         50063 => Problems.Validation("A required value is missing."),
         50064 => Problems.Validation("status must be Trial, Active, Suspended or Closed."),
         50065 => Problems.Validation("module must be Crm, Websites or Dms."),
+        50075 => InvalidFields(new Dictionary<string, string>(StringComparer.Ordinal) { ["reason"] = $"Required, 1 to {MaxReasonLength} characters." }),
+        50076 => Problems.Result(StatusCodes.Status409Conflict, ProblemTypes.TenantClosed, "The tenant is closed.", "A closed tenant's status cannot change."),
         _ => null,
     };
 
