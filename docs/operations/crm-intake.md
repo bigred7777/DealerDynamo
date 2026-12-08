@@ -696,6 +696,20 @@ Other rules:
   further lowered per rooftop by the dealer setting `sms.campaignRatePerMinute`. An SMS run attempts at most what is left of the unit's budget
   for the last 60 s and comes back a minute later; when nothing is left it sends nothing and waits a minute (no recipient is skipped for
   pacing). Pacing applies when messages are queued: if dispatch falls behind, several minutes' batches can go to Twilio together.
+- **Sending gate closed: the campaign pauses (user decision Q1).** Each run checks the sending gate for the campaign's rooftop and channel
+  (entitlement, dealer switch `sms.enabled` / `email.enabled`, an active connection and sender, onboarding Live). When it is closed
+  (`channel-not-entitled`, `channel-disabled`, `no-connection`, `channel-not-live` or any other gate reason) the run writes nothing: no
+  recipient is skipped or failed, the campaign stays `Sending`, and the job checks again every `Crm:Campaigns:GateRecheckDelay` (default
+  15 minutes). The Workers log one Warning when the campaign first pauses and one Information line when it resumes (campaign id and reason
+  slug only). When the gate reopens the campaign carries on where it stopped, with the normal batch size and SMS pacing; each recipient
+  still gets at most one message. The pause starts a clock (`crm.Campaign.GateBlockedSince`); a run that finds the gate open clears it, so a
+  block that clears and comes back starts a new clock. Once the gate has been closed for `Crm:Campaigns:GateMaxWait` (default 24 hours)
+  without a break, the remaining recipients are recorded `Skipped` with the gate's reason, batch by batch, and the campaign ends `Sent`, as
+  before Q1 (a Warning per skipped batch). A paused campaign can be cancelled as usual. The allowance is different and unchanged: at the
+  allowance, recipients are skipped with `allowance-exceeded` and the campaign carries on (section 3A).
+  - `Crm:Campaigns:GateRecheckDelay` (default `00:15:00`, 1 minute to 6 hours): how long a paused campaign waits before checking the gate again.
+  - `Crm:Campaigns:GateMaxWait` (default `1.00:00:00`, 1 hour to 7 days): how long a continuous block may last before the remaining
+    recipients are skipped.
 
 ---
 
@@ -785,6 +799,8 @@ to start without it, with a message that names the setting and never its value.
 | `Crm:Unsubscribe:PublicBaseUrl` | `Crm__Unsubscribe__PublicBaseUrl` | API, Workers | yes, https, not localhost | `https://localhost` in `appsettings.Development.json` only | |
 | `Crm:Campaigns:BatchTimeBudget` | `Crm__Campaigns__BatchTimeBudget` | Workers | no | `00:00:20` | at most 10 minutes |
 | `Crm:Campaigns:BatchSize` | `Crm__Campaigns__BatchSize` | Workers | no | `200` | 1 to 1000 |
+| `Crm:Campaigns:GateRecheckDelay` | `Crm__Campaigns__GateRecheckDelay` | Workers | no; checked at Workers startup | `00:15:00` | 1 minute to 6 hours; how often a campaign paused by a closed sending gate checks again (section 5) |
+| `Crm:Campaigns:GateMaxWait` | `Crm__Campaigns__GateMaxWait` | Workers | no; checked at Workers startup | `1.00:00:00` | 1 hour to 7 days; after this much continuous block the remaining recipients are skipped with the gate's reason (section 5) |
 | `Crm:Sms:Provider` | `Crm__Sms__Provider` | API, Workers | no | `Logging` (appsettings.json) | informational only: the provider of each send comes from the tenant's connection (section 3A). When set it must name a known provider (`Logging`, `Twilio`, `SendGrid`, any case), else both hosts refuse to start |
 | `Crm:Email:Provider` | `Crm__Email__Provider` | API, Workers | no | `Logging` (appsettings.json) | as `Crm:Sms:Provider` |
 | `Crm:Messaging:ForceLogging` | `Crm__Messaging__ForceLogging` | API, Workers | no; `true` or `false` | `true` in Development, `false` elsewhere | the kill switch: every send goes to the Logging provider (no customer receives anything); the gate's entitlement, switch and liveness checks still apply. Warned at startup when on outside Development. In Development and Test a tenant with no connection at all also sends to the Logging provider; elsewhere it is refused (`no-connection`) |

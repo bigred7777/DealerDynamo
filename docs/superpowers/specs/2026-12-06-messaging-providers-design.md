@@ -281,6 +281,7 @@ A rooftop with its own EIN gets its own brand and campaign, but stays in the gro
 
 **Gating.**
 - `IMessagingProviderResolver` returns a provider only when the channel track is Live **and** the effective `*.enabled` is true. Otherwise sends are skipped with reason `channel-not-live`.
+- Campaigns do not skip their audience when the gate is closed (user decision Q1). The campaign pauses: no recipient is recorded, it stays `Sending` and rechecks every 15 minutes (`Crm:Campaigns:GateRecheckDelay`), and it resumes where it stopped when the gate reopens. Only after 24 hours of continuous block (`Crm:Campaigns:GateMaxWait`, tracked in `crm.Campaign.GateBlockedSince`) are the remaining recipients skipped with the gate's reason. The allowance block is unchanged: campaigns skip at the allowance (7.6).
 - The shared-domain From address must carry the dealer's display name and reply-to.
 
 **Rejections.** Twilio or TCR rejections set `ActionRequired` with the provider reason code. Operators correct and resubmit.

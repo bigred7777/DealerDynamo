@@ -570,7 +570,10 @@ public sealed class AllowanceTests(PlatformFixture platform)
         await using (var db = TenantScope.Create(Sql, tenantId))
         {
             Assert.Equal(1, await db.Set<Message>().CountAsync(m => m.Direction == Direction.Outbound));
-            Assert.Equal(CampaignStatus.Sent, (await db.Set<Campaign>().AsNoTracking().SingleAsync(c => c.Id == campaignId)).Status);
+            var campaign = await db.Set<Campaign>().AsNoTracking().SingleAsync(c => c.Id == campaignId);
+            Assert.Equal(CampaignStatus.Sent, campaign.Status);
+            // User decision Q1 pauses a campaign only for the sending gate; the allowance still skips (an earlier ruling).
+            Assert.Null(campaign.GateBlockedSince);
         }
     }
 
