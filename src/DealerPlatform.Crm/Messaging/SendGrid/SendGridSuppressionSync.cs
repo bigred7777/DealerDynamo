@@ -27,6 +27,7 @@ public sealed class SendGridSuppressionSyncException(Guid connectionId, string c
 /// Vault or environment) <c>on-behalf-of</c> the subuser. It never calls the spam report list. A 2xx or a 404 (not on the list) is done; any
 /// other answer or a transport failure throws <see cref="SendGridSuppressionSyncException"/>, so the consumer host retries (the DELETEs are
 /// idempotent). A connection whose config does not parse is skipped (logged). Logs ids and statuses only, never the address or the key.
+/// <see cref="OnBounceClearedAsync"/> (user decision 5) deletes from the bounce list only.
 /// </summary>
 public sealed partial class SendGridSuppressionSync(
     SendGridClient client, Func<Guid, PlatformDbContext> contexts, IConfiguration configuration, ILogger<SendGridSuppressionSync> logger) : ISuppressionSync
@@ -38,11 +39,51 @@ public sealed partial class SendGridSuppressionSync(
         if (tenantId == Guid.Empty)
             throw new ArgumentException("A tenant is required.", nameof(tenantId));
         ArgumentException.ThrowIfNullOrWhiteSpace(emailAddress);
+        var parentKey = ParentKey("to clear SendGrid suppressions after a re-opt-in");
+        foreach (var (connectionId, config) in await SubusersAsync(tenantId, ct))
+        {
+            foreach (var list in Lists)
+                await DeleteAsync(config, parentKey, list, emailAddress, connectionId, ct);
+            LogCleared(logger, tenantId, connectionId);
+        }
+    }
+
+    /// <summary>
+    /// User decision 5 (review fix round 1, I2): <c>DELETE /v3/suppression/bounces/{email}</c> only, on-behalf-of each distinct subuser of the
+    /// tenant's active SendGrid email connections. Never the global unsubscribe (a customer's own unsubscribe stays) nor spam reports. A tenant
+    /// without such a connection (the Logging provider) is skipped quietly, before the parent key is even required.
+    /// </summary>
+    public async Task OnBounceClearedAsync(Guid tenantId, string emailAddress, CancellationToken ct)
+    {
+        if (tenantId == Guid.Empty)
+            throw new ArgumentException("A tenant is required.", nameof(tenantId));
+        ArgumentException.ThrowIfNullOrWhiteSpace(emailAddress);
+        var subusers = await SubusersAsync(tenantId, ct);
+        if (subusers.Count == 0)
+        {
+            LogNoConnection(logger, tenantId);
+            return;
+        }
+
+        var parentKey = ParentKey("to clear a SendGrid bounce suppression");
+        foreach (var (connectionId, config) in subusers)
+        {
+            await DeleteAsync(config, parentKey, SendGridSuppressionList.Bounces, emailAddress, connectionId, ct);
+            LogBounceCleared(logger, tenantId, connectionId);
+        }
+    }
+
+    private string ParentKey(string purpose)
+    {
         if (string.IsNullOrWhiteSpace(configuration[MessagingProviders.SendGridParentApiKeyKey]))
             throw new MessagingProviderConfigurationException(ProviderKind.SendGrid, MessagingProviders.SendGridParentApiKeyKey,
-                $"Setting '{MessagingProviders.SendGridParentApiKeyKey}' is required to clear SendGrid suppressions after a re-opt-in.");
-        var parentKey = configuration[MessagingProviders.SendGridParentApiKeyKey]!.Trim();
+                $"Setting '{MessagingProviders.SendGridParentApiKeyKey}' is required {purpose}.");
+        return configuration[MessagingProviders.SendGridParentApiKeyKey]!.Trim();
+    }
 
+    /// <summary>The tenant's active SendGrid email connections with a usable config, one per distinct (subuser, region).</summary>
+    private async Task<List<(Guid ConnectionId, SendGridConnectionConfig Config)>> SubusersAsync(Guid tenantId, CancellationToken ct)
+    {
         List<(Guid Id, string ConfigJson)> rows;
         await using (var db = contexts(tenantId))
         {
@@ -55,6 +96,7 @@ public sealed partial class SendGridSuppressionSync(
         }
 
         var done = new HashSet<(string, SendGridRegion)>();
+        var result = new List<(Guid, SendGridConnectionConfig)>();
         foreach (var (connectionId, json) in rows)
         {
             if (Parse(json) is not { } config)
@@ -63,12 +105,11 @@ public sealed partial class SendGridSuppressionSync(
                 continue;
             }
 
-            if (!done.Add((config.Subuser.ToLowerInvariant(), config.Region)))
-                continue;
-            foreach (var list in Lists)
-                await DeleteAsync(config, parentKey, list, emailAddress, connectionId, ct);
-            LogCleared(logger, tenantId, connectionId);
+            if (done.Add((config.Subuser.ToLowerInvariant(), config.Region)))
+                result.Add((connectionId, config));
         }
+
+        return result;
     }
 
     private async Task DeleteAsync(
@@ -108,6 +149,12 @@ public sealed partial class SendGridSuppressionSync(
 
     [LoggerMessage(Level = LogLevel.Information, Message = "SendGrid suppressions (unsubscribes, bounces) cleared for a re-opt-in: tenant {TenantId}, connection {ConnectionId}.")]
     private static partial void LogCleared(ILogger logger, Guid tenantId, Guid connectionId);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "SendGrid bounce suppression cleared after a staff clear: tenant {TenantId}, connection {ConnectionId}.")]
+    private static partial void LogBounceCleared(ILogger logger, Guid tenantId, Guid connectionId);
+
+    [LoggerMessage(Level = LogLevel.Debug, Message = "SendGrid bounce clear: tenant {TenantId} has no active SendGrid email connection; nothing to do.")]
+    private static partial void LogNoConnection(ILogger logger, Guid tenantId);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "SendGrid suppression sync: tenant {TenantId} connection {ConnectionId} has no usable config; skipped.")]
     private static partial void LogSkipped(ILogger logger, Guid tenantId, Guid connectionId);

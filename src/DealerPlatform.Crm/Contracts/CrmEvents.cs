@@ -131,7 +131,18 @@ public static class CrmEvents
     /// consumer <c>crm-email-suppression</c> reads the address from the row). Not bound by the realtime layer.
     /// </summary>
     public const string EmailSuppressionSync = "crm.email.suppression_sync";
+
+    /// <summary>
+    /// <c>crm.email.bounce_clear</c> (user decision 5, review fix round 1 I2): staff cleared an address's undeliverable flag, so the provider's
+    /// <b>bounce</b> suppression for it is lifted (never the unsubscribe or spam report lists: those are the customer's own choice). Written to
+    /// the outbox with the clear, so it runs after commit. Payload <see cref="EmailBounceClearEvent"/>: the email contact point id only (the
+    /// consumer <c>crm-email-bounce-clear</c> reads the address from the row). Not bound by the realtime layer.
+    /// </summary>
+    public const string EmailBounceClear = "crm.email.bounce_clear";
 }
+
+/// <summary><c>crm.email.bounce_clear</c>: the <c>crm.CustomerEmail</c> row staff cleared; identifiers only.</summary>
+public sealed record EmailBounceClearEvent(Guid CustomerEmailId);
 
 /// <summary><c>crm.email.suppression_sync</c>: the Written email OptIn <c>ContactConsent</c> row; identifiers only.</summary>
 public sealed record EmailSuppressionSyncEvent(Guid ConsentId);

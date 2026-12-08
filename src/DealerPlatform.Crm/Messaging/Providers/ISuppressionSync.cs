@@ -13,4 +13,12 @@ public interface ISuppressionSync
     /// dropped). Idempotent. Throws when the provider could not be reached or refused (the caller retries).
     /// </summary>
     Task OnOptInAsync(Guid tenantId, string emailAddress, CancellationToken ct);
+
+    /// <summary>
+    /// User decision 5 (review fix round 1, I2): staff cleared <paramref name="emailAddress"/>'s undeliverable flag in
+    /// <paramref name="tenantId"/>: remove the address from the provider's <b>bounce</b> suppression only, for the tenant's active email
+    /// connections. Never from unsubscribes or spam reports. Does nothing when the tenant has no such connection. Idempotent (not on the list
+    /// counts as done). Throws when the provider could not be reached or refused (the caller retries).
+    /// </summary>
+    Task OnBounceClearedAsync(Guid tenantId, string emailAddress, CancellationToken ct);
 }

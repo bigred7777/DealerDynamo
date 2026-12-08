@@ -5,6 +5,7 @@ using System.Text.Json;
 using DealerPlatform.Caching;
 using DealerPlatform.Crm.Campaigns;
 using DealerPlatform.Crm.Contacts;
+using DealerPlatform.Crm.Contracts;
 using DealerPlatform.Crm.Handlers;
 using DealerPlatform.Crm.Intake;
 using DealerPlatform.Crm.Messaging;
@@ -13,14 +14,18 @@ using DealerPlatform.Crm.Messaging.SendGrid;
 using DealerPlatform.Crm.Messaging.Sending;
 using DealerPlatform.Crm.Tests.Infrastructure;
 using DealerPlatform.Crm.Time;
+using DealerPlatform.Data;
 using DealerPlatform.Data.Crm;
 using DealerPlatform.Data.Integration;
 using DealerPlatform.Data.Platform;
+using DealerPlatform.Messaging;
 using DealerPlatform.Messaging.Scheduling;
 using DealerPlatform.Testing;
 using DealerPlatform.Testing.Api;
 using DealerPlatform.Testing.Api.FakeProviders;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace DealerPlatform.Crm.Tests.Messaging.SendGrid;
@@ -149,6 +154,19 @@ public sealed class UndeliverableEmailTests(PlatformFixture platform) : IAsyncLi
     }
 
     [Fact]
+    public async Task Hard_bounce_with_another_provider_id_changes_nothing()
+    {
+        // Review fix round 1 (M7): matched by our id, but the provider id is not the send's: neither the message nor the address changes.
+        var s = await SeedAsync();
+        var bounce = Event(s, "bounce", type: "bounce");
+        bounce["sg_message_id"] = "fakeXother" + Guid.NewGuid().ToString("N")[..12] + ".filterdrecv-fake-1-AAAA-0.0";
+        await PostAsync(s.SendGrid, bounce);
+        var message = await MessageAsync(s.SendGrid.TenantId, s.MessageId);
+        Assert.Equal((DeliveryStatus.Sent, (string?)null), (message.DeliveryStatus, message.ProviderFailureCode));
+        Assert.Null(Assert.Single(await EmailsAsync(s.SendGrid.TenantId, s.Email)).UndeliverableAt);
+    }
+
+    [Fact]
     public async Task Bounce_after_delivered_flags_and_keeps_delivered_and_is_idempotent()
     {
         var s = await SeedAsync(DeliveryStatus.Delivered);
@@ -252,7 +270,8 @@ public sealed class UndeliverableEmailTests(PlatformFixture platform) : IAsyncLi
         return message.Id;
     }
 
-    private static MessageSender Sender(IEmailProvider email) => CrmTestData.Sender(new FakeSettings(), new FixedTime(Daytime), new NoSms(), email);
+    private static MessageSender Sender(IEmailProvider email, DateTime? now = null) =>
+        CrmTestData.Sender(new FakeSettings(), new FixedTime(now ?? Daytime), new NoSms(), email);
 
     [Theory]
     [InlineData(MessagePurpose.Conversational)]
@@ -293,6 +312,53 @@ public sealed class UndeliverableEmailTests(PlatformFixture platform) : IAsyncLi
         await using (var db = TenantScope.Create(Sql, clear.TenantId))
             Assert.Equal(SendOutcome.Sent, await Sender(email).SendAsync(db, messageId, Ct));
         Assert.Equal(1, email.Calls);
+    }
+
+    [Fact]
+    public async Task Automated_email_in_quiet_hours_to_an_undeliverable_address_fails_instead_of_deferring()
+    {
+        // Review fix round 1 (M7): 22:00 in New York, outside the window; an automated email would be deferred, but the flag fails it now.
+        var s = await SeedLocalAsync();
+        var messageId = await QueueRowAsync(s, MessagePurpose.Automated);
+        var email = new CountingEmail();
+        await using (var db = TenantScope.Create(Sql, s.TenantId))
+            Assert.Equal(SendOutcome.Failed, await Sender(email, new DateTime(2031, 1, 8, 3, 0, 0, DateTimeKind.Utc)).SendAsync(db, messageId, Ct));
+        Assert.Equal(0, email.Calls);
+        await using var read = TenantScope.Create(Sql, s.TenantId);
+        Assert.Equal($"Email message {messageId} was not sent: {UndeliverableEmails.SendDeniedReason}.", await read.Set<Activity>().AsNoTracking()
+            .Where(a => a.CustomerId == s.CustomerId && a.Outcome == MessageService.FailedOutcome).Select(a => a.Body).SingleAsync());
+    }
+
+    [Fact]
+    public async Task Opted_out_and_undeliverable_is_reported_as_opted_out()
+    {
+        // Review fix round 1 (M4): consent's denial comes first, at queue and at claim.
+        var s = await SeedLocalAsync();
+        await using (var db = TenantScope.Create(Sql, s.TenantId))
+        {
+            db.Add(new ContactConsent
+            {
+                TenantId = s.TenantId, CustomerId = s.CustomerId, Channel = ContactChannel.Email, ContactPoint = s.Email, Status = ConsentStatus.OptOut,
+                Source = "test", CapturedAt = Daytime.AddDays(-1), Basis = ConsentBasis.InboundInitiated,
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var email = new CountingEmail();
+        var messages = CrmTestData.Messages(new FakeSettings(), new FixedTime(Daytime), new NoSms(), email);
+        await using (var db = TenantScope.Create(Sql, s.TenantId))
+        {
+            var queued = await messages.QueueAsync(db, new SendMessageInput(s.CustomerId, s.A, ContactChannel.Email, s.Email, null, "<p>Hi</p>", "Hello"),
+                MessagePurpose.Conversational, new HashSet<Guid> { s.A }, Ct);
+            Assert.Equal((QueueOutcome.Denied, ConsentPolicy.EmailOptedOut), (queued.Outcome, queued.Reason));
+        }
+
+        var messageId = await QueueRowAsync(s, MessagePurpose.Conversational);
+        await using (var db = TenantScope.Create(Sql, s.TenantId))
+            Assert.Equal(SendOutcome.Failed, await Sender(email).SendAsync(db, messageId, Ct));
+        await using var read = TenantScope.Create(Sql, s.TenantId);
+        Assert.Equal($"Email message {messageId} was not sent: {ConsentPolicy.EmailOptedOut}.", await read.Set<Activity>().AsNoTracking()
+            .Where(a => a.CustomerId == s.CustomerId && a.Outcome == MessageService.FailedOutcome).Select(a => a.Body).SingleAsync());
     }
 
     [Fact]
@@ -344,6 +410,14 @@ public sealed class UndeliverableEmailTests(PlatformFixture platform) : IAsyncLi
         Assert.Equal((Daytime, UndeliverableEmails.HardBounceReason), (email.UndeliverableAt, email.UndeliverableReason));
         email.Address = "new@example.com";
         Assert.Equal((null, null), (email.UndeliverableAt, email.UndeliverableReason));
+    }
+
+    [Fact]
+    public void An_initialiser_that_sets_the_flag_before_the_address_keeps_it()
+    {
+        // Review fix round 1 (M6): only a change of an existing address clears.
+        var email = new CustomerEmail { UndeliverableAt = Daytime, UndeliverableReason = UndeliverableEmails.HardBounceReason, Address = "pat@example.com" };
+        Assert.Equal((Daytime, UndeliverableEmails.HardBounceReason), (email.UndeliverableAt, email.UndeliverableReason));
     }
 
     [Fact]
@@ -409,9 +483,21 @@ public sealed class UndeliverableEmailTests(PlatformFixture platform) : IAsyncLi
     }
 
     [Fact]
-    public async Task Staff_clear_the_flag_through_the_api_and_it_is_audited()
+    public async Task Staff_clear_the_flag_through_the_api_per_address_and_it_is_audited()
     {
         var s = await SeedLocalAsync();
+        // A second customer of the tenant with the same address, also flagged (as a hard bounce flags them).
+        var second = await CrmTestData.CustomerAsync(Sql, s.TenantId, "Sam", "Zebulon", [s.Email]);
+        Guid secondEmailId;
+        await using (var db = TenantScope.Create(Sql, s.TenantId))
+        {
+            var row = await db.Set<CustomerEmail>().SingleAsync(e => e.CustomerId == second);
+            row.UndeliverableAt = Daytime;
+            row.UndeliverableReason = UndeliverableEmails.HardBounceReason;
+            await db.SaveChangesAsync();
+            secondEmailId = row.Id;
+        }
+
         var user = await TestSignIn.CreateAsync(Sql, _api.NewClient, s.TenantId, _api.Time);
         await CrmTestData.GrantAsync(Sql, s.TenantId, user.UserId, ["customer.read", "customer.write"], s.A);
         var reader = await TestSignIn.CreateAsync(Sql, _api.NewClient, s.TenantId, _api.Time);
@@ -428,12 +514,12 @@ public sealed class UndeliverableEmailTests(PlatformFixture platform) : IAsyncLi
         Assert.Equal(HttpStatusCode.Forbidden, (await reader.Client.DeleteAsync(path)).StatusCode);
         var other = await CrmTestData.CustomerAsync(Sql, s.TenantId, "Other", "Person", [SendGridTenant.FictionalEmail("other")]);
         Assert.Equal(HttpStatusCode.NotFound, (await user.Client.DeleteAsync($"/api/customers/{other}/emails/{s.EmailId}/undeliverable")).StatusCode);
-        Assert.NotNull(Assert.Single(await EmailsAsync(s.TenantId, s.Email)).UndeliverableAt);
+        Assert.All(await EmailsAsync(s.TenantId, s.Email), e => Assert.NotNull(e.UndeliverableAt));
 
+        // Review fix round 1 (M5): one clear clears every point of the tenant with the address.
         Assert.Equal(HttpStatusCode.NoContent, (await user.Client.DeleteAsync(path)).StatusCode);
-        var cleared = Assert.Single(await EmailsAsync(s.TenantId, s.Email));
-        Assert.Equal((null, null), (cleared.UndeliverableAt, cleared.UndeliverableReason));
-        // Idempotent: clearing a clear point is 204 and writes no second audit row.
+        Assert.All(await EmailsAsync(s.TenantId, s.Email), e => Assert.Equal((null, null), (e.UndeliverableAt, e.UndeliverableReason)));
+        // Idempotent: clearing a clear address is 204 and writes no second audit row nor event.
         Assert.Equal(HttpStatusCode.NoContent, (await user.Client.DeleteAsync(path)).StatusCode);
 
         view = await user.Client.GetFromJsonAsync<JsonElement>($"/api/customers/{s.CustomerId}");
@@ -441,9 +527,77 @@ public sealed class UndeliverableEmailTests(PlatformFixture platform) : IAsyncLi
         Assert.Equal(JsonValueKind.Null, shown.GetProperty("undeliverableAt").ValueKind);
         Assert.Equal(JsonValueKind.Null, shown.GetProperty("undeliverableReason").ValueKind);
 
-        await using var db = TenantScope.Create(Sql, s.TenantId);
-        var audit = Assert.Single(await db.Set<AuditLog>().AsNoTracking().Where(a => a.Action == UndeliverableEmails.ClearedAuditAction).ToListAsync());
-        Assert.Equal((nameof(CustomerEmail), s.EmailId, user.UserId), (audit.EntityType, audit.EntityId, audit.UserId));
-        Assert.DoesNotContain("@", audit.AfterJson ?? "", StringComparison.Ordinal);
+        await using var db2 = TenantScope.Create(Sql, s.TenantId);
+        var audits = await db2.Set<AuditLog>().AsNoTracking().Where(a => a.Action == UndeliverableEmails.ClearedAuditAction).ToListAsync();
+        Assert.Equal(new[] { s.EmailId, secondEmailId }.OrderBy(x => x), audits.Select(a => a.EntityId).OrderBy(x => x));
+        Assert.All(audits, a =>
+        {
+            Assert.Equal((nameof(CustomerEmail), (Guid?)user.UserId), (a.EntityType, a.UserId));
+            Assert.DoesNotContain("@", a.AfterJson ?? "", StringComparison.Ordinal);
+        });
+
+        // Review fix round 1 (I2): exactly one bounce-clear event, ids only.
+        var events = await db2.Set<OutboxMessage>().AsNoTracking().Where(m => m.RoutingKey == CrmEvents.EmailBounceClear).Select(m => m.PayloadJson).ToListAsync();
+        var payload = Assert.Single(events);
+        Assert.Equal(s.EmailId, JsonDocument.Parse(payload).RootElement.GetProperty("customerEmailId").GetGuid());
+        Assert.DoesNotContain("@", payload, StringComparison.Ordinal);
+    }
+
+    // ---------------------------------------------------------------- the bounce-clear consumer (review fix round 1, I2)
+
+    private async Task<FakeSendGrid> HandleBounceClearAsync(Guid tenantId, Guid emailId, bool withParentKey = true, FakeSendGrid? fake = null)
+    {
+        fake ??= new FakeSendGrid();
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(withParentKey ? new Dictionary<string, string?> { [MessagingProviders.SendGridParentApiKeyKey] = ApiFactory.SendGridParentApiKey } : [])
+            .Build();
+        var sync = new SendGridSuppressionSync(new SendGridClient(fake.Factory), _api.Services.GetRequiredService<Func<Guid, PlatformDbContext>>(),
+            configuration, NullLogger<SendGridSuppressionSync>.Instance);
+        var handler = new EmailBounceClearHandler(sync, NullLogger<EmailBounceClearHandler>.Instance);
+        Assert.Equal(("crm-email-bounce-clear", "crm:" + CrmEvents.EmailBounceClear), (handler.Name, Assert.Single(handler.Bindings)));
+        var e = new IntegrationEvent(Guid.NewGuid(), CrmEvents.EmailBounceClear, CrmEvents.EmailBounceClear, tenantId, null, Guid.NewGuid(),
+            DateTime.UtcNow, JsonSerializer.SerializeToElement(new EmailBounceClearEvent(emailId), IntegrationEvent.JsonOptions));
+        await using var db = TenantScope.Create(Sql, tenantId);
+        await handler.HandleAsync(e, db, Ct);
+        return fake;
+    }
+
+    [Fact]
+    public async Task Bounce_clear_deletes_only_the_bounce_suppression()
+    {
+        var s = await SeedAsync();
+        Guid emailId;
+        await using (var db = TenantScope.Create(Sql, s.SendGrid.TenantId))
+            emailId = await db.Set<CustomerEmail>().Where(e => e.CustomerId == s.CustomerId).Select(e => e.Id).SingleAsync();
+
+        var fake = await HandleBounceClearAsync(s.SendGrid.TenantId, emailId);
+        var seen = Assert.Single(fake.Requests);
+        Assert.Equal($"DELETE https://api.sendgrid.com/v3/suppression/bounces/{Uri.EscapeDataString(s.Email)}", $"{seen.Method} {seen.Uri.AbsoluteUri}");
+        Assert.Equal(("Bearer " + ApiFactory.SendGridParentApiKey, FakeSendGrid.Subuser), (seen.Authorization, seen.OnBehalfOf));
+
+        // Not on the list (404) is done; a retry of the same event is the same single DELETE.
+        await HandleBounceClearAsync(s.SendGrid.TenantId, emailId, fake: new FakeSendGrid { Respond = _ => new HttpResponseMessage(HttpStatusCode.NotFound) });
+        // A 5xx throws so the consumer host retries.
+        await Assert.ThrowsAnyAsync<Exception>(() => HandleBounceClearAsync(s.SendGrid.TenantId, emailId,
+            fake: new FakeSendGrid { Respond = _ => new HttpResponseMessage(HttpStatusCode.ServiceUnavailable) }));
+
+        // Flagged again since (a new hard bounce): nothing is lifted.
+        await using (var db = TenantScope.Create(Sql, s.SendGrid.TenantId))
+        {
+            var row = await db.Set<CustomerEmail>().SingleAsync(e => e.Id == emailId);
+            row.UndeliverableAt = DateTime.UtcNow;
+            row.UndeliverableReason = UndeliverableEmails.HardBounceReason;
+            await db.SaveChangesAsync();
+        }
+
+        Assert.Empty((await HandleBounceClearAsync(s.SendGrid.TenantId, emailId)).Requests);
+    }
+
+    [Fact]
+    public async Task Bounce_clear_without_a_sendgrid_connection_does_nothing_quietly()
+    {
+        // The Logging provider: no SendGrid connection, and no parent key configured either.
+        var s = await SeedLocalAsync(flagged: false);
+        Assert.Empty((await HandleBounceClearAsync(s.TenantId, s.EmailId, withParentKey: false)).Requests);
     }
 }

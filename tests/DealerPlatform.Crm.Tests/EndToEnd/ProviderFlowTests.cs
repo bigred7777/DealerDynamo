@@ -60,7 +60,7 @@ namespace DealerPlatform.Crm.Tests.EndToEnd;
 public sealed class ProviderFlowTests(PlatformFixture platform) : IAsyncLifetime
 {
     private static readonly TimeSpan FlowTimeout = TimeSpan.FromSeconds(60);
-    private static readonly string[] CrmQueues = ["dp.crm-leads", "dp.crm-messages", "dp.crm-system-sms", "dp.crm-email-suppression", "dp.realtime"];
+    private static readonly string[] CrmQueues = ["dp.crm-leads", "dp.crm-messages", "dp.crm-system-sms", "dp.crm-email-suppression", "dp.crm-email-bounce-clear", "dp.realtime"];
     private const string Ip = "192.0.2.10";
     private const string LegalName = "Fakeflow Motors Group LLC";
 

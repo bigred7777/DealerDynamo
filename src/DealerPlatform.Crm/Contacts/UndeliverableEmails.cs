@@ -11,9 +11,11 @@ namespace DealerPlatform.Crm.Contacts;
 /// <item><b>Set</b> by a provider hard bounce (<see cref="FlagAsync"/>, from <c>DeliveryCallbackService.ApplyEmailAsync</c>) on every live
 /// point of the tenant (RLS) with the message's normalised To address, so several customers sharing it are all flagged.</item>
 /// <item><b>Effect:</b> an email to the conversation customer's flagged point is denied at queue and failed at claim (before any provider
-/// call) with <see cref="SendDeniedReason"/>, whatever its purpose: SendGrid would drop it anyway.</item>
+/// call) with <see cref="SendDeniedReason"/>, whatever its purpose: SendGrid would drop it anyway. Checked after consent's denial and before
+/// its quiet-hours deferral.</item>
 /// <item><b>Cleared</b> when the point's address changes (<see cref="CustomerEmail.Address"/>), when staff clear it
-/// (<c>DELETE /api/customers/{id}/emails/{emailId}/undeliverable</c>, audited <see cref="ClearedAuditAction"/>), and by a dealer Written
+/// (<c>DELETE /api/customers/{id}/emails/{emailId}/undeliverable</c>: every point of the tenant with the address, audited
+/// <see cref="ClearedAuditAction"/> per point, and SendGrid's bounce suppression lifted after commit), and by a dealer Written
 /// email opt-in for the address (<see cref="ClearForAddressAsync"/>, in the consent's transaction: the same opt-in lifts SendGrid's bounce
 /// suppression).</item>
 /// </list>

@@ -417,26 +417,38 @@ public static class CustomerEndpoints
     /// <summary>
     /// User decision 5: staff clear an email's undeliverable flag (after confirming the address works, e.g. the mailbox was fixed). Same
     /// permission as editing the customer (<c>customer.write</c>). 404 when the customer or this email of theirs does not exist (or is
-    /// deleted). Idempotent like the contact-point DELETE routes (no If-Match: the email has no ETag of its own, and clearing changes no
-    /// customer field): an already clear point is 204 with nothing written. Clearing writes one audit row
-    /// (<see cref="UndeliverableEmails.ClearedAuditAction"/>: the customer id and the previous reason code, never the address). Only this point
-    /// is cleared; other customers sharing the address keep theirs.
+    /// deleted).
+    /// <list type="bullet">
+    /// <item><b>Per address</b> (review fix round 1, M5): every live email point of the tenant with this normalised address is cleared, the
+    /// scope a hard bounce flags. One audit row per point cleared (<see cref="UndeliverableEmails.ClearedAuditAction"/>: the customer id, the
+    /// requested point id and the previous reason code, never the address).</item>
+    /// <item><b>SendGrid</b> (review fix round 1, I2): one outbox event <c>crm.email.bounce_clear</c> (the point id only) in the same transaction;
+    /// its consumer lifts only the bounce suppression, never unsubscribes or spam reports.</item>
+    /// <item><b>Concurrency</b> (M3): like the existing contact-point DELETE routes there is no If-Match (an email has no ETag of its own, and
+    /// clearing changes no customer field); a RowVersion conflict with a concurrent change of a point answers 409. Idempotent: when no point is
+    /// flagged, 204 with nothing written and no event.</item>
+    /// </list>
     /// </summary>
     private static async Task<IResult> ClearUndeliverableAsync(Guid id, Guid pointId, PlatformDbContext db, CancellationToken ct)
     {
-        var email = await db.Set<CustomerEmail>().SingleOrDefaultAsync(e => e.Id == pointId && e.CustomerId == id, ct);
+        var email = await db.Set<CustomerEmail>().AsNoTracking().SingleOrDefaultAsync(e => e.Id == pointId && e.CustomerId == id, ct);
         if (email is null || !await db.Set<Customer>().AnyAsync(c => c.Id == id, ct))
             return Problems.Result(StatusCodes.Status404NotFound, ProblemTypes.NotFound, "The email address was not found.");
-        if (email.UndeliverableAt is null)
+        var flagged = await db.Set<CustomerEmail>().Where(e => e.Address == email.Address && e.UndeliverableAt != null).ToListAsync(ct);
+        if (flagged.Count == 0)
             return TypedResults.NoContent();
 
-        var previous = email.UndeliverableReason;
-        email.UndeliverableAt = null;
-        email.UndeliverableReason = null;
-        // One transaction: the audit row (inserted directly) commits with the change or not at all.
+        // One transaction: the audit rows (inserted directly), the cleared points and the outbox event commit together or not at all.
         await using var tx = await db.Database.BeginTransactionAsync(ct);
-        await db.AuditActionAsync(nameof(CustomerEmail), email.Id, UndeliverableEmails.ClearedAuditAction,
-            JsonSerializer.Serialize(new { customerId = id, previousReason = previous }, AuditSettings.Json), ct);
+        foreach (var point in flagged)
+        {
+            await db.AuditActionAsync(nameof(CustomerEmail), point.Id, UndeliverableEmails.ClearedAuditAction,
+                JsonSerializer.Serialize(new { customerId = point.CustomerId, requestedEmailId = pointId, previousReason = point.UndeliverableReason }, AuditSettings.Json), ct);
+            point.UndeliverableAt = null;
+            point.UndeliverableReason = null;
+        }
+
+        db.Outbox.Enqueue(DealerPlatform.Crm.Contracts.CrmEvents.EmailBounceClear, new DealerPlatform.Crm.Contracts.EmailBounceClearEvent(pointId));
         try
         {
             await db.SaveChangesAsync(ct);

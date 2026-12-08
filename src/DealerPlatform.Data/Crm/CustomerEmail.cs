@@ -17,7 +17,7 @@ public class CustomerEmail : TenantEntity, ISoftDeletable
     public bool IsPrimary { get; set; }
 
     /// <summary>
-    /// The normalised address. User decision 5: setting a different value clears <see cref="UndeliverableAt"/> and
+    /// The normalised address. User decision 5: changing a set address to a different value clears <see cref="UndeliverableAt"/> and
     /// <see cref="UndeliverableReason"/> (the flag belongs to the old address). EF reads and writes the backing field, so loading a row never
     /// clears it.
     /// </summary>
@@ -26,7 +26,9 @@ public class CustomerEmail : TenantEntity, ISoftDeletable
         get => _address;
         set
         {
-            if (!string.Equals(_address, value, StringComparison.Ordinal))
+            // Only a real change of an existing address (review fix round 1, M6): an object initialiser that sets the flag before the first
+            // address keeps it.
+            if (_address.Length > 0 && !string.Equals(_address, value, StringComparison.Ordinal))
             {
                 UndeliverableAt = null;
                 UndeliverableReason = null;
