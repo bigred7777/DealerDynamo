@@ -147,12 +147,12 @@ public sealed class CampaignPacingTests(PlatformFixture platform)
         return ids;
     }
 
-    /// <summary>A campaign already snapshotted (Sending) at rooftop A, with <paramref name="audience"/> pending and its job due now.</summary>
-    private async Task<Guid> CampaignAsync(Ctx c, IEnumerable<Guid> audience, bool sms = true)
+    /// <summary>A campaign already snapshotted (Sending) at rooftop A (or <paramref name="rooftopId"/>), with <paramref name="audience"/> pending.</summary>
+    private async Task<Guid> CampaignAsync(Ctx c, IEnumerable<Guid> audience, bool sms = true, Guid? rooftopId = null)
     {
         var campaign = new Campaign
         {
-            TenantId = c.TenantId, RooftopId = c.A, Name = "Pace", Type = CampaignType.EquityMining, Status = CampaignStatus.Sending,
+            TenantId = c.TenantId, RooftopId = rooftopId ?? c.A, Name = "Pace", Type = CampaignType.EquityMining, Status = CampaignStatus.Sending,
             MessageTemplateId = sms ? c.SmsTemplateId : c.EmailTemplateId, SegmentDefinitionJson = "{\"all\":[]}", AudienceAllRooftops = true,
         };
         await using var db = TenantScope.Create(Sql, c.TenantId);
@@ -219,6 +219,12 @@ public sealed class CampaignPacingTests(PlatformFixture platform)
     {
         await using var db = TenantScope.Create(Sql, c.TenantId);
         return await db.Set<CampaignSend>().AsNoTracking().Where(s => s.CampaignId == campaignId).ToListAsync();
+    }
+
+    private async Task<int> MessageCountAsync(Ctx c)
+    {
+        await using var db = TenantScope.Create(Sql, c.TenantId);
+        return await db.Set<Message>().CountAsync();
     }
 
     private async Task<CampaignStatus> StatusAsync(Ctx c, Guid campaignId)
@@ -336,9 +342,10 @@ public sealed class CampaignPacingTests(PlatformFixture platform)
         Assert.Equal(20, (await SendsAsync(c, id)).Count);
         Assert.Equal([Daytime.AddSeconds(60)], await JobsAsync(c, id));
 
-        // Only the group's unit involved (A's customers and customers without a store): the group's 50.
+        // Only the group's unit involved (A's customers and customers without a store): the group's 50. A minute later, so the first
+        // campaign's 20 (on the group's unit: its rooftop is A) are out of the window (fix round 1: one budget per unit).
         var onlyA = await CampaignAsync(c, (await CustomersAsync(c.TenantId, 30, c.A)).Concat(await CustomersAsync(c.TenantId, 30)));
-        await RunJobAsync(c, onlyA, Daytime);
+        await RunJobAsync(c, onlyA, Daytime.AddSeconds(60));
         Assert.Equal(50, (await SendsAsync(c, onlyA)).Count);
 
         // A rooftop whose business profile is not Done is still on the group's unit: its own campaign row does not count.
@@ -349,6 +356,100 @@ public sealed class CampaignPacingTests(PlatformFixture platform)
         var mixed = await CampaignAsync(d, (await CustomersAsync(d.TenantId, 30, d.A)).Concat(await CustomersAsync(d.TenantId, 30, d.B)));
         await RunJobAsync(d, mixed, Daytime);
         Assert.Equal(40, (await SendsAsync(d, mixed)).Count);
+    }
+
+    // ---------------------------------------------------------------- fix round 1 (I1): one budget per brand unit
+
+    /// <summary>Makes <paramref name="rooftopId"/> a live brand unit of its own (every SmsBrand step Done, campaign at <paramref name="perMinute"/>) with a sender.</summary>
+    private async Task LiveOwnUnitAsync(Ctx c, Guid rooftopId, int perMinute)
+    {
+        await using (var db = TenantScope.Create(Sql, c.TenantId))
+        {
+            foreach (var step in OnboardingSteps.For(OnboardingTrack.SmsBrand))
+                db.Add(new MessagingOnboarding
+                {
+                    TenantId = c.TenantId, Track = OnboardingTrack.SmsBrand, RooftopId = rooftopId, Step = step, Status = OnboardingStepStatus.Done,
+                    UpdatedByName = "test", ConfigJson = step == OnboardingSteps.Campaign ? Throughput(perMinute) : null,
+                });
+            await db.SaveChangesAsync();
+        }
+        await Routing.AssignInboundAddressAsync(Sql, c.TenantId, rooftopId, "Sms", "+1555" + Random.Shared.Next(2_000_000, 9_999_999).ToString(CultureInfo.InvariantCulture), "crm");
+    }
+
+    [Fact]
+    public async Task Concurrent_campaigns_on_one_unit_share_its_budget()
+    {
+        var c = await SetupAsync();
+        await CampaignConfigAsync(c.TenantId, null, Throughput(25));
+        var first = await CampaignAsync(c, await CustomersAsync(c.TenantId, 40));
+        var second = await CampaignAsync(c, await CustomersAsync(c.TenantId, 40));
+
+        // Both run at once: the unit's lock makes them take turns, and together they attempt the unit's 25, not 50.
+        await Task.WhenAll(RunJobAsync(c, first, Daytime), RunJobAsync(c, second, Daytime));
+        Assert.Equal(25, (await SendsAsync(c, first)).Count + (await SendsAsync(c, second)).Count);
+        Assert.Equal([Daytime.AddSeconds(60)], await JobsAsync(c, first));
+        Assert.Equal([Daytime.AddSeconds(60)], await JobsAsync(c, second));
+
+        // Each later minute: the unit's 25 again, shared. Within the same minute, nothing more.
+        await Task.WhenAll(RunJobAsync(c, first, Daytime.AddSeconds(30)), RunJobAsync(c, second, Daytime.AddSeconds(30)));
+        Assert.Equal(25, (await SendsAsync(c, first)).Count + (await SendsAsync(c, second)).Count);
+        await Task.WhenAll(RunJobAsync(c, first, Daytime.AddSeconds(60)), RunJobAsync(c, second, Daytime.AddSeconds(60)));
+        Assert.Equal(50, (await SendsAsync(c, first)).Count + (await SendsAsync(c, second)).Count);
+
+        // A rooftop B campaign on the group's unit (B has no own brand) shares it too.
+        var atB = await CampaignAsync(c, await CustomersAsync(c.TenantId, 5), rooftopId: c.B);
+        await Routing.AssignInboundAddressAsync(Sql, c.TenantId, c.B, "Sms", "+1555" + Random.Shared.Next(2_000_000, 9_999_999).ToString(CultureInfo.InvariantCulture), "crm");
+        await RunJobAsync(c, atB, Daytime.AddSeconds(90));
+        Assert.Empty(await SendsAsync(c, atB));
+    }
+
+    [Fact]
+    public async Task Campaigns_on_different_units_do_not_share_a_budget()
+    {
+        var c = await SetupAsync();
+        await CampaignConfigAsync(c.TenantId, null, Throughput(25));
+        await LiveOwnUnitAsync(c, c.B, 15);
+        var atA = await CampaignAsync(c, await CustomersAsync(c.TenantId, 40));
+        var atB = await CampaignAsync(c, await CustomersAsync(c.TenantId, 40), rooftopId: c.B);
+
+        await Task.WhenAll(RunJobAsync(c, atA, Daytime), RunJobAsync(c, atB, Daytime));
+
+        Assert.Equal(25, (await SendsAsync(c, atA)).Count);
+        var sendsB = await SendsAsync(c, atB);
+        Assert.Equal(15, sendsB.Count);
+        Assert.All(sendsB, s => Assert.Equal(CampaignSendStatus.Sent, s.Status));
+    }
+
+    [Fact]
+    public async Task Zero_budget_reschedules_without_touching_recipients()
+    {
+        var c = await SetupAsync();
+        await CampaignConfigAsync(c.TenantId, null, Throughput(10));
+        var first = await CampaignAsync(c, await CustomersAsync(c.TenantId, 10));
+        await RunJobAsync(c, first, Daytime);
+        Assert.Equal(10, (await SendsAsync(c, first)).Count);
+
+        var audience = await CustomersAsync(c.TenantId, 12);
+        var second = await CampaignAsync(c, audience);
+        var messagesBefore = await MessageCountAsync(c);
+        await RunJobAsync(c, second, Daytime.AddSeconds(20));
+
+        // Nothing written for the second campaign: no sends, no skips, no not-before; still Sending, back when the minute is over.
+        Assert.Empty(await SendsAsync(c, second));
+        await using (var db = TenantScope.Create(Sql, c.TenantId))
+        {
+            var rows = await db.Set<CampaignAudience>().AsNoTracking().Where(a => a.CampaignId == second).ToListAsync();
+            Assert.Equal(12, rows.Count);
+            Assert.All(rows, a => Assert.Null(a.NotBefore));
+        }
+        Assert.Equal(messagesBefore, await MessageCountAsync(c));
+        Assert.Equal(CampaignStatus.Sending, await StatusAsync(c, second));
+        Assert.Equal([Daytime.AddSeconds(80)], await JobsAsync(c, second));
+
+        // A minute after the first campaign's batch, the budget is back.
+        await RunJobAsync(c, second, Daytime.AddSeconds(80));
+        Assert.Equal(10, (await SendsAsync(c, second)).Count);
+        Assert.All(await SendsAsync(c, second), s => Assert.Equal(Daytime.AddSeconds(80), s.AttemptedAt));
     }
 
     [Theory]

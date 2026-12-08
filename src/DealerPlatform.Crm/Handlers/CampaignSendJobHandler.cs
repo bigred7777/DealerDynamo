@@ -56,8 +56,12 @@ namespace DealerPlatform.Crm.Handlers;
 /// <item><b>Pacing (Plan 4 Task 14).</b> The channel is the campaign's (its template's), so a campaign is all SMS or all email. An email run
 /// attempts up to <see cref="CampaignSendOptions.BatchSize"/>. An SMS run attempts up to min(<see cref="CampaignSendOptions.BatchSize"/>, the
 /// campaign rooftop's brand throughput per minute (<see cref="BrandThroughput"/>, default 60), the rooftop's <c>sms.campaignRatePerMinute</c>
-/// when set), then cuts the batch to the lowest throughput among the brand units of the recipients' stores (ruling 1). Every recipient attempted
-/// counts, skips included (pacing counts attempts per run). Claims and the exactly-once rules are unchanged: only the size and the cadence differ.</item>
+/// when set), then (fix round 1, I1) cuts it to the lowest <i>remaining</i> per-minute budget among the brand units involved (the campaign
+/// rooftop's and the recipients' stores', ruling 1): the throughput belongs to the unit, so all SMS campaigns of a unit share it, serialised by a
+/// per-unit application lock (<see cref="PacedBudgetAsync"/>). A budget of 0 writes nothing and comes back in a minute; pacing never skips or
+/// fails a recipient. Every recipient attempted counts, skips included (pacing counts attempts). Claims and the exactly-once rules are unchanged:
+/// only the size and the cadence differ. Pacing applies at queue time: a dispatch backlog (Workers down, a claim retry) can release several
+/// minutes' batches together, and Twilio then queues above the campaign's throughput (bounded by <c>ValidityPeriod</c>).</item>
 /// </list>
 /// Logs ids, counts and reason slugs only.
 /// </summary>
@@ -171,14 +175,14 @@ public sealed partial class CampaignSendJobHandler(
 
         if (sms && batch.Count > 0)
         {
-            // Ruling 1: recipients whose store is on another brand unit pace the batch to the slowest unit involved (the conservative choice;
-            // the texts themselves all go out from the campaign's rooftop). The ones cut stay pending for the next run.
-            var ids = batch.Select(a => a.CustomerId).ToList();
-            var stores = await db.Set<Customer>().AsNoTracking().Where(c => ids.Contains(c.Id) && c.PrimaryRooftopId != null)
-                .Select(c => c.PrimaryRooftopId!.Value).Distinct().ToListAsync(ct);
-            var slowest = throughput!.For(stores.Append(campaign.RooftopId));
-            if (slowest < batch.Count)
-                batch = batch.Take(slowest).ToList();
+            // Fix round 1 (I1): the throughput belongs to the brand unit (spec 7.1), so every SMS campaign of a unit shares one budget per minute.
+            var allowed = await PacedBudgetAsync(db, tenantId, campaign, batch, throughput!, now, ct);
+            if (allowed < batch.Count)
+            {
+                // The ones cut stay pending, untouched (no skip, no NotBefore): they go in a later run.
+                batch = batch.Take(allowed).ToList();
+                LogPaced(logger, campaign.Id, allowed);
+            }
         }
 
         var counts = new Dictionary<string, int>(StringComparer.Ordinal);
@@ -204,6 +208,59 @@ public sealed partial class CampaignSendJobHandler(
             next = now + delay;
         await jobs.ScheduleAsync(Kind, campaign.Id, next, ct);
         LogBatch(logger, campaign.Id, batch.Count, string.Join(", ", counts.OrderBy(c => c.Key, StringComparer.Ordinal).Select(c => $"{c.Key}={c.Value}")), next);
+    }
+
+    /// <summary>The pacing lock wait: past it the run sends nothing this minute (budget 0) rather than risk the scheduler lease.</summary>
+    public static readonly TimeSpan PacingLockTimeout = TimeSpan.FromSeconds(10);
+
+    /// <summary>
+    /// Plan 4 Task 14 fix round 1 (I1): how many of <paramref name="batch"/> may be attempted now, across every SMS campaign of the tenant.
+    /// <list type="number">
+    /// <item>The brand units involved: the campaign rooftop's, plus those of the recipients' stores (ruling 1, conservative).</item>
+    /// <item>For each, in ordinal order of <see cref="BrandThroughput.Map.UnitKey"/> (no deadlock between runs), <c>sp_getapplock</c> on
+    /// <c>sms-pace:{tenantId:N}:{unitKey}</c>, exclusive, owned by the transaction (as the onboarding reconciler's locks), so it is held until
+    /// this run's rows commit and the next run of any campaign of the unit counts them. Not granted within <see cref="PacingLockTimeout"/>: 0.</item>
+    /// <item>Each unit's remaining budget: its throughput minus the <see cref="CampaignSend"/> rows (any status: pacing counts attempts) written in
+    /// the last 60 s (<see cref="CampaignSend.AttemptedAt"/>, the job's clock) by SMS campaigns whose rooftop resolves to that unit
+    /// (index <c>IX_CampaignSend_Pacing</c>).</item>
+    /// <item>The result is the lowest remaining budget, at least 0.</item>
+    /// </list>
+    /// </summary>
+    private async Task<int> PacedBudgetAsync(
+        PlatformDbContext db, Guid tenantId, Campaign campaign, List<CampaignAudience> batch, BrandThroughput.Map throughput, DateTime now,
+        CancellationToken ct)
+    {
+        var ids = batch.Select(a => a.CustomerId).ToList();
+        var stores = await db.Set<Customer>().AsNoTracking().Where(c => ids.Contains(c.Id) && c.PrimaryRooftopId != null)
+            .Select(c => c.PrimaryRooftopId!.Value).Distinct().ToListAsync(ct);
+        var units = stores.Append(campaign.RooftopId).Select(throughput.UnitOf).Distinct()
+            .OrderBy(BrandThroughput.Map.UnitKey, StringComparer.Ordinal).ToList();
+
+        foreach (var unit in units)
+        {
+            var resource = $"sms-pace:{tenantId:N}:{BrandThroughput.Map.UnitKey(unit)}";
+            var granted = (await db.Database.SqlQueryRaw<int>(
+                "DECLARE @r int; EXEC @r = sp_getapplock @Resource = @resource, @LockMode = 'Exclusive', @LockOwner = 'Transaction', @LockTimeout = @timeout; SELECT @r AS Value",
+                new Microsoft.Data.SqlClient.SqlParameter("@resource", System.Data.SqlDbType.NVarChar, 255) { Value = resource },
+                new Microsoft.Data.SqlClient.SqlParameter("@timeout", System.Data.SqlDbType.Int) { Value = (int)PacingLockTimeout.TotalMilliseconds })
+                .ToListAsync(ct)).Single() >= 0;
+            if (!granted)
+            {
+                LogPacingLockBusy(logger, campaign.Id);
+                return 0;
+            }
+        }
+
+        var since = now - CampaignSendOptions.SmsNextBatchDelay;
+        var recent = await (
+                from s in db.Set<CampaignSend>().AsNoTracking()
+                where s.TenantId == tenantId && s.Channel == ContactChannel.Sms && s.AttemptedAt != null && s.AttemptedAt > since
+                join c in db.Set<Campaign>().IgnoreQueryFilters() on new { s.TenantId, s.CampaignId } equals new { c.TenantId, CampaignId = c.Id }
+                group s by c.RooftopId into g
+                select new { RooftopId = g.Key, Count = g.Count() })
+            .ToListAsync(ct);
+        var used = recent.GroupBy(r => throughput.UnitOf(r.RooftopId)).ToDictionary(g => g.Key ?? Guid.Empty, g => g.Sum(r => r.Count));
+        return units.Min(u => Math.Max(0, throughput.OfUnit(u) - used.GetValueOrDefault(u ?? Guid.Empty)));
     }
 
     /// <summary>
@@ -366,6 +423,7 @@ public sealed partial class CampaignSendJobHandler(
             TenantId = campaign.TenantId, CampaignId = campaign.Id, CustomerId = recipient.CustomerId, Channel = channel, Status = status,
             ContactHash = contactHash,
             Error = reason is { Length: > 500 } ? reason[..500] : reason, MessageId = messageId, SentAt = status == CampaignSendStatus.Sent ? now : null,
+            AttemptedAt = now,
         });
         Count(counts, status == CampaignSendStatus.Sent ? "sent" : $"{status.ToString().ToLowerInvariant()}:{reason}");
     }
@@ -387,6 +445,12 @@ public sealed partial class CampaignSendJobHandler(
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Campaign {CampaignId}: the rooftop's sms.campaignRatePerMinute is not a whole number of at least 1; ignored.")]
     private static partial void LogDealerRateIgnored(ILogger logger, Guid campaignId);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Campaign {CampaignId}: brand unit budget allows {Allowed} recipients this minute; the rest wait.")]
+    private static partial void LogPaced(ILogger logger, Guid campaignId, int allowed);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Campaign {CampaignId}: the SMS pacing lock was busy; nothing sent this run.")]
+    private static partial void LogPacingLockBusy(ILogger logger, Guid campaignId);
 
     [LoggerMessage(Level = LogLevel.Debug, Message = "Campaign job for {CampaignId}: nothing to send.")]
     private static partial void LogNothingToDo(ILogger logger, Guid campaignId);

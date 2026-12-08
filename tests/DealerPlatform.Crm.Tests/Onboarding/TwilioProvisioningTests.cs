@@ -458,6 +458,7 @@ public sealed class TwilioProvisioningTests(PlatformFixture platform) : IAsyncLi
         step = (await StepAsync(tenantId, OnboardingTrack.SmsBrand, null, OnboardingSteps.Campaign))!;
         Assert.Equal(OnboardingStepStatus.WaitingOnProvider, step.Status);
         Assert.Equal(30, DealerPlatform.Crm.Campaigns.BrandThroughput.Read(step.ConfigJson, out _));
+        Assert.Equal(DealerPlatform.Crm.Campaigns.BrandThroughput.SourceTwilio, DealerPlatform.Crm.Campaigns.BrandThroughput.SourceOf(step.ConfigJson));
 
         // Verified at 4.5 MPS: Done with 270 per minute.
         fake.Fields["mps"] = "4.5";
@@ -475,6 +476,73 @@ public sealed class TwilioProvisioningTests(PlatformFixture platform) : IAsyncLi
             .GetProperty("units").EnumerateArray().Single(u => u.GetProperty("rooftopId").ValueKind == JsonValueKind.Null)
             .GetProperty("steps").EnumerateArray().Single(s => s.GetProperty("step").GetString() == OnboardingSteps.Campaign);
         Assert.Equal(270, campaignStep.GetProperty("throughputPerMinute").GetInt32());
+    }
+
+    [Fact]
+    public async Task Reconciler_never_overwrites_an_operator_set_throughput()
+    {
+        // Fix round 1 (M3): the operator's value wins over Twilio's.
+        var (tenantId, _, _) = await TenantAsync();
+        var h = await HostAsync();
+        var fake = await CampaignWaitingAsync(h, tenantId);
+        var onboarding = h.Services.GetRequiredService<OnboardingService>();
+        await using (var db = TenantScope.Create(Sql, tenantId))
+            Assert.IsType<OnboardingWriteResult.Ok>(await onboarding.SetCampaignThroughputAsync(db, tenantId, null, 500,
+                DealerPlatform.Crm.Campaigns.BrandThroughput.SourceOperator, "operator-test", null, default));
+
+        fake.Fields["mps"] = "4";
+        fake.Status = "VERIFIED";
+        await ReconcileAsync(h, tenantId);
+
+        var step = (await StepAsync(tenantId, OnboardingTrack.SmsBrand, null, OnboardingSteps.Campaign))!;
+        Assert.Equal(OnboardingStepStatus.Done, step.Status);
+        Assert.Equal(500, DealerPlatform.Crm.Campaigns.BrandThroughput.Read(step.ConfigJson, out _));
+        Assert.Equal(DealerPlatform.Crm.Campaigns.BrandThroughput.SourceOperator, DealerPlatform.Crm.Campaigns.BrandThroughput.SourceOf(step.ConfigJson));
+
+        // A Twilio-sourced value is replaced by an operator's, and an operator's by another operator's.
+        await using (var db = TenantScope.Create(Sql, tenantId))
+            Assert.IsType<OnboardingWriteResult.Ok>(await onboarding.SetCampaignThroughputAsync(db, tenantId, null, 90,
+                DealerPlatform.Crm.Campaigns.BrandThroughput.SourceOperator, "operator-test", null, default));
+        Assert.Equal(90, DealerPlatform.Crm.Campaigns.BrandThroughput.Read(
+            (await StepAsync(tenantId, OnboardingTrack.SmsBrand, null, OnboardingSteps.Campaign))!.ConfigJson, out _));
+    }
+
+    [Fact]
+    public async Task Campaign_action_stores_throughput_when_it_finds_a_verified_campaign()
+    {
+        // Fix round 1 (M2): the campaign action's look-up path (a campaign already at Twilio) stores the MPS as the reconciler does.
+        var (tenantId, _, _) = await TenantAsync();
+        var h = await HostAsync();
+        var fake = await CampaignWaitingAsync(h, tenantId);
+        // The step needs attention (as after an unknown outcome or a rejection), so the next campaign call looks Twilio up first.
+        await using (var db = TenantScope.Create(Sql, tenantId))
+            Assert.IsType<OnboardingWriteResult.Ok>(await h.Services.GetRequiredService<OnboardingService>().SetAsync(db, tenantId, OnboardingTrack.SmsBrand,
+                null, OnboardingSteps.Campaign, OnboardingStepStatus.InProgress, null, null, "test", default));
+        fake.Fields["mps"] = "2";
+        fake.Status = "VERIFIED";
+
+        var result = await ActAsync(h, tenantId, "campaign", new { useCase = "MIXED", sampleMessages = Samples() });
+
+        Assert.Equal("Done", result.GetProperty("status").GetString());
+        Assert.Single(h.Twilio.Campaigns);
+        var step = (await StepAsync(tenantId, OnboardingTrack.SmsBrand, null, OnboardingSteps.Campaign))!;
+        Assert.Equal(120, DealerPlatform.Crm.Campaigns.BrandThroughput.Read(step.ConfigJson, out _));
+        Assert.Equal(DealerPlatform.Crm.Campaigns.BrandThroughput.SourceTwilio, DealerPlatform.Crm.Campaigns.BrandThroughput.SourceOf(step.ConfigJson));
+    }
+
+    /// <summary>Provisions the group's unit up to a campaign WaitingOnProvider at the fake; returns the fake campaign.</summary>
+    private async Task<FakeTwilioProvisioning.Obj> CampaignWaitingAsync(Host h, Guid tenantId)
+    {
+        await ActAsync(h, tenantId, "subaccount", new { });
+        var profile = await ActAsync(h, tenantId, "business-profile", Profile());
+        h.Twilio.CustomerProfiles[profile.GetProperty("providerRef").GetString()!].Status = "twilio-approved";
+        await ReconcileAsync(h, tenantId);
+        var brand = await ActAsync(h, tenantId, "brand", new { });
+        h.Twilio.Brands[brand.GetProperty("providerRef").GetString()!].Status = "APPROVED";
+        await ReconcileAsync(h, tenantId);
+        var campaign = await ActAsync(h, tenantId, "campaign", new { useCase = "MIXED", sampleMessages = Samples() });
+        Assert.Equal("WaitingOnProvider", campaign.GetProperty("status").GetString());
+        return h.Twilio.Campaigns[campaign.GetProperty("providerRef").GetString()!];
     }
 
     [Fact]

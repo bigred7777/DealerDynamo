@@ -29,7 +29,8 @@ namespace DealerPlatform.Crm.Onboarding;
 /// (with Twilio's numeric error code when it gives one: <c>brand-failed:30794</c>).</item>
 /// <item><c>SmsBrand/campaign</c>: the campaign under the unit's messaging service: <c>VERIFIED</c> → Done; <c>FAILED</c> → ActionRequired
 /// <c>campaign-failed[:code]</c>. Plan 4 Task 14: when the campaign reports an MPS (<c>mps</c>, or <c>rate_limits.{carrier}.mps</c>, the lowest),
-/// MPS × 60 rounded down (capped at 6000) is stored as the step's <c>throughputPerMinute</c> (<see cref="Campaigns.BrandThroughput"/>).</item>
+/// MPS × 60 rounded down (capped at 6000) is stored as the step's <c>throughputPerMinute</c> (<see cref="Campaigns.BrandThroughput"/>), source
+/// <c>twilio</c>; never over a value an operator set (fix round 1, M3).</item>
 /// <item><c>SmsRooftop/test-send</c>: the test message (ProviderRef its id): Delivered → Done; Failed → ActionRequired
 /// <c>test-send-failed[:code]</c>.</item>
 /// <item>Plan 4 Task 13, <c>EmailGroup/subdomain</c>: the domain authentication (ProviderRef its id) is validated with the SendGrid parent
@@ -252,7 +253,7 @@ public sealed partial class OnboardingReconcilerJobHandler : IScheduledJobHandle
                 // Plan 4 Task 14: a campaign that reports its MPS stores it (× 60, rounded down) for campaign pacing, whatever its status.
                 if (step.Step == OnboardingSteps.Campaign && Campaigns.BrandThroughput.PerMinuteFromCampaign(ok.Body) is { } perMinute)
                 {
-                    var stored = await Onboarding.SetCampaignThroughputAsync(db, tenantId, step.RooftopId, perMinute, Actor, null, ct);
+                    var stored = await Onboarding.SetCampaignThroughputAsync(db, tenantId, step.RooftopId, perMinute, Campaigns.BrandThroughput.SourceTwilio, Actor, null, ct);
                     LogPolled(_logger, tenantId, step.Id, stored is OnboardingWriteResult.Ok ? "throughput-stored" : "throughput-refused:" + stored.GetType().Name);
                 }
                 var status = TwilioProvisioningClient.Text(ok.Body, statusMember);

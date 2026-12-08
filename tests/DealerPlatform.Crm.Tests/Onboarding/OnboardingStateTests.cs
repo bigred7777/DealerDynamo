@@ -684,6 +684,7 @@ public sealed class OnboardingStateTests(PlatformFixture platform) : IAsyncLifet
         {
             var row = await db.Set<MessagingOnboarding>().AsNoTracking().SingleAsync(o => o.Track == OnboardingTrack.SmsBrand && o.RooftopId == null && o.Step == OnboardingSteps.Campaign);
             Assert.Equal(120, DealerPlatform.Crm.Campaigns.BrandThroughput.Read(row.ConfigJson, out _));
+            Assert.Equal(DealerPlatform.Crm.Campaigns.BrandThroughput.SourceOperator, DealerPlatform.Crm.Campaigns.BrandThroughput.SourceOf(row.ConfigJson));
             Assert.Equal((OnboardingStepStatus.WaitingOnProvider, "QEtest-ops"), (row.Status, row.ProviderRef));
             Assert.Equal(op.AccountId.ToString(), row.UpdatedByName, ignoreCase: true);
         }

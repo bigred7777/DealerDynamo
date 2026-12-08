@@ -1075,6 +1075,9 @@ namespace DealerPlatform.Data.Migrations
                         .ValueGeneratedOnAdd()
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<DateTime?>("AttemptedAt")
+                        .HasColumnType("datetime2(3)");
+
                     b.Property<Guid>("CampaignId")
                         .HasColumnType("uniqueidentifier");
 
@@ -1152,6 +1155,11 @@ namespace DealerPlatform.Data.Migrations
                     b.HasIndex("TenantId", "MessageId");
 
                     b.HasIndex("TenantId", "CampaignId", "Status");
+
+                    b.HasIndex(new[] { "TenantId", "Channel", "AttemptedAt" }, "IX_CampaignSend_Pacing")
+                        .HasFilter("[AttemptedAt] IS NOT NULL AND [IsDeleted] = 0");
+
+                    SqlServerIndexBuilderExtensions.IncludeProperties(b.HasIndex(new[] { "TenantId", "Channel", "AttemptedAt" }, "IX_CampaignSend_Pacing"), new[] { "CampaignId" });
 
                     b.HasIndex(new[] { "TenantId", "CampaignId", "ContactHash" }, "UX_CampaignSend_Campaign_Contact")
                         .IsUnique()

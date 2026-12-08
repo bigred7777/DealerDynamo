@@ -907,9 +907,15 @@ public sealed partial class TwilioProvisioning(
         if (existing is TwilioCallResult.Ok found)
         {
             var status = TwilioProvisioningClient.Text(found.Body, "campaign_status");
+            // Plan 4 Task 14 fix round 1 (M2): a found campaign that reports its MPS stores its throughput, as the reconciler does (source twilio,
+            // never over an operator's value), in the same transaction as the step.
+            var perMinute = Campaigns.BrandThroughput.PerMinuteFromCampaign(found.Body);
+            Func<Task>? storeThroughput = perMinute is { } rate
+                ? () => onboarding.SetCampaignThroughputAsync(db, tenantId, rooftopId, rate, Campaigns.BrandThroughput.SourceTwilio, actor, null, ct)
+                : null;
             if (status != "FAILED")
                 return await FinishAsync(db, tenantId, action, track, rooftopId,
-                    status == "VERIFIED" ? OnboardingStepStatus.Done : OnboardingStepStatus.WaitingOnProvider, Sid(found), actor, ct);
+                    status == "VERIFIED" ? OnboardingStepStatus.Done : OnboardingStepStatus.WaitingOnProvider, Sid(found), actor, ct, storeThroughput);
             var deleted = await client.DeleteAsync(TwilioApiHost.Messaging, auth, $"{compliancePath}/{Escape(Sid(found))}", ct);
             if (deleted is not (TwilioCallResult.Ok or TwilioCallResult.NotFound))
                 return await Fail(deleted);

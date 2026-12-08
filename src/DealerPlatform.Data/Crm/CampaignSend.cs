@@ -16,6 +16,11 @@ public class CampaignSend : TenantEntity, ISoftDeletable
     public ContactChannel Channel { get; set; }
     public CampaignSendStatus Status { get; set; }
     public DateTime? SentAt { get; set; }
+    /// <summary>
+    /// Plan 4 Task 14 fix round 1: when the campaign job wrote this row (the job's clock), for every status. SMS pacing counts the rows of the last
+    /// 60 s per brand unit against its throughput. Null on rows written before it existed.
+    /// </summary>
+    public DateTime? AttemptedAt { get; set; }
     /// <summary>The queued <see cref="Message"/> (Sent only).</summary>
     public Guid? MessageId { get; set; }
     public string? ProviderMessageId { get; set; }
@@ -38,6 +43,7 @@ public class CampaignSendConfiguration : IEntityTypeConfiguration<CampaignSend>
         b.Property(x => x.Channel).AsStringEnum();
         b.Property(x => x.Status).AsStringEnum();
         b.Property(x => x.SentAt).HasColumnType("datetime2(3)");
+        b.Property(x => x.AttemptedAt).HasColumnType("datetime2(3)");
         b.Property(x => x.ProviderMessageId).HasMaxLength(200);
         b.Property(x => x.Error).HasMaxLength(500);
         b.Property(x => x.ContactHash).HasMaxLength(64).IsUnicode(false);
@@ -45,6 +51,9 @@ public class CampaignSendConfiguration : IEntityTypeConfiguration<CampaignSend>
         b.HasOne<Customer>().WithMany().HasForeignKey(x => x.CustomerId);
         b.HasOne<Message>().WithMany().HasForeignKey(x => x.MessageId);
         b.HasIndex(x => new { x.TenantId, x.CampaignId, x.Status });
+        // Plan 4 Task 14 fix round 1: the per-brand-unit pacing count (a tenant's SMS rows of the last 60 s, joined to their campaign's rooftop).
+        b.HasIndex(x => new { x.TenantId, x.Channel, x.AttemptedAt }, "IX_CampaignSend_Pacing").IncludeProperties(x => x.CampaignId)
+            .HasFilter("[AttemptedAt] IS NOT NULL AND [IsDeleted] = 0");
         b.HasIndex(x => new { x.TenantId, x.CampaignId, x.CustomerId }, "UX_CampaignSend_Campaign_Customer").IsUnique().HasFilter("[IsDeleted] = 0");
         b.HasIndex(x => new { x.TenantId, x.CampaignId, x.ContactHash }, "UX_CampaignSend_Campaign_Contact").IsUnique()
             .HasFilter("[ContactHash] IS NOT NULL AND [IsDeleted] = 0");

@@ -308,7 +308,8 @@ public static partial class OpsOnboardingEndpoints
     /// Plan 4 Task 14: <c>PUT /sms/campaign/throughput</c>, body <c>{rooftopId?, throughputPerMinute, reason?}</c>: sets the brand unit's campaign
     /// throughput (null rooftop: the group's unit; a rooftop: that separate-EIN unit), which paces its SMS campaigns. 1 to 6000 (400 otherwise).
     /// If-Match on the unit's <c>SmsBrand/campaign</c> step row is required (428 / 412); 409 <c>onboarding-out-of-order</c> (blockingStep
-    /// <c>campaign</c>) while the unit has no campaign step; 404 for a rooftop outside the tenant. Audited with tier Operator (the entity update)
+    /// <c>campaign</c>) while the unit has no campaign step; 404 for a rooftop outside the tenant. Stored with <c>throughputSource: "operator"</c>,
+    /// which Twilio's value (reconciler, provisioning) never replaces (fix round 1, M3). Audited with tier Operator (the entity update)
     /// plus <c>Ops:SetCampaignThroughput</c> naming the operator. 200 with the step's new ETag.
     /// </summary>
     private static async Task<IResult> SetCampaignThroughputAsync(
@@ -336,7 +337,7 @@ public static partial class OpsOnboardingEndpoints
 
             using (db.BeginAuditActor(new AuditActor(nameof(EditableBy.Operator), reason)))
             {
-                var result = await service.SetCampaignThroughputAsync(db, tenantId, body.RooftopId, perMinute, subject, precondition, ct);
+                var result = await service.SetCampaignThroughputAsync(db, tenantId, body.RooftopId, perMinute, BrandThroughput.SourceOperator, subject, precondition, ct);
                 if (result is not OnboardingWriteResult.Ok written)
                     return Respond(result);
                 ok = written;

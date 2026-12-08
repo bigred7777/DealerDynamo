@@ -28,6 +28,16 @@ public static partial class BrandThroughput
     /// <summary>The ConfigJson member holding the throughput, in messages per minute.</summary>
     public const string ConfigMember = "throughputPerMinute";
 
+    /// <summary>
+    /// Fix round 1 (M3): the ConfigJson member naming who set the throughput, <see cref="SourceOperator"/> or <see cref="SourceTwilio"/>. The
+    /// operator's value wins: Twilio's (the reconciler, provisioning) never replaces it.
+    /// </summary>
+    public const string SourceMember = "throughputSource";
+
+    public const string SourceOperator = "operator";
+
+    public const string SourceTwilio = "twilio";
+
     /// <summary>The rate when no source has set one (ruling 2).</summary>
     public const int Default = 60;
 
@@ -69,11 +79,30 @@ public static partial class BrandThroughput
         }
     }
 
+    /// <summary>The stored <see cref="SourceMember"/>, or null (none, or unreadable). Never throws.</summary>
+    public static string? SourceOf(string? configJson)
+    {
+        if (string.IsNullOrWhiteSpace(configJson))
+            return null;
+        try
+        {
+            using var document = JsonDocument.Parse(configJson);
+            return document.RootElement.ValueKind == JsonValueKind.Object && document.RootElement.TryGetProperty(SourceMember, out var source)
+                   && source.ValueKind == JsonValueKind.String
+                ? source.GetString()
+                : null;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
     /// <summary>
-    /// <paramref name="configJson"/> with <see cref="ConfigMember"/> set to <paramref name="perMinute"/>, other members kept. Stored JSON that is not
-    /// an object is replaced by a new object.
+    /// <paramref name="configJson"/> with <see cref="ConfigMember"/> set to <paramref name="perMinute"/> and, when given, <see cref="SourceMember"/>
+    /// set to <paramref name="source"/>; other members kept. Stored JSON that is not an object is replaced by a new object.
     /// </summary>
-    public static string With(string? configJson, int perMinute)
+    public static string With(string? configJson, int perMinute, string? source = null)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(perMinute, Min);
         ArgumentOutOfRangeException.ThrowIfGreaterThan(perMinute, Max);
@@ -87,6 +116,8 @@ public static partial class BrandThroughput
             root = new JsonObject();
         }
         root[ConfigMember] = perMinute;
+        if (source is not null)
+            root[SourceMember] = source;
         return root.ToJsonString();
     }
 
@@ -157,6 +188,12 @@ public static partial class BrandThroughput
             _rows = rows;
             _logger = logger;
         }
+
+        /// <summary>
+        /// Fix round 1 (I1): the unit's part of the pacing lock name: <c>group</c> for the group's unit, else the rooftop id (<c>N</c> format).
+        /// Ordinal order of these keys is the lock order.
+        /// </summary>
+        public static string UnitKey(Guid? unit) => unit is { } r ? r.ToString("N") : "group";
 
         /// <summary>The brand unit of <paramref name="rooftopId"/>: itself once its business profile is Done, else the group (null).</summary>
         public Guid? UnitOf(Guid rooftopId) => OnboardingService.IsOwnBrandUnit(_rows.Where(o => o.RooftopId == rooftopId)) ? rooftopId : null;

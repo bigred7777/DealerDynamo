@@ -198,10 +198,18 @@ public sealed partial class OnboardingService(IFieldEncryptor encryptor)
     /// <see cref="OnboardingWriteResult.OutOfOrder"/> (<c>campaign</c>): there is no campaign to pace. A rooftop outside the tenant is
     /// <see cref="OnboardingWriteResult.RooftopNotFound"/>; a value outside 1..6000 <see cref="OnboardingWriteResult.Invalid"/>. Storing the value
     /// already stored writes nothing. Serialised with the unit's other writes, as <c>SetAsync</c>.
+    /// <para>
+    /// Fix round 1 (M3): <paramref name="source"/> (<see cref="Campaigns.BrandThroughput.SourceOperator"/> or
+    /// <see cref="Campaigns.BrandThroughput.SourceTwilio"/>) is stored as <c>throughputSource</c>. The operator's value wins: a Twilio-sourced
+    /// write over an operator-set value writes nothing (still <see cref="OnboardingWriteResult.Ok"/>). An operator may replace either.
+    /// </para>
     /// </summary>
     public async Task<OnboardingWriteResult> SetCampaignThroughputAsync(
-        PlatformDbContext db, Guid tenantId, Guid? rooftopId, int perMinute, string updatedBy, OnboardingPrecondition? precondition, CancellationToken ct)
+        PlatformDbContext db, Guid tenantId, Guid? rooftopId, int perMinute, string source, string updatedBy, OnboardingPrecondition? precondition,
+        CancellationToken ct)
     {
+        if (source is not (Campaigns.BrandThroughput.SourceOperator or Campaigns.BrandThroughput.SourceTwilio))
+            throw new ArgumentOutOfRangeException(nameof(source), source, "Unknown throughput source.");
         ArgumentNullException.ThrowIfNull(db);
         ArgumentException.ThrowIfNullOrWhiteSpace(updatedBy);
         if (db.Tenant.TenantId != tenantId)
@@ -219,9 +227,11 @@ public sealed partial class OnboardingService(IFieldEncryptor encryptor)
             return new OnboardingWriteResult.OutOfOrder(OnboardingSteps.Campaign);
         if (CheckPrecondition(db, row, precondition) is { } failed)
             return failed;
-        if (Campaigns.BrandThroughput.Read(row.ConfigJson, out _) != perMinute)
+        var stored = Campaigns.BrandThroughput.SourceOf(row.ConfigJson);
+        var operatorKept = source != Campaigns.BrandThroughput.SourceOperator && stored == Campaigns.BrandThroughput.SourceOperator;
+        if (!operatorKept && (Campaigns.BrandThroughput.Read(row.ConfigJson, out _) != perMinute || stored != source))
         {
-            row.ConfigJson = Campaigns.BrandThroughput.With(row.ConfigJson, perMinute);
+            row.ConfigJson = Campaigns.BrandThroughput.With(row.ConfigJson, perMinute, source);
             row.UpdatedByName = Truncate(updatedBy.Trim(), MessagingOnboarding.MaxUpdatedByNameLength);
             if (await SaveAsync(db, ct) is { } conflict)
                 return conflict;

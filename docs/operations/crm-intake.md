@@ -238,6 +238,13 @@ messaging-service, number, test-send). Points to know:
   `Webhooks:RetiredRouteKeyGrace` (7 days by default). If the update was in fact applied at Twilio but could not be confirmed, Twilio points at
   the staged key, which resolves only for that grace; after it, inbound texts and STOP callbacks routed to it stop resolving.
 - `Crm:Onboarding:ReconcileBatchSize` (Workers; 1 to 100, default 10): the most waiting steps one reconciler run polls per tenant.
+- **Campaign throughput (Plan 4 Task 14).** Each brand unit's SMS campaigns are paced to its 10DLC campaign's throughput, stored on the unit's
+  `SmsBrand/campaign` step as `throughputPerMinute`. The reconciler, and the `campaign` action when it finds a campaign already VERIFIED, store
+  Twilio's MPS × 60 when Twilio reports one. Until a value is stored the unit paces at **60 per minute**. Set or correct it with
+  `PUT /ops/tenants/{id}/onboarding/sms/campaign/throughput`, body `{rooftopId?, throughputPerMinute, reason?}` (1 to 6000; If-Match = the
+  campaign step's ETag from the onboarding GET). An operator's value wins: Twilio's never replaces it.
+  **After deploying Task 14:** brand units whose campaign step was already Done before the deploy are not polled again, so they pace at 60 per
+  minute until an operator sets their throughput with that endpoint (check Twilio's console for the campaign's MPS; per minute = MPS × 60).
 
 ### SendGrid onboarding provisioning (Plan 4 Task 13)
 
@@ -376,6 +383,11 @@ Other rules:
 - `Crm:Campaigns:BatchTimeBudget` (default `00:00:20`, at most 10 minutes): how long one run of the campaign job keeps sending
   before it stops and reschedules itself. Keep it well inside the scheduler lease (`Scheduler:LeaseDuration` minus
   `Scheduler:LeaseMargin`).
+- `Crm:Campaigns:BatchSize` (default `200`, 1 to 1000): the most recipients one run of the campaign job attempts.
+- **SMS pacing (Plan 4 Task 14).** All SMS campaigns of one brand unit share its throughput per minute (see "Campaign throughput" in section 3),
+  further lowered per rooftop by the dealer setting `sms.campaignRatePerMinute`. An SMS run attempts at most what is left of the unit's budget
+  for the last 60 s and comes back a minute later; when nothing is left it sends nothing and waits a minute (no recipient is skipped for
+  pacing). Pacing applies when messages are queued: if dispatch falls behind, several minutes' batches can go to Twilio together.
 
 ---
 
@@ -463,6 +475,7 @@ to start without it, with a message that names the setting and never its value.
 | `Crm:Unsubscribe:PreviousSigningKey` | `Crm__Unsubscribe__PreviousSigningKey` | API, Workers | no; at least 32 bytes when set | none | *secret*; rotation only |
 | `Crm:Unsubscribe:PublicBaseUrl` | `Crm__Unsubscribe__PublicBaseUrl` | API, Workers | yes, https, not localhost | `https://localhost` in `appsettings.Development.json` only | |
 | `Crm:Campaigns:BatchTimeBudget` | `Crm__Campaigns__BatchTimeBudget` | Workers | no | `00:00:20` | at most 10 minutes |
+| `Crm:Campaigns:BatchSize` | `Crm__Campaigns__BatchSize` | Workers | no | `200` | 1 to 1000 |
 | `Crm:Sms:Provider` | `Crm__Sms__Provider` | API, Workers | no | `Logging` | only `Logging` is accepted |
 | `Crm:Email:Provider` | `Crm__Email__Provider` | API, Workers | no | `Logging` | only `Logging` is accepted |
 | `Scheduler:MaxTransientAge` | `Scheduler__MaxTransientAge` | Workers | no | `00:15:00` | at most 1 day |
