@@ -2,7 +2,7 @@
 
 Date: 2026-12-08. Status: reviewed, awaiting approval.
 
-Mockups: https://claude.ai/artifact/4wasKzTyg5pX9jXHDSCzzo (staff dealer list, one onboarding wizard step, the dealer's provider-keys screen).
+Mockups: `docs/design/admin-console/` (staff dealer list, one onboarding wizard step, the dealer's provider-keys screen).
 
 ## 1. Intent
 
