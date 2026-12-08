@@ -43,7 +43,7 @@ public sealed class CampaignSendOptions
 
     /// <summary>
     /// User decision Q1: while the sending gate is closed for the campaign's rooftop, the job writes nothing and runs again this much later.
-    /// 1 minute to 6 hours. Default 15 minutes.
+    /// 1 minute to 6 hours, and shorter than <see cref="GateMaxWait"/>. Default 15 minutes.
     /// </summary>
     public TimeSpan GateRecheckDelay { get; init; } = DefaultGateRecheckDelay;
 
@@ -64,6 +64,8 @@ public sealed class CampaignSendOptions
             throw new InvalidOperationException($"Setting '{GateRecheckDelayKey}' must be a time span from 1 minute to 6 hours.");
         if (GateMaxWait < TimeSpan.FromHours(1) || GateMaxWait > TimeSpan.FromDays(7))
             throw new InvalidOperationException($"Setting '{GateMaxWaitKey}' must be a time span from 1 hour to 7 days.");
+        if (GateRecheckDelay >= GateMaxWait)
+            throw new InvalidOperationException($"Setting '{GateRecheckDelayKey}' must be shorter than '{GateMaxWaitKey}'.");
     }
 
     /// <summary>Reads and validates <c>Crm:Campaigns</c>; unset values keep their defaults.</summary>

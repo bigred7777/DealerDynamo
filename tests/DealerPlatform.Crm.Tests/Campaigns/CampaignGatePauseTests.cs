@@ -5,9 +5,11 @@ using DealerPlatform.Crm.Contracts;
 using DealerPlatform.Crm.Handlers;
 using DealerPlatform.Crm.Messaging;
 using DealerPlatform.Crm.Messaging.Providers;
+using DealerPlatform.Crm.Onboarding;
 using DealerPlatform.Crm.Tests.Infrastructure;
 using DealerPlatform.Crm.Time;
 using DealerPlatform.Data.Crm;
+using DealerPlatform.Data.Integration;
 using DealerPlatform.Data.Platform;
 using DealerPlatform.Data.Tenancy;
 using DealerPlatform.Messaging.Scheduling;
@@ -136,12 +138,12 @@ public sealed class CampaignGatePauseTests(PlatformFixture platform)
     }
 
     /// <summary>An email campaign already snapshotted (Sending) at rooftop A with <paramref name="audience"/> pending.</summary>
-    private async Task<Guid> CampaignAsync(Ctx c, IEnumerable<Guid> audience)
+    private async Task<Guid> CampaignAsync(Ctx c, IEnumerable<Guid> audience, bool sms = false)
     {
         var campaign = new Campaign
         {
             TenantId = c.TenantId, RooftopId = c.A, Name = "Pause", Type = CampaignType.EquityMining, Status = CampaignStatus.Sending,
-            MessageTemplateId = c.EmailTemplateId, SegmentDefinitionJson = "{\"all\":[]}", AudienceAllRooftops = true,
+            MessageTemplateId = sms ? c.SmsTemplateId : c.EmailTemplateId, SegmentDefinitionJson = "{\"all\":[]}", AudienceAllRooftops = true,
         };
         await using var db = TenantScope.Create(Sql, c.TenantId);
         db.Add(campaign);
@@ -158,23 +160,125 @@ public sealed class CampaignGatePauseTests(PlatformFixture platform)
     /// Runs the campaign job as SchedulerHost does (one transaction) at <paramref name="now"/>. With <paramref name="open"/> false the dealer
     /// has switched email off at rooftop A (<c>email.enabled = false</c>): the gate answers <see cref="SendGateReasons.ChannelDisabled"/>.
     /// </summary>
-    private async Task RunJobAsync(Ctx c, Guid campaignId, DateTime now, bool open, ILogger<CampaignSendJobHandler>? logger = null)
+    private async Task RunJobAsync(
+        Ctx c, Guid campaignId, DateTime now, bool open, ILogger<CampaignSendJobHandler>? logger = null, CampaignSendOptions? options = null)
     {
         var time = new FixedTime(now);
-        var tenant = new Dictionary<string, string>(StringComparer.Ordinal) { [RooftopClock.SettingKey] = Eastern, [CampaignSendJobHandler.PostalAddressKey] = PostalAddress };
-        var rooftops = new Dictionary<Guid, IReadOnlyDictionary<string, string>>();
-        if (!open)
-            rooftops[c.A] = new Dictionary<string, string>(StringComparer.Ordinal) { [SettingKeys.EmailEnabled] = "false" };
-        var settings = new FakeSettings(tenant, rooftops);
+        var settings = Settings(c, open);
         var messages = CrmTestData.Messages(settings, time, new NullSms(), new NullEmail());
         var handler = new CampaignSendJobHandler(messages, CrmTestData.Resolver(settings, time, new NullSms(), new NullEmail()), CrmTestData.Allowance(settings),
-            CrmTestData.Tokens(), settings, time, Options, logger ?? NullLogger<CampaignSendJobHandler>.Instance);
+            CrmTestData.Tokens(), settings, time, options ?? Options, logger ?? NullLogger<CampaignSendJobHandler>.Instance);
         await using var db = TenantScope.Create(Sql, c.TenantId);
         await using var tx = await db.Database.BeginTransactionAsync(Ct);
         await handler.HandleAsync(new ScheduledJobContext(Guid.NewGuid(), c.TenantId, handler.Kind, campaignId, 1, Guid.NewGuid()), db, Ct);
         await db.SaveChangesAsync(Ct);
         await tx.CommitAsync(Ct);
     }
+
+    /// <summary>The tenant's settings; with <paramref name="open"/> false the dealer has switched both channels off at rooftop A.</summary>
+    private static FakeSettings Settings(Ctx c, bool open)
+    {
+        var tenant = new Dictionary<string, string>(StringComparer.Ordinal) { [RooftopClock.SettingKey] = Eastern, [CampaignSendJobHandler.PostalAddressKey] = PostalAddress };
+        var rooftops = new Dictionary<Guid, IReadOnlyDictionary<string, string>>();
+        if (!open)
+            rooftops[c.A] = new Dictionary<string, string>(StringComparer.Ordinal) { [SettingKeys.EmailEnabled] = "false", [SettingKeys.SmsEnabled] = "false" };
+        return new FakeSettings(tenant, rooftops);
+    }
+
+    /// <summary>Dispatches every Queued outbound message of the tenant as the Workers would (claim, provider, outcome) at <paramref name="now"/>.</summary>
+    private async Task<List<SendOutcome>> DispatchAsync(Ctx c, DateTime now, bool open)
+    {
+        var settings = Settings(c, open);
+        var sender = CrmTestData.Sender(settings, new FixedTime(now), new NullSms(), new NullEmail());
+        List<Guid> queued;
+        await using (var db = TenantScope.Create(Sql, c.TenantId))
+            queued = await db.Set<Message>().AsNoTracking().Where(m => m.Direction == Direction.Outbound && m.DeliveryStatus == DeliveryStatus.Queued)
+                .Select(m => m.Id).ToListAsync();
+        var outcomes = new List<SendOutcome>();
+        foreach (var id in queued)
+        {
+            await using var db = TenantScope.Create(Sql, c.TenantId);
+            outcomes.Add(await sender.SendAsync(db, id, Ct));
+        }
+
+        return outcomes;
+    }
+
+    /// <summary>A campaign's rows, soft-deleted (released) ones included.</summary>
+    private async Task<List<CampaignSend>> AllSendsAsync(Ctx c, Guid campaignId)
+    {
+        await using var db = TenantScope.Create(Sql, c.TenantId);
+        return await db.Set<CampaignSend>().IgnoreQueryFilters().AsNoTracking().Where(s => s.TenantId == c.TenantId && s.CampaignId == campaignId).ToListAsync();
+    }
+
+    /// <summary><paramref name="count"/> customers with a unique fictional mobile and a written SMS opt-in each.</summary>
+    private async Task<List<Guid>> SmsCustomersAsync(Guid tenantId, int count)
+    {
+        await using var db = TenantScope.Create(Sql, tenantId);
+        var first = Random.Shared.Next(2_000_000, 9_000_000);
+        var ids = new List<Guid>();
+        for (var i = 0; i < count; i++)
+        {
+            var customer = new Customer
+            {
+                TenantId = tenantId, Type = CustomerType.Individual, FirstName = "S" + i.ToString("D3", CultureInfo.InvariantCulture), LastName = "Gate",
+                LifecycleStage = LifecycleStage.Customer,
+            };
+            db.Add(customer);
+            var phone = "+1555" + (first + i).ToString(CultureInfo.InvariantCulture);
+            db.Add(new CustomerPhone { TenantId = tenantId, CustomerId = customer.Id, Number = phone, Label = ContactLabel.Mobile, IsPrimary = true });
+            db.Add(new ContactConsent
+            {
+                TenantId = tenantId, Channel = ContactChannel.Sms, ContactPoint = phone, Status = ConsentStatus.OptIn, Source = "test",
+                Basis = ConsentBasis.Written, EvidenceRef = "form:test", CapturedAt = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc),
+            });
+            ids.Add(customer.Id);
+        }
+
+        await db.SaveChangesAsync();
+        return ids;
+    }
+
+    /// <summary>The group brand unit's throughput per minute (its <c>SmsBrand/campaign</c> ConfigJson).</summary>
+    private async Task ThroughputAsync(Guid tenantId, int perMinute)
+    {
+        await using var db = TenantScope.Create(Sql, tenantId);
+        var row = await db.Set<MessagingOnboarding>().SingleAsync(o => o.Track == OnboardingTrack.SmsBrand && o.RooftopId == null && o.Step == OnboardingSteps.Campaign);
+        row.ConfigJson = System.Text.Json.JsonSerializer.Serialize(new Dictionary<string, object> { [BrandThroughput.ConfigMember] = perMinute });
+        await db.SaveChangesAsync();
+    }
+
+    /// <summary>
+    /// Holds the group brand unit's SMS pacing lock (<c>sms-pace:{tenant}:group</c>) on its own connection until disposed, so a run that asks
+    /// for it waits <see cref="CampaignSendJobHandler.PacingLockTimeout"/> and logs that the lock was busy.
+    /// </summary>
+    private async Task<IAsyncDisposable> HoldPacingLockAsync(Guid tenantId)
+    {
+        var connection = new Microsoft.Data.SqlClient.SqlConnection(Sql.AdminConnectionString);
+        await connection.OpenAsync();
+        var tx = (Microsoft.Data.SqlClient.SqlTransaction)await connection.BeginTransactionAsync();
+        await using (var command = connection.CreateCommand())
+        {
+            command.Transaction = tx;
+            command.CommandText = "DECLARE @r int; EXEC @r = sp_getapplock @Resource = @resource, @LockMode = 'Exclusive', @LockOwner = 'Transaction', @LockTimeout = 5000; SELECT @r";
+            command.Parameters.AddWithValue("@resource", $"sms-pace:{tenantId:N}:group");
+            Assert.True((int)(await command.ExecuteScalarAsync())! >= 0);
+        }
+
+        return new Held(connection, tx);
+    }
+
+    private sealed class Held(Microsoft.Data.SqlClient.SqlConnection connection, Microsoft.Data.SqlClient.SqlTransaction tx) : IAsyncDisposable
+    {
+        public async ValueTask DisposeAsync()
+        {
+            await tx.RollbackAsync();
+            await connection.DisposeAsync();
+        }
+    }
+
+    private static bool LockBusy(ListLogger<CampaignSendJobHandler> logger) =>
+        logger.Entries.Any(e => e.Message.Contains("pacing lock was busy", StringComparison.Ordinal));
 
     private async Task<List<CampaignSend>> SendsAsync(Ctx c, Guid campaignId)
     {
@@ -286,12 +390,10 @@ public sealed class CampaignGatePauseTests(PlatformFixture platform)
         Assert.Equal(2, (await SendsAsync(c, id)).Count);
         Assert.Equal(CampaignStatus.Sending, (await CampaignRowAsync(c, id)).Status);
 
-        // 24 hours of continuous block: back to the old behaviour, batch by batch, until the campaign ends Sent.
+        // 24 hours of continuous block (fix round 1, I2): every remaining recipient skipped in this one run, not an attempt (AttemptedAt
+        // null), and the campaign ends Sent with the block cleared (M4).
         var expired = closedAt.AddHours(24);
         await RunJobAsync(c, id, expired, open: false);
-        Assert.Equal(4, (await SendsAsync(c, id)).Count);
-        Assert.Equal([expired + CampaignSendJobHandler.NextBatchDelay], await JobsAsync(c, id));
-        await RunJobAsync(c, id, expired.AddSeconds(1), open: false);
 
         var sends = await SendsAsync(c, id);
         Assert.Equal(5, sends.Count);
@@ -302,8 +404,11 @@ public sealed class CampaignGatePauseTests(PlatformFixture platform)
             Assert.Equal(CampaignSendStatus.Skipped, s.Status);
             Assert.Equal(SendGateReasons.ChannelDisabled, s.Error);
             Assert.Null(s.MessageId);
+            Assert.Null(s.AttemptedAt);
         });
-        Assert.Equal(CampaignStatus.Sent, (await CampaignRowAsync(c, id)).Status);
+        var row = await CampaignRowAsync(c, id);
+        Assert.Equal(CampaignStatus.Sent, row.Status);
+        Assert.Null(row.GateBlockedSince);
         Assert.Equal(2, (await MessagesAsync(c, id)).Count);
     }
 
@@ -336,9 +441,10 @@ public sealed class CampaignGatePauseTests(PlatformFixture platform)
         Assert.Equal(CampaignStatus.Sending, row.Status);
         Assert.Equal([Daytime.AddHours(30) + Recheck], await JobsAsync(c, id));
 
-        // 24 hours after the second block began, the rest is skipped.
+        // 24 hours after the second block began, the rest is skipped (in one run).
         await RunJobAsync(c, id, again.AddHours(24), open: false);
-        Assert.Equal(4, (await SendsAsync(c, id)).Count);
+        Assert.Equal(5, (await SendsAsync(c, id)).Count);
+        Assert.Equal(CampaignStatus.Sent, (await CampaignRowAsync(c, id)).Status);
     }
 
     [Fact]
@@ -362,7 +468,9 @@ public sealed class CampaignGatePauseTests(PlatformFixture platform)
         }
 
         Assert.Empty(await JobsAsync(c, id));
-        Assert.Equal(CampaignStatus.Cancelled, (await CampaignRowAsync(c, id)).Status);
+        var cancelled = await CampaignRowAsync(c, id);
+        Assert.Equal(CampaignStatus.Cancelled, cancelled.Status);
+        Assert.Null(cancelled.GateBlockedSince);
 
         // A run already claimed (or the gate reopening) changes nothing: the guard stops it.
         await RunJobAsync(c, id, Daytime.AddSeconds(1) + Recheck, open: true);
@@ -417,11 +525,269 @@ public sealed class CampaignGatePauseTests(PlatformFixture platform)
             Assert.DoesNotContain(bad, e.Message, StringComparison.Ordinal);
         }
 
+        // M6: the recheck must be shorter than the maximum wait.
+        var both = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            [CampaignSendOptions.GateRecheckDelayKey] = "03:00:00", [CampaignSendOptions.GateMaxWaitKey] = "02:00:00",
+        }).Build();
+        var tooLong = Assert.Throws<InvalidOperationException>(() => CampaignSendOptions.From(both));
+        Assert.Contains(CampaignSendOptions.GateRecheckDelayKey, tooLong.Message, StringComparison.Ordinal);
+        Assert.Contains(CampaignSendOptions.GateMaxWaitKey, tooLong.Message, StringComparison.Ordinal);
+        Assert.Throws<InvalidOperationException>(() => new CampaignSendOptions { GateRecheckDelay = TimeSpan.FromHours(1), GateMaxWait = TimeSpan.FromHours(1) }.Validate());
+        new CampaignSendOptions { GateRecheckDelay = TimeSpan.FromMinutes(59), GateMaxWait = TimeSpan.FromHours(1) }.Validate();
+
         foreach (var bad in new[] { "00:59:59", "7.00:00:01", "-1.00:00:00", "forever" })
         {
             var e = Assert.Throws<InvalidOperationException>(() => CampaignSendOptions.From(Config(CampaignSendOptions.GateMaxWaitKey, bad)));
             Assert.Contains(CampaignSendOptions.GateMaxWaitKey, e.Message, StringComparison.Ordinal);
             Assert.DoesNotContain(bad, e.Message, StringComparison.Ordinal);
         }
+    }
+
+    // ---------------------------------------------------------------- fix round 1
+
+    [Fact]
+    public async Task Messages_failed_by_the_gate_at_claim_release_their_recipients_who_are_sent_once_when_it_reopens()
+    {
+        var c = await SetupAsync();
+        var (audience, _) = await CustomersAsync(c.TenantId, 2);
+        var id = await CampaignAsync(c, audience);
+
+        // One run queues both (BatchSize 2) and the campaign finishes: every recipient has a Sent row.
+        await RunJobAsync(c, id, Daytime, open: true);
+        Assert.Equal(2, (await SendsAsync(c, id)).Count(s => s.Status == CampaignSendStatus.Sent));
+        Assert.Equal(CampaignStatus.Sent, (await CampaignRowAsync(c, id)).Status);
+        var firstMessages = (await MessagesAsync(c, id)).Select(m => m.MessageId).ToList();
+
+        // The dealer switches email off before the Workers dispatch: the claim fails both on the gate reason (no provider call), gives the
+        // recipients back (their rows soft-deleted, so they are pending again) and reopens the campaign, its job due now.
+        var dispatchAt = Daytime.AddSeconds(30);
+        Assert.All(await DispatchAsync(c, dispatchAt, open: false), o => Assert.Equal(SendOutcome.Failed, o));
+        Assert.Empty(await SendsAsync(c, id));
+        var released = await AllSendsAsync(c, id);
+        Assert.Equal(2, released.Count);
+        Assert.All(released, s => Assert.True(s.IsDeleted));
+        var row = await CampaignRowAsync(c, id);
+        Assert.Equal(CampaignStatus.Sending, row.Status);
+        Assert.Equal([dispatchAt], await JobsAsync(c, id));
+        await using (var db = TenantScope.Create(Sql, c.TenantId))
+        {
+            var failed = await db.Set<Message>().AsNoTracking().Where(m => firstMessages.Contains(m.Id)).ToListAsync();
+            Assert.All(failed, m => Assert.Equal(DeliveryStatus.Failed, m.DeliveryStatus));
+            var notes = await db.Set<Activity>().AsNoTracking()
+                .Where(a => a.CustomerId != null && audience.Contains(a.CustomerId.Value) && a.Outcome == MessageService.FailedOutcome).Select(a => a.Body!).ToListAsync();
+            Assert.Equal(2, notes.Count);
+            Assert.All(notes, n => Assert.Contains("will send to this customer again when sending reopens", n, StringComparison.Ordinal));
+        }
+
+        // Its job runs while the gate is still closed: the campaign pauses.
+        await RunJobAsync(c, id, dispatchAt, open: false);
+        Assert.Empty(await SendsAsync(c, id));
+        Assert.Equal(dispatchAt, (await CampaignRowAsync(c, id)).GateBlockedSince);
+        Assert.Equal([dispatchAt + Recheck], await JobsAsync(c, id));
+
+        // Reopened: each recipient gets exactly one new message, which is sent.
+        var reopened = Daytime.AddHours(1);
+        await RunJobAsync(c, id, reopened, open: true);
+        var sends = await SendsAsync(c, id);
+        Assert.Equal(2, sends.Count);
+        Assert.All(sends, s => Assert.Equal(CampaignSendStatus.Sent, s.Status));
+        Assert.Equal(audience.Order(), sends.Select(s => s.CustomerId).Order());
+        Assert.DoesNotContain(sends, s => firstMessages.Contains(s.MessageId!.Value));
+        Assert.Equal(CampaignStatus.Sent, (await CampaignRowAsync(c, id)).Status);
+        Assert.All(await DispatchAsync(c, reopened.AddSeconds(5), open: true), o => Assert.Equal(SendOutcome.Sent, o));
+        await using (var db = TenantScope.Create(Sql, c.TenantId))
+        {
+            var perCustomer = await (from m in db.Set<Message>().AsNoTracking()
+                                     join v in db.Set<Conversation>().AsNoTracking() on m.ConversationId equals v.Id
+                                     where m.Direction == Direction.Outbound
+                                     group m by v.CustomerId into g
+                                     select new { CustomerId = g.Key, Sent = g.Count(m => m.DeliveryStatus == DeliveryStatus.Sent), Total = g.Count() }).ToListAsync();
+            Assert.Equal(2, perCustomer.Count);
+            Assert.All(perCustomer, x => Assert.Equal((1, 2), (x.Sent, x.Total)));
+        }
+    }
+
+    [Fact]
+    public async Task Gate_failure_at_claim_for_a_cancelled_campaign_records_failed_and_does_not_reopen()
+    {
+        var c = await SetupAsync();
+        var (audience, _) = await CustomersAsync(c.TenantId, 2);
+        var id = await CampaignAsync(c, audience);
+        await RunJobAsync(c, id, Daytime, open: true);
+        await using (var db = TenantScope.Create(Sql, c.TenantId))
+        {
+            var campaign = await db.Set<Campaign>().SingleAsync(x => x.Id == id);
+            campaign.Status = CampaignStatus.Cancelled;
+            await db.SaveChangesAsync();
+        }
+
+        Assert.All(await DispatchAsync(c, Daytime.AddSeconds(30), open: false), o => Assert.Equal(SendOutcome.Failed, o));
+        var sends = await SendsAsync(c, id);
+        Assert.Equal(2, sends.Count);
+        Assert.All(sends, s => Assert.Equal((CampaignSendStatus.Failed, SendGateReasons.ChannelDisabled), (s.Status, s.Error)));
+        Assert.Equal(CampaignStatus.Cancelled, (await CampaignRowAsync(c, id)).Status);
+    }
+
+    [Fact]
+    public async Task Allowance_failure_at_claim_does_not_release_the_recipient()
+    {
+        var c = await SetupAsync();
+        var (audience, _) = await CustomersAsync(c.TenantId, 1);
+        var id = await CampaignAsync(c, audience);
+        await RunJobAsync(c, id, Daytime, open: true);
+        // Allowance of 1 already used: the claim fails the message on allowance-exceeded, a final outcome.
+        var entitlements = new EntitlementService(_ => throw new InvalidOperationException("unused"), TimeProvider.System);
+        await using (var ops = TenantScope.Create(Sql, c.TenantId, connectionString: Sql.PlatformConnectionString))
+            Assert.IsType<EntitlementWriteResult.Ok>(await entitlements.GrantAsync(ops, c.TenantId, null, EntitlementKeys.EmailMonthlyAllowance, "1",
+                CrmTestData.EntitledSince, null, "TEST-CONTRACT", "test", Ct));
+        await using (var db = TenantScope.Create(Sql, c.TenantId))
+        {
+            await using var tx = await db.Database.BeginTransactionAsync(Ct);
+            await CrmTestData.Usage(Settings(c, true)).AddAsync(db, c.TenantId, c.A, ProviderChannel.Email, 1, Daytime, Ct);
+            await db.SaveChangesAsync(Ct);
+            await tx.CommitAsync(Ct);
+        }
+
+        Assert.Equal([SendOutcome.Failed], await DispatchAsync(c, Daytime.AddSeconds(30), open: true));
+        var send = Assert.Single(await SendsAsync(c, id));
+        Assert.Equal(CampaignSendStatus.Sent, send.Status);
+        Assert.Equal(CampaignStatus.Sent, (await CampaignRowAsync(c, id)).Status);
+    }
+
+    [Fact]
+    public async Task Sms_fallback_takes_no_pacing_lock_writes_no_attempt_and_finishes_in_one_run()
+    {
+        var c = await SetupAsync();
+        await ThroughputAsync(c.TenantId, 10);
+        var id = await CampaignAsync(c, await SmsCustomersAsync(c.TenantId, 25), sms: true);
+
+        // Blocked from the first run (an SMS pause: no lock, no rows), then 24 hours later still blocked.
+        var logger = new ListLogger<CampaignSendJobHandler>();
+        await using (await HoldPacingLockAsync(c.TenantId))
+        {
+            await RunJobAsync(c, id, Daytime, open: false, logger);
+            Assert.Empty(await AllSendsAsync(c, id));
+            Assert.Equal(Daytime, (await CampaignRowAsync(c, id)).GateBlockedSince);
+            Assert.Equal([Daytime + Recheck], await JobsAsync(c, id));
+
+            await RunJobAsync(c, id, Daytime.AddHours(24), open: false, logger);
+        }
+
+        Assert.False(LockBusy(logger));
+        var sends = await SendsAsync(c, id);
+        Assert.Equal(25, sends.Count);
+        Assert.All(sends, s =>
+        {
+            Assert.Equal((CampaignSendStatus.Skipped, SendGateReasons.ChannelDisabled), (s.Status, s.Error));
+            Assert.Null(s.AttemptedAt);
+        });
+        var row = await CampaignRowAsync(c, id);
+        Assert.Equal(CampaignStatus.Sent, row.Status);
+        Assert.Null(row.GateBlockedSince);
+        Assert.Single(logger.Entries, e => e.Level == LogLevel.Warning && e.Message.Contains("past the maximum wait", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Large_fallback_is_chunked_and_logged_once()
+    {
+        var c = await SetupAsync();
+        var (audience, _) = await CustomersAsync(c.TenantId, CampaignSendJobHandler.FallbackChunkSize + 5);
+        var id = await CampaignAsync(c, audience);
+        var logger = new ListLogger<CampaignSendJobHandler>();
+        await RunJobAsync(c, id, Daytime, open: false, logger);
+        // A one-tick budget: one chunk per run, so the fallback takes two runs; still one Warning.
+        var tight = new CampaignSendOptions { BatchSize = 2, BatchTimeBudget = TimeSpan.FromTicks(1) };
+        var expired = Daytime.AddHours(24);
+        await RunJobAsync(c, id, expired, open: false, logger, tight);
+        Assert.Equal(CampaignSendJobHandler.FallbackChunkSize, (await SendsAsync(c, id)).Count);
+        Assert.Equal(CampaignStatus.Sending, (await CampaignRowAsync(c, id)).Status);
+        Assert.Equal([expired + CampaignSendJobHandler.NextBatchDelay], await JobsAsync(c, id));
+
+        await RunJobAsync(c, id, expired.AddSeconds(1), open: false, logger, tight);
+        Assert.Equal(audience.Count, (await SendsAsync(c, id)).Count);
+        Assert.Equal(CampaignStatus.Sent, (await CampaignRowAsync(c, id)).Status);
+        Assert.Single(logger.Entries, e => e.Level == LogLevel.Warning && e.Message.Contains("past the maximum wait", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Sms_resume_is_paced_and_a_zero_budget_run_leaves_the_gate_state_alone()
+    {
+        var c = await SetupAsync();
+        var paced = new CampaignSendOptions();
+        await ThroughputAsync(c.TenantId, 10);
+        var id = await CampaignAsync(c, await SmsCustomersAsync(c.TenantId, 25), sms: true);
+
+        await RunJobAsync(c, id, Daytime, open: false, options: paced);
+        Assert.Equal(Daytime, (await CampaignRowAsync(c, id)).GateBlockedSince);
+
+        // Reopened: the resume is paced to the unit's 10 per minute, and the block is cleared.
+        var reopened = Daytime.AddHours(1);
+        await RunJobAsync(c, id, reopened, open: true, options: paced);
+        var sends = await SendsAsync(c, id);
+        Assert.Equal(10, sends.Count);
+        Assert.All(sends, s => Assert.Equal(reopened, s.AttemptedAt));
+        Assert.Null((await CampaignRowAsync(c, id)).GateBlockedSince);
+        Assert.Equal([reopened + CampaignSendOptions.SmsNextBatchDelay], await JobsAsync(c, id));
+
+        // A run 20 s later has no budget left: nothing written, and the gate state is untouched (pacing is not a gate block).
+        await RunJobAsync(c, id, reopened.AddSeconds(20), open: true, options: paced);
+        Assert.Equal(10, (await SendsAsync(c, id)).Count);
+        var row = await CampaignRowAsync(c, id);
+        Assert.Null(row.GateBlockedSince);
+        Assert.Equal(CampaignStatus.Sending, row.Status);
+
+        // A minute after the resume, the next 10.
+        await RunJobAsync(c, id, reopened.AddSeconds(60), open: true, options: paced);
+        Assert.Equal(20, (await SendsAsync(c, id)).Count);
+    }
+
+    [Fact]
+    public async Task First_run_of_a_scheduled_campaign_while_blocked_snapshots_and_pauses()
+    {
+        var c = await SetupAsync();
+        var (audience, _) = await CustomersAsync(c.TenantId, 3);
+        Guid id;
+        await using (var db = TenantScope.Create(Sql, c.TenantId))
+        {
+            var campaign = new Campaign
+            {
+                TenantId = c.TenantId, RooftopId = c.A, Name = "Scheduled", Type = CampaignType.EquityMining, Status = CampaignStatus.Scheduled,
+                ScheduledAt = Daytime.AddMinutes(-1), MessageTemplateId = c.EmailTemplateId,
+                SegmentDefinitionJson = "{\"all\":[{\"field\":\"lifecycleStage\",\"op\":\"eq\",\"value\":\"Customer\"}]}", AudienceAllRooftops = true,
+            };
+            db.Add(campaign);
+            await db.SaveChangesAsync();
+            id = campaign.Id;
+        }
+
+        await RunJobAsync(c, id, Daytime, open: false);
+        var row = await CampaignRowAsync(c, id);
+        Assert.Equal(CampaignStatus.Sending, row.Status);
+        Assert.Equal(Daytime, row.GateBlockedSince);
+        Assert.Empty(await SendsAsync(c, id));
+        Assert.Equal([Daytime + Recheck], await JobsAsync(c, id));
+        await using (var db = TenantScope.Create(Sql, c.TenantId))
+            Assert.Equal(audience.Order(), (await db.Set<CampaignAudience>().AsNoTracking().Where(a => a.CampaignId == id).Select(a => a.CustomerId).ToListAsync()).Order());
+    }
+
+    [Fact]
+    public async Task Gate_reopened_after_the_maximum_wait_sends_normally()
+    {
+        var c = await SetupAsync();
+        var (audience, _) = await CustomersAsync(c.TenantId, 3);
+        var id = await CampaignAsync(c, audience);
+        await RunJobAsync(c, id, Daytime, open: false);
+
+        // 25 hours later the gate is open again before any run has skipped anyone: a normal batch, the block cleared.
+        var later = Daytime.AddHours(25);
+        await RunJobAsync(c, id, later, open: true);
+        var sends = await SendsAsync(c, id);
+        Assert.Equal(2, sends.Count);
+        Assert.All(sends, s => Assert.Equal(CampaignSendStatus.Sent, s.Status));
+        Assert.Null((await CampaignRowAsync(c, id)).GateBlockedSince);
+        await RunJobAsync(c, id, later.AddSeconds(1), open: true);
+        Assert.All(await SendsAsync(c, id), s => Assert.Equal(CampaignSendStatus.Sent, s.Status));
+        Assert.Equal(CampaignStatus.Sent, (await CampaignRowAsync(c, id)).Status);
     }
 }

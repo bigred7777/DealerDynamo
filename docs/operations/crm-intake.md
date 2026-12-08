@@ -742,13 +742,35 @@ Other rules:
   (entitlement, dealer switch `sms.enabled` / `email.enabled`, an active connection and sender, onboarding Live). When it is closed
   (`channel-not-entitled`, `channel-disabled`, `no-connection`, `channel-not-live` or any other gate reason) the run writes nothing: no
   recipient is skipped or failed, the campaign stays `Sending`, and the job checks again every `Crm:Campaigns:GateRecheckDelay` (default
-  15 minutes). The Workers log one Warning when the campaign first pauses and one Information line when it resumes (campaign id and reason
-  slug only). When the gate reopens the campaign carries on where it stopped, with the normal batch size and SMS pacing; each recipient
-  still gets at most one message. The pause starts a clock (`crm.Campaign.GateBlockedSince`); a run that finds the gate open clears it, so a
-  block that clears and comes back starts a new clock. Once the gate has been closed for `Crm:Campaigns:GateMaxWait` (default 24 hours)
-  without a break, the remaining recipients are recorded `Skipped` with the gate's reason, batch by batch, and the campaign ends `Sent`, as
-  before Q1 (a Warning per skipped batch). A paused campaign can be cancelled as usual. The allowance is different and unchanged: at the
-  allowance, recipients are skipped with `allowance-exceeded` and the campaign carries on (section 3A).
+  15 minutes). The campaign API shows `gateBlockedSince` (UTC) while it is paused, null otherwise. The Workers log one Warning when the
+  campaign first pauses and one Information line when it resumes (campaign id and reason slug only). When the gate reopens the campaign
+  carries on where it stopped, with the normal batch size and SMS pacing; each recipient still gets at most one message. The pause starts a
+  clock (`crm.Campaign.GateBlockedSince`); a run that finds the gate open clears it, so a block that clears and comes back starts a new
+  clock. Once the gate has been closed for `Crm:Campaigns:GateMaxWait` (default 24 hours) without a break, the next run records every
+  remaining recipient `Skipped` with the gate's reason (not counted against SMS pacing) and the campaign ends `Sent`, with one Warning. A
+  very large audience may take a second run a second later. A paused campaign can be cancelled as usual. The allowance is different and
+  unchanged: at the allowance, recipients are skipped with `allowance-exceeded` and the campaign carries on (section 3A).
+  - **Messages already queued when the gate closes.** A campaign message is queued (and its recipient recorded `Sent`) before the Workers
+    send it, and the gate is checked again then. If the gate fails it there, the message is `Failed` with the gate's reason and a timeline
+    note ("… The campaign will send to this customer again when sending reopens"), nothing reaches the provider, and the recipient is given
+    back to the campaign: pending again, and sent once when the gate reopens. If the campaign had already finished it goes back to
+    `Sending` and its job runs again (it then pauses until the gate reopens). For a cancelled or deleted campaign the recipient stays
+    recorded, as `Failed` with the gate's reason. Only gate reasons do this: allowance, undeliverable, consent and provider failures stay final.
+  - **Quiet hours.** While every pending recipient is deferred by quiet hours, a run has nobody to attempt and does not check the gate, so
+    the 24-hour clock neither starts nor resets until a run has someone to send to.
+  - **A `Sending` campaign with no job.** The campaign job is retried with backoff and given up after 10 failed attempts (see the
+    scheduler, section 6); a campaign whose job was given up stays `Sending` and nothing sends. To spot one (an administrative database
+    connection: the app logins cannot read `platform.ScheduledJob`):
+    ```sql
+    SELECT c.TenantId, c.Id FROM crm.Campaign c
+    WHERE c.Status = N'Sending' AND c.IsDeleted = 0 AND NOT EXISTS (SELECT 1 FROM platform.ScheduledJob j
+        WHERE j.TenantId = c.TenantId AND j.Kind = N'crm.campaign.send' AND j.RefId = c.Id AND j.CompletedAt IS NULL AND j.FailedAt IS NULL);
+    ```
+    Find the cause in the Workers' log for that campaign id first. Then re-drive it by making its job due again:
+    `UPDATE platform.ScheduledJob SET DueAt = SYSUTCDATETIME(), Attempts = 0, FailedAt = NULL, CompletedAt = NULL, LeaseUntil = NULL WHERE
+    TenantId = @tenantId AND Kind = N'crm.campaign.send' AND RefId = @campaignId;` (this is what `platform.usp_ScheduleJob` does). It is
+    safe: a run never sends a recipient twice, because each send is recorded in the transaction that queues it. Cancelling the campaign
+    is the alternative.
   - `Crm:Campaigns:GateRecheckDelay` (default `00:15:00`, 1 minute to 6 hours): how long a paused campaign waits before checking the gate again.
   - `Crm:Campaigns:GateMaxWait` (default `1.00:00:00`, 1 hour to 7 days): how long a continuous block may last before the remaining
     recipients are skipped.

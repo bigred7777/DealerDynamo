@@ -1339,4 +1339,26 @@ public sealed class CampaignTests(PlatformFixture platform) : IAsyncLifetime
         Assert.Equal(1, await PreviewCountAsync(c, id));
         Assert.DoesNotContain(_api.Logs.Entries, e => e.AllText.Contains("EveryoneZq7", StringComparison.Ordinal));
     }
+
+    /// <summary>User decision Q1 fix round 1 (M8): the read model carries <c>gateBlockedSince</c>, null unless the campaign is paused by the gate.</summary>
+    [Fact]
+    public async Task Get_exposes_gate_blocked_since()
+    {
+        var c = await SetupAsync();
+        var id = await CreateOkAsync(c, Definition("lifecycleStage", "eq", "Customer"));
+        var body = await JsonAsync(await c.User.Client.GetAsync($"/api/campaigns/{id}"), HttpStatusCode.OK);
+        Assert.Equal(JsonValueKind.Null, body.GetProperty("gateBlockedSince").ValueKind);
+
+        var since = new DateTime(2031, 1, 7, 15, 0, 0, DateTimeKind.Utc);
+        await using (var db = TenantScope.Create(Sql, c.TenantId))
+        {
+            var campaign = await db.Set<Campaign>().SingleAsync(x => x.Id == id);
+            campaign.Status = CampaignStatus.Sending;
+            campaign.GateBlockedSince = since;
+            await db.SaveChangesAsync();
+        }
+
+        body = await JsonAsync(await c.User.Client.GetAsync($"/api/campaigns/{id}"), HttpStatusCode.OK);
+        Assert.Equal(since, body.GetProperty("gateBlockedSince").GetDateTime().ToUniversalTime());
+    }
 }

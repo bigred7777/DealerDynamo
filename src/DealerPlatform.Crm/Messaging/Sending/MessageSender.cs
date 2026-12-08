@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using DealerPlatform.Caching;
+using DealerPlatform.Crm.Campaigns;
 using DealerPlatform.Crm.Contacts;
 using DealerPlatform.Crm.Contracts;
 using DealerPlatform.Crm.Intake;
@@ -28,7 +29,7 @@ namespace DealerPlatform.Crm.Messaging.Sending;
 /// <item><b>Claim</b> (<see cref="ClaimAsync"/>): one short transaction of its own, committed before the provider is called: the status
 /// guard (the row read with UPDLOCK; only <c>Outbound</c> + <c>Queued</c> is claimed, so a redelivery of a message already Sending, Sent or
 /// Failed is skipped), the sending gate (Plan 4 Task 6, <see cref="IMessagingProviderResolver"/>: Blocked → Failed with its reason plus one
-/// timeline note; Ready gives the provider, the connection and the sender address, stored as <c>FromAddress</c>), then (Plan 4 Task 7) the
+/// timeline note, and for a Marketing message its campaign recipient released, <see cref="CampaignRelease"/>, user decision Q1; Ready gives the provider, the connection and the sender address, stored as <c>FromAddress</c>), then (Plan 4 Task 7) the
 /// allowance (<see cref="AllowanceGate"/>: <see cref="AllowanceGate.ExceededReason"/> → Failed plus one timeline note, no provider call), (user
 /// decision 5) for an email, the recipient point's undeliverable flag (<see cref="UndeliverableEmails.SendDeniedReason"/> → Failed plus one
 /// timeline note, no provider call, any purpose), the consent and quiet-hours decision (Denied → Failed plus a timeline note; Deferred → <c>crm.message.send</c>
@@ -489,6 +490,17 @@ public partial class MessageSender(
                     ready = r;
                     break;
                 case ProviderResolution.Blocked blocked:
+                    // User decision Q1, fix round 1 (I1): a campaign message the gate fails here gives its recipient back to the campaign (same
+                    // transaction; the provider was never called), which sends to them when the gate reopens. Only gate reasons: the allowance,
+                    // undeliverable, consent and provider failures below keep their final outcome.
+                    if (message.Purpose == MessagePurpose.Marketing
+                        && await CampaignRelease.ReleaseAsync(db, message.Id, blocked.Reason, now, logger, token))
+                    {
+                        Fail(db, message, conversation, channel, blocked.Reason, now,
+                            $"{channel} message {message.Id} was not sent: {blocked.Reason}. The campaign will send to this customer again when sending reopens.");
+                        return (null, SendOutcome.Failed);
+                    }
+
                     Fail(db, message, conversation, channel, blocked.Reason, now);
                     return (null, SendOutcome.Failed);
                 default:
