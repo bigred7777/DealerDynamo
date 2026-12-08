@@ -180,7 +180,7 @@ integration.ProviderWebhookRoute        -- outside RLS, ProcOnly (like InboundRo
   | Event | Effect |
   |---|---|
   | `delivered` | `Delivered` |
-  | `bounce` (hard) | Contact point undeliverable; message `Failed` |
+  | `bounce` (hard: type `bounce`) | Contact point undeliverable (user decision 5): every email point of the tenant with the message's To address gets `UndeliverableAt` (event time) and `UndeliverableReason = hard-bounce`; message `Failed` (`bounce`), or, if already `Delivered`, it stays `Delivered` with a timeline note. Email to a flagged point fails at claim with `email-undeliverable` (every purpose, no provider call). Cleared by an address change, by staff (`DELETE /api/customers/{id}/emails/{emailId}/undeliverable`, audited), or by a dealer Written email opt-in for the address (same transaction as the consent; the suppression sync lifts the bounce list) |
   | `bounce` type `blocked` | `Failed` (`blocked`), retry-safe later |
   | `deferred` | No change (still Sent) |
   | `dropped` | `Failed` with SendGrid's reason. It is how we learn SendGrid suppressed the address. |

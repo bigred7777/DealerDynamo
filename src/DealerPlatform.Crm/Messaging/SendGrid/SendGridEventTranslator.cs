@@ -11,7 +11,10 @@ namespace DealerPlatform.Crm.Messaging.SendGrid;
 /// <item><c>processed</c> → <see cref="EmailEventKind.Processed"/>; <c>deferred</c> → <see cref="EmailEventKind.Deferred"/> (no change,
 /// still Sent); <c>delivered</c> → <see cref="EmailEventKind.Delivered"/>.</item>
 /// <item><c>bounce</c> → <see cref="EmailEventKind.Bounce"/> (code <c>bounce</c>), or <see cref="EmailEventKind.Blocked"/> (code
-/// <c>blocked</c>) when its <c>type</c> is <c>blocked</c>.</item>
+/// <c>blocked</c>) when its <c>type</c> is <c>blocked</c>. User decision 5: only type <c>bounce</c> is a hard bounce
+/// (<see cref="EmailEvent.HardBounce"/>, which marks the address undeliverable); a bounce without a type stays a plain Failed
+/// (<c>bounce</c>).</item>
+/// <item>Every event carries its <c>timestamp</c> (Unix seconds) as <see cref="EmailEvent.OccurredAt"/> when it is a usable number.</item>
 /// <item><c>dropped</c> → <see cref="EmailEventKind.Dropped"/>, code <c>dropped-{reason}</c> for SendGrid's documented reasons
 /// (<see cref="DroppedReasons"/>), plain <c>dropped</c> for anything else (a free-text reason could carry an address).</item>
 /// <item><c>spamreport</c> → <see cref="EmailEventKind.SpamReport"/> (code <c>spamreport</c>); <c>unsubscribe</c> /
@@ -65,12 +68,13 @@ public static class SendGridEventTranslator
         if (e.ValueKind != JsonValueKind.Object)
             return null;
         var raw = Text(e, "event")?.Trim().ToLowerInvariant();
+        var bounceType = raw == "bounce" ? Text(e, "type")?.Trim() : null;
         EmailEventKind? kind = raw switch
         {
             "processed" => EmailEventKind.Processed,
             "deferred" => EmailEventKind.Deferred,
             "delivered" => EmailEventKind.Delivered,
-            "bounce" => string.Equals(Text(e, "type")?.Trim(), "blocked", StringComparison.OrdinalIgnoreCase) ? EmailEventKind.Blocked : EmailEventKind.Bounce,
+            "bounce" => string.Equals(bounceType, "blocked", StringComparison.OrdinalIgnoreCase) ? EmailEventKind.Blocked : EmailEventKind.Bounce,
             "dropped" => EmailEventKind.Dropped,
             "spamreport" => EmailEventKind.SpamReport,
             "unsubscribe" => EmailEventKind.Unsubscribe,
@@ -88,8 +92,19 @@ public static class SendGridEventTranslator
             EmailEventKind.SpamReport => "spamreport",
             _ => null,
         };
-        return new EmailEvent(ProviderKind.SendGrid, eventId, providerId, ours, k, code);
+        return new EmailEvent(ProviderKind.SendGrid, eventId, providerId, ours, k, code)
+        {
+            HardBounce = k == EmailEventKind.Bounce && string.Equals(bounceType, "bounce", StringComparison.OrdinalIgnoreCase),
+            OccurredAt = Timestamp(e),
+        };
     }
+
+    /// <summary>The event's <c>timestamp</c> (Unix seconds, a JSON number) as UTC, or null when absent or out of range.</summary>
+    private static DateTime? Timestamp(JsonElement e) =>
+        e.TryGetProperty("timestamp", out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt64(out var seconds)
+        && seconds is > 0 and < 253_402_300_800 // before year 10000
+            ? DateTimeOffset.FromUnixTimeSeconds(seconds).UtcDateTime
+            : null;
 
     /// <summary>The send's <c>X-Message-Id</c> from an event's <c>sg_message_id</c> (its part before the first dot), or null.</summary>
     public static string? ProviderMessageId(string? sgMessageId)

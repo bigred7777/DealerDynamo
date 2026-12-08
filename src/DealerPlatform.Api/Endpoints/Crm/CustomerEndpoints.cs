@@ -6,7 +6,9 @@ using DealerPlatform.Crm.Intake;
 using DealerPlatform.Crm.Messaging;
 using DealerPlatform.Crm.Reporting;
 using DealerPlatform.Data;
+using DealerPlatform.Data.Auditing;
 using DealerPlatform.Data.Crm;
+using DealerPlatform.Data.Interceptors;
 using Microsoft.EntityFrameworkCore;
 
 namespace DealerPlatform.Api.Endpoints.Crm;
@@ -55,7 +57,12 @@ public static class CustomerEndpoints
 
     public sealed record ConsentView(string Channel, string Status, DateTime CapturedAt, string Source, string Basis);
 
-    public sealed record EmailView(Guid Id, string Address, string Label, bool IsPrimary, IReadOnlyList<ConsentView> Consents);
+    /// <summary>
+    /// A customer email. <c>UndeliverableAt</c> / <c>UndeliverableReason</c> (user decision 5): set when the provider reported a hard bounce
+    /// (reason <c>hard-bounce</c>); null while deliverable. Email to a flagged address is refused (<c>email-undeliverable</c>).
+    /// </summary>
+    public sealed record EmailView(
+        Guid Id, string Address, string Label, bool IsPrimary, IReadOnlyList<ConsentView> Consents, DateTime? UndeliverableAt, string? UndeliverableReason);
 
     public sealed record PhoneView(Guid Id, string Number, string Label, bool IsPrimary, IReadOnlyList<ConsentView> Consents);
 
@@ -84,6 +91,7 @@ public static class CustomerEndpoints
         customers.MapPost("/{id:guid}/phones", AddPhoneAsync).RequirePermission("customer.write");
         customers.MapDelete("/{id:guid}/emails/{pointId:guid}", DeleteEmailAsync).RequirePermission("customer.write");
         customers.MapDelete("/{id:guid}/phones/{pointId:guid}", DeletePhoneAsync).RequirePermission("customer.write");
+        customers.MapDelete("/{id:guid}/emails/{pointId:guid}/undeliverable", ClearUndeliverableAsync).RequirePermission("customer.write");
         // Consent is append-only: no update or delete route (and no UPDATE/DELETE grant for dp_app).
         customers.MapPost("/{id:guid}/consents", AddConsentAsync).RequirePermission("customer.write");
         customers.MapPut("/{id:guid}/sensitive", PutSensitiveAsync).RequirePermission("customer.write");
@@ -233,7 +241,8 @@ public static class CustomerEndpoints
             customer.LifecycleStage.ToString(), customer.Source, customer.PossibleDuplicate, customer.CreatedAt,
             Convert.ToBase64String(customer.RowVersion), sensitive?.SsnLast4,
             sensitive is null ? null : Convert.ToBase64String(sensitive.RowVersion),
-            [.. emails.Select(e => new EmailView(e.Id, e.Address, e.Label.ToString(), e.IsPrimary, ConsentsFor(e.Address, ContactChannel.Email)))],
+            [.. emails.Select(e => new EmailView(e.Id, e.Address, e.Label.ToString(), e.IsPrimary, ConsentsFor(e.Address, ContactChannel.Email),
+                e.UndeliverableAt is { } at ? DateTime.SpecifyKind(at, DateTimeKind.Utc) : null, e.UndeliverableReason))],
             [.. phones.Select(x => new PhoneView(x.Id, x.Number, x.Label.ToString(), x.IsPrimary, ConsentsFor(x.Number, ContactChannel.Sms, ContactChannel.Call)))],
             vehicles, leads, opportunities, deals, repairOrders,
             [.. activities.Select(a => new ActivityView(a.Id, a.Kind.ToString(), a.Direction?.ToString(), a.Outcome, a.Body, a.LeadId, a.OpportunityId, a.UserId, a.OccurredAt))]));
@@ -399,6 +408,42 @@ public static class CustomerEndpoints
             next.IsPrimary = true;
             if (!await SaveOrConflictAsync(db, ct))
                 return Problems.Result(StatusCodes.Status409Conflict, ProblemTypes.Conflict, "The email address was changed at the same time.");
+        }
+
+        await tx.CommitAsync(ct);
+        return TypedResults.NoContent();
+    }
+
+    /// <summary>
+    /// User decision 5: staff clear an email's undeliverable flag (after confirming the address works, e.g. the mailbox was fixed). Same
+    /// permission as editing the customer (<c>customer.write</c>). 404 when the customer or this email of theirs does not exist (or is
+    /// deleted). Idempotent like the contact-point DELETE routes (no If-Match: the email has no ETag of its own, and clearing changes no
+    /// customer field): an already clear point is 204 with nothing written. Clearing writes one audit row
+    /// (<see cref="UndeliverableEmails.ClearedAuditAction"/>: the customer id and the previous reason code, never the address). Only this point
+    /// is cleared; other customers sharing the address keep theirs.
+    /// </summary>
+    private static async Task<IResult> ClearUndeliverableAsync(Guid id, Guid pointId, PlatformDbContext db, CancellationToken ct)
+    {
+        var email = await db.Set<CustomerEmail>().SingleOrDefaultAsync(e => e.Id == pointId && e.CustomerId == id, ct);
+        if (email is null || !await db.Set<Customer>().AnyAsync(c => c.Id == id, ct))
+            return Problems.Result(StatusCodes.Status404NotFound, ProblemTypes.NotFound, "The email address was not found.");
+        if (email.UndeliverableAt is null)
+            return TypedResults.NoContent();
+
+        var previous = email.UndeliverableReason;
+        email.UndeliverableAt = null;
+        email.UndeliverableReason = null;
+        // One transaction: the audit row (inserted directly) commits with the change or not at all.
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        await db.AuditActionAsync(nameof(CustomerEmail), email.Id, UndeliverableEmails.ClearedAuditAction,
+            JsonSerializer.Serialize(new { customerId = id, previousReason = previous }, AuditSettings.Json), ct);
+        try
+        {
+            await db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            return Problems.Result(StatusCodes.Status409Conflict, ProblemTypes.Conflict, "The email address was changed at the same time.");
         }
 
         await tx.CommitAsync(ct);

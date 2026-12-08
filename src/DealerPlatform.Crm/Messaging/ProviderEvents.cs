@@ -33,7 +33,10 @@ public enum EmailEventKind
     /// <summary>The receiving server accepted it: <see cref="DeliveryStatus.Delivered"/>.</summary>
     Delivered,
 
-    /// <summary>A hard bounce: Failed (<c>bounce</c>).</summary>
+    /// <summary>
+    /// A bounce that is not of type <c>blocked</c>: Failed (<c>bounce</c>). It is a hard bounce, which also marks the address undeliverable,
+    /// only when the provider says so (<see cref="EmailEvent.HardBounce"/>: SendGrid type <c>bounce</c>).
+    /// </summary>
     Bounce,
 
     /// <summary>A bounce of type <c>blocked</c>: Failed (<c>blocked</c>), retry-safe later (never resent automatically).</summary>
@@ -69,6 +72,15 @@ public sealed record EmailEvent(ProviderKind Provider, string EventId, string Pr
 {
     /// <summary>The connection whose webhook delivered the event (set by the endpoint). An email sent on any other connection is never changed.</summary>
     public Guid? ConnectionId { get; init; }
+
+    /// <summary>
+    /// User decision 5: a hard bounce (SendGrid event <c>bounce</c> with type <c>bounce</c>; never <c>blocked</c>, <c>deferred</c> or
+    /// <c>dropped</c>), which marks the recipient's email contact points undeliverable (<c>hard-bounce</c>), even after Delivered.
+    /// </summary>
+    public bool HardBounce { get; init; }
+
+    /// <summary>When the provider says the event happened (SendGrid <c>timestamp</c>, UTC), or null when absent or unreadable.</summary>
+    public DateTime? OccurredAt { get; init; }
 
     /// <summary>The opt-out source this event records, or null when it records none.</summary>
     public string? OptOutSource => Kind switch

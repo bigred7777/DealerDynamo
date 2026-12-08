@@ -1737,6 +1737,13 @@ namespace DealerPlatform.Data.Migrations
                     b.Property<Guid>("TenantId")
                         .HasColumnType("uniqueidentifier");
 
+                    b.Property<DateTime?>("UndeliverableAt")
+                        .HasColumnType("datetime2(3)");
+
+                    b.Property<string>("UndeliverableReason")
+                        .HasMaxLength(64)
+                        .HasColumnType("nvarchar(64)");
+
                     b.Property<DateTime>("UpdatedAt")
                         .HasColumnType("datetime2(3)");
 

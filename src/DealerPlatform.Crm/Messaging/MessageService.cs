@@ -212,6 +212,14 @@ public sealed partial class MessageService(
         if (subject?.Length > TemplateRenderer.MaxSubjectLength)
             return QueueResult.Invalid("subject", $"At most {TemplateRenderer.MaxSubjectLength} characters after merge fields are filled in.");
 
+        // User decision 5: an email to the customer's point flagged undeliverable is refused now, for every purpose (the claim checks again).
+        // A campaign records it as Skipped with this reason.
+        if (isEmail && await UndeliverableEmails.IsFlaggedAsync(db, input.CustomerId, point, ct))
+        {
+            LogRefused(logger, input.Channel, UndeliverableEmails.SendDeniedReason);
+            return new QueueResult(QueueOutcome.Denied, Reason: UndeliverableEmails.SendDeniedReason);
+        }
+
         var (decision, _) = await DecideAsync(
             db, tenantId, input.RooftopId, input.Channel, point!, purpose, now, QuietHoursWindow.Resolve(snapshot, input.RooftopId, logger), zone, ct);
         switch (decision)

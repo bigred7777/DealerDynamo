@@ -296,8 +296,13 @@ public sealed class CustomerService(TimeProvider time)
         db.Add(row);
         // Plan 4 Task 11 (spec 7.4): a Written email opt-in the dealer captured lifts the provider's unsubscribe and bounce suppressions, after
         // commit (outbox, ids only). A third party's opt-in never does (it never counts as given by the customer to the dealer).
+        // User decision 5: the same opt-in clears the address's undeliverable flag on every point of the tenant, in this transaction (set-based,
+        // written now; the consent row commits with it or neither does).
         if (channel == ContactChannel.Email && status == ConsentStatus.OptIn && basis == ConsentBasis.Written && capturedBy == ConsentCapturedBy.Dealer)
+        {
             db.Outbox.Enqueue(Contracts.CrmEvents.EmailSuppressionSync, new Contracts.EmailSuppressionSyncEvent(row.Id));
+            await UndeliverableEmails.ClearForAddressAsync(db, point!, time.GetUtcNow().UtcDateTime, ct);
+        }
         return new ConsentRecorded(row.Id, errors);
     }
 

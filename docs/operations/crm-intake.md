@@ -295,7 +295,9 @@ What the callbacks do:
 | Twilio inbound text | as an inbound SMS in section 4: the rooftop from `To` (its crm number), the opt-out detector, STOP/START/HELP. Answered with empty TwiML (`<Response/>`): the CRM sends its own replies |
 | SendGrid `processed`, `deferred` | `Sent` (deferred changes nothing) |
 | SendGrid `delivered` | `Delivered` |
-| SendGrid `bounce` | `Failed` (`bounce`); `type: blocked` → `Failed` (`blocked`) |
+| SendGrid `bounce`, `type: bounce` (hard bounce) | `Failed` (`bounce`), and the address is marked **undeliverable** (below); after `Delivered` the message stays `Delivered` with a timeline note, and the address is still marked |
+| SendGrid `bounce`, `type: blocked` | `Failed` (`blocked`); the address is not marked |
+| SendGrid `bounce` without a `type` | `Failed` (`bounce`); not proven hard, so the address is not marked |
 | SendGrid `dropped` | `Failed` with a slug of SendGrid's reason (`dropped-unsubscribed-address`...) |
 | SendGrid `unsubscribe`, `group_unsubscribe` | email `OptOut` (source `provider-unsubscribe`), marketing paused |
 | SendGrid `spamreport` | email `OptOut` (source `provider-spam`), marketing paused; never cleared |
@@ -303,6 +305,23 @@ What the callbacks do:
 **Suppression sync.** When the CRM records a new *Written* email opt-in for an address, the Workers (`crm-email-suppression`) remove it from
 the subuser's global-unsubscribe and bounce lists (with `SendGrid:ParentApiKey`, `on-behalf-of` the subuser). A spam report is never removed:
 that address stays `Failed (dropped)` at SendGrid.
+
+**Undeliverable email addresses (user decision 5).** A hard bounce sets `crm.CustomerEmail.UndeliverableAt` (the event's time) and
+`UndeliverableReason = hard-bounce` on every live email contact point of that tenant with the message's To address (several customers
+sharing it are all marked; other tenants never are). `blocked`, `deferred` and `dropped` never mark an address. A redelivered bounce changes
+nothing (the event receipt), and an already marked address keeps its first time. The customer API shows `undeliverableAt` and
+`undeliverableReason` on each email.
+
+- **Effect.** Any email to a marked address of that customer, whatever its purpose (conversational included: SendGrid would drop it), is
+  refused at queue (a campaign records the recipient `Skipped` with `email-undeliverable`) and, if already queued, fails at claim with
+  `email-undeliverable` and a timeline note, before any provider call. The claim checks it after the sending gate and the allowance, just
+  before consent and quiet hours, so the message fails at once instead of being deferred.
+- **Clearing.** (1) The contact point's address changes. (2) Staff clear it: `DELETE /api/customers/{id}/emails/{emailId}/undeliverable`
+  (`customer.write`; 204, idempotent; one audit row `Email:UndeliverableCleared` with the customer id and the previous reason code). This
+  clears that one point only, and SendGrid may still hold the address on its bounce list: if sends then come back `Failed
+  (dropped-bounced-address)`, record a Written opt-in instead. (3) A dealer *Written* email opt-in for the address: in the same transaction
+  as the consent row it clears every matching point of the tenant, and the suppression sync above lifts SendGrid's bounce suppression.
+- **Logs** carry the message id, the number of points marked and reason codes only, never the address.
 
 ### Onboarding runbook
 
