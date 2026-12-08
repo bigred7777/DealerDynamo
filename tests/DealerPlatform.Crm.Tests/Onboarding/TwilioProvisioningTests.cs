@@ -958,10 +958,14 @@ public sealed class TwilioProvisioningTests(PlatformFixture platform) : IAsyncLi
             await using var tx = await db.Database.BeginTransactionAsync();
             // The caller holds the row (tracked), then someone else changes it: the caller's write loses the race.
             var stale = await db.Set<ProviderConnection>().SingleAsync(c => c.Id == connectionId);
+            var other = await db.Set<DealerPlatform.Data.Platform.Rooftop>().FirstAsync();
             await using (var admin = await Db.OpenAsync(Sql.AdminConnectionString, tenantId))
                 await Db.ExecAsync(admin, "UPDATE integration.ProviderConnection SET LastError = N'touched' WHERE Id = @c", ("@c", connectionId));
             Assert.IsType<ConnectionWriteResult.PreconditionFailed>(await connections.PutSecretAsync(db, tenantId, connectionId,
                 new ProviderCredentials("fake-token-version-two", null, null, null), "test", stale.RowVersion, default));
+            // Final fix wave (T11): only the stale connection row is detached; the caller's other tracked entities stay tracked.
+            Assert.Equal(EntityState.Detached, db.Entry(stale).State);
+            Assert.Equal(EntityState.Unchanged, db.Entry(other).State);
             // Even a caller that goes on to commit leaves nothing of the lost write.
             await tx.CommitAsync();
         }
@@ -1247,6 +1251,14 @@ public sealed class TwilioProvisioningTests(PlatformFixture platform) : IAsyncLi
             var (foreignId, _) = await routes.StageAsync(db, tenantId, otherId, ProviderKind.Twilio, default);
             Assert.Equal(50044, (await Assert.ThrowsAsync<Microsoft.Data.SqlClient.SqlException>(() =>
                 routes.PromoteAsync(db, tenantId, connectionId, ProviderKind.Twilio, foreignId, default))).Number);
+
+            // Final fix wave (T12): the procedure clamps the grace to 90 days whatever the caller passes: a key staged 100 days ago is refused
+            // even with a grace of 100000 hours.
+            var (ancientId, _) = await routes.StageAsync(db, tenantId, connectionId, ProviderKind.Twilio, default);
+            await using (var admin = await Db.OpenAsync(Sql.AdminConnectionString, tenantId))
+                await Db.ExecAsync(admin, "UPDATE integration.ProviderWebhookRoute SET RetiredAt = DATEADD(DAY, -100, SYSUTCDATETIME()) WHERE Id = @i", ("@i", ancientId));
+            Assert.Equal(50044, (await Assert.ThrowsAsync<Microsoft.Data.SqlClient.SqlException>(() =>
+                routes.PromoteAsync(db, tenantId, connectionId, ProviderKind.Twilio, ancientId, default, TimeSpan.FromHours(100_000)))).Number);
 
             // A fresh staged key of the connection: promoted.
             var (stagedId, stagedKey) = await routes.StageAsync(db, tenantId, connectionId, ProviderKind.Twilio, default);

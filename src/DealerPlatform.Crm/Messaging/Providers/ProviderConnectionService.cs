@@ -275,8 +275,9 @@ public sealed class ProviderConnectionService(IFieldEncryptor encryptor, TimePro
         catch (DbUpdateConcurrencyException)
         {
             // The procedure's insert is in the same transaction: rolled back here (own transaction) or to the savepoint (the caller's), so
-            // nothing of this write survives even if the caller goes on to commit.
-            db.ChangeTracker.Clear();
+            // nothing of this write survives even if the caller goes on to commit. Final fix wave (T11): only the connection row is detached
+            // (it is stale); whatever else the caller tracks stays tracked.
+            db.Entry(row).State = EntityState.Detached;
             if (tx is not null)
                 await tx.RollbackAsync(ct);
             else

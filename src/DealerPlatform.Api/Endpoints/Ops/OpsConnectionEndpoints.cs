@@ -197,10 +197,14 @@ public static partial class OpsConnectionEndpoints
         return name is not null && Enum.TryParse(name, out result);
     }
 
-    private static ConnectionView View(ProviderConnection c) =>
-        new(c.Id, c.RooftopId, c.Provider.ToString(), c.Channel.ToString(), c.Ownership.ToString(), JsonDocument.Parse(c.ConfigJson).RootElement.Clone(),
+    private static ConnectionView View(ProviderConnection c)
+    {
+        // Final fix wave (T13): the parsed document is disposed (its pooled buffers returned); the view keeps a clone.
+        using var config = JsonDocument.Parse(c.ConfigJson);
+        return new(c.Id, c.RooftopId, c.Provider.ToString(), c.Channel.ToString(), c.Ownership.ToString(), config.RootElement.Clone(),
             c.Status.ToString(), c.LastVerifiedAt, c.LastError, c.SecretVersion, c.SecretHint, c.SecretSetAt, c.SecretSetBy, c.CreatedAt,
             Convert.ToBase64String(c.RowVersion));
+    }
 
     /// <summary>The HTTP answer for a <see cref="ConnectionWriteResult"/>; on success 204 with the connection's new ETag.</summary>
     private static IResult Respond(ConnectionWriteResult result, HttpResponse response)

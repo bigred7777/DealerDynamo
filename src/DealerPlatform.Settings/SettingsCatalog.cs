@@ -172,12 +172,13 @@ public static partial class SettingsCatalog
         TimeZoneInfo.TryConvertWindowsIdToIanaId(value, out var _) ? null : "Must be a Windows time zone id, for example \"Eastern Standard Time\".";
 
     /// <summary>
-    /// Whether a name looks like it holds a secret (<c>(?i)(secret|token|password|api[_-]?key|credential|private[_-]?key)</c>). The one
+    /// Whether a name looks like it holds a secret (<c>(?i)(secret|token|password|passwd|pwd|api[_-]?key|credential|private[_-]?key)</c>; final
+    /// fix wave T13 added <c>passwd</c> and <c>pwd</c>). The one
     /// definition: the catalog refuses such setting keys, and provider connections (Plan 4 Task 5) refuse such keys in their non-secret
     /// <c>ConfigJson</c>.
     /// </summary>
     public static bool LooksLikeSecret(string name) => SecretLike().IsMatch(name);
 
-    [GeneratedRegex("(?i)(secret|token|password|api[_-]?key|credential|private[_-]?key)")]
+    [GeneratedRegex("(?i)(secret|token|password|passwd|pwd|api[_-]?key|credential|private[_-]?key)")]
     private static partial Regex SecretLike();
 }

@@ -35,6 +35,9 @@ BEGIN
     DECLARE @ConnectionProvider NVARCHAR(32);
     IF @TenantId IS NULL
         THROW 50040, N'integration.usp_CreateProviderWebhookRoute: no TenantId in SESSION_CONTEXT.', 1;
+    -- Final fix wave (T12): the grace is clamped here to 1 hour .. 90 days (2160 hours), whatever the caller passes (NULL: the default).
+    SET @RetiredGraceHours = CASE WHEN @RetiredGraceHours IS NULL THEN 168 WHEN @RetiredGraceHours < 1 THEN 1
+                                  WHEN @RetiredGraceHours > 2160 THEN 2160 ELSE @RetiredGraceHours END;
     IF @PromoteId IS NULL AND (@KeyHash IS NULL OR DATALENGTH(@KeyHash) <> 32)
         THROW 50042, N'integration.usp_CreateProviderWebhookRoute: the key hash must be 32 bytes.', 1;
 

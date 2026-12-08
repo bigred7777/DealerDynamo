@@ -109,6 +109,9 @@ public sealed class SettingsCatalogTests(PlatformFixture platform) : IAsyncLifet
     [InlineData("dkim.privateKey")]
     [InlineData("dkim.private_key")]
     [InlineData("dkim.Private-Key")]
+    // Final fix wave (T13).
+    [InlineData("smtp.passwd")]
+    [InlineData("ftpPwd")]
     public void Catalog_refuses_secret_like_keys(string key)
     {
         var e = Assert.Throws<InvalidOperationException>(() => SettingsCatalog.Create([new SettingDefinition(key, SettingType.String, null, SettingScope.Tenant, EditableBy.Dealer)]));
