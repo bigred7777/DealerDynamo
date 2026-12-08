@@ -1,0 +1,225 @@
+# Admin console and dealer administration: design
+
+Date: 2026-12-08. Status: awaiting approval.
+
+Mockups: https://claude.ai/artifact/4wasKzTyg5pX9jXHDSCzzo (staff dealer list, one onboarding wizard step, the dealer's provider-keys screen).
+
+## 1. Intent
+
+Plan 4 built SMS and email delivery, staff-run onboarding, settings, entitlements and usage, but only as an API. Nobody can use it without calling endpoints by hand. This project builds the first application screens:
+
+- a **staff console** where DealerDynamo staff see every dealer, run onboarding as a step-by-step wizard, set contract limits, manage settings and change a dealer's account status;
+- a **dealer administration area** where a dealership's administrators see the same areas for their own group, change what the contract lets them change, and enter provider keys when they bring their own account;
+- **impersonation with a UI**, so staff can open the dealer administration area as the dealer to walk them through it or change settings for them.
+
+It also adds a second way to connect a provider: the dealer **brings their own** Twilio or SendGrid account, alongside the platform-operated sub-account model that exists today.
+
+This release is **internal**: only staff use it against real dealers. The first public release also needs staff-to-dealer chat, which is a separate project that follows this one (section 11).
+
+## 2. Goals
+
+1. Staff can take a dealer group from "contract signed" to "live on texting and email" without calling an API by hand.
+2. Staff see every dealer's account status and onboarding state at a glance.
+3. A dealer can use the platform's managed provider accounts or bring their own, per channel.
+4. Dealer administrators can see their onboarding progress, contract limits, settings, usage and provider connection, and change what they are allowed to.
+5. Staff can act as a dealer administrator, visibly and audited, without ever handling the dealer's keys through that route.
+6. Suspending or closing a dealer actually switches the dealer off everywhere.
+7. The front end sets the pattern (stack, sign-in, layout, components) that the dealership CRM screens and chat will reuse.
+8. One command starts the whole system for local development (Aspire).
+
+## 3. Non-goals
+
+- Staff-to-dealer chat (next project; the layout reserves its place).
+- Dealership CRM screens: leads, customers, conversations, campaigns.
+- Dealer self-service onboarding. Staff run the wizard in both account modes.
+- Billing integration. Account status is changed by staff by hand.
+- Providers other than Twilio and SendGrid. The wizard is built so a provider is a choice, but only these two exist.
+- Per-rooftop 10DLC campaigns (still deferred from Plan 4).
+- A final visual brand. The look is a neutral working look.
+
+## 4. Anti-goals
+
+The release fails, even if every screen works, if any of these happen:
+
+- A provider key is shown back, logged, audited by value, or reachable by staff while impersonating.
+- Impersonation is not obvious on screen, or an impersonated change is not attributed to the staff member.
+- A dealer can see or reach another dealer's data, in any screen or API.
+- A suspended or closed dealer can still sign in, send, receive leads or serve a website.
+- A customer's STOP is lost because the dealer was suspended.
+- The UI lets staff mark a provider-backed onboarding step done with nothing behind it (Plan 4's rule stays).
+- Any Plan 4 guarantee is weakened: at-most-once sending, consent rules, quiet hours, tenant isolation.
+
+## 5. Approaches considered
+
+**Front end.**
+
+| Approach | For | Against |
+|---|---|---|
+| React + TypeScript single-page app over the existing JSON API | The API is already complete and built for a client app (ETags, problem details). Best fit for the rich screens the public release needs (inbox, campaigns, chat). Largest component ecosystem. | A second toolchain beside .NET. |
+| Blazor | One language, shares types with the server. | Smaller ecosystem; rich interactive screens cost more; better for internal tools than a polished public product. |
+| Server-rendered pages | Fastest for an internal tool. | Would be rebuilt before the public release. |
+
+**Chosen by the user: React + TypeScript.** One app with two areas (staff console, dealer administration) sharing components; the area shown depends on who signs in.
+
+**Account modes.** Platform-operated only (today), dealer-owned only, or both. **Chosen by the user: both, per dealer group and per channel.**
+
+**Who runs onboarding for a bring-your-own dealer.** Dealer self-serve, or staff with the dealer only entering keys. **Chosen by the user: staff run the wizard; the dealer has one screen for keys.**
+
+## 6. Decisions the user made
+
+1. Onboarding is a step-by-step wizard, one step at a time.
+2. Other providers will be offered in the same wizard in later releases.
+3. A dealer can bring their own provider account or use a platform-operated sub-account. In bring-your-own mode the dealer's administrators enter the keys in an administrators-only settings area; keys are encrypted, stored in the database and usable only by the sending process.
+4. Staff run the wizard in both modes.
+5. The same areas (onboarding progress, contract limits, settings, provider keys, approved lead sources, usage and alerts) appear in the staff console and in the dealer administration area.
+6. Staff can impersonate a dealer administrator to walk the dealer through settings or change them for the dealer.
+7. Staff can chat with individual dealers; dealers cannot chat with each other. Chat is its own project, required for the first public release, built after this one.
+8. This release is internal.
+9. Front end: React + TypeScript.
+10. The dealer list shows account status with four states: Trial, Active, Suspended, Closed. Suspended and Closed mean no sign-in, no sending, no incoming leads, website offline.
+11. A customer's STOP reply is still recorded while a dealer is suspended or closed.
+12. Aspire is to be used.
+
+## 7. Design
+
+### 7.1 Who sees what
+
+| Area | Staff console | Dealer administrator |
+|---|---|---|
+| Dealer list with account status | All dealers; change status | Not shown |
+| Onboarding | Run the wizard | Own progress, read-only |
+| Contract limits (entitlements) | Set and end | Read-only |
+| Dealer settings | Change for the dealer | Change, within contract limits |
+| Provider connection and keys | Choose mode; replace or rotate keys | Bring-your-own only: enter and replace keys. Never shown back |
+| Approved lead sources (third-party consent) | Manage | Read-only |
+| Usage and alerts | Any dealer | Own |
+
+Contract limits and approved lead sources stay staff-only to change: they are the contract and consent safeguards.
+
+"Dealer administrator" is a tenant user holding a new permission, `tenant.admin`, included in the administrator role template. The dealer administration area and its API require it.
+
+### 7.2 Account status
+
+The platform already has `TenantStatus { Trial, Active, Suspended, Closed }` and `POST /ops/tenants/{id}/status`. Today only sign-in checks it. This project makes it mean what the user decided:
+
+| State | Meaning | Sign-in | Sending | Incoming leads | Website | Inbound STOP |
+|---|---|---|---|---|---|---|
+| Trial | Live, not yet paying; has an end date | Yes | Yes | Yes | Online | Recorded |
+| Active | Live and paid | Yes | Yes | Yes | Online | Recorded |
+| Suspended | Off; can come back | No | No | Kept, not processed | Offline | Recorded |
+| Closed | Off for good | No | No | Refused | Offline | Recorded |
+
+Rules:
+
+- Staff change status by hand, with a required reason; audited. A trial has an end date shown in the list; nothing changes automatically when it passes.
+- **Sending.** The sending gate (Plan 4's resolver) gains a first check: tenant not Trial or Active blocks with `tenant-inactive`. Campaigns pause through the existing gate-pause behaviour (recheck, resume, skip after 24 hours). STOP and HELP confirmations are also not sent while inactive (the dealer is off), but the opt-out itself is recorded.
+- **Incoming leads.** Suspended: the raw lead is stored and left unprocessed; reactivating processes them in arrival order. Closed: intake answers as it does for an unknown address.
+- **Inbound texts and provider webhooks.** Always accepted and verified. Opt-outs and delivery statuses are recorded in every state.
+- **Website.** The Websites product has no serving logic yet. This project records the rule and exposes one check, `ITenantAvailability.IsOnlineAsync(tenantId)`, that website serving must use when it is built. Nothing else is built for websites here.
+- **Staff access.** Staff can still open a suspended dealer in the console and impersonate its administrator. A closed dealer is read-only to staff and hidden from the list unless filtered for.
+- Reactivating a Suspended dealer restores everything; Closed cannot be undone from the console.
+
+### 7.3 Account modes: managed and bring-your-own
+
+A new entitlement per channel, set by staff: `sms.accountMode` and `email.accountMode`, each `Managed` (default) or `DealerOwned`. Operator tier.
+
+**Managed** is Plan 4 unchanged: the platform creates a Twilio subaccount or SendGrid subuser and stores its key.
+
+**DealerOwned:**
+
+- The dealer administrator enters keys in the dealer administration area (Twilio: Account SID and Auth Token, or API key pair; SendGrid: an API key). Staff can also enter or replace them from the staff console. Stored through the existing encrypted, write-only secret path; only the last four characters and the time and actor of the last change are ever shown.
+- Saving runs a **verification** call against the provider (a harmless read) and records Verified or the failure reason code. Unverified keys cannot be used by the wizard.
+- The wizard skips "create subaccount / subuser" and runs the remaining steps inside the dealer's account using those keys: Trust Hub profile, brand, campaign, messaging service, numbers and webhooks for Twilio; signed event webhook and domain authentication for SendGrid. Provider objects are still found before being created and never blindly re-created.
+- Email in DealerOwned mode always uses the dealer's own domain (the existing own-domain path, DMARC required). The shared-domain subdomain is Managed only.
+- **Usage** is still metered and shown. The allowance does not block in DealerOwned mode (the provider bills the dealer); warnings still fire if an allowance is set.
+- Every Plan 4 safety rule applies unchanged: at-most-once sending, consent, quiet hours, STOP handling, signed webhooks, per-brand pacing.
+- Switching a channel's mode after it is live is not supported in this release; staff must disable the connection and onboard again. The UI says so.
+
+### 7.4 The onboarding wizard
+
+One wizard per dealer group, with a tab per channel (Texting, Email) plus Contract limits and Settings. Each channel shows its steps down the side with status and the current step in the main area, one step at a time.
+
+- Steps come from the server's onboarding state (Plan 4's tracks). The wizard never keeps its own idea of progress.
+- Each step shows: what it does in plain words, the inputs it needs, its status, the last error as a readable message mapped from the reason code, and one primary action.
+- Waiting steps (carrier review, domain validation) show "last checked", a "Check now" action and explain that the step advances by itself.
+- A step that failed keeps its inputs and offers the remedy from the operations guide.
+- "Next" is enabled only when the server says the step is Done.
+- Steps vary by account mode (section 7.3) and by brand unit (a store with its own tax ID has its own texting steps; the wizard shows a unit switcher).
+- Provider choice is shown as a selection with only Twilio (texting) and SendGrid (email) available, so adding a provider later adds a choice, not a new wizard.
+
+### 7.5 Impersonation
+
+Today an operator can send `X-Impersonate-Tenant` to make **read-only** requests as a tenant; all writes are refused, and secret reads are refused. This project adds a narrow, explicit write mode so staff can change dealer settings for the dealer.
+
+- Staff start impersonation from the console by choosing a dealer and giving a reason. The server issues a short-lived **impersonation session** (default 30 minutes, renewable) bound to that staff member and tenant. Writes are allowed only with a valid session; the bare header stays read-only as today.
+- While impersonating, staff act with the dealer administrator's permissions **minus**: entering, replacing or reading provider keys; managing users, roles or sign-in methods; anything outside the dealer administration area's API. The server enforces the list; the UI hides what is not allowed.
+- Every write is audited with actor tier Operator, the staff member, the reason and `onBehalfOf` the tenant. The dealer administration area's history shows these as "DealerDynamo staff".
+- The screen shows a banner the whole time with the dealer's name and one action to stop. Stopping, or the session expiring, returns staff to the console.
+- Suspended dealers can be impersonated; closed ones cannot be written to.
+
+### 7.6 Sign-in and app shell
+
+- One React app. Staff sign in with the existing operator sign-in (with two-factor); dealership users sign in with the existing account sign-in. After sign-in the app loads "who am I" and shows the staff console, the dealer administration area, or a "nothing here yet" page for dealership users who are not administrators (the CRM screens come later).
+- Cookie authentication and antiforgery as the API already implements them. The app is served from the same origin as the API in production; in development the Vite dev server proxies to the API.
+- Layout: side menu, content area, a reserved "Chat" entry (disabled, "coming") in both areas.
+- A typed API client is generated from the API's OpenAPI description, so the front end cannot drift from the server. The API gains an OpenAPI document if it lacks one.
+- Errors: the API's problem details are shown as readable messages; a stale edit (412) offers "reload and try again".
+
+### 7.7 API additions
+
+The UI uses the existing `/ops/...` and `/api/settings` endpoints. New server work:
+
+- Dealer list for staff: extend `GET /ops/tenants` with status, trial end date, per-channel mode and onboarding summary, usage percentage, search, status filter and paging.
+- Status change: require a reason; add the trial end date.
+- Tenant status enforcement in sending, intake and the availability check (7.2).
+- `sms.accountMode` / `email.accountMode` entitlements; DealerOwned provisioning paths; key verification (7.3).
+- Dealer administration API under `/api/admin/...`, requiring `tenant.admin`: read onboarding progress, read entitlements, read usage and alerts, read approved lead sources, read connection status, put provider keys (DealerOwned only, never while impersonated).
+- Usage and alerts read endpoints for staff and for the dealer.
+- Impersonation sessions (7.5).
+- `tenant.admin` permission and role template entry.
+
+### 7.8 Aspire
+
+An Aspire AppHost project and a ServiceDefaults project are added:
+
+- The AppHost starts SQL Server, RabbitMQ and Redis as containers, runs the Migrator, then the API and Workers, and the React app through Aspire's Vite support, with connection strings and URLs wired between them.
+- ServiceDefaults adds OpenTelemetry, health checks and service discovery to the API and Workers, visible in the Aspire dashboard.
+- Aspire is for local development and for the dashboard in this release. Production hosting and deployment are unchanged.
+- The automated tests keep using Testcontainers; they do not depend on the AppHost.
+
+## 8. Constraints
+
+- .NET 10, existing SQL Server row-level security, EF Core conventions, roll-forward migrations, security manifest grants.
+- The repository is public: no secrets, real domains or tenant ids in code, tests or docs.
+- No PII or secrets in logs, in the browser console or in front-end error reports.
+- Accessibility: keyboard reachable, labelled controls, visible focus, contrast at WCAG AA.
+- Works at laptop widths and narrows sensibly; phone layout is not a goal for the staff console.
+
+## 9. What is left to the builder
+
+- Component library and styling approach within React + TypeScript (prefer a small, accessible, well-maintained set).
+- Routing, data fetching and form libraries.
+- Exact wording of step descriptions and error messages, following the operations guide.
+- Page-level layout details beyond the three mockups.
+- Test tooling for the front end (component tests and a small set of end-to-end tests against the API with the fake providers).
+
+## 10. Calls made (not decided by the user)
+
+1. Contract limits and approved lead sources are staff-only to change; dealers see them read-only.
+2. Account mode is an Operator-tier entitlement per channel, default Managed.
+3. In DealerOwned mode the allowance warns but does not block.
+4. DealerOwned email always uses the dealer's own domain.
+5. Switching mode on a live channel is not supported in this release.
+6. Impersonated writes need a time-limited session with a reason; the bare header stays read-only.
+7. While impersonating, staff cannot touch keys, users, roles or sign-in methods.
+8. Status changes are manual and need a reason; trials do not expire automatically.
+9. Suspended: leads are kept and processed on reactivation. Closed: intake refuses.
+10. STOP/HELP confirmations are not sent while a dealer is inactive; the opt-out is recorded.
+11. Website offline is delivered as a rule plus one availability check, since website serving does not exist yet.
+12. `tenant.admin` is a new permission in the administrator role template.
+13. Aspire is added now, for development and the dashboard only; tests stay on Testcontainers.
+14. Dealership users who are not administrators see a placeholder page until the CRM screens exist.
+
+## 11. Next project: chat
+
+Staff-to-dealer chat is required for the first public release. It will have its own design. This project prepares for it: one app shell with a reserved menu entry in both areas, the realtime hub already in the API, the `tenant.admin` permission, and the rule that a dealer can only ever reach DealerDynamo staff.
