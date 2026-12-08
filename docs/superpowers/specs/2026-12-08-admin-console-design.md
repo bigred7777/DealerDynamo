@@ -1,6 +1,6 @@
 # Admin console and dealer administration: design
 
-Date: 2026-12-08. Status: awaiting approval.
+Date: 2026-12-08. Status: reviewed, awaiting approval.
 
 Mockups: https://claude.ai/artifact/4wasKzTyg5pX9jXHDSCzzo (staff dealer list, one onboarding wizard step, the dealer's provider-keys screen).
 
@@ -79,6 +79,8 @@ The release fails, even if every screen works, if any of these happen:
 10. The dealer list shows account status with four states: Trial, Active, Suspended, Closed. Suspended and Closed mean no sign-in, no sending, no incoming leads, website offline.
 11. A customer's STOP reply is still recorded while a dealer is suspended or closed.
 12. Aspire is to be used.
+13. A dealer bringing their own Twilio account must already have a registered brand, campaign and numbers; onboarding connects them and creates nothing.
+14. Ordinary customer replies are kept quietly while Suspended and dropped while Closed.
 
 ## 7. Design
 
@@ -115,6 +117,7 @@ Rules:
 - **Sending.** The sending gate (Plan 4's resolver) gains a first check: tenant not Trial or Active blocks with `tenant-inactive`. Campaigns pause through the existing gate-pause behaviour (recheck, resume, skip after 24 hours). STOP and HELP confirmations are the one exception: they are still sent while the dealer is inactive, as Plan 4 requires (legally required, never capped or blocked), and the opt-out is recorded.
 - **Incoming leads.** Suspended: the raw lead is stored in a distinct held state and left unprocessed; the lead reconciler skips held leads (no retries, no "lead stuck" alarm); reactivating releases them in arrival order. Closed: intake answers as it does for an unknown address.
 - **Inbound texts and provider webhooks.** Always accepted and verified. Opt-outs and delivery statuses are recorded in every state.
+- **Ordinary customer replies (text or email), user decision.** Suspended: stored in the customer's conversation with no notifications, no lead creation and no automatic replies; the dealer sees them on reactivation. Closed: dropped; only opt-outs are recorded.
 - **Website.** The Websites product has no serving logic yet. This project records the rule and exposes one check, `ITenantAvailability.IsOnlineAsync(tenantId)`, that website serving must use when it is built. Nothing else is built for websites here.
 - **Staff access.** Staff can still open a suspended dealer in the console and impersonate its administrator. Impersonation refuses non-active tenants today; this changes to allow Suspended (read and the scoped writes of 7.5) and Closed (read only). A closed dealer is read-only to staff and hidden from the list unless filtered for.
 - Reactivating a Suspended dealer restores everything; Closed cannot be undone from the console.
@@ -129,7 +132,8 @@ A new entitlement per channel, set by staff: `sms.accountMode` and `email.accoun
 
 - The dealer administrator enters keys in the dealer administration area (Twilio: Account SID and Auth Token, which is always required because Twilio signs webhooks with it, plus an optional API key pair for sending; SendGrid: an API key). Staff can also enter or replace them from the staff console. Stored through the existing encrypted, write-only secret path; only the last four characters and the time and actor of the last change are ever shown.
 - Saving runs a **verification** call against the provider (a harmless read) and records Verified or the failure reason code. Unverified keys cannot be used by the wizard.
-- The wizard skips "create subaccount / subuser" and runs the remaining steps inside the dealer's account using those keys: Trust Hub profile, brand, campaign, messaging service, numbers and webhooks for Twilio; signed event webhook and domain authentication for SendGrid. Provider objects are still found before being created and never blindly re-created.
+- **Twilio: use what the dealer already has (user decision).** The dealer must already have a registered brand, an approved campaign, a messaging service and numbers in their own account. The wizard does not register a business profile, brand or campaign and does not buy numbers. Its texting steps become: keys verified; staff pick the existing messaging service and its numbers from a list read from the account; the platform checks the campaign is approved; the platform sets the inbound and status webhooks on that messaging service (showing what it will replace before doing so). If something is missing, the step says what the dealer must do in Twilio first.
+- **SendGrid:** the wizard skips "create subuser" and runs signed event webhook and domain authentication inside the dealer's account. Provider objects are still found before being created and never blindly re-created.
 - Mode is set per dealer group and per channel. Keys attach to the existing connection model: one connection for the group, or one per brand unit where a store has its own. The keys screen lists each unit that needs keys.
 - Email in DealerOwned mode always uses the dealer's own domain (the existing own-domain path, DMARC required). The shared-domain subdomain is Managed only.
 - **Usage** is still metered and shown. The allowance does not block in DealerOwned mode (the provider bills the dealer); warnings still fire if an allowance is set.
