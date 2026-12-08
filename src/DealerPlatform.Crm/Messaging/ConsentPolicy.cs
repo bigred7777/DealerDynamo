@@ -327,7 +327,7 @@ public static class ConsentPolicy
                 // Spec 7.7 (fix round 1, I3): third-party consent is refused for what it is, before the written-basis rule.
                 if (automated && latest.CapturedBy != ConsentCapturedBy.Dealer && thirdParty is not { Qualifies: true })
                     return new ConsentDecision.Denied(SmsConsentThirdParty);
-                if (automated && (latest.Basis != ConsentBasis.Written || string.IsNullOrWhiteSpace(latest.EvidenceRef)))
+                if (automated && !IsProvenWritten(latest.Basis, latest.EvidenceRef))
                     return new ConsentDecision.Denied(SmsRequiresWrittenConsent);
                 quietHoursApply = true;
                 break;
@@ -351,6 +351,14 @@ public static class ConsentPolicy
     }
 
     /// <summary>Whether <paramref name="purpose"/> is one the strict consent rules apply to (<c>Automated</c>, <c>Marketing</c>).</summary>
+    /// <summary>
+    /// Whether an opt-in is proven written consent: <c>Written</c> with a non-empty <c>EvidenceRef</c>, what an Automated or Marketing SMS
+    /// needs (R31/R32). Shared with lead intake (user decision 4: only such a dealer opt-in keeps a strong third-party consent out) and the
+    /// third-party consent kill switch, so the three never drift apart.
+    /// </summary>
+    public static bool IsProvenWritten(ConsentBasis basis, string? evidenceRef) =>
+        basis == ConsentBasis.Written && !string.IsNullOrWhiteSpace(evidenceRef);
+
     public static bool IsAutomated(MessagePurpose purpose) => purpose is MessagePurpose.Automated or MessagePurpose.Marketing;
 
     /// <summary>

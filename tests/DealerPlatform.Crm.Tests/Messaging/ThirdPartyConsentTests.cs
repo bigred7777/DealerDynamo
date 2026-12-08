@@ -1045,7 +1045,8 @@ public sealed class ThirdPartyConsentTests(PlatformFixture platform)
         """;
 
     /// <summary>A tenant that may send SMS at rooftop A, and a customer whose number's only consent row is the dealer's, captured in 2025.</summary>
-    private async Task<Seeded> SeedDealerPointAsync(ConsentStatus status, ConsentBasis basis, DateTime? dealerAt = null)
+    /// <param name="evidenceRef">The dealer row's EvidenceRef: by default "form:1" for Written, none otherwise; "" for an unproven Written opt-in.</param>
+    private async Task<Seeded> SeedDealerPointAsync(ConsentStatus status, ConsentBasis basis, DateTime? dealerAt = null, string? evidenceRef = null)
     {
         var (tenantId, a, _) = await CrmTestData.TenantAsync(Sql, "Tpc");
         await CrmTestData.EnableMessagingAsync(Sql, tenantId, [a]);
@@ -1058,7 +1059,8 @@ public sealed class ThirdPartyConsentTests(PlatformFixture platform)
         {
             Id = consentId, TenantId = tenantId, CustomerId = customerId, Channel = ContactChannel.Sms, ContactPoint = phone, Status = status,
             Source = "staff", CapturedAt = dealerAt ?? new DateTime(2025, 6, 1, 0, 0, 0, DateTimeKind.Utc), Basis = basis,
-            EvidenceRef = basis == ConsentBasis.Written ? "form:1" : null, CapturedBy = ConsentCapturedBy.Dealer,
+            EvidenceRef = evidenceRef is not null ? (evidenceRef.Length == 0 ? null : evidenceRef) : basis == ConsentBasis.Written ? "form:1" : null,
+            CapturedBy = ConsentCapturedBy.Dealer,
         });
         await db.SaveChangesAsync();
         return new Seeded(tenantId, a, customerId, phone, Guid.Empty, consentId);
@@ -1071,11 +1073,13 @@ public sealed class ThirdPartyConsentTests(PlatformFixture platform)
     }
 
     [Theory]
-    [InlineData(ConsentBasis.Verbal)]
-    [InlineData(ConsentBasis.InboundInitiated)]
-    public async Task Strong_adf_consent_overrides_a_dealer_non_written_optin(ConsentBasis dealerBasis)
+    [InlineData(ConsentBasis.Verbal, null)]
+    [InlineData(ConsentBasis.InboundInitiated, null)]
+    [InlineData(ConsentBasis.Written, "")] // user decision: a dealer Written opt-in without evidence yields too
+    [InlineData(ConsentBasis.Written, "   ")]
+    public async Task Strong_adf_consent_overrides_a_dealer_optin_not_written_with_evidence(ConsentBasis dealerBasis, string? evidenceRef)
     {
-        var s = await SeedDealerPointAsync(ConsentStatus.OptIn, dealerBasis);
+        var s = await SeedDealerPointAsync(ConsentStatus.OptIn, dealerBasis, evidenceRef: evidenceRef);
         var outcome = await ProcessAdfAsync(s.TenantId, s.A, StrongProof, phone: s.Phone);
 
         // The third-party row is written beside the dealer's, with its evidence, and is now the point's latest.
@@ -1124,16 +1128,18 @@ public sealed class ThirdPartyConsentTests(PlatformFixture platform)
     }
 
     [Theory]
-    [InlineData("no-proof")]
-    [InlineData("email-route")]
-    public async Task Weak_adf_consent_never_displaces_a_dealer_optin(string weakness)
+    [InlineData("no-proof", ConsentBasis.Verbal)]
+    [InlineData("email-route", ConsentBasis.Verbal)]
+    [InlineData("no-proof", ConsentBasis.Written)] // Written without evidence (seeded with an empty EvidenceRef)
+    [InlineData("email-route", ConsentBasis.Written)]
+    public async Task Weak_adf_consent_never_displaces_a_dealer_optin(string weakness, ConsentBasis dealerBasis)
     {
-        var s = await SeedDealerPointAsync(ConsentStatus.OptIn, ConsentBasis.Verbal);
+        var s = await SeedDealerPointAsync(ConsentStatus.OptIn, dealerBasis, evidenceRef: dealerBasis == ConsentBasis.Written ? "" : null);
         var outcome = weakness == "no-proof"
             ? await ProcessAdfAsync(s.TenantId, s.A, "", comments: "TCPA: I agree Zephyr Motors Group LLC may text me.", phone: s.Phone)
             : await ProcessAdfAsync(s.TenantId, s.A, StrongProof, phone: s.Phone, source: "adf-email");
         Assert.Equal(1, await ConsentRowsAsync(s));
-        Assert.Equal((s.ConsentId, ConsentCapturedBy.Dealer, ConsentBasis.Verbal), (outcome.Consent!.Id, outcome.Consent.CapturedBy, outcome.Consent.Basis));
+        Assert.Equal((s.ConsentId, ConsentCapturedBy.Dealer, dealerBasis), (outcome.Consent!.Id, outcome.Consent.CapturedBy, outcome.Consent.Basis));
         Assert.Empty(outcome.Evidence);
     }
 
