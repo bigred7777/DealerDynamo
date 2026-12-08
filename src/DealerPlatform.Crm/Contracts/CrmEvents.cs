@@ -99,7 +99,8 @@ public static class CrmEvents
 
     /// <summary>
     /// <c>crm.usage.threshold</c> (Plan 4 Task 7, spec 7.6): a rooftop's sent units for a channel reached 80% or 100% of its allowance in
-    /// the current period; at most once per threshold per period. Payload <see cref="UsageThresholdEvent"/>: the rooftop id, the channel and
+    /// the current period; once per threshold per period, and again only after an allowance raise put usage back below it (user
+    /// decision 2). Payload <see cref="UsageThresholdEvent"/>: the rooftop id, the channel and
     /// the threshold, nothing else. Bound by the realtime layer.
     /// </summary>
     public const string UsageThreshold = "crm.usage.threshold";

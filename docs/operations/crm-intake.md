@@ -470,6 +470,12 @@ At the allowance, `Automated` and `Marketing` sends are refused (`allowance-exce
 reminders, staff replies and STOP/HELP confirmations go on (unless `allowance.blockEssential`). Crossing 80% and 100% raises one realtime
 alert (`crm.usage.threshold`) and one timeline/ops note each per period. Usage is in `crm.MessageUsage`.
 
+**Raising an allowance mid-month re-arms its warnings.** A threshold that already alerted this period is re-armed when usage is back below
+it under the new allowance: crossing the new 80% (or 100%) alerts again, once, and re-stamps `Alerted80At` / `Alerted100At`. Example: 80% of
+10 alerted at 8 units; the allowance is raised to 1000; at 800 units the dealer gets a fresh 80% warning. A dealer still at or past a
+threshold after the raise (9 of 10, raised to 11: 80% is 9) is not alerted again for it. Lowering an allowance below current usage alerts
+any threshold not yet alerted this period on the next send. Unlimited allowances (`0`) never alert.
+
 Operator-tier settings (`PUT /ops/tenants/{id}/settings/{key}` with a reason): `CampaignAudienceScope`, `TimeZone`. Dealer settings (`PUT
 /api/settings/{key}`): quiet hours (narrow only), `PostalAddress`, `email.senderDisplayName`, `sms.senderName` (HELP text),
 `sms.campaignRatePerMinute` (throttles below the brand throughput only), `sms.enabled`, `email.enabled`.

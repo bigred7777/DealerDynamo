@@ -235,7 +235,7 @@ Existing Plan 3 keys (`QuietHoursStart/End`, `PostalAddress`, `CampaignAudienceS
 - **SMS is counted in segments**, which is how Twilio bills. The count comes from Twilio's `num_segments` on the send response, or is computed (GSM-7 vs UCS-2) when that is absent. **Email counts one per message.** Allowance entitlements are expressed in the same units.
 - At claim time, a send whose purpose is `Automated` or `Marketing` is blocked when usage ≥ allowance. It becomes `Failed` (`allowance-exceeded`) with a timeline note, and campaigns skip that recipient with that reason.
 - `Transactional` and `Conversational` messages (reminders, staff replies) and system texts (STOP/HELP confirmations) are **never** blocked by the allowance. That is a design call: blocking a legally required opt-out confirmation or an appointment reminder would harm the dealer more than the cost.
-- Crossing 80% and 100% raises one realtime alert plus a timeline/ops note per period, with ids only.
+- Crossing 80% and 100% raises one realtime alert plus a timeline/ops note per period, with ids only. **Re-arming (user decision 2):** when the allowance is raised mid-period and usage is back below a threshold under the new allowance, that threshold is re-armed, so crossing it again raises a fresh alert (and re-stamps it). A dealer still at or past a threshold after the raise is not alerted again for it. The decision is made in the same atomic statement that adds the units, from its before/after values, so each crossing alerts exactly once under concurrency.
 
 ### 7.7 Onboarding state machine
 
