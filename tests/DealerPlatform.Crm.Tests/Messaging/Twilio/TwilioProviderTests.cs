@@ -197,6 +197,18 @@ public sealed class TwilioProviderTests(PlatformFixture platform) : IAsyncLifeti
 
     // ---------------------------------------------------------------- lookup (carried requirement 1)
 
+    /// <summary>Patch after re-review (N1): the caller's own cancellation of a lookup propagates; it is never turned into a refusal (Unknown).</summary>
+    [Fact]
+    public async Task Lookup_cancelled_by_the_caller_propagates()
+    {
+        var t = await TwilioTenant.CreateAsync(_api, Sql);
+        var lookup = new SendLookup(Guid.NewGuid(), t.Number, "+15550000002", SHA256.HashData(Encoding.UTF8.GetBytes("x")),
+            DateTime.UtcNow.AddMinutes(-5), DateTime.UtcNow);
+        var fake = new FakeTwilio();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Provider(fake).LookupAsync(t.Context, lookup, new CancellationToken(canceled: true)));
+        Assert.Empty(fake.Requests);
+    }
+
     [Fact]
     public async Task Lookup_matches_body_hash_single_found_multiple_unknown()
     {

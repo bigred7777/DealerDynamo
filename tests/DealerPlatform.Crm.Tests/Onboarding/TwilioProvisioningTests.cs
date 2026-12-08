@@ -889,6 +889,22 @@ public sealed class TwilioProvisioningTests(PlatformFixture platform) : IAsyncLi
         Assert.Equal(OnboardingStepStatus.Done, (await StepAsync(tenantId, OnboardingTrack.SmsRooftop, rooftopA, OnboardingSteps.TestSend))!.Status);
         Assert.Null(await ReconcileDueAsync(tenantId));
 
+        // Patch after re-review (N3): a re-run while the rooftop is not live yet (test-send Done, live not): back to WaitingOnProvider, so the
+        // gate's onboarding exemption lets exactly the new text through; delivered, the reconciler makes it Done again.
+        var notLive = (await ActAsync(h, tenantId, "test-send", new { rooftopId = rooftopA, to })).GetProperty("messageId").GetGuid();
+        step = (await StepAsync(tenantId, OnboardingTrack.SmsRooftop, rooftopA, OnboardingSteps.TestSend))!;
+        Assert.Equal((OnboardingStepStatus.WaitingOnProvider, notLive.ToString("D"), (string?)null), (step.Status, step.ProviderRef, step.LastError));
+        await using (var db = TenantScope.Create(Sql, tenantId))
+            Assert.Equal(SendOutcome.Sent, await h.Services.GetRequiredService<MessageService>().SendQueuedAsync(db, notLive, default));
+        await using (var db = TenantScope.Create(Sql, tenantId))
+        {
+            (await db.Set<Message>().SingleAsync(m => m.Id == notLive)).DeliveryStatus = DeliveryStatus.Delivered;
+            await db.SaveChangesAsync();
+        }
+        await ReconcileAsync(h, tenantId);
+        Assert.Equal(OnboardingStepStatus.Done, (await StepAsync(tenantId, OnboardingTrack.SmsRooftop, rooftopA, OnboardingSteps.TestSend))!.Status);
+        Assert.Null(await ReconcileDueAsync(tenantId));
+
         // Final fix wave (F1): the rooftop goes live; a test-send re-run never takes it down. The step stays Done and follows the new text
         // (test-send-pending); a failed delivery is only its LastError; a delivered one clears it.
         await SendAsync(h, HttpMethod.Post, $"/ops/tenants/{tenantId}/onboarding/sms-rooftop/live", new { rooftopId = rooftopA, status = "Done", reason = "Test text delivered" },
@@ -1412,6 +1428,101 @@ public sealed class TwilioProvisioningTests(PlatformFixture platform) : IAsyncLi
         Assert.Null(await ReconcileDueAsync(tenantId));
         Assert.Equal("WaitingOnProvider", (await ActAsync(h, tenantId, "business-profile", new { })).GetProperty("status").GetString());
         Assert.NotNull(await ReconcileDueAsync(tenantId));
+    }
+
+    /// <summary>
+    /// Patch after re-review (I1): a promotion that committed although its commit was reported failed is recorded pending; the reconciler and
+    /// the operator's re-run finish it (the key is already active) instead of failing on SQL 50044. A staged key that can no longer be promoted
+    /// (aged past the grace in the database) clears the marker with webhook-promote-failed, never dooming the reconciler's run.
+    /// </summary>
+    [Fact]
+    public async Task Promotion_that_committed_but_reported_failure_is_finished_not_failed()
+    {
+        var (tenantId, _, _) = await TenantAsync();
+        var h = await HostAsync();
+        await BrandUnitLiveAsync(h, tenantId);
+        var provisioning = h.Services.GetRequiredService<TwilioProvisioning>();
+        var routes = h.Services.GetRequiredService<ProviderWebhookRouteService>();
+        var connection = Assert.Single(await ConnectionsAsync(tenantId));
+        var service = Assert.Single(h.Twilio.Services.Values);
+        async Task CommittedThenThrowAsync(Guid stagedId)
+        {
+            await using (var db = TenantScope.Create(Sql, tenantId))
+                await routes.PromoteAsync(db, tenantId, connection.Id, ProviderKind.Twilio, stagedId, default);
+            throw new TimeoutException("simulated: the commit applied, its acknowledgement was lost");
+        }
+        async Task AssertFinishedAsync(string? lastError)
+        {
+            var step = (await StepAsync(tenantId, OnboardingTrack.SmsBrand, null, OnboardingSteps.MessagingService))!;
+            Assert.Equal((OnboardingStepStatus.Done, lastError), (step.Status, step.LastError));
+            Assert.Null(WebhookPromotion.Read(step.ConfigJson));
+        }
+        try
+        {
+            // The reconciler finishes it cleanly: the staged key is already the active one.
+            provisioning.BeforePromote = CommittedThenThrowAsync;
+            await ActAsync(h, tenantId, "messaging-service", new { }, HttpStatusCode.Conflict, ProvisioningFailed);
+            provisioning.BeforePromote = null;
+            var key1 = (await routes.GetActiveKeyAsync(tenantId, connection.Id, default))!;
+            Assert.Contains(key1, service.Fields["inbound_request_url"], StringComparison.Ordinal);
+            await ReconcileAsync(h, tenantId);
+            await AssertFinishedAsync(null);
+            Assert.Equal(key1, await routes.GetActiveKeyAsync(tenantId, connection.Id, default));
+            Assert.Null(await ReconcileDueAsync(tenantId));
+
+            // The operator's re-run finishes it too (2xx), then rotates as usual.
+            provisioning.BeforePromote = CommittedThenThrowAsync;
+            await ActAsync(h, tenantId, "messaging-service", new { }, HttpStatusCode.Conflict, ProvisioningFailed);
+            provisioning.BeforePromote = null;
+            Assert.Equal("Done", (await ActAsync(h, tenantId, "messaging-service", new { })).GetProperty("status").GetString());
+            await AssertFinishedAsync(null);
+
+            // A staged key that aged past the grace in the database (50044 if promoted): the reconciler's run completes, the marker is cleared
+            // with webhook-promote-failed.
+            provisioning.BeforePromote = async stagedId =>
+            {
+                await using (var admin = await Db.OpenAsync(Sql.AdminConnectionString, tenantId))
+                    await Db.ExecAsync(admin, "UPDATE integration.ProviderWebhookRoute SET RetiredAt = DATEADD(DAY, -8, SYSUTCDATETIME()) WHERE Id = @i", ("@i", stagedId));
+                throw new TimeoutException("simulated");
+            };
+            await ActAsync(h, tenantId, "messaging-service", new { }, HttpStatusCode.Conflict, ProvisioningFailed);
+            provisioning.BeforePromote = null;
+            await ReconcileAsync(h, tenantId);
+            await AssertFinishedAsync(WebhookPromotion.ExpiredCode);
+        }
+        finally
+        {
+            provisioning.BeforePromote = null;
+        }
+    }
+
+    /// <summary>
+    /// Patch after re-review (N4): a run the time budget cut short books its next run the normal interval from the clock at the end of the run
+    /// (never already due).
+    /// </summary>
+    [Fact]
+    public async Task Reconciler_run_cut_by_its_budget_continues_after_the_interval_from_now()
+    {
+        var (tenantId, _, rooftopB) = await TenantAsync();
+        var h = await HostAsync();
+        await ActAsync(h, tenantId, "subaccount", new { });
+        await ActAsync(h, tenantId, "business-profile", Profile());
+        await SendAsync(h, HttpMethod.Put, $"/ops/tenants/{tenantId}/onboarding/business-profile", Profile(rooftopB), HttpStatusCode.OK);
+        await ActAsync(h, tenantId, "subaccount", new { rooftopId = rooftopB });
+        await ActAsync(h, tenantId, "business-profile", new { rooftopId = rooftopB });
+        var slow = 0;
+        h.Twilio.Intercept = seen =>
+        {
+            // The first poll is slow: past the run budget.
+            if (seen.Method == HttpMethod.Get && seen.Uri.AbsolutePath.StartsWith("/v1/CustomerProfiles/", StringComparison.Ordinal) && Interlocked.Increment(ref slow) == 1)
+                _api.Time.Advance(OnboardingReconcilerJobHandler.RunBudget + TimeSpan.FromSeconds(1));
+            return null;
+        };
+        await ReconcileAsync(h, tenantId);
+        h.Twilio.Intercept = null;
+        Assert.Equal(1, slow);
+        var end = _api.Time.GetUtcNow().UtcDateTime;
+        Assert.InRange((await ReconcileDueAsync(tenantId))!.Value - end, TimeSpan.FromMinutes(14), TimeSpan.FromMinutes(16));
     }
 
     [Fact]

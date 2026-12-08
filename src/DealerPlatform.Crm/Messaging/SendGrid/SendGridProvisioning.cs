@@ -880,7 +880,10 @@ public sealed partial class SendGridProvisioning(
         var messageId = queued.MessageId!.Value;
         // Final fix wave (F1): the group's test-send is group-level, so a re-run on a Done step must never demote it (that would take email down
         // for every rooftop): the step stays Done and only follows the new test email (ProviderRef, LastError test-send-pending).
-        var wasDone = await StepRowAsync(db, OnboardingTrack.EmailGroup, null, action, ct) is { Status: OnboardingStepStatus.Done };
+        // Patch after re-review (N3): only while email is live for the rooftop; otherwise back to WaitingOnProvider so the gate's onboarding
+        // test exemption lets the new email through.
+        var wasDone = await StepRowAsync(db, OnboardingTrack.EmailGroup, null, action, ct) is { Status: OnboardingStepStatus.Done }
+                      && await new ChannelLiveStatus().IsLiveAsync(db, tenantId, rooftopId, ContactChannel.Email, ct);
         var row = await SetStepAsync(db, tenantId, OnboardingTrack.EmailGroup, null, action,
             wasDone ? OnboardingStepStatus.Done : OnboardingStepStatus.WaitingOnProvider, messageId.ToString("D"),
             wasDone ? OnboardingReconcilerJobHandler.TestSendPending : null, actor, ct);

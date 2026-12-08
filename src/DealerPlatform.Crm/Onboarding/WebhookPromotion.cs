@@ -113,7 +113,9 @@ public static class WebhookPromotion
     /// Finishes a pending promotion of the step's staged key: reads the provider's URL (<paramref name="readUrl"/>: whether the provider answered,
     /// and the URL it holds); when it carries the staged key the key is promoted; the marker is cleared in the same transaction (the caller's, or
     /// one of its own). A key staged longer ago than <paramref name="grace"/> less 5 minutes is not promoted (it could not be: SQL 50044, which
-    /// would doom the caller's transaction). The LastError becomes null (promoted), <see cref="NotCarriedCode"/> or <see cref="ExpiredCode"/>, but
+    /// would doom the caller's transaction). Patch after re-review (I1): a staged key that is already active (its promotion committed though
+    /// reported failed) counts as promoted; the promotion itself runs in a transaction of its own and a 50044 refusal clears the marker with
+    /// <see cref="ExpiredCode"/>. The LastError becomes null (promoted), <see cref="NotCarriedCode"/> or <see cref="ExpiredCode"/>, but
     /// only while it is still <see cref="PendingCode"/>: any other error a later write recorded is kept.
     /// </summary>
     public static async Task<Outcome> FinishAsync(
@@ -134,6 +136,10 @@ public static class WebhookPromotion
         string? code;
         if (marker is null)
             (outcome, code) = (Outcome.NotCarried, NotCarriedCode);
+        // Patch after re-review (I1): a promotion whose commit was reported failed may have committed: the staged key is already the active
+        // one. That is a finished promotion (promoting it again would be SQL 50044).
+        else if (await ProviderWebhookRouteService.ActiveRouteIdAsync(db, connectionId, ct) == marker.RouteId)
+            (outcome, code) = (Outcome.Promoted, null);
         else if (nowUtc - marker.StagedAtUtc >= grace - TimeSpan.FromMinutes(5))
             (outcome, code) = (Outcome.Expired, ExpiredCode);
         else
@@ -141,16 +147,63 @@ public static class WebhookPromotion
             var (reached, url) = await readUrl(ct);
             if (!reached)
                 return Outcome.Unreachable;
-            (outcome, code) = Carries(url, marker) ? (Outcome.Promoted, (string?)null) : (Outcome.NotCarried, NotCarriedCode);
+            if (!Carries(url, marker))
+                (outcome, code) = (Outcome.NotCarried, NotCarriedCode);
+            else if (await TryPromoteAsync(db, routes, tenantId, connectionId, provider, marker.RouteId, grace, ct))
+                (outcome, code) = (Outcome.Promoted, null);
+            else
+                (outcome, code) = (Outcome.Expired, ExpiredCode);
         }
 
         await using var tx = db.Database.CurrentTransaction is null ? await db.Database.BeginTransactionAsync(ct) : null;
-        if (outcome == Outcome.Promoted)
-            await routes.PromoteAsync(db, tenantId, connectionId, provider, marker!.RouteId, ct, grace);
         await onboarding.SetStepConfigAsync(db, tenantId, track, rooftopId, step, Without, error => error == PendingCode ? code : error, actor, ct);
         if (tx is not null)
             await tx.CommitAsync(ct);
         return outcome;
+    }
+
+    /// <summary>
+    /// Patch after re-review (I1): promotes the staged key in a transaction of its own, so a refusal (SQL 50044, thrown under XACT_ABORT) can never
+    /// doom a transaction the caller holds: on a sibling context when <paramref name="db"/> has one open (the reconciler's scheduler
+    /// transaction), else in a short transaction on <paramref name="db"/> (an operator action, which holds none). False when refused (50044).
+    /// A context built on an explicit connection with a transaction open cannot open a sibling: the promotion then joins that transaction
+    /// (the active-key and age checks before it rule 50044 out under the provisioning lock).
+    /// </summary>
+    private static async Task<bool> TryPromoteAsync(
+        PlatformDbContext db, ProviderWebhookRouteService routes, Guid tenantId, Guid connectionId, ProviderKind provider, Guid routeId, TimeSpan grace,
+        CancellationToken ct)
+    {
+        PlatformDbContext? sibling = null;
+        if (db.Database.CurrentTransaction is not null)
+        {
+            try
+            {
+                sibling = db.CreateSibling();
+            }
+            catch (InvalidOperationException)
+            {
+                await routes.PromoteAsync(db, tenantId, connectionId, provider, routeId, ct, grace);
+                return true;
+            }
+        }
+
+        var target = sibling ?? db;
+        try
+        {
+            await using var own = await target.Database.BeginTransactionAsync(ct);
+            await routes.PromoteAsync(target, tenantId, connectionId, provider, routeId, ct, grace);
+            await own.CommitAsync(ct);
+            return true;
+        }
+        catch (Microsoft.Data.SqlClient.SqlException e) when (e.Number == 50044)
+        {
+            return false;
+        }
+        finally
+        {
+            if (sibling is not null)
+                await sibling.DisposeAsync();
+        }
     }
 
     /// <summary>

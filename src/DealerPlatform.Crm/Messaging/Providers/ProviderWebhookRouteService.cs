@@ -168,6 +168,17 @@ public sealed class ProviderWebhookRouteService(IFieldEncryptor encryptor, IMemo
     }
 
     /// <summary>
+    /// Patch after re-review (I1): the row id of the connection's active route key, read on <paramref name="db"/> (its tenant, in its
+    /// transaction if one is open) through <c>integration.usp_GetProviderWebhookRouteKey</c>; null when the connection has none. Nothing is decrypted.
+    /// </summary>
+    public static async Task<Guid?> ActiveRouteIdAsync(PlatformDbContext db, Guid connectionId, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        var rows = await db.Database.SqlQuery<KeyRow>($"EXEC integration.usp_GetProviderWebhookRouteKey @ConnectionId = {connectionId}").ToListAsync(ct);
+        return rows.Count == 0 ? null : rows[0].Id;
+    }
+
+    /// <summary>
     /// The route of <paramref name="routeKey"/>, pre-tenant: <paramref name="preTenantDb"/> must have no tenant (the procedure reads the
     /// table outside RLS). Null for a malformed, unknown or long-retired key (retired more than <paramref name="retiredGrace"/> ago, default
     /// <see cref="DefaultRetiredGrace"/>).

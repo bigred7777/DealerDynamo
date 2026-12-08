@@ -1357,7 +1357,10 @@ public sealed partial class TwilioProvisioning(
         var messageId = queued.MessageId!.Value;
         // Final fix wave (F1): a re-run on a Done step (a live channel) never takes the channel down: the step stays Done; it only follows the
         // new test text (ProviderRef, LastError test-send-pending), and the reconciler records its outcome as LastError, never a demotion.
-        var wasDone = await StepRowAsync(db, OnboardingTrack.SmsRooftop, rooftopId, action, ct) is { Status: OnboardingStepStatus.Done };
+        // Patch after re-review (N3): only while the channel is live; a Done step of a rooftop not yet live goes back to WaitingOnProvider so
+        // the gate's onboarding test exemption lets the new text through.
+        var wasDone = await StepRowAsync(db, OnboardingTrack.SmsRooftop, rooftopId, action, ct) is { Status: OnboardingStepStatus.Done }
+                      && await new ChannelLiveStatus().IsLiveAsync(db, tenantId, rooftopId, ContactChannel.Sms, ct);
         var row = await SetStepAsync(db, tenantId, OnboardingTrack.SmsRooftop, rooftopId, action,
             wasDone ? OnboardingStepStatus.Done : OnboardingStepStatus.WaitingOnProvider, messageId.ToString("D"),
             wasDone ? OnboardingReconcilerJobHandler.TestSendPending : null, actor, ct);

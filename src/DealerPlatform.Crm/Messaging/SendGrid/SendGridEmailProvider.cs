@@ -136,7 +136,8 @@ public sealed partial class SendGridEmailProvider(SendGridClient client, Connect
         }
         // T2: the send never gets a cancellable token, so a cancellation here is a timeout of the secret read: before anything was sent,
         // Transient (never Unknown).
-        catch (Exception e) when (e is not ProviderSendException)
+        // Patch after re-review (N1): the caller's own cancellation (the reaper's lookup passes its job token) propagates as itself.
+        catch (Exception e) when (e is not ProviderSendException && !(e is OperationCanceledException && ct.IsCancellationRequested))
         {
             // Ids and the exception type only: never the exception's message.
             LogPrepareFailed(logger, messageId, "sendgrid-secret-unavailable", e.GetType().Name);

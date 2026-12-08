@@ -97,9 +97,10 @@ public sealed partial class TwilioSmsProvider(
         {
             routeKey = await routes.GetActiveKeyAsync(connection.TenantId, connection.ConnectionId, ct);
         }
-        catch (Exception e)
+        catch (Exception e) when (!(e is OperationCanceledException && ct.IsCancellationRequested))
         {
-            // T2: a cancellation here (a timeout: the send has no cancellable token) is before anything was sent: Transient.
+            // T2: a cancellation here (a timeout: the send has no cancellable token) is before anything was sent: Transient. N1: the caller's
+            // own cancellation propagates.
             LogPrepareFailed(logger, sms.MessageId, "twilio-route-key-unreadable", e.GetType().Name);
             throw new ProviderSendException(ProviderFailureKind.Transient, "twilio-route-key-unreadable");
         }
@@ -333,7 +334,8 @@ public sealed partial class TwilioSmsProvider(
         }
         // T2: the send never gets a cancellable token, so a cancellation here is a timeout of the secret read: before anything was sent,
         // Transient (never Unknown).
-        catch (Exception e) when (e is not ProviderSendException)
+        // Patch after re-review (N1): the caller's own cancellation (the reaper's lookup passes its job token) propagates as itself.
+        catch (Exception e) when (e is not ProviderSendException && !(e is OperationCanceledException && ct.IsCancellationRequested))
         {
             // Ids and the exception type only: never the exception's message.
             LogPrepareFailed(logger, messageId, "twilio-secret-unavailable", e.GetType().Name);

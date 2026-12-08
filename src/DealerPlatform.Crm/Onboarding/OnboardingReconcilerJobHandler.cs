@@ -202,11 +202,12 @@ public sealed partial class OnboardingReconcilerJobHandler : IScheduledJobHandle
         // transaction (nothing more can be written in it) is rethrown, for the scheduler's retry; an operator's next action revives a job that
         // gave up (it reschedules the reconciler).
         var started = _time.GetUtcNow();
+        var budgetCut = false;
         for (var i = 0; i < waiting.Count; i++)
         {
             if (i > 0 && _time.GetUtcNow() - started >= RunBudget)
             {
-                more = true;
+                budgetCut = true;
                 break;
             }
             var step = waiting[i];
@@ -233,10 +234,14 @@ public sealed partial class OnboardingReconcilerJobHandler : IScheduledJobHandle
             }
         }
 
-        if (more)
-            await jobs.ScheduleAsync(Kind, job.RefId, now + ContinueAfter, ct);
-        else if (await Pollable(db).AnyAsync(ct))
-            await jobs.ScheduleAsync(Kind, job.RefId, now + Interval, ct);
+        // Patch after re-review (N4): the next run is booked from the clock now, not from the run's start (a long run would otherwise book a
+        // continuation already due). A run the batch cap cut short continues a minute later; one the time budget cut (slow polls) waits the
+        // normal interval, so slow polls never run back to back.
+        var next = _time.GetUtcNow().UtcDateTime;
+        if (more && !budgetCut)
+            await jobs.ScheduleAsync(Kind, job.RefId, next + ContinueAfter, ct);
+        else if (budgetCut || await Pollable(db).AnyAsync(ct))
+            await jobs.ScheduleAsync(Kind, job.RefId, next + Interval, ct);
         else
             await jobs.CancelAsync(Kind, job.RefId, ct);
     }

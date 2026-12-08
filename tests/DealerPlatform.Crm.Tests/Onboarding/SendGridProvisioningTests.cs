@@ -835,6 +835,22 @@ public sealed class SendGridProvisioningTests(PlatformFixture platform) : IAsync
         Assert.Equal(OnboardingStepStatus.Done, (await StepAsync(tenantId, OnboardingTrack.EmailGroup, null, OnboardingSteps.TestSend))!.Status);
         Assert.Null(await ReconcileDueAsync(tenantId));
 
+        // Patch after re-review (N3): a re-run before email is live (test-send Done, live not): back to WaitingOnProvider, so the gate's
+        // onboarding exemption lets exactly the new email through; delivered, the reconciler makes it Done again.
+        var notLive = (await ActAsync(h, tenantId, "test-send", new { rooftopId = rooftopA, to })).GetProperty("messageId").GetGuid();
+        step = (await StepAsync(tenantId, OnboardingTrack.EmailGroup, null, OnboardingSteps.TestSend))!;
+        Assert.Equal((OnboardingStepStatus.WaitingOnProvider, notLive.ToString("D"), (string?)null), (step.Status, step.ProviderRef, step.LastError));
+        await using (var db = TenantScope.Create(Sql, tenantId))
+            Assert.Equal(SendOutcome.Sent, await h.Services.GetRequiredService<MessageService>().SendQueuedAsync(db, notLive, default));
+        await using (var db = TenantScope.Create(Sql, tenantId))
+        {
+            (await db.Set<Message>().SingleAsync(m => m.Id == notLive)).DeliveryStatus = DeliveryStatus.Delivered;
+            await db.SaveChangesAsync();
+        }
+        await ReconcileAsync(h, tenantId);
+        Assert.Equal(OnboardingStepStatus.Done, (await StepAsync(tenantId, OnboardingTrack.EmailGroup, null, OnboardingSteps.TestSend))!.Status);
+        Assert.Null(await ReconcileDueAsync(tenantId));
+
         // Final fix wave (F1): email goes live for the group; a test-send re-run (group-level) never takes it down for the rooftops. The step
         // stays Done; a failed test email is only its LastError.
         await SendAsync(h, HttpMethod.Post, $"/ops/tenants/{tenantId}/onboarding/email-group/live", new { status = "Done", reason = "Test email delivered" },
