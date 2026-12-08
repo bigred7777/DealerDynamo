@@ -134,7 +134,9 @@ public sealed partial class SendGridEmailProvider(SendGridClient client, Connect
                 throw Refused(ProviderFailureKind.Transient, "sendgrid-secret-unavailable", messageId);
             return (config, credentials.SendGridApiKey);
         }
-        catch (Exception e) when (e is not (ProviderSendException or OperationCanceledException))
+        // T2: the send never gets a cancellable token, so a cancellation here is a timeout of the secret read: before anything was sent,
+        // Transient (never Unknown).
+        catch (Exception e) when (e is not ProviderSendException)
         {
             // Ids and the exception type only: never the exception's message.
             LogPrepareFailed(logger, messageId, "sendgrid-secret-unavailable", e.GetType().Name);

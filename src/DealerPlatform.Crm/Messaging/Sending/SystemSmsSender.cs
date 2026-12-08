@@ -217,6 +217,17 @@ public partial class SystemSmsSender(
             ct.ThrowIfCancellationRequested();
         }
 
+        // Final fix wave (F4): never called with less than the call's timeout (plus a margin) left on the lease (see MessageSender).
+        if (MessageSender.LeaseTooShort(claim.LeaseUntil, time.GetUtcNow().UtcDateTime))
+        {
+            LogLeaseTooShort(logger, claim.RequestId, claim.Attempt);
+            var expired = new ProviderSendException(ProviderFailureKind.Transient, MessageSender.LeaseExpiredBeforeSendCode);
+            var recorded = await RecordAsync(claim, null, expired);
+            if (recorded == SendOutcome.Requeued)
+                throw expired;
+            return recorded;
+        }
+
         var sms = claim.Sms ?? throw new InvalidOperationException("The claim carries no SMS provider.");
         var call = await ProviderCall.InvokeAsync(() => sms.SendAsync(claim.Connection, new OutboundSms(claim.RequestId, claim.From, claim.To, claim.Body), CancellationToken.None));
         if (call.IsUnknown)
@@ -282,7 +293,7 @@ public partial class SystemSmsSender(
                 return SendOutcome.Sent;
             }
 
-            if (failure!.Kind == ProviderFailureKind.Transient && attempt >= options.MaxAttempts)
+            if (failure!.Kind == ProviderFailureKind.Transient && attempt >= options.MaxAttempts && !MessageSender.IsPreSendCode(failure.Code))
             {
                 LogProviderRefused(logger, requestId, attempt, failure.Kind, failure.Code);
                 Fail(row, MessageSender.AttemptsExhaustedReason, now);
@@ -473,6 +484,9 @@ public partial class SystemSmsSender(
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "System SMS row {RowId} attempt {Attempt} refused by the provider: {Kind} ({Code}).")]
     private static partial void LogProviderRefused(ILogger logger, Guid rowId, int attempt, ProviderFailureKind kind, string code);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "System SMS row {RowId} attempt {Attempt}: too little of the claim's lease is left to call the provider; unclaimed again.")]
+    private static partial void LogLeaseTooShort(ILogger logger, Guid rowId, int attempt);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "System SMS row {RowId} was not sent: {Reason}.")]
     private static partial void LogFailed(ILogger logger, Guid rowId, string reason);

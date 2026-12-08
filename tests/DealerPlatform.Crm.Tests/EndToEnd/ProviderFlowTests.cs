@@ -434,7 +434,9 @@ public sealed class ProviderFlowTests(PlatformFixture platform) : IAsyncLifetime
     /// <summary>Twilio's <c>delivered</c> status callback for a send the fake recorded (to the StatusCallback URL that send carried).</summary>
     private async Task DeliveredAsync(FakeTwilio.Seen send, string authToken, string sid)
     {
-        var callback = send.Form["StatusCallback"];
+        // Twilio leaves the fragment (its connection overrides, F2) out of the request it sends, and so out of the signed URL.
+        var callback = TwilioSmsProvider.WithoutFragment(send.Form["StatusCallback"]);
+        Assert.EndsWith(TwilioSmsProvider.ConnectionOverrides, send.Form["StatusCallback"], StringComparison.Ordinal);
         Assert.StartsWith(ApiFactory.WebhooksPublicBaseUrl + "/webhooks/twilio/", callback, StringComparison.Ordinal);
         var response = await PostTwilioAsync(callback[ApiFactory.WebhooksPublicBaseUrl.Length..], authToken, new Dictionary<string, string>
         {
@@ -504,7 +506,8 @@ public sealed class ProviderFlowTests(PlatformFixture platform) : IAsyncLifetime
 
         var account = TwilioProvisioning.ConfigValue(connection, "subaccountSid");
         var service = Assert.Single(TwilioState.Services.Values, s => s.Account == account);
-        var inbound = service.Fields["InboundRequestUrl"];
+        Assert.EndsWith(TwilioSmsProvider.ConnectionOverrides, service.Fields["InboundRequestUrl"], StringComparison.Ordinal);
+        var inbound = TwilioSmsProvider.WithoutFragment(service.Fields["InboundRequestUrl"]);
         Assert.StartsWith(ApiFactory.WebhooksPublicBaseUrl + "/webhooks/twilio/", inbound, StringComparison.Ordinal);
         return new SmsLive(number, token, inbound[ApiFactory.WebhooksPublicBaseUrl.Length..], zone);
     }

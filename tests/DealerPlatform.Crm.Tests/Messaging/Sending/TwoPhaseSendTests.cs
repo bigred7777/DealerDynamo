@@ -16,6 +16,7 @@ using DealerPlatform.Messaging;
 using DealerPlatform.Messaging.Scheduling;
 using DealerPlatform.Testing;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace DealerPlatform.Crm.Tests;
@@ -517,6 +518,75 @@ public sealed class TwoPhaseSendTests(PlatformFixture platform)
         var message = await MessageAsync(s.TenantId, s.MessageId);
         Assert.Equal((DeliveryStatus.Queued, 1, (DateTime?)null), (message.DeliveryStatus, message.SendAttempt, message.SendLeaseUntil));
         Assert.Equal(0, sms.Calls);
+    }
+
+    /// <summary>Final fix wave (F4): too little of the lease left to call the provider → Transient pre-send failure, Queued again, no call.</summary>
+    [Fact]
+    public async Task Lease_too_short_before_the_call_requeues_without_calling_the_provider()
+    {
+        var s = await SeedAsync();
+        var sms = new ScriptedSms();
+        var time = new FixedTime(Noon);
+        var sender = Sender(sms, time: time);
+        SendClaim claim;
+        await using (var db = TenantScope.Create(Sql, s.TenantId))
+            claim = (await sender.ClaimAsync(db, s.MessageId, Ct))!;
+
+        time.Now = claim.LeaseUntil - MessageSender.PreSendLeaseMargin + TimeSpan.FromSeconds(1);
+        var thrown = await Assert.ThrowsAsync<ProviderSendException>(() => sender.SendClaimedAsync(claim, Ct));
+        Assert.Equal((ProviderFailureKind.Transient, MessageSender.LeaseExpiredBeforeSendCode), (thrown.Kind, thrown.Code));
+        Assert.Equal(0, sms.Calls);
+        var message = await MessageAsync(s.TenantId, s.MessageId);
+        Assert.Equal((DeliveryStatus.Queued, 1, (DateTime?)null), (message.DeliveryStatus, message.SendAttempt, message.SendLeaseUntil));
+
+        // With the margin left, the call goes ahead.
+        time.Now = Noon;
+        await using (var db = TenantScope.Create(Sql, s.TenantId))
+            claim = (await sender.ClaimAsync(db, s.MessageId, Ct))!;
+        time.Now = claim.LeaseUntil - MessageSender.PreSendLeaseMargin - TimeSpan.FromSeconds(1);
+        Assert.Equal(SendOutcome.Sent, await sender.SendClaimedAsync(claim, Ct));
+        Assert.Equal(1, sms.Calls);
+    }
+
+    /// <summary>Final fix wave (T2): a pre-send failure spent no provider call and does not exhaust the attempts; a provider's Transient does.</summary>
+    [Fact]
+    public async Task Pre_send_failures_do_not_count_towards_max_attempts()
+    {
+        var s = await SeedAsync();
+        var sender = Sender(new ScriptedSms());
+        var max = new SendOptions().MaxAttempts;
+        foreach (var code in new[] { "twilio-secret-unavailable", "sendgrid-secret-unavailable", "twilio-no-route-key", "twilio-route-key-unreadable",
+                     MessageSender.CancelledBeforeSendCode, MessageSender.LeaseExpiredBeforeSendCode })
+        {
+            Assert.True(MessageSender.IsPreSendCode(code), code);
+            await using (var db = TenantScope.Create(Sql, s.TenantId))
+                await sender.ClaimAsync(db, s.MessageId, Ct);
+            await using (var admin = await Db.OpenAsync(Sql.AdminConnectionString, s.TenantId))
+                await Db.ExecAsync(admin, "UPDATE crm.Message SET SendAttempt = @a WHERE Id = @m", ("@a", max), ("@m", s.MessageId));
+            await using (var db = TenantScope.Create(Sql, s.TenantId))
+                Assert.Equal(SendOutcome.Requeued, await sender.RecordOutcomeAsync(db, s.MessageId, max, null,
+                    new ProviderSendException(ProviderFailureKind.Transient, code), Ct));
+        }
+        Assert.False(MessageSender.IsPreSendCode("twilio-http-503"));
+        await using (var db = TenantScope.Create(Sql, s.TenantId))
+            await sender.ClaimAsync(db, s.MessageId, Ct);
+        await using (var admin = await Db.OpenAsync(Sql.AdminConnectionString, s.TenantId))
+            await Db.ExecAsync(admin, "UPDATE crm.Message SET SendAttempt = @a WHERE Id = @m", ("@a", max), ("@m", s.MessageId));
+        await using (var db = TenantScope.Create(Sql, s.TenantId))
+            Assert.Equal(SendOutcome.Failed, await sender.RecordOutcomeAsync(db, s.MessageId, max, null,
+                new ProviderSendException(ProviderFailureKind.Transient, "twilio-http-503"), Ct));
+    }
+
+    /// <summary>Final fix wave (F4): the lease and the lookup grace are at least a minute each.</summary>
+    [Fact]
+    public void Send_options_need_a_minute_of_lease_and_grace()
+    {
+        static SendOptions From(string key, string value) =>
+            SendOptions.From(new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?> { [key] = value }).Build());
+        Assert.Throws<InvalidOperationException>(() => From(SendOptions.LeaseDurationKey, "00:00:59"));
+        Assert.Throws<InvalidOperationException>(() => From(SendOptions.LookupGraceKey, "00:00:30"));
+        Assert.Equal(TimeSpan.FromMinutes(1), From(SendOptions.LeaseDurationKey, "00:01:00").LeaseDuration);
+        Assert.Equal(TimeSpan.FromMinutes(1), From(SendOptions.LookupGraceKey, "00:01:00").LookupGrace);
     }
 
     [Fact]

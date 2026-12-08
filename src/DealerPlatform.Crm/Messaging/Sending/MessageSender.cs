@@ -70,6 +70,30 @@ public partial class MessageSender(
     /// <summary>The code of the Transient outcome recorded when the send is cancelled after its claim, before the provider call (M2).</summary>
     public const string CancelledBeforeSendCode = "cancelled-before-send";
 
+    /// <summary>
+    /// Final fix wave (F4): the code of the Transient outcome recorded when too little of the claim's lease is left to call the provider (less
+    /// than <see cref="PreSendLeaseMargin"/>): nothing was sent, and a call now could outlive the lease and race the reaper.
+    /// </summary>
+    public const string LeaseExpiredBeforeSendCode = "lease-expired-before-send";
+
+    /// <summary>F4: the lease a provider call needs left when it starts: the provider's send timeout plus 5 seconds.</summary>
+    public static readonly TimeSpan PreSendLeaseMargin =
+        (Twilio.TwilioClient.SendTimeout > SendGrid.SendGridClient.SendTimeout ? Twilio.TwilioClient.SendTimeout : SendGrid.SendGridClient.SendTimeout)
+        + TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// Final fix wave (T2): whether a Transient failure code is one found before anything reached the provider (a connection secret or route key
+    /// that could not be read, a send cancelled or out of lease before the call). Such a failure does not count towards
+    /// <see cref="SendOptions.MaxAttempts"/>: no provider call was spent.
+    /// </summary>
+    public static bool IsPreSendCode(string? code) => code is not null
+        && (code == CancelledBeforeSendCode || code == LeaseExpiredBeforeSendCode
+            || code.EndsWith("-secret-unavailable", StringComparison.Ordinal) || code.EndsWith("-no-route-key", StringComparison.Ordinal)
+            || code.EndsWith("-route-key-unreadable", StringComparison.Ordinal));
+
+    /// <summary>Whether the claim's lease leaves too little time to call the provider (F4).</summary>
+    internal static bool LeaseTooShort(DateTime leaseUntilUtc, DateTime nowUtc) => nowUtc >= leaseUntilUtc - PreSendLeaseMargin;
+
     /// <summary>The failure reason of an <see cref="ProviderFailureKind.Expired"/> send (spec 7.1).</summary>
     public const string ExpiredReason = "expired-quiet-hours";
 
@@ -128,6 +152,18 @@ public partial class MessageSender(
         {
             await RecordAsync(claim, null, new ProviderSendException(ProviderFailureKind.Transient, CancelledBeforeSendCode));
             ct.ThrowIfCancellationRequested();
+        }
+
+        // F4: the provider is never called with less than the call's own timeout (plus a margin) left on the lease: past the lease the reaper
+        // may already be settling this attempt. Nothing was sent, so it is a Transient pre-send failure (queued again and rethrown for a retry).
+        if (LeaseTooShort(claim.LeaseUntil, time.GetUtcNow().UtcDateTime))
+        {
+            LogLeaseTooShort(logger, claim.MessageId, claim.Attempt);
+            var expired = new ProviderSendException(ProviderFailureKind.Transient, LeaseExpiredBeforeSendCode);
+            var recorded = await RecordAsync(claim, null, expired);
+            if (recorded == SendOutcome.Requeued)
+                throw expired;
+            return recorded;
         }
 
         var call = await ProviderCall.InvokeAsync(() => claim.Channel == ContactChannel.Sms
@@ -210,9 +246,10 @@ public partial class MessageSender(
             }
 
             var conversation = await db.Set<Conversation>().AsNoTracking().SingleOrDefaultAsync(c => c.Id == message.ConversationId, token);
-            if (failure!.Kind == ProviderFailureKind.Transient && attempt >= options.MaxAttempts)
+            if (failure!.Kind == ProviderFailureKind.Transient && attempt >= options.MaxAttempts && !IsPreSendCode(failure.Code))
             {
-                // M3: no more attempts: failed instead of requeued (and not rethrown, so the host does not retry).
+                // M3: no more attempts: failed instead of requeued (and not rethrown, so the host does not retry). T2: a pre-send failure
+                // spent no provider call and does not count.
                 LogProviderRefused(logger, messageId, attempt, failure.Kind, failure.Code);
                 Fail(db, message, conversation, conversation?.Channel, AttemptsExhaustedReason, now);
                 return SendOutcome.Failed;
@@ -606,6 +643,9 @@ public partial class MessageSender(
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Message {MessageId}: a pending provider status carried another provider id than the send's; dropped.")]
     private static partial void LogPendingMismatch(ILogger logger, Guid messageId);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Message {MessageId} attempt {Attempt}: too little of the claim's lease is left to call the provider; queued again.")]
+    private static partial void LogLeaseTooShort(ILogger logger, Guid messageId, int attempt);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "SMS message {MessageId}: only {Seconds} s left before quiet hours; not handed to the provider now.")]
     private static partial void LogValidityTooShort(ILogger logger, Guid messageId, int seconds);

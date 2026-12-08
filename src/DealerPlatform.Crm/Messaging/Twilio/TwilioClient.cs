@@ -87,6 +87,8 @@ public sealed class TwilioClient(IHttpClientFactory http)
             Content = new FormUrlEncodedContent(form),
         };
         request.Headers.Authorization = Authorization(config, credentials);
+        // T5: a fresh connection per send, so a stale pooled connection can never make the handler replay the POST.
+        request.Headers.ConnectionClose = true;
         return http.CreateClient(SendClientName).SendAsync(request, HttpCompletionOption.ResponseContentRead, ct);
     }
 

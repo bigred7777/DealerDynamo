@@ -18,15 +18,15 @@ public sealed class SendOptions
     public static readonly TimeSpan MinValidityPeriod = TimeSpan.FromSeconds(60);
 
     /// <summary>
-    /// How long a claim may take to record its outcome (<see cref="Data.Crm.Message.SendLeaseUntil"/> = claim time + this). Positive, at
-    /// most 1 hour. Default 5 minutes.
+    /// How long a claim may take to record its outcome (<see cref="Data.Crm.Message.SendLeaseUntil"/> = claim time + this). 1 minute to
+    /// 1 hour. Default 5 minutes.
     /// </summary>
     public TimeSpan LeaseDuration { get; init; } = TimeSpan.FromMinutes(5);
 
     /// <summary>
     /// How long past the lease the send reaper keeps waiting for a callback or a definite lookup answer (Task 2, spec 7.1): after
     /// <c>SendLeaseUntil</c> + this, NotFound requeues a message and anything else unresolved fails it (<c>send-outcome-unknown</c>). It is
-    /// also the end of the lookup window. Positive, at most 24 hours. Default 10 minutes.
+    /// also the end of the lookup window. 1 minute to 24 hours. Default 10 minutes.
     /// </summary>
     public TimeSpan LookupGrace { get; init; } = TimeSpan.FromMinutes(10);
 
@@ -39,10 +39,12 @@ public sealed class SendOptions
     /// <exception cref="InvalidOperationException">A value is out of range (the message names the setting, not the value).</exception>
     public void Validate()
     {
-        if (LeaseDuration <= TimeSpan.Zero || LeaseDuration > TimeSpan.FromHours(1))
-            throw new InvalidOperationException($"Setting '{LeaseDurationKey}' must be a positive time span of at most 1 hour.");
-        if (LookupGrace <= TimeSpan.Zero || LookupGrace > TimeSpan.FromHours(24))
-            throw new InvalidOperationException($"Setting '{LookupGraceKey}' must be a positive time span of at most 24 hours.");
+        // Final fix wave (F4): at least a minute each, so a claim always leaves room for the provider call (MessageSender.PreSendLeaseMargin)
+        // and the reaper's lookup window is never empty.
+        if (LeaseDuration < TimeSpan.FromMinutes(1) || LeaseDuration > TimeSpan.FromHours(1))
+            throw new InvalidOperationException($"Setting '{LeaseDurationKey}' must be a time span from 1 minute to 1 hour.");
+        if (LookupGrace < TimeSpan.FromMinutes(1) || LookupGrace > TimeSpan.FromHours(24))
+            throw new InvalidOperationException($"Setting '{LookupGraceKey}' must be a time span from 1 minute to 24 hours.");
         if (MaxAttempts is < 1 or > 20)
             throw new InvalidOperationException($"Setting '{MaxAttemptsKey}' must be a whole number from 1 to 20.");
     }

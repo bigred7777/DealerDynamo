@@ -256,7 +256,7 @@ public sealed class ReaperTests(PlatformFixture platform)
 
         // The lookup window: from a minute before the claim to the lease end plus the grace; matched on the stored body hash.
         var asked = Assert.Single(sms.Asked);
-        Assert.Equal((s.MessageId, s.Sender, s.Phone, Noon.AddMinutes(-1), GraceEnd),
+        Assert.Equal((s.MessageId, s.Sender, s.Phone, Noon.AddMinutes(-5), GraceEnd), // T6: 5 minutes of clock slack
             (asked.MessageId, asked.From, asked.To, asked.SentAfterUtc, asked.SentBeforeUtc));
         Assert.Equal(message.BodyHash, asked.BodyHash);
         Assert.Empty(await FailureNotesAsync(s));
@@ -429,7 +429,7 @@ public sealed class ReaperTests(PlatformFixture platform)
         await ReapAsync(s.TenantId, row.Id, Reaper(sms, new FixedTime(LeaseEnd.AddMinutes(1)), sender));
         Assert.Null((await SystemRequestAsync(s.TenantId)).FailedAt);
         var asked = Assert.Single(sms.Asked);
-        Assert.Equal((row.Id, s.OurNumber, s.Phone, Noon.AddMinutes(-1), GraceEnd), (asked.MessageId, asked.From, asked.To, asked.SentAfterUtc, asked.SentBeforeUtc));
+        Assert.Equal((row.Id, s.OurNumber, s.Phone, Noon.AddMinutes(-5), GraceEnd), (asked.MessageId, asked.From, asked.To, asked.SentAfterUtc, asked.SentBeforeUtc));
         Assert.Equal(32, asked.BodyHash.Length);
 
         sms.Lookup = _ => new SendLookupResult.NotFound();
@@ -575,6 +575,71 @@ public sealed class ReaperTests(PlatformFixture platform)
             Assert.Equal((1, (DateTime?)late.Now, "SMlate1"), (row.SendAttempt, row.SentAt, row.OutboundProviderMessageId));
         else
             Assert.Equal((2, (DateTime?)late.Now, (DateTime?)null), (row.SendAttempt, row.SendingStartedAt, row.SentAt));
+    }
+
+    /// <summary>Final fix wave (T1): a status callback that proves acceptance while the lookup runs wins under the reaper's lock: Sent, never failed.</summary>
+    [Fact]
+    public async Task Reaper_settles_as_sent_when_a_callback_proved_acceptance_during_the_lookup()
+    {
+        var s = await SeedAsync();
+        var sms = new FakeSms { Lookup = _ => new SendLookupResult.Unknown() };
+        await ClaimAsync(s, sms);
+        sms.DuringLookup = async _ =>
+        {
+            await using var admin = await Db.OpenAsync(Sql.AdminConnectionString, s.TenantId);
+            await Db.ExecAsync(admin, "UPDATE crm.Message SET PendingProviderMessageId = N'SMproven1', PendingProviderStatus = N'Delivered' WHERE Id = @m",
+                ("@m", s.MessageId));
+        };
+        await ReapAsync(s.TenantId, s.MessageId, Reaper(sms, new FixedTime(GraceEnd.AddMinutes(1))));
+        var message = await MessageAsync(s.TenantId, s.MessageId);
+        Assert.Equal((DeliveryStatus.Delivered, "SMproven1"), (message.DeliveryStatus, message.ProviderMessageId));
+        Assert.Empty(await FailureNotesAsync(s));
+    }
+
+    /// <summary>Final fix wave (T1, the system-text equivalent).</summary>
+    [Fact]
+    public async Task Reaper_settles_system_text_as_sent_when_a_callback_proved_acceptance_during_the_lookup()
+    {
+        var s = await SeedOptOutAsync();
+        var sms = new FakeSms { OnSend = _ => throw new TimeoutException() };
+        await HandleSystemSmsAsync(s, Guid.NewGuid(), SystemTexts(sms, new FixedTime(Noon)));
+        var rowId = (await SystemRequestAsync(s.TenantId)).Id;
+        sms.Lookup = _ => new SendLookupResult.NotFound();
+        sms.DuringLookup = async _ =>
+        {
+            await using var admin = await Db.OpenAsync(Sql.AdminConnectionString, s.TenantId);
+            await Db.ExecAsync(admin, "UPDATE crm.SystemSmsRequest SET PendingProviderMessageId = N'SMproven2', PendingProviderStatus = N'Sent' WHERE Id = @r",
+                ("@r", rowId));
+        };
+        var late = new FixedTime(GraceEnd.AddMinutes(1));
+        await ReapAsync(s.TenantId, rowId, Reaper(sms, late, SystemTexts(sms, late)));
+        var row = await SystemRequestAsync(s.TenantId);
+        Assert.Equal(("SMproven2", (DateTime?)null), (row.OutboundProviderMessageId, row.FailedAt));
+        Assert.NotNull(row.SentAt);
+    }
+
+    /// <summary>Final fix wave (T3): a lookup's Found whose provider id is already another row's is Unknown (failed after the grace, never Sent twice).</summary>
+    [Fact]
+    public async Task Reaper_rejects_a_found_id_already_settled_on_another_row()
+    {
+        var s = await SeedAsync();
+        await using (var db = TenantScope.Create(Sql, s.TenantId))
+        {
+            var conversationId = await db.Set<Message>().Where(m => m.Id == s.MessageId).Select(m => m.ConversationId).SingleAsync();
+            db.Add(new Message
+            {
+                TenantId = s.TenantId, ConversationId = conversationId, Direction = Direction.Outbound, FromAddress = s.Sender, ToAddress = s.Phone,
+                Body = "On my way", DeliveryStatus = DeliveryStatus.Sent, SentAt = Noon.AddMinutes(-30), ProviderMessageId = "SMdup1",
+                Purpose = MessagePurpose.Conversational,
+            });
+            await db.SaveChangesAsync();
+        }
+        var sms = new FakeSms { Lookup = _ => new SendLookupResult.Found("SMdup1") };
+        await ClaimAsync(s, sms);
+        await ReapAsync(s.TenantId, s.MessageId, Reaper(sms, new FixedTime(GraceEnd.AddMinutes(1))));
+        var message = await MessageAsync(s.TenantId, s.MessageId);
+        Assert.Equal((DeliveryStatus.Failed, (string?)null), (message.DeliveryStatus, message.ProviderMessageId));
+        Assert.Contains(MessageSender.UnknownOutcomeReason, Assert.Single(await FailureNotesAsync(s)), StringComparison.Ordinal);
     }
 
     /// <summary>M1: a normal Sent outcome cancels the reaper's job.</summary>

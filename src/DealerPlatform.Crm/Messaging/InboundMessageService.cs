@@ -203,7 +203,7 @@ public sealed partial class InboundMessageService(
     /// <summary>
     /// A delivery receipt for an outbound message (<c>POST /webhooks/sms/status</c>): <c>delivered</c> → <c>Delivered</c>; <c>failed</c> or
     /// <c>undelivered</c> → <c>Failed</c> (never over <c>Delivered</c>); any other status is ignored. Looked up by <c>ProviderMessageId</c>
-    /// among the tenant's outbound messages.
+    /// among the tenant's outbound messages sent with no provider connection (T4: never a real provider's message).
     /// </summary>
     public static async Task<DeliveryUpdate> UpdateDeliveryStatusAsync(PlatformDbContext db, string? providerMessageId, string? status, CancellationToken ct)
     {
@@ -220,7 +220,9 @@ public sealed partial class InboundMessageService(
         if (id is null)
             return DeliveryUpdate.UnknownMessage;
 
-        var messages = db.Set<Message>().Where(m => m.ProviderMessageId == id && m.Direction == Direction.Outbound);
+        // Final fix wave (T4): the legacy route is unsigned and connection-less: it only ever touches messages sent with no provider
+        // connection (the logging provider). A real provider's message is updated only through its signed, route-keyed webhook.
+        var messages = db.Set<Message>().Where(m => m.ProviderMessageId == id && m.Direction == Direction.Outbound && m.ConnectionId == null);
         if (!await messages.AnyAsync(ct))
             return DeliveryUpdate.UnknownMessage;
         var updated = await messages

@@ -168,6 +168,7 @@ public static class CrmServiceCollectionExtensions
     /// <item>provisioning (<see cref="TwilioProvisioningClient.ClientName"/>, <see cref="SendGridProvisioningClient.ClientName"/>): 30 s, no retrying
     /// handler (creates are not idempotent: the provisioning services look objects up before creating them).</item>
     /// </list>
+    /// None logs its requests (final fix wave F3: the default handler logs each URI, which can carry a customer's address).
     /// No client follows redirects (fix round 1, M7: a redirected POST could be replayed elsewhere; the providers never redirect their APIs), and
     /// base URLs are fixed per region enum in the clients themselves. Used by both hosts and by the live smoke tests.
     /// </summary>
@@ -182,8 +183,11 @@ public static class CrmServiceCollectionExtensions
                      (SendGridProvisioningClient.ClientName, SendGridProvisioningClient.Timeout),
                  })
         {
+            // Final fix wave (F3): no IHttpClientFactory request logging: its Information lines carry the request URI, and a suppression
+            // DELETE or a Twilio lookup puts a customer's address or number in the path or query.
             services.AddHttpClient(name, c => c.Timeout = timeout)
-                .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false });
+                .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false })
+                .RemoveAllLoggers();
         }
 
         services.TryAddSingleton<TwilioClient>();

@@ -63,15 +63,26 @@ public sealed partial class TwilioSmsProvider(
 
     private const int MaxResponseBytes = 1024 * 1024;
 
+    /// <summary>
+    /// Final fix wave (F2): Twilio's connection overrides, appended as the URL fragment of every webhook URL we give it: retry up to 5 times
+    /// (<c>rc</c>) on a 5xx, a connect timeout or a read timeout (<c>rp</c>); by default Twilio does not retry a 5xx. Twilio leaves the fragment out
+    /// of the request it sends (and so of the signed URL), so signature verification is unchanged. TO VERIFY with Twilio (spec 12): that
+    /// Messaging Service webhook URLs honour <c>#rc</c>/<c>#rp</c> as the per-message callback does.
+    /// </summary>
+    public const string ConnectionOverrides = "#rc=5&rp=5xx,ct,rt";
+
+    /// <summary>A URL without its fragment (the connection overrides), for comparing a URL we set with the one Twilio reports back.</summary>
+    public static string WithoutFragment(string? url) => url is null ? "" : url.Split('#', 2)[0];
+
     /// <summary>The status callback path of a route key (the inbound path is <see cref="InboundPath"/>).</summary>
     public static string StatusPath(string routeKey) => $"/webhooks/twilio/{routeKey}/status";
 
     public static string InboundPath(string routeKey) => $"/webhooks/twilio/{routeKey}/sms";
 
-    /// <summary><c>{publicBaseUrl}/webhooks/twilio/{routeKey}/status?m={messageId:N}</c>.</summary>
+    /// <summary><c>{publicBaseUrl}/webhooks/twilio/{routeKey}/status?m={messageId:N}</c> plus <see cref="ConnectionOverrides"/> (F2).</summary>
     public static string StatusCallbackUrl(string publicBaseUrl, string routeKey, Guid messageId) =>
         (MessagingProviders.NormalizePublicBaseUrl(publicBaseUrl) ?? throw new ArgumentException("A public base URL is required.", nameof(publicBaseUrl)))
-        + StatusPath(routeKey) + "?m=" + messageId.ToString("N");
+        + StatusPath(routeKey) + "?m=" + messageId.ToString("N") + ConnectionOverrides;
 
     public async Task<ProviderSendResult> SendAsync(ProviderConnectionContext connection, OutboundSms sms, CancellationToken ct)
     {
@@ -86,8 +97,9 @@ public sealed partial class TwilioSmsProvider(
         {
             routeKey = await routes.GetActiveKeyAsync(connection.TenantId, connection.ConnectionId, ct);
         }
-        catch (Exception e) when (e is not OperationCanceledException)
+        catch (Exception e)
         {
+            // T2: a cancellation here (a timeout: the send has no cancellable token) is before anything was sent: Transient.
             LogPrepareFailed(logger, sms.MessageId, "twilio-route-key-unreadable", e.GetType().Name);
             throw new ProviderSendException(ProviderFailureKind.Transient, "twilio-route-key-unreadable");
         }
@@ -319,7 +331,9 @@ public sealed partial class TwilioSmsProvider(
                 throw Refused(ProviderFailureKind.Transient, "twilio-secret-unavailable", messageId);
             return (config, credentials);
         }
-        catch (Exception e) when (e is not (ProviderSendException or OperationCanceledException))
+        // T2: the send never gets a cancellable token, so a cancellation here is a timeout of the secret read: before anything was sent,
+        // Transient (never Unknown).
+        catch (Exception e) when (e is not ProviderSendException)
         {
             // Ids and the exception type only: never the exception's message.
             LogPrepareFailed(logger, messageId, "twilio-secret-unavailable", e.GetType().Name);

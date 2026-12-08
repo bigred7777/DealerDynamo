@@ -225,6 +225,12 @@ public sealed class TwilioProvisioningTests(PlatformFixture platform) : IAsyncLi
         Assert.Equal("Done", service.GetProperty("status").GetString());
         Assert.All(h.Twilio.Services.Values.Where(s => s.Account == account), s => Assert.StartsWith(ApiFactory.WebhooksPublicBaseUrl + "/webhooks/twilio/",
             s.Fields["InboundRequestUrl"], StringComparison.Ordinal));
+        // F2: Twilio's connection overrides (retry a 5xx and timeouts) on both service webhooks.
+        Assert.All(h.Twilio.Services.Values.Where(s => s.Account == account), s =>
+        {
+            Assert.EndsWith("#rc=5&rp=5xx,ct,rt", s.Fields["InboundRequestUrl"], StringComparison.Ordinal);
+            Assert.EndsWith("#rc=5&rp=5xx,ct,rt", s.Fields["StatusCallback"], StringComparison.Ordinal);
+        });
     }
 
     private void AssertNoPii(string text)
@@ -1114,8 +1120,17 @@ public sealed class TwilioProvisioningTests(PlatformFixture platform) : IAsyncLi
 
         // Twilio applies it but the reply is lost: a read of the service confirms the new URLs, so the new key is promoted.
         h.Twilio.FailAfterApply = seen => seen.Uri.AbsolutePath == servicePath ? new TaskCanceledException("simulated timeout") : null;
+        // F2: the read-back compares the URLs without their fragment (Twilio's connection overrides), whether Twilio echoes it or not.
+        h.Twilio.Intercept = seen => seen.Method == HttpMethod.Get && seen.Uri.AbsolutePath == servicePath
+            ? FakeTwilio.Json(HttpStatusCode.OK, JsonSerializer.Serialize(new Dictionary<string, string>
+            {
+                ["sid"] = service.Sid, ["inbound_request_url"] = TwilioSmsProvider.WithoutFragment(service.Fields["inbound_request_url"]),
+                ["status_callback"] = TwilioSmsProvider.WithoutFragment(service.Fields["status_callback"]),
+            }))
+            : null;
         await ActAsync(h, tenantId, "messaging-service", new { });
         h.Twilio.FailAfterApply = null;
+        h.Twilio.Intercept = null;
         var key1 = (await routes.GetActiveKeyAsync(tenantId, connection.Id, default))!;
         Assert.NotEqual(key0, key1);
         Assert.Contains(key1, service.Fields["inbound_request_url"], StringComparison.Ordinal);

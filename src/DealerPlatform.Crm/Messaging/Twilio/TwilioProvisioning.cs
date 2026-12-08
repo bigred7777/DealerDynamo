@@ -1009,16 +1009,18 @@ public sealed partial class TwilioProvisioning(
             staged = await routes.StageAsync(db, tenantId, connection.Id, ProviderKind.Twilio, ct);
             await tx.CommitAsync(ct);
         }
-        var inboundUrl = baseUrl + TwilioSmsProvider.InboundPath(staged.Key);
-        var statusUrl = baseUrl + TwilioSmsProvider.StatusPath(staged.Key);
+        // F2: with Twilio's connection overrides (retry a 5xx and timeouts); compared without them when read back.
+        var inboundUrl = baseUrl + TwilioSmsProvider.InboundPath(staged.Key) + TwilioSmsProvider.ConnectionOverrides;
+        var statusUrl = baseUrl + TwilioSmsProvider.StatusPath(staged.Key) + TwilioSmsProvider.ConnectionOverrides;
         var updated = await client.PostAsync(TwilioApiHost.Messaging, auth, servicePath,
             [F("InboundRequestUrl", inboundUrl), F("InboundMethod", "POST"), F("StatusCallback", statusUrl), F("UseInboundWebhookOnNumber", "false")], ct);
         if (updated is TwilioCallResult.Unknown)
         {
             // Maybe applied: a read of the service decides. Confirmed new URLs count as success; anything else as not applied.
             var read = await client.GetAsync(TwilioApiHost.Messaging, auth, servicePath, ct);
-            if (read is TwilioCallResult.Ok service && TwilioProvisioningClient.Text(service.Body, "inbound_request_url") == inboundUrl
-                && TwilioProvisioningClient.Text(service.Body, "status_callback") == statusUrl)
+            if (read is TwilioCallResult.Ok service
+                && TwilioSmsProvider.WithoutFragment(TwilioProvisioningClient.Text(service.Body, "inbound_request_url")) == TwilioSmsProvider.WithoutFragment(inboundUrl)
+                && TwilioSmsProvider.WithoutFragment(TwilioProvisioningClient.Text(service.Body, "status_callback")) == TwilioSmsProvider.WithoutFragment(statusUrl))
                 updated = service;
         }
         if (updated is not TwilioCallResult.Ok)

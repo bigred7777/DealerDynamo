@@ -364,6 +364,17 @@ public sealed class ResolverGateTests(PlatformFixture platform)
         await ConnectionAsync(v.TenantId, null, ProviderKind.Twilio, ProviderConnectionStatus.Disabled, true, v.A);
         Assert.Equal(SendGateReasons.NoConnection, Blocked(await ResolveAsync(Resolver(settings, logging, services: services), v.TenantId, v.A)));
 
+        // Final fix wave (T7): rooftop A's own connection goes AuthFailed: A is blocked with connection-auth-failed, never sent under the
+        // group's connection; B (no connection of its own in use) keeps the tenant's.
+        await using (var admin = await Db.OpenAsync(Sql.AdminConnectionString, s.TenantId))
+            await Db.ExecAsync(admin, "UPDATE integration.ProviderConnection SET Status = N'AuthFailed' WHERE Id = @c", ("@c", rooftopConnection));
+        Assert.Equal(SendGateReasons.ConnectionAuthFailed, Blocked(await ResolveAsync(resolver, s.TenantId, s.A)));
+        Assert.Equal(tenantConnection, Assert.IsType<ProviderResolution.Ready>(await ResolveAsync(resolver, s.TenantId, s.B)).Connection.ConnectionId);
+        await using (var admin = await Db.OpenAsync(Sql.AdminConnectionString, s.TenantId))
+            await Db.ExecAsync(admin, "UPDATE integration.ProviderConnection SET Status = N'Disabled' WHERE Id = @c", ("@c", rooftopConnection));
+        // Disabled: back on the group's connection (it has a sender at A).
+        Assert.Equal(tenantConnection, Assert.IsType<ProviderResolution.Ready>(await ResolveAsync(resolver, s.TenantId, s.A)).Connection.ConnectionId);
+
         // Production with no connection rows at all: no-connection (never the Logging fallback); Development/Test: the Logging provider.
         var w = await SeedAsync();
         await CrmTestData.EnableMessagingAsync(Sql, w.TenantId, [w.A]);

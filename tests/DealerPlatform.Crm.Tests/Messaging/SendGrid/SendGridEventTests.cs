@@ -5,6 +5,7 @@ using System.Text.Json;
 using DealerPlatform.Api.Auth;
 using DealerPlatform.Caching;
 using DealerPlatform.Crm.Contacts;
+using DealerPlatform.Crm;
 using DealerPlatform.Crm.Contracts;
 using DealerPlatform.Crm.Handlers;
 using DealerPlatform.Crm.Intake;
@@ -24,6 +25,7 @@ using DealerPlatform.Testing.Api.FakeProviders;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Endpoints = DealerPlatform.Api.Endpoints.Crm.ProviderWebhookEndpoints;
 
@@ -574,6 +576,49 @@ public sealed class SendGridEventTests(PlatformFixture platform) : IAsyncLifetim
         var late = new FakeSendGrid();
         await HandleAsync(s, late, consentId);
         Assert.Empty(late.Requests);
+    }
+
+    [Fact]
+    public async Task Suppression_sync_through_the_real_client_factory_logs_no_address()
+    {
+        // Final fix wave (F3): the provider named clients log nothing of their requests. IHttpClientFactory's default handlers log each request
+        // URI at Information, and the suppression DELETE carries the customer's address in its path.
+        var s = await SeedAsync();
+        Guid consentId;
+        await using (var db = TenantScope.Create(Sql, s.SendGrid.TenantId))
+            consentId = (await LeadTransaction.RunAsync(db, token => new CustomerService(TimeProvider.System).RecordConsentAsync(db, s.CustomerId, ContactChannel.Email,
+                s.Email, ConsentStatus.OptIn, ConsentBasis.Written, "web-form", "form:43", ConsentCapturedBy.Dealer, token), Ct)).Id!.Value;
+        var fake = new FakeSendGrid();
+        var logs = new CapturingLoggerProvider();
+        var services = new ServiceCollection();
+        services.AddLogging(b => b.SetMinimumLevel(Microsoft.Extensions.Logging.LogLevel.Trace).AddProvider(logs));
+        services.AddProviderHttpClients();
+        // Only the primary handler is replaced (the fake answers); the factory's logging configuration is the production one.
+        services.AddHttpClient(SendGridClient.ApiClientName).ConfigurePrimaryHttpMessageHandler(() => new NonDisposingHandler(fake));
+        await using var sp = services.BuildServiceProvider();
+        var configuration = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { [MessagingProviders.SendGridParentApiKeyKey] = ApiFactory.SendGridParentApiKey }).Build();
+        var sync = new SendGridSuppressionSync(sp.GetRequiredService<SendGridClient>(), _api.Services.GetRequiredService<Func<Guid, PlatformDbContext>>(),
+            configuration, NullLogger<SendGridSuppressionSync>.Instance);
+        var handler = new EmailSuppressionSyncHandler(sync, NullLogger<EmailSuppressionSyncHandler>.Instance);
+        var e = new IntegrationEvent(Guid.NewGuid(), CrmEvents.EmailSuppressionSync, CrmEvents.EmailSuppressionSync, s.SendGrid.TenantId, null, Guid.NewGuid(),
+            DateTime.UtcNow, JsonSerializer.SerializeToElement(new EmailSuppressionSyncEvent(consentId), IntegrationEvent.JsonOptions));
+        await using (var db = TenantScope.Create(Sql, s.SendGrid.TenantId))
+            await handler.HandleAsync(e, db, Ct);
+
+        Assert.Equal(2, fake.Requests.Count(r => r.Method == HttpMethod.Delete));
+        var everything = string.Join("\n", logs.Entries.Select(x => x.AllText));
+        Assert.DoesNotContain(s.Email, everything, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(Uri.EscapeDataString(s.Email), everything, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(logs.Entries, x => x.Category.StartsWith("System.Net.Http.HttpClient", StringComparison.Ordinal));
+    }
+
+    /// <summary>Hands requests to a shared fake without letting the client factory dispose it.</summary>
+    private sealed class NonDisposingHandler(HttpMessageHandler inner) : DelegatingHandler(inner)
+    {
+        protected override void Dispose(bool disposing)
+        {
+        }
     }
 
     private sealed class NullSettings : ITenantSettingsCache

@@ -44,7 +44,13 @@ public static class SendGateReasons
 
     /// <summary>
     /// Plan 4 Task 13 fix round 1 (M7): email is live for the rooftop but it has no email sender on the connection (a rooftop added after the
-    /// <c>subdomain</c> step; re-run it, or run the rooftop's email <c>test-send</c>).
+    /// <c>subdomain</c> step; re-run <c>subdomain</c>: final fix wave F1b).
     /// </summary>
     public const string EmailSenderNotProvisioned = "email-sender-not-provisioned";
+
+    /// <summary>
+    /// Final fix wave (T7): the rooftop's own connection for the channel is AuthFailed (and none of its own is Active). Its sending never falls
+    /// back to the dealer group's connection (another brand); fix the rooftop's credentials, or disable its connection to use the group's.
+    /// </summary>
+    public const string ConnectionAuthFailed = "connection-auth-failed";
 }

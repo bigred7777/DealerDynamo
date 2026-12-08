@@ -86,10 +86,17 @@ public sealed partial class MessagingProviderResolver(
             }
             else
             {
-                var active = rows.Where(c => c.Status == ProviderConnectionStatus.Active).ToList();
-                var chosen = active.FirstOrDefault(c => c.RooftopId == rooftopId) ?? active.FirstOrDefault(c => c.RooftopId == null);
+                // Final fix wave (T7): a rooftop with a connection of its own in use (Active or AuthFailed) sends only through its own: never
+                // under the group's brand. An own connection that is AuthFailed (none Active) blocks with connection-auth-failed. A Draft one
+                // (being set up, never used yet) does not take the rooftop off the group's connection.
+                var own = rows.Where(c => c.RooftopId == rooftopId
+                                          && c.Status is ProviderConnectionStatus.Active or ProviderConnectionStatus.AuthFailed).ToList();
+                var chosen = own.Count > 0
+                    ? own.FirstOrDefault(c => c.Status == ProviderConnectionStatus.Active)
+                    : rows.FirstOrDefault(c => c.RooftopId == null && c.Status == ProviderConnectionStatus.Active);
                 if (chosen is null)
-                    return Block(tenantId, rooftopId, channel, SendGateReasons.NoConnection);
+                    return Block(tenantId, rooftopId, channel, own.Any(c => c.Status == ProviderConnectionStatus.AuthFailed)
+                        ? SendGateReasons.ConnectionAuthFailed : SendGateReasons.NoConnection);
                 connection = new ProviderConnectionContext(tenantId, chosen.Id, chosen.Provider, chosen.SecretVersion, ParseConfig(chosen.ConfigJson));
             }
         }

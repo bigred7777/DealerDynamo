@@ -557,6 +557,27 @@ public sealed class InboundMessagingTests(PlatformFixture platform) : IAsyncLife
             await db.Set<Message>().Where(m => m.Id == other).ExecuteUpdateAsync(u => u.SetProperty(m => m.DeliveryStatus, DeliveryStatus.Sent));
         await Status("SMout2", "delivered", from: FictionalPhone());
         Assert.Equal(DeliveryStatus.Sent, await StatusOf(other));
+
+        // Final fix wave (T4): the unsigned legacy route never touches a message sent through a provider connection.
+        Guid real;
+        await using (var db = TenantScope.Create(Sql, s.TenantId))
+        {
+            var connectionId = Assert.IsType<DealerPlatform.Crm.Messaging.Providers.ConnectionWriteResult.Ok>(await _api.Services
+                .GetRequiredService<DealerPlatform.Crm.Messaging.Providers.ProviderConnectionService>()
+                .CreateAsync(db, s.TenantId, null, DealerPlatform.Data.Integration.ProviderKind.Twilio, DealerPlatform.Data.Integration.ProviderChannel.Sms, null, default)).ConnectionId;
+            var conversationId = await db.Set<Message>().Where(m => m.Id == sent).Select(m => m.ConversationId).SingleAsync();
+            var m3 = new Message
+            {
+                TenantId = s.TenantId, ConversationId = conversationId, Direction = Direction.Outbound, FromAddress = s.OurNumber, ToAddress = s.Phone,
+                Body = "z", DeliveryStatus = DeliveryStatus.Sent, ProviderMessageId = "SMout3", SentAt = DateTime.UtcNow, Purpose = MessagePurpose.Conversational,
+                ConnectionId = connectionId,
+            };
+            db.Add(m3);
+            await db.SaveChangesAsync();
+            real = m3.Id;
+        }
+        await Status("SMout3", "delivered");
+        Assert.Equal(DeliveryStatus.Sent, await StatusOf(real));
     }
 
     [Fact]

@@ -87,7 +87,7 @@ public sealed class TwilioProviderTests(PlatformFixture platform) : IAsyncLifeti
         Assert.Equal(sms.To, seen.Form["To"]);
         Assert.Equal(sms.Body, seen.Form["Body"]);
         Assert.Equal("600", seen.Form["ValidityPeriod"]);
-        Assert.Equal($"{ApiFactory.WebhooksPublicBaseUrl}/webhooks/twilio/{t.RouteKey}/status?m={sms.MessageId:N}", seen.Form["StatusCallback"]);
+        Assert.Equal($"{ApiFactory.WebhooksPublicBaseUrl}/webhooks/twilio/{t.RouteKey}/status?m={sms.MessageId:N}#rc=5&rp=5xx,ct,rt", seen.Form["StatusCallback"]);
         // Fix round 1 (I1): the rooftop's own number goes along with the Messaging Service, so replies route back to it (R5).
         Assert.Equal(sms.From, seen.Form["From"]);
         // An API key pair is used when the connection has one (else the subaccount SID with its auth token).
@@ -97,7 +97,7 @@ public sealed class TwilioProviderTests(PlatformFixture platform) : IAsyncLifeti
         // Fix round 1 (M7): a trailing slash on Webhooks:PublicBaseUrl changes nothing (one normalised base for callbacks and verification).
         var slash = new FakeTwilio();
         await Provider(slash, ApiFactory.WebhooksPublicBaseUrl + "/ ").SendAsync(t.Context, sms, default);
-        Assert.Equal($"{ApiFactory.WebhooksPublicBaseUrl}/webhooks/twilio/{t.RouteKey}/status?m={sms.MessageId:N}", Assert.Single(slash.Requests).Form["StatusCallback"]);
+        Assert.Equal($"{ApiFactory.WebhooksPublicBaseUrl}/webhooks/twilio/{t.RouteKey}/status?m={sms.MessageId:N}#rc=5&rp=5xx,ct,rt", Assert.Single(slash.Requests).Form["StatusCallback"]);
 
         // Twilio's ceiling is 36000 s; no validity (system texts) sends none.
         await Provider(fake).SendAsync(t.Context, Sms(validity: 50_000), default);

@@ -128,6 +128,8 @@ public sealed class SendGridClient(IHttpClientFactory http)
             Content = new ByteArrayContent(json) { Headers = { ContentType = new MediaTypeHeaderValue("application/json") { CharSet = "utf-8" } } },
         };
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
+        // T5: a fresh connection per send, so a stale pooled connection can never make the handler replay the POST.
+        request.Headers.ConnectionClose = true;
         return http.CreateClient(SendClientName).SendAsync(request, HttpCompletionOption.ResponseContentRead, ct);
     }
 

@@ -30,8 +30,9 @@ namespace DealerPlatform.Crm.Messaging.Sending;
 /// (<see cref="MessagingProviderAdapters"/>) is asked; no <c>ConnectionId</c> means the Logging provider with
 /// <see cref="ProviderConnectionContext.None"/>. A connection row that is gone, or a provider with no adapter on this host, answers Unknown
 /// (never NotFound, so never a resend):
-/// sender, recipient, the claim's body hash and the window <c>SendingStartedAt − 1 min</c> to <c>SendLeaseUntil + LookupGrace</c>. An
-/// exception is Unknown.</item>
+/// sender, recipient, the claim's body hash and the window <c>SendingStartedAt − 5 min</c> (T6) to <c>SendLeaseUntil + LookupGrace</c>. An
+/// exception is Unknown. Final fix wave (T3): a Found provider id already stored on another message or system text is Unknown (never two rows
+/// settled with one provider message).</item>
 /// <item><b>Settle</b> (a transaction of its own on a sibling context, the row re-read with UPDLOCK; skipped if it is no longer Sending with
 /// the same attempt):
 /// <list type="bullet">
@@ -42,6 +43,8 @@ namespace DealerPlatform.Crm.Messaging.Sending;
 /// the next claim takes the next attempt) with <see cref="CrmEvents.MessageSendJob"/> due now, unless it has had
 /// <see cref="SendOptions.MaxAttempts"/> attempts: then Failed (<see cref="MessageSender.AttemptsExhaustedReason"/>) with one note. An
 /// email's NotFound is unreliable (spec 7.1) and counts as Unknown. A system text is never resent (ruling): Failed, as below.</item>
+/// <item>Final fix wave (T1): a status callback that proved acceptance meanwhile (<c>PendingProviderMessageId</c> on the locked row) settles
+/// it as Sent with that id, whatever the lookup said: never requeued or failed.</item>
 /// <item>Unknown (or NotFound within the grace) → wait: the job is rescheduled a minute later, on this run's transaction. Once the grace
 /// is over: Failed with <see cref="MessageSender.UnknownOutcomeReason"/> and, for a message, one timeline note. Never resent.</item>
 /// </list></item>
@@ -55,8 +58,8 @@ public sealed partial class SendReaperJobHandler(
     /// <summary>How long the reaper waits between lookups within the grace.</summary>
     public static readonly TimeSpan Interval = TimeSpan.FromMinutes(1);
 
-    /// <summary>How far before the claim the lookup window starts (clock skew between us and the provider).</summary>
-    public static readonly TimeSpan WindowSlack = TimeSpan.FromMinutes(1);
+    /// <summary>How far before the claim the lookup window starts (clock skew between us and the provider; final fix wave T6: 5 minutes).</summary>
+    public static readonly TimeSpan WindowSlack = TimeSpan.FromMinutes(5);
 
     public string Kind => CrmEvents.MessageReapJob;
 
@@ -113,6 +116,7 @@ public sealed partial class SendReaperJobHandler(
             var lookup = new SendLookup(id, m.FromAddress, m.ToAddress, m.BodyHash ?? SHA256.HashData(Encoding.UTF8.GetBytes(m.Body)),
                 Utc(started - WindowSlack), Utc(deadline));
             result = await LookupAsync(db, m.ConnectionId, m.Channel.Value, lookup, ct);
+            result = await RejectClaimedElsewhereAsync(db, id, result, ct);
         }
 
         // M2 (spec 7.1): only an SMS lookup's NotFound is reliable; an email's NotFound counts as Unknown.
@@ -134,10 +138,15 @@ public sealed partial class SendReaperJobHandler(
                 return false;
             }
 
-            switch (verdict)
+            // T1: a status callback that proved acceptance after the read above (its provider id now on the locked row) wins: Sent.
+            var settle = verdict;
+            var providerId = (result as SendLookupResult.Found)?.ProviderMessageId;
+            if (settle != Verdict.Sent && message.PendingProviderMessageId is { Length: > 0 } proven)
+                (settle, providerId) = (Verdict.Sent, proven);
+            switch (settle)
             {
                 case Verdict.Sent:
-                    await messages.MarkSentAsync(settleDb, message, ((SendLookupResult.Found)result).ProviderMessageId, now, null, null, token);
+                    await messages.MarkSentAsync(settleDb, message, providerId!, now, null, null, token);
                     await messages.ApplyPendingAsync(settleDb, message, token);
                     break;
                 case Verdict.Requeue when message.SendAttempt >= options.MaxAttempts:
@@ -161,10 +170,27 @@ public sealed partial class SendReaperJobHandler(
                     break;
             }
 
-            LogReaped(logger, id, m.SendAttempt, verdict.ToString());
+            LogReaped(logger, id, m.SendAttempt, settle.ToString());
             return true;
         }, CancellationToken.None);
         return true;
+    }
+
+    /// <summary>
+    /// Final fix wave (T3): a lookup's Found whose provider id is already stored on another message or system text is Unknown: a provider
+    /// message settles at most one row (a reused id would meter it twice and could mark the wrong send Sent).
+    /// </summary>
+    private async Task<SendLookupResult> RejectClaimedElsewhereAsync(PlatformDbContext db, Guid id, SendLookupResult result, CancellationToken ct)
+    {
+        if (result is not SendLookupResult.Found { ProviderMessageId: var sid })
+            return result;
+        if (await db.Set<Message>().AnyAsync(x => x.ProviderMessageId == sid && x.Id != id, ct)
+            || await db.Set<SystemSmsRequest>().AnyAsync(x => x.OutboundProviderMessageId == sid && x.Id != id, ct))
+        {
+            LogClaimedElsewhere(logger, id);
+            return new SendLookupResult.Unknown();
+        }
+        return result;
     }
 
     // ------------------------------------------------------------------ system texts
@@ -194,8 +220,8 @@ public sealed partial class SendReaperJobHandler(
         if (r.PendingProviderMessageId is { Length: > 0 } pendingId)
             result = new SendLookupResult.Found(pendingId);
         else if (r.FromAddress is not null && r.BodyHash is not null)
-            result = await LookupAsync(db, r.ConnectionId, ContactChannel.Sms,
-                new SendLookup(id, r.FromAddress, r.To, r.BodyHash, Utc(started - WindowSlack), Utc(deadline)), ct);
+            result = await RejectClaimedElsewhereAsync(db, id, await LookupAsync(db, r.ConnectionId, ContactChannel.Sms,
+                new SendLookup(id, r.FromAddress, r.To, r.BodyHash, Utc(started - WindowSlack), Utc(deadline)), ct), ct);
 
         // Ruling: a system text is never resent, so NotFound after the grace fails it like Unknown.
         var verdict = Decide(result, now > deadline, requeueAllowed: false);
@@ -216,14 +242,19 @@ public sealed partial class SendReaperJobHandler(
                 return false;
             }
 
-            if (verdict == Verdict.Sent)
+            // T1 (the system-text equivalent of fix round 1's M1): a callback that proved acceptance meanwhile settles it as Sent.
+            var settle = verdict;
+            var providerId = (result as SendLookupResult.Found)?.ProviderMessageId;
+            if (settle != Verdict.Sent && row.PendingProviderMessageId is { Length: > 0 } proven)
+                (settle, providerId) = (Verdict.Sent, proven);
+            if (settle == Verdict.Sent)
             {
-                await systemTexts.MarkSentAsync(settleDb, row, ((SendLookupResult.Found)result).ProviderMessageId, started, null, token);
+                await systemTexts.MarkSentAsync(settleDb, row, providerId!, started, null, token);
                 await systemTexts.ApplyPendingAsync(settleDb, row, token);
             }
             else
                 systemTexts.Fail(row, MessageSender.UnknownOutcomeReason, now);
-            LogReaped(logger, id, r.SendAttempt, verdict.ToString());
+            LogReaped(logger, id, r.SendAttempt, settle.ToString());
             return true;
         }, CancellationToken.None);
         return true;
@@ -299,6 +330,9 @@ public sealed partial class SendReaperJobHandler(
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Reaper: {Id} attempt {Attempt} settled as {Verdict}.")]
     private static partial void LogReaped(ILogger logger, Guid id, int attempt, string verdict);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Reaper: the lookup of {Id} found a provider message already settled on another row; treated as unknown.")]
+    private static partial void LogClaimedElsewhere(ILogger logger, Guid id);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Reaper: the lookup of {Id} failed with {ExceptionType}; treated as unknown.")]
     private static partial void LogLookupFailed(ILogger logger, Guid id, string exceptionType);
