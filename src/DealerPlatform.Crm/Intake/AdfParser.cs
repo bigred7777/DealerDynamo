@@ -18,6 +18,7 @@ namespace DealerPlatform.Crm.Intake;
 /// <param name="ProviderLeadId">The provider's id: "{source}:{id}" when the id element has a source attribute, else the bare id.</param>
 /// <param name="TradeIn">Text for the vehicle with interest="trade-in" ("2015 Hondo Civix EX"), or null.</param>
 /// <param name="Warnings">Short codes, never input text. Currently only <c>multiple-prospects</c>.</param>
+/// <param name="Consent">The provider's consent fields (Plan 4 Task 8), or null when the prospect carries none.</param>
 public sealed record AdfLead(
     DateTime? RequestDate,
     string? VendorName,
@@ -27,17 +28,47 @@ public sealed record AdfLead(
     DesiredVehicle? Vehicle,
     string? TradeIn,
     string? Comments,
-    IReadOnlyList<string> Warnings)
+    IReadOnlyList<string> Warnings,
+    AdfConsent? Consent = null)
 {
+    /// <summary>
+    /// The lead for processing. Plan 4 Task 8: a <see cref="Consent"/> with a disclosure text becomes an SMS <see cref="LeadConsent"/> for the
+    /// prospect's phone (captured at the consent's date, else the request date, else when processed), carrying the IP address and certificate
+    /// reference as proof; lead processing records it as <c>ThirdPartyLead</c>. No disclosure, or no phone: no consent, as before.
+    /// </summary>
     public LeadReceived ToLeadReceived(
         Guid rawPayloadId, Guid rooftopId, LeadSourceCategory category = LeadSourceCategory.Internet, LeadType type = LeadType.Sales) =>
         new(LeadReceived.CurrentVersion, rawPayloadId, rooftopId, SourceName ?? "ADF", category, type, ProviderLeadId, Person,
-            Vehicle, TradeIn, Comments, FormSubmissionId: null, Consent: null, ReceivedAt: RequestDate);
+            Vehicle, TradeIn, Comments, FormSubmissionId: null,
+            Consent: Consent is { Disclosure: { } text } && Person.Phone is { } phone
+                ? new LeadConsent(ContactChannel.Sms, phone, text, Consent.CapturedAt ?? RequestDate ?? default, Consent.IpAddress, Consent.CertificateRef)
+                : null,
+            ReceivedAt: RequestDate);
 
     /// <summary>Shape only (final review): the person, trade-in and comments are personal data.</summary>
     private bool PrintMembers(System.Text.StringBuilder builder)
     {
         builder.Append("HasRequestDate = ").Append(RequestDate is not null).Append(", Warnings = ").Append(Warnings.Count);
+        return true;
+    }
+}
+
+/// <summary>
+/// A provider's consent fields on an ADF prospect (Plan 4 Task 8). ADF 1.0 defines none, so they come from a provider extension element
+/// (<c>&lt;consent&gt;</c>, or <c>&lt;tcpa&gt;</c>, under <c>customer</c> or <c>prospect</c>) or a tagged <c>comments</c> line; see
+/// <see cref="AdfParser"/>. Personal data (the IP address): never log an instance.
+/// </summary>
+/// <param name="Disclosure">The disclosure text the consumer was shown, or null.</param>
+/// <param name="IpAddress">The consumer's IP address (validated, normalised), or null.</param>
+/// <param name="CertificateRef">A third-party consent-certificate reference, or null.</param>
+/// <param name="CapturedAt">When the consumer agreed (UTC), or null.</param>
+public sealed record AdfConsent(string? Disclosure, string? IpAddress, string? CertificateRef, DateTime? CapturedAt)
+{
+    /// <summary>Which fields are present, never their values.</summary>
+    private bool PrintMembers(System.Text.StringBuilder builder)
+    {
+        builder.Append("HasDisclosure = ").Append(Disclosure is not null).Append(", HasIpAddress = ").Append(IpAddress is not null)
+            .Append(", HasCertificateRef = ").Append(CertificateRef is not null);
         return true;
     }
 }
@@ -54,9 +85,21 @@ public abstract record AdfParseResult
 /// Safe parser for ADF/XML 1.0 lead payloads from third parties. Never throws for bad input: every failure is a
 /// <see cref="AdfParseResult.Rejected"/> with a fixed reason code. DTDs and entities are refused outright (XXE, billion laughs).
 /// Element and attribute names are matched case-insensitively.
+/// <para>
+/// <b>Consent (Plan 4 Task 8).</b> ADF 1.0 has no consent element, so providers that pass TCPA consent use an extension. Recognised: a
+/// <c>&lt;consent&gt;</c> (or <c>&lt;tcpa&gt;</c>) element under <c>customer</c> (first) or <c>prospect</c>, with children
+/// <c>disclosure</c> (or <c>text</c>), <c>ipaddress</c> (or <c>ip</c>), <c>certificate</c> (or <c>certificateref</c>) and <c>date</c>. When it
+/// gives no disclosure, a line of <c>customer/comments</c> starting with <c>TCPA:</c> or <c>Consent:</c> (any case) is taken as the
+/// disclosure, but then (final fix wave F11) without proof: the IP address and certificate are dropped. An IP address that does not parse is dropped. Nothing found: <see cref="AdfLead.Consent"/> is null, so no consent is
+/// recorded and none is eligible.
+/// </para>
 /// </summary>
 public static class AdfParser
 {
+    public const int MaxDisclosureLength = 2000;
+    public const int MaxCertificateRefLength = 200;
+    public const int MaxIpAddressLength = 45;
+
     // Lead.cs / Customer.cs configure no length for these columns (nvarchar(max)), so the caps below are defensive choices, not column
     // sizes. Where a column does have a size, the cap equals it: TradeInDescription 500, CustomerAddress.PostalCode 20,
     // CustomerEmail.Address 320 (NormalizeEmail already limits to 254).
@@ -314,7 +357,51 @@ public static class AdfParser
 
         return new AdfParseResult.Ok(new AdfLead(
             ParseDate(Text(Child(prospect, "requestdate"), 64)), vendor, providerName, providerId, person, vehicle, tradeIn, comments,
-            warnings));
+            warnings, MapConsent(prospect, comments)));
+    }
+
+    /// <summary>The consent extension (see the type remarks), or null when the prospect carries no consent field.</summary>
+    private static AdfConsent? MapConsent(XElement prospect, string? comments)
+    {
+        var customer = Child(prospect, "customer");
+        var element = Child(customer, "consent") ?? Child(customer, "tcpa") ?? Child(prospect, "consent") ?? Child(prospect, "tcpa");
+        var structured = Text(Child(element, "disclosure") ?? Child(element, "text"), MaxDisclosureLength);
+        var disclosure = structured ?? DisclosureFromComments(comments);
+        var ip = NormalizeIp(Text(Child(element, "ipaddress") ?? Child(element, "ip"), 64));
+        var certificate = Text(Child(element, "certificate") ?? Child(element, "certificateref"), MaxCertificateRefLength);
+        // Final fix wave (F11): proof needs the structured disclosure. A disclosure taken from a comments line still records the (relayed,
+        // Verbal) consent, but never with proof: the IP address and certificate are dropped with it.
+        if (structured is null)
+            (ip, certificate) = (null, null);
+        var date = ParseDate(Text(Child(element, "date"), 64));
+        return disclosure is null && ip is null && certificate is null ? null : new AdfConsent(disclosure, ip, certificate, date);
+    }
+
+    private static readonly string[] DisclosureTags = ["TCPA:", "Consent:"];
+
+    private static string? DisclosureFromComments(string? comments)
+    {
+        if (comments is null)
+            return null;
+        foreach (var line in comments.Split('\n'))
+        {
+            var trimmed = line.Trim();
+            foreach (var tag in DisclosureTags)
+            {
+                if (trimmed.StartsWith(tag, StringComparison.OrdinalIgnoreCase))
+                    return Cap(trimmed[tag.Length..], MaxDisclosureLength);
+            }
+        }
+        return null;
+    }
+
+    /// <summary>An IPv4 or IPv6 address in canonical text, or null when <paramref name="value"/> is not one.</summary>
+    private static string? NormalizeIp(string? value)
+    {
+        if (value is null || !(value.Contains('.') || value.Contains(':')) || !System.Net.IPAddress.TryParse(value, out var address))
+            return null;
+        var text = address.ToString();
+        return text.Length <= MaxIpAddressLength ? text : null;
     }
 
     private static DesiredVehicle? MapVehicle(XElement v)

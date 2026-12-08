@@ -14,10 +14,31 @@ public static class Purposes
     public const string CreditApplicationResidence = "fi.CreditApplication.Residence";
     public const string CreditReport = "fi.CreditReport.Report";
 
+    /// <summary>
+    /// A messaging provider connection's credential JSON (Plan 4 Task 5, spec 7.3), one blob per <c>integration.ProviderConnectionSecret</c>
+    /// row; the row id is that row's <c>Id</c> (new for every version). Read audit: <c>Read:Credentials</c>.
+    /// </summary>
+    public const string ProviderConnectionCredentials = "integration.ProviderConnectionSecret.Credentials";
+
+    /// <summary>
+    /// A brand unit's 10DLC business profile PII (Plan 4 Task 10, spec 7.7): the EIN and the authorized contact's name, email and phone, as one
+    /// JSON blob per <c>integration.MessagingBusinessProfile</c> row; the row id is the brand unit's <c>business-profile</c>
+    /// <c>integration.MessagingOnboarding</c> row id. Read audit: <c>Read:BusinessProfile</c>.
+    /// </summary>
+    public const string MessagingOnboardingBusinessProfile = "integration.MessagingOnboarding.BusinessProfile";
+
+    /// <summary>
+    /// A provider webhook route key (Plan 4 Task 9, spec 7.4), one per <c>integration.ProviderWebhookRoute</c> row (whose lookup column is the
+    /// key's SHA-256); the row id is that row's <c>Id</c>. Read by the send adapter to build each message's status callback URL. No read audit:
+    /// the key only routes a callback, whose provider signature is still verified.
+    /// </summary>
+    public const string ProviderWebhookRouteKey = "integration.ProviderWebhookRoute.Key";
+
     public static IReadOnlySet<string> All { get; } = new HashSet<string>(StringComparer.Ordinal)
     {
         CustomerSsn, CustomerDateOfBirth, CustomerDriverLicenseNumber,
         CreditApplicationIncome, CreditApplicationEmployer, CreditApplicationResidence, CreditReport,
+        ProviderConnectionCredentials, MessagingOnboardingBusinessProfile, ProviderWebhookRouteKey,
     };
 
     internal static void EnsureKnown(string purpose)

@@ -268,6 +268,13 @@ public sealed class ConsumerHost(
         {
             // Shutting down: the message stays unacked and is redelivered; the inbox makes that safe.
         }
+        catch (Exception ex) when (ct.IsCancellationRequested)
+        {
+            // Plan 4 Task 15: shutting down, and the channel or the database went first (AlreadyClosedException, a cancelled command's
+            // SqlException). The message stays unacked and the broker redelivers it to the next consumer: a clean stop, not an error.
+            logger.LogInformation("Consumer {Consumer} stopping: message {MessageId} left unsettled ({Error}); it is redelivered.",
+                handler.Name, ea.BasicProperties.MessageId, Describe(ex));
+        }
         catch (Exception ex)
         {
             // Could not settle (republish or ack failed): never leave the delivery dangling. Replace this consumer's
@@ -334,6 +341,11 @@ public sealed class ConsumerHost(
                 try { await tx.RollbackAsync(CancellationToken.None); }
                 catch (Exception rollbackEx) { logger.LogWarning("Rollback failed for message {MessageId} ({Error}).", envelope.MessageId, Describe(rollbackEx)); }
             }
+
+            // Plan 4 Task 15: stopping. A cancelled command fails as a SqlException (3980) or a closed connection rather than a cancellation;
+            // that says nothing about the message, so no retry is counted and nothing is republished: it stays unacked and is redelivered.
+            if (ct.IsCancellationRequested)
+                throw new OperationCanceledException("The consumer host is stopping.", ex, ct);
 
             if (IsTransient(ex) && options.RetryDelays.Count > 0)
             {

@@ -31,6 +31,13 @@ public static class CrmEvents
     public const string MessageSendJob = "crm.message.send";
 
     /// <summary>
+    /// The scheduled job (kind) of the send reaper (Plan 4 Task 2, spec 7.1): refId is the id of a send claimed as Sending, either a
+    /// <c>crm.Message</c> or a <c>crm.SystemSmsRequest</c> (the handler tells them apart by which table holds the id). Scheduled by the claim
+    /// for its lease end; reschedules itself every minute while it waits within the grace.
+    /// </summary>
+    public const string MessageReapJob = "crm.message.reap";
+
+    /// <summary>
     /// <c>crm.message.received</c> (Task 12): an inbound SMS or email reply was appended to a customer's conversation. Payload
     /// <see cref="MessageReceivedEvent"/>, ids only; the realtime layer binds it and tells the assignee.
     /// </summary>
@@ -89,7 +96,56 @@ public static class CrmEvents
     /// <c>Campaign.ScheduledAt</c>; each run sends one batch and reschedules itself until every recipient is done.
     /// </summary>
     public const string CampaignSendJob = "crm.campaign.send";
+
+    /// <summary>
+    /// <c>crm.usage.threshold</c> (Plan 4 Task 7, spec 7.6): a rooftop's sent units for a channel reached 80% or 100% of its allowance in
+    /// the current period; at most once per threshold per period. Payload <see cref="UsageThresholdEvent"/>: the rooftop id, the channel and
+    /// the threshold, nothing else. Bound by the realtime layer.
+    /// </summary>
+    public const string UsageThreshold = "crm.usage.threshold";
+
+    /// <summary>
+    /// The scheduled job (kind) of the third-party consent kill switch (Plan 4 Task 8, spec 7.9 safeguard 5): refId is the tenant id. First
+    /// scheduled when an operator grants <c>sms.allowThirdPartyLeadConsent</c>; runs daily while the tenant has a current or future period of
+    /// it, and stops (no next run) once none is left.
+    /// </summary>
+    public const string ThirdPartyConsentCheckJob = "crm.consent.third_party_check";
+
+    /// <summary>
+    /// The scheduled job (kind) of the messaging onboarding reconciler (Plan 4 Task 12, spec 7.7): refId is the tenant id. Scheduled when a
+    /// provisioning step starts waiting on the provider; runs every 15 minutes while any step of the tenant is WaitingOnProvider, then stops.
+    /// </summary>
+    public const string OnboardingReconcileJob = "crm.onboarding.reconcile";
+
+    /// <summary>
+    /// <c>crm.consent.third_party_disabled</c> (Plan 4 Task 8): the kill switch ended the tenant's third-party consent override. Payload
+    /// <see cref="ThirdPartyConsentDisabledEvent"/>: ids only. Bound by the realtime layer.
+    /// </summary>
+    public const string ThirdPartyConsentDisabled = "crm.consent.third_party_disabled";
+
+    /// <summary>
+    /// <c>crm.email.suppression_sync</c> (Plan 4 Task 11, spec 7.4): a Written email opt-in was recorded, so the provider's unsubscribe and
+    /// bounce suppressions for the address are cleared (never spam reports). Written to the outbox with the consent row, so it runs after
+    /// commit and a provider failure never rolls the consent back. Payload <see cref="EmailSuppressionSyncEvent"/>: the consent id only (the
+    /// consumer <c>crm-email-suppression</c> reads the address from the row). Not bound by the realtime layer.
+    /// </summary>
+    public const string EmailSuppressionSync = "crm.email.suppression_sync";
 }
+
+/// <summary><c>crm.email.suppression_sync</c>: the Written email OptIn <c>ContactConsent</c> row; identifiers only.</summary>
+public sealed record EmailSuppressionSyncEvent(Guid ConsentId);
+
+/// <summary>
+/// <c>crm.consent.third_party_disabled</c>: <see cref="EntitlementId"/> is the <c>platform.TenantEntitlement</c> row that was in effect (the
+/// first one ended when none was); operators find the rates on its <c>ThirdPartyConsent:KillSwitch</c> audit row. No personal data.
+/// </summary>
+public sealed record ThirdPartyConsentDisabledEvent(Guid EntitlementId);
+
+/// <summary>
+/// <c>crm.usage.threshold</c>: <see cref="RooftopId"/> (null for tenant-level usage), <see cref="Channel"/> (<c>Sms</c> or <c>Email</c>) and
+/// <see cref="Threshold"/> (80 or 100, percent of the allowance). No personal data.
+/// </summary>
+public sealed record UsageThresholdEvent(Guid? RooftopId, string Channel, int Threshold);
 
 /// <summary><c>crm.appointment.scheduled</c> / <c>crm.appointment.changed</c>: identifiers only (<see cref="UserId"/> is the assigned user, if any).</summary>
 public sealed record AppointmentEvent(Guid AppointmentId, Guid RooftopId, Guid? UserId);

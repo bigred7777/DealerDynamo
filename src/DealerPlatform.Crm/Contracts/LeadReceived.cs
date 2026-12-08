@@ -56,13 +56,20 @@ public record LeadPerson(string? FirstName, string? LastName, string? Email, str
 
 public record DesiredVehicle(int? Year, string? Make, string? Model, string? Trim, string? Vin, string? StockNumber, bool? IsNew);
 
-public record LeadConsent(ContactChannel Channel, string ContactPoint, string TextShown, DateTime CapturedAt)
+/// <summary>
+/// A lead's consent. <see cref="IpAddress"/> and <see cref="CertificateRef"/> (Plan 4 Task 8, optional so existing producers and stored
+/// payloads stay valid) are a third-party provider's proof of consent: with <see cref="TextShown"/> (the disclosure) they become a
+/// <c>crm.ConsentEvidence</c> row when ADF intake records the consent.
+/// </summary>
+public record LeadConsent(
+    ContactChannel Channel, string ContactPoint, string TextShown, DateTime CapturedAt, string? IpAddress = null, string? CertificateRef = null)
 {
-    /// <summary>The channel and time only, never the contact point or the text shown (final review).</summary>
+    /// <summary>The channel, time and which proof is present only, never the contact point, the text shown or the proof itself (final review).</summary>
     protected virtual bool PrintMembers(System.Text.StringBuilder builder)
     {
         ArgumentNullException.ThrowIfNull(builder);
-        builder.Append("Channel = ").Append(Channel).Append(", CapturedAt = ").Append(CapturedAt.ToString("O", System.Globalization.CultureInfo.InvariantCulture));
+        builder.Append("Channel = ").Append(Channel).Append(", CapturedAt = ").Append(CapturedAt.ToString("O", System.Globalization.CultureInfo.InvariantCulture))
+            .Append(", HasIpAddress = ").Append(IpAddress is not null).Append(", HasCertificateRef = ").Append(CertificateRef is not null);
         return true;
     }
 }

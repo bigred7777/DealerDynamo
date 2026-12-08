@@ -40,7 +40,8 @@ public sealed record RevocationResult(
 /// <item><b>Auto-convert or escalate</b> (<see cref="AutoConvertAsync"/>): the job's work, idempotent. Only phrase flags become an opt-out;
 /// word, wrong-number and who-is-this flags are escalated to managers and stay Open (fix round 1, U6).</item>
 /// </list>
-/// Every opt-out here is written through <see cref="CustomerService.RecordPointConsent"/> with the basis chosen by this code path.
+/// Every opt-out here is written through <see cref="CustomerService.RecordPointConsent"/> with the basis chosen by this code path, as
+/// <c>ConsentCapturedBy.Dealer</c> (Plan 4 Task 8: who captured it is not meaningful for an opt-out).
 /// </summary>
 public sealed partial class RevocationService(
     CustomerService customers, ITenantSettingsCache settings, IEnrollmentStopper stopper, TimeProvider time, ILogger<RevocationService> logger)
@@ -161,7 +162,7 @@ public sealed partial class RevocationService(
         ResolveAsync(db, id, rowVersion, allowedRooftops, async (flag, now, token) =>
         {
             var consent = customers.RecordPointConsent(db, flag.CustomerId, flag.Channel, flag.ContactPoint, ConsentStatus.OptOut, ConsentBasis.Verbal,
-                StaffSource(db.Tenant.UserId), EvidenceFor(flag.Id));
+                StaffSource(db.Tenant.UserId), EvidenceFor(flag.Id), ConsentCapturedBy.Dealer);
             flag.Status = PossibleRevocationStatus.Confirmed;
             if (flag.CustomerId is { } customerId)
                 await stopper.StopForCustomerAsync(db, customerId, EnrollmentStopReasons.OptedOut, autoOnly: true, token);
@@ -275,19 +276,45 @@ public sealed partial class RevocationService(
             return RevocationResult.Invalid("contactPoint", channel == ContactChannel.Sms
                 ? "Not one of the customer's phone numbers." : "Not one of the customer's email addresses.");
 
-        var consentId = await LeadTransaction.RunAsync(db, async token =>
+        var consentId = await LeadTransaction.RunAsync(db, token =>
         {
-            await LockPointAsync(db, channel.Value, point, token);
-            var now = time.GetUtcNow().UtcDateTime;
             var userId = db.Tenant.UserId;
-            var consent = customers.RecordPointConsent(db, customerId, channel.Value, point, ConsentStatus.OptOut, ConsentBasis.Verbal,
-                StaffSource(userId), evidence);
-            await CloseOpenAsync(db, channel.Value, point, PossibleRevocationStatus.Confirmed, userId, null, now, token);
-            await stopper.StopForCustomerAsync(db, customerId, EnrollmentStopReasons.OptedOut, autoOnly: true, token);
-            return consent.Id;
+            return RecordOptOutAsync(db, customerId, channel.Value, point, ConsentBasis.Verbal, StaffSource(userId), evidence, userId, token);
         }, ct);
         LogStaffOptOut(logger, customerId, channel.Value);
         return new RevocationResult(RevocationOutcome.Ok, ConsentId: consentId);
+    }
+
+    /// <summary>
+    /// A provider refused a send because the recipient opted out at the carrier or provider (Plan 4 Task 1, spec 7.1: Twilio 21610). The
+    /// same steps as <see cref="StaffOptOutAsync"/>, in the caller's open transaction (the caller saves and commits): the point's consent
+    /// lock, an OptOut (<c>InboundInitiated</c>: the recipient's own STOP, seen by the provider; <c>Source</c>
+    /// <paramref name="source"/>, <c>EvidenceRef</c> <paramref name="evidenceRef"/>), the point's Open flag Confirmed (no resolving user) and
+    /// automated cadence steps stopped. <paramref name="point"/> is already normalized (the stored recipient of an outbound message).
+    /// </summary>
+    public async Task<Guid> ProviderOptOutAsync(
+        PlatformDbContext db, Guid? customerId, ContactChannel channel, string point, string source, string evidenceRef, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        if (db.Database.CurrentTransaction is null)
+            throw new InvalidOperationException("A provider opt-out needs an open transaction (the point's consent lock).");
+        var consentId = await RecordOptOutAsync(db, customerId, channel, point, ConsentBasis.InboundInitiated, source, evidenceRef, null, ct);
+        LogProviderOptOut(logger, customerId, channel);
+        return consentId;
+    }
+
+    /// <summary>The shared opt-out steps of staff and provider opt-outs: point lock, OptOut row, open flag Confirmed, automated steps stopped.</summary>
+    private async Task<Guid> RecordOptOutAsync(
+        PlatformDbContext db, Guid? customerId, ContactChannel channel, string point, ConsentBasis basis, string source, string? evidence,
+        Guid? resolvedBy, CancellationToken ct)
+    {
+        await LockPointAsync(db, channel, point, ct);
+        var now = time.GetUtcNow().UtcDateTime;
+        var consent = customers.RecordPointConsent(db, customerId, channel, point, ConsentStatus.OptOut, basis, source, evidence, ConsentCapturedBy.Dealer);
+        await CloseOpenAsync(db, channel, point, PossibleRevocationStatus.Confirmed, resolvedBy, null, now, ct);
+        if (customerId is { } id)
+            await stopper.StopForCustomerAsync(db, id, EnrollmentStopReasons.OptedOut, autoOnly: true, ct);
+        return consent.Id;
     }
 
     /// <summary>
@@ -341,7 +368,7 @@ public sealed partial class RevocationService(
         }
 
         customers.RecordPointConsent(db, flag.CustomerId, flag.Channel, flag.ContactPoint, ConsentStatus.OptOut, ConsentBasis.Verbal,
-            AutoConvertSource, EvidenceFor(flag.Id));
+            AutoConvertSource, EvidenceFor(flag.Id), ConsentCapturedBy.Dealer);
         flag.Status = PossibleRevocationStatus.AutoConverted;
         flag.ResolvedAt = now;
         flag.ResolvedBy = null;
@@ -368,4 +395,7 @@ public sealed partial class RevocationService(
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Staff recorded an opt-out for customer {CustomerId} on {Channel}.")]
     private static partial void LogStaffOptOut(ILogger logger, Guid customerId, ContactChannel channel);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "A provider reported an opt-out for customer {CustomerId} on {Channel}.")]
+    private static partial void LogProviderOptOut(ILogger logger, Guid? customerId, ContactChannel channel);
 }

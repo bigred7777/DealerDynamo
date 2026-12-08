@@ -31,6 +31,21 @@ differ from an upgraded one. The rule below makes that impossible.
 * Schema-bound functions used by security policies stay frozen: they cannot be altered while a policy binds them.
   Table types cannot be altered at all. Changing either means a migration that creates a new one.
 
+### Grants outside the manifests (final fix wave T13)
+
+The manifests and `usp_ApplyGrants` manage `dp_app` only. A grant to any other role is written inline, either beside its
+routine in a repeatable (`GRANT EXECUTE … TO dp_platform`) or in the migration that creates the role, and its `Down`
+revokes it. Today that is:
+
+* `dp_platform` (the ops endpoints' login): a member of `dp_app`, plus inline `GRANT EXECUTE` on privileged procedures.
+* `dp_killswitch` (migration `CrmConsentCapturedBy`, the Workers' third-party consent kill switch login,
+  `ConnectionStrings:KillSwitch`): a member of `dp_app`, plus one inline column grant,
+  `UPDATE ON platform.TenantEntitlement (EffectiveTo, UpdatedAt, UpdatedBy)`. Nothing else may be granted to it. The
+  Workers check that grant (`HAS_PERMS_BY_NAME`) at startup outside Development/Test and on every kill-switch run.
+
+`usp_ApplyGrants` never touches these, so a manifest change cannot widen or remove them; review any new inline grant as a
+security change.
+
 ## Migrations and repeatables
 
 A migration may EXEC a repeatable mid-chain when something later in the chain needs the routine to exist — the

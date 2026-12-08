@@ -3,12 +3,19 @@ using DealerPlatform.Crm.Contacts;
 using DealerPlatform.Crm.Handlers;
 using DealerPlatform.Crm.Intake;
 using DealerPlatform.Crm.Messaging;
+using DealerPlatform.Crm.Messaging.Providers;
+using DealerPlatform.Crm.Messaging.SendGrid;
+using DealerPlatform.Crm.Messaging.Sending;
+using DealerPlatform.Crm.Messaging.Twilio;
+using DealerPlatform.Crm.Messaging.Usage;
+using DealerPlatform.Crm.Onboarding;
 using DealerPlatform.Crm.Pipeline;
 using DealerPlatform.Crm.Processes;
 using DealerPlatform.Crm.Reporting;
 using DealerPlatform.Crm.Scheduling;
 using DealerPlatform.Crm.Showroom;
 using DealerPlatform.Crm.Time;
+using DealerPlatform.Data.Integration;
 using DealerPlatform.Messaging.Consumers;
 using DealerPlatform.Messaging.Scheduling;
 using Microsoft.Extensions.Configuration;
@@ -74,9 +81,8 @@ public static class CrmServiceCollectionExtensions
     /// a singleton <c>ITenantSettingsCache</c> (the Workers host registers it since Task 7, for <see cref="LeadProcessor"/>'s SLA
     /// setting). Handlers: consumer <see cref="LeadReceivedHandler"/> (<c>crm-leads</c>) and jobs <see cref="LeadSlaJobHandler"/> and
     /// <see cref="LeadReconcileJobHandler"/>; outbound messages (Task 11): consumer <see cref="MessageQueuedHandler"/> (<c>crm-messages</c>)
-    /// and job <see cref="MessageSendJobHandler"/>, with the providers <paramref name="configuration"/> selects (refused at startup unless
-    /// <c>Logging</c>); Task 12: consumer <see cref="SystemSmsHandler"/> (<c>crm-system-sms</c>: opt-out confirmations and HELP replies) and
-    /// job <see cref="RevocationAutoConvertJobHandler"/>; Task 13: job <see cref="ProcessStepJobHandler"/> (<c>crm.process.step</c>); Task 15: job <see cref="AppointmentReminderJobHandler"/> (<c>crm.appointment.reminder</c>); Task 16: job <see cref="CampaignSendJobHandler"/> (<c>crm.campaign.send</c>). <see cref="RooftopClock"/> is not registered here: message sending is stateless and resolves zones from the
+    /// and job <see cref="MessageSendJobHandler"/>, with the provider each send's connection selects (<see cref="IMessagingProviderResolver"/>, Plan 4 Task 6); Task 12: consumer <see cref="SystemSmsHandler"/> (<c>crm-system-sms</c>: opt-out confirmations and HELP replies) and
+    /// job <see cref="RevocationAutoConvertJobHandler"/>; Task 13: job <see cref="ProcessStepJobHandler"/> (<c>crm.process.step</c>); Task 15: job <see cref="AppointmentReminderJobHandler"/> (<c>crm.appointment.reminder</c>); Task 16: job <see cref="CampaignSendJobHandler"/> (<c>crm.campaign.send</c>); Plan 4 Task 2: job <see cref="SendReaperJobHandler"/> (<c>crm.message.reap</c>); Plan 4 Task 8: job <see cref="ThirdPartyConsentKillSwitchJobHandler"/> (<c>crm.consent.third_party_check</c>; needs <see cref="KillSwitchContexts"/> from the host); Plan 4 Task 11: consumer <see cref="EmailSuppressionSyncHandler"/> (<c>crm-email-suppression</c>); Plan 4 Task 12: job <see cref="OnboardingReconcilerJobHandler"/> (<c>crm.onboarding.reconcile</c>). <see cref="RooftopClock"/> is not registered here: message sending is stateless and resolves zones from the
     /// settings snapshot (<see cref="RooftopClock.Zone"/>).
     /// </summary>
     public static IServiceCollection AddCrmWorkers(this IServiceCollection services, IConfiguration configuration)
@@ -89,6 +95,8 @@ public static class CrmServiceCollectionExtensions
         services.AddScheduledJobHandler<LeadSlaJobHandler>();
         services.AddScheduledJobHandler<LeadReconcileJobHandler>();
         services.AddScheduledJobHandler<MessageSendJobHandler>();
+        // Plan 4 Task 2: the send reaper (messages and system texts left Sending past their lease).
+        services.AddScheduledJobHandler<SendReaperJobHandler>();
         // Task 12: opt-out confirmations and HELP replies; possible-revocation auto-convert.
         services.AddIntegrationEventHandler<SystemSmsHandler>();
         services.AddScheduledJobHandler<RevocationAutoConvertJobHandler>();
@@ -99,14 +107,94 @@ public static class CrmServiceCollectionExtensions
         // Task 16: campaign batches (issues unsubscribe tokens: Crm:Unsubscribe is validated at the Workers' startup).
         services.TryAddSingleton(sp => CampaignSendOptions.From(sp.GetRequiredService<IConfiguration>()));
         services.AddScheduledJobHandler<CampaignSendJobHandler>();
+        // Plan 4 Task 8: the daily third-party consent kill switch (Crm:ThirdPartyConsent). It ends entitlements on the dp_killswitch login, so the
+        // host registers KillSwitchContexts (ConnectionStrings:KillSwitch, the dp_killswitch login).
+        services.TryAddSingleton(sp => ThirdPartyConsentOptions.From(sp.GetRequiredService<IConfiguration>()));
+        services.AddScheduledJobHandler<ThirdPartyConsentKillSwitchJobHandler>();
+        // Plan 4 Task 11: a Written email opt-in lifts the provider's unsubscribe and bounce suppressions after commit (crm.email.suppression_sync).
+        services.AddIntegrationEventHandler<EmailSuppressionSyncHandler>();
+        // Plan 4 Task 12: the onboarding reconciler (crm.onboarding.reconcile), every 15 minutes per tenant while a step waits on the provider.
+        services.AddScheduledJobHandler<OnboardingReconcilerJobHandler>();
         return services;
     }
 
-    /// <summary>Providers (validated: only <c>Logging</c>) and the stateless <see cref="MessageService"/> (needs <c>ITenantSettingsCache</c> and logging from the host).</summary>
+    /// <summary>
+    /// Providers (<see cref="MessagingProviders.AddMessagingProviders"/>: the Logging providers as the unkeyed defaults, the adapters registry,
+    /// the kill-switch options and the sending gate, <see cref="IMessagingProviderResolver"/>, which picks each send's provider from the
+    /// connection table; real adapters are registered keyed by provider), the two-phase <see cref="MessageSender"/> and <see cref="SystemSmsSender"/> with their <see cref="SendOptions"/>
+    /// (<c>Crm:Sending</c>, validated when first resolved) and the stateless <see cref="MessageService"/> (needs <c>ITenantSettingsCache</c>
+    /// and logging from the host).
+    /// </summary>
     private static void AddCrmMessaging(this IServiceCollection services, IConfiguration configuration)
     {
         services.AddMessagingProviders(configuration);
+        services.TryAddSingleton(sp => SendOptions.From(sp.GetRequiredService<IConfiguration>()));
+        // Plan 4 Task 7: usage metering (at each Sent transition) and the allowance check (at claim and per campaign batch). Stateless.
+        services.TryAddSingleton<UsageMeter>();
+        services.TryAddSingleton<AllowanceGate>();
+        services.TryAddSingleton<MessageSender>();
+        services.TryAddSingleton<SystemSmsSender>();
         services.TryAddSingleton<MessageService>();
+        // Plan 4 Task 9: the Twilio SMS adapter (keyed under ProviderKind.Twilio; a singleton, so HTTP goes through the named clients of
+        // AddProviderHttpClients), its webhook route keys and the delivery callbacks.
+        services.AddProviderHttpClients();
+        services.TryAddSingleton<ProviderWebhookRouteService>();
+        services.TryAddSingleton<DeliveryCallbackService>();
+        services.TryAddSingleton<ISecretAccessGuard, AlwaysAllowSecretAccess>();
+        services.AddSmsAdapter<TwilioSmsProvider>(ProviderKind.Twilio);
+        // Plan 4 Task 12: onboarding provisioning (ops actions, API) and its reconciler's polls (Workers).
+        services.TryAddSingleton<TwilioProvisioning>();
+        // Plan 4 Task 11: the SendGrid email adapter (keyed under ProviderKind.SendGrid). The suppression sync runs from the crm-email-suppression
+        // consumer (Workers).
+        services.TryAddSingleton<ISuppressionSync, SendGridSuppressionSync>();
+        services.AddEmailAdapter<SendGridEmailProvider>(ProviderKind.SendGrid);
+        // Plan 4 Task 13: SendGrid onboarding provisioning (ops actions, API) and the reconciler's domain validation polls (Workers). The DNS zone
+        // client (Azure DNS, managed identity) only when AzureDns:* is configured; without it the subdomain action answers 503 dns-not-configured.
+        services.TryAddSingleton<SendGridProvisioning>();
+        // Fix round 1 (M1): the DMARC check before a dealer's own domain goes live (spec 7.9).
+        services.TryAddSingleton<IDmarcChecker, DnsClientDmarcChecker>();
+        if (AzureDnsOptions.From(configuration) is { } dns)
+            services.TryAddSingleton<IDnsZoneClient>(_ => new AzureDnsZoneClient(dns));
+    }
+
+    /// <summary>
+    /// The provider HTTP clients (Plan 4 Tasks 9, 11-13; global constraints), one named client each, and the singletons that use them
+    /// (<see cref="TwilioClient"/>, <see cref="TwilioProvisioningClient"/>, <see cref="SendGridClient"/>, <see cref="SendGridProvisioningClient"/>):
+    /// <list type="bullet">
+    /// <item>sends (<see cref="TwilioClient.SendClientName"/>, <see cref="SendGridClient.SendClientName"/>): 10 s, and NO retrying handler: a send
+    /// POST is never retried automatically (an unknown outcome is the send path's business, never resent);</item>
+    /// <item>lookups and the idempotent suppression DELETEs (<see cref="TwilioClient.LookupClientName"/>, <see cref="SendGridClient.ApiClientName"/>):
+    /// 30 s; their callers may retry;</item>
+    /// <item>provisioning (<see cref="TwilioProvisioningClient.ClientName"/>, <see cref="SendGridProvisioningClient.ClientName"/>): 30 s, no retrying
+    /// handler (creates are not idempotent: the provisioning services look objects up before creating them).</item>
+    /// </list>
+    /// None logs its requests (final fix wave F3: the default handler logs each URI, which can carry a customer's address).
+    /// No client follows redirects (fix round 1, M7: a redirected POST could be replayed elsewhere; the providers never redirect their APIs), and
+    /// base URLs are fixed per region enum in the clients themselves. Used by both hosts and by the live smoke tests.
+    /// </summary>
+    public static IServiceCollection AddProviderHttpClients(this IServiceCollection services)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        foreach (var (name, timeout) in new[]
+                 {
+                     (TwilioClient.SendClientName, TwilioClient.SendTimeout), (TwilioClient.LookupClientName, TwilioClient.LookupTimeout),
+                     (TwilioProvisioningClient.ClientName, TwilioProvisioningClient.Timeout),
+                     (SendGridClient.SendClientName, SendGridClient.SendTimeout), (SendGridClient.ApiClientName, SendGridClient.ApiTimeout),
+                     (SendGridProvisioningClient.ClientName, SendGridProvisioningClient.Timeout),
+                 })
+        {
+            // Final fix wave (F3): no IHttpClientFactory request logging: its Information lines carry the request URI, and a suppression
+            // DELETE or a Twilio lookup puts a customer's address or number in the path or query.
+            services.AddHttpClient(name, c => c.Timeout = timeout)
+                .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false })
+                .RemoveAllLoggers();
+        }
+
+        services.TryAddSingleton<TwilioClient>();
+        services.TryAddSingleton<TwilioProvisioningClient>();
+        services.TryAddSingleton<SendGridClient>();
+        services.TryAddSingleton<SendGridProvisioningClient>();
+        return services;
     }
 
     private static void AddCrmCore(this IServiceCollection services)
@@ -128,5 +216,15 @@ public static class CrmServiceCollectionExtensions
         // Task 16 (ruling R6): unsubscribe tokens, HMAC keyed by Crm:Unsubscribe:SigningKey (env or user secrets; checked at startup by
         // UnsubscribeOptions.Validate in the Api and Workers hosts). Read from the host's configuration when first resolved.
         services.TryAddSingleton(sp => new UnsubscribeTokens(UnsubscribeOptions.From(sp.GetRequiredService<IConfiguration>())));
+        // Plan 4 Task 5: provider connections (stateless; on the caller's context) and the only decryptor of their secrets, in the API and the
+        // Workers (used by the provider adapters and webhook verification from later tasks). The reader needs IFieldEncryptor and the host's
+        // Func<Guid, PlatformDbContext> (new dp_app contexts per tenant); its decrypted-credential cache is the shared IMemoryCache.
+        services.AddMemoryCache();
+        services.TryAddSingleton<ProviderConnectionService>();
+        services.TryAddSingleton<ConnectionSecretReader>();
+        // Plan 4 Task 10: the onboarding state machine (stateless, on the caller's context; needs IFieldEncryptor for the business profile) and
+        // the computed channel liveness the sending gate (Task 6) reads.
+        services.TryAddSingleton<OnboardingService>();
+        services.TryAddSingleton<IChannelLiveStatus, ChannelLiveStatus>();
     }
 }

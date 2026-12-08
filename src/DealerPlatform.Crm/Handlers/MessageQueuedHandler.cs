@@ -9,11 +9,12 @@ namespace DealerPlatform.Crm.Handlers;
 
 /// <summary>
 /// Consumer <c>crm-messages</c> (queue <c>dp.crm-messages</c>, binding <c>crm:crm.message.queued</c>): sends the queued message with
-/// <see cref="MessageService.SendQueuedAsync"/> inside the message transaction <c>ConsumerHost</c> opened (inbox row, then this handler,
-/// then the host's save and commit). Consent is re-checked at send time; a message already sent or failed is skipped (status guard under
-/// UPDLOCK), so a redelivery (absorbed by the inbox anyway) or a concurrent <c>crm.message.send</c> job never sends twice once the first
-/// send has committed. A provider exception propagates: the host rolls back and puts the message on the retry queue. See
-/// <see cref="MessageService.SendQueuedAsync"/> for the remaining at-least-once window. Stateless (singleton).
+/// <see cref="MessageService.SendQueuedAsync"/>, the two-phase send (Plan 4 Task 1). The claim and the outcome commit in transactions of
+/// their own on new contexts; the message transaction <c>ConsumerHost</c> opened holds only its inbox row, and the provider is called with no
+/// transaction open on the send's contexts. A redelivery (absorbed by the inbox anyway) or a concurrent <c>crm.message.send</c> job finds
+/// the message no longer Queued once claimed and skips it, so a failure after the provider call never resends. A Transient provider failure
+/// puts the message back to Queued and propagates: the host rolls back its inbox row and puts the message on the retry queue. Stateless
+/// (singleton).
 /// </summary>
 public sealed class MessageQueuedHandler(MessageService messages) : IIntegrationEventHandler
 {

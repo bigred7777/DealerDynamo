@@ -1,0 +1,236 @@
+using System.Text.Json;
+using DealerPlatform.Api.Auth;
+using DealerPlatform.Api.Endpoints.Settings;
+using DealerPlatform.Api.Hosting;
+using DealerPlatform.Crm.Messaging.Providers;
+using DealerPlatform.Data;
+using DealerPlatform.Data.Auditing;
+using DealerPlatform.Data.Integration;
+using DealerPlatform.Data.Interceptors;
+using DealerPlatform.Data.Platform;
+using DealerPlatform.Settings;
+using Microsoft.Data.SqlClient;
+using Microsoft.EntityFrameworkCore;
+using LogLevel = Microsoft.Extensions.Logging.LogLevel;
+
+namespace DealerPlatform.Api.Endpoints.Ops;
+
+/// <summary>
+/// <c>/ops/tenants/{tenantId}/connections</c>: messaging provider connections and their write-only secrets (Plan 4 Task 5, spec 7.3). Same
+/// conventions as <see cref="OpsSettingsEndpoints"/>: a full operator session, the platform login (dp_platform) on its own connection with
+/// the tenant pinned read-only in SESSION_CONTEXT, impersonation refused (403, so an impersonating operator never sets a secret nor sees a
+/// hint), every write audited with tier Operator in the same transaction as the change, plus an <c>Ops:</c> row naming the operator. Writes
+/// go through <see cref="ProviderConnectionService"/>.
+/// <list type="bullet">
+/// <item><c>GET</c>: the tenant's connections, with <c>secretVersion</c>, <c>secretHint</c> (last 4, or <c>****</c>) and <c>secretSetAt</c>,
+/// never a secret. Unknown tenant: 404.</item>
+/// <item><c>POST</c>, body <c>{rooftopId?, provider, channel, config?}</c>: a Draft connection (Twilio/Sms or SendGrid/Email; config a JSON
+/// object of at most 4000 characters with no secret-looking key). 201 with the connection and its ETag, plus (Plan 4 Task 9) its webhook route
+/// key, shown only here. 400 / 404 (tenant or rooftop).</item>
+/// <item><c>PUT /{connectionId}/secret</c>, body <c>{credentials}</c>: stores a new secret version (the previous one stays valid for webhook
+/// verification for 24 h). If-Match required (428 / 412). Credentials by provider (Twilio: <c>twilioAuthToken</c>, optional API key pair;
+/// SendGrid: <c>sendGridApiKey</c>); another provider's field: 400. 204 with the new ETag. The body is never echoed or logged.</item>
+/// <item><c>POST /{connectionId}/status</c>, body <c>{status, reason}</c>: Active (needs a secret; 409 while another connection is active for
+/// the same rooftop-or-tenant and channel) or Disabled. Reason required (it lands on the audit rows). If-Match required. 204 with the new ETag.</item>
+/// </list>
+/// </summary>
+public static partial class OpsConnectionEndpoints
+{
+    public sealed record OpsCreateConnectionRequest(Guid? RooftopId, string? Provider, string? Channel, JsonElement? Config);
+
+    public sealed record OpsPutConnectionSecretRequest(ProviderCredentials? Credentials);
+
+    public sealed record OpsSetConnectionStatusRequest(string? Status, string? Reason);
+
+    /// <summary>
+    /// A connection as operators see it: the secret's version and hint, never the secret. <see cref="WebhookRouteKey"/> (Plan 4 Task 9) only
+    /// in the 201 of the create: the connection's webhook route key (for <c>/webhooks/twilio/{routeKey}/sms|status</c>), shown once; only its
+    /// hash and ciphertext are stored.
+    /// </summary>
+    public sealed record ConnectionView(
+        Guid Id, Guid? RooftopId, string Provider, string Channel, string Ownership, JsonElement Config, string Status, DateTime? LastVerifiedAt,
+        string? LastError, int SecretVersion, string? SecretHint, DateTime? SecretSetAt, string? SecretSetBy, DateTime CreatedAt, string RowVersion)
+    {
+        [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+        public string? WebhookRouteKey { get; init; }
+    }
+
+    public static IEndpointRouteBuilder MapOpsConnectionEndpoints(this IEndpointRouteBuilder app)
+    {
+        var group = OpsSettingsEndpoints.OperatorGroup(app, "/ops/tenants/{tenantId:guid}/connections", "Connections");
+        group.MapGet("", ListAsync);
+        group.MapPost("", CreateAsync);
+        group.MapPut("/{connectionId:guid}/secret", PutSecretAsync);
+        group.MapPost("/{connectionId:guid}/status", SetStatusAsync);
+        return app;
+    }
+
+    private static async Task<IResult> ListAsync(
+        Guid tenantId, HttpContext context, ApiConnectionStrings connections, RequestTenantContext request, ProviderConnectionService service,
+        CancellationToken ct)
+    {
+        var subject = OpsEndpoints.Subject(context);
+        await using var connection = await OpsEndpoints.OpenAsync(connections, tenantId, subject, request, ct);
+        await using var db = OpsSettingsEndpoints.Context(connection, tenantId, request);
+        if (!await db.Set<Tenant>().AnyAsync(t => t.Id == tenantId, ct))
+            return OpsSettingsEndpoints.TenantNotFound();
+        return TypedResults.Ok((await service.ListAsync(db, ct)).Select(View).ToList());
+    }
+
+    private static async Task<IResult> CreateAsync(
+        Guid tenantId, OpsCreateConnectionRequest body, HttpContext context, ApiConnectionStrings connections, RequestTenantContext request,
+        ProviderConnectionService service, ILoggerFactory loggers, CancellationToken ct)
+    {
+        if (!TryParse<ProviderKind>(body.Provider, out var provider))
+            return SettingsEndpoints.Invalid("provider", "Must be Twilio or SendGrid.");
+        if (!TryParse<ProviderChannel>(body.Channel, out var channel))
+            return SettingsEndpoints.Invalid("channel", "Must be Sms or Email.");
+
+        var subject = OpsEndpoints.Subject(context);
+        ConnectionView view;
+        await using (var connection = await OpsEndpoints.OpenAsync(connections, tenantId, subject, request, ct))
+        {
+            await using var tx = (SqlTransaction)await connection.BeginTransactionAsync(ct);
+            await using var db = OpsSettingsEndpoints.Context(connection, tenantId, request);
+            await db.Database.UseTransactionAsync(tx, ct);
+            if (!await db.Set<Tenant>().AnyAsync(t => t.Id == tenantId, ct))
+                return OpsSettingsEndpoints.TenantNotFound();
+
+            using (db.BeginAuditActor(new AuditActor(nameof(EditableBy.Operator), null)))
+            {
+                var result = await service.CreateAsync(db, tenantId, body.RooftopId, provider, channel, body.Config, ct);
+                if (result is not ConnectionWriteResult.Ok ok)
+                    return Respond(result, context.Response);
+                await db.AuditActionAsync(nameof(ProviderConnection), ok.ConnectionId, AuditSettings.OpsPrefix + "CreateConnection",
+                    JsonSerializer.Serialize(new { Operator = subject, body.RooftopId, Provider = provider, Channel = channel }, AuditSettings.Json), ct);
+                view = View(await db.Set<ProviderConnection>().AsNoTracking().SingleAsync(c => c.Id == ok.ConnectionId, ct)) with
+                {
+                    WebhookRouteKey = ok.WebhookRouteKey,
+                };
+            }
+            await tx.CommitAsync(ct);
+        }
+
+        LogChanged(Logger(loggers), subject, "CreateConnection", view.Id, tenantId);
+        IfMatch.SetETag(context.Response, Convert.FromBase64String(view.RowVersion));
+        return TypedResults.Created((string?)null, view);
+    }
+
+    private static async Task<IResult> PutSecretAsync(
+        Guid tenantId, Guid connectionId, OpsPutConnectionSecretRequest body, HttpContext context, ApiConnectionStrings connections,
+        RequestTenantContext request, ProviderConnectionService service, ILoggerFactory loggers, CancellationToken ct)
+    {
+        if (body.Credentials is null)
+            return SettingsEndpoints.Invalid("credentials", "Required.");
+        if (!IfMatch.TryRead(context.Request, out var ifMatch, out var problem))
+            return problem!;
+
+        var subject = OpsEndpoints.Subject(context);
+        ConnectionWriteResult result;
+        await using (var connection = await OpsEndpoints.OpenAsync(connections, tenantId, subject, request, ct))
+        {
+            await using var tx = (SqlTransaction)await connection.BeginTransactionAsync(ct);
+            await using var db = OpsSettingsEndpoints.Context(connection, tenantId, request);
+            await db.Database.UseTransactionAsync(tx, ct);
+            if (!await db.Set<Tenant>().AnyAsync(t => t.Id == tenantId, ct))
+                return OpsSettingsEndpoints.TenantNotFound();
+
+            // The entity row records the version and hint change (tier Operator); the Ops: row names the operator. Never the secret.
+            using (db.BeginAuditActor(new AuditActor(nameof(EditableBy.Operator), null)))
+            {
+                result = await service.PutSecretAsync(db, tenantId, connectionId, body.Credentials, subject, ifMatch, ct);
+                if (result is not ConnectionWriteResult.Ok ok)
+                    return Respond(result, context.Response);
+                await db.AuditActionAsync(nameof(ProviderConnection), connectionId, AuditSettings.OpsPrefix + "PutConnectionSecret",
+                    JsonSerializer.Serialize(new { Operator = subject, Version = ok.SecretVersion, Hint = ok.SecretHint }, AuditSettings.Json), ct);
+            }
+            await tx.CommitAsync(ct);
+        }
+
+        LogChanged(Logger(loggers), subject, "PutConnectionSecret", connectionId, tenantId);
+        return Respond(result, context.Response);
+    }
+
+    private static async Task<IResult> SetStatusAsync(
+        Guid tenantId, Guid connectionId, OpsSetConnectionStatusRequest body, HttpContext context, ApiConnectionStrings connections,
+        RequestTenantContext request, ProviderConnectionService service, ILoggerFactory loggers, CancellationToken ct)
+    {
+        if (!TryParse<ProviderConnectionStatus>(body.Status, out var status))
+            return SettingsEndpoints.Invalid("status", "Must be Active or Disabled.");
+        if (string.IsNullOrWhiteSpace(body.Reason))
+            return SettingsEndpoints.Invalid("reason", "Required for a status change.");
+        if (body.Reason.Trim().Length > AuditActor.MaxReasonLength)
+            return SettingsEndpoints.Invalid("reason", $"At most {AuditActor.MaxReasonLength} characters.");
+        if (!IfMatch.TryRead(context.Request, out var ifMatch, out var problem))
+            return problem!;
+
+        var subject = OpsEndpoints.Subject(context);
+        ConnectionWriteResult result;
+        await using (var connection = await OpsEndpoints.OpenAsync(connections, tenantId, subject, request, ct))
+        {
+            await using var tx = (SqlTransaction)await connection.BeginTransactionAsync(ct);
+            await using var db = OpsSettingsEndpoints.Context(connection, tenantId, request);
+            await db.Database.UseTransactionAsync(tx, ct);
+            if (!await db.Set<Tenant>().AnyAsync(t => t.Id == tenantId, ct))
+                return OpsSettingsEndpoints.TenantNotFound();
+
+            using (db.BeginAuditActor(new AuditActor(nameof(EditableBy.Operator), body.Reason)))
+            {
+                result = await service.SetStatusAsync(db, connectionId, status, ifMatch, ct);
+                if (result is not ConnectionWriteResult.Ok)
+                    return Respond(result, context.Response);
+                await db.AuditActionAsync(nameof(ProviderConnection), connectionId, AuditSettings.OpsPrefix + "SetConnectionStatus",
+                    JsonSerializer.Serialize(new { Operator = subject, Status = status }, AuditSettings.Json), ct);
+            }
+            await tx.CommitAsync(ct);
+        }
+
+        LogChanged(Logger(loggers), subject, "SetConnectionStatus", connectionId, tenantId);
+        return Respond(result, context.Response);
+    }
+
+    /// <summary>An enum member by name, any case; numbers are refused (a JSON client sends names).</summary>
+    private static bool TryParse<TEnum>(string? value, out TEnum result) where TEnum : struct, Enum
+    {
+        result = default;
+        var name = Enum.GetNames<TEnum>().FirstOrDefault(n => string.Equals(n, value?.Trim(), StringComparison.OrdinalIgnoreCase));
+        return name is not null && Enum.TryParse(name, out result);
+    }
+
+    private static ConnectionView View(ProviderConnection c)
+    {
+        // Final fix wave (T13): the parsed document is disposed (its pooled buffers returned); the view keeps a clone.
+        using var config = JsonDocument.Parse(c.ConfigJson);
+        return new(c.Id, c.RooftopId, c.Provider.ToString(), c.Channel.ToString(), c.Ownership.ToString(), config.RootElement.Clone(),
+            c.Status.ToString(), c.LastVerifiedAt, c.LastError, c.SecretVersion, c.SecretHint, c.SecretSetAt, c.SecretSetBy, c.CreatedAt,
+            Convert.ToBase64String(c.RowVersion));
+    }
+
+    /// <summary>The HTTP answer for a <see cref="ConnectionWriteResult"/>; on success 204 with the connection's new ETag.</summary>
+    private static IResult Respond(ConnectionWriteResult result, HttpResponse response)
+    {
+        switch (result)
+        {
+            case ConnectionWriteResult.Ok ok:
+                IfMatch.SetETag(response, ok.RowVersion);
+                return TypedResults.NoContent();
+            case ConnectionWriteResult.Invalid invalid:
+                return SettingsEndpoints.Invalid(invalid.Field, invalid.Message);
+            case ConnectionWriteResult.NotFound:
+                return OpsSettingsEndpoints.TenantNotFound();
+            case ConnectionWriteResult.RooftopNotFound:
+                return SettingsEndpoints.RooftopNotFound();
+            case ConnectionWriteResult.PreconditionFailed:
+                return IfMatch.Stale();
+            case ConnectionWriteResult.Conflict conflict:
+                return Problems.Result(StatusCodes.Status409Conflict, ProblemTypes.Conflict, conflict.Message);
+            default:
+                throw new InvalidOperationException($"Unhandled connection result {result.GetType().Name}.");
+        }
+    }
+
+    private static ILogger Logger(ILoggerFactory loggers) => loggers.CreateLogger(typeof(OpsConnectionEndpoints).FullName!);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Operator {OperatorId} did {Action} on connection {ConnectionId} of tenant {TenantId}")]
+    private static partial void LogChanged(ILogger logger, string operatorId, string action, Guid connectionId, Guid tenantId);
+}

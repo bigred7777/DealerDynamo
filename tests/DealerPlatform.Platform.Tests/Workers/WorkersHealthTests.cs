@@ -18,6 +18,11 @@ public sealed class WorkersHealthTests(PlatformFixture platform)
         ["ConnectionStrings:App"] = platform.Sql.AppConnectionString,
         ["ConnectionStrings:Relay"] = platform.Sql.RelayConnectionString,
         ["ConnectionStrings:Scheduler"] = platform.Sql.SchedulerConnectionString,
+        ["ConnectionStrings:KillSwitch"] = platform.Sql.KillSwitchConnectionString,
+        // Plan 4 Task 15: outside Development the Workers choose their KEK at startup, as the API does (the run's test KEK, explicitly allowed).
+        ["Security:Kek:Provider"] = "Local",
+        ["Security:AllowLocalKek"] = "true",
+        ["Encryption:LocalKek"] = DealerPlatform.Testing.Api.IdentityTestHost.Kek,
         ["RabbitMq:Uri"] = amqpUri,
         ["RabbitMq:ClientName"] = "health-" + Guid.NewGuid().ToString("N")[..8],
         ["Redis:ConnectionString"] = platform.Redis.ConnectionString,

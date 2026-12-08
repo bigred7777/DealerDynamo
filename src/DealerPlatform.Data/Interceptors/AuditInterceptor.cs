@@ -147,6 +147,8 @@ public sealed class AuditInterceptor : SaveChangesInterceptor
             UserId = user,
             IpAddress = db.RequestInfo?.IpAddress,
             At = now,
+            ActorTier = db.AuditActor?.Tier,
+            Reason = db.AuditActor?.Reason,
             CreatedAt = now,
             UpdatedAt = now,
             CreatedBy = user,
@@ -181,7 +183,7 @@ public static class AuditExtensions
 
     /// <summary>
     /// Records an action that is not an entity change (a sensitive read, an impersonated request, an operator action) as one
-    /// platform.AuditLog row in the context's tenant. Inserted directly (not via the change tracker): pending changes are untouched,
+    /// platform.AuditLog row in the context's tenant, with the context's <see cref="PlatformDbContext.AuditActor"/> (tier and reason) if set. Inserted directly (not via the change tracker): pending changes are untouched,
     /// and the row joins the context's current transaction, if any. <paramref name="afterJson"/> must be JSON or null.
     /// </summary>
     public static async Task AuditActionAsync(this PlatformDbContext db, string entityType, Guid entityId, string action, string? afterJson, CancellationToken ct)
@@ -197,8 +199,10 @@ public static class AuditExtensions
         var now = DateTime.UtcNow;
         var user = db.Tenant.UserId;
         var ip = db.RequestInfo?.IpAddress;
+        var tier = db.AuditActor?.Tier;
+        var reason = db.AuditActor?.Reason;
         await db.Database.ExecuteSqlInterpolatedAsync(
-            $@"INSERT INTO platform.AuditLog (Id, TenantId, EntityType, EntityId, Action, BeforeJson, AfterJson, UserId, IpAddress, At, CreatedAt, UpdatedAt, CreatedBy, UpdatedBy)
-               VALUES ({Guid.NewGuid()}, {tenantId}, {entityType}, {entityId}, {action}, NULL, {afterJson}, {user}, {ip}, {now}, {now}, {now}, {user}, {user})", ct);
+            $@"INSERT INTO platform.AuditLog (Id, TenantId, EntityType, EntityId, Action, BeforeJson, AfterJson, UserId, IpAddress, At, ActorTier, Reason, CreatedAt, UpdatedAt, CreatedBy, UpdatedBy)
+               VALUES ({Guid.NewGuid()}, {tenantId}, {entityType}, {entityId}, {action}, NULL, {afterJson}, {user}, {ip}, {now}, {tier}, {reason}, {now}, {now}, {user}, {user})", ct);
     }
 }

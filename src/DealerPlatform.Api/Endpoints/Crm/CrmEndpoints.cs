@@ -18,6 +18,7 @@ public static class CrmEndpoints
         app.MapTemplateEndpoints();
         app.MapMessageEndpoints();
         app.MapMessageWebhookEndpoints();
+        app.MapProviderWebhookEndpoints();
         app.MapRevocationEndpoints();
         app.MapSalesProcessEndpoints();
         app.MapShowroomEndpoints();

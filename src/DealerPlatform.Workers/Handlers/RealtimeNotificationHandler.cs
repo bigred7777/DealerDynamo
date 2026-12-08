@@ -39,11 +39,28 @@ public sealed partial class RealtimeNotificationHandler(IHubContext<Notification
         "crm:crm.showroom.*", "crm:crm.upqueue.*",
         // Task 15: appointment events carry ids only (appointment, rooftop, user).
         "crm:crm.appointment.*",
+        // Plan 4 Task 7: an allowance threshold reached (rooftop id, channel, threshold; see SafeValues).
+        "crm:crm.usage.threshold",
+        // Plan 4 Task 8: the third-party consent kill switch ended the override (the entitlement id only).
+        "crm:crm.consent.third_party_disabled",
     ];
+
+    /// <summary>
+    /// Non-identifier fields an event type may broadcast besides its ids, each with the only values it may take (anything else is dropped).
+    /// Plan 4 Task 7: <c>crm.usage.threshold</c> carries the channel and the threshold, which are neither ids nor personal data.
+    /// </summary>
+    private static readonly Dictionary<string, Dictionary<string, Func<JsonElement, bool>>> SafeValues = new(StringComparer.Ordinal)
+    {
+        ["crm.usage.threshold"] = new(StringComparer.Ordinal)
+        {
+            ["channel"] = v => v.ValueKind == JsonValueKind.String && v.GetString() is "Sms" or "Email",
+            ["threshold"] = v => v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out var t) && t is 80 or 100,
+        },
+    };
 
     public async Task HandleAsync(IntegrationEvent e, PlatformDbContext db, CancellationToken ct)
     {
-        var payload = Identifiers(e.Payload);
+        var payload = Payload(e.Type, e.Payload);
 
         // Before any send: a failing lookup retries the message without having notified anyone yet.
         Guid? assignee = null;
@@ -80,6 +97,20 @@ public sealed partial class RealtimeNotificationHandler(IHubContext<Notification
                 ids[p.Name] = p.Value.Clone();
         }
         return ids;
+    }
+
+    /// <summary>What is broadcast for an event of <paramref name="type"/>: its <see cref="Identifiers"/>, plus the allow-listed values of <see cref="SafeValues"/>.</summary>
+    internal static Dictionary<string, JsonElement> Payload(string type, JsonElement payload)
+    {
+        var result = Identifiers(payload);
+        if (payload.ValueKind != JsonValueKind.Object || !SafeValues.TryGetValue(type, out var allowed))
+            return result;
+        foreach (var p in payload.EnumerateObject())
+        {
+            if (allowed.TryGetValue(p.Name, out var valid) && valid(p.Value))
+                result[p.Name] = p.Value.Clone();
+        }
+        return result;
     }
 
     private static Guid? AssignedUserId(JsonElement payload) =>

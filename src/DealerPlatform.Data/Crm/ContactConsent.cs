@@ -26,6 +26,12 @@ public class ContactConsent : TenantEntity, IAudited
     public string? EvidenceRef { get; set; }
     /// <summary>How the consent was obtained; set by the recording code path (R31), never by a caller. Not meaningful for opt-outs.</summary>
     public ConsentBasis Basis { get; set; }
+    /// <summary>
+    /// Who captured the consent (Plan 4 Task 8): set by the recording code path, never by a caller. Rows written before the column existed
+    /// were backfilled from <see cref="Source"/> and <see cref="EvidenceRef"/> (migration <c>CrmConsentCapturedBy</c>). Not meaningful for
+    /// opt-outs (always <c>Dealer</c>).
+    /// </summary>
+    public ConsentCapturedBy CapturedBy { get; set; }
 }
 
 public class ContactConsentConfiguration : IEntityTypeConfiguration<ContactConsent>
@@ -36,6 +42,7 @@ public class ContactConsentConfiguration : IEntityTypeConfiguration<ContactConse
         b.Property(x => x.Channel).AsStringEnum();
         b.Property(x => x.Status).AsStringEnum();
         b.Property(x => x.Basis).HasColumnName("ConsentBasis").AsStringEnum();
+        b.Property(x => x.CapturedBy).AsStringEnum();
         b.Property(x => x.ContactPoint).HasMaxLength(320);
         b.Property(x => x.Source).HasMaxLength(100);
         b.Property(x => x.EvidenceRef).HasMaxLength(400);

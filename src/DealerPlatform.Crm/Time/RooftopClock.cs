@@ -19,7 +19,7 @@ namespace DealerPlatform.Crm.Time;
 /// </summary>
 public sealed class RooftopClock(ITenantSettingsCache settings, ITenantContext tenant)
 {
-    public const string SettingKey = "TimeZone";
+    public const string SettingKey = DealerPlatform.Settings.SettingKeys.TimeZone;
 
     // TimeZoneInfo lookups by id are not free; the ids in use are few. Process-wide, keyed by the id string only.
     private static readonly ConcurrentDictionary<string, TimeZoneInfo> Zones = new(StringComparer.Ordinal);
@@ -35,12 +35,20 @@ public sealed class RooftopClock(ITenantSettingsCache settings, ITenantContext t
     /// The rooftop's zone from an already loaded settings snapshot (same rules as <see cref="ZoneForAsync"/>): for stateless services
     /// that run on a passed-in context rather than in a scope with an <see cref="ITenantContext"/> (Task 11 message sending).
     /// </summary>
-    public static TimeZoneInfo Zone(TenantSettingsSnapshot snapshot, Guid tenantId, Guid rooftopId)
+    public static TimeZoneInfo Zone(TenantSettingsSnapshot snapshot, Guid tenantId, Guid rooftopId) => Zone(snapshot, tenantId, (Guid?)rooftopId);
+
+    /// <summary>
+    /// As <see cref="Zone(TenantSettingsSnapshot, Guid, Guid)"/>; a null <paramref name="rooftopId"/> reads the tenant row only (Plan 4
+    /// Task 7: a send with no rooftop is metered at tenant level).
+    /// </summary>
+    public static TimeZoneInfo Zone(TenantSettingsSnapshot snapshot, Guid tenantId, Guid? rooftopId)
     {
         ArgumentNullException.ThrowIfNull(snapshot);
         var id = snapshot.Setting(SettingKey, rooftopId);
         if (string.IsNullOrWhiteSpace(id))
-            throw new InvalidOperationException($"Rooftop {rooftopId} of tenant {tenantId} has no {SettingKey} setting (rooftop or tenant).");
+            throw new InvalidOperationException(rooftopId is null
+                ? $"Tenant {tenantId} has no {SettingKey} setting."
+                : $"Rooftop {rooftopId} of tenant {tenantId} has no {SettingKey} setting (rooftop or tenant).");
         return Zones.GetOrAdd(id, static key =>
         {
             try

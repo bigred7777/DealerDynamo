@@ -1,0 +1,281 @@
+using System.Text.Json;
+using DealerPlatform.Api.Auth;
+using DealerPlatform.Api.Endpoints.Settings;
+using DealerPlatform.Api.Hosting;
+using DealerPlatform.Crm.Contracts;
+using DealerPlatform.Data;
+using DealerPlatform.Data.Auditing;
+using DealerPlatform.Data.Interceptors;
+using DealerPlatform.Data.Platform;
+using DealerPlatform.Messaging.Scheduling;
+using DealerPlatform.Settings;
+using Microsoft.Data.SqlClient;
+using Microsoft.EntityFrameworkCore;
+
+namespace DealerPlatform.Api.Endpoints.Ops;
+
+/// <summary>
+/// <c>/ops/tenants/{tenantId}/settings</c> (actor tier Operator; Plan 4 Task 3, spec 7.5). Same conventions as <see cref="OpsEndpoints"/>:
+/// a full operator session (<see cref="AuthSetup.OperatorPolicy"/>), the platform login (dp_platform) on its own connection with the
+/// tenant, operator id and IP pinned read-only in SESSION_CONTEXT, and an <c>Ops:SetSetting</c> audit row (operator id, key, rooftop)
+/// in the same transaction as the change. An operator sending <c>X-Impersonate-Tenant</c> here is refused (403): changes are made as
+/// the operator, never as an impersonated tenant.
+/// <list type="bullet">
+/// <item><c>GET ?rooftopId=</c>: as <c>GET /api/settings</c>, with <c>editable</c> for the Operator tier. Unknown tenant or rooftop: 404.</item>
+/// <item><c>PUT /{key}</c>, body <c>{rooftopId?, value, reason}</c>: through <see cref="SettingsService"/> with tier Operator; the reason
+/// is required (400) and lands on the audit rows (<c>ActorTier</c>, <c>Reason</c>). If-Match as for the dealer endpoint (create without,
+/// update with). Committed, then the tenant's settings cache is invalidated. 204 with the new ETag.</item>
+/// </list>
+/// <c>/ops/tenants/{tenantId}/entitlements</c> (Plan 4 Task 4): contract entitlements, written only here, as dp_platform (dp_app may only
+/// read <c>platform.TenantEntitlement</c>; there is no dealer endpoint). Same session, connection, impersonation refusal and audit
+/// conventions as above; every write is audited with tier Operator and the request's reason, plus an <c>Ops:</c> row naming the operator.
+/// <list type="bullet">
+/// <item><c>GET</c>: every entitlement of the tenant, past, current and future, by key then <c>effectiveFrom</c>, each with its
+/// <c>state</c> (past/current/future, by the app clock) and <c>rowVersion</c>. Unknown tenant: 404.</item>
+/// <item><c>POST</c>, body <c>{rooftopId?, key, value, effectiveFrom, effectiveTo?, contractRef, reason}</c>: through
+/// <see cref="EntitlementService.GrantAsync"/>. 201 with the entitlement and its ETag. Unknown key, a value of the wrong type, a missing
+/// or empty period, a missing or too long contract reference (100) or reason (500): 400. Unknown tenant or rooftop: 404. A period that
+/// intersects another of the same level and key: 409 <c>entitlement-overlap</c>. Granting <c>sms.allowThirdPartyLeadConsent = true</c>
+/// (Plan 4 Task 8) also schedules the tenant's daily kill switch job (<c>crm.consent.third_party_check</c>) at the period's start, or now.</item>
+/// <item><c>POST /{entitlementId}/end</c>, body <c>{endAt, reason}</c>: sets <c>effectiveTo</c> (never deletes). If-Match required
+/// (428 / 412). <c>endAt</c> before the start or after the current end, or no reason: 400. Unknown entitlement: 404. 204 with the new ETag.</item>
+/// </list>
+/// Entitlements are not cached (they are read from SQL as of now), so nothing is invalidated.
+/// </summary>
+public static partial class OpsSettingsEndpoints
+{
+    public sealed record OpsPutSettingRequest(Guid? RooftopId, string? Value, string? Reason);
+
+    public sealed record OpsGrantEntitlementRequest(
+        Guid? RooftopId, string? Key, string? Value, DateTime? EffectiveFrom, DateTime? EffectiveTo, string? ContractRef, string? Reason);
+
+    public sealed record OpsEndEntitlementRequest(DateTime? EndAt, string? Reason);
+
+    public sealed record EntitlementView(
+        Guid Id, Guid? RooftopId, string Key, string Value, DateTime EffectiveFrom, DateTime? EffectiveTo, string ContractRef, string Reason,
+        string State, string RowVersion);
+
+    public static IEndpointRouteBuilder MapOpsSettingsEndpoints(this IEndpointRouteBuilder app)
+    {
+        var group = OperatorGroup(app, "/ops/tenants/{tenantId:guid}/settings", "Settings");
+        group.MapGet("", ListAsync);
+        group.MapPut("/{key}", PutAsync);
+
+        var entitlements = OperatorGroup(app, "/ops/tenants/{tenantId:guid}/entitlements", "Entitlements");
+        entitlements.MapGet("", ListEntitlementsAsync);
+        entitlements.MapPost("", GrantEntitlementAsync);
+        entitlements.MapPost("/{entitlementId:guid}/end", EndEntitlementAsync);
+        return app;
+    }
+
+    /// <summary>A full operator session; the impersonation header is refused (403): changes are made as the operator.</summary>
+    internal static RouteGroupBuilder OperatorGroup(IEndpointRouteBuilder app, string prefix, string what) =>
+        app.MapGroup(prefix).RequireAuthorization(AuthSetup.OperatorPolicy)
+            .AddEndpointFilter(async (context, next) =>
+                context.HttpContext.Request.Headers.ContainsKey(TenantResolutionMiddleware.ImpersonationHeader)
+                    ? Problems.Result(StatusCodes.Status403Forbidden, ProblemTypes.Forbidden, $"{what} cannot be changed or read while impersonating.",
+                        $"Drop the X-Impersonate-Tenant header: operator {what.ToLowerInvariant()} changes are made as the operator.")
+                    : await next(context));
+
+    private static async Task<IResult> ListAsync(
+        Guid tenantId, Guid? rooftopId, HttpContext context, ApiConnectionStrings connections, RequestTenantContext request, SettingsService settings,
+        CancellationToken ct)
+    {
+        var subject = OpsEndpoints.Subject(context);
+        await using var connection = await OpsEndpoints.OpenAsync(connections, tenantId, subject, request, ct);
+        await using var db = Context(connection, tenantId, request);
+        if (!await db.Set<Tenant>().AnyAsync(t => t.Id == tenantId, ct))
+            return TenantNotFound();
+        if (rooftopId is { } r && !await db.Set<Rooftop>().AnyAsync(x => x.Id == r, ct))
+            return SettingsEndpoints.RooftopNotFound();
+        var effective = await settings.GetEffectiveAsync(tenantId, rooftopId, EditableBy.Operator, ct);
+        return TypedResults.Ok(await SettingsEndpoints.ViewsAsync(db, rooftopId, effective, ct));
+    }
+
+    private static async Task<IResult> PutAsync(
+        Guid tenantId, string key, OpsPutSettingRequest body, HttpContext context, ApiConnectionStrings connections, RequestTenantContext request,
+        SettingsService settings, ILoggerFactory loggers, CancellationToken ct)
+    {
+        if (!SettingsCatalog.All.ContainsKey(key))
+            return SettingsEndpoints.UnknownKey();
+        if (body.Value is null)
+            return SettingsEndpoints.Invalid("value", "Required.");
+        if (string.IsNullOrWhiteSpace(body.Reason))
+            return SettingsEndpoints.Invalid("reason", "Required for an operator change.");
+        if (!SettingsEndpoints.TryReadOptionalIfMatch(context.Request, out var ifMatch, out var problem))
+            return problem!;
+
+        var subject = OpsEndpoints.Subject(context);
+        SettingWriteResult result;
+        await using (var connection = await OpsEndpoints.OpenAsync(connections, tenantId, subject, request, ct))
+        {
+            await using var tx = (SqlTransaction)await connection.BeginTransactionAsync(ct);
+            await using var db = Context(connection, tenantId, request);
+            await db.Database.UseTransactionAsync(tx, ct);
+            if (!await db.Set<Tenant>().AnyAsync(t => t.Id == tenantId, ct))
+                return TenantNotFound();
+
+            result = await settings.SetAsync(db, tenantId, body.RooftopId, key, body.Value, EditableBy.Operator, body.Reason, new SettingPrecondition(ifMatch), ct);
+            if (result is not SettingWriteResult.Ok ok)
+                return SettingsEndpoints.Respond(result, context.Response);
+
+            // The Ops: row names the operator (the entity row written by the interceptor has no user: operators are not tenant users).
+            using (db.BeginAuditActor(new AuditActor(nameof(EditableBy.Operator), body.Reason)))
+                await db.AuditActionAsync(nameof(TenantSetting), ok.SettingId, AuditSettings.OpsPrefix + "SetSetting",
+                    JsonSerializer.Serialize(new { Operator = subject, Key = key, body.RooftopId }, AuditSettings.Json), ct);
+            await tx.CommitAsync(ct);
+        }
+
+        LogChanged(loggers.CreateLogger(typeof(OpsSettingsEndpoints).FullName!), subject, key, tenantId);
+        await settings.InvalidateAsync(tenantId);
+        return SettingsEndpoints.Respond(result, context.Response);
+    }
+
+    private static async Task<IResult> ListEntitlementsAsync(
+        Guid tenantId, HttpContext context, ApiConnectionStrings connections, RequestTenantContext request, EntitlementService entitlements,
+        CancellationToken ct)
+    {
+        var subject = OpsEndpoints.Subject(context);
+        await using var connection = await OpsEndpoints.OpenAsync(connections, tenantId, subject, request, ct);
+        await using var db = Context(connection, tenantId, request);
+        if (!await db.Set<Tenant>().AnyAsync(t => t.Id == tenantId, ct))
+            return TenantNotFound();
+        var now = entitlements.UtcNow;
+        return TypedResults.Ok((await entitlements.ListAsync(db, ct)).Select(e => View(e, now)).ToList());
+    }
+
+    private static async Task<IResult> GrantEntitlementAsync(
+        Guid tenantId, OpsGrantEntitlementRequest body, HttpContext context, ApiConnectionStrings connections, RequestTenantContext request,
+        EntitlementService entitlements, ILoggerFactory loggers, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(body.Key))
+            return SettingsEndpoints.Invalid("key", "Required.");
+        if (!EntitlementCatalog.All.ContainsKey(body.Key))
+            return SettingsEndpoints.Invalid("key", "Unknown entitlement.");
+        if (body.Value is null)
+            return SettingsEndpoints.Invalid("value", "Required.");
+        if (body.EffectiveFrom is not { } from)
+            return SettingsEndpoints.Invalid("effectiveFrom", "Required.");
+        // Plan 4 Task 12 fix round 1: a key the platform does not act on yet (sms.campaignPerRooftop) cannot be granted away from its default.
+        if (EntitlementCatalog.All[body.Key] is { Supported: false } unsupported && !string.Equals(body.Value.Trim(), unsupported.Default, StringComparison.OrdinalIgnoreCase))
+            return Problems.Result(StatusCodes.Status409Conflict, ProblemTypes.ForSlug("not-supported-yet"), "This entitlement is not supported yet.",
+                $"'{body.Key}' cannot be granted until the platform supports it.", new Dictionary<string, object?> { ["reasonCode"] = "not-supported-yet" });
+
+        var subject = OpsEndpoints.Subject(context);
+        EntitlementView view;
+        await using (var connection = await OpsEndpoints.OpenAsync(connections, tenantId, subject, request, ct))
+        {
+            await using var tx = (SqlTransaction)await connection.BeginTransactionAsync(ct);
+            await using var db = Context(connection, tenantId, request);
+            await db.Database.UseTransactionAsync(tx, ct);
+            if (!await db.Set<Tenant>().AnyAsync(t => t.Id == tenantId, ct))
+                return TenantNotFound();
+
+            var result = await entitlements.GrantAsync(db, tenantId, body.RooftopId, body.Key, body.Value, from, body.EffectiveTo,
+                body.ContractRef ?? "", body.Reason ?? "", ct);
+            if (result is not EntitlementWriteResult.Ok ok)
+                return Respond(result, context.Response);
+
+            var row = await db.Set<TenantEntitlement>().AsNoTracking().SingleAsync(e => e.Id == ok.EntitlementId, ct);
+            // Plan 4 Task 8: granting the third-party consent override starts its daily kill switch, in the same transaction. Final fix wave
+            // (F8): always due now, never at a future period's start: the job is per tenant, so pushing it out would postpone the checks of a
+            // period that is already current. The handler reschedules itself while a current or future period exists.
+            if (row.Key == EntitlementKeys.SmsAllowThirdPartyLeadConsent && row.Value == "true")
+                await new SqlJobScheduler(db).ScheduleAsync(CrmEvents.ThirdPartyConsentCheckJob, tenantId, entitlements.UtcNow, ct);
+
+            using (db.BeginAuditActor(new AuditActor(nameof(EditableBy.Operator), row.Reason)))
+                await db.AuditActionAsync(nameof(TenantEntitlement), row.Id, AuditSettings.OpsPrefix + "GrantEntitlement",
+                    JsonSerializer.Serialize(new { Operator = subject, row.Key, row.RooftopId, row.Value, row.EffectiveFrom, row.EffectiveTo, row.ContractRef },
+                        AuditSettings.Json), ct);
+            await tx.CommitAsync(ct);
+            view = View(row, entitlements.UtcNow);
+        }
+
+        LogEntitlementChanged(loggers.CreateLogger(typeof(OpsSettingsEndpoints).FullName!), subject, "GrantEntitlement", view.Id, tenantId);
+        IfMatch.SetETag(context.Response, Convert.FromBase64String(view.RowVersion));
+        return TypedResults.Created((string?)null, view);
+    }
+
+    private static async Task<IResult> EndEntitlementAsync(
+        Guid tenantId, Guid entitlementId, OpsEndEntitlementRequest body, HttpContext context, ApiConnectionStrings connections,
+        RequestTenantContext request, EntitlementService entitlements, ILoggerFactory loggers, CancellationToken ct)
+    {
+        if (body.EndAt is not { } endAt)
+            return SettingsEndpoints.Invalid("endAt", "Required.");
+        if (string.IsNullOrWhiteSpace(body.Reason))
+            return SettingsEndpoints.Invalid("reason", "Required to end an entitlement.");
+        if (!SettingsEndpoints.TryReadOptionalIfMatch(context.Request, out var ifMatch, out var problem))
+            return problem!;
+
+        var subject = OpsEndpoints.Subject(context);
+        EntitlementWriteResult result;
+        await using (var connection = await OpsEndpoints.OpenAsync(connections, tenantId, subject, request, ct))
+        {
+            await using var tx = (SqlTransaction)await connection.BeginTransactionAsync(ct);
+            await using var db = Context(connection, tenantId, request);
+            await db.Database.UseTransactionAsync(tx, ct);
+            if (!await db.Set<Tenant>().AnyAsync(t => t.Id == tenantId, ct))
+                return TenantNotFound();
+
+            result = await entitlements.EndAsync(db, entitlementId, endAt, body.Reason, EditableBy.Operator, new EntitlementPrecondition(ifMatch), ct);
+            if (result is not EntitlementWriteResult.Ok)
+                return Respond(result, context.Response);
+
+            using (db.BeginAuditActor(new AuditActor(nameof(EditableBy.Operator), body.Reason)))
+                await db.AuditActionAsync(nameof(TenantEntitlement), entitlementId, AuditSettings.OpsPrefix + "EndEntitlement",
+                    JsonSerializer.Serialize(new { Operator = subject, EndAt = EntitlementService.ToUtc(endAt) }, AuditSettings.Json), ct);
+            await tx.CommitAsync(ct);
+        }
+
+        LogEntitlementChanged(loggers.CreateLogger(typeof(OpsSettingsEndpoints).FullName!), subject, "EndEntitlement", entitlementId, tenantId);
+        return Respond(result, context.Response);
+    }
+
+    private static EntitlementView View(TenantEntitlement e, DateTime now) =>
+        new(e.Id, e.RooftopId, e.Key, e.Value, e.EffectiveFrom, e.EffectiveTo, e.ContractRef, e.Reason,
+            now < e.EffectiveFrom ? "future" : e.EffectiveTo is { } to && now >= to ? "past" : "current",
+            Convert.ToBase64String(e.RowVersion));
+
+    /// <summary>The HTTP answer for an <see cref="EntitlementWriteResult"/>; on success 204 with the row's new ETag.</summary>
+    private static IResult Respond(EntitlementWriteResult result, HttpResponse response)
+    {
+        switch (result)
+        {
+            case EntitlementWriteResult.Ok ok:
+                IfMatch.SetETag(response, ok.RowVersion);
+                return TypedResults.NoContent();
+            case EntitlementWriteResult.UnknownKey:
+                return SettingsEndpoints.Invalid("key", "Unknown entitlement.");
+            case EntitlementWriteResult.Invalid invalid:
+                return SettingsEndpoints.Invalid(invalid.Field, invalid.Message);
+            case EntitlementWriteResult.Overlap:
+                return Problems.Result(StatusCodes.Status409Conflict, ProblemTypes.EntitlementOverlap,
+                    "The period overlaps another entitlement for this key at this level.",
+                    "End the current entitlement first, or start the new one when it ends.");
+            case EntitlementWriteResult.RooftopNotFound:
+                return SettingsEndpoints.RooftopNotFound();
+            case EntitlementWriteResult.NotFound:
+                return TenantNotFound();
+            case EntitlementWriteResult.PreconditionRequired:
+                return Problems.Result(StatusCodes.Status428PreconditionRequired, ProblemTypes.PreconditionRequired,
+                    "Ending an entitlement needs an If-Match header.", "Send the rowVersion from your last read of this entitlement as If-Match.");
+            case EntitlementWriteResult.PreconditionFailed:
+                return IfMatch.Stale();
+            default:
+                throw new InvalidOperationException($"Unhandled entitlement result {result.GetType().Name}.");
+        }
+    }
+
+    /// <summary>A context on the operator connection (already open, with its SESSION_CONTEXT), bound to the tenant; it does not own the connection.</summary>
+    internal static PlatformDbContext Context(SqlConnection connection, Guid tenantId, IRequestInfo request) =>
+        new(new DbContextOptionsBuilder<PlatformDbContext>().UseSqlServer(connection).Options, new OpsEndpoints.OperatorTenant(tenantId), request);
+
+    internal static IResult TenantNotFound() =>
+        Problems.Result(StatusCodes.Status404NotFound, ProblemTypes.NotFound, "The tenant or record was not found.");
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Operator {OperatorId} changed setting {Key} of tenant {TenantId}")]
+    private static partial void LogChanged(ILogger logger, string operatorId, string key, Guid tenantId);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Operator {OperatorId} did {Action} on entitlement {EntitlementId} of tenant {TenantId}")]
+    private static partial void LogEntitlementChanged(ILogger logger, string operatorId, string action, Guid entitlementId, Guid tenantId);
+}

@@ -1,0 +1,302 @@
+using System.Globalization;
+using DealerPlatform.Data;
+using DealerPlatform.Data.Auditing;
+using DealerPlatform.Data.Platform;
+using Microsoft.EntityFrameworkCore;
+
+namespace DealerPlatform.Settings;
+
+/// <summary>Optimistic concurrency for a checked end (HTTP If-Match): <see cref="IfMatch"/> is the row version the caller last read.</summary>
+public sealed record EntitlementPrecondition(byte[]? IfMatch);
+
+/// <summary>
+/// Contract entitlements (<c>platform.TenantEntitlement</c>; Plan 4 Task 4, spec 7.5/7.9): resolution as of an instant, and the
+/// operator-only writes.
+/// <para>
+/// <b>Resolution</b> (<see cref="GetAsync"/>): for a key at an instant, the rooftop's row whose half-open period [from, to) contains it,
+/// then the tenant row's, then the <see cref="EntitlementCatalog"/> default. "Now" is the host's <see cref="TimeProvider"/>
+/// (<see cref="UtcNow"/>). Reads go to SQL as the tenant (RLS) on a new dp_app context: dp_app may read the table, never write it.
+/// </para>
+/// <para>
+/// <b>Writes</b> take a context the caller opened on the platform login (dp_platform: the ops endpoints); on a dp_app context the
+/// database refuses them (permission denied: the manifest gives dp_app SELECT only). <see cref="GrantAsync"/> checks the key, the
+/// value's type, the period, the contract reference and the reason, then, under an exclusive app lock on (tenant, key) inside a
+/// transaction (the caller's, or its own), that no period of the same tenant, level and key intersects the new one; empty periods (an
+/// entitlement ended at its start) intersect nothing. <see cref="EndAsync(PlatformDbContext, Guid, DateTime, string, CancellationToken)"/>
+/// only shortens: the end is not before the start nor after the current end. Nothing is deleted. Both save inside
+/// <see cref="AuditActorExtensions.BeginAuditActor"/> (tier, reason), so the IAudited rows carry them. Instants are taken as UTC (an
+/// unspecified kind is UTC; local is converted) and truncated to the millisecond, the column precision.
+/// </para>
+/// Stateless; a singleton.
+/// </summary>
+public sealed class EntitlementService(Func<Guid, PlatformDbContext> contexts, TimeProvider time)
+{
+    /// <summary>The app clock's now, as stored (UTC, milliseconds).</summary>
+    public DateTime UtcNow => ToUtc(time.GetUtcNow().UtcDateTime);
+
+    /// <summary>The effective value of <paramref name="key"/> at <paramref name="rooftopId"/> (null: tenant level) as of <paramref name="asOfUtc"/>.</summary>
+    /// <exception cref="KeyNotFoundException">The key is not in <see cref="EntitlementCatalog"/>.</exception>
+    public async Task<string> GetAsync(Guid tenantId, Guid? rooftopId, string key, DateTime asOfUtc, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(key);
+        if (!EntitlementCatalog.All.ContainsKey(key))
+            throw new KeyNotFoundException($"Unknown entitlement '{key}'.");
+        return (await GetManyAsync(tenantId, rooftopId, [key], asOfUtc, ct))[key];
+    }
+
+    /// <summary>The effective values of <paramref name="keys"/> (catalog keys; others are ignored) in one read.</summary>
+    public async Task<IReadOnlyDictionary<string, string>> GetManyAsync(
+        Guid tenantId, Guid? rooftopId, IReadOnlyCollection<string> keys, DateTime asOfUtc, CancellationToken ct)
+    {
+        await using var db = contexts(tenantId);
+        return await ResolveAsync(db, tenantId, rooftopId, keys, asOfUtc, ct);
+    }
+
+    /// <summary>
+    /// The allowance terms of <paramref name="channelIsSms"/>'s channel at <paramref name="rooftopId"/> (null: tenant level) as of
+    /// <paramref name="asOfUtc"/>, read on the caller's context (bound to <paramref name="tenantId"/>), so a send sees them in its own
+    /// transaction (Plan 4 Task 7): <c>sms.included</c> / <c>email.included</c>, <c>sms.monthlyAllowance</c> /
+    /// <c>email.monthlyAllowance</c> and <c>allowance.blockEssential</c>.
+    /// </summary>
+    public static async Task<AllowanceTerms> AllowanceAsync(
+        PlatformDbContext db, Guid tenantId, Guid? rooftopId, bool channelIsSms, DateTime asOfUtc, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        if (db.Tenant.TenantId != tenantId)
+            throw new InvalidOperationException("The context is not bound to the tenant asked for.");
+        var includedKey = channelIsSms ? EntitlementKeys.SmsIncluded : EntitlementKeys.EmailIncluded;
+        var allowanceKey = channelIsSms ? EntitlementKeys.SmsMonthlyAllowance : EntitlementKeys.EmailMonthlyAllowance;
+        var values = await ResolveAsync(db, tenantId, rooftopId, [includedKey, allowanceKey, EntitlementKeys.AllowanceBlockEssential], asOfUtc, ct);
+        return new AllowanceTerms(
+            values[includedKey] == "true",
+            int.Parse(values[allowanceKey], NumberStyles.None, CultureInfo.InvariantCulture),
+            values[EntitlementKeys.AllowanceBlockEssential] == "true");
+    }
+
+    /// <summary>
+    /// Whether the Bool entitlement <paramref name="key"/> is effective (<c>true</c>) at <paramref name="rooftopId"/> (null: tenant level) as
+    /// of <paramref name="asOfUtc"/>, read on the caller's context (bound to <paramref name="tenantId"/>), so a send sees it in its own
+    /// transaction (Plan 4 Task 8: <c>sms.allowThirdPartyLeadConsent</c>).
+    /// </summary>
+    /// <exception cref="KeyNotFoundException">The key is not a Bool entitlement of <see cref="EntitlementCatalog"/>.</exception>
+    public static async Task<bool> IsEnabledAsync(
+        PlatformDbContext db, Guid tenantId, Guid? rooftopId, string key, DateTime asOfUtc, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        if (db.Tenant.TenantId != tenantId)
+            throw new InvalidOperationException("The context is not bound to the tenant asked for.");
+        if (key is null || !EntitlementCatalog.All.TryGetValue(key, out var definition) || definition.Type != EntitlementType.Bool)
+            throw new KeyNotFoundException($"'{key}' is not a Bool entitlement.");
+        return (await ResolveAsync(db, tenantId, rooftopId, [key], asOfUtc, ct))[key] == "true";
+    }
+
+    /// <summary>
+    /// The effective value of <paramref name="key"/> at <paramref name="rooftopId"/> (null: tenant level) as of <paramref name="asOfUtc"/>, read on
+    /// the caller's context (bound to <paramref name="tenantId"/>), so a check and the write it guards share one transaction (Plan 4 Task 12:
+    /// <c>sms.numbersPerRooftop</c>, <c>sms.separateSubaccount</c>).
+    /// </summary>
+    /// <exception cref="KeyNotFoundException">The key is not in <see cref="EntitlementCatalog"/>.</exception>
+    public static async Task<string> ValueAsync(PlatformDbContext db, Guid tenantId, Guid? rooftopId, string key, DateTime asOfUtc, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        if (db.Tenant.TenantId != tenantId)
+            throw new InvalidOperationException("The context is not bound to the tenant asked for.");
+        if (key is null || !EntitlementCatalog.All.ContainsKey(key))
+            throw new KeyNotFoundException($"Unknown entitlement '{key}'.");
+        return (await ResolveAsync(db, tenantId, rooftopId, [key], asOfUtc, ct))[key];
+    }
+
+    /// <summary>As <see cref="GetManyAsync"/>, on the caller's context (bound to <paramref name="tenantId"/>).</summary>
+    internal static async Task<IReadOnlyDictionary<string, string>> ResolveAsync(
+        PlatformDbContext db, Guid tenantId, Guid? rooftopId, IReadOnlyCollection<string> keys, DateTime asOfUtc, CancellationToken ct)
+    {
+        var wanted = keys.Where(EntitlementCatalog.All.ContainsKey).Distinct(StringComparer.Ordinal).ToList();
+        var result = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (wanted.Count == 0)
+            return result;
+
+        var asOf = ToUtc(asOfUtc);
+        var rows = await db.Set<TenantEntitlement>().AsNoTracking()
+            .Where(e => e.TenantId == tenantId && wanted.Contains(e.Key) && (e.RooftopId == null || e.RooftopId == rooftopId)
+                        && e.EffectiveFrom <= asOf && (e.EffectiveTo == null || e.EffectiveTo > asOf))
+            .Select(e => new { e.Key, e.RooftopId, e.Value, e.EffectiveFrom })
+            .ToListAsync(ct);
+        foreach (var key in wanted)
+        {
+            var candidates = rows.Where(r => r.Key == key).OrderByDescending(r => r.EffectiveFrom).ToList();
+            var own = rooftopId is null ? null : candidates.FirstOrDefault(r => r.RooftopId == rooftopId);
+            var tenant = candidates.FirstOrDefault(r => r.RooftopId is null);
+            result[key] = own?.Value ?? tenant?.Value ?? EntitlementCatalog.All[key].Default;
+        }
+        return result;
+    }
+
+    /// <summary>Every entitlement of the context's tenant (past, current and future), by key (ordinal), then start, tenant row first.</summary>
+    public async Task<IReadOnlyList<TenantEntitlement>> ListAsync(PlatformDbContext db, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        var tenantId = db.Tenant.TenantId ?? throw new InvalidOperationException("Listing entitlements needs a tenant context.");
+        var rows = await db.Set<TenantEntitlement>().AsNoTracking().Where(e => e.TenantId == tenantId).ToListAsync(ct);
+        return rows.OrderBy(e => e.Key, StringComparer.Ordinal).ThenBy(e => e.EffectiveFrom).ThenBy(e => e.RooftopId.HasValue).ThenBy(e => e.RooftopId)
+            .ThenBy(e => e.Id).ToList();
+    }
+
+    /// <summary>
+    /// Grants <paramref name="key"/> = <paramref name="value"/> to the tenant (or one rooftop) over [<paramref name="effectiveFrom"/>,
+    /// <paramref name="effectiveTo"/>), audited with tier Operator and <paramref name="reason"/>. See the type remarks.
+    /// </summary>
+    public async Task<EntitlementWriteResult> GrantAsync(
+        PlatformDbContext db, Guid tenantId, Guid? rooftopId, string key, string value, DateTime effectiveFrom, DateTime? effectiveTo,
+        string contractRef, string reason, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        if (db.Tenant.TenantId != tenantId || tenantId == Guid.Empty)
+            throw new InvalidOperationException("The context is not bound to the tenant being written.");
+
+        if (key is null || !EntitlementCatalog.All.TryGetValue(key, out var definition))
+            return new EntitlementWriteResult.UnknownKey();
+        if (EntitlementCatalog.Normalize(definition, value, out var normalized) is { } typeError)
+            return new EntitlementWriteResult.Invalid("value", typeError);
+        var from = ToUtc(effectiveFrom);
+        var to = effectiveTo is { } t ? ToUtc(t) : (DateTime?)null;
+        if (to <= from)
+            return new EntitlementWriteResult.Invalid("effectiveTo", "Must be after effectiveFrom.");
+        contractRef = contractRef?.Trim() ?? "";
+        if (contractRef.Length == 0)
+            return new EntitlementWriteResult.Invalid("contractRef", "Required.");
+        if (contractRef.Length > TenantEntitlement.MaxContractRefLength)
+            return new EntitlementWriteResult.Invalid("contractRef", $"At most {TenantEntitlement.MaxContractRefLength} characters.");
+        if (ReasonError(ref reason) is { } reasonError)
+            return reasonError;
+        if (rooftopId is { } rooftop && !await db.Set<Rooftop>().AnyAsync(r => r.Id == rooftop, ct))
+            return new EntitlementWriteResult.RooftopNotFound();
+
+        var own = db.Database.CurrentTransaction is null ? await db.Database.BeginTransactionAsync(ct) : null;
+        try
+        {
+            // Serialises grants of this key for this tenant (every level: cheap, and the overlap read below then sees every commit).
+            await db.Database.ExecuteSqlRawAsync(
+                "DECLARE @r int; EXEC @r = sys.sp_getapplock @Resource = {0}, @LockMode = N'Exclusive', @LockOwner = N'Transaction', @LockTimeout = 10000; "
+                + "IF @r < 0 THROW 50090, N'EntitlementService: could not acquire the entitlement lock.', 1;",
+                [$"platform.TenantEntitlement:{tenantId:N}:{key}"], ct);
+
+            var periods = await db.Set<TenantEntitlement>().AsNoTracking()
+                .Where(e => e.TenantId == tenantId && e.Key == key && e.RooftopId == rooftopId)
+                .Select(e => new { e.EffectiveFrom, e.EffectiveTo })
+                .ToListAsync(ct);
+            if (periods.Any(p => Overlaps(p.EffectiveFrom, p.EffectiveTo, from, to)))
+                return new EntitlementWriteResult.Overlap();
+
+            var row = new TenantEntitlement
+            {
+                Id = Guid.NewGuid(), TenantId = tenantId, RooftopId = rooftopId, Key = key, Value = normalized, EffectiveFrom = from, EffectiveTo = to,
+                ContractRef = contractRef, Reason = reason,
+            };
+            db.Add(row);
+            using (db.BeginAuditActor(new AuditActor(nameof(EditableBy.Operator), reason)))
+                await db.SaveChangesAsync(ct);
+            if (own is not null)
+                await own.CommitAsync(ct);
+            return new EntitlementWriteResult.Ok(row.Id, row.RowVersion);
+        }
+        finally
+        {
+            if (own is not null)
+                await own.DisposeAsync();
+        }
+    }
+
+    /// <summary>Ends an entitlement at <paramref name="endAt"/> (tier Operator, no row-version check: the Task 8 kill switch). See the type remarks.</summary>
+    public Task<EntitlementWriteResult> EndAsync(PlatformDbContext db, Guid entitlementId, DateTime endAt, string reason, CancellationToken ct) =>
+        EndAsync(db, entitlementId, endAt, reason, EditableBy.Operator, null, ct);
+
+    /// <summary>
+    /// Sets the entitlement's <c>EffectiveTo</c> to <paramref name="endAt"/>, audited with <paramref name="actorTier"/> and
+    /// <paramref name="reason"/>. With <paramref name="precondition"/>, a checked write (If-Match): the caller's row version is required
+    /// (<see cref="EntitlementWriteResult.PreconditionRequired"/>) and must match (<see cref="EntitlementWriteResult.PreconditionFailed"/>),
+    /// checked before the reason and the period rules (a stale caller gets PreconditionFailed, not Invalid).
+    /// </summary>
+    public async Task<EntitlementWriteResult> EndAsync(
+        PlatformDbContext db, Guid entitlementId, DateTime endAt, string reason, EditableBy actorTier, EntitlementPrecondition? precondition,
+        CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        var tenantId = db.Tenant.TenantId ?? throw new InvalidOperationException("Ending an entitlement needs a tenant context.");
+
+        var row = await db.Set<TenantEntitlement>().SingleOrDefaultAsync(e => e.TenantId == tenantId && e.Id == entitlementId, ct);
+        if (row is null)
+            return new EntitlementWriteResult.NotFound();
+        // Plan 4 Task 8 fix round 2 (N1): the version is checked before the period rules, so a caller acting on a stale read learns that
+        // (PreconditionFailed: reload) instead of an Invalid computed against a row it never saw.
+        if (precondition is not null)
+        {
+            if (precondition.IfMatch is null)
+                return new EntitlementWriteResult.PreconditionRequired();
+            if (!row.RowVersion.AsSpan().SequenceEqual(precondition.IfMatch))
+                return new EntitlementWriteResult.PreconditionFailed();
+            // The database re-checks the version: a write between our read and this save fails there.
+            db.Entry(row).Property(e => e.RowVersion).OriginalValue = precondition.IfMatch;
+        }
+
+        if (ReasonError(ref reason) is { } reasonError)
+            return reasonError;
+        var end = ToUtc(endAt);
+        if (end < row.EffectiveFrom)
+            return new EntitlementWriteResult.Invalid("endAt", "Must not be before the entitlement's start (effectiveFrom).");
+        if (row.EffectiveTo is { } current && end > current)
+            return new EntitlementWriteResult.Invalid("endAt", "Must not be after the entitlement's current end: an entitlement is only ever shortened.");
+
+        row.EffectiveTo = end;
+        using var actor = db.BeginAuditActor(new AuditActor(actorTier.ToString(), reason));
+        try
+        {
+            await db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            db.Entry(row).State = EntityState.Detached;
+            return new EntitlementWriteResult.PreconditionFailed();
+        }
+        return new EntitlementWriteResult.Ok(row.Id, row.RowVersion);
+    }
+
+    private static EntitlementWriteResult? ReasonError(ref string reason)
+    {
+        reason = reason?.Trim() ?? "";
+        if (reason.Length == 0)
+            return new EntitlementWriteResult.Invalid("reason", "Required.");
+        if (reason.Length > TenantEntitlement.MaxReasonLength)
+            return new EntitlementWriteResult.Invalid("reason", $"At most {TenantEntitlement.MaxReasonLength} characters.");
+        return null;
+    }
+
+    /// <summary>Whether two half-open periods intersect (a null end is open-ended; an empty period intersects nothing).</summary>
+    internal static bool Overlaps(DateTime aFrom, DateTime? aTo, DateTime bFrom, DateTime? bTo)
+    {
+        if (aTo <= aFrom || bTo <= bFrom)
+            return false;
+        return aFrom < (bTo ?? DateTime.MaxValue) && bFrom < (aTo ?? DateTime.MaxValue);
+    }
+
+    /// <summary>UTC (unspecified counts as UTC; local is converted), truncated to the millisecond (datetime2(3)).</summary>
+    public static DateTime ToUtc(DateTime value)
+    {
+        var utc = value.Kind switch
+        {
+            DateTimeKind.Local => value.ToUniversalTime(),
+            DateTimeKind.Unspecified => DateTime.SpecifyKind(value, DateTimeKind.Utc),
+            _ => value,
+        };
+        return new DateTime(utc.Ticks - utc.Ticks % TimeSpan.TicksPerMillisecond, DateTimeKind.Utc);
+    }
+}
+
+/// <summary>
+/// A channel's allowance terms at one rooftop (Plan 4 Task 7, spec 7.6). <see cref="Units"/> is per period, in the channel's units (SMS
+/// segments, emails). <see cref="Unlimited"/>: the channel is included with an allowance of 0 (the catalog's documented meaning), or not
+/// included at all (the sending gate blocks it first, so no allowance applies).
+/// </summary>
+public sealed record AllowanceTerms(bool Included, int Units, bool BlockEssential)
+{
+    public bool Unlimited => !Included || Units == 0;
+}

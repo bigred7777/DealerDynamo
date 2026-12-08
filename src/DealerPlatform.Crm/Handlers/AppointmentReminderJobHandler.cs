@@ -38,7 +38,7 @@ namespace DealerPlatform.Crm.Handlers;
 public sealed partial class AppointmentReminderJobHandler(
     MessageService messages, ITenantSettingsCache settings, TimeProvider time, ILogger<AppointmentReminderJobHandler> logger) : IScheduledJobHandler
 {
-    public const string TemplateSettingKey = "AppointmentReminderTemplateId";
+    public const string TemplateSettingKey = DealerPlatform.Settings.SettingKeys.AppointmentReminderTemplateId;
     public const string BuiltInText = "Reminder: your appointment at {{rooftop.name}} is {{appointment.start}}.";
     public const string EmailSubject = "Appointment reminder";
 

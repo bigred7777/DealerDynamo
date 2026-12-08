@@ -1,8 +1,9 @@
 # CRM intake, messaging and campaigns: operator guide
 
-This guide is for the operator who deploys DealerPlatform's CRM module (Plan 3). It covers connecting lead providers (ADF over
-HTTP and by email), the SMS provider's webhooks, consent and quiet hours, marketing campaigns and unsubscribe links, the job
-scheduler and reporting. It ends with every setting the CRM needs, in one table.
+This guide is for the operator who deploys DealerPlatform's CRM module (Plans 3 and 4). It covers connecting lead providers (ADF over
+HTTP and by email), real SMS and email delivery through Twilio and SendGrid (provider webhooks, onboarding, entitlements and allowances,
+the go-live checklist: section 3A), consent and quiet hours, marketing campaigns and unsubscribe links, the job scheduler and reporting. It
+ends with every setting the CRM needs, in one table.
 
 > The repository is public. Never commit a signing key, connection string, vault name, tenant id, token or provider credential.
 > Every value marked *secret* below comes from the environment (App Service / Container Apps settings, Key Vault references,
@@ -11,35 +12,41 @@ scheduler and reporting. It ends with every setting the CRM needs, in one table.
 
 ---
 
-> ## Before connecting a real SMS or email provider
->
-> **Today only the `Logging` providers exist.** They send nothing and write one log line per message: the channel, a generated
-> provider id and a masked recipient (SMS: `**` plus the number's last two digits, for example `**67`; email: the recipient's domain
-> only). Never the body, the sender or the rest of the address. `Crm:Sms:Provider` and
-> `Crm:Email:Provider` accept only `Logging` (or unset); any other value stops both hosts at startup. Do not add a real provider
-> until the following is done:
->
-> - **Duplicate sends are possible today, for hours.** A send calls the provider *before* the database transaction that marks the
->   message `Sent` commits. If the process crashes, or the handler or the commit fails after the provider accepted the message,
->   the message is still `Queued`, and **every** retry calls the provider again. Nothing limits the *number* of resends, only how
->   long retries go on. There are two paths:
->   - **Consumer path** (`crm-messages`; every queued message is first sent here). A *transient* failure (a timeout, including a
->     `TimeoutException` from a provider client, a deadlock victim or a dropped SQL connection) goes back to the first retry queue
->     (5 s) without using up a retry, again and again, until its first transient failure is older than `Consumers:MaxTransientAge`
->     (**24 hours** by default). Then it is parked. Any other exception uses one of the `Consumers:RetryDelays` (5 s, 30 s, 5 min:
->     three retries, four attempts) and then parks the message. **Worst case: a resend attempt about every 5 seconds for 24 hours.**
->   - **Scheduler path** (`crm.message.send`, for an automated or marketing message deferred by quiet hours; the reminder, cadence
->     and campaign jobs queue messages, which then take the consumer path). A transient failure releases the job, so it runs again
->     at the next poll (`Scheduler:PollInterval`, 5 s) without counting the attempt, while the job has been due for at most
->     `Scheduler:MaxTransientAge` (**15 minutes**). After that each failure counts, with backoff
->     min(1 min × 2^(attempt−1), 1 h): 1, 2, 4, 8, 16, 32, 60, 60 and 60 minutes. The 10th failed attempt gives the job up. Each
->     backoff moves the due time, which opens a new 15-minute transient window. **Worst case: about 6.5 hours** (243 minutes of
->     backoff plus ten 15-minute transient windows), with resends at the poll rate inside each window.
-> - **Required first:** a two-phase `Sending` state (marked and committed before the provider call), a reaper that resolves
->   messages stuck in `Sending`, and provider-side de-duplication on our message id (every `OutboundSms` / `OutboundEmail` carries
->   `MessageId`; pass it as the provider's idempotency key).
-> - A Transactional SMS (for example an appointment reminder) that reaches the send step after the 21:00 boundary is marked
->   `Failed` (`quiet-hours`) rather than delivered late. The same `Sending` gate is the place to defer it instead.
+## How a message is sent (two phases)
+
+Texts go out through Twilio and email through SendGrid (Plan 4), on the provider connection each dealer group was onboarded with (section
+3A). Which provider a send uses comes from the connection table, never from configuration; a tenant with no live connection for a channel
+sends nothing (`no-connection`, `channel-not-live`). The `Logging` providers remain for Development and Test, and for the host-wide kill
+switch `Crm:Messaging:ForceLogging` (section 8), which sends everything to the log instead of a customer.
+
+Every send, on the consumer path (`crm-messages`), the scheduler path (`crm.message.send`) and for system texts (STOP/HELP confirmations,
+`crm-system-sms`), is **at most once from the customer's point of view**:
+
+1. **Claim.** In its own short transaction the message moves from `Queued` to `Sending`, with `SendingStartedAt`, `SendAttempt` and a lease
+   (`Crm:Sending:LeaseDuration`, 5 minutes). The checks run here: consent, quiet hours, the channel gate (entitlement, dealer switch,
+   onboarding Live) and the allowance. A message the gate refuses is `Failed` or deferred with its reason and never reaches a provider.
+2. **Call the provider**, outside any database transaction. Our message id travels with the send (Twilio: in the status callback URL;
+   SendGrid: `custom_args.dp_message_id`), so callbacks match the message. Neither provider is assumed to de-duplicate, and each send uses a
+   fresh connection (`Connection: close`). The provider is never called with less than its send timeout plus 5 s (15 s) left on the lease:
+   such a claim is requeued (`lease-expired-before-send`) without a call. `Crm:Sending:LeaseDuration` and `LookupGrace` are therefore at
+   least a minute each.
+3. **Record the outcome** in a second transaction: `Sent` with the provider's message id, or `Failed` with a classified reason. A
+   *transient* failure (timeout before the request left, 429, 5xx) requeues the message (at most `Crm:Sending:MaxAttempts`, 3, claims;
+   a failure before any provider call, such as an unreadable connection secret or route key, or an expired lease, does not count);
+   a *permanent* one (invalid number, landline, Twilio 21610 "recipient opted out", which also records a CRM opt-out) fails it.
+4. **Reaper** (`crm.message.reap`). A message still `Sending` after its lease has an unknown outcome (the process died, or the provider
+   accepted the call and the commit failed). A status callback settles it if one arrived; otherwise Twilio's message list is searched
+   (same To and From, the body's hash, a window from 5 minutes before `SendingStartedAt`): exactly one match → `Sent` (unless that provider
+   id is already another message's: then unknown); a status callback that arrives while the reaper looks still wins (`Sent`); clearly none once
+   `Crm:Sending:LookupGrace` (10 minutes) has passed → `Queued` again; anything ambiguous → unknown. SendGrid has no reliable lookup, so an
+   email still unresolved after the grace is unknown. **An unknown outcome is never resent automatically:** the message is `Failed`
+   (`send-outcome-unknown`) with a timeline note, and staff decide.
+
+Every SMS carries Twilio's `ValidityPeriod`: the seconds left before the recipient's quiet hours begin (section 4, strictest zone; at most
+36 000 s). With less than 60 s left the claim defers the message instead, so a text Twilio queues behind a campaign's throughput expires
+rather than arriving at night. System texts (STOP/HELP confirmations) carry no `ValidityPeriod`, by design: they answer the customer and
+bypass quiet hours. Sent messages are metered for the allowance in the outcome transaction (SMS in segments, email one per
+message; section 3A).
 
 ---
 
@@ -173,9 +180,10 @@ keeps failing signature checks (wrong key, a proxy that rewrites the body) locks
 
 ---
 
-## 3. SMS provider webhooks
+## 3. Generic signed SMS webhooks (the Logging/test provider)
 
-Configure the SMS provider (or an adapter in front of it) to post JSON to:
+These endpoints remain for the Logging provider, tests and any adapter in front of another provider. **Twilio does not use them**: it
+posts to its own route-keyed webhooks (section 3A). Configure such an adapter to post JSON to:
 
 ```
 POST https://<api-host>/webhooks/sms/inbound     {"from": "...", "to": "...", "body": "...", "providerMessageId": "..."}
@@ -214,10 +222,360 @@ environment, a key that is set must be at least 32 bytes (section 8).
 **Rotating the webhook key.** `Crm:Webhooks:PreviousSigningKey` (*secret*, optional, at least 32 bytes when set) is accepted for
 verification only, compared in constant time like the current key. To rotate: put the new key in `SigningKey` and the old one in
 `PreviousSigningKey` on the API, deploy, switch the relay to the new key, then remove `PreviousSigningKey`. A signature made with
-any other key is still 401. The signature still covers only the body (and the recipient for email): there is no signed timestamp
-yet, so a captured request can be replayed until its provider id is seen again (deferred until real providers).
+any other key is still 401. The signature covers only the body (and the recipient for email): there is no signed timestamp on these
+generic endpoints, so a captured request can be replayed until its provider id is seen again. The provider webhooks of section 3A are
+not affected (SendGrid's signature covers a timestamp checked to 5 minutes; Twilio callbacks are idempotent on their message SID).
 
 ---
+
+## 3A. Real SMS and email delivery: Twilio and SendGrid (Plan 4)
+
+DealerDynamo operates the provider accounts for its dealers: one Twilio parent (ISV) account with a **subaccount per dealer group**, and one
+SendGrid parent account with a **subuser per dealer group**, so one dealer's traffic, complaints or suspension never touch another's. Staff
+(operators) onboard each group step by step through `/ops/tenants/{tenantId}/onboarding/...`; nothing is sent on a channel until its track is
+Live **and** the rooftop's contract includes it (entitlement) **and** the dealer's switch is on.
+
+| Level | Twilio | SendGrid |
+|---|---|---|
+| Dealer group (tenant) | 1 subaccount (an Active Twilio connection holding its auth token, encrypted) | 1 subuser (an Active SendGrid connection holding its `mail.send` key, encrypted); 1 subdomain `{tenantSlug}.{Email:SharedParentDomain}` |
+| Brand unit (the group, or a rooftop with its own EIN) | 1 Trust Hub secondary customer profile, 1 A2P brand, **1 campaign and 1 messaging service** | (none) |
+| Rooftop | its number(s), in its brand unit's messaging service | its From address `{rooftopSlug}@{tenantSlug}.{parent}` (or on the dealer's own domain) |
+
+Provider secrets live only in `integration.ProviderConnectionSecret` (envelope-encrypted under the tenant's data key, which the KEK wraps;
+never returned by an API, never audited or logged). Both hosts decrypt them (webhook verification in the API, sends in the Workers), so both
+need the KEK settings (`Security:Kek:*`, section 8). Platform credentials (the Twilio parent account, the SendGrid parent key, Azure DNS)
+come from Key Vault or the environment only.
+
+### Provider webhooks (route keys)
+
+Each connection has a random 128-bit **route key** (stored hashed; shown once, when an operator creates a connection by hand). Provisioning
+points the provider at it:
+
+```
+POST https://<api-host>/webhooks/twilio/<routeKey>/status?m=<messageId>   Twilio status callbacks (set per message)
+POST https://<api-host>/webhooks/twilio/<routeKey>/sms                    Twilio inbound texts (on the messaging service)
+POST https://<api-host>/webhooks/sendgrid/<routeKey>/events               SendGrid signed event webhook (on the subuser)
+```
+
+- Every Twilio URL also carries Twilio's connection overrides as its fragment, `#rc=5&rp=5xx,ct,rt` (retry up to 5 times on a 5xx, a
+  connect timeout or a read timeout; by default Twilio does not retry a 5xx). Twilio leaves the fragment out of the request and of the
+  signed URL, so verification is unchanged.
+- `<api-host>` is `Webhooks:PublicBaseUrl`, set identically on the API and the Workers (the Workers build the status callback URLs). Twilio
+  signs the exact URL it was given, so signatures are verified against this setting, **never** against forwarded headers. Outside
+  Development and Test both hosts refuse to start when it is set to anything but an https origin on a real host (not http, not
+  `localhost`, not a loopback address). It is optional at startup and required lazily: the first Twilio send or webhook without it fails.
+- **Twilio:** `X-Twilio-Signature` (HMAC-SHA1 over URL + sorted form fields) with the subaccount's auth token; the token retired by a
+  rotation still verifies for 24 hours. **SendGrid:** the ECDSA signature over the timestamp and the raw body, with the subuser's event
+  webhook public key (in the connection's config; the previous key verifies for 24 hours after a change); a timestamp outside 5 minutes is
+  refused, so a captured callback cannot be replayed.
+- An unknown or malformed key, a wrong provider or a bad signature answers **404** (never 401), and counts toward the client IP's
+  failure-only bucket (120 a minute, shared with section 3). Failures on a key that resolves count against that key, and never block a
+  request that verifies.
+- A route key replaced by a re-run of `messaging-service` or `subdomain` keeps resolving for `Webhooks:RetiredRouteKeyGrace` (7 days by
+  default, at most 90), so late receipts still arrive.
+- **`webhook-promote-pending`.** When the provider already has the new URL but our database could not make its key the active one (a
+  deadlock, a timeout), the step keeps its status (a Done step stays Done) with `LastError` `webhook-promote-pending`. The reconciler reads
+  the provider's URL back and promotes the key it carries (or clears the marker with `webhook-update-failed` when the provider has another
+  URL); the next re-run of the action does the same before it issues a new key. Nothing to do by hand, unless it stays pending.
+- The legacy unsigned `POST /webhooks/sms/status` (section 3) only ever changes messages sent with no provider connection (the Logging
+  provider); a Twilio or SendGrid message is updated only through its signed, route-keyed webhook.
+- **Route keys and tokens never reach the logs.** ASP.NET Core's request log (`Microsoft.AspNetCore.Hosting.Diagnostics`, which also scopes
+  the raw path into every line of a request) and the route matcher's Debug lines are turned off in code whatever the configuration says. The
+  API writes its own request log instead (category `DealerPlatform.Api.Hosting.RequestLoggingMiddleware`, Information): `HTTP POST
+  /webhooks/twilio/{redacted}/status responded 200 in 12 ms`. The route key, the ADF intake token (`/intake/adf/{redacted}`) and the
+  unsubscribe token (`/u/{redacted}`) are replaced; the query string is never logged.
+
+What the callbacks do:
+
+| Callback | Effect |
+|---|---|
+| Twilio status `accepted`/`queued`/`sending`/`sent` | `Sent` |
+| Twilio status `delivered` | `Delivered` |
+| Twilio status `undelivered`/`failed` | `Failed`, with Twilio's error code on `ProviderFailureCode` (21610 also records a CRM opt-out, source `provider-optout`) |
+| Twilio inbound text | as an inbound SMS in section 4: the rooftop from `To` (its crm number), the opt-out detector, STOP/START/HELP. Answered with empty TwiML (`<Response/>`): the CRM sends its own replies |
+| SendGrid `processed`, `deferred` | `Sent` (deferred changes nothing) |
+| SendGrid `delivered` | `Delivered` |
+| SendGrid `bounce` | `Failed` (`bounce`); `type: blocked` → `Failed` (`blocked`) |
+| SendGrid `dropped` | `Failed` with a slug of SendGrid's reason (`dropped-unsubscribed-address`...) |
+| SendGrid `unsubscribe`, `group_unsubscribe` | email `OptOut` (source `provider-unsubscribe`), marketing paused |
+| SendGrid `spamreport` | email `OptOut` (source `provider-spam`), marketing paused; never cleared |
+
+**Suppression sync.** When the CRM records a new *Written* email opt-in for an address, the Workers (`crm-email-suppression`) remove it from
+the subuser's global-unsubscribe and bounce lists (with `SendGrid:ParentApiKey`, `on-behalf-of` the subuser). A spam report is never removed:
+that address stays `Failed (dropped)` at SendGrid.
+
+### Onboarding runbook
+
+All calls are operator calls (a full operator session, never impersonating; every write audited with your reason). Actions are idempotent
+commands: re-running one looks objects up at the provider before creating anything, so an action that timed out (502
+`provider-outcome-unknown`) is simply run again. Answers: 200 with the step, 409 `onboarding-out-of-order` (with `blockingStep`), 409
+`provisioning-failed` / `provisioning-busy` (with `reasonCode`), 422 (the provider refused: `reasonCode` `twilio-<code>`), 503 when a platform
+setting is missing (`twilio-parent-not-configured`, `sendgrid-ips-not-configured`, `email-domain-not-configured`, `dns-not-configured`) or the
+provider is down. `GET /ops/tenants/{id}/onboarding` shows every track, unit and step with its status and ETag. Steps waiting on the provider
+(`WaitingOnProvider`) are advanced only by the reconciler job (`crm.onboarding.reconcile`, every 15 minutes per tenant while any step
+waits; `Crm:Onboarding:ReconcileBatchSize` steps a run, at most about 60 s of polling, then it continues a minute later). Calling
+`business-profile`, `brand` or `campaign` again while its step waits does not poll Twilio: it answers the stored state and reschedules the
+reconciler (so a reconciler job that had given up is revived). One step's failure never stops the run: each step is polled with its own
+timeout and the job always reschedules while anything waits. A rejection (Twilio, TCR) sets `ActionRequired` with the provider's reason
+code (never its text): correct the data and run the action again.
+
+**The generic step endpoint** (`POST /onboarding/{track}/{step}`, `{rooftopId?, status, note?, reason}`) sets any status only on the manual
+steps: `sms-brand/carrier-optout`, `sms-rooftop/live` and `email-group/live`. A step a provisioning action owns (every other step) may only
+be corrected to `InProgress` or `ActionRequired` there (409 `onboarding-step-provisioned` otherwise) and takes no `providerRef` (400): run its
+action to complete it.
+
+**Prerequisites and remedies:**
+
+- The parent account's **primary customer profile** (`Twilio:Parent:PrimaryCustomerProfileSid`, approved in Trust Hub) must exist before
+  any `business-profile`: every secondary profile is assigned to it.
+- Moving a rooftop from the group's brand to **its own EIN** gives it a second number on its own messaging service: raise its
+  `sms.numbersPerRooftop` first, or `number` answers `numbers-per-rooftop-exceeded`.
+- A **Disabled connection** is brought back with `POST /ops/tenants/{id}/connections/{connectionId}/status` (`Active`), never by re-running
+  `subaccount` or `subuser` (they would make a new one).
+- **`number-already-assigned`** (the bought number is already another rooftop's crm inbound address): the step is `ActionRequired` and nothing
+  was created. Release or reassign that inbound address (or release the number at Twilio), then run `number` again; it reuses the number
+  already bought under the same name.
+- A rooftop whose **own connection is AuthFailed** is blocked (`connection-auth-failed`); it never falls back to the group's connection (the
+  group's brand). Fix its credentials (`PUT .../connections/{id}/secret`), or disable it to send through the group's.
+
+**Before either track:** grant the contract (`POST /ops/tenants/{id}/entitlements`, body `{rooftopId?, key, value, effectiveFrom,
+effectiveTo?, contractRef, reason}`): `sms.included` / `email.included` = `true`, and the allowances (below). Set the rooftop's `TimeZone`
+(`PUT /ops/tenants/{id}/settings/TimeZone`) and, for email, its `PostalAddress`.
+
+#### SMS track
+
+| # | Call | Notes |
+|---|---|---|
+| 1 | `PUT /onboarding/business-profile` `{rooftopId?, legalName, ein, address{street, city, state, postalCode}, contact{firstName, lastName, email, phone}, website?}` | The brand unit's Trust Hub data. A `rooftopId` makes that rooftop a separate-EIN brand unit. The EIN, address and contact are stored encrypted and never logged or audited. If-Match once a profile exists |
+| 2 | `POST /onboarding/sms/subaccount` `{}` | The group's subaccount and its Active Twilio connection (its token stored as the connection secret) |
+| 3 | `POST /onboarding/sms/business-profile` `{rooftopId?}` | Submits the secondary customer profile (assigned to `Twilio:Parent:PrimaryCustomerProfileSid` when set). WaitingOnProvider until Twilio approves |
+| 4 | `POST /onboarding/sms/brand` `{rooftopId?, companyType?, stockExchange?, stockTicker?}` | The A2P brand. Public companies wait for Authentication+ (an email to the brand contact) |
+| 5 | `GET /onboarding/sms/campaign-text?rooftopId=` then `POST /onboarding/sms/campaign` `{rooftopId?, useCase, sampleMessages[], optInDescription?}` | One campaign per brand unit. Samples must name the brand; the opt-in text describes **the dealer's own consent capture only** (it includes the third-party flow only while that override is in force, below) |
+| 6 | `POST /onboarding/sms/messaging-service` `{rooftopId?}` | The messaging service, with its inbound and status URLs on the connection's route key. A re-run issues a new key and switches only after Twilio confirms; if Twilio refuses, the step stays Done with `LastError` `webhook-update-failed`: **run it again within `Webhooks:RetiredRouteKeyGrace`** (7 days), or texts and STOP callbacks routed to the staged key stop resolving |
+| 7 | `POST /onboarding/sms-brand/carrier-optout` `{rooftopId?, status: "Done", reason}` | Manual: Done only once **either** Twilio Support confirmed the subaccount's default STOP handling is disabled, **or** Twilio keeps its handling and the unit's connection has `providerHandlesStopReply: true` (below) |
+| 8 | `POST /onboarding/sms/number` `{rooftopId, areaCode?}` | Buys a number, puts it in the unit's messaging service sender pool, and creates its sender and its crm inbound address in one transaction. `sms.numbersPerRooftop` caps it |
+| 9 | `POST /onboarding/sms/test-send` `{rooftopId, to}` | `to` must be a customer of the tenant with an SMS opt-in. Exactly this message passes the gate before Live; the Workers send it; Twilio's `delivered` callback, then the reconciler, mark the step Done. Run again on a Done step (a live rooftop), it sends a new test text through the normal path and **never takes the step out of Done**: its `LastError` reads `test-send-pending`, then clears when delivered or becomes `test-send-failed[:code]` |
+| 10 | `POST /onboarding/sms-rooftop/live` `{rooftopId, status: "Done", reason}` | The rooftop sends from now on |
+
+Points to know:
+
+- **A rooftop subaccount moves that rooftop's sending off the group at once.** `subaccount` with a `rooftopId` creates an Active Twilio
+  connection for the rooftop (on its own subaccount with `sms.separateSubaccount`, otherwise on the group's). The sending gate prefers a
+  rooftop's Active connection, so from that moment the rooftop sends only from numbers on *that* connection: until the rooftop's own brand unit
+  is live and it has a number there, its texts are refused (`no-connection`). Do it only for a rooftop that is being registered under its own
+  EIN. To undo it, disable the rooftop connection; the brand-unit revert (`POST /onboarding/sms-brand/{rooftopId}/revert`) refuses
+  (`provider-objects-exist`) while one is not Disabled.
+- **A non-separate rooftop connection holds a copy of the group's subaccount token.** It is copied when the rooftop connection is created.
+  After rotating the group subaccount's auth token at Twilio, put the new token on the group connection **and** on every rooftop Twilio
+  connection with the same `subaccountSid` (`PUT /ops/tenants/{id}/connections/{connectionId}/secret`). A stale copy fails webhook signature
+  checks for that rooftop and marks the connection AuthFailed on its next provisioning call.
+- **Campaign throughput (Plan 4 Task 14).** Each brand unit's SMS campaigns are paced to its 10DLC campaign's throughput, stored on the unit's
+  `SmsBrand/campaign` step as `throughputPerMinute`. The reconciler, and the `campaign` action when it finds a campaign already VERIFIED, store
+  Twilio's MPS × 60 when Twilio reports one. Until a value is stored the unit paces at **60 per minute**. Set or correct it with
+  `PUT /ops/tenants/{id}/onboarding/sms/campaign/throughput`, body `{rooftopId?, throughputPerMinute, reason?}` (1 to 6000; If-Match = the
+  campaign step's ETag from the onboarding GET). An operator's value wins: Twilio's never replaces it.
+- `Crm:Onboarding:ReconcileBatchSize` (Workers; 1 to 100, default 10): the most waiting steps one reconciler run polls per tenant. A bad
+  value stops the Workers at startup, naming the setting.
+
+#### Email track
+
+| # | Call | Notes |
+|---|---|---|
+| 1 | `POST /onboarding/email/subuser` `{}` | The group's subuser (`dd{tenantId:N}`, the parent's `SendGrid:Ips` assigned), its `mail.send` key, and its Active SendGrid connection |
+| 2 | `POST /onboarding/email/subdomain` `{}` | Authenticates `{tenantSlug}.{Email:SharedParentDomain}` in the subuser and writes its CNAMEs to the Azure DNS zone (validated at once when DNS has propagated, else WaitingOnProvider for the reconciler), configures the **signed** event webhook on the route key, and creates each rooftop's From address |
+| 3 | `POST /onboarding/email/test-send` `{rooftopId, to}` | `to` must be a customer; the rooftop needs its crm inbound email address (the Reply-To). SendGrid's `delivered` event, then the reconciler, mark the step Done. The step is the **group's**: run again once Done, it sends a new test email and never takes email down for the group (`LastError` `test-send-pending`, then cleared or `test-send-failed`) |
+| 4 | `POST /onboarding/email-group/live` `{status: "Done", reason}` | The group sends on its subdomain from now on |
+| opt. | `POST /onboarding/email/own-domain` `{rooftopId?, domain}`, then `POST /onboarding/email/own-domain/verify` `{rooftopId?}` | The dealer's own domain, per group or per rooftop, only after `subdomain` is Done. Returns the CNAMEs for the dealer to publish (nothing is written to our zone); `verify` validates them, then requires the dealer's `_dmarc.{domain}` TXT record with `v=DMARC1` and a `p=` policy (409 `dmarc-missing`; 503 `dmarc-lookup-unavailable` when DNS does not answer) and moves the From address(es). The subdomain stays as fallback. DMARC is checked on the exact domain: an organisational-domain policy alone is not accepted. Re-running `verify` on a verified domain never demotes it: a SendGrid blip, a DMARC timeout or a missing record is only the step's `LastError` (set the step back with the step endpoint to take it down). From addresses move to an own domain only once its whole track is Done |
+
+Points to know:
+
+- **Slugs are permanent.** The group's subdomain is `{tenantSlug}.{Email:SharedParentDomain}` and each rooftop sends from
+  `{rooftopSlug}@...`. Slugs are derived from the names at first use, stored (`integration.MessagingSlug`) and never changed: renaming a tenant
+  or rooftop does not move its addresses or DNS names. Collisions and reserved names (`www`, `mail`, `api`, `em123`, `s1`...) get a numeric
+  suffix.
+- **Only the tenant's own names are written to the zone.** A SendGrid record outside `{tenantSlug}.{parent}` (another dealer's name, the
+  parent, the apex) refuses the whole step (`dns-record-out-of-scope`) and nothing is written. `Email:SharedParentDomain` must be the Azure
+  DNS zone or a subdomain of it (`dns-zone-mismatch` otherwise).
+- **A rooftop added later** gets its From address from a `subdomain` re-run (the only supported way; it creates the missing senders and
+  leaves the step Done); until then its email is refused with `email-sender-not-provisioned`.
+- **`email.useOwnDomain`** is not a setting: whether a rooftop sends from an own domain is derived from onboarding (its own or the group's
+  own-domain track Done).
+- **Re-running `subdomain`** re-upserts the CNAMEs, re-configures the signed event webhook (a new route key, promoted only once SendGrid
+  confirms the URL; a changed signing key keeps the previous one verifying for 24 h) and refreshes the From addresses. A failed webhook update
+  leaves the step Done with `webhook-update-failed`: **run it again within `Webhooks:RetiredRouteKeyGrace`**.
+- The display name of a From address is the rooftop's `email.senderDisplayName` (dealer setting), else the rooftop's name; Reply-To is the
+  rooftop's crm inbound address, so replies reach the email intake (section 2).
+
+### Twilio: disabling the default STOP handling (Support request)
+
+The CRM is the source of truth for opt-outs: it detects STOP/START/HELP itself (section 4) and sends its own confirmation. Twilio's default
+opt-out handling (and Advanced Opt-Out on a messaging service) would also reply and block. Whether it can be switched off for a 10DLC
+subaccount by API is a spec 12 item; until confirmed, ask **Twilio Support** for each new subaccount:
+
+> Please disable default opt-out keyword handling (STOP/START/HELP auto-replies and blocking) for subaccount `<subaccount SID>` under our
+> ISV parent account `<parent SID>`; our application processes opt-out keywords and sends the confirmations. Please confirm when done.
+
+Mark `sms-brand/carrier-optout` Done (with the ticket number as the reason) once Support confirms, **or**, if Twilio keeps its handling,
+once the unit's connection has `providerHandlesStopReply: true` (so the CRM does not answer STOP twice). If Twilio keeps its handling on, STOP
+still reaches the CRM (Twilio forwards the inbound text), the CRM still records the opt-out, and Twilio blocks the CRM's own confirmation
+with 21610 (recorded, harmless). A connection whose `ConfigJson` has `providerHandlesStopReply: true` suppresses the CRM's confirmation
+instead; there is no endpoint yet to set it on a provisioned connection.
+
+### SendGrid: plan, IPs and subusers
+
+- **Plan.** Subusers need a SendGrid plan that includes them (Pro or higher at the time of writing); the subuser cap of the plan must cover
+  the expected number of dealer groups (spec 12: confirm the tier and cap before go-live).
+- **IPs.** `SendGrid:Ips` lists the parent account's sending IPs; each new subuser is assigned all of them (shared IPs; dedicated IPs per
+  dealer are deferred). Warm new IPs before volume.
+- **Subuser notices.** Each subuser is created with the contact address `dd{tenantId:N}@{Email:SharedParentDomain}`. SendGrid sends account
+  notices (suspensions, compliance reviews) there, so **route that mailbox**: a catch-all or MX for the parent domain that delivers
+  `dd*@<parent>` to the operations mailbox.
+- **Keys.** Each subuser's API key has `mail.send` only. Suppression removal and provisioning use the parent key (`SendGrid:ParentApiKey`)
+  with `on-behalf-of`. Abandoned domain authentications (a re-run after a failed create) are not cleaned up automatically.
+
+### DNS: delegating the shared parent domain
+
+The shared sending domain (`Email:SharedParentDomain`, never in the repo) must be served by the Azure DNS zone `AzureDns:ZoneName` (the
+domain itself, or a subdomain of the zone):
+
+1. Create the Azure DNS zone (for example `mail.<your-domain>` as its own zone) in `AzureDns:SubscriptionId` / `AzureDns:ResourceGroup`.
+2. At the registrar or the parent zone, add **NS** records for the shared domain pointing to the four Azure name servers of that zone
+   (delegation), and wait for propagation (`dig NS <shared domain>` answers with the Azure servers).
+3. Give the API's managed identity **DNS Zone Contributor** on that zone only (nothing else in the subscription).
+4. Publish the parent's own records there: SPF/DMARC for the parent (`_dmarc.<shared domain>` with at least `p=none` and a reporting address)
+   and the MX or catch-all for subuser notices.
+5. The `subdomain` action then writes only `{tenantSlug}.<shared domain>` CNAMEs.
+
+The API host must reach public DNS (UDP/TCP 53 to its resolvers): the DMARC check for dealers' own domains uses it (503
+`dmarc-lookup-unavailable` otherwise).
+
+### Allowances and entitlement keys
+
+Entitlements are contract terms: effective-dated rows (`effectiveFrom`, `effectiveTo`), a contract reference and a reason, written only by
+operators (`/ops/tenants/{id}/entitlements`; `.../{entitlementId}/end` ends one, never deletes). A rooftop row overrides the tenant row;
+periods of the same key and level may not overlap. A dealer setting never exceeds its entitlement.
+
+| Key | Type (default) | Effect |
+|---|---|---|
+| `sms.included`, `email.included` | bool (`false`) | The channel is in the contract. Effective channel = this **and** the dealer switch `sms.enabled` / `email.enabled` (default on) **and** onboarding Live |
+| `sms.monthlyAllowance` | int (`0`) | SMS **segments** per rooftop per calendar month (rooftop's zone). `0` with the channel included = **unlimited**: a contract with a cap must set it; `0` is never a hard ceiling |
+| `email.monthlyAllowance` | int (`0`) | Emails (one per message) per rooftop per month; `0` = **unlimited** (not a hard ceiling) |
+| `sms.numbersPerRooftop` | int (`1`) | The most numbers the `number` action buys for a rooftop |
+| `allowance.blockEssential` | bool (`false`) | At the allowance, also block Transactional and Conversational messages (abuse, non-payment). STOP/HELP texts are never blocked |
+| `sms.separateSubaccount` | bool (`false`) | A separate-EIN rooftop gets its own Twilio subaccount instead of the group's |
+| `sms.campaignPerRooftop` | bool (`false`) | Not supported yet: granting `true` is refused (409 `not-supported-yet`) |
+| `sms.allowThirdPartyLeadConsent` | bool (`false`) | The narrow third-party consent override (below) |
+
+At the allowance, `Automated` and `Marketing` sends are refused (`allowance-exceeded`; campaigns skip the recipient with that reason);
+reminders, staff replies and STOP/HELP confirmations go on (unless `allowance.blockEssential`). Crossing 80% and 100% raises one realtime
+alert (`crm.usage.threshold`) and one timeline/ops note each per period. Usage is in `crm.MessageUsage`.
+
+Operator-tier settings (`PUT /ops/tenants/{id}/settings/{key}` with a reason): `CampaignAudienceScope`, `TimeZone`. Dealer settings (`PUT
+/api/settings/{key}`): quiet hours (narrow only), `PostalAddress`, `email.senderDisplayName`, `sms.senderName` (HELP text),
+`sms.campaignRatePerMinute` (throttles below the brand throughput only), `sms.enabled`, `email.enabled`.
+
+### Third-party lead consent override
+
+By default `Automated` and `Marketing` texts need consent the dealer captured itself (`CapturedBy = Dealer`); consent that arrived with an ADF
+lead is `ThirdPartyLead` and is refused (`sms-consent-third-party`), because carriers reject such campaigns. The override
+`sms.allowThirdPartyLeadConsent` is defensible only for consent that **names that dealer**, never for shared or sold lists, and needs all of:
+
+1. **Allowlist.** Only lead sources on `/ops/tenants/{id}/third-party-consent-sources` (`POST {leadSourceId, reason}`) count; any other
+   source's consent stays ineligible. **Precondition: give each allowlisted provider its own intake token; never share a token between
+   providers. The source name in a lead is asserted by the sender.**
+2. **Proof per contact.** The disclosure text the consumer saw (from the ADF's structured `<consent>` element, never a comments line), a
+   timestamp, and an IP address or a consent-certificate reference (`crm.ConsentEvidence`). Proof is recorded **only for leads that arrived
+   on the tokened ADF HTTP route** (`/intake/adf/{token}`); an email-ADF's consent is kept without proof. Without it the consent stays
+   ineligible.
+3. **A truthful campaign.** `GET .../sms/campaign-text` gives the opt-in text, which includes the third-party flow only while the
+   override is in force. A campaign registered before the grant does not say so: update its registration at Twilio with the new text, and
+   confirm it, before anyone relies on third-party consent (and again after the override ends).
+4. **Contract fields.** The entitlement row's `contractRef` and `reason` record the contract and the dealer's indemnity acknowledgement.
+5. **Automatic kill switch.** Granting it schedules `crm.consent.third_party_check` at once, then daily (a later period granted while one
+   is current never postpones it). Over `Crm:ThirdPartyConsent:Window` (30 days) of texts sent on third-party consent (by claim time, so a
+   send Twilio refused at once, 21610, counts), an opt-out rate above `MaxOptOutRate` (0.02) or a complaint rate (codes `ComplaintCodes`:
+   30007, 21610) above `MaxComplaintRate` (0.003) ends the entitlement (`EffectiveTo = now`, on the `dp_killswitch` login), stops those sends
+   and alerts operators (`platform.AuditLog` action `ThirdPartyConsent:KillSwitch`). Every run first checks that the `dp_killswitch` login
+   can end an entitlement; when it cannot (connection or grant), the run writes the alert `ThirdPartyConsent:KillSwitchDown` and books the
+   next day's check. A trip that fails books its next run an hour later. The job never gives up.
+6. **Audit.** Who granted it, when and why, on the entitlement's audit trail.
+
+The risk stays with DealerDynamo: carrier fines and reputation damage can reach the parent Twilio account. Keep it off unless a contract
+requires it.
+
+**Known limitation (follow-up).** The lead source is still taken from the lead's own `SourceName`, not bound to the intake route: an
+allowlisted provider's token could post leads under another source's name. Until route-bound lead sources exist (a `LeadSourceId` on the
+inbound address), the one-token-per-provider precondition above is what keeps sources apart.
+
+### Verification checklist (spec 12)
+
+Verify each with the providers (sandbox, test credentials or a test subaccount) before go-live, and record the answer in the release notes.
+The optional live smoke tests (`tests/DealerPlatform.Crm.Tests/Live/ProviderSmokeTests.cs`) exercise the send clients: they run only when
+`DP_LIVE_TWILIO_ACCOUNT_SID` and `DP_LIVE_TWILIO_AUTH_TOKEN` (the account's **test** credentials; magic numbers, nothing sent or charged) or
+`DP_LIVE_SENDGRID_API_KEY`, `DP_LIVE_SENDGRID_FROM` and `DP_LIVE_SENDGRID_TO` (a sandbox-mode send, never delivered) are set, and are skipped
+otherwise (never in CI by default).
+
+**Twilio**
+
+- [ ] **From and MessagingServiceSid together.** Every send names both the rooftop's number (`From`) and the brand unit's
+      `MessagingServiceSid`. Confirm that `From` wins over the service's sender pool while the service's settings (ValidityPeriod, callbacks,
+      compliance) still apply, and that a `From` outside the pool fails with **21711** (provisioning adds each number to the pool first).
+- [ ] **ValidityPeriod.** The adapter clamps it to **36 000 s** (Twilio's documented maximum when written); confirm the maximum and that a
+      messaging-service send honours it.
+- [ ] **Expiry error code.** A text that expires in Twilio's queue comes back `failed` with an error code (expected **30036**, "validity
+      period expired"). Today it is recorded as `Failed` with `ProviderFailureCode` `30036`, not as the reason `expired-quiet-hours` the
+      spec names: confirm the code, then map it.
+- [ ] **Paging.** The reaper's lookup reads `GET Messages.json?To=...&PageSize=100` and follows `next_page_uri` (relative, same subaccount
+      only, at most 10 pages); Trust Hub and Messaging v1 lists follow `meta.next_page_url`. Confirm the field names and page-size limits.
+- [ ] **STOP handling.** Can the default opt-out handling be disabled for a 10DLC subaccount by API, or only through Support (above)?
+- [ ] **Send idempotency.** Confirm the Messages API offers none (the design assumes none; if it does, use it and simplify the reaper).
+- [ ] **Error codes.** 21610 (opted out), 21211/21612/21614 (invalid recipient) and 30007 (carrier filtered) are mapped; confirm no other
+      code needs a CRM action.
+- [ ] **Connection overrides.** Confirm Twilio honours `#rc`/`#rp` on Messaging Service webhook URLs (inbound and status callback), as it
+      does on a message's `StatusCallback`.
+- [ ] **HELP under Advanced Opt-Out.** If Advanced Opt-Out stays on for a messaging service, confirm whether Twilio also answers HELP (the CRM
+      answers HELP itself; two replies would go out).
+
+**SendGrid**
+
+- [ ] **Plan and subuser cap** for the expected number of groups; assigning parent IPs at subuser creation (`POST /v3/subusers` with
+      `ips`).
+- [ ] **API shapes.** `POST /v3/subusers`, `/v3/api_keys` (with `on-behalf-of`, scopes `mail.send`), `/v3/whitelabel/domains` (create,
+      list, `/validate`), `/v3/user/webhooks/event/settings` and `.../settings/signed`, `DELETE /v3/asm/suppressions/global/{email}` and
+      `/v3/suppression/bounces/{email}` (with `on-behalf-of`): confirm request and response fields against the current API reference.
+- [ ] **Subdomains per subuser.** One parent domain's subdomains authenticated for different subusers.
+- [ ] **Signed event webhook per subuser** with `on-behalf-of`: that enabling signing returns the public key, and when re-enabling rotates
+      it (the previous key is kept for 24 h).
+- [ ] **`from.name` punctuation.** The display name is sent as `from.name` unchanged: confirm SendGrid accepts commas, quotes, apostrophes
+      and non-ASCII names, or sanitise them.
+- [ ] **Event fields.** `sg_event_id`, `sg_message_id` (the send's `X-Message-Id` before its first dot) and `dp_message_id` from
+      `custom_args` in every event type mapped above.
+
+### Go-live checklist
+
+- [ ] **Logins.** Create the **dp_killswitch** login, map it to a database user in role `dp_killswitch`, and set
+      `ConnectionStrings:KillSwitch` on the Workers (they refuse to start without it, and outside Development/Test also when that login
+      cannot end an entitlement). `usp_ApplyGrants` fails the deploy (50074) if the role
+      holds more than dp_app plus UPDATE of an entitlement's end.
+- [ ] **KEK on both hosts.** `Security:Kek:Provider=AzureKeyVault` and `Security:Kek:AzureKeyVault:KeyId` on the API **and** the Workers
+      (both decrypt provider secrets; both refuse to start without a provider outside Development and Test), each identity with Key Vault
+      Crypto User on the key.
+- [ ] **`Webhooks:PublicBaseUrl`** set to the API's public https origin on both hosts, identical.
+- [ ] **Platform credentials** in Key Vault or the environment: `Twilio:Parent:AccountSid`, `Twilio:Parent:AuthToken` (API only),
+      `SendGrid:ParentApiKey` (API and Workers), `SendGrid:Ips`, `Email:SharedParentDomain`, `AzureDns:*` (API only).
+- [ ] **DNS.** The shared parent domain delegated to the Azure zone, the API identity DNS Zone Contributor on it, the parent's DMARC and
+      notice MX in place (above). The **API host can reach public DNS** (DMARC checks).
+- [ ] **Subuser notices.** `dd*@<shared parent domain>` routed to the operations mailbox.
+- [ ] **Twilio Support** ticket filed per new subaccount for STOP handling (above).
+- [ ] **Throughput for brand units already Done before this deploy.** Brand units whose campaign step was Done before Plan 4 Task 14 are not
+      polled again, so they pace at 60 per minute until an operator sets their throughput (`PUT .../sms/campaign/throughput`; Twilio's console
+      shows the campaign's MPS; per minute = MPS × 60).
+- [ ] **`webhook-update-failed` steps** (GET onboarding, `LastError`): re-run `messaging-service` or `subdomain` **within
+      `Webhooks:RetiredRouteKeyGrace`** (7 days) of the failure.
+- [ ] **RCSI on.** `READ_COMMITTED_SNAPSHOT` is ON for the database (`SELECT is_read_committed_snapshot_on FROM sys.databases WHERE name =
+      DB_NAME()` answers 1): plain reads on the send, callback and onboarding paths must not wait on rows another transaction holds.
+- [ ] **Kill switch off.** `Crm:Messaging:ForceLogging` unset or `false` (a warning is logged at startup when it is on outside Development).
+- [ ] **Spec 12 checklist** above answered.
 
 ## 4. Consent and quiet hours
 
@@ -308,8 +666,9 @@ campaign reaches is the segment limited by the tenant setting `CampaignAudienceS
 The effective scope is stored on the campaign when it is scheduled, and recomputed from the user's current permissions and the
 current setting on every reschedule and every edit (PATCH) while Scheduled; a campaign already sending keeps its snapshotted
 audience. So a revoked permission or a changed setting applies at the next schedule or edit. The preview applies the same rule
-with the caller's permissions, so its count matches what scheduling would send to. There is no API that writes tenant settings
-yet: an unknown value is treated as `OwnStores` and the key (never the value) is logged once per host.
+with the caller's permissions, so its count matches what scheduling would send to. `CampaignAudienceScope` is an Operator-tier
+setting (Plan 4): only `PUT /ops/tenants/{id}/settings/CampaignAudienceScope` (with a reason) changes it, and an unknown value is refused
+there. A row written outside the API with an unknown value is treated as `OwnStores` and the key (never the value) is logged once per host.
 
 **One send per address or number.** Customers who share an email address (or mobile number) get a campaign once: the first
 customer processed is sent to and the others are recorded `Skipped` with reason `duplicate-contact`, across batches.
@@ -332,6 +691,11 @@ Other rules:
 - `Crm:Campaigns:BatchTimeBudget` (default `00:00:20`, at most 10 minutes): how long one run of the campaign job keeps sending
   before it stops and reschedules itself. Keep it well inside the scheduler lease (`Scheduler:LeaseDuration` minus
   `Scheduler:LeaseMargin`).
+- `Crm:Campaigns:BatchSize` (default `200`, 1 to 1000): the most recipients one run of the campaign job attempts.
+- **SMS pacing (Plan 4 Task 14).** All SMS campaigns of one brand unit share its throughput per minute (see "Campaign throughput" in section 3),
+  further lowered per rooftop by the dealer setting `sms.campaignRatePerMinute`. An SMS run attempts at most what is left of the unit's budget
+  for the last 60 s and comes back a minute later; when nothing is left it sends nothing and waits a minute (no recipient is skipped for
+  pacing). Pacing applies when messages are queued: if dispatch falls behind, several minutes' batches can go to Twilio together.
 
 ---
 
@@ -340,15 +704,19 @@ Other rules:
 ### Scheduler
 
 The Workers host runs the job scheduler (lead response SLA, lead reconcile, revocation auto-convert, sales-process steps, message
-sends, appointment reminders, campaign batches). It claims jobs across tenants on its own login and runs each job's handler as the
+sends, appointment reminders, campaign batches; Plan 4: the send reaper `crm.message.reap`, the onboarding reconciler
+`crm.onboarding.reconcile` and the third-party consent kill switch `crm.consent.third_party_check`). It claims jobs across tenants on its own login and runs each job's handler as the
 job's tenant on the app login.
 
 - `ConnectionStrings:Scheduler` (*secret*): the **dp_scheduler** login. It can only execute the claim, complete, release and
   fail procedures. Required outside Development: without it no job would ever run, so the host refuses to start.
+- `ConnectionStrings:KillSwitch` (*secret*): the **dp_killswitch** login of the daily third-party consent kill switch
+  (`crm.consent.third_party_check`, Plan 4 Task 8). It is dp_app plus UPDATE of an entitlement's end (`EffectiveTo`, `UpdatedAt`,
+  `UpdatedBy`) and nothing else; `usp_ApplyGrants` fails the deploy (50074) if the role holds more. Required outside Development.
 - `Scheduler:MaxTransientAge` (default `00:15:00`, at most 1 day): how long after its due time a job keeps being retried after
   transient failures (deadlocks, timeouts) without counting attempts. After that, each failure counts; a job is given up after 10
-  attempts with backoff. Each backoff moves the due time and opens a new window, so this is **not** a bound on duplicate sends:
-  see the warning at the top of this guide for the real worst cases on the scheduler and consumer paths.
+  attempts with backoff. Each backoff moves the due time and opens a new window. Retries never resend a message: the two-phase send
+  (top of this guide) claims it first, and an unknown outcome is failed, not retried.
 - `Scheduler:PollInterval` (`00:00:05`), `BatchSize` (50), `LeaseDuration` (`00:02:00`), `LeaseMargin` (`00:00:10`),
   `MinimumRunTime` (`00:00:10`): defaults in `appsettings.json`.
 
@@ -392,21 +760,38 @@ to start without it, with a message that names the setting and never its value.
 | `ConnectionStrings:Platform` | `ConnectionStrings__Platform` | API | yes (every environment) | none | *secret*; dp_platform |
 | `ConnectionStrings:Relay` | `ConnectionStrings__Relay` | Workers | yes (every environment) | none | *secret*; dp_relay |
 | `ConnectionStrings:Scheduler` | `ConnectionStrings__Scheduler` | Workers | yes | none | *secret*; dp_scheduler |
+| `ConnectionStrings:KillSwitch` | `ConnectionStrings__KillSwitch` | Workers | yes | none | *secret*; dp_killswitch (dp_app plus UPDATE of `platform.TenantEntitlement` EffectiveTo/UpdatedAt/UpdatedBy only): the third-party consent kill switch ends entitlements with it. Create a login, map it to a user, add the user to role `dp_killswitch`. The Workers hold no dp_platform login |
+| `Crm:ThirdPartyConsent:*` | `Crm__ThirdPartyConsent__MaxOptOutRate`, `__MaxComplaintRate`, `__ComplaintCodes__0`..., `__Window`, `__MaxEndAttempts` | Workers | no; rates 0 to 1, window a positive time span, attempts at least 1 (a bad value stops the Workers at startup, naming the setting) | `MaxOptOutRate` 0.02, `MaxComplaintRate` 0.003, `ComplaintCodes` 30007, 21610, `Window` `30.00:00:00`, `MaxEndAttempts` 3 | kill switch thresholds (Plan 4 Task 8, section 3A) |
 | `ConnectionStrings:Reporting` | `ConnectionStrings__Reporting` | API | no | falls back to `App` | *secret*; dp_app, read-only intent forced |
 | `Redis:ConnectionString` | `Redis__ConnectionString` | API, Workers | yes | `localhost:6379` (refused outside Development) | *secret* when it carries a password |
 | `Redis:Environment` | `Redis__Environment` | API, Workers | yes, not `dev` | `dev` | key prefix `dp:{env}:`; must match between API and Workers |
 | `RabbitMq:Uri` | `RabbitMq__Uri` | Workers | yes, `amqp://` or `amqps://` | none | *secret*; the API never talks to the broker (it writes the outbox) |
 | `Account:PasswordResetUrl` | `Account__PasswordResetUrl` | API | yes, https, not localhost | `https://localhost/reset-password` | |
 | `Account:InviteUrl` | `Account__InviteUrl` | API | yes, https, not localhost | `https://localhost/accept-invite` | |
-| `Security:Kek:*` | `Security__Kek__Provider`, ... | API | yes (a provider) | none | see [azure-key-vault.md](azure-key-vault.md) |
+| `Security:Kek:*` | `Security__Kek__Provider`, `Security__Kek__AzureKeyVault__KeyId`, ... | API, Workers | yes (a provider; `Local` also needs `Security:AllowLocalKek=true`, not for real deployments) | none (`Local` in Development and Test) | the key-encryption key. Plan 4: the Workers decrypt provider connection secrets too, so they validate these settings at startup exactly as the API does. See [azure-key-vault.md](azure-key-vault.md) |
 | `Crm:Webhooks:SigningKey` | `Crm__Webhooks__SigningKey` | API only | yes (Development and Test exempt); at least 32 bytes wherever set | none | *secret*; signs email and SMS webhooks |
 | `Crm:Webhooks:PreviousSigningKey` | `Crm__Webhooks__PreviousSigningKey` | API only | no; at least 32 bytes when set | none | *secret*; verification only, during a key rotation |
+| `Webhooks:PublicBaseUrl` | `Webhooks__PublicBaseUrl` | API, Workers | yes wherever a Twilio connection is active (checked on the first send that resolves to Twilio, and by every Twilio webhook, and by provisioning); checked at startup when set: an absolute http(s) URL without query or fragment everywhere, and outside Development and Test an **https** origin that is not `localhost` or a loopback address | none | the API's public origin. Twilio status callback URLs and the URLs given to Twilio and SendGrid are built from it, and Twilio signatures are verified against it (never against forwarded headers). Must be the same in the API and the Workers |
+| `Webhooks:RetiredRouteKeyGrace` | `Webhooks__RetiredRouteKeyGrace` | API, Workers | no; a time span from 1 hour to 90 days, checked at startup | `7.00:00:00` (7 days) | how long a rotated-out provider webhook route key (`/webhooks/twilio/{routeKey}/...`, `/webhooks/sendgrid/{routeKey}/events`) still resolves, so late delivery receipts still arrive. The signature is verified either way |
+| `SendGrid:ParentApiKey` | `SendGrid__ParentApiKey` | API, Workers | yes wherever a SendGrid connection is active (checked on the first send that resolves to SendGrid, and by the `crm-email-suppression` consumer); the API needs it for email provisioning (`.../onboarding/email/*` answer 503 `sendgrid-parent-not-configured` without it); the Workers' reconciler uses it to validate waiting subdomains | none | *secret*; the SendGrid parent account key, used only `on-behalf-of` a dealer group's subuser: to lift its global unsubscribe and bounce suppressions after a Written re-opt-in (never spam reports), and to provision subusers, keys, domains and event webhooks. Key Vault or environment only, never the database or the repo. Sends use the subuser key stored in the connection secret |
+| `Twilio:Parent:AccountSid` | `Twilio__Parent__AccountSid` | API only | yes for SMS onboarding provisioning (the ops `.../onboarding/sms/*` actions answer 503 `twilio-parent-not-configured` while it or the token is missing); never needed for sending | none | the Twilio parent (ISV) account SID. Used only to create, find and read dealer subaccounts. Not given to the Workers: the onboarding reconciler polls with each dealer's own subaccount credentials |
+| `Twilio:Parent:AuthToken` | `Twilio__Parent__AuthToken` | API only | as `Twilio:Parent:AccountSid` | none | *secret*; the parent account's auth token. Key Vault or environment only, never the database or the repo |
+| `SendGrid:Ips` | `SendGrid__Ips__0`, `SendGrid__Ips__1`... (or one comma-separated value) | API only | yes for the ops `.../onboarding/email/subuser` action (503 `sendgrid-ips-not-configured` otherwise) | none | the SendGrid parent account's sending IPs assigned to each new subuser. Not a secret, but not committed |
+| `Email:SharedParentDomain` | `Email__SharedParentDomain` | API only | yes for email onboarding provisioning (503 `email-domain-not-configured` otherwise) | none | the platform-owned parent sending domain; each dealer group sends from `{tenantSlug}.{this}`. Must be the Azure DNS zone or a subdomain of it. Never in the repo. The SendGrid parent key for provisioning is `SendGrid:ParentApiKey` (the same setting as the suppression sync's) |
+| `AzureDns:SubscriptionId`, `AzureDns:ResourceGroup`, `AzureDns:ZoneName` | `AzureDns__SubscriptionId`... | API only | yes for the ops `.../onboarding/email/subdomain` action (503 `dns-not-configured` while any is missing) | none | the Azure DNS zone of the shared parent domain. Authentication is the API's managed identity (`DefaultAzureCredential`), which needs DNS Zone Contributor on that zone only; no secret is configured |
+| `Twilio:Parent:PrimaryCustomerProfileSid` | `Twilio__Parent__PrimaryCustomerProfileSid` | API only | no | none | the parent's approved primary Trust Hub customer profile (`BU…`); when set, assigned to each dealer's secondary customer profile (Twilio's ISV flow). Not a secret |
 | `Crm:Unsubscribe:SigningKey` | `Crm__Unsubscribe__SigningKey` | API, Workers | yes; at least 32 bytes wherever set | none | *secret* |
 | `Crm:Unsubscribe:PreviousSigningKey` | `Crm__Unsubscribe__PreviousSigningKey` | API, Workers | no; at least 32 bytes when set | none | *secret*; rotation only |
 | `Crm:Unsubscribe:PublicBaseUrl` | `Crm__Unsubscribe__PublicBaseUrl` | API, Workers | yes, https, not localhost | `https://localhost` in `appsettings.Development.json` only | |
 | `Crm:Campaigns:BatchTimeBudget` | `Crm__Campaigns__BatchTimeBudget` | Workers | no | `00:00:20` | at most 10 minutes |
-| `Crm:Sms:Provider` | `Crm__Sms__Provider` | API, Workers | no | `Logging` | only `Logging` is accepted |
-| `Crm:Email:Provider` | `Crm__Email__Provider` | API, Workers | no | `Logging` | only `Logging` is accepted |
+| `Crm:Campaigns:BatchSize` | `Crm__Campaigns__BatchSize` | Workers | no | `200` | 1 to 1000 |
+| `Crm:Sms:Provider` | `Crm__Sms__Provider` | API, Workers | no | `Logging` (appsettings.json) | informational only: the provider of each send comes from the tenant's connection (section 3A). When set it must name a known provider (`Logging`, `Twilio`, `SendGrid`, any case), else both hosts refuse to start |
+| `Crm:Email:Provider` | `Crm__Email__Provider` | API, Workers | no | `Logging` (appsettings.json) | as `Crm:Sms:Provider` |
+| `Crm:Messaging:ForceLogging` | `Crm__Messaging__ForceLogging` | API, Workers | no; `true` or `false` | `true` in Development, `false` elsewhere | the kill switch: every send goes to the Logging provider (no customer receives anything); the gate's entitlement, switch and liveness checks still apply. Warned at startup when on outside Development. In Development and Test a tenant with no connection at all also sends to the Logging provider; elsewhere it is refused (`no-connection`) |
+| `Crm:Sending:LeaseDuration` | `Crm__Sending__LeaseDuration` | API, Workers | no; 1 minute to 1 hour (checked at Workers startup) | `00:05:00` | how long a claimed (`Sending`) message may take to record its outcome before the reaper looks at it |
+| `Crm:Sending:LookupGrace` | `Crm__Sending__LookupGrace` | API, Workers | no; 1 minute to 24 hours (checked at Workers startup) | `00:10:00` | how long past the lease the reaper waits for a callback or a definite lookup; after it, unresolved is `send-outcome-unknown` |
+| `Crm:Sending:MaxAttempts` | `Crm__Sending__MaxAttempts` | API, Workers | no; 1 to 20 | `3` | the most claims (provider calls) per message; a requeue past it fails the message (`send-attempts-exhausted`) |
+| `Crm:Onboarding:ReconcileBatchSize` | `Crm__Onboarding__ReconcileBatchSize` | Workers | no; 1 to 100 (any other value stops the Workers at startup, naming the setting) | `10` | the most waiting onboarding steps one reconciler run polls per tenant |
 | `Scheduler:MaxTransientAge` | `Scheduler__MaxTransientAge` | Workers | no | `00:15:00` | at most 1 day |
 | `Scheduler:PollInterval`, `BatchSize`, `LeaseDuration`, `LeaseMargin`, `MinimumRunTime` | `Scheduler__PollInterval`, ... | Workers | no | `00:00:05`, `50`, `00:02:00`, `00:00:10`, `00:00:10` | |
 | `Consumers:MaxTransientAge` | `Consumers__MaxTransientAge` | Workers | no | `1.00:00:00` (24 h) | a message failing transiently is retried (first retry queue, no retry used) until its first transient failure is this old, then parked; positive, at most 7 days |
@@ -414,6 +799,11 @@ to start without it, with a message that names the setting and never its value.
 | `Consumers:Prefetch` | `Consumers__Prefetch` | Workers | no | `16` | unacknowledged messages per consumer channel |
 | `Consumers:RepublishConfirmTimeout` | `Consumers__RepublishConfirmTimeout` | Workers | no | `00:00:05` | wait for the broker to confirm a retry or parking copy; on timeout the consumer restarts |
 | `OutboxRelay:BatchSize`, `PollInterval` | `OutboxRelay__BatchSize`, ... | Workers | no | `100`, `00:00:01` | |
+
+**Logging.** `Logging:LogLevel:*` works as usual, with one exception enforced in code (Plan 4 Task 15): `Microsoft.AspNetCore.Hosting.Diagnostics`
+is always off, and `Microsoft.AspNetCore.Routing.Matching` and `Microsoft.AspNetCore.Server.Kestrel.BadRequests` never log below
+Information, because they write the raw request path (route keys and tokens). The API's own request log,
+`DealerPlatform.Api.Hosting.RequestLoggingMiddleware` (Information), replaces them with those path segments redacted (section 3A).
 
 The forwarded-headers settings (`Hosting:KnownProxies`, `Hosting:KnownNetworks`) and `Realtime:AllowedOrigins` are platform
 settings, not CRM ones, but the per-IP limits above depend on them: behind a reverse proxy, configure the proxy as known so the

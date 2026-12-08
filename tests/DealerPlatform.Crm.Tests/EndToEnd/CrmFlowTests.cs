@@ -113,7 +113,7 @@ public sealed class CrmFlowTests(PlatformFixture platform) : IAsyncLifetime
     {
         public ConcurrentQueue<OutboundSms> Sent { get; } = new();
 
-        public Task<ProviderSendResult> SendAsync(OutboundSms sms, CancellationToken ct)
+        public Task<ProviderSendResult> SendAsync(DealerPlatform.Crm.Messaging.Providers.ProviderConnectionContext connection, OutboundSms sms, CancellationToken ct)
         {
             Sent.Enqueue(sms);
             return Task.FromResult(new ProviderSendResult("SM" + Guid.NewGuid().ToString("N")));
@@ -124,7 +124,7 @@ public sealed class CrmFlowTests(PlatformFixture platform) : IAsyncLifetime
     {
         public ConcurrentQueue<OutboundEmail> Sent { get; } = new();
 
-        public Task<ProviderSendResult> SendAsync(OutboundEmail email, CancellationToken ct)
+        public Task<ProviderSendResult> SendAsync(DealerPlatform.Crm.Messaging.Providers.ProviderConnectionContext connection, OutboundEmail email, CancellationToken ct)
         {
             Sent.Enqueue(email);
             return Task.FromResult(new ProviderSendResult("EM" + Guid.NewGuid().ToString("N")));
@@ -143,6 +143,12 @@ public sealed class CrmFlowTests(PlatformFixture platform) : IAsyncLifetime
             ["ConnectionStrings:App"] = Sql.AppConnectionString,
             ["ConnectionStrings:Relay"] = Sql.RelayConnectionString,
             ["ConnectionStrings:Scheduler"] = Sql.SchedulerConnectionString,
+            // Plan 4 Task 8: required outside Development (the third-party consent kill switch ends entitlements on it, as dp_killswitch).
+            ["ConnectionStrings:KillSwitch"] = Sql.KillSwitchConnectionString,
+            // Plan 4 Task 15: outside Development the Workers choose their KEK at startup, as the API does (the run's test KEK, explicitly allowed).
+            ["Security:Kek:Provider"] = "Local",
+            ["Security:AllowLocalKek"] = "true",
+            ["Encryption:LocalKek"] = DealerPlatform.Testing.Api.IdentityTestHost.Kek,
             ["RabbitMq:Uri"] = platform.Rabbit.AmqpUri,
             ["RabbitMq:ClientName"] = "crm-e2e-" + Guid.NewGuid().ToString("N")[..8],
             ["Redis:ConnectionString"] = platform.Redis.ConnectionString,
@@ -151,6 +157,9 @@ public sealed class CrmFlowTests(PlatformFixture platform) : IAsyncLifetime
             ["Redis:AsyncTimeout"] = RedisFixture.CommandTimeout.ToString("c"),
             ["OutboxRelay:PollInterval"] = "00:00:00.200",
             ["Scheduler:PollInterval"] = "00:00:00.200",
+            // Plan 4 Task 6: this host runs as Production (no environment set), where a tenant without connections is blocked; the kill
+            // switch sends through the (replaced) Logging providers instead.
+            ["Crm:Messaging:ForceLogging"] = "true",
         });
         builder.Logging.AddProvider(_workerLogs);
         builder.Services.Replace(ServiceDescriptor.Singleton<ISmsProvider>(_sms));
@@ -378,6 +387,7 @@ public sealed class CrmFlowTests(PlatformFixture platform) : IAsyncLifetime
     public async Task Adf_post_to_assigned_alert_end_to_end()
     {
         var (tenantId, rooftopId) = await TestData.SeedTenantAsync(Sql, "E2E Adf " + Guid.NewGuid().ToString("N")[..8]);
+        await CrmTestData.EnableMessagingAsync(Sql, tenantId, [rooftopId]);
         var (otherTenantId, _) = await TestData.SeedTenantAsync(Sql, "E2E Other " + Guid.NewGuid().ToString("N")[..8]);
         var token = await AdfTokenAsync(tenantId, rooftopId);
         var phone = FictionalPhone();
@@ -438,6 +448,7 @@ public sealed class CrmFlowTests(PlatformFixture platform) : IAsyncLifetime
     public async Task Stop_reply_blocks_next_auto_sms_end_to_end()
     {
         var (tenantId, rooftopId) = await TestData.SeedTenantAsync(Sql, "E2E Stop " + Guid.NewGuid().ToString("N")[..8]);
+        await CrmTestData.EnableMessagingAsync(Sql, tenantId, [rooftopId]);
         var ours = FictionalPhone();
         await Routing.AssignInboundAddressAsync(Sql, tenantId, rooftopId, "Sms", ours, "crm");
         var token = await AdfTokenAsync(tenantId, rooftopId);
@@ -499,6 +510,7 @@ public sealed class CrmFlowTests(PlatformFixture platform) : IAsyncLifetime
     public async Task Appointment_reminder_fires_through_scheduler_end_to_end()
     {
         var (tenantId, rooftopId) = await TestData.SeedTenantAsync(Sql, "E2E Appt " + Guid.NewGuid().ToString("N")[..8]);
+        await CrmTestData.EnableMessagingAsync(Sql, tenantId, [rooftopId]);
         await using (var db = TenantScope.Create(Sql, tenantId))
         {
             db.Add(new TenantSetting { TenantId = tenantId, Key = RooftopClock.SettingKey, Value = "Eastern Standard Time" });

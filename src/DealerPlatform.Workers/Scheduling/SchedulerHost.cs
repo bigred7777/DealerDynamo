@@ -98,6 +98,13 @@ public sealed partial class SchedulerHost : BackgroundService
             {
                 return;
             }
+            catch (Exception ex) when (stoppingToken.IsCancellationRequested)
+            {
+                // Plan 4 Task 15: stopping. A cancelled claim surfaces as a SqlException or a closed connection, not a cancellation: a clean
+                // stop (claimed jobs stay leased and run again after their lease), never an error.
+                LogStoppingBatchEnded(_logger, Describe(ex));
+                return;
+            }
             catch (Exception ex)
             {
                 LogBatchFailed(_logger, Describe(ex));
@@ -136,6 +143,13 @@ public sealed partial class SchedulerHost : BackgroundService
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
                 throw;
+            }
+            catch (Exception ex) when (ct.IsCancellationRequested)
+            {
+                // Plan 4 Task 15: stopping while the job settled (a cancelled command surfaces as a SqlException): it stays leased and runs
+                // again after the lease. A clean stop; the rest of the batch is left as well.
+                LogStoppingSettle(_logger, job.Id, job.Kind, job.TenantId, Describe(ex));
+                throw new OperationCanceledException("The scheduler is stopping.", ex, ct);
             }
             catch (Exception ex)
             {
@@ -348,6 +362,12 @@ public sealed partial class SchedulerHost : BackgroundService
 
     [LoggerMessage(Level = LogLevel.Error, Message = "Scheduler batch failed ({Error}).")]
     private static partial void LogBatchFailed(ILogger logger, string error);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Scheduler stopping: the batch in progress ended with {Error}; claimed jobs run again after their lease.")]
+    private static partial void LogStoppingBatchEnded(ILogger logger, string error);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Scheduler stopping: job {JobId} ({Kind}, tenant {TenantId}) ended with {Error}; it runs again after its lease.")]
+    private static partial void LogStoppingSettle(ILogger logger, Guid jobId, string kind, Guid tenantId, string error);
 }
 
 /// <summary>DI registration of <see cref="SchedulerHost"/>.</summary>

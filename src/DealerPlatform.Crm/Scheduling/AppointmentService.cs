@@ -97,7 +97,7 @@ public sealed partial class AppointmentService(
     ILogger<AppointmentService> logger)
 {
     public const string WritePermission = "appointment.write";
-    public const string ReminderHoursKey = "AppointmentReminderHours";
+    public const string ReminderHoursKey = DealerPlatform.Settings.SettingKeys.AppointmentReminderHours;
     public const int DefaultReminderHours = 24;
     public const int MaxReminderHours = 720;
     public const int MaxNotesLength = 500;

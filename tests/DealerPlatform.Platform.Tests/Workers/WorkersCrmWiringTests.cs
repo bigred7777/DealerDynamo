@@ -25,8 +25,16 @@ namespace DealerPlatform.Platform.Tests.Workers;
 [Collection("platform")]
 public sealed class WorkersCrmWiringTests(PlatformFixture platform)
 {
-    private IHost Build() => WorkersHost.CreateBuilder([], new Dictionary<string, string?>
+    private IHost Build() => Builder([], killSwitch: true).Build();
+
+    /// <summary>The host's builder; <paramref name="killSwitch"/> false leaves <c>ConnectionStrings:KillSwitch</c> out.</summary>
+    private HostApplicationBuilder Builder(string[] args, bool killSwitch) => WorkersHost.CreateBuilder(args, new Dictionary<string, string?>
     {
+        ["ConnectionStrings:KillSwitch"] = killSwitch ? platform.Sql.KillSwitchConnectionString : null,
+        // Plan 4 Task 15: outside Development the Workers choose their KEK at startup, as the API does (the run's test KEK, explicitly allowed).
+        ["Security:Kek:Provider"] = "Local",
+        ["Security:AllowLocalKek"] = "true",
+        ["Encryption:LocalKek"] = DealerPlatform.Testing.Api.IdentityTestHost.Kek,
         ["Crm:Unsubscribe:SigningKey"] = ApiFactory.UnsubscribeSigningKey,
         ["Crm:Unsubscribe:PublicBaseUrl"] = "https://api.dealer.example",
         ["ConnectionStrings:App"] = platform.Sql.AppConnectionString,
@@ -38,7 +46,7 @@ public sealed class WorkersCrmWiringTests(PlatformFixture platform)
         ["Redis:Environment"] = "t" + Guid.NewGuid().ToString("N")[..12],
         ["Redis:SyncTimeout"] = RedisFixture.CommandTimeout.ToString("c"),
         ["Redis:AsyncTimeout"] = RedisFixture.CommandTimeout.ToString("c"),
-    }).Build();
+    });
 
     [Fact]
     public async Task Workers_provider_resolves_crm_handlers_and_reads_rooftop_settings_as_the_tenant()
@@ -76,10 +84,18 @@ public sealed class WorkersCrmWiringTests(PlatformFixture platform)
         Assert.Contains("crm:crm.showroom.*", realtime.Bindings); // Task 14 (ids only)
         Assert.Contains("crm:crm.upqueue.*", realtime.Bindings);
         Assert.Contains("crm:crm.appointment.*", realtime.Bindings); // Task 15 (ids only)
+        Assert.Contains("crm:crm.usage.threshold", realtime.Bindings); // Plan 4 Task 7 (rooftop id, channel, threshold)
         Assert.DoesNotContain(realtime.Bindings, b => b.Contains("crm.sms", StringComparison.Ordinal) || b.Contains('*') && b.StartsWith("crm:crm.message", StringComparison.Ordinal)
             || b == "crm:#" || b == "crm:crm.#" || b == "crm:*.*.*" || b == "crm:crm.*.*" || b == "crm:crm.revocation.*");
         var system = Assert.Single(consumers.OfType<SystemSmsHandler>());
         Assert.Equal(("crm-system-sms", "crm:crm.sms.system_reply"), (system.Name, Assert.Single(system.Bindings)));
+        // Plan 4 Task 11: the suppression sync after a Written email opt-in (ids only; never bound by the realtime layer).
+        var suppression = Assert.Single(consumers.OfType<EmailSuppressionSyncHandler>());
+        Assert.Equal(("crm-email-suppression", "crm:crm.email.suppression_sync"), (suppression.Name, Assert.Single(suppression.Bindings)));
+        Assert.DoesNotContain(realtime.Bindings, b => b.Contains("crm.email", StringComparison.Ordinal));
+        // The SendGrid adapter is registered keyed (not resolved here: it needs the host's key-encryption key for its secret reader).
+        Assert.True(host.Services.GetRequiredService<Microsoft.Extensions.DependencyInjection.IServiceProviderIsKeyedService>()
+            .IsKeyedService(typeof(DealerPlatform.Crm.Messaging.IEmailProvider), DealerPlatform.Data.Integration.ProviderKind.SendGrid));
 
         await using (var scope = host.Services.CreateAsyncScope())
         {
@@ -102,5 +118,25 @@ public sealed class WorkersCrmWiringTests(PlatformFixture platform)
         var snapshot = await host.Services.GetRequiredService<ITenantSettingsCache>().GetAsync(tenantId, default);
         Assert.Equal("25", snapshot.Setting(LeadProcessor.SlaSettingKey, rooftopId));
         Assert.Equal("45", snapshot.Setting(LeadProcessor.SlaSettingKey));
+    }
+
+    /// <summary>
+    /// Plan 4 Task 8 fix round 1 (M9): without <c>ConnectionStrings:KillSwitch</c> the host refuses to start outside Development/Test, naming
+    /// the setting; in Development it starts, and the kill switch's context factory throws a clear error (the job fails and is retried).
+    /// </summary>
+    [Fact]
+    public void Kill_switch_login_is_required_outside_development_and_its_factory_throws_without_it()
+    {
+        var e = Assert.Throws<InvalidOperationException>(() => Builder(["--environment=Staging"], killSwitch: false));
+        Assert.Contains("'ConnectionStrings:KillSwitch'", e.Message, StringComparison.Ordinal);
+
+        using var host = Builder(["--environment=Development"], killSwitch: false).Build();
+        var factory = host.Services.GetRequiredService<KillSwitchContexts>();
+        var thrown = Assert.Throws<InvalidOperationException>(() => factory.Open(Guid.NewGuid()));
+        Assert.Contains("'KillSwitch'", thrown.Message, StringComparison.Ordinal);
+
+        using var configured = Build();
+        using var db = configured.Services.GetRequiredService<KillSwitchContexts>().Open(Guid.NewGuid());
+        Assert.NotNull(db);
     }
 }

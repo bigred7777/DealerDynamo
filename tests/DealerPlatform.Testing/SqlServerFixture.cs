@@ -45,6 +45,9 @@ public sealed class SqlServerFixture : IAsyncLifetime
     /// <summary>Login dp_scheduler_test, member of dp_scheduler: EXECUTE on the job claim/complete/fail procedures only.</summary>
     public string SchedulerConnectionString { get; private set; } = "";
 
+    /// <summary>Login dp_killswitch_test, member of dp_killswitch (Plan 4 Task 8: the third-party consent kill switch).</summary>
+    public string KillSwitchConnectionString { get; private set; } = "";
+
     public async Task InitializeAsync()
     {
         await _container.StartAsync();
@@ -79,6 +82,7 @@ public sealed class SqlServerFixture : IAsyncLifetime
         PlatformConnectionString = await CreateLoginAsync("dp_platform_test", "dp_platform");
         IdentityConnectionString = await CreateLoginAsync("dp_identity_test", "dp_identity");
         SchedulerConnectionString = await CreateLoginAsync("dp_scheduler_test", "dp_scheduler");
+        KillSwitchConnectionString = await CreateLoginAsync("dp_killswitch_test", "dp_killswitch");
     }
 
     /// <summary>Creates a SQL login with a random strong password, maps it to a database user in <paramref name="role"/>.</summary>

@@ -41,6 +41,25 @@ public static class ProblemTypes
     public const string Overlap = Base + "overlap";
     public const string InvalidStatus = Base + "invalid-status";
     public const string OptedOut = Base + "opted-out";
+    public const string EntitlementOverlap = Base + "entitlement-overlap";
+
+    /// <summary>An onboarding step was set Done while an earlier step of its track is not Done (Plan 4 Task 10).</summary>
+    public const string OnboardingOutOfOrder = Base + "onboarding-out-of-order";
+
+    /// <summary>SmsBrand/business-profile set Done while the brand unit has no stored business profile (Plan 4 Task 10).</summary>
+    public const string OnboardingProfileMissing = Base + "onboarding-profile-missing";
+
+    /// <summary>A rooftop brand unit cannot be reverted once its brand is registered (Plan 4 Task 10).</summary>
+    public const string OnboardingBrandRegistered = Base + "onboarding-brand-registered";
+
+    /// <summary>
+    /// A rooftop brand unit cannot be reverted while it holds provider objects or its brand is being registered (Plan 4 Task 12); the
+    /// <c>reasonCode</c> extension says which.
+    /// </summary>
+    public const string OnboardingBrandSubmitted = Base + "onboarding-brand-submitted";
+
+    /// <summary>An onboarding provisioning action could not run (Plan 4 Task 12); the <c>reasonCode</c> extension says why.</summary>
+    public const string ProvisioningFailed = Base + "provisioning-failed";
 
     /// <summary>The type URI for a fixed slug such as a consent-denial reason (<c>sms-no-optin</c>, <c>email-opted-out</c>, ...).</summary>
     public static string ForSlug(string slug) => Base + slug;

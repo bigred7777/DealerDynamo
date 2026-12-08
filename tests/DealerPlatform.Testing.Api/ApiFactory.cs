@@ -39,6 +39,12 @@ public sealed class ApiFactory(PlatformFixture platform) : WebApplicationFactory
     /// <summary>The test host's <c>Crm:Unsubscribe:PublicBaseUrl</c> (not a secret; the committed default lives only in appsettings.Development.json).</summary>
     public const string UnsubscribePublicBaseUrl = "https://links.dealer.example";
 
+    /// <summary>The test host's <c>Webhooks:PublicBaseUrl</c> (Plan 4 Task 9: the origin Twilio callback URLs and signatures use; not a secret).</summary>
+    public const string WebhooksPublicBaseUrl = "https://hooks.dealer.example";
+
+    /// <summary>The test host's <c>SendGrid:ParentApiKey</c> (Plan 4 Task 11: suppression sync <c>on-behalf-of</c> a subuser); obviously fake.</summary>
+    public const string SendGridParentApiKey = "fake-sendgrid-parent-key-0000";
+
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         builder.UseEnvironment(IdentityTestHost.EnvironmentName);
@@ -58,6 +64,8 @@ public sealed class ApiFactory(PlatformFixture platform) : WebApplicationFactory
         builder.UseSetting("Crm:Webhooks:SigningKey", WebhookSigningKey);
         builder.UseSetting("Crm:Unsubscribe:SigningKey", UnsubscribeSigningKey);
         builder.UseSetting("Crm:Unsubscribe:PublicBaseUrl", UnsubscribePublicBaseUrl);
+        builder.UseSetting("Webhooks:PublicBaseUrl", WebhooksPublicBaseUrl);
+        builder.UseSetting("SendGrid:ParentApiKey", SendGridParentApiKey);
         builder.ConfigureTestServices(services =>
         {
             services.AddSingleton<TimeProvider>(Time);

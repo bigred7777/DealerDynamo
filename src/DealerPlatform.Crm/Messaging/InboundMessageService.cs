@@ -90,7 +90,22 @@ public sealed partial class InboundMessageService(
 
     /// <summary>Handles an inbound SMS routed to <paramref name="rooftopId"/> (the <c>to</c> number's rooftop). See the type remarks.</summary>
     /// <exception cref="InboundMessageRejectedException">The sender is not a phone number, or there is no provider message id.</exception>
-    public async Task<InboundResult> HandleSmsAsync(PlatformDbContext db, Guid rooftopId, InboundSms sms, CancellationToken ct)
+    public Task<InboundResult> HandleSmsAsync(PlatformDbContext db, Guid rooftopId, InboundSms sms, CancellationToken ct) =>
+        HandleSmsCoreAsync(db, rooftopId, sms, null, ct);
+
+    /// <summary>
+    /// Plan 4 Task 9 (spec 7.2): the common inbound event from a provider's callback translator (Twilio). The same handling as
+    /// <see cref="HandleSmsAsync(PlatformDbContext, Guid, InboundSms, CancellationToken)"/>, plus the event's receipt
+    /// (<see cref="ProviderEventReceipts"/>) in the same transaction: a redelivered callback is <see cref="InboundOutcome.Duplicate"/>.
+    /// </summary>
+    /// <exception cref="InboundMessageRejectedException">The sender is not a phone number, or there is no provider message id.</exception>
+    public Task<InboundResult> HandleSmsAsync(PlatformDbContext db, Guid rooftopId, InboundSmsReceived received, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(received);
+        return HandleSmsCoreAsync(db, rooftopId, received.Sms, received, ct);
+    }
+
+    private async Task<InboundResult> HandleSmsCoreAsync(PlatformDbContext db, Guid rooftopId, InboundSms sms, InboundSmsReceived? receipt, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(db);
         ArgumentNullException.ThrowIfNull(sms);
@@ -102,6 +117,8 @@ public sealed partial class InboundMessageService(
 
         var (result, rule) = await LeadTransaction.RunAsync(db, async token =>
         {
+            if (receipt is not null && !await ProviderEventReceipts.TryRecordAsync(db, receipt.Provider, receipt.EventId, time.GetUtcNow().UtcDateTime, token))
+                return Done(new InboundResult(InboundOutcome.Duplicate), null);
             if (await AlreadyHandledAsync(db, providerId, ContactChannel.Sms, from, evidence, token))
                 return Done(new InboundResult(InboundOutcome.Duplicate), null);
 
@@ -128,7 +145,7 @@ public sealed partial class InboundMessageService(
                     {
                         var match = await CustomerMatcher.MatchContactPointAsync(db, ContactChannel.Sms, from, token);
                         customers.RecordPointConsent(db, match.CustomerId, ContactChannel.Sms, from, ConsentStatus.OptIn, ConsentBasis.InboundInitiated,
-                            SmsKeywordSource, evidence);
+                            SmsKeywordSource, evidence, ConsentCapturedBy.Dealer);
                         await revocations.CloseOpenAsync(db, ContactChannel.Sms, from, PossibleRevocationStatus.Dismissed, null,
                             RevocationService.OptedInReason, now, token);
                         return Done(new InboundResult(InboundOutcome.OptedIn, CustomerId: match.CustomerId), detection.Rule);
@@ -186,7 +203,7 @@ public sealed partial class InboundMessageService(
     /// <summary>
     /// A delivery receipt for an outbound message (<c>POST /webhooks/sms/status</c>): <c>delivered</c> → <c>Delivered</c>; <c>failed</c> or
     /// <c>undelivered</c> → <c>Failed</c> (never over <c>Delivered</c>); any other status is ignored. Looked up by <c>ProviderMessageId</c>
-    /// among the tenant's outbound messages.
+    /// among the tenant's outbound messages sent with no provider connection (T4: never a real provider's message).
     /// </summary>
     public static async Task<DeliveryUpdate> UpdateDeliveryStatusAsync(PlatformDbContext db, string? providerMessageId, string? status, CancellationToken ct)
     {
@@ -203,7 +220,9 @@ public sealed partial class InboundMessageService(
         if (id is null)
             return DeliveryUpdate.UnknownMessage;
 
-        var messages = db.Set<Message>().Where(m => m.ProviderMessageId == id && m.Direction == Direction.Outbound);
+        // Final fix wave (T4): the legacy route is unsigned and connection-less: it only ever touches messages sent with no provider
+        // connection (the logging provider). A real provider's message is updated only through its signed, route-keyed webhook.
+        var messages = db.Set<Message>().Where(m => m.ProviderMessageId == id && m.Direction == Direction.Outbound && m.ConnectionId == null);
         if (!await messages.AnyAsync(ct))
             return DeliveryUpdate.UnknownMessage;
         var updated = await messages
@@ -220,7 +239,8 @@ public sealed partial class InboundMessageService(
         await RevocationService.LockPointAsync(db, channel, point, ct);
         var wasOptedOut = await LatestAsync(db, channel, point, ct) is { Status: ConsentStatus.OptOut };
         var match = await CustomerMatcher.MatchContactPointAsync(db, channel, point, ct);
-        var optOut = customers.RecordPointConsent(db, match.CustomerId, channel, point, ConsentStatus.OptOut, ConsentBasis.InboundInitiated, source, evidence);
+        var optOut = customers.RecordPointConsent(db, match.CustomerId, channel, point, ConsentStatus.OptOut, ConsentBasis.InboundInitiated, source, evidence,
+            ConsentCapturedBy.Dealer);
         await revocations.CloseOpenAsync(db, channel, point, PossibleRevocationStatus.Confirmed, null, null, now, ct);
 
         // U4: one confirmation, only on a transition into opt-out, and only for SMS. R36 M2: the event names the OptOut row, whose

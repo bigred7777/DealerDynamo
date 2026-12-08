@@ -68,7 +68,7 @@ public sealed class MessagingTests(PlatformFixture platform) : IAsyncLifetime
     {
         public List<OutboundSms> Sent { get; } = [];
 
-        public Task<ProviderSendResult> SendAsync(OutboundSms sms, CancellationToken ct)
+        public Task<ProviderSendResult> SendAsync(DealerPlatform.Crm.Messaging.Providers.ProviderConnectionContext connection, OutboundSms sms, CancellationToken ct)
         {
             Sent.Add(sms);
             return Task.FromResult(new ProviderSendResult("sms-" + Guid.NewGuid().ToString("N")));
@@ -79,7 +79,7 @@ public sealed class MessagingTests(PlatformFixture platform) : IAsyncLifetime
     {
         public List<OutboundEmail> Sent { get; } = [];
 
-        public Task<ProviderSendResult> SendAsync(OutboundEmail email, CancellationToken ct)
+        public Task<ProviderSendResult> SendAsync(DealerPlatform.Crm.Messaging.Providers.ProviderConnectionContext connection, OutboundEmail email, CancellationToken ct)
         {
             Sent.Add(email);
             return Task.FromResult(new ProviderSendResult("email-" + Guid.NewGuid().ToString("N")));
@@ -126,6 +126,8 @@ public sealed class MessagingTests(PlatformFixture platform) : IAsyncLifetime
     private async Task<Store> StoreAsync(string zoneId, bool senders = true, string[]? permissions = null, Dictionary<string, string>? settings = null)
     {
         var (tenantId, a, b) = await CrmTestData.TenantAsync(Sql, "Msg");
+        // Plan 4 Task 6: the sending gate is open (both channels entitled and live).
+        await CrmTestData.EnableMessagingAsync(Sql, tenantId, [a, b]);
         await using (var db = TenantScope.Create(Sql, tenantId))
         {
             db.Add(new TenantSetting { TenantId = tenantId, Key = "TimeZone", Value = zoneId });
@@ -191,8 +193,7 @@ public sealed class MessagingTests(PlatformFixture platform) : IAsyncLifetime
 
     private static MessageService Service(ITenantSettingsCache settings, TimeProvider time, ISmsProvider? sms = null, IEmailProvider? email = null,
         ILoggerFactory? logs = null) =>
-        new(settings, email ?? new RecordingEmail(), sms ?? new RecordingSms(), CrmTestData.Tokens(), time,
-            (logs ?? NullLoggerFactory.Instance).CreateLogger<MessageService>());
+        CrmTestData.Messages(settings, time, sms ?? new RecordingSms(), email ?? new RecordingEmail(), logs: logs);
 
     /// <summary>Runs the consumer as ConsumerHost does: one transaction, handler, save, commit.</summary>
     private async Task HandleQueuedAsync(Guid tenantId, Guid messageId, MessageService service, Action<PlatformDbContext>? onDb = null)
@@ -653,8 +654,8 @@ public sealed class MessagingTests(PlatformFixture platform) : IAsyncLifetime
 
         var capture = new CapturingLoggerProvider();
         using var factory = LoggerFactory.Create(b => b.SetMinimumLevel(LogLevel.Trace).AddProvider(capture));
-        var service = new MessageService(new FakeSettings(new() { ["TimeZone"] = zone }), new LoggingEmailProvider(factory.CreateLogger<LoggingEmailProvider>()),
-            new LoggingSmsProvider(factory.CreateLogger<LoggingSmsProvider>()), CrmTestData.Tokens(), new FixedTime(DateTime.UtcNow), factory.CreateLogger<MessageService>());
+        var service = CrmTestData.Messages(new FakeSettings(new() { ["TimeZone"] = zone }), new FixedTime(DateTime.UtcNow),
+            new LoggingSmsProvider(factory.CreateLogger<LoggingSmsProvider>()), new LoggingEmailProvider(factory.CreateLogger<LoggingEmailProvider>()), logs: factory);
         await HandleQueuedAsync(s.TenantId, smsId, service);
         await HandleQueuedAsync(s.TenantId, emailId, service);
         Assert.Equal(DeliveryStatus.Sent, (await MessageAsync(s.TenantId, smsId)).DeliveryStatus);
@@ -787,18 +788,20 @@ public sealed class MessagingTests(PlatformFixture platform) : IAsyncLifetime
 
         MessagingProviders.Validate(Config());
         MessagingProviders.Validate(Config((MessagingProviders.EmailProviderKey, "Logging"), (MessagingProviders.SmsProviderKey, "Logging")));
+        // Plan 4 Task 6: the real providers are no longer refused (the connection table chooses); an unknown name still is, without its value.
+        MessagingProviders.Validate(Config((MessagingProviders.SmsProviderKey, "Twilio"), (MessagingProviders.EmailProviderKey, "sendgrid")));
         var e = Assert.Throws<InvalidOperationException>(() => MessagingProviders.Validate(Config((MessagingProviders.SmsProviderKey, "twilio-AC123secret"))));
         Assert.Contains(MessagingProviders.SmsProviderKey, e.Message, StringComparison.Ordinal);
-        Assert.DoesNotContain("twilio", e.Message, StringComparison.OrdinalIgnoreCase);
-        var email = Assert.Throws<InvalidOperationException>(() => MessagingProviders.Validate(Config((MessagingProviders.EmailProviderKey, "SendGrid"))));
-        Assert.DoesNotContain("SendGrid", email.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("AC123secret", e.Message, StringComparison.OrdinalIgnoreCase);
+        var email = Assert.Throws<InvalidOperationException>(() => MessagingProviders.Validate(Config((MessagingProviders.EmailProviderKey, "SG-pasted-key"))));
+        Assert.DoesNotContain("pasted", email.Message, StringComparison.OrdinalIgnoreCase);
     }
 
     // ---------------------------------------------------------------- fix round 1
 
     private sealed class HookSms(Func<OutboundSms, Task> onSend) : ISmsProvider
     {
-        public async Task<ProviderSendResult> SendAsync(OutboundSms sms, CancellationToken ct)
+        public async Task<ProviderSendResult> SendAsync(DealerPlatform.Crm.Messaging.Providers.ProviderConnectionContext connection, OutboundSms sms, CancellationToken ct)
         {
             await onSend(sms);
             return new ProviderSendResult("hook-" + Guid.NewGuid().ToString("N"));
@@ -890,8 +893,13 @@ public sealed class MessagingTests(PlatformFixture platform) : IAsyncLifetime
                 ConsentPolicy.Check(ContactChannel.Sms, point, MessagePurpose.Transactional, noon, Default, [Eastern], rows));
     }
 
+    /// <summary>
+    /// Plan 4 Task 1 (replaces Plan 3's "writes nothing after the provider call"): the claim (Sending, the conversation's LastMessageAt)
+    /// commits before the provider is called, nothing is written through the host's context, and the first response with its SLA-job
+    /// cancel waits for the Sent outcome (fix round 1, I2), stamped with the claim's time.
+    /// </summary>
     [Fact]
-    public async Task Send_writes_nothing_after_the_provider_call()
+    public async Task Send_claim_commits_before_the_provider_call_and_first_response_waits_for_sent()
     {
         var zone = DaytimeZone();
         var s = await StoreAsync(zone);
@@ -900,39 +908,42 @@ public sealed class MessagingTests(PlatformFixture platform) : IAsyncLifetime
         var settings = new FakeSettings(new() { ["TimeZone"] = zone });
         var sentAt = DateTime.UtcNow;
 
-        // A provider that throws: everything written before the call rolls back with the transaction.
-        var failing = Service(settings, new FixedTime(sentAt), new HookSms(_ => throw new HttpRequestException("provider down")));
-        var queued = await QueueSmsAsync(s);
-        await Assert.ThrowsAsync<HttpRequestException>(() => HandleQueuedAsync(s.TenantId, queued, failing));
-        Assert.Null(await FirstResponseAsync(s.TenantId, leadId));
-        Assert.Single(await JobsAsync(s.TenantId, CrmEvents.FirstResponseDueJob, leadId));
-        Assert.Equal(DeliveryStatus.Queued, (await MessageAsync(s.TenantId, queued)).DeliveryStatus);
-
-        // At the moment the provider is called, the first response, the SLA-job cancel and the conversation's LastMessageAt are already
-        // done in the open transaction; the message is still Queued. Afterwards only the message's own fields change, in memory.
-        PlatformDbContext? sendDb = null;
+        // At the moment the provider is called, another connection sees the message Sending and the conversation's LastMessageAt; the
+        // lead has no first response yet and its SLA job is still there. The host's context has written nothing.
+        PlatformDbContext? hostDb = null;
         var checkedAtCall = false;
         var hook = new HookSms(async sms =>
         {
-            var db = sendDb!;
-            Assert.Equal(sentAt, (await db.Set<Lead>().AsNoTracking().Where(l => l.Id == leadId).Select(l => l.FirstResponseAt).SingleAsync())!.Value,
-                TimeSpan.FromMilliseconds(5));
-            // dp_app cannot read platform.ScheduledJob: look from the admin connection, reading the open transaction's uncommitted delete.
-            Assert.Empty(await Db.QueryAsync(Sql.AdminConnectionString,
-                "SELECT 1 FROM platform.ScheduledJob WITH (NOLOCK) WHERE TenantId = @t AND Kind = @k AND RefId = @r",
-                ("@t", s.TenantId), ("@k", CrmEvents.FirstResponseDueJob), ("@r", leadId)));
-            // Task 12 fix round 1 (I3): written by a set-based, forward-only UPDATE in the open transaction, read back through it. This
-            // test's fixed clock is earlier than the real queue time, so LastMessageAt keeps the later (queue) instant: never moved back.
-            var conversationId = db.ChangeTracker.Entries<Conversation>().Single().Entity.Id;
-            var last = (await db.Set<Conversation>().AsNoTracking().Where(c => c.Id == conversationId).Select(c => c.LastMessageAt).SingleAsync())!.Value;
+            await using var other = TenantScope.Create(Sql, s.TenantId);
+            var message = await other.Set<Message>().AsNoTracking().SingleAsync(m => m.Id == sms.MessageId);
+            Assert.Equal((DeliveryStatus.Sending, 1, (string?)null), (message.DeliveryStatus, message.SendAttempt, message.ProviderMessageId));
+            Assert.Null(await other.Set<Lead>().AsNoTracking().Where(l => l.Id == leadId).Select(l => l.FirstResponseAt).SingleAsync());
+            Assert.Single(await JobsAsync(s.TenantId, CrmEvents.FirstResponseDueJob, leadId));
+            // Task 12 fix round 1 (I3): forward-only. This test's fixed clock is earlier than the real queue time, so LastMessageAt keeps
+            // the later (queue) instant: never moved back.
+            var last = (await other.Set<Conversation>().AsNoTracking().Where(c => c.Id == message.ConversationId).Select(c => c.LastMessageAt).SingleAsync())!.Value;
             Assert.True(last >= sentAt.AddMilliseconds(-5), $"{last:O} < {sentAt:O}");
-            var message = db.ChangeTracker.Entries<Message>().Single(m => m.Entity.Id == sms.MessageId).Entity;
-            Assert.Equal((DeliveryStatus.Queued, (string?)null), (message.DeliveryStatus, message.ProviderMessageId));
+            Assert.Empty(hostDb!.ChangeTracker.Entries());
             checkedAtCall = true;
         });
-        await HandleQueuedAsync(s.TenantId, queued, Service(settings, new FixedTime(sentAt), hook), db => sendDb = db);
+        var queued = await QueueSmsAsync(s);
+        await HandleQueuedAsync(s.TenantId, queued, Service(settings, new FixedTime(sentAt), hook), db => hostDb = db);
         Assert.True(checkedAtCall);
         Assert.Equal(DeliveryStatus.Sent, (await MessageAsync(s.TenantId, queued)).DeliveryStatus);
+        Assert.Equal(sentAt, (await FirstResponseAsync(s.TenantId, leadId))!.Value, TimeSpan.FromMilliseconds(5));
+        Assert.Empty(await JobsAsync(s.TenantId, CrmEvents.FirstResponseDueJob, leadId));
+
+        // A transient provider failure (the connection was refused: nothing left): Queued again with the attempt kept, the exception reaches
+        // the host, which retries; no first response is recorded for a message that did not go out.
+        var otherLead = await SeedLeadAsync(s.TenantId, s.A, s.CustomerId);
+        var failing = Service(settings, new FixedTime(sentAt),
+            new HookSms(_ => throw new HttpRequestException(HttpRequestError.ConnectionError, "provider down")));
+        var second = await QueueSmsAsync(s);
+        await Assert.ThrowsAsync<HttpRequestException>(() => HandleQueuedAsync(s.TenantId, second, failing));
+        var requeued = await MessageAsync(s.TenantId, second);
+        Assert.Equal((DeliveryStatus.Queued, 1, (DateTime?)null), (requeued.DeliveryStatus, requeued.SendAttempt, requeued.SendLeaseUntil));
+        Assert.Null(await FirstResponseAsync(s.TenantId, otherLead));
+        Assert.Single(await JobsAsync(s.TenantId, CrmEvents.FirstResponseDueJob, otherLead));
     }
 
     [Fact]
@@ -942,7 +953,9 @@ public sealed class MessagingTests(PlatformFixture platform) : IAsyncLifetime
         await ConsentAsync(s.TenantId, s.CustomerId, ContactChannel.Sms, s.Phone, ConsentStatus.OptIn, DateTime.UtcNow.AddDays(-1), ConsentBasis.Written, "form:7");
         var leadId = await SeedLeadAsync(s.TenantId, s.A, s.CustomerId);
         var settings = new FakeSettings(new() { ["TimeZone"] = "Eastern Standard Time" });
-        var noon = new DateTime(2026, 7, 1, 16, 0, 0, DateTimeKind.Utc);
+        // 16:00 UTC tomorrow (11:00 or 12:00 Eastern): after the seeded lead's ReceivedAt (real time), since the fallback answers only
+        // leads received by the claim's time (Plan 4 Task 1 fix round 2, N1).
+        var noon = DateTime.UtcNow.Date.AddDays(1).AddHours(16);
         var sms = new RecordingSms();
         foreach (var purpose in new[] { MessagePurpose.Automated, MessagePurpose.Marketing })
         {

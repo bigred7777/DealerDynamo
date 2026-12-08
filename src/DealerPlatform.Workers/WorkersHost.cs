@@ -1,12 +1,15 @@
 using DealerPlatform.Api.Realtime;
 using DealerPlatform.Caching;
 using DealerPlatform.Crm;
+using DealerPlatform.Crm.Messaging;
 using DealerPlatform.Data;
 using DealerPlatform.Data.Tenancy;
 using DealerPlatform.Messaging;
 using DealerPlatform.Messaging.Consumers;
 using DealerPlatform.Messaging.Outbox;
 using DealerPlatform.Messaging.Scheduling;
+using DealerPlatform.Security.Encryption;
+using DealerPlatform.Settings;
 using DealerPlatform.Workers.Handlers;
 using DealerPlatform.Workers.Scheduling;
 using Microsoft.EntityFrameworkCore;
@@ -91,6 +94,27 @@ public static class WorkersHost
         // Tenant settings (lead SLA minutes, later time zones) read as in the API: local copy -> Redis -> SQL as the tenant (dp_app).
         services.AddWorkerTenantSettings(connections.App);
 
+        // Field encryption, wired as in the API (Plan 4 Task 5: ConnectionSecretReader decrypts provider connection secrets here too). The KEK
+        // comes from Security:Kek:Provider (KeyEncryptionSetup); nothing contacts it until the first decrypt. Data keys are read as the tenant (dp_app).
+        services.AddKeyEncryption(configuration);
+        services.TryAddSingleton(sp => new DataKeyStore(
+            sp.GetRequiredService<Func<Guid, PlatformDbContext>>(), sp.GetRequiredService<IKeyEncryptionKeyProvider>(), sp.GetRequiredService<TimeProvider>()));
+        services.TryAddSingleton<IFieldEncryptor, AesGcmFieldEncryptor>();
+
+        // The settings catalog, entitlements and effective values (Plan 4 Task 6: the sending gate reads EffectiveSettings). Needs the
+        // ITenantSettingsCache and the Func<Guid, PlatformDbContext> registered above.
+        services.AddSettings();
+
+        // Plan 4 Task 8 (fix round 1, I1): new contexts on the kill switch's own login (dp_killswitch: dp_app plus UPDATE of an entitlement's end),
+        // for the third-party consent kill switch only. The Workers hold no dp_platform login. Without ConnectionStrings:KillSwitch
+        // (Development/Test only; WorkersStartupValidation) that job fails and retries.
+        services.TryAddSingleton(_ => new KillSwitchContexts(connections.KillSwitch is { } killSwitch
+            ? TenantContexts(killSwitch)
+            : _ => throw new InvalidOperationException(
+                $"Connection string '{WorkersConnectionStrings.KillSwitchName}' is not configured: the third-party consent kill switch cannot end an entitlement.")));
+        // Final fix wave (F9): outside Development/Test the host refuses to start unless that login can end an entitlement.
+        services.AddHostedService<KillSwitchStartupCheck>();
+
         // The CRM module's handlers and services (ruling R7: each Plan 3 task extends AddCrmWorkers).
         services.AddCrmWorkers(configuration);
 
@@ -118,6 +142,13 @@ public static class WorkersHost
         });
         services.TryAddSingleton<ITenantSettingsCache, TenantSettingsCache>();
         return services;
+    }
+
+    /// <summary>A factory of NEW, never pooled contexts on <paramref name="connectionString"/>, bound to the tenant asked for.</summary>
+    private static Func<Guid, PlatformDbContext> TenantContexts(string connectionString)
+    {
+        var options = new DbContextOptionsBuilder<PlatformDbContext>().UseSqlServer(connectionString).Options;
+        return tenantId => new PlatformDbContext(options, new FixedTenantContext(tenantId));
     }
 
     private sealed record FixedTenantContext(Guid? TenantId) : ITenantContext

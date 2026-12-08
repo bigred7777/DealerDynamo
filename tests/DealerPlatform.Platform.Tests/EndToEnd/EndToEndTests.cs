@@ -46,6 +46,11 @@ public sealed class EndToEndTests(PlatformFixture platform) : IAsyncLifetime
             ["ConnectionStrings:App"] = Sql.AppConnectionString,
             ["ConnectionStrings:Relay"] = Sql.RelayConnectionString,
             ["ConnectionStrings:Scheduler"] = Sql.SchedulerConnectionString,
+            ["ConnectionStrings:KillSwitch"] = Sql.KillSwitchConnectionString,
+            // Plan 4 Task 15: outside Development the Workers choose their KEK at startup, as the API does (the run's test KEK, explicitly allowed).
+            ["Security:Kek:Provider"] = "Local",
+            ["Security:AllowLocalKek"] = "true",
+            ["Encryption:LocalKek"] = DealerPlatform.Testing.Api.IdentityTestHost.Kek,
             ["RabbitMq:Uri"] = platform.Rabbit.AmqpUri,
             ["RabbitMq:ClientName"] = "e2e-workers",
             ["Redis:ConnectionString"] = platform.Redis.ConnectionString,

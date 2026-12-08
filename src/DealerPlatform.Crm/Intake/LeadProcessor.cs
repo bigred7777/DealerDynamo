@@ -47,7 +47,7 @@ public sealed class LeadProcessor(
     CustomerService customers, LeadRouter router, EnrollmentService enrollments, ITenantSettingsCache settings, TimeProvider time,
     ILogger<LeadProcessor> logger)
 {
-    public const string SlaSettingKey = "LeadResponseSlaMinutes";
+    public const string SlaSettingKey = DealerPlatform.Settings.SettingKeys.LeadResponseSlaMinutes;
     public const int DefaultSlaMinutes = 15;
 
     /// <summary>Longest SLA setting honoured (a week); a larger, zero, negative or non-numeric value falls back to the default.</summary>
@@ -91,7 +91,7 @@ public sealed class LeadProcessor(
     {
         // 1. The raw payload row, locked until commit: a second delivery of this lead waits here, then sees Processed.
         var raw = (await db.Database.SqlQuery<RawState>($"""
-                SELECT ProcessingStatus, ReceivedAt
+                SELECT ProcessingStatus, ReceivedAt, Format, Source
                 FROM crm.LeadRawPayload WITH (UPDLOCK, ROWLOCK)
                 WHERE Id = {lead.RawPayloadId} AND IsDeleted = 0
                 """).ToListAsync(ct)).SingleOrDefault()
@@ -124,14 +124,39 @@ public sealed class LeadProcessor(
         await db.SaveChangesAsync(ct);
 
         var consentRefused = false;
-        if (lead.Consent is { } consent)
+        if (lead.Consent is { } offered && await KeepsDealerConsentAsync(db, lead, raw, offered, ct))
         {
+            // Fix round 1 (I2): a dealer opt-in is already the point's latest row; a third-party opt-in would outrank it and cost the customer
+            // the automated texts they agreed to. Nothing is written (no consent, no evidence), as START does for an opted-in number (R36).
+            logger.LogInformation("Consent on raw lead payload {RawPayloadId} was not recorded: the contact point already has the dealer's opt-in.",
+                lead.RawPayloadId);
+        }
+        else if (lead.Consent is { } consent)
+        {
+            var thirdParty = IsThirdParty(lead, raw);
+            // Final fix wave (F11, ruling R26): proof (and so a qualifying Written opt-in with its evidence) only from an authenticated intake
+            // route, the tokened ADF HTTP route (one token per provider). The source name in a lead is the sender's claim; an email-ADF can be
+            // sent by anyone who knows the address, so its consent stays without evidence: ineligible.
+            var proof = thirdParty && raw.Source == AuthenticatedAdfSource && HasProof(consent);
             var recorded = await customers.RecordConsentAsync(
                 db, customerId, consent.Channel, consent.ContactPoint, ConsentStatus.OptIn,
-                // R31: a web form's checkbox (it carries the form submission) is Written; anything else reaching here is staff relaying
-                // what the customer said (phone-up, walk-in), Verbal. The basis never comes from the payload.
-                lead.FormSubmissionId is null ? ConsentBasis.Verbal : ConsentBasis.Written, Cap("lead:" + lead.SourceName, ConsentSourceMaxLength)!,
-                lead.FormSubmissionId is { } form ? $"form:{form}" : $"lead-raw:{lead.RawPayloadId}", ct, consent.CapturedAt);
+                // R31: a web form's checkbox (it carries the form submission) is Written, and so (Task 8) is a third-party consent that comes
+                // with proof (the disclosure shown, plus an IP address or a consent certificate); anything else reaching here is someone relaying
+                // what the customer said (staff phone-up or walk-in, a provider without proof), Verbal. The basis never comes from the payload.
+                lead.FormSubmissionId is not null || proof ? ConsentBasis.Written : ConsentBasis.Verbal, Cap("lead:" + lead.SourceName, ConsentSourceMaxLength)!,
+                lead.FormSubmissionId is { } form ? $"form:{form}" : $"lead-raw:{lead.RawPayloadId}",
+                thirdParty ? ConsentCapturedBy.ThirdPartyLead : ConsentCapturedBy.Dealer, ct,
+                consent.CapturedAt == default ? null : consent.CapturedAt);
+            // Spec 7.9 safeguard 2: the proof, written once beside the consent (ruling R12). Without it the consent stays ineligible for
+            // automated and marketing texts.
+            if (proof && recorded.Id is { } consentId)
+                db.Add(new ConsentEvidence
+                {
+                    TenantId = tenantId, ConsentId = consentId, DisclosureText = Cap(consent.TextShown, ConsentEvidence.MaxDisclosureLength)!,
+                    CapturedAt = db.Set<ContactConsent>().Local.Single(c => c.Id == consentId).CapturedAt,
+                    IpAddress = Cap(consent.IpAddress, ConsentEvidence.MaxIpAddressLength),
+                    CertificateRef = Cap(consent.CertificateRef, ConsentEvidence.MaxCertificateRefLength), LeadSourceId = sourceId,
+                });
             if (recorded.Errors.Count > 0)
                 logger.LogWarning("Consent on raw lead payload {RawPayloadId} was not recorded (fields {Fields}).",
                     lead.RawPayloadId, string.Join(",", recorded.Errors.Keys));
@@ -294,6 +319,47 @@ public sealed class LeadProcessor(
         _ => DateTime.SpecifyKind(value, DateTimeKind.Utc),
     };
 
+    /// <summary>
+    /// Final fix wave (F11): the raw payload source of the tokened ADF HTTP route (<c>POST /intake/adf/{token}</c>), the one authenticated
+    /// third-party intake route: only its leads' consent may carry proof (<see cref="ConsentEvidence"/>).
+    /// </summary>
+    public const string AuthenticatedAdfSource = "adf-http";
+
+    /// <summary>
+    /// The raw payload formats whose consent is the dealer's own (Plan 4 Task 8): staff entry, the dealer's website forms, its own SMS line.
+    /// Every other format (ADF by HTTP or email, a reprocessed email-ADF stored as <c>email</c>) is third-party: the same deny-list as the
+    /// <c>CrmConsentCapturedBy</c> backfill (fix round 1, M4).
+    /// </summary>
+    public static readonly IReadOnlySet<string> DealerFormats = new HashSet<string>(["manual", "form", "sms"], StringComparer.Ordinal);
+
+    /// <summary>
+    /// Plan 4 Task 8 (U-P4-7): whether the lead's consent arrived with a third-party lead. Decided by the stored raw payload's format, never by
+    /// a payload field; a lead that carries the dealer website's form submission is the dealer's own (as the backfill decides: form:{id}).
+    /// </summary>
+    private static bool IsThirdParty(LeadReceived lead, RawState raw) => !DealerFormats.Contains(raw.Format) && lead.FormSubmissionId is null;
+
+    /// <summary>
+    /// Fix round 1 (I2): for a third-party consent, takes the point's consent lock (held to commit, as <c>RecordConsentAsync</c> takes it) and
+    /// answers whether the point's latest row is already a dealer opt-in, which a third-party opt-in must not outrank.
+    /// </summary>
+    private static async Task<bool> KeepsDealerConsentAsync(PlatformDbContext db, LeadReceived lead, RawState raw, LeadConsent consent, CancellationToken ct)
+    {
+        if (!IsThirdParty(lead, raw) || !Enum.IsDefined(consent.Channel))
+            return false;
+        var point = consent.Channel == ContactChannel.Email ? ContactPoints.NormalizeEmail(consent.ContactPoint ?? "") : ContactPoints.NormalizePhone(consent.ContactPoint ?? "");
+        if (point is null)
+            return false;
+        await ContactPointLock.AcquireAsync(db, consent.Channel, point, ct);
+        var latest = await ConsentQueries.LatestPerContactPoint(db.Set<ContactConsent>().Where(c => c.Channel == consent.Channel && c.ContactPoint == point))
+            .AsNoTracking().Select(c => new { c.Status, c.CapturedBy }).FirstOrDefaultAsync(ct);
+        return latest is { Status: ConsentStatus.OptIn, CapturedBy: ConsentCapturedBy.Dealer };
+    }
+
+    /// <summary>Whether a third-party consent carries proof (spec 7.9): the disclosure text shown, and an IP address or a certificate reference.</summary>
+    private static bool HasProof(LeadConsent consent) =>
+        !string.IsNullOrWhiteSpace(consent.TextShown)
+        && (!string.IsNullOrWhiteSpace(consent.IpAddress) || !string.IsNullOrWhiteSpace(consent.CertificateRef));
+
     private static string? Cap(string? value, int max)
     {
         var s = value?.Trim();
@@ -302,5 +368,5 @@ public sealed class LeadProcessor(
         return s.Length <= max ? s : s[..max].TrimEnd();
     }
 
-    private sealed record RawState(string ProcessingStatus, DateTime ReceivedAt);
+    private sealed record RawState(string ProcessingStatus, DateTime ReceivedAt, string Format, string Source);
 }
