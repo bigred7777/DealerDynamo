@@ -19,7 +19,8 @@ namespace DealerPlatform.ServiceDefaults;
 /// <item>No health endpoint is added or changed: the API maps its own <c>/health/live</c> and <c>/health/ready</c>, which are not traced.</item>
 /// <item>Spans carry no request body (never recorded), no query string, and no raw server path: a server span's <c>url.path</c> becomes its
 /// route pattern (<c>/webhooks/twilio/{routeKey}/sms</c>), or is dropped when no route matched, so the bearer secrets some public routes put
-/// in the path (webhook route keys, intake and unsubscribe tokens) never reach a trace. Client spans keep their URL without its query.</item>
+/// in the path (webhook route keys, intake and unsubscribe tokens) never reach a trace. Client spans keep only the scheme, host and port of
+/// their URL: provider calls put customer contact data in the path (SendGrid suppressions by email address). Span names never carry a raw path.</item>
 /// <item>Service discovery resolves <c>http://name</c> style addresses from configuration; any other address passes through unchanged. No
 /// resilience handler is added: retrying provider calls (sends) is the callers' decision.</item>
 /// </list>
@@ -73,18 +74,36 @@ public static class ServiceDefaultsExtensions
     }
 
     /// <summary>
-    /// Removes what a span must not carry, when it ends and before any exporter sees it: the query string (<c>url.query</c>, and the query
-    /// part of <c>url.full</c>), and a server span's raw <c>url.path</c>, replaced by its route pattern (<c>http.route</c>) or dropped.
+    /// Removes what a span must not carry, when it ends and before any exporter sees it: the query string (<c>url.query</c>); on a server span
+    /// the raw <c>url.path</c>, replaced by its route pattern (<c>http.route</c>) or dropped when no route matched; on a client span every part
+    /// of the URL but its origin (<c>url.full</c> becomes <c>scheme://host:port</c>; <c>url.path</c> and <c>url.template</c> are dropped).
+    /// An HTTP span's name becomes its method, plus the route pattern on a matched server span.
     /// </summary>
     internal sealed class SecretFreeSpanProcessor : BaseProcessor<Activity>
     {
         public override void OnEnd(Activity data)
         {
             data.SetTag("url.query", null);
-            if (data.GetTagItem("url.full") is string full && full.IndexOf('?', StringComparison.Ordinal) is var query and >= 0)
-                data.SetTag("url.full", full[..query]);
-            if (data.Kind == ActivityKind.Server && data.GetTagItem("url.path") is not null)
-                data.SetTag("url.path", data.GetTagItem("http.route") as string);
+            // Only HTTP spans (they carry the method) are renamed; other spans keep their names.
+            var method = data.GetTagItem("http.request.method") as string;
+            switch (data.Kind)
+            {
+                case ActivityKind.Server:
+                    var route = data.GetTagItem("http.route") as string;
+                    if (data.GetTagItem("url.path") is not null)
+                        data.SetTag("url.path", route);
+                    if (method is not null)
+                        data.DisplayName = route is null ? method : $"{method} {route}";
+                    break;
+                case ActivityKind.Client:
+                    if (data.GetTagItem("url.full") is string full)
+                        data.SetTag("url.full", Uri.TryCreate(full, UriKind.Absolute, out var url) ? url.GetLeftPart(UriPartial.Authority) : null);
+                    data.SetTag("url.path", null);
+                    data.SetTag("url.template", null);
+                    if (method is not null)
+                        data.DisplayName = method;
+                    break;
+            }
         }
     }
 }
