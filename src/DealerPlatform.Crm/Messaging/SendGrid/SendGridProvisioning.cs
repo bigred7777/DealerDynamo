@@ -280,11 +280,11 @@ public sealed partial class SendGridProvisioning(
 
     /// <summary>
     /// Plan 5 Task 9: whether the tenant's email channel is the dealer's own SendGrid account, by the one shared rule
-    /// (<see cref="ProviderConnectionService.IsDealerOwnedEmailAsync"/>: a non-disabled dealer-owned email connection; with no email connection
+    /// (<see cref="ProviderConnectionService.IsDealerOwnedAsync"/>: a non-disabled dealer-owned email connection; with no email connection
     /// yet, the entitlement).
     /// </summary>
     public Task<bool> DealerOwnedAsync(PlatformDbContext db, Guid tenantId, CancellationToken ct) =>
-        ProviderConnectionService.IsDealerOwnedEmailAsync(db, tenantId, EntitlementService.ToUtc(time.GetUtcNow().UtcDateTime), ct);
+        ProviderConnectionService.IsDealerOwnedAsync(db, tenantId, ProviderChannel.Email, EntitlementService.ToUtc(time.GetUtcNow().UtcDateTime), ct);
 
     /// <summary>
     /// Review fix round 1: in dealer-owned mode the dealer's account must be connected first (<see cref="SendGridAdoption.ConnectedAsync"/>):

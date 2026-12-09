@@ -120,14 +120,11 @@ public static partial class AdminEndpoints
     }
 
     /// <summary>
-    /// Whether <paramref name="channel"/> is dealer-owned for the tenant, by the shared rules: SMS by its entitlement (as provisioning), email by
-    /// its connections, else its entitlement (<see cref="ProviderConnectionService.IsDealerOwnedEmailAsync"/>, Task 9). Also the staff dealer
-    /// list's <c>dealerOwned</c> (Task 11).
+    /// Whether <paramref name="channel"/> is dealer-owned for the tenant, by the single shared rule (final review B2: the connection decides,
+    /// else the entitlement; <see cref="ProviderConnectionService.IsDealerOwnedAsync"/>). Also the staff dealer list's <c>dealerOwned</c> (Task 11).
     /// </summary>
     internal static Task<bool> DealerOwnedAsync(PlatformDbContext db, Guid tenantId, ProviderChannel channel, DateTime nowUtc, CancellationToken ct) =>
-        channel == ProviderChannel.Email
-            ? ProviderConnectionService.IsDealerOwnedEmailAsync(db, tenantId, nowUtc, ct)
-            : ProviderConnectionService.IsDealerOwnedAsync(db, tenantId, channel, nowUtc, ct);
+        ProviderConnectionService.IsDealerOwnedAsync(db, tenantId, channel, nowUtc, ct);
 
     /// <summary>The tenant's status and trial end, and per channel its account mode and whether it is live at every rooftop.</summary>
     private static OverviewView ProjectOverview(TenantStatus status, DateTime? trialEndsAt, IReadOnlyList<ChannelView> channels) =>
@@ -208,8 +205,8 @@ public static partial class AdminEndpoints
             {
                 terms = null; // unreadable terms: the allowance gate fails open, so nothing blocks
             }
-            // Mirrors AllowanceGate: a dealer-owned channel (its entitlement) is never blocked; nor an unlimited or unreadable allowance.
-            var dealerOwned = await ProviderConnectionService.IsDealerOwnedAsync(db, tenantId, channel, now, ct);
+            // Mirrors AllowanceGate (same single rule, final review A7/B2): a dealer-owned channel is never blocked; nor an unlimited or unreadable allowance.
+            var dealerOwned = await DealerOwnedAsync(db, tenantId, channel, now, ct);
             views.Add(ProjectUsage(channel, period, rows.SingleOrDefault(u => u.Channel == channel), terms, dealerOwned));
         }
         return views;

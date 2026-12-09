@@ -166,7 +166,7 @@ public sealed partial class SendGridAdoption(
     {
         const string action = "adopt";
         // Review fix round 1: the one shared rule (a dealer-owned email connection; with none yet, the entitlement).
-        if (!await ProviderConnectionService.IsDealerOwnedEmailAsync(db, tenantId, EntitlementService.ToUtc(time.GetUtcNow().UtcDateTime), ct))
+        if (!await ProviderConnectionService.IsDealerOwnedAsync(db, tenantId, ProviderChannel.Email, EntitlementService.ToUtc(time.GetUtcNow().UtcDateTime), ct))
             return Refused(tenantId, action, NotDealerOwned);
         if (MessagingProviders.NormalizePublicBaseUrl(configuration[MessagingProviders.WebhooksPublicBaseUrlKey]) is not { } baseUrl)
             return new ProvisioningResult.Problem(ProvisioningProblemKind.NotConfigured, SendGridProvisioning.WebhooksNotConfigured);

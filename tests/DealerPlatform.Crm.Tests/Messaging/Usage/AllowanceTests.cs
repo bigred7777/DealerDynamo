@@ -577,6 +577,52 @@ public sealed class AllowanceTests(PlatformFixture platform)
             await Gate().CheckAsync(db, s.TenantId, s.A, ProviderChannel.Email, MessagePurpose.Automated, false, Daytime, Ct));
     }
 
+    /// <summary>Adds a non-disabled tenant-level SMS connection of <paramref name="ownership"/> (Draft, no secret: the mode rule counts it).</summary>
+    private async Task AddSmsConnectionAsync(Guid tenantId, ConnectionOwnership ownership)
+    {
+        await using var db = TenantScope.Create(Sql, tenantId);
+        db.Add(new ProviderConnection
+        {
+            TenantId = tenantId, Provider = ProviderKind.Twilio, Channel = ProviderChannel.Sms, Ownership = ownership,
+            ConfigJson = ownership == ConnectionOwnership.Dealer ? """{"accountSid":"ACtest00000000000000000000000b2b2"}""" : "{}",
+            Status = ProviderConnectionStatus.Draft,
+        });
+        await db.SaveChangesAsync();
+    }
+
+    [Fact]
+    public async Task Entitlement_granted_on_a_live_managed_channel_does_not_stop_the_allowance_blocking()
+    {
+        // Final review B2 (ruling R14: the connection decides): a platform-managed SMS connection exists, so granting sms.dealerOwnedAccount
+        // does not make the channel dealer-owned; the platform still pays, so the allowance still blocks.
+        var s = await SeedAsync();
+        await AddSmsConnectionAsync(s.TenantId, ConnectionOwnership.Platform);
+        await GrantAsync(s.TenantId, EntitlementKeys.SmsMonthlyAllowance, "2");
+        await GrantAsync(s.TenantId, EntitlementKeys.SmsDealerOwnedAccount, "true");
+        Assert.Equal(UsageCrossing.Crossed100, await MeterAsync(s.TenantId, s.A, ProviderChannel.Sms, 2));
+
+        Assert.Equal(AllowanceGate.ExceededReason, await CheckAsync(s, MessagePurpose.Automated));
+        Assert.Equal(AllowanceGate.ExceededReason, await CheckAsync(s, MessagePurpose.Marketing));
+    }
+
+    [Fact]
+    public async Task Entitlement_period_ending_on_a_dealer_owned_channel_does_not_start_blocking()
+    {
+        // Final review B2: the dealer-owned SMS connection decides; the entitlement's period ending (it permitted creating the connection)
+        // must not start blocking sends the dealer pays for.
+        var s = await SeedAsync();
+        await GrantAsync(s.TenantId, EntitlementKeys.SmsMonthlyAllowance, "2");
+        var entitlements = new EntitlementService(_ => throw new InvalidOperationException("unused"), TimeProvider.System);
+        await using (var ops = TenantScope.Create(Sql, s.TenantId, connectionString: Sql.PlatformConnectionString))
+            Assert.IsType<EntitlementWriteResult.Ok>(await entitlements.GrantAsync(ops, s.TenantId, null, EntitlementKeys.SmsDealerOwnedAccount, "true",
+                CrmTestData.EntitledSince, Daytime.AddDays(-1), "TEST-CONTRACT", "test", Ct));
+        await AddSmsConnectionAsync(s.TenantId, ConnectionOwnership.Dealer);
+        Assert.Equal(UsageCrossing.Crossed100, await MeterAsync(s.TenantId, s.A, ProviderChannel.Sms, 3));
+
+        Assert.Null(await CheckAsync(s, MessagePurpose.Automated));
+        Assert.Null(await CheckAsync(s, MessagePurpose.Marketing));
+    }
+
     [Fact]
     public async Task Unknown_outcome_is_metered_only_when_the_reaper_settles_it_sent()
     {

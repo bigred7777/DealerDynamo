@@ -226,7 +226,9 @@ public sealed partial class TwilioProvisioning(
     internal static ProvisioningResult.Problem Busy() => new(ProvisioningProblemKind.Busy, "provisioning-busy");
 
     /// <summary>
-    /// Plan 5 Task 7/8: whether the tenant's SMS account is the dealer's own (<c>sms.dealerOwnedAccount</c>). Every action that creates something
+    /// Plan 5 Task 7/8: whether the tenant's SMS account is the dealer's own, by the single rule (final review B2:
+    /// <see cref="ProviderConnectionService.IsDealerOwnedAsync"/>, a non-disabled dealer-owned SMS connection decides, else
+    /// <c>sms.dealerOwnedAccount</c> while there is no SMS connection). Every action that creates something
     /// in a platform subaccount is then refused with <see cref="AccountModeDealerOwned"/>, first, before any provider call; the dealer's existing
     /// objects are connected through <see cref="TwilioAdoption"/> instead.
     /// </summary>

@@ -59,7 +59,7 @@ public sealed record ChannelLiveRooftops(IReadOnlySet<Guid> Sms, IReadOnlySet<Gu
 /// <summary>
 /// The email and SMS live checks of <see cref="IChannelLiveStatus"/>.
 /// <para>
-/// Plan 5 Task 9 (review fix round 1): in dealer-owned email mode (<see cref="ProviderConnectionService.IsDealerOwnedEmailAsync"/>) a rooftop is
+/// Plan 5 Task 9 (review fix round 1): in dealer-owned email mode (<see cref="ProviderConnectionService.IsDealerOwnedAsync"/>) a rooftop is
 /// live only when all hold: (a) the group's connect steps (<c>EmailGroup/subuser</c>, <c>/subdomain</c>) are Done <b>and</b> carry the adopted
 /// marker (Done steps left from managed mode never count); (b) the rooftop has an own-domain sender: its own <c>EmailRooftopDomain</c> track
 /// Done, or the group's <c>EmailGroupDomain</c> (which covers every rooftop); (c) <c>EmailGroup/test-send</c> is Done; (d) <c>EmailGroup/live</c>
@@ -71,7 +71,7 @@ public sealed class ChannelLiveStatus(TimeProvider? time = null) : IChannelLiveS
     private readonly TimeProvider _time = time ?? TimeProvider.System;
 
     private Task<bool> DealerOwnedEmailAsync(PlatformDbContext db, Guid tenantId, CancellationToken ct) =>
-        ProviderConnectionService.IsDealerOwnedEmailAsync(db, tenantId, DealerPlatform.Settings.EntitlementService.ToUtc(_time.GetUtcNow().UtcDateTime), ct);
+        ProviderConnectionService.IsDealerOwnedAsync(db, tenantId, ProviderChannel.Email, DealerPlatform.Settings.EntitlementService.ToUtc(_time.GetUtcNow().UtcDateTime), ct);
 
     /// <summary>(a): the group's connect steps Done and marked adopted (by connecting the dealer's own account, not left from managed mode).</summary>
     private static bool Connected(IEnumerable<MessagingOnboarding> rows) =>

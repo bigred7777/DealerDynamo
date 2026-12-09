@@ -246,6 +246,34 @@ public sealed class DealerOwnedConnectionTests(PlatformFixture platform) : IAsyn
         Assert.Empty(h.Twilio.Requests);
     }
 
+    [Fact]
+    public async Task Reactivating_a_disabled_connection_of_the_other_mode_is_refused()
+    {
+        // Final review B2: switching a Disabled connection back on is checked as creating one is.
+        var h = await HostAsync();
+        var tenantId = await TenantAsync();
+        var (platformConnection, created) = await CreateAsync(h, tenantId, "Twilio", null, new { subaccountSid = "fake-subaccount" });
+        var platformId = platformConnection.GetProperty("id").GetGuid();
+        var (_, put) = await PutSecretAsync(h, tenantId, platformId, new { twilioAuthToken = "fake-platform-token-0000b2" }, ETag(created));
+        var (_, active) = await SendAsync(h, HttpMethod.Post, $"/ops/tenants/{tenantId}/connections/{platformId}/status",
+            new { status = "Active", reason = "Managed texting" }, HttpStatusCode.NoContent, ifMatch: ETag(put));
+        var (_, disabled) = await SendAsync(h, HttpMethod.Post, $"/ops/tenants/{tenantId}/connections/{platformId}/status",
+            new { status = "Disabled", reason = "Dealer brings its own account" }, HttpStatusCode.NoContent, ifMatch: ETag(active));
+
+        // The channel is now dealer-owned by its entitlement (no other connection): the platform connection may not come back.
+        await GrantAsync(tenantId, EntitlementKeys.SmsDealerOwnedAccount);
+        var (refused, _) = await SendAsync(h, HttpMethod.Post, $"/ops/tenants/{tenantId}/connections/{platformId}/status",
+            new { status = "Active", reason = "Back to managed" }, HttpStatusCode.Conflict, Conflict, ETag(disabled));
+        Assert.Equal("account-mode-mismatch", ReasonCode(refused));
+
+        // A dealer-owned connection now exists: still refused, and the row is unchanged (still Disabled).
+        await DealerTwilioAsync(h, tenantId);
+        (refused, _) = await SendAsync(h, HttpMethod.Post, $"/ops/tenants/{tenantId}/connections/{platformId}/status",
+            new { status = "Active", reason = "Back to managed" }, HttpStatusCode.Conflict, Conflict, ETag(disabled));
+        Assert.Equal("account-mode-mismatch", ReasonCode(refused));
+        Assert.Equal(ProviderConnectionStatus.Disabled, (await RowAsync(tenantId, platformId)).Status);
+    }
+
     // ---------------------------------------------------------------- verified keys
 
     [Fact]

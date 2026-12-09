@@ -670,6 +670,37 @@ public sealed class TwilioAdoptionTests(PlatformFixture platform) : IAsyncLifeti
         Assert.Empty(await db.Set<MessagingOnboarding>().ToListAsync());
     }
 
+    /// <summary>Ends the tenant's <c>sms.dealerOwnedAccount</c> period now (as an operator would when the contract term ends).</summary>
+    private async Task EndDealerOwnedEntitlementAsync(Guid tenantId)
+    {
+        var entitlements = new EntitlementService(_ => throw new InvalidOperationException("unused"), TimeProvider.System);
+        await using var ops = TenantScope.Create(Sql, tenantId, connectionString: Sql.PlatformConnectionString);
+        var row = (await entitlements.ListAsync(ops, default)).Single(e => e.Key == EntitlementKeys.SmsDealerOwnedAccount);
+        Assert.IsType<EntitlementWriteResult.Ok>(await entitlements.EndAsync(ops, row.Id, DateTime.UtcNow.AddMinutes(-1), "term ended", default));
+    }
+
+    [Fact]
+    public async Task Entitlement_ending_keeps_a_dealer_owned_channel_dealer_owned()
+    {
+        // Final review B2 (ruling R14: the connection decides): the dealer-owned connection exists, so the entitlement's period ending does not
+        // turn the channel managed: adoption still works (not not-dealer-owned) and the managed subaccount step is refused before any provider
+        // call, so no orphan platform subaccount is created.
+        var h = await HostAsync();
+        var d = await DealerAsync(h);
+        await EndDealerOwnedEntitlementAsync(d.TenantId);
+        var accounts = h.Twilio.Accounts.Count;
+
+        var refused = await ActAsync(h, d.TenantId, "subaccount", new { }, HttpStatusCode.Conflict, ProvisioningFailed);
+        Assert.Equal(TwilioProvisioning.AccountModeDealerOwned, ReasonCode(refused));
+        Assert.Empty(h.Fake.Requests);
+        Assert.Equal(accounts, h.Twilio.Accounts.Count);
+
+        var (service, _, numbers) = ReadyService(h, d);
+        await AdoptServiceAsync(h, d, service.Sid);
+        Assert.Equal(service.Sid, (await AdoptServiceAsync(h, d, service.Sid)).GetProperty("providerRef").GetString());
+        await AdoptNumberAsync(h, d, d.RooftopA, numbers[0].Sid);
+    }
+
     [Fact]
     public async Task Reconciler_flags_changed_webhooks_and_takes_channel_out_of_live()
     {

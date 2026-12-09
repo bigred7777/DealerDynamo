@@ -87,27 +87,32 @@ public sealed class ProviderConnectionService(IFieldEncryptor encryptor, TimePro
         _ => throw new ArgumentOutOfRangeException(nameof(channel), channel, "Unknown channel."),
     };
 
-    /// <summary>Plan 5 Task 7: whether <paramref name="channel"/> is dealer-owned for the tenant now, read on the caller's context (bound to <paramref name="tenantId"/>).</summary>
-    public static Task<bool> IsDealerOwnedAsync(PlatformDbContext db, Guid tenantId, ProviderChannel channel, DateTime nowUtc, CancellationToken ct) =>
+    /// <summary>
+    /// Plan 5 Task 7: whether the channel's dealer-owned <b>entitlement</b> is on for the tenant now (read on the caller's context). The
+    /// entitlement only permits creating a dealer-owned connection; it is used alone by <see cref="CreateAsync(PlatformDbContext, Guid, Guid?, ProviderKind, ProviderChannel, JsonElement?, ConnectionOwnership, CancellationToken)"/>
+    /// and the re-activation check of <see cref="SetStatusAsync"/>. Everything else asks <see cref="IsDealerOwnedAsync"/>.
+    /// </summary>
+    public static Task<bool> IsDealerOwnedEntitlementAsync(PlatformDbContext db, Guid tenantId, ProviderChannel channel, DateTime nowUtc, CancellationToken ct) =>
         EntitlementService.IsEnabledAsync(db, tenantId, null, DealerOwnedEntitlement(channel), nowUtc, ct);
 
     /// <summary>
-    /// Plan 5 Task 9 (review fix round 1): <b>the</b> definition of a dealer-owned email channel, shared by the SendGrid provisioning refusals,
-    /// the connect action and the email live check. The rule: the tenant's email channel is dealer-owned when it has a non-disabled dealer-owned
-    /// email connection, and platform-managed when it has non-disabled email connections and none of them is dealer-owned; only while it has no
-    /// non-disabled email connection at all does the entitlement (<c>email.dealerOwnedAccount</c>) decide. The connection is the fact the
-    /// platform acts on; the entitlement is the intent before one exists. (At send time the resolver uses the resolved connection's own
-    /// <see cref="ProviderConnection.Ownership"/>.)
+    /// <b>The</b> definition of a dealer-owned channel (final review B2, ruling R14: the connection decides), shared by the allowance gate, the
+    /// Twilio and SendGrid provisioning refusals, the adopt and connect actions, the email live check and the admin and ops views. The tenant's
+    /// <paramref name="channel"/> is dealer-owned when it has a non-disabled dealer-owned connection for that channel, and platform-managed when
+    /// it has non-disabled connections for that channel and none of them is dealer-owned; only while it has no non-disabled connection for the
+    /// channel at all does the entitlement (<see cref="IsDealerOwnedEntitlementAsync"/>) decide. The connection is the fact the platform acts on;
+    /// the entitlement is the intent before one exists. (At send time the resolver uses the resolved connection's own
+    /// <see cref="ProviderConnection.Ownership"/>.) Read on the caller's context (bound to <paramref name="tenantId"/>).
     /// </summary>
-    public static async Task<bool> IsDealerOwnedEmailAsync(PlatformDbContext db, Guid tenantId, DateTime nowUtc, CancellationToken ct)
+    public static async Task<bool> IsDealerOwnedAsync(PlatformDbContext db, Guid tenantId, ProviderChannel channel, DateTime nowUtc, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(db);
         var owners = await db.Set<ProviderConnection>().AsNoTracking()
-            .Where(c => c.TenantId == tenantId && c.Channel == ProviderChannel.Email && c.Status != ProviderConnectionStatus.Disabled)
+            .Where(c => c.TenantId == tenantId && c.Channel == channel && c.Status != ProviderConnectionStatus.Disabled)
             .Select(c => c.Ownership).ToListAsync(ct);
         return owners.Count > 0
             ? owners.Contains(ConnectionOwnership.Dealer)
-            : await IsDealerOwnedAsync(db, tenantId, ProviderChannel.Email, nowUtc, ct);
+            : await IsDealerOwnedEntitlementAsync(db, tenantId, channel, nowUtc, ct);
     }
 
     /// <summary>Longest accepted credential value.</summary>
@@ -274,7 +279,7 @@ public sealed class ProviderConnectionService(IFieldEncryptor encryptor, TimePro
         }
         if (rooftopId is { } r && !await db.Set<Rooftop>().AnyAsync(x => x.Id == r, ct))
             return new ConnectionWriteResult.RooftopNotFound();
-        var dealerOwned = await IsDealerOwnedAsync(db, tenantId, channel, EntitlementService.ToUtc(time.GetUtcNow().UtcDateTime), ct);
+        var dealerOwned = await IsDealerOwnedEntitlementAsync(db, tenantId, channel, EntitlementService.ToUtc(time.GetUtcNow().UtcDateTime), ct);
         if (dealerOwned != (ownership == ConnectionOwnership.Dealer)
             || await db.Set<ProviderConnection>().AnyAsync(
                 c => c.TenantId == tenantId && c.Channel == channel && c.Ownership != ownership && c.Status != ProviderConnectionStatus.Disabled, ct))
@@ -540,7 +545,9 @@ public sealed class ProviderConnectionService(IFieldEncryptor encryptor, TimePro
     /// (Draft is the initial state, AuthFailed is set by the senders). Activating needs a secret, and fails with
     /// <see cref="ConnectionWriteResult.Conflict"/> while another connection is active for the same tenant-or-rooftop and channel. With
     /// <paramref name="expectedRowVersion"/>, the connection must still be at that version. Activating also ensures the connection has a
-    /// webhook route key (Plan 4 Task 9 fix round 1, M8), in the same transaction.
+    /// webhook route key (Plan 4 Task 9 fix round 1, M8), in the same transaction. Final review B2: re-activating a Disabled connection whose
+    /// ownership conflicts with the channel's current mode (another non-disabled connection of the other ownership, or, with none, the
+    /// dealer-owned entitlement) is refused with <see cref="AccountModeMismatch"/>.
     /// </summary>
     public async Task<ConnectionWriteResult> SetStatusAsync(
         PlatformDbContext db, Guid connectionId, ProviderConnectionStatus status, byte[]? expectedRowVersion, CancellationToken ct)
@@ -560,6 +567,11 @@ public sealed class ProviderConnectionService(IFieldEncryptor encryptor, TimePro
         }
         if (status == ProviderConnectionStatus.Active && row.SecretVersion == 0)
             return new ConnectionWriteResult.Invalid("status", "Set the connection's secret before activating it.");
+        // Final review B2: re-activating a Disabled connection is checked as creating one is. The channel's current mode is its other
+        // non-disabled connections' ownership (the connection decides), else the entitlement; a connection of the other mode is refused.
+        if (status == ProviderConnectionStatus.Active && row.Status == ProviderConnectionStatus.Disabled
+            && await ConflictsWithModeAsync(db, row, ct))
+            return new ConnectionWriteResult.Conflict(AccountModeMismatch);
 
         row.Status = status;
         await using var tx = db.Database.CurrentTransaction is null ? await db.Database.BeginTransactionAsync(ct) : null;
@@ -586,6 +598,21 @@ public sealed class ProviderConnectionService(IFieldEncryptor encryptor, TimePro
         if (tx is not null)
             await tx.CommitAsync(ct);
         return new ConnectionWriteResult.Ok(row.Id, row.RowVersion, row.SecretVersion, row.SecretHint) { WebhookRouteKey = routeKey };
+    }
+
+    /// <summary>
+    /// Final review B2: whether <paramref name="row"/> (not counted itself) conflicts with its channel's current mode: another non-disabled
+    /// connection of the other ownership exists, or no other non-disabled connection exists and the entitlement says the other mode.
+    /// </summary>
+    private async Task<bool> ConflictsWithModeAsync(PlatformDbContext db, ProviderConnection row, CancellationToken ct)
+    {
+        var others = await db.Set<ProviderConnection>().AsNoTracking()
+            .Where(c => c.TenantId == row.TenantId && c.Channel == row.Channel && c.Id != row.Id && c.Status != ProviderConnectionStatus.Disabled)
+            .Select(c => c.Ownership).ToListAsync(ct);
+        if (others.Count > 0)
+            return others.Any(o => o != row.Ownership);
+        var entitled = await IsDealerOwnedEntitlementAsync(db, row.TenantId, row.Channel, EntitlementService.ToUtc(time.GetUtcNow().UtcDateTime), ct);
+        return entitled != (row.Ownership == ConnectionOwnership.Dealer);
     }
 
     private const string SecretSavepoint = "dp_put_connection_secret";
