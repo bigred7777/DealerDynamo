@@ -23,7 +23,8 @@ Every send, on the consumer path (`crm-messages`), the scheduler path (`crm.mess
 `crm-system-sms`), is **at most once from the customer's point of view**:
 
 1. **Claim.** In its own short transaction the message moves from `Queued` to `Sending`, with `SendingStartedAt`, `SendAttempt` and a lease
-   (`Crm:Sending:LeaseDuration`, 5 minutes). The checks run here: consent, quiet hours, the channel gate (entitlement, dealer switch,
+   (`Crm:Sending:LeaseDuration`, 5 minutes). The checks run here: consent, quiet hours, the channel gate (Plan 5: the tenant's status
+   first, read uncached, `tenant-inactive` unless Trial or Active, never for STOP/HELP confirmations; then entitlement, dealer switch,
    onboarding Live) and the allowance. A message the gate refuses is `Failed` or deferred with its reason and never reaches a provider.
 2. **Call the provider**, outside any database transaction. Our message id travels with the send (Twilio: in the status callback URL;
    SendGrid: `custom_args.dp_message_id`), so callbacks match the message. Neither provider is assumed to de-duplicate, and each send uses a
@@ -110,6 +111,29 @@ it. A 2xx is never sent before the raw payload commits. Reason codes are fixed s
 Leads are then processed asynchronously by the Workers host (`crm-leads` consumer): matched to an existing customer by
 normalised phone and email, de-duplicated against the same customer's leads within 72 hours, routed round-robin by the rooftop's
 routing rules, and enrolled in the matching sales process. The assigned user is alerted in the browser through SignalR.
+
+### Held leads: suspended and closed dealers (Plan 5)
+
+The tenant's status (`platform.Tenant.Status`, read uncached) decides what intake does with a parsed lead. The full staff view, including
+replies and campaigns, is in the [staff guide](admin-console.md).
+
+- **Trial or Active:** processed as above.
+- **Suspended:** the raw payload is stored with `ProcessingStatus = Held`, its parsed lead kept, and nothing is enqueued and no reconcile job
+  is scheduled. The provider gets its usual answer (`202`), and a resend is still `200 duplicate`. The lead reconciler ignores held rows, so
+  they raise no retries and no "lead stuck" alarm. A lead already in the `crm-leads` queue when the tenant is suspended is moved to `Held`
+  by the consumer instead of being processed. An inbound text or email from an unknown sender (section 4) is held the same way, with the
+  message as its payload.
+- **Closed:** nothing is stored. ADF answers the same `404` as an unknown token, and lead email the same empty `202` as an unknown recipient
+  (counted in `dp.crm.intake.email_unrouted` with `reason=closed`).
+
+**The release job** (`crm.lead.release_held`, refId = the tenant id). Changing a tenant's status to Trial or Active
+(`POST /ops/tenants/{id}/status`) schedules it, due at once, in the same transaction as the change. Each run takes the tenant's oldest 200
+held rows (by `ReceivedAt`, then `Id`), moves them back to `Received`, enqueues `crm.lead.received` and schedules a reconcile job for each,
+in that order, and runs again at once while more remain. It does nothing (and does not reschedule) if the tenant is not Trial or Active
+when it runs. A held message from an unknown sender becomes a lead with the message in its conversation, timed at its arrival. A held row
+whose parsed lead cannot be read is set to `Rejected` (`unreadable-parsed-json`, payload kept for reprocessing) so the job always
+progresses. Leads held for a tenant that is later Closed are never released. Intake, the consumer and the job take a shared lock on the
+tenant row first, so a status change waits for leads in flight and no lead is held after a reactivation it would miss.
 
 ---
 
@@ -233,7 +257,11 @@ not affected (SendGrid's signature covers a timestamp checked to 5 minutes; Twil
 DealerDynamo operates the provider accounts for its dealers: one Twilio parent (ISV) account with a **subaccount per dealer group**, and one
 SendGrid parent account with a **subuser per dealer group**, so one dealer's traffic, complaints or suspension never touch another's. Staff
 (operators) onboard each group step by step through `/ops/tenants/{tenantId}/onboarding/...`; nothing is sent on a channel until its track is
-Live **and** the rooftop's contract includes it (entitlement) **and** the dealer's switch is on.
+Live **and** the rooftop's contract includes it (entitlement) **and** the dealer's switch is on **and** (Plan 5) the tenant is Trial or
+Active. Plan 5 adds a second mode per channel, the dealer's **own** Twilio or SendGrid account (`sms.dealerOwnedAccount`,
+`email.dealerOwnedAccount`): the subaccount, subuser, brand, campaign, messaging-service, number and subdomain steps below are refused
+(`account-mode-dealer-owned`) in that mode, and the dealer's existing objects are connected instead. See the
+[staff guide](admin-console.md), section 6.
 
 | Level | Twilio | SendGrid |
 |---|---|---|
@@ -490,9 +518,11 @@ periods of the same key and level may not overlap. A dealer setting never exceed
 | `sms.separateSubaccount` | bool (`false`) | A separate-EIN rooftop gets its own Twilio subaccount instead of the group's |
 | `sms.campaignPerRooftop` | bool (`false`) | Not supported yet: granting `true` is refused (409 `not-supported-yet`) |
 | `sms.allowThirdPartyLeadConsent` | bool (`false`) | The narrow third-party consent override (below) |
+| `sms.dealerOwnedAccount`, `email.dealerOwnedAccount` | bool (`false`) | Plan 5: the channel uses the dealer's own provider account. Tenant level only (a rooftop grant is refused). The allowance still meters and warns but never blocks. See the [staff guide](admin-console.md) |
 
 At the allowance, `Automated` and `Marketing` sends are refused (`allowance-exceeded`; campaigns skip the recipient with that reason);
-reminders, staff replies and STOP/HELP confirmations go on (unless `allowance.blockEssential`). Crossing 80% and 100% raises one realtime
+reminders, staff replies and STOP/HELP confirmations go on (unless `allowance.blockEssential`). A channel whose `*.dealerOwnedAccount` is true
+is never refused at the allowance (Plan 5): the units are still counted and the warnings below still fire. Crossing 80% and 100% raises one realtime
 alert (`crm.usage.threshold`) and one timeline/ops note each per period. Usage is in `crm.MessageUsage`.
 
 **Raising an allowance mid-month re-arms its warnings.** A threshold that already alerted this period is re-armed when usage is back below
@@ -754,7 +784,11 @@ Other rules:
   (entitlement, dealer switch `sms.enabled` / `email.enabled`, an active connection and sender, onboarding Live). When it is closed
   (`channel-not-entitled`, `channel-disabled`, `no-connection`, `channel-not-live` or any other gate reason) the run writes nothing: no
   recipient is skipped or failed, the campaign stays `Sending`, and the job checks again every `Crm:Campaigns:GateRecheckDelay` (default
-  15 minutes). The campaign API shows `gateBlockedSince` (UTC) while it is paused, null otherwise. The Workers log one Warning when the
+  15 minutes). The campaign API shows `gateBlockedSince` (UTC) while it is paused, null otherwise. **Exception for `tenant-inactive`
+  (Plan 5):** while the tenant is Suspended the campaign pauses with no time limit (`GateMaxWait` is not applied) and resumes on
+  reactivation, with its original content; when the tenant is Closed every remaining recipient is recorded `Skipped(tenant-inactive)` at
+  once and the campaign ends `Sent`. A campaign that comes out of a `tenant-inactive` pause into another block starts that block's
+  24-hour clock afresh. The rest of this item applies to every other gate reason. The Workers log one Warning when the
   campaign first pauses and one Information line when it resumes (campaign id and reason slug only). When the gate reopens the campaign
   carries on where it stopped, with the normal batch size and SMS pacing; each recipient still gets at most one message. The pause starts a
   clock (`crm.Campaign.GateBlockedSince`); a run that finds the gate open clears it, so a block that clears and comes back starts a new
@@ -785,7 +819,7 @@ Other rules:
     is the alternative.
   - `Crm:Campaigns:GateRecheckDelay` (default `00:15:00`, 1 minute to 6 hours): how long a paused campaign waits before checking the gate again.
   - `Crm:Campaigns:GateMaxWait` (default `1.00:00:00`, 1 hour to 7 days): how long a continuous block may last before the remaining
-    recipients are skipped.
+    recipients are skipped. Not applied to `tenant-inactive` (above).
 
 ---
 

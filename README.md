@@ -20,6 +20,8 @@ Dealer Dynamo is under active development and is not yet ready for production us
 
 The CRM sends texts through Twilio and email through SendGrid. Each dealer group gets its own provider accounts, set up by staff through an onboarding process, with credentials stored encrypted. This has been tested against stand-ins for both providers and still needs checking against the live services before the first dealer goes live; the [CRM operations guide](docs/operations/crm-intake.md) lists those checks.
 
+The server side of the admin console is built: account statuses that really switch a dealer off, time-limited and audited "view as dealer" sessions, bring-your-own Twilio and SendGrid accounts with verified keys, the dealer administration API and the staff dealer list. The console screens come next. See the [staff guide to dealer accounts](docs/operations/admin-console.md).
+
 ## Stack
 
 ASP.NET Core on .NET 10, SQL Server, RabbitMQ and Redis. One multi-tenant database with row-level security for tenant isolation. Twilio for SMS and SendGrid for email, with Azure DNS for per-dealer sending domains and Azure Key Vault for encryption keys.
@@ -43,6 +45,14 @@ dotnet user-secrets list --project src/DealerPlatform.AppHost
 The entry is `Parameters:operator-password`. Keep those secrets and the SQL volume together: the encryption key protects data in the database, so if you delete one, delete the other too (`docker volume ls` shows the volume, named after the AppHost).
 
 The tests don't use the AppHost. They start their own containers: `dotnet test`.
+
+To write the API's OpenAPI document (the console and dealer administration routes), with no database or containers needed:
+
+```sh
+dotnet msbuild src/DealerPlatform.Api -t:GenerateOpenApiDocument
+```
+
+It is written to `src/DealerPlatform.Api/obj/DealerPlatform.Api.json`. In the Development environment the running API also serves it at `/openapi/v1.json`.
 
 ## Documentation
 
