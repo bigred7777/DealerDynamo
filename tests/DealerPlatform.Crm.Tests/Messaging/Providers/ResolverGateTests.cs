@@ -815,13 +815,6 @@ public sealed class ResolverGateTests(PlatformFixture platform)
 
     // ---------------------------------------------------------------- Plan 5 Task 3: tenant status
 
-    /// <summary>Sets the tenant's status through the operator procedure (platform login), as the admin console does.</summary>
-    private async Task SetStatusAsync(Guid tenantId, TenantStatus status)
-    {
-        await using var conn = await Db.OpenAsync(Sql.PlatformConnectionString, tenantId);
-        await Db.ExecAsync(conn, "EXEC platform.usp_SetTenantStatus @Status = @s, @Reason = N'Gate test'", ("@s", status.ToString()));
-    }
-
     /// <summary>Plan 5 Task 3: a Suspended tenant is blocked with tenant-inactive, before every other check.</summary>
     [Fact]
     public async Task Suspended_tenant_blocks_with_tenant_inactive_first()
@@ -833,7 +826,7 @@ public sealed class ResolverGateTests(PlatformFixture platform)
         var resolver = Resolver(settings, sms, options: new MessagingProviderOptions { LoggingWithoutConnection = false });
         Assert.Equal(SendGateReasons.ChannelNotEntitled, Blocked(await ResolveAsync(resolver, s.TenantId, s.A)));
 
-        await SetStatusAsync(s.TenantId, TenantStatus.Suspended);
+        await CrmTestData.SetTenantStatusAsync(Sql, s.TenantId, TenantStatus.Suspended);
         Assert.Equal(SendGateReasons.TenantInactive, Blocked(await ResolveAsync(resolver, s.TenantId, s.A)));
         Assert.Equal(SendGateReasons.TenantInactive, Blocked(await ResolveAsync(resolver, s.TenantId, s.A, ContactChannel.Email)));
         Assert.Equal(SendOutcome.Failed, await SendAsync(s, resolver, settings));
@@ -844,11 +837,11 @@ public sealed class ResolverGateTests(PlatformFixture platform)
         var t = await SeedAsync();
         await CrmTestData.EnableMessagingAsync(Sql, t.TenantId, [t.A]);
         var open = Resolver(settings, sms);
-        await SetStatusAsync(t.TenantId, TenantStatus.Suspended);
+        await CrmTestData.SetTenantStatusAsync(Sql, t.TenantId, TenantStatus.Suspended);
         Assert.Equal(SendGateReasons.TenantInactive, Blocked(await ResolveAsync(open, t.TenantId, t.A)));
-        await SetStatusAsync(t.TenantId, TenantStatus.Active);
+        await CrmTestData.SetTenantStatusAsync(Sql, t.TenantId, TenantStatus.Active);
         Assert.IsType<ProviderResolution.Ready>(await ResolveAsync(open, t.TenantId, t.A));
-        await SetStatusAsync(t.TenantId, TenantStatus.Trial);
+        await CrmTestData.SetTenantStatusAsync(Sql, t.TenantId, TenantStatus.Trial);
         Assert.IsType<ProviderResolution.Ready>(await ResolveAsync(open, t.TenantId, t.A));
     }
 
@@ -862,7 +855,7 @@ public sealed class ResolverGateTests(PlatformFixture platform)
         var resolver = Resolver(settings, sms);
         Assert.IsType<ProviderResolution.Ready>(await ResolveAsync(resolver, s.TenantId, s.A));
 
-        await SetStatusAsync(s.TenantId, TenantStatus.Closed);
+        await CrmTestData.SetTenantStatusAsync(Sql, s.TenantId, TenantStatus.Closed);
         Assert.Equal(SendGateReasons.TenantInactive, Blocked(await ResolveAsync(resolver, s.TenantId, s.A)));
         Assert.Equal(SendOutcome.Failed, await SendAsync(s, resolver, settings));
         Assert.Empty(sms.Calls);
@@ -874,7 +867,7 @@ public sealed class ResolverGateTests(PlatformFixture platform)
     public async Task System_text_is_not_blocked_by_status()
     {
         var s = await SeedOptOutAsync();
-        await SetStatusAsync(s.TenantId, TenantStatus.Suspended);
+        await CrmTestData.SetTenantStatusAsync(Sql, s.TenantId, TenantStatus.Suspended);
         var settings = new FakeSettings();
         var sms = new RecordingSms();
         var resolver = Resolver(settings, sms);
@@ -933,7 +926,7 @@ public sealed class ResolverGateTests(PlatformFixture platform)
             claim = Assert.IsType<SendClaim>(await sender.ClaimAsync(db, s.MessageId, Ct));
         Assert.Equal(DeliveryStatus.Sending, (await MessageAsync(s)).Message.DeliveryStatus);
 
-        await SetStatusAsync(s.TenantId, TenantStatus.Suspended);
+        await CrmTestData.SetTenantStatusAsync(Sql, s.TenantId, TenantStatus.Suspended);
         Assert.Equal(SendOutcome.Sent, await sender.SendClaimedAsync(claim, Ct));
         Assert.Equal(s.MessageId, Assert.Single(sms.Calls).Sms.MessageId);
         Assert.Equal(DeliveryStatus.Sent, (await MessageAsync(s)).Message.DeliveryStatus);

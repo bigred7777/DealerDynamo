@@ -189,6 +189,7 @@ public sealed partial class CampaignService(
                 return CampaignResult.Of(CampaignOutcome.InvalidStatus);
             campaign.Status = CampaignStatus.Cancelled;
             campaign.GateBlockedSince = null;
+            campaign.GateBlockedReason = null;
             await jobs.CancelAsync(CrmEvents.CampaignSendJob, campaign.Id, token);
             return null;
         }, ct);

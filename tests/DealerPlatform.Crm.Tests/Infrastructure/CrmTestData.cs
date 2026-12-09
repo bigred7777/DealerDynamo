@@ -158,6 +158,16 @@ public static class CrmTestData
             (logs ?? NullLoggerFactory.Instance).CreateLogger<MessageService>());
 
     /// <summary>A tenant with two rooftops (A from <see cref="TestData.SeedTenantAsync"/>, plus B).</summary>
+    /// <summary>
+    /// Sets <paramref name="tenantId"/>'s status through the operator procedure <c>platform.usp_SetTenantStatus</c> on the platform login, as
+    /// the admin console does (Plan 5 Task 3). Closed is final: the procedure refuses any change after it.
+    /// </summary>
+    public static async Task SetTenantStatusAsync(SqlServerFixture sql, Guid tenantId, TenantStatus status)
+    {
+        await using var conn = await Db.OpenAsync(sql.PlatformConnectionString, tenantId);
+        await Db.ExecAsync(conn, "EXEC platform.usp_SetTenantStatus @Status = @s, @Reason = N'Test'", ("@s", status.ToString()));
+    }
+
     public static async Task<(Guid TenantId, Guid RooftopA, Guid RooftopB)> TenantAsync(SqlServerFixture sql, string prefix = "Crm")
     {
         var (tenantId, a) = await TestData.SeedTenantAsync(sql, prefix + " " + Guid.NewGuid().ToString("N")[..10]);

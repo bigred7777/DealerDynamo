@@ -50,6 +50,7 @@ public sealed class CampaignSendOptions
     /// <summary>
     /// User decision Q1: once the gate has been closed this long without a break (<c>crm.Campaign.GateBlockedSince</c>), the remaining
     /// recipients are skipped with the gate's reason, batch by batch, and the campaign ends <c>Sent</c>. 1 hour to 7 days. Default 24 hours.
+    /// Not applied to <c>tenant-inactive</c> (Plan 5 Task 3 fix round 1: no limit while Suspended, at once when Closed).
     /// </summary>
     public TimeSpan GateMaxWait { get; init; } = DefaultGateMaxWait;
 

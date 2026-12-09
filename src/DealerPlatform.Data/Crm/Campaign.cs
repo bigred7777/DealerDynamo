@@ -33,9 +33,16 @@ public class Campaign : RooftopEntity, ISoftDeletable
     /// User decision Q1: when the sending gate (entitlement, dealer switch, connection, liveness) first stopped a run of this campaign, by the
     /// send job's clock. Null while the gate is open: a run that resolves the gate open clears it. While it is set and less than
     /// <c>Crm:Campaigns:GateMaxWait</c> old, the campaign is paused (no recipient skipped); past it, the remaining recipients are skipped with
-    /// the gate's reason. Per campaign: the gate is evaluated for the campaign's own rooftop.
+    /// the gate's reason (Plan 5 Task 3 fix round 1: except <c>tenant-inactive</c>, which pauses without limit while the dealer is Suspended and
+    /// skips at once when it is Closed). Per campaign: the gate is evaluated for the campaign's own rooftop.
     /// </summary>
     public DateTime? GateBlockedSince { get; set; }
+    /// <summary>
+    /// Plan 5 Task 3 fix round 1: the gate reason of the latest blocked run while <see cref="GateBlockedSince"/> is set (null otherwise). A
+    /// pause on <c>tenant-inactive</c> for a Suspended dealer has no time limit; when the campaign comes out of it into another block, that
+    /// block starts its own <c>GateMaxWait</c> clock.
+    /// </summary>
+    public string? GateBlockedReason { get; set; }
     public bool IsDeleted { get; set; }
 }
 
@@ -54,6 +61,7 @@ public class CampaignConfiguration : IEntityTypeConfiguration<Campaign>
         b.Property(x => x.SegmentDefinitionJson).HasColumnType("nvarchar(max)");
         b.Property(x => x.ScheduledAt).HasColumnType("datetime2(3)");
         b.Property(x => x.GateBlockedSince).HasColumnType("datetime2(3)");
+        b.Property(x => x.GateBlockedReason).HasMaxLength(64);
         b.HasOne<Rooftop>().WithMany().HasForeignKey(x => x.RooftopId);
         b.HasOne<Segment>().WithMany().HasForeignKey(x => x.SegmentId);
         b.HasOne<MessageTemplate>().WithMany().HasForeignKey(x => x.MessageTemplateId);

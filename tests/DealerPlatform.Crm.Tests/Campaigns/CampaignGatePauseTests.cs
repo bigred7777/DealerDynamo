@@ -793,12 +793,6 @@ public sealed class CampaignGatePauseTests(PlatformFixture platform)
 
     // ---------------------------------------------------------------- Plan 5 Task 3: tenant status
 
-    private async Task SetStatusAsync(Guid tenantId, TenantStatus status)
-    {
-        await using var conn = await Db.OpenAsync(Sql.PlatformConnectionString, tenantId);
-        await Db.ExecAsync(conn, "EXEC platform.usp_SetTenantStatus @Status = @s, @Reason = N'Gate pause test'", ("@s", status.ToString()));
-    }
-
     /// <summary>Plan 5 Task 3: a Suspended dealer's campaign pauses on tenant-inactive (no rows written) and resumes once it is reactivated.</summary>
     [Fact]
     public async Task Campaign_pauses_while_suspended_and_resumes_on_reactivation()
@@ -812,7 +806,7 @@ public sealed class CampaignGatePauseTests(PlatformFixture platform)
         Assert.Equal(2, (await SendsAsync(c, id)).Count);
 
         // Suspended between two batches (the dealer's own switches are still on): nothing written, still Sending, back in 15 minutes.
-        await SetStatusAsync(c.TenantId, TenantStatus.Suspended);
+        await CrmTestData.SetTenantStatusAsync(Sql, c.TenantId, TenantStatus.Suspended);
         var suspendedAt = Daytime.AddSeconds(1);
         await RunJobAsync(c, id, suspendedAt, open: true, logger);
         Assert.Equal(2, (await SendsAsync(c, id)).Count);
@@ -829,7 +823,7 @@ public sealed class CampaignGatePauseTests(PlatformFixture platform)
         Assert.Equal(suspendedAt, (await CampaignRowAsync(c, id)).GateBlockedSince);
 
         // Reactivated: the recheck run sends the next batch and clears the block; the one after finishes the campaign.
-        await SetStatusAsync(c.TenantId, TenantStatus.Active);
+        await CrmTestData.SetTenantStatusAsync(Sql, c.TenantId, TenantStatus.Active);
         var reactivated = suspendedAt + Recheck + Recheck;
         await RunJobAsync(c, id, reactivated, open: true, logger);
         Assert.Equal(4, (await SendsAsync(c, id)).Count);
@@ -841,5 +835,145 @@ public sealed class CampaignGatePauseTests(PlatformFixture platform)
         Assert.Equal(CampaignStatus.Sent, (await CampaignRowAsync(c, id)).Status);
         Assert.Equal(5, (await MessagesAsync(c, id)).Count);
         Assert.All(logger.Entries, e => Assert.All(addresses, a => Assert.DoesNotContain(a, e.Message, StringComparison.OrdinalIgnoreCase)));
+    }
+
+    /// <summary>Plan 5 Task 3 fix round 1: while the dealer is Suspended the pause has no time limit (GateMaxWait does not apply).</summary>
+    [Fact]
+    public async Task Campaign_stays_paused_past_24_hours_while_suspended_then_resumes()
+    {
+        var c = await SetupAsync();
+        var (audience, _) = await CustomersAsync(c.TenantId, 5);
+        var id = await CampaignAsync(c, audience);
+        var logger = new ListLogger<CampaignSendJobHandler>();
+
+        await RunJobAsync(c, id, Daytime, open: true, logger);
+        Assert.Equal(2, (await SendsAsync(c, id)).Count);
+
+        await CrmTestData.SetTenantStatusAsync(Sql, c.TenantId, TenantStatus.Suspended);
+        var suspendedAt = Daytime.AddSeconds(1);
+        // Rechecks across the 24-hour mark and on to 72 hours: nothing written for anyone, still Sending, the block's start kept.
+        foreach (var at in new[]
+                 {
+                     suspendedAt, suspendedAt.AddHours(12), suspendedAt.AddHours(24).AddMinutes(-1), suspendedAt.AddHours(24), suspendedAt.AddHours(30),
+                     suspendedAt.AddHours(48), suspendedAt.AddHours(72).AddMinutes(-1),
+                 })
+        {
+            await RunJobAsync(c, id, at, open: true, logger);
+            var sends = await AllSendsAsync(c, id);
+            Assert.Equal(2, sends.Count);
+            Assert.All(sends, s => Assert.Equal(CampaignSendStatus.Sent, s.Status));
+            var row = await CampaignRowAsync(c, id);
+            Assert.Equal(CampaignStatus.Sending, row.Status);
+            Assert.Equal(suspendedAt, row.GateBlockedSince);
+            Assert.Equal([at + Recheck], await JobsAsync(c, id));
+        }
+
+        // The pause is logged once (not per recheck), and nothing was skipped.
+        var paused = Assert.Single(logger.Entries, e => e.Message.Contains("paused", StringComparison.Ordinal));
+        Assert.Contains(SendGateReasons.TenantInactive, paused.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(logger.Entries, e => e.Message.Contains("remaining recipients are skipped", StringComparison.Ordinal));
+
+        // Reactivated 72 hours later: the next run sends and the block is cleared; the campaign completes with every recipient sent.
+        await CrmTestData.SetTenantStatusAsync(Sql, c.TenantId, TenantStatus.Active);
+        var reactivated = suspendedAt.AddHours(72);
+        await RunJobAsync(c, id, reactivated, open: true, logger);
+        Assert.Equal(4, (await SendsAsync(c, id)).Count);
+        var resumed = await CampaignRowAsync(c, id);
+        Assert.Null(resumed.GateBlockedSince);
+        Assert.Null(resumed.GateBlockedReason);
+        await RunJobAsync(c, id, reactivated.AddSeconds(1), open: true, logger);
+        var all = await SendsAsync(c, id);
+        Assert.Equal(5, all.Count);
+        Assert.All(all, s => Assert.Equal(CampaignSendStatus.Sent, s.Status));
+        Assert.Equal(audience.Order(), all.Select(s => s.CustomerId).Order());
+        Assert.Equal(CampaignStatus.Sent, (await CampaignRowAsync(c, id)).Status);
+        Assert.Equal(5, (await MessagesAsync(c, id)).Count);
+    }
+
+    /// <summary>Plan 5 Task 3 fix round 1: closing is final, so a Closed dealer's remaining recipients are skipped at once (no 24-hour wait).</summary>
+    [Fact]
+    public async Task Closed_tenant_skips_remaining_recipients_at_once()
+    {
+        var c = await SetupAsync();
+        var (audience, addresses) = await CustomersAsync(c.TenantId, 5);
+        var id = await CampaignAsync(c, audience);
+        var logger = new ListLogger<CampaignSendJobHandler>();
+
+        await RunJobAsync(c, id, Daytime, open: true, logger);
+        Assert.Equal(2, (await SendsAsync(c, id)).Count);
+
+        await CrmTestData.SetTenantStatusAsync(Sql, c.TenantId, TenantStatus.Closed);
+        await RunJobAsync(c, id, Daytime.AddSeconds(1), open: true, logger);
+
+        var sends = await SendsAsync(c, id);
+        Assert.Equal(5, sends.Count);
+        var skipped = sends.Where(s => s.Status != CampaignSendStatus.Sent).ToList();
+        Assert.Equal(3, skipped.Count);
+        Assert.All(skipped, s =>
+        {
+            Assert.Equal(CampaignSendStatus.Skipped, s.Status);
+            Assert.Equal(SendGateReasons.TenantInactive, s.Error);
+            Assert.Null(s.MessageId);
+            Assert.Null(s.AttemptedAt);
+        });
+        var row = await CampaignRowAsync(c, id);
+        Assert.Equal(CampaignStatus.Sent, row.Status);
+        Assert.Null(row.GateBlockedSince);
+        Assert.Null(row.GateBlockedReason);
+        // Nothing new is scheduled (the one job left is the first run's own, due at this run's time, which the scheduler host completes).
+        Assert.All(await JobsAsync(c, id), due => Assert.True(due <= Daytime.AddSeconds(1)));
+        // No message queued for the skipped recipients (so no provider call), only the first batch's two.
+        Assert.Equal(2, (await MessagesAsync(c, id)).Count);
+        await using (var db = TenantScope.Create(Sql, c.TenantId))
+            Assert.Equal(2, await db.Set<Message>().AsNoTracking().CountAsync(m => m.Direction == Direction.Outbound));
+        Assert.DoesNotContain(logger.Entries, e => e.Message.Contains("paused", StringComparison.Ordinal));
+        var closed = Assert.Single(logger.Entries, e => e.Message.Contains("Closed", StringComparison.Ordinal));
+        Assert.Equal(LogLevel.Warning, closed.Level);
+        Assert.Contains(id.ToString(), closed.Message, StringComparison.Ordinal);
+        Assert.All(logger.Entries, e => Assert.All(addresses, a => Assert.DoesNotContain(a, e.Message, StringComparison.OrdinalIgnoreCase)));
+    }
+
+    /// <summary>
+    /// Plan 5 Task 3 fix round 1: a campaign that comes out of a long tenant-inactive pause into another block gets a fresh 24 hours for it
+    /// (it pauses, it does not skip at once), and that block's cutoff then applies as usual.
+    /// </summary>
+    [Fact]
+    public async Task Other_block_after_reactivation_gets_a_fresh_24_hours()
+    {
+        var c = await SetupAsync();
+        var (audience, _) = await CustomersAsync(c.TenantId, 5);
+        var id = await CampaignAsync(c, audience);
+        var logger = new ListLogger<CampaignSendJobHandler>();
+
+        await RunJobAsync(c, id, Daytime, open: true, logger);
+        await CrmTestData.SetTenantStatusAsync(Sql, c.TenantId, TenantStatus.Suspended);
+        var suspendedAt = Daytime.AddSeconds(1);
+        await RunJobAsync(c, id, suspendedAt, open: true, logger);
+        await RunJobAsync(c, id, suspendedAt.AddHours(30), open: true, logger);
+        var suspendedRow = await CampaignRowAsync(c, id);
+        Assert.Equal((suspendedAt, SendGateReasons.TenantInactive), (suspendedRow.GateBlockedSince, suspendedRow.GateBlockedReason));
+
+        // Reactivated after 30 hours, but the dealer has switched email off meanwhile: a new pause on channel-disabled, its clock from now.
+        await CrmTestData.SetTenantStatusAsync(Sql, c.TenantId, TenantStatus.Active);
+        var otherAt = suspendedAt.AddHours(30) + Recheck;
+        await RunJobAsync(c, id, otherAt, open: false, logger);
+        Assert.Equal(2, (await SendsAsync(c, id)).Count);
+        var row = await CampaignRowAsync(c, id);
+        Assert.Equal(CampaignStatus.Sending, row.Status);
+        Assert.Equal((otherAt, SendGateReasons.ChannelDisabled), (row.GateBlockedSince, row.GateBlockedReason));
+        Assert.Equal([otherAt + Recheck], await JobsAsync(c, id));
+        Assert.Contains(logger.Entries, e => e.Message.Contains("paused", StringComparison.Ordinal)
+                                             && e.Message.Contains(SendGateReasons.ChannelDisabled, StringComparison.Ordinal));
+
+        // A minute short of its own 24 hours: still paused. At 24 hours: the remaining recipients are skipped with channel-disabled.
+        await RunJobAsync(c, id, otherAt.AddHours(24).AddMinutes(-1), open: false, logger);
+        Assert.Equal(2, (await SendsAsync(c, id)).Count);
+        Assert.Equal(otherAt, (await CampaignRowAsync(c, id)).GateBlockedSince);
+        await RunJobAsync(c, id, otherAt.AddHours(24), open: false, logger);
+        var sends = await SendsAsync(c, id);
+        Assert.Equal(5, sends.Count);
+        Assert.All(sends.Where(s => s.Status != CampaignSendStatus.Sent), s => Assert.Equal(SendGateReasons.ChannelDisabled, s.Error));
+        Assert.Equal(3, sends.Count(s => s.Status == CampaignSendStatus.Skipped));
+        Assert.Equal(CampaignStatus.Sent, (await CampaignRowAsync(c, id)).Status);
     }
 }
