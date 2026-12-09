@@ -140,66 +140,82 @@ public static partial class OpsOnboardingEndpoints
     public static IEndpointRouteBuilder MapOpsOnboardingEndpoints(this IEndpointRouteBuilder app)
     {
         var group = OpsSettingsEndpoints.OperatorGroup(app, "/ops/tenants/{tenantId:guid}/onboarding", "Onboarding");
-        group.MapGet("", GetAsync);
-        group.MapPut("/business-profile", PutProfileAsync);
-        group.MapPost("/{track}/{step}", SetStepAsync);
-        group.MapPost("/sms-brand/{rooftopId:guid}/revert", RevertBrandUnitAsync);
+        group.MapGet("", GetAsync).WithName("getOnboarding").Produces<OverviewView>();
+        group.MapPut("/business-profile", PutProfileAsync).WithName("putBusinessProfile").Produces<ProfileWriteView>()
+            .WithIfMatch(IfMatchUse.Optional).WithETag(StatusCodes.Status200OK);
+        group.MapPost("/{track}/{step}", SetStepAsync).WithName("setOnboardingStep").Produces<StepWriteView>()
+            .WithIfMatch(IfMatchUse.Optional).WithETag(StatusCodes.Status200OK);
+        group.MapPost("/sms-brand/{rooftopId:guid}/revert", RevertBrandUnitAsync).WithName("revertBrandUnit").Produces(StatusCodes.Status204NoContent)
+            .WithIfMatch(IfMatchUse.Optional);
         // Plan 4 Task 12: Twilio provisioning (literal segments win over /{track}/{step}).
         group.MapPost("/sms/subaccount", (Guid tenantId, OpsUnitRequest body, HttpContext context, ApiConnectionStrings connections,
                 RequestTenantContext request, TwilioProvisioning provisioning, ILoggerFactory loggers, CancellationToken ct) =>
             ProvisionAsync(tenantId, "subaccount", context, connections, request, loggers,
-                (db, actor) => provisioning.SubaccountAsync(db, tenantId, body.RooftopId, actor, ct), ct));
-        group.MapPost("/sms/business-profile", ProvisionProfileAsync);
+                (db, actor) => provisioning.SubaccountAsync(db, tenantId, body.RooftopId, actor, ct), ct))
+            .WithName("provisionSmsSubaccount").Produces<ProvisioningView>();
+        group.MapPost("/sms/business-profile", ProvisionProfileAsync).WithName("provisionSmsBusinessProfile").Produces<ProvisioningView>()
+            .WithIfMatch(IfMatchUse.Optional);
         group.MapPost("/sms/brand", (Guid tenantId, OpsBrandRequest body, HttpContext context, ApiConnectionStrings connections,
                 RequestTenantContext request, TwilioProvisioning provisioning, ILoggerFactory loggers, CancellationToken ct) =>
             ProvisionAsync(tenantId, "brand", context, connections, request, loggers,
-                (db, actor) => provisioning.BrandAsync(db, tenantId, body.RooftopId, new BrandInput(body.CompanyType, body.StockExchange, body.StockTicker), actor, ct), ct));
-        group.MapGet("/sms/campaign-text", CampaignTextAsync);
-        group.MapPut("/sms/campaign/throughput", SetCampaignThroughputAsync);
+                (db, actor) => provisioning.BrandAsync(db, tenantId, body.RooftopId, new BrandInput(body.CompanyType, body.StockExchange, body.StockTicker), actor, ct), ct))
+            .WithName("provisionSmsBrand").Produces<ProvisioningView>();
+        group.MapGet("/sms/campaign-text", CampaignTextAsync).WithName("getCampaignText").Produces<CampaignTextView>();
+        group.MapPut("/sms/campaign/throughput", SetCampaignThroughputAsync).WithName("setCampaignThroughput").Produces<CampaignThroughputView>()
+            .WithIfMatch(IfMatchUse.Required).WithETag(StatusCodes.Status200OK);
         group.MapPost("/sms/campaign", (Guid tenantId, OpsCampaignRequest body, HttpContext context, ApiConnectionStrings connections,
                 RequestTenantContext request, TwilioProvisioning provisioning, ILoggerFactory loggers, CancellationToken ct) =>
             ProvisionAsync(tenantId, "campaign", context, connections, request, loggers,
                 (db, actor) => provisioning.CampaignAsync(db, tenantId, body.RooftopId,
-                    new CampaignInput(body.UseCase, body.SampleMessages, body.OptInDescription), actor, ct), ct));
+                    new CampaignInput(body.UseCase, body.SampleMessages, body.OptInDescription), actor, ct), ct))
+            .WithName("provisionSmsCampaign").Produces<ProvisioningView>();
         group.MapPost("/sms/messaging-service", (Guid tenantId, OpsUnitRequest body, HttpContext context, ApiConnectionStrings connections,
                 RequestTenantContext request, TwilioProvisioning provisioning, ILoggerFactory loggers, CancellationToken ct) =>
             ProvisionAsync(tenantId, "messaging-service", context, connections, request, loggers,
-                (db, actor) => provisioning.MessagingServiceAsync(db, tenantId, body.RooftopId, actor, ct), ct));
+                (db, actor) => provisioning.MessagingServiceAsync(db, tenantId, body.RooftopId, actor, ct), ct))
+            .WithName("provisionSmsMessagingService").Produces<ProvisioningView>();
         group.MapPost("/sms/number", (Guid tenantId, OpsNumberRequest body, HttpContext context, ApiConnectionStrings connections,
                 RequestTenantContext request, TwilioProvisioning provisioning, ILoggerFactory loggers, CancellationToken ct) =>
             body.RooftopId is not { } rooftopId || rooftopId == Guid.Empty
                 ? Task.FromResult(SettingsEndpoints.Invalid("rooftopId", "Required."))
                 : ProvisionAsync(tenantId, "number", context, connections, request, loggers,
-                    (db, actor) => provisioning.NumberAsync(db, tenantId, rooftopId, body.AreaCode?.Trim(), actor, ct), ct));
+                    (db, actor) => provisioning.NumberAsync(db, tenantId, rooftopId, body.AreaCode?.Trim(), actor, ct), ct))
+            .WithName("provisionSmsNumber").Produces<ProvisioningView>();
         group.MapPost("/sms/test-send", (Guid tenantId, OpsTestSendRequest body, HttpContext context, ApiConnectionStrings connections,
                 RequestTenantContext request, TwilioProvisioning provisioning, ILoggerFactory loggers, CancellationToken ct) =>
             body.RooftopId is not { } rooftopId || rooftopId == Guid.Empty
                 ? Task.FromResult(SettingsEndpoints.Invalid("rooftopId", "Required."))
                 : ProvisionAsync(tenantId, "test-send", context, connections, request, loggers,
-                    (db, actor) => provisioning.TestSendAsync(db, tenantId, rooftopId, body.To, actor, ct), ct));
+                    (db, actor) => provisioning.TestSendAsync(db, tenantId, rooftopId, body.To, actor, ct), ct))
+            .WithName("sendSmsTest").Produces<ProvisioningView>();
         // Plan 4 Task 13: SendGrid provisioning.
         group.MapPost("/email/subuser", (Guid tenantId, HttpContext context, ApiConnectionStrings connections, RequestTenantContext request,
                 SendGridProvisioning provisioning, ILoggerFactory loggers, CancellationToken ct) =>
             ProvisionAsync(tenantId, "email-subuser", context, connections, request, loggers,
-                (db, actor) => provisioning.SubuserAsync(db, tenantId, actor, ct), ct));
+                (db, actor) => provisioning.SubuserAsync(db, tenantId, actor, ct), ct))
+            .WithName("provisionEmailSubuser").Produces<ProvisioningView>();
         group.MapPost("/email/subdomain", (Guid tenantId, HttpContext context, ApiConnectionStrings connections, RequestTenantContext request,
                 SendGridProvisioning provisioning, ILoggerFactory loggers, CancellationToken ct) =>
             ProvisionAsync(tenantId, "email-subdomain", context, connections, request, loggers,
-                (db, actor) => provisioning.SubdomainAsync(db, tenantId, actor, ct), ct));
+                (db, actor) => provisioning.SubdomainAsync(db, tenantId, actor, ct), ct))
+            .WithName("provisionEmailSubdomain").Produces<ProvisioningView>();
         group.MapPost("/email/test-send", (Guid tenantId, OpsTestSendRequest body, HttpContext context, ApiConnectionStrings connections,
                 RequestTenantContext request, SendGridProvisioning provisioning, ILoggerFactory loggers, CancellationToken ct) =>
             body.RooftopId is not { } rooftopId || rooftopId == Guid.Empty
                 ? Task.FromResult(SettingsEndpoints.Invalid("rooftopId", "Required."))
                 : ProvisionAsync(tenantId, "email-test-send", context, connections, request, loggers,
-                    (db, actor) => provisioning.TestSendAsync(db, tenantId, rooftopId, body.To, actor, ct), ct));
+                    (db, actor) => provisioning.TestSendAsync(db, tenantId, rooftopId, body.To, actor, ct), ct))
+            .WithName("sendEmailTest").Produces<ProvisioningView>();
         group.MapPost("/email/own-domain", (Guid tenantId, OpsOwnDomainRequest body, HttpContext context, ApiConnectionStrings connections,
                 RequestTenantContext request, SendGridProvisioning provisioning, ILoggerFactory loggers, CancellationToken ct) =>
             ProvisionAsync(tenantId, "email-own-domain", context, connections, request, loggers,
-                (db, actor) => provisioning.OwnDomainAsync(db, tenantId, body.RooftopId, body.Domain, actor, ct), ct));
+                (db, actor) => provisioning.OwnDomainAsync(db, tenantId, body.RooftopId, body.Domain, actor, ct), ct))
+            .WithName("provisionEmailOwnDomain").Produces<ProvisioningView>();
         group.MapPost("/email/own-domain/verify", (Guid tenantId, OpsUnitRequest body, HttpContext context, ApiConnectionStrings connections,
                 RequestTenantContext request, SendGridProvisioning provisioning, ILoggerFactory loggers, CancellationToken ct) =>
             ProvisionAsync(tenantId, "email-own-domain-verify", context, connections, request, loggers,
-                (db, actor) => provisioning.OwnDomainVerifyAsync(db, tenantId, body.RooftopId, actor, ct), ct));
+                (db, actor) => provisioning.OwnDomainVerifyAsync(db, tenantId, body.RooftopId, actor, ct), ct))
+            .WithName("verifyEmailOwnDomain").Produces<ProvisioningView>();
         return app;
     }
 

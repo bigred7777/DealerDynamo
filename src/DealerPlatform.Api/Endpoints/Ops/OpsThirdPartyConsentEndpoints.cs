@@ -40,9 +40,11 @@ public static partial class OpsThirdPartyConsentEndpoints
     public static IEndpointRouteBuilder MapOpsThirdPartyConsentEndpoints(this IEndpointRouteBuilder app)
     {
         var group = OpsSettingsEndpoints.OperatorGroup(app, "/ops/tenants/{tenantId:guid}/third-party-consent-sources", "Third-party consent sources");
-        group.MapGet("", ListAsync);
-        group.MapPost("", AddAsync);
-        group.MapDelete("/{leadSourceId:guid}", RemoveAsync);
+        group.MapGet("", ListAsync).WithName("listThirdPartyConsentSources").Produces<List<ThirdPartyConsentSourceView>>();
+        group.MapPost("", AddAsync).WithName("addThirdPartyConsentSource").Produces<ThirdPartyConsentSourceView>(StatusCodes.Status201Created)
+            .WithETag(StatusCodes.Status201Created);
+        group.MapDelete("/{leadSourceId:guid}", RemoveAsync).WithName("removeThirdPartyConsentSource").Produces(StatusCodes.Status204NoContent)
+            .WithIfMatch(IfMatchUse.Required);
         return app;
     }
 

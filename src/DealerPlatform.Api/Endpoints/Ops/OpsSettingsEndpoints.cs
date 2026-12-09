@@ -58,19 +58,22 @@ public static partial class OpsSettingsEndpoints
     public static IEndpointRouteBuilder MapOpsSettingsEndpoints(this IEndpointRouteBuilder app)
     {
         var group = OperatorGroup(app, "/ops/tenants/{tenantId:guid}/settings", "Settings");
-        group.MapGet("", ListAsync);
-        group.MapPut("/{key}", PutAsync);
+        group.MapGet("", ListAsync).WithName("opsListSettings").Produces<List<SettingsEndpoints.SettingView>>();
+        group.MapPut("/{key}", PutAsync).WithName("opsPutSetting").Produces(StatusCodes.Status204NoContent)
+            .WithIfMatch(IfMatchUse.Optional).WithETag(StatusCodes.Status204NoContent);
 
         var entitlements = OperatorGroup(app, "/ops/tenants/{tenantId:guid}/entitlements", "Entitlements");
-        entitlements.MapGet("", ListEntitlementsAsync);
-        entitlements.MapPost("", GrantEntitlementAsync);
-        entitlements.MapPost("/{entitlementId:guid}/end", EndEntitlementAsync);
+        entitlements.MapGet("", ListEntitlementsAsync).WithName("listEntitlements").Produces<List<EntitlementView>>();
+        entitlements.MapPost("", GrantEntitlementAsync).WithName("grantEntitlement").Produces<EntitlementView>(StatusCodes.Status201Created)
+            .WithETag(StatusCodes.Status201Created);
+        entitlements.MapPost("/{entitlementId:guid}/end", EndEntitlementAsync).WithName("endEntitlement").Produces(StatusCodes.Status204NoContent)
+            .WithIfMatch(IfMatchUse.Required).WithETag(StatusCodes.Status204NoContent);
         return app;
     }
 
     /// <summary>A full operator session; the impersonation header is refused (403): changes are made as the operator.</summary>
     internal static RouteGroupBuilder OperatorGroup(IEndpointRouteBuilder app, string prefix, string what) =>
-        app.MapGroup(prefix).RequireAuthorization(AuthSetup.OperatorPolicy)
+        app.MapGroup(prefix).RequireAuthorization(AuthSetup.OperatorPolicy).WithTags("Ops")
             .AddEndpointFilter(async (context, next) =>
                 context.HttpContext.Request.Headers.ContainsKey(TenantResolutionMiddleware.ImpersonationHeader)
                     ? Problems.Result(StatusCodes.Status403Forbidden, ProblemTypes.Forbidden, $"{what} cannot be changed or read while impersonating.",

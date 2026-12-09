@@ -54,13 +54,14 @@ public static partial class OpsAdoptionEndpoints
     public static IEndpointRouteBuilder MapOpsAdoptionEndpoints(this IEndpointRouteBuilder app)
     {
         var group = OpsSettingsEndpoints.OperatorGroup(app, "/ops/tenants/{tenantId:guid}/onboarding/sms", "Onboarding");
-        group.MapGet("/adoption", ListAsync);
+        group.MapGet("/adoption", ListAsync).WithName("listSmsAdoptionCandidates").Produces<AdoptionView>();
         group.MapPost("/adopt-service", (Guid tenantId, OpsAdoptServiceRequest body, HttpContext context, ApiConnectionStrings connections,
                 RequestTenantContext request, TwilioAdoption adoption, ILoggerFactory loggers, CancellationToken ct) =>
             string.IsNullOrWhiteSpace(body.MessagingServiceSid)
                 ? Task.FromResult(SettingsEndpoints.Invalid("messagingServiceSid", "Required."))
                 : OpsOnboardingEndpoints.ProvisionAsync(tenantId, "adopt-service", context, connections, request, loggers,
-                    (db, actor) => adoption.AdoptServiceAsync(db, tenantId, body.RooftopId, body.MessagingServiceSid, body.ReplaceWebhooks ?? false, actor, ct), ct));
+                    (db, actor) => adoption.AdoptServiceAsync(db, tenantId, body.RooftopId, body.MessagingServiceSid, body.ReplaceWebhooks ?? false, actor, ct), ct))
+            .WithName("adoptSmsService").Produces<ProvisioningView>();
         group.MapPost("/adopt-number", (Guid tenantId, OpsAdoptNumberRequest body, HttpContext context, ApiConnectionStrings connections,
                 RequestTenantContext request, TwilioAdoption adoption, ILoggerFactory loggers, CancellationToken ct) =>
             body.RooftopId is not { } rooftopId || rooftopId == Guid.Empty
@@ -68,14 +69,16 @@ public static partial class OpsAdoptionEndpoints
                 : string.IsNullOrWhiteSpace(body.PhoneNumberSid)
                     ? Task.FromResult(SettingsEndpoints.Invalid("phoneNumberSid", "Required."))
                     : OpsOnboardingEndpoints.ProvisionAsync(tenantId, "adopt-number", context, connections, request, loggers,
-                        (db, actor) => adoption.AdoptNumberAsync(db, tenantId, rooftopId, body.PhoneNumberSid, actor, ct), ct));
+                        (db, actor) => adoption.AdoptNumberAsync(db, tenantId, rooftopId, body.PhoneNumberSid, actor, ct), ct))
+            .WithName("adoptSmsNumber").Produces<ProvisioningView>();
 
         // Plan 5 Task 9: bring-your-own SendGrid.
         var email = OpsSettingsEndpoints.OperatorGroup(app, "/ops/tenants/{tenantId:guid}/onboarding/email", "Onboarding");
         email.MapPost("/adopt", (Guid tenantId, OpsConnectEmailRequest? body, HttpContext context, ApiConnectionStrings connections,
                 RequestTenantContext request, SendGridAdoption adoption, ILoggerFactory loggers, CancellationToken ct) =>
             OpsOnboardingEndpoints.ProvisionAsync(tenantId, "email-adopt", context, connections, request, loggers,
-                (db, actor) => adoption.ConnectAsync(db, tenantId, body?.ReplaceWebhook ?? false, actor, ct), ct));
+                (db, actor) => adoption.ConnectAsync(db, tenantId, body?.ReplaceWebhook ?? false, actor, ct), ct))
+            .WithName("adoptEmailAccount").Produces<ProvisioningView>();
         return app;
     }
 

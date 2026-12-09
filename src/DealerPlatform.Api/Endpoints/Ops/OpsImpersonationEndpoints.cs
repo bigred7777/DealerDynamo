@@ -42,9 +42,9 @@ public static partial class OpsImpersonationEndpoints
     public static IEndpointRouteBuilder MapOpsImpersonationEndpoints(this IEndpointRouteBuilder app)
     {
         var group = OpsSettingsEndpoints.OperatorGroup(app, "/ops/tenants/{tenantId:guid}/impersonation", "Impersonation sessions");
-        group.MapPost("", StartAsync);
-        group.MapPost("/{sessionId:guid}/renew", RenewAsync);
-        group.MapDelete("/{sessionId:guid}", EndAsync);
+        group.MapPost("", StartAsync).WithName("startImpersonation").Produces<StartImpersonationResponse>(StatusCodes.Status201Created);
+        group.MapPost("/{sessionId:guid}/renew", RenewAsync).WithName("renewImpersonation").Produces<RenewImpersonationResponse>();
+        group.MapDelete("/{sessionId:guid}", EndAsync).WithName("endImpersonation").Produces(StatusCodes.Status204NoContent);
         return app;
     }
 

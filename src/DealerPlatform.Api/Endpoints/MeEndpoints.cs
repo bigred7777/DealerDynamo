@@ -22,7 +22,7 @@ public static class MeEndpoints
 
     public static IEndpointRouteBuilder MapMeEndpoints(this IEndpointRouteBuilder app)
     {
-        app.MapGet("/api/me", GetAsync).RequireTenant();
+        app.MapGet("/api/me", GetAsync).RequireTenant().WithTags("Me").WithName("getMe").Produces<MeResponse>();
         return app;
     }
 

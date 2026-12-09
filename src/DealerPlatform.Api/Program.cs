@@ -36,6 +36,8 @@ builder.Services.AddPlatformForwardedHeaders(builder.Configuration);
 builder.Services.AddPlatformRealtime(builder.Configuration);
 builder.Services.AddCrm(builder.Configuration);
 builder.Services.AddPublicIntake(builder.Configuration);
+// Plan 5 Task 12: the OpenAPI document of the console and admin API, in Development and Test only (not registered elsewhere).
+builder.Services.AddPlatformOpenApi(builder.Environment);
 
 var app = builder.Build();
 
@@ -62,5 +64,6 @@ app.MapCrmEndpoints();
 app.MapSettingsEndpoints();
 app.MapAdminEndpoints();
 app.MapPlatformRealtime();
+app.MapPlatformOpenApi(); // GET /openapi/v1.json: Development and Test only; anonymous, no tenant resolution
 
 app.Run();

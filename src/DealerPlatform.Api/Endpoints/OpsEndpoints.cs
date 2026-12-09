@@ -71,15 +71,18 @@ public static partial class OpsEndpoints
 
     public static IEndpointRouteBuilder MapOpsEndpoints(this IEndpointRouteBuilder app)
     {
-        var group = app.MapGroup("/ops").RequireAuthorization(AuthSetup.OperatorPolicy);
-        group.MapGet("/me", GetMeAsync);
-        group.MapGet("/tenants", Ops.OpsTenantListEndpoints.ListAsync);
-        group.MapPost("/tenants", CreateTenantAsync);
-        group.MapPost("/tenants/{tenantId:guid}/status", SetStatusAsync);
-        group.MapPost("/tenants/{tenantId:guid}/feature-flags", SetFeatureFlagAsync);
-        group.MapPost("/tenants/{tenantId:guid}/site-domains/{siteDomainId:guid}/verify", VerifySiteDomainAsync);
-        group.MapPost("/tenants/{tenantId:guid}/inbound-addresses", AssignInboundAddressAsync);
-        group.MapPost("/tenants/{tenantId:guid}/users/{userId:guid}/invite", ResendInviteAsync);
+        var group = app.MapGroup("/ops").RequireAuthorization(AuthSetup.OperatorPolicy).WithTags("Ops");
+        // Names are the OpenAPI operation ids (Plan 5 Task 12); Produces documents the success body (the handlers return IResult).
+        group.MapGet("/me", GetMeAsync).WithName("getCurrentOperator").Produces<OperatorResponse>();
+        group.MapGet("/tenants", Ops.OpsTenantListEndpoints.ListAsync).WithName("listTenants").Produces<Ops.OpsTenantListEndpoints.TenantPage>();
+        group.MapPost("/tenants", CreateTenantAsync).WithName("createTenant").Produces<CreateTenantResponse>(StatusCodes.Status201Created);
+        group.MapPost("/tenants/{tenantId:guid}/status", SetStatusAsync).WithName("setTenantStatus").Produces(StatusCodes.Status204NoContent);
+        group.MapPost("/tenants/{tenantId:guid}/feature-flags", SetFeatureFlagAsync).WithName("setFeatureFlag").Produces(StatusCodes.Status204NoContent);
+        group.MapPost("/tenants/{tenantId:guid}/site-domains/{siteDomainId:guid}/verify", VerifySiteDomainAsync).WithName("verifySiteDomain")
+            .Produces(StatusCodes.Status204NoContent);
+        group.MapPost("/tenants/{tenantId:guid}/inbound-addresses", AssignInboundAddressAsync).WithName("assignInboundAddress")
+            .Produces<InboundAddressResponse>(StatusCodes.Status201Created);
+        group.MapPost("/tenants/{tenantId:guid}/users/{userId:guid}/invite", ResendInviteAsync).WithName("resendInvite").Produces(StatusCodes.Status204NoContent);
         return app;
     }
 

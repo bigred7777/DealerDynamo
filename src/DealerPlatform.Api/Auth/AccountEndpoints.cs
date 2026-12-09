@@ -59,19 +59,22 @@ public static partial class AccountEndpoints
 
     public static IEndpointRouteBuilder MapAccountEndpoints(this IEndpointRouteBuilder app)
     {
-        var group = app.MapGroup("/api/account");
-        Anonymous(group.MapGet("/antiforgery", GetAntiforgery));
-        Anonymous(group.MapPost("/login", LoginAsync));
-        Anonymous(group.MapPost("/login/2fa", TwoFactorAsync));
-        Anonymous(group.MapPost("/login/recovery", RecoveryAsync));
-        Anonymous(group.MapPost("/logout", LogoutAsync));
-        Anonymous(group.MapPost("/invites/accept", AcceptInviteAsync));
-        Anonymous(group.MapPost("/password/forgot", ForgotPasswordAsync));
-        Anonymous(group.MapPost("/password/reset", ResetPasswordAsync));
+        var group = app.MapGroup("/api/account").WithTags("Account");
+        // Names are the OpenAPI operation ids (Plan 5 Task 12); Produces documents the success response (the handlers return IResult).
+        Anonymous(group.MapGet("/antiforgery", GetAntiforgery).WithName("getAntiforgeryToken").Produces<AntiforgeryResponse>());
+        Anonymous(group.MapPost("/login", LoginAsync).WithName("login").Produces<LoginResponse>());
+        Anonymous(group.MapPost("/login/2fa", TwoFactorAsync).WithName("loginTwoFactor").Produces(StatusCodes.Status204NoContent));
+        Anonymous(group.MapPost("/login/recovery", RecoveryAsync).WithName("loginRecovery").Produces(StatusCodes.Status204NoContent));
+        Anonymous(group.MapPost("/logout", LogoutAsync).WithName("logout").Produces(StatusCodes.Status204NoContent));
+        Anonymous(group.MapPost("/invites/accept", AcceptInviteAsync).WithName("acceptInvite").Produces(StatusCodes.Status204NoContent));
+        Anonymous(group.MapPost("/password/forgot", ForgotPasswordAsync).WithName("forgotPassword").Produces(StatusCodes.Status202Accepted));
+        Anonymous(group.MapPost("/password/reset", ResetPasswordAsync).WithName("resetPassword").Produces(StatusCodes.Status204NoContent));
 
         // Reachable in the restricted (MFA pending) state; still tenant-checked, so a disabled user cannot enroll.
-        group.MapGet("/authenticator", GetAuthenticatorAsync).RequireAuthorization(AuthSetup.EnrollmentPolicy).WithMetadata(AllowMfaPendingMetadata.Instance);
-        group.MapPost("/authenticator/verify", VerifyAuthenticatorAsync).RequireAuthorization(AuthSetup.EnrollmentPolicy).WithMetadata(AllowMfaPendingMetadata.Instance);
+        group.MapGet("/authenticator", GetAuthenticatorAsync).RequireAuthorization(AuthSetup.EnrollmentPolicy).WithMetadata(AllowMfaPendingMetadata.Instance)
+            .WithName("getAuthenticator").Produces<AuthenticatorResponse>();
+        group.MapPost("/authenticator/verify", VerifyAuthenticatorAsync).RequireAuthorization(AuthSetup.EnrollmentPolicy).WithMetadata(AllowMfaPendingMetadata.Instance)
+            .WithName("verifyAuthenticator").Produces<RecoveryCodesResponse>();
         return app;
     }
 

@@ -68,8 +68,8 @@ public static partial class OpsTenantListEndpoints
     public static IEndpointRouteBuilder MapOpsTenantListEndpoints(this IEndpointRouteBuilder app)
     {
         var group = OpsSettingsEndpoints.OperatorGroup(app, "/ops/tenants/{tenantId:guid}", "Tenant details");
-        group.MapGet("", DetailAsync);
-        group.MapGet("/usage", UsageAsync);
+        group.MapGet("", DetailAsync).WithName("getTenant").Produces<TenantDetail>();
+        group.MapGet("/usage", UsageAsync).WithName("getTenantUsage").Produces<List<RooftopUsage>>();
         return app;
     }
 

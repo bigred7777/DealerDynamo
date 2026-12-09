@@ -1,0 +1,390 @@
+using System.Collections.Concurrent;
+using System.Text.Json.Serialization.Metadata;
+using DealerPlatform.Api.Auth;
+using DealerPlatform.Crm.Messaging.Providers;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.OpenApi;
+using Microsoft.OpenApi;
+
+namespace DealerPlatform.Api.Hosting;
+
+/// <summary>How an endpoint uses <c>If-Match</c> (<see cref="IfMatch"/>), for the OpenAPI document.</summary>
+public enum IfMatchUse
+{
+    /// <summary>Always required: without it the endpoint answers 428.</summary>
+    Required,
+
+    /// <summary>
+    /// Optional: not needed to create (or for a row that does not exist yet), required once the row exists (428), always checked when sent (412).
+    /// </summary>
+    Optional,
+}
+
+/// <summary>Endpoint metadata read by the OpenAPI document only: the endpoint takes <c>If-Match</c> (see <see cref="IfMatchUse"/>).</summary>
+public sealed record IfMatchMetadata(IfMatchUse Use);
+
+/// <summary>Endpoint metadata read by the OpenAPI document only: the responses with these statuses carry an <c>ETag</c> header.</summary>
+public sealed record ETagMetadata(IReadOnlyList<int> Statuses);
+
+/// <summary>
+/// Plan 5 Task 12: the OpenAPI document of the console and admin API, <c>GET /openapi/v1.json</c> (Microsoft.AspNetCore.OpenApi), from which the
+/// admin console's typed client is generated. Served in Development and Test only (<see cref="IsServed"/>: elsewhere the document service is not
+/// even registered and the route does not exist, so it answers 404), anonymously and without tenant resolution, like the health endpoints.
+/// <list type="bullet">
+/// <item>Exclude by default: only routes under <see cref="DocumentedPrefixes"/> (whole segments) are documented, so a new route elsewhere (public
+/// ingress, health, the hub, the CRM routes) is never documented by accident.</item>
+/// <item>Operation ids are the endpoints' names (<c>WithName</c>, camelCase); a documented endpoint without a name fails the document.</item>
+/// <item>Schema ids are the type names; a type nested in an <c>Ops…Endpoints</c> or <c>AdminEndpoints</c> class is prefixed <c>Ops</c> or <c>Admin</c>
+/// (the two areas reuse names such as <c>EntitlementView</c>). Two types claiming the same id fail the document rather than being renamed silently.</item>
+/// <item>Errors: every operation answers <c>application/problem+json</c> with the shared <see cref="ProblemSchemaId"/> schema (RFC 9457 plus the
+/// API's extension members), as a <c>default</c> response plus the statuses its conventions imply.</item>
+/// <item>Conventions: cookie authentication (<see cref="CookieSchemeId"/>), the antiforgery header on unsafe methods, <c>If-Match</c> and
+/// <c>ETag</c> where the endpoint declares them (<see cref="WithIfMatch{TBuilder}"/>, <see cref="WithETag{TBuilder}"/>), and the impersonation
+/// headers on the tenant routes an operator may impersonate.</item>
+/// <item>Credentials (<see cref="ProviderCredentials"/>, passwords, one-time tokens and codes) are write-only, and the document carries no
+/// example values at all.</item>
+/// </list>
+/// Nothing here changes how a request is handled: the metadata it reads (<see cref="IfMatchMetadata"/>, <see cref="ETagMetadata"/>, names, tags,
+/// <c>Produces</c>) is ignored at run time.
+/// <para>
+/// Without a running API or any infrastructure: <c>dotnet msbuild src/DealerPlatform.Api -t:GenerateOpenApiDocument</c> writes the same document
+/// to <c>src/DealerPlatform.Api/obj/DealerPlatform.Api.json</c> (or <c>-p:OpenApiDocumentsDirectory=&lt;dir&gt;</c>); see the target in the project
+/// file. It is never checked in.
+/// </para>
+/// </summary>
+public static class OpenApiSetup
+{
+    public const string DocumentName = "v1";
+
+    /// <summary>The document's route (the default pattern of <c>MapOpenApi</c> for <see cref="DocumentName"/>).</summary>
+    public const string DocumentPath = "/openapi/v1.json";
+
+    public const string ProblemSchemaId = "Problem";
+
+    public const string CookieSchemeId = "cookie";
+
+    public const string ProblemJson = "application/problem+json";
+
+    /// <summary>The allow-list: the route prefixes (whole segments) the document describes. Everything else is excluded.</summary>
+    public static readonly IReadOnlyList<string> DocumentedPrefixes = ["/ops", "/api/admin", "/api/settings", "/api/me", "/api/account"];
+
+    /// <summary>The prefixes on which an operator may send the impersonation headers (the tenant routes; <c>/api/me</c> refuses impersonation).</summary>
+    private static readonly string[] ImpersonablePrefixes = ["/api/admin", "/api/settings"];
+
+    /// <summary>Request members that carry a secret: write-only in the document (camelCase JSON names).</summary>
+    private static readonly Dictionary<Type, string[]> WriteOnlyMembers = new()
+    {
+        [typeof(ProviderCredentials)] = ["twilioAuthToken", "twilioApiKeySid", "twilioApiKeySecret", "sendGridApiKey"],
+        [typeof(AccountEndpoints.LoginRequest)] = ["password"],
+        [typeof(AccountEndpoints.AcceptInviteRequest)] = ["token", "password"],
+        [typeof(AccountEndpoints.ResetPasswordRequest)] = ["token", "newPassword"],
+        [typeof(AccountEndpoints.TwoFactorRequest)] = ["code"],
+        [typeof(AccountEndpoints.CodeRequest)] = ["code"],
+    };
+
+    /// <summary>Which type claimed each schema id (ids must be unique: <see cref="SchemaId"/>).</summary>
+    private static readonly ConcurrentDictionary<string, Type> SchemaIds = new(StringComparer.Ordinal);
+
+    /// <summary>Development, or the Test environment (<see cref="StartupValidation.IsDevelopmentOrTest"/>): the only environments with a document.</summary>
+    public static bool IsServed(IHostEnvironment environment) => StartupValidation.IsDevelopmentOrTest(environment);
+
+    /// <summary>Whether a route (with or without its leading slash) is under an allow-listed prefix, by whole segments.</summary>
+    public static bool IsDocumented(string? path)
+    {
+        if (string.IsNullOrEmpty(path))
+            return false;
+        var normalized = path[0] == '/' ? path : "/" + path;
+        return DocumentedPrefixes.Any(p => StartsWithSegments(normalized, p));
+    }
+
+    private static bool StartsWithSegments(string path, string prefix) =>
+        path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) && (path.Length == prefix.Length || path[prefix.Length] == '/');
+
+    /// <summary>The OpenAPI document service, in Development and Test only.</summary>
+    public static IServiceCollection AddPlatformOpenApi(this IServiceCollection services, IHostEnvironment environment)
+    {
+        if (!IsServed(environment))
+            return services;
+        services.AddOpenApi(DocumentName, o =>
+        {
+            o.ShouldInclude = d => IsDocumented(d.RelativePath);
+            o.CreateSchemaReferenceId = SchemaId;
+            o.AddSchemaTransformer(TransformSchema);
+            o.AddOperationTransformer(TransformOperation);
+            o.AddDocumentTransformer(TransformDocument);
+        });
+        return services;
+    }
+
+    /// <summary><c>GET /openapi/v1.json</c>, anonymous and without tenant resolution, in Development and Test only (elsewhere no route: 404).</summary>
+    public static WebApplication MapPlatformOpenApi(this WebApplication app)
+    {
+        if (IsServed(app.Environment))
+            app.MapOpenApi(DocumentPath).AllowAnonymous().SkipTenantResolution();
+        return app;
+    }
+
+    /// <summary>Documents the endpoint's use of <c>If-Match</c> (document metadata only; the handler does the checking).</summary>
+    public static TBuilder WithIfMatch<TBuilder>(this TBuilder builder, IfMatchUse use) where TBuilder : IEndpointConventionBuilder =>
+        builder.WithMetadata(new IfMatchMetadata(use));
+
+    /// <summary>Documents the <c>ETag</c> header on the responses with <paramref name="statuses"/> (document metadata only).</summary>
+    public static TBuilder WithETag<TBuilder>(this TBuilder builder, params int[] statuses) where TBuilder : IEndpointConventionBuilder =>
+        builder.WithMetadata(new ETagMetadata(statuses));
+
+    // ---------------------------------------------------------------- schemas
+
+    /// <summary>The type's name, prefixed by its area when nested in an area's endpoint class; unique per type (a clash throws).</summary>
+    internal static string? SchemaId(JsonTypeInfo info)
+    {
+        var id = OpenApiOptions.CreateDefaultSchemaReferenceId(info);
+        // T? shares T's schema; arbitrary JSON (a connection's config) stays inline as an unconstrained schema.
+        var type = Nullable.GetUnderlyingType(info.Type) ?? info.Type;
+        if (id is null || type == typeof(System.Text.Json.JsonElement))
+            return null;
+        if (type.DeclaringType is { } declaring && AreaPrefix(declaring) is { } prefix && !id.StartsWith(prefix, StringComparison.Ordinal))
+            id = prefix + id;
+        var owner = SchemaIds.GetOrAdd(id, type);
+        return owner == type
+            ? id
+            : throw new InvalidOperationException($"OpenAPI schema id '{id}' is claimed by both {owner.FullName} and {type.FullName}.");
+    }
+
+    private static string? AreaPrefix(Type declaring) => declaring.Name switch
+    {
+        var n when n.StartsWith("Ops", StringComparison.Ordinal) && n.EndsWith("Endpoints", StringComparison.Ordinal) => "Ops",
+        "AdminEndpoints" => "Admin",
+        _ => null,
+    };
+
+    private static Task TransformSchema(OpenApiSchema schema, OpenApiSchemaTransformerContext context, CancellationToken ct)
+    {
+        // Examples never come from here (the document must not carry a value that looks like a secret); drop any the generator adds.
+        schema.Examples = null;
+        // Numbers: the web JSON defaults also READ numbers from strings, so the exporter writes "integer or string" with a digits pattern. The
+        // API always writes numbers and clients send numbers: document them as numbers (keeping null where it is allowed).
+        if (schema.Type is { } type && type.HasFlag(JsonSchemaType.String) && (type.HasFlag(JsonSchemaType.Integer) || type.HasFlag(JsonSchemaType.Number)))
+        {
+            schema.Type = type & ~JsonSchemaType.String;
+            schema.Pattern = null;
+        }
+        // A secret request member (the property's own schema): write-only, no default.
+        if (context.JsonPropertyInfo is { } property && WriteOnlyMembers.TryGetValue(property.DeclaringType, out var members)
+            && members.Contains(property.Name, StringComparer.Ordinal))
+        {
+            schema.WriteOnly = true;
+            schema.Default = null;
+        }
+        if (context.JsonPropertyInfo is null && context.JsonTypeInfo.Type == typeof(ProviderCredentials))
+            schema.Description = "Provider credentials: write-only, never returned, logged or audited.";
+        return Task.CompletedTask;
+    }
+
+    // ---------------------------------------------------------------- operations
+
+    private static Task TransformOperation(OpenApiOperation operation, OpenApiOperationTransformerContext context, CancellationToken ct)
+    {
+        var description = context.Description;
+        var metadata = description.ActionDescriptor.EndpointMetadata;
+        var method = description.HttpMethod ?? "GET";
+        var path = "/" + (description.RelativePath ?? "").TrimStart('/');
+        var document = context.Document;
+
+        // Operation id: the endpoint's name, which the generated client uses as its function name.
+        operation.OperationId = metadata.OfType<IEndpointNameMetadata>().LastOrDefault()?.EndpointName
+            ?? throw new InvalidOperationException($"OpenAPI: {method} {path} is documented but has no endpoint name (add WithName).");
+
+        // A nullable body (T?) is an optional body of T, not "T or the JSON null".
+        if (operation.RequestBody is OpenApiRequestBody { Content: { } bodyContent } body)
+            foreach (var media in bodyContent.Values)
+                if (media.Schema is OpenApiSchema { OneOf: [OpenApiSchema { Type: JsonSchemaType.Null }, var actual] })
+                {
+                    media.Schema = actual;
+                    body.Required = false;
+                }
+
+        var parameters = operation.Parameters ??= [];
+        var unsafeMethod = !(HttpMethods.IsGet(method) || HttpMethods.IsHead(method) || HttpMethods.IsOptions(method) || HttpMethods.IsTrace(method));
+        if (unsafeMethod)
+            parameters.Add(Header(AuthSetup.AntiforgeryHeaderName, required: true,
+                "Antiforgery token from GET /api/account/antiforgery; required on every state-changing request."));
+
+        var ifMatch = metadata.OfType<IfMatchMetadata>().LastOrDefault();
+        if (ifMatch is not null)
+            parameters.Add(Header("If-Match", ifMatch.Use == IfMatchUse.Required, ifMatch.Use == IfMatchUse.Required
+                ? "The ETag of your last read of the resource (one strong ETag). Missing: 428; stale or malformed: 412."
+                : "The ETag of your last read of the resource; not needed to create it, required once it exists (428); stale or malformed: 412."));
+
+        if (ImpersonablePrefixes.Any(p => StartsWithSegments(path, p)))
+        {
+            parameters.Add(Header(TenantResolutionMiddleware.ImpersonationHeader, required: false,
+                "Platform operators only: the tenant to act as (read-only without a session). Anyone else sending it gets 403.", "uuid"));
+            parameters.Add(Header(ImpersonationSessions.SessionHeader, required: false,
+                "Platform operators only, with X-Impersonate-Tenant: a live impersonation session id (needed to write, and for the admin reads).", "uuid"));
+        }
+
+        // Authentication: the session cookie, except on anonymous endpoints.
+        var anonymous = metadata.OfType<IAllowAnonymous>().Any();
+        operation.Security = anonymous
+            ? []
+            : [new OpenApiSecurityRequirement { [new OpenApiSecuritySchemeReference(CookieSchemeId, document)] = [] }];
+
+        var responses = operation.Responses ??= new OpenApiResponses();
+
+        // Errors: the statuses the conventions imply, then a default; all problem details.
+        var errors = new SortedDictionary<int, string>();
+        if (unsafeMethod || operation.Parameters.Any(p => p.In == ParameterLocation.Query))
+            errors[StatusCodes.Status400BadRequest] = "The request is not valid (problem type validation-failed, field messages in errors), or the antiforgery token is missing or invalid.";
+        if (!anonymous)
+        {
+            errors[StatusCodes.Status401Unauthorized] = "Sign-in required.";
+            errors[StatusCodes.Status403Forbidden] = "Not allowed for this account (or a restricted session, or an impersonation it does not allow).";
+        }
+        if (path.Contains('{', StringComparison.Ordinal))
+            errors[StatusCodes.Status404NotFound] = "The resource was not found.";
+        if (ifMatch is not null)
+        {
+            errors[StatusCodes.Status412PreconditionFailed] = "If-Match names another version (or is malformed): read the resource again.";
+            errors[StatusCodes.Status428PreconditionRequired] = "If-Match is required.";
+        }
+        foreach (var (status, text) in errors)
+            responses[status.ToString(System.Globalization.CultureInfo.InvariantCulture)] = ProblemResponse(text, document);
+        responses["default"] = ProblemResponse("An error, as RFC 9457 problem details.", document);
+
+        // ETag on the responses that set it (a success, and for a refused dealer key its 400).
+        foreach (var status in metadata.OfType<ETagMetadata>().SelectMany(e => e.Statuses))
+        {
+            var key = status.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            if (!responses.TryGetValue(key, out var existing) || existing is not OpenApiResponse response)
+                throw new InvalidOperationException($"OpenAPI: {operation.OperationId} declares an ETag on {status}, which it does not produce.");
+            (response.Headers ??= new Dictionary<string, IOpenApiHeader>())["ETag"] = new OpenApiHeader
+            {
+                Description = "The resource's new version; send it back as If-Match.",
+                Schema = new OpenApiSchema { Type = JsonSchemaType.String },
+            };
+        }
+        return Task.CompletedTask;
+    }
+
+    private static OpenApiParameter Header(string name, bool required, string description, string? format = null) => new()
+    {
+        Name = name,
+        In = ParameterLocation.Header,
+        Required = required,
+        Description = description,
+        Schema = new OpenApiSchema { Type = JsonSchemaType.String, Format = format },
+    };
+
+    private static OpenApiResponse ProblemResponse(string description, OpenApiDocument? document) => new()
+    {
+        Description = description,
+        Content = new Dictionary<string, OpenApiMediaType>
+        {
+            [ProblemJson] = new() { Schema = new OpenApiSchemaReference(ProblemSchemaId, document) },
+        },
+    };
+
+    // ---------------------------------------------------------------- document
+
+    private static Task TransformDocument(OpenApiDocument document, OpenApiDocumentTransformerContext context, CancellationToken ct)
+    {
+        document.Info = new OpenApiInfo
+        {
+            Title = "DealerDynamo console and admin API",
+            Version = DocumentName,
+            Description = "The operator console (/ops), the dealer administration API (/api/admin), settings, the signed-in user and the account endpoints. "
+                + "Cookie authentication; every state-changing request carries the antiforgery header; errors are RFC 9457 problem details.",
+        };
+        // No servers entry: the client calls the API on its own origin (and the document never names a host).
+        document.Servers = [];
+        var components = document.Components ??= new OpenApiComponents();
+        (components.SecuritySchemes ??= new Dictionary<string, IOpenApiSecurityScheme>())[CookieSchemeId] = new OpenApiSecurityScheme
+        {
+            Type = SecuritySchemeType.ApiKey,
+            In = ParameterLocation.Cookie,
+            Name = AuthSetup.ApplicationCookieName,
+            Description = "The session cookie set by POST /api/account/login (and the two-factor step); sent by the browser.",
+        };
+        var schemas = components.Schemas ??= new Dictionary<string, IOpenApiSchema>();
+        RelaxRequestSchemas(document, schemas);
+        schemas[ProblemSchemaId] = ProblemSchema(document);
+        return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// The exporter lists every constructor parameter as required. A response always carries them (null included), but a request body is read
+    /// with System.Text.Json's defaults, where a missing member is simply null: so in a schema used only by request bodies, a member that may be
+    /// null is not required (the handler's validation says what must be set, with a 400).
+    /// </summary>
+    private static void RelaxRequestSchemas(OpenApiDocument document, IDictionary<string, IOpenApiSchema> schemas)
+    {
+        var requests = new HashSet<string>(StringComparer.Ordinal);
+        var responses = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var operation in (document.Paths ?? []).Values.SelectMany(p => (p.Operations ?? []).Values))
+        {
+            foreach (var media in (operation.RequestBody?.Content ?? new Dictionary<string, OpenApiMediaType>()).Values)
+                Collect(media.Schema, schemas, requests);
+            foreach (var response in (operation.Responses ?? []).Values)
+                foreach (var media in (response.Content ?? new Dictionary<string, OpenApiMediaType>()).Values)
+                    Collect(media.Schema, schemas, responses);
+        }
+        foreach (var id in requests.Except(responses))
+            if (schemas[id] is OpenApiSchema { Required: { } required, Properties: { } properties })
+                foreach (var name in required.Where(n => properties.TryGetValue(n, out var member) && member.Type is { } type && type.HasFlag(JsonSchemaType.Null)).ToList())
+                    required.Remove(name);
+    }
+
+    /// <summary>The component ids <paramref name="schema"/> refers to, transitively.</summary>
+    private static void Collect(IOpenApiSchema? schema, IDictionary<string, IOpenApiSchema> schemas, HashSet<string> ids)
+    {
+        switch (schema)
+        {
+            case null:
+                return;
+            case OpenApiSchemaReference { Reference.Id: { } id }:
+                if (ids.Add(id) && schemas.TryGetValue(id, out var target))
+                    Collect(target, schemas, ids);
+                return;
+        }
+        foreach (var child in (schema.Properties ?? new Dictionary<string, IOpenApiSchema>()).Values
+                     .Concat(schema.OneOf ?? []).Concat(schema.AnyOf ?? []).Concat(schema.AllOf ?? [])
+                     .Append(schema.Items).Append(schema.AdditionalProperties))
+            Collect(child, schemas, ids);
+    }
+
+    private static OpenApiSchema ProblemSchema(OpenApiDocument document)
+    {
+        static OpenApiSchema Text(string description, JsonSchemaType type = JsonSchemaType.String, string? format = null) =>
+            new() { Type = type, Format = format, Description = description };
+
+        var properties = new Dictionary<string, IOpenApiSchema>
+        {
+            ["type"] = Text("The problem type URI (https://dealer-platform/errors/{slug}).", format: "uri"),
+            ["title"] = Text("A short, fixed summary of the problem type."),
+            ["status"] = Text("The HTTP status code.", JsonSchemaType.Integer, "int32"),
+            ["detail"] = Text("What went wrong and what to do; never a submitted value."),
+            ["instance"] = Text("The request, when given."),
+            ["correlationId"] = Text("The request's correlation id (also the X-Correlation-Id response header).", format: "uuid"),
+            ["reasonCode"] = Text("A short machine-readable code refining the type (for example account-changed, provisioning-busy)."),
+            ["errors"] = new OpenApiSchema
+            {
+                Description = "Validation errors: field name to message (validation-failed), or the password rules not met (password-rejected).",
+                OneOf =
+                [
+                    new OpenApiSchema { Type = JsonSchemaType.Object, AdditionalProperties = new OpenApiSchema { Type = JsonSchemaType.String } },
+                    new OpenApiSchema { Type = JsonSchemaType.Array, Items = new OpenApiSchema { Type = JsonSchemaType.String } },
+                ],
+            },
+            ["blockingStep"] = Text("Onboarding: the earlier step to finish first (onboarding-out-of-order)."),
+        };
+        if (document.Components?.Schemas?.ContainsKey("ProvisioningView") == true)
+            properties["step"] = new OpenApiSchemaReference("ProvisioningView", document);
+        return new OpenApiSchema
+        {
+            Type = JsonSchemaType.Object,
+            Description = "RFC 9457 problem details (application/problem+json) with the API's extension members.",
+            Properties = properties,
+            AdditionalProperties = new OpenApiSchema(),
+        };
+    }
+}

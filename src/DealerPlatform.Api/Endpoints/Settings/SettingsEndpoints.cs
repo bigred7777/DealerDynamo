@@ -43,10 +43,11 @@ public static class SettingsEndpoints
 
     public static IEndpointRouteBuilder MapSettingsEndpoints(this IEndpointRouteBuilder app)
     {
-        var settings = app.MapGroup("/api/settings");
-        settings.MapGet("", ListAsync).RequirePermission(Permission);
+        var settings = app.MapGroup("/api/settings").WithTags("Settings");
+        settings.MapGet("", ListAsync).RequirePermission(Permission).WithName("listSettings").Produces<List<SettingView>>();
         // Plan 5 Task 6: the one endpoint an operator may write under an impersonation session (as the dealer's tier; audited as the operator).
-        settings.MapPut("/{key}", PutAsync).RequirePermission(Permission).AllowImpersonatedWrite();
+        settings.MapPut("/{key}", PutAsync).RequirePermission(Permission).AllowImpersonatedWrite().WithName("putSetting").Produces(StatusCodes.Status204NoContent)
+            .WithIfMatch(IfMatchUse.Optional).WithETag(StatusCodes.Status204NoContent);
         return app;
     }
 

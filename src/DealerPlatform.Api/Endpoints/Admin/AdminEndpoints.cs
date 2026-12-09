@@ -1,6 +1,7 @@
 using DealerPlatform.Api.Auth;
 using DealerPlatform.Api.Authorization;
 using DealerPlatform.Api.Endpoints.Settings;
+using DealerPlatform.Api.Hosting;
 using DealerPlatform.Crm.Messaging.Providers;
 using DealerPlatform.Crm.Messaging.Usage;
 using DealerPlatform.Crm.Onboarding;
@@ -74,16 +75,19 @@ public static partial class AdminEndpoints
 
     public static IEndpointRouteBuilder MapAdminEndpoints(this IEndpointRouteBuilder app)
     {
-        var admin = app.MapGroup("/api/admin").RequireTenantWidePermission(Permission);
-        admin.MapGet("/overview", OverviewAsync);
-        admin.MapGet("/onboarding", OnboardingAsync);
-        admin.MapGet("/entitlements", EntitlementsAsync);
-        admin.MapGet("/usage", UsageAsync);
-        admin.MapGet("/lead-sources", LeadSourcesAsync);
-        admin.MapGet("/connections", ConnectionsAsync);
-        // Never under impersonation: no AllowImpersonatedWrite (the middleware refuses it), and the handler refuses it too.
-        admin.MapPut("/connections/{connectionId:guid}/secret", PutSecretAsync);
-        admin.MapGet("/history", HistoryAsync);
+        var admin = app.MapGroup("/api/admin").RequireTenantWidePermission(Permission).WithTags("Admin");
+        // Names are the OpenAPI operation ids (Plan 5 Task 12); Produces documents the success body (the handlers return IResult).
+        admin.MapGet("/overview", OverviewAsync).WithName("adminGetOverview").Produces<OverviewView>();
+        admin.MapGet("/onboarding", OnboardingAsync).WithName("adminGetOnboarding").Produces<OnboardingView>();
+        admin.MapGet("/entitlements", EntitlementsAsync).WithName("adminListEntitlements").Produces<List<EntitlementView>>();
+        admin.MapGet("/usage", UsageAsync).WithName("adminGetUsage").Produces<List<UsageView>>();
+        admin.MapGet("/lead-sources", LeadSourcesAsync).WithName("adminListLeadSources").Produces<List<LeadSourceView>>();
+        admin.MapGet("/connections", ConnectionsAsync).WithName("adminListConnections").Produces<List<ConnectionView>>();
+        // Never under impersonation: no AllowImpersonatedWrite (the middleware refuses it), and the handler refuses it too. A refused key answers
+        // 400 (or 409) with the connection's new ETag, for a retry.
+        admin.MapPut("/connections/{connectionId:guid}/secret", PutSecretAsync).WithName("adminPutConnectionSecret").Produces(StatusCodes.Status204NoContent)
+            .WithIfMatch(IfMatchUse.Required).WithETag(StatusCodes.Status204NoContent, StatusCodes.Status400BadRequest);
+        admin.MapGet("/history", HistoryAsync).WithName("adminListHistory").Produces<List<HistoryView>>();
         return app;
     }
 

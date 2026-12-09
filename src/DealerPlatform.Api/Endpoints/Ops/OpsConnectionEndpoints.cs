@@ -65,10 +65,13 @@ public static partial class OpsConnectionEndpoints
     public static IEndpointRouteBuilder MapOpsConnectionEndpoints(this IEndpointRouteBuilder app)
     {
         var group = OpsSettingsEndpoints.OperatorGroup(app, "/ops/tenants/{tenantId:guid}/connections", "Connections");
-        group.MapGet("", ListAsync);
-        group.MapPost("", CreateAsync);
-        group.MapPut("/{connectionId:guid}/secret", PutSecretAsync);
-        group.MapPost("/{connectionId:guid}/status", SetStatusAsync);
+        group.MapGet("", ListAsync).WithName("opsListConnections").Produces<List<ConnectionView>>();
+        group.MapPost("", CreateAsync).WithName("createConnection").Produces<ConnectionView>(StatusCodes.Status201Created).WithETag(StatusCodes.Status201Created);
+        // A refused dealer-owned key answers 400 (or 409) with the connection's new ETag too, for a retry.
+        group.MapPut("/{connectionId:guid}/secret", PutSecretAsync).WithName("opsPutConnectionSecret").Produces(StatusCodes.Status204NoContent)
+            .WithIfMatch(IfMatchUse.Required).WithETag(StatusCodes.Status204NoContent, StatusCodes.Status400BadRequest);
+        group.MapPost("/{connectionId:guid}/status", SetStatusAsync).WithName("setConnectionStatus").Produces(StatusCodes.Status204NoContent)
+            .WithIfMatch(IfMatchUse.Required).WithETag(StatusCodes.Status204NoContent);
         return app;
     }
 
