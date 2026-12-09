@@ -1,5 +1,6 @@
 using DealerPlatform.Api.Auth;
 using DealerPlatform.Api.Endpoints;
+using DealerPlatform.Api.Endpoints.Admin;
 using DealerPlatform.Api.Endpoints.Crm;
 using DealerPlatform.Api.Endpoints.Ops;
 using DealerPlatform.Api.Endpoints.Settings;
@@ -58,6 +59,7 @@ app.MapOpsAdoptionEndpoints();
 app.MapOpsImpersonationEndpoints();
 app.MapCrmEndpoints();
 app.MapSettingsEndpoints();
+app.MapAdminEndpoints();
 app.MapPlatformRealtime();
 
 app.Run();
