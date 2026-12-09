@@ -242,7 +242,7 @@ public sealed class DealerOwnedConnectionTests(PlatformFixture platform) : IAsyn
             new { status = "Disabled", reason = "Dealer brings its own account" }, HttpStatusCode.NoContent, ifMatch: ETag(platformResponse));
         await CreateAsync(h, tenantId, "Twilio", "Dealer", new { accountSid = account.Sid });
 
-        // The platform-owned secret path is not the dealer-owned one: an existing platform connection still takes a secret unverified.
+        // Creating connections never calls the provider (only a dealer-owned secret write verifies).
         Assert.Empty(h.Twilio.Requests);
     }
 
@@ -260,11 +260,11 @@ public sealed class DealerOwnedConnectionTests(PlatformFixture platform) : IAsyn
 
         var (_, put) = await PutSecretAsync(h, tenantId, cid, new { twilioAuthToken = token, twilioApiKeySid = keySid, twilioApiKeySecret = keySecret }, etag);
 
-        // Verified with the provider: the account fetched with the token, then with the API key pair.
-        var fetches = h.Twilio.Requests.Where(r => r.Uri.AbsolutePath == $"/2010-04-01/Accounts/{account.Sid}.json").ToList();
-        Assert.Equal(2, fetches.Count);
-        Assert.Equal("Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes(account.Sid + ":" + token)), fetches[0].Authorization);
-        Assert.Equal("Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes(keySid + ":" + keySecret)), fetches[1].Authorization);
+        // Verified with the provider: the account fetched with the token, then an account-scoped resource read with the API key pair.
+        var fetch = Assert.Single(h.Twilio.Requests, r => r.Uri.AbsolutePath == $"/2010-04-01/Accounts/{account.Sid}.json");
+        Assert.Equal("Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes(account.Sid + ":" + token)), fetch.Authorization);
+        var keyCheck = Assert.Single(h.Twilio.Requests, r => r.Uri.AbsolutePath == $"/2010-04-01/Accounts/{account.Sid}/IncomingPhoneNumbers.json");
+        Assert.Equal("Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes(keySid + ":" + keySecret)), keyCheck.Authorization);
 
         var view = await ConnectionViewAsync(h, tenantId, cid);
         Assert.Equal(IfMatchOf(view), ETag(put));
@@ -475,27 +475,120 @@ public sealed class DealerOwnedConnectionTests(PlatformFixture platform) : IAsyn
     [Fact]
     public async Task Concurrent_puts_do_not_interleave()
     {
-        // Two PUTs with the same ETag: at most one stores; the other is refused as stale (412) after its verification.
+        // Fix round 1 (review M3): two PUTs with the same ETag really overlap. The first is held inside its verification (the fake waits) until
+        // the second has passed the early If-Match check and its own verification, stored and answered; then the first is released, finds the
+        // secret version changed under the lock, and is refused (412). The stored secret is the second request's.
         var h = await HostAsync();
         var tenantId = await TenantAsync();
         await GrantAsync(tenantId, EntitlementKeys.SmsDealerOwnedAccount);
         var (cid, etag, account) = await DealerTwilioAsync(h, tenantId);
         var token = account.Fields["auth_token"];
+        var (keySid, keySecret) = h.TwilioState.AddApiKey(account.Sid);
 
-        async Task<HttpStatusCode> PutAsync()
+        var firstArrived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseFirst = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var arrivals = 0;
+        h.TwilioState.Intercept = seen =>
         {
-            var request = new HttpRequestMessage(HttpMethod.Put, $"/ops/tenants/{tenantId}/connections/{cid}/secret")
+            if (seen.Uri.AbsolutePath.EndsWith($"/Accounts/{account.Sid}.json", StringComparison.Ordinal) && Interlocked.Increment(ref arrivals) == 1)
             {
-                Content = JsonContent.Create(new { credentials = new { twilioAuthToken = token } }),
-            };
+                firstArrived.TrySetResult();
+                Assert.True(releaseFirst.Task.Wait(TimeSpan.FromSeconds(20)), "the first verification was never released");
+            }
+            return null;
+        };
+
+        Task<HttpResponseMessage> PutAsync(object credentials)
+        {
+            var request = new HttpRequestMessage(HttpMethod.Put, $"/ops/tenants/{tenantId}/connections/{cid}/secret") { Content = JsonContent.Create(new { credentials }) };
             request.Headers.TryAddWithoutValidation("If-Match", etag);
-            return (await h.Op.Client.SendAsync(request)).StatusCode;
+            return h.Op.Client.SendAsync(request);
         }
 
-        var statuses = await Task.WhenAll(PutAsync(), PutAsync());
-        Assert.Single(statuses, s => s == HttpStatusCode.NoContent);
-        Assert.Single(statuses, s => s == HttpStatusCode.PreconditionFailed);
+        var first = PutAsync(new { twilioAuthToken = token });
+        await firstArrived.Task.WaitAsync(TimeSpan.FromSeconds(20));
+        var second = await PutAsync(new { twilioAuthToken = token, twilioApiKeySid = keySid, twilioApiKeySecret = keySecret });
+        Assert.Equal(HttpStatusCode.NoContent, second.StatusCode);
+        Assert.False(first.IsCompleted);
+        releaseFirst.SetResult();
+        Assert.Equal(HttpStatusCode.PreconditionFailed, (await first).StatusCode);
+
+        var row = await RowAsync(tenantId, cid);
+        Assert.Equal(1, row.SecretVersion);
+        var stored = await h.Services.GetRequiredService<ConnectionSecretReader>().GetAsync(tenantId, cid, 1, default);
+        Assert.Equal((keySid, keySecret), (stored.TwilioApiKeySid, stored.TwilioApiKeySecret));
+    }
+
+    [Fact]
+    public async Task Standard_api_key_pair_is_accepted()
+    {
+        // Fix round 1 (review I1): a Standard key may not read the Accounts resource (Twilio answers 401, 20003); the pair is checked on the
+        // account's own phone numbers instead, and an empty list is success.
+        var h = await HostAsync();
+        var tenantId = await TenantAsync();
+        await GrantAsync(tenantId, EntitlementKeys.SmsDealerOwnedAccount);
+        var (cid, etag, account) = await DealerTwilioAsync(h, tenantId);
+        var token = account.Fields["auth_token"];
+        var (keySid, keySecret) = h.TwilioState.AddApiKey(account.Sid);
+
+        // The fake behaves like Twilio: the key pair cannot fetch the account.
+        var fetched = await h.Services.GetRequiredService<TwilioProvisioningClient>()
+            .GetAsync(TwilioApiHost.Api, new TwilioAuth(keySid, keySecret), $"/2010-04-01/Accounts/{account.Sid}.json", default);
+        Assert.IsType<TwilioCallResult.AuthFailed>(fetched);
+        h.Twilio.Requests.Clear();
+
+        await PutSecretAsync(h, tenantId, cid, new { twilioAuthToken = token, twilioApiKeySid = keySid, twilioApiKeySecret = keySecret }, etag);
+        var row = await RowAsync(tenantId, cid);
+        Assert.Equal((1, (string?)null), (row.SecretVersion, row.LastError));
+        Assert.DoesNotContain(h.Twilio.Requests, r => r.Uri.AbsolutePath == $"/2010-04-01/Accounts/{account.Sid}.json"
+            && r.Authorization == "Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes(keySid + ":" + keySecret)));
+        AssertAbsent(LogText, token, keySecret);
+    }
+
+    [Fact]
+    public async Task Key_pair_from_another_account_is_refused()
+    {
+        var h = await HostAsync();
+        var tenantId = await TenantAsync();
+        await GrantAsync(tenantId, EntitlementKeys.SmsDealerOwnedAccount);
+        var (cid, etag, account) = await DealerTwilioAsync(h, tenantId);
+        var token = account.Fields["auth_token"];
+        var other = h.TwilioState.AddAccount("fake-dealer-other-account");
+        var (keySid, keySecret) = h.TwilioState.AddApiKey(other.Sid);
+
+        var (refused, response) = await PutSecretAsync(h, tenantId, cid, new { twilioAuthToken = token, twilioApiKeySid = keySid, twilioApiKeySecret = keySecret },
+            etag, HttpStatusCode.BadRequest, ValidationFailed);
+        Assert.Equal("twilio-auth-failed", CredentialsError(refused));
+        var row = await RowAsync(tenantId, cid);
+        Assert.Equal((0, (string?)null, "twilio-auth-failed"), (row.SecretVersion, row.SecretHint, row.LastError));
+
+        // Fix round 1 (review M5): the refusal carries the connection's new ETag, so a retry with corrected keys succeeds with it.
+        Assert.Equal(IfMatchOf(await ConnectionViewAsync(h, tenantId, cid)), ETag(response));
+        var (ownSid, ownSecret) = h.TwilioState.AddApiKey(account.Sid);
+        await PutSecretAsync(h, tenantId, cid, new { twilioAuthToken = token, twilioApiKeySid = ownSid, twilioApiKeySecret = ownSecret }, ETag(response));
         Assert.Equal(1, (await RowAsync(tenantId, cid)).SecretVersion);
+
+        Assert.All(_seen, x => AssertAbsent(x, token, keySecret, ownSecret));
+        AssertAbsent(LogText, token, keySecret, ownSecret);
+        AssertAbsent(await AuditTrailAsync(tenantId), token, keySecret, ownSecret);
+    }
+
+    [Fact]
+    public async Task Platform_secret_path_refuses_dealer_owned_connection()
+    {
+        // Fix round 1 (review M2): no internal caller can store unverified keys on a dealer-owned connection.
+        var h = await HostAsync();
+        var tenantId = await TenantAsync();
+        await GrantAsync(tenantId, EntitlementKeys.SmsDealerOwnedAccount);
+        var (cid, _, account) = await DealerTwilioAsync(h, tenantId);
+        await using (var db = TenantScope.Create(Sql, tenantId))
+        {
+            var result = await h.Services.GetRequiredService<ProviderConnectionService>()
+                .PutSecretAsync(db, tenantId, cid, new ProviderCredentials(account.Fields["auth_token"], null, null, null), "internal-caller", default);
+            Assert.Equal(ProviderConnectionService.DealerOwnedNeedsVerification, Assert.IsType<ConnectionWriteResult.Conflict>(result).Message);
+        }
+        Assert.Equal((0, (string?)null), ((await RowAsync(tenantId, cid)).SecretVersion, (await RowAsync(tenantId, cid)).SecretHint));
+        Assert.Empty(h.Twilio.Requests);
     }
 
     // ---------------------------------------------------------------- provisioning

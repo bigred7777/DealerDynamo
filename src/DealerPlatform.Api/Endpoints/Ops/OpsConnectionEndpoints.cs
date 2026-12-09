@@ -34,7 +34,8 @@ namespace DealerPlatform.Api.Endpoints.Ops;
 /// SendGrid: <c>sendGridApiKey</c>); another provider's field: 400. 204 with the new ETag. The body is never echoed or logged. Plan 5 Task 7:
 /// a dealer-owned connection's keys are first verified with the provider (<see cref="ProviderKeyVerifier"/>); refused keys store nothing and
 /// answer 400 with the reason code in <c>errors.credentials</c> (<c>twilio-auth-failed</c>, <c>sendgrid-scope-missing</c>, <c>provider-unreachable</c>...),
-/// keys of another account 409 <c>account-changed</c>; the refusal is recorded in <c>LastError</c> and audited (<c>Ops:PutConnectionSecretRefused</c>).</item>
+/// keys of another account 409 <c>account-changed</c>; the refusal is recorded in <c>LastError</c> and audited (<c>Ops:PutConnectionSecretRefused</c>),
+/// and its response carries the connection's new ETag (for a retry with corrected keys).</item>
 /// <item><c>POST /{connectionId}/status</c>, body <c>{status, reason}</c>: Active (needs a secret; 409 while another connection is active for
 /// the same rooftop-or-tenant and channel) or Disabled. Reason required (it lands on the audit rows). If-Match required. 204 with the new ETag.</item>
 /// </list>
@@ -163,7 +164,12 @@ public static partial class OpsConnectionEndpoints
                 if (result is ConnectionWriteResult.Ok)
                     LogChanged(Logger(loggers), subject, "PutConnectionSecret", connectionId, tenantId);
                 else if (RefusalCode(result) is { } code)
+                {
                     LogRefused(Logger(loggers), subject, connectionId, tenantId, code);
+                    // Fix round 1 (review M5): a refusal committed LastError (a new row version): its ETag lets staff retry with corrected keys.
+                    if (await db.Set<ProviderConnection>().AsNoTracking().Where(c => c.Id == connectionId).Select(c => c.RowVersion).SingleOrDefaultAsync(ct) is { } current)
+                        IfMatch.SetETag(context.Response, current);
+                }
                 return Respond(result, context.Response);
             }
 
@@ -276,6 +282,7 @@ public static partial class OpsConnectionEndpoints
         ProviderConnectionService.AccountModeMismatch => "The connection's ownership does not match the channel's account mode.",
         ProviderConnectionService.AccountChanged => "The keys belong to another provider account than the connection's.",
         ProviderConnectionService.NotDealerOwned => "The connection is not dealer-owned.",
+        ProviderConnectionService.DealerOwnedNeedsVerification => "A dealer-owned connection's keys are stored only once verified.",
         _ => "The connection's state does not allow this.",
     };
 

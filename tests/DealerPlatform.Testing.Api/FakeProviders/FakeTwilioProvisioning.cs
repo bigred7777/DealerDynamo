@@ -46,8 +46,9 @@ public sealed class FakeTwilioProvisioning
     public ConcurrentDictionary<string, HashSet<string>> Pools { get; } = new();
 
     /// <summary>
-    /// Plan 5 Task 7: API keys (SID → the account they belong to and their secret). Twilio authenticates a request made with an API key SID and
-    /// secret as that key's account. SIDs and secrets are obviously fake (<c>fake-api-key-…</c>).
+    /// Plan 5 Task 7: API keys (SID → the account they belong to and their secret), Standard keys: a request made with an API key SID and secret
+    /// is authenticated as that key's account, for that account's own sub-resources only; the Accounts and Keys resources answer 401 (20003).
+    /// SIDs and secrets are obviously fake (<c>fake-api-key-…</c>).
     /// </summary>
     public ConcurrentDictionary<string, (string Account, string Secret)> ApiKeys { get; } = new();
 
@@ -103,8 +104,9 @@ public sealed class FakeTwilioProvisioning
         var isParent = user == ParentSid && password == ParentToken;
         var sub = user is not null && Accounts.TryGetValue(user, out var a) && a.Fields["auth_token"] == password ? a : null;
         // Plan 5 Task 7: an API key authenticates as its account.
+        var viaApiKey = false;
         if (sub is null && user is not null && ApiKeys.TryGetValue(user, out var apiKey) && apiKey.Secret == password && Accounts.TryGetValue(apiKey.Account, out var keyAccount))
-            sub = keyAccount;
+            (sub, viaApiKey) = (keyAccount, true);
         if (!isParent && sub is null)
             return Error(HttpStatusCode.Unauthorized, 20003);
         var account = sub?.Sid ?? ParentSid;
@@ -130,8 +132,9 @@ public sealed class FakeTwilioProvisioning
             }
             else if ((m = Regex.Match(path, @"^/2010-04-01/Accounts/([^/]+)\.json$")).Success)
             {
-                // The parent reads any of its subaccounts; an account (its token or one of its API keys) reads only itself (Plan 5 Task 7).
-                if (!isParent && sub!.Sid != m.Groups[1].Value)
+                // The parent reads any of its subaccounts; an account reads only itself with its token (Plan 5 Task 7). An API key (Standard) may
+                // not read the Accounts resource at all: 401 with 20003, as Twilio answers (fix round 1).
+                if (!isParent && (viaApiKey || sub!.Sid != m.Groups[1].Value))
                     return Error(HttpStatusCode.Unauthorized, 20003);
                 response = Accounts.TryGetValue(m.Groups[1].Value, out var found) ? Json(HttpStatusCode.OK, Account(found)) : Error(HttpStatusCode.NotFound, 20404);
             }
@@ -142,6 +145,9 @@ public sealed class FakeTwilioProvisioning
                 response = Collection(Addresses, account, m.Groups[2].Success ? m.Groups[2].Value : null, "AD", "addresses", seen, query, post, delete,
                     (o, form) => { foreach (var (k, v) in form) o.Fields[k] = v; }, o => Fields(o));
             }
+            else if (viaApiKey && Regex.IsMatch(path, @"^/2010-04-01/Accounts/[^/]+/Keys(?:/[^/]+)?\.json$"))
+                // Fix round 1: Standard API keys may not read the Keys resources either.
+                return Error(HttpStatusCode.Unauthorized, 20003);
             else if ((m = Regex.Match(path, @"^/2010-04-01/Accounts/([^/]+)/AvailablePhoneNumbers/US/Local\.json$")).Success)
             {
                 // Fictional 555 numbers, random so runs sharing one database never collide on the global inbound-address index.

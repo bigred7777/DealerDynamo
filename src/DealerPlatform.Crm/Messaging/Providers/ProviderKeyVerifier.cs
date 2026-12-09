@@ -28,12 +28,14 @@ public abstract record KeyVerification
 /// throws anything that contains a credential: provider bodies are parsed for the few members read here and dropped.
 /// <list type="bullet">
 /// <item><b>Twilio</b>: <c>GET /2010-04-01/Accounts/{accountSid}.json</c> (the connection config's <c>accountSid</c>) with the account SID and the
-/// supplied auth token; when an API key pair is supplied, the same GET with the key SID and secret. Each answer must be the account itself
-/// (<c>sid</c> = <c>accountSid</c>, else <see cref="TwilioAccountMismatch"/>) and <c>status</c> <c>active</c>.</item>
+/// supplied auth token: the answer must be the account itself (<c>sid</c> = <c>accountSid</c>, else <see cref="TwilioAccountMismatch"/>) and
+/// <c>status</c> <c>active</c>. When an API key pair is supplied, <c>GET /2010-04-01/Accounts/{accountSid}/IncomingPhoneNumbers.json?PageSize=1</c>
+/// with the key SID and secret (<see cref="KeyPairCheckPath"/>: Standard keys may not read Accounts or Keys).</item>
 /// <item><b>SendGrid</b>: <c>GET /v3/scopes</c> with the key must list every scope of <see cref="SendGridRequiredScopes"/>; then
 /// <c>GET /v3/user/username</c> names the account (<c>user_id</c>, the account reference).</item>
 /// </list>
-/// Reason codes: <c>twilio-auth-failed</c> (401), <c>twilio-account-not-active</c>, <c>twilio-account-mismatch</c>, <c>twilio-http-{status}</c>,
+/// Reason codes: <c>twilio-auth-failed</c> (401; for the key pair also 404), <c>twilio-account-not-active</c>, <c>twilio-account-mismatch</c>,
+/// <c>twilio-key-scope-missing</c> (403 on the key pair check), <c>twilio-http-{status}</c>,
 /// <c>sendgrid-auth-failed</c> (401/403), <c>sendgrid-scope-missing</c>, <c>sendgrid-http-{status}</c>, and <c>provider-unreachable</c> (no
 /// answer, 429, 5xx, or a reply that is not what the API documents). A singleton.
 /// </summary>
@@ -43,6 +45,9 @@ public sealed class ProviderKeyVerifier(TwilioProvisioningClient twilio, SendGri
     public const string TwilioAuthFailed = "twilio-auth-failed";
     public const string TwilioAccountNotActive = "twilio-account-not-active";
     public const string TwilioAccountMismatch = "twilio-account-mismatch";
+
+    /// <summary>Fix round 1: Twilio refused the API key pair with 403 on the account-scoped check (a Restricted key without the permission).</summary>
+    public const string TwilioKeyScopeMissing = "twilio-key-scope-missing";
     public const string SendGridAuthFailed = "sendgrid-auth-failed";
     public const string SendGridScopeMissing = "sendgrid-scope-missing";
 
@@ -96,11 +101,30 @@ public sealed class ProviderKeyVerifier(TwilioProvisioningClient twilio, SendGri
         var path = $"/2010-04-01/Accounts/{Uri.EscapeDataString(accountSid)}.json";
         if (TwilioAccount(await twilio.GetAsync(TwilioApiHost.Api, new TwilioAuth(accountSid, credentials.TwilioAuthToken), path, ct), accountSid) is { } refused)
             return refused;
+        // Fix round 1 (review I1): a Standard API key (Twilio's recommended kind) may not read the Accounts or Keys resources (401, 20003), so the
+        // key pair is checked on an account-scoped resource under the same account SID path, which a key of another account cannot read. The
+        // listed numbers are neither parsed nor kept; an empty list is success.
         if (credentials.TwilioApiKeySid is { Length: > 0 } keySid && credentials.TwilioApiKeySecret is { Length: > 0 } keySecret
-            && TwilioAccount(await twilio.GetAsync(TwilioApiHost.Api, new TwilioAuth(keySid, keySecret), path, ct), accountSid) is { } keyRefused)
+            && TwilioKeyPair(await twilio.GetAsync(TwilioApiHost.Api, new TwilioAuth(keySid, keySecret), KeyPairCheckPath(accountSid), ct)) is { } keyRefused)
             return keyRefused;
         return new KeyVerification.Ok(accountSid);
     }
+
+    /// <summary>The resource the API key pair is checked on: the account's incoming phone numbers, one per page.</summary>
+    public static string KeyPairCheckPath(string accountSid) => $"/2010-04-01/Accounts/{Uri.EscapeDataString(accountSid)}/IncomingPhoneNumbers.json?PageSize=1";
+
+    /// <summary>
+    /// Null when the key pair could read the account's resource. 401 (Twilio's answer for a wrong key, a key of another account, and a Restricted
+    /// key without the permission alike) or 404 → <see cref="TwilioAuthFailed"/>; 403 → <see cref="TwilioKeyScopeMissing"/>.
+    /// </summary>
+    private static KeyVerification.Rejected? TwilioKeyPair(TwilioCallResult result) => result switch
+    {
+        TwilioCallResult.Ok => null,
+        TwilioCallResult.AuthFailed or TwilioCallResult.NotFound => new(TwilioAuthFailed),
+        TwilioCallResult.Rejected { Status: 403 } => new(TwilioKeyScopeMissing),
+        TwilioCallResult.Rejected rejected => new("twilio-http-" + rejected.Status.ToString(CultureInfo.InvariantCulture)),
+        _ => new(Unreachable),
+    };
 
     /// <summary>Null when the answer is the active account <paramref name="accountSid"/>, else the refusal.</summary>
     private static KeyVerification.Rejected? TwilioAccount(TwilioCallResult result, string accountSid) => result switch

@@ -39,7 +39,7 @@ public abstract record ConnectionWriteResult
     /// <summary>
     /// Refused by the connection's state (409): another connection is already active for the same tenant-or-rooftop and channel, or (Plan 5
     /// Task 7) a reason code: <see cref="ProviderConnectionService.AccountModeMismatch"/>, <see cref="ProviderConnectionService.AccountChanged"/>,
-    /// <see cref="ProviderConnectionService.NotDealerOwned"/>.
+    /// <see cref="ProviderConnectionService.NotDealerOwned"/>, <see cref="ProviderConnectionService.DealerOwnedNeedsVerification"/>.
     /// </summary>
     public sealed record Conflict(string Message) : ConnectionWriteResult;
 }
@@ -66,6 +66,12 @@ public sealed class ProviderConnectionService(IFieldEncryptor encryptor, TimePro
 
     /// <summary>Plan 5 Task 7: <see cref="PutDealerSecretAsync(PlatformDbContext, Guid, ProviderCredentials, string, CancellationToken)"/> on a platform-owned connection (409).</summary>
     public const string NotDealerOwned = "not-dealer-owned";
+
+    /// <summary>
+    /// Fix round 1 (review M2): <see cref="PutSecretAsync(PlatformDbContext, Guid, Guid, ProviderCredentials, string, byte[], CancellationToken)"/>
+    /// on a dealer-owned connection (409): its keys are stored only once verified, through <see cref="PutDealerSecretAsync(PlatformDbContext, Guid, ProviderCredentials, string, CancellationToken)"/>.
+    /// </summary>
+    public const string DealerOwnedNeedsVerification = "dealer-owned-needs-verification";
 
     /// <summary>Plan 5 Task 7: the config member naming a dealer-owned Twilio connection's account (required; not a secret).</summary>
     public const string AccountSidKey = "accountSid";
@@ -301,6 +307,12 @@ public sealed class ProviderConnectionService(IFieldEncryptor encryptor, TimePro
         var row = await db.Set<ProviderConnection>().SingleOrDefaultAsync(c => c.Id == connectionId, ct);
         if (row is null)
             return new ConnectionWriteResult.NotFound();
+        // Fix round 1 (review M2): never unverified keys on a dealer-owned connection.
+        if (row.Ownership == ConnectionOwnership.Dealer)
+        {
+            db.Entry(row).State = EntityState.Detached;
+            return new ConnectionWriteResult.Conflict(DealerOwnedNeedsVerification);
+        }
         if (ValidateCredentials(row.Provider, creds) is { } invalid)
             return invalid;
         if (expectedRowVersion is not null)
@@ -424,7 +436,8 @@ public sealed class ProviderConnectionService(IFieldEncryptor encryptor, TimePro
         if (row is null)
             return new ConnectionWriteResult.NotFound();
         if (row.SecretVersion != read.SecretVersion || row.Ownership != ConnectionOwnership.Dealer
-            || (expectedRowVersion is not null && !row.RowVersion.AsSpan().SequenceEqual(expectedRowVersion)))
+            || (expectedRowVersion is not null && !row.RowVersion.AsSpan().SequenceEqual(expectedRowVersion))
+            || (verification is KeyVerification.Ok verified && row.Provider == ProviderKind.Twilio && !LockedAccountIs(row, verified.AccountRef)))
         {
             db.Entry(row).State = EntityState.Detached;
             return new ConnectionWriteResult.PreconditionFailed();
@@ -491,6 +504,13 @@ public sealed class ProviderConnectionService(IFieldEncryptor encryptor, TimePro
             await beforeCommit(result, ct);
         await tx.CommitAsync(ct);
         return result;
+    }
+
+    /// <summary>Fix round 1 (review M1): whether the locked row's config still names the Twilio account the keys were verified for.</summary>
+    private static bool LockedAccountIs(ProviderConnection row, string accountRef)
+    {
+        using var config = JsonDocument.Parse(string.IsNullOrWhiteSpace(row.ConfigJson) ? "{}" : row.ConfigJson);
+        return string.Equals(ProviderKeyVerifier.TwilioAccountSid(config.RootElement), accountRef, StringComparison.Ordinal);
     }
 
     private static string LastErrorOf(string reasonCode) =>
