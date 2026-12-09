@@ -1,3 +1,4 @@
+using DealerPlatform.Crm.Messaging.Providers;
 using DealerPlatform.Data;
 using DealerPlatform.Data.Crm;
 using DealerPlatform.Data.Integration;
@@ -45,9 +46,27 @@ public interface IChannelLiveStatus
     Task<bool> IsOnboardingEmailTestSendAsync(PlatformDbContext db, Guid tenantId, Guid messageId, CancellationToken ct);
 }
 
-/// <inheritdoc />
-public sealed class ChannelLiveStatus : IChannelLiveStatus
+/// <summary>
+/// The email and SMS live checks of <see cref="IChannelLiveStatus"/>.
+/// <para>
+/// Plan 5 Task 9 (review fix round 1): in dealer-owned email mode (<see cref="ProviderConnectionService.IsDealerOwnedEmailAsync"/>) a rooftop is
+/// live only when all hold: (a) the group's connect steps (<c>EmailGroup/subuser</c>, <c>/subdomain</c>) are Done <b>and</b> carry the adopted
+/// marker (Done steps left from managed mode never count); (b) the rooftop has an own-domain sender: its own <c>EmailRooftopDomain</c> track
+/// Done, or the group's <c>EmailGroupDomain</c> (which covers every rooftop); (c) <c>EmailGroup/test-send</c> is Done; (d) <c>EmailGroup/live</c>
+/// is Done (the operator's sign-off). Its onboarding test email likewise needs (a). Managed mode is unchanged.
+/// </para>
+/// </summary>
+public sealed class ChannelLiveStatus(TimeProvider? time = null) : IChannelLiveStatus
 {
+    private readonly TimeProvider _time = time ?? TimeProvider.System;
+
+    private Task<bool> DealerOwnedEmailAsync(PlatformDbContext db, Guid tenantId, CancellationToken ct) =>
+        ProviderConnectionService.IsDealerOwnedEmailAsync(db, tenantId, DealerPlatform.Settings.EntitlementService.ToUtc(_time.GetUtcNow().UtcDateTime), ct);
+
+    /// <summary>(a): the group's connect steps Done and marked adopted (by connecting the dealer's own account, not left from managed mode).</summary>
+    private static bool Connected(IEnumerable<MessagingOnboarding> rows) =>
+        new[] { OnboardingSteps.Subuser, OnboardingSteps.Subdomain }.All(step => rows.Any(o => o.Track == OnboardingTrack.EmailGroup && o.RooftopId == null
+            && o.Step == step && o.Status == OnboardingStepStatus.Done && OnboardingService.IsAdopted(o.ConfigJson)));
     /// <inheritdoc />
     public async Task<bool> IsOnboardingTestSendAsync(PlatformDbContext db, Guid tenantId, Guid rooftopId, Guid messageId, CancellationToken ct)
     {
@@ -80,7 +99,9 @@ public sealed class ChannelLiveStatus : IChannelLiveStatus
         return rows.Any(o => o.Step == OnboardingSteps.TestSend && o.Status is OnboardingStepStatus.InProgress or OnboardingStepStatus.WaitingOnProvider
                              && o.ProviderRef == reference)
                && rows.Any(o => o.Step == OnboardingSteps.Subuser && o.Status == OnboardingStepStatus.Done)
-               && rows.Any(o => o.Step == OnboardingSteps.Subdomain && o.Status == OnboardingStepStatus.Done);
+               && rows.Any(o => o.Step == OnboardingSteps.Subdomain && o.Status == OnboardingStepStatus.Done)
+               // Plan 5 Task 9: in dealer-owned mode the connect steps must be the adopted ones.
+               && (!await DealerOwnedEmailAsync(db, tenantId, ct) || Connected(rows));
     }
 
     /// <inheritdoc />
@@ -110,21 +131,17 @@ public sealed class ChannelLiveStatus : IChannelLiveStatus
                 var ownBrand = OnboardingService.IsOwnBrandUnit(rooftopRows);
                 return TrackDone(OnboardingTrack.SmsBrand, ownBrand ? rooftopId : null);
             case ContactChannel.Email:
-                var ownDomainLive = (TrackDone(OnboardingTrack.EmailRooftopDomain, rooftopId) || TrackDone(OnboardingTrack.EmailGroupDomain, null))
-                                    && Done(OnboardingTrack.EmailGroup, null, OnboardingSteps.Subuser) && Done(OnboardingTrack.EmailGroup, null, OnboardingSteps.Subdomain);
-                // Plan 5 Task 9 fix round 1: a dealer-owned email account sends only from the dealer's own domain, so a rooftop is live only with
-                // a usable own-domain sender (its own domain live, or the group's, which covers every rooftop): the group track being Done is
-                // not enough, and the gate says channel-not-live rather than a send failing for lack of a sender. Managed mode is unchanged.
-                if (await DealerOwnedEmailAsync(db, ct))
-                    return ownDomainLive;
-                return TrackDone(OnboardingTrack.EmailGroup, null) || ownDomainLive;
+                var ownDomain = TrackDone(OnboardingTrack.EmailRooftopDomain, rooftopId) || TrackDone(OnboardingTrack.EmailGroupDomain, null);
+                // Plan 5 Task 9 (review fix round 1): dealer-owned email needs (a) the adopted connect steps, (b) an own-domain sender for this
+                // rooftop, (c) the test email delivered and (d) the operator's sign-off. Managed mode is unchanged.
+                if (await DealerOwnedEmailAsync(db, tenantId, ct))
+                    return Connected(rows) && ownDomain
+                           && Done(OnboardingTrack.EmailGroup, null, OnboardingSteps.TestSend) && Done(OnboardingTrack.EmailGroup, null, OnboardingSteps.Live);
+                return TrackDone(OnboardingTrack.EmailGroup, null)
+                    || (ownDomain && Done(OnboardingTrack.EmailGroup, null, OnboardingSteps.Subuser) && Done(OnboardingTrack.EmailGroup, null, OnboardingSteps.Subdomain));
             default:
                 return false;
         }
     }
 
-    /// <summary>Whether the tenant's email goes through a dealer's own SendGrid account (a non-disabled dealer-owned SendGrid email connection).</summary>
-    private static Task<bool> DealerOwnedEmailAsync(PlatformDbContext db, CancellationToken ct) =>
-        db.Set<ProviderConnection>().AsNoTracking().AnyAsync(c => c.Provider == ProviderKind.SendGrid && c.Channel == ProviderChannel.Email
-                                                                 && c.Status != ProviderConnectionStatus.Disabled && c.Ownership == ConnectionOwnership.Dealer, ct);
 }

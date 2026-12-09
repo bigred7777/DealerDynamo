@@ -91,6 +91,25 @@ public sealed class ProviderConnectionService(IFieldEncryptor encryptor, TimePro
     public static Task<bool> IsDealerOwnedAsync(PlatformDbContext db, Guid tenantId, ProviderChannel channel, DateTime nowUtc, CancellationToken ct) =>
         EntitlementService.IsEnabledAsync(db, tenantId, null, DealerOwnedEntitlement(channel), nowUtc, ct);
 
+    /// <summary>
+    /// Plan 5 Task 9 (review fix round 1): <b>the</b> definition of a dealer-owned email channel, shared by the SendGrid provisioning refusals,
+    /// the connect action and the email live check. The rule: the tenant's email channel is dealer-owned when it has a non-disabled dealer-owned
+    /// email connection, and platform-managed when it has non-disabled email connections and none of them is dealer-owned; only while it has no
+    /// non-disabled email connection at all does the entitlement (<c>email.dealerOwnedAccount</c>) decide. The connection is the fact the
+    /// platform acts on; the entitlement is the intent before one exists. (At send time the resolver uses the resolved connection's own
+    /// <see cref="ProviderConnection.Ownership"/>.)
+    /// </summary>
+    public static async Task<bool> IsDealerOwnedEmailAsync(PlatformDbContext db, Guid tenantId, DateTime nowUtc, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        var owners = await db.Set<ProviderConnection>().AsNoTracking()
+            .Where(c => c.TenantId == tenantId && c.Channel == ProviderChannel.Email && c.Status != ProviderConnectionStatus.Disabled)
+            .Select(c => c.Ownership).ToListAsync(ct);
+        return owners.Count > 0
+            ? owners.Contains(ConnectionOwnership.Dealer)
+            : await IsDealerOwnedAsync(db, tenantId, ProviderChannel.Email, nowUtc, ct);
+    }
+
     /// <summary>Longest accepted credential value.</summary>
     public const int MaxCredentialLength = 512;
 

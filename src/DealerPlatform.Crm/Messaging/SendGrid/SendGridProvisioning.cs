@@ -279,13 +279,20 @@ public sealed partial class SendGridProvisioning(
     }
 
     /// <summary>
-    /// Plan 5 Task 9: whether the tenant's email channel is the dealer's own SendGrid account: <c>email.dealerOwnedAccount</c> is effective, or the
-    /// group has a non-disabled dealer-owned SendGrid email connection (both are checked, so neither alone lets a managed-only step run).
+    /// Plan 5 Task 9: whether the tenant's email channel is the dealer's own SendGrid account, by the one shared rule
+    /// (<see cref="ProviderConnectionService.IsDealerOwnedEmailAsync"/>: a non-disabled dealer-owned email connection; with no email connection
+    /// yet, the entitlement).
     /// </summary>
-    public async Task<bool> DealerOwnedAsync(PlatformDbContext db, Guid tenantId, CancellationToken ct) =>
-        await ProviderConnectionService.IsDealerOwnedAsync(db, tenantId, ProviderChannel.Email, EntitlementService.ToUtc(time.GetUtcNow().UtcDateTime), ct)
-        || await db.Set<ProviderConnection>().AsNoTracking().AnyAsync(c => c.Provider == ProviderKind.SendGrid && c.Channel == ProviderChannel.Email
-                                                                         && c.Status != ProviderConnectionStatus.Disabled && c.Ownership == ConnectionOwnership.Dealer, ct);
+    public Task<bool> DealerOwnedAsync(PlatformDbContext db, Guid tenantId, CancellationToken ct) =>
+        ProviderConnectionService.IsDealerOwnedEmailAsync(db, tenantId, EntitlementService.ToUtc(time.GetUtcNow().UtcDateTime), ct);
+
+    /// <summary>
+    /// Review fix round 1: in dealer-owned mode the dealer's account must be connected first (<see cref="SendGridAdoption.ConnectedAsync"/>):
+    /// 409 <see cref="SendGridAdoption.NotConnected"/> otherwise, so no own-domain step or test email runs ahead of the connect action (and its
+    /// refusals, such as an EU-region account).
+    /// </summary>
+    private static async Task<ProvisioningResult.Problem?> NotConnectedAsync(PlatformDbContext db, CancellationToken ct) =>
+        await SendGridAdoption.ConnectedAsync(db, ct) ? null : new ProvisioningResult.Problem(ProvisioningProblemKind.Conflict, SendGridAdoption.NotConnected);
 
     private static ProvisioningResult.Problem DealerOwnedRefused() => new(ProvisioningProblemKind.Conflict, TwilioProvisioning.AccountModeDealerOwned);
 
@@ -345,7 +352,12 @@ public sealed partial class SendGridProvisioning(
 
     /// <summary>The <c>Ops:ProvisionEmail</c> audit row: the operator (or system name), the action, the unit and the outcome code. Nothing else.</summary>
     internal static Task AuditAsync(PlatformDbContext db, Guid entityId, string action, Guid? rooftopId, string actor, string outcome, CancellationToken ct) =>
-        db.AuditActionAsync(nameof(MessagingOnboarding), entityId, AuditSettings.OpsPrefix + "ProvisionEmail",
+        AuditAsync(db, nameof(MessagingOnboarding), entityId, action, rooftopId, actor, outcome, ct);
+
+    /// <summary>As the other overload, on an entity of type <paramref name="entityType"/> (its id is <paramref name="entityId"/>).</summary>
+    internal static Task AuditAsync(
+        PlatformDbContext db, string entityType, Guid entityId, string action, Guid? rooftopId, string actor, string outcome, CancellationToken ct) =>
+        db.AuditActionAsync(entityType, entityId, AuditSettings.OpsPrefix + "ProvisionEmail",
             JsonSerializer.Serialize(new { Operator = actor, Action = action, RooftopId = rooftopId, Outcome = outcome }, AuditSettings.Json), ct);
 
     /// <summary>A failed SendGrid call as (problem kind, step status, reason code).</summary>
@@ -931,13 +943,15 @@ public sealed partial class SendGridProvisioning(
         await using var held = await LockAsync(db, tenantId, ct);
         if (held is null)
             return Busy();
+        // Plan 5 Task 9: a dealer-owned channel tests from the rooftop's own domain only (it has no shared-domain sender), once connected.
+        var ownDomainOnly = await DealerOwnedAsync(db, tenantId, ct);
+        if (ownDomainOnly && await NotConnectedAsync(db, ct) is { } notConnected)
+            return notConnected;
         foreach (var step in new[] { OnboardingSteps.Subuser, OnboardingSteps.Subdomain })
             if (await StepRowAsync(db, OnboardingTrack.EmailGroup, null, step, ct) is not { Status: OnboardingStepStatus.Done })
                 return new ProvisioningResult.Problem(ProvisioningProblemKind.OutOfOrder, "out-of-order", BlockingStep: step);
         if (await GroupConnectionAsync(db, ct) is not { } connection)
             return new ProvisioningResult.Problem(ProvisioningProblemKind.OutOfOrder, "out-of-order", BlockingStep: OnboardingSteps.Subuser);
-        // Plan 5 Task 9: a dealer-owned channel tests from the rooftop's own domain only (it has no shared-domain sender).
-        var ownDomainOnly = await DealerOwnedAsync(db, tenantId, ct);
         var customerId = await db.Set<CustomerEmail>().AsNoTracking().Where(e => e.Address == point && !e.IsDeleted)
             .OrderBy(e => e.CreatedAt).ThenBy(e => e.Id).Select(e => (Guid?)e.CustomerId).FirstOrDefaultAsync(ct);
         if (customerId is null)
@@ -1026,6 +1040,8 @@ public sealed partial class SendGridProvisioning(
         await using var held = await LockAsync(db, tenantId, ct);
         if (held is null)
             return Busy();
+        if (dealerOwned && await NotConnectedAsync(db, ct) is { } notConnected)
+            return notConnected;
         if (await StepRowAsync(db, OnboardingTrack.EmailGroup, null, OnboardingSteps.Subuser, ct) is not { Status: OnboardingStepStatus.Done })
             return new ProvisioningResult.Problem(ProvisioningProblemKind.OutOfOrder, "out-of-order", BlockingStep: OnboardingSteps.Subuser);
         var (account, accountProblem) = await AccountAsync(db, tenantId, dealerOwned, parentKey, ct);
@@ -1086,6 +1102,8 @@ public sealed partial class SendGridProvisioning(
         await using var held = await LockAsync(db, tenantId, ct);
         if (held is null)
             return Busy();
+        if (dealerOwned && await NotConnectedAsync(db, ct) is { } notConnected)
+            return notConnected;
         var (account, accountProblem) = await AccountAsync(db, tenantId, dealerOwned, parentKey, ct);
         if (account is null)
             return accountProblem!;

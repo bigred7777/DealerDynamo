@@ -140,13 +140,14 @@ public sealed class SendGridAdoptionTests(PlatformFixture platform) : IAsyncLife
     /// A tenant whose email account is its own: <c>email.included</c> and <c>email.dealerOwnedAccount</c>, no onboarding rows, the dealer's account
     /// at the fake, and a dealer-owned SendGrid connection created, verified and activated through the ops endpoints.
     /// </summary>
-    private async Task<Dealer> DealerAsync(Host h, long userId = 8101, string? region = null)
+    private async Task<Dealer> DealerAsync(Host h, long userId = 8101, string? region = null, bool keepOnboarding = false)
     {
         var (tenantId, a, b) = await CrmTestData.TenantAsync(Sql, "Sga");
         await CrmTestData.EnableMessagingAsync(Sql, tenantId, [], ContactChannel.Email);
         await using (var db = TenantScope.Create(Sql, tenantId))
         {
-            db.RemoveRange(await db.Set<MessagingOnboarding>().ToListAsync());
+            if (!keepOnboarding)
+                db.RemoveRange(await db.Set<MessagingOnboarding>().ToListAsync());
             db.Add(new TenantSetting { TenantId = tenantId, Key = DealerPlatform.Crm.Time.RooftopClock.SettingKey, Value = "America/New_York" });
             await db.SaveChangesAsync();
         }
@@ -268,6 +269,22 @@ public sealed class SendGridAdoptionTests(PlatformFixture platform) : IAsyncLife
         var verified = await ActAsync(h, d.TenantId, "own-domain/verify", new { rooftopId });
         Assert.Equal("Done", verified.GetProperty("status").GetString());
         return domain;
+    }
+
+    /// <summary>The group's test email marked delivered (as the reconciler records it) and the operator's <c>EmailGroup/live</c> sign-off.</summary>
+    private async Task SignOffAsync(Host h, Dealer d)
+    {
+        await using (var db = TenantScope.Create(Sql, d.TenantId))
+            Assert.IsType<OnboardingWriteResult.Ok>(await new OnboardingService(h.Services.GetRequiredService<IFieldEncryptor>()).SetAsync(db, d.TenantId,
+                OnboardingTrack.EmailGroup, null, OnboardingSteps.TestSend, OnboardingStepStatus.Done, null, null, "test", default));
+        await SetLiveAsync(h, d, "Done");
+    }
+
+    private async Task SetLiveAsync(Host h, Dealer d, string status, HttpStatusCode expected = HttpStatusCode.OK)
+    {
+        var live = await StepAsync(d.TenantId, OnboardingTrack.EmailGroup, null, OnboardingSteps.Live);
+        await RawAsync(h, HttpMethod.Post, $"/ops/tenants/{d.TenantId}/onboarding/email-group/live", new { status, reason = "Operator sign-off" }, expected,
+            expected == HttpStatusCode.OK ? null : ProvisioningFailed, live is null ? null : "\"" + Convert.ToBase64String(live.RowVersion) + "\"");
     }
 
     private async Task<string?> SenderAsync(Guid tenantId, Guid rooftopId)
@@ -465,6 +482,9 @@ public sealed class SendGridAdoptionTests(PlatformFixture platform) : IAsyncLife
         AssertDealerAccountOnly(h, d);
         var sender = await SenderAsync(d.TenantId, d.RooftopA);
         Assert.EndsWith("@" + domain, sender, StringComparison.Ordinal);
+        // Review fix round 1: a verified domain alone does not make the rooftop live: the test email and the operator's sign-off come first.
+        Assert.False(await LiveAsync(d.TenantId, d.RooftopA));
+        await SignOffAsync(h, d);
         Assert.True(await LiveAsync(d.TenantId, d.RooftopA));
         Assert.False(await LiveAsync(d.TenantId, d.RooftopB));
 
@@ -540,6 +560,7 @@ public sealed class SendGridAdoptionTests(PlatformFixture platform) : IAsyncLife
         var d = await DealerAsync(h);
         await ConnectAsync(h, d);
         await OwnDomainLiveAsync(h, d, d.RooftopA, "fakemotors-rec.example");
+        await SignOffAsync(h, d);
         Assert.True(await LiveAsync(d.TenantId, d.RooftopA));
 
         // In place: the reconciler reads only, and leaves everything as it is.
@@ -795,11 +816,235 @@ public sealed class SendGridAdoptionTests(PlatformFixture platform) : IAsyncLife
         Assert.Equal(SendGateReasons.ChannelNotLive, Assert.IsType<ProviderResolution.Blocked>(await ResolveAsync(h, d.TenantId, d.RooftopB)).Reason);
 
         await OwnDomainLiveAsync(h, d, null, "fakegroup-live.example");
+        Assert.False(await LiveAsync(d.TenantId, d.RooftopA));
+        await SignOffAsync(h, d);
         foreach (var rooftop in new[] { d.RooftopA, d.RooftopB })
         {
             Assert.True(await LiveAsync(d.TenantId, rooftop));
             var ready = Assert.IsType<ProviderResolution.Ready>(await ResolveAsync(h, d.TenantId, rooftop));
             Assert.EndsWith("@fakegroup-live.example", ready.FromAddress, StringComparison.Ordinal);
         }
+    }
+
+    // ---- review fix round 1 -----------------------------------------------------------------------------------------------------------------
+
+    [Fact]
+    public async Task Dealer_rooftop_is_not_live_until_test_send_and_sign_off()
+    {
+        var h = await HostAsync();
+        var d = await DealerAsync(h);
+        var to = $"pat-{Guid.NewGuid():N}@example.com";
+        var customerId = await CrmTestData.CustomerAsync(Sql, d.TenantId, "Test", "Recipient", emails: [to]);
+        await Routing.AssignInboundAddressAsync(Sql, d.TenantId, d.RooftopA, "Email", $"crm-{Guid.NewGuid():N}@inbound.dealer.example", "crm");
+
+        // Nothing runs ahead of connecting the dealer's account.
+        Assert.Equal(SendGridAdoption.NotConnected, ReasonCode(await ActAsync(h, d.TenantId, "own-domain", new { rooftopId = d.RooftopA, domain = "fakemotors-gate.example" },
+            HttpStatusCode.Conflict, ProvisioningFailed)));
+        Assert.Equal(SendGridAdoption.NotConnected, ReasonCode(await ActAsync(h, d.TenantId, "own-domain/verify", new { rooftopId = d.RooftopA },
+            HttpStatusCode.Conflict, ProvisioningFailed)));
+        Assert.Equal(SendGridAdoption.NotConnected, ReasonCode(await ActAsync(h, d.TenantId, "test-send", new { rooftopId = d.RooftopA, to },
+            HttpStatusCode.Conflict, ProvisioningFailed)));
+        Assert.Empty(h.Fake.Requests);
+
+        await ConnectAsync(h, d);
+        // The test email needs the rooftop's own domain (it goes from it, with the dealer's key).
+        Assert.Equal(SendGridProvisioning.OwnDomainRequired, ReasonCode(await ActAsync(h, d.TenantId, "test-send", new { rooftopId = d.RooftopA, to },
+            HttpStatusCode.Conflict, ProvisioningFailed)));
+        var domain = await OwnDomainLiveAsync(h, d, d.RooftopA, "fakemotors-gate.example");
+        Assert.False(await LiveAsync(d.TenantId, d.RooftopA));
+
+        // The test email: exactly that message passes the gate, from the own domain with the dealer's key; the rooftop is still not live.
+        var messageId = (await ActAsync(h, d.TenantId, "test-send", new { rooftopId = d.RooftopA, to })).GetProperty("messageId").GetGuid();
+        Assert.False(await LiveAsync(d.TenantId, d.RooftopA));
+        await using (var db = TenantScope.Create(Sql, d.TenantId))
+            Assert.Equal(SendOutcome.Sent, await h.Services.GetRequiredService<MessageService>().SendQueuedAsync(db, messageId, default));
+        var send = Assert.Single(h.Fake.Requests, r => r.Uri.AbsolutePath == SendGridClient.MailSendPath);
+        Assert.Equal(("Bearer " + d.Key, (string?)null), (send.Authorization, send.OnBehalfOf));
+        Assert.EndsWith("@" + domain, JsonDocument.Parse(send.Body).RootElement.GetProperty("from").GetProperty("email").GetString(), StringComparison.Ordinal);
+        Assert.Equal(SendGateReasons.ChannelNotLive, Assert.IsType<ProviderResolution.Blocked>(await ResolveAsync(h, d.TenantId, d.RooftopA)).Reason);
+
+        // Delivered: the reconciler makes test-send Done; still not live without the operator's sign-off.
+        await using (var db = TenantScope.Create(Sql, d.TenantId))
+        {
+            (await db.Set<Message>().SingleAsync(m => m.Id == messageId)).DeliveryStatus = DeliveryStatus.Delivered;
+            await db.SaveChangesAsync();
+        }
+        await ReconcileAsync(h, d.TenantId);
+        Assert.Equal(OnboardingStepStatus.Done, (await StepAsync(d.TenantId, OnboardingTrack.EmailGroup, null, OnboardingSteps.TestSend))!.Status);
+        Assert.False(await LiveAsync(d.TenantId, d.RooftopA));
+        Assert.Equal(SendGateReasons.ChannelNotLive, Assert.IsType<ProviderResolution.Blocked>(await ResolveAsync(h, d.TenantId, d.RooftopA)).Reason);
+
+        await SetLiveAsync(h, d, "Done");
+        Assert.True(await LiveAsync(d.TenantId, d.RooftopA));
+        Assert.IsType<ProviderResolution.Ready>(await ResolveAsync(h, d.TenantId, d.RooftopA));
+        Assert.False(await LiveAsync(d.TenantId, d.RooftopB));
+        Assert.NotEqual(Guid.Empty, customerId);
+    }
+
+    [Fact]
+    public async Task Managed_era_done_steps_do_not_count_in_dealer_mode()
+    {
+        var h = await HostAsync();
+        // A tenant whose whole EmailGroup track is Done from managed mode (no adopted marker), and the rooftop's own-domain track Done.
+        var d = await DealerAsync(h, keepOnboarding: true);
+        var onboarding = new OnboardingService(h.Services.GetRequiredService<IFieldEncryptor>());
+        await using (var db = TenantScope.Create(Sql, d.TenantId))
+        {
+            Assert.Equal(OnboardingSteps.For(OnboardingTrack.EmailGroup).Count,
+                await db.Set<MessagingOnboarding>().CountAsync(o => o.Track == OnboardingTrack.EmailGroup && o.Status == OnboardingStepStatus.Done));
+            foreach (var step in OnboardingSteps.For(OnboardingTrack.EmailRooftopDomain))
+                Assert.IsType<OnboardingWriteResult.Ok>(await onboarding.SetAsync(db, d.TenantId, OnboardingTrack.EmailRooftopDomain, d.RooftopA, step,
+                    OnboardingStepStatus.Done, step == OnboardingSteps.DomainRequested ? "fakemotors-era.example" : null, null, "test", default));
+        }
+
+        // Dealer-owned now: the managed-era connect steps do not count, so nothing is live and the gate says so.
+        Assert.False(await LiveAsync(d.TenantId, d.RooftopA));
+        Assert.Equal(SendGateReasons.ChannelNotLive, Assert.IsType<ProviderResolution.Blocked>(await ResolveAsync(h, d.TenantId, d.RooftopA)).Reason);
+        // Own-domain steps refuse too until the dealer's account is connected.
+        Assert.Equal(SendGridAdoption.NotConnected, ReasonCode(await ActAsync(h, d.TenantId, "own-domain/verify", new { rooftopId = d.RooftopA },
+            HttpStatusCode.Conflict, ProvisioningFailed)));
+
+        // Connected (adopted marker on subuser and subdomain): the remaining conditions already hold, so A is live.
+        await ConnectAsync(h, d);
+        Assert.True(await LiveAsync(d.TenantId, d.RooftopA));
+        Assert.False(await LiveAsync(d.TenantId, d.RooftopB));
+    }
+
+    [Fact]
+    public async Task Reconciler_401_marks_auth_failed_and_recovers_after_a_key_put()
+    {
+        var h = await HostAsync();
+        var d = await DealerAsync(h);
+        await ConnectAsync(h, d);
+        await OwnDomainLiveAsync(h, d, d.RooftopA, "fakemotors-401.example");
+        await SignOffAsync(h, d);
+        Assert.IsType<ProviderResolution.Ready>(await ResolveAsync(h, d.TenantId, d.RooftopA));
+
+        // The dealer revokes the key: SendGrid answers 401. The connection is marked AuthFailed (sends stop with that reason); the step keeps Done
+        // with the code.
+        h.SendGrid.DealerAccounts.TryRemove(d.Key, out _);
+        await ReconcileAsync(h, d.TenantId);
+        var row = await ConnectionAsync(d);
+        Assert.Equal((ProviderConnectionStatus.AuthFailed, SendGridAdoption.AuthFailedCode), (row.Status, row.LastError));
+        var step = (await StepAsync(d.TenantId, OnboardingTrack.EmailGroup, null, OnboardingSteps.Subdomain))!;
+        Assert.Equal((OnboardingStepStatus.Done, SendGridAdoption.AuthFailedCode), (step.Status, step.LastError));
+        // Sends stop: the group's only connection is AuthFailed (the resolver reports a group connection that is not Active as no-connection,
+        // as it does in managed mode; the connection's status and LastError carry the reason).
+        Assert.Equal(SendGateReasons.NoConnection, Assert.IsType<ProviderResolution.Blocked>(await ResolveAsync(h, d.TenantId, d.RooftopA)).Reason);
+
+        // A new key of the same account, verified through the key PUT: the connection is Active again, and the next reconcile clears the step.
+        const string newKey = "fake-dealer-sendgrid-adopt-key-renewed-0001";
+        h.SendGrid.DealerAccounts[newKey] = d.Account;
+        await RawAsync(h, HttpMethod.Put, $"/ops/tenants/{d.TenantId}/connections/{d.ConnectionId}/secret", new { credentials = new { sendGridApiKey = newKey } },
+            HttpStatusCode.NoContent, ifMatch: "\"" + Convert.ToBase64String(row.RowVersion) + "\"");
+        Assert.Equal(ProviderConnectionStatus.Active, (await ConnectionAsync(d)).Status);
+        await ReconcileAsync(h, d.TenantId);
+        step = (await StepAsync(d.TenantId, OnboardingTrack.EmailGroup, null, OnboardingSteps.Subdomain))!;
+        Assert.Equal((OnboardingStepStatus.Done, (string?)null), (step.Status, step.LastError));
+        Assert.IsType<ProviderResolution.Ready>(await ResolveAsync(h, d.TenantId, d.RooftopA));
+        Assert.DoesNotContain(newKey, await EverythingAsync(d.TenantId), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Reconciler_403_records_forbidden_keeps_live_and_clears()
+    {
+        var h = await HostAsync();
+        var d = await DealerAsync(h);
+        await ConnectAsync(h, d);
+        await OwnDomainLiveAsync(h, d, d.RooftopA, "fakemotors-403.example");
+        await SignOffAsync(h, d);
+        var webhookPath = SendGridAdoption.WebhookPath(Ours(d).Id);
+        h.SendGrid.Intercept = seen => seen.Method == HttpMethod.Get && seen.Uri.AbsolutePath == webhookPath ? FakeSendGridProvisioning.Error(HttpStatusCode.Forbidden) : null;
+
+        await ReconcileAsync(h, d.TenantId);
+        var step = (await StepAsync(d.TenantId, OnboardingTrack.EmailGroup, null, OnboardingSteps.Subdomain))!;
+        Assert.Equal((OnboardingStepStatus.Done, SendGridAdoption.ForbiddenCode), (step.Status, step.LastError));
+        // A single refusal of a read-only check takes nothing down.
+        Assert.True(await LiveAsync(d.TenantId, d.RooftopA));
+        Assert.Equal(ProviderConnectionStatus.Active, (await ConnectionAsync(d)).Status);
+        Assert.IsType<ProviderResolution.Ready>(await ResolveAsync(h, d.TenantId, d.RooftopA));
+
+        // Still polled: the next clean check clears it by itself.
+        h.SendGrid.Intercept = null;
+        await ReconcileAsync(h, d.TenantId);
+        Assert.Null((await StepAsync(d.TenantId, OnboardingTrack.EmailGroup, null, OnboardingSteps.Subdomain))!.LastError);
+    }
+
+    [Fact]
+    public async Task Pending_promotion_completes_through_the_reconciler_in_dealer_mode()
+    {
+        var h = await HostAsync();
+        var d = await DealerAsync(h);
+        var adoption = h.Services.GetRequiredService<SendGridAdoption>();
+        adoption.BeforePromote = _ => throw new InvalidOperationException("test: the promotion fails");
+        try
+        {
+            Assert.Equal(WebhookPromotion.PendingCode, ReasonCode(await ConnectAsync(h, d, expected: HttpStatusCode.Conflict)));
+        }
+        finally
+        {
+            adoption.BeforePromote = null;
+        }
+        var pending = (await StepAsync(d.TenantId, OnboardingTrack.EmailGroup, null, OnboardingSteps.Subdomain))!;
+        Assert.Equal((OnboardingStepStatus.ActionRequired, WebhookPromotion.PendingCode), (pending.Status, pending.LastError));
+        Assert.NotEqual(OnboardingStepStatus.Done, (await StepAsync(d.TenantId, OnboardingTrack.EmailGroup, null, OnboardingSteps.Subuser))?.Status);
+        var oldKey = await ActiveKeyAsync(h, d);
+        Assert.NotEqual(ApiFactory.WebhooksPublicBaseUrl + SendGridEmailProvider.EventsPath(oldKey!), Ours(d).Url);
+
+        // The reconciler promotes the staged key SendGrid carries and records the connect steps, both Done and adopted.
+        var writes = Writes(h).Count;
+        await ReconcileAsync(h, d.TenantId);
+        var subdomain = (await StepAsync(d.TenantId, OnboardingTrack.EmailGroup, null, OnboardingSteps.Subdomain))!;
+        var subuser = (await StepAsync(d.TenantId, OnboardingTrack.EmailGroup, null, OnboardingSteps.Subuser))!;
+        Assert.Equal((OnboardingStepStatus.Done, (string?)null, Ours(d).Id), (subdomain.Status, subdomain.LastError, subdomain.ProviderRef));
+        Assert.Equal((OnboardingStepStatus.Done, (string?)null, "8101"), (subuser.Status, subuser.LastError, subuser.ProviderRef));
+        Assert.True(OnboardingService.IsAdopted(subdomain.ConfigJson) && OnboardingService.IsAdopted(subuser.ConfigJson));
+        Assert.Null(WebhookPromotion.Read(subdomain.ConfigJson));
+        Assert.Equal(ApiFactory.WebhooksPublicBaseUrl + SendGridEmailProvider.EventsPath((await ActiveKeyAsync(h, d))!), Ours(d).Url);
+        Assert.Equal(writes, Writes(h).Count);
+        AssertDealerAccountOnly(h, d);
+
+        // And it stays: the next reconcile finds the webhook in place; a repeat connect writes nothing.
+        await ReconcileAsync(h, d.TenantId);
+        Assert.Null((await StepAsync(d.TenantId, OnboardingTrack.EmailGroup, null, OnboardingSteps.Subdomain))!.LastError);
+        Assert.Equal("Done", (await ConnectAsync(h, d)).GetProperty("status").GetString());
+        Assert.Equal(writes, Writes(h).Count);
+    }
+
+    [Fact]
+    public async Task Forbidden_global_delete_does_not_block_the_other_accounts()
+    {
+        var h = await HostAsync(parentKey: false);
+        var d = await DealerAsync(h);
+        // A second dealer-owned account: rooftop B's own connection, whose key may delete global unsubscribes.
+        const string otherKey = "fake-dealer-sendgrid-adopt-key-rooftop-b";
+        h.SendGrid.AddDealerAccount(otherKey, 8199);
+        var (created, createdResponse) = await RawAsync(h, HttpMethod.Post, $"/ops/tenants/{d.TenantId}/connections",
+            new { rooftopId = d.RooftopB, provider = "SendGrid", channel = "Email", ownership = "Dealer" }, HttpStatusCode.Created);
+        var otherId = created.GetProperty("id").GetGuid();
+        var (_, put) = await RawAsync(h, HttpMethod.Put, $"/ops/tenants/{d.TenantId}/connections/{otherId}/secret",
+            new { credentials = new { sendGridApiKey = otherKey } }, HttpStatusCode.NoContent, ifMatch: ETag(createdResponse));
+        await RawAsync(h, HttpMethod.Post, $"/ops/tenants/{d.TenantId}/connections/{otherId}/status", new { status = "Active", reason = "Dealer key verified" },
+            HttpStatusCode.NoContent, ifMatch: ETag(put));
+        // The group's account (created first) may not delete global unsubscribes.
+        d.Account.AllowGlobalSuppressionDelete = false;
+        while (h.Fake.Requests.TryDequeue(out _))
+        {
+        }
+
+        var address = $"reoptin-{Guid.NewGuid():N}@example.com";
+        var failed = await Assert.ThrowsAsync<SendGridSuppressionSyncException>(() => h.Services.GetRequiredService<ISuppressionSync>().OnOptInAsync(d.TenantId, address, default));
+        Assert.Equal((SendGridSuppressionSync.SuppressionForbidden, d.ConnectionId), (failed.Code, failed.ConnectionId));
+        // Both lists of both accounts were tried, each with its own key, before the one failure was raised.
+        var global = "/v3/asm/suppressions/global/" + Uri.EscapeDataString(address);
+        var bounces = "/v3/suppression/bounces/" + Uri.EscapeDataString(address);
+        Assert.Equal([("Bearer " + d.Key, global), ("Bearer " + d.Key, bounces), ("Bearer " + otherKey, global), ("Bearer " + otherKey, bounces)],
+            h.Fake.Requests.Select(r => (r.Authorization!, r.Uri.AbsolutePath)).ToList());
+        Assert.All(h.Fake.Requests, r => Assert.Null(r.OnBehalfOf));
+        // The code is logged with ids only.
+        var logs = string.Join("\n", _api.Logs.Entries.Select(e => e.AllText));
+        Assert.Contains(_api.Logs.Entries, e => e.AllText.Contains(SendGridSuppressionSync.SuppressionForbidden, StringComparison.Ordinal)
+                                                && e.AllText.Contains(d.ConnectionId.ToString(), StringComparison.Ordinal));
+        Assert.DoesNotContain(address, logs, StringComparison.OrdinalIgnoreCase);
     }
 }

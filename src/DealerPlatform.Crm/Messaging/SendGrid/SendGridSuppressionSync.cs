@@ -59,11 +59,14 @@ public sealed partial class SendGridSuppressionSync(
         var parentKey = accounts.Any(a => a.Ownership == ConnectionOwnership.Platform)
             ? ParentKey("to clear SendGrid suppressions after a re-opt-in")
             : null;
+        // Review fix round 1: a forbidden global delete on one account blocks neither that account's bounce list nor the tenant's other
+        // accounts; it is thrown once, after all of them, so the event is never reported done.
+        SendGridSuppressionSyncException? forbidden = null;
         foreach (var account in accounts)
         {
             if (await CredentialsAsync(tenantId, account, parentKey, ct) is not { } credentials)
                 continue;
-            SendGridSuppressionSyncException? forbidden = null;
+            var cleared = true;
             foreach (var list in Lists)
             {
                 try
@@ -72,14 +75,16 @@ public sealed partial class SendGridSuppressionSync(
                 }
                 catch (SendGridSuppressionSyncException e) when (e.Code == SuppressionForbidden)
                 {
-                    // The bounce list is still cleared; the refusal is reported after it (never as done).
-                    forbidden = e;
+                    LogForbidden(logger, tenantId, account.ConnectionId, SuppressionForbidden);
+                    forbidden ??= e;
+                    cleared = false;
                 }
             }
-            if (forbidden is not null)
-                throw forbidden;
-            LogCleared(logger, tenantId, account.ConnectionId);
+            if (cleared)
+                LogCleared(logger, tenantId, account.ConnectionId);
         }
+        if (forbidden is not null)
+            throw forbidden;
     }
 
     /// <summary>
@@ -189,10 +194,7 @@ public sealed partial class SendGridSuppressionSync(
             status = (int)response.StatusCode;
             // Fix round 1: a dealer's own key (no on-behalf-of) refused the global unsubscribe delete: a distinct code.
             if (status == 403 && onBehalfOf is null && list == SendGridSuppressionList.Unsubscribes)
-            {
-                LogFailed(logger, connectionId, list, SuppressionForbidden);
                 throw new SendGridSuppressionSyncException(connectionId, SuppressionForbidden);
-            }
         }
         catch (Exception e) when (!ct.IsCancellationRequested && e is HttpRequestException or IOException or OperationCanceledException or TimeoutException)
         {
@@ -231,6 +233,13 @@ public sealed partial class SendGridSuppressionSync(
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "SendGrid suppression sync: tenant {TenantId} connection {ConnectionId} has no usable config; skipped.")]
     private static partial void LogSkipped(ILogger logger, Guid tenantId, Guid connectionId);
+
+    /// <summary>
+    /// Review fix round 1: the consumer host logs and parks a failed event under the exception's type name only, so the refusal's code is logged
+    /// here (ids and the code only).
+    /// </summary>
+    [LoggerMessage(Level = LogLevel.Warning, Message = "SendGrid suppression sync: tenant {TenantId} connection {ConnectionId} may not delete a global unsubscribe ({Reason}); the other lists and accounts were still cleared, and the event fails (retried within the consumer's limits, then parked).")]
+    private static partial void LogForbidden(ILogger logger, Guid tenantId, Guid connectionId, string reason);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "SendGrid suppression sync for connection {ConnectionId} ({List}) failed: {Reason}; the event will be retried.")]
     private static partial void LogFailed(ILogger logger, Guid connectionId, SendGridSuppressionList list, string reason);

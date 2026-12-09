@@ -53,6 +53,12 @@ public sealed partial class SendGridAdoption(
     /// <summary>Fix round 1: SendGrid refused (403) adding our event webhook beside the dealer's: the key may not create webhooks.</summary>
     public const string WebhookCreateForbidden = "sendgrid-webhook-create-forbidden";
 
+    /// <summary>Review fix round 1: a dealer-owned email step that needs the dealer's account connected first (<see cref="ConnectedAsync"/>).</summary>
+    public const string NotConnected = "sendgrid-not-connected";
+
+    /// <summary>Review fix round 1: the reconciler's read was refused with 403 (the step stays as it is; cleared when a later check passes).</summary>
+    public const string ForbiddenCode = "sendgrid-forbidden";
+
     /// <summary>Fix round 1: the connection is in SendGrid's EU region, whose API the platform's provisioning calls do not use.</summary>
     public const string RegionNotSupported = "sendgrid-region-not-supported";
     public const string AuthFailedCode = ProviderKeyVerifier.SendGridAuthFailed;
@@ -71,6 +77,19 @@ public sealed partial class SendGridAdoption(
 
     /// <summary>Test seam: awaited inside the record transaction, before it commits (a throw rolls the record back).</summary>
     internal Func<Task>? BeforeRecord { get; set; }
+
+    /// <summary>Test seam: awaited between SendGrid's confirmation and the route key promotion, with the staged key's row id (a throw fails the promotion).</summary>
+    internal Func<Guid, Task>? BeforePromote { get; set; }
+
+    /// <summary>Whether the dealer's account is connected: the group's <c>subuser</c> and <c>subdomain</c> Done and carrying the adopted marker.</summary>
+    public static async Task<bool> ConnectedAsync(PlatformDbContext db, CancellationToken ct)
+    {
+        var rows = await db.Set<MessagingOnboarding>().AsNoTracking()
+            .Where(o => o.Track == OnboardingTrack.EmailGroup && o.RooftopId == null && o.Status == OnboardingStepStatus.Done
+                        && (o.Step == OnboardingSteps.Subuser || o.Step == OnboardingSteps.Subdomain))
+            .Select(o => new { o.Step, o.ConfigJson }).ToListAsync(ct);
+        return OnboardingService.AdoptedEmailSteps.All(step => rows.Any(o => o.Step == step && OnboardingService.IsAdopted(o.ConfigJson)));
+    }
 
     // ---- shared with the provisioning actions and the reconciler ---------------------------------------------------------------------------
 
@@ -146,7 +165,8 @@ public sealed partial class SendGridAdoption(
     public async Task<ProvisioningResult> ConnectAsync(PlatformDbContext db, Guid tenantId, bool replaceWebhook, string actor, CancellationToken ct)
     {
         const string action = "adopt";
-        if (!await ProviderConnectionService.IsDealerOwnedAsync(db, tenantId, ProviderChannel.Email, EntitlementService.ToUtc(time.GetUtcNow().UtcDateTime), ct))
+        // Review fix round 1: the one shared rule (a dealer-owned email connection; with none yet, the entitlement).
+        if (!await ProviderConnectionService.IsDealerOwnedEmailAsync(db, tenantId, EntitlementService.ToUtc(time.GetUtcNow().UtcDateTime), ct))
             return Refused(tenantId, action, NotDealerOwned);
         if (MessagingProviders.NormalizePublicBaseUrl(configuration[MessagingProviders.WebhooksPublicBaseUrlKey]) is not { } baseUrl)
             return new ProvisioningResult.Problem(ProvisioningProblemKind.NotConfigured, SendGridProvisioning.WebhooksNotConfigured);
@@ -306,6 +326,8 @@ public sealed partial class SendGridAdoption(
 
         try
         {
+            if (BeforePromote is { } promoteHook)
+                await promoteHook(staged.Id);
             await using var tx = await db.Database.BeginTransactionAsync(ct);
             await routes.PromoteAsync(db, tenantId, connectionId, ProviderKind.SendGrid, staged.Id, ct, ProviderWebhookRouteService.RetiredGrace(configuration));
             await tx.CommitAsync(ct);
@@ -403,7 +425,8 @@ public sealed partial class SendGridAdoption(
         db.ChangeTracker.Clear();
         await using (var tx = await db.Database.BeginTransactionAsync(ct))
         {
-            await SendGridProvisioning.AuditAsync(db, connectionId, action, null, actor, "failed:" + code, ct);
+            // Review fix round 1: the row names the connection, so its entity type is the connection's.
+            await SendGridProvisioning.AuditAsync(db, nameof(ProviderConnection), connectionId, action, null, actor, "failed:" + code, ct);
             await tx.CommitAsync(ct);
         }
         db.ChangeTracker.Clear();

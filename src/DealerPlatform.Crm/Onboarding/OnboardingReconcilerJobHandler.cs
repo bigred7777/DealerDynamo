@@ -39,7 +39,10 @@ namespace DealerPlatform.Crm.Onboarding;
 /// <item>Plan 5 Task 9, a dealer-owned email channel's adopted <c>EmailGroup/subdomain</c> (Done): its event webhook in the dealer's own account,
 /// read with the dealer's own key and no <c>on-behalf-of</c>, must still be enabled on our active route key's URL with the CRM's events and
 /// signed with the key we store; otherwise ActionRequired <c>webhooks-changed</c> (the channel leaves Live). Reads only: drift is reported,
-/// never repaired (re-running the connect action repairs it).</item>
+/// never repaired (re-running the connect action repairs it). Review fix round 1: a 403 records <c>sendgrid-forbidden</c> and a 401
+/// <c>sendgrid-auth-failed</c> (and marks the connection AuthFailed, which stops sends) on the step, which stays Done; both clear by themselves
+/// when a later check passes (after a 401, once a verified key PUT has made the connection Active again). A pending webhook key from the connect
+/// action that SendGrid carries is promoted and, as the connect action would have, the connect steps are recorded Done and adopted.</item>
 /// </list>
 /// The provider's free text (a rejection's reason) is never stored or logged: only these codes (ruling 5). A 401 marks the unit's connection
 /// AuthFailed and the step ActionRequired <c>twilio-auth-failed</c> (ruling 6); a provider object that is gone is ActionRequired
@@ -165,8 +168,10 @@ public sealed partial class OnboardingReconcilerJobHandler : IScheduledJobHandle
             || (o.Track == OnboardingTrack.SmsBrand && o.Step == OnboardingSteps.MessagingService && o.Status == OnboardingStepStatus.Done
                 && o.ProviderRef != null && o.ConfigJson != null && o.ConfigJson.Contains(OnboardingService.AdoptedMarker))
             // Plan 5 Task 9: a dealer-owned email channel's event webhook (the adopted subdomain step), re-checked for drift while Done.
+            // Review fix round 1: also while it carries an error this check set itself (403, 401), so it clears when the check next passes.
             || (o.Track == OnboardingTrack.EmailGroup && o.RooftopId == null && o.Step == OnboardingSteps.Subdomain && o.Status == OnboardingStepStatus.Done
-                && o.LastError == null && o.ProviderRef != null && o.ConfigJson != null && o.ConfigJson.Contains(OnboardingService.AdoptedMarker))
+                && (o.LastError == null || o.LastError == SendGridAdoption.ForbiddenCode || o.LastError == SendGridAdoption.AuthFailedCode)
+                && o.ProviderRef != null && o.ConfigJson != null && o.ConfigJson.Contains(OnboardingService.AdoptedMarker))
             // Final fix wave (F6): a staged webhook key the provider has but that was not promoted.
             || (o.LastError == WebhookPromotion.PendingCode
                 && ((o.Track == OnboardingTrack.SmsBrand && o.Step == OnboardingSteps.MessagingService)
@@ -555,6 +560,17 @@ public sealed partial class OnboardingReconcilerJobHandler : IScheduledJobHandle
                 async c => await sendGrid.GetAsync(key, onBehalfOf, path, c) is SendGridCallResult.Ok ok
                     ? (true, SendGridProvisioningClient.Text(ok.Body, "url")) : (false, null),
                 _retiredGrace, _time.GetUtcNow().UtcDateTime, Actor, ct);
+            // Review fix round 1: a dealer's connect action whose key promotion was left pending had already done everything at SendGrid
+            // (webhook signed, its key stored, URL and events set); with the key promoted, its record is completed as the connect action would
+            // have: both connect steps Done together, adopted (FinishAsync keeps the adopted marker; it only removes the pending one).
+            if (outcome == WebhookPromotion.Outcome.Promoted && connection.Ownership == ConnectionOwnership.Dealer && !await SendGridAdoption.ConnectedAsync(db, ct)
+                && SendGridAdoption.VerifiedAccountRef(connection) is { } accountRef
+                && SendGridAdoption.ConfigValue(connection, SendGridAdoption.WebhookIdMember) is { Length: > 0 } recordedId)
+            {
+                var marked = await Onboarding.MarkAdoptedAsync(db, tenantId, OnboardingTrack.EmailGroup, null, OnboardingService.AdoptedEmailSteps,
+                    new Dictionary<string, string?> { [OnboardingSteps.Subuser] = accountRef, [OnboardingSteps.Subdomain] = recordedId }, Actor, ct);
+                LogPolled(_logger, tenantId, step.Id, marked is OnboardingWriteResult.Ok ? "connect-recorded" : "connect-record-refused:" + marked.GetType().Name);
+            }
         }
         LogPolled(_logger, tenantId, step.Id, "webhook-promotion:" + outcome);
     }
@@ -660,10 +676,7 @@ public sealed partial class OnboardingReconcilerJobHandler : IScheduledJobHandle
                 await MoveAsync(db, tenantId, step, OnboardingStepStatus.ActionRequired, SendGridAdoption.WebhooksChanged, ct);
                 return;
             case SendGridCallResult.AuthFailed failed:
-                // Fix round 1: a 401 (unknown or revoked key) also marks the connection AuthFailed, as for Twilio; a 403 may be a scope.
-                if (failed.Status == 401)
-                    await Connections.MarkAuthFailedAsync(db, connection.Id, SendGridAdoption.AuthFailedCode, ct);
-                await MoveAsync(db, tenantId, step, OnboardingStepStatus.ActionRequired, SendGridAdoption.AuthFailedCode, ct);
+                await RefusedAsync(db, tenantId, step, connection.Id, failed, ct);
                 return;
             case not SendGridCallResult.Ok:
                 LogPolled(_logger, tenantId, step.Id, SendGridProvisioning.ProviderUnavailableCode);
@@ -680,20 +693,40 @@ public sealed partial class OnboardingReconcilerJobHandler : IScheduledJobHandle
         {
             case SendGridCallResult.Ok ok when SendGridProvisioningClient.Text(ok.Body, "public_key")?.Trim() is { Length: > 0 } publicKey
                                                && publicKey == SendGridProvisioning.Config(connection)?.EventWebhookPublicKey:
+                // In place: an error this check recorded earlier (403, 401) clears by itself.
+                if (step.LastError is SendGridAdoption.ForbiddenCode or SendGridAdoption.AuthFailedCode)
+                {
+                    await Onboarding.SetStepConfigAsync(db, tenantId, step.Track, step.RooftopId, step.Step, json => json,
+                        error => error is SendGridAdoption.ForbiddenCode or SendGridAdoption.AuthFailedCode ? null : error, Actor, ct);
+                    LogPolled(_logger, tenantId, step.Id, "webhook-in-place:error-cleared");
+                    return;
+                }
                 LogPolled(_logger, tenantId, step.Id, "webhook-in-place");
                 return;
             case SendGridCallResult.Ok or SendGridCallResult.NotFound:
                 await MoveAsync(db, tenantId, step, OnboardingStepStatus.ActionRequired, SendGridAdoption.WebhooksChanged, ct);
                 return;
             case SendGridCallResult.AuthFailed failed:
-                if (failed.Status == 401)
-                    await Connections.MarkAuthFailedAsync(db, connection.Id, SendGridAdoption.AuthFailedCode, ct);
-                await MoveAsync(db, tenantId, step, OnboardingStepStatus.ActionRequired, SendGridAdoption.AuthFailedCode, ct);
+                await RefusedAsync(db, tenantId, step, connection.Id, failed, ct);
                 return;
             default:
                 LogPolled(_logger, tenantId, step.Id, SendGridProvisioning.ProviderUnavailableCode);
                 return;
         }
+    }
+
+    /// <summary>
+    /// Review fix round 1: SendGrid refused the dealer's key on a read-only check. The step stays where it is (a single refusal does not take the
+    /// channel out of Live) with the code as its LastError: <c>sendgrid-forbidden</c> for a 403 (it can be a scope or a passing refusal);
+    /// <c>sendgrid-auth-failed</c> for a 401, which also marks the connection AuthFailed so sends stop with that reason.
+    /// </summary>
+    private async Task RefusedAsync(PlatformDbContext db, Guid tenantId, MessagingOnboarding step, Guid connectionId, SendGridCallResult.AuthFailed failed, CancellationToken ct)
+    {
+        var code = failed.Status == 401 ? SendGridAdoption.AuthFailedCode : SendGridAdoption.ForbiddenCode;
+        if (failed.Status == 401)
+            await Connections.MarkAuthFailedAsync(db, connectionId, SendGridAdoption.AuthFailedCode, ct);
+        var result = await Onboarding.SetStepConfigAsync(db, tenantId, step.Track, step.RooftopId, step.Step, json => json, _ => code, Actor, ct);
+        LogPolled(_logger, tenantId, step.Id, result is OnboardingWriteResult.Ok ? code : "refused:" + result.GetType().Name);
     }
 
     private async Task MoveAsync(PlatformDbContext db, Guid tenantId, MessagingOnboarding step, OnboardingStepStatus status, string? code, CancellationToken ct)
