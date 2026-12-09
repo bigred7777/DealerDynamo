@@ -1,9 +1,10 @@
-using System.Text.Json;
 using DealerPlatform.Crm.Contacts;
 using DealerPlatform.Crm.Contracts;
 using DealerPlatform.Crm.Intake;
+using DealerPlatform.Crm.Tenancy;
 using DealerPlatform.Data;
 using DealerPlatform.Data.Crm;
+using DealerPlatform.Data.Platform;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 
@@ -19,7 +20,7 @@ public sealed record InboundSms(string? From, string? To, string? Body, string? 
     }
 }
 
-public enum InboundOutcome { Appended, LeadCreated, OptedOut, OptedIn, Help, Duplicate }
+public enum InboundOutcome { Appended, LeadCreated, OptedOut, OptedIn, Help, Duplicate, HeldQuietly, Dropped }
 
 /// <summary>What an inbound message did. <see cref="RevocationId"/>: the Tier 3 flag it raised, if any.</summary>
 public sealed record InboundResult(InboundOutcome Outcome, Guid? MessageId = null, Guid? CustomerId = null, Guid? RevocationId = null);
@@ -71,6 +72,14 @@ public enum DeliveryUpdate { Updated, Unchanged, UnknownMessage, IgnoredStatus }
 /// is <see cref="InboundOutcome.Duplicate"/> and writes nothing. Consent changes of one point are serialised
 /// (<see cref="RevocationService.LockPointAsync"/>), so two concurrent STOPs send one confirmation.
 /// </para>
+/// <para>
+/// <b>Account status</b> (Plan 5 Task 5). Each transaction first reads the tenant's status under the shared tenant-row lock that lead
+/// intake, the <c>crm-leads</c> consumer and the release job take (<see cref="LeadIntake.TenantStatusLockedAsync"/>), so a status
+/// change waits for an inbound message in progress. Opt-outs, opt-ins and HELP are handled as above in every state (the confirmation
+/// and the HELP reply are system texts, which the sending gate lets through). Only an ordinary message changes, in one place:
+/// <c>KeepWhileInactiveAsync</c> (InboundMessageService.AccountStatus.cs): Suspended → kept quietly (<see cref="InboundOutcome.HeldQuietly"/>),
+/// Closed → dropped (<see cref="InboundOutcome.Dropped"/>). Delivery receipts are never affected.
+/// </para>
 /// </summary>
 public sealed partial class InboundMessageService(
     CustomerService customers, LeadIntake intake, LeadProcessor processor, RevocationService revocations, IEnrollmentStopper stopper,
@@ -114,9 +123,12 @@ public sealed partial class InboundMessageService(
         var providerId = ProviderId(sms.ProviderMessageId) ?? throw new InboundMessageRejectedException("missing-message-id");
         var body = sms.Body ?? "";
         var evidence = "sms:" + providerId;
+        var tenantId = db.Tenant.TenantId ?? throw new InvalidOperationException("Inbound messages need a tenant context.");
 
         var (result, rule) = await LeadTransaction.RunAsync(db, async token =>
         {
+            // First, before any other lock (the order of lead intake): the account status, locked shared until commit.
+            var status = await LeadIntake.TenantStatusLockedAsync(db, tenantId, token);
             if (receipt is not null && !await ProviderEventReceipts.TryRecordAsync(db, receipt.Provider, receipt.EventId, time.GetUtcNow().UtcDateTime, token))
                 return Done(new InboundResult(InboundOutcome.Duplicate), null);
             if (await AlreadyHandledAsync(db, providerId, ContactChannel.Sms, from, evidence, token))
@@ -165,7 +177,8 @@ public sealed partial class InboundMessageService(
                     break;
             }
 
-            return Done(await AppendAsync(db, ContactChannel.Sms, from, to, null, body, providerId, rooftopId, detection, now, token), detection.Rule);
+            return Done(await AppendAsync(db, new InboundPayload(ContactChannel.Sms, from, to, null, body, providerId), rooftopId, detection, status, now, token),
+                detection.Rule);
         }, ct);
         return Logged(result, ContactChannel.Sms, rule);
     }
@@ -185,17 +198,20 @@ public sealed partial class InboundMessageService(
         var evidence = "email:" + providerId;
         var subject = email.Subject?.Trim() is { Length: > 0 } s ? (s.Length > MaxSubjectLength ? s[..MaxSubjectLength] : s) : null;
         var body = email.TextBody ?? "";
+        var tenantId = db.Tenant.TenantId ?? throw new InvalidOperationException("Inbound messages need a tenant context.");
 
         var (result, rule) = await LeadTransaction.RunAsync(db, async token =>
         {
+            // First, before any other lock (the order of lead intake): the account status, locked shared until commit.
+            var status = await LeadIntake.TenantStatusLockedAsync(db, tenantId, token);
             if (await AlreadyHandledAsync(db, providerId, ContactChannel.Email, from, evidence, token))
                 return Done(new InboundResult(InboundOutcome.Duplicate), null);
             var detection = OptOutDetector.DetectEmail(email.Subject, body);
             var now = time.GetUtcNow().UtcDateTime;
             if (detection.Intent == InboundIntent.OptOut)
                 return Done(await OptOutAsync(db, ContactChannel.Email, from, EmailKeywordSource, evidence, rooftopId, now, token), detection.Rule);
-            return Done(await AppendAsync(db, ContactChannel.Email, from, toAddress, subject, body, providerId, rooftopId, detection, now, token),
-                detection.Rule);
+            return Done(await AppendAsync(db, new InboundPayload(ContactChannel.Email, from, toAddress, subject, body, providerId), rooftopId, detection,
+                status, now, token), detection.Rule);
         }, ct);
         return Logged(result, ContactChannel.Email, rule);
     }
@@ -266,83 +282,102 @@ public sealed partial class InboundMessageService(
 
     /// <summary>
     /// Appends an inbound message. The sender matched to exactly one customer (<see cref="CustomerMatcher.MatchContactPointAsync"/>) → that
-    /// customer. Unmatched or ambiguous → lead processing (<see cref="LeadProcessor"/>, as manual entry: raw payload stored and processed in
-    /// this transaction, ProviderLeadId <c>sms:{id}</c> / <c>email:{id}</c>) with source "Inbound SMS" (category Phone) or "Inbound Email"
-    /// (category Internet); an ambiguous number's new customer is flagged <c>PossibleDuplicate</c> (Review Focus 1). Then the message goes
-    /// into the customer's conversation at the rooftop (get-or-create, unique), automated cadence steps stop (Task 13 hook),
-    /// <c>crm.message.received</c> is enqueued, and a Tier 3 hit raises a possible revocation.
+    /// customer. Unmatched or ambiguous → lead processing (<see cref="CreateLeadAsync"/>) with source "Inbound SMS" (category Phone) or
+    /// "Inbound Email" (category Internet); an ambiguous number's new customer is flagged <c>PossibleDuplicate</c> (Review Focus 1). Then
+    /// the message is delivered (<see cref="DeliverAsync"/>). A tenant that is not active never gets here past the first line
+    /// (<c>KeepWhileInactiveAsync</c>).
     /// </summary>
     private async Task<InboundResult> AppendAsync(
-        PlatformDbContext db, ContactChannel channel, string from, string? to, string? subject, string body, string providerId, Guid rooftopId,
-        Detection detection, DateTime now, CancellationToken ct)
+        PlatformDbContext db, InboundPayload message, Guid rooftopId, Detection detection, TenantStatus status, DateTime now, CancellationToken ct)
+    {
+        if (!TenantAvailability.IsActive(status))
+            return await KeepWhileInactiveAsync(db, message, rooftopId, status, now, ct);
+
+        var match = await CustomerMatcher.MatchContactPointAsync(db, message.Channel, message.From, ct);
+        if (match.CustomerId is { } matched)
+            return await DeliverAsync(db, matched, message, rooftopId, detection, now, now, notify: true, InboundOutcome.Appended, ct);
+
+        // Null: this provider message's lead was held while the dealer was suspended and is not processed yet; its message is attached
+        // when it is (ProcessReleasedAsync), so this resend adds nothing.
+        if (await CreateLeadAsync(db, message, rooftopId, match.Ambiguous, now, ct) is not { } customerId)
+            return new InboundResult(InboundOutcome.Duplicate);
+        return await DeliverAsync(db, customerId, message, rooftopId, detection, now, now, notify: true, InboundOutcome.LeadCreated, ct);
+    }
+
+    /// <summary>
+    /// Puts the message into the customer's conversation at the rooftop (get-or-create, unique), sent at <paramref name="sentAt"/>. With
+    /// <paramref name="notify"/>: automated cadence steps stop (Task 13 hook), <c>crm.message.received</c> is enqueued, and a Tier 3 hit
+    /// raises a possible revocation (at <paramref name="now"/>). Without (a Suspended dealer): nothing else.
+    /// </summary>
+    private async Task<InboundResult> DeliverAsync(
+        PlatformDbContext db, Guid customerId, InboundPayload message, Guid rooftopId, Detection detection, DateTime sentAt, DateTime now, bool notify,
+        InboundOutcome outcome, CancellationToken ct)
     {
         var tenantId = db.Tenant.TenantId ?? throw new InvalidOperationException("Inbound messages need a tenant context.");
-        var match = await CustomerMatcher.MatchContactPointAsync(db, channel, from, ct);
-        var outcome = InboundOutcome.Appended;
-        Guid customerId;
-        if (match.CustomerId is { } matched)
+        var to = message.To;
+        var conversationId = await Conversations.GetOrCreateAsync(db, customerId, message.Channel, rooftopId, message.Subject, now, ct);
+        await Conversations.TouchAsync(db, conversationId, sentAt, ct);
+        var row = new Message
         {
-            customerId = matched;
-        }
-        else
-        {
-            customerId = await CreateLeadAsync(db, channel, from, providerId, rooftopId, ct);
-            if (match.Ambiguous)
-                await db.Set<Customer>().Where(c => c.Id == customerId)
-                    .ExecuteUpdateAsync(u => u.SetProperty(c => c.PossibleDuplicate, true).SetProperty(c => c.UpdatedAt, now), ct);
-            outcome = InboundOutcome.LeadCreated;
-        }
-
-        var conversationId = await Conversations.GetOrCreateAsync(db, customerId, channel, rooftopId, subject, now, ct);
-        await Conversations.TouchAsync(db, conversationId, now, ct);
-        var message = new Message
-        {
-            TenantId = tenantId, ConversationId = conversationId, Direction = Direction.Inbound, FromAddress = from,
-            ToAddress = to is { Length: > 320 } ? to[..320] : to, Subject = subject, Body = body, ProviderMessageId = providerId,
-            DeliveryStatus = DeliveryStatus.Received, SentAt = now,
+            TenantId = tenantId, ConversationId = conversationId, Direction = Direction.Inbound, FromAddress = message.From,
+            ToAddress = to is { Length: > 320 } ? to[..320] : to, Subject = message.Subject, Body = message.Body, ProviderMessageId = message.ProviderMessageId,
+            DeliveryStatus = DeliveryStatus.Received, SentAt = sentAt,
         };
-        db.Add(message);
+        db.Add(row);
         // The flag below references the message by FK; saved now (inside the transaction).
         await db.SaveChangesAsync(ct);
+        if (!notify)
+            return new InboundResult(outcome, row.Id, customerId);
 
         await stopper.StopForCustomerAsync(db, customerId, EnrollmentStopReasons.CustomerReplied, autoOnly: true, ct);
         var assignee = await db.Set<Lead>().AsNoTracking()
             .Where(l => l.CustomerId == customerId && l.RooftopId == rooftopId && (l.Status == LeadStatus.New || l.Status == LeadStatus.Working))
             .OrderByDescending(l => l.ReceivedAt).Select(l => l.AssignedUserId).FirstOrDefaultAsync(ct)
             ?? await db.Set<Customer>().AsNoTracking().Where(c => c.Id == customerId).Select(c => c.OwnerUserId).FirstOrDefaultAsync(ct);
-        db.Outbox.Enqueue(CrmEvents.MessageReceived, new MessageReceivedEvent(message.Id, customerId, rooftopId, assignee), rooftopId);
+        db.Outbox.Enqueue(CrmEvents.MessageReceived, new MessageReceivedEvent(row.Id, customerId, rooftopId, assignee), rooftopId);
 
         Guid? revocationId = null;
         if (detection.IsFlag)
-            revocationId = await revocations.FlagAsync(db, channel, from, customerId, message.Id, rooftopId,
+            revocationId = await revocations.FlagAsync(db, message.Channel, message.From, customerId, row.Id, rooftopId,
                 // R38: an unmapped rule escalates rather than auto-converts (every rule is mapped today; a test asserts it).
                 detection.Trigger ?? PossibleRevocationTrigger.Word, now, ct);
-        return new InboundResult(outcome, message.Id, customerId, revocationId);
+        return new InboundResult(outcome, row.Id, customerId, revocationId);
     }
 
-    private async Task<Guid> CreateLeadAsync(PlatformDbContext db, ContactChannel channel, string from, string providerId, Guid rooftopId, CancellationToken ct)
+    /// <summary>
+    /// The lead of an unknown or ambiguous sender (Plan 3 Task 12): stored through <see cref="LeadIntake"/> (<see cref="IntakeOptions.InboundMessage"/>,
+    /// ProviderLeadId <c>sms:{id}</c> / <c>email:{id}</c>) and processed in this transaction, as manual entry is. Returns its customer, or
+    /// null when the same provider message already has a raw lead that is not processed yet (held while suspended, or released and not yet
+    /// consumed: its message is attached then) or that was released into a matched customer's conversation without a lead.
+    /// </summary>
+    private async Task<Guid?> CreateLeadAsync(PlatformDbContext db, InboundPayload message, Guid rooftopId, bool ambiguous, DateTime now, CancellationToken ct)
     {
-        var sms = channel == ContactChannel.Sms;
-        var providerLeadId = (sms ? "sms:" : "email:") + providerId;
-        var lead = new LeadReceived(
-            LeadReceived.CurrentVersion, Guid.Empty, rooftopId, sms ? InboundSmsSource : InboundEmailSource,
-            sms ? LeadSourceCategory.Phone : LeadSourceCategory.Internet, LeadType.Sales, providerLeadId,
-            new LeadPerson(null, null, sms ? null : from, sms ? from : null, null), null, null, null, null, null);
-        var raw = JsonSerializer.SerializeToUtf8Bytes(lead, LeadIntake.ParsedJsonOptions);
-        var accepted = await intake.AcceptAsync(db, new IntakeInput(rooftopId, sms ? "sms" : "email", sms ? "inbound-sms" : "inbound-email", raw, lead,
-            null, providerLeadId), enqueue: false, ct);
-        Guid leadId;
+        var accepted = await intake.AcceptAsync(db, LeadInput(message, rooftopId), IntakeOptions.InboundMessage, ct);
         if (accepted.Lead is { } stored)
-        {
-            leadId = (await processor.ProcessAsync(db, stored, ct)).LeadId;
-        }
-        else
-        {
-            // The same provider message already made a lead (cannot normally happen: the message is checked first).
-            leadId = await db.Set<Lead>().IgnoreQueryFilters().Where(l => l.RawPayloadId == accepted.RawPayloadId).Select(l => l.Id).FirstAsync(ct);
-        }
+            return (await ProcessLeadAsync(db, stored, ambiguous, now, ct)).CustomerId;
+        if (accepted.TenantClosed || accepted.Status != LeadRawPayloadStatus.Processed)
+            return null;
 
-        return await db.Set<Lead>().IgnoreQueryFilters().Where(l => l.Id == leadId).Select(l => l.CustomerId).SingleAsync(ct);
+        // The same provider message was already processed (cannot normally happen: its message is checked first). A row released and
+        // appended to a customer matched by then has no lead: nothing to attach to (null).
+        return await db.Set<Lead>().IgnoreQueryFilters().Where(l => l.RawPayloadId == accepted.RawPayloadId).OrderBy(l => l.CreatedAt)
+            .Select(l => (Guid?)l.CustomerId).FirstOrDefaultAsync(ct);
+    }
+
+    /// <summary>
+    /// Processes the inbound message's lead (<see cref="LeadProcessor"/>, joining this transaction) and returns its customer; the new
+    /// customer of an <paramref name="ambiguous"/> sender is flagged <c>PossibleDuplicate</c> (not when the lead was already processed).
+    /// </summary>
+    private async Task<(Guid CustomerId, bool AlreadyProcessed)> ProcessLeadAsync(
+        PlatformDbContext db, LeadReceived lead, bool ambiguous, DateTime now, CancellationToken ct)
+    {
+        var processed = await processor.ProcessAsync(db, lead, ct);
+        var customerId = await db.Set<Lead>().IgnoreQueryFilters().Where(l => l.Id == processed.LeadId).Select(l => l.CustomerId).SingleAsync(ct);
+        var already = processed.Outcome == LeadProcessingOutcome.AlreadyProcessed;
+        if (ambiguous && !already)
+            await db.Set<Customer>().Where(c => c.Id == customerId)
+                .ExecuteUpdateAsync(u => u.SetProperty(c => c.PossibleDuplicate, true).SetProperty(c => c.UpdatedAt, now), ct);
+        return (customerId, already);
     }
 
     /// <summary>The newest consent row for the point (same order as the 360 view and the policy), or null.</summary>

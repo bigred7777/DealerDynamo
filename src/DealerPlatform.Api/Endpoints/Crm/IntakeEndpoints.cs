@@ -64,8 +64,9 @@ namespace DealerPlatform.Api.Endpoints.Crm;
 /// <b>Account status (Plan 5 Task 4).</b> Once an address resolves, its tenant's status is read uncached
 /// (<see cref="TenantAvailability.StatusAsync"/>). <c>Closed</c>: the request is answered exactly as for an address that does not exist
 /// (ADF: 404; lead email: 202 with no body, counted with <c>reason</c> <c>closed</c>) and nothing is stored. <c>Suspended</c>: intake
-/// runs as usual and stores the parsed lead <c>Held</c> (<see cref="LeadIntake"/>); the provider gets its usual 202. A <c>crm</c> email
-/// address is inbound messaging, not lead intake: its account-status handling belongs to the inbound handler.
+/// runs as usual and stores the parsed lead <c>Held</c> (<see cref="LeadIntake"/>); the provider gets its usual 202. Plan 5 Task 5: a
+/// dealer closed after that check is refused by intake itself (<see cref="IntakeResult.TenantClosed"/>, nothing stored), answered the
+/// same way. A <c>crm</c> email address is inbound messaging, not lead intake: its account-status handling belongs to the inbound handler.
 /// </para>
 /// </summary>
 public static partial class IntakeEndpoints
@@ -237,6 +238,16 @@ public static partial class IntakeEndpoints
         {
             LogFailed(logger, "store", ex.GetType().Name, route.TenantId);
             return Unavailable(context);
+        }
+
+        // Plan 5 Task 5: closed between the status check above and intake (intake reads it again under the tenant-row lock).
+        if (result.TenantClosed)
+        {
+            LogClosed(logger, route.TenantId);
+            if (from == Route.Adf)
+                return NotFound();
+            EmailUnrouted.Add(1, new KeyValuePair<string, object?>("reason", "closed"));
+            return TypedResults.Accepted((string?)null);
         }
 
         LogStored(logger, input.Source, result.RawPayloadId, result.Status.ToString(), result.AlreadyReceived);

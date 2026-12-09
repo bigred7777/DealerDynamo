@@ -230,7 +230,7 @@ public sealed class LeadProcessingTests(PlatformFixture platform)
         await using var tx = await db.Database.BeginTransactionAsync();
         var accepted = await Intake.AcceptAsync(db,
             new IntakeInput(a, "manual", "manual", Encoding.UTF8.GetBytes("{\"n\":\"" + Guid.NewGuid() + "\"}"), Lead(a, email: "m@x.com"), null, null),
-            enqueue: false, Ct);
+            IntakeOptions.Manual, Ct);
         var result = await Processor().ProcessAsync(db, accepted.Lead!, Ct);
         await tx.CommitAsync();
 
@@ -829,7 +829,7 @@ public sealed class LeadProcessingTests(PlatformFixture platform)
         var (tenantId, a, _) = await CrmTestData.TenantAsync(Sql);
         var accepted = await AcceptAsync(tenantId, Lead(a, email: "handler@x.com"));
         var envelope = await ReceivedEnvelopeAsync(tenantId);
-        var handler = new LeadReceivedHandler(Processor());
+        var handler = CrmTestData.LeadReceivedHandler(Processor(), new FakeSettings());
         Assert.Equal("crm-leads", handler.Name);
         Assert.Equal(["crm:crm.lead.received"], handler.Bindings);
 
@@ -872,7 +872,7 @@ public sealed class LeadProcessingTests(PlatformFixture platform)
         services.AddScoped<ICorrelationContext>(sp => sp.GetRequiredService<MessageTenantContext>());
         services.AddDbContext<PlatformDbContext>(o => o.UseSqlServer(Sql.AppConnectionString));
         await using var provider = services.BuildServiceProvider();
-        var handler = new LeadReceivedHandler(Processor());
+        var handler = CrmTestData.LeadReceivedHandler(Processor(), new FakeSettings());
         using var host = new ConsumerHost(connection, provider.GetRequiredService<IServiceScopeFactory>(), [handler],
             new ConsumerOptions { RetryDelays = [TimeSpan.FromMilliseconds(100)] }, NullLogger<ConsumerHost>.Instance, TimeProvider.System);
         await host.StartAsync(Ct);

@@ -36,7 +36,8 @@ public class LeadRawPayload : TenantEntity, ISoftDeletable
     public Guid? RooftopId { get; set; }
     /// <summary>
     /// The parsed lead (<c>LeadReceived</c> v1, web JSON, <c>RawPayloadId</c> set) as intake enqueued it, so the reconcile job can
-    /// enqueue it again without re-parsing; null for a rejected payload. Personal data, like <see cref="Payload"/>.
+    /// enqueue it again without re-parsing; null for a payload rejected at intake (a held row set aside by the release job as
+    /// unreadable keeps it). Personal data, like <see cref="Payload"/>.
     /// </summary>
     public string? ParsedJson { get; set; }
     /// <summary>How many times the reconcile job re-enqueued <c>crm.lead.received</c> for this payload (at most 3).</summary>

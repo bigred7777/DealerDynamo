@@ -21,7 +21,7 @@ public sealed record ManualLeadResult(Guid LeadId, LeadProcessingOutcome Outcome
 /// <list type="bullet">
 /// <item><b>Manual entry</b> (<see cref="CreateManualAsync"/>, ruling R3): stores the raw payload (format <c>manual</c>, a unique
 /// <c>ProviderLeadId = "manual:{guid}"</c> so identical bytes are never deduped to one row) and processes it in the SAME transaction
-/// (<c>LeadIntake.AcceptAsync(enqueue: false)</c> then <c>LeadProcessor.ProcessAsync</c>), so <c>crm.lead.received</c> is never emitted
+/// (<c>LeadIntake.AcceptAsync</c> with <c>IntakeOptions.Manual</c>, then <c>LeadProcessor.ProcessAsync</c>), so <c>crm.lead.received</c> is never emitted
 /// and the lead exists when the request answers. The unit runs in <see cref="LeadTransaction.RunAsync{T}"/>: a deadlock victim is retried.</item>
 /// <item><b>Status</b> (<see cref="ChangeStatusAsync"/>): <c>New→Working|Bad|Lost</c>, <c>Working→Converted|Bad|Lost</c>,
 /// <c>Duplicate→Working</c>; anything else is an invalid transition. <c>Bad</c> and <c>Lost</c> need a reason, kept as a note on
@@ -63,7 +63,7 @@ public sealed class LeadService(
         return await LeadTransaction.RunAsync(db, async token =>
         {
             var accepted = await intake.AcceptAsync(db, new IntakeInput(lead.RooftopId, "manual", "manual", raw, lead, null, providerId),
-                enqueue: false, token);
+                IntakeOptions.Manual, token);
             var processed = await processor.ProcessAsync(db, accepted.Lead!, token);
             return new ManualLeadResult(processed.LeadId, processed.Outcome);
         }, ct);

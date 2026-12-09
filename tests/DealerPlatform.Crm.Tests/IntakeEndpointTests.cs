@@ -202,9 +202,9 @@ public sealed class IntakeEndpointTests(PlatformFixture platform) : IAsyncLifeti
     {
         var rows = await ReadAsync(tenantId, db => db.Set<OutboxMessage>().AsNoTracking()
             .Where(m => m.RoutingKey == CrmEvents.LeadReceived).ToListAsync());
-        var handler = new LeadReceivedHandler(new LeadProcessor(new CustomerService(TimeProvider.System), new LeadRouter(),
+        var handler = CrmTestData.LeadReceivedHandler(new LeadProcessor(new CustomerService(TimeProvider.System), new LeadRouter(),
             new EnrollmentService(TimeProvider.System, NullLogger<EnrollmentService>.Instance), new FakeSettings(),
-            TimeProvider.System, NullLogger<LeadProcessor>.Instance));
+            TimeProvider.System, NullLogger<LeadProcessor>.Instance), new FakeSettings());
         foreach (var row in rows)
         {
             var envelope = new IntegrationEvent(row.Id, row.Type, row.RoutingKey, row.TenantId, row.RooftopId, row.CorrelationId, row.OccurredAt,

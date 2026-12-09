@@ -51,9 +51,9 @@ public sealed class HeldLeadTests(PlatformFixture platform) : IAsyncLifetime
     }
 
     private static LeadReceivedHandler ReceivedHandler() =>
-        new(new LeadProcessor(new CustomerService(TimeProvider.System), new LeadRouter(),
+        CrmTestData.LeadReceivedHandler(new LeadProcessor(new CustomerService(TimeProvider.System), new LeadRouter(),
             new EnrollmentService(TimeProvider.System, NullLogger<EnrollmentService>.Instance), new FakeSettings(),
-            TimeProvider.System, NullLogger<LeadProcessor>.Instance));
+            TimeProvider.System, NullLogger<LeadProcessor>.Instance), new FakeSettings());
 
     private static LeadReceived Lead(Guid rooftopId, string email) =>
         new(LeadReceived.CurrentVersion, Guid.Empty, rooftopId, "AutoTrader", LeadSourceCategory.Internet, LeadType.Sales, ProviderLeadId: null,
@@ -76,9 +76,23 @@ public sealed class HeldLeadTests(PlatformFixture platform) : IAsyncLifetime
     }
 
     private Task<List<OutboxMessage>> ReceivedEventsAsync(Guid tenantId) => ReadAsync(tenantId, db => db.Set<OutboxMessage>().AsNoTracking()
-        .Where(m => m.RoutingKey == CrmEvents.LeadReceived).OrderBy(m => m.OccurredAt).ThenBy(m => m.CreatedAt).ToListAsync());
+        // The relay's order (OccurredAt, TenantId, Id); one tenant here. Ordered in SQL, so Id compares as uniqueidentifier.
+        .Where(m => m.RoutingKey == CrmEvents.LeadReceived).OrderBy(m => m.OccurredAt).ThenBy(m => m.Id).ToListAsync());
 
     private Task<List<LeadRawPayload>> RawAsync(Guid tenantId) => ReadAsync(tenantId, db => db.Set<LeadRawPayload>().AsNoTracking().ToListAsync());
+
+    /// <summary>Raw SQL as dp_app in the tenant's session (crm rows are behind RLS).</summary>
+    private async Task<List<object?[]>> TenantQueryAsync(Guid tenantId, string sql, params (string Name, object Value)[] args)
+    {
+        await using var conn = await Db.OpenAsync(Sql.AppConnectionString, tenantId);
+        return await Db.QueryAsync(conn, sql, args);
+    }
+
+    private async Task TenantExecAsync(Guid tenantId, string sql, params (string Name, object Value)[] args)
+    {
+        await using var conn = await Db.OpenAsync(Sql.AppConnectionString, tenantId);
+        await Db.ExecAsync(conn, sql, args);
+    }
 
     private async Task<List<(string Kind, Guid RefId, DateTime DueAt, DateTime? CompletedAt)>> JobsAsync(Guid tenantId) =>
         (await Db.QueryAsync(Sql.AdminConnectionString,
@@ -285,7 +299,10 @@ public sealed class HeldLeadTests(PlatformFixture platform) : IAsyncLifetime
         Assert.Equal(452, events.Count);
         var eventRaw = events.Select(e => JsonDocument.Parse(e.PayloadJson).RootElement.GetProperty("rawPayloadId").GetGuid()).ToList();
         Assert.Equal(452, eventRaw.Distinct().Count());
-        var expected = raws.Where(r => held.Contains(r.Id)).OrderBy(r => r.ReceivedAt).ThenBy(r => r.Id).Select(r => r.Id).ToList();
+        // SQL Server's ORDER BY ReceivedAt, Id (Guid.CompareTo does not order as uniqueidentifier does).
+        var expected = (await TenantQueryAsync(tenantId, "SELECT Id FROM crm.LeadRawPayload WHERE TenantId = @t ORDER BY ReceivedAt, Id", ("@t", tenantId)))
+            .Select(r => (Guid)r[0]!).Where(held.Contains).ToList();
+        Assert.Equal(450, expected.Count);
         Assert.Equal(expected, eventRaw.Where(held.Contains).ToList());
         // Each released lead also got its reconcile safety net.
         var reconcile = (await JobsAsync(tenantId)).Where(j => j.Kind == CrmEvents.ReconcileJob).Select(j => j.RefId).ToHashSet();
@@ -340,5 +357,78 @@ public sealed class HeldLeadTests(PlatformFixture platform) : IAsyncLifetime
         var refused = await op.Client.PostAsJsonAsync($"/ops/tenants/{tenantId}/status", new { status = "Active", reason = "Reopen" });
         Assert.Equal(HttpStatusCode.Conflict, refused.StatusCode);
         Assert.False(await ReleasePendingAsync(tenantId));
+    }
+
+    [Fact]
+    public async Task Closed_accept_is_refused_and_stores_nothing()
+    {
+        var (tenantId, a, _) = await CrmTestData.TenantAsync(Sql, "Held");
+        await CrmTestData.SetTenantStatusAsync(Sql, tenantId, TenantStatus.Suspended);
+        var input = new IntakeInput(a, "adf", "adf-http", Encoding.UTF8.GetBytes($"<adf><prospect><id>{Guid.NewGuid()}</id></prospect></adf>"),
+            Lead(a, UniqueEmail()), null, null);
+        await using (var db = TenantScope.Create(Sql, tenantId))
+            Assert.Equal(LeadRawPayloadStatus.Held, (await Intake.AcceptAsync(db, input, Ct)).Status);
+        await CrmTestData.SetTenantStatusAsync(Sql, tenantId, TenantStatus.Closed);
+
+        await using (var db = TenantScope.Create(Sql, tenantId))
+        {
+            // A new lead, a resend of the held one, an unparseable one and an inbound message's lead: all refused, nothing stored.
+            var fresh = await Intake.AcceptAsync(db, new IntakeInput(a, "adf", "adf-http", Encoding.UTF8.GetBytes("<adf>new</adf>"), Lead(a, UniqueEmail()), null, null), Ct);
+            Assert.Equal((true, Guid.Empty, (LeadReceived?)null), (fresh.TenantClosed, fresh.RawPayloadId, fresh.Lead));
+            Assert.True((await Intake.AcceptAsync(db, input, Ct)).TenantClosed);
+            Assert.True((await Intake.AcceptAsync(db, new IntakeInput(a, "adf", "adf-http", Encoding.UTF8.GetBytes("<adf><broken"), null, "xml", null), Ct)).TenantClosed);
+            Assert.True((await Intake.AcceptAsync(db, new IntakeInput(a, "sms", "inbound-sms", Encoding.UTF8.GetBytes("{}"), Lead(a, UniqueEmail()), null, "sms:x"),
+                IntakeOptions.InboundMessage, Ct)).TenantClosed);
+        }
+        Assert.Single(await RawAsync(tenantId));
+        Assert.Empty(await ReceivedEventsAsync(tenantId));
+
+        // Manual entry is not gated (staff cannot sign in to a Closed account anyway): stored as today, for its caller to process.
+        await using (var db = TenantScope.Create(Sql, tenantId))
+        {
+            var manual = await Intake.AcceptAsync(db, new IntakeInput(a, "manual", "manual", Encoding.UTF8.GetBytes("{\"m\":1}"), Lead(a, UniqueEmail()), null, null),
+                IntakeOptions.Manual, Ct);
+            Assert.Equal((false, LeadRawPayloadStatus.Received), (manual.TenantClosed, manual.Status));
+            Assert.NotNull(manual.Lead);
+        }
+    }
+
+    [Fact]
+    public async Task Unreadable_held_rows_are_set_aside_without_a_reschedule_loop()
+    {
+        var (tenantId, a, _) = await CrmTestData.TenantAsync(Sql, "Held");
+        await CrmTestData.SetTenantStatusAsync(Sql, tenantId, TenantStatus.Suspended);
+        for (var i = 0; i < HeldLeadReleaseJobHandler.BatchSize + 2; i++)
+            await AcceptAsync(tenantId, a);
+        // The oldest 201 can no longer be read as a LeadReceived (valid JSON, wrong shape); the newest one is fine.
+        await TenantExecAsync(tenantId, """
+            UPDATE r SET ParsedJson = N'[]' FROM crm.LeadRawPayload r
+            WHERE r.Id IN (SELECT TOP (@n) Id FROM crm.LeadRawPayload WHERE TenantId = @t ORDER BY ReceivedAt, Id)
+            """, ("@n", HeldLeadReleaseJobHandler.BatchSize + 1), ("@t", tenantId));
+        var good = (await TenantQueryAsync(tenantId,
+            "SELECT TOP 1 Id FROM crm.LeadRawPayload WHERE TenantId = @t ORDER BY ReceivedAt DESC, Id DESC", ("@t", tenantId))).Select(r => (Guid)r[0]!).Single();
+        await CrmTestData.SetTenantStatusAsync(Sql, tenantId, TenantStatus.Active);
+
+        var capture = new CapturingLoggerProvider();
+        using var factory = LoggerFactory.Create(x => x.SetMinimumLevel(LogLevel.Trace).AddProvider(capture));
+        var logger = factory.CreateLogger<HeldLeadReleaseJobHandler>();
+        var runs = 0;
+        while (await RunReleaseAsync(tenantId, logger))
+            Assert.True(++runs < 5, "the release never went idle");
+        Assert.False(await RunReleaseAsync(tenantId, logger)); // idle
+
+        var raws = await RawAsync(tenantId);
+        Assert.DoesNotContain(raws, r => r.ProcessingStatus == LeadRawPayloadStatus.Held);
+        var setAside = raws.Where(r => r.Id != good).ToList();
+        Assert.Equal(HeldLeadReleaseJobHandler.BatchSize + 1, setAside.Count);
+        Assert.All(setAside, r => Assert.Equal((LeadRawPayloadStatus.Rejected, HeldLeadReleaseJobHandler.UnreadableReason), (r.ProcessingStatus, r.RejectReason)));
+        Assert.Equal(LeadRawPayloadStatus.Received, raws.Single(r => r.Id == good).ProcessingStatus);
+        var released = Assert.Single(await ReceivedEventsAsync(tenantId));
+        Assert.Equal(good, JsonDocument.Parse(released.PayloadJson).RootElement.GetProperty("rawPayloadId").GetGuid());
+        // One warning per unreadable row, ids only.
+        var warnings = capture.Entries.Where(e => e.Level == LogLevel.Warning).ToList();
+        Assert.Equal(HeldLeadReleaseJobHandler.BatchSize + 1, warnings.Count);
+        Assert.All(setAside, r => Assert.Contains(warnings, w => w.AllText.Contains(r.Id.ToString(), StringComparison.OrdinalIgnoreCase)));
+        Assert.DoesNotContain(capture.Entries, e => e.AllText.Contains("@x.example", StringComparison.OrdinalIgnoreCase) || e.AllText.Contains("Pat", StringComparison.Ordinal));
     }
 }

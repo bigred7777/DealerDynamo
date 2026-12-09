@@ -480,7 +480,7 @@ public sealed class ThirdPartyConsentTests(PlatformFixture platform)
                 new LeadPerson("Sam", "Quill", null, phone, null), null, null, null, null,
                 new LeadConsent(ContactChannel.Sms, phone, "Customer agreed to texts", Daytime.AddDays(-1)));
             var accepted = await new LeadIntake(TimeProvider.System).AcceptAsync(db,
-                new IntakeInput(a, "manual", "manual", Encoding.UTF8.GetBytes(Guid.NewGuid().ToString()), lead, null, null), enqueue: false, Ct);
+                new IntakeInput(a, "manual", "manual", Encoding.UTF8.GetBytes(Guid.NewGuid().ToString()), lead, null, null), IntakeOptions.Manual, Ct);
             await Processor().ProcessAsync(db, accepted.Lead!, Ct);
         }
 
@@ -512,7 +512,7 @@ public sealed class ThirdPartyConsentTests(PlatformFixture platform)
         {
             var accepted = await new LeadIntake(TimeProvider.System).AcceptAsync(db,
                 new IntakeInput(rooftopId, format, source, bytes, parsed.Lead.ToLeadReceived(Guid.Empty, rooftopId), null, parsed.Lead.ProviderLeadId),
-                enqueue: false, Ct);
+                IntakeOptions.Manual, Ct);
             leadId = (await Processor().ProcessAsync(db, accepted.Lead!, Ct)).LeadId;
         }
 

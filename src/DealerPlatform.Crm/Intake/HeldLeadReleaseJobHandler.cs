@@ -29,13 +29,21 @@ namespace DealerPlatform.Crm.Intake;
 /// Idempotent: the batch is locked and only <c>Held</c> rows are taken (the UPDATE is guarded too), and everything commits with the host's transaction or not at
 /// all, so a run repeated after a lost lease finds the released rows no longer held; an extra <c>crm.lead.received</c> is harmless
 /// anyway (processing answers <c>AlreadyProcessed</c>). A held row always has <c>ParsedJson</c> (only parsed leads are held); one without
-/// is skipped. Logs ids and counts only. Scoped.
+/// is not selected. A held row whose <c>ParsedJson</c> cannot be read back as a <c>LeadReceived</c> (Plan 5 Task 5) is set aside in the
+/// same UPDATE pattern: moved to <c>Rejected</c> with <see cref="UnreadableReason"/> (its bytes stay in <c>Payload</c>, so an operator can
+/// reprocess it), with a warning carrying its id only. Every run therefore moves every row it selected out of <c>Held</c>, so a run
+/// always makes progress and "more remain" never repeats over the same rows. A held inbound message (<c>Source</c>
+/// <c>inbound-sms</c>/<c>inbound-email</c>) is released like any other lead; the consumer attaches its message
+/// (<see cref="LeadReceivedHandler"/>). Logs ids and counts only. Scoped.
 /// </para>
 /// </summary>
-public sealed class HeldLeadReleaseJobHandler(TimeProvider time, ILogger<HeldLeadReleaseJobHandler> logger) : IScheduledJobHandler
+public sealed partial class HeldLeadReleaseJobHandler(TimeProvider time, ILogger<HeldLeadReleaseJobHandler> logger) : IScheduledJobHandler
 {
     /// <summary>Held leads released per run.</summary>
     public const int BatchSize = 200;
+
+    /// <summary>The reject reason of a held row whose <c>ParsedJson</c> cannot be read back (a fixed code).</summary>
+    public const string UnreadableReason = "unreadable-parsed-json";
 
     private static readonly JsonSerializerOptions Json = new(IntegrationEvent.JsonOptions) { Converters = { new JsonStringEnumConverter() } };
 
@@ -62,9 +70,9 @@ public sealed class HeldLeadReleaseJobHandler(TimeProvider time, ILogger<HeldLea
                 WHERE TenantId = {tenantId} AND ProcessingStatus = {held} AND IsDeleted = 0 AND ParsedJson IS NOT NULL
                 ORDER BY ReceivedAt, Id
                 """).ToListAsync(ct);
-        var batch = rows.Take(BatchSize)
-            .Select(r => (r.Id, Lead: JsonSerializer.Deserialize<LeadReceived>(r.ParsedJson, Json)))
-            .Where(r => r.Lead is not null).ToList();
+        var taken = rows.Take(BatchSize).Select(r => (r.Id, Lead: Read(r.ParsedJson))).ToList();
+        var batch = taken.Where(r => r.Lead is not null).ToList();
+        var unreadable = taken.Where(r => r.Lead is null).Select(r => r.Id).ToList();
 
         var now = time.GetUtcNow().UtcDateTime;
         var actor = db.Tenant.UserId;
@@ -78,6 +86,18 @@ public sealed class HeldLeadReleaseJobHandler(TimeProvider time, ILogger<HeldLea
                 .SetProperty(r => r.ReconcileAttempts, 0)
                 .SetProperty(r => r.UpdatedAt, now)
                 .SetProperty(r => r.UpdatedBy, actor), ct);
+        if (unreadable.Count > 0)
+        {
+            // Out of Held, so they are never selected again (no reschedule loop over rows that cannot be released).
+            await db.Set<LeadRawPayload>().Where(r => unreadable.Contains(r.Id) && r.ProcessingStatus == heldStatus)
+                .ExecuteUpdateAsync(u => u
+                    .SetProperty(r => r.ProcessingStatus, LeadRawPayloadStatus.Rejected)
+                    .SetProperty(r => r.RejectReason, UnreadableReason)
+                    .SetProperty(r => r.UpdatedAt, now)
+                    .SetProperty(r => r.UpdatedBy, actor), ct);
+            foreach (var id in unreadable)
+                LogUnreadable(logger, id, tenantId, UnreadableReason);
+        }
         // Arrival order: the events are written in the batch's order (ReceivedAt, Id).
         foreach (var (id, lead) in batch)
         {
@@ -90,6 +110,23 @@ public sealed class HeldLeadReleaseJobHandler(TimeProvider time, ILogger<HeldLea
             await scheduler.ScheduleAsync(Kind, job.RefId, now, ct);
         logger.LogInformation("Released {Released} held leads of tenant {TenantId}{More}.", batch.Count, tenantId, more ? "; more remain, rescheduled" : "");
     }
+
+    /// <summary>The held lead, or null when its JSON is not a <c>LeadReceived</c> of the current version.</summary>
+    private static LeadReceived? Read(string parsedJson)
+    {
+        try
+        {
+            return JsonSerializer.Deserialize<LeadReceived>(parsedJson, Json) is { Version: LeadReceived.CurrentVersion, Person: not null } lead ? lead : null;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    [LoggerMessage(Level = LogLevel.Warning,
+        Message = "Held raw lead payload {RawPayloadId} of tenant {TenantId} cannot be released: its parsed lead is unreadable; set aside as rejected ({Reason}).")]
+    private static partial void LogUnreadable(ILogger logger, Guid rawPayloadId, Guid tenantId, string reason);
 
     private sealed record HeldRow(Guid Id, string ParsedJson);
 }

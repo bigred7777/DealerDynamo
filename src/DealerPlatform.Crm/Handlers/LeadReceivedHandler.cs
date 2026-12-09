@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using DealerPlatform.Crm.Contracts;
 using DealerPlatform.Crm.Intake;
+using DealerPlatform.Crm.Messaging;
 using DealerPlatform.Crm.Tenancy;
 using DealerPlatform.Data;
 using DealerPlatform.Data.Crm;
@@ -30,10 +31,16 @@ namespace DealerPlatform.Crm.Handlers;
 /// re-enqueued by the reconciler meanwhile) is not processed: the raw row moves <c>Received</c> → <c>Held</c> (guarded, so a
 /// <c>Processed</c> or already held row is left alone) for <see cref="HeldLeadReleaseJobHandler"/>, and the message completes.
 /// </para>
+/// <para>
+/// <b>Held inbound messages (Plan 5 Task 5).</b> An active tenant's lead whose raw payload is an inbound message (an unknown sender's
+/// text or email held while the dealer was suspended, now released) goes to <see cref="InboundMessageService.ProcessReleasedAsync"/>,
+/// which processes the lead and attaches the customer's message exactly once; every other lead goes to the processor as before.
+/// </para>
 /// Accepts enum values as names or numbers (the outbox writes numbers; another producer may write names). An unknown payload version
 /// throws (retried, then parked for an operator). Stateless (singleton).
 /// </summary>
-public sealed class LeadReceivedHandler(LeadProcessor processor, ILogger<LeadReceivedHandler>? logger = null, TimeProvider? time = null)
+public sealed class LeadReceivedHandler(
+    LeadProcessor processor, InboundMessageService inbound, ILogger<LeadReceivedHandler>? logger = null, TimeProvider? time = null)
     : IIntegrationEventHandler
 {
     private readonly TimeProvider _time = time ?? TimeProvider.System;
@@ -70,6 +77,9 @@ public sealed class LeadReceivedHandler(LeadProcessor processor, ILogger<LeadRec
             return;
         }
 
+        // Plan 5 Task 5: a released inbound message's lead is processed by the inbound service, which also attaches the message.
+        if (await inbound.ProcessReleasedAsync(db, lead, ct))
+            return;
         await processor.ProcessAsync(db, lead, ct);
     }
 }

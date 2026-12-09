@@ -1,6 +1,8 @@
 using DealerPlatform.Caching;
 using DealerPlatform.Crm.Campaigns;
 using DealerPlatform.Crm.Contacts;
+using DealerPlatform.Crm.Handlers;
+using DealerPlatform.Crm.Intake;
 using DealerPlatform.Crm.Messaging;
 using DealerPlatform.Crm.Messaging.Providers;
 using DealerPlatform.Crm.Messaging.Sending;
@@ -162,6 +164,20 @@ public static class CrmTestData
     /// Sets <paramref name="tenantId"/>'s status through the operator procedure <c>platform.usp_SetTenantStatus</c> on the platform login, as
     /// the admin console does (Plan 5 Task 3). Closed is final: the procedure refuses any change after it.
     /// </summary>
+    /// <summary>
+    /// The <c>crm-leads</c> consumer over <paramref name="processor"/>, with the inbound message service it hands released held messages
+    /// to (Plan 5 Task 5), built as the Workers do (no enrollment stops recorded).
+    /// </summary>
+    public static LeadReceivedHandler LeadReceivedHandler(LeadProcessor processor, ITenantSettingsCache settings, TimeProvider? time = null)
+    {
+        time ??= TimeProvider.System;
+        var customers = new CustomerService(time);
+        var stopper = new NoOpEnrollmentStopper();
+        var revocations = new RevocationService(customers, settings, stopper, time, NullLogger<RevocationService>.Instance);
+        var inbound = new InboundMessageService(customers, new LeadIntake(time), processor, revocations, stopper, time, NullLogger<InboundMessageService>.Instance);
+        return new LeadReceivedHandler(processor, inbound, NullLogger<LeadReceivedHandler>.Instance, time);
+    }
+
     public static async Task SetTenantStatusAsync(SqlServerFixture sql, Guid tenantId, TenantStatus status)
     {
         await using var conn = await Db.OpenAsync(sql.PlatformConnectionString, tenantId);

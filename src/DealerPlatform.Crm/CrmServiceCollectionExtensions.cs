@@ -46,9 +46,6 @@ public static class CrmServiceCollectionExtensions
         // Needs IFieldEncryptor and SensitiveFieldReader (the API host's PlatformServices registers both).
         services.TryAddScoped<SensitiveDataService>();
         services.AddJobScheduler();
-        // Inbound SMS and crm email replies (Task 12). The IInboundEmailHandler that uses it is registered by the API host
-        // (AddPublicIntake), because it needs the API's pre-tenant routing to open the routed tenant's context.
-        services.TryAddSingleton<InboundMessageService>();
         // Parsing seams for public intake (Task 8): any exception they throw is stored as a parse-error rejection.
         services.TryAddSingleton<IAdfLeadParser, AdfLeadParser>();
         services.TryAddSingleton<IMimeLeadExtractor, DefaultMimeLeadExtractor>();
@@ -220,6 +217,10 @@ public static class CrmServiceCollectionExtensions
         services.TryAddSingleton<IEnrollmentStopper, ProcessEnrollmentStopper>();
         // Task 12: possible revocations (API, inbound webhooks and the auto-convert job).
         services.TryAddSingleton<RevocationService>();
+        // Inbound SMS and crm email replies (Task 12). The IInboundEmailHandler that uses it is registered by the API host
+        // (AddPublicIntake), because it needs the API's pre-tenant routing to open the routed tenant's context. Plan 5 Task 5: the
+        // Workers' crm-leads consumer uses it too, to attach a message held while the dealer was suspended once its lead is released.
+        services.TryAddSingleton<InboundMessageService>();
         // Task 16 (ruling R6): unsubscribe tokens, HMAC keyed by Crm:Unsubscribe:SigningKey (env or user secrets; checked at startup by
         // UnsubscribeOptions.Validate in the Api and Workers hosts). Read from the host's configuration when first resolved.
         services.TryAddSingleton(sp => new UnsubscribeTokens(UnsubscribeOptions.From(sp.GetRequiredService<IConfiguration>())));
