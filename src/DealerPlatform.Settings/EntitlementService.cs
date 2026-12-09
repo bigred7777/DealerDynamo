@@ -155,6 +155,8 @@ public sealed class EntitlementService(Func<Guid, PlatformDbContext> contexts, T
 
         if (key is null || !EntitlementCatalog.All.TryGetValue(key, out var definition))
             return new EntitlementWriteResult.UnknownKey();
+        if (definition.TenantLevelOnly && rooftopId is not null)
+            return new EntitlementWriteResult.Invalid("rooftopId", "This entitlement is granted to the whole tenant only; leave rooftopId out.");
         if (EntitlementCatalog.Normalize(definition, value, out var normalized) is { } typeError)
             return new EntitlementWriteResult.Invalid("value", typeError);
         var from = ToUtc(effectiveFrom);

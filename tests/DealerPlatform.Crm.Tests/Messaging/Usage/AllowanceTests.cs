@@ -548,6 +548,36 @@ public sealed class AllowanceTests(PlatformFixture platform)
     }
 
     [Fact]
+    public async Task Dealer_owned_allowance_warns_but_never_blocks()
+    {
+        // Plan 5 Task 7: the dealer pays its own provider, so the allowance never blocks a send; usage is still metered and still alerts.
+        var s = await SeedAsync();
+        await GrantAsync(s.TenantId, EntitlementKeys.SmsMonthlyAllowance, "2");
+        await GrantAsync(s.TenantId, EntitlementKeys.AllowanceBlockEssential, "true");
+        await GrantAsync(s.TenantId, EntitlementKeys.SmsDealerOwnedAccount, "true");
+
+        Assert.Equal(UsageCrossing.Crossed100, await MeterAsync(s.TenantId, s.A, ProviderChannel.Sms, 3));
+        Assert.Null(await CheckAsync(s, MessagePurpose.Automated));
+        Assert.Null(await CheckAsync(s, MessagePurpose.Marketing));
+        Assert.Null(await CheckAsync(s, MessagePurpose.Transactional));
+
+        // A send past the allowance goes out and is metered; the 100% alert was raised once.
+        var sms = new RecordingSms();
+        Assert.Equal(SendOutcome.Sent, await SendAsync(s, await QueueAsync(s, MessagePurpose.Automated), sms));
+        Assert.Single(sms.Calls);
+        Assert.Equal(4, await SmsUnitsAsync(s.TenantId));
+        Assert.Equal(UsageCrossing.None, await MeterAsync(s.TenantId, s.A, ProviderChannel.Sms, 1));
+        Assert.Equal([new Alert(s.A, "Sms", 80), new Alert(s.A, "Sms", 100)], await AlertsAsync(s.TenantId));
+
+        // The other channel is not dealer-owned: its allowance still blocks.
+        await GrantAsync(s.TenantId, EntitlementKeys.EmailMonthlyAllowance, "1");
+        Assert.Equal(UsageCrossing.Crossed100, await MeterAsync(s.TenantId, s.A, ProviderChannel.Email, 1));
+        await using var db = TenantScope.Create(Sql, s.TenantId);
+        Assert.Equal(AllowanceGate.ExceededReason,
+            await Gate().CheckAsync(db, s.TenantId, s.A, ProviderChannel.Email, MessagePurpose.Automated, false, Daytime, Ct));
+    }
+
+    [Fact]
     public async Task Unknown_outcome_is_metered_only_when_the_reaper_settles_it_sent()
     {
         // The meter sits on the Sent transition: a claim, a failure or an unknown outcome counts nothing; the reaper's Found counts once.

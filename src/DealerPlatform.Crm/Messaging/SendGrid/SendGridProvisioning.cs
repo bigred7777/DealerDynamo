@@ -15,6 +15,7 @@ using DealerPlatform.Data.Crm;
 using DealerPlatform.Data.Integration;
 using DealerPlatform.Data.Interceptors;
 using DealerPlatform.Data.Platform;
+using DealerPlatform.Settings;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
@@ -358,6 +359,9 @@ public sealed partial class SendGridProvisioning(
     {
         const string action = OnboardingSteps.Subuser;
         const OnboardingTrack track = OnboardingTrack.EmailGroup;
+        // Plan 5 Task 7: a dealer-owned email channel has no platform subuser (the dealer's own account is connected instead).
+        if (await ProviderConnectionService.IsDealerOwnedAsync(db, tenantId, ProviderChannel.Email, EntitlementService.ToUtc(time.GetUtcNow().UtcDateTime), ct))
+            return new ProvisioningResult.Problem(ProvisioningProblemKind.Conflict, TwilioProvisioning.AccountModeDealerOwned);
         if (ParentKey() is not { } parentKey)
             return NotConfigured(ParentNotConfigured);
         if (Ips() is not { } ips)

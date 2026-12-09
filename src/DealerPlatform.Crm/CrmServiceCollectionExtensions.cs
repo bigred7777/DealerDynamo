@@ -229,6 +229,9 @@ public static class CrmServiceCollectionExtensions
         // Func<Guid, PlatformDbContext> (new dp_app contexts per tenant); its decrypted-credential cache is the shared IMemoryCache.
         services.AddMemoryCache();
         services.TryAddSingleton<ProviderConnectionService>();
+        // Plan 5 Task 7: verifies a dealer's own provider keys before they are stored (over the provisioning clients of AddProviderHttpClients,
+        // which both hosts register through AddCrmMessaging).
+        services.TryAddSingleton<ProviderKeyVerifier>();
         services.TryAddSingleton<ConnectionSecretReader>();
         // Plan 4 Task 10: the onboarding state machine (stateless, on the caller's context; needs IFieldEncryptor for the business profile) and
         // the computed channel liveness the sending gate (Task 6) reads.

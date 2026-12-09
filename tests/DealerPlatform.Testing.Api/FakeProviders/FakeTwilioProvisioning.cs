@@ -45,6 +45,12 @@ public sealed class FakeTwilioProvisioning
     public ConcurrentDictionary<string, Obj> Numbers { get; } = new();
     public ConcurrentDictionary<string, HashSet<string>> Pools { get; } = new();
 
+    /// <summary>
+    /// Plan 5 Task 7: API keys (SID → the account they belong to and their secret). Twilio authenticates a request made with an API key SID and
+    /// secret as that key's account. SIDs and secrets are obviously fake (<c>fake-api-key-…</c>).
+    /// </summary>
+    public ConcurrentDictionary<string, (string Account, string Secret)> ApiKeys { get; } = new();
+
     /// <summary>What an evaluation answers (<c>compliant</c> or <c>noncompliant</c>).</summary>
     public string EvaluationStatus { get; set; } = "compliant";
 
@@ -72,6 +78,15 @@ public sealed class FakeTwilioProvisioning
 
     public IEnumerable<Obj> AccountsNamed(string name) => Accounts.Values.Where(a => a.FriendlyName == name);
 
+    /// <summary>Plan 5 Task 7: a new API key of <paramref name="accountSid"/>: its SID and secret (both obviously fake).</summary>
+    public (string Sid, string Secret) AddApiKey(string accountSid)
+    {
+        var n = Interlocked.Increment(ref _next).ToString("D6", System.Globalization.CultureInfo.InvariantCulture);
+        var key = ("fake-api-key-sid-" + n, "fake-api-key-secret-" + n);
+        ApiKeys[key.Item1] = (accountSid, key.Item2);
+        return key;
+    }
+
     /// <summary>The fake's answer to a provisioning request, or null for anything else (message sends).</summary>
     public HttpResponseMessage? TryHandle(FakeTwilio.Seen seen)
     {
@@ -87,6 +102,9 @@ public sealed class FakeTwilioProvisioning
         var (user, password) = Basic(seen.Authorization);
         var isParent = user == ParentSid && password == ParentToken;
         var sub = user is not null && Accounts.TryGetValue(user, out var a) && a.Fields["auth_token"] == password ? a : null;
+        // Plan 5 Task 7: an API key authenticates as its account.
+        if (sub is null && user is not null && ApiKeys.TryGetValue(user, out var apiKey) && apiKey.Secret == password && Accounts.TryGetValue(apiKey.Account, out var keyAccount))
+            sub = keyAccount;
         if (!isParent && sub is null)
             return Error(HttpStatusCode.Unauthorized, 20003);
         var account = sub?.Sid ?? ParentSid;
@@ -112,7 +130,8 @@ public sealed class FakeTwilioProvisioning
             }
             else if ((m = Regex.Match(path, @"^/2010-04-01/Accounts/([^/]+)\.json$")).Success)
             {
-                if (!isParent)
+                // The parent reads any of its subaccounts; an account (its token or one of its API keys) reads only itself (Plan 5 Task 7).
+                if (!isParent && sub!.Sid != m.Groups[1].Value)
                     return Error(HttpStatusCode.Unauthorized, 20003);
                 response = Accounts.TryGetValue(m.Groups[1].Value, out var found) ? Json(HttpStatusCode.OK, Account(found)) : Error(HttpStatusCode.NotFound, 20404);
             }

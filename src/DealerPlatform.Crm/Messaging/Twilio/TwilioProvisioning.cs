@@ -138,6 +138,9 @@ public sealed partial class TwilioProvisioning(
     public const string WebhooksNotConfigured = "webhooks-base-url-not-configured";
     public const string Actor = "twilio-provisioning";
 
+    /// <summary>Plan 5 Task 7: the platform-account step is refused while the channel is dealer-owned (409).</summary>
+    public const string AccountModeDealerOwned = "account-mode-dealer-owned";
+
     /// <summary>Twilio's policy for a secondary customer profile (ISV), and for the A2P messaging profile trust product (public constants).</summary>
     public const string SecondaryProfilePolicySid = "RNdfbf3fae0e1107f8aded0e7cead80bf5";
 
@@ -362,6 +365,9 @@ public sealed partial class TwilioProvisioning(
     public async Task<ProvisioningResult> SubaccountAsync(PlatformDbContext db, Guid tenantId, Guid? rooftopId, string actor, CancellationToken ct)
     {
         const string action = "subaccount";
+        // Plan 5 Task 7: a dealer-owned SMS channel has no platform subaccount (the dealer's own account is connected instead).
+        if (await ProviderConnectionService.IsDealerOwnedAsync(db, tenantId, ProviderChannel.Sms, EntitlementService.ToUtc(time.GetUtcNow().UtcDateTime), ct))
+            return new ProvisioningResult.Problem(ProvisioningProblemKind.Conflict, AccountModeDealerOwned);
         if (ParentAuth() is not { } parent)
             return NotConfigured(ParentNotConfigured);
         if (rooftopId is { } r)

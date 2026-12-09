@@ -59,6 +59,33 @@ public sealed class FakeSendGridProvisioning
         public string? PublicKey { get; set; }
     }
 
+    /// <summary>
+    /// Plan 5 Task 7: a dealer's own SendGrid account, reached with one of its API keys: <c>GET /v3/scopes</c> lists the key's scopes and
+    /// <c>GET /v3/user/username</c> (scope <c>user.username.read</c>) names the account.
+    /// </summary>
+    public sealed class DealerAccount
+    {
+        public string Key { get; init; } = "";
+        public long UserId { get; init; }
+        public string Username { get; init; } = "";
+        public List<string> Scopes { get; init; } = [];
+    }
+
+    /// <summary>The scopes a dealer-owned key needs (Plan 5 Task 7), plus a couple of others a real key carries.</summary>
+    public static readonly IReadOnlyList<string> DealerKeyScopes =
+        ["mail.send", "user.webhooks.event.settings.update", "whitelabel.read", "user.username.read", "user.webhooks.event.settings.read", "2fa_exempt"];
+
+    /// <summary>Dealer accounts by API key.</summary>
+    public ConcurrentDictionary<string, DealerAccount> DealerAccounts { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>A dealer account reached with <paramref name="key"/> (obviously fake), with <paramref name="scopes"/> (default <see cref="DealerKeyScopes"/>).</summary>
+    public DealerAccount AddDealerAccount(string key, long userId, IEnumerable<string>? scopes = null)
+    {
+        var account = new DealerAccount { Key = key, UserId = userId, Username = "fake-dealer-" + userId, Scopes = (scopes ?? DealerKeyScopes).ToList() };
+        DealerAccounts[key] = account;
+        return account;
+    }
+
     public ConcurrentDictionary<string, Subuser> Subusers { get; } = new(StringComparer.Ordinal);
     public ConcurrentDictionary<string, ApiKey> ApiKeys { get; } = new(StringComparer.Ordinal);
     public ConcurrentDictionary<long, Domain> Domains { get; } = new();
@@ -96,6 +123,8 @@ public sealed class FakeSendGridProvisioning
     public HttpResponseMessage? TryHandle(FakeSendGrid.Seen seen)
     {
         var path = seen.Uri.AbsolutePath;
+        if (path is "/v3/scopes" or "/v3/user/username")
+            return Intercept?.Invoke(seen) ?? Identity(seen, path);
         if (!(path.StartsWith("/v3/subusers", StringComparison.Ordinal) || path.StartsWith("/v3/api_keys", StringComparison.Ordinal)
               || path.StartsWith("/v3/whitelabel/domains", StringComparison.Ordinal) || path.StartsWith("/v3/user/webhooks/event/settings", StringComparison.Ordinal)))
             return null;
@@ -250,6 +279,21 @@ public sealed class FakeSendGridProvisioning
         if (FailAfterApply?.Invoke(seen) is { } failure)
             throw failure;
         return response;
+    }
+
+    /// <summary>Plan 5 Task 7: <c>GET /v3/scopes</c> and <c>GET /v3/user/username</c> for a dealer account's key (401 for any other key).</summary>
+    private HttpResponseMessage Identity(FakeSendGrid.Seen seen, string path)
+    {
+        if (seen.Method != HttpMethod.Get)
+            return Error(HttpStatusCode.MethodNotAllowed);
+        var key = seen.Authorization is { } a && a.StartsWith("Bearer ", StringComparison.Ordinal) ? a[7..] : null;
+        if (key is null || !DealerAccounts.TryGetValue(key, out var account))
+            return Error(HttpStatusCode.Unauthorized);
+        if (path == "/v3/scopes")
+            return Json(HttpStatusCode.OK, new JsonObject { ["scopes"] = new JsonArray(account.Scopes.Select(x => (JsonNode)x).ToArray()) });
+        return account.Scopes.Contains("user.username.read")
+            ? Json(HttpStatusCode.OK, new JsonObject { ["username"] = account.Username, ["user_id"] = account.UserId })
+            : Error(HttpStatusCode.Forbidden);
     }
 
     private bool Published(string host, string data) =>

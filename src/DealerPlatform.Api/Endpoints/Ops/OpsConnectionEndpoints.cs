@@ -24,19 +24,25 @@ namespace DealerPlatform.Api.Endpoints.Ops;
 /// <list type="bullet">
 /// <item><c>GET</c>: the tenant's connections, with <c>secretVersion</c>, <c>secretHint</c> (last 4, or <c>****</c>) and <c>secretSetAt</c>,
 /// never a secret. Unknown tenant: 404.</item>
-/// <item><c>POST</c>, body <c>{rooftopId?, provider, channel, config?}</c>: a Draft connection (Twilio/Sms or SendGrid/Email; config a JSON
+/// <item><c>POST</c>, body <c>{rooftopId?, provider, channel, config?, ownership?}</c>: a Draft connection (Twilio/Sms or SendGrid/Email; config a JSON
 /// object of at most 4000 characters with no secret-looking key). 201 with the connection and its ETag, plus (Plan 4 Task 9) its webhook route
-/// key, shown only here. 400 / 404 (tenant or rooftop).</item>
+/// key, shown only here. 400 / 404 (tenant or rooftop). Plan 5 Task 7: <c>ownership</c> <c>Platform</c> (default) or <c>Dealer</c> must match the
+/// channel's dealer-owned entitlement (409 <c>account-mode-mismatch</c>, reason code in <c>reasonCode</c>); a dealer-owned Twilio config names
+/// <c>accountSid</c>.</item>
 /// <item><c>PUT /{connectionId}/secret</c>, body <c>{credentials}</c>: stores a new secret version (the previous one stays valid for webhook
 /// verification for 24 h). If-Match required (428 / 412). Credentials by provider (Twilio: <c>twilioAuthToken</c>, optional API key pair;
-/// SendGrid: <c>sendGridApiKey</c>); another provider's field: 400. 204 with the new ETag. The body is never echoed or logged.</item>
+/// SendGrid: <c>sendGridApiKey</c>); another provider's field: 400. 204 with the new ETag. The body is never echoed or logged. Plan 5 Task 7:
+/// a dealer-owned connection's keys are first verified with the provider (<see cref="ProviderKeyVerifier"/>); refused keys store nothing and
+/// answer 400 with the reason code in <c>errors.credentials</c> (<c>twilio-auth-failed</c>, <c>sendgrid-scope-missing</c>, <c>provider-unreachable</c>...),
+/// keys of another account 409 <c>account-changed</c>; the refusal is recorded in <c>LastError</c> and audited (<c>Ops:PutConnectionSecretRefused</c>).</item>
 /// <item><c>POST /{connectionId}/status</c>, body <c>{status, reason}</c>: Active (needs a secret; 409 while another connection is active for
 /// the same rooftop-or-tenant and channel) or Disabled. Reason required (it lands on the audit rows). If-Match required. 204 with the new ETag.</item>
 /// </list>
 /// </summary>
 public static partial class OpsConnectionEndpoints
 {
-    public sealed record OpsCreateConnectionRequest(Guid? RooftopId, string? Provider, string? Channel, JsonElement? Config);
+    /// <summary>The create body. <see cref="Ownership"/> (Plan 5 Task 7): <c>Platform</c> (default) or <c>Dealer</c>, matching the channel's mode.</summary>
+    public sealed record OpsCreateConnectionRequest(Guid? RooftopId, string? Provider, string? Channel, JsonElement? Config, string? Ownership = null);
 
     public sealed record OpsPutConnectionSecretRequest(ProviderCredentials? Credentials);
 
@@ -85,6 +91,9 @@ public static partial class OpsConnectionEndpoints
             return SettingsEndpoints.Invalid("provider", "Must be Twilio or SendGrid.");
         if (!TryParse<ProviderChannel>(body.Channel, out var channel))
             return SettingsEndpoints.Invalid("channel", "Must be Sms or Email.");
+        var ownership = ConnectionOwnership.Platform;
+        if (body.Ownership is not null && !TryParse(body.Ownership, out ownership))
+            return SettingsEndpoints.Invalid("ownership", "Must be Platform or Dealer.");
 
         var subject = OpsEndpoints.Subject(context);
         ConnectionView view;
@@ -98,11 +107,11 @@ public static partial class OpsConnectionEndpoints
 
             using (db.BeginAuditActor(new AuditActor(nameof(EditableBy.Operator), null)))
             {
-                var result = await service.CreateAsync(db, tenantId, body.RooftopId, provider, channel, body.Config, ct);
+                var result = await service.CreateAsync(db, tenantId, body.RooftopId, provider, channel, body.Config, ownership, ct);
                 if (result is not ConnectionWriteResult.Ok ok)
                     return Respond(result, context.Response);
                 await db.AuditActionAsync(nameof(ProviderConnection), ok.ConnectionId, AuditSettings.OpsPrefix + "CreateConnection",
-                    JsonSerializer.Serialize(new { Operator = subject, body.RooftopId, Provider = provider, Channel = channel }, AuditSettings.Json), ct);
+                    JsonSerializer.Serialize(new { Operator = subject, body.RooftopId, Provider = provider, Channel = channel, Ownership = ownership }, AuditSettings.Json), ct);
                 view = View(await db.Set<ProviderConnection>().AsNoTracking().SingleAsync(c => c.Id == ok.ConnectionId, ct)) with
                 {
                     WebhookRouteKey = ok.WebhookRouteKey,
@@ -129,11 +138,37 @@ public static partial class OpsConnectionEndpoints
         ConnectionWriteResult result;
         await using (var connection = await OpsEndpoints.OpenAsync(connections, tenantId, subject, request, ct))
         {
-            await using var tx = (SqlTransaction)await connection.BeginTransactionAsync(ct);
             await using var db = OpsSettingsEndpoints.Context(connection, tenantId, request);
-            await db.Database.UseTransactionAsync(tx, ct);
             if (!await db.Set<Tenant>().AnyAsync(t => t.Id == tenantId, ct))
                 return OpsSettingsEndpoints.TenantNotFound();
+
+            // Plan 5 Task 7: a dealer-owned connection's keys are verified with the provider first, with no transaction open (the service opens
+            // its own short one after the provider answered, and runs the Ops: audit inside it). A refusal is committed too (LastError, audited)
+            // and answered 400/409 with the reason code only.
+            var ownership = await db.Set<ProviderConnection>().AsNoTracking().Where(c => c.Id == connectionId)
+                .Select(c => (ConnectionOwnership?)c.Ownership).SingleOrDefaultAsync(ct);
+            if (ownership == ConnectionOwnership.Dealer)
+            {
+                using (db.BeginAuditActor(new AuditActor(nameof(EditableBy.Operator), null)))
+                {
+                    result = await service.PutDealerSecretAsync(db, connectionId, body.Credentials, subject, ifMatch, (outcome, token) => outcome switch
+                    {
+                        ConnectionWriteResult.Ok ok => db.AuditActionAsync(nameof(ProviderConnection), connectionId, AuditSettings.OpsPrefix + "PutConnectionSecret",
+                            JsonSerializer.Serialize(new { Operator = subject, Version = ok.SecretVersion, Hint = ok.SecretHint }, AuditSettings.Json), token),
+                        _ => db.AuditActionAsync(nameof(ProviderConnection), connectionId, AuditSettings.OpsPrefix + "PutConnectionSecretRefused",
+                            JsonSerializer.Serialize(new { Operator = subject, Outcome = RefusalCode(outcome) }, AuditSettings.Json), token),
+                    }, ct);
+                }
+
+                if (result is ConnectionWriteResult.Ok)
+                    LogChanged(Logger(loggers), subject, "PutConnectionSecret", connectionId, tenantId);
+                else if (RefusalCode(result) is { } code)
+                    LogRefused(Logger(loggers), subject, connectionId, tenantId, code);
+                return Respond(result, context.Response);
+            }
+
+            await using var tx = (SqlTransaction)await connection.BeginTransactionAsync(ct);
+            await db.Database.UseTransactionAsync(tx, ct);
 
             // The entity row records the version and hint change (tier Operator); the Ops: row names the operator. Never the secret.
             using (db.BeginAuditActor(new AuditActor(nameof(EditableBy.Operator), null)))
@@ -222,6 +257,9 @@ public static partial class OpsConnectionEndpoints
                 return SettingsEndpoints.RooftopNotFound();
             case ConnectionWriteResult.PreconditionFailed:
                 return IfMatch.Stale();
+            case ConnectionWriteResult.Conflict conflict when IsReasonCode(conflict.Message):
+                return Problems.Result(StatusCodes.Status409Conflict, ProblemTypes.Conflict, ConflictTitle(conflict.Message), conflict.Message,
+                    new Dictionary<string, object?> { ["reasonCode"] = conflict.Message });
             case ConnectionWriteResult.Conflict conflict:
                 return Problems.Result(StatusCodes.Status409Conflict, ProblemTypes.Conflict, conflict.Message);
             default:
@@ -229,8 +267,31 @@ public static partial class OpsConnectionEndpoints
         }
     }
 
+    /// <summary>A short code (lower-case letters, digits and hyphens), as the service's reason codes are; never provider text.</summary>
+    private static bool IsReasonCode(string message) =>
+        message.Length is > 0 and <= 64 && message.All(c => char.IsAsciiLetterLower(c) || char.IsAsciiDigit(c) || c == '-');
+
+    private static string ConflictTitle(string code) => code switch
+    {
+        ProviderConnectionService.AccountModeMismatch => "The connection's ownership does not match the channel's account mode.",
+        ProviderConnectionService.AccountChanged => "The keys belong to another provider account than the connection's.",
+        ProviderConnectionService.NotDealerOwned => "The connection is not dealer-owned.",
+        _ => "The connection's state does not allow this.",
+    };
+
+    /// <summary>The reason code of a refused dealer secret write (a verification refusal or a reason-code conflict), else null.</summary>
+    private static string? RefusalCode(ConnectionWriteResult result) => result switch
+    {
+        ConnectionWriteResult.Invalid { Field: "credentials" } invalid when IsReasonCode(invalid.Message) => invalid.Message,
+        ConnectionWriteResult.Conflict conflict when IsReasonCode(conflict.Message) => conflict.Message,
+        _ => null,
+    };
+
     private static ILogger Logger(ILoggerFactory loggers) => loggers.CreateLogger(typeof(OpsConnectionEndpoints).FullName!);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Operator {OperatorId} did {Action} on connection {ConnectionId} of tenant {TenantId}")]
     private static partial void LogChanged(ILogger logger, string operatorId, string action, Guid connectionId, Guid tenantId);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Operator {OperatorId} set keys on connection {ConnectionId} of tenant {TenantId}: refused ({ReasonCode})")]
+    private static partial void LogRefused(ILogger logger, string operatorId, Guid connectionId, Guid tenantId, string reasonCode);
 }
