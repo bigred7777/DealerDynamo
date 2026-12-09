@@ -27,9 +27,15 @@ public abstract record ProviderResolution
     public sealed record Blocked(string Reason) : ProviderResolution;
 }
 
-/// <summary>The reasons a send is blocked by the gate (Plan 4 Task 6), checked in this order; the first failing one is reported.</summary>
+/// <summary>The reasons a send is blocked by the gate (Plan 4 Task 6, Plan 5 Task 3), checked in this order; the first failing one is reported.</summary>
 public static class SendGateReasons
 {
+    /// <summary>
+    /// Plan 5 Task 3: the dealer's account is Suspended or Closed (<see cref="Tenancy.TenantAvailability.IsActive"/>: only Trial and Active
+    /// send). Checked first, read uncached; not applied to system texts (STOP confirmations, HELP replies).
+    /// </summary>
+    public const string TenantInactive = "tenant-inactive";
+
     /// <summary>The contract does not include the channel now (<c>sms.included</c> / <c>email.included</c>).</summary>
     public const string ChannelNotEntitled = "channel-not-entitled";
 

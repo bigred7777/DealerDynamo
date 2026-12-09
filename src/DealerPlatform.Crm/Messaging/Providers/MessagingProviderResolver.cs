@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
 using DealerPlatform.Crm.Onboarding;
+using DealerPlatform.Crm.Tenancy;
 using DealerPlatform.Data;
 using DealerPlatform.Data.Crm;
 using DealerPlatform.Data.Integration;
@@ -16,6 +17,9 @@ namespace DealerPlatform.Crm.Messaging.Providers;
 /// The sending gate and per-connection provider resolution (Plan 4 Task 6, spec 7.2/7.7). Stateless apart from the lazy platform check
 /// (a singleton). Reads through the caller's context; writes nothing. Logs ids, providers and reason slugs only.
 /// <list type="number">
+/// <item><b>Tenant status</b> (Plan 5 Task 3): the tenant must be Trial or Active (<see cref="TenantAvailability.StatusAsync"/>, read uncached
+/// on the caller's context), else <c>tenant-inactive</c>. Not checked for system texts (STOP confirmations, HELP replies). A message already
+/// claimed into Sending is not affected: it finishes normally.</item>
 /// <item><b>Entitlement</b>, then <b>dealer switch</b> (<see cref="EffectiveSettings.ChannelGateAsync"/>): <c>channel-not-entitled</c>,
 /// <c>channel-disabled</c>.</item>
 /// <item><b>Connection.</b> With <see cref="MessagingProviderOptions.ForceLogging"/> (the kill switch), the host's Logging providers with
@@ -58,6 +62,11 @@ public sealed partial class MessagingProviderResolver(
             throw new ArgumentOutOfRangeException(nameof(channel), channel, "Only Sms and Email have providers.");
         if (db.Tenant.TenantId != tenantId)
             throw new InvalidOperationException("The context is not bound to the tenant asked for.");
+
+        // Plan 5 Task 3: a Suspended or Closed dealer sends nothing (read uncached, inside the caller's transaction). System texts are a
+        // compliance floor and are not held back by the account's status.
+        if (!systemText && !TenantAvailability.IsActive(await TenantAvailability.StatusAsync(db, ct)))
+            return Block(tenantId, rooftopId, channel, SendGateReasons.TenantInactive);
 
         var switchKey = channel == ContactChannel.Sms ? SettingKeys.SmsEnabled : SettingKeys.EmailEnabled;
         switch (await settings.ChannelGateAsync(db, tenantId, rooftopId, switchKey, ct))

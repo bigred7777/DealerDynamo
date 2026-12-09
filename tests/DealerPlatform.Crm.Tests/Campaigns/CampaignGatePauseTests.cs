@@ -790,4 +790,56 @@ public sealed class CampaignGatePauseTests(PlatformFixture platform)
         Assert.All(await SendsAsync(c, id), s => Assert.Equal(CampaignSendStatus.Sent, s.Status));
         Assert.Equal(CampaignStatus.Sent, (await CampaignRowAsync(c, id)).Status);
     }
+
+    // ---------------------------------------------------------------- Plan 5 Task 3: tenant status
+
+    private async Task SetStatusAsync(Guid tenantId, TenantStatus status)
+    {
+        await using var conn = await Db.OpenAsync(Sql.PlatformConnectionString, tenantId);
+        await Db.ExecAsync(conn, "EXEC platform.usp_SetTenantStatus @Status = @s, @Reason = N'Gate pause test'", ("@s", status.ToString()));
+    }
+
+    /// <summary>Plan 5 Task 3: a Suspended dealer's campaign pauses on tenant-inactive (no rows written) and resumes once it is reactivated.</summary>
+    [Fact]
+    public async Task Campaign_pauses_while_suspended_and_resumes_on_reactivation()
+    {
+        var c = await SetupAsync();
+        var (audience, addresses) = await CustomersAsync(c.TenantId, 5);
+        var id = await CampaignAsync(c, audience);
+        var logger = new ListLogger<CampaignSendJobHandler>();
+
+        await RunJobAsync(c, id, Daytime, open: true, logger);
+        Assert.Equal(2, (await SendsAsync(c, id)).Count);
+
+        // Suspended between two batches (the dealer's own switches are still on): nothing written, still Sending, back in 15 minutes.
+        await SetStatusAsync(c.TenantId, TenantStatus.Suspended);
+        var suspendedAt = Daytime.AddSeconds(1);
+        await RunJobAsync(c, id, suspendedAt, open: true, logger);
+        Assert.Equal(2, (await SendsAsync(c, id)).Count);
+        var row = await CampaignRowAsync(c, id);
+        Assert.Equal(CampaignStatus.Sending, row.Status);
+        Assert.Equal(suspendedAt, row.GateBlockedSince);
+        Assert.Equal([suspendedAt + Recheck], await JobsAsync(c, id));
+        var paused = Assert.Single(logger.Entries, e => e.Message.Contains("paused", StringComparison.Ordinal));
+        Assert.Contains(SendGateReasons.TenantInactive, paused.Message, StringComparison.Ordinal);
+
+        // Still suspended at the recheck: no rows.
+        await RunJobAsync(c, id, suspendedAt + Recheck, open: true, logger);
+        Assert.Equal(2, (await SendsAsync(c, id)).Count);
+        Assert.Equal(suspendedAt, (await CampaignRowAsync(c, id)).GateBlockedSince);
+
+        // Reactivated: the recheck run sends the next batch and clears the block; the one after finishes the campaign.
+        await SetStatusAsync(c.TenantId, TenantStatus.Active);
+        var reactivated = suspendedAt + Recheck + Recheck;
+        await RunJobAsync(c, id, reactivated, open: true, logger);
+        Assert.Equal(4, (await SendsAsync(c, id)).Count);
+        Assert.Null((await CampaignRowAsync(c, id)).GateBlockedSince);
+        await RunJobAsync(c, id, reactivated.AddSeconds(1), open: true, logger);
+        var sends = await SendsAsync(c, id);
+        Assert.Equal(5, sends.Count);
+        Assert.All(sends, s => Assert.Equal(CampaignSendStatus.Sent, s.Status));
+        Assert.Equal(CampaignStatus.Sent, (await CampaignRowAsync(c, id)).Status);
+        Assert.Equal(5, (await MessagesAsync(c, id)).Count);
+        Assert.All(logger.Entries, e => Assert.All(addresses, a => Assert.DoesNotContain(a, e.Message, StringComparison.OrdinalIgnoreCase)));
+    }
 }
