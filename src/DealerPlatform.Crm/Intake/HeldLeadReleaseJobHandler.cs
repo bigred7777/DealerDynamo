@@ -29,7 +29,8 @@ namespace DealerPlatform.Crm.Intake;
 /// Idempotent: the batch is locked and only <c>Held</c> rows are taken (the UPDATE is guarded too), and everything commits with the host's transaction or not at
 /// all, so a run repeated after a lost lease finds the released rows no longer held; an extra <c>crm.lead.received</c> is harmless
 /// anyway (processing answers <c>AlreadyProcessed</c>). A held row always has <c>ParsedJson</c> (only parsed leads are held); one without
-/// is not selected. A held row whose <c>ParsedJson</c> cannot be read back as a <c>LeadReceived</c> (Plan 5 Task 5) is set aside in the
+/// is not selected. A held row whose <c>ParsedJson</c> cannot be read back as a <c>LeadReceived</c> at all (malformed for the type or with no
+/// person; an older contract version that still deserializes is released, Plan 5 Task 5) is set aside in the
 /// same UPDATE pattern: moved to <c>Rejected</c> with <see cref="UnreadableReason"/> (its bytes stay in <c>Payload</c>, so an operator can
 /// reprocess it), with a warning carrying its id only. Every run therefore moves every row it selected out of <c>Held</c>, so a run
 /// always makes progress and "more remain" never repeats over the same rows. A held inbound message (<c>Source</c>
@@ -111,12 +112,16 @@ public sealed partial class HeldLeadReleaseJobHandler(TimeProvider time, ILogger
         logger.LogInformation("Released {Released} held leads of tenant {TenantId}{More}.", batch.Count, tenantId, more ? "; more remain, rescheduled" : "");
     }
 
-    /// <summary>The held lead, or null when its JSON is not a <c>LeadReceived</c> of the current version.</summary>
+    /// <summary>
+    /// The held lead, or null only when its JSON truly cannot be read as one (malformed for the type, or without the person every lead
+    /// has). Any version that still deserializes is released (fix round 1): a lead held under an older contract version is never set
+    /// aside; the consumer decides what it can process.
+    /// </summary>
     private static LeadReceived? Read(string parsedJson)
     {
         try
         {
-            return JsonSerializer.Deserialize<LeadReceived>(parsedJson, Json) is { Version: LeadReceived.CurrentVersion, Person: not null } lead ? lead : null;
+            return JsonSerializer.Deserialize<LeadReceived>(parsedJson, Json) is { Person: not null } lead ? lead : null;
         }
         catch (JsonException)
         {

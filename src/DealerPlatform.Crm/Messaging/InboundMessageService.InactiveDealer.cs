@@ -1,5 +1,4 @@
 using System.Text.Json;
-using System.Text.Json.Serialization;
 using DealerPlatform.Crm.Contacts;
 using DealerPlatform.Crm.Contracts;
 using DealerPlatform.Crm.Intake;
@@ -11,39 +10,22 @@ using Microsoft.EntityFrameworkCore;
 namespace DealerPlatform.Crm.Messaging;
 
 /// <summary>
-/// One ordinary inbound message (not an opt-out, opt-in or HELP), as handled by <see cref="InboundMessageService"/> and, for an unknown
-/// or ambiguous sender, stored as the raw payload of its lead (<c>crm.LeadRawPayload.Payload</c>, web JSON, Plan 5 Task 5), so a lead
-/// held while the dealer is suspended still carries the message when it is released. Personal data: prints nothing but the provider id.
-/// </summary>
-internal sealed record InboundPayload(ContactChannel Channel, string From, string? To, string? Subject, string Body, string ProviderMessageId)
-{
-    private bool PrintMembers(System.Text.StringBuilder builder)
-    {
-        builder.Append("Channel = ").Append(Channel).Append(", ProviderMessageId = ").Append(ProviderMessageId);
-        return true;
-    }
-}
-
-/// <summary>
-/// Plan 5 Task 5: what the account status changes for an ordinary inbound message, all in this file. Opt-outs, opt-ins, HELP and
-/// delivery receipts are not affected (they are handled before <c>AppendAsync</c> calls <see cref="KeepWhileInactiveAsync"/>).
+/// Plan 5 Task 5: ordinary inbound messages while the dealer is not active. <see cref="KeepWhileInactiveAsync"/> is the one place the
+/// account status changes how an ordinary message is handled; <see cref="ProcessReleasedAsync"/> is the other end of its Suspended,
+/// unknown-sender case (the held message, once the dealer is active again). Opt-outs, opt-ins, HELP and delivery receipts are not
+/// affected (they are handled before <c>AppendAsync</c> calls <see cref="KeepWhileInactiveAsync"/>).
 /// </summary>
 public sealed partial class InboundMessageService
 {
-    /// <summary><c>LeadRawPayload.Source</c> of an inbound text's lead.</summary>
-    public const string InboundSmsIntakeSource = "inbound-sms";
-
-    /// <summary><c>LeadRawPayload.Source</c> of an inbound email's lead.</summary>
-    public const string InboundEmailIntakeSource = "inbound-email";
-
-    private static readonly JsonSerializerOptions PayloadJson = new(JsonSerializerDefaults.Web) { Converters = { new JsonStringEnumConverter() } };
-
     /// <summary>
     /// An ordinary message while the dealer is not active (the status read under the tenant-row lock):
     /// <list type="bullet">
-    /// <item><b>Suspended</b>, sender matched to exactly one customer: the message goes into that customer's conversation and nothing else
-    /// happens (no <c>crm.message.received</c>, so no notification; no enrollment stop; no possible revocation raised to staff; no
-    /// auto-reply). Nothing is needed on reactivation: it is already in the conversation.</item>
+    /// <item><b>Suspended</b>, sender matched to exactly one customer: kept quietly, but consent rules apply exactly as for an active
+    /// dealer (fix round 1 ruling). The message goes into that customer's conversation, the customer's automated cadence steps stop, and a
+    /// Tier 3 phrase (detected on arrival, like every tier) records a possible revocation whose auto-convert job is due from now, so it
+    /// waits in the staff review list and converts on time even if the dealer stays suspended. What is suppressed: real-time staff
+    /// notification (<c>crm.message.received</c>, <c>crm.revocation.flagged</c>), lead creation and automatic replies (only the STOP
+    /// confirmation and the HELP reply, handled earlier, go out). Nothing is needed on reactivation.</item>
     /// <item><b>Suspended</b>, sender unmatched or ambiguous: the message is stored as a <c>Held</c> raw lead
     /// (<see cref="IntakeOptions.InboundMessage"/>), its raw payload being the message itself. No customer, conversation or message yet:
     /// <see cref="ProcessReleasedAsync"/> makes them when the release job lets the lead go. A resend of the same provider message finds
@@ -52,14 +34,14 @@ public sealed partial class InboundMessageService
     /// </list>
     /// </summary>
     private async Task<InboundResult> KeepWhileInactiveAsync(
-        PlatformDbContext db, InboundPayload message, Guid rooftopId, TenantStatus status, DateTime now, CancellationToken ct)
+        PlatformDbContext db, InboundPayload message, Guid rooftopId, Detection detection, TenantStatus status, DateTime now, CancellationToken ct)
     {
         if (status != TenantStatus.Suspended)
             return new InboundResult(InboundOutcome.Dropped);
 
         var match = await CustomerMatcher.MatchContactPointAsync(db, message.Channel, message.From, ct);
         if (match.CustomerId is { } matched)
-            return await DeliverAsync(db, matched, message, rooftopId, Detection.None, now, now, notify: false, InboundOutcome.HeldQuietly, ct);
+            return await DeliverAsync(db, matched, message, rooftopId, detection, now, now, notifyStaff: false, InboundOutcome.HeldQuietly, ct);
 
         var accepted = await intake.AcceptAsync(db, LeadInput(message, rooftopId), IntakeOptions.InboundMessage, ct);
         if (accepted.TenantClosed)
@@ -88,12 +70,16 @@ public sealed partial class InboundMessageService
     {
         ArgumentNullException.ThrowIfNull(db);
         ArgumentNullException.ThrowIfNull(lead);
+        // The row (not its payload, up to megabytes for a lead email) first: only an inbound message's payload is ever read here.
         var raw = (await db.Database.SqlQuery<ReleasedRaw>($"""
-                SELECT ProcessingStatus, Source, Payload, ReceivedAt
+                SELECT ProcessingStatus, Source, ReceivedAt
                 FROM crm.LeadRawPayload WITH (UPDLOCK, ROWLOCK)
                 WHERE Id = {lead.RawPayloadId} AND IsDeleted = 0
                 """).ToListAsync(ct)).SingleOrDefault();
-        if (raw is null || raw.Source is not (InboundSmsIntakeSource or InboundEmailIntakeSource) || ReadPayload(raw.Payload) is not { } message)
+        if (raw is null || raw.Source is not (InboundSmsIntakeSource or InboundEmailIntakeSource))
+            return false;
+        var payload = await db.Set<LeadRawPayload>().AsNoTracking().Where(r => r.Id == lead.RawPayloadId).Select(r => r.Payload).SingleAsync(ct);
+        if (ReadPayload(payload) is not { } message)
             return false;
         switch (Enum.Parse<LeadRawPayloadStatus>(raw.ProcessingStatus))
         {
@@ -134,22 +120,9 @@ public sealed partial class InboundMessageService
         if (!detection.IsFlag)
             detection = Detection.None;
         var result = await DeliverAsync(db, customerId, message, lead.RooftopId, detection, DateTime.SpecifyKind(raw.ReceivedAt, DateTimeKind.Utc), now,
-            notify: true, outcome, ct);
+            notifyStaff: true, outcome, ct);
         LogHandled(logger, message.Channel, result.Outcome, detection.Rule ?? "none", result.MessageId, result.CustomerId, result.RevocationId);
         return true;
-    }
-
-    /// <summary>The intake input of an unknown or ambiguous sender's lead: the message as the raw payload, a minimal parsed lead.</summary>
-    private static IntakeInput LeadInput(InboundPayload message, Guid rooftopId)
-    {
-        var sms = message.Channel == ContactChannel.Sms;
-        var providerLeadId = (sms ? "sms:" : "email:") + message.ProviderMessageId;
-        var lead = new LeadReceived(
-            LeadReceived.CurrentVersion, Guid.Empty, rooftopId, sms ? InboundSmsSource : InboundEmailSource,
-            sms ? LeadSourceCategory.Phone : LeadSourceCategory.Internet, LeadType.Sales, providerLeadId,
-            new LeadPerson(null, null, sms ? null : message.From, sms ? message.From : null, null), null, null, null, null, null);
-        return new IntakeInput(rooftopId, sms ? "sms" : "email", sms ? InboundSmsIntakeSource : InboundEmailIntakeSource,
-            JsonSerializer.SerializeToUtf8Bytes(message, PayloadJson), lead, null, providerLeadId);
     }
 
     /// <summary>The stored message, or null for a payload that is not one (a row written before Plan 5 Task 5 held the parsed lead).</summary>
@@ -168,5 +141,5 @@ public sealed partial class InboundMessageService
         }
     }
 
-    private sealed record ReleasedRaw(string ProcessingStatus, string Source, string Payload, DateTime ReceivedAt);
+    private sealed record ReleasedRaw(string ProcessingStatus, string Source, DateTime ReceivedAt);
 }

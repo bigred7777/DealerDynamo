@@ -36,26 +36,29 @@ public sealed class InactiveInboundTests(PlatformFixture platform)
     private sealed class FakeSettings : ITenantSettingsCache
     {
         public Task<TenantSettingsSnapshot> GetAsync(Guid tenantId, CancellationToken ct) =>
-            Task.FromResult(new TenantSettingsSnapshot(TenantStatus.Active, new Dictionary<string, string> { ["TimeZone"] = "Eastern Standard Time" }, [],
+            Task.FromResult(new TenantSettingsSnapshot(TenantStatus.Active, new Dictionary<string, string> { ["TimeZone"] = Zone }, [],
                 new Dictionary<Guid, IReadOnlyDictionary<string, string>>()));
 
         public Task InvalidateAsync(Guid tenantId, CancellationToken ct) => Task.CompletedTask;
     }
 
-    private sealed record Services(InboundMessageService Inbound, LeadReceivedHandler Handler);
+    private const string Zone = "Eastern Standard Time";
 
+    private sealed record Services(InboundMessageService Inbound, LeadReceivedHandler Handler, RevocationService Revocations, LeadProcessor Processor);
+
+    /// <summary>The graph as the hosts build it, with the real enrollment stopper (stops the customer's automated steps).</summary>
     private static Services Build(ILoggerFactory? loggers = null)
     {
         loggers ??= NullLoggerFactory.Instance;
         var time = TimeProvider.System;
         var settings = new FakeSettings();
         var customers = new CustomerService(time);
-        var stopper = new NoOpEnrollmentStopper();
+        var enrollments = new EnrollmentService(time, loggers.CreateLogger<EnrollmentService>());
+        var stopper = new ProcessEnrollmentStopper(enrollments);
         var revocations = new RevocationService(customers, settings, stopper, time, loggers.CreateLogger<RevocationService>());
-        var processor = new LeadProcessor(customers, new LeadRouter(), new EnrollmentService(time, loggers.CreateLogger<EnrollmentService>()), settings, time,
-            loggers.CreateLogger<LeadProcessor>());
+        var processor = new LeadProcessor(customers, new LeadRouter(), enrollments, settings, time, loggers.CreateLogger<LeadProcessor>());
         var inbound = new InboundMessageService(customers, new LeadIntake(time), processor, revocations, stopper, time, loggers.CreateLogger<InboundMessageService>());
-        return new Services(inbound, new LeadReceivedHandler(processor, inbound, loggers.CreateLogger<LeadReceivedHandler>(), time));
+        return new Services(inbound, new LeadReceivedHandler(processor, inbound, loggers.CreateLogger<LeadReceivedHandler>(), time), revocations, processor);
     }
 
     private static string FictionalPhone() => "+1555" + Random.Shared.Next(2_000_000, 9_999_999).ToString(CultureInfo.InvariantCulture);
@@ -236,5 +239,118 @@ public sealed class InactiveInboundTests(PlatformFixture platform)
 
         var flag = await ReadAsync(tenantId, db => db.Set<PossibleRevocation>().AsNoTracking().SingleAsync());
         Assert.Equal((ContactChannel.Sms, from, PossibleRevocationStatus.Open), (flag.Channel, flag.ContactPoint, flag.Status));
+    }
+
+    // ---------------------------------------------------------------- fix round 1: consent rules while suspended
+
+    private Task<List<string>> OutboxKeysAsync(Guid tenantId) =>
+        ReadAsync(tenantId, db => db.Set<OutboxMessage>().AsNoTracking().Select(m => m.RoutingKey).ToListAsync());
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Suspended_tier3_reply_from_known_customer_is_flagged_and_auto_converts(bool reactivatedFirst)
+    {
+        var (tenantId, a, _) = await CrmTestData.TenantAsync(Sql, "Inactive");
+        var phone = FictionalPhone();
+        var customerId = await CrmTestData.CustomerAsync(Sql, tenantId, "Pat", "Known", phones: [phone]);
+        await CrmTestData.SetTenantStatusAsync(Sql, tenantId, TenantStatus.Suspended);
+        var sv = Build();
+
+        var result = await SendAsync(sv, tenantId, a, ContactChannel.Sms, phone, "¿Pueden quitarme? dejen de escribirme?", "P" + Guid.NewGuid().ToString("N"));
+
+        Assert.Equal((InboundOutcome.HeldQuietly, (Guid?)customerId), (result.Outcome, result.CustomerId));
+        var message = Assert.Single(await InboundAsync(tenantId));
+        var flag = await ReadAsync(tenantId, db => db.Set<PossibleRevocation>().AsNoTracking().SingleAsync());
+        Assert.Equal((result.RevocationId, PossibleRevocationStatus.Open, PossibleRevocationTrigger.Phrase, (Guid?)message.Id, (Guid?)customerId),
+            ((Guid?)flag.Id, flag.Status, flag.Trigger, flag.MessageId, flag.CustomerId));
+        Assert.Equal(message.SentAt, flag.DetectedAt, TimeSpan.FromMilliseconds(5)); // detected on arrival
+        // Its auto-convert job is due two business days from arrival, as for an active dealer.
+        var due = (await Db.QueryAsync(Sql.AdminConnectionString,
+                "SELECT DueAt FROM platform.ScheduledJob WHERE TenantId = @t AND Kind = @k AND RefId = @r",
+                ("@t", tenantId), ("@k", CrmEvents.RevocationAutoConvertJob), ("@r", flag.Id)))
+            .Select(r => (DateTime)r[0]!).Single();
+        Assert.Equal(DealerPlatform.Crm.Time.BusinessDays.AddBusinessDays(flag.DetectedAt, RevocationService.AutoConvertBusinessDays,
+            TimeZoneInfo.FindSystemTimeZoneById(Zone)), due, TimeSpan.FromMilliseconds(5));
+        // Nobody is told in real time.
+        Assert.Empty(await OutboxKeysAsync(tenantId));
+
+        if (reactivatedFirst)
+            await CrmTestData.SetTenantStatusAsync(Sql, tenantId, TenantStatus.Active);
+        // The job at its due time (SchedulerHost runs it then): the phrase flag becomes an opt-out.
+        await using (var db = TenantScope.Create(Sql, tenantId))
+        {
+            await using var tx = await db.Database.BeginTransactionAsync();
+            await new RevocationAutoConvertJobHandler(sv.Revocations, NullLogger<RevocationAutoConvertJobHandler>.Instance).HandleAsync(
+                new ScheduledJobContext(Guid.NewGuid(), tenantId, CrmEvents.RevocationAutoConvertJob, flag.Id, 1, Guid.NewGuid()), db, Ct);
+            await db.SaveChangesAsync();
+            await tx.CommitAsync();
+        }
+
+        Assert.Equal(PossibleRevocationStatus.AutoConverted,
+            await ReadAsync(tenantId, db => db.Set<PossibleRevocation>().Where(r => r.Id == flag.Id).Select(r => r.Status).SingleAsync()));
+        var optOut = await ReadAsync(tenantId, db => db.Set<ContactConsent>().AsNoTracking().SingleAsync(c => c.Channel == ContactChannel.Sms && c.ContactPoint == phone));
+        Assert.Equal((ConsentStatus.OptOut, RevocationService.AutoConvertSource, (Guid?)customerId), (optOut.Status, optOut.Source, optOut.CustomerId));
+    }
+
+    [Fact]
+    public async Task Suspended_reply_stops_the_customers_enrollment()
+    {
+        var (tenantId, a, _) = await CrmTestData.TenantAsync(Sql, "Inactive");
+        var sv = Build();
+        await using (var db = TenantScope.Create(Sql, tenantId))
+        {
+            var template = new MessageTemplate { TenantId = tenantId, Name = "T " + Guid.NewGuid().ToString("N")[..6], Channel = ContactChannel.Sms, Body = "Checking in." };
+            var process = new SalesProcess { TenantId = tenantId, Name = "P " + Guid.NewGuid().ToString("N")[..6] };
+            db.AddRange(template, process);
+            db.Add(new SalesProcessStep { TenantId = tenantId, SalesProcessId = process.Id, Sequence = 1, StepType = TaskType.Call, OffsetMinutes = 0, Title = "Call" });
+            db.Add(new SalesProcessStep
+            {
+                TenantId = tenantId, SalesProcessId = process.Id, Sequence = 2, StepType = TaskType.Sms, OffsetMinutes = 1440, MessageTemplateId = template.Id, AutoSend = true,
+            });
+            await db.SaveChangesAsync();
+        }
+        // A lead from a provider while active: its customer is enrolled.
+        var phone = FictionalPhone();
+        var lead = new LeadReceived(LeadReceived.CurrentVersion, Guid.Empty, a, "AutoTrader", LeadSourceCategory.Internet, LeadType.Sales, null,
+            new LeadPerson("Pat", "Enrolled", null, phone, null), null, null, null, null, null, null);
+        Guid leadId;
+        await using (var db = TenantScope.Create(Sql, tenantId))
+        {
+            var accepted = await new LeadIntake(TimeProvider.System).AcceptAsync(db, new IntakeInput(a, "adf", "adf-http",
+                System.Text.Encoding.UTF8.GetBytes($"<adf>{Guid.NewGuid()}</adf>"), lead, null, null), IntakeOptions.Manual, Ct);
+            leadId = (await sv.Processor.ProcessAsync(db, accepted.Lead!, Ct)).LeadId;
+        }
+        Task<ProcessEnrollment> EnrollmentAsync() => ReadAsync(tenantId, db => db.Set<ProcessEnrollment>().AsNoTracking().SingleAsync(e => e.LeadId == leadId));
+        Assert.Equal(EnrollmentStatus.Active, (await EnrollmentAsync()).Status);
+        var keysBefore = (await OutboxKeysAsync(tenantId)).Count;
+
+        await CrmTestData.SetTenantStatusAsync(Sql, tenantId, TenantStatus.Suspended);
+        Assert.Equal(InboundOutcome.HeldQuietly,
+            (await SendAsync(sv, tenantId, a, ContactChannel.Sms, phone, "Sounds good, what time works?", "P" + Guid.NewGuid().ToString("N"))).Outcome);
+
+        var after = await EnrollmentAsync();
+        Assert.Equal((EnrollmentStatus.Paused, EnrollmentStopReasons.CustomerReplied), (after.Status, after.StopReason));
+        Assert.Equal(keysBefore, (await OutboxKeysAsync(tenantId)).Count); // no notification event
+        Assert.Empty(await OutboxAsync(tenantId, CrmEvents.MessageReceived));
+    }
+
+    [Fact]
+    public async Task Suspended_ordinary_reply_writes_no_notification_event()
+    {
+        var (tenantId, a, _) = await CrmTestData.TenantAsync(Sql, "Inactive");
+        var phone = FictionalPhone();
+        var email = $"known{Guid.NewGuid():N}@customer.example";
+        await CrmTestData.CustomerAsync(Sql, tenantId, "Pat", "Known", [email], [phone]);
+        await CrmTestData.SetTenantStatusAsync(Sql, tenantId, TenantStatus.Suspended);
+        var sv = Build();
+
+        Assert.Equal(InboundOutcome.HeldQuietly, (await SendAsync(sv, tenantId, a, ContactChannel.Sms, phone, "Can I come Saturday?", "P" + Guid.NewGuid().ToString("N"))).Outcome);
+        Assert.Equal(InboundOutcome.HeldQuietly, (await SendAsync(sv, tenantId, a, ContactChannel.Email, email, "Is it still there?", "P" + Guid.NewGuid().ToString("N"))).Outcome);
+
+        Assert.Equal(2, (await InboundAsync(tenantId)).Count);
+        Assert.Empty(await OutboxKeysAsync(tenantId));
+        Assert.Equal(0, await ReadAsync(tenantId, db => db.Set<PossibleRevocation>().CountAsync()));
+        Assert.Equal(0, await ReadAsync(tenantId, db => db.Set<Lead>().CountAsync()));
     }
 }

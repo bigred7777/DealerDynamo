@@ -431,4 +431,24 @@ public sealed class HeldLeadTests(PlatformFixture platform) : IAsyncLifetime
         Assert.All(setAside, r => Assert.Contains(warnings, w => w.AllText.Contains(r.Id.ToString(), StringComparison.OrdinalIgnoreCase)));
         Assert.DoesNotContain(capture.Entries, e => e.AllText.Contains("@x.example", StringComparison.OrdinalIgnoreCase) || e.AllText.Contains("Pat", StringComparison.Ordinal));
     }
+
+    [Fact]
+    public async Task Held_lead_of_an_older_version_is_released_not_set_aside()
+    {
+        var (tenantId, a, _) = await CrmTestData.TenantAsync(Sql, "Held");
+        await CrmTestData.SetTenantStatusAsync(Sql, tenantId, TenantStatus.Suspended);
+        var held = await AcceptAsync(tenantId, a);
+        // Held under an older contract version that still deserializes.
+        await TenantExecAsync(tenantId, "UPDATE crm.LeadRawPayload SET ParsedJson = JSON_MODIFY(ParsedJson, '$.version', @v) WHERE Id = @id",
+            ("@v", LeadReceived.CurrentVersion - 1), ("@id", held.RawPayloadId));
+        await CrmTestData.SetTenantStatusAsync(Sql, tenantId, TenantStatus.Active);
+
+        Assert.False(await RunReleaseAsync(tenantId));
+
+        var row = Assert.Single(await RawAsync(tenantId));
+        Assert.Equal((LeadRawPayloadStatus.Received, (string?)null), (row.ProcessingStatus, row.RejectReason));
+        var released = Assert.Single(await ReceivedEventsAsync(tenantId));
+        var payload = JsonDocument.Parse(released.PayloadJson).RootElement;
+        Assert.Equal((held.RawPayloadId, LeadReceived.CurrentVersion - 1), (payload.GetProperty("rawPayloadId").GetGuid(), payload.GetProperty("version").GetInt32()));
+    }
 }

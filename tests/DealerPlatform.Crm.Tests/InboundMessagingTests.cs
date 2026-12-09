@@ -1643,7 +1643,8 @@ public sealed class InboundMessagingTests(PlatformFixture platform) : IAsyncLife
         var s = await StoreAsync();
         await CrmTestData.SetTenantStatusAsync(Sql, s.TenantId, TenantStatus.Suspended);
 
-        // A Tier 3 phrase too: no possible revocation is raised to staff while suspended.
+        // A Tier 3 phrase too (fix round 1 ruling): the flag is recorded and automation stops as for an active dealer, but staff are not
+        // notified in real time.
         const string body = "please stop calling, text me instead";
         await AcceptedAsync(SmsAsync(s, body, id: "SMquiet1", client: api.CreateClient()));
         await AcceptedAsync(EmailAsync(s.OurEmail, Mime(s.Email, s.OurEmail, "Re: the truck", "Is it still there?"), api.CreateClient()));
@@ -1656,11 +1657,14 @@ public sealed class InboundMessagingTests(PlatformFixture platform) : IAsyncLife
         Assert.Equal(2, conversations.Count);
         Assert.All(conversations, c => Assert.Equal(s.CustomerId, c.CustomerId));
         Assert.All(messages, m => Assert.Contains(conversations, c => c.Id == m.ConversationId));
-        Assert.Empty(await OutboxAsync(s.TenantId, CrmEvents.MessageReceived));
-        Assert.Empty(await FlagsAsync(s.TenantId));
-        Assert.Empty(stopper.Calls);
-        Assert.Empty(await OutboxAsync(s.TenantId, CrmEvents.SystemSmsRequested));
+        // No notification-type event at all (message received, revocation flagged, system text): the outbox is empty.
+        Assert.Empty(await ReadAsync(s.TenantId, db => db.Set<OutboxMessage>().AsNoTracking().Select(m => m.RoutingKey).ToListAsync()));
+        var flag = Assert.Single(await FlagsAsync(s.TenantId));
+        Assert.Equal((PossibleRevocationStatus.Open, s.Phone, (Guid?)text.Id), (flag.Status, flag.ContactPoint, flag.MessageId));
+        Assert.Equal(2, stopper.Calls.Count);
+        Assert.All(stopper.Calls, c => Assert.Equal((s.CustomerId, EnrollmentStopReasons.CustomerReplied, true), c));
         Assert.Equal(0, await ReadAsync(s.TenantId, db => db.Set<LeadRawPayload>().CountAsync()));
+        Assert.Equal(0, await ReadAsync(s.TenantId, db => db.Set<Lead>().CountAsync()));
 
         // A resend is absorbed as before.
         await AcceptedAsync(SmsAsync(s, body, id: "SMquiet1", client: api.CreateClient()));
@@ -1683,7 +1687,7 @@ public sealed class InboundMessagingTests(PlatformFixture platform) : IAsyncLife
         Assert.NotNull(raw.ParsedJson);
         Assert.Empty(await InboundAsync(s.TenantId));
         Assert.Equal(0, await ReadAsync(s.TenantId, db => db.Set<Lead>().CountAsync()));
-        Assert.Equal(1, await ReadAsync(s.TenantId, db => db.Set<Customer>().CountAsync())); // created on release
+        Assert.Equal(1, await ReadAsync(s.TenantId, db => db.Set<Customer>().CountAsync())); // only the store's own: the sender's is made on release
         Assert.Empty(await OutboxAsync(s.TenantId, CrmEvents.LeadReceived));
         Assert.Empty(await OutboxAsync(s.TenantId, CrmEvents.LeadCreated));
         Assert.Empty(await OutboxAsync(s.TenantId, CrmEvents.MessageReceived));

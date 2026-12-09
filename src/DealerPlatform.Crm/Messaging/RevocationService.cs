@@ -80,10 +80,13 @@ public sealed partial class RevocationService(
     /// No second <c>crm.revocation.flagged</c>.</item>
     /// <item>Otherwise nothing changes (a Phrase flag is never downgraded): null.</item>
     /// </list>
+    /// <paramref name="notifyStaff"/> false (a reply received while the dealer is Suspended, Plan 5 Task 5): everything above happens
+    /// (the flag, its auto-convert job due from <paramref name="now"/>), only <c>crm.revocation.flagged</c>, which the realtime layer turns
+    /// into a staff notification, is not enqueued. The flag waits in the staff review list.
     /// </summary>
     public async Task<Guid?> FlagAsync(
         PlatformDbContext db, ContactChannel channel, string point, Guid? customerId, Guid messageId, Guid rooftopId, PossibleRevocationTrigger trigger,
-        DateTime now, CancellationToken ct)
+        DateTime now, CancellationToken ct, bool notifyStaff = true)
     {
         ArgumentNullException.ThrowIfNull(db);
         var tenantId = db.Tenant.TenantId ?? throw new InvalidOperationException("A possible revocation needs a tenant context.");
@@ -122,7 +125,9 @@ public sealed partial class RevocationService(
 
         var due = await DueAsync(tenantId, rooftopId, now, ct);
         await new SqlJobScheduler(db).ScheduleAsync(CrmEvents.RevocationAutoConvertJob, id, due, ct);
-        db.Outbox.Enqueue(CrmEvents.RevocationFlagged, new RevocationFlaggedEvent(id, customerId, rooftopId), rooftopId);
+        // Plan 5 Task 5: a Suspended dealer's flag is recorded and scheduled the same way, without the realtime staff notification.
+        if (notifyStaff)
+            db.Outbox.Enqueue(CrmEvents.RevocationFlagged, new RevocationFlaggedEvent(id, customerId, rooftopId), rooftopId);
         LogFlagged(logger, id, channel, trigger, due);
         return id;
     }

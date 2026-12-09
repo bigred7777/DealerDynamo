@@ -1,3 +1,5 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using DealerPlatform.Crm.Contacts;
 using DealerPlatform.Crm.Contracts;
 using DealerPlatform.Crm.Intake;
@@ -34,6 +36,20 @@ public sealed class InboundMessageRejectedException(string reason)
 {
     /// <summary>A fixed reason code (never input text).</summary>
     public string Reason { get; } = reason;
+}
+
+/// <summary>
+/// One ordinary inbound message (not an opt-out, opt-in or HELP), as handled by <see cref="InboundMessageService"/> and, for an unknown
+/// or ambiguous sender, stored as the raw payload of its lead (<c>crm.LeadRawPayload.Payload</c>, web JSON, Plan 5 Task 5), so a lead
+/// held while the dealer is suspended still carries the message when it is released. Personal data: prints nothing but the provider id.
+/// </summary>
+internal sealed record InboundPayload(ContactChannel Channel, string From, string? To, string? Subject, string Body, string ProviderMessageId)
+{
+    private bool PrintMembers(System.Text.StringBuilder builder)
+    {
+        builder.Append("Channel = ").Append(Channel).Append(", ProviderMessageId = ").Append(ProviderMessageId);
+        return true;
+    }
 }
 
 public enum DeliveryUpdate { Updated, Unchanged, UnknownMessage, IgnoredStatus }
@@ -77,8 +93,9 @@ public enum DeliveryUpdate { Updated, Unchanged, UnknownMessage, IgnoredStatus }
 /// intake, the <c>crm-leads</c> consumer and the release job take (<see cref="LeadIntake.TenantStatusLockedAsync"/>), so a status
 /// change waits for an inbound message in progress. Opt-outs, opt-ins and HELP are handled as above in every state (the confirmation
 /// and the HELP reply are system texts, which the sending gate lets through). Only an ordinary message changes, in one place:
-/// <c>KeepWhileInactiveAsync</c> (InboundMessageService.AccountStatus.cs): Suspended → kept quietly (<see cref="InboundOutcome.HeldQuietly"/>),
-/// Closed → dropped (<see cref="InboundOutcome.Dropped"/>). Delivery receipts are never affected.
+/// <c>KeepWhileInactiveAsync</c> (InboundMessageService.InactiveDealer.cs): Suspended → kept quietly (<see cref="InboundOutcome.HeldQuietly"/>:
+/// no real-time staff notification, no lead for a known customer, no automatic reply, but the enrollment stop and possible-revocation
+/// flag still happen), Closed → dropped (<see cref="InboundOutcome.Dropped"/>). Delivery receipts are never affected.
 /// </para>
 /// </summary>
 public sealed partial class InboundMessageService(
@@ -93,6 +110,14 @@ public sealed partial class InboundMessageService(
 
     /// <summary><see cref="Activity.Outcome"/> of the timeline note written for a matched customer's inbound opt-out.</summary>
     public const string OptOutNoteOutcome = "opted_out";
+
+    /// <summary><c>LeadRawPayload.Source</c> of an inbound text's lead.</summary>
+    public const string InboundSmsIntakeSource = "inbound-sms";
+
+    /// <summary><c>LeadRawPayload.Source</c> of an inbound email's lead.</summary>
+    public const string InboundEmailIntakeSource = "inbound-email";
+
+    private static readonly JsonSerializerOptions PayloadJson = new(JsonSerializerDefaults.Web) { Converters = { new JsonStringEnumConverter() } };
 
     public const int MaxProviderIdLength = 200;
     public const int MaxSubjectLength = 200;
@@ -291,26 +316,28 @@ public sealed partial class InboundMessageService(
         PlatformDbContext db, InboundPayload message, Guid rooftopId, Detection detection, TenantStatus status, DateTime now, CancellationToken ct)
     {
         if (!TenantAvailability.IsActive(status))
-            return await KeepWhileInactiveAsync(db, message, rooftopId, status, now, ct);
+            return await KeepWhileInactiveAsync(db, message, rooftopId, detection, status, now, ct);
 
         var match = await CustomerMatcher.MatchContactPointAsync(db, message.Channel, message.From, ct);
         if (match.CustomerId is { } matched)
-            return await DeliverAsync(db, matched, message, rooftopId, detection, now, now, notify: true, InboundOutcome.Appended, ct);
+            return await DeliverAsync(db, matched, message, rooftopId, detection, now, now, notifyStaff: true, InboundOutcome.Appended, ct);
 
         // Null: this provider message's lead was held while the dealer was suspended and is not processed yet; its message is attached
         // when it is (ProcessReleasedAsync), so this resend adds nothing.
         if (await CreateLeadAsync(db, message, rooftopId, match.Ambiguous, now, ct) is not { } customerId)
             return new InboundResult(InboundOutcome.Duplicate);
-        return await DeliverAsync(db, customerId, message, rooftopId, detection, now, now, notify: true, InboundOutcome.LeadCreated, ct);
+        return await DeliverAsync(db, customerId, message, rooftopId, detection, now, now, notifyStaff: true, InboundOutcome.LeadCreated, ct);
     }
 
     /// <summary>
-    /// Puts the message into the customer's conversation at the rooftop (get-or-create, unique), sent at <paramref name="sentAt"/>. With
-    /// <paramref name="notify"/>: automated cadence steps stop (Task 13 hook), <c>crm.message.received</c> is enqueued, and a Tier 3 hit
-    /// raises a possible revocation (at <paramref name="now"/>). Without (a Suspended dealer): nothing else.
+    /// Puts the message into the customer's conversation at the rooftop (get-or-create, unique), sent at <paramref name="sentAt"/>; then
+    /// automated cadence steps stop (Task 13 hook) and a Tier 3 hit raises a possible revocation (detected at <paramref name="now"/>), in
+    /// every state (consent rules do not depend on the account status). With <paramref name="notifyStaff"/>, staff are told in real time:
+    /// <c>crm.message.received</c> and <c>crm.revocation.flagged</c> are enqueued. Without (a Suspended dealer, Plan 5 Task 5 ruling), neither
+    /// is: the message is in the conversation and the flag in the review list when the dealer is reactivated.
     /// </summary>
     private async Task<InboundResult> DeliverAsync(
-        PlatformDbContext db, Guid customerId, InboundPayload message, Guid rooftopId, Detection detection, DateTime sentAt, DateTime now, bool notify,
+        PlatformDbContext db, Guid customerId, InboundPayload message, Guid rooftopId, Detection detection, DateTime sentAt, DateTime now, bool notifyStaff,
         InboundOutcome outcome, CancellationToken ct)
     {
         var tenantId = db.Tenant.TenantId ?? throw new InvalidOperationException("Inbound messages need a tenant context.");
@@ -326,22 +353,27 @@ public sealed partial class InboundMessageService(
         db.Add(row);
         // The flag below references the message by FK; saved now (inside the transaction).
         await db.SaveChangesAsync(ct);
-        if (!notify)
-            return new InboundResult(outcome, row.Id, customerId);
 
         await stopper.StopForCustomerAsync(db, customerId, EnrollmentStopReasons.CustomerReplied, autoOnly: true, ct);
-        var assignee = await db.Set<Lead>().AsNoTracking()
-            .Where(l => l.CustomerId == customerId && l.RooftopId == rooftopId && (l.Status == LeadStatus.New || l.Status == LeadStatus.Working))
-            .OrderByDescending(l => l.ReceivedAt).Select(l => l.AssignedUserId).FirstOrDefaultAsync(ct)
-            ?? await db.Set<Customer>().AsNoTracking().Where(c => c.Id == customerId).Select(c => c.OwnerUserId).FirstOrDefaultAsync(ct);
-        db.Outbox.Enqueue(CrmEvents.MessageReceived, new MessageReceivedEvent(row.Id, customerId, rooftopId, assignee), rooftopId);
+        if (notifyStaff)
+            await EnqueueReceivedAsync(db, row.Id, customerId, rooftopId, ct);
 
         Guid? revocationId = null;
         if (detection.IsFlag)
             revocationId = await revocations.FlagAsync(db, message.Channel, message.From, customerId, row.Id, rooftopId,
                 // R38: an unmapped rule escalates rather than auto-converts (every rule is mapped today; a test asserts it).
-                detection.Trigger ?? PossibleRevocationTrigger.Word, now, ct);
+                detection.Trigger ?? PossibleRevocationTrigger.Word, now, ct, notifyStaff);
         return new InboundResult(outcome, row.Id, customerId, revocationId);
+    }
+
+    /// <summary><c>crm.message.received</c> (ids only) to the lead's assignee, else the customer's owner: the realtime layer tells them.</summary>
+    private static async Task EnqueueReceivedAsync(PlatformDbContext db, Guid messageId, Guid customerId, Guid rooftopId, CancellationToken ct)
+    {
+        var assignee = await db.Set<Lead>().AsNoTracking()
+            .Where(l => l.CustomerId == customerId && l.RooftopId == rooftopId && (l.Status == LeadStatus.New || l.Status == LeadStatus.Working))
+            .OrderByDescending(l => l.ReceivedAt).Select(l => l.AssignedUserId).FirstOrDefaultAsync(ct)
+            ?? await db.Set<Customer>().AsNoTracking().Where(c => c.Id == customerId).Select(c => c.OwnerUserId).FirstOrDefaultAsync(ct);
+        db.Outbox.Enqueue(CrmEvents.MessageReceived, new MessageReceivedEvent(messageId, customerId, rooftopId, assignee), rooftopId);
     }
 
     /// <summary>
@@ -378,6 +410,19 @@ public sealed partial class InboundMessageService(
             await db.Set<Customer>().Where(c => c.Id == customerId)
                 .ExecuteUpdateAsync(u => u.SetProperty(c => c.PossibleDuplicate, true).SetProperty(c => c.UpdatedAt, now), ct);
         return (customerId, already);
+    }
+
+    /// <summary>The intake input of an unknown or ambiguous sender's lead: the message as the raw payload, a minimal parsed lead.</summary>
+    private static IntakeInput LeadInput(InboundPayload message, Guid rooftopId)
+    {
+        var sms = message.Channel == ContactChannel.Sms;
+        var providerLeadId = (sms ? "sms:" : "email:") + message.ProviderMessageId;
+        var lead = new LeadReceived(
+            LeadReceived.CurrentVersion, Guid.Empty, rooftopId, sms ? InboundSmsSource : InboundEmailSource,
+            sms ? LeadSourceCategory.Phone : LeadSourceCategory.Internet, LeadType.Sales, providerLeadId,
+            new LeadPerson(null, null, sms ? null : message.From, sms ? message.From : null, null), null, null, null, null, null);
+        return new IntakeInput(rooftopId, sms ? "sms" : "email", sms ? InboundSmsIntakeSource : InboundEmailIntakeSource,
+            JsonSerializer.SerializeToUtf8Bytes(message, PayloadJson), lead, null, providerLeadId);
     }
 
     /// <summary>The newest consent row for the point (same order as the 360 view and the policy), or null.</summary>
