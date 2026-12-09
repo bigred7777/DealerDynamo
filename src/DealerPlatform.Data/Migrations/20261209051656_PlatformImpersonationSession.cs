@@ -7,12 +7,19 @@ namespace DealerPlatform.Data.Migrations
 {
     /// <summary>
     /// Plan 5 Task 6: impersonation sessions with scoped writes. New <c>platform.ImpersonationSession</c> (tenant-scoped: RLS on TenantId
-    /// through <c>usp_RebuildTenantPolicies</c>; CHECKs that a session expires after it starts and at most 8 hours after, has a reason, and
-    /// does not end before it starts). Manifest <c>ReadWrite</c> (SELECT, INSERT, UPDATE; no DELETE: a session is ended, never removed) for
-    /// dp_app, which dp_platform (the ops endpoints and the API's session check) inherits as a member; no inline grant. <c>platform.AuditLog</c>
-    /// gains <c>OperatorSubject nvarchar(200) NULL</c> and <c>ImpersonationSessionId uniqueidentifier NULL</c> (additive; existing rows stay
-    /// null; AuditLog stays ReadInsert, whose table-level INSERT covers the new columns). Down removes the manifest row and policy before the
-    /// table, then the columns, and re-applies grants.
+    /// through <c>usp_RebuildTenantPolicies</c>, filter and block predicates; CHECKs that a session expires after it starts and at most 8
+    /// hours after, has a reason, and does not end before it starts). Grants (security-relevant: a session is what turns the read-only
+    /// impersonation header into a write):
+    /// <list type="bullet">
+    /// <item>dp_app: manifest <c>None</c>, so the tenant-user login can neither read nor write a session, even its own tenant's.</item>
+    /// <item>dp_platform (the ops endpoints and the API's session check), inline because <c>usp_ApplyGrants</c> manages dp_app only
+    /// (Sql/README.md, "Grants outside the manifests"): SELECT, INSERT, and UPDATE of <c>ExpiresAt</c> (renew), <c>EndedAt</c> (end) and the
+    /// update stamps only. No DELETE: a session is ended, never removed; its operator, reason and start never change. Its membership of
+    /// dp_app grants nothing on this table. The grants go with the table on Down.</item>
+    /// </list>
+    /// <c>platform.AuditLog</c> gains <c>OperatorSubject nvarchar(200) NULL</c> and <c>ImpersonationSessionId uniqueidentifier NULL</c>
+    /// (additive; existing rows stay null; AuditLog stays ReadInsert, whose table-level INSERT covers the new columns). Down removes the
+    /// manifest row and policy before the table, then the columns, and re-applies grants.
     /// </summary>
     public partial class PlatformImpersonationSession : Migration
     {
@@ -63,7 +70,9 @@ namespace DealerPlatform.Data.Migrations
                     table.CheckConstraint("CK_ImpersonationSession_Reason", "LEN([Reason]) >= 1");
                 });
 
-            migrationBuilder.Sql("INSERT security.TableAccess (SchemaName, TableName, AppAccess) VALUES (N'platform', N'ImpersonationSession', N'ReadWrite');");
+            migrationBuilder.Sql("INSERT security.TableAccess (SchemaName, TableName, AppAccess) VALUES (N'platform', N'ImpersonationSession', N'None');");
+            migrationBuilder.Sql("GRANT SELECT, INSERT ON OBJECT::platform.ImpersonationSession TO dp_platform;");
+            migrationBuilder.Sql("GRANT UPDATE ON OBJECT::platform.ImpersonationSession ([ExpiresAt], [EndedAt], [UpdatedAt], [UpdatedBy]) TO dp_platform;");
             migrationBuilder.Sql("EXEC security.usp_RebuildTenantPolicies;");
             migrationBuilder.Sql("EXEC security.usp_ApplyGrants;");
         }

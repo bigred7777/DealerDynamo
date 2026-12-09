@@ -66,11 +66,16 @@ public static class PlatformServices
                 .UseQueryTrackingBehavior(QueryTrackingBehavior.NoTracking);
         });
 
-        // Background-style readers (settings cache, key store, status checks) get a NEW context bound to the tenant they ask for.
+        // Background-style readers (settings cache, key store, status checks) get a NEW context bound to the tenant they ask for. It carries
+        // no request info (its audit rows could not name an impersonating operator), so while the current request impersonates, every
+        // write on it is refused (Plan 5 Task 6), session or not.
         services.AddSingleton<Func<Guid, PlatformDbContext>>(sp =>
         {
             var appOptions = new DbContextOptionsBuilder<PlatformDbContext>()
-                .UseSqlServer(connections.App).AddInterceptors(sp.GetRequiredService<PermissionInvalidationInterceptor>()).Options;
+                .UseSqlServer(connections.App)
+                .AddInterceptors(sp.GetRequiredService<PermissionInvalidationInterceptor>(),
+                    ImpersonationWriteGuard.ForDetachedContexts(sp.GetRequiredService<IHttpContextAccessor>()))
+                .Options;
             return tenantId => new PlatformDbContext(appOptions, new FixedTenantContext(tenantId));
         });
 

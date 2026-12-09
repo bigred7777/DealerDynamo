@@ -65,6 +65,16 @@ internal sealed class TestEndpointsStartupFilter : IStartupFilter
                 return Results.Ok("allowed");
             }
         }).RequirePermission("crm.configure").AllowImpersonatedWrite();
+        // Plan 5 Task 6: a marked write endpoint that (wrongly) writes through the background context factory, which carries no request info.
+        endpoints.MapPost("/test/impersonated-detached-write", async (
+            DealerPlatform.Api.Auth.RequestTenantContext request, Func<Guid, PlatformDbContext> contexts, CancellationToken ct) =>
+        {
+            await using var db = contexts(request.TenantId!.Value);
+            var rooftop = await db.Set<DealerPlatform.Data.Platform.Rooftop>().Select(r => r.Id).FirstAsync(ct);
+            db.Add(new PayType { TenantId = request.TenantId!.Value, RooftopId = rooftop, Code = "D" + Guid.NewGuid().ToString("N")[..6], Name = "Detached", Category = PayTypeCategory.Customer });
+            await db.SaveChangesAsync(ct);
+            return Results.Ok();
+        }).RequirePermission("crm.configure").AllowImpersonatedWrite();
     };
 }
 

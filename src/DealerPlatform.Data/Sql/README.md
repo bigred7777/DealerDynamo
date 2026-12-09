@@ -38,6 +38,9 @@ routine in a repeatable (`GRANT EXECUTE … TO dp_platform`) or in the migration
 revokes it. Today that is:
 
 * `dp_platform` (the ops endpoints' login): a member of `dp_app`, plus inline `GRANT EXECUTE` on privileged procedures.
+  Migration `PlatformImpersonationSession` (Plan 5 Task 6) adds `SELECT, INSERT ON platform.ImpersonationSession` and
+  `UPDATE ON platform.ImpersonationSession (ExpiresAt, EndedAt, UpdatedAt, UpdatedBy)`; that table's manifest row is
+  `None`, so `dp_app` (tenant users) can neither read nor write a session, and `dp_platform` holds only these grants on it.
 * `dp_killswitch` (migration `CrmConsentCapturedBy`, the Workers' third-party consent kill switch login,
   `ConnectionStrings:KillSwitch`): a member of `dp_app`, plus one inline column grant,
   `UPDATE ON platform.TenantEntitlement (EffectiveTo, UpdatedAt, UpdatedBy)`. Nothing else may be granted to it. The

@@ -7,6 +7,7 @@ using DealerPlatform.Settings;
 using DealerPlatform.Testing;
 using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace DealerPlatform.Platform.Tests.Api;
 
@@ -268,6 +269,10 @@ public sealed class ImpersonationSessionTests(PlatformFixture platform) : IAsync
         Assert.Single(await AuditAsync(t, "Impersonate"));
         // A GET with a session header that is not valid is refused as well (never silently treated as the bare header).
         await ProblemAsync(await op.Client.SendAsync(Request(HttpMethod.Get, "/api/settings", t, session)), HttpStatusCode.Forbidden, Forbidden);
+        // ... and audited like every refused impersonated request.
+        var audited = await AuditAsync(t, "Impersonate");
+        Assert.Equal(2, audited.Count);
+        Assert.Contains("\"GET\"", audited[1].AfterJson!, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -295,28 +300,55 @@ public sealed class ImpersonationSessionTests(PlatformFixture platform) : IAsync
         var started = Now;
         var (sessionId, expiresAt) = await StartAsync(op, t);
         Assert.InRange(expiresAt, started.AddMinutes(30).AddSeconds(-5), Now.AddMinutes(30).AddSeconds(5));
-
-        _api.Time.Advance(TimeSpan.FromMinutes(20));
-        var renewed = (await JsonAsync(await op.Client.PostAsJsonAsync($"/ops/tenants/{t}/impersonation/{sessionId}/renew", new { }))).GetProperty("expiresAt").GetDateTime().ToUniversalTime();
-        Assert.InRange(renewed, Now.AddMinutes(30).AddSeconds(-5), Now.AddMinutes(30).AddSeconds(5));
+        var renew = $"/ops/tenants/{t}/impersonation/{sessionId}/renew";
 
         // Another operator cannot renew it.
         var other = await OperatorAsync();
-        await ProblemAsync(await other.Client.PostAsJsonAsync($"/ops/tenants/{t}/impersonation/{sessionId}/renew", new { }), HttpStatusCode.Forbidden, Forbidden);
+        await ProblemAsync(await other.Client.PostAsJsonAsync(renew, new { }), HttpStatusCode.Forbidden, Forbidden);
 
-        // Near the maximum: capped at 8 hours after the start.
-        _api.Time.Advance(TimeSpan.FromHours(7) + TimeSpan.FromMinutes(25));
-        renewed = (await JsonAsync(await op.Client.PostAsJsonAsync($"/ops/tenants/{t}/impersonation/{sessionId}/renew", new { }))).GetProperty("expiresAt").GetDateTime().ToUniversalTime();
+        // Renewed every 25 minutes (before it lapses): now + 30 min each time, until the 8-hour cap takes over.
+        var renewals = 0;
+        DateTime renewed;
+        do
+        {
+            _api.Time.Advance(TimeSpan.FromMinutes(25));
+            renewed = (await JsonAsync(await op.Client.PostAsJsonAsync(renew, new { }))).GetProperty("expiresAt").GetDateTime().ToUniversalTime();
+            renewals++;
+            var expected = Now.AddMinutes(30) < started.AddHours(8) ? Now.AddMinutes(30) : started.AddHours(8);
+            Assert.InRange(renewed, expected.AddSeconds(-5), expected.AddSeconds(5));
+        }
+        while (Now.AddMinutes(30) < started.AddHours(8));
+
+        // The last renewal was capped at 8 hours after the start, below now + 30 min.
         Assert.True(renewed < Now.AddMinutes(30), "capped below now + 30 min");
         Assert.InRange(renewed, started.AddHours(8).AddSeconds(-5), started.AddHours(8).AddSeconds(5));
+        Assert.Equal(renewals, (await AuditAsync(t, "Ops:ImpersonationRenew")).Count);
 
         // Past the maximum: 409.
-        _api.Time.Advance(TimeSpan.FromMinutes(20));
-        await ProblemAsync(await op.Client.PostAsJsonAsync($"/ops/tenants/{t}/impersonation/{sessionId}/renew", new { }), HttpStatusCode.Conflict, ImpersonationExpired);
-        Assert.Equal(2, (await AuditAsync(t, "Ops:ImpersonationRenew")).Count);
+        _api.Time.Advance(TimeSpan.FromMinutes(30));
+        await ProblemAsync(await op.Client.PostAsJsonAsync(renew, new { }), HttpStatusCode.Conflict, ImpersonationExpired);
+        Assert.Equal(renewals, (await AuditAsync(t, "Ops:ImpersonationRenew")).Count);
 
         // Unknown session: 404.
         await ProblemAsync(await op.Client.PostAsJsonAsync($"/ops/tenants/{t}/impersonation/{Guid.NewGuid()}/renew", new { }), HttpStatusCode.NotFound);
+    }
+
+    [Fact]
+    public async Task Renew_after_expiry_is_409()
+    {
+        var (t, rooftop) = await TenantAsync();
+        var op = await OperatorAsync();
+        var (sessionId, _) = await StartAsync(op, t);
+
+        // Lapsed well within the 8-hour maximum: over all the same, never revived.
+        _api.Time.Advance(ImpersonationSessions.DefaultLifetime + TimeSpan.FromSeconds(1));
+        await ProblemAsync(await op.Client.PostAsJsonAsync($"/ops/tenants/{t}/impersonation/{sessionId}/renew", new { }), HttpStatusCode.Conflict, ImpersonationExpired);
+        await ProblemAsync(await PutSenderNameAsync(op.Client, t, rooftop, "x", sessionId.ToString("D")), HttpStatusCode.Forbidden, Forbidden);
+        Assert.Empty(await AuditAsync(t, "Ops:ImpersonationRenew"));
+
+        // A new session (new reason) works.
+        var (fresh, _) = await StartAsync(op, t, "Ticket 4418: follow-up");
+        await ExpectAsync(await PutSenderNameAsync(op.Client, t, rooftop, "Main Street", fresh.ToString("D")), HttpStatusCode.NoContent);
     }
 
     [Fact]
@@ -414,9 +446,16 @@ public sealed class ImpersonationSessionTests(PlatformFixture platform) : IAsync
             Assert.Null(row[3]);
         }
 
-        await ExpectAsync(await op.Client.DeleteAsync($"/ops/tenants/{t}/impersonation/{sessionId}"), HttpStatusCode.NoContent);
+        // Any operator may end it (ending only takes access away); the end row names who ended it, not who started it.
+        var ender = await OperatorAsync();
+        await ExpectAsync(await ender.Client.DeleteAsync($"/ops/tenants/{t}/impersonation/{sessionId}"), HttpStatusCode.NoContent);
         var end = Assert.Single(await AuditAsync(t, "Ops:ImpersonationEnd"));
-        Assert.Equal(("Operator", (Guid?)sessionId), (end.ActorTier, end.SessionId));
+        Assert.Equal(("Operator", (Guid?)sessionId, ender.AccountId.ToString("D")), (end.ActorTier, end.SessionId, end.OperatorSubject?.ToLowerInvariant()));
+        using (var after = JsonDocument.Parse(end.AfterJson!))
+        {
+            Assert.Equal(ender.AccountId, after.RootElement.GetProperty("Operator").GetGuid());
+            Assert.Equal(op.AccountId, after.RootElement.GetProperty("SessionOperator").GetGuid());
+        }
         await using (var admin = await Db.OpenAsync(Sql.AdminConnectionString, t))
             Assert.NotNull(await Db.ScalarAsync(admin, "SELECT EndedAt FROM platform.ImpersonationSession WHERE TenantId = @t AND Id = @s", ("@t", t), ("@s", sessionId)));
 
@@ -425,24 +464,113 @@ public sealed class ImpersonationSessionTests(PlatformFixture platform) : IAsync
     }
 
     [Fact]
-    public async Task Impersonation_session_table_is_tenant_scoped()
+    public async Task Impersonation_session_table_is_platform_only_and_tenant_scoped()
     {
         var (t, _) = await TenantAsync();
         var (other, _) = await TenantAsync();
         var op = await OperatorAsync();
         var (sessionId, _) = await StartAsync(op, t);
+        var subject = op.AccountId.ToString("D");
 
-        // RLS: the other tenant's connection does not see it, on either login.
-        foreach (var login in new[] { Sql.AppConnectionString, Sql.PlatformConnectionString })
+        static async Task DeniedAsync(Func<Task> act)
         {
-            await using var connection = await Db.OpenAsync(login, other);
-            Assert.Equal(0, Convert.ToInt32(await Db.ScalarAsync(connection, "SELECT COUNT(*) FROM platform.ImpersonationSession WHERE Id = @s", ("@s", sessionId))));
+            var e = await Assert.ThrowsAsync<Microsoft.Data.SqlClient.SqlException>(act);
+            Assert.True(Db.IsPermissionDenied(e), $"expected permission denied, got {e.Number}: {e.Message}");
         }
-        await using var own = await Db.OpenAsync(Sql.PlatformConnectionString, t);
-        Assert.Equal(1, Convert.ToInt32(await Db.ScalarAsync(own, "SELECT COUNT(*) FROM platform.ImpersonationSession WHERE Id = @s", ("@s", sessionId))));
-        // No DELETE: a session is ended, never removed.
-        var error = await Assert.ThrowsAsync<Microsoft.Data.SqlClient.SqlException>(() => Db.ExecAsync(own, $"DELETE platform.ImpersonationSession WHERE Id = '{sessionId}'"));
-        Assert.Equal(229, error.Number);
+
+        // The App login (tenant users) has no access at all, not even to its own tenant's sessions: a forged session would turn the
+        // read-only header into a write.
+        await using (var app = await Db.OpenAsync(Sql.AppConnectionString, t))
+        {
+            await DeniedAsync(() => Db.ScalarAsync(app, "SELECT COUNT(*) FROM platform.ImpersonationSession"));
+            await DeniedAsync(() => Db.ExecAsync(app,
+                "INSERT platform.ImpersonationSession (Id, TenantId, OperatorSubject, Reason, StartedAt, ExpiresAt, CreatedAt, UpdatedAt) "
+                + "VALUES (NEWID(), @t, @s, N'forged', SYSUTCDATETIME(), DATEADD(MINUTE, 30, SYSUTCDATETIME()), SYSUTCDATETIME(), SYSUTCDATETIME())",
+                ("@t", t), ("@s", subject)));
+            await DeniedAsync(() => Db.ExecAsync(app, "UPDATE platform.ImpersonationSession SET ExpiresAt = DATEADD(HOUR, 1, StartedAt) WHERE Id = @id", ("@id", sessionId)));
+            await DeniedAsync(() => Db.ExecAsync(app, "UPDATE platform.ImpersonationSession SET EndedAt = NULL WHERE Id = @id", ("@id", sessionId)));
+            await DeniedAsync(() => Db.ExecAsync(app, "DELETE platform.ImpersonationSession WHERE Id = @id", ("@id", sessionId)));
+        }
+
+        // The platform login: reads and renews/ends only in the tenant of its session context; never alters who, why or when it started;
+        // never deletes.
+        await using (var own = await Db.OpenAsync(Sql.PlatformConnectionString, t))
+        {
+            Assert.Equal(1, Convert.ToInt32(await Db.ScalarAsync(own, "SELECT COUNT(*) FROM platform.ImpersonationSession WHERE Id = @id", ("@id", sessionId))));
+            Assert.Equal(1, await Db.ExecAsync(own, "UPDATE platform.ImpersonationSession SET ExpiresAt = DATEADD(MINUTE, 45, StartedAt) WHERE Id = @id", ("@id", sessionId)));
+            await DeniedAsync(() => Db.ExecAsync(own, "UPDATE platform.ImpersonationSession SET OperatorSubject = N'someone-else' WHERE Id = @id", ("@id", sessionId)));
+            await DeniedAsync(() => Db.ExecAsync(own, "UPDATE platform.ImpersonationSession SET Reason = N'rewritten' WHERE Id = @id", ("@id", sessionId)));
+            await DeniedAsync(() => Db.ExecAsync(own, "UPDATE platform.ImpersonationSession SET StartedAt = SYSUTCDATETIME() WHERE Id = @id", ("@id", sessionId)));
+            await DeniedAsync(() => Db.ExecAsync(own, "DELETE platform.ImpersonationSession WHERE Id = @id", ("@id", sessionId)));
+            // The 8-hour cap holds in the database too.
+            await Assert.ThrowsAsync<Microsoft.Data.SqlClient.SqlException>(() =>
+                Db.ExecAsync(own, "UPDATE platform.ImpersonationSession SET ExpiresAt = DATEADD(MINUTE, 481, StartedAt) WHERE Id = @id", ("@id", sessionId)));
+        }
+        await using (var wrong = await Db.OpenAsync(Sql.PlatformConnectionString, other))
+        {
+            // Tenant A's session is invisible from tenant B's context, and cannot be renewed or ended from it.
+            Assert.Equal(0, Convert.ToInt32(await Db.ScalarAsync(wrong, "SELECT COUNT(*) FROM platform.ImpersonationSession WHERE Id = @id", ("@id", sessionId))));
+            Assert.Equal(0, await Db.ExecAsync(wrong, "UPDATE platform.ImpersonationSession SET EndedAt = SYSUTCDATETIME() WHERE Id = @id", ("@id", sessionId)));
+            // Nor can a session be created for tenant A from tenant B's context (RLS block predicate).
+            await Assert.ThrowsAsync<Microsoft.Data.SqlClient.SqlException>(() => Db.ExecAsync(wrong,
+                "INSERT platform.ImpersonationSession (Id, TenantId, OperatorSubject, Reason, StartedAt, ExpiresAt, CreatedAt, UpdatedAt) "
+                + "VALUES (NEWID(), @t, @s, N'cross-tenant', SYSUTCDATETIME(), DATEADD(MINUTE, 30, SYSUTCDATETIME()), SYSUTCDATETIME(), SYSUTCDATETIME())",
+                ("@t", t), ("@s", subject)));
+        }
+        // Nor with no tenant in its context.
+        await using (var none = await Db.OpenAsync(Sql.PlatformConnectionString))
+            Assert.Equal(0, Convert.ToInt32(await Db.ScalarAsync(none, "SELECT COUNT(*) FROM platform.ImpersonationSession WHERE Id = @id", ("@id", sessionId))));
+
+        await using var admin = await Db.OpenAsync(Sql.AdminConnectionString, t);
+        Assert.Equal(1, Convert.ToInt32(await Db.ScalarAsync(admin, "SELECT COUNT(*) FROM platform.ImpersonationSession WHERE TenantId = @t", ("@t", t))));
+        Assert.Null(await Db.ScalarAsync(admin, "SELECT EndedAt FROM platform.ImpersonationSession WHERE Id = @id", ("@id", sessionId)));
+    }
+
+    [Fact]
+    public async Task Detached_context_writes_are_refused_under_impersonation()
+    {
+        var (t, rooftop) = await TenantAsync();
+        var op = await OperatorAsync();
+        var (sessionId, _) = await StartAsync(op, t);
+
+        // A marked endpoint with a live session that writes through the background context factory (no request info): refused.
+        await ProblemAsync(await op.Client.SendAsync(Request(HttpMethod.Post, "/test/impersonated-detached-write", t, sessionId.ToString("D"), new { })),
+            HttpStatusCode.Forbidden, Forbidden);
+        await using (var admin = await Db.OpenAsync(Sql.AdminConnectionString, t))
+            Assert.Equal(0, Convert.ToInt32(await Db.ScalarAsync(admin, "SELECT COUNT(*) FROM service.PayType WHERE TenantId = @t", ("@t", t))));
+
+        // The same endpoint for the tenant's own user (not impersonating) writes.
+        var user = await TestSignIn.CreateAsync(Sql, _api.NewClient, t, _api.Time);
+        await GrantAsync(t, user.UserId, rooftop, "crm.configure");
+        await ExpectAsync(await user.Client.PostAsJsonAsync("/test/impersonated-detached-write", new { }), HttpStatusCode.OK);
+    }
+
+    [Fact]
+    public void Impersonation_write_guard_refuses_detached_writes_while_the_request_impersonates()
+    {
+        static void Save(RequestTenantContext? current, bool withHttpContext)
+        {
+            var accessor = new HttpContextAccessor();
+            if (withHttpContext)
+            {
+                var services = new ServiceCollection();
+                if (current is not null)
+                    services.AddSingleton(current);
+                accessor.HttpContext = new DefaultHttpContext { RequestServices = services.BuildServiceProvider() };
+            }
+            ImpersonationWriteGuard.ForDetachedContexts(accessor).SavingChanges(null!, default);
+        }
+
+        var withSession = new RequestTenantContext();
+        withSession.SetImpersonation(Guid.NewGuid(), "operator", Guid.NewGuid(), "reason");
+        Assert.Throws<ImpersonationReadOnlyException>(() => Save(withSession, true));
+        var bare = new RequestTenantContext();
+        bare.SetImpersonation(Guid.NewGuid(), "operator", null, null);
+        Assert.Throws<ImpersonationReadOnlyException>(() => Save(bare, true));
+
+        Save(new RequestTenantContext(), true); // a request that is not impersonating
+        Save(null, true);                       // no request context registered
+        Save(null, false);                      // outside a request (hosted services)
     }
 
     private async Task GrantAsync(Guid tenantId, Guid userId, Guid rooftopId, string permission)

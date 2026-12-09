@@ -25,7 +25,7 @@ namespace DealerPlatform.Api.Endpoints.Ops;
 /// <see cref="ImpersonationSessions.DefaultLifetime"/> from now. Unknown tenant: 404. Closed tenant: 409 <c>tenant-closed</c>. Audited
 /// <c>Ops:ImpersonationStart</c>.</item>
 /// <item><c>POST /{sessionId}/renew</c>: 200 <c>{expiresAt}</c> = min(now + 30 min, start + 8 h). Only the operator who started it (403
-/// otherwise). Ended, or past the maximum: 409 <c>impersonation-expired</c>. Closed tenant: 409 <c>tenant-closed</c>. Unknown: 404. Audited
+/// otherwise). Ended, expired (<c>ExpiresAt</c> passed: never revived) or past the maximum: 409 <c>impersonation-expired</c>. Closed tenant: 409 <c>tenant-closed</c>. Unknown: 404. Audited
 /// <c>Ops:ImpersonationRenew</c>.</item>
 /// <item><c>DELETE /{sessionId}</c>: 204, sets <c>EndedAt</c> (any operator may end a session: ending only takes access away). Already
 /// ended: 204, nothing changes. Unknown: 404. Audited <c>Ops:ImpersonationEnd</c>.</item>
@@ -101,7 +101,9 @@ public static partial class OpsImpersonationEndpoints
                 return SessionNotFound();
             if (!string.Equals(session.OperatorSubject, subject, StringComparison.Ordinal))
                 return Problems.Result(StatusCodes.Status403Forbidden, ProblemTypes.Forbidden, "Only the operator who started the session can renew it.");
-            if (session.EndedAt is not null || ImpersonationSessions.RenewedExpiry(session.StartedAt, sessions.UtcNow) is not { } renewed)
+            // Once ended or expired the session is over (a lapsed session is never revived: staff start a new one with a new reason).
+            var now = sessions.UtcNow;
+            if (session.EndedAt is not null || session.ExpiresAt <= now || ImpersonationSessions.RenewedExpiry(session.StartedAt, now) is not { } renewed)
                 return Expired();
             if (await probe.Set<Tenant>().Where(t => t.Id == tenantId).Select(t => t.Status).SingleAsync(ct) == TenantStatus.Closed)
                 return Closed();
