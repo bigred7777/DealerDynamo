@@ -60,7 +60,10 @@ nothing reaches Twilio or SendGrid. A message that was already on its way to the
 messages for onboarding are not sent either, so finish onboarding tests before you suspend a dealer, or after you reactivate.
 
 **STOP and HELP are always answered.** A customer who texts STOP is opted out and gets the usual confirmation, whatever the dealer's
-status. HELP gets its usual reply. Opt-outs, delivery reports and bounces from Twilio and SendGrid are recorded in every status.
+status. HELP gets its usual reply. Opt-outs, unsubscribe links, delivery reports and bounces from Twilio and SendGrid are recorded in every
+status. The opt-out itself is always recorded, but the confirmation text can only go out while the dealer still has texting in its contract,
+a working texting connection and its number. Keep those in place while a dealer is Suspended, and do not end them when you close a dealer
+if STOP confirmations still matter.
 
 **Marketing campaigns pause** for as long as the suspension lasts, however long that is. No recipient is skipped because of the
 suspension. When you reactivate the dealer, each paused campaign carries on where it stopped, within about 15 minutes, and sends its
@@ -71,11 +74,14 @@ reactivate.
 marked not sent (`tenant-inactive`) and the sequence moves on to its next step. So a lead who was partway through a sequence may have used
 up its remaining steps by the time the dealer is reactivated. Those steps are not sent later.
 
-**Appointment reminders** that fall due during the suspension are not sent, and they are not sent later either.
+**Appointment reminders** that fall due during the suspension are not sent, and they are not sent later either. Be aware that the
+appointment still records its reminder as sent, although nothing went out.
 
 **New leads are kept, not processed.** Lead providers get their usual answer, so they do not retry or complain. The leads are stored in a
 held state. They do not trigger the "lead not processed" alarm. When you reactivate the dealer, a background job releases them in the
-order they arrived, in batches, and each becomes a normal lead (routed, assigned and alerted as usual).
+order they arrived, in batches, and each becomes a normal lead (routed, assigned and alerted as usual). The lead keeps its true arrival
+time, but its response clock (the dealer's lead response target, and the response times in reports) starts when it is released, not when
+it arrived: the suspension is not the sales team's delay, so a released lead does not count as answered late the moment it appears.
 
 **Customer replies are kept quietly:**
 
@@ -93,9 +99,12 @@ order they arrived, in batches, and each becomes a normal lead (routed, assigned
 
 - The dealer's users are locked out, and nothing is sent except STOP and HELP answers.
 - New leads are refused. Lead providers get the same answer as for an address that does not exist. Nothing is stored.
-- Ordinary customer replies are dropped. A STOP is always recorded and confirmed, and an email opt-out is recorded.
-- Marketing campaigns that were still sending end at once: every remaining recipient is recorded as skipped with `tenant-inactive`.
-- Leads that were held while the dealer was Suspended are never processed.
+- Ordinary customer replies are dropped. A STOP is always recorded, and confirmed while the dealer still has texting in its contract, a
+  working texting connection and its number (section 1). An email opt-out is recorded.
+- Marketing campaigns that were still sending end at their next scheduled run, which is within about 15 minutes: every remaining
+  recipient is then recorded as skipped with `tenant-inactive`.
+- Leads that were held while the dealer was Suspended are never processed. A lead that was being processed at the very moment the dealer
+  was closed is refused too (`tenant-closed`), never held.
 - The dealer is hidden from the staff dealer list unless you ask for closed dealers. You can still open it in the staff console, but you
   cannot start a view-as-dealer session for it, so you cannot open its dealer administration area or change anything as the dealer.
   Without a session you can still look at its ordinary data read-only (section 3).
@@ -114,7 +123,8 @@ You can move a dealer between Trial, Active and Suspended in any direction, and 
   Trial; any other status removes it.
 - **Suspend** when a dealer must be switched off for now (for example unpaid invoices). Everything in section 1 applies at once.
 - **Reactivate** by setting the status to Active (or Trial). The held leads are released by a background job, paused campaigns resume,
-  and the dealer's users can sign in again.
+  and the dealer's users can sign in again. If the held leads do not appear (the background job stops trying after 10 failed attempts),
+  set the status to Active again with a reason: that starts the release again, and leads already released are not released twice.
 - **Close** only when the dealer is leaving for good. It cannot be undone: trying to change a Closed dealer's status is refused with
   `tenant-closed`.
 
@@ -201,12 +211,21 @@ For each dealer, texting and email are each set up in one of two ways:
 - **Bring-your-own.** The dealer already has their own Twilio or SendGrid account and wants to use it. The platform connects to it with the
   dealer's keys and creates as little as possible in it. The dealer's provider bills the dealer.
 
-The mode is a contract limit per channel, set by staff for the whole dealer: `sms.dealerOwnedAccount` for texting and
-`email.dealerOwnedAccount` for email (true means bring-your-own). It cannot be set for one store only. Staff then create the dealer's
-connection to their account as a bring-your-own connection; a connection whose kind does not match the contract limit is refused
-(`account-mode-mismatch`).
+A contract limit per channel, set by staff for the whole dealer, allows bring-your-own: `sms.dealerOwnedAccount` for texting and
+`email.dealerOwnedAccount` for email. It cannot be set for one store only. Staff then create the dealer's connection to their account as a
+bring-your-own connection; a connection whose kind does not match the contract limit is refused (`account-mode-mismatch`).
 
-**Switching a live channel between managed and bring-your-own is not supported in this release.**
+**Once a channel has a connection, the connection decides the mode.** A channel with a bring-your-own connection is bring-your-own; a
+channel with only managed connections is managed. The contract limit only decides while the channel has no connection yet. So changing the
+contract limit later does not switch a channel that is already set up: for example, a bring-your-own dealer whose contract limit ends keeps
+sending through their own account and is still never blocked at the allowance, and turning the limit on for a managed dealer does not stop
+the allowance protecting DealerDynamo's costs. Switching a disabled connection back on is refused (`account-mode-mismatch`) if it is of
+not the kind the channel now uses.
+
+**Switching a live channel between managed and bring-your-own needs engineering.** It is not supported in this release. If a channel
+already has managed onboarding progress, or was connected to a different provider account, connecting a bring-your-own account is refused
+(`mode-switch-not-supported`) before anything is changed in the dealer's account. Report it to engineering rather than trying to work
+around it.
 
 **Usage and allowances.** Usage is still counted for a bring-your-own channel, and the 80% and 100% warnings still fire if a monthly
 allowance is set. But sending is never blocked at the allowance, because the dealer pays the provider directly.
@@ -226,11 +245,12 @@ The dealer's administrator enters the keys in the dealer administration area, or
 - The **Account SID** and **Auth Token** are always required. Twilio signs the messages it sends us with the Auth Token, so the platform
   needs it even when an API key is given.
 - An **API key pair** (key SID and secret) is optional. If given, the platform uses it for everything it does in the dealer's account.
-  Use a Standard API key, or leave the key pair out and give only the Auth Token. A Restricted key is checked only for permission to read
-  phone numbers when it is entered. The platform also uses the key to read and change messaging services and to send texts, so a
-  Restricted key without those permissions is accepted at first and then fails later as `twilio-auth-failed`, which stops texting for that
-  dealer. The same happens if the dealer narrows a key's permissions later. A Restricted key that cannot read phone numbers is refused at
-  once, also as `twilio-auth-failed`, because Twilio answers it exactly as it answers a wrong key.
+  Use a Standard API key, or leave the key pair out and give only the Auth Token. When keys are entered, the platform checks that they can
+  read the account's phone numbers and its messaging services, using the same keys it will use later (the key pair if given, otherwise the
+  Auth Token). A key that cannot read the messaging services is refused at once: `twilio-key-scope-missing` if Twilio says the permission is
+  missing, or `twilio-auth-failed` if Twilio answers as it does for a wrong key. Permission to send texts cannot be checked without sending
+  one, so a Restricted key without it is accepted and then fails when texting starts. The same happens if the dealer narrows a key's
+  permissions later.
 
 **SendGrid key:** an API key with at least these permissions, and preferably only these:
 
@@ -284,27 +304,45 @@ system the dealer uses), connecting it would replace them. The platform refuses 
 Tell the dealer that the other system will stop receiving those texts and delivery results. Only once the dealer agrees, connect again and
 confirm the replacement.
 
+The same warning appears when the addresses already point to DealerDynamo but belong to a different DealerDynamo connection, for example
+another dealer or another group of stores that holds keys to the same Twilio account. The warning then names DealerDynamo's own host and
+nothing about the other connection. Find out which connection uses the service before you confirm: confirming moves that service's incoming
+texts and STOP replies away from the other connection.
+
 **What the platform refuses:**
 
 - a service whose campaign is not approved (`campaign-not-approved`), or that has no numbers (`no-numbers`);
 - a service set to use each number's own incoming-text webhook instead of the service's (`inbound-webhook-on-number`): the dealer must
   switch that off in Twilio;
 - a service that delivers incoming texts by a method other than POST (`inbound-method-not-post`): the dealer must change it to POST in Twilio;
-- a different messaging service once one is connected (`service-already-adopted`). Connecting the same service again is safe.
+- a different messaging service once one is connected (`service-already-adopted`). Connecting the same service again is safe. A messaging
+  service the dealer deleted and created again counts as a different service, and so does a replacement connection for the same numbers:
+  neither can be connected without engineering;
+- a messaging service that was set up in managed mode (`mode-switch-not-supported`, see section 6).
 
 **If the dealer later changes things in Twilio.** The platform checks the connected service every 15 minutes. If the dealer changes its
 webhook addresses, turns on per-number webhooks or deletes the service, texting at that dealer is taken out of live (`webhooks-changed` or
 `adopted-service-missing`). To repair it, connect the same messaging service again (confirming the replacement if the addresses now point
 elsewhere). If the change was per-number webhooks being switched on, connecting again is refused (`inbound-webhook-on-number`) until the
-dealer switches that off in Twilio. If the dealer's keys stop working, texting stops (`twilio-auth-failed`) until the dealer enters
-working keys. If the campaign loses its approval, the platform shows `campaign-not-approved` on the campaign step but does not take texting
-out of live; it clears by itself when the campaign is approved again.
+dealer switches that off in Twilio. If the campaign loses its approval, the platform shows `campaign-not-approved` on the campaign step but
+does not take texting out of live; it clears by itself when the campaign is approved again.
+
+**If the dealer's keys stop working.** The regular check also confirms that the stored keys still work, including the Auth Token when an
+API key pair is used for everything else (Twilio signs incoming texts and delivery results with the Auth Token, so a changed token would
+otherwise go unnoticed while texts still send, and STOP replies would not be recorded). If Twilio refuses them, the connection is marked
+`twilio-auth-failed` and texting at that dealer stops; the connected messaging service stays connected. As soon as the dealer (or staff)
+enters working keys, the connection is switched back on and texting resumes; the warning on the onboarding step clears at the next check,
+within 15 minutes. There is no need to connect the service again. If Twilio only refuses the key permission to read the service during
+the check, texting stays live and the step shows `twilio-forbidden` until a later check succeeds.
 
 **Duplicate STOP confirmations.** A dealer's own Twilio account usually has Twilio's built-in STOP replies switched on. Twilio then answers
 a customer's STOP itself, and the platform would send its own confirmation too, so the customer gets two. To prevent this, set the
 "provider handles STOP replies" setting on the dealer's texting connection. The platform still records every opt-out; it just does not
 send its own confirmation. There is not yet a way to change this setting after the connection has been created, so set it when you create
 the connection. Check it before you mark the STOP handling step done.
+
+Set it only if the dealer's account really has Twilio's STOP replies switched on. If you set it on an account without them, **the
+customer gets no confirmation at all**: Twilio sends none and the platform sends none.
 
 ### 6.3 Bring-your-own SendGrid
 
@@ -320,6 +358,11 @@ the connection. Check it before you mark the STOP handling step done.
      Only once the dealer agrees, connect again and confirm the replacement.
    - If the plan allows several webhooks and all are in use, the platform refuses (`webhook-limit-reached`). It never chooses which of the
      dealer's webhooks to remove: the dealer must remove one, then you connect again.
+   - If the webhook the platform set up now points to DealerDynamo but belongs to a different DealerDynamo connection (another dealer
+     holding a key to the same SendGrid account), the platform refuses (`webhooks-would-be-replaced`) and names only DealerDynamo's own
+     host. Find out which connection uses it before you confirm.
+   - If the dealer's email was set up in managed mode, or was connected to a different SendGrid account before, connecting is refused
+     (`mode-switch-not-supported`) before anything is changed in the dealer's account. That needs engineering (section 6).
 5. Set up the dealer's own sending domain, for the whole group or for a store. The platform gives you the DNS records the dealer must
    publish for that domain. Verify it once the dealer has published them and a DMARC record (a DNS record that tells mail servers how to
    treat mail that fails authentication), as in the managed own-domain steps.
@@ -353,19 +396,21 @@ These are the codes you may see for the features in this guide. Codes from manag
 | Code | What it means | What to do |
 |---|---|---|
 | `tenant-inactive` | The dealer is Suspended or Closed, so the message was not sent. A Closed dealer's remaining campaign recipients are also recorded as skipped with this code. | Nothing, unless the dealer should be live: then check the status. Messages marked with this code are not sent later (campaign recipients of a Suspended dealer are). |
-| `tenant-closed` | The dealer is Closed. Its status cannot be changed and no session can be started or renewed for it. | None: closing is final. |
+| `tenant-closed` | The dealer is Closed. Its status cannot be changed and no session can be started or renewed for it. A lead that was being processed at the moment the dealer was closed is also set aside with this code. | None: closing is final. |
 | `impersonation-expired` | The session cannot be renewed: it has ended, it has expired, or it has reached 8 hours. | Start a new session, with a reason. |
 | `account-mode-dealer-owned` | A managed step (creating a subaccount or subuser, registering a brand or campaign, creating a messaging service, buying a number, setting up the DealerDynamo email subdomain) was run for a channel in bring-your-own mode. | Use the bring-your-own steps (section 6). |
-| `account-mode-mismatch` | The connection's kind (managed or bring-your-own) does not match the dealer's contract limit for that channel, or a connection of the other kind is still in use. | Check the contract limit. Switching a live channel between modes is not supported in this release. |
+| `account-mode-mismatch` | The connection's kind (managed or bring-your-own) does not match the dealer's contract limit for that channel, or a connection of the other kind is still in use. Also when switching a disabled connection back on while the channel now uses the other kind. | Check the contract limit and the channel's connections. Switching a live channel between modes needs engineering. |
+| `mode-switch-not-supported` | Connecting a bring-your-own account was refused because the channel already has managed onboarding progress, or was connected to a different provider account before. Nothing was changed in the dealer's account. | Report it to engineering: switching a live channel between modes, or to another provider account, needs engineering in this release. |
 | `account-changed` | The keys belong to a different provider account than the one already connected. Nothing was stored. | Ask the dealer for keys to the connected account. Moving a dealer to another account is not supported in this release. |
 | `dealer-owned-needs-verification` | Keys for a bring-your-own account were sent through the route for managed accounts, which does not check them with the provider. | Enter the keys through the bring-your-own route. If you see this in normal use, report it to engineering. |
 | `not-dealer-owned` | A bring-your-own action was tried on a channel or connection that is managed. | Check the contract limit and the connection. |
 | `dealer-connection-missing` | The dealer has no bring-your-own connection for this channel yet. | Create it (section 6.2 or 6.3, step 2). |
 | `dealer-keys-not-verified` | The dealer's keys have not been entered and accepted yet. | Have the dealer enter the keys. |
-| `twilio-auth-failed` | Twilio did not accept the keys: a wrong Account SID or Auth Token, a key pair of another account, or a Restricted API key without permission to read phone numbers. Seen during an onboarding step, it means the stored keys stopped working and texting at that dealer stops. | Ask the dealer for the current Auth Token, or a Standard API key. |
+| `twilio-auth-failed` | Twilio did not accept the keys: a wrong Account SID or Auth Token, a key pair of another account, or a Restricted API key without the permissions it needs. Seen on the connection or an onboarding step after connecting, it means the stored keys (or the Auth Token alone) stopped working, and texting at that dealer stops. | Ask the dealer for the current Auth Token, or a Standard API key. Texting resumes as soon as working keys are accepted. |
+| `twilio-forbidden` | Twilio refused the key permission to read the connected messaging service during the regular check. Texting stays live. | Ask the dealer to check the key's permissions. It clears by itself on the next good check. |
 | `twilio-account-not-active` | The dealer's Twilio account is suspended or closed at Twilio. | The dealer must reactivate it with Twilio, then enter the keys again. |
 | `twilio-account-mismatch` | Twilio answered for a different account than the Account SID on the connection. | Check the Account SID the dealer gave. |
-| `twilio-key-scope-missing` | Twilio refused the API key permission to read the account's phone numbers. | Ask for a Standard API key. |
+| `twilio-key-scope-missing` | Twilio refused the keys permission to read the account's phone numbers or its messaging services. Nothing was stored. | Ask for a Standard API key. |
 | `sendgrid-auth-failed` | SendGrid did not accept the API key. Seen after connecting, it means the stored key stopped working and email at that dealer stops. | Ask the dealer for a working key with the permissions in section 6.1. |
 | `sendgrid-scope-missing` | The SendGrid key is missing one of the required permissions. | Ask for a key with at least the permissions in section 6.1, and preferably only those. |
 | `sendgrid-forbidden` | SendGrid refused the key permission to read our webhook during the regular check. Email stays live. | Ask the dealer to restore the key's permissions. It clears by itself on the next good check. |
@@ -377,11 +422,11 @@ These are the codes you may see for the features in this guide. Codes from manag
 | `campaign-not-approved` | The messaging service's texting campaign is not approved. When connecting, the service is refused. On a connected service, texting stays live and this clears when the campaign is approved again. | The dealer must get the campaign approved in Twilio. |
 | `no-numbers` | The messaging service has no phone numbers. | The dealer must add their numbers to the service in Twilio. |
 | `service-not-found` | The messaging service was not found in the dealer's Twilio account. | Check the service with the dealer, and refresh the list. |
-| `webhooks-would-be-replaced` | Connecting would replace webhook addresses that point to another system (Twilio messaging service, or a SendGrid plan with room for only one webhook). Nothing was changed. | Tell the dealer what will stop working. Once they agree, connect again and confirm the replacement. |
+| `webhooks-would-be-replaced` | Connecting would replace webhook addresses that point to another system (Twilio messaging service, or a SendGrid plan with room for only one webhook), or to a different DealerDynamo connection (then the named host is DealerDynamo's own). Nothing was changed. | Tell the dealer what will stop working, or find out which DealerDynamo connection uses it. Once that is agreed, connect again and confirm the replacement. |
 | `webhooks-changed` | Someone changed or removed our webhook in the dealer's account. That channel is no longer live at the dealer. | Connect the same messaging service (Twilio) or the account (SendGrid) again. |
 | `webhook-limit-reached` | The dealer's SendGrid plan has no free event webhook slot. Nothing was changed. | The dealer removes one of their webhooks, then you connect again. |
 | `adopted-service-missing` | The connected messaging service no longer exists in the dealer's Twilio account. Texting is no longer live. | Find out what happened with the dealer. The service cannot be swapped for another in this release. |
-| `service-already-adopted` | A different messaging service is already connected for this dealer. | Not supported in this release. Connecting the same service again is fine. |
+| `service-already-adopted` | A different messaging service is already connected for this dealer. A service the dealer deleted and created again, or a replacement connection for the same numbers, also counts as different. | Needs engineering in this release. Connecting the same service again is fine. |
 | `inbound-webhook-on-number` | The messaging service is set to use each number's own incoming-text webhook. | The dealer switches that setting off in Twilio, then you connect again. |
 | `inbound-method-not-post` | The messaging service delivers incoming texts by a method other than POST. | The dealer changes it to POST in Twilio, then you connect again. |
 | `number-not-in-service` | The number is not in the connected messaging service. | The dealer adds it to the service in Twilio, or you choose another number. |
@@ -398,10 +443,12 @@ These are the codes you may see for the features in this guide. Codes from manag
 ## 8. Before go-live
 
 The bring-your-own features have only been tested against stand-ins for Twilio and SendGrid. Before the first bring-your-own dealer goes
-live, check these with real provider accounts (the last item needs only a test dealer):
+live, check these with real provider accounts (some items need only a test dealer):
 
 - [ ] **Key checks.** How Twilio and SendGrid really answer the key checks: a good key, a wrong key, a key of another account, a Twilio
-      Restricted key without phone-number access, and a SendGrid key missing a permission.
+      Restricted key without phone-number access or without messaging-service access, and a SendGrid key missing a permission.
+- [ ] **Twilio Restricted keys, 401 or 403.** Whether real Twilio answers a Restricted key that lacks a permission with "not allowed"
+      (shown as `twilio-key-scope-missing` or `twilio-forbidden`) or as a wrong key (`twilio-auth-failed`).
 - [ ] **Twilio messaging services.** That the way the platform lists a dealer's messaging services, campaigns and numbers, and the way it
       changes the two webhook addresses on a service, match Twilio's real responses.
 - [ ] **SendGrid event webhooks.** That SendGrid's accounts with several event webhooks work as expected: listing them, adding one,
@@ -411,6 +458,18 @@ live, check these with real provider accounts (the last item needs only a test d
 - [ ] **Twilio Restricted keys.** Which permissions a Restricted API key needs for everything the platform does (reading phone numbers,
       reading and changing messaging services, sending texts), so the guide can name them.
 - [ ] **EU SendGrid keys.** How an EU-region SendGrid key is answered by the key check (most likely as `sendgrid-auth-failed`).
-- [ ] **Suspension and follow-ups.** Follow-up sequence steps and appointment reminders during a suspension were described from the code
-      and have no automated test yet. Suspend a test dealer with a running sequence and a due reminder, and confirm both behave as
-      section 1 says.
+- [ ] **Twilio's STOP handling and our confirmation.** Whether Twilio blocks the platform's STOP confirmation (Twilio error 21610) when the
+      dealer's account has its own STOP replies switched on, rather than delivering a second text. If it blocks it, the "Duplicate STOP
+      confirmations" warning in section 6.2 should say "our confirmation is blocked" instead of "the customer gets two". Either way,
+      setting "provider handles STOP replies" on an account without Twilio's STOP replies means the customer gets no confirmation.
+- [ ] **SendGrid sender identity.** Whether SendGrid refuses a message whose From address is not an authenticated identity (a verified
+      domain or sender) of the sending account.
+- [ ] **Suspension and follow-ups.** Follow-up sequence steps and appointment reminders during a suspension now have automated tests
+      against stand-ins. Suspend a test dealer with a running sequence and a due reminder, and confirm both behave as section 1 says
+      (including the reminder being recorded as sent).
+- [ ] **STOP and unsubscribe while Suspended, end to end.** Through the real signed routes from Twilio and SendGrid, and a real unsubscribe
+      link: a STOP, an unsubscribe event and an unsubscribe link while a test dealer is Suspended, each recorded (and the STOP confirmed).
+- [ ] **Two Workers releasing at once.** With two Workers running, reactivate a test dealer with held leads and held texts from a new
+      number, and confirm each lead appears exactly once, in arrival order, with one customer per new number.
+- [ ] **Database setting for status changes.** Whether the production database has "read committed snapshot" switched on. If it is off, a
+      status change can wait (up to the database command timeout) behind a lead that is being processed at that moment.

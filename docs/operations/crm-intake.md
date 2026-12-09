@@ -124,13 +124,18 @@ replies and campaigns, is in the [staff guide](admin-console.md).
   by the consumer instead of being processed. An inbound text or email from an unknown sender (section 4) is held the same way, with the
   message as its payload.
 - **Closed:** nothing is stored. ADF answers the same `404` as an unknown token, and lead email the same empty `202` as an unknown recipient
-  (counted in `dp.crm.intake.email_unrouted` with `reason=closed`).
+  (counted in `dp.crm.intake.email_unrouted` with `reason=closed`). A lead already in the `crm-leads` queue when the tenant is closed is set
+  to `Rejected` (`tenant-closed`) by the consumer, never `Held`, so a Closed tenant gains no held rows.
 
 **The release job** (`crm.lead.release_held`, refId = the tenant id). Changing a tenant's status to Trial or Active
 (`POST /ops/tenants/{id}/status`) schedules it, due at once, in the same transaction as the change. Each run takes the tenant's oldest 200
 held rows (by `ReceivedAt`, then `Id`), moves them back to `Received`, enqueues `crm.lead.received` and schedules a reconcile job for each,
-in that order, and runs again at once while more remain. It does nothing (and does not reschedule) if the tenant is not Trial or Active
-when it runs. A held message from an unknown sender becomes a lead with the message in its conversation, timed at its arrival. A held row
+in that order, and runs again at once while more remain (the read uses the filtered index `IX_LeadRawPayload_Held`). It does nothing (and
+does not reschedule) if the tenant is not Trial or Active when it runs. Each released row gets `ReleasedAt` = the release time: lead
+processing copies it to `crm.Lead.ReleasedAt` and starts the lead's **first-response clock there** (the `crm.lead.first_response_due` job is
+due at release + `LeadResponseSlaMinutes`, and the dashboard's response time is measured from it), while `Lead.ReceivedAt` stays the true
+arrival. A held message from an unknown sender becomes a lead with the message in its conversation, timed at its arrival; two consumers
+releasing two held messages of one new sender take the sender's contact-point lock, so they make one customer. A held row
 whose parsed lead cannot be read is set to `Rejected` (`unreadable-parsed-json`, payload kept for reprocessing) so the job always
 progresses. Leads held for a tenant that is later Closed are never released. Intake, the consumer and the job take a shared lock on the
 tenant row first, so a status change waits for leads in flight and no lead is held after a reactivation it would miss.
@@ -258,9 +263,11 @@ DealerDynamo operates the provider accounts for its dealers: one Twilio parent (
 SendGrid parent account with a **subuser per dealer group**, so one dealer's traffic, complaints or suspension never touch another's. Staff
 (operators) onboard each group step by step through `/ops/tenants/{tenantId}/onboarding/...`; nothing is sent on a channel until its track is
 Live **and** the rooftop's contract includes it (entitlement) **and** the dealer's switch is on **and** (Plan 5) the tenant is Trial or
-Active. Plan 5 adds a second mode per channel, the dealer's **own** Twilio or SendGrid account (`sms.dealerOwnedAccount`,
-`email.dealerOwnedAccount`): the subaccount, subuser, brand, campaign, messaging-service, number and subdomain steps below are refused
-(`account-mode-dealer-owned`) in that mode, and the dealer's existing objects are connected instead. See the
+Active. Plan 5 adds a second mode per channel, the dealer's **own** Twilio or SendGrid account: the subaccount, subuser, brand, campaign,
+messaging-service, number and subdomain steps below are refused (`account-mode-dealer-owned`) in that mode, and the dealer's existing objects
+are connected instead. The mode is decided by the channel's connections (a non-disabled dealer-owned connection makes it dealer-owned, other
+non-disabled connections make it managed); only while the channel has no connection does the entitlement (`sms.dealerOwnedAccount`,
+`email.dealerOwnedAccount`) decide, so the entitlement in effect permits creating a dealer-owned connection. See the
 [staff guide](admin-console.md), section 6.
 
 | Level | Twilio | SendGrid |
@@ -518,11 +525,11 @@ periods of the same key and level may not overlap. A dealer setting never exceed
 | `sms.separateSubaccount` | bool (`false`) | A separate-EIN rooftop gets its own Twilio subaccount instead of the group's |
 | `sms.campaignPerRooftop` | bool (`false`) | Not supported yet: granting `true` is refused (409 `not-supported-yet`) |
 | `sms.allowThirdPartyLeadConsent` | bool (`false`) | The narrow third-party consent override (below) |
-| `sms.dealerOwnedAccount`, `email.dealerOwnedAccount` | bool (`false`) | Plan 5: the channel uses the dealer's own provider account. Tenant level only (a rooftop grant is refused). The allowance still meters and warns but never blocks. See the [staff guide](admin-console.md) |
+| `sms.dealerOwnedAccount`, `email.dealerOwnedAccount` | bool (`false`) | Plan 5: permits a dealer-owned connection for the channel, and is the channel's mode while it has no connection (once it has one, the connection decides). Tenant level only (a rooftop grant is refused). A dealer-owned channel's allowance still meters and warns but never blocks. See the [staff guide](admin-console.md) |
 
 At the allowance, `Automated` and `Marketing` sends are refused (`allowance-exceeded`; campaigns skip the recipient with that reason);
-reminders, staff replies and STOP/HELP confirmations go on (unless `allowance.blockEssential`). A channel whose `*.dealerOwnedAccount` is true
-is never refused at the allowance (Plan 5): the units are still counted and the warnings below still fire. Crossing 80% and 100% raises one realtime
+reminders, staff replies and STOP/HELP confirmations go on (unless `allowance.blockEssential`). A dealer-owned channel (by the rule above:
+its connection, else the entitlement) is never refused at the allowance (Plan 5): the units are still counted and the warnings below still fire. Crossing 80% and 100% raises one realtime
 alert (`crm.usage.threshold`) and one timeline/ops note each per period. Usage is in `crm.MessageUsage`.
 
 **Raising an allowance mid-month re-arms its warnings.** A threshold that already alerted this period is re-armed when usage is back below
