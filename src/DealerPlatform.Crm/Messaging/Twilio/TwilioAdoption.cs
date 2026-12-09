@@ -78,6 +78,13 @@ public sealed partial class TwilioAdoption(
     public const string InboundMethodNotPost = "inbound-method-not-post";
     public const string WebhooksWouldBeReplaced = "webhooks-would-be-replaced";
     public const string ServiceAlreadyAdopted = "service-already-adopted";
+
+    /// <summary>
+    /// Final review B3 (ruling R15): the unit already has managed-era progress (its <c>messaging-service</c> step Done without the adopted
+    /// marker): switching a live channel from platform-managed to the dealer's own account is refused (409) before any provider call, and needs
+    /// engineering. Shared by <see cref="SendGrid.SendGridAdoption"/>.
+    /// </summary>
+    public const string ModeSwitchNotSupported = "mode-switch-not-supported";
     public const string NumberNotInService = "number-not-in-service";
     public const string NumberOfAnotherRooftop = "number-assigned-to-another-rooftop";
 
@@ -175,8 +182,9 @@ public sealed partial class TwilioAdoption(
     /// Adopts <paramref name="messagingServiceSid"/> of the unit's dealer account. Refused (409, nothing changed anywhere) when the service is not
     /// the account's (<c>service-not-found</c>), routes inbound texts by each number's webhook (<c>inbound-webhook-on-number</c>: the dealer turns
     /// that off), its campaign is not <c>VERIFIED</c> (<c>campaign-not-approved</c>), it has no numbers (<c>no-numbers</c>), another service was
-    /// already adopted (<c>service-already-adopted</c>), or it carries webhook URLs of another host and <paramref name="replaceWebhooks"/> is false
-    /// (<c>webhooks-would-be-replaced</c>, naming the hosts only). Otherwise a webhook route key is staged, the service's inbound URL and status
+    /// already adopted (<c>service-already-adopted</c>), the unit has managed-era progress (<c>mode-switch-not-supported</c>, final review B3:
+    /// checked first, before any provider call), or it carries webhook URLs of another host, or (final review B4) of our host but not this
+    /// connection's route key, and <paramref name="replaceWebhooks"/> is false (<c>webhooks-would-be-replaced</c>, naming the hosts only). Otherwise a webhook route key is staged, the service's inbound URL and status
     /// callback are set to it (with Twilio's connection overrides, as the managed path does), the key is promoted once Twilio confirms, and, in
     /// one transaction, the connection records <c>messagingServiceSid</c> and <c>campaignSid</c> and the <c>SmsBrand</c> steps
     /// <c>business-profile</c>, <c>brand</c>, <c>campaign</c> and <c>messaging-service</c> become Done, marked adopted
@@ -200,6 +208,12 @@ public sealed partial class TwilioAdoption(
         await using var held = await TwilioProvisioning.LockAsync(db, tenantId, ct);
         if (held is null)
             return TwilioProvisioning.Busy();
+        // Final review B3: a managed-era messaging service (Done, not adopted) means the channel was platform-managed; adopting now would count
+        // that progress as the dealer's. Refused before any provider call.
+        if (await db.Set<MessagingOnboarding>().AsNoTracking().SingleOrDefaultAsync(
+                o => o.Track == OnboardingTrack.SmsBrand && o.RooftopId == rooftopId && o.Step == OnboardingSteps.MessagingService, ct) is
+            { Status: OnboardingStepStatus.Done } managedStep && !OnboardingService.IsAdopted(managedStep.ConfigJson))
+            return Refused(tenantId, action, ModeSwitchNotSupported);
         var (unit, problem) = await UnitAsync(db, tenantId, rooftopId, ct);
         if (unit is null)
             return problem!;
@@ -250,7 +264,14 @@ public sealed partial class TwilioAdoption(
 
         if (!urlsCurrent)
         {
-            var foreign = new[] { inbound, status }.Select(url => ForeignHost(url, baseUrl)).OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            // Final review B4: a URL on our host whose route key is not this connection's belongs to another DealerDynamo connection (another
+            // tenant or brand unit holding keys to this account): replacing it needs consent too. Host names only.
+            var replaced = new List<string>();
+            foreach (var url in new[] { inbound, status })
+                if ((ForeignHost(url, baseUrl) ?? await AnotherConnectionsHostAsync(db, url, baseUrl, activeKey, unit.Connection.Id, "twilio",
+                        ProviderWebhookRouteService.RetiredGrace(configuration), ct)) is { } host)
+                    replaced.Add(host);
+            var foreign = replaced.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
             if (foreign.Count > 0 && !replaceWebhooks)
                 return new ProvisioningResult.Problem(ProvisioningProblemKind.Conflict, WebhooksWouldBeReplaced,
                     Detail: "The messaging service already sends its webhooks to " + string.Join(", ", foreign)
@@ -555,6 +576,34 @@ public sealed partial class TwilioAdoption(
         if (!Uri.TryCreate(url.Trim(), UriKind.Absolute, out var uri) || string.IsNullOrEmpty(uri.Host))
             return "(not a URL)";
         return string.Equals(uri.Host, ours, StringComparison.OrdinalIgnoreCase) ? null : uri.IdnHost;
+    }
+
+    /// <summary>
+    /// Final review B4: our host's name when <paramref name="url"/> is on our host but its route key is not one of <paramref name="connectionId"/>'s
+    /// (another DealerDynamo connection's webhook: another tenant or brand unit holding keys to the same provider account); null otherwise (empty,
+    /// another host, or this connection's active key, or a staged or recently retired key of this connection, resolved through the route table).
+    /// Never returns or logs the URL or the key; only the connection id is compared, nothing of another tenant is read or kept. Shared with
+    /// <see cref="SendGrid.SendGridAdoption"/>.
+    /// </summary>
+    internal static async Task<string?> AnotherConnectionsHostAsync(
+        PlatformDbContext db, string? url, string baseUrl, string? activeKey, Guid connectionId, string provider, TimeSpan retiredGrace, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(url) || ForeignHost(url, baseUrl) is not null)
+            return null;
+        var uri = new Uri(url.Trim());
+        var key = RouteKeyOf(uri, provider);
+        if (key is not null && string.Equals(key, activeKey, StringComparison.Ordinal))
+            return null;
+        if (key is not null && await ProviderWebhookRouteService.ResolveAsync(db, key, ct, retiredGrace) is { } match && match.ConnectionId == connectionId)
+            return null;
+        return uri.IdnHost;
+    }
+
+    /// <summary>The route key segment of <c>/webhooks/{provider}/{key}/...</c>, else null.</summary>
+    internal static string? RouteKeyOf(Uri uri, string provider)
+    {
+        var segments = uri.AbsolutePath.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        return segments.Length >= 3 && segments[0] == "webhooks" && segments[1] == provider ? Uri.UnescapeDataString(segments[2]) : null;
     }
 
     private static string? Blank(string? value) => string.IsNullOrWhiteSpace(value) ? null : value;

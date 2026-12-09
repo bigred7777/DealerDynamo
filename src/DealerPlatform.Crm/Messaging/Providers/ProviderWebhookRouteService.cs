@@ -179,8 +179,9 @@ public sealed class ProviderWebhookRouteService(IFieldEncryptor encryptor, IMemo
     }
 
     /// <summary>
-    /// The route of <paramref name="routeKey"/>, pre-tenant: <paramref name="preTenantDb"/> must have no tenant (the procedure reads the
-    /// table outside RLS). Null for a malformed, unknown or long-retired key (retired more than <paramref name="retiredGrace"/> ago, default
+    /// The route of <paramref name="routeKey"/>, pre-tenant: the procedure reads the table outside RLS, so the webhook endpoints call it on a
+    /// context with no tenant. (Final review B4: the adopt actions also call it on their tenant-bound context, only to compare the connection id
+    /// with their own; nothing else of the match is used or kept.) Null for a malformed, unknown or long-retired key (retired more than <paramref name="retiredGrace"/> ago, default
     /// <see cref="DefaultRetiredGrace"/>).
     /// </summary>
     public static async Task<ProviderWebhookRouteMatch?> ResolveAsync(

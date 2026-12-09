@@ -606,7 +606,7 @@ public sealed partial class SendGridProvisioning(
     /// </para>
     /// </summary>
     private static async Task<Dictionary<Guid, string>> SenderAddressesAsync(
-        PlatformDbContext db, Guid tenantId, string parent, IReadOnlyList<Guid> rooftops, (Guid? RooftopId, string Domain)? becomingLive, bool ownDomainOnly,
+        PlatformDbContext db, Guid tenantId, string? parent, IReadOnlyList<Guid> rooftops, (Guid? RooftopId, string Domain)? becomingLive, bool ownDomainOnly,
         CancellationToken ct)
     {
         var tenantSlug = await EmailSlugs.EnsureTenantSlugAsync(db, tenantId, ct);
@@ -622,7 +622,7 @@ public sealed partial class SendGridProvisioning(
                 : null;
         }
 
-        var group = LiveDomain(OnboardingTrack.EmailGroupDomain, null) ?? (ownDomainOnly ? null : tenantSlug + "." + parent);
+        var group = LiveDomain(OnboardingTrack.EmailGroupDomain, null) ?? (ownDomainOnly || parent is null ? null : tenantSlug + "." + parent);
         var addresses = new Dictionary<Guid, string>();
         foreach (var rooftopId in rooftops)
         {
@@ -935,7 +935,10 @@ public sealed partial class SendGridProvisioning(
         var point = string.IsNullOrWhiteSpace(to) ? null : ContactPoints.NormalizeEmail(to);
         if (point is null)
             return new ProvisioningResult.Problem(ProvisioningProblemKind.Invalid, "invalid", "to");
-        if (SharedParentDomain() is not { } parent)
+        // Final review B9: the shared parent domain is needed only by a managed channel (a dealer-owned one never sends from it).
+        var parent = SharedParentDomain();
+        var ownDomainOnly = await DealerOwnedAsync(db, tenantId, ct);
+        if (!ownDomainOnly && parent is null)
             return NotConfigured(DomainNotConfigured);
         if (!await RooftopExistsAsync(db, rooftopId, ct))
             return new ProvisioningResult.Problem(ProvisioningProblemKind.NotFound, "rooftop-not-found");
@@ -943,8 +946,11 @@ public sealed partial class SendGridProvisioning(
         await using var held = await LockAsync(db, tenantId, ct);
         if (held is null)
             return Busy();
-        // Plan 5 Task 9: a dealer-owned channel tests from the rooftop's own domain only (it has no shared-domain sender), once connected.
-        var ownDomainOnly = await DealerOwnedAsync(db, tenantId, ct);
+        // Plan 5 Task 9: a dealer-owned channel tests from the rooftop's own domain only (it has no shared-domain sender), once connected. Read
+        // again under the lock.
+        ownDomainOnly = await DealerOwnedAsync(db, tenantId, ct);
+        if (!ownDomainOnly && parent is null)
+            return NotConfigured(DomainNotConfigured);
         if (ownDomainOnly && await NotConnectedAsync(db, ct) is { } notConnected)
             return notConnected;
         foreach (var step in new[] { OnboardingSteps.Subuser, OnboardingSteps.Subdomain })
@@ -1029,9 +1035,11 @@ public sealed partial class SendGridProvisioning(
         var parentKey = ParentKey();
         if (!dealerOwned && parentKey is null)
             return NotConfigured(ParentNotConfigured);
-        if (SharedParentDomain() is not { } parent)
+        // Final review B9: a dealer-owned channel does not need the platform's shared parent domain (it is still refused as a dealer domain when set).
+        var parent = SharedParentDomain();
+        if (!dealerOwned && parent is null)
             return NotConfigured(DomainNotConfigured);
-        if (IsPlatformDomain(domain, parent))
+        if (parent is not null && IsPlatformDomain(domain, parent))
             return new ProvisioningResult.Problem(ProvisioningProblemKind.Invalid, PlatformDomainRefused, "domain");
         if (rooftopId is { } r && !await RooftopExistsAsync(db, r, ct))
             return new ProvisioningResult.Problem(ProvisioningProblemKind.NotFound, "rooftop-not-found");
@@ -1093,7 +1101,9 @@ public sealed partial class SendGridProvisioning(
         var parentKey = ParentKey();
         if (!dealerOwned && parentKey is null)
             return NotConfigured(ParentNotConfigured);
-        if (SharedParentDomain() is not { } parent)
+        // Final review B9: only a managed channel needs the shared parent domain (its rooftops without a domain of their own send from it).
+        var parent = SharedParentDomain();
+        if (!dealerOwned && parent is null)
             return NotConfigured(DomainNotConfigured);
         if (rooftopId is { } r && !await RooftopExistsAsync(db, r, ct))
             return new ProvisioningResult.Problem(ProvisioningProblemKind.NotFound, "rooftop-not-found");

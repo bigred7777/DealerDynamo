@@ -75,7 +75,7 @@ public sealed class SendGridAdoptionTests(PlatformFixture platform) : IAsyncLife
     private sealed record Dealer(Guid TenantId, Guid RooftopA, Guid RooftopB, Guid ConnectionId, FakeSendGridProvisioning.DealerAccount Account, string Key);
 
     /// <summary>The API with SendGrid answered by a fresh fake. The platform's parent key is configured unless <paramref name="parentKey"/> is false.</summary>
-    private async Task<Host> HostAsync(bool parentKey = true)
+    private async Task<Host> HostAsync(bool parentKey = true, bool sharedParentDomain = true)
     {
         var sendGrid = new FakeSendGridProvisioning { Zone = new FakeDnsZone() };
         var fake = new FakeSendGrid { Provisioning = sendGrid };
@@ -83,7 +83,7 @@ public sealed class SendGridAdoptionTests(PlatformFixture platform) : IAsyncLife
         var app = _api.WithWebHostBuilder(b =>
         {
             b.UseSetting(MessagingProviders.SendGridIpsKey + ":0", "192.0.2.10");
-            b.UseSetting(MessagingProviders.EmailSharedParentDomainKey, Parent);
+            b.UseSetting(MessagingProviders.EmailSharedParentDomainKey, sharedParentDomain ? Parent : "");
             if (!parentKey)
                 b.UseSetting(MessagingProviders.SendGridParentApiKeyKey, "");
             b.UseSetting(MessagingProviderOptions.ForceLoggingKey, "false");
@@ -887,6 +887,24 @@ public sealed class SendGridAdoptionTests(PlatformFixture platform) : IAsyncLife
     }
 
     [Fact]
+    public async Task Dealer_owned_steps_do_not_need_the_shared_parent_domain()
+    {
+        // Final review B9: the own-domain steps and the test email of a dealer-owned channel never use the platform's shared parent domain, so
+        // they run without it configured.
+        var h = await HostAsync(sharedParentDomain: false);
+        var d = await DealerAsync(h);
+        var to = $"pat-{Guid.NewGuid():N}@example.com";
+        await CrmTestData.CustomerAsync(Sql, d.TenantId, "Test", "Recipient", emails: [to]);
+        await Routing.AssignInboundAddressAsync(Sql, d.TenantId, d.RooftopA, "Email", $"crm-{Guid.NewGuid():N}@inbound.dealer.example", "crm");
+        await ConnectAsync(h, d);
+
+        var domain = await OwnDomainLiveAsync(h, d, d.RooftopA, "fakemotors-noparent.example");
+        var messageId = (await ActAsync(h, d.TenantId, "test-send", new { rooftopId = d.RooftopA, to })).GetProperty("messageId").GetGuid();
+        Assert.NotEqual(Guid.Empty, messageId);
+        Assert.EndsWith("@" + domain, await SenderAsync(d.TenantId, d.RooftopA), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task Managed_era_done_steps_do_not_count_in_dealer_mode()
     {
         var h = await HostAsync();
@@ -909,10 +927,64 @@ public sealed class SendGridAdoptionTests(PlatformFixture platform) : IAsyncLife
         Assert.Equal(SendGridAdoption.NotConnected, ReasonCode(await ActAsync(h, d.TenantId, "own-domain/verify", new { rooftopId = d.RooftopA },
             HttpStatusCode.Conflict, ProvisioningFailed)));
 
-        // Connected (adopted marker on subuser and subdomain): the remaining conditions already hold, so A is live.
-        await ConnectAsync(h, d);
-        Assert.True(await LiveAsync(d.TenantId, d.RooftopA));
+        // Final review B3 (ruling R15): connecting over managed-era progress is refused before any provider call, so the managed-era track can
+        // never count as the dealer's account's (it would be live at once, with senders on a domain this account never authenticated).
+        var refused = await ConnectAsync(h, d, replaceWebhook: true, expected: HttpStatusCode.Conflict);
+        Assert.Equal(TwilioAdoption.ModeSwitchNotSupported, ReasonCode(refused));
+        Assert.Empty(h.Fake.Requests);
+        Assert.Empty(Hooks(d));
+        Assert.False(OnboardingService.IsAdopted((await StepAsync(d.TenantId, OnboardingTrack.EmailGroup, null, OnboardingSteps.Subuser))!.ConfigJson));
+        Assert.False(await LiveAsync(d.TenantId, d.RooftopA));
         Assert.False(await LiveAsync(d.TenantId, d.RooftopB));
+    }
+
+    [Fact]
+    public async Task Connect_refuses_steps_adopted_for_another_sendgrid_account()
+    {
+        // Final review B3: the group was connected to one SendGrid account; a replacement connection for a DIFFERENT account must not inherit
+        // that account's adopted steps.
+        var h = await HostAsync();
+        var d = await DealerAsync(h);
+        await ConnectAsync(h, d);
+        await using (var db = TenantScope.Create(Sql, d.TenantId))
+        {
+            var row = await db.Set<MessagingOnboarding>().SingleAsync(o => o.Track == OnboardingTrack.EmailGroup && o.RooftopId == null && o.Step == OnboardingSteps.Subuser);
+            row.ProviderRef = "999999"; // as if adopted for another account
+            await db.SaveChangesAsync();
+        }
+        while (h.Fake.Requests.TryDequeue(out _))
+        {
+        }
+        Assert.Equal(TwilioAdoption.ModeSwitchNotSupported, ReasonCode(await ConnectAsync(h, d, replaceWebhook: true, expected: HttpStatusCode.Conflict)));
+        Assert.Empty(h.Fake.Requests);
+    }
+
+    [Fact]
+    public async Task Connect_warns_before_taking_over_another_connections_webhook()
+    {
+        // Final review B4: our recorded webhook now carries our host with another DealerDynamo connection's route key. Re-running connect needs
+        // consent and names the host only.
+        var h = await HostAsync();
+        var d = await DealerAsync(h);
+        await ConnectAsync(h, d);
+        var otherKey = System.Buffers.Text.Base64Url.EncodeToString(RandomNumberGenerator.GetBytes(16));
+        var hook = Ours(d);
+        var otherUrl = ApiFactory.WebhooksPublicBaseUrl + SendGridEmailProvider.EventsPath(otherKey);
+        lock (d.Account)
+            hook.Url = otherUrl;
+        while (h.Fake.Requests.TryDequeue(out _))
+        {
+        }
+
+        var refused = await ConnectAsync(h, d, expected: HttpStatusCode.Conflict);
+        Assert.Equal(SendGridAdoption.WebhooksWouldBeReplaced, ReasonCode(refused));
+        Assert.Contains("hooks.dealer.example", refused.GetProperty("detail").GetString()!, StringComparison.Ordinal);
+        Assert.DoesNotContain(otherKey, _seen.Last(), StringComparison.Ordinal);
+        Assert.Empty(Writes(h));
+        Assert.Equal(otherUrl, hook.Url);
+
+        await ConnectAsync(h, d, replaceWebhook: true);
+        Assert.Equal(ApiFactory.WebhooksPublicBaseUrl + SendGridEmailProvider.EventsPath((await ActiveKeyAsync(h, d))!), Ours(d).Url);
     }
 
     [Fact]

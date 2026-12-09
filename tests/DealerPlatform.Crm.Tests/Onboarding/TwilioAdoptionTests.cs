@@ -433,12 +433,13 @@ public sealed class TwilioAdoptionTests(PlatformFixture platform) : IAsyncLifeti
     {
         var h = await HostAsync();
         var d = await DealerAsync(h);
-        // URLs already on our own host are not foreign: adopted without replaceWebhooks.
+        // Final review B4: a URL on our own host that is not this connection's route key may be another DealerDynamo connection's, so it is
+        // replaced only with replaceWebhooks (Adopt_warns_before_taking_over_another_connections_webhooks covers the refusal).
         var (service, campaign, _) = ReadyService(h, d, inbound: ApiFactory.WebhooksPublicBaseUrl + "/webhooks/twilio/fake-old-key/sms");
         var before = (h.Twilio.Services.Count, h.Twilio.Campaigns.Count, h.Twilio.Brands.Count, h.Twilio.Numbers.Count, h.Twilio.Accounts.Count,
             h.Twilio.CustomerProfiles.Count, h.Twilio.TrustProducts.Count);
 
-        var adopted = await AdoptServiceAsync(h, d, service.Sid);
+        var adopted = await AdoptServiceAsync(h, d, service.Sid, replaceWebhooks: true);
         Assert.Equal((OnboardingSteps.MessagingService, service.Sid), (adopted.GetProperty("step").GetString(), adopted.GetProperty("providerRef").GetString()));
 
         foreach (var step in new[] { OnboardingSteps.BusinessProfile, OnboardingSteps.Brand, OnboardingSteps.Campaign, OnboardingSteps.MessagingService })
@@ -769,6 +770,71 @@ public sealed class TwilioAdoptionTests(PlatformFixture platform) : IAsyncLifeti
         serviceStep = (await StepAsync(d.TenantId, OnboardingTrack.SmsBrand, null, OnboardingSteps.MessagingService))!;
         Assert.Equal((OnboardingStepStatus.ActionRequired, "adopted-service-missing"), (serviceStep.Status, serviceStep.LastError));
         Assert.False(await LiveAsync(d.TenantId, d.RooftopA));
+    }
+
+    // ---- final review B3/B4: adoption guards ---------------------------------------------------------------------------------------------------
+
+    [Fact]
+    public async Task Adopt_refuses_a_mode_switch_over_managed_era_progress()
+    {
+        // Final review B3 (ruling R15): the unit's messaging service was set up in managed mode (Done, no adopted marker). Adopting is refused
+        // before any provider call; nothing is written anywhere.
+        var h = await HostAsync();
+        var d = await DealerAsync(h);
+        var (service, _, _) = ReadyService(h, d);
+        await using (var db = TenantScope.Create(Sql, d.TenantId))
+        {
+            db.Add(new MessagingOnboarding
+            {
+                TenantId = d.TenantId, Track = OnboardingTrack.SmsBrand, RooftopId = null, Step = OnboardingSteps.MessagingService,
+                Status = OnboardingStepStatus.Done, ProviderRef = "MGtest000000000000000000000000b3", UpdatedByName = "managed-era",
+            });
+            await db.SaveChangesAsync();
+        }
+        var inbound = service.Fields.GetValueOrDefault("inbound_request_url");
+
+        var refused = await AdoptServiceAsync(h, d, service.Sid, replaceWebhooks: true, expected: HttpStatusCode.Conflict);
+        Assert.Equal(TwilioAdoption.ModeSwitchNotSupported, ReasonCode(refused));
+        Assert.Empty(h.Fake.Requests);
+        Assert.Equal(inbound, service.Fields.GetValueOrDefault("inbound_request_url"));
+        Assert.Null(TwilioProvisioning.ConfigValue(await ConnectionAsync(d), "messagingServiceSid"));
+        Assert.False(OnboardingService.IsAdopted((await ServiceStepAsync(d))!.ConfigJson));
+
+        // A fresh dealer-owned tenant (no managed-era rows) adopts as before.
+        var fresh = await DealerAsync(h);
+        var (freshService, _, _) = ReadyService(h, fresh);
+        Assert.Equal("Done", (await AdoptServiceAsync(h, fresh, freshService.Sid)).GetProperty("status").GetString());
+    }
+
+    [Fact]
+    public async Task Adopt_warns_before_taking_over_another_connections_webhooks()
+    {
+        // Final review B4: the service already points at our host, but with another DealerDynamo connection's route key (another tenant or brand
+        // unit holding keys to this account). Adoption needs consent, and the problem names the host only: never the other route key.
+        var h = await HostAsync();
+        var d = await DealerAsync(h);
+        var otherKey = System.Buffers.Text.Base64Url.EncodeToString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(16));
+        var otherInbound = ApiFactory.WebhooksPublicBaseUrl + TwilioSmsProvider.InboundPath(otherKey) + TwilioSmsProvider.ConnectionOverrides;
+        var otherStatus = ApiFactory.WebhooksPublicBaseUrl + TwilioSmsProvider.StatusPath(otherKey) + TwilioSmsProvider.ConnectionOverrides;
+        var (service, _, _) = ReadyService(h, d, inbound: otherInbound, status: otherStatus);
+
+        var refused = await AdoptServiceAsync(h, d, service.Sid, expected: HttpStatusCode.Conflict);
+        Assert.Equal(TwilioAdoption.WebhooksWouldBeReplaced, ReasonCode(refused));
+        Assert.Contains("hooks.dealer.example", refused.GetProperty("detail").GetString()!, StringComparison.Ordinal);
+        Assert.DoesNotContain(otherKey, _seen.Last(), StringComparison.Ordinal);
+        Assert.Empty(Writes(h));
+        Assert.Equal(otherInbound, service.Fields["inbound_request_url"]);
+
+        // With consent: our own route key replaces it.
+        await AdoptServiceAsync(h, d, service.Sid, replaceWebhooks: true);
+        var key = await h.Services.GetRequiredService<ProviderWebhookRouteService>().GetActiveKeyAsync(d.TenantId, d.ConnectionId, default);
+        Assert.Equal(ApiFactory.WebhooksPublicBaseUrl + TwilioSmsProvider.InboundPath(key!) + TwilioSmsProvider.ConnectionOverrides, service.Fields["inbound_request_url"]);
+        Assert.DoesNotContain(_api.Logs.Entries, e => e.AllText.Contains(otherKey, StringComparison.Ordinal));
+
+        // Our own URLs (this connection's key) never ask: adopting again is the idempotent repeat.
+        var writes = Writes(h).Count;
+        await AdoptServiceAsync(h, d, service.Sid);
+        Assert.Equal(writes, Writes(h).Count);
     }
 
     // ---- final review B1/B5: refused keys on the adopted service's check ---------------------------------------------------------------------

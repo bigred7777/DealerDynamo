@@ -158,8 +158,10 @@ public sealed partial class SendGridAdoption(
 
     /// <summary>
     /// Connects the group's dealer-owned SendGrid account (see the class summary). Refused, with nothing changed anywhere: 409
-    /// <see cref="NotDealerOwned"/>, <see cref="ConnectionMissing"/>, <see cref="KeysNotVerified"/>, <see cref="WebhooksWouldBeReplaced"/>
-    /// (with <c>detail</c> naming hosts only), <see cref="WebhookLimitReached"/>; 503 <c>webhooks-not-configured</c>. A failed write marks nothing
+    /// <see cref="NotDealerOwned"/>, <see cref="ConnectionMissing"/>, <see cref="KeysNotVerified"/>, <see cref="TwilioAdoption.ModeSwitchNotSupported"/>
+    /// (final review B3: the subuser step Done but not adopted, or adopted for another account; before any provider call),
+    /// <see cref="WebhooksWouldBeReplaced"/> (with <c>detail</c> naming hosts only; final review B4: also for a webhook on our host that is not
+    /// this connection's), <see cref="WebhookLimitReached"/>; 503 <c>webhooks-not-configured</c>. A failed write marks nothing
     /// Done and promotes nothing.
     /// </summary>
     public async Task<ProvisioningResult> ConnectAsync(PlatformDbContext db, Guid tenantId, bool replaceWebhook, string actor, CancellationToken ct)
@@ -182,6 +184,14 @@ public sealed partial class SendGridAdoption(
         // Fix round 1: an EU-region account is never called on the global API with its key.
         if (account.Config.Region != SendGridRegion.Global)
             return Refused(tenantId, action, RegionNotSupported);
+        // Final review B3 (ruling R15): managed-era progress (a subuser step Done that was not adopted), or one adopted from another SendGrid
+        // account, would count as this account's (live at once, senders on a domain this account never authenticated). Refused before any
+        // provider call; a switch needs engineering.
+        var groupSteps = await db.Set<MessagingOnboarding>().AsNoTracking()
+            .Where(o => o.Track == OnboardingTrack.EmailGroup && o.RooftopId == null).ToListAsync(ct);
+        if (groupSteps.FirstOrDefault(o => o.Step == OnboardingSteps.Subuser) is { Status: OnboardingStepStatus.Done } subuser
+            && (!OnboardingService.IsAdopted(subuser.ConfigJson) || subuser.ProviderRef != account.AccountRef))
+            return Refused(tenantId, action, TwilioAdoption.ModeSwitchNotSupported);
 
         // Read, and decide, before anything is written.
         var all = await client.GetAsync(key, null, AllPath, ct);
@@ -210,6 +220,14 @@ public sealed partial class SendGridAdoption(
                     + ". Its plan allows one webhook, so connecting replaces it; send replaceWebhook: true to go ahead.");
             target = webhooks[0];
         }
+
+        // Final review B4: our own host, but not this connection's route key: another DealerDynamo connection's webhook (another tenant holding a
+        // key to this account). Taking it over needs consent; the problem names the host only.
+        if (target is { } chosen && !replaceWebhook
+            && await TwilioAdoption.AnotherConnectionsHostAsync(db, SendGridProvisioningClient.Text(chosen, "url"), baseUrl, activeKey, connectionId,
+                "sendgrid", ProviderWebhookRouteService.RetiredGrace(configuration), ct) is { } otherHost)
+            return Refused(tenantId, action, WebhooksWouldBeReplaced,
+                "The SendGrid account's event webhook already sends to " + otherHost + ". Connecting replaces it; send replaceWebhook: true to go ahead.");
 
         var targetId = target is { } t ? SendGridProvisioningClient.Id(t, "id") : null;
         string? publicKey = null;
