@@ -85,7 +85,7 @@ public sealed partial class MessagingProviderResolver(
         {
             var rows = await db.Set<ProviderConnection>().AsNoTracking()
                 .Where(c => c.TenantId == tenantId && c.Channel == providerChannel)
-                .Select(c => new { c.Id, c.RooftopId, c.Provider, c.Status, c.SecretVersion, c.ConfigJson })
+                .Select(c => new { c.Id, c.RooftopId, c.Provider, c.Status, c.SecretVersion, c.ConfigJson, c.Ownership })
                 .ToListAsync(ct);
             if (rows.Count == 0)
             {
@@ -106,7 +106,10 @@ public sealed partial class MessagingProviderResolver(
                 if (chosen is null)
                     return Block(tenantId, rooftopId, channel, own.Any(c => c.Status == ProviderConnectionStatus.AuthFailed)
                         ? SendGateReasons.ConnectionAuthFailed : SendGateReasons.NoConnection);
-                connection = new ProviderConnectionContext(tenantId, chosen.Id, chosen.Provider, chosen.SecretVersion, ParseConfig(chosen.ConfigJson));
+                connection = new ProviderConnectionContext(tenantId, chosen.Id, chosen.Provider, chosen.SecretVersion, ParseConfig(chosen.ConfigJson))
+                {
+                    Ownership = chosen.Ownership,
+                };
             }
         }
 

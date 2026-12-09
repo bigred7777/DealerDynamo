@@ -2,6 +2,7 @@ using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using DealerPlatform.Crm.Messaging.Providers;
+using DealerPlatform.Data.Integration;
 
 namespace DealerPlatform.Crm.Messaging.Twilio;
 
@@ -9,21 +10,26 @@ namespace DealerPlatform.Crm.Messaging.Twilio;
 public enum TwilioRegion { Us1, Ie1, Au1 }
 
 /// <summary>
-/// A Twilio connection's non-secret config (<c>integration.ProviderConnection.ConfigJson</c>, camelCase): <c>subaccountSid</c>,
-/// <c>messagingServiceSid</c>, <c>region</c> (<see cref="TwilioRegion"/>, default Us1) and <c>providerHandlesStopReply</c> (default false;
-/// see <see cref="ProviderConnectionContext.ProviderHandlesStopReply"/>). SIDs must be ASCII letters and digits (they go into URL paths and
-/// form fields). <see cref="ToString"/> prints the region only.
+/// A Twilio connection's non-secret config (<c>integration.ProviderConnection.ConfigJson</c>, camelCase): the account, <c>messagingServiceSid</c>,
+/// <c>region</c> (<see cref="TwilioRegion"/>, default Us1) and <c>providerHandlesStopReply</c> (default false; see
+/// <see cref="ProviderConnectionContext.ProviderHandlesStopReply"/>). The account (<see cref="AccountSid"/>) is the platform subaccount
+/// (<c>subaccountSid</c>) of a platform-owned connection, or (Plan 5 Task 8) the dealer's own account (<c>accountSid</c>) of a dealer-owned one;
+/// each shape reads only its own member. SIDs must be ASCII letters and digits (they go into URL paths and form fields). <see cref="ToString"/>
+/// prints the region only.
 /// </summary>
-public sealed record TwilioConnectionConfig(string SubaccountSid, string MessagingServiceSid, TwilioRegion Region)
+public sealed record TwilioConnectionConfig(string AccountSid, string MessagingServiceSid, TwilioRegion Region)
 {
     public const int MaxSidLength = 64;
 
+    /// <summary>The config member naming the account of a connection of <paramref name="ownership"/>.</summary>
+    public static string AccountMember(ConnectionOwnership ownership) => ownership == ConnectionOwnership.Dealer ? "accountSid" : "subaccountSid";
+
     /// <summary>The config, or null when a SID is missing or malformed or the region unknown.</summary>
-    public static TwilioConnectionConfig? TryParse(JsonElement config)
+    public static TwilioConnectionConfig? TryParse(JsonElement config, ConnectionOwnership ownership = ConnectionOwnership.Platform)
     {
         if (config.ValueKind != JsonValueKind.Object)
             return null;
-        var account = Sid(config, "subaccountSid");
+        var account = Sid(config, AccountMember(ownership));
         var service = Sid(config, "messagingServiceSid");
         var region = TwilioRegion.Us1;
         if (config.TryGetProperty("region", out var r) && r.ValueKind != JsonValueKind.Null)
@@ -56,7 +62,7 @@ public sealed record TwilioConnectionConfig(string SubaccountSid, string Messagi
 /// and asks for a named client per call: <see cref="SendClientName"/> (10 s timeout, global constraint; no retrying handler: a send POST is
 /// never retried automatically) and <see cref="LookupClientName"/> (30 s; GETs, which the caller may retry). Base URLs are fixed per
 /// <see cref="TwilioRegion"/>. Authentication is HTTP Basic: the connection's API key SID and secret when it has them, otherwise the
-/// subaccount SID with its auth token. Never logs; never puts a credential anywhere but the Authorization header.
+/// account SID (the subaccount, or a dealer-owned connection's own account) with its auth token. Never logs; never puts a credential anywhere but the Authorization header.
 /// </summary>
 public sealed class TwilioClient(IHttpClientFactory http)
 {
@@ -75,10 +81,10 @@ public sealed class TwilioClient(IHttpClientFactory http)
         _ => throw new ArgumentOutOfRangeException(nameof(region), region, "Unknown Twilio region."),
     };
 
-    /// <summary>The Messages list resource of the subaccount (relative).</summary>
-    public static string MessagesPath(TwilioConnectionConfig config) => $"/2010-04-01/Accounts/{config.SubaccountSid}/Messages.json";
+    /// <summary>The Messages list resource of the connection's account (relative).</summary>
+    public static string MessagesPath(TwilioConnectionConfig config) => $"/2010-04-01/Accounts/{config.AccountSid}/Messages.json";
 
-    /// <summary>POSTs <paramref name="form"/> to the subaccount's Messages resource on the send client. The caller classifies the outcome.</summary>
+    /// <summary>POSTs <paramref name="form"/> to the account's Messages resource on the send client. The caller classifies the outcome.</summary>
     public Task<HttpResponseMessage> PostMessageAsync(
         TwilioConnectionConfig config, ProviderCredentials credentials, IEnumerable<KeyValuePair<string, string>> form, CancellationToken ct)
     {
@@ -95,8 +101,8 @@ public sealed class TwilioClient(IHttpClientFactory http)
     /// <summary>GETs <paramref name="pathAndQuery"/> (an absolute path on the region's host, e.g. a <c>next_page_uri</c>) on the lookup client.</summary>
     public Task<HttpResponseMessage> GetAsync(TwilioConnectionConfig config, ProviderCredentials credentials, string pathAndQuery, CancellationToken ct)
     {
-        if (!pathAndQuery.StartsWith("/2010-04-01/Accounts/" + config.SubaccountSid + "/", StringComparison.Ordinal))
-            throw new ArgumentException("Only the subaccount's own resources are read.", nameof(pathAndQuery));
+        if (!pathAndQuery.StartsWith("/2010-04-01/Accounts/" + config.AccountSid + "/", StringComparison.Ordinal))
+            throw new ArgumentException("Only the account's own resources are read.", nameof(pathAndQuery));
         var request = new HttpRequestMessage(HttpMethod.Get, new Uri(BaseUri(config.Region), pathAndQuery));
         request.Headers.Authorization = Authorization(config, credentials);
         return http.CreateClient(LookupClientName).SendAsync(request, HttpCompletionOption.ResponseContentRead, ct);
@@ -106,7 +112,7 @@ public sealed class TwilioClient(IHttpClientFactory http)
     {
         var (user, password) = credentials is { TwilioApiKeySid: { Length: > 0 } sid, TwilioApiKeySecret: { Length: > 0 } secret }
             ? (sid, secret)
-            : (config.SubaccountSid, credentials.TwilioAuthToken ?? throw new InvalidOperationException("The connection has no Twilio auth token."));
+            : (config.AccountSid, credentials.TwilioAuthToken ?? throw new InvalidOperationException("The connection has no Twilio auth token."));
         return new AuthenticationHeaderValue("Basic", Convert.ToBase64String(Encoding.UTF8.GetBytes(user + ":" + password)));
     }
 }

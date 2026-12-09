@@ -81,7 +81,7 @@ public sealed record BusinessProfile(
 /// <summary>A step as the ops overview shows it. Unwritten steps are NotStarted with no row (null id and version).</summary>
 public sealed record OnboardingStepView(
     string Step, OnboardingStepStatus Status, Guid? Id, string? ProviderRef, string? LastError, DateTime? UpdatedAt, string? UpdatedBy,
-    byte[]? RowVersion, bool? HasProfile, byte[]? ProfileRowVersion, int? ThroughputPerMinute = null);
+    byte[]? RowVersion, bool? HasProfile, byte[]? ProfileRowVersion, int? ThroughputPerMinute = null, bool Adopted = false);
 
 /// <summary>One unit of a track: the group (null rooftop) or a rooftop.</summary>
 public sealed record OnboardingUnitView(Guid? RooftopId, IReadOnlyList<OnboardingStepView> Steps);
@@ -278,6 +278,98 @@ public sealed partial class OnboardingService(IFieldEncryptor encryptor)
     }
 
     /// <summary>
+    /// Plan 5 Task 8: the marker a step's ConfigJson carries when the step was adopted from a dealer's own Twilio account rather than provisioned
+    /// (<see cref="MarkAdoptedAsync"/>). Written exactly as <c>"adopted":true</c> (the reconciler finds adopted units by it).
+    /// </summary>
+    public const string AdoptedMarker = "\"adopted\":true";
+
+    /// <summary>The steps of <see cref="OnboardingTrack.SmsBrand"/> an adoption marks Done (<c>carrier-optout</c> stays the operator's).</summary>
+    public static readonly IReadOnlyList<string> AdoptedSteps =
+        [OnboardingSteps.BusinessProfile, OnboardingSteps.Brand, OnboardingSteps.Campaign, OnboardingSteps.MessagingService];
+
+    /// <summary>Whether a step's ConfigJson carries the adoption marker.</summary>
+    public static bool IsAdopted(string? configJson)
+    {
+        if (string.IsNullOrWhiteSpace(configJson))
+            return false;
+        try
+        {
+            using var document = JsonDocument.Parse(configJson);
+            return document.RootElement.ValueKind == JsonValueKind.Object && document.RootElement.TryGetProperty("adopted", out var v)
+                   && v.ValueKind == JsonValueKind.True;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
+    private static string WithAdopted(string? configJson)
+    {
+        System.Text.Json.Nodes.JsonObject root;
+        try
+        {
+            root = string.IsNullOrWhiteSpace(configJson) ? new System.Text.Json.Nodes.JsonObject()
+                : System.Text.Json.Nodes.JsonNode.Parse(configJson) as System.Text.Json.Nodes.JsonObject ?? new System.Text.Json.Nodes.JsonObject();
+        }
+        catch (JsonException)
+        {
+            root = new System.Text.Json.Nodes.JsonObject();
+        }
+        root["adopted"] = true;
+        return root.ToJsonString();
+    }
+
+    /// <summary>
+    /// Plan 5 Task 8: marks a brand unit's <see cref="AdoptedSteps"/> Done in one write (the unit's rows locked as in <c>SetAsync</c>; the caller's
+    /// transaction or its own): each with the adoption marker in its ConfigJson, LastError cleared, and the ProviderRef from
+    /// <paramref name="providerRefs"/> when given (null keeps the stored one). This is the only way those steps become Done without a provisioning
+    /// action: the dealer's own account already holds what they stand for, so <c>business-profile</c> needs no stored profile here (the brand
+    /// was registered by the dealer). Only <see cref="Messaging.Twilio.TwilioAdoption"/> calls it. Returns the <c>messaging-service</c> row.
+    /// </summary>
+    public async Task<OnboardingWriteResult> MarkAdoptedAsync(
+        PlatformDbContext db, Guid tenantId, Guid? rooftopId, IReadOnlyDictionary<string, string?> providerRefs, string updatedBy, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        ArgumentNullException.ThrowIfNull(providerRefs);
+        ArgumentException.ThrowIfNullOrWhiteSpace(updatedBy);
+        if (db.Tenant.TenantId != tenantId)
+            throw new InvalidOperationException("The context's tenant is not the onboarding tenant.");
+        if (rooftopId is { } r && !await db.Set<Rooftop>().AnyAsync(x => x.Id == r, ct))
+            return new OnboardingWriteResult.RooftopNotFound();
+
+        await using var tx = db.Database.CurrentTransaction is null ? await db.Database.BeginTransactionAsync(ct) : null;
+        var unitRows = await LockUnitAsync(db, tenantId, OnboardingTrack.SmsBrand, rooftopId, ct);
+        MessagingOnboarding? last = null;
+        foreach (var step in AdoptedSteps)
+        {
+            var row = unitRows.FirstOrDefault(o => o.Step == step);
+            if (row is null)
+            {
+                row = new MessagingOnboarding { Id = Guid.NewGuid(), TenantId = tenantId, Track = OnboardingTrack.SmsBrand, RooftopId = rooftopId, Step = step };
+                db.Add(row);
+            }
+            row.Status = OnboardingStepStatus.Done;
+            if (providerRefs.GetValueOrDefault(step) is { } reference)
+            {
+                reference = reference.Trim();
+                if (reference.Length == 0 || reference.Length > MessagingOnboarding.MaxProviderRefLength || reference.Any(char.IsControl))
+                    return new OnboardingWriteResult.Invalid("providerRef", "Not a provider id.");
+                row.ProviderRef = reference;
+            }
+            row.LastError = null;
+            row.ConfigJson = WithAdopted(row.ConfigJson);
+            row.UpdatedByName = Truncate(updatedBy.Trim(), MessagingOnboarding.MaxUpdatedByNameLength);
+            last = row;
+        }
+        if (await SaveAsync(db, ct) is { } conflict)
+            return conflict;
+        if (tx is not null)
+            await tx.CommitAsync(ct);
+        return new OnboardingWriteResult.Ok(last!.Id, last.RowVersion);
+    }
+
+    /// <summary>
     /// The unit's rows of the track, read <c>WITH (UPDLOCK, HOLDLOCK)</c> and tracked: until the transaction ends no other writer can change them or
     /// insert a step into the unit (HOLDLOCK takes the key range of the unique index's (TenantId, Track, RooftopId) prefix). Needs a transaction.
     /// </summary>
@@ -456,7 +548,9 @@ public sealed partial class OnboardingService(IFieldEncryptor encryptor)
                     : new OnboardingStepView(step, row.Status, row.Id, row.ProviderRef, row.LastError, row.UpdatedAt, row.UpdatedByName, row.RowVersion,
                         hasProfile, profileVersion,
                         // Plan 4 Task 14: the campaign's stored throughput (null when unset or unusable; pacing then uses 60).
-                        track == OnboardingTrack.SmsBrand && step == OnboardingSteps.Campaign ? Campaigns.BrandThroughput.Read(row.ConfigJson, out _) : null);
+                        track == OnboardingTrack.SmsBrand && step == OnboardingSteps.Campaign ? Campaigns.BrandThroughput.Read(row.ConfigJson, out _) : null,
+                        // Plan 5 Task 8: adopted from the dealer's own account rather than provisioned.
+                        IsAdopted(row.ConfigJson));
             }).ToList();
             return new OnboardingUnitView(rooftopId, steps);
         }

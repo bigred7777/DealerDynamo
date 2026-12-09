@@ -16,6 +16,13 @@ public sealed record ProviderConnectionContext(Guid TenantId, Guid ConnectionId,
     public static ProviderConnectionContext None { get; } = new(Guid.Empty, Guid.Empty, ProviderKind.Logging, 0, default);
 
     /// <summary>
+    /// Plan 5 Task 8: whose provider account the connection is (<c>integration.ProviderConnection.Ownership</c>; default
+    /// <see cref="ConnectionOwnership.Platform"/>). It decides how an adapter reads the account from <see cref="Config"/>: a platform-owned
+    /// Twilio connection names its subaccount (<c>subaccountSid</c>), a dealer-owned one the dealer's own account (<c>accountSid</c>).
+    /// </summary>
+    public ConnectionOwnership Ownership { get; init; }
+
+    /// <summary>
     /// Plan 4 Task 9 (spec 7.4, carrier opt-out fallback): the config's <c>providerHandlesStopReply</c> (JSON <c>true</c>; anything else,
     /// or absent, is false). True while the provider still answers STOP itself (Twilio's default handling not disabled for the subaccount):
     /// the CRM then records the opt-out but sends no confirmation of its own, so the customer does not get two.
@@ -26,7 +33,7 @@ public sealed record ProviderConnectionContext(Guid TenantId, Guid ConnectionId,
     private bool PrintMembers(System.Text.StringBuilder builder)
     {
         builder.Append("TenantId = ").Append(TenantId).Append(", ConnectionId = ").Append(ConnectionId)
-            .Append(", Provider = ").Append(Provider).Append(", SecretVersion = ").Append(SecretVersion);
+            .Append(", Provider = ").Append(Provider).Append(", SecretVersion = ").Append(SecretVersion).Append(", Ownership = ").Append(Ownership);
         return true;
     }
 }

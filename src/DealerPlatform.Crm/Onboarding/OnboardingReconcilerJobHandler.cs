@@ -56,6 +56,7 @@ public sealed partial class OnboardingReconcilerJobHandler : IScheduledJobHandle
     private readonly ILogger<OnboardingReconcilerJobHandler> _logger;
     private readonly Lazy<ProviderWebhookRouteService>? _routes;
     private readonly TimeSpan _retiredGrace;
+    private readonly string? _webhooksBaseUrl;
 
     /// <summary>
     /// The DI constructor. The scheduler instantiates every handler to read its <see cref="Kind"/>, so the services that need the field encryptor
@@ -68,7 +69,8 @@ public sealed partial class OnboardingReconcilerJobHandler : IScheduledJobHandle
             new Lazy<OnboardingService>(services.GetRequiredService<OnboardingService>),
             new Lazy<ProviderConnectionService>(services.GetRequiredService<ProviderConnectionService>), time, logger, BatchSize(configuration),
             services.GetService<SendGridProvisioningClient>(), configuration[MessagingProviders.SendGridParentApiKeyKey],
-            new Lazy<ProviderWebhookRouteService>(services.GetRequiredService<ProviderWebhookRouteService>), ProviderWebhookRouteService.RetiredGrace(configuration))
+            new Lazy<ProviderWebhookRouteService>(services.GetRequiredService<ProviderWebhookRouteService>), ProviderWebhookRouteService.RetiredGrace(configuration),
+            MessagingProviders.NormalizePublicBaseUrl(configuration[MessagingProviders.WebhooksPublicBaseUrlKey]))
     {
     }
 
@@ -76,18 +78,21 @@ public sealed partial class OnboardingReconcilerJobHandler : IScheduledJobHandle
     internal OnboardingReconcilerJobHandler(
         TwilioProvisioningClient client, ConnectionSecretReader secrets, OnboardingService onboarding, ProviderConnectionService connections,
         TimeProvider time, ILogger<OnboardingReconcilerJobHandler> logger, int batchSize = DefaultBatchSize,
-        SendGridProvisioningClient? sendGrid = null, string? sendGridParentKey = null, ProviderWebhookRouteService? routes = null)
+        SendGridProvisioningClient? sendGrid = null, string? sendGridParentKey = null, ProviderWebhookRouteService? routes = null,
+        string? webhooksPublicBaseUrl = null)
         : this(client, new Lazy<ConnectionSecretReader>(secrets), new Lazy<OnboardingService>(onboarding), new Lazy<ProviderConnectionService>(connections),
             time, logger, batchSize, sendGrid, sendGridParentKey, routes is null ? null : new Lazy<ProviderWebhookRouteService>(routes),
-            ProviderWebhookRouteService.DefaultRetiredGrace)
+            ProviderWebhookRouteService.DefaultRetiredGrace, MessagingProviders.NormalizePublicBaseUrl(webhooksPublicBaseUrl))
     {
     }
 
     private OnboardingReconcilerJobHandler(
         TwilioProvisioningClient client, Lazy<ConnectionSecretReader> secrets, Lazy<OnboardingService> onboarding,
         Lazy<ProviderConnectionService> connections, TimeProvider time, ILogger<OnboardingReconcilerJobHandler> logger, int batchSize,
-        SendGridProvisioningClient? sendGrid, string? sendGridParentKey, Lazy<ProviderWebhookRouteService>? routes, TimeSpan retiredGrace)
+        SendGridProvisioningClient? sendGrid, string? sendGridParentKey, Lazy<ProviderWebhookRouteService>? routes, TimeSpan retiredGrace,
+        string? webhooksBaseUrl)
     {
+        _webhooksBaseUrl = webhooksBaseUrl;
         _routes = routes;
         _retiredGrace = retiredGrace;
         _batchSize = batchSize;
@@ -152,6 +157,9 @@ public sealed partial class OnboardingReconcilerJobHandler : IScheduledJobHandle
             // Final fix wave (F1): a Done test-send following the test message of a re-run (it stays Done whatever that message's outcome).
             || (o.Status == OnboardingStepStatus.Done && o.LastError == TestSendPending && o.ProviderRef != null && o.Step == OnboardingSteps.TestSend
                 && (o.Track == OnboardingTrack.SmsRooftop || (o.Track == OnboardingTrack.EmailGroup && o.RooftopId == null)))
+            // Plan 5 Task 8: an adopted (dealer-owned) unit's messaging service, re-checked for drift while Done.
+            || (o.Track == OnboardingTrack.SmsBrand && o.Step == OnboardingSteps.MessagingService && o.Status == OnboardingStepStatus.Done
+                && o.ProviderRef != null && o.ConfigJson != null && o.ConfigJson.Contains(OnboardingService.AdoptedMarker))
             // Final fix wave (F6): a staged webhook key the provider has but that was not promoted.
             || (o.LastError == WebhookPromotion.PendingCode
                 && ((o.Track == OnboardingTrack.SmsBrand && o.Step == OnboardingSteps.MessagingService)
@@ -286,10 +294,23 @@ public sealed partial class OnboardingReconcilerJobHandler : IScheduledJobHandle
             await SubdomainAsync(db, tenantId, step, ct);
             return;
         }
+        if (step.Track == OnboardingTrack.SmsBrand && step.Step == OnboardingSteps.MessagingService && step.Status == OnboardingStepStatus.Done
+            && OnboardingService.IsAdopted(step.ConfigJson))
+        {
+            await AdoptedServiceAsync(db, tenantId, step, ct);
+            return;
+        }
         if (step.Track != OnboardingTrack.SmsBrand || string.IsNullOrEmpty(step.ProviderRef)
             || step.Step is not (OnboardingSteps.BusinessProfile or OnboardingSteps.Brand or OnboardingSteps.Campaign))
             return;
-        if (await TwilioProvisioning.UnitConnectionAsync(db, step.RooftopId, ct) is not { } connection
+        var unitConnection = await TwilioProvisioning.UnitConnectionAsync(db, step.RooftopId, ct);
+        // Plan 5 Task 8: the platform's checks of what it registered in a subaccount do not apply to a dealer-owned unit (it registered nothing).
+        if (unitConnection is { Ownership: ConnectionOwnership.Dealer })
+        {
+            LogPolled(_logger, tenantId, step.Id, "dealer-owned-skipped");
+            return;
+        }
+        if (unitConnection is not { } connection
             || TwilioProvisioning.ConfigValue(connection, "subaccountSid") is not { Length: > 0 } subaccount || connection.SecretVersion < 1)
         {
             LogPolled(_logger, tenantId, step.Id, "connection-missing");
@@ -431,17 +452,32 @@ public sealed partial class OnboardingReconcilerJobHandler : IScheduledJobHandle
         WebhookPromotion.Outcome outcome;
         if (step.Track == OnboardingTrack.SmsBrand)
         {
+            // Plan 5 Task 8: a dealer-owned unit's account is its own accountSid (verified), a platform unit's its subaccount.
             if (await TwilioProvisioning.UnitConnectionAsync(db, step.RooftopId, ct) is not { } connection
-                || TwilioProvisioning.ConfigValue(connection, "subaccountSid") is not { Length: > 0 } subaccount || connection.SecretVersion < 1
+                || TwilioProvisioning.ConfigValue(connection, TwilioConnectionConfig.AccountMember(connection.Ownership)) is not { Length: > 0 } account
+                || connection.SecretVersion < 1
                 || (TwilioProvisioning.ConfigValue(connection, "messagingServiceSid") ?? step.ProviderRef) is not { Length: > 0 } service)
             {
                 LogPolled(_logger, tenantId, step.Id, "connection-missing");
                 return;
             }
             var credentials = await Secrets.GetAsync(tenantId, connection.Id, connection.SecretVersion, ct);
-            if (string.IsNullOrEmpty(credentials.TwilioAuthToken))
-                return;
-            var auth = new TwilioAuth(subaccount, credentials.TwilioAuthToken);
+            TwilioAuth auth;
+            if (connection.Ownership == ConnectionOwnership.Dealer)
+            {
+                if (TwilioAdoption.DealerAccount(connection, credentials) is not { } dealer)
+                {
+                    LogPolled(_logger, tenantId, step.Id, "connection-missing");
+                    return;
+                }
+                auth = dealer.Auth;
+            }
+            else
+            {
+                if (string.IsNullOrEmpty(credentials.TwilioAuthToken))
+                    return;
+                auth = new TwilioAuth(account, credentials.TwilioAuthToken);
+            }
             outcome = await WebhookPromotion.FinishAsync(db, Onboarding, _routes.Value, tenantId, step.Track, step.RooftopId, step.Step, connection.Id,
                 ProviderKind.Twilio,
                 async c => await _client.GetAsync(TwilioApiHost.Messaging, auth, $"/v1/Services/{Uri.EscapeDataString(service)}", c) is TwilioCallResult.Ok ok
@@ -468,6 +504,70 @@ public sealed partial class OnboardingReconcilerJobHandler : IScheduledJobHandle
                 _retiredGrace, _time.GetUtcNow().UtcDateTime, Actor, ct);
         }
         LogPolled(_logger, tenantId, step.Id, "webhook-promotion:" + outcome);
+    }
+
+    /// <summary>
+    /// Plan 5 Task 8: re-checks an adopted (dealer-owned) unit's messaging service with the dealer's own credentials, and only that: the service
+    /// still exists (else the step ActionRequired <see cref="TwilioAdoption.AdoptedServiceMissing"/>), still carries our webhook URLs (else
+    /// ActionRequired <see cref="TwilioAdoption.WebhooksChanged"/>); both take the channel out of Live, as a failed managed step does. Then its
+    /// campaign is still <c>VERIFIED</c>: otherwise the <c>campaign</c> step keeps Done and records <see cref="TwilioAdoption.CampaignNotApproved"/>
+    /// as its LastError (cleared again once approved). Reads only: nothing in the dealer's account is changed. A 401 marks the connection AuthFailed
+    /// and the step ActionRequired <c>twilio-auth-failed</c>; Twilio unavailable leaves everything as it is.
+    /// </summary>
+    private async Task AdoptedServiceAsync(PlatformDbContext db, Guid tenantId, MessagingOnboarding step, CancellationToken ct)
+    {
+        if (await TwilioProvisioning.UnitConnectionAsync(db, step.RooftopId, ct) is not { Ownership: ConnectionOwnership.Dealer, SecretVersion: > 0 } connection)
+        {
+            LogPolled(_logger, tenantId, step.Id, "connection-missing");
+            return;
+        }
+        var credentials = await Secrets.GetAsync(tenantId, connection.Id, connection.SecretVersion, ct);
+        if (TwilioAdoption.DealerAccount(connection, credentials) is not { } dealer)
+        {
+            LogPolled(_logger, tenantId, step.Id, "connection-missing");
+            return;
+        }
+        var service = Uri.EscapeDataString(step.ProviderRef!);
+        var read = await _client.GetAsync(TwilioApiHost.Messaging, dealer.Auth, $"/v1/Services/{service}", ct);
+        switch (read)
+        {
+            case TwilioCallResult.NotFound:
+                await MoveAsync(db, tenantId, step, OnboardingStepStatus.ActionRequired, TwilioAdoption.AdoptedServiceMissing, ct);
+                return;
+            case TwilioCallResult.AuthFailed:
+                await Connections.MarkAuthFailedAsync(db, connection.Id, TwilioProvisioning.AuthFailedCode, ct);
+                await MoveAsync(db, tenantId, step, OnboardingStepStatus.ActionRequired, TwilioProvisioning.AuthFailedCode, ct);
+                return;
+            case not TwilioCallResult.Ok:
+                LogPolled(_logger, tenantId, step.Id, TwilioProvisioning.ProviderUnavailableCode);
+                return;
+        }
+        var body = ((TwilioCallResult.Ok)read).Body;
+        if (_webhooksBaseUrl is null || _routes is null)
+            LogPolled(_logger, tenantId, step.Id, "webhooks-not-checked");
+        else if (!TwilioAdoption.CarriesOurWebhooks(_webhooksBaseUrl, await _routes.Value.GetActiveKeyAsync(tenantId, connection.Id, ct),
+                     TwilioProvisioningClient.Text(body, "inbound_request_url"), TwilioProvisioningClient.Text(body, "status_callback"))
+                 || TwilioProvisioningClient.Flag(body, "use_inbound_webhook_on_number"))
+        {
+            await MoveAsync(db, tenantId, step, OnboardingStepStatus.ActionRequired, TwilioAdoption.WebhooksChanged, ct);
+            return;
+        }
+
+        var campaignStep = await db.Set<MessagingOnboarding>().AsNoTracking()
+            .SingleOrDefaultAsync(o => o.Track == OnboardingTrack.SmsBrand && o.RooftopId == step.RooftopId && o.Step == OnboardingSteps.Campaign, ct);
+        if ((TwilioProvisioning.ConfigValue(connection, "campaignSid") ?? campaignStep?.ProviderRef) is not { Length: > 0 } campaignSid || campaignStep is null)
+            return;
+        var campaign = await _client.GetAsync(TwilioApiHost.Messaging, dealer.Auth, $"/v1/Services/{service}/Compliance/Usa2p/{Uri.EscapeDataString(campaignSid)}", ct);
+        if (campaign is not (TwilioCallResult.Ok or TwilioCallResult.NotFound))
+        {
+            LogPolled(_logger, tenantId, step.Id, TwilioProvisioning.ProviderUnavailableCode);
+            return;
+        }
+        var approved = campaign is TwilioCallResult.Ok ok && TwilioProvisioningClient.Text(ok.Body, "campaign_status") == "VERIFIED";
+        var result = await Onboarding.SetStepConfigAsync(db, tenantId, OnboardingTrack.SmsBrand, step.RooftopId, OnboardingSteps.Campaign, json => json,
+            error => approved ? (error == TwilioAdoption.CampaignNotApproved ? null : error) : TwilioAdoption.CampaignNotApproved, Actor, ct);
+        LogPolled(_logger, tenantId, campaignStep.Id, result is OnboardingWriteResult.Ok ? (approved ? "campaign-verified" : TwilioAdoption.CampaignNotApproved)
+            : "refused:" + result.GetType().Name);
     }
 
     private async Task MoveAsync(PlatformDbContext db, Guid tenantId, MessagingOnboarding step, OnboardingStepStatus status, string? code, CancellationToken ct)

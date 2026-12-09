@@ -121,7 +121,7 @@ public static partial class OpsOnboardingEndpoints
 
     public sealed record StepView(
         string Step, string Status, Guid? Id, string? ProviderRef, string? LastError, DateTime? UpdatedAt, string? UpdatedBy, string? RowVersion,
-        bool? HasProfile, string? ProfileRowVersion, int? ThroughputPerMinute = null);
+        bool? HasProfile, string? ProfileRowVersion, int? ThroughputPerMinute = null, bool Adopted = false);
 
     public sealed record UnitView(Guid? RooftopId, IReadOnlyList<StepView> Steps);
 
@@ -213,7 +213,7 @@ public static partial class OpsOnboardingEndpoints
         var tracks = await service.GetOverviewAsync(db, ct);
         return TypedResults.Ok(new OverviewView(tracks.Select(t => new TrackView(t.Track.ToString(), t.Units.Select(u => new UnitView(u.RooftopId,
             u.Steps.Select(s => new StepView(s.Step, s.Status.ToString(), s.Id, s.ProviderRef, s.LastError, s.UpdatedAt, s.UpdatedBy, Base64(s.RowVersion),
-                s.HasProfile, Base64(s.ProfileRowVersion), s.ThroughputPerMinute)).ToList())).ToList())).ToList()));
+                s.HasProfile, Base64(s.ProfileRowVersion), s.ThroughputPerMinute, s.Adopted)).ToList())).ToList())).ToList()));
     }
 
     private static async Task<IResult> PutProfileAsync(
@@ -453,7 +453,7 @@ public static partial class OpsOnboardingEndpoints
     /// Runs one provisioning action on the platform login with the tenant pinned and no transaction open (the service opens its own short ones,
     /// never across a provider call), under the operator's audit actor (tier Operator); maps its result.
     /// </summary>
-    private static async Task<IResult> ProvisionAsync(
+    internal static async Task<IResult> ProvisionAsync(
         Guid tenantId, string action, HttpContext context, ApiConnectionStrings connections, RequestTenantContext request, ILoggerFactory loggers,
         Func<PlatformDbContext, string, Task<ProvisioningResult>> run, CancellationToken ct)
     {
@@ -472,11 +472,15 @@ public static partial class OpsOnboardingEndpoints
         return Provisioned(result);
     }
 
-    private static IResult Provisioned(ProvisioningResult result)
+    internal static IResult Provisioned(ProvisioningResult result)
     {
         if (result is ProvisioningResult.Ok ok)
             return TypedResults.Ok(ok.View);
         var problem = (ProvisioningResult.Problem)result;
+        // Plan 5 Task 8: a refusal with its own short explanation (never a credential, a URL or personal data).
+        if (problem.Detail is not null && problem.Kind == ProvisioningProblemKind.Conflict)
+            return Problems.Result(StatusCodes.Status409Conflict, ProblemTypes.ProvisioningFailed, "The action could not run.", problem.Detail,
+                new Dictionary<string, object?> { ["reasonCode"] = problem.ReasonCode });
         var extensions = new Dictionary<string, object?> { ["reasonCode"] = problem.ReasonCode };
         if (problem.View is not null)
             extensions["step"] = problem.View;

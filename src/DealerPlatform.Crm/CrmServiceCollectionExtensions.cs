@@ -148,6 +148,8 @@ public static class CrmServiceCollectionExtensions
         services.AddSmsAdapter<TwilioSmsProvider>(ProviderKind.Twilio);
         // Plan 4 Task 12: onboarding provisioning (ops actions, API) and its reconciler's polls (Workers).
         services.TryAddSingleton<TwilioProvisioning>();
+        // Plan 5 Task 8: bring-your-own Twilio (adopts a dealer-owned account's existing messaging service and numbers; ops actions, API).
+        services.TryAddSingleton<TwilioAdoption>();
         // Plan 4 Task 11: the SendGrid email adapter (keyed under ProviderKind.SendGrid). The suppression sync runs from the crm-email-suppression
         // consumer (Workers).
         services.TryAddSingleton<ISuppressionSync, SendGridSuppressionSync>();

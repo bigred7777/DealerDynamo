@@ -135,6 +135,40 @@ public sealed class TwilioProvisioningClient(IHttpClientFactory http)
         return next is null ? new TwilioCallResult.NotFound() : new TwilioCallResult.Unavailable();
     }
 
+    /// <summary>
+    /// Plan 5 Task 8: reads every item of a list resource, page by page, up to <paramref name="maxItems"/> (never unbounded: at most
+    /// <paramref name="maxItems"/> items and <see cref="MaxListPages"/> pages). <see cref="TwilioCallResult.Ok"/> (with no body) and the items read,
+    /// with <c>Truncated</c> when the list has more than that; or the failing call's result and no items. Next pages as <see cref="FindAsync"/>.
+    /// </summary>
+    public async Task<(TwilioCallResult Result, IReadOnlyList<JsonElement> Items, bool Truncated)> ListAsync(
+        TwilioApiHost host, TwilioAuth auth, string pathAndQuery, string listKey, int maxItems, CancellationToken ct)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxItems);
+        var items = new List<JsonElement>();
+        string? next = pathAndQuery;
+        for (var page = 0; page < MaxListPages && next is not null && items.Count < maxItems; page++)
+        {
+            var result = await GetAsync(host, auth, next, ct);
+            if (result is not TwilioCallResult.Ok ok)
+                return (result, [], false);
+            if (!ok.Body.TryGetProperty(listKey, out var list) || list.ValueKind != JsonValueKind.Array)
+                return (new TwilioCallResult.Unavailable(), [], false);
+            items.AddRange(list.EnumerateArray().Where(i => i.ValueKind == JsonValueKind.Object).Select(i => i.Clone()));
+            next = NextPage(host, ok.Body);
+        }
+
+        var truncated = next is not null || items.Count > maxItems;
+        return (new TwilioCallResult.Ok(default), items.Count > maxItems ? items.GetRange(0, maxItems) : items, truncated);
+    }
+
+    /// <summary>Plan 5 Task 8: the most pages <see cref="ListAsync"/> reads.</summary>
+    public const int MaxListPages = 50;
+
+    /// <summary>The boolean member <paramref name="name"/> of <paramref name="element"/> (JSON true, or the string "true"), else false.</summary>
+    public static bool Flag(JsonElement element, string name) =>
+        element.ValueKind == JsonValueKind.Object && element.TryGetProperty(name, out var v)
+        && (v.ValueKind == JsonValueKind.True || (v.ValueKind == JsonValueKind.String && string.Equals(v.GetString(), "true", StringComparison.OrdinalIgnoreCase)));
+
     /// <summary>The string member <paramref name="name"/> of <paramref name="element"/>, or null.</summary>
     public static string? Text(JsonElement element, string name) =>
         element.ValueKind == JsonValueKind.Object && element.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;

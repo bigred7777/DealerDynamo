@@ -16,7 +16,8 @@ namespace DealerPlatform.Crm.Messaging.Twilio;
 /// (current version) and its webhook route key through <see cref="ProviderWebhookRouteService"/>. Logs message ids and reason codes only:
 /// never a number, a body, a credential or a response body.
 /// <para>
-/// <b>Send</b>: <c>POST /2010-04-01/Accounts/{subaccountSid}/Messages.json</c> with <c>MessagingServiceSid</c>, <c>From</c> (the rooftop's
+/// <b>Send</b>: <c>POST /2010-04-01/Accounts/{account}/Messages.json</c> (the subaccount, or a dealer-owned connection's own account:
+/// <see cref="TwilioConnectionConfig"/>) with <c>MessagingServiceSid</c>, <c>From</c> (the rooftop's
 /// number, fix round 1), <c>To</c>, <c>Body</c>,
 /// <c>StatusCallback</c> = <c>{Webhooks:PublicBaseUrl}/webhooks/twilio/{routeKey}/status?m={messageId:N}</c> and <c>ValidityPeriod</c> (the
 /// claim's seconds, capped at Twilio's <see cref="MaxValidityPeriodSeconds"/>). Returns the <c>sid</c> and <c>num_segments</c>.
@@ -323,7 +324,7 @@ public sealed partial class TwilioSmsProvider(
     {
         if (connection.ConnectionId == Guid.Empty || connection.TenantId == Guid.Empty)
             throw Refused(ProviderFailureKind.Transient, "twilio-no-connection", messageId);
-        if (TwilioConnectionConfig.TryParse(connection.Config) is not { } config)
+        if (TwilioConnectionConfig.TryParse(connection.Config, connection.Ownership) is not { } config)
             throw Refused(ProviderFailureKind.Transient, "twilio-config-invalid", messageId);
         try
         {
