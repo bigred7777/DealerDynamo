@@ -10,6 +10,14 @@ namespace DealerPlatform.Api.Auth;
 /// attributes every audit row to the operator and the session. The <c>Func&lt;Guid, PlatformDbContext&gt;</c> factory's contexts carry no
 /// request info and refuse every write while the request impersonates (<see cref="ImpersonationWriteGuard.ForDetachedContexts"/>); never
 /// build another context to write from a marked endpoint.
+/// <para>
+/// Final review A6, what the second check can and cannot see: <see cref="ImpersonationWriteGuard"/> sees only EF Core <c>SaveChanges</c> and
+/// non-query commands issued through a <c>PlatformDbContext</c>. Raw ADO.NET on a connection of its own (such as <c>UsageMeter</c>'s) and
+/// commands executed as readers (a <c>SqlQuery</c>/<c>FromSql</c> that writes, or a procedure read with a reader) are invisible to it, so for
+/// those the endpoint mark and the middleware are the only protection. A marked endpoint runs on the platform login (a member of
+/// <c>dp_app</c>, so able to write any tenant table its RLS session allows): it must write only through the request-scoped context, never
+/// through raw ADO or a reader-executed command.
+/// </para>
 /// </summary>
 public sealed class ImpersonatedWriteMetadata
 {

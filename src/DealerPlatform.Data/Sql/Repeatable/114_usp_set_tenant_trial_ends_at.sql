@@ -3,7 +3,7 @@
 -- back together) and decides the value (kept for Trial, NULL for every other status); it writes no audit row of its own.
 -- Split out of usp_SetTenantStatus (Sql/README.md, "Repeatables must tolerate older schemas", third option): usp_SetTenantStatus is
 -- EXEC'd by migration OperatorProcs before the column exists, so it references only this procedure (deferred name resolution, guarded
--- by OBJECT_ID), and only migration PlatformTenantTrialEndsAt, which adds the column, EXECs this script.
+-- by COL_LENGTH on the column), and only migration PlatformTenantTrialEndsAt, which adds the column, EXECs this script.
 -- No grants to anyone and not in security.ProcAccess: reached only through usp_SetTenantStatus's ownership chain (same owner).
 -- Errors: 50040 no tenant in SESSION_CONTEXT.
 CREATE OR ALTER PROCEDURE platform.usp_SetTenantTrialEndsAt

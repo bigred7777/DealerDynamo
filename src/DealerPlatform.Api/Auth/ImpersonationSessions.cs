@@ -10,7 +10,7 @@ namespace DealerPlatform.Api.Auth;
 /// The one place an impersonation session (Plan 5 Task 6, <see cref="ImpersonationSession"/>) is judged. A session is valid for a request
 /// when the <see cref="SessionHeader"/> value is exactly one Guid in "D" format naming a row that, read now from the database (never a
 /// cache) on the platform login as the header tenant (RLS), belongs to that tenant, was started by the calling operator (exact account id),
-/// has not ended, has not expired (by the app clock) and whose tenant is not Closed. Anything else (absent, malformed, several values,
+/// has started (final review A3: <c>StartedAt</c> not after now), has not ended, has not expired (by the app clock) and whose tenant is not Closed. Anything else (absent, malformed, several values,
 /// unknown, another tenant's or operator's, ended, expired, Closed) is not valid; the caller refuses.
 /// Lifetimes: <see cref="DefaultLifetime"/> from start or renewal, never past <see cref="MaxLifetime"/> after the start. Singleton.
 /// </summary>
@@ -70,13 +70,15 @@ public sealed class ImpersonationSessions(ApiConnectionStrings connections, Time
                 from s in db.Set<ImpersonationSession>().AsNoTracking()
                 join t in db.Set<Tenant>().AsNoTracking() on s.TenantId equals t.Id
                 where s.Id == sessionId && s.TenantId == tenantId
-                select new { s.TenantId, s.OperatorSubject, s.Reason, s.ExpiresAt, s.EndedAt, t.Status })
+                select new { s.TenantId, s.OperatorSubject, s.Reason, s.StartedAt, s.ExpiresAt, s.EndedAt, t.Status })
             .SingleOrDefaultAsync(ct);
 
         if (row is null
             || row.TenantId != tenantId
             || !string.Equals(row.OperatorSubject, operatorSubject, StringComparison.Ordinal)
             || row.EndedAt is not null
+            // Final review A3: a session not started yet (StartedAt after now: clock skew or a bad row) is not live either.
+            || row.StartedAt > UtcNow
             || row.ExpiresAt <= UtcNow
             || row.Status == TenantStatus.Closed
             || string.IsNullOrWhiteSpace(row.Reason))

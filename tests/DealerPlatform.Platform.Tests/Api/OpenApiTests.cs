@@ -317,14 +317,43 @@ public sealed partial class OpenApiTests(PlatformFixture platform) : IAsyncLifet
                     Walk(item);
         }
         Walk(root);
+        // (A nullable member's list also carries null: final review A1.)
         foreach (var values in enums)
-            Assert.All(values.EnumerateArray(), v => Assert.Equal(JsonValueKind.String, v.ValueKind));
+            Assert.All(values.EnumerateArray(), v => Assert.True(v.ValueKind is JsonValueKind.String or JsonValueKind.Null, v.ValueKind.ToString()));
         // Numbers are numbers (the web defaults also read them from strings, which the document does not advertise).
         var units = root.GetProperty("components").GetProperty("schemas").GetProperty("AdminUsageView").GetProperty("properties").GetProperty("units");
         Assert.Equal("integer", units.GetProperty("type").GetString());
         Assert.False(units.TryGetProperty("pattern", out _));
         Assert.Equal("string", Resolve(root, root.GetProperty("components").GetProperty("schemas").GetProperty("OpsTenantSummary"))
             .GetProperty("properties").GetProperty("status").GetProperty("type").GetString());
+    }
+
+    [Fact]
+    public async Task Status_like_members_list_their_values_and_required_query_parameters_say_so()
+    {
+        // Final review A1.
+        var (_, root) = await DocumentAsync();
+        var schemas = root.GetProperty("components").GetProperty("schemas");
+        List<string?> Values(string schema, string member) =>
+            Resolve(root, schemas.GetProperty(schema)).GetProperty("properties").GetProperty(member).GetProperty("enum").EnumerateArray()
+                .Select(v => v.ValueKind == JsonValueKind.Null ? null : v.GetString()).ToList();
+
+        Assert.Equal(["Trial", "Active", "Suspended", "Closed"], Values("AdminOverviewView", "status"));
+        Assert.Equal(["Sms", "Email"], Values("AdminChannelView", "channel"));
+        Assert.Equal(["Managed", "DealerOwned"], Values("AdminChannelView", "accountMode"));
+        Assert.Equal(["NotStarted", "InProgress", "WaitingOnProvider", "ActionRequired", "Done", "Failed"], Values("AdminStepView", "status"));
+        Assert.Equal(["Draft", "Active", "Disabled", "AuthFailed"], Values("OpsConnectionView", "status"));
+        Assert.Equal(["Twilio", "SendGrid"], Values("OpsConnectionView", "provider"));
+        Assert.Equal(["Platform", "Dealer"], Values("AdminConnectionView", "ownership"));
+        Assert.Equal(["Trial", "Active", "Suspended", "Closed"], Values("OpsTenantSummary", "status"));
+        Assert.Contains("Active", Values("OpsSetConnectionStatusRequest", "status"));
+        Assert.DoesNotContain("NotStarted", Values("OpsSetStepRequest", "status"));
+
+        // removeThirdPartyConsentSource answers 400 without its reason: documented as required.
+        Assert.True(Op(root, "removeThirdPartyConsentSource").Parameter("reason", "query") is { } reason && reason.GetProperty("required").GetBoolean());
+        // adminPutConnectionSecret refuses impersonation: no impersonation headers (putSetting, the one marked write, has them).
+        Assert.Null(Op(root, "adminPutConnectionSecret").Parameter("X-Impersonate-Tenant", "header"));
+        Assert.NotNull(Op(root, "putSetting").Parameter("X-Impersonate-Tenant", "header"));
     }
 
     [Fact]
@@ -443,10 +472,12 @@ public sealed partial class OpenApiTests(PlatformFixture platform) : IAsyncLifet
             else
                 Assert.True(security is [var requirement] && requirement.TryGetProperty("cookie", out _), $"{op.Id}: {op.Body.GetProperty("security")}");
 
-            // The impersonation headers: optional, on the tenant routes an operator may impersonate (never /ops, /api/account or /api/me).
+            // The impersonation headers: optional, on the tenant routes an operator may impersonate (never /ops, /api/account or /api/me), and
+            // on those only for reads and the one write marked AllowImpersonatedWrite (final review A1: e.g. adminPutConnectionSecret refuses them).
             var impersonate = op.Parameter("X-Impersonate-Tenant", "header");
             var session = op.Parameter("X-Impersonation-Session", "header");
-            var impersonable = op.Path.StartsWith("/api/admin", StringComparison.Ordinal) || op.Path.StartsWith("/api/settings", StringComparison.Ordinal);
+            var impersonable = (op.Path.StartsWith("/api/admin", StringComparison.Ordinal) || op.Path.StartsWith("/api/settings", StringComparison.Ordinal))
+                               && (!UnsafeMethods.Contains(op.Method) || op.Id == "putSetting");
             Assert.Equal(impersonable, impersonate is not null);
             Assert.Equal(impersonable, session is not null);
             if (impersonable)

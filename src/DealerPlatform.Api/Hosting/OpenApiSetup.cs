@@ -1,7 +1,13 @@
 using System.Collections.Concurrent;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization.Metadata;
 using DealerPlatform.Api.Auth;
+using DealerPlatform.Api.Endpoints;
+using DealerPlatform.Api.Endpoints.Admin;
+using DealerPlatform.Api.Endpoints.Ops;
 using DealerPlatform.Crm.Messaging.Providers;
+using DealerPlatform.Data.Integration;
+using DealerPlatform.Data.Platform;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.OpenApi;
 using Microsoft.OpenApi;
@@ -80,6 +86,50 @@ public static class OpenApiSetup
         [typeof(AccountEndpoints.ResetPasswordRequest)] = ["token", "newPassword"],
         [typeof(AccountEndpoints.TwoFactorRequest)] = ["code"],
         [typeof(AccountEndpoints.CodeRequest)] = ["code"],
+    };
+
+    private static readonly string[] TenantStatuses = Enum.GetNames<TenantStatus>();
+    private static readonly string[] Channels = Enum.GetNames<ProviderChannel>();
+    private static readonly string[] ConnectionProviders = [nameof(ProviderKind.Twilio), nameof(ProviderKind.SendGrid)];
+    private static readonly string[] StepStatuses = Enum.GetNames<OnboardingStepStatus>();
+    private static readonly string[] ConnectionStatuses = Enum.GetNames<ProviderConnectionStatus>();
+    private static readonly string[] Ownerships = Enum.GetNames<ConnectionOwnership>();
+
+    /// <summary>
+    /// Final review A1: string members that carry one of a fixed set of names (an enum's names, or the admin view's account modes), listed as
+    /// the member's <c>enum</c> in the document (camelCase JSON names). The runtime types stay strings; only the document changes.
+    /// </summary>
+    private static readonly Dictionary<Type, Dictionary<string, string[]>> EnumMembers = new()
+    {
+        [typeof(AdminEndpoints.OverviewView)] = new() { ["status"] = TenantStatuses },
+        [typeof(AdminEndpoints.ChannelView)] = new() { ["channel"] = Channels, ["accountMode"] = [AdminEndpoints.ManagedMode, AdminEndpoints.DealerOwnedMode] },
+        [typeof(AdminEndpoints.StepView)] = new() { ["status"] = StepStatuses },
+        [typeof(AdminEndpoints.UsageView)] = new() { ["channel"] = Channels },
+        [typeof(AdminEndpoints.ConnectionView)] = new()
+        {
+            ["channel"] = Channels, ["provider"] = ConnectionProviders, ["ownership"] = Ownerships, ["status"] = ConnectionStatuses,
+        },
+        [typeof(OpsConnectionEndpoints.ConnectionView)] = new()
+        {
+            ["channel"] = Channels, ["provider"] = ConnectionProviders, ["ownership"] = Ownerships, ["status"] = ConnectionStatuses,
+        },
+        [typeof(OpsConnectionEndpoints.OpsCreateConnectionRequest)] = new() { ["channel"] = Channels, ["provider"] = ConnectionProviders, ["ownership"] = Ownerships },
+        [typeof(OpsConnectionEndpoints.OpsSetConnectionStatusRequest)] = new()
+        {
+            ["status"] = [nameof(ProviderConnectionStatus.Active), nameof(ProviderConnectionStatus.Disabled)],
+        },
+        [typeof(OpsOnboardingEndpoints.StepView)] = new() { ["status"] = StepStatuses },
+        [typeof(OpsOnboardingEndpoints.StepWriteView)] = new() { ["status"] = StepStatuses },
+        [typeof(OpsOnboardingEndpoints.OpsSetStepRequest)] = new() { ["status"] = StepStatuses.Where(n => n != nameof(OnboardingStepStatus.NotStarted)).ToArray() },
+        [typeof(OpsEndpoints.TenantSummary)] = new() { ["status"] = TenantStatuses },
+        [typeof(OpsTenantListEndpoints.TenantDetail)] = new() { ["status"] = TenantStatuses },
+        [typeof(OpsEndpoints.StatusRequest)] = new() { ["status"] = TenantStatuses },
+    };
+
+    /// <summary>Final review A1: query parameters the handler requires (it answers 400 without them), by operation id.</summary>
+    private static readonly Dictionary<string, string[]> RequiredQueryParameters = new(StringComparer.Ordinal)
+    {
+        ["removeThirdPartyConsentSource"] = ["reason"],
     };
 
     /// <summary>Which type claimed each schema id (ids must be unique: <see cref="SchemaId"/>).</summary>
@@ -175,6 +225,15 @@ public static class OpenApiSetup
             schema.WriteOnly = true;
             schema.Default = null;
         }
+        // Final review A1: a status-like string member lists its literal values (null too where the member may be null).
+        if (context.JsonPropertyInfo is { } named && EnumMembers.TryGetValue(named.DeclaringType, out var enumMembers)
+            && enumMembers.TryGetValue(named.Name, out var values))
+        {
+            var literals = values.Select(v => (JsonNode?)JsonValue.Create(v)).ToList();
+            if (schema.Type is { } t && t.HasFlag(JsonSchemaType.Null))
+                literals.Add(null);
+            schema.Enum = literals!;
+        }
         if (context.JsonPropertyInfo is null && context.JsonTypeInfo.Type == typeof(ProviderCredentials))
             schema.Description = "Provider credentials: write-only, never returned, logged or audited.";
         return Task.CompletedTask;
@@ -204,6 +263,9 @@ public static class OpenApiSetup
                 }
 
         var parameters = operation.Parameters ??= [];
+        if (RequiredQueryParameters.TryGetValue(operation.OperationId, out var requiredQuery))
+            foreach (var parameter in parameters.OfType<OpenApiParameter>().Where(p => p.In == ParameterLocation.Query && requiredQuery.Contains(p.Name, StringComparer.Ordinal)))
+                parameter.Required = true;
         var unsafeMethod = !(HttpMethods.IsGet(method) || HttpMethods.IsHead(method) || HttpMethods.IsOptions(method) || HttpMethods.IsTrace(method));
         if (unsafeMethod)
             parameters.Add(Header(AuthSetup.AntiforgeryHeaderName, required: true,
@@ -215,7 +277,9 @@ public static class OpenApiSetup
                 ? "The ETag of your last read of the resource (one strong ETag). Missing: 428; stale or malformed: 412."
                 : "The ETag of your last read of the resource; not needed to create it, required once it exists (428); stale or malformed: 412."));
 
-        if (ImpersonablePrefixes.Any(p => StartsWithSegments(path, p)))
+        // Final review A1: under impersonation only GET/HEAD and the endpoints marked AllowImpersonatedWrite run, so an unsafe method without
+        // the mark does not advertise the headers (it would answer 403 to them).
+        if (ImpersonablePrefixes.Any(p => StartsWithSegments(path, p)) && (!unsafeMethod || metadata.OfType<ImpersonatedWriteMetadata>().Any()))
         {
             parameters.Add(Header(TenantResolutionMiddleware.ImpersonationHeader, required: false,
                 "Platform operators only: the tenant to act as (read-only without a session). Anyone else sending it gets 403.", "uuid"));

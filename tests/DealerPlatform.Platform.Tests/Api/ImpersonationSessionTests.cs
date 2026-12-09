@@ -115,7 +115,9 @@ public sealed class ImpersonationSessionTests(PlatformFixture platform) : IAsync
 
         await ProblemAsync(await PutSenderNameAsync(op.Client, t, rooftop, "Main Street", session: null), HttpStatusCode.Forbidden, Forbidden);
         Assert.Equal(0, await SenderNameRowsAsync(t));
-        Assert.Single(await AuditAsync(t, "Impersonate"));
+        var impersonate = Assert.Single(await AuditAsync(t, "Impersonate"));
+        // Final review A5: the Impersonate row names the operator in its OperatorSubject column (queryable by operator).
+        Assert.Equal(op.AccountId.ToString("D"), impersonate.OperatorSubject?.ToLowerInvariant());
         // Without a session the settings (crm.configure) are not even readable: the bare header holds only the read set.
         await ProblemAsync(await op.Client.SendAsync(Request(HttpMethod.Get, "/api/settings", t)), HttpStatusCode.Forbidden, Forbidden);
 
@@ -218,7 +220,8 @@ public sealed class ImpersonationSessionTests(PlatformFixture platform) : IAsync
         Assert.Throws<ImpersonationReadOnlyException>(() => Save(bare, unmarked));
     }
 
-    public static TheoryData<string> InvalidSessions => ["expired", "ended", "other-operator", "other-tenant", "malformed-n", "malformed-text", "unknown", "two-values"];
+    public static TheoryData<string> InvalidSessions =>
+        ["expired", "ended", "not-started", "other-operator", "other-tenant", "malformed-n", "malformed-text", "unknown", "two-values"];
 
     [Theory]
     [MemberData(nameof(InvalidSessions))]
@@ -237,6 +240,14 @@ public sealed class ImpersonationSessionTests(PlatformFixture platform) : IAsync
                 var ended = (await StartAsync(op, t)).SessionId;
                 await ExpectAsync(await op.Client.DeleteAsync($"/ops/tenants/{t}/impersonation/{ended}"), HttpStatusCode.NoContent);
                 session = ended.ToString("D");
+                break;
+            case "not-started":
+                // Final review A3: a session whose start lies ahead of the app clock is not live.
+                var future = (await StartAsync(op, t)).SessionId;
+                await using (var admin = await Db.OpenAsync(Sql.AdminConnectionString, t))
+                    await Db.ExecAsync(admin, "UPDATE platform.ImpersonationSession SET StartedAt = @at WHERE TenantId = @t AND Id = @s",
+                        ("@at", _api.Time.GetUtcNow().UtcDateTime.AddMinutes(5)), ("@t", t), ("@s", future));
+                session = future.ToString("D");
                 break;
             case "other-operator":
                 session = (await StartAsync(await OperatorAsync(), t)).SessionId.ToString("D");
@@ -273,6 +284,21 @@ public sealed class ImpersonationSessionTests(PlatformFixture platform) : IAsync
         var audited = await AuditAsync(t, "Impersonate");
         Assert.Equal(2, audited.Count);
         Assert.Contains("\"GET\"", audited[1].AfterJson!, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Only_put_setting_is_marked_for_impersonated_writes()
+    {
+        // Final review A2: the set of endpoints an impersonation session may write through is exactly one; a new mark fails here on purpose.
+        var marked = _api.Services.GetRequiredService<Microsoft.AspNetCore.Routing.EndpointDataSource>().Endpoints
+            .OfType<Microsoft.AspNetCore.Routing.RouteEndpoint>()
+            .Where(e => e.Metadata.GetMetadata<ImpersonatedWriteMetadata>() is not null)
+            // The test host's own probes (mapped by the test factory under /test/) are not part of the product.
+            .Where(e => !e.RoutePattern.RawText!.TrimStart('/').StartsWith("test/", StringComparison.Ordinal))
+            .SelectMany(e => (e.Metadata.GetMetadata<Microsoft.AspNetCore.Routing.IHttpMethodMetadata>()?.HttpMethods ?? ["*"])
+                .Select(m => m + " /" + e.RoutePattern.RawText!.TrimStart('/')))
+            .ToHashSet(StringComparer.Ordinal);
+        Assert.Equal(new HashSet<string>(StringComparer.Ordinal) { "PUT /api/settings/{key}" }, marked);
     }
 
     [Fact]
