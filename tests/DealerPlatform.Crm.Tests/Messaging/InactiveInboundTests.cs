@@ -251,6 +251,49 @@ public sealed class InactiveInboundTests(PlatformFixture platform)
         Assert.All(await RawAsync(tenantId), r => Assert.Equal(LeadRawPayloadStatus.Processed, r.ProcessingStatus));
     }
 
+    private sealed class NoSms : ISmsProvider
+    {
+        public Task<ProviderSendResult> SendAsync(DealerPlatform.Crm.Messaging.Providers.ProviderConnectionContext connection, OutboundSms sms, CancellationToken ct) =>
+            throw new InvalidOperationException("No send expected.");
+    }
+
+    private sealed class NoEmail : IEmailProvider
+    {
+        public Task<ProviderSendResult> SendAsync(DealerPlatform.Crm.Messaging.Providers.ProviderConnectionContext connection, OutboundEmail email, CancellationToken ct) =>
+            throw new InvalidOperationException("No send expected.");
+    }
+
+    [Fact]
+    public async Task Held_text_then_stop_then_release_creates_the_lead_but_every_send_is_denied()
+    {
+        // Final review C1: an unknown sender's text is held while Suspended, then the sender texts STOP (honoured at once). On release the lead
+        // is created, but neither an automated nor a staff text may go to that number.
+        var (tenantId, a, _) = await CrmTestData.TenantAsync(Sql, "Inactive");
+        await CrmTestData.EnableMessagingAsync(Sql, tenantId, [a]);
+        await Routing.AssignInboundAddressAsync(Sql, tenantId, a, "Sms", FictionalPhone(), "crm");
+        await CrmTestData.SetTenantStatusAsync(Sql, tenantId, TenantStatus.Suspended);
+        var sv = Build();
+        var from = FictionalPhone();
+        Assert.Equal(InboundOutcome.HeldQuietly, (await SendAsync(sv, tenantId, a, ContactChannel.Sms, from, "Is the truck still there", "P1" + Guid.NewGuid().ToString("N"))).Outcome);
+        Assert.Equal(InboundOutcome.OptedOut, (await SendAsync(sv, tenantId, a, ContactChannel.Sms, from, "STOP", "P2" + Guid.NewGuid().ToString("N"))).Outcome);
+
+        await CrmTestData.SetTenantStatusAsync(Sql, tenantId, TenantStatus.Active);
+        await RunReleaseAsync(tenantId);
+        await ConsumeLeadsAsync(tenantId, sv.Handler);
+        var lead = await ReadAsync(tenantId, db => db.Set<Lead>().AsNoTracking().SingleAsync());
+        Assert.Equal(LeadStatus.New, lead.Status);
+
+        var messages = CrmTestData.Messages(new FakeSettings(), TimeProvider.System, new NoSms(), new NoEmail());
+        foreach (var purpose in new[] { MessagePurpose.Automated, MessagePurpose.Conversational })
+        {
+            await using var db = TenantScope.Create(Sql, tenantId);
+            var queued = await messages.QueueAsync(db, new SendMessageInput(lead.CustomerId, a, ContactChannel.Sms, from, null, "Hello again", null, lead.Id),
+                purpose, new HashSet<Guid> { a }, Ct);
+            Assert.Equal(QueueOutcome.Denied, queued.Outcome);
+        }
+        Assert.Empty(await ReadAsync(tenantId, db => db.Set<Message>().AsNoTracking().Where(m => m.Direction == Direction.Outbound).ToListAsync()));
+    }
+
     [Fact]
     public async Task Ambiguous_sender_while_suspended_is_held_and_flagged_on_release()
     {

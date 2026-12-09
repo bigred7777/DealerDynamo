@@ -837,6 +837,54 @@ public sealed class CampaignGatePauseTests(PlatformFixture platform)
         Assert.All(logger.Entries, e => Assert.All(addresses, a => Assert.DoesNotContain(a, e.Message, StringComparison.OrdinalIgnoreCase)));
     }
 
+    /// <summary>
+    /// Final review C1: a campaign paused by a suspension; meanwhile one recipient texts STOP (honoured while Suspended). On reactivation that
+    /// recipient is skipped (no message) and the rest are sent.
+    /// </summary>
+    [Fact]
+    public async Task Stop_during_a_suspension_pause_skips_that_recipient_on_resume()
+    {
+        var c = await SetupAsync();
+        await ThroughputAsync(c.TenantId, 100);
+        var paced = new CampaignSendOptions();
+        var audience = await SmsCustomersAsync(c.TenantId, 4);
+        var id = await CampaignAsync(c, audience, sms: true);
+        await CrmTestData.SetTenantStatusAsync(Sql, c.TenantId, TenantStatus.Suspended);
+
+        await RunJobAsync(c, id, Daytime, open: true, options: paced);
+        Assert.Empty(await SendsAsync(c, id));
+        Assert.Equal(Daytime, (await CampaignRowAsync(c, id)).GateBlockedSince);
+
+        // The second recipient texts STOP while the dealer is Suspended.
+        var stopper = audience[1];
+        string phone;
+        await using (var db = TenantScope.Create(Sql, c.TenantId))
+            phone = await db.Set<CustomerPhone>().Where(p => p.CustomerId == stopper).Select(p => p.Number).SingleAsync();
+        var time = new FixedTime(Daytime.AddMinutes(5));
+        var settings = Settings(c, open: true);
+        var customers = new DealerPlatform.Crm.Contacts.CustomerService(time);
+        var enrollments = new DealerPlatform.Crm.Processes.EnrollmentService(time, NullLogger<DealerPlatform.Crm.Processes.EnrollmentService>.Instance);
+        var enrollmentStopper = new DealerPlatform.Crm.Processes.ProcessEnrollmentStopper(enrollments);
+        var revocations = new RevocationService(customers, settings, enrollmentStopper, time, NullLogger<RevocationService>.Instance);
+        var processor = new DealerPlatform.Crm.Intake.LeadProcessor(customers, new DealerPlatform.Crm.Intake.LeadRouter(), enrollments, settings, time,
+            NullLogger<DealerPlatform.Crm.Intake.LeadProcessor>.Instance);
+        var inbound = new InboundMessageService(customers, new DealerPlatform.Crm.Intake.LeadIntake(time), processor, revocations, enrollmentStopper, time,
+            NullLogger<InboundMessageService>.Instance);
+        await using (var db = TenantScope.Create(Sql, c.TenantId))
+            Assert.Equal(InboundOutcome.OptedOut,
+                (await inbound.HandleSmsAsync(db, c.A, new InboundSms(phone, "+15550000001", "STOP", "SM" + Guid.NewGuid().ToString("N")), Ct)).Outcome);
+
+        // Reactivated: the resume skips the opted-out recipient and sends the rest.
+        await CrmTestData.SetTenantStatusAsync(Sql, c.TenantId, TenantStatus.Active);
+        await RunJobAsync(c, id, Daytime + Recheck, open: true, options: paced);
+        var sends = await SendsAsync(c, id);
+        Assert.Equal(4, sends.Count);
+        var skipped = Assert.Single(sends, s => s.CustomerId == stopper);
+        Assert.Equal((CampaignSendStatus.Skipped, (Guid?)null), (skipped.Status, skipped.MessageId));
+        Assert.All(sends.Where(s => s.CustomerId != stopper), s => Assert.Equal(CampaignSendStatus.Sent, s.Status));
+        Assert.Equal(audience.Where(x => x != stopper).Order(), (await MessagesAsync(c, id)).Select(m => m.CustomerId).Order());
+    }
+
     /// <summary>Plan 5 Task 3 fix round 1: while the dealer is Suspended the pause has no time limit (GateMaxWait does not apply).</summary>
     [Fact]
     public async Task Campaign_stays_paused_past_24_hours_while_suspended_then_resumes()
