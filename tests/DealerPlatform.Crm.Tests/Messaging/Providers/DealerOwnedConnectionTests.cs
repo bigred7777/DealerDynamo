@@ -173,7 +173,7 @@ public sealed class DealerOwnedConnectionTests(PlatformFixture platform) : IAsyn
     {
         var account = h.TwilioState.AddAccount("fake-dealer-own-account");
         var (created, response) = await CreateAsync(h, tenantId, "Twilio", "Dealer",
-            new { accountSid = account.Sid, subaccountSid = account.Sid, messagingServiceSid = MessagingServiceSid, region = "Us1" });
+            new { accountSid = account.Sid, messagingServiceSid = MessagingServiceSid, region = "Us1" });
         Assert.Equal("Dealer", created.GetProperty("ownership").GetString());
         return (created.GetProperty("id").GetGuid(), ETag(response), account);
     }
@@ -356,10 +356,15 @@ public sealed class DealerOwnedConnectionTests(PlatformFixture platform) : IAsyn
             NullLogger<TwilioSmsProvider>.Instance);
         var row = await RowAsync(tenantId, cid);
         using var config = JsonDocument.Parse(row.ConfigJson);
-        await provider.SendAsync(new ProviderConnectionContext(tenantId, cid, ProviderKind.Twilio, row.SecretVersion, config.RootElement.Clone()),
+        // Final review B7: the dealer shape (accountSid, verifiedAccountRef), read as a dealer-owned connection is.
+        await provider.SendAsync(new ProviderConnectionContext(tenantId, cid, ProviderKind.Twilio, row.SecretVersion, config.RootElement.Clone())
+            {
+                Ownership = ConnectionOwnership.Dealer,
+            },
             new OutboundSms(Guid.NewGuid(), "+15550000001", "+15550000002", "On my way", 600), default);
         var sent = Assert.Single(sendFake.Requests);
         Assert.Equal("Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes(account.Sid + ":" + token)), sent.Authorization);
+        Assert.Equal($"/2010-04-01/Accounts/{account.Sid}/Messages.json", sent.Uri.AbsolutePath);
 
         // Neither the rejected token nor the accepted one reaches a response, a log or the audit trail.
         var trail = await AuditTrailAsync(tenantId);
@@ -492,6 +497,67 @@ public sealed class DealerOwnedConnectionTests(PlatformFixture platform) : IAsyn
         Assert.All(_seen, s => AssertAbsent(s, SendGridKeyNarrow, "fake-dealer-sendgrid-unknown"));
         AssertAbsent(LogText, SendGridKeyNarrow, "fake-dealer-sendgrid-unknown");
         AssertAbsent(await AuditTrailAsync(tenantId), SendGridKeyNarrow, "fake-dealer-sendgrid-unknown");
+    }
+
+    [Fact]
+    public async Task Messaging_api_is_checked_with_the_credentials_api_calls_use()
+    {
+        // Final review B6: a Restricted key that may read numbers but not the Messaging API is refused up front, not at adoption.
+        var h = await HostAsync();
+        var tenantId = await TenantAsync();
+        await GrantAsync(tenantId, EntitlementKeys.SmsDealerOwnedAccount);
+        var (cid, etag, account) = await DealerTwilioAsync(h, tenantId);
+        var token = account.Fields["auth_token"];
+        var (keySid, keySecret) = h.TwilioState.AddApiKey(account.Sid);
+        var pair = new { twilioAuthToken = token, twilioApiKeySid = keySid, twilioApiKeySecret = keySecret };
+
+        foreach (var (status, code) in new[] { (HttpStatusCode.Forbidden, "twilio-key-scope-missing"), (HttpStatusCode.Unauthorized, "twilio-auth-failed"),
+                     (HttpStatusCode.NotFound, "twilio-auth-failed"), (HttpStatusCode.TooManyRequests, "provider-unreachable"),
+                     (HttpStatusCode.ServiceUnavailable, "provider-unreachable") })
+        {
+            h.TwilioState.Intercept = seen => seen.Uri.Host == "messaging.twilio.com" ? FakeTwilio.Json(status, FakeTwilio.Error(20000 + (int)status, (int)status)) : null;
+            var view = await ConnectionViewAsync(h, tenantId, cid);
+            var (refused, _) = await PutSecretAsync(h, tenantId, cid, pair, IfMatchOf(view), HttpStatusCode.BadRequest, ValidationFailed);
+            Assert.Equal(code, CredentialsError(refused));
+            var row = await RowAsync(tenantId, cid);
+            Assert.Equal((0, (string?)null, code), (row.SecretVersion, row.SecretHint, row.LastError));
+        }
+
+        // The read was made with the key pair (what API calls use), on the documented path.
+        var check = h.Twilio.Requests.Last(r => r.Uri.Host == "messaging.twilio.com");
+        Assert.Equal(("/v1/Services", "?PageSize=1"), (check.Uri.AbsolutePath, check.Uri.Query));
+        Assert.Equal("Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes(keySid + ":" + keySecret)), check.Authorization);
+
+        // Without a key pair the token is what API calls use: the read is made with it; the account can read the API, so the keys are stored.
+        h.TwilioState.Intercept = null;
+        var current = await ConnectionViewAsync(h, tenantId, cid);
+        await PutSecretAsync(h, tenantId, cid, new { twilioAuthToken = token }, IfMatchOf(current));
+        check = h.Twilio.Requests.Last(r => r.Uri.Host == "messaging.twilio.com");
+        Assert.Equal("Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes(account.Sid + ":" + token)), check.Authorization);
+        Assert.Equal(1, (await RowAsync(tenantId, cid)).SecretVersion);
+        Assert.All(_seen, s => AssertAbsent(s, token, keySecret));
+    }
+
+    [Fact]
+    public async Task Auth_failure_on_a_draft_connection_keeps_it_draft()
+    {
+        // Final review B10: a Draft connection that met a 401 is not switched on by the next good key PUT (only an Active one returns to Active).
+        var h = await HostAsync();
+        var tenantId = await TenantAsync();
+        await GrantAsync(tenantId, EntitlementKeys.SmsDealerOwnedAccount);
+        var (cid, etag, account) = await DealerTwilioAsync(h, tenantId);
+        var token = account.Fields["auth_token"];
+        await PutSecretAsync(h, tenantId, cid, new { twilioAuthToken = token }, etag);
+        await using (var db = TenantScope.Create(Sql, tenantId))
+            Assert.True(await h.Services.GetRequiredService<ProviderConnectionService>().MarkAuthFailedAsync(db, cid, "twilio-auth-failed", default));
+        var failed = await RowAsync(tenantId, cid);
+        Assert.Equal((ProviderConnectionStatus.Draft, "twilio-auth-failed"), (failed.Status, failed.LastError));
+
+        account.Fields["auth_token"] = "fake-dealer-rotated-token-1010";
+        var view = await ConnectionViewAsync(h, tenantId, cid);
+        await PutSecretAsync(h, tenantId, cid, new { twilioAuthToken = "fake-dealer-rotated-token-1010" }, IfMatchOf(view));
+        var after = await RowAsync(tenantId, cid);
+        Assert.Equal((ProviderConnectionStatus.Draft, (string?)null, 2), (after.Status, after.LastError, after.SecretVersion));
     }
 
     [Fact]

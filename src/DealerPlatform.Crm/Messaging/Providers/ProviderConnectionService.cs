@@ -620,7 +620,9 @@ public sealed class ProviderConnectionService(IFieldEncryptor encryptor, TimePro
     /// <summary>
     /// Plan 4 Task 12 (ruling 6): the provider refused the connection's credentials during provisioning or reconciliation (Twilio 401): status
     /// <see cref="ProviderConnectionStatus.AuthFailed"/> and <c>LastError</c> = <paramref name="reasonCode"/> (a code, never provider text). In the
-    /// caller's transaction, unconditionally; a Disabled connection stays Disabled. False when there is no such connection.
+    /// caller's transaction, unconditionally; a Disabled connection stays Disabled. Final review B10: only an Active connection becomes AuthFailed
+    /// (and so returns to Active on the next verified key PUT); a Draft connection stays Draft with the code as its <c>LastError</c>, so new keys
+    /// never switch on a connection staff had not switched on. False when there is no such connection.
     /// </summary>
     public async Task<bool> MarkAuthFailedAsync(PlatformDbContext db, Guid connectionId, string reasonCode, CancellationToken ct)
     {
@@ -629,7 +631,7 @@ public sealed class ProviderConnectionService(IFieldEncryptor encryptor, TimePro
         var row = await db.Set<ProviderConnection>().SingleOrDefaultAsync(c => c.Id == connectionId, ct);
         if (row is null)
             return false;
-        if (row.Status != ProviderConnectionStatus.Disabled)
+        if (row.Status == ProviderConnectionStatus.Active)
             row.Status = ProviderConnectionStatus.AuthFailed;
         row.LastError = LastErrorOf(reasonCode);
         await db.SaveChangesAsync(ct);

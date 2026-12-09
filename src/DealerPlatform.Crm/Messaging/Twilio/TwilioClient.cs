@@ -24,7 +24,10 @@ public sealed record TwilioConnectionConfig(string AccountSid, string MessagingS
     /// <summary>The config member naming the account of a connection of <paramref name="ownership"/>.</summary>
     public static string AccountMember(ConnectionOwnership ownership) => ownership == ConnectionOwnership.Dealer ? "accountSid" : "subaccountSid";
 
-    /// <summary>The config, or null when a SID is missing or malformed or the region unknown.</summary>
+    /// <summary>
+    /// The config, or null when a SID is missing or malformed or the region unknown, or (final review B7) for a dealer-owned connection when
+    /// <c>verifiedAccountRef</c> is not <c>accountSid</c>.
+    /// </summary>
     public static TwilioConnectionConfig? TryParse(JsonElement config, ConnectionOwnership ownership = ConnectionOwnership.Platform)
     {
         if (config.ValueKind != JsonValueKind.Object)
@@ -41,6 +44,12 @@ public sealed record TwilioConnectionConfig(string AccountSid, string MessagingS
             region = Enum.Parse<TwilioRegion>(match);
         }
 
+        // Final review B7: a dealer-owned connection's account must be the one its stored keys were verified for (set only by verification), so
+        // a later config edit can never point the send path at another account.
+        if (ownership == ConnectionOwnership.Dealer && account is not null
+            && !(config.TryGetProperty("verifiedAccountRef", out var verified) && verified.ValueKind == JsonValueKind.String
+                 && string.Equals(verified.GetString(), account, StringComparison.Ordinal)))
+            return null;
         return account is null || service is null ? null : new TwilioConnectionConfig(account, service, region);
     }
 

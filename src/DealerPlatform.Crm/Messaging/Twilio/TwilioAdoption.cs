@@ -86,6 +86,12 @@ public sealed partial class TwilioAdoption(
 
     public const string WebhooksChanged = "webhooks-changed";
 
+    /// <summary>
+    /// Final review B1: the reconciler's check of an adopted service was refused with 403 (a scope or a passing refusal). Recorded on the
+    /// <c>messaging-service</c> step, which stays Done (the channel stays Live); cleared when a later check passes.
+    /// </summary>
+    public const string ForbiddenCode = "twilio-forbidden";
+
     // ---- shared with the reconciler ---------------------------------------------------------------------------------------------------------
 
     /// <summary>

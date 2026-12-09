@@ -771,6 +771,113 @@ public sealed class TwilioAdoptionTests(PlatformFixture platform) : IAsyncLifeti
         Assert.False(await LiveAsync(d.TenantId, d.RooftopA));
     }
 
+    // ---- final review B1/B5: refused keys on the adopted service's check ---------------------------------------------------------------------
+
+    /// <summary>Adopted and live at rooftop A (test send and live set directly).</summary>
+    private async Task<FakeTwilioProvisioning.Obj> LiveAdoptedAsync(Host h, Dealer d)
+    {
+        var (service, _) = await AdoptedAsync(h, d);
+        await using (var db = TenantScope.Create(Sql, d.TenantId))
+        {
+            foreach (var step in new[] { OnboardingSteps.TestSend, OnboardingSteps.Live })
+                db.Add(new MessagingOnboarding
+                {
+                    TenantId = d.TenantId, Track = OnboardingTrack.SmsRooftop, RooftopId = d.RooftopA, Step = step, Status = OnboardingStepStatus.Done, UpdatedByName = "test",
+                });
+            await db.SaveChangesAsync();
+        }
+        Assert.True(await LiveAsync(d.TenantId, d.RooftopA));
+        return service;
+    }
+
+    /// <summary>Staff store new keys through the ops endpoint (verified with the fake, If-Match from the list).</summary>
+    private async Task PutKeysAsync(Host h, Dealer d, object credentials)
+    {
+        var list = await SendAsync(h, HttpMethod.Get, $"/ops/tenants/{d.TenantId}/connections");
+        var view = list.EnumerateArray().Single(c => c.GetProperty("id").GetGuid() == d.ConnectionId);
+        await RawAsync(h, HttpMethod.Put, $"/ops/tenants/{d.TenantId}/connections/{d.ConnectionId}/secret", new { credentials }, HttpStatusCode.NoContent,
+            ifMatch: "\"" + view.GetProperty("rowVersion").GetString() + "\"");
+    }
+
+    private Task<MessagingOnboarding?> ServiceStepAsync(Dealer d) => StepAsync(d.TenantId, OnboardingTrack.SmsBrand, null, OnboardingSteps.MessagingService);
+
+    [Fact]
+    public async Task Reconciler_401_recovers_after_a_key_put()
+    {
+        var h = await HostAsync();
+        var d = await DealerAsync(h);
+        await LiveAdoptedAsync(h, d);
+        var writes = Writes(h).Count;
+
+        // The dealer rotates the auth token at Twilio: the check is refused (401). The connection is AuthFailed (sends stop); the step stays Done
+        // with the code, so the adoption is not lost.
+        d.Account.Fields["auth_token"] = "fake-dealer-rotated-token-b1b1";
+        await ReconcileAsync(h, d.TenantId);
+        var step = (await ServiceStepAsync(d))!;
+        Assert.Equal((OnboardingStepStatus.Done, TwilioProvisioning.AuthFailedCode), (step.Status, step.LastError));
+        Assert.Equal((ProviderConnectionStatus.AuthFailed, TwilioProvisioning.AuthFailedCode), ((await ConnectionAsync(d)).Status, (await ConnectionAsync(d)).LastError));
+        Assert.NotNull(await ReconcileDueAsync(d.TenantId));
+
+        // Staff store the new token: the connection is Active again, and the next check clears the step's error. Texting is back without
+        // re-adopting anything.
+        await PutKeysAsync(h, d, new { twilioAuthToken = "fake-dealer-rotated-token-b1b1" });
+        Assert.Equal(ProviderConnectionStatus.Active, (await ConnectionAsync(d)).Status);
+        await ReconcileAsync(h, d.TenantId);
+        step = (await ServiceStepAsync(d))!;
+        Assert.Equal((OnboardingStepStatus.Done, (string?)null), (step.Status, step.LastError));
+        Assert.True(await LiveAsync(d.TenantId, d.RooftopA));
+        Assert.Equal(writes, Writes(h).Count);
+        Assert.DoesNotContain(_api.Logs.Entries, e => e.AllText.Contains("fake-dealer-rotated-token", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Reconciler_403_records_twilio_forbidden_and_clears_on_the_next_clean_check()
+    {
+        var h = await HostAsync();
+        var d = await DealerAsync(h);
+        var service = await LiveAdoptedAsync(h, d);
+
+        h.Twilio.Intercept = seen => seen.Uri.Host == "messaging.twilio.com" && seen.Uri.AbsolutePath == $"/v1/Services/{service.Sid}"
+            ? FakeTwilio.Json(HttpStatusCode.Forbidden, FakeTwilio.Error(20403, 403))
+            : null;
+        await ReconcileAsync(h, d.TenantId);
+        var step = (await ServiceStepAsync(d))!;
+        Assert.Equal((OnboardingStepStatus.Done, TwilioAdoption.ForbiddenCode), (step.Status, step.LastError));
+        Assert.Equal(ProviderConnectionStatus.Active, (await ConnectionAsync(d)).Status);
+        Assert.True(await LiveAsync(d.TenantId, d.RooftopA));
+
+        h.Twilio.Intercept = null;
+        await ReconcileAsync(h, d.TenantId);
+        step = (await ServiceStepAsync(d))!;
+        Assert.Equal((OnboardingStepStatus.Done, (string?)null), (step.Status, step.LastError));
+        Assert.True(await LiveAsync(d.TenantId, d.RooftopA));
+    }
+
+    [Fact]
+    public async Task Reconciler_notices_a_rotated_token_when_sends_use_an_api_key()
+    {
+        // Final review B5: sends and the service read use the key pair and keep working; Twilio signs inbound texts and status callbacks with the
+        // auth token, so the reconciler checks the token too.
+        var h = await HostAsync();
+        var d = await DealerAsync(h, apiKey: true);
+        await LiveAdoptedAsync(h, d);
+
+        d.Account.Fields["auth_token"] = "fake-dealer-rotated-token-b5b5";
+        await ReconcileAsync(h, d.TenantId);
+        var tokenCheck = h.Fake.Requests.Last(r => r.Uri.AbsolutePath == $"/2010-04-01/Accounts/{d.AccountSid}.json");
+        Assert.Equal(Basic(d.AccountSid, d.Token), tokenCheck.Authorization);
+        var step = (await ServiceStepAsync(d))!;
+        Assert.Equal((OnboardingStepStatus.Done, TwilioProvisioning.AuthFailedCode), (step.Status, step.LastError));
+        Assert.Equal(ProviderConnectionStatus.AuthFailed, (await ConnectionAsync(d)).Status);
+
+        await PutKeysAsync(h, d, new { twilioAuthToken = "fake-dealer-rotated-token-b5b5", twilioApiKeySid = d.KeySid, twilioApiKeySecret = d.KeySecret });
+        await ReconcileAsync(h, d.TenantId);
+        step = (await ServiceStepAsync(d))!;
+        Assert.Equal((OnboardingStepStatus.Done, (string?)null), (step.Status, step.LastError));
+        Assert.Equal(ProviderConnectionStatus.Active, (await ConnectionAsync(d)).Status);
+        Assert.True(await LiveAsync(d.TenantId, d.RooftopA));
+    }
+
     private async Task<T> ReadAsync<T>(Guid tenantId, Func<DealerPlatform.Data.PlatformDbContext, Task<T>> read)
     {
         await using var db = TenantScope.Create(Sql, tenantId);

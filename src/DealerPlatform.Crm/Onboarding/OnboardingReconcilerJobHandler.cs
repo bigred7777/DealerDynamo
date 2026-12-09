@@ -44,8 +44,10 @@ namespace DealerPlatform.Crm.Onboarding;
 /// when a later check passes (after a 401, once a verified key PUT has made the connection Active again). A pending webhook key from the connect
 /// action that SendGrid carries is promoted and, as the connect action would have, the connect steps are recorded Done and adopted.</item>
 /// </list>
-/// The provider's free text (a rejection's reason) is never stored or logged: only these codes (ruling 5). A 401 marks the unit's connection
-/// AuthFailed and the step ActionRequired <c>twilio-auth-failed</c> (ruling 6); a provider object that is gone is ActionRequired
+/// The provider's free text (a rejection's reason) is never stored or logged: only these codes (ruling 5). A 401 on a managed step marks the
+/// unit's connection AuthFailed and the step ActionRequired <c>twilio-auth-failed</c> (ruling 6); on an adopted (dealer-owned) service's check it
+/// marks the connection AuthFailed and records the code on the step, which stays Done, and a 403 there records <c>twilio-forbidden</c> (final
+/// review B1); a provider object that is gone is ActionRequired
 /// <c>provider-object-missing</c>; Twilio unavailable leaves the step waiting. Steps whose create had an unknown outcome (InProgress) are not
 /// touched: the operator's next call looks them up and reuses what was created. Runs under the tenant's provisioning application lock
 /// (transaction-owned), so it never interleaves with an operator's action; a held lock reschedules the run a minute later. Polls with the
@@ -580,8 +582,16 @@ public sealed partial class OnboardingReconcilerJobHandler : IScheduledJobHandle
     /// still exists (else the step ActionRequired <see cref="TwilioAdoption.AdoptedServiceMissing"/>), still carries our webhook URLs (else
     /// ActionRequired <see cref="TwilioAdoption.WebhooksChanged"/>); both take the channel out of Live, as a failed managed step does. Then its
     /// campaign is still <c>VERIFIED</c>: otherwise the <c>campaign</c> step keeps Done and records <see cref="TwilioAdoption.CampaignNotApproved"/>
-    /// as its LastError (cleared again once approved). Reads only: nothing in the dealer's account is changed. A 401 marks the connection AuthFailed
-    /// and the step ActionRequired <c>twilio-auth-failed</c>; Twilio unavailable leaves everything as it is.
+    /// as its LastError (cleared again once approved). Reads only: nothing in the dealer's account is changed. Twilio unavailable leaves everything
+    /// as it is.
+    /// <para>
+    /// Final review B1/B5, as the SendGrid check does: a refused key does not move the step. A 401 marks the connection AuthFailed (which stops
+    /// sends) and records <see cref="TwilioProvisioning.AuthFailedCode"/> on the step, which stays Done; a 403 records
+    /// <see cref="TwilioAdoption.ForbiddenCode"/> only (the channel stays Live). Both clear by themselves when a later check passes (after a 401,
+    /// once a verified key PUT has made the connection Active again). When the connection stores an API key pair, the service is read with the
+    /// key pair and the auth token is checked too (<c>GET Accounts/{sid}.json</c> with the account SID and token, as key verification does):
+    /// Twilio signs inbound texts and status callbacks with the token, so a rotated token must be noticed although sends still work.
+    /// </para>
     /// </summary>
     private async Task AdoptedServiceAsync(PlatformDbContext db, Guid tenantId, MessagingOnboarding step, CancellationToken ct)
     {
@@ -603,13 +613,27 @@ public sealed partial class OnboardingReconcilerJobHandler : IScheduledJobHandle
             case TwilioCallResult.NotFound:
                 await MoveAsync(db, tenantId, step, OnboardingStepStatus.ActionRequired, TwilioAdoption.AdoptedServiceMissing, ct);
                 return;
-            case TwilioCallResult.AuthFailed:
-                await Connections.MarkAuthFailedAsync(db, connection.Id, TwilioProvisioning.AuthFailedCode, ct);
-                await MoveAsync(db, tenantId, step, OnboardingStepStatus.ActionRequired, TwilioProvisioning.AuthFailedCode, ct);
+            case TwilioCallResult.AuthFailed or TwilioCallResult.Rejected { Status: 403 }:
+                await TwilioRefusedAsync(db, tenantId, step, connection.Id, read is TwilioCallResult.AuthFailed, ct);
                 return;
             case not TwilioCallResult.Ok:
                 LogPolled(_logger, tenantId, step.Id, TwilioProvisioning.ProviderUnavailableCode);
                 return;
+        }
+        // Final review B5: with a key pair, the sends and the read above never use the auth token; the webhooks are signed with it.
+        if (dealer.Auth.User != dealer.AccountSid && !string.IsNullOrEmpty(credentials.TwilioAuthToken))
+        {
+            var token = await _client.GetAsync(TwilioApiHost.Api, new TwilioAuth(dealer.AccountSid, credentials.TwilioAuthToken),
+                $"/2010-04-01/Accounts/{Uri.EscapeDataString(dealer.AccountSid)}.json", ct);
+            switch (token)
+            {
+                case TwilioCallResult.AuthFailed or TwilioCallResult.Rejected { Status: 403 }:
+                    await TwilioRefusedAsync(db, tenantId, step, connection.Id, token is TwilioCallResult.AuthFailed, ct);
+                    return;
+                case not TwilioCallResult.Ok:
+                    LogPolled(_logger, tenantId, step.Id, TwilioProvisioning.ProviderUnavailableCode);
+                    return;
+            }
         }
         var body = ((TwilioCallResult.Ok)read).Body;
         if (_webhooksBaseUrl is null || _routes is null)
@@ -620,6 +644,13 @@ public sealed partial class OnboardingReconcilerJobHandler : IScheduledJobHandle
         {
             await MoveAsync(db, tenantId, step, OnboardingStepStatus.ActionRequired, TwilioAdoption.WebhooksChanged, ct);
             return;
+        }
+        // In place: an error this check recorded earlier (401, 403) clears by itself.
+        if (step.LastError is TwilioProvisioning.AuthFailedCode or TwilioAdoption.ForbiddenCode)
+        {
+            await Onboarding.SetStepConfigAsync(db, tenantId, step.Track, step.RooftopId, step.Step, json => json,
+                error => error is TwilioProvisioning.AuthFailedCode or TwilioAdoption.ForbiddenCode ? null : error, Actor, ct);
+            LogPolled(_logger, tenantId, step.Id, "service-in-place:error-cleared");
         }
 
         var campaignStep = await db.Set<MessagingOnboarding>().AsNoTracking()
@@ -639,6 +670,20 @@ public sealed partial class OnboardingReconcilerJobHandler : IScheduledJobHandle
             : "refused:" + result.GetType().Name);
     }
 
+    /// <summary>
+    /// Final review B1: Twilio refused the dealer's credentials on a read-only check. The step stays where it is (Done) with the code as its
+    /// LastError: <see cref="TwilioProvisioning.AuthFailedCode"/> for a 401, which also marks the connection AuthFailed so sends stop with that
+    /// reason; <see cref="TwilioAdoption.ForbiddenCode"/> for a 403 (it can be a scope or a passing refusal), which changes nothing else.
+    /// </summary>
+    private async Task TwilioRefusedAsync(PlatformDbContext db, Guid tenantId, MessagingOnboarding step, Guid connectionId, bool unauthorized, CancellationToken ct)
+    {
+        var code = unauthorized ? TwilioProvisioning.AuthFailedCode : TwilioAdoption.ForbiddenCode;
+        if (unauthorized)
+            await Connections.MarkAuthFailedAsync(db, connectionId, TwilioProvisioning.AuthFailedCode, ct);
+        var result = await Onboarding.SetStepConfigAsync(db, tenantId, step.Track, step.RooftopId, step.Step, json => json, _ => code, Actor, ct);
+        LogPolled(_logger, tenantId, step.Id, result is OnboardingWriteResult.Ok ? code : "refused:" + result.GetType().Name);
+    }
+
     /// <summary>A dealer-owned SendGrid connection's own key (verified for its account), or null.</summary>
     private async Task<string?> DealerKeyAsync(Guid tenantId, ProviderConnection connection, CancellationToken ct)
     {
@@ -652,8 +697,10 @@ public sealed partial class OnboardingReconcilerJobHandler : IScheduledJobHandle
     /// Plan 5 Task 9: re-checks a dealer-owned email channel's event webhook in the dealer's own account, with the dealer's own key and no
     /// <c>on-behalf-of</c>, and only that: it still exists, is enabled on our active route key's URL with the CRM's events
     /// (<see cref="SendGridAdoption.IsInPlace"/>), and is signed with the verification key the connection stores. Otherwise the step becomes
-    /// ActionRequired <see cref="SendGridAdoption.WebhooksChanged"/>, which takes the channel out of Live. A refused key (401/403) is ActionRequired
-    /// <c>sendgrid-auth-failed</c>; SendGrid unavailable leaves everything as it is. Reads only: nothing in the dealer's account is changed.
+    /// ActionRequired <see cref="SendGridAdoption.WebhooksChanged"/>, which takes the channel out of Live. A refused key keeps the step Done and
+    /// records a code (<see cref="RefusedAsync"/>): <c>sendgrid-auth-failed</c> for a 401 (the connection is marked AuthFailed),
+    /// <c>sendgrid-forbidden</c> for a 403; both clear when a later check passes. SendGrid unavailable leaves everything as it is. Reads only:
+    /// nothing in the dealer's account is changed.
     /// </summary>
     private async Task AdoptedWebhookAsync(PlatformDbContext db, Guid tenantId, MessagingOnboarding step, CancellationToken ct)
     {
