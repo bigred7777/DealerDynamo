@@ -49,6 +49,12 @@ public sealed partial class SendGridAdoption(
     public const string WebhooksWouldBeReplaced = TwilioAdoption.WebhooksWouldBeReplaced;
     public const string WebhooksChanged = TwilioAdoption.WebhooksChanged;
     public const string WebhookLimitReached = "webhook-limit-reached";
+
+    /// <summary>Fix round 1: SendGrid refused (403) adding our event webhook beside the dealer's: the key may not create webhooks.</summary>
+    public const string WebhookCreateForbidden = "sendgrid-webhook-create-forbidden";
+
+    /// <summary>Fix round 1: the connection is in SendGrid's EU region, whose API the platform's provisioning calls do not use.</summary>
+    public const string RegionNotSupported = "sendgrid-region-not-supported";
     public const string AuthFailedCode = ProviderKeyVerifier.SendGridAuthFailed;
 
     /// <summary>The connection config member recording our event webhook's id in the dealer's account.</summary>
@@ -153,6 +159,9 @@ public sealed partial class SendGridAdoption(
             return problem!;
         var key = account.Key;
         var connectionId = account.Connection.Id;
+        // Fix round 1: an EU-region account is never called on the global API with its key.
+        if (account.Config.Region != SendGridRegion.Global)
+            return Refused(tenantId, action, RegionNotSupported);
 
         // Read, and decide, before anything is written.
         var all = await client.GetAsync(key, null, AllPath, ct);
@@ -244,6 +253,9 @@ public sealed partial class SendGridAdoption(
             // Added disabled: no event is sent before signing is on and its key is stored.
             var create = new Dictionary<string, object>(settings) { ["enabled"] = false, ["friendly_name"] = FriendlyName };
             var created = await client.PostAsync(key, null, SendGridProvisioning.EventSettingsPath, create, ct);
+            // Fix round 1: no published API-key scope governs adding a webhook, so it is not checked up front: a 403 says so, distinctly.
+            if (created is SendGridCallResult.AuthFailed { Status: 403 })
+                return (null, await FailedCodeAsync(db, tenantId, action, connectionId, ProvisioningProblemKind.ProviderRejected, WebhookCreateForbidden, actor, ct));
             targetId = created is SendGridCallResult.Ok createdOk ? SendGridProvisioningClient.Id(createdOk.Body, "id") : null;
             if (targetId is null && created is SendGridCallResult.Ok or SendGridCallResult.Unknown)
             {
@@ -353,8 +365,9 @@ public sealed partial class SendGridAdoption(
     // ---- helpers ----------------------------------------------------------------------------------------------------------------------------
 
     /// <summary>
-    /// A failed SendGrid call as a problem (reason codes only): 401/403 → 502 <see cref="AuthFailedCode"/> (the dealer's key was refused or lacks a
-    /// scope; the connection is left as it is); another 4xx → 422 <c>sendgrid-http-{status}</c>; 404 → 422 <c>sendgrid-not-found</c>; unclear → 502
+    /// A failed SendGrid call as a problem (reason codes only): 401/403 → 502 <see cref="AuthFailedCode"/>; on 401 (an unknown or revoked key,
+    /// fix round 1) the connection is also marked AuthFailed, as Twilio's adoption does, so sends stop with that reason; a 403 (it can mean a
+    /// missing scope) leaves the connection as it is; another 4xx → 422 <c>sendgrid-http-{status}</c>; 404 → 422 <c>sendgrid-not-found</c>; unclear → 502
     /// <c>provider-outcome-unknown</c>; unavailable → 503. With <paramref name="auditActor"/> (a failed write) the <c>Ops:ProvisionEmail</c> row
     /// records the outcome.
     /// </summary>
@@ -369,6 +382,16 @@ public sealed partial class SendGridAdoption(
             SendGridCallResult.Unknown => (ProvisioningProblemKind.ProviderUnknown, SendGridProvisioning.OutcomeUnknown),
             _ => (ProvisioningProblemKind.ProviderUnavailable, SendGridProvisioning.ProviderUnavailableCode),
         };
+        if (result is SendGridCallResult.AuthFailed { Status: 401 })
+        {
+            db.ChangeTracker.Clear();
+            await using (var tx = await db.Database.BeginTransactionAsync(ct))
+            {
+                await connections.MarkAuthFailedAsync(db, connectionId, AuthFailedCode, ct);
+                await tx.CommitAsync(ct);
+            }
+            db.ChangeTracker.Clear();
+        }
         return auditActor is null
             ? Logged(tenantId, action, new ProvisioningResult.Problem(kind, code))
             : await FailedCodeAsync(db, tenantId, action, connectionId, kind, code, auditActor, ct);

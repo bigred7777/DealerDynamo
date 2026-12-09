@@ -140,7 +140,7 @@ public sealed class SendGridAdoptionTests(PlatformFixture platform) : IAsyncLife
     /// A tenant whose email account is its own: <c>email.included</c> and <c>email.dealerOwnedAccount</c>, no onboarding rows, the dealer's account
     /// at the fake, and a dealer-owned SendGrid connection created, verified and activated through the ops endpoints.
     /// </summary>
-    private async Task<Dealer> DealerAsync(Host h, long userId = 8101)
+    private async Task<Dealer> DealerAsync(Host h, long userId = 8101, string? region = null)
     {
         var (tenantId, a, b) = await CrmTestData.TenantAsync(Sql, "Sga");
         await CrmTestData.EnableMessagingAsync(Sql, tenantId, [], ContactChannel.Email);
@@ -154,8 +154,10 @@ public sealed class SendGridAdoptionTests(PlatformFixture platform) : IAsyncLife
 
         var key = "fake-dealer-sendgrid-adopt-key-" + Interlocked.Increment(ref _keys).ToString("D4", System.Globalization.CultureInfo.InvariantCulture);
         var account = h.SendGrid.AddDealerAccount(key, userId);
-        var (created, createdResponse) = await RawAsync(h, HttpMethod.Post, $"/ops/tenants/{tenantId}/connections",
-            new { provider = "SendGrid", channel = "Email", ownership = "Dealer" }, HttpStatusCode.Created);
+        object body = region is null
+            ? new { provider = "SendGrid", channel = "Email", ownership = "Dealer" }
+            : new { provider = "SendGrid", channel = "Email", ownership = "Dealer", config = new { region } };
+        var (created, createdResponse) = await RawAsync(h, HttpMethod.Post, $"/ops/tenants/{tenantId}/connections", body, HttpStatusCode.Created);
         var connectionId = created.GetProperty("id").GetGuid();
         var (_, put) = await RawAsync(h, HttpMethod.Put, $"/ops/tenants/{tenantId}/connections/{connectionId}/secret",
             new { credentials = new { sendGridApiKey = key } }, HttpStatusCode.NoContent, ifMatch: ETag(createdResponse));
@@ -257,7 +259,7 @@ public sealed class SendGridAdoptionTests(PlatformFixture platform) : IAsyncLife
     }
 
     /// <summary>The rooftop's own domain, requested, its CNAMEs and DMARC published, and verified: the rooftop's From address moves to it.</summary>
-    private async Task<string> OwnDomainLiveAsync(Host h, Dealer d, Guid rooftopId, string domain)
+    private async Task<string> OwnDomainLiveAsync(Host h, Dealer d, Guid? rooftopId, string domain)
     {
         var requested = await ActAsync(h, d.TenantId, "own-domain", new { rooftopId, domain });
         foreach (var r in requested.GetProperty("dnsRecords").EnumerateArray())
@@ -660,5 +662,144 @@ public sealed class SendGridAdoptionTests(PlatformFixture platform) : IAsyncLife
         var request = new HttpRequestMessage(HttpMethod.Post, $"/ops/tenants/{tenantId}/onboarding/email/adopt") { Content = JsonContent.Create(new { }) };
         request.Headers.Add("X-Impersonate-Tenant", tenantId.ToString());
         Assert.Equal(HttpStatusCode.Forbidden, (await h.Op.Client.SendAsync(request)).StatusCode);
+    }
+
+    // ---- fix round 1 ------------------------------------------------------------------------------------------------------------------------
+
+    [Fact]
+    public async Task Webhook_create_forbidden_is_reported_and_nothing_is_promoted()
+    {
+        var h = await HostAsync();
+        var d = await DealerAsync(h);
+        h.SendGrid.AddDealerWebhook(d.Account, ForeignHook);
+        // No published API-key scope governs adding a webhook: this key may not (SendGrid answers 403 at the time).
+        d.Account.AllowWebhookCreate = false;
+        var keyBefore = await ActiveKeyAsync(h, d);
+
+        var refused = await ConnectAsync(h, d, expected: HttpStatusCode.UnprocessableEntity);
+        Assert.Equal(SendGridAdoption.WebhookCreateForbidden, ReasonCode(refused));
+        Assert.Equal(keyBefore, await ActiveKeyAsync(h, d));
+        Assert.Equal(ForeignHook, Assert.Single(Hooks(d)).Url);
+        Assert.NotEqual(OnboardingStepStatus.Done, (await StepAsync(d.TenantId, OnboardingTrack.EmailGroup, null, OnboardingSteps.Subdomain))?.Status);
+        Assert.NotEqual(OnboardingStepStatus.Done, (await StepAsync(d.TenantId, OnboardingTrack.EmailGroup, null, OnboardingSteps.Subuser))?.Status);
+        Assert.Equal(["POST /v3/user/webhooks/event/settings"], Writes(h).Select(r => r.Method.Method + " " + r.Uri.AbsolutePath).ToList());
+        // The connection stays usable (a 403 is not a revoked key), and the Ops row records the code.
+        Assert.Equal(ProviderConnectionStatus.Active, (await ConnectionAsync(d)).Status);
+        Assert.Contains("failed:" + SendGridAdoption.WebhookCreateForbidden, await EverythingAsync(d.TenantId), StringComparison.Ordinal);
+
+        d.Account.AllowWebhookCreate = true;
+        Assert.Equal("Done", (await ConnectAsync(h, d)).GetProperty("status").GetString());
+        Assert.Equal(2, Hooks(d).Count);
+    }
+
+    [Fact]
+    public async Task Global_suppression_delete_forbidden_is_reported_not_looped()
+    {
+        var h = await HostAsync(parentKey: false);
+        var d = await DealerAsync(h);
+        await ConnectAsync(h, d);
+        d.Account.AllowGlobalSuppressionDelete = false;
+        while (h.Fake.Requests.TryDequeue(out _))
+        {
+        }
+        var address = $"reoptin-{Guid.NewGuid():N}@example.com";
+        var sync = h.Services.GetRequiredService<ISuppressionSync>();
+
+        // Re-opt-in: the global unsubscribe delete is refused; the bounce is still cleared; the event is reported failed with a distinct,
+        // non-transient code (the consumer host's bounded retries, then parking), never as done.
+        var failed = await Assert.ThrowsAsync<SendGridSuppressionSyncException>(() => sync.OnOptInAsync(d.TenantId, address, default));
+        Assert.Equal(SendGridSuppressionSync.SuppressionForbidden, failed.Code);
+        Assert.Equal(d.ConnectionId, failed.ConnectionId);
+        Assert.False(DealerPlatform.Messaging.Consumers.ConsumerHost.IsTransient(failed));
+        Assert.Equal(["/v3/asm/suppressions/global/" + Uri.EscapeDataString(address), "/v3/suppression/bounces/" + Uri.EscapeDataString(address)],
+            h.Fake.Requests.Select(r => r.Uri.AbsolutePath).ToList());
+        // One attempt per delivery: a second delivery tries once more and fails the same way (no loop inside the sync).
+        await Assert.ThrowsAsync<SendGridSuppressionSyncException>(() => sync.OnOptInAsync(d.TenantId, address, default));
+        Assert.Equal(4, h.Fake.Requests.Count);
+        AssertDealerAccountOnly(h, d);
+
+        // A staff bounce clear (bounces only) is unaffected.
+        await sync.OnBounceClearedAsync(d.TenantId, address, default);
+        var logs = string.Join("\n", _api.Logs.Entries.Select(e => e.AllText));
+        Assert.Contains(SendGridSuppressionSync.SuppressionForbidden, logs, StringComparison.Ordinal);
+        Assert.DoesNotContain(address, logs, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(d.Key, logs, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Connect_refuses_an_EU_region_account()
+    {
+        var h = await HostAsync();
+        var d = await DealerAsync(h, region: "Eu");
+        Assert.Equal(SendGridAdoption.RegionNotSupported, ReasonCode(await ConnectAsync(h, d, expected: HttpStatusCode.Conflict)));
+        // The EU key is never sent to the global API.
+        Assert.Empty(h.Fake.Requests);
+        Assert.Null(await StepAsync(d.TenantId, OnboardingTrack.EmailGroup, null, OnboardingSteps.Subdomain));
+    }
+
+    [Fact]
+    public async Task Revoked_key_marks_the_connection_auth_failed_but_a_forbidden_one_does_not()
+    {
+        var h = await HostAsync();
+        var revoked = await DealerAsync(h);
+        var narrow = await DealerAsync(h, userId: 8103);
+        h.SendGrid.Intercept = seen => seen.Uri.AbsolutePath == SendGridAdoption.AllPath
+            ? FakeSendGridProvisioning.Error(seen.Authorization == "Bearer " + revoked.Key ? HttpStatusCode.Unauthorized : HttpStatusCode.Forbidden)
+            : null;
+
+        // 401: unambiguous. The connection is marked AuthFailed so sends stop with that reason.
+        Assert.Equal(SendGridAdoption.AuthFailedCode, ReasonCode(await ConnectAsync(h, revoked, expected: HttpStatusCode.BadGateway)));
+        var row = await ConnectionAsync(revoked);
+        Assert.Equal((ProviderConnectionStatus.AuthFailed, SendGridAdoption.AuthFailedCode), (row.Status, row.LastError));
+
+        // 403: it can mean a missing scope; the connection is left Active.
+        Assert.Equal(SendGridAdoption.AuthFailedCode, ReasonCode(await ConnectAsync(h, narrow, expected: HttpStatusCode.BadGateway)));
+        Assert.Equal(ProviderConnectionStatus.Active, (await ConnectionAsync(narrow)).Status);
+        Assert.DoesNotContain(revoked.Key, await EverythingAsync(revoked.TenantId), StringComparison.Ordinal);
+    }
+
+    private async Task<ProviderResolution> ResolveAsync(Host h, Guid tenantId, Guid rooftopId)
+    {
+        await using var db = TenantScope.Create(Sql, tenantId);
+        return await h.Services.GetRequiredService<IMessagingProviderResolver>().ResolveAsync(db, tenantId, rooftopId, ContactChannel.Email, default);
+    }
+
+    [Fact]
+    public async Task ChannelLive_dealer_owned_rooftop_needs_its_own_domain()
+    {
+        var h = await HostAsync();
+        var d = await DealerAsync(h);
+        await ConnectAsync(h, d);
+        await OwnDomainLiveAsync(h, d, d.RooftopA, "fakemotors-a-live.example");
+        await using (var db = TenantScope.Create(Sql, d.TenantId))
+            Assert.IsType<OnboardingWriteResult.Ok>(await new OnboardingService(h.Services.GetRequiredService<IFieldEncryptor>()).SetAsync(db, d.TenantId,
+                OnboardingTrack.EmailGroup, null, OnboardingSteps.TestSend, OnboardingStepStatus.Done, null, null, "test", default));
+        await SendAsync(h, HttpMethod.Post, $"/ops/tenants/{d.TenantId}/onboarding/email-group/live", new { status = "Done", reason = "Own domain live" });
+
+        // The whole EmailGroup track is Done, but rooftop B has no domain of its own and the group has none: B is not live, and the gate says
+        // so (channel-not-live) instead of a send failing for lack of a sender. A is live on its own domain.
+        Assert.True(await LiveAsync(d.TenantId, d.RooftopA));
+        Assert.False(await LiveAsync(d.TenantId, d.RooftopB));
+        Assert.Equal(SendGateReasons.ChannelNotLive, Assert.IsType<ProviderResolution.Blocked>(await ResolveAsync(h, d.TenantId, d.RooftopB)).Reason);
+        var ready = Assert.IsType<ProviderResolution.Ready>(await ResolveAsync(h, d.TenantId, d.RooftopA));
+        Assert.EndsWith("@fakemotors-a-live.example", ready.FromAddress, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ChannelLive_dealer_owned_group_domain_covers_every_rooftop()
+    {
+        var h = await HostAsync();
+        var d = await DealerAsync(h);
+        await ConnectAsync(h, d);
+        Assert.False(await LiveAsync(d.TenantId, d.RooftopA));
+        Assert.Equal(SendGateReasons.ChannelNotLive, Assert.IsType<ProviderResolution.Blocked>(await ResolveAsync(h, d.TenantId, d.RooftopB)).Reason);
+
+        await OwnDomainLiveAsync(h, d, null, "fakegroup-live.example");
+        foreach (var rooftop in new[] { d.RooftopA, d.RooftopB })
+        {
+            Assert.True(await LiveAsync(d.TenantId, rooftop));
+            var ready = Assert.IsType<ProviderResolution.Ready>(await ResolveAsync(h, d.TenantId, rooftop));
+            Assert.EndsWith("@fakegroup-live.example", ready.FromAddress, StringComparison.Ordinal);
+        }
     }
 }

@@ -34,12 +34,21 @@ public sealed class SendGridSuppressionSyncException(Guid connectionId, string c
 /// parent key is never used for it (and is only required when the tenant has a platform-owned connection). A dealer connection with no stored
 /// key is skipped (logged), as an unusable config is.
 /// </para>
+/// <para>
+/// Fix round 1: no published API-key scope covers deleting a global unsubscribe, so a dealer's key may be refused there (403). That is
+/// <see cref="SuppressionForbidden"/>: the bounce DELETE still runs, then <see cref="SendGridSuppressionSyncException"/> is thrown with that
+/// code, so the event is neither reported done nor retried for ever: like any provider refusal it gets the consumer host's bounded retries and
+/// is then parked for an operator (ids and the code logged only).
+/// </para>
 /// </summary>
 public sealed partial class SendGridSuppressionSync(
     SendGridClient client, Func<Guid, PlatformDbContext> contexts, IConfiguration configuration, ILogger<SendGridSuppressionSync> logger,
     ConnectionSecretReader? secrets = null) : ISuppressionSync
 {
     private static readonly SendGridSuppressionList[] Lists = [SendGridSuppressionList.Unsubscribes, SendGridSuppressionList.Bounces];
+
+    /// <summary>Fix round 1: a dealer's own key may not delete a global unsubscribe (SendGrid answered 403).</summary>
+    public const string SuppressionForbidden = "sendgrid-suppression-forbidden";
 
     public async Task OnOptInAsync(Guid tenantId, string emailAddress, CancellationToken ct)
     {
@@ -54,8 +63,21 @@ public sealed partial class SendGridSuppressionSync(
         {
             if (await CredentialsAsync(tenantId, account, parentKey, ct) is not { } credentials)
                 continue;
+            SendGridSuppressionSyncException? forbidden = null;
             foreach (var list in Lists)
-                await DeleteAsync(account.Config, credentials.Key, credentials.OnBehalfOf, list, emailAddress, account.ConnectionId, ct);
+            {
+                try
+                {
+                    await DeleteAsync(account.Config, credentials.Key, credentials.OnBehalfOf, list, emailAddress, account.ConnectionId, ct);
+                }
+                catch (SendGridSuppressionSyncException e) when (e.Code == SuppressionForbidden)
+                {
+                    // The bounce list is still cleared; the refusal is reported after it (never as done).
+                    forbidden = e;
+                }
+            }
+            if (forbidden is not null)
+                throw forbidden;
             LogCleared(logger, tenantId, account.ConnectionId);
         }
     }
@@ -165,6 +187,12 @@ public sealed partial class SendGridSuppressionSync(
         {
             using var response = await client.DeleteSuppressionAsync(config.Region, apiKey, onBehalfOf, list, email, ct);
             status = (int)response.StatusCode;
+            // Fix round 1: a dealer's own key (no on-behalf-of) refused the global unsubscribe delete: a distinct code.
+            if (status == 403 && onBehalfOf is null && list == SendGridSuppressionList.Unsubscribes)
+            {
+                LogFailed(logger, connectionId, list, SuppressionForbidden);
+                throw new SendGridSuppressionSyncException(connectionId, SuppressionForbidden);
+            }
         }
         catch (Exception e) when (!ct.IsCancellationRequested && e is HttpRequestException or IOException or OperationCanceledException or TimeoutException)
         {

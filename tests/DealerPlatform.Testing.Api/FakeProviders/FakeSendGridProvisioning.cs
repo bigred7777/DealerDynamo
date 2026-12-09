@@ -22,7 +22,9 @@ namespace DealerPlatform.Testing.Api.FakeProviders;
 /// domain authentications (kept under <see cref="DealerAccount.DomainScope"/>) and its event webhooks through SendGrid's multiple Event Webhooks
 /// API (<c>GET /v3/user/webhooks/event/settings/all</c> with <c>max_allowed</c>, <c>POST /v3/user/webhooks/event/settings</c>, <c>GET</c>/<c>PATCH
 /// .../settings/{id}</c> and <c>.../settings/signed/{id}</c>), each operation checked against the key's scopes (403 without). Subusers and API
-/// keys are refused (403) for a dealer key.
+/// keys are refused (403) for a dealer key. Fix round 1: <c>/v3/scopes</c> reports only names on SendGrid's published API-key list; adding a
+/// webhook and deleting a global unsubscribe are governed by <see cref="DealerAccount.AllowWebhookCreate"/> and
+/// <see cref="DealerAccount.AllowGlobalSuppressionDelete"/>.
 /// </para>
 /// </summary>
 public sealed class FakeSendGridProvisioning
@@ -86,6 +88,18 @@ public sealed class FakeSendGridProvisioning
         /// <summary>The <c>max_allowed</c> SendGrid reports for the account's plan (1: a single event webhook).</summary>
         public int MaxWebhooks { get; set; } = 5;
 
+        /// <summary>
+        /// Fix round 1: whether the account's key may add an event webhook (<c>POST /v3/user/webhooks/event/settings</c>). No published API-key
+        /// scope governs it, so it is a switch of its own: allowed by default; false answers 403.
+        /// </summary>
+        public bool AllowWebhookCreate { get; set; } = true;
+
+        /// <summary>
+        /// Fix round 1: whether the account's key may delete a global unsubscribe (<c>DELETE /v3/asm/suppressions/global/{email}</c>); no
+        /// published API-key scope covers it. Allowed by default; false answers 403.
+        /// </summary>
+        public bool AllowGlobalSuppressionDelete { get; set; } = true;
+
         /// <summary>The account scope its domain authentications are kept under (<see cref="Domain.Subuser"/>).</summary>
         public string DomainScope => "dealer:" + UserId.ToString(System.Globalization.CultureInfo.InvariantCulture);
     }
@@ -112,15 +126,19 @@ public sealed class FakeSendGridProvisioning
     }
 
     /// <summary>
-    /// The scopes a dealer-owned key needs (Plan 5 Task 7; Plan 5 Task 9 adds the event webhook read and create scopes, domain authentication
-    /// create and validate, and the two suppression deletes), plus one other a real key carries.
+    /// The scopes a dealer-owned key carries by default: the eight the platform requires (Plan 5 Task 7 and 9), plus one other a real key can
+    /// carry. Fix round 1: only names from SendGrid's published API-key permission list, so <c>GET /v3/scopes</c> never reports a name an
+    /// API key cannot have (webhook create and global unsubscribe delete are switches on the account instead).
     /// </summary>
     public static readonly IReadOnlyList<string> DealerKeyScopes =
     [
         "mail.send", "user.webhooks.event.settings.update", "whitelabel.read", "user.username.read", "user.webhooks.event.settings.read",
-        "user.webhooks.event.settings.create", "whitelabel.create", "whitelabel.update", "asm.suppressions.global.delete", "suppression.bounces.delete",
-        "2fa_exempt",
+        "whitelabel.create", "whitelabel.update", "suppression.bounces.delete", "user.webhooks.event.test.read",
     ];
+
+    /// <summary>Names that are not on SendGrid's published API-key permission list: the fake never reports them from <c>/v3/scopes</c>.</summary>
+    public static readonly IReadOnlySet<string> UndocumentedApiKeyScopes =
+        new HashSet<string>(StringComparer.Ordinal) { "user.webhooks.event.settings.create", "asm.suppressions.global.delete" };
 
     /// <summary>Plan 5 Task 9: an event webhook the dealer already has in its account (another system's, unless the URL says otherwise).</summary>
     public DealerWebhook AddDealerWebhook(DealerAccount account, string? url, bool enabled = true, bool signed = false)
@@ -189,6 +207,18 @@ public sealed class FakeSendGridProvisioning
         var path = seen.Uri.AbsolutePath;
         if (path is "/v3/scopes" or "/v3/user/username")
             return Intercept?.Invoke(seen) ?? Identity(seen, path);
+        // Fix round 1: a dealer key's suppression DELETEs (a platform subuser's still go to FakeSendGrid.Respond).
+        if (seen.Method == HttpMethod.Delete && seen.Authorization is { } auth && auth.StartsWith("Bearer ", StringComparison.Ordinal)
+            && DealerAccounts.TryGetValue(auth[7..], out var owner)
+            && (path.StartsWith("/v3/asm/suppressions/global/", StringComparison.Ordinal) || path.StartsWith("/v3/suppression/bounces/", StringComparison.Ordinal)))
+        {
+            if (Intercept?.Invoke(seen) is { } interceptedDelete)
+                return interceptedDelete;
+            if (seen.OnBehalfOf is not null)
+                return Error(HttpStatusCode.Unauthorized);
+            var allowed = path.StartsWith("/v3/asm/", StringComparison.Ordinal) ? owner.AllowGlobalSuppressionDelete : owner.Scopes.Contains("suppression.bounces.delete");
+            return allowed ? new HttpResponseMessage(HttpStatusCode.NoContent) : Error(HttpStatusCode.Forbidden);
+        }
         if (!(path.StartsWith("/v3/subusers", StringComparison.Ordinal) || path.StartsWith("/v3/api_keys", StringComparison.Ordinal)
               || path.StartsWith("/v3/whitelabel/domains", StringComparison.Ordinal) || path.StartsWith("/v3/user/webhooks/event/settings", StringComparison.Ordinal)))
             return null;
@@ -428,7 +458,7 @@ public sealed class FakeSendGridProvisioning
             }
             if (path == "/v3/user/webhooks/event/settings" && post)
             {
-                if (!Has("user.webhooks.event.settings.create"))
+                if (!account.AllowWebhookCreate)
                     return Error(HttpStatusCode.Forbidden);
                 if (account.EventWebhooks.Count >= account.MaxWebhooks)
                     return Error(HttpStatusCode.BadRequest);
@@ -501,7 +531,10 @@ public sealed class FakeSendGridProvisioning
         if (key is null || !DealerAccounts.TryGetValue(key, out var account))
             return Error(HttpStatusCode.Unauthorized);
         if (path == "/v3/scopes")
-            return Json(HttpStatusCode.OK, new JsonObject { ["scopes"] = new JsonArray(account.Scopes.Select(x => (JsonNode)x).ToArray()) });
+            return Json(HttpStatusCode.OK, new JsonObject
+            {
+                ["scopes"] = new JsonArray(account.Scopes.Where(x => !UndocumentedApiKeyScopes.Contains(x)).Select(x => (JsonNode)x).ToArray()),
+            });
         return account.Scopes.Contains("user.username.read")
             ? Json(HttpStatusCode.OK, new JsonObject { ["username"] = account.Username, ["user_id"] = account.UserId })
             : Error(HttpStatusCode.Forbidden);

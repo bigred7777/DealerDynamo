@@ -134,6 +134,10 @@ public sealed partial class MessagingProviderResolver(
             // Plan 4 Task 13 fix round 1 (M7): a live email channel whose rooftop simply has no sender yet says so.
             if (channel == ContactChannel.Email && connection.Provider != ProviderKind.Logging && await live.IsLiveAsync(db, tenantId, rooftopId, channel, ct))
                 return Block(tenantId, rooftopId, channel, SendGateReasons.EmailSenderNotProvisioned);
+            // Plan 5 Task 9 fix round 1: a dealer-owned email account has a sender only once the rooftop's own domain (or the group's) is live,
+            // so a rooftop without one is not live: the gate says so rather than no-connection. Managed mode is unchanged.
+            if (channel == ContactChannel.Email && connection.Ownership == ConnectionOwnership.Dealer)
+                return Block(tenantId, rooftopId, channel, SendGateReasons.ChannelNotLive);
             return Block(tenantId, rooftopId, channel, SendGateReasons.NoConnection);
         }
 

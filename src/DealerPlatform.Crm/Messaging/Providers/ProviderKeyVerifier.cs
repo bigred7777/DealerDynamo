@@ -58,19 +58,22 @@ public sealed class ProviderKeyVerifier(TwilioProvisioningClient twilio, SendGri
     /// <item><c>mail.send</c>: sending.</item>
     /// <item><c>user.username.read</c>: <c>GET /v3/user/username</c>, the only call that names the account the key belongs to.</item>
     /// <item>Plan 5 Task 9, the signed event webhook (<see cref="SendGrid.SendGridAdoption"/> and the reconciler):
-    /// <c>user.webhooks.event.settings.read</c> (list and read the webhooks and their signing key), <c>.create</c> (add ours beside the
-    /// dealer's) and <c>.update</c> (its URL, events and signing).</item>
+    /// <c>user.webhooks.event.settings.read</c> (list and read the webhooks and their signing key) and <c>.update</c> (its URL, events and
+    /// signing).</item>
     /// <item>Plan 5 Task 9, the dealer's own domain: <c>whitelabel.read</c> (look up), <c>whitelabel.create</c> (authenticate) and
     /// <c>whitelabel.update</c> (validate).</item>
-    /// <item>Plan 5 Task 9, suppression sync and bounce clear: <c>asm.suppressions.global.delete</c> and <c>suppression.bounces.delete</c>.</item>
+    /// <item>Plan 5 Task 9, bounce clear and suppression sync: <c>suppression.bounces.delete</c>.</item>
     /// </list>
+    /// Fix round 1: only names on SendGrid's published API-key permission list. Two operations have no scope there and are not required up front:
+    /// adding an event webhook beside the dealer's (a 403 is <see cref="SendGrid.SendGridAdoption.WebhookCreateForbidden"/>) and deleting a
+    /// global unsubscribe (a 403 is <see cref="SendGrid.SendGridSuppressionSync.SuppressionForbidden"/>).
     /// </summary>
     public static readonly IReadOnlyList<string> SendGridRequiredScopes =
     [
         "mail.send", "user.username.read",
-        "user.webhooks.event.settings.read", "user.webhooks.event.settings.create", "user.webhooks.event.settings.update",
+        "user.webhooks.event.settings.read", "user.webhooks.event.settings.update",
         "whitelabel.read", "whitelabel.create", "whitelabel.update",
-        "asm.suppressions.global.delete", "suppression.bounces.delete",
+        "suppression.bounces.delete",
     ];
 
     /// <summary>The longest account reference accepted from a provider.</summary>

@@ -659,7 +659,10 @@ public sealed partial class OnboardingReconcilerJobHandler : IScheduledJobHandle
             case SendGridCallResult.NotFound:
                 await MoveAsync(db, tenantId, step, OnboardingStepStatus.ActionRequired, SendGridAdoption.WebhooksChanged, ct);
                 return;
-            case SendGridCallResult.AuthFailed:
+            case SendGridCallResult.AuthFailed failed:
+                // Fix round 1: a 401 (unknown or revoked key) also marks the connection AuthFailed, as for Twilio; a 403 may be a scope.
+                if (failed.Status == 401)
+                    await Connections.MarkAuthFailedAsync(db, connection.Id, SendGridAdoption.AuthFailedCode, ct);
                 await MoveAsync(db, tenantId, step, OnboardingStepStatus.ActionRequired, SendGridAdoption.AuthFailedCode, ct);
                 return;
             case not SendGridCallResult.Ok:
@@ -682,7 +685,9 @@ public sealed partial class OnboardingReconcilerJobHandler : IScheduledJobHandle
             case SendGridCallResult.Ok or SendGridCallResult.NotFound:
                 await MoveAsync(db, tenantId, step, OnboardingStepStatus.ActionRequired, SendGridAdoption.WebhooksChanged, ct);
                 return;
-            case SendGridCallResult.AuthFailed:
+            case SendGridCallResult.AuthFailed failed:
+                if (failed.Status == 401)
+                    await Connections.MarkAuthFailedAsync(db, connection.Id, SendGridAdoption.AuthFailedCode, ct);
                 await MoveAsync(db, tenantId, step, OnboardingStepStatus.ActionRequired, SendGridAdoption.AuthFailedCode, ct);
                 return;
             default:

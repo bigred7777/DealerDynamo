@@ -389,6 +389,55 @@ public sealed class DealerOwnedConnectionTests(PlatformFixture platform) : IAsyn
         AssertAbsent(await AuditTrailAsync(tenantId), SendGridKeyA, SendGridKeyB, "fake-dealer-sendgrid-key");
     }
 
+    /// <summary>Fix round 1: the eight scopes on SendGrid's published API-key list, exactly.</summary>
+    private static readonly string[] DocumentedScopes =
+    [
+        "mail.send", "user.username.read", "user.webhooks.event.settings.read", "user.webhooks.event.settings.update",
+        "whitelabel.read", "whitelabel.create", "whitelabel.update", "suppression.bounces.delete",
+    ];
+
+    [Fact]
+    public async Task Dealer_key_with_the_documented_scopes_is_accepted()
+    {
+        Assert.Equal(DocumentedScopes.Order(StringComparer.Ordinal), ProviderKeyVerifier.SendGridRequiredScopes.Order(StringComparer.Ordinal));
+        var h = await HostAsync();
+        var tenantId = await TenantAsync();
+        await GrantAsync(tenantId, EntitlementKeys.EmailDealerOwnedAccount);
+        // The eight and nothing more.
+        h.SendGridState.AddDealerAccount("fake-dealer-sendgrid-key-exact-5656", 7201, DocumentedScopes);
+        var (created, response) = await CreateAsync(h, tenantId, "SendGrid", "Dealer", null);
+        var cid = created.GetProperty("id").GetGuid();
+        var (_, put) = await PutSecretAsync(h, tenantId, cid, new { sendGridApiKey = "fake-dealer-sendgrid-key-exact-5656" }, ETag(response));
+        Assert.Equal((1, "7201"), ((await RowAsync(tenantId, cid)).SecretVersion, ConfigValue(await RowAsync(tenantId, cid), "verifiedAccountRef")));
+        Assert.NotNull(put);
+
+        // Any one of the eight missing: sendgrid-scope-missing.
+        var n = 0;
+        foreach (var missing in DocumentedScopes)
+        {
+            var key = "fake-dealer-sendgrid-key-less-" + (++n).ToString("D2", System.Globalization.CultureInfo.InvariantCulture);
+            h.SendGridState.AddDealerAccount(key, 7300 + n, DocumentedScopes.Where(x => x != missing));
+            var t = await GrantedTenantAsync();
+            var (c, r) = await CreateAsync(h, t, "SendGrid", "Dealer", null);
+            var (refused, _) = await PutSecretAsync(h, t, c.GetProperty("id").GetGuid(), new { sendGridApiKey = key }, ETag(r),
+                HttpStatusCode.BadRequest, ValidationFailed);
+            Assert.Equal("sendgrid-scope-missing", CredentialsError(refused));
+        }
+
+        async Task<Guid> GrantedTenantAsync()
+        {
+            var granted = await TenantAsync();
+            await GrantAsync(granted, EntitlementKeys.EmailDealerOwnedAccount);
+            return granted;
+        }
+    }
+
+    private static string? ConfigValue(ProviderConnection row, string name)
+    {
+        using var document = JsonDocument.Parse(row.ConfigJson ?? "{}");
+        return document.RootElement.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+    }
+
     [Fact]
     public async Task Sendgrid_key_missing_scope_is_refused()
     {
