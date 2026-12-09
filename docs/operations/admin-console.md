@@ -98,6 +98,7 @@ order they arrived, in batches, and each becomes a normal lead (routed, assigned
 - Leads that were held while the dealer was Suspended are never processed.
 - The dealer is hidden from the staff dealer list unless you ask for closed dealers. You can still open it in the staff console, but you
   cannot start a view-as-dealer session for it, so you cannot open its dealer administration area or change anything as the dealer.
+  Without a session you can still look at its ordinary data read-only (section 3).
 - **Closing cannot be undone.** A Closed dealer can never be given another status.
 
 ---
@@ -147,8 +148,12 @@ name, the campaign sending rate, and whether texting and email are switched on.
 **Which dealers.** You can start a session for a Trial, Active or Suspended dealer. You cannot start or renew one for a Closed dealer
 (`tenant-closed`), and an open session stops working if the dealer is closed. A Closed dealer is still visible in the staff console.
 
+**Without a session.** You can still look at a dealer's ordinary data as the dealer, read only, for any dealer including a Closed one. You
+cannot open the dealer administration area that way, and you cannot change anything. Every such look is recorded against you.
+
 **Everything is recorded.** Every change made in a session is recorded against you, with the session's reason. The dealer's own history
-shows "DealerDynamo staff", never your name, along with when each session started and ended.
+shows "DealerDynamo staff", never your name, along with when each session started and, if it was ended, when. A session that simply
+expires has no end entry.
 
 ---
 
@@ -220,11 +225,14 @@ The dealer's administrator enters the keys in the dealer administration area, or
 
 - The **Account SID** and **Auth Token** are always required. Twilio signs the messages it sends us with the Auth Token, so the platform
   needs it even when an API key is given.
-- An **API key pair** (key SID and secret) is optional. If given, the platform sends with it. A Standard key works. A Restricted key must be
-  allowed to read the account's phone numbers. A Restricted key without that permission is reported as `twilio-auth-failed`, because Twilio
-  answers it exactly as it answers a wrong key.
+- An **API key pair** (key SID and secret) is optional. If given, the platform uses it for everything it does in the dealer's account.
+  Use a Standard API key, or leave the key pair out and give only the Auth Token. A Restricted key is checked only for permission to read
+  phone numbers when it is entered. The platform also uses the key to read and change messaging services and to send texts, so a
+  Restricted key without those permissions is accepted at first and then fails later as `twilio-auth-failed`, which stops texting for that
+  dealer. The same happens if the dealer narrows a key's permissions later. A Restricted key that cannot read phone numbers is refused at
+  once, also as `twilio-auth-failed`, because Twilio answers it exactly as it answers a wrong key.
 
-**SendGrid key:** an API key with exactly these permissions:
+**SendGrid key:** an API key with at least these permissions, and preferably only these:
 
 | Permission | Why |
 |---|---|
@@ -239,7 +247,10 @@ The dealer's administrator enters the keys in the dealer administration area, or
 
 A key missing any of these is refused (`sendgrid-scope-missing`).
 
-**SendGrid accounts in the EU region are not supported in this release** (`sendgrid-region-not-supported`).
+**SendGrid accounts in the EU region are not supported in this release.** Before you start, ask the dealer whether their SendGrid
+account is in the EU region, and stop if it is. The code `sendgrid-region-not-supported` appears only if the connection was created with
+the EU region setting. Key checks always go to SendGrid's global service, so an EU key will most likely be refused first as
+`sendgrid-auth-failed`.
 
 ### 6.2 Bring-your-own Twilio
 
@@ -284,7 +295,9 @@ confirm the replacement.
 **If the dealer later changes things in Twilio.** The platform checks the connected service every 15 minutes. If the dealer changes its
 webhook addresses, turns on per-number webhooks or deletes the service, texting at that dealer is taken out of live (`webhooks-changed` or
 `adopted-service-missing`). To repair it, connect the same messaging service again (confirming the replacement if the addresses now point
-elsewhere). If the campaign loses its approval, the platform shows `campaign-not-approved` on the campaign step but does not take texting
+elsewhere). If the change was per-number webhooks being switched on, connecting again is refused (`inbound-webhook-on-number`) until the
+dealer switches that off in Twilio. If the dealer's keys stop working, texting stops (`twilio-auth-failed`) until the dealer enters
+working keys. If the campaign loses its approval, the platform shows `campaign-not-approved` on the campaign step but does not take texting
 out of live; it clears by itself when the campaign is approved again.
 
 **Duplicate STOP confirmations.** A dealer's own Twilio account usually has Twilio's built-in STOP replies switched on. Twilio then answers
@@ -352,11 +365,11 @@ These are the codes you may see for the features in this guide. Codes from manag
 | `twilio-auth-failed` | Twilio did not accept the keys: a wrong Account SID or Auth Token, a key pair of another account, or a Restricted API key without permission to read phone numbers. Seen during an onboarding step, it means the stored keys stopped working and texting at that dealer stops. | Ask the dealer for the current Auth Token, or a Standard API key. |
 | `twilio-account-not-active` | The dealer's Twilio account is suspended or closed at Twilio. | The dealer must reactivate it with Twilio, then enter the keys again. |
 | `twilio-account-mismatch` | Twilio answered for a different account than the Account SID on the connection. | Check the Account SID the dealer gave. |
-| `twilio-key-scope-missing` | Twilio refused the API key permission to read the account's phone numbers. | Ask for a Standard API key, or a Restricted key that can read phone numbers. |
+| `twilio-key-scope-missing` | Twilio refused the API key permission to read the account's phone numbers. | Ask for a Standard API key. |
 | `sendgrid-auth-failed` | SendGrid did not accept the API key. Seen after connecting, it means the stored key stopped working and email at that dealer stops. | Ask the dealer for a working key with the permissions in section 6.1. |
-| `sendgrid-scope-missing` | The SendGrid key is missing one of the required permissions. | Ask for a key with exactly the permissions in section 6.1. |
+| `sendgrid-scope-missing` | The SendGrid key is missing one of the required permissions. | Ask for a key with at least the permissions in section 6.1, and preferably only those. |
 | `sendgrid-forbidden` | SendGrid refused the key permission to read our webhook during the regular check. Email stays live. | Ask the dealer to restore the key's permissions. It clears by itself on the next good check. |
-| `sendgrid-region-not-supported` | The dealer's SendGrid account is in the EU region. | Not supported in this release. |
+| `sendgrid-region-not-supported` | The dealer's connection was created with the EU region setting. (An EU key usually shows first as `sendgrid-auth-failed`.) | Not supported in this release. Ask about the region before starting. |
 | `sendgrid-not-connected` | A domain or test-email step was tried before the dealer's SendGrid account was connected. | Connect the account first (section 6.3, step 4). |
 | `sendgrid-webhook-create-forbidden` | SendGrid refused to let the key add our event webhook. Nothing was changed. | Ask the dealer to check the key's permissions with SendGrid, then connect again. |
 | `sendgrid-suppression-forbidden` | After a customer opted back in to email, SendGrid refused to let the key lift the customer's unsubscribe. The task is set aside for engineering after a few tries. | Report it to engineering. The customer's email may stay blocked at SendGrid until it is lifted. |
@@ -373,7 +386,7 @@ These are the codes you may see for the features in this guide. Codes from manag
 | `inbound-method-not-post` | The messaging service delivers incoming texts by a method other than POST. | The dealer changes it to POST in Twilio, then you connect again. |
 | `number-not-in-service` | The number is not in the connected messaging service. | The dealer adds it to the service in Twilio, or you choose another number. |
 | `number-assigned-to-another-rooftop` | The number is already assigned to another store. | Choose another number for this store. |
-| `number-already-assigned` | The number is already in use as another store's incoming address. | Release or reassign that address, then try again. |
+| `number-already-assigned` | The number is already in use as an incoming address, by another store or by another dealer. | Release or reassign that address, then try again. If no store of this dealer has it, report it to engineering. |
 | `numbers-per-rooftop-exceeded` | The store already has as many numbers as its contract allows. | Raise the store's number limit first, if the contract allows. |
 | `own-domain-required` | A test email was tried for a store with no verified domain of its own or the group's, or email sign-off was tried before any domain was verified. | Verify the dealer's domain first. |
 | `channel-not-live` | The store cannot send on this channel yet: its onboarding is not finished. For bring-your-own email, see "When a store is live for email" (section 6.3). | Finish the remaining steps for that store. |
@@ -385,7 +398,7 @@ These are the codes you may see for the features in this guide. Codes from manag
 ## 8. Before go-live
 
 The bring-your-own features have only been tested against stand-ins for Twilio and SendGrid. Before the first bring-your-own dealer goes
-live, check these with real provider accounts:
+live, check these with real provider accounts (the last item needs only a test dealer):
 
 - [ ] **Key checks.** How Twilio and SendGrid really answer the key checks: a good key, a wrong key, a key of another account, a Twilio
       Restricted key without phone-number access, and a SendGrid key missing a permission.
@@ -395,3 +408,9 @@ live, check these with real provider accounts:
       signing it, and telling a one-webhook plan from a several-webhook plan.
 - [ ] **SendGrid webhook permission.** Which key permission, if any, SendGrid requires to add an event webhook.
 - [ ] **SendGrid global unsubscribes.** Whether an API key can remove a customer from SendGrid's global unsubscribe list at all.
+- [ ] **Twilio Restricted keys.** Which permissions a Restricted API key needs for everything the platform does (reading phone numbers,
+      reading and changing messaging services, sending texts), so the guide can name them.
+- [ ] **EU SendGrid keys.** How an EU-region SendGrid key is answered by the key check (most likely as `sendgrid-auth-failed`).
+- [ ] **Suspension and follow-ups.** Follow-up sequence steps and appointment reminders during a suspension were described from the code
+      and have no automated test yet. Suspend a test dealer with a running sequence and a due reminder, and confirm both behave as
+      section 1 says.
