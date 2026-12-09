@@ -10,6 +10,7 @@ using DealerPlatform.Crm.Contracts;
 using DealerPlatform.Crm.Handlers;
 using DealerPlatform.Crm.Intake;
 using DealerPlatform.Crm.Messaging;
+using DealerPlatform.Crm.Messaging.Providers;
 using DealerPlatform.Crm.Pipeline;
 using DealerPlatform.Crm.Processes;
 using DealerPlatform.Crm.Tests.Infrastructure;
@@ -24,6 +25,7 @@ using DealerPlatform.Testing.Api;
 using DealerPlatform.Workers.Scheduling;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using TaskStatus = DealerPlatform.Data.Crm.TaskStatus;
 
@@ -355,6 +357,66 @@ public sealed class ProcessTests(PlatformFixture platform) : IAsyncLifetime
         await RunJobAsync(c, enrollment.Id);
         Assert.Single(await OutboundAsync(c, lead.LeadId));
         Assert.Empty(await SkipNotesAsync(c, lead.LeadId));
+    }
+
+    private sealed class CountingSms : ISmsProvider
+    {
+        public int Calls;
+
+        public Task<ProviderSendResult> SendAsync(DealerPlatform.Crm.Messaging.Providers.ProviderConnectionContext connection, OutboundSms sms, CancellationToken ct)
+        {
+            Interlocked.Increment(ref Calls);
+            return Task.FromResult(new ProviderSendResult("s-" + Guid.NewGuid()));
+        }
+    }
+
+    [Fact]
+    public async Task Auto_step_due_while_suspended_fails_and_the_enrollment_completes()
+    {
+        // Final review C1: a cadence step due while the dealer is Suspended. Its text is failed by the sending gate (tenant-inactive) without a
+        // provider call, the enrollment moves on and completes, nothing goes out after reactivation, and nothing logs at Error or above.
+        var c = await SetupAsync();
+        var template = await TemplateAsync(c, ContactChannel.Sms, "Hi {{customer.firstName}}, still interested?");
+        await ProcessAsync(c, LeadSourceCategory.Internet, new StepSpec(TaskType.Sms, 60, Auto: true, TemplateId: template));
+        var lead = await LeadAsync(c);
+        await WrittenSmsConsentAsync(c, lead);
+        var enrollment = await EnrollmentAsync(c, lead.LeadId);
+        await CrmTestData.SetTenantStatusAsync(Sql, c.TenantId, TenantStatus.Suspended);
+
+        var capture = new CapturingLoggerProvider();
+        using var logs = LoggerFactory.Create(b => b.SetMinimumLevel(LogLevel.Trace).AddProvider(capture));
+        var sms = new CountingSms();
+        var messages = CrmTestData.Messages(new FakeSettings(Eastern), c.Time, sms, new NullEmail(), Tokens(), logs);
+        var handler = new ProcessStepJobHandler(messages, c.Enrollments, c.Time, logs.CreateLogger<ProcessStepJobHandler>());
+        async Task RunAsync()
+        {
+            await using var db = TenantScope.Create(Sql, c.TenantId);
+            await using var tx = await db.Database.BeginTransactionAsync(Ct);
+            await handler.HandleAsync(new ScheduledJobContext(Guid.NewGuid(), c.TenantId, CrmEvents.ProcessStepJob, enrollment.Id, 1, Guid.NewGuid()), db, Ct);
+            await db.SaveChangesAsync(Ct);
+            await tx.CommitAsync(Ct);
+        }
+
+        c.Time.Now = c.Start.AddMinutes(60);
+        await RunAsync();
+        var message = Assert.Single(await OutboundAsync(c, lead.LeadId));
+        await using (var db = TenantScope.Create(Sql, c.TenantId))
+            Assert.Equal(SendOutcome.Failed, await messages.SendQueuedAsync(db, message.Id, Ct));
+        Assert.Equal(DeliveryStatus.Failed, Assert.Single(await OutboundAsync(c, lead.LeadId)).DeliveryStatus);
+        Assert.True(await ReadAsync(c.TenantId, db => db.Set<Activity>().AnyAsync(a => a.LeadId == lead.LeadId && a.Outcome == MessageService.FailedOutcome
+            && a.Body!.Contains(SendGateReasons.TenantInactive))));
+        Assert.Equal(0, sms.Calls);
+        var done = await EnrollmentAsync(c, lead.LeadId);
+        Assert.Equal((EnrollmentStatus.Completed, (Guid?)null), (done.Status, done.CurrentStepId));
+
+        // Reactivated: the failed text stays failed and the completed enrollment sends nothing more.
+        await CrmTestData.SetTenantStatusAsync(Sql, c.TenantId, TenantStatus.Active);
+        await using (var db = TenantScope.Create(Sql, c.TenantId))
+            await messages.SendQueuedAsync(db, message.Id, Ct);
+        await RunAsync();
+        Assert.Equal(DeliveryStatus.Failed, Assert.Single(await OutboundAsync(c, lead.LeadId)).DeliveryStatus);
+        Assert.Equal(0, sms.Calls);
+        Assert.DoesNotContain(capture.Entries, e => e.Level >= LogLevel.Error);
     }
 
     [Fact]

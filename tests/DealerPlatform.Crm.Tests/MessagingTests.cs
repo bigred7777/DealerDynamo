@@ -10,6 +10,7 @@ using DealerPlatform.Crm.Tests.Infrastructure;
 using DealerPlatform.Data;
 using DealerPlatform.Data.Crm;
 using DealerPlatform.Data.Platform;
+using SendGateReasons = DealerPlatform.Crm.Messaging.Providers.SendGateReasons;
 using DealerPlatform.Messaging;
 using DealerPlatform.Messaging.Scheduling;
 using DealerPlatform.Testing;
@@ -637,6 +638,47 @@ public sealed class MessagingTests(PlatformFixture platform) : IAsyncLifetime
         await RunSendJobAsync(s.TenantId, messageId, Service(settings, new FixedTime(new DateTime(2026, 7, 1, 12, 0, 5, DateTimeKind.Utc)), sms));
         Assert.Single(sms.Sent);
         Assert.Equal(DeliveryStatus.Sent, (await MessageAsync(s.TenantId, messageId)).DeliveryStatus);
+    }
+
+    [Fact]
+    public async Task Deferred_send_job_due_while_suspended_fails_without_a_provider_call()
+    {
+        // Final review C1: a crm.message.send job (a message deferred by quiet hours) that comes due while the dealer is Suspended: the message
+        // is failed by the sending gate (tenant-inactive), no provider call, and nothing goes out after reactivation.
+        var s = await StoreAsync("Eastern Standard Time");
+        await ConsentAsync(s.TenantId, s.CustomerId, ContactChannel.Sms, s.Phone, ConsentStatus.OptIn, DateTime.UtcNow.AddDays(-1), ConsentBasis.Written, "form:7");
+        Guid messageId;
+        await using (var db = TenantScope.Create(Sql, s.TenantId))
+        {
+            var conversation = new Conversation { TenantId = s.TenantId, CustomerId = s.CustomerId, Channel = ContactChannel.Sms, RooftopId = s.A };
+            db.Add(conversation);
+            var message = new Message
+            {
+                TenantId = s.TenantId, ConversationId = conversation.Id, Direction = Direction.Outbound, FromAddress = "+15550000000", ToAddress = s.Phone,
+                Body = "Checking in", DeliveryStatus = DeliveryStatus.Queued, SentAt = DateTime.UtcNow, Purpose = MessagePurpose.Automated,
+            };
+            db.Add(message);
+            await db.SaveChangesAsync();
+            messageId = message.Id;
+        }
+        var settings = new FakeSettings(new() { ["TimeZone"] = "Eastern Standard Time" });
+        var sms = new RecordingSms();
+        await HandleQueuedAsync(s.TenantId, messageId, Service(settings, new FixedTime(new DateTime(2026, 7, 1, 2, 30, 0, DateTimeKind.Utc)), sms));
+        Assert.Single(await JobsAsync(s.TenantId, CrmEvents.MessageSendJob, messageId));
+
+        await CrmTestData.SetTenantStatusAsync(Sql, s.TenantId, TenantStatus.Suspended);
+        var morning = Service(settings, new FixedTime(new DateTime(2026, 7, 1, 12, 0, 5, DateTimeKind.Utc)), sms);
+        await RunSendJobAsync(s.TenantId, messageId, morning);
+        Assert.Empty(sms.Sent);
+        Assert.Equal(DeliveryStatus.Failed, (await MessageAsync(s.TenantId, messageId)).DeliveryStatus);
+        Assert.Contains(SendGateReasons.TenantInactive,
+            await ReadAsync(s.TenantId, db => db.Set<Activity>().AsNoTracking().Where(a => a.Outcome == MessageService.FailedOutcome).Select(a => a.Body).SingleAsync()),
+            StringComparison.Ordinal);
+
+        await CrmTestData.SetTenantStatusAsync(Sql, s.TenantId, TenantStatus.Active);
+        await RunSendJobAsync(s.TenantId, messageId, morning);
+        Assert.Empty(sms.Sent);
+        Assert.Equal(DeliveryStatus.Failed, (await MessageAsync(s.TenantId, messageId)).DeliveryStatus);
     }
 
     [Fact]

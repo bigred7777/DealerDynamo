@@ -1618,6 +1618,38 @@ public sealed class InboundMessagingTests(PlatformFixture platform) : IAsyncLife
         Assert.Empty(await InboundAsync(s.TenantId));
     }
 
+    [Theory]
+    [InlineData(TenantStatus.Suspended)]
+    [InlineData(TenantStatus.Closed)]
+    public async Task Unknown_stop_tier2_phrase_and_start_are_honoured_while_inactive(TenantStatus status)
+    {
+        // Final review C1: consent handling never depends on the account status, for a number the dealer does not know too.
+        var s = await StoreAsync();
+        await CrmTestData.SetTenantStatusAsync(Sql, s.TenantId, status);
+        var stranger = FictionalPhone();
+
+        // STOP from an unknown number: recorded for the number (no customer), and confirmed.
+        await AcceptedAsync(SmsAsync(s, "STOP", from: stranger));
+        var stop = Assert.Single(await ConsentsAsync(s.TenantId, ContactChannel.Sms, stranger));
+        Assert.Equal((ConsentStatus.OptOut, InboundMessageService.SmsKeywordSource, (Guid?)null), (stop.Status, stop.Source, stop.CustomerId));
+
+        // A Tier 2 phrase from the known customer: an opt-out, confirmed.
+        await AcceptedAsync(SmsAsync(s, "please stop texting me"));
+        var phrase = Assert.Single(await ConsentsAsync(s.TenantId, ContactChannel.Sms, s.Phone));
+        Assert.Equal((ConsentStatus.OptOut, InboundMessageService.SmsPhraseSource, (Guid?)s.CustomerId), (phrase.Status, phrase.Source, phrase.CustomerId));
+
+        // START from the unknown number: opted back in (an inbound-initiated opt-in), no confirmation of its own.
+        await AcceptedAsync(SmsAsync(s, "START", from: stranger));
+        var latest = (await ConsentsAsync(s.TenantId, ContactChannel.Sms, stranger)).Last();
+        Assert.Equal((ConsentStatus.OptIn, ConsentBasis.InboundInitiated), (latest.Status, latest.Basis));
+
+        Assert.Equal(2, (await OutboxAsync(s.TenantId, CrmEvents.SystemSmsRequested)).Count);
+        Assert.Empty(await InboundAsync(s.TenantId));
+        Assert.Equal(0, await ReadAsync(s.TenantId, db => db.Set<LeadRawPayload>().CountAsync()));
+        Assert.Equal(0, await ReadAsync(s.TenantId, db => db.Set<Lead>().CountAsync()));
+        Assert.DoesNotContain(_api.Logs.Entries, l => l.AllText.Contains(stranger, StringComparison.Ordinal));
+    }
+
     [Fact]
     public async Task Help_is_answered_while_suspended()
     {

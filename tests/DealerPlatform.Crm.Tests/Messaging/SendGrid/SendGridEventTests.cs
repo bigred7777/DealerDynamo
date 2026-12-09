@@ -278,6 +278,23 @@ public sealed class SendGridEventTests(PlatformFixture platform) : IAsyncLifetim
         Assert.DoesNotContain(_api.Logs.Entries, l => l.AllText.Contains(s.Email, StringComparison.OrdinalIgnoreCase));
     }
 
+    [Theory]
+    [InlineData(TenantStatus.Suspended)]
+    [InlineData(TenantStatus.Closed)]
+    public async Task Signed_delivery_and_unsubscribe_events_apply_while_inactive(TenantStatus status)
+    {
+        // Final review C1: the signed provider route keeps working for an inactive dealer: delivery status and unsubscribes are recorded.
+        var s = await SeedAsync();
+        await CrmTestData.SetTenantStatusAsync(Sql, s.SendGrid.TenantId, status);
+
+        await AssertOkAsync(await PostAsync(s.SendGrid, Batch(Event(s, "delivered"), Event(s, "unsubscribe"))));
+
+        Assert.Equal(DeliveryStatus.Delivered, (await MessageAsync(s.SendGrid.TenantId, s.MessageId)).DeliveryStatus);
+        var optOut = Assert.Single(await OptOutsAsync(s.SendGrid.TenantId, s.Email));
+        Assert.Equal((EmailOptOutSources.Unsubscribe, (Guid?)s.CustomerId), (optOut.Source, optOut.CustomerId));
+        Assert.DoesNotContain(_api.Logs.Entries, l => l.AllText.Contains(s.Email, StringComparison.OrdinalIgnoreCase));
+    }
+
     [Fact]
     public async Task Duplicate_sendgrid_event_is_idempotent()
     {
