@@ -31,6 +31,13 @@ public interface IChannelLiveStatus
     Task<bool> IsLiveAsync(PlatformDbContext db, Guid tenantId, Guid rooftopId, ContactChannel channel, CancellationToken ct);
 
     /// <summary>
+    /// Plan 5 Task 11: <see cref="IsLiveAsync"/> for every one of <paramref name="rooftopIds"/> and both channels at once, from ONE load of the
+    /// tenant's onboarding rows (plus, for email, one dealer-owned check): the same rules, the same answers, without a query per rooftop and
+    /// channel. Ids that are not rooftops of the tenant are simply never live. Same context requirement as <see cref="IsLiveAsync"/>.
+    /// </summary>
+    Task<ChannelLiveRooftops> LiveRooftopsAsync(PlatformDbContext db, Guid tenantId, IReadOnlyCollection<Guid> rooftopIds, CancellationToken ct);
+
+    /// <summary>
     /// Plan 4 Task 12: whether the rooftop's onboarding test text may go out before SMS is live: every step before <c>test-send</c> is Done (the
     /// whole <c>SmsBrand</c> track of its brand unit and the rooftop's <c>number</c>) and <paramref name="messageId"/> is the rooftop's
     /// <c>SmsRooftop/test-send</c> step's ProviderRef while that step is InProgress or WaitingOnProvider. Only an operator's <c>test-send</c>
@@ -45,6 +52,9 @@ public interface IChannelLiveStatus
     /// </summary>
     Task<bool> IsOnboardingEmailTestSendAsync(PlatformDbContext db, Guid tenantId, Guid messageId, CancellationToken ct);
 }
+
+/// <summary>Plan 5 Task 11: the rooftops (of those asked about) whose SMS and whose email channel is live (<see cref="IChannelLiveStatus.LiveRooftopsAsync"/>).</summary>
+public sealed record ChannelLiveRooftops(IReadOnlySet<Guid> Sms, IReadOnlySet<Guid> Email);
 
 /// <summary>
 /// The email and SMS live checks of <see cref="IChannelLiveStatus"/>.
@@ -116,32 +126,66 @@ public sealed class ChannelLiveStatus(TimeProvider? time = null) : IChannelLiveS
             .Where(o => o.TenantId == tenantId && (o.RooftopId == rooftopId || o.RooftopId == null))
             .ToListAsync(ct);
 
-        var rooftopRows = rows.Where(o => o.RooftopId == rooftopId).ToList();
-
-        bool Done(OnboardingTrack track, Guid? unit, string step) =>
-            rows.Any(o => o.Track == track && o.RooftopId == unit && o.Step == step && o.Status == OnboardingStepStatus.Done);
-
-        bool TrackDone(OnboardingTrack track, Guid? unit) => OnboardingSteps.For(track).All(step => Done(track, unit, step));
-
-        switch (channel)
+        return channel switch
         {
-            case ContactChannel.Sms:
-                if (!TrackDone(OnboardingTrack.SmsRooftop, rooftopId))
-                    return false;
-                var ownBrand = OnboardingService.IsOwnBrandUnit(rooftopRows);
-                return TrackDone(OnboardingTrack.SmsBrand, ownBrand ? rooftopId : null);
-            case ContactChannel.Email:
-                var ownDomain = TrackDone(OnboardingTrack.EmailRooftopDomain, rooftopId) || TrackDone(OnboardingTrack.EmailGroupDomain, null);
-                // Plan 5 Task 9 (review fix round 1): dealer-owned email needs (a) the adopted connect steps, (b) an own-domain sender for this
-                // rooftop, (c) the test email delivered and (d) the operator's sign-off. Managed mode is unchanged.
-                if (await DealerOwnedEmailAsync(db, tenantId, ct))
-                    return Connected(rows) && ownDomain
-                           && Done(OnboardingTrack.EmailGroup, null, OnboardingSteps.TestSend) && Done(OnboardingTrack.EmailGroup, null, OnboardingSteps.Live);
-                return TrackDone(OnboardingTrack.EmailGroup, null)
-                    || (ownDomain && Done(OnboardingTrack.EmailGroup, null, OnboardingSteps.Subuser) && Done(OnboardingTrack.EmailGroup, null, OnboardingSteps.Subdomain));
-            default:
-                return false;
-        }
+            ContactChannel.Sms => SmsLive(rows, rooftopId),
+            ContactChannel.Email => EmailLive(rows, rooftopId, await DealerOwnedEmailAsync(db, tenantId, ct)),
+            _ => false,
+        };
     }
 
+    /// <inheritdoc />
+    public async Task<ChannelLiveRooftops> LiveRooftopsAsync(PlatformDbContext db, Guid tenantId, IReadOnlyCollection<Guid> rooftopIds, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        ArgumentNullException.ThrowIfNull(rooftopIds);
+        if (db.Tenant.TenantId != tenantId)
+            throw new InvalidOperationException("The context's tenant is not the rooftop's tenant.");
+        if (rooftopIds.Count == 0)
+            return new ChannelLiveRooftops(new HashSet<Guid>(), new HashSet<Guid>());
+
+        // One query for all of the tenant's onboarding rows (every rooftop's and the group's); each rooftop is then judged on exactly the rows
+        // IsLiveAsync would have loaded for it (its own and the group's), by the same rules.
+        var all = await db.Set<MessagingOnboarding>().AsNoTracking().Where(o => o.TenantId == tenantId).ToListAsync(ct);
+        var dealerOwnedEmail = await DealerOwnedEmailAsync(db, tenantId, ct);
+        var sms = new HashSet<Guid>();
+        var email = new HashSet<Guid>();
+        foreach (var rooftopId in rooftopIds.Distinct())
+        {
+            var rows = all.Where(o => o.RooftopId == rooftopId || o.RooftopId == null).ToList();
+            if (SmsLive(rows, rooftopId))
+                sms.Add(rooftopId);
+            if (EmailLive(rows, rooftopId, dealerOwnedEmail))
+                email.Add(rooftopId);
+        }
+        return new ChannelLiveRooftops(sms, email);
+    }
+
+    private static bool Done(List<MessagingOnboarding> rows, OnboardingTrack track, Guid? unit, string step) =>
+        rows.Any(o => o.Track == track && o.RooftopId == unit && o.Step == step && o.Status == OnboardingStepStatus.Done);
+
+    private static bool TrackDone(List<MessagingOnboarding> rows, OnboardingTrack track, Guid? unit) =>
+        OnboardingSteps.For(track).All(step => Done(rows, track, unit, step));
+
+    /// <summary>SMS, on the rooftop's and the group's rows: the rooftop's whole track and its brand unit's whole brand track.</summary>
+    private static bool SmsLive(List<MessagingOnboarding> rows, Guid rooftopId)
+    {
+        if (!TrackDone(rows, OnboardingTrack.SmsRooftop, rooftopId))
+            return false;
+        var ownBrand = OnboardingService.IsOwnBrandUnit(rows.Where(o => o.RooftopId == rooftopId));
+        return TrackDone(rows, OnboardingTrack.SmsBrand, ownBrand ? rooftopId : null);
+    }
+
+    /// <summary>Email, on the rooftop's and the group's rows, in the tenant's email mode (<paramref name="dealerOwned"/>).</summary>
+    private static bool EmailLive(List<MessagingOnboarding> rows, Guid rooftopId, bool dealerOwned)
+    {
+        var ownDomain = TrackDone(rows, OnboardingTrack.EmailRooftopDomain, rooftopId) || TrackDone(rows, OnboardingTrack.EmailGroupDomain, null);
+        // Plan 5 Task 9 (review fix round 1): dealer-owned email needs (a) the adopted connect steps, (b) an own-domain sender for this
+        // rooftop, (c) the test email delivered and (d) the operator's sign-off. Managed mode is unchanged.
+        if (dealerOwned)
+            return Connected(rows) && ownDomain
+                   && Done(rows, OnboardingTrack.EmailGroup, null, OnboardingSteps.TestSend) && Done(rows, OnboardingTrack.EmailGroup, null, OnboardingSteps.Live);
+        return TrackDone(rows, OnboardingTrack.EmailGroup, null)
+            || (ownDomain && Done(rows, OnboardingTrack.EmailGroup, null, OnboardingSteps.Subuser) && Done(rows, OnboardingTrack.EmailGroup, null, OnboardingSteps.Subdomain));
+    }
 }

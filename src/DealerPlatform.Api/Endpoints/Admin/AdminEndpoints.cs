@@ -102,20 +102,28 @@ public static partial class AdminEndpoints
         var rooftops = await db.Set<Rooftop>().AsNoTracking().Where(r => r.TenantId == tenantId).Select(r => r.Id).ToListAsync(ct);
         var now = Now(time);
 
+        // Plan 5 Task 11: every rooftop's liveness, both channels, from one load of the onboarding rows (the sending gate's rules).
+        var liveRooftops = await live.LiveRooftopsAsync(db, tenantId, rooftops, ct);
         var channels = new List<ChannelView>();
-        foreach (var (channel, contact) in new[] { (ProviderChannel.Sms, ContactChannel.Sms), (ProviderChannel.Email, ContactChannel.Email) })
+        foreach (var channel in new[] { ProviderChannel.Sms, ProviderChannel.Email })
         {
-            // The shared rules: SMS by its entitlement (as provisioning), email by its connections, else its entitlement (Task 9).
-            var dealerOwned = channel == ProviderChannel.Email
-                ? await ProviderConnectionService.IsDealerOwnedEmailAsync(db, tenantId, now, ct)
-                : await ProviderConnectionService.IsDealerOwnedAsync(db, tenantId, channel, now, ct);
-            var liveEverywhere = rooftops.Count > 0;
-            foreach (var rooftop in rooftops)
-                liveEverywhere = liveEverywhere && await live.IsLiveAsync(db, tenantId, rooftop, contact, ct);
+            var dealerOwned = await DealerOwnedAsync(db, tenantId, channel, now, ct);
+            var liveSet = channel == ProviderChannel.Sms ? liveRooftops.Sms : liveRooftops.Email;
+            var liveEverywhere = rooftops.Count > 0 && rooftops.All(liveSet.Contains);
             channels.Add(ProjectChannel(channel, dealerOwned, liveEverywhere));
         }
         return TypedResults.Ok(ProjectOverview(tenant.Status, tenant.TrialEndsAt, channels));
     }
+
+    /// <summary>
+    /// Whether <paramref name="channel"/> is dealer-owned for the tenant, by the shared rules: SMS by its entitlement (as provisioning), email by
+    /// its connections, else its entitlement (<see cref="ProviderConnectionService.IsDealerOwnedEmailAsync"/>, Task 9). Also the staff dealer
+    /// list's <c>dealerOwned</c> (Task 11).
+    /// </summary>
+    internal static Task<bool> DealerOwnedAsync(PlatformDbContext db, Guid tenantId, ProviderChannel channel, DateTime nowUtc, CancellationToken ct) =>
+        channel == ProviderChannel.Email
+            ? ProviderConnectionService.IsDealerOwnedEmailAsync(db, tenantId, nowUtc, ct)
+            : ProviderConnectionService.IsDealerOwnedAsync(db, tenantId, channel, nowUtc, ct);
 
     /// <summary>The tenant's status and trial end, and per channel its account mode and whether it is live at every rooftop.</summary>
     private static OverviewView ProjectOverview(TenantStatus status, DateTime? trialEndsAt, IReadOnlyList<ChannelView> channels) =>
@@ -168,7 +176,17 @@ public static partial class AdminEndpoints
         var tenantId = TenantOf(request);
         if (rooftopId is { } r && !await db.Set<Rooftop>().AsNoTracking().AnyAsync(x => x.Id == r && x.TenantId == tenantId, ct))
             return SettingsEndpoints.RooftopNotFound();
-        var now = Now(time);
+        return TypedResults.Ok(await UsageViewsAsync(db, meter, tenantId, rooftopId, Now(time), ct));
+    }
+
+    /// <summary>
+    /// The usage of <paramref name="rooftopId"/> (null: the tenant-level row) this period, per channel, as <see cref="ProjectUsage"/> shapes it,
+    /// read on <paramref name="db"/> (bound to <paramref name="tenantId"/>). Shared with the staff usage view (<c>GET /ops/tenants/{id}/usage</c>,
+    /// Task 11), so dealers and staff see the same figures.
+    /// </summary>
+    internal static async Task<IReadOnlyList<UsageView>> UsageViewsAsync(
+        PlatformDbContext db, UsageMeter meter, Guid tenantId, Guid? rooftopId, DateTime now, CancellationToken ct)
+    {
         var period = await meter.PeriodStartAsync(tenantId, rooftopId, now, ct);
         var rows = await db.Set<MessageUsage>().AsNoTracking()
             .Where(u => u.TenantId == tenantId && u.RooftopId == rooftopId && u.PeriodStart == period)
@@ -190,7 +208,7 @@ public static partial class AdminEndpoints
             var dealerOwned = await ProviderConnectionService.IsDealerOwnedAsync(db, tenantId, channel, now, ct);
             views.Add(ProjectUsage(channel, period, rows.SingleOrDefault(u => u.Channel == channel), terms, dealerOwned));
         }
-        return TypedResults.Ok(views);
+        return views;
     }
 
     /// <summary>A channel's usage this period: units, the allowance, whether reaching it blocks sends, and when 80% and 100% were crossed.</summary>

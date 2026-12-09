@@ -173,8 +173,9 @@ public sealed class OpsTests(PlatformFixture platform) : IAsyncLifetime
         Assert.DoesNotContain(adminEmail, audit.AfterJson!, StringComparison.OrdinalIgnoreCase);
 
         // The new tenant is in the operator's list.
-        var list = await JsonAsync(await op.Client.GetAsync("/ops/tenants"));
-        var listed = list.EnumerateArray().Single(e => e.GetProperty("id").GetGuid() == t);
+        var name = (await JsonAsync(await op.Client.GetAsync($"/ops/tenants/{t}"))).GetProperty("name").GetString()!;
+        var list = await JsonAsync(await op.Client.GetAsync("/ops/tenants?search=" + Uri.EscapeDataString(name)));
+        var listed = list.GetProperty("items").EnumerateArray().Single(e => e.GetProperty("id").GetGuid() == t);
         Assert.Equal("Trial", listed.GetProperty("status").GetString());
 
         // Unknown plan and unknown time zone are validation errors, and create nothing.
@@ -610,7 +611,7 @@ public sealed class OpsTests(PlatformFixture platform) : IAsyncLifetime
         var (t, _) = await TenantAsync();
         var op = await OperatorAsync();
         var tenants = await JsonAsync(await SendAsync(op.Client, HttpMethod.Get, "/ops/tenants", t));
-        Assert.True(tenants.GetArrayLength() > 1); // the cross-tenant list, not a view as tenant t
+        Assert.True(tenants.GetProperty("total").GetInt32() > 1); // the cross-tenant list, not a view as tenant t
         await ExpectAsync(await SendAsync(op.Client, HttpMethod.Get, "/ops/me", t), HttpStatusCode.OK);
         Assert.Empty(await AuditAsync(t, "Impersonate"));
     }

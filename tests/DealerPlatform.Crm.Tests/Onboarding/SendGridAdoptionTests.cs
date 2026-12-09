@@ -241,10 +241,15 @@ public sealed class SendGridAdoptionTests(PlatformFixture platform) : IAsyncLife
         await tx.CommitAsync();
     }
 
+    /// <summary>The email live check, cross-checked against the batch answer over every rooftop of the tenant (Plan 5 Task 11).</summary>
     private async Task<bool> LiveAsync(Guid tenantId, Guid rooftopId)
     {
         await using var db = TenantScope.Create(Sql, tenantId);
-        return await new ChannelLiveStatus().IsLiveAsync(db, tenantId, rooftopId, ContactChannel.Email, default);
+        var status = new ChannelLiveStatus();
+        var live = await status.IsLiveAsync(db, tenantId, rooftopId, ContactChannel.Email, default);
+        var batch = await status.LiveRooftopsAsync(db, tenantId, await db.Set<Rooftop>().Select(r => r.Id).ToListAsync(), default);
+        Assert.Equal(live, batch.Email.Contains(rooftopId));
+        return live;
     }
 
     private async Task<HttpStatusCode> PostEventsAsync(Host h, string routeKey, ECDsa key)

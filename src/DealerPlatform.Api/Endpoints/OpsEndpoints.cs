@@ -25,13 +25,28 @@ namespace DealerPlatform.Api.Endpoints;
 /// the platform login (dp_platform) through its own connection, which is disposed at the end of the call. Tenant-scoped calls pin
 /// the tenant (and the operator's account id and IP, for the audit row) in SESSION_CONTEXT read-only. Every change writes an AuditLog
 /// row <c>Ops:{operation}</c> in the tenant, with the operator's account id, in the same transaction as the change. The tenant list
-/// has no tenant to audit into: it is logged (operator id only). Impersonation is not here: see <see cref="TenantResolutionMiddleware"/>.
+/// (<see cref="Ops.OpsTenantListEndpoints"/>) has no tenant to audit into: it is logged (operator id only). Impersonation is not here: see
+/// <see cref="TenantResolutionMiddleware"/>.
 /// </summary>
 public static partial class OpsEndpoints
 {
     public sealed record OperatorResponse(Guid AccountId, string? Email);
 
-    public sealed record TenantSummary(Guid Id, string Name, string Status, DateTime CreatedAt);
+    /// <summary>
+    /// A row of the staff dealer list (Plan 5 Task 11; <see cref="Ops.OpsTenantListEndpoints"/>). <see cref="RooftopCount"/>, <see cref="Sms"/>
+    /// and <see cref="Email"/> are read in the tenant's own context; when that read failed they are null and <see cref="SummaryAvailable"/> is
+    /// false (the row itself still comes from <c>platform.Tenant</c>).
+    /// </summary>
+    public sealed record TenantSummary(
+        Guid Id, string Name, string Status, DateTime? TrialEndsAt, DateTime CreatedAt, int? RooftopCount, ChannelSummary? Sms, ChannelSummary? Email,
+        bool SummaryAvailable);
+
+    /// <summary>
+    /// A channel of a <see cref="TenantSummary"/>: how many rooftops the tenant has, at how many of them the channel is live (the sending gate's
+    /// answer, <see cref="DealerPlatform.Crm.Onboarding.IChannelLiveStatus"/>), and whether the channel is dealer-owned (the shared rules of
+    /// <see cref="DealerPlatform.Crm.Messaging.Providers.ProviderConnectionService"/>).
+    /// </summary>
+    public sealed record ChannelSummary(int Rooftops, int LiveRooftops, bool DealerOwned);
 
     public sealed record CreateTenantRequest(
         string? Name, string? PlanCode, string? RooftopName, string? DealerCode, string? TimeZone, string? AdminEmail, string? AdminDisplayName);
@@ -58,7 +73,7 @@ public static partial class OpsEndpoints
     {
         var group = app.MapGroup("/ops").RequireAuthorization(AuthSetup.OperatorPolicy);
         group.MapGet("/me", GetMeAsync);
-        group.MapGet("/tenants", ListTenantsAsync);
+        group.MapGet("/tenants", Ops.OpsTenantListEndpoints.ListAsync);
         group.MapPost("/tenants", CreateTenantAsync);
         group.MapPost("/tenants/{tenantId:guid}/status", SetStatusAsync);
         group.MapPost("/tenants/{tenantId:guid}/feature-flags", SetFeatureFlagAsync);
@@ -75,21 +90,6 @@ public static partial class OpsEndpoints
         return account is null
             ? Problems.Result(StatusCodes.Status401Unauthorized, ProblemTypes.Unauthenticated, "Sign-in required.")
             : TypedResults.Ok(new OperatorResponse(account.Id, account.Email));
-    }
-
-    private static async Task<IResult> ListTenantsAsync(
-        HttpContext context, ApiConnectionStrings connections, RequestTenantContext request, ILoggerFactory loggers, CancellationToken ct)
-    {
-        var subject = Subject(context);
-        // No tenant in SESSION_CONTEXT: platform.Tenant's FILTER predicate shows dp_platform every tenant; nothing else is readable.
-        await using var connection = await OpenAsync(connections, null, subject, request, ct);
-        await using var command = new SqlCommand("SELECT Id, Name, Status, CreatedAt FROM platform.Tenant ORDER BY Name, Id", connection);
-        await using var reader = await command.ExecuteReaderAsync(ct);
-        var tenants = new List<TenantSummary>();
-        while (await reader.ReadAsync(ct))
-            tenants.Add(new TenantSummary(reader.GetGuid(0), reader.GetString(1), reader.GetString(2), DateTime.SpecifyKind(reader.GetDateTime(3), DateTimeKind.Utc)));
-        LogListed(Logger(loggers), subject, tenants.Count);
-        return TypedResults.Ok(tenants);
     }
 
     private static async Task<IResult> CreateTenantAsync(
@@ -459,9 +459,6 @@ public static partial class OpsEndpoints
     {
         public Guid? UserId => null;
     }
-
-    [LoggerMessage(Level = LogLevel.Information, Message = "Operator {OperatorId} listed {Count} tenants")]
-    private static partial void LogListed(ILogger logger, string operatorId, int count);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Operator {OperatorId} created tenant {TenantId}")]
     private static partial void LogCreated(ILogger logger, string operatorId, Guid tenantId);
