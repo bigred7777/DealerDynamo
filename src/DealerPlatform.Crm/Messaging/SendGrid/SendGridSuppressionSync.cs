@@ -28,9 +28,16 @@ public sealed class SendGridSuppressionSyncException(Guid connectionId, string c
 /// other answer or a transport failure throws <see cref="SendGridSuppressionSyncException"/>, so the consumer host retries (the DELETEs are
 /// idempotent). A connection whose config does not parse is skipped (logged). Logs ids and statuses only, never the address or the key.
 /// <see cref="OnBounceClearedAsync"/> (user decision 5) deletes from the bounce list only.
+/// <para>
+/// Plan 5 Task 9: a dealer-owned connection (<see cref="ConnectionOwnership.Dealer"/>) is the dealer's own SendGrid account: its DELETEs go with
+/// the connection's own key (read through <see cref="ConnectionSecretReader"/>, the current version) and no <c>on-behalf-of</c> header; the
+/// parent key is never used for it (and is only required when the tenant has a platform-owned connection). A dealer connection with no stored
+/// key is skipped (logged), as an unusable config is.
+/// </para>
 /// </summary>
 public sealed partial class SendGridSuppressionSync(
-    SendGridClient client, Func<Guid, PlatformDbContext> contexts, IConfiguration configuration, ILogger<SendGridSuppressionSync> logger) : ISuppressionSync
+    SendGridClient client, Func<Guid, PlatformDbContext> contexts, IConfiguration configuration, ILogger<SendGridSuppressionSync> logger,
+    ConnectionSecretReader? secrets = null) : ISuppressionSync
 {
     private static readonly SendGridSuppressionList[] Lists = [SendGridSuppressionList.Unsubscribes, SendGridSuppressionList.Bounces];
 
@@ -39,12 +46,17 @@ public sealed partial class SendGridSuppressionSync(
         if (tenantId == Guid.Empty)
             throw new ArgumentException("A tenant is required.", nameof(tenantId));
         ArgumentException.ThrowIfNullOrWhiteSpace(emailAddress);
-        var parentKey = ParentKey("to clear SendGrid suppressions after a re-opt-in");
-        foreach (var (connectionId, config) in await SubusersAsync(tenantId, ct))
+        var accounts = await AccountsAsync(tenantId, ct);
+        var parentKey = accounts.Any(a => a.Ownership == ConnectionOwnership.Platform)
+            ? ParentKey("to clear SendGrid suppressions after a re-opt-in")
+            : null;
+        foreach (var account in accounts)
         {
+            if (await CredentialsAsync(tenantId, account, parentKey, ct) is not { } credentials)
+                continue;
             foreach (var list in Lists)
-                await DeleteAsync(config, parentKey, list, emailAddress, connectionId, ct);
-            LogCleared(logger, tenantId, connectionId);
+                await DeleteAsync(account.Config, credentials.Key, credentials.OnBehalfOf, list, emailAddress, account.ConnectionId, ct);
+            LogCleared(logger, tenantId, account.ConnectionId);
         }
     }
 
@@ -58,19 +70,48 @@ public sealed partial class SendGridSuppressionSync(
         if (tenantId == Guid.Empty)
             throw new ArgumentException("A tenant is required.", nameof(tenantId));
         ArgumentException.ThrowIfNullOrWhiteSpace(emailAddress);
-        var subusers = await SubusersAsync(tenantId, ct);
-        if (subusers.Count == 0)
+        var accounts = await AccountsAsync(tenantId, ct);
+        if (accounts.Count == 0)
         {
             LogNoConnection(logger, tenantId);
             return;
         }
 
-        var parentKey = ParentKey("to clear a SendGrid bounce suppression");
-        foreach (var (connectionId, config) in subusers)
+        var parentKey = accounts.Any(a => a.Ownership == ConnectionOwnership.Platform) ? ParentKey("to clear a SendGrid bounce suppression") : null;
+        foreach (var account in accounts)
         {
-            await DeleteAsync(config, parentKey, SendGridSuppressionList.Bounces, emailAddress, connectionId, ct);
-            LogBounceCleared(logger, tenantId, connectionId);
+            if (await CredentialsAsync(tenantId, account, parentKey, ct) is not { } credentials)
+                continue;
+            await DeleteAsync(account.Config, credentials.Key, credentials.OnBehalfOf, SendGridSuppressionList.Bounces, emailAddress, account.ConnectionId, ct);
+            LogBounceCleared(logger, tenantId, account.ConnectionId);
         }
+    }
+
+    /// <summary>One account to clear: a connection, its parsed config, whose account it is and its secret version.</summary>
+    private sealed record Account(Guid ConnectionId, SendGridConnectionConfig Config, ConnectionOwnership Ownership, int SecretVersion);
+
+    /// <summary>
+    /// The key and <c>on-behalf-of</c> to call <paramref name="account"/> with: the parent key on-behalf-of the subuser for a platform-owned
+    /// connection; the connection's own key and no header for a dealer-owned one (null, logged, when it has no stored key).
+    /// </summary>
+    private async Task<(string Key, string? OnBehalfOf)?> CredentialsAsync(Guid tenantId, Account account, string? parentKey, CancellationToken ct)
+    {
+        if (account.Ownership != ConnectionOwnership.Dealer)
+            return (parentKey!, account.Config.Subuser!);
+        if (account.SecretVersion < 1)
+        {
+            LogSkipped(logger, tenantId, account.ConnectionId);
+            return null;
+        }
+        if (secrets is null)
+            throw new InvalidOperationException("A dealer-owned SendGrid connection needs the connection secret reader.");
+        var credentials = await secrets.GetAsync(tenantId, account.ConnectionId, account.SecretVersion, ct);
+        if (string.IsNullOrEmpty(credentials.SendGridApiKey))
+        {
+            LogSkipped(logger, tenantId, account.ConnectionId);
+            return null;
+        }
+        return (credentials.SendGridApiKey, null);
     }
 
     private string ParentKey(string purpose)
@@ -81,44 +122,48 @@ public sealed partial class SendGridSuppressionSync(
         return configuration[MessagingProviders.SendGridParentApiKeyKey]!.Trim();
     }
 
-    /// <summary>The tenant's active SendGrid email connections with a usable config, one per distinct (subuser, region).</summary>
-    private async Task<List<(Guid ConnectionId, SendGridConnectionConfig Config)>> SubusersAsync(Guid tenantId, CancellationToken ct)
+    /// <summary>
+    /// The tenant's active SendGrid email connections with a usable config: platform-owned ones one per distinct (subuser, region); dealer-owned
+    /// ones (the dealer's own account, no subuser) each by itself.
+    /// </summary>
+    private async Task<List<Account>> AccountsAsync(Guid tenantId, CancellationToken ct)
     {
-        List<(Guid Id, string ConfigJson)> rows;
+        List<(Guid Id, string ConfigJson, ConnectionOwnership Ownership, int SecretVersion)> rows;
         await using (var db = contexts(tenantId))
         {
             rows = (await db.Set<ProviderConnection>().AsNoTracking()
                     .Where(c => c.TenantId == tenantId && c.Provider == ProviderKind.SendGrid && c.Channel == ProviderChannel.Email
                                 && c.Status == ProviderConnectionStatus.Active)
                     .OrderBy(c => c.CreatedAt).ThenBy(c => c.Id)
-                    .Select(c => new { c.Id, c.ConfigJson }).ToListAsync(ct))
-                .Select(c => (c.Id, c.ConfigJson)).ToList();
+                    .Select(c => new { c.Id, c.ConfigJson, c.Ownership, c.SecretVersion }).ToListAsync(ct))
+                .Select(c => (c.Id, c.ConfigJson, c.Ownership, c.SecretVersion)).ToList();
         }
 
         var done = new HashSet<(string, SendGridRegion)>();
-        var result = new List<(Guid, SendGridConnectionConfig)>();
-        foreach (var (connectionId, json) in rows)
+        var result = new List<Account>();
+        foreach (var (connectionId, json, ownership, secretVersion) in rows)
         {
-            if (Parse(json) is not { } config)
+            if (Parse(json, ownership) is not { } config)
             {
                 LogSkipped(logger, tenantId, connectionId);
                 continue;
             }
 
-            if (done.Add((config.Subuser.ToLowerInvariant(), config.Region)))
-                result.Add((connectionId, config));
+            var account = ownership == ConnectionOwnership.Dealer ? "dealer:" + connectionId.ToString("N") : config.Subuser!.ToLowerInvariant();
+            if (done.Add((account, config.Region)))
+                result.Add(new Account(connectionId, config, ownership, secretVersion));
         }
 
         return result;
     }
 
     private async Task DeleteAsync(
-        SendGridConnectionConfig config, string parentKey, SendGridSuppressionList list, string email, Guid connectionId, CancellationToken ct)
+        SendGridConnectionConfig config, string apiKey, string? onBehalfOf, SendGridSuppressionList list, string email, Guid connectionId, CancellationToken ct)
     {
         int status;
         try
         {
-            using var response = await client.DeleteSuppressionAsync(config.Region, parentKey, config.Subuser, list, email, ct);
+            using var response = await client.DeleteSuppressionAsync(config.Region, apiKey, onBehalfOf, list, email, ct);
             status = (int)response.StatusCode;
         }
         catch (Exception e) when (!ct.IsCancellationRequested && e is HttpRequestException or IOException or OperationCanceledException or TimeoutException)
@@ -134,12 +179,12 @@ public sealed partial class SendGridSuppressionSync(
         throw new SendGridSuppressionSyncException(connectionId, code);
     }
 
-    private static SendGridConnectionConfig? Parse(string? json)
+    private static SendGridConnectionConfig? Parse(string? json, ConnectionOwnership ownership)
     {
         try
         {
             using var document = JsonDocument.Parse(string.IsNullOrWhiteSpace(json) ? "{}" : json);
-            return SendGridConnectionConfig.TryParse(document.RootElement);
+            return SendGridConnectionConfig.TryParse(document.RootElement, ownership);
         }
         catch (JsonException)
         {

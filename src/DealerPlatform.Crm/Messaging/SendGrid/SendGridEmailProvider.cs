@@ -9,8 +9,9 @@ namespace DealerPlatform.Crm.Messaging.SendGrid;
 
 /// <summary>
 /// The SendGrid email adapter (Plan 4 Task 11, spec 7.1/7.2/7.8), registered keyed under <see cref="Data.Integration.ProviderKind.SendGrid"/>.
-/// A singleton: HTTP through <see cref="SendGridClient"/> (named clients), the subuser API key through <see cref="ConnectionSecretReader"/>
-/// (the connection's current version). Logs message ids and reason codes only: never an address, a subject, a body, a header value, a key
+/// A singleton: HTTP through <see cref="SendGridClient"/> (named clients), the connection's API key through <see cref="ConnectionSecretReader"/>
+/// (the connection's current version): the subuser's key, or (Plan 5 Task 9) the dealer's own key for a dealer-owned account, never with
+/// <c>on-behalf-of</c> and never the parent key. Logs message ids and reason codes only: never an address, a subject, a body, a header value, a key
 /// or a response body.
 /// <para>
 /// <b>Send</b>: <c>POST /v3/mail/send</c> with the subuser key: <c>personalizations[0].to</c>, <c>from</c> (the rooftop's From address with
@@ -125,7 +126,8 @@ public sealed partial class SendGridEmailProvider(SendGridClient client, Connect
     {
         if (connection.ConnectionId == Guid.Empty || connection.TenantId == Guid.Empty)
             throw Refused(ProviderFailureKind.Transient, "sendgrid-no-connection", messageId);
-        if (SendGridConnectionConfig.TryParse(connection.Config) is not { } config)
+        // Plan 5 Task 9: a dealer-owned connection's config names no subuser (the send uses the connection's own key either way).
+        if (SendGridConnectionConfig.TryParse(connection.Config, connection.Ownership) is not { } config)
             throw Refused(ProviderFailureKind.Transient, "sendgrid-config-invalid", messageId);
         try
         {

@@ -1,6 +1,7 @@
 using DealerPlatform.Api.Auth;
 using DealerPlatform.Api.Endpoints.Settings;
 using DealerPlatform.Api.Hosting;
+using DealerPlatform.Crm.Messaging.SendGrid;
 using DealerPlatform.Crm.Messaging.Twilio;
 using DealerPlatform.Data.Auditing;
 using DealerPlatform.Data.Interceptors;
@@ -29,6 +30,16 @@ namespace DealerPlatform.Api.Endpoints.Ops;
 /// <item><c>POST /adopt-number</c> <c>{rooftopId, phoneNumberSid}</c>: makes a number of the adopted service the rooftop's sender (409
 /// <c>onboarding-out-of-order</c> before the service is adopted, <c>number-not-in-service</c>, <c>number-assigned-to-another-rooftop</c>).</item>
 /// </list>
+/// <para>
+/// Plan 5 Task 9: <c>POST /ops/tenants/{tenantId}/onboarding/email/adopt</c> <c>{replaceWebhook}</c>, bring-your-own SendGrid
+/// (<see cref="SendGridAdoption.ConnectAsync"/>) for a tenant whose email account is its own (<c>email.dealerOwnedAccount</c>): the signed event
+/// webhook in the dealer's account (added beside the dealer's own when its plan allows, else replacing the single one only with
+/// <c>replaceWebhook: true</c>), and <c>EmailGroup</c> <c>subuser</c> and <c>subdomain</c> Done, adopted. Same conventions, with an
+/// <c>Ops:ProvisionEmail</c> audit row. 409 <c>not-dealer-owned</c>, <c>dealer-connection-missing</c>, <c>dealer-keys-not-verified</c>,
+/// <c>webhooks-would-be-replaced</c> (its detail names the current webhook hosts, never the URLs), <c>webhook-limit-reached</c>; 422 / 502 / 503
+/// when SendGrid refuses (<c>sendgrid-http-{status}</c>, <c>sendgrid-auth-failed</c>) or does not answer. Re-running it repairs drift the
+/// reconciler reported (<c>webhooks-changed</c>).
+/// </para>
 /// </summary>
 public static partial class OpsAdoptionEndpoints
 {
@@ -37,6 +48,8 @@ public static partial class OpsAdoptionEndpoints
     public sealed record OpsAdoptNumberRequest(Guid? RooftopId, string? PhoneNumberSid);
 
     public sealed record AdoptionView(IReadOnlyList<AdoptionService> Services, bool Truncated);
+
+    public sealed record OpsConnectEmailRequest(bool? ReplaceWebhook);
 
     public static IEndpointRouteBuilder MapOpsAdoptionEndpoints(this IEndpointRouteBuilder app)
     {
@@ -56,6 +69,13 @@ public static partial class OpsAdoptionEndpoints
                     ? Task.FromResult(SettingsEndpoints.Invalid("phoneNumberSid", "Required."))
                     : OpsOnboardingEndpoints.ProvisionAsync(tenantId, "adopt-number", context, connections, request, loggers,
                         (db, actor) => adoption.AdoptNumberAsync(db, tenantId, rooftopId, body.PhoneNumberSid, actor, ct), ct));
+
+        // Plan 5 Task 9: bring-your-own SendGrid.
+        var email = OpsSettingsEndpoints.OperatorGroup(app, "/ops/tenants/{tenantId:guid}/onboarding/email", "Onboarding");
+        email.MapPost("/adopt", (Guid tenantId, OpsConnectEmailRequest? body, HttpContext context, ApiConnectionStrings connections,
+                RequestTenantContext request, SendGridAdoption adoption, ILoggerFactory loggers, CancellationToken ct) =>
+            OpsOnboardingEndpoints.ProvisionAsync(tenantId, "email-adopt", context, connections, request, loggers,
+                (db, actor) => adoption.ConnectAsync(db, tenantId, body?.ReplaceWebhook ?? false, actor, ct), ct));
         return app;
     }
 

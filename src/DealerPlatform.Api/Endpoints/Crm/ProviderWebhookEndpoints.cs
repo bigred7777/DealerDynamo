@@ -316,11 +316,15 @@ public static partial class ProviderWebhookEndpoints
                 return IntakeEndpoints.BodyFailure(failure, MaxSendGridBodyBytes);
             }
 
-            string? configJson;
+            // Plan 5 Task 9: the connection's ownership decides the config's shape (a dealer's own account has no subuser); the verification keys
+            // are the connection's own either way (the dealer account's event webhook key, stored when it was connected).
+            SendGridConnectionConfig? config;
             await using (var db = routing.ForTenant(route.TenantId, request))
-                configJson = await db.Set<ProviderConnection>().AsNoTracking()
-                    .Where(c => c.Id == route.ConnectionId && c.Provider == ProviderKind.SendGrid).Select(c => c.ConfigJson).SingleOrDefaultAsync(ct);
-            var config = configJson is null ? null : ParseSendGridConfig(configJson);
+            {
+                var row = await db.Set<ProviderConnection>().AsNoTracking()
+                    .Where(c => c.Id == route.ConnectionId && c.Provider == ProviderKind.SendGrid).Select(c => new { c.ConfigJson, c.Ownership }).SingleOrDefaultAsync(ct);
+                config = row?.ConfigJson is null ? null : ParseSendGridConfig(row.ConfigJson, row.Ownership);
+            }
             var now = time.GetUtcNow();
             if (config is null || config.VerificationKeys(now.UtcDateTime) is not { Count: > 0 } verificationKeys)
                 return await RefuseRouteAsync(limiter, keys, routeKey, route, logger, name, "no-verification-key");
@@ -370,12 +374,12 @@ public static partial class ProviderWebhookEndpoints
         }
     }
 
-    private static SendGridConnectionConfig? ParseSendGridConfig(string json)
+    private static SendGridConnectionConfig? ParseSendGridConfig(string json, ConnectionOwnership ownership)
     {
         try
         {
             using var document = System.Text.Json.JsonDocument.Parse(json);
-            return SendGridConnectionConfig.TryParse(document.RootElement);
+            return SendGridConnectionConfig.TryParse(document.RootElement, ownership);
         }
         catch (System.Text.Json.JsonException)
         {

@@ -36,6 +36,10 @@ namespace DealerPlatform.Crm.Onboarding;
 /// <item>Plan 4 Task 13, <c>EmailGroup/subdomain</c>: the domain authentication (ProviderRef its id) is validated with the SendGrid parent
 /// key <c>on-behalf-of</c> the group's subuser: valid → Done; not yet → still waiting (DNS propagating); gone → ActionRequired
 /// <c>provider-object-missing</c>; refused → ActionRequired <c>sendgrid-http-{status}</c>. <c>EmailGroup/test-send</c>: as the SMS test send.</item>
+/// <item>Plan 5 Task 9, a dealer-owned email channel's adopted <c>EmailGroup/subdomain</c> (Done): its event webhook in the dealer's own account,
+/// read with the dealer's own key and no <c>on-behalf-of</c>, must still be enabled on our active route key's URL with the CRM's events and
+/// signed with the key we store; otherwise ActionRequired <c>webhooks-changed</c> (the channel leaves Live). Reads only: drift is reported,
+/// never repaired (re-running the connect action repairs it).</item>
 /// </list>
 /// The provider's free text (a rejection's reason) is never stored or logged: only these codes (ruling 5). A 401 marks the unit's connection
 /// AuthFailed and the step ActionRequired <c>twilio-auth-failed</c> (ruling 6); a provider object that is gone is ActionRequired
@@ -160,6 +164,9 @@ public sealed partial class OnboardingReconcilerJobHandler : IScheduledJobHandle
             // Plan 5 Task 8: an adopted (dealer-owned) unit's messaging service, re-checked for drift while Done.
             || (o.Track == OnboardingTrack.SmsBrand && o.Step == OnboardingSteps.MessagingService && o.Status == OnboardingStepStatus.Done
                 && o.ProviderRef != null && o.ConfigJson != null && o.ConfigJson.Contains(OnboardingService.AdoptedMarker))
+            // Plan 5 Task 9: a dealer-owned email channel's event webhook (the adopted subdomain step), re-checked for drift while Done.
+            || (o.Track == OnboardingTrack.EmailGroup && o.RooftopId == null && o.Step == OnboardingSteps.Subdomain && o.Status == OnboardingStepStatus.Done
+                && o.LastError == null && o.ProviderRef != null && o.ConfigJson != null && o.ConfigJson.Contains(OnboardingService.AdoptedMarker))
             // Final fix wave (F6): a staged webhook key the provider has but that was not promoted.
             || (o.LastError == WebhookPromotion.PendingCode
                 && ((o.Track == OnboardingTrack.SmsBrand && o.Step == OnboardingSteps.MessagingService)
@@ -289,6 +296,12 @@ public sealed partial class OnboardingReconcilerJobHandler : IScheduledJobHandle
             await TestSendAsync(db, tenantId, step, ct);
             return;
         }
+        if (step.Track == OnboardingTrack.EmailGroup && step.Step == OnboardingSteps.Subdomain && step.Status == OnboardingStepStatus.Done
+            && OnboardingService.IsAdopted(step.ConfigJson))
+        {
+            await AdoptedWebhookAsync(db, tenantId, step, ct);
+            return;
+        }
         if (step.Track == OnboardingTrack.EmailGroup && step.Step == OnboardingSteps.Subdomain)
         {
             await SubdomainAsync(db, tenantId, step, ct);
@@ -392,12 +405,23 @@ public sealed partial class OnboardingReconcilerJobHandler : IScheduledJobHandle
             LogPolled(_logger, tenantId, step.Id, SendGridProvisioning.ParentNotConfigured);
             return;
         }
-        if (await SendGridProvisioning.GroupConnectionAsync(db, ct) is not { } connection || SendGridProvisioning.Config(connection) is not { } config)
+        if (await SendGridProvisioning.GroupConnectionAsync(db, ct) is not { } connection)
         {
             LogPolled(_logger, tenantId, step.Id, "connection-missing");
             return;
         }
-        var result = await _sendGrid.PostAsync(_sendGridParentKey, config.Subuser,
+        // Plan 5 Task 9: the platform's subdomain is never set up in a dealer's own account (and the parent key is never used for it).
+        if (connection.Ownership == ConnectionOwnership.Dealer)
+        {
+            LogPolled(_logger, tenantId, step.Id, "dealer-owned-skipped");
+            return;
+        }
+        if (SendGridProvisioning.Config(connection) is not { Subuser: { } subuser })
+        {
+            LogPolled(_logger, tenantId, step.Id, "connection-missing");
+            return;
+        }
+        var result = await _sendGrid.PostAsync(_sendGridParentKey, subuser,
             $"/v3/whitelabel/domains/{Uri.EscapeDataString(step.ProviderRef!)}/validate", new { }, ct);
         switch (result)
         {
@@ -486,20 +510,49 @@ public sealed partial class OnboardingReconcilerJobHandler : IScheduledJobHandle
         }
         else
         {
-            if (_sendGrid is null || _sendGridParentKey is null)
+            if (_sendGrid is null)
             {
                 LogPolled(_logger, tenantId, step.Id, SendGridProvisioning.ParentNotConfigured);
                 return;
             }
-            if (await SendGridProvisioning.GroupConnectionAsync(db, ct) is not { } connection || SendGridProvisioning.Config(connection) is not { } config)
+            if (await SendGridProvisioning.GroupConnectionAsync(db, ct) is not { } connection)
             {
                 LogPolled(_logger, tenantId, step.Id, "connection-missing");
                 return;
             }
-            var parentKey = _sendGridParentKey;
+            // Plan 5 Task 9: a dealer's own account is read with its own key, no on-behalf-of (its webhook by id); a platform subuser with the
+            // parent key on-behalf-of it.
+            string key;
+            string? onBehalfOf;
+            string path;
+            if (connection.Ownership == ConnectionOwnership.Dealer)
+            {
+                if (await DealerKeyAsync(tenantId, connection, ct) is not { } dealerKey
+                    || SendGridAdoption.ConfigValue(connection, SendGridAdoption.WebhookIdMember) is not { Length: > 0 } webhookId)
+                {
+                    LogPolled(_logger, tenantId, step.Id, "connection-missing");
+                    return;
+                }
+                (key, onBehalfOf, path) = (dealerKey, null, SendGridAdoption.WebhookPath(webhookId));
+            }
+            else
+            {
+                if (_sendGridParentKey is null)
+                {
+                    LogPolled(_logger, tenantId, step.Id, SendGridProvisioning.ParentNotConfigured);
+                    return;
+                }
+                if (SendGridProvisioning.Config(connection) is not { Subuser: { } subuser })
+                {
+                    LogPolled(_logger, tenantId, step.Id, "connection-missing");
+                    return;
+                }
+                (key, onBehalfOf, path) = (_sendGridParentKey, subuser, SendGridProvisioning.EventSettingsPath);
+            }
+            var sendGrid = _sendGrid;
             outcome = await WebhookPromotion.FinishAsync(db, Onboarding, _routes.Value, tenantId, step.Track, step.RooftopId, step.Step, connection.Id,
                 ProviderKind.SendGrid,
-                async c => await _sendGrid.GetAsync(parentKey, config.Subuser, SendGridProvisioning.EventSettingsPath, c) is SendGridCallResult.Ok ok
+                async c => await sendGrid.GetAsync(key, onBehalfOf, path, c) is SendGridCallResult.Ok ok
                     ? (true, SendGridProvisioningClient.Text(ok.Body, "url")) : (false, null),
                 _retiredGrace, _time.GetUtcNow().UtcDateTime, Actor, ct);
         }
@@ -568,6 +621,74 @@ public sealed partial class OnboardingReconcilerJobHandler : IScheduledJobHandle
             error => approved ? (error == TwilioAdoption.CampaignNotApproved ? null : error) : TwilioAdoption.CampaignNotApproved, Actor, ct);
         LogPolled(_logger, tenantId, campaignStep.Id, result is OnboardingWriteResult.Ok ? (approved ? "campaign-verified" : TwilioAdoption.CampaignNotApproved)
             : "refused:" + result.GetType().Name);
+    }
+
+    /// <summary>A dealer-owned SendGrid connection's own key (verified for its account), or null.</summary>
+    private async Task<string?> DealerKeyAsync(Guid tenantId, ProviderConnection connection, CancellationToken ct)
+    {
+        if (connection is not { Ownership: ConnectionOwnership.Dealer, SecretVersion: > 0 } || SendGridAdoption.VerifiedAccountRef(connection) is null)
+            return null;
+        var credentials = await Secrets.GetAsync(tenantId, connection.Id, connection.SecretVersion, ct);
+        return string.IsNullOrEmpty(credentials.SendGridApiKey) ? null : credentials.SendGridApiKey;
+    }
+
+    /// <summary>
+    /// Plan 5 Task 9: re-checks a dealer-owned email channel's event webhook in the dealer's own account, with the dealer's own key and no
+    /// <c>on-behalf-of</c>, and only that: it still exists, is enabled on our active route key's URL with the CRM's events
+    /// (<see cref="SendGridAdoption.IsInPlace"/>), and is signed with the verification key the connection stores. Otherwise the step becomes
+    /// ActionRequired <see cref="SendGridAdoption.WebhooksChanged"/>, which takes the channel out of Live. A refused key (401/403) is ActionRequired
+    /// <c>sendgrid-auth-failed</c>; SendGrid unavailable leaves everything as it is. Reads only: nothing in the dealer's account is changed.
+    /// </summary>
+    private async Task AdoptedWebhookAsync(PlatformDbContext db, Guid tenantId, MessagingOnboarding step, CancellationToken ct)
+    {
+        if (_sendGrid is null || _webhooksBaseUrl is null || _routes is null)
+        {
+            LogPolled(_logger, tenantId, step.Id, "webhooks-not-checked");
+            return;
+        }
+        if (await SendGridProvisioning.GroupConnectionAsync(db, ct) is not { Ownership: ConnectionOwnership.Dealer } connection
+            || await DealerKeyAsync(tenantId, connection, ct) is not { } key)
+        {
+            LogPolled(_logger, tenantId, step.Id, "connection-missing");
+            return;
+        }
+        var webhookId = SendGridAdoption.ConfigValue(connection, SendGridAdoption.WebhookIdMember) ?? step.ProviderRef!;
+        var read = await _sendGrid.GetAsync(key, null, SendGridAdoption.WebhookPath(webhookId), ct);
+        switch (read)
+        {
+            case SendGridCallResult.NotFound:
+                await MoveAsync(db, tenantId, step, OnboardingStepStatus.ActionRequired, SendGridAdoption.WebhooksChanged, ct);
+                return;
+            case SendGridCallResult.AuthFailed:
+                await MoveAsync(db, tenantId, step, OnboardingStepStatus.ActionRequired, SendGridAdoption.AuthFailedCode, ct);
+                return;
+            case not SendGridCallResult.Ok:
+                LogPolled(_logger, tenantId, step.Id, SendGridProvisioning.ProviderUnavailableCode);
+                return;
+        }
+        var activeKey = await _routes.Value.GetActiveKeyAsync(tenantId, connection.Id, ct);
+        if (activeKey is null || !SendGridAdoption.IsInPlace(((SendGridCallResult.Ok)read).Body, _webhooksBaseUrl + SendGridEmailProvider.EventsPath(activeKey)))
+        {
+            await MoveAsync(db, tenantId, step, OnboardingStepStatus.ActionRequired, SendGridAdoption.WebhooksChanged, ct);
+            return;
+        }
+        var signed = await _sendGrid.GetAsync(key, null, SendGridAdoption.SignedPath(webhookId), ct);
+        switch (signed)
+        {
+            case SendGridCallResult.Ok ok when SendGridProvisioningClient.Text(ok.Body, "public_key")?.Trim() is { Length: > 0 } publicKey
+                                               && publicKey == SendGridProvisioning.Config(connection)?.EventWebhookPublicKey:
+                LogPolled(_logger, tenantId, step.Id, "webhook-in-place");
+                return;
+            case SendGridCallResult.Ok or SendGridCallResult.NotFound:
+                await MoveAsync(db, tenantId, step, OnboardingStepStatus.ActionRequired, SendGridAdoption.WebhooksChanged, ct);
+                return;
+            case SendGridCallResult.AuthFailed:
+                await MoveAsync(db, tenantId, step, OnboardingStepStatus.ActionRequired, SendGridAdoption.AuthFailedCode, ct);
+                return;
+            default:
+                LogPolled(_logger, tenantId, step.Id, SendGridProvisioning.ProviderUnavailableCode);
+                return;
+        }
     }
 
     private async Task MoveAsync(PlatformDbContext db, Guid tenantId, MessagingOnboarding step, OnboardingStepStatus status, string? code, CancellationToken ct)

@@ -157,6 +157,7 @@ public static class CrmServiceCollectionExtensions
         // Plan 4 Task 13: SendGrid onboarding provisioning (ops actions, API) and the reconciler's domain validation polls (Workers). The DNS zone
         // client (Azure DNS, managed identity) only when AzureDns:* is configured; without it the subdomain action answers 503 dns-not-configured.
         services.TryAddSingleton<SendGridProvisioning>();
+        services.TryAddSingleton<SendGridAdoption>();
         // Fix round 1 (M1): the DMARC check before a dealer's own domain goes live (spec 7.9).
         services.TryAddSingleton<IDmarcChecker, DnsClientDmarcChecker>();
         if (AzureDnsOptions.From(configuration) is { } dns)

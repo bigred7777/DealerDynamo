@@ -37,7 +37,9 @@ namespace DealerPlatform.Api.Endpoints.Ops;
 /// none to name). 200 with the step and its ETag. The step's LastError is cleared: an operator's change supersedes the provider's last error.
 /// Final fix wave (F5): only the manual steps (<c>SmsBrand/carrier-optout</c>, <c>SmsRooftop/live</c>, <c>EmailGroup/live</c>;
 /// <see cref="OnboardingSteps.IsProvisioned"/>) may be set to any status here; a step a provisioning action owns may only be corrected to
-/// InProgress or ActionRequired (409 <c>onboarding-step-provisioned</c> otherwise) and takes no <c>providerRef</c> (400).</item>
+/// InProgress or ActionRequired (409 <c>onboarding-step-provisioned</c> otherwise) and takes no <c>providerRef</c> (400). Plan 5 Task 9: a
+/// dealer-owned email channel sends only from the dealer's own domain, so <c>EmailGroup/live</c> Done is refused (409 <c>provisioning-failed</c>,
+/// <c>reasonCode</c> <c>own-domain-required</c>) until an own-domain track (the group's or a rooftop's) is wholly Done.</item>
 /// <item><c>POST /sms-brand/{rooftopId}/revert</c>, body <c>{reason}</c>: undoes a rooftop brand unit (deletes its SmsBrand step rows and its
 /// business profile; the rooftop is back on the group's brand unit). 409 <c>onboarding-brand-registered</c> once its <c>brand</c> step is Done;
 /// Plan 4 Task 12: 409 <c>onboarding-brand-submitted</c> (extension <c>reasonCode</c>: <c>brand-in-progress</c> or <c>provider-objects-exist</c>)
@@ -262,7 +264,7 @@ public static partial class OpsOnboardingEndpoints
 
     private static async Task<IResult> SetStepAsync(
         Guid tenantId, string track, string step, OpsSetStepRequest body, HttpContext context, ApiConnectionStrings connections,
-        RequestTenantContext request, OnboardingService service, ILoggerFactory loggers, CancellationToken ct)
+        RequestTenantContext request, OnboardingService service, SendGridProvisioning sendGrid, ILoggerFactory loggers, CancellationToken ct)
     {
         if (!TryParseTrack(track, out var parsedTrack))
             return SettingsEndpoints.Invalid("track", $"Must be one of: {string.Join(", ", Enum.GetNames<OnboardingTrack>())}.");
@@ -301,6 +303,12 @@ public static partial class OpsOnboardingEndpoints
             await db.Database.UseTransactionAsync(tx, ct);
             if (!await db.Set<Tenant>().AnyAsync(t => t.Id == tenantId, ct))
                 return OpsSettingsEndpoints.TenantNotFound();
+            // Plan 5 Task 9: a dealer-owned email channel goes live only on a domain of the dealer's own (it has no shared-domain sender).
+            if (parsedTrack == OnboardingTrack.EmailGroup && step == OnboardingSteps.Live && status == OnboardingStepStatus.Done
+                && await sendGrid.DealerOwnedAsync(db, tenantId, ct) && !await SendGridProvisioning.OwnDomainLiveAsync(db, ct))
+                return Problems.Result(StatusCodes.Status409Conflict, ProblemTypes.ProvisioningFailed, "The group has no domain of its own live yet.",
+                    "A dealer-owned email account sends only from the dealer's own domain: verify one (own-domain, then own-domain/verify) first.",
+                    new Dictionary<string, object?> { ["reasonCode"] = SendGridProvisioning.OwnDomainRequired });
 
             using (db.BeginAuditActor(new AuditActor(nameof(EditableBy.Operator), body.Reason)))
             {

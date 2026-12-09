@@ -17,6 +17,13 @@ namespace DealerPlatform.Testing.Api.FakeProviders;
 /// under <c>.example</c>). Tests change provider-side state through the public members and inject failures with <see cref="Intercept"/>
 /// (answer instead of the fake) or <see cref="FailAfterApply"/> (the fake applies the request, then the call fails: an outcome the client cannot
 /// know). Error bodies carry fake free text that must never reach a log, a step error or a response.
+/// <para>
+/// Plan 5 Task 9: a dealer's own account (<see cref="AddDealerAccount"/>) is reached with its own key and never <c>on-behalf-of</c> (401): its
+/// domain authentications (kept under <see cref="DealerAccount.DomainScope"/>) and its event webhooks through SendGrid's multiple Event Webhooks
+/// API (<c>GET /v3/user/webhooks/event/settings/all</c> with <c>max_allowed</c>, <c>POST /v3/user/webhooks/event/settings</c>, <c>GET</c>/<c>PATCH
+/// .../settings/{id}</c> and <c>.../settings/signed/{id}</c>), each operation checked against the key's scopes (403 without). Subusers and API
+/// keys are refused (403) for a dealer key.
+/// </para>
 /// </summary>
 public sealed class FakeSendGridProvisioning
 {
@@ -69,11 +76,68 @@ public sealed class FakeSendGridProvisioning
         public long UserId { get; init; }
         public string Username { get; init; } = "";
         public List<string> Scopes { get; init; } = [];
+
+        /// <summary>
+        /// Plan 5 Task 9: the account's event webhooks (SendGrid's multiple Event Webhooks API, <c>/v3/user/webhooks/event/settings[/{id}]</c>,
+        /// <c>/settings/all</c>, <c>/settings/signed/{id}</c>), oldest first. Lock the account to read or change it from a test.
+        /// </summary>
+        public List<DealerWebhook> EventWebhooks { get; } = [];
+
+        /// <summary>The <c>max_allowed</c> SendGrid reports for the account's plan (1: a single event webhook).</summary>
+        public int MaxWebhooks { get; set; } = 5;
+
+        /// <summary>The account scope its domain authentications are kept under (<see cref="Domain.Subuser"/>).</summary>
+        public string DomainScope => "dealer:" + UserId.ToString(System.Globalization.CultureInfo.InvariantCulture);
     }
 
-    /// <summary>The scopes a dealer-owned key needs (Plan 5 Task 7), plus a couple of others a real key carries.</summary>
+    /// <summary>Plan 5 Task 9: one event webhook of a dealer's account.</summary>
+    public sealed class DealerWebhook
+    {
+        public string Id { get; init; } = "";
+        public string? Url { get; set; }
+        public bool Enabled { get; set; }
+        public string? FriendlyName { get; set; }
+        public Dictionary<string, bool> Events { get; } = new(StringComparer.Ordinal);
+        public bool Signed { get; set; }
+        public ECDsa? Key { get; set; }
+        public string? PublicKey { get; set; }
+
+        /// <summary>SendGrid generates a new signing key pair for the webhook (as when signing is turned off and on again).</summary>
+        public void RotateKey()
+        {
+            var (key, publicKey) = FakeSendGrid.NewEventKey();
+            Key = key;
+            PublicKey = publicKey;
+        }
+    }
+
+    /// <summary>
+    /// The scopes a dealer-owned key needs (Plan 5 Task 7; Plan 5 Task 9 adds the event webhook read and create scopes, domain authentication
+    /// create and validate, and the two suppression deletes), plus one other a real key carries.
+    /// </summary>
     public static readonly IReadOnlyList<string> DealerKeyScopes =
-        ["mail.send", "user.webhooks.event.settings.update", "whitelabel.read", "user.username.read", "user.webhooks.event.settings.read", "2fa_exempt"];
+    [
+        "mail.send", "user.webhooks.event.settings.update", "whitelabel.read", "user.username.read", "user.webhooks.event.settings.read",
+        "user.webhooks.event.settings.create", "whitelabel.create", "whitelabel.update", "asm.suppressions.global.delete", "suppression.bounces.delete",
+        "2fa_exempt",
+    ];
+
+    /// <summary>Plan 5 Task 9: an event webhook the dealer already has in its account (another system's, unless the URL says otherwise).</summary>
+    public DealerWebhook AddDealerWebhook(DealerAccount account, string? url, bool enabled = true, bool signed = false)
+    {
+        var hook = new DealerWebhook { Id = NewWebhookId(), Url = url, Enabled = enabled, FriendlyName = "Dealer's own" };
+        hook.Events["delivered"] = true;
+        if (signed)
+        {
+            hook.Signed = true;
+            hook.RotateKey();
+        }
+        lock (account)
+            account.EventWebhooks.Add(hook);
+        return hook;
+    }
+
+    private string NewWebhookId() => "fake-webhook-" + Interlocked.Increment(ref _next).ToString(System.Globalization.CultureInfo.InvariantCulture);
 
     /// <summary>Dealer accounts by API key.</summary>
     public ConcurrentDictionary<string, DealerAccount> DealerAccounts { get; } = new(StringComparer.Ordinal);
@@ -130,6 +194,14 @@ public sealed class FakeSendGridProvisioning
             return null;
         if (Intercept?.Invoke(seen) is { } intercepted)
             return intercepted;
+        // Plan 5 Task 9: a dealer's own key works in the dealer's own account (never on-behalf-of anyone).
+        if (seen.Authorization is { } bearer && bearer.StartsWith("Bearer ", StringComparison.Ordinal) && DealerAccounts.TryGetValue(bearer[7..], out var dealer))
+        {
+            var answer = Dealer(seen, dealer);
+            if (FailAfterApply?.Invoke(seen) is { } dealerFailure)
+                throw dealerFailure;
+            return answer;
+        }
         if (seen.Authorization != "Bearer " + ParentKey)
             return Error(HttpStatusCode.Unauthorized);
         var obo = seen.OnBehalfOf;
@@ -279,6 +351,145 @@ public sealed class FakeSendGridProvisioning
         if (FailAfterApply?.Invoke(seen) is { } failure)
             throw failure;
         return response;
+    }
+
+    /// <summary>
+    /// Plan 5 Task 9: a request with a dealer account's key. Each operation needs its scope (403 otherwise): domain authentication
+    /// (<c>whitelabel.read</c>, <c>.create</c>, <c>.update</c> for validate) and the event webhooks (<c>user.webhooks.event.settings.read</c>,
+    /// <c>.create</c>, <c>.update</c>, signing included). Subusers and API keys are refused (403): a dealer key never manages them here, and
+    /// <c>on-behalf-of</c> is refused (401): the account has no subusers of ours.
+    /// </summary>
+    private HttpResponseMessage Dealer(FakeSendGrid.Seen seen, DealerAccount account)
+    {
+        if (seen.OnBehalfOf is not null)
+            return Error(HttpStatusCode.Unauthorized);
+        var path = seen.Uri.AbsolutePath;
+        if (path.StartsWith("/v3/subusers", StringComparison.Ordinal) || path.StartsWith("/v3/api_keys", StringComparison.Ordinal))
+            return Error(HttpStatusCode.Forbidden);
+        var query = System.Web.HttpUtility.ParseQueryString(seen.Uri.Query);
+        var body = seen.Body.Length > 0 ? JsonNode.Parse(seen.Body) as JsonObject : null;
+        var get = seen.Method == HttpMethod.Get;
+        var post = seen.Method == HttpMethod.Post;
+        var patch = seen.Method == HttpMethod.Patch;
+        bool Has(string scope) => account.Scopes.Contains(scope);
+        var scope = account.DomainScope;
+        Match m;
+
+        if (path == "/v3/whitelabel/domains")
+        {
+            if (get)
+                return Has("whitelabel.read")
+                    ? Json(HttpStatusCode.OK, new JsonArray(Domains.Values.Where(d => d.Subuser == scope && (query["domain"] is not { } n || d.Name == n))
+                        .Select(d => (JsonNode)DomainJson(d)).ToArray()))
+                    : Error(HttpStatusCode.Forbidden);
+            if (!post)
+                return Error(HttpStatusCode.MethodNotAllowed);
+            if (!Has("whitelabel.create"))
+                return Error(HttpStatusCode.Forbidden);
+            var name = (string)body!["domain"]!;
+            if (body["automatic_security"]?.GetValue<bool>() != true)
+                return Error(HttpStatusCode.BadRequest);
+            var id = Interlocked.Increment(ref _next);
+            var domain = new Domain { Id = id, Subuser = scope, Name = name };
+            domain.Records.AddRange(RecordsFor?.Invoke(name, id) ??
+            [
+                ("mail_cname", $"em{id}.{name}", "cname", $"u{id}.wl.sendgrid.example"),
+                ("dkim1", $"s1._domainkey.{name}", "cname", $"s1.domainkey.u{id}.wl.sendgrid.example"),
+                ("dkim2", $"s2._domainkey.{name}", "cname", $"s2.domainkey.u{id}.wl.sendgrid.example"),
+            ]);
+            Domains[id] = domain;
+            return Json(HttpStatusCode.Created, DomainJson(domain));
+        }
+        if ((m = Regex.Match(path, "^/v3/whitelabel/domains/([0-9]+)/validate$")).Success && post)
+        {
+            if (!Has("whitelabel.update"))
+                return Error(HttpStatusCode.Forbidden);
+            if (!Domains.TryGetValue(long.Parse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture), out var domain) || domain.Subuser != scope)
+                return Error(HttpStatusCode.NotFound);
+            var results = new JsonObject();
+            foreach (var r in domain.Records)
+                results[r.Key] = new JsonObject { ["valid"] = Published(r.Host, r.Data), ["reason"] = Published(r.Host, r.Data) ? null : "(fake reason text)" };
+            return Json(HttpStatusCode.OK, new JsonObject { ["id"] = domain.Id, ["valid"] = IsValid(domain), ["validation_results"] = results });
+        }
+
+        lock (account)
+        {
+            if (path == "/v3/user/webhooks/event/settings/all")
+            {
+                if (!get)
+                    return Error(HttpStatusCode.MethodNotAllowed);
+                return Has("user.webhooks.event.settings.read")
+                    ? Json(HttpStatusCode.OK, new JsonObject
+                    {
+                        ["max_allowed"] = account.MaxWebhooks,
+                        ["webhooks"] = new JsonArray(account.EventWebhooks.Select(w => (JsonNode)WebhookJson(w)).ToArray()),
+                    })
+                    : Error(HttpStatusCode.Forbidden);
+            }
+            if (path == "/v3/user/webhooks/event/settings" && post)
+            {
+                if (!Has("user.webhooks.event.settings.create"))
+                    return Error(HttpStatusCode.Forbidden);
+                if (account.EventWebhooks.Count >= account.MaxWebhooks)
+                    return Error(HttpStatusCode.BadRequest);
+                var hook = new DealerWebhook { Id = NewWebhookId() };
+                Apply(hook, body!);
+                account.EventWebhooks.Add(hook);
+                return Json(HttpStatusCode.Created, WebhookJson(hook));
+            }
+
+            // The per-webhook routes; the legacy routes without an id act on the oldest webhook (as SendGrid's do).
+            var signed = path.StartsWith("/v3/user/webhooks/event/settings/signed", StringComparison.Ordinal);
+            var rest = path[(signed ? "/v3/user/webhooks/event/settings/signed" : "/v3/user/webhooks/event/settings").Length..];
+            if (rest.Length > 0 && !rest.StartsWith('/'))
+                return Error(HttpStatusCode.NotFound);
+            var id = rest.Length > 1 ? Uri.UnescapeDataString(rest[1..]) : null;
+            var target = id is null ? account.EventWebhooks.FirstOrDefault() : account.EventWebhooks.FirstOrDefault(w => w.Id == id);
+            if (!get && !patch)
+                return Error(HttpStatusCode.MethodNotAllowed);
+            if (!Has(get ? "user.webhooks.event.settings.read" : "user.webhooks.event.settings.update"))
+                return Error(HttpStatusCode.Forbidden);
+            if (target is null)
+                return Error(HttpStatusCode.NotFound);
+            if (signed)
+            {
+                if (patch)
+                {
+                    target.Signed = body!["enabled"]!.GetValue<bool>();
+                    if (target.Signed && target.PublicKey is null)
+                        target.RotateKey();
+                }
+                return Json(HttpStatusCode.OK, new JsonObject { ["id"] = target.Id, ["public_key"] = target.Signed ? target.PublicKey : "" });
+            }
+            if (patch)
+                Apply(target, body!);
+            return Json(HttpStatusCode.OK, WebhookJson(target));
+        }
+    }
+
+    private static void Apply(DealerWebhook hook, JsonObject body)
+    {
+        foreach (var (name, value) in body)
+        {
+            if (name == "url")
+                hook.Url = (string?)value;
+            else if (name == "enabled")
+                hook.Enabled = value!.GetValue<bool>();
+            else if (name == "friendly_name")
+                hook.FriendlyName = (string?)value;
+            else
+                hook.Events[name] = value!.GetValue<bool>();
+        }
+    }
+
+    private static JsonObject WebhookJson(DealerWebhook w)
+    {
+        var json = new JsonObject { ["id"] = w.Id, ["enabled"] = w.Enabled, ["url"] = w.Url, ["friendly_name"] = w.FriendlyName };
+        foreach (var (name, on) in w.Events)
+            json[name] = on;
+        json["created_date"] = "2026-01-01T00:00:00Z";
+        json["updated_date"] = "2026-01-01T00:00:00Z";
+        return json;
     }
 
     /// <summary>Plan 5 Task 7: <c>GET /v3/scopes</c> and <c>GET /v3/user/username</c> for a dealer account's key (401 for any other key).</summary>

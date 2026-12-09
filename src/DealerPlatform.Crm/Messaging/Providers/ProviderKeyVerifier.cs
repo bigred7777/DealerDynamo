@@ -52,11 +52,26 @@ public sealed class ProviderKeyVerifier(TwilioProvisioningClient twilio, SendGri
     public const string SendGridScopeMissing = "sendgrid-scope-missing";
 
     /// <summary>
-    /// The scopes a dealer's SendGrid key must carry: sending, the event webhook settings and domain authentication read (the brief's three), and
-    /// <c>user.username.read</c>, without which no endpoint names the account the key belongs to (<c>GET /v3/user/username</c>).
+    /// The scopes a dealer's SendGrid key must carry, one per call the platform makes in the dealer's account, so a key that lacks one is refused
+    /// up front (<see cref="SendGridScopeMissing"/>) rather than failing later:
+    /// <list type="bullet">
+    /// <item><c>mail.send</c>: sending.</item>
+    /// <item><c>user.username.read</c>: <c>GET /v3/user/username</c>, the only call that names the account the key belongs to.</item>
+    /// <item>Plan 5 Task 9, the signed event webhook (<see cref="SendGrid.SendGridAdoption"/> and the reconciler):
+    /// <c>user.webhooks.event.settings.read</c> (list and read the webhooks and their signing key), <c>.create</c> (add ours beside the
+    /// dealer's) and <c>.update</c> (its URL, events and signing).</item>
+    /// <item>Plan 5 Task 9, the dealer's own domain: <c>whitelabel.read</c> (look up), <c>whitelabel.create</c> (authenticate) and
+    /// <c>whitelabel.update</c> (validate).</item>
+    /// <item>Plan 5 Task 9, suppression sync and bounce clear: <c>asm.suppressions.global.delete</c> and <c>suppression.bounces.delete</c>.</item>
+    /// </list>
     /// </summary>
     public static readonly IReadOnlyList<string> SendGridRequiredScopes =
-        ["mail.send", "user.webhooks.event.settings.update", "whitelabel.read", "user.username.read"];
+    [
+        "mail.send", "user.username.read",
+        "user.webhooks.event.settings.read", "user.webhooks.event.settings.create", "user.webhooks.event.settings.update",
+        "whitelabel.read", "whitelabel.create", "whitelabel.update",
+        "asm.suppressions.global.delete", "suppression.bounces.delete",
+    ];
 
     /// <summary>The longest account reference accepted from a provider.</summary>
     public const int MaxAccountRefLength = 64;

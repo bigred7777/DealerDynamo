@@ -57,10 +57,20 @@ namespace DealerPlatform.Crm.Messaging.SendGrid;
 /// and never returned, logged or audited.
 /// </para>
 /// <para><b>No personal data or provider text out.</b> Step <c>LastError</c>s and logs carry reason codes only; logs never carry an address.</para>
+/// <para>
+/// <b>Dealer-owned accounts</b> (Plan 5 Task 9: <c>email.dealerOwnedAccount</c>, or a dealer-owned connection; <see cref="DealerOwnedAsync"/>).
+/// The managed-only steps refuse first, before any provider call, with <see cref="TwilioProvisioning.AccountModeDealerOwned"/>: <c>subuser</c>
+/// and <c>subdomain</c> (the shared-domain sender is never created in this mode); the dealer's account is connected by
+/// <see cref="SendGridAdoption"/> instead. <c>own-domain</c> and <c>own-domain/verify</c> authenticate and validate the domain in the dealer's
+/// own account with the dealer's own key (<see cref="SendGridAdoption.DealerAccountAsync"/>, read through <see cref="ConnectionSecretReader"/>,
+/// refused while an operator impersonates) and no <c>on-behalf-of</c>: the parent key is never used for it, nor required. <c>test-send</c> and
+/// every From address use only the dealer's own domains (<see cref="OwnDomainRequired"/> for a rooftop without one).
+/// </para>
 /// </summary>
 public sealed partial class SendGridProvisioning(
     SendGridProvisioningClient client, ProviderConnectionService connections, ProviderWebhookRouteService routes, OnboardingService onboarding,
-    MessageService messages, IServiceProvider services, IConfiguration configuration, TimeProvider time, ILogger<SendGridProvisioning> logger)
+    MessageService messages, ConnectionSecretReader secrets, IServiceProvider services, IConfiguration configuration, TimeProvider time,
+    ILogger<SendGridProvisioning> logger)
 {
     public const string OutcomeUnknown = TwilioProvisioning.OutcomeUnknown;
     public const string ProviderUnavailableCode = TwilioProvisioning.ProviderUnavailableCode;
@@ -81,6 +91,9 @@ public sealed partial class SendGridProvisioning(
     public const string DmarcMissing = "dmarc-missing";
     public const string DmarcUnavailable = "dmarc-lookup-unavailable";
     public const string ConnectionConfigInvalid = "connection-config-invalid";
+
+    /// <summary>Plan 5 Task 9: a dealer-owned email channel sends only from the dealer's own domain; the rooftop (or the group) has none live yet.</summary>
+    public const string OwnDomainRequired = "own-domain-required";
     public const string Actor = "sendgrid-provisioning";
 
     /// <summary>
@@ -203,7 +216,7 @@ public sealed partial class SendGridProvisioning(
 
     // ---- locks, steps, audit ----------------------------------------------------------------------------------------------------------------
 
-    private static async Task<IAsyncDisposable?> LockAsync(PlatformDbContext db, Guid tenantId, CancellationToken ct)
+    internal static async Task<IAsyncDisposable?> LockAsync(PlatformDbContext db, Guid tenantId, CancellationToken ct)
     {
         await db.Database.OpenConnectionAsync(ct);
         var resource = new SqlParameter("@resource", SqlDbType.NVarChar, 255) { Value = LockResource(tenantId) };
@@ -234,7 +247,7 @@ public sealed partial class SendGridProvisioning(
 
     private static ProvisioningResult.Problem NotConfigured(string code) => new(ProvisioningProblemKind.NotConfigured, code);
 
-    private static ProvisioningResult.Problem Busy() => new(ProvisioningProblemKind.Busy, "provisioning-busy");
+    internal static ProvisioningResult.Problem Busy() => new(ProvisioningProblemKind.Busy, "provisioning-busy");
 
     private static ProvisioningResult.Problem Conflict(string code, ProvisioningView? view = null) => new(ProvisioningProblemKind.Conflict, code, View: view);
 
@@ -251,18 +264,66 @@ public sealed partial class SendGridProvisioning(
             .OrderBy(c => c.Status == ProviderConnectionStatus.Active ? 0 : 1).ThenByDescending(c => c.CreatedAt).ThenBy(c => c.Id)
             .FirstOrDefaultAsync(ct);
 
-    /// <summary>A connection's parsed config, or null.</summary>
+    /// <summary>A connection's parsed config (by its ownership: a dealer-owned one has no subuser), or null.</summary>
     public static SendGridConnectionConfig? Config(ProviderConnection connection)
     {
         try
         {
             using var document = JsonDocument.Parse(string.IsNullOrWhiteSpace(connection.ConfigJson) ? "{}" : connection.ConfigJson);
-            return SendGridConnectionConfig.TryParse(document.RootElement);
+            return SendGridConnectionConfig.TryParse(document.RootElement, connection.Ownership);
         }
         catch (JsonException)
         {
             return null;
         }
+    }
+
+    /// <summary>
+    /// Plan 5 Task 9: whether the tenant's email channel is the dealer's own SendGrid account: <c>email.dealerOwnedAccount</c> is effective, or the
+    /// group has a non-disabled dealer-owned SendGrid email connection (both are checked, so neither alone lets a managed-only step run).
+    /// </summary>
+    public async Task<bool> DealerOwnedAsync(PlatformDbContext db, Guid tenantId, CancellationToken ct) =>
+        await ProviderConnectionService.IsDealerOwnedAsync(db, tenantId, ProviderChannel.Email, EntitlementService.ToUtc(time.GetUtcNow().UtcDateTime), ct)
+        || await db.Set<ProviderConnection>().AsNoTracking().AnyAsync(c => c.Provider == ProviderKind.SendGrid && c.Channel == ProviderChannel.Email
+                                                                         && c.Status != ProviderConnectionStatus.Disabled && c.Ownership == ConnectionOwnership.Dealer, ct);
+
+    private static ProvisioningResult.Problem DealerOwnedRefused() => new(ProvisioningProblemKind.Conflict, TwilioProvisioning.AccountModeDealerOwned);
+
+    /// <summary>The account an email action calls and how: the key, and the <c>on-behalf-of</c> subuser (null for a dealer's own account).</summary>
+    private sealed record Account(ProviderConnection Connection, string Key, string? OnBehalfOf);
+
+    /// <summary>
+    /// The group's account: for a dealer-owned channel the dealer's own (<see cref="SendGridAdoption.DealerAccountAsync"/>: its key, no
+    /// <c>on-behalf-of</c>); otherwise the platform subuser (<paramref name="parentKey"/> on-behalf-of the connection's subuser; 409
+    /// <c>onboarding-out-of-order</c> at <c>subuser</c> while there is none).
+    /// </summary>
+    private async Task<(Account? Account, ProvisioningResult.Problem? Problem)> AccountAsync(
+        PlatformDbContext db, Guid tenantId, bool dealerOwned, string? parentKey, CancellationToken ct)
+    {
+        if (dealerOwned)
+        {
+            var (dealer, problem) = await SendGridAdoption.DealerAccountAsync(db, tenantId, secrets, ct);
+            return dealer is null ? (null, problem) : (new Account(dealer.Connection, dealer.Key, null), null);
+        }
+        if (parentKey is null)
+            return (null, NotConfigured(ParentNotConfigured));
+        if (await GroupConnectionAsync(db, ct) is not { Ownership: ConnectionOwnership.Platform } connection
+            || Config(connection) is not { Subuser: { } subuser })
+            return (null, new ProvisioningResult.Problem(ProvisioningProblemKind.OutOfOrder, "out-of-order", BlockingStep: OnboardingSteps.Subuser));
+        return (new Account(connection, parentKey, subuser), null);
+    }
+
+    /// <summary>
+    /// Plan 5 Task 9: whether a whole own-domain track (the group's <c>EmailGroupDomain</c> or any rooftop's <c>EmailRooftopDomain</c>) is Done,
+    /// so a dealer-owned group has a domain of its own to send from.
+    /// </summary>
+    public static async Task<bool> OwnDomainLiveAsync(PlatformDbContext db, CancellationToken ct)
+    {
+        var rows = await db.Set<MessagingOnboarding>().AsNoTracking()
+            .Where(o => (o.Track == OnboardingTrack.EmailGroupDomain || o.Track == OnboardingTrack.EmailRooftopDomain) && o.Status == OnboardingStepStatus.Done)
+            .Select(o => new { o.Track, o.RooftopId, o.Step }).ToListAsync(ct);
+        return rows.GroupBy(o => (o.Track, o.RooftopId))
+            .Any(unit => OnboardingSteps.For(unit.Key.Track).All(step => unit.Any(o => o.Step == step)));
     }
 
     private async Task<MessagingOnboarding?> SetStepAsync(
@@ -279,11 +340,11 @@ public sealed partial class SendGridProvisioning(
         return await db.Set<MessagingOnboarding>().AsNoTracking().SingleAsync(o => o.Id == ok.RowId, ct);
     }
 
-    private static ProvisioningView View(string action, Guid? rooftopId, MessagingOnboarding? row) =>
+    internal static ProvisioningView View(string action, Guid? rooftopId, MessagingOnboarding? row) =>
         new(action, rooftopId, row?.Step, row?.Status.ToString(), row?.ProviderRef, row?.LastError);
 
     /// <summary>The <c>Ops:ProvisionEmail</c> audit row: the operator (or system name), the action, the unit and the outcome code. Nothing else.</summary>
-    private static Task AuditAsync(PlatformDbContext db, Guid entityId, string action, Guid? rooftopId, string actor, string outcome, CancellationToken ct) =>
+    internal static Task AuditAsync(PlatformDbContext db, Guid entityId, string action, Guid? rooftopId, string actor, string outcome, CancellationToken ct) =>
         db.AuditActionAsync(nameof(MessagingOnboarding), entityId, AuditSettings.OpsPrefix + "ProvisionEmail",
             JsonSerializer.Serialize(new { Operator = actor, Action = action, RooftopId = rooftopId, Outcome = outcome }, AuditSettings.Json), ct);
 
@@ -359,9 +420,10 @@ public sealed partial class SendGridProvisioning(
     {
         const string action = OnboardingSteps.Subuser;
         const OnboardingTrack track = OnboardingTrack.EmailGroup;
-        // Plan 5 Task 7: a dealer-owned email channel has no platform subuser (the dealer's own account is connected instead).
-        if (await ProviderConnectionService.IsDealerOwnedAsync(db, tenantId, ProviderChannel.Email, EntitlementService.ToUtc(time.GetUtcNow().UtcDateTime), ct))
-            return new ProvisioningResult.Problem(ProvisioningProblemKind.Conflict, TwilioProvisioning.AccountModeDealerOwned);
+        // Plan 5 Task 7: a dealer-owned email channel has no platform subuser (the dealer's own account is connected instead). Plan 5 Task 9:
+        // the entitlement or a dealer-owned connection.
+        if (await DealerOwnedAsync(db, tenantId, ct))
+            return DealerOwnedRefused();
         if (ParentKey() is not { } parentKey)
             return NotConfigured(ParentNotConfigured);
         if (Ips() is not { } ips)
@@ -461,20 +523,27 @@ public sealed partial class SendGridProvisioning(
 
     // ---- domain authentication helpers --------------------------------------------------------------------------------------------------------
 
-    /// <summary>The subuser's authenticated domain <paramref name="domain"/>: found in its list, else created (automatic security: CNAMEs only).</summary>
-    private async Task<SendGridCallResult> EnsureDomainAsync(string parentKey, string subuser, string domain, CancellationToken ct)
+    /// <summary>
+    /// The account's authenticated domain <paramref name="domain"/>: found in its list, else created (automatic security: CNAMEs only). The
+    /// account is the subuser (<paramref name="key"/> the parent key, <paramref name="onBehalfOf"/> the subuser) or, Plan 5 Task 9, a dealer's
+    /// own account (its own key, <paramref name="onBehalfOf"/> null).
+    /// </summary>
+    private async Task<SendGridCallResult> EnsureDomainAsync(string key, string? onBehalfOf, string domain, CancellationToken ct)
     {
-        var found = await FindDomainAsync(parentKey, subuser, domain, ct);
+        var found = await FindDomainAsync(key, onBehalfOf, domain, ct);
         if (found is not SendGridCallResult.NotFound)
             return found;
-        return await client.PostAsync(parentKey, subuser, "/v3/whitelabel/domains",
+        return await client.PostAsync(key, onBehalfOf, "/v3/whitelabel/domains",
             new { domain, automatic_security = true, custom_spf = false, @default = false }, ct);
     }
 
-    /// <summary>The subuser's authenticated domain named <paramref name="domain"/> (<c>Ok</c> with it), <c>NotFound</c>, or the failing call's result.</summary>
-    public async Task<SendGridCallResult> FindDomainAsync(string parentKey, string subuser, string domain, CancellationToken ct)
+    /// <summary>
+    /// The account's authenticated domain named <paramref name="domain"/> (<c>Ok</c> with it), <c>NotFound</c>, or the failing call's result
+    /// (the account as in <see cref="EnsureDomainAsync"/>).
+    /// </summary>
+    public async Task<SendGridCallResult> FindDomainAsync(string key, string? onBehalfOf, string domain, CancellationToken ct)
     {
-        var list = await client.GetAsync(parentKey, subuser, "/v3/whitelabel/domains?limit=50&domain=" + Uri.EscapeDataString(domain), ct);
+        var list = await client.GetAsync(key, onBehalfOf, "/v3/whitelabel/domains?limit=50&domain=" + Uri.EscapeDataString(domain), ct);
         if (list is SendGridCallResult.NotFound)
             return list;
         if (list is not SendGridCallResult.Ok ok)
@@ -505,10 +574,10 @@ public sealed partial class SendGridProvisioning(
         return records.Count > 0 ? records : null;
     }
 
-    /// <summary>Validates the domain authentication <paramref name="domainId"/>: true when SendGrid says it is valid.</summary>
-    public async Task<(SendGridCallResult Result, bool Valid)> ValidateAsync(string parentKey, string subuser, string domainId, CancellationToken ct)
+    /// <summary>Validates the domain authentication <paramref name="domainId"/> (the account as in <see cref="EnsureDomainAsync"/>): true when SendGrid says it is valid.</summary>
+    public async Task<(SendGridCallResult Result, bool Valid)> ValidateAsync(string key, string? onBehalfOf, string domainId, CancellationToken ct)
     {
-        var result = await client.PostAsync(parentKey, subuser, $"/v3/whitelabel/domains/{Uri.EscapeDataString(domainId)}/validate", new { }, ct);
+        var result = await client.PostAsync(key, onBehalfOf, $"/v3/whitelabel/domains/{Uri.EscapeDataString(domainId)}/validate", new { }, ct);
         return (result, result is SendGridCallResult.Ok ok && SendGridProvisioningClient.Flag(ok.Body, "valid"));
     }
 
@@ -519,9 +588,14 @@ public sealed partial class SendGridProvisioning(
     /// domain once its <c>EmailRooftopDomain/live</c> is Done, else the group's own domain once <c>EmailGroupDomain/live</c> is Done, else the
     /// group's subdomain <c>{tenantSlug}.{parent}</c>. <paramref name="becomingLive"/> counts one unit's own domain as live already (the
     /// verify action computes before it commits). Ensures the slugs, so it runs outside a transaction.
+    /// <para>
+    /// Plan 5 Task 9: with <paramref name="ownDomainOnly"/> (a dealer-owned channel) the shared subdomain is never used: a rooftop with no live
+    /// own domain (its own or the group's) gets no address, so no sender is made or moved for it.
+    /// </para>
     /// </summary>
     private static async Task<Dictionary<Guid, string>> SenderAddressesAsync(
-        PlatformDbContext db, Guid tenantId, string parent, IReadOnlyList<Guid> rooftops, (Guid? RooftopId, string Domain)? becomingLive, CancellationToken ct)
+        PlatformDbContext db, Guid tenantId, string parent, IReadOnlyList<Guid> rooftops, (Guid? RooftopId, string Domain)? becomingLive, bool ownDomainOnly,
+        CancellationToken ct)
     {
         var tenantSlug = await EmailSlugs.EnsureTenantSlugAsync(db, tenantId, ct);
         var rows = await db.Set<MessagingOnboarding>().AsNoTracking()
@@ -536,12 +610,14 @@ public sealed partial class SendGridProvisioning(
                 : null;
         }
 
-        var group = LiveDomain(OnboardingTrack.EmailGroupDomain, null) ?? tenantSlug + "." + parent;
+        var group = LiveDomain(OnboardingTrack.EmailGroupDomain, null) ?? (ownDomainOnly ? null : tenantSlug + "." + parent);
         var addresses = new Dictionary<Guid, string>();
         foreach (var rooftopId in rooftops)
         {
+            if ((LiveDomain(OnboardingTrack.EmailRooftopDomain, rooftopId) ?? group) is not { } domain)
+                continue;
             var slug = await EmailSlugs.EnsureRooftopSlugAsync(db, tenantId, rooftopId, ct);
-            addresses[rooftopId] = slug + "@" + (LiveDomain(OnboardingTrack.EmailRooftopDomain, rooftopId) ?? group);
+            addresses[rooftopId] = slug + "@" + domain;
         }
         return addresses;
     }
@@ -594,6 +670,9 @@ public sealed partial class SendGridProvisioning(
     {
         const string action = OnboardingSteps.Subdomain;
         const OnboardingTrack track = OnboardingTrack.EmailGroup;
+        // Plan 5 Task 9: a dealer-owned channel sends only from the dealer's own domain; the shared subdomain is never set up for it.
+        if (await DealerOwnedAsync(db, tenantId, ct))
+            return DealerOwnedRefused();
         if (ParentKey() is not { } parentKey)
             return NotConfigured(ParentNotConfigured);
         if (SharedParentDomain() is not { } parent)
@@ -610,7 +689,7 @@ public sealed partial class SendGridProvisioning(
         if (held is null)
             return Busy();
         if (await StepRowAsync(db, track, null, OnboardingSteps.Subuser, ct) is not { Status: OnboardingStepStatus.Done }
-            || await GroupConnectionAsync(db, ct) is not { } connection || Config(connection) is not { } config)
+            || await GroupConnectionAsync(db, ct) is not { Ownership: ConnectionOwnership.Platform } connection || Config(connection) is not { Subuser: { } subuser })
             return new ProvisioningResult.Problem(ProvisioningProblemKind.OutOfOrder, "out-of-order", BlockingStep: OnboardingSteps.Subuser);
         var wasDone = await StepRowAsync(db, track, null, action, ct) is { Status: OnboardingStepStatus.Done };
         var tenantSlug = await EmailSlugs.EnsureTenantSlugAsync(db, tenantId, ct);
@@ -620,7 +699,7 @@ public sealed partial class SendGridProvisioning(
 
         Task<ProvisioningResult.Problem> Fail(SendGridCallResult result) => FailAsync(db, tenantId, action, track, null, action, result, actor, ct, keepStatus: wasDone);
 
-        var authenticated = await EnsureDomainAsync(parentKey, config.Subuser, domain, ct);
+        var authenticated = await EnsureDomainAsync(parentKey, subuser, domain, ct);
         if (authenticated is not SendGridCallResult.Ok domainOk)
             return await Fail(authenticated);
         var domainId = SendGridProvisioningClient.Id(domainOk.Body, "id");
@@ -655,15 +734,15 @@ public sealed partial class SendGridProvisioning(
             }
         }
 
-        if (await ConfigureWebhookAsync(db, tenantId, connection.Id, config.Subuser, parentKey, baseUrl, wasDone, actor, ct) is { } webhookProblem)
+        if (await ConfigureWebhookAsync(db, tenantId, connection.Id, subuser, parentKey, baseUrl, wasDone, actor, ct) is { } webhookProblem)
             return webhookProblem;
 
-        var addresses = await SenderAddressesAsync(db, tenantId, parent, await RooftopsAsync(db, ct), null, ct);
+        var addresses = await SenderAddressesAsync(db, tenantId, parent, await RooftopsAsync(db, ct), null, false, ct);
         Func<Task> senders = () => ApplySendersAsync(db, tenantId, connection.Id, addresses, ct);
         if (wasDone)
             return await FinishAsync(db, tenantId, action, track, null, action, OnboardingStepStatus.Done, domainId, actor, ct, senders);
 
-        var (validation, valid) = await ValidateAsync(parentKey, config.Subuser, domainId, ct);
+        var (validation, valid) = await ValidateAsync(parentKey, subuser, domainId, ct);
         if (validation is SendGridCallResult.Rejected or SendGridCallResult.AuthFailed or SendGridCallResult.NotFound)
             return await Fail(validation);
         return await FinishAsync(db, tenantId, action, track, null, action, valid ? OnboardingStepStatus.Done : OnboardingStepStatus.WaitingOnProvider,
@@ -784,7 +863,7 @@ public sealed partial class SendGridProvisioning(
     /// flight that were signed with the first old key stop verifying before their 24 h are up.
     /// </para>
     /// </summary>
-    private async Task RotatePublicKeyAsync(PlatformDbContext db, Guid connectionId, string publicKey, CancellationToken ct)
+    internal async Task RotatePublicKeyAsync(PlatformDbContext db, Guid connectionId, string publicKey, CancellationToken ct)
     {
         db.ChangeTracker.Clear();
         await using var tx = await db.Database.BeginTransactionAsync(ct);
@@ -857,12 +936,16 @@ public sealed partial class SendGridProvisioning(
                 return new ProvisioningResult.Problem(ProvisioningProblemKind.OutOfOrder, "out-of-order", BlockingStep: step);
         if (await GroupConnectionAsync(db, ct) is not { } connection)
             return new ProvisioningResult.Problem(ProvisioningProblemKind.OutOfOrder, "out-of-order", BlockingStep: OnboardingSteps.Subuser);
+        // Plan 5 Task 9: a dealer-owned channel tests from the rooftop's own domain only (it has no shared-domain sender).
+        var ownDomainOnly = await DealerOwnedAsync(db, tenantId, ct);
         var customerId = await db.Set<CustomerEmail>().AsNoTracking().Where(e => e.Address == point && !e.IsDeleted)
             .OrderBy(e => e.CreatedAt).ThenBy(e => e.Id).Select(e => (Guid?)e.CustomerId).FirstOrDefaultAsync(ct);
         if (customerId is null)
             return Conflict("test-send-no-customer");
         var rooftopName = await db.Set<Rooftop>().AsNoTracking().Where(r => r.Id == rooftopId).Select(r => r.Name).SingleAsync(ct);
-        var addresses = await SenderAddressesAsync(db, tenantId, parent, [rooftopId], null, ct);
+        var addresses = await SenderAddressesAsync(db, tenantId, parent, [rooftopId], null, ownDomainOnly, ct);
+        if (!addresses.ContainsKey(rooftopId))
+            return Conflict(OwnDomainRequired);
 
         await using var tx = await db.Database.BeginTransactionAsync(ct);
         await ApplySendersAsync(db, tenantId, connection.Id, addresses, ct);
@@ -927,7 +1010,10 @@ public sealed partial class SendGridProvisioning(
         const string action = "own-domain";
         if (NormalizeDomain(rawDomain) is not { } domain)
             return new ProvisioningResult.Problem(ProvisioningProblemKind.Invalid, "invalid", "domain");
-        if (ParentKey() is not { } parentKey)
+        // Plan 5 Task 9: a dealer-owned channel authenticates the domain in the dealer's own account (its key; the parent key is not needed).
+        var dealerOwned = await DealerOwnedAsync(db, tenantId, ct);
+        var parentKey = ParentKey();
+        if (!dealerOwned && parentKey is null)
             return NotConfigured(ParentNotConfigured);
         if (SharedParentDomain() is not { } parent)
             return NotConfigured(DomainNotConfigured);
@@ -940,9 +1026,11 @@ public sealed partial class SendGridProvisioning(
         await using var held = await LockAsync(db, tenantId, ct);
         if (held is null)
             return Busy();
-        if (await StepRowAsync(db, OnboardingTrack.EmailGroup, null, OnboardingSteps.Subuser, ct) is not { Status: OnboardingStepStatus.Done }
-            || await GroupConnectionAsync(db, ct) is not { } connection || Config(connection) is not { } config)
+        if (await StepRowAsync(db, OnboardingTrack.EmailGroup, null, OnboardingSteps.Subuser, ct) is not { Status: OnboardingStepStatus.Done })
             return new ProvisioningResult.Problem(ProvisioningProblemKind.OutOfOrder, "out-of-order", BlockingStep: OnboardingSteps.Subuser);
+        var (account, accountProblem) = await AccountAsync(db, tenantId, dealerOwned, parentKey, ct);
+        if (account is null)
+            return accountProblem!;
         if (await SubdomainRequiredAsync(db, ct) is { } blocked)
             return blocked;
         var requested = await StepRowAsync(db, track, rooftopId, OnboardingSteps.DomainRequested, ct);
@@ -951,7 +1039,7 @@ public sealed partial class SendGridProvisioning(
             if (requested?.ProviderRef != domain)
                 return Conflict("own-domain-already-verified");
             // Fix round 1 (M5): the verified domain asked again: its records, read back (a look-up, never a create), and no step is touched.
-            var current = await FindDomainAsync(parentKey, config.Subuser, domain, ct);
+            var current = await FindDomainAsync(account.Key, account.OnBehalfOf, domain, ct);
             if (current is not SendGridCallResult.Ok currentOk)
             {
                 var (kind, _, code) = Classify(current);
@@ -964,7 +1052,7 @@ public sealed partial class SendGridProvisioning(
 
         if (await SetStepAsync(db, tenantId, track, rooftopId, OnboardingSteps.DomainRequested, OnboardingStepStatus.InProgress, domain, null, actor, ct) is null)
             return Conflict("step-refused");
-        var authenticated = await EnsureDomainAsync(parentKey, config.Subuser, domain, ct);
+        var authenticated = await EnsureDomainAsync(account.Key, account.OnBehalfOf, domain, ct);
         if (authenticated is not SendGridCallResult.Ok ok)
             return await FailAsync(db, tenantId, action, track, rooftopId, OnboardingSteps.DomainRequested, authenticated, actor, ct);
         var records = Records(ok.Body);
@@ -985,7 +1073,9 @@ public sealed partial class SendGridProvisioning(
     public async Task<ProvisioningResult> OwnDomainVerifyAsync(PlatformDbContext db, Guid tenantId, Guid? rooftopId, string actor, CancellationToken ct)
     {
         const string action = "own-domain-verify";
-        if (ParentKey() is not { } parentKey)
+        var dealerOwned = await DealerOwnedAsync(db, tenantId, ct);
+        var parentKey = ParentKey();
+        if (!dealerOwned && parentKey is null)
             return NotConfigured(ParentNotConfigured);
         if (SharedParentDomain() is not { } parent)
             return NotConfigured(DomainNotConfigured);
@@ -996,8 +1086,9 @@ public sealed partial class SendGridProvisioning(
         await using var held = await LockAsync(db, tenantId, ct);
         if (held is null)
             return Busy();
-        if (await GroupConnectionAsync(db, ct) is not { } connection || Config(connection) is not { } config)
-            return new ProvisioningResult.Problem(ProvisioningProblemKind.OutOfOrder, "out-of-order", BlockingStep: OnboardingSteps.Subuser);
+        var (account, accountProblem) = await AccountAsync(db, tenantId, dealerOwned, parentKey, ct);
+        if (account is null)
+            return accountProblem!;
         if (await SubdomainRequiredAsync(db, ct) is { } blocked)
             return blocked;
         if (await StepRowAsync(db, track, rooftopId, OnboardingSteps.DomainRequested, ct) is not { Status: OnboardingStepStatus.Done, ProviderRef: { Length: > 0 } domain })
@@ -1016,12 +1107,12 @@ public sealed partial class SendGridProvisioning(
             return FailCode(kind, status, code);
         }
 
-        var found = await FindDomainAsync(parentKey, config.Subuser, domain, ct);
+        var found = await FindDomainAsync(account.Key, account.OnBehalfOf, domain, ct);
         if (found is SendGridCallResult.NotFound)
             return await FailCode(ProvisioningProblemKind.ProviderRejected, OnboardingStepStatus.ActionRequired, "provider-object-missing");
         if (found is not SendGridCallResult.Ok foundOk || SendGridProvisioningClient.Id(foundOk.Body, "id") is not { Length: > 0 } domainId)
             return await Fail(found is SendGridCallResult.Ok ? new SendGridCallResult.Unavailable() : found);
-        var (validation, valid) = await ValidateAsync(parentKey, config.Subuser, domainId, ct);
+        var (validation, valid) = await ValidateAsync(account.Key, account.OnBehalfOf, domainId, ct);
         if (validation is not SendGridCallResult.Ok)
             return await Fail(validation);
         if (!valid)
@@ -1036,7 +1127,7 @@ public sealed partial class SendGridProvisioning(
         }
 
         var rooftops = rooftopId is { } one ? [one] : await RooftopsAsync(db, ct);
-        var addresses = await SenderAddressesAsync(db, tenantId, parent, rooftops, (rooftopId, domain), ct);
+        var addresses = await SenderAddressesAsync(db, tenantId, parent, rooftops, (rooftopId, domain), dealerOwned, ct);
         MessagingOnboarding? live;
         await using (var tx = await db.Database.BeginTransactionAsync(ct))
         {
@@ -1045,7 +1136,7 @@ public sealed partial class SendGridProvisioning(
             live = await SetStepAsync(db, tenantId, track, rooftopId, OnboardingSteps.Live, OnboardingStepStatus.Done, null, null, actor, ct);
             if (live is null)
                 return Conflict("step-refused");
-            await ApplySendersAsync(db, tenantId, connection.Id, addresses, ct);
+            await ApplySendersAsync(db, tenantId, account.Connection.Id, addresses, ct);
             await AuditAsync(db, live.Id, action, rooftopId, actor, "live", ct);
             await tx.CommitAsync(ct);
         }

@@ -327,9 +327,32 @@ public sealed partial class OnboardingService(IFieldEncryptor encryptor)
     /// action: the dealer's own account already holds what they stand for, so <c>business-profile</c> needs no stored profile here (the brand
     /// was registered by the dealer). Only <see cref="Messaging.Twilio.TwilioAdoption"/> calls it. Returns the <c>messaging-service</c> row.
     /// </summary>
+    public Task<OnboardingWriteResult> MarkAdoptedAsync(
+        PlatformDbContext db, Guid tenantId, Guid? rooftopId, IReadOnlyDictionary<string, string?> providerRefs, string updatedBy, CancellationToken ct) =>
+        MarkAdoptedAsync(db, tenantId, OnboardingTrack.SmsBrand, rooftopId, AdoptedSteps, providerRefs, updatedBy, ct);
+
+    /// <summary>
+    /// Plan 5 Task 9: the steps of <see cref="OnboardingTrack.EmailGroup"/> connecting a dealer's own SendGrid account marks Done
+    /// (<see cref="Messaging.SendGrid.SendGridAdoption"/>): <c>subuser</c> (the dealer's account stands in for the platform subuser) and
+    /// <c>subdomain</c> (its signed event webhook is configured; no shared-domain sender exists in this mode). <c>test-send</c> and <c>live</c>
+    /// stay as for any group.
+    /// </summary>
+    public static readonly IReadOnlyList<string> AdoptedEmailSteps = [OnboardingSteps.Subuser, OnboardingSteps.Subdomain];
+
+    /// <summary>
+    /// As <see cref="MarkAdoptedAsync(PlatformDbContext, Guid, Guid?, IReadOnlyDictionary{string, string?}, string, CancellationToken)"/> for
+    /// <paramref name="steps"/> of <paramref name="track"/>, which must be the track's first steps in order (so no Done step follows one that is
+    /// not). Only the adoption services call it; returns the last step's row.
+    /// </summary>
     public async Task<OnboardingWriteResult> MarkAdoptedAsync(
-        PlatformDbContext db, Guid tenantId, Guid? rooftopId, IReadOnlyDictionary<string, string?> providerRefs, string updatedBy, CancellationToken ct)
+        PlatformDbContext db, Guid tenantId, OnboardingTrack track, Guid? rooftopId, IReadOnlyList<string> steps, IReadOnlyDictionary<string, string?> providerRefs,
+        string updatedBy, CancellationToken ct)
     {
+        ArgumentNullException.ThrowIfNull(steps);
+        if (steps.Count == 0 || !steps.SequenceEqual(OnboardingSteps.For(track).Take(steps.Count)))
+            throw new ArgumentException("The adopted steps must be the track's first steps, in order.", nameof(steps));
+        if (ValidateUnit(track, rooftopId) is { } unitError)
+            return unitError;
         ArgumentNullException.ThrowIfNull(db);
         ArgumentNullException.ThrowIfNull(providerRefs);
         ArgumentException.ThrowIfNullOrWhiteSpace(updatedBy);
@@ -339,14 +362,14 @@ public sealed partial class OnboardingService(IFieldEncryptor encryptor)
             return new OnboardingWriteResult.RooftopNotFound();
 
         await using var tx = db.Database.CurrentTransaction is null ? await db.Database.BeginTransactionAsync(ct) : null;
-        var unitRows = await LockUnitAsync(db, tenantId, OnboardingTrack.SmsBrand, rooftopId, ct);
+        var unitRows = await LockUnitAsync(db, tenantId, track, rooftopId, ct);
         MessagingOnboarding? last = null;
-        foreach (var step in AdoptedSteps)
+        foreach (var step in steps)
         {
             var row = unitRows.FirstOrDefault(o => o.Step == step);
             if (row is null)
             {
-                row = new MessagingOnboarding { Id = Guid.NewGuid(), TenantId = tenantId, Track = OnboardingTrack.SmsBrand, RooftopId = rooftopId, Step = step };
+                row = new MessagingOnboarding { Id = Guid.NewGuid(), TenantId = tenantId, Track = track, RooftopId = rooftopId, Step = step };
                 db.Add(row);
             }
             row.Status = OnboardingStepStatus.Done;
