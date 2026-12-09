@@ -59,17 +59,21 @@ public static class TenantResolutionExtensions
 /// Operators (default deny): an operator gets no tenant data implicitly. Without impersonation an operator reaches only the console
 /// (<c>/ops</c>), their own account endpoints (<c>/api/account</c>: sign-out, authenticator enrollment) and anonymous endpoints;
 /// anything else is 403 <c>tenant-access-denied</c>. The notifications hub (<c>/hubs/*</c>) refuses operators outright. With <c>X-Impersonate-Tenant: {tenantId}</c> on any other path the request runs
-/// as that tenant (see <see cref="ImpersonateAsync"/>). The header from anyone who is not an operator is 403 <c>forbidden</c>.
+/// as that tenant (see <see cref="ImpersonateAsync"/>). The header from anyone who is not an operator is 403 <c>forbidden</c>, and so is
+/// <see cref="ImpersonationSessions.SessionHeader"/> without it (Plan 5 Task 6), from anyone.
 /// </para>
 /// </summary>
 public sealed partial class TenantResolutionMiddleware(RequestDelegate next, ILogger<TenantResolutionMiddleware> logger)
 {
-    /// <summary>The header an operator sends to make a request as a tenant (read-only support access).</summary>
+    /// <summary>
+    /// The header an operator sends to make a request as a tenant (read-only support access; writes on marked endpoints only with a live
+    /// impersonation session, <see cref="ImpersonationSessions.SessionHeader"/>).
+    /// </summary>
     public const string ImpersonationHeader = "X-Impersonate-Tenant";
 
     public async Task InvokeAsync(
         HttpContext context, RequestTenantContext request, IdentityResolver resolver, UserStatusCache users, ITenantSettingsCache tenants,
-        ImpersonationAudit audit)
+        ImpersonationAudit audit, ImpersonationSessions sessions)
     {
         // Public ingress (/intake, /webhooks): not cookie-authenticated. Whatever cookie the client sent, the request is anonymous,
         // carries no tenant and ignores X-Impersonate-Tenant; its endpoint resolves the tenant through the routing procedure only.
@@ -83,6 +87,14 @@ public sealed partial class TenantResolutionMiddleware(RequestDelegate next, ILo
 
         var principal = context.User;
         var impersonate = context.Request.Headers[ImpersonationHeader];
+        // Plan 5 Task 6: a session header means nothing without the impersonation header; refused from anyone, on any path.
+        if (impersonate.Count == 0 && context.Request.Headers.ContainsKey(ImpersonationSessions.SessionHeader))
+        {
+            LogDenied(logger, "impersonation session header without the impersonation header", null);
+            await Problems.WriteAsync(context, StatusCodes.Status403Forbidden, ProblemTypes.Forbidden,
+                $"{ImpersonationSessions.SessionHeader} is only valid with {ImpersonationHeader}.");
+            return;
+        }
         var operatorSession = principal.Identity?.IsAuthenticated == true && principal.IsPlatformOperator();
         if (impersonate.Count > 0 && !operatorSession)
         {
@@ -101,7 +113,7 @@ public sealed partial class TenantResolutionMiddleware(RequestDelegate next, ILo
 
         if (operatorSession)
         {
-            await OperatorAsync(context, request, tenants, audit, impersonate);
+            await OperatorAsync(context, request, tenants, audit, sessions, impersonate);
             return;
         }
 
@@ -154,7 +166,8 @@ public sealed partial class TenantResolutionMiddleware(RequestDelegate next, ILo
         path.StartsWithSegments("/ops", StringComparison.OrdinalIgnoreCase) || path.StartsWithSegments("/api/account", StringComparison.OrdinalIgnoreCase);
 
     private async Task OperatorAsync(
-        HttpContext context, RequestTenantContext request, ITenantSettingsCache tenants, ImpersonationAudit audit, Microsoft.Extensions.Primitives.StringValues impersonate)
+        HttpContext context, RequestTenantContext request, ITenantSettingsCache tenants, ImpersonationAudit audit, ImpersonationSessions sessions,
+        Microsoft.Extensions.Primitives.StringValues impersonate)
     {
         // The notifications hub is for tenant users only: operators are refused there outright, impersonating or not (no
         // impersonation, so no Impersonate audit row; a browser cannot send the header on a WebSocket anyway).
@@ -179,19 +192,30 @@ public sealed partial class TenantResolutionMiddleware(RequestDelegate next, ILo
             await Denied().ExecuteAsync(context);
             return;
         }
-        await ImpersonateAsync(context, request, tenants, audit, impersonate);
+        await ImpersonateAsync(context, request, tenants, audit, sessions, impersonate);
     }
 
     /// <summary>
-    /// Impersonation: the header must be one tenant id; an unknown tenant is 404, a tenant that is not Active/Trial is 403
-    /// <c>tenant-access-denied</c>. Then the <c>Impersonate</c> audit row is written in that tenant (before anything else, so a
-    /// refused or failing request is still recorded), and only GET/HEAD proceed (read-only support access; other methods are 403
-    /// <c>forbidden</c>). The request then runs as the tenant with no user: its <c>PlatformDbContext</c> uses the platform login,
-    /// permission checks see the fixed support set (<see cref="Authorization.PermissionService.ImpersonationPermissions"/>) at
-    /// every rooftop, and endpoints about the signed-in user (<see cref="TenantResolutionExtensions.RequireTenant"/>) refuse it.
+    /// Impersonation: the header must be one tenant id; an unknown tenant is 404. A Trial, Active or Suspended tenant may be impersonated;
+    /// a Closed one read-only (GET/HEAD) only; any other status is 403 <c>tenant-access-denied</c>. Then the <c>Impersonate</c> audit row
+    /// is written in that tenant (before anything else, so a refused or failing request is still recorded). Then:
+    /// <list type="bullet">
+    /// <item>GET/HEAD without <see cref="ImpersonationSessions.SessionHeader"/>: proceeds read-only (bare impersonation, as before Task 6).</item>
+    /// <item>GET/HEAD with it: the session must be valid (<see cref="ImpersonationSessions.ValidateAsync"/>), else 403 <c>forbidden</c>; the
+    /// request is then marked with it.</item>
+    /// <item>Any other method: 403 <c>forbidden</c> unless the tenant is not Closed, the matched endpoint carries
+    /// <see cref="ImpersonatedWriteMetadata"/> (this middleware runs after <c>UseRouting</c>, so the endpoint is the one that will run)
+    /// and the session is valid, read from the database on this request. <see cref="ImpersonationWriteGuard"/> re-checks the session
+    /// and the marker on every write.</item>
+    /// </list>
+    /// The request then runs as the tenant with no user: its <c>PlatformDbContext</c> uses the platform login, permission checks see the
+    /// support set at every rooftop (<see cref="Authorization.PermissionService.GetForImpersonationAsync"/>; with a session also
+    /// <see cref="Authorization.PermissionService.ImpersonationWritePermissions"/>), and endpoints about the signed-in user
+    /// (<see cref="TenantResolutionExtensions.RequireTenant"/>) refuse it. The session's reason is never logged.
     /// </summary>
     private async Task ImpersonateAsync(
-        HttpContext context, RequestTenantContext request, ITenantSettingsCache tenants, ImpersonationAudit audit, Microsoft.Extensions.Primitives.StringValues impersonate)
+        HttpContext context, RequestTenantContext request, ITenantSettingsCache tenants, ImpersonationAudit audit, ImpersonationSessions sessions,
+        Microsoft.Extensions.Primitives.StringValues impersonate)
     {
         if (impersonate.Count != 1 || !Guid.TryParseExact(impersonate[0]?.Trim(), "D", out var tenantId) || tenantId == Guid.Empty)
         {
@@ -217,9 +241,9 @@ public sealed partial class TenantResolutionMiddleware(RequestDelegate next, ILo
             await Problems.WriteAsync(context, StatusCodes.Status404NotFound, ProblemTypes.NotFound, "The tenant was not found.");
             return;
         }
-        if (status is not (TenantStatus.Active or TenantStatus.Trial))
+        if (status is not (TenantStatus.Trial or TenantStatus.Active or TenantStatus.Suspended or TenantStatus.Closed))
         {
-            LogDenied(logger, "impersonation of a tenant that is not active", tenantId);
+            LogDenied(logger, "impersonation of a tenant in an unknown status", tenantId);
             await Denied().ExecuteAsync(context);
             return;
         }
@@ -227,16 +251,46 @@ public sealed partial class TenantResolutionMiddleware(RequestDelegate next, ILo
         await audit.WriteAsync(tenantId, subject, context.Request.Method, context.Request.Path.Value ?? "/", request, ct);
 
         var method = context.Request.Method;
-        if (!HttpMethods.IsGet(method) && !HttpMethods.IsHead(method))
+        var read = HttpMethods.IsGet(method) || HttpMethods.IsHead(method);
+        var sessionHeader = context.Request.Headers[ImpersonationSessions.SessionHeader];
+        ImpersonationSessions.Live? session = null;
+        if (!read)
         {
-            LogDenied(logger, "impersonated write", tenantId);
-            await Problems.WriteAsync(context, StatusCodes.Status403Forbidden, ProblemTypes.Forbidden, "Impersonation is read-only.");
-            return;
+            if (status == TenantStatus.Closed)
+            {
+                LogDenied(logger, "impersonated write to a closed tenant", tenantId);
+                await Problems.WriteAsync(context, StatusCodes.Status403Forbidden, ProblemTypes.Forbidden, "A closed dealership can only be viewed.");
+                return;
+            }
+            if (context.GetEndpoint()?.Metadata.GetMetadata<ImpersonatedWriteMetadata>() is null)
+            {
+                LogDenied(logger, "impersonated write to an endpoint not marked for it", tenantId);
+                await Problems.WriteAsync(context, StatusCodes.Status403Forbidden, ProblemTypes.Forbidden, "Impersonation is read-only.");
+                return;
+            }
+            if (sessionHeader.Count == 0)
+            {
+                LogDenied(logger, "impersonated write without a session", tenantId);
+                await Problems.WriteAsync(context, StatusCodes.Status403Forbidden, ProblemTypes.Forbidden, "Impersonation is read-only.",
+                    $"Start an impersonation session and send its id in {ImpersonationSessions.SessionHeader}.");
+                return;
+            }
+        }
+        if (sessionHeader.Count > 0)
+        {
+            session = await sessions.ValidateAsync(tenantId, subject, sessionHeader, ct);
+            if (session is null)
+            {
+                LogDenied(logger, "impersonation session not valid", tenantId);
+                await Problems.WriteAsync(context, StatusCodes.Status403Forbidden, ProblemTypes.Forbidden, "The impersonation session is not valid.",
+                    "It may have expired or ended, or belong to another operator or dealership. Start or renew a session.");
+                return;
+            }
         }
 
-        request.SetImpersonation(tenantId, subject);
+        request.SetImpersonation(tenantId, subject, session?.SessionId, session?.Reason);
         request.MarkResolved();
-        LogImpersonating(logger, subject, tenantId);
+        LogImpersonating(logger, subject, tenantId, session?.SessionId);
         using (logger.BeginScope(new Dictionary<string, object> { ["TenantId"] = tenantId, ["ImpersonatedBy"] = subject }))
             await next(context);
     }
@@ -244,8 +298,8 @@ public sealed partial class TenantResolutionMiddleware(RequestDelegate next, ILo
     internal static IResult Denied() =>
         Problems.Result(StatusCodes.Status403Forbidden, ProblemTypes.TenantAccessDenied, "Access to the dealership is not available for this account.");
 
-    [LoggerMessage(Level = LogLevel.Warning, Message = "Operator {OperatorId} is impersonating tenant {TenantId}")]
-    private static partial void LogImpersonating(ILogger logger, string operatorId, Guid tenantId);
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Operator {OperatorId} is impersonating tenant {TenantId} (session {ImpersonationSessionId})")]
+    private static partial void LogImpersonating(ILogger logger, string operatorId, Guid tenantId, Guid? impersonationSessionId);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Tenant access denied: {Reason} (tenant {TenantId})")]
     private static partial void LogDenied(ILogger logger, string reason, Guid? tenantId);

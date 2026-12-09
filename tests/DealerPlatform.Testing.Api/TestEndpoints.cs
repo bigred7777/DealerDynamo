@@ -1,3 +1,4 @@
+using DealerPlatform.Api.Auth;
 using DealerPlatform.Api.Authorization;
 using DealerPlatform.Data;
 using DealerPlatform.Data.Service;
@@ -45,6 +46,25 @@ internal sealed class TestEndpointsStartupFilter : IStartupFilter
         endpoints.MapGet("/test/impersonated-bulk-write", async (PlatformDbContext db, CancellationToken ct) =>
             Results.Ok(await db.Set<PayType>().ExecuteUpdateAsync(s => s.SetProperty(p => p.Name, "Changed"), ct)))
             .RequirePermission("customer.read");
+        // Plan 5 Task 6: a write endpoint marked for impersonation sessions that tries to read a provider connection secret. Answers
+        // "refused" when the secret guard refuses, "allowed" when the reader got as far as looking the (random) connection up.
+        endpoints.MapPost("/test/impersonated-secret-read", async (
+            DealerPlatform.Api.Auth.RequestTenantContext request, DealerPlatform.Crm.Messaging.Providers.ConnectionSecretReader secrets, CancellationToken ct) =>
+        {
+            try
+            {
+                await secrets.GetAsync(request.TenantId!.Value, Guid.NewGuid(), 1, ct);
+                return Results.Ok("read");
+            }
+            catch (DealerPlatform.Crm.Messaging.Providers.SecretAccessDeniedException)
+            {
+                return Results.Ok("refused");
+            }
+            catch (DealerPlatform.Crm.Messaging.Providers.ConnectionSecretNotFoundException)
+            {
+                return Results.Ok("allowed");
+            }
+        }).RequirePermission("crm.configure").AllowImpersonatedWrite();
     };
 }
 

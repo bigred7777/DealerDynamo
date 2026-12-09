@@ -426,10 +426,10 @@ public sealed class OpsTests(PlatformFixture platform) : IAsyncLifetime
         await ProblemAsync(await SendAsync(op.Client, HttpMethod.Get, "/api/me", t), HttpStatusCode.Forbidden, TenantAccessDenied);
         Assert.Equal(5, (await AuditAsync(t, "Impersonate")).Count);
 
-        // Unknown tenant: 404; suspended tenant: 403; malformed header: 400 — none of them reach the endpoint.
+        // Unknown tenant: 404; malformed header: 400 — neither reaches the endpoint. A suspended tenant can be impersonated (Plan 5 Task 6).
         await ProblemAsync(await SendAsync(op.Client, HttpMethod.Get, "/test/pay-types", Guid.NewGuid()), HttpStatusCode.NotFound);
         await ExpectAsync(await op.Client.PostAsJsonAsync($"/ops/tenants/{other}/status", new { status = "Suspended", reason = "Ops test" }), HttpStatusCode.NoContent);
-        await ProblemAsync(await SendAsync(op.Client, HttpMethod.Get, "/test/pay-types", other), HttpStatusCode.Forbidden, TenantAccessDenied);
+        Assert.Equal(["XX"], (await JsonAsync(await SendAsync(op.Client, HttpMethod.Get, "/test/pay-types", other))).EnumerateArray().Select(c => c.GetString()!).ToArray());
         using var malformed = new HttpRequestMessage(HttpMethod.Get, "/test/pay-types");
         malformed.Headers.Add(ImpersonateHeader, "not-a-guid");
         await ProblemAsync(await op.Client.SendAsync(malformed), HttpStatusCode.BadRequest);

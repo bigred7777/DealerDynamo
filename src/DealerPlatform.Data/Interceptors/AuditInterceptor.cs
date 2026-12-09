@@ -136,6 +136,7 @@ public sealed class AuditInterceptor : SaveChangesInterceptor
 
         var now = DateTime.UtcNow;
         var user = db.Tenant.UserId;
+        var by = AuditExtensions.Attribution(db);
         return new AuditLog
         {
             TenantId = tenantId.Value,
@@ -147,8 +148,10 @@ public sealed class AuditInterceptor : SaveChangesInterceptor
             UserId = user,
             IpAddress = db.RequestInfo?.IpAddress,
             At = now,
-            ActorTier = db.AuditActor?.Tier,
-            Reason = db.AuditActor?.Reason,
+            ActorTier = by.Tier,
+            Reason = by.Reason,
+            OperatorSubject = by.OperatorSubject,
+            ImpersonationSessionId = by.SessionId,
             CreatedAt = now,
             UpdatedAt = now,
             CreatedBy = user,
@@ -199,10 +202,23 @@ public static class AuditExtensions
         var now = DateTime.UtcNow;
         var user = db.Tenant.UserId;
         var ip = db.RequestInfo?.IpAddress;
-        var tier = db.AuditActor?.Tier;
-        var reason = db.AuditActor?.Reason;
+        var (tier, reason, operatorSubject, sessionId) = Attribution(db);
         await db.Database.ExecuteSqlInterpolatedAsync(
-            $@"INSERT INTO platform.AuditLog (Id, TenantId, EntityType, EntityId, Action, BeforeJson, AfterJson, UserId, IpAddress, At, ActorTier, Reason, CreatedAt, UpdatedAt, CreatedBy, UpdatedBy)
-               VALUES ({Guid.NewGuid()}, {tenantId}, {entityType}, {entityId}, {action}, NULL, {afterJson}, {user}, {ip}, {now}, {tier}, {reason}, {now}, {now}, {user}, {user})", ct);
+            $@"INSERT INTO platform.AuditLog (Id, TenantId, EntityType, EntityId, Action, BeforeJson, AfterJson, UserId, IpAddress, At, ActorTier, Reason, OperatorSubject, ImpersonationSessionId, CreatedAt, UpdatedAt, CreatedBy, UpdatedBy)
+               VALUES ({Guid.NewGuid()}, {tenantId}, {entityType}, {entityId}, {action}, NULL, {afterJson}, {user}, {ip}, {now}, {tier}, {reason}, {operatorSubject}, {sessionId}, {now}, {now}, {user}, {user})", ct);
+    }
+
+    /// <summary>
+    /// Who an audit row of <paramref name="db"/> is attributed to. Under an impersonation session (Plan 5 Task 6,
+    /// <see cref="IRequestInfo.ImpersonationSessionId"/>) always the operator: tier <see cref="AuditSettings.ImpersonationTier"/> and the
+    /// session's reason, whatever <see cref="PlatformDbContext.AuditActor"/> the writer set, so no write of the request escapes attribution.
+    /// Otherwise the writer's <see cref="PlatformDbContext.AuditActor"/>, if any. The operator's account id whenever the request carries one.
+    /// </summary>
+    internal static (string? Tier, string? Reason, string? OperatorSubject, Guid? SessionId) Attribution(PlatformDbContext db)
+    {
+        var request = db.RequestInfo;
+        if (request?.ImpersonationSessionId is { } sessionId)
+            return (AuditSettings.ImpersonationTier, request.ImpersonationReason, request.OperatorSubject, sessionId);
+        return (db.AuditActor?.Tier, db.AuditActor?.Reason, request?.OperatorSubject, null);
     }
 }
