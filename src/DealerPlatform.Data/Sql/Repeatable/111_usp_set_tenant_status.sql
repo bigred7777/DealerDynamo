@@ -5,10 +5,14 @@
 -- status. Closed is final: a Closed tenant cannot change status (not even to Closed again). Suspended/Closed tenants are refused by
 -- the API's tenant resolution (the console invalidates the tenant settings cache afterwards; the cache TTLs bound staleness at 60 s
 -- anyway); the send, lead and inbound gates read the status uncached (DealerPlatform.Crm.Tenancy.TenantAvailability).
--- Older schemas (Sql/README.md): migration OperatorProcs EXECs this script before platform.Tenant.TrialEndsAt exists (migration
--- PlatformTenantTrialEndsAt), so the column is written through dynamic SQL, only when COL_LENGTH finds it. Dynamic SQL runs outside
--- the ownership chain, with the caller's permissions, and dp_platform may only SELECT platform.Tenant: hence WITH EXECUTE AS OWNER.
--- The dynamic statement is a constant with parameters (nothing is concatenated), and RLS still applies (SESSION_CONTEXT is kept).
+-- Older schemas (Sql/README.md, third option): migration OperatorProcs EXECs this script before platform.Tenant.TrialEndsAt exists
+-- (migration PlatformTenantTrialEndsAt), so this procedure never names the column. It writes it through the helper
+-- platform.usp_SetTenantTrialEndsAt (114_usp_set_tenant_trial_ends_at.sql, created by that migration) with a static EXEC: deferred
+-- name resolution lets this compile before the helper exists, the same-owner EXEC keeps the ownership chain (no grant, no
+-- impersonation), and the helper runs inside this procedure's transaction. The guard is COL_LENGTH on the column, not OBJECT_ID on
+-- the helper: the caller (dp_platform) has no permission on the helper, so metadata visibility makes OBJECT_ID return NULL for it,
+-- while the column is visible (SELECT on platform.Tenant). The same migration adds the column and creates the helper (its Down drops
+-- both), so the column exists exactly when the helper does.
 -- Privileged: EXECUTE for dp_platform only (the operator console), never listed in security.ProcAccess.
 -- Errors: 50040 no tenant in SESSION_CONTEXT; 50041 tenant not found; 50064 not a tenant status; 50075 @Reason NULL or blank;
 -- 50076 the tenant is Closed. (The API also refuses a reason over 500 characters before it gets here.)
@@ -16,7 +20,6 @@ CREATE OR ALTER PROCEDURE platform.usp_SetTenantStatus
     @Status NVARCHAR(32),
     @Reason NVARCHAR(500),
     @TrialEndsAt DATETIME2(3) = NULL
-WITH EXECUTE AS OWNER
 AS
 BEGIN
     SET NOCOUNT ON;
@@ -52,10 +55,7 @@ BEGIN
     WHERE Id = @TenantId;
 
     IF COL_LENGTH(N'platform.Tenant', N'TrialEndsAt') IS NOT NULL
-        EXEC sys.sp_executesql
-            N'UPDATE platform.Tenant SET TrialEndsAt = @TrialEndsAt WHERE Id = @TenantId;',
-            N'@TenantId UNIQUEIDENTIFIER, @TrialEndsAt DATETIME2(3)',
-            @TenantId = @TenantId, @TrialEndsAt = @TrialEndsAt;
+        EXEC platform.usp_SetTenantTrialEndsAt @TrialEndsAt = @TrialEndsAt;
 
     INSERT platform.AuditLog (Id, TenantId, EntityType, EntityId, Action, BeforeJson, AfterJson, UserId, IpAddress, At, CreatedAt, UpdatedAt, CreatedBy, UpdatedBy)
     VALUES (NEWID(), @TenantId, N'Tenant', @TenantId, N'Ops:SetTenantStatus',

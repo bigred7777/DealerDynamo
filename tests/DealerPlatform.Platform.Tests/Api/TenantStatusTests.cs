@@ -54,6 +54,13 @@ public sealed class TenantStatusTests(PlatformFixture platform) : IAsyncLifetime
         return ((string)row[0]!, (DateTime?)row[1]);
     }
 
+    private async Task<int> AuditCountAsync(Guid tenantId)
+    {
+        await using var admin = await Db.OpenAsync(Sql.AdminConnectionString, tenantId);
+        return (int)(await Db.ScalarAsync(admin,
+            "SELECT COUNT(*) FROM platform.AuditLog WHERE TenantId = @t AND Action = N'Ops:SetTenantStatus'", ("@t", tenantId)))!;
+    }
+
     /// <summary>EXEC platform.usp_SetTenantStatus on the platform login, as the tenant; the SQL error number, or null on success.</summary>
     private async Task<int?> ProcAsync(Guid tenantId, string status, string? reason, DateTime? trialEndsAt = null)
     {
@@ -169,5 +176,62 @@ public sealed class TenantStatusTests(PlatformFixture platform) : IAsyncLifetime
         await using var admin = await Db.OpenAsync(Sql.AdminConnectionString, t);
         Assert.Equal(1, await Db.ScalarAsync(admin,
             "SELECT COUNT(*) FROM platform.AuditLog WHERE TenantId = @t AND Action = N'Ops:SetTenantStatus'", ("@t", t)));
+    }
+
+    [Fact]
+    public async Task Status_trial_end_date_and_audit_commit_or_roll_back_together()
+    {
+        var t = await TenantAsync();
+        var ends = new DateTime(2031, 3, 1, 0, 0, 0, DateTimeKind.Utc);
+
+        // The helper runs inside the procedure's transaction: a caller's transaction that rolls back takes all three with it.
+        await using (var conn = await Db.OpenAsync(Sql.PlatformConnectionString, t))
+            await Db.ExecAsync(conn, """
+                BEGIN TRANSACTION;
+                EXEC platform.usp_SetTenantStatus @Status = N'Trial', @Reason = N'Rolled back', @TrialEndsAt = @e;
+                IF NOT EXISTS (SELECT 1 FROM platform.Tenant WHERE Id = @t AND TrialEndsAt = @e) THROW 59999, N'helper did not run', 1;
+                ROLLBACK TRANSACTION;
+                """, ("@e", ends), ("@t", t));
+        Assert.Equal(("Active", (DateTime?)null), await TenantRowAsync(t));
+        Assert.Equal(0, await AuditCountAsync(t));
+
+        // A successful Trial change: status, trial end date and audit row are all there.
+        Assert.Null(await ProcAsync(t, "Trial", "Pilot", ends));
+        Assert.Equal(("Trial", (DateTime?)ends), await TenantRowAsync(t));
+        Assert.Equal(1, await AuditCountAsync(t));
+
+        // A refused change (Closed -> Trial) changes none of them.
+        Assert.Null(await ProcAsync(t, "Closed", "Dealer left"));
+        Assert.Equal(50076, await ProcAsync(t, "Trial", "Reopen", ends));
+        Assert.Equal(("Closed", (DateTime?)null), await TenantRowAsync(t));
+        Assert.Equal(2, await AuditCountAsync(t));
+    }
+
+    [Fact]
+    public async Task Trial_end_date_helper_cannot_be_executed_directly()
+    {
+        var t = await TenantAsync();
+        foreach (var login in new[] { Sql.AppConnectionString, Sql.PlatformConnectionString })
+        {
+            await using var conn = await Db.OpenAsync(login, t);
+            var e = await Assert.ThrowsAsync<SqlException>(() =>
+                Db.ExecAsync(conn, "EXEC platform.usp_SetTenantTrialEndsAt @TrialEndsAt = @e", ("@e", new DateTime(2031, 3, 1, 0, 0, 0, DateTimeKind.Utc))));
+            Assert.True(Db.IsPermissionDenied(e), $"{e.Number}: {e.Message}");
+        }
+        Assert.Equal(("Active", (DateTime?)null), await TenantRowAsync(t));
+    }
+
+    [Fact]
+    public async Task Status_name_is_accepted_in_any_case()
+    {
+        var t = await TenantAsync();
+        var op = await OperatorAsync();
+        var now = _api.Time.GetUtcNow().UtcDateTime;
+        var ends = new DateTime(now.Year, now.Month, now.Day, 0, 0, 0, DateTimeKind.Utc).AddDays(14);
+
+        await ExpectAsync(await PostStatusAsync(op, t, new { status = "trial", reason = "Pilot", trialEndsAt = ends }), HttpStatusCode.NoContent);
+        Assert.Equal(("Trial", (DateTime?)ends), await TenantRowAsync(t));
+        await ExpectAsync(await PostStatusAsync(op, t, new { status = " SUSPENDED ", reason = "Paused" }), HttpStatusCode.NoContent);
+        Assert.Equal(("Suspended", (DateTime?)null), await TenantRowAsync(t));
     }
 }

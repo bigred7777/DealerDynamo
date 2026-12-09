@@ -153,10 +153,14 @@ public static partial class OpsEndpoints
             errors["status"] = "Required: Trial, Active, Suspended or Closed.";
         if (Invalid(body.Reason, MaxReasonLength))
             errors["reason"] = $"Required, 1 to {MaxReasonLength} characters.";
+        // Any letter case, sent on as the enum's exact name (the procedure's check follows the database collation, and the stored value
+        // must parse as TenantStatus). A value that is no status name goes through unchanged: the procedure answers 50064.
+        var status = body.Status?.Trim();
+        status = Enum.GetNames<DealerPlatform.Data.Platform.TenantStatus>().FirstOrDefault(n => string.Equals(n, status, StringComparison.OrdinalIgnoreCase)) ?? status;
         DateTime? trialEndsAt = body.TrialEndsAt is { } ends ? AsUtc(ends) : null;
         if (trialEndsAt is { } end)
         {
-            if (!string.Equals(body.Status?.Trim(), nameof(DealerPlatform.Data.Platform.TenantStatus.Trial), StringComparison.Ordinal))
+            if (!string.Equals(status, nameof(DealerPlatform.Data.Platform.TenantStatus.Trial), StringComparison.Ordinal))
                 errors["trialEndsAt"] = "Only with status Trial.";
             else if (end <= time.GetUtcNow().UtcDateTime)
                 errors["trialEndsAt"] = "Must be in the future.";
@@ -169,7 +173,7 @@ public static partial class OpsEndpoints
         {
             await using var connection = await OpenAsync(connections, tenantId, subject, request, ct);
             await using var command = new SqlCommand("platform.usp_SetTenantStatus", connection) { CommandType = CommandType.StoredProcedure };
-            command.Parameters.Add(new SqlParameter("@Status", SqlDbType.NVarChar, 32) { Value = body.Status!.Trim() });
+            command.Parameters.Add(new SqlParameter("@Status", SqlDbType.NVarChar, 32) { Value = status! });
             command.Parameters.Add(new SqlParameter("@Reason", SqlDbType.NVarChar, MaxReasonLength) { Value = body.Reason!.Trim() });
             command.Parameters.Add(new SqlParameter("@TrialEndsAt", SqlDbType.DateTime2) { Scale = 3, Value = (object?)trialEndsAt ?? DBNull.Value });
             await command.ExecuteNonQueryAsync(ct);
