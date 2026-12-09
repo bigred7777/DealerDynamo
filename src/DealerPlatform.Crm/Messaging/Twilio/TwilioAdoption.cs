@@ -25,11 +25,13 @@ public sealed record AdoptionNumber(string Sid, string? E164);
 /// One messaging service of a dealer's own Twilio account, as <see cref="TwilioAdoption.ListAsync"/> shows it. <see cref="CampaignStatus"/> is
 /// the service's US A2P campaign status (<c>VERIFIED</c> means approved), null when the service has no campaign. <see cref="NumbersTruncated"/>
 /// says the service has more numbers than were read (<see cref="TwilioAdoption.MaxNumbersPerService"/>). <see cref="Adopted"/>: this is the
-/// service the unit's connection already adopted.
+/// service the unit's connection already adopted. The service's webhooks are shown by host name only (<see cref="InboundRequestHost"/>,
+/// <see cref="StatusCallbackHost"/>; null when the URL is empty), never the URL: another system's URL can carry its token.
+/// <see cref="InboundIsOurs"/> / <see cref="StatusIsOurs"/>: the URL is on the platform's own webhook host.
 /// </summary>
 public sealed record AdoptionService(
     string Sid, string? FriendlyName, string? CampaignSid, string? CampaignStatus, IReadOnlyList<AdoptionNumber> Numbers, bool NumbersTruncated,
-    string? InboundRequestUrl, string? StatusCallback, bool UseInboundWebhookOnNumber, bool Adopted);
+    string? InboundRequestHost, bool InboundIsOurs, string? StatusCallbackHost, bool StatusIsOurs, bool UseInboundWebhookOnNumber, bool Adopted);
 
 /// <summary>
 /// What a dealer's account offers for adoption: its messaging services (<see cref="Truncated"/> when it has more than
@@ -119,7 +121,9 @@ public sealed partial class TwilioAdoption(
 
     /// <summary>
     /// The messaging services of the unit's dealer account (null rooftop: the group's connection), each with its campaign status (from the
-    /// service's US A2P compliance record), its numbers and its webhook URLs. Reads only.
+    /// service's US A2P compliance record), its numbers and its webhook hosts. Reads only, so it takes no provisioning lock and opens no
+    /// transaction across the provider calls (only a 401 opens a short one, after the call, to mark the connection AuthFailed): a concurrent
+    /// adoption at most makes the list slightly stale, and <see cref="AdoptServiceAsync"/> re-reads everything it relies on under the lock.
     /// </summary>
     public async Task<AdoptionCandidates> ListAsync(PlatformDbContext db, Guid tenantId, Guid? rooftopId, CancellationToken ct)
     {
@@ -129,9 +133,7 @@ public sealed partial class TwilioAdoption(
         if (!await provisioning.DealerOwnedAsync(db, tenantId, ct))
             return Failed(new ProvisioningResult.Problem(ProvisioningProblemKind.Conflict, NotDealerOwned));
 
-        await using var held = await TwilioProvisioning.LockAsync(db, tenantId, ct);
-        if (held is null)
-            return Failed(TwilioProvisioning.Busy());
+        var baseUrl = MessagingProviders.NormalizePublicBaseUrl(configuration[MessagingProviders.WebhooksPublicBaseUrlKey]);
         var (unit, problem) = await UnitAsync(db, tenantId, rooftopId, ct);
         if (unit is null)
             return Failed(problem!);
@@ -152,10 +154,11 @@ public sealed partial class TwilioAdoption(
             if (numbersResult is not TwilioCallResult.Ok)
                 return Failed(await CallFailedAsync(db, tenantId, "adoption-list", unit, numbersResult, ct));
             truncated |= numbersTruncated;
+            var (inboundHost, inboundOurs) = HostOf(TwilioProvisioningClient.Text(service, "inbound_request_url"), baseUrl);
+            var (statusHost, statusOurs) = HostOf(TwilioProvisioningClient.Text(service, "status_callback"), baseUrl);
             result.Add(new AdoptionService(sid, TwilioProvisioningClient.Text(service, "friendly_name"),
                 campaign is { } c ? Sid(c) : null, campaign is { } s ? TwilioProvisioningClient.Text(s, "campaign_status") : null, numbers, numbersTruncated,
-                Blank(TwilioProvisioningClient.Text(service, "inbound_request_url")), Blank(TwilioProvisioningClient.Text(service, "status_callback")),
-                TwilioProvisioningClient.Flag(service, "use_inbound_webhook_on_number"), sid == adopted));
+                inboundHost, inboundOurs, statusHost, statusOurs, TwilioProvisioningClient.Flag(service, "use_inbound_webhook_on_number"), sid == adopted));
         }
         return new AdoptionCandidates(result, truncated);
     }
@@ -526,6 +529,16 @@ public sealed partial class TwilioAdoption(
 
     private static ProvisioningView View(string action, Guid? rooftopId, MessagingOnboarding row, Guid connectionId) =>
         new(action, rooftopId, row.Step, row.Status.ToString(), row.ProviderRef, row.LastError, connectionId);
+
+    /// <summary>A webhook URL's host name (null when empty; <c>(not a URL)</c> when unparseable) and whether it is our own webhook host.</summary>
+    private static (string? Host, bool Ours) HostOf(string? url, string? baseUrl)
+    {
+        if (string.IsNullOrWhiteSpace(url))
+            return (null, false);
+        if (!Uri.TryCreate(url.Trim(), UriKind.Absolute, out var uri) || string.IsNullOrEmpty(uri.Host))
+            return ("(not a URL)", false);
+        return (uri.IdnHost, baseUrl is not null && string.Equals(uri.Host, new Uri(baseUrl).Host, StringComparison.OrdinalIgnoreCase));
+    }
 
     /// <summary>The host of a webhook URL that is not ours; null for an empty URL or one on our own host. Never the URL itself.</summary>
     private static string? ForeignHost(string? url, string baseUrl)

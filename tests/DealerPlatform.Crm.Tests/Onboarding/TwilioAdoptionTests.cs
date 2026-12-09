@@ -269,7 +269,7 @@ public sealed class TwilioAdoptionTests(PlatformFixture platform) : IAsyncLifeti
         var h = await HostAsync();
         var d = await DealerAsync(h);
         var (ready, campaign, numbers) = ReadyService(h, d, numbers: 2, inbound: ForeignInbound);
-        var bare = h.Twilio.AddService(d.AccountSid, "No campaign yet");
+        var bare = h.Twilio.AddService(d.AccountSid, "No campaign yet", statusCallback: ApiFactory.WebhooksPublicBaseUrl + "/webhooks/twilio/fake-path-marker/status");
         var pending = h.Twilio.AddService(d.AccountSid, "Campaign in review");
         h.Twilio.AddCampaign(pending.Sid, "IN_PROGRESS");
         // Another account's service is not the dealer's to see.
@@ -287,7 +287,15 @@ public sealed class TwilioAdoptionTests(PlatformFixture platform) : IAsyncLifeti
         Assert.Equal(campaign.Sid, first.GetProperty("campaignSid").GetString());
         Assert.Equal(numbers.Select(n => (n.Sid, n.Fields["phone_number"])).Order(),
             first.GetProperty("numbers").EnumerateArray().Select(n => (n.GetProperty("sid").GetString()!, n.GetProperty("e164").GetString()!)).Order());
-        Assert.Equal(ForeignInbound, first.GetProperty("inboundRequestUrl").GetString());
+        // Webhooks by host name only, and whether each is already ours: never a URL (another system's token can be in it).
+        Assert.Equal(("crm.other-vendor.example", false), (first.GetProperty("inboundRequestHost").GetString(), first.GetProperty("inboundIsOurs").GetBoolean()));
+        Assert.Equal((JsonValueKind.Null, false), (first.GetProperty("statusCallbackHost").ValueKind, first.GetProperty("statusIsOurs").GetBoolean()));
+        Assert.Equal((new Uri(ApiFactory.WebhooksPublicBaseUrl).Host, true),
+            (services[bare.Sid].GetProperty("statusCallbackHost").GetString(), services[bare.Sid].GetProperty("statusIsOurs").GetBoolean()));
+        Assert.False(first.TryGetProperty("inboundRequestUrl", out _));
+        var body = _seen.Last();
+        foreach (var fragment in new[] { "fake-hook-token", "/twilio/in", "token=", "fake-path-marker", "/webhooks/twilio/" })
+            Assert.DoesNotContain(fragment, body, StringComparison.Ordinal);
         Assert.Equal(JsonValueKind.Null, services[bare.Sid].GetProperty("campaignStatus").ValueKind);
         Assert.Empty(services[bare.Sid].GetProperty("numbers").EnumerateArray());
         Assert.Equal("IN_PROGRESS", services[pending.Sid].GetProperty("campaignStatus").GetString());
@@ -321,6 +329,41 @@ public sealed class TwilioAdoptionTests(PlatformFixture platform) : IAsyncLifeti
         list = await SendAsync(h, HttpMethod.Get, $"/ops/tenants/{d.TenantId}/onboarding/sms/adoption");
         Assert.True(list.GetProperty("truncated").GetBoolean());
         Assert.Equal(TwilioAdoption.MaxNumbersPerService, list.GetProperty("services")[0].GetProperty("numbers").GetArrayLength());
+    }
+
+    [Fact]
+    public async Task List_takes_no_lock_so_adoption_runs_while_a_list_is_held_open()
+    {
+        var h = await HostAsync();
+        var d = await DealerAsync(h);
+        var (service, _, _) = ReadyService(h, d);
+        using var listHeld = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var held = 0;
+        // The list's first read of a service's numbers waits until released (the adoption's own reads go straight through).
+        h.Twilio.Intercept = seen =>
+        {
+            if (seen.Method == HttpMethod.Get && seen.Uri.AbsolutePath.EndsWith("/PhoneNumbers", StringComparison.Ordinal) && Interlocked.Exchange(ref held, 1) == 0)
+            {
+                listHeld.Set();
+                Assert.True(release.Wait(TimeSpan.FromSeconds(60)));
+            }
+            return null;
+        };
+
+        var list = Task.Run(() => SendAsync(h, HttpMethod.Get, $"/ops/tenants/{d.TenantId}/onboarding/sms/adoption"));
+        Assert.True(listHeld.Wait(TimeSpan.FromSeconds(60)), "the list reached the fake");
+        // While the list is in flight: the adoption takes the provisioning lock, re-reads the service, campaign and numbers itself, and succeeds.
+        var adopted = await AdoptServiceAsync(h, d, service.Sid);
+        Assert.Equal("Done", adopted.GetProperty("status").GetString());
+        Assert.False(list.IsCompleted);
+        release.Set();
+        var listed = await list;
+        Assert.Single(listed.GetProperty("services").EnumerateArray());
+        // The adoption read the service, its campaign and its numbers itself, under the lock (not from the list).
+        Assert.True(h.Fake.Requests.Count(r => r.Uri.AbsolutePath == $"/v1/Services/{service.Sid}/PhoneNumbers") >= 2);
+        Assert.True(h.Fake.Requests.Count(r => r.Uri.AbsolutePath == $"/v1/Services/{service.Sid}/Compliance/Usa2p") >= 2);
+        Assert.Contains(h.Fake.Requests, r => r.Method == HttpMethod.Get && r.Uri.AbsolutePath == $"/v1/Services/{service.Sid}");
     }
 
     [Fact]
@@ -676,7 +719,13 @@ public sealed class TwilioAdoptionTests(PlatformFixture platform) : IAsyncLifeti
         Assert.DoesNotContain(_api.Logs.Entries, e => e.AllText.Contains("fake-hook-token", StringComparison.Ordinal));
 
         // The operator adopts the same service again (with consent to replace): our URLs are back, the step Done, the channel live.
-        await AdoptServiceAsync(h, d, service.Sid, replaceWebhooks: true);
+        var repaired = await AdoptServiceAsync(h, d, service.Sid, replaceWebhooks: true);
+        Assert.Equal(("Done", JsonValueKind.Null), (repaired.GetProperty("status").GetString(), repaired.GetProperty("lastError").ValueKind));
+        serviceStep = (await StepAsync(d.TenantId, OnboardingTrack.SmsBrand, null, OnboardingSteps.MessagingService))!;
+        Assert.Equal((OnboardingStepStatus.Done, (string?)null), (serviceStep.Status, serviceStep.LastError));
+        var key = await h.Services.GetRequiredService<ProviderWebhookRouteService>().GetActiveKeyAsync(d.TenantId, d.ConnectionId, default);
+        Assert.Equal(ApiFactory.WebhooksPublicBaseUrl + TwilioSmsProvider.InboundPath(key!) + TwilioSmsProvider.ConnectionOverrides, service.Fields["inbound_request_url"]);
+        Assert.Equal(ApiFactory.WebhooksPublicBaseUrl + TwilioSmsProvider.StatusPath(key!) + TwilioSmsProvider.ConnectionOverrides, service.Fields["status_callback"]);
         Assert.NotEqual(ours, service.Fields["inbound_request_url"]);
         Assert.StartsWith(ApiFactory.WebhooksPublicBaseUrl, service.Fields["inbound_request_url"], StringComparison.Ordinal);
         Assert.True(await LiveAsync(d.TenantId, d.RooftopA));

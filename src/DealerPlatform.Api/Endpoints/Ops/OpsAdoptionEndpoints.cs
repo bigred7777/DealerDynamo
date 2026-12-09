@@ -19,8 +19,9 @@ namespace DealerPlatform.Api.Endpoints.Ops;
 /// required on them (as the provisioning actions). Nothing here creates anything in the dealer's account; the only change is the adopted
 /// service's two webhook URLs.
 /// <list type="bullet">
-/// <item><c>GET /adoption?rooftopId=</c>: the account's messaging services, each with its campaign status, numbers and webhook URLs, and
-/// <c>truncated</c> when the account has more than were read. 409 <c>not-dealer-owned</c>, <c>dealer-connection-missing</c>,
+/// <item><c>GET /adoption?rooftopId=</c>: the account's messaging services, each with its campaign status, numbers and webhook host names
+/// (never the URLs, which can carry another system's token; <c>inboundIsOurs</c> / <c>statusIsOurs</c> when already ours), and
+/// <c>truncated</c> when the account has more than were read. Read-only: no provisioning lock. 409 <c>not-dealer-owned</c>, <c>dealer-connection-missing</c>,
 /// <c>dealer-keys-not-verified</c>; 502 / 503 when Twilio refuses the keys or does not answer.</item>
 /// <item><c>POST /adopt-service</c> <c>{rooftopId?, messagingServiceSid, replaceWebhooks}</c>: adopts the service (409 <c>campaign-not-approved</c>,
 /// <c>no-numbers</c>, <c>inbound-webhook-on-number</c>, <c>service-not-found</c>, <c>service-already-adopted</c>, or
@@ -58,7 +59,7 @@ public static partial class OpsAdoptionEndpoints
         return app;
     }
 
-    /// <summary>Reads the dealer's account on the platform login with the tenant pinned and no transaction open (the service holds the lock).</summary>
+    /// <summary>Reads the dealer's account on the platform login with the tenant pinned, with no transaction open and no provisioning lock (it changes nothing).</summary>
     private static async Task<IResult> ListAsync(
         Guid tenantId, Guid? rooftopId, HttpContext context, ApiConnectionStrings connections, RequestTenantContext request, TwilioAdoption adoption,
         ILoggerFactory loggers, CancellationToken ct)
