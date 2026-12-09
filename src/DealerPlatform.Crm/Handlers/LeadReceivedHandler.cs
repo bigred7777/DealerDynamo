@@ -28,8 +28,9 @@ namespace DealerPlatform.Crm.Handlers;
 /// <para>
 /// <b>Account status (Plan 5 Task 4).</b> First, the tenant's status is read with a shared lock held until commit
 /// (<see cref="LeadIntake.TenantStatusLockedAsync"/>). A tenant that is not active (a lead accepted just before a suspension, or
-/// re-enqueued by the reconciler meanwhile) is not processed: the raw row moves <c>Received</c> → <c>Held</c> (guarded, so a
-/// <c>Processed</c> or already held row is left alone) for <see cref="HeldLeadReleaseJobHandler"/>, and the message completes.
+/// re-enqueued by the reconciler meanwhile) is not processed: while Suspended the raw row moves <c>Received</c> → <c>Held</c> (guarded, so a
+/// <c>Processed</c> or already held row is left alone) for <see cref="HeldLeadReleaseJobHandler"/>; while Closed (final review C7) it moves
+/// <c>Received</c> → <c>Rejected</c> with <see cref="TenantClosedReason"/>, so a Closed dealer never gains Held rows. Then the message completes.
 /// </para>
 /// <para>
 /// <b>Held inbound messages (Plan 5 Task 5).</b> An active tenant's lead whose raw payload is an inbound message (an unknown sender's
@@ -48,6 +49,9 @@ public sealed class LeadReceivedHandler(
 
     private static readonly JsonSerializerOptions Json = new(IntegrationEvent.JsonOptions) { Converters = { new JsonStringEnumConverter() } };
 
+    /// <summary>Final review C7: the reject reason of a lead in flight when its dealer was Closed.</summary>
+    public const string TenantClosedReason = "tenant-closed";
+
     public string Name => "crm-leads";
 
     public IReadOnlyList<string> Bindings { get; } = ["crm:" + LeadReceived.RoutingKey];
@@ -62,6 +66,23 @@ public sealed class LeadReceivedHandler(
         var tenantId = db.Tenant.TenantId ?? throw new InvalidOperationException("crm.lead.received needs a tenant context.");
 
         var status = await LeadIntake.TenantStatusLockedAsync(db, tenantId, ct);
+        if (status == DealerPlatform.Data.Platform.TenantStatus.Closed)
+        {
+            // Final review C7: a Closed dealer's leads are refused, never held (a Closed dealer never gains Held rows: nothing would release
+            // them). The in-flight row ends Rejected with a fixed reason, as intake would have refused it.
+            var received = LeadRawPayloadStatus.Received;
+            var actor = db.Tenant.UserId;
+            var now = _time.GetUtcNow().UtcDateTime;
+            var rejected = await db.Set<LeadRawPayload>().Where(r => r.Id == lead.RawPayloadId && r.ProcessingStatus == received)
+                .ExecuteUpdateAsync(u => u
+                    .SetProperty(r => r.ProcessingStatus, LeadRawPayloadStatus.Rejected)
+                    .SetProperty(r => r.RejectReason, TenantClosedReason)
+                    .SetProperty(r => r.UpdatedAt, now)
+                    .SetProperty(r => r.UpdatedBy, actor), ct);
+            _logger.LogInformation("Raw lead payload {RawPayloadId} of tenant {TenantId} not processed: the tenant is {Status} ({Outcome}).",
+                lead.RawPayloadId, tenantId, status, rejected == 1 ? "refused" : "nothing to refuse");
+            return;
+        }
         if (!TenantAvailability.IsActive(status))
         {
             var received = LeadRawPayloadStatus.Received;

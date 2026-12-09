@@ -23,6 +23,12 @@ public class Lead : RooftopEntity, ISoftDeletable
     public Guid? AssignedUserId { get; set; }
     public Guid? BdcUserId { get; set; }
     public DateTime? FirstResponseAt { get; set; }
+    /// <summary>
+    /// Final review C2 (ruling R13): for a lead released from Held (the dealer was suspended when it arrived), when it was released (UTC). Its
+    /// first-response clock starts here: the SLA job is due at this time plus the SLA, and response-time reporting measures from it.
+    /// <see cref="ReceivedAt"/> stays the true arrival. Null for a lead never held.
+    /// </summary>
+    public DateTime? ReleasedAt { get; set; }
     public Guid? DuplicateOfLeadId { get; set; }
     public bool IsDeleted { get; set; }
 }
@@ -36,6 +42,7 @@ public class LeadConfiguration : IEntityTypeConfiguration<Lead>
         b.Property(x => x.Status).AsStringEnum();
         b.Property(x => x.ReceivedAt).HasColumnType("datetime2(3)");
         b.Property(x => x.FirstResponseAt).HasColumnType("datetime2(3)");
+        b.Property(x => x.ReleasedAt).HasColumnType("datetime2(3)");
         b.Property(x => x.TradeInDescription).HasMaxLength(500);
         b.HasOne<Rooftop>().WithMany().HasForeignKey(x => x.RooftopId);
         b.HasOne<Customer>().WithMany().HasForeignKey(x => x.CustomerId);

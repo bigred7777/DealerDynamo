@@ -20,7 +20,8 @@ namespace DealerPlatform.Crm.Intake;
 /// One run, in the host's transaction: the tenant's status is read first with a shared lock held until commit
 /// (<see cref="LeadIntake.TenantStatusLockedAsync"/>, the same lock and order as intake and the consumer). Not active: nothing is done
 /// and nothing rescheduled (the next reactivation schedules the job again). Active: up to <see cref="BatchSize"/> held rows, oldest
-/// first (<c>ReceivedAt</c>, then <c>Id</c>), locked <c>UPDLOCK</c>, are moved to <c>Received</c> (reconcile counter reset),
+/// first (<c>ReceivedAt</c>, then <c>Id</c>; index <c>IX_LeadRawPayload_Held</c>), locked <c>UPDLOCK</c>, are moved to <c>Received</c>
+/// (reconcile counter reset, <c>ReleasedAt</c> set to now: final review C2, the lead's first-response clock starts there),
 /// <c>crm.lead.received</c> is enqueued from <c>ParsedJson</c> in that order, and each gets its <see cref="CrmEvents.ReconcileJob"/>
 /// <see cref="LeadReconcileJobHandler.Interval"/> on, exactly as intake does for a new lead. If more held rows remain, the job
 /// reschedules itself due now.
@@ -50,6 +51,9 @@ public sealed partial class HeldLeadReleaseJobHandler(TimeProvider time, ILogger
 
     public string Kind => CrmEvents.ReleaseHeldLeadsJob;
 
+    /// <summary>Test seam (final review C4): awaited inside the run's transaction right after the held batch was read and locked.</summary>
+    internal Func<CancellationToken, Task>? AfterSelect { get; set; }
+
     public async Task HandleAsync(ScheduledJobContext job, PlatformDbContext db, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(job);
@@ -71,6 +75,8 @@ public sealed partial class HeldLeadReleaseJobHandler(TimeProvider time, ILogger
                 WHERE TenantId = {tenantId} AND ProcessingStatus = {held} AND IsDeleted = 0 AND ParsedJson IS NOT NULL
                 ORDER BY ReceivedAt, Id
                 """).ToListAsync(ct);
+        if (AfterSelect is { } afterSelect)
+            await afterSelect(ct);
         var taken = rows.Take(BatchSize).Select(r => (r.Id, Lead: Read(r.ParsedJson))).ToList();
         var batch = taken.Where(r => r.Lead is not null).ToList();
         var unreadable = taken.Where(r => r.Lead is null).Select(r => r.Id).ToList();
@@ -85,6 +91,8 @@ public sealed partial class HeldLeadReleaseJobHandler(TimeProvider time, ILogger
             .ExecuteUpdateAsync(u => u
                 .SetProperty(r => r.ProcessingStatus, LeadRawPayloadStatus.Received)
                 .SetProperty(r => r.ReconcileAttempts, 0)
+                // Final review C2 (ruling R13): the lead's first-response clock starts at its release.
+                .SetProperty(r => r.ReleasedAt, now)
                 .SetProperty(r => r.UpdatedAt, now)
                 .SetProperty(r => r.UpdatedBy, actor), ct);
         if (unreadable.Count > 0)

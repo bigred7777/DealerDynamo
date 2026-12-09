@@ -7,7 +7,8 @@ using Microsoft.EntityFrameworkCore;
 namespace DealerPlatform.Crm.Handlers;
 
 /// <summary>
-/// Job <see cref="CrmEvents.FirstResponseDueJob"/> (refId = lead id), scheduled by lead processing at <c>ReceivedAt</c> + the SLA. When
+/// Job <see cref="CrmEvents.FirstResponseDueJob"/> (refId = lead id), scheduled by lead processing at <c>ReceivedAt</c> + the SLA (a lead
+/// released from Held: its release + the SLA, final review C2). When
 /// the lead still has no <c>FirstResponseAt</c> and is still open (<c>New</c> or <c>Working</c>: a lead already marked bad, lost or
 /// converted needs no alarm), it enqueues <c>crm.lead.sla_breached</c> <c>{leadId, rooftopId, assignedUserId}</c> and records a timeline
 /// note with <see cref="Activity.Outcome"/> <see cref="BreachedOutcome"/>.

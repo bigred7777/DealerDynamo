@@ -203,7 +203,7 @@ public sealed partial class CampaignSendJobHandler(
                 var tenantInactive = blocked.Reason == SendGateReasons.TenantInactive;
                 if (tenantInactive && await TenantAvailability.StatusAsync(db, ct) == TenantStatus.Closed)
                 {
-                    campaign.GateBlockedReason = blocked.Reason;
+                    // Final review C6: no GateBlockedReason here (it is set only while GateBlockedSince is, as its doc says).
                     await SkipRemainingAsync(db, campaign, channel.Value, blocked.Reason, campaign.GateBlockedSince ?? now, now, jobs, ct, tenantClosed: true);
                     return;
                 }

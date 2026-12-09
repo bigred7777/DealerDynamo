@@ -42,6 +42,11 @@ public class LeadRawPayload : TenantEntity, ISoftDeletable
     public string? ParsedJson { get; set; }
     /// <summary>How many times the reconcile job re-enqueued <c>crm.lead.received</c> for this payload (at most 3).</summary>
     public int ReconcileAttempts { get; set; }
+    /// <summary>
+    /// Final review C2 (ruling R13): when the release job last let this row go from <see cref="LeadRawPayloadStatus.Held"/> (UTC); null for a
+    /// payload never held. Lead processing starts the lead's first-response clock here (<c>Lead.ReleasedAt</c>), not at its arrival.
+    /// </summary>
+    public DateTime? ReleasedAt { get; set; }
     public bool IsDeleted { get; set; }
 }
 
@@ -59,6 +64,9 @@ public class LeadRawPayloadConfiguration : IEntityTypeConfiguration<LeadRawPaylo
         b.Property(x => x.Source).HasMaxLength(40);
         b.HasOne<Rooftop>().WithMany().HasForeignKey(x => x.RooftopId);
         b.Property(x => x.ParsedJson).HasColumnType("nvarchar(max)");
+        b.Property(x => x.ReleasedAt).HasColumnType("datetime2(3)");
+        // Final review C8: the release job's read (a tenant's held rows, oldest first) seeks this small filtered index.
+        b.HasIndex(x => new { x.TenantId, x.ReceivedAt, x.Id }).HasFilter("[ProcessingStatus] = N'Held'").HasDatabaseName("IX_LeadRawPayload_Held");
         // Not filtered on IsDeleted: a resent lead must find its row even after a soft delete, never make a second one.
         b.HasIndex(x => new { x.TenantId, x.DedupeKey }).IsUnique().HasDatabaseName("UX_LeadRawPayload_Tenant_DedupeKey");
     }

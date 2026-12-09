@@ -53,7 +53,8 @@ public sealed partial class InboundMessageService
     /// Called by the <c>crm-leads</c> consumer (<see cref="Handlers.LeadReceivedHandler"/>) for every lead it would process, inside its
     /// transaction, after its account-status check. False when the lead is not an inbound message's (the consumer processes it as usual).
     /// True when it is: the held message is handled now as an active dealer's ordinary message would have been, only later. The raw row
-    /// is locked first (the processor's lock order); then, by the sender's match now:
+    /// is locked first (the processor's lock order), then the sender's contact point (final review C3: <see cref="ContactPointLock"/>, so
+    /// releases of two held messages from one new sender serialise); then, by the sender's match now:
     /// <list type="bullet">
     /// <item>Unmatched or ambiguous: the lead is processed (a lead arriving late, with the usual new-lead handling; an ambiguous sender's
     /// new customer flagged <c>PossibleDuplicate</c>).</item>
@@ -90,6 +91,9 @@ public sealed partial class InboundMessageService
         }
 
         var now = time.GetUtcNow().UtcDateTime;
+        // Final review C3: the sender's point lock, after the raw-row lock and before the match, so two consumers releasing two held messages
+        // of one new sender take turns: the first creates the customer, the second matches it (one customer, one conversation).
+        await ContactPointLock.AcquireAsync(db, message.Channel, message.From, ct);
         var match = await CustomerMatcher.MatchContactPointAsync(db, message.Channel, message.From, ct);
         Guid customerId;
         InboundOutcome outcome;

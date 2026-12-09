@@ -199,6 +199,58 @@ public sealed class InactiveInboundTests(PlatformFixture platform)
         Assert.Equal(1, await ReadAsync(tenantId, db => db.Set<Lead>().CountAsync()));
     }
 
+    /// <summary>Runs the consumer over one outbox row as ConsumerHost does (its own transaction).</summary>
+    private async Task ConsumeOneAsync(Guid tenantId, LeadReceivedHandler handler, OutboxMessage row)
+    {
+        await using var db = TenantScope.Create(Sql, tenantId);
+        await using var tx = await db.Database.BeginTransactionAsync();
+        await handler.HandleAsync(new IntegrationEvent(row.Id, row.Type, row.RoutingKey, row.TenantId, row.RooftopId, row.CorrelationId,
+            row.OccurredAt, JsonDocument.Parse(row.PayloadJson).RootElement.Clone()), db, Ct);
+        await db.SaveChangesAsync();
+        await tx.CommitAsync();
+    }
+
+    [Fact]
+    public async Task Two_consumers_releasing_one_new_numbers_messages_make_one_customer()
+    {
+        // Final review C3: two Workers consume the two released messages of one new number at the same time. The first is held inside its
+        // transaction just before it creates the customer, until the second has also got there (it cannot, with the point lock: it waits at
+        // the lock instead) or two seconds pass. Without the lock both would decide "new sender" and make two customers or two leads.
+        var (tenantId, a, _) = await CrmTestData.TenantAsync(Sql, "Inactive");
+        await CrmTestData.SetTenantStatusAsync(Sql, tenantId, TenantStatus.Suspended);
+        var sv = Build();
+        var from = FictionalPhone();
+        Assert.Equal(InboundOutcome.HeldQuietly, (await SendAsync(sv, tenantId, a, ContactChannel.Sms, from, "first", "P1" + Guid.NewGuid().ToString("N"))).Outcome);
+        Assert.Equal(InboundOutcome.HeldQuietly, (await SendAsync(sv, tenantId, a, ContactChannel.Sms, from, "second", "P2" + Guid.NewGuid().ToString("N"))).Outcome);
+        await CrmTestData.SetTenantStatusAsync(Sql, tenantId, TenantStatus.Active);
+        await RunReleaseAsync(tenantId);
+        var rows = await OutboxAsync(tenantId, CrmEvents.LeadReceived);
+        Assert.Equal(2, rows.Count);
+
+        var arrivals = 0;
+        var secondArrived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        sv.Processor.Checkpoint = async (step, _, _) =>
+        {
+            if (step != "before-customer")
+                return;
+            if (Interlocked.Increment(ref arrivals) == 1)
+                await Task.WhenAny(secondArrived.Task, Task.Delay(TimeSpan.FromSeconds(2)));
+            else
+                secondArrived.TrySetResult();
+        };
+        await Task.WhenAll(Task.Run(() => ConsumeOneAsync(tenantId, sv.Handler, rows[0])), Task.Run(() => ConsumeOneAsync(tenantId, sv.Handler, rows[1])));
+        sv.Processor.Checkpoint = null;
+
+        Assert.Equal(1, arrivals); // only the first processed a lead; the second matched the customer it made
+        var messages = await InboundAsync(tenantId);
+        Assert.Equal(["first", "second"], messages.Select(m => m.Body).Order(StringComparer.Ordinal));
+        Assert.Single(messages.Select(m => m.ConversationId).Distinct());
+        var lead = await ReadAsync(tenantId, db => db.Set<Lead>().AsNoTracking().SingleAsync());
+        Assert.Equal(lead.CustomerId, await ReadAsync(tenantId, db => db.Set<Conversation>().Select(c => c.CustomerId).SingleAsync()));
+        Assert.Equal(1, await ReadAsync(tenantId, db => db.Set<CustomerPhone>().CountAsync(p => p.Number == from)));
+        Assert.All(await RawAsync(tenantId), r => Assert.Equal(LeadRawPayloadStatus.Processed, r.ProcessingStatus));
+    }
+
     [Fact]
     public async Task Ambiguous_sender_while_suspended_is_held_and_flagged_on_release()
     {

@@ -33,13 +33,26 @@ public static class TenantAvailability
 /// <summary>Cached tenant availability, for serving dealer websites (staleness bounded by the settings cache's 30 s + 30 s TTLs).</summary>
 public interface ITenantAvailability
 {
-    /// <summary>Whether <paramref name="tenantId"/> is active (<see cref="TenantAvailability.IsActive"/>), from the settings cache.</summary>
+    /// <summary>
+    /// Whether <paramref name="tenantId"/> is active (<see cref="TenantAvailability.IsActive"/>), from the settings cache. False for a tenant
+    /// that does not exist (final review C5: an unknown tenant is never online).
+    /// </summary>
     Task<bool> IsOnlineAsync(Guid tenantId, CancellationToken ct);
 }
 
 /// <summary><see cref="ITenantAvailability"/> over <see cref="ITenantSettingsCache"/> (the status in the tenant's cached snapshot).</summary>
 public sealed class TenantAvailabilityService(ITenantSettingsCache cache) : ITenantAvailability
 {
-    public async Task<bool> IsOnlineAsync(Guid tenantId, CancellationToken ct) =>
-        TenantAvailability.IsActive((await cache.GetAsync(tenantId, ct)).Status);
+    public async Task<bool> IsOnlineAsync(Guid tenantId, CancellationToken ct)
+    {
+        try
+        {
+            return TenantAvailability.IsActive((await cache.GetAsync(tenantId, ct)).Status);
+        }
+        catch (KeyNotFoundException)
+        {
+            // The settings cache's answer for a tenant that does not exist.
+            return false;
+        }
+    }
 }

@@ -69,9 +69,6 @@ public static class CrmServiceCollectionExtensions
         services.TryAddSingleton<UnsubscribeService>();
         // Manager dashboard (Task 17): reads through the read-only ReportingDbContext, which the API host's PlatformServices registers.
         services.TryAddScoped<CrmDashboardQueries>();
-        // Tenant availability (Plan 5 Task 2): cached, over ITenantSettingsCache, for website serving. The uncached read for the send,
-        // lead and inbound gates is the static TenantAvailability.StatusAsync.
-        services.TryAddSingleton<ITenantAvailability, TenantAvailabilityService>();
         // Templates and outbound messages (Task 11): queueing runs on the request's context; providers are validated at startup.
         services.AddCrmMessaging(configuration);
         return services;
@@ -214,6 +211,9 @@ public static class CrmServiceCollectionExtensions
         // Stateless; each runs on the caller's context (Task 7). LeadProcessor needs ITenantSettingsCache and logging from the host.
         services.TryAddSingleton<LeadIntake>();
         services.TryAddSingleton<LeadProcessor>();
+        // Tenant availability (Plan 5 Task 2; final review C5: registered in both hosts, each has ITenantSettingsCache): cached, for website
+        // serving. The uncached read for the send, lead and inbound gates is the static TenantAvailability.StatusAsync.
+        services.TryAddSingleton<ITenantAvailability, TenantAvailabilityService>();
         // Task 13: enrollments (stateless; lead processing enrolls new leads, staff and terminal states stop them). The Task 12 stop hook
         // (customer reply, opt-out) stops automated steps through it.
         services.TryAddSingleton<EnrollmentService>();

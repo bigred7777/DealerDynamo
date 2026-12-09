@@ -2238,6 +2238,9 @@ namespace DealerPlatform.Data.Migrations
                     b.Property<DateTime>("ReceivedAt")
                         .HasColumnType("datetime2(3)");
 
+                    b.Property<DateTime?>("ReleasedAt")
+                        .HasColumnType("datetime2(3)");
+
                     b.Property<Guid>("RooftopId")
                         .HasColumnType("uniqueidentifier");
 
@@ -2352,6 +2355,9 @@ namespace DealerPlatform.Data.Migrations
                         .HasMaxLength(200)
                         .HasColumnType("nvarchar(200)");
 
+                    b.Property<DateTime?>("ReleasedAt")
+                        .HasColumnType("datetime2(3)");
+
                     b.Property<Guid?>("RooftopId")
                         .HasColumnType("uniqueidentifier");
 
@@ -2389,6 +2395,10 @@ namespace DealerPlatform.Data.Migrations
                         .HasDatabaseName("UX_LeadRawPayload_Tenant_DedupeKey");
 
                     b.HasIndex("TenantId", "RooftopId");
+
+                    b.HasIndex("TenantId", "ReceivedAt", "Id")
+                        .HasDatabaseName("IX_LeadRawPayload_Held")
+                        .HasFilter("[ProcessingStatus] = N'Held'");
 
                     b.ToTable("LeadRawPayload", "crm", t =>
                         {

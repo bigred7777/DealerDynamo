@@ -1,4 +1,5 @@
 using DealerPlatform.Caching;
+using DealerPlatform.Crm;
 using DealerPlatform.Crm.Tenancy;
 using DealerPlatform.Data.Platform;
 using DealerPlatform.Testing;
@@ -71,5 +72,22 @@ public sealed class TenantAvailabilityTests(PlatformFixture platform) : IAsyncLi
             await cache.InvalidateAsync(t, default);
             Assert.Equal(online, await availability.IsOnlineAsync(t, default));
         }
+    }
+
+    [Fact]
+    public async Task Is_online_false_for_an_unknown_tenant()
+    {
+        // Final review C5: a tenant that does not exist is never online (no exception reaches the caller).
+        var availability = _api.Services.GetRequiredService<ITenantAvailability>();
+        Assert.False(await availability.IsOnlineAsync(Guid.NewGuid(), default));
+    }
+
+    [Fact]
+    public void Registered_in_the_workers_host_too()
+    {
+        // Final review C5: both hosts register it (each has the settings cache it needs).
+        var services = new ServiceCollection();
+        services.AddCrmWorkers(new Microsoft.Extensions.Configuration.ConfigurationBuilder().Build());
+        Assert.Contains(services, d => d.ServiceType == typeof(ITenantAvailability) && d.ImplementationType == typeof(TenantAvailabilityService));
     }
 }

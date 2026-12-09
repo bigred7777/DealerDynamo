@@ -222,6 +222,27 @@ public sealed class HeldLeadTests(PlatformFixture platform) : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Lead_in_flight_at_close_is_refused_not_held()
+    {
+        // Final review C7: a Closed dealer never gains Held rows (nothing would release them): the in-flight row ends Rejected (tenant-closed).
+        var (tenantId, a, _) = await CrmTestData.TenantAsync(Sql, "Held");
+        var accepted = await AcceptAsync(tenantId, a);
+        var evt = Assert.Single(await ReceivedEventsAsync(tenantId));
+        await CrmTestData.SetTenantStatusAsync(Sql, tenantId, TenantStatus.Closed);
+
+        var handler = ReceivedHandler();
+        await HandleReceivedAsync(tenantId, evt, handler);
+        var raw = Assert.Single(await RawAsync(tenantId));
+        Assert.Equal((accepted.RawPayloadId, LeadRawPayloadStatus.Rejected, LeadReceivedHandler.TenantClosedReason), (raw.Id, raw.ProcessingStatus, raw.RejectReason));
+        Assert.Equal(0, await ReadAsync(tenantId, db => db.Set<Lead>().CountAsync()));
+
+        // A redelivery changes nothing; the release job (were it run) has nothing to release.
+        await HandleReceivedAsync(tenantId, evt, handler);
+        Assert.Equal(LeadRawPayloadStatus.Rejected, Assert.Single(await RawAsync(tenantId)).ProcessingStatus);
+        Assert.DoesNotContain(await RawAsync(tenantId), r => r.ProcessingStatus == LeadRawPayloadStatus.Held);
+    }
+
+    [Fact]
     public async Task Reconciler_ignores_held()
     {
         var (tenantId, a, _) = await CrmTestData.TenantAsync(Sql, "Held");
@@ -328,6 +349,146 @@ public sealed class HeldLeadTests(PlatformFixture platform) : IAsyncLifetime
         Assert.Single(await JobsAsync(tenantId), j => j.Kind == CrmEvents.ReleaseHeldLeadsJob);
         Assert.False(await RunReleaseAsync(tenantId));
         Assert.Equal(452, (await ReceivedEventsAsync(tenantId)).Count);
+    }
+
+    [Fact]
+    public async Task Released_lead_starts_its_response_clock_at_release()
+    {
+        // Final review C2 (ruling R13): a lead that waited out a suspension must not breach its first-response deadline the moment it is
+        // released. Its ReceivedAt stays the true arrival; its clock (the SLA job, ReleasedAt) starts at the release.
+        var (tenantId, a, _) = await CrmTestData.TenantAsync(Sql, "Held");
+        await CrmTestData.SetTenantStatusAsync(Sql, tenantId, TenantStatus.Suspended);
+        var held = await AcceptAsync(tenantId, a);
+        Assert.Equal(LeadRawPayloadStatus.Held, held.Status);
+        // It arrived two hours ago (well past the default 15-minute SLA).
+        var arrived = DateTime.UtcNow.AddHours(-2);
+        await TenantExecAsync(tenantId, "UPDATE crm.LeadRawPayload SET ReceivedAt = @at WHERE Id = @id", ("@at", arrived), ("@id", held.RawPayloadId));
+
+        await CrmTestData.SetTenantStatusAsync(Sql, tenantId, TenantStatus.Active);
+        var beforeRelease = DateTime.UtcNow.AddSeconds(-1);
+        Assert.False(await RunReleaseAsync(tenantId));
+        var raw = Assert.Single(await RawAsync(tenantId));
+        Assert.NotNull(raw.ReleasedAt);
+        Assert.True(raw.ReleasedAt >= beforeRelease);
+        var handler = ReceivedHandler();
+        foreach (var e in await ReceivedEventsAsync(tenantId))
+            await HandleReceivedAsync(tenantId, e, handler);
+
+        var lead = await ReadAsync(tenantId, db => db.Set<Lead>().AsNoTracking().SingleAsync());
+        Assert.Equal(arrived, lead.ReceivedAt, TimeSpan.FromMilliseconds(5));
+        Assert.Equal(raw.ReleasedAt, lead.ReleasedAt);
+        var sla = Assert.Single(await JobsAsync(tenantId), j => j.Kind == CrmEvents.FirstResponseDueJob);
+        Assert.Equal((lead.Id, lead.ReleasedAt!.Value.AddMinutes(LeadProcessor.DefaultSlaMinutes)), (sla.RefId, sla.DueAt));
+        Assert.True(sla.DueAt > DateTime.UtcNow);
+        Assert.Null(sla.CompletedAt);
+        // No "deadline passed" note and no crm.lead.sla_breached.
+        Assert.False(await ReadAsync(tenantId, db => db.Set<Activity>().AnyAsync(x => x.Outcome == LeadSlaJobHandler.BreachedOutcome)));
+        Assert.False(await ReadAsync(tenantId, db => db.Set<OutboxMessage>().AnyAsync(m => m.RoutingKey == CrmEvents.LeadSlaBreached)));
+
+        // A lead never held is unchanged: its clock starts at arrival, no ReleasedAt.
+        var fresh = await AcceptAsync(tenantId, a);
+        foreach (var e in (await ReceivedEventsAsync(tenantId)).Where(e => e.PayloadJson.Contains(fresh.RawPayloadId.ToString(), StringComparison.OrdinalIgnoreCase)))
+            await HandleReceivedAsync(tenantId, e, handler);
+        var freshLead = await ReadAsync(tenantId, db => db.Set<Lead>().AsNoTracking().SingleAsync(l => l.RawPayloadId == fresh.RawPayloadId));
+        Assert.Null(freshLead.ReleasedAt);
+        Assert.Equal(freshLead.ReceivedAt.AddMinutes(LeadProcessor.DefaultSlaMinutes),
+            Assert.Single(await JobsAsync(tenantId), j => j.Kind == CrmEvents.FirstResponseDueJob && j.RefId == freshLead.Id).DueAt);
+    }
+
+    /// <summary>One release run in its own transaction, as SchedulerHost does, with <paramref name="handler"/> (its seams set by the caller).</summary>
+    private async Task RunReleaseWithAsync(Guid tenantId, HeldLeadReleaseJobHandler handler)
+    {
+        await using var db = TenantScope.Create(Sql, tenantId);
+        await using var tx = await db.Database.BeginTransactionAsync();
+        await handler.HandleAsync(new ScheduledJobContext(Guid.NewGuid(), tenantId, CrmEvents.ReleaseHeldLeadsJob, tenantId, 1, Guid.NewGuid()), db, Ct);
+        await db.SaveChangesAsync();
+        await tx.CommitAsync();
+    }
+
+    private static List<Guid> RawIdsOf(IEnumerable<OutboxMessage> events) =>
+        events.Select(e => JsonDocument.Parse(e.PayloadJson).RootElement.GetProperty("rawPayloadId").GetGuid()).ToList();
+
+    private async Task<List<Guid>> HeldOrderAsync(Guid tenantId) =>
+        (await TenantQueryAsync(tenantId, "SELECT Id FROM crm.LeadRawPayload WHERE TenantId = @t AND ProcessingStatus = N'Held' ORDER BY ReceivedAt, Id", ("@t", tenantId)))
+        .Select(r => (Guid)r[0]!).ToList();
+
+    [Fact]
+    public async Task Two_release_runs_in_parallel_release_each_lead_once_in_order()
+    {
+        // Final review C4: two Workers run the release job for one tenant at the same time. The first is held right after it read and locked
+        // the held batch, until the second has also read one (it cannot: the batch is locked, so it waits) or two seconds pass.
+        var (tenantId, a, _) = await CrmTestData.TenantAsync(Sql, "Held");
+        await CrmTestData.SetTenantStatusAsync(Sql, tenantId, TenantStatus.Suspended);
+        for (var i = 0; i < 12; i++)
+            await AcceptAsync(tenantId, a);
+        var order = await HeldOrderAsync(tenantId);
+        await CrmTestData.SetTenantStatusAsync(Sql, tenantId, TenantStatus.Active);
+
+        var arrivals = 0;
+        var secondArrived = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task Hold(CancellationToken _)
+        {
+            if (Interlocked.Increment(ref arrivals) == 1)
+                return Task.WhenAny(secondArrived.Task, Task.Delay(TimeSpan.FromSeconds(2)));
+            secondArrived.TrySetResult();
+            return Task.CompletedTask;
+        }
+        var first = new HeldLeadReleaseJobHandler(TimeProvider.System, NullLogger<HeldLeadReleaseJobHandler>.Instance) { AfterSelect = Hold };
+        var second = new HeldLeadReleaseJobHandler(TimeProvider.System, NullLogger<HeldLeadReleaseJobHandler>.Instance) { AfterSelect = Hold };
+        await Task.WhenAll(Task.Run(() => RunReleaseWithAsync(tenantId, first)), Task.Run(() => RunReleaseWithAsync(tenantId, second)));
+
+        // Each held lead released exactly once, in the held batch's order (ReceivedAt, Id).
+        var events = await ReceivedEventsAsync(tenantId);
+        Assert.Equal(order, RawIdsOf(events));
+        Assert.All(await RawAsync(tenantId), r => Assert.Equal(LeadRawPayloadStatus.Received, r.ProcessingStatus));
+
+        // Consumed: each processed exactly once.
+        var handler = ReceivedHandler();
+        foreach (var e in events)
+            await HandleReceivedAsync(tenantId, e, handler);
+        var leadRaws = await ReadAsync(tenantId, db => db.Set<Lead>().AsNoTracking().Select(l => l.RawPayloadId!.Value).ToListAsync());
+        Assert.Equal(order.Order(), leadRaws.Order());
+    }
+
+    [Fact]
+    public async Task Suspension_between_batches_re_holds_and_a_second_release_processes_each_lead_once()
+    {
+        // Final review C4: the dealer is suspended again after a first batch was released but before the consumer processed it. The consumer
+        // holds those leads again; nothing is released while suspended; a second reactivation releases everything still held, and every lead
+        // is processed exactly once, in arrival order.
+        var (tenantId, a, _) = await CrmTestData.TenantAsync(Sql, "Held");
+        await CrmTestData.SetTenantStatusAsync(Sql, tenantId, TenantStatus.Suspended);
+        var count = HeldLeadReleaseJobHandler.BatchSize + 5;
+        for (var i = 0; i < count; i++)
+            await AcceptAsync(tenantId, a);
+        var order = await HeldOrderAsync(tenantId);
+
+        await CrmTestData.SetTenantStatusAsync(Sql, tenantId, TenantStatus.Active);
+        Assert.True(await RunReleaseAsync(tenantId)); // first batch; more remain
+        var firstBatch = await ReceivedEventsAsync(tenantId);
+        Assert.Equal(order.Take(HeldLeadReleaseJobHandler.BatchSize), RawIdsOf(firstBatch));
+
+        await CrmTestData.SetTenantStatusAsync(Sql, tenantId, TenantStatus.Suspended);
+        Assert.False(await RunReleaseAsync(tenantId)); // suspended: nothing released, not rescheduled
+        var handler = ReceivedHandler();
+        foreach (var e in firstBatch)
+            await HandleReceivedAsync(tenantId, e, handler);
+        Assert.All(await RawAsync(tenantId), r => Assert.Equal(LeadRawPayloadStatus.Held, r.ProcessingStatus));
+        Assert.Equal(0, await ReadAsync(tenantId, db => db.Set<Lead>().CountAsync()));
+
+        await CrmTestData.SetTenantStatusAsync(Sql, tenantId, TenantStatus.Active);
+        while (await RunReleaseAsync(tenantId))
+        {
+        }
+        var all = await ReceivedEventsAsync(tenantId);
+        var second = all.Skip(firstBatch.Count).ToList();
+        Assert.Equal(order, RawIdsOf(second)); // the second release: every lead once, in arrival order
+        foreach (var e in all)
+            await HandleReceivedAsync(tenantId, e, handler); // the stale first-batch events too
+        Assert.All(await RawAsync(tenantId), r => Assert.Equal(LeadRawPayloadStatus.Processed, r.ProcessingStatus));
+        var leadRaws = await ReadAsync(tenantId, db => db.Set<Lead>().AsNoTracking().Select(l => l.RawPayloadId!.Value).ToListAsync());
+        Assert.Equal(count, leadRaws.Count);
+        Assert.Equal(order.Order(), leadRaws.Order());
     }
 
     [Fact]
