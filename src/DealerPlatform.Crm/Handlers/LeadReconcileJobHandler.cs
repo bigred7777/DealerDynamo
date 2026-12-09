@@ -14,7 +14,9 @@ namespace DealerPlatform.Crm.Handlers;
 /// Job <see cref="CrmEvents.ReconcileJob"/> (refId = raw payload id), scheduled by <c>LeadIntake</c> 15 minutes after it enqueued
 /// <c>crm.lead.received</c> (R24). It catches a lead whose event was lost or keeps failing, so no stored lead stays unprocessed silently.
 /// <list type="bullet">
-/// <item>Raw payload missing, <c>Processed</c> or <c>Rejected</c>: nothing to do.</item>
+/// <item>Raw payload missing, <c>Processed</c>, <c>Rejected</c> or <c>Held</c>: nothing to do (no re-enqueue, no reschedule, no log). A
+/// held lead (Plan 5 Task 4) waits for its dealer's reactivation; <c>HeldLeadReleaseJobHandler</c> schedules a fresh reconcile when it
+/// releases it.</item>
 /// <item>Still <c>Received</c> and re-enqueued fewer than <see cref="MaxReenqueues"/> times: increments
 /// <c>ReconcileAttempts</c>, enqueues <c>crm.lead.received</c> again from <c>LeadRawPayload.ParsedJson</c> (the exact lead intake
 /// enqueued, kept so no re-parse is needed; every format works the same), logs at Error and reschedules itself
@@ -47,6 +49,7 @@ public sealed class LeadReconcileJobHandler(TimeProvider time, ILogger<LeadRecon
                 FROM crm.LeadRawPayload WITH (UPDLOCK, ROWLOCK)
                 WHERE Id = {job.RefId} AND IsDeleted = 0
                 """).ToListAsync(ct)).SingleOrDefault();
+        // Only Received is unfinished business here: Held (account not active) is released, not reconciled.
         if (raw is null || raw.ProcessingStatus != nameof(LeadRawPayloadStatus.Received))
             return;
 

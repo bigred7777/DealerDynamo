@@ -5,8 +5,11 @@ using Microsoft.EntityFrameworkCore.Metadata.Builders;
 
 namespace DealerPlatform.Data.Crm;
 
-/// <summary>Where a stored raw lead is in intake (Plan 3 Task 7).</summary>
-public enum LeadRawPayloadStatus { Received, Processed, Rejected }
+/// <summary>
+/// Where a stored raw lead is in intake (Plan 3 Task 7). <see cref="Held"/> (Plan 5 Task 4): parsed and kept, but not processed, because
+/// the dealer is not active (Suspended); released in arrival order (back to <see cref="Received"/>) when the dealer is reactivated.
+/// </summary>
+public enum LeadRawPayloadStatus { Received, Processed, Rejected, Held }
 
 /// <summary>
 /// The lead exactly as received (ADF/XML or JSON), kept for disputes and reprocessing. Written by <c>LeadIntake</c>: one row per

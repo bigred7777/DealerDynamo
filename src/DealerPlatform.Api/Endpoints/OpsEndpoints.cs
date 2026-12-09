@@ -172,11 +172,25 @@ public static partial class OpsEndpoints
         try
         {
             await using var connection = await OpenAsync(connections, tenantId, subject, request, ct);
-            await using var command = new SqlCommand("platform.usp_SetTenantStatus", connection) { CommandType = CommandType.StoredProcedure };
-            command.Parameters.Add(new SqlParameter("@Status", SqlDbType.NVarChar, 32) { Value = status! });
-            command.Parameters.Add(new SqlParameter("@Reason", SqlDbType.NVarChar, MaxReasonLength) { Value = body.Reason!.Trim() });
-            command.Parameters.Add(new SqlParameter("@TrialEndsAt", SqlDbType.DateTime2) { Scale = 3, Value = (object?)trialEndsAt ?? DBNull.Value });
-            await command.ExecuteNonQueryAsync(ct);
+            await using var tx = (SqlTransaction)await connection.BeginTransactionAsync(ct);
+            await using (var command = new SqlCommand("platform.usp_SetTenantStatus", connection, tx) { CommandType = CommandType.StoredProcedure })
+            {
+                command.Parameters.Add(new SqlParameter("@Status", SqlDbType.NVarChar, 32) { Value = status! });
+                command.Parameters.Add(new SqlParameter("@Reason", SqlDbType.NVarChar, MaxReasonLength) { Value = body.Reason!.Trim() });
+                command.Parameters.Add(new SqlParameter("@TrialEndsAt", SqlDbType.DateTime2) { Scale = 3, Value = (object?)trialEndsAt ?? DBNull.Value });
+                await command.ExecuteNonQueryAsync(ct);
+            }
+            // Plan 5 Task 4: a change to Trial or Active releases the leads held while the tenant was not active, in the same transaction
+            // as the change (scheduling an existing job again only moves its due time; the job does nothing when no lead is held).
+            if (Enum.TryParse<DealerPlatform.Data.Platform.TenantStatus>(status, ignoreCase: false, out var changedTo)
+                && DealerPlatform.Crm.Tenancy.TenantAvailability.IsActive(changedTo))
+            {
+                await using var db = Ops.OpsSettingsEndpoints.Context(connection, tenantId, request);
+                await db.Database.UseTransactionAsync(tx, ct);
+                await new DealerPlatform.Messaging.Scheduling.SqlJobScheduler(db).ScheduleAsync(
+                    DealerPlatform.Crm.Contracts.CrmEvents.ReleaseHeldLeadsJob, tenantId, time.GetUtcNow().UtcDateTime, ct);
+            }
+            await tx.CommitAsync(ct);
         }
         catch (SqlException e) when (Map(e) is { } problem)
         {

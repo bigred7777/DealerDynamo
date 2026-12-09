@@ -3,8 +3,10 @@ using System.Text;
 using System.Text.Json;
 using DealerPlatform.Crm.Contracts;
 using DealerPlatform.Crm.Handlers;
+using DealerPlatform.Crm.Tenancy;
 using DealerPlatform.Data;
 using DealerPlatform.Data.Crm;
+using DealerPlatform.Data.Platform;
 using DealerPlatform.Messaging.Scheduling;
 using Microsoft.EntityFrameworkCore;
 
@@ -22,7 +24,8 @@ public sealed record IntakeInput(
 /// <summary>
 /// The stored raw payload: <see cref="AlreadyReceived"/> when its dedupe key was stored before (nothing new was written).
 /// <see cref="Lead"/> is the parsed lead with <c>RawPayloadId</c> set, for a newly stored, parsed payload (ruling R3: a caller that
-/// passes <c>enqueue: false</c> hands it to <see cref="LeadProcessor"/> in the same transaction); null otherwise.
+/// passes <c>enqueue: false</c> hands it to <see cref="LeadProcessor"/> in the same transaction); null otherwise, and null for a newly
+/// stored <see cref="LeadRawPayloadStatus.Held"/> payload (nobody processes it until it is released).
 /// </summary>
 public sealed record IntakeResult(
     Guid RawPayloadId, bool AlreadyReceived, LeadRawPayloadStatus Status = LeadRawPayloadStatus.Received, LeadReceived? Lead = null);
@@ -50,6 +53,16 @@ public sealed record IntakeResult(
 /// lost or keeps failing is re-enqueued by <see cref="LeadReconcileJobHandler"/>. Manual entry (<c>enqueue: false</c>) is processed in
 /// the caller's transaction and schedules none.
 /// </para>
+/// <para>
+/// <b>Account status (Plan 5 Task 4).</b> With <c>enqueue</c>, a parsed lead for a tenant that is not active (Suspended; a Closed
+/// tenant's public routes refuse before intake) is stored <see cref="LeadRawPayloadStatus.Held"/>: no event, no reconcile job, kept
+/// for <see cref="HeldLeadReleaseJobHandler"/>. The status is read with a shared lock on the tenant row held until commit
+/// (<see cref="TenantStatusLockedAsync"/>), so a status change waits for the intake in progress: a lead stored Received just before a
+/// suspension is held by <see cref="LeadReceivedHandler"/>, and one stored Held just before a reactivation is committed before the
+/// release job (scheduled with the reactivation) can scan. <c>enqueue: false</c> callers (manual entry, inbound messages from an
+/// unknown sender) process the lead themselves in their transaction and gate on the account status themselves; their leads are never
+/// held here.
+/// </para>
 /// Stateless (singleton). Works on the caller's context, in the caller's transaction when there is one (endpoint that processes in
 /// the same transaction), else in its own.
 /// </summary>
@@ -76,7 +89,9 @@ public sealed class LeadIntake(TimeProvider time)
     /// Stores the raw payload (or finds it by dedupe key) and, for a newly stored parsed lead with <paramref name="enqueue"/>, enqueues
     /// <c>crm.lead.received</c> with the lead (<c>RawPayloadId</c> set) in the same transaction. A rejected parse is stored
     /// <c>Rejected</c> with its reason and enqueues nothing. <paramref name="enqueue"/> false (manual entry, ruling R3): the caller
-    /// processes <see cref="IntakeResult.Lead"/> itself in the same transaction and nothing is enqueued.
+    /// processes <see cref="IntakeResult.Lead"/> itself in the same transaction and nothing is enqueued. With <paramref name="enqueue"/>,
+    /// a parsed lead of a tenant that is not active is stored <c>Held</c> instead (no event, no reconcile job, <see cref="IntakeResult.Lead"/>
+    /// null); a resend of it is <see cref="IntakeResult.AlreadyReceived"/> with status <c>Held</c>.
     /// </summary>
     /// <exception cref="ArgumentException">An unknown format, a source over 40 characters, or neither a parsed lead nor a reason.</exception>
     public async Task<IntakeResult> AcceptAsync(PlatformDbContext db, IntakeInput input, bool enqueue, CancellationToken ct)
@@ -89,6 +104,10 @@ public sealed class LeadIntake(TimeProvider time)
 
         return await LeadTransaction.RunAsync(db, async token =>
         {
+            // First, before any other lock (the same order as the consumer and the release job): the tenant's status, locked shared
+            // until commit. Only a parsed lead that would be enqueued can be held.
+            var hold = enqueue && input.Parsed is not null && !TenantAvailability.IsActive(await TenantStatusLockedAsync(db, tenantId, token));
+
             // Key-range lock on the unique index: an identical lead arriving now waits here for this transaction, then sees the row.
             var existing = (await db.Database.SqlQuery<ExistingRaw>($"""
                     SELECT Id, ProcessingStatus
@@ -103,7 +122,7 @@ public sealed class LeadIntake(TimeProvider time)
             {
                 Id = Guid.NewGuid(), TenantId = tenantId, RooftopId = input.RooftopId, Format = input.Format, Source = input.Source, Payload = EncodePayload(input.Raw),
                 ReceivedAt = time.GetUtcNow().UtcDateTime, DedupeKey = key,
-                ProcessingStatus = rejected ? LeadRawPayloadStatus.Rejected : LeadRawPayloadStatus.Received,
+                ProcessingStatus = rejected ? LeadRawPayloadStatus.Rejected : hold ? LeadRawPayloadStatus.Held : LeadRawPayloadStatus.Received,
                 RejectReason = rejected ? input.RejectReason : null,
             };
             db.Add(raw);
@@ -112,6 +131,8 @@ public sealed class LeadIntake(TimeProvider time)
 
             var lead = input.Parsed! with { RawPayloadId = raw.Id };
             raw.ParsedJson = JsonSerializer.Serialize(lead, ParsedJsonOptions);
+            if (hold)
+                return new IntakeResult(raw.Id, false, LeadRawPayloadStatus.Held);
             if (enqueue)
             {
                 db.Outbox.Enqueue(LeadReceived.RoutingKey, lead, lead.RooftopId);
@@ -120,6 +141,21 @@ public sealed class LeadIntake(TimeProvider time)
             }
             return new IntakeResult(raw.Id, false, LeadRawPayloadStatus.Received, lead);
         }, ct);
+    }
+
+    /// <summary>
+    /// The status of <paramref name="tenantId"/> (the context's tenant), read with a shared lock on its <c>platform.Tenant</c> row
+    /// (<c>HOLDLOCK</c>) that lasts until the context's transaction ends, so <c>platform.usp_SetTenantStatus</c> (which updates that row)
+    /// waits for it. Take it before any other lock in the transaction. Outside a transaction the lock ends with the statement.
+    /// </summary>
+    internal static async Task<TenantStatus> TenantStatusLockedAsync(PlatformDbContext db, Guid tenantId, CancellationToken ct)
+    {
+        var statuses = await db.Database.SqlQuery<string>($"""
+                SELECT Status AS Value FROM platform.Tenant WITH (HOLDLOCK, ROWLOCK) WHERE Id = {tenantId}
+                """).ToListAsync(ct);
+        return statuses.Count == 1
+            ? Enum.Parse<TenantStatus>(statuses[0])
+            : throw new InvalidOperationException("The context's tenant was not found.");
     }
 
     /// <summary>Lower-case hex SHA-256 of the provider lead id's UTF-8 bytes when given, else of <paramref name="raw"/> as received.</summary>

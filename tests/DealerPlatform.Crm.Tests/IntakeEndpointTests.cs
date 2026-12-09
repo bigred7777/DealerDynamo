@@ -778,4 +778,78 @@ public sealed class IntakeEndpointTests(PlatformFixture platform) : IAsyncLifeti
         var plain = MimeMessage.Load(new MemoryStream(Mime("a@in.example", null, text: "Just text <adf> later")));
         Assert.Null(MimeLeadExtractor.Extract(plain).AdfXml);
     }
+
+    // ---------------------------------------------------------------- account status (Plan 5 Task 4)
+
+    private async Task<List<string>> JobKindsAsync(Guid tenantId) =>
+        (await Db.QueryAsync(Sql.AdminConnectionString, "SELECT Kind FROM platform.ScheduledJob WHERE TenantId = @t", ("@t", tenantId)))
+        .Select(r => (string)r[0]!).ToList();
+
+    /// <summary>The response as compared between a refused and an unknown address: status, media type, body without per-request ids.</summary>
+    private static async Task<(HttpStatusCode Status, string? MediaType, string Body)> ShapeAsync(HttpResponseMessage response)
+    {
+        var text = await response.Content.ReadAsStringAsync();
+        if (text.Length > 0)
+        {
+            var node = System.Text.Json.Nodes.JsonNode.Parse(text)!.AsObject();
+            node.Remove("correlationId");
+            node.Remove("traceId");
+            text = node.ToJsonString();
+        }
+        return (response.StatusCode, response.Content.Headers.ContentType?.MediaType, text);
+    }
+
+    [Fact]
+    public async Task Suspended_intake_stores_held_and_enqueues_nothing()
+    {
+        var (tenantId, _, token) = await TokenAsync();
+        await CrmTestData.SetTenantStatusAsync(Sql, tenantId, TenantStatus.Suspended);
+        var body = Adf(UniqueEmail());
+
+        // The provider gets its usual 202 once the lead is stored; a resend is the usual duplicate.
+        var root = await JsonAsync(await PostAdfAsync(token, body), HttpStatusCode.Accepted);
+        var again = await JsonAsync(await PostAdfAsync(token, body), HttpStatusCode.OK);
+        Assert.Equal(root.GetProperty("rawPayloadId").GetGuid(), again.GetProperty("rawPayloadId").GetGuid());
+
+        var raw = Assert.Single(await RawAsync(tenantId));
+        Assert.Equal((root.GetProperty("rawPayloadId").GetGuid(), LeadRawPayloadStatus.Held), (raw.Id, raw.ProcessingStatus));
+        Assert.Equal(0, await ReceivedEventsAsync(tenantId));
+        Assert.Empty(await JobKindsAsync(tenantId));
+        Assert.Equal(0, await DrainLeadReceivedAsync(tenantId));
+        Assert.Equal(0, await ReadAsync(tenantId, db => db.Set<Lead>().CountAsync()));
+
+        // The lead email route holds the same way.
+        var (mailTenant, _, _, address) = await EmailAddressAsync("leads");
+        await CrmTestData.SetTenantStatusAsync(Sql, mailTenant, TenantStatus.Suspended);
+        await JsonAsync(await PostSignedEmailAsync(Mime(address, Adf(UniqueEmail())), address), HttpStatusCode.Accepted);
+        Assert.Equal(LeadRawPayloadStatus.Held, Assert.Single(await RawAsync(mailTenant)).ProcessingStatus);
+        Assert.Equal(0, await ReceivedEventsAsync(mailTenant));
+        Assert.Empty(await JobKindsAsync(mailTenant));
+    }
+
+    [Fact]
+    public async Task Closed_intake_answers_like_unknown_address()
+    {
+        // ADF over HTTP: the closed tenant's token answers exactly like a token that does not exist.
+        var (tenantId, _, token) = await TokenAsync();
+        await CrmTestData.SetTenantStatusAsync(Sql, tenantId, TenantStatus.Closed);
+        var closed = await ShapeAsync(await PostAdfAsync(token, Adf(UniqueEmail())));
+        var unknown = await ShapeAsync(await PostAdfAsync(Guid.NewGuid().ToString("N"), Adf(UniqueEmail())));
+        Assert.Equal(HttpStatusCode.NotFound, unknown.Status);
+        Assert.Equal(unknown, closed);
+        Assert.Empty(await RawAsync(tenantId));
+
+        // Lead email: the same 202 with no body as an unknown recipient, nothing stored.
+        using var unrouted = new UnroutedCounter();
+        var (mailTenant, _, _, address) = await EmailAddressAsync("leads");
+        await CrmTestData.SetTenantStatusAsync(Sql, mailTenant, TenantStatus.Closed);
+        var closedMail = await ShapeAsync(await PostSignedEmailAsync(Mime(address, Adf(UniqueEmail())), address));
+        var nobody = $"nobody-{Guid.NewGuid():N}@in.dealer.example";
+        var unknownMail = await ShapeAsync(await PostSignedEmailAsync(Mime(nobody, Adf(UniqueEmail())), nobody));
+        Assert.Equal(HttpStatusCode.Accepted, unknownMail.Status);
+        Assert.Equal(unknownMail, closedMail);
+        Assert.Empty(await RawAsync(mailTenant));
+        Assert.True(unrouted["closed"] >= 1);
+        Assert.Equal(0, await ReceivedEventsAsync(mailTenant));
+    }
 }

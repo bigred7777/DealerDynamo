@@ -106,6 +106,7 @@ public sealed class WorkersCrmWiringTests(PlatformFixture platform)
             var jobs = scope.ServiceProvider.GetServices<IScheduledJobHandler>().ToList();
             Assert.Single(jobs.OfType<LeadSlaJobHandler>());
             Assert.Single(jobs.OfType<LeadReconcileJobHandler>());
+            Assert.Equal("crm.lead.release_held", Assert.Single(jobs.OfType<DealerPlatform.Crm.Intake.HeldLeadReleaseJobHandler>()).Kind); // Plan 5 Task 4
             Assert.Equal("crm.message.send", Assert.Single(jobs.OfType<MessageSendJobHandler>()).Kind);
             Assert.Equal("crm.revocation.autoconvert", Assert.Single(jobs.OfType<RevocationAutoConvertJobHandler>()).Kind);
             Assert.Equal("crm.process.step", Assert.Single(jobs.OfType<ProcessStepJobHandler>()).Kind); // Task 13

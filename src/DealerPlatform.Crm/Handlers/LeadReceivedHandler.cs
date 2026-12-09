@@ -2,9 +2,14 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using DealerPlatform.Crm.Contracts;
 using DealerPlatform.Crm.Intake;
+using DealerPlatform.Crm.Tenancy;
 using DealerPlatform.Data;
+using DealerPlatform.Data.Crm;
 using DealerPlatform.Messaging;
 using DealerPlatform.Messaging.Consumers;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace DealerPlatform.Crm.Handlers;
 
@@ -19,11 +24,21 @@ namespace DealerPlatform.Crm.Handlers;
 /// redelivery after a crash is absorbed by the inbox, and a second <c>crm.lead.received</c> for the same raw payload by the
 /// processor's <c>Processed</c> check.
 /// </para>
+/// <para>
+/// <b>Account status (Plan 5 Task 4).</b> First, the tenant's status is read with a shared lock held until commit
+/// (<see cref="LeadIntake.TenantStatusLockedAsync"/>). A tenant that is not active (a lead accepted just before a suspension, or
+/// re-enqueued by the reconciler meanwhile) is not processed: the raw row moves <c>Received</c> → <c>Held</c> (guarded, so a
+/// <c>Processed</c> or already held row is left alone) for <see cref="HeldLeadReleaseJobHandler"/>, and the message completes.
+/// </para>
 /// Accepts enum values as names or numbers (the outbox writes numbers; another producer may write names). An unknown payload version
 /// throws (retried, then parked for an operator). Stateless (singleton).
 /// </summary>
-public sealed class LeadReceivedHandler(LeadProcessor processor) : IIntegrationEventHandler
+public sealed class LeadReceivedHandler(LeadProcessor processor, ILogger<LeadReceivedHandler>? logger = null, TimeProvider? time = null)
+    : IIntegrationEventHandler
 {
+    private readonly TimeProvider _time = time ?? TimeProvider.System;
+    private readonly ILogger _logger = logger ?? NullLogger<LeadReceivedHandler>.Instance;
+
     private static readonly JsonSerializerOptions Json = new(IntegrationEvent.JsonOptions) { Converters = { new JsonStringEnumConverter() } };
 
     public string Name => "crm-leads";
@@ -36,6 +51,25 @@ public sealed class LeadReceivedHandler(LeadProcessor processor) : IIntegrationE
         var lead = e.Payload.Deserialize<LeadReceived>(Json) ?? throw new InvalidOperationException("crm.lead.received without a payload.");
         if (lead.Version != LeadReceived.CurrentVersion)
             throw new NotSupportedException($"crm.lead.received payload version {lead.Version} is not supported.");
+        ArgumentNullException.ThrowIfNull(db);
+        var tenantId = db.Tenant.TenantId ?? throw new InvalidOperationException("crm.lead.received needs a tenant context.");
+
+        var status = await LeadIntake.TenantStatusLockedAsync(db, tenantId, ct);
+        if (!TenantAvailability.IsActive(status))
+        {
+            var received = LeadRawPayloadStatus.Received;
+            var actor = db.Tenant.UserId;
+            var now = _time.GetUtcNow().UtcDateTime;
+            var held = await db.Set<LeadRawPayload>().Where(r => r.Id == lead.RawPayloadId && r.ProcessingStatus == received)
+                .ExecuteUpdateAsync(u => u
+                    .SetProperty(r => r.ProcessingStatus, LeadRawPayloadStatus.Held)
+                    .SetProperty(r => r.UpdatedAt, now)
+                    .SetProperty(r => r.UpdatedBy, actor), ct);
+            _logger.LogInformation("Raw lead payload {RawPayloadId} of tenant {TenantId} not processed: the tenant is {Status} ({Held}).",
+                lead.RawPayloadId, tenantId, status, held == 1 ? "held" : "nothing to hold");
+            return;
+        }
+
         await processor.ProcessAsync(db, lead, ct);
     }
 }
