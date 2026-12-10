@@ -1,0 +1,5 @@
+{
+  "appHost": {
+    "path": "src/DealerPlatform.AppHost/DealerPlatform.AppHost.csproj"
+  }
+}

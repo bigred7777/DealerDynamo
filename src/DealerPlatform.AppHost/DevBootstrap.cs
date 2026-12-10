@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using Aspire.Hosting.Dotnet;
 using Aspire.Hosting.Publishing;
 using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.DependencyInjection;
@@ -14,8 +15,8 @@ namespace DealerPlatform.AppHost;
 /// <item>before <c>api</c> or <c>workers</c> starts, once the migrator has exited with 0, <see cref="EnsureLoginsAsync"/> creates (or re-passwords)
 /// one SQL login per runtime role, each a database user in its role, exactly as the fixture does.</item>
 /// </list>
-/// Every password and key is an Aspire parameter generated on the first run and kept in this machine's user secrets for the AppHost; none is
-/// committed. Nothing here runs outside <c>dotnet run --project src/DealerPlatform.AppHost</c>.
+/// Every password and key is an Aspire parameter generated on the first run and kept in the AppHost's Aspire secrets file on this machine; none is
+/// committed. Nothing here runs outside the AppHost (<c>aspire run</c>, see the README).
 /// </summary>
 internal static class DevBootstrap
 {
@@ -94,7 +95,7 @@ internal static class DevBootstrap
     /// Runs before <paramref name="resource"/> starts: waits for the migrator to exit (0, or the start fails), then makes sure every login in
     /// <paramref name="logins"/> exists with its current password.
     /// </summary>
-    public static IResourceBuilder<T> WithDevLogins<T>(this IResourceBuilder<T> resource, IResourceBuilder<ProjectResource> migrator,
+    public static IResourceBuilder<T> WithDevLogins<T>(this IResourceBuilder<T> resource, IResourceBuilder<DotnetProjectResource> migrator,
         IResourceBuilder<SqlServerDatabaseResource> database, IReadOnlyCollection<SqlLogin> logins) where T : IResource =>
         resource.OnBeforeResourceStarted(async (target, e, ct) =>
         {
@@ -109,7 +110,7 @@ internal static class DevBootstrap
             }
         });
 
-    private static async Task PrepareLoginsAsync(IServiceProvider services, IResourceBuilder<ProjectResource> migrator,
+    private static async Task PrepareLoginsAsync(IServiceProvider services, IResourceBuilder<DotnetProjectResource> migrator,
         IResourceBuilder<SqlServerDatabaseResource> database, IReadOnlyCollection<SqlLogin> logins, CancellationToken ct)
     {
         var notifications = services.GetRequiredService<ResourceNotificationService>();
@@ -191,7 +192,7 @@ internal static class DevBootstrap
         return (bool)(await command.ExecuteScalarAsync(ct))!;
     }
 
-    /// <summary>32 random bytes, base64 (generated once, then kept in user secrets by <c>persist: true</c>).</summary>
+    /// <summary>32 random bytes, base64 (generated once, then kept in the Aspire secrets file by <c>persist: true</c>).</summary>
     private sealed class RandomKeyParameterDefault : ParameterDefault
     {
         public override string GetDefaultValue() => Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));

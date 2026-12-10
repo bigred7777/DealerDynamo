@@ -12,7 +12,7 @@ npm install
 
 ## Run it
 
-The usual way is the AppHost from the repository root (`dotnet run --project src/DealerPlatform.AppHost`): it runs `npm install`, then
+The usual way is the AppHost, started with `aspire run` from the repository root (see the root README): it runs `npm install`, then
 `npm run dev` as the `web` resource once the API is running, and passes the API's address in `API_HTTPS`.
 
 Without Aspire, start the API yourself and point the dev server at it:
