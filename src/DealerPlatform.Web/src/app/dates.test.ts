@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatDate, isBeforeLocalDay } from "./dates";
+import { formatDate, formatUtcDate, isBeforeLocalDay, isBeforeUtcDay } from "./dates";
 
 describe("formatDate", () => {
   it("writes day, short month and year in the viewer's local time", () => {
@@ -26,5 +26,50 @@ describe("isBeforeLocalDay", () => {
     expect(isBeforeLocalDay(new Date(2026, 11, 10, 23, 59), today)).toBe(false);
     expect(isBeforeLocalDay(new Date(2025, 11, 31), today)).toBe(true);
     expect(isBeforeLocalDay(new Date(2027, 0, 1), today)).toBe(false);
+  });
+});
+
+/** The viewer's local calendar day at `instant` in `timeZone`, as a local Date (how the page's injected "today" would read there). */
+function localTodayIn(instant: string, timeZone: string): Date {
+  const parts = new Intl.DateTimeFormat("en-US", { timeZone, year: "numeric", month: "numeric", day: "numeric" }).formatToParts(
+    new Date(instant),
+  );
+  const part = (type: string) => Number(parts.find((p) => p.type === type)?.value);
+  return new Date(part("year"), part("month") - 1, part("day"), 12, 0);
+}
+
+describe("the test time zone", () => {
+  it("is pinned to America/New_York, whatever the shell's TZ is", () => {
+    expect(Intl.DateTimeFormat().resolvedOptions().timeZone).toBe("America/New_York");
+    expect(new Date("2026-12-10T00:00:00Z").getTimezoneOffset()).toBe(300);
+  });
+});
+
+describe("formatUtcDate and isBeforeUtcDay (calendar days carried as midnight UTC)", () => {
+  const trialEnd = "2026-12-10T00:00:00Z";
+
+  it("shows the UTC calendar day, where the local reading of the same instant would be a day earlier", () => {
+    expect(formatUtcDate(trialEnd)).toBe("10 Dec 2026");
+    expect(formatDate(trialEnd)).toBe("9 Dec 2026");
+    expect(formatUtcDate("not a date")).toBe("");
+  });
+
+  // The viewer's local day comes in as `today`, so other zones are exercised through injected values, not the process zone.
+  it.each([
+    // zone, instants on the viewer's 10 Dec (first and last minute), an instant on their 11 Dec
+    ["America/New_York", ["2026-12-10T05:00:00Z", "2026-12-11T04:59:00Z"], "2026-12-11T05:00:00Z"],
+    ["Pacific/Auckland", ["2026-12-09T11:00:00Z", "2026-12-10T10:59:00Z"], "2026-12-10T11:00:00Z"],
+    ["Asia/Kolkata", ["2026-12-09T18:30:00Z", "2026-12-10T18:29:00Z"], "2026-12-10T18:30:00Z"],
+    ["UTC", ["2026-12-10T00:00:00Z", "2026-12-10T23:59:00Z"], "2026-12-11T00:00:00Z"],
+  ] as const)("gives a viewer in %s the same day and the same answer", (zone, onTheDay, nextDay) => {
+    for (const instant of onTheDay) {
+      const today = localTodayIn(instant, zone);
+      expect(today.getDate()).toBe(10);
+      expect(isBeforeUtcDay(trialEnd, today)).toBe(false);
+    }
+    const tomorrow = localTodayIn(nextDay, zone);
+    expect(tomorrow.getDate()).toBe(11);
+    expect(isBeforeUtcDay(trialEnd, tomorrow)).toBe(true);
+    expect(formatUtcDate(trialEnd)).toBe("10 Dec 2026");
   });
 });

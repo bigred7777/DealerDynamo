@@ -1,4 +1,4 @@
-import { formatDate, isBeforeLocalDay } from "../../app/dates";
+import { formatUtcDate, isBeforeUtcDay } from "../../app/dates";
 import type { components } from "../../api/schema";
 import type { Tone } from "../../ui";
 import { dealerPageSize, lastPageOf } from "./dealerListParams";
@@ -17,8 +17,9 @@ export interface AccountState {
 }
 
 /**
- * The account pill. Trial (info) with its end date: "Trial until 31 Dec 2026", or "Trial ended 3 Dec 2026" (warn) once the end date's
- * local calendar day is before today's; the end date itself still counts as running. Active good, Suspended warn, Closed neutral.
+ * The account pill. Trial (info) with its end date: "Trial until 31 Dec 2026", or "Trial ended 3 Dec 2026" (warn) once that day has
+ * passed. The trial end is a calendar day carried as midnight UTC: shown as its UTC date, and compared with the viewer's local
+ * `today` (see `app/dates`); the end day itself still counts as running. Active good, Suspended warn, Closed neutral.
  */
 export function accountState(row: Pick<TenantSummary, "status" | "trialEndsAt">, today: Date): AccountState {
   switch (row.status) {
@@ -26,8 +27,8 @@ export function accountState(row: Pick<TenantSummary, "status" | "trialEndsAt">,
       if (row.trialEndsAt === null) {
         return { text: "Trial", tone: "info" };
       }
-      const date = formatDate(row.trialEndsAt);
-      return isBeforeLocalDay(row.trialEndsAt, today)
+      const date = formatUtcDate(row.trialEndsAt);
+      return isBeforeUtcDay(row.trialEndsAt, today)
         ? { text: `Trial ended ${date}`, tone: "warn" }
         : { text: `Trial until ${date}`, tone: "info" };
     }

@@ -42,10 +42,12 @@ describe("DealerUserPlaceholderPage", () => {
         return HttpResponse.json({ items: [] });
       }),
     );
-    // A live trap: the staff page at /dealers fetches /ops/tenants as soon as it mounts, as the dealer list will.
-    const table = withRouteElement(routes, "/dealers", <StaffFetchingPage />);
+    // A live trap: a stand-in staff page at /dealers that fetches /ops/tenants as soon as it mounts; then the app's own routes,
+    // with the real dealer list there.
+    const trap = withRouteElement(routes, "/dealers", <StaffFetchingPage />);
+    const runs = [trap, routes].flatMap((table) => ["/", "/dealers"].map((start) => ({ table, start })));
 
-    for (const start of ["/", "/dealers"]) {
+    for (const { table, start } of runs) {
       const app = renderApp(start, undefined, { routes: table });
       await screen.findByRole("heading", { level: 1, name: "Your DealerDynamo workspace is being set up" });
       expect(app.location()).toBe("/welcome");
@@ -65,7 +67,7 @@ describe("DealerUserPlaceholderPage", () => {
     }
 
     expect(forbidden).toEqual([]);
-    expect(fake.requests.filter((r) => r.path === "/ops/me")).toHaveLength(2);
+    expect(fake.requests.filter((r) => r.path === "/ops/me")).toHaveLength(4);
   });
 
   it("signs out", async () => {

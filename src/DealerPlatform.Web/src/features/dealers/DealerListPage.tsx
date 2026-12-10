@@ -97,17 +97,22 @@ function emptyWords(view: DealerListView): { title: string; body: string; canCle
   return { title: "No open dealers", body: "Closed dealers are hidden. Turn on Show closed to see them.", canClear: false };
 }
 
-/** The words for a list that could not be loaded. A refusal (403) has nothing to retry; anything else can be tried again. */
-function failureWords(error: unknown): { title: string; detail: string; retry: boolean } {
+/**
+ * The words for a list that could not be loaded. A refusal (403) gets the access wording. Only a failure that may pass (a 5xx, a
+ * network failure, anything unexpected) offers "Try again": a 4xx answer would come back the same.
+ */
+function failureWords(error: unknown): { title: string; detail: string; retry: boolean; refused: boolean } {
   if (error instanceof ApiError && error.status === 403) {
     return {
       title: "You do not have access to the dealer list",
       detail: "If you think you should, ask whoever manages staff accounts.",
       retry: false,
+      refused: true,
     };
   }
   const detail = error instanceof ApiError || error instanceof NetworkError ? error.message : "Something went wrong. Try again.";
-  return { title: "The dealer list could not be loaded", detail, retry: true };
+  const retry = !(error instanceof ApiError && error.status < 500);
+  return { title: "The dealer list could not be loaded", detail, retry, refused: false };
 }
 
 /**
@@ -115,9 +120,10 @@ function failureWords(error: unknown): { title: string; detail: string; retry: b
  * by status, 50 to a page. Read-only. The view lives in the address (see `useDealerList`), so a link reproduces it.
  *
  * Loading never empties the page: the first load shows the table's headers with a loading message where the rows go; a later
- * load keeps the previous rows and shows "Updating"; the results region is `aria-busy` meanwhile. A row whose figures could not be
- * read says so in its figure cells. A failed load shows the error with "Try again" (except a refusal, which retrying cannot fix);
- * an ended session (401) shows the loading state while the sign-in layer takes over.
+ * load for a change the person made keeps the previous rows and shows "Updating"; the results region is `aria-busy` meanwhile. A
+ * row whose figures could not be read says so in its figure cells. A failed load shows the error, with "Try again" only for a
+ * failure that may pass (5xx, network); a failed refresh keeps the rows under a warning. After a successful "Try again" focus goes
+ * to the table. An ended session (401) shows the loading state while the sign-in layer takes over.
  */
 export function DealerListPage({ today: fixedToday }: DealerListPageProps) {
   usePageTitle("Dealers");
@@ -130,6 +136,9 @@ export function DealerListPage({ today: fixedToday }: DealerListPageProps) {
   const nextRef = useRef<HTMLButtonElement>(null);
   /** Which paging button should take focus after a page change disables the one that was pressed. */
   const pendingFocus = useRef<"previous" | "next" | undefined>(undefined);
+  /** The person pressed "Try again": when the list comes back, focus goes to it (the button they pressed is gone by then). */
+  const retryFocus = useRef(false);
+  const resultsRef = useRef<HTMLDivElement>(null);
   const closedReasonId = useId();
 
   const data = result.data;
@@ -139,7 +148,8 @@ export function DealerListPage({ today: fixedToday }: DealerListPageProps) {
   const failed = result.isError && !signingOut && !hasOwnData;
   const staleAfterError = result.isError && !signingOut && hasOwnData;
   const loading = !failed && (data === undefined || pastEnd);
-  const updating = result.isFetching && !loading;
+  // Only for a change the person made (another page, search or filter), not for a refresh in the background.
+  const updating = result.isFetching && result.isPlaceholderData && !loading;
   // Not tied to fetching, so a background refresh with the same result does not announce it again.
   const settled = hasOwnData && !pastEnd;
 
@@ -157,8 +167,34 @@ export function DealerListPage({ today: fixedToday }: DealerListPageProps) {
     }
   }, [atStart, atEnd]);
 
+  // After a retry the person started: once the list is back without an error, focus the table's region (focusable, named
+  // "Dealers"). A retry that fails again leaves focus where it is and forgets the request.
+  const recovered = hasOwnData && !result.isError && !result.isFetching;
+  const retryFailed = result.isError && !result.isFetching;
+  useEffect(() => {
+    if (retryFailed) {
+      retryFocus.current = false;
+    } else if (recovered && retryFocus.current) {
+      retryFocus.current = false;
+      resultsRef.current?.querySelector<HTMLElement>('[role="region"]')?.focus();
+    }
+  }, [recovered, retryFailed]);
+  const retry = () => {
+    retryFocus.current = true;
+    void result.refetch();
+  };
+
   const empty = emptyWords(view);
-  const announcement = !settled || failed ? "" : total === 0 ? empty.title : resultsAnnouncement(view.page, total);
+  const staleWords = staleAfterError ? failureWords(result.error) : undefined;
+  const staleTitle = staleWords?.refused === true ? staleWords.title : "The list could not be refreshed";
+  // The warning is a status Banner mounted with its words, which screen readers often miss: the announcer says it too.
+  const announcement = staleAfterError
+    ? `${staleTitle}. The dealers below may be out of date.`
+    : !settled || failed
+      ? ""
+      : total === 0
+        ? empty.title
+        : resultsAnnouncement(view.page, total);
 
   const onSearchSubmit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -183,13 +219,7 @@ export function DealerListPage({ today: fixedToday }: DealerListPageProps) {
       <ErrorState
         title={words.title}
         detail={words.detail}
-        onRetry={
-          words.retry
-            ? () => {
-                void result.refetch();
-              }
-            : undefined
-        }
+        onRetry={words.retry ? retry : undefined}
       />
     );
   } else {
@@ -283,18 +313,9 @@ export function DealerListPage({ today: fixedToday }: DealerListPageProps) {
       </form>
 
       <div className={styles.results}>
-        {staleAfterError && (
-          <Banner
-            tone="warn"
-            title="The list could not be refreshed"
-            action={{
-              label: "Try again",
-              onClick: () => {
-                void result.refetch();
-              },
-            }}
-          >
-            {failureWords(result.error).detail} The dealers below may be out of date.
+        {staleWords !== undefined && (
+          <Banner tone="warn" title={staleTitle} action={staleWords.retry ? { label: "Try again", onClick: retry } : undefined}>
+            {staleWords.detail} The dealers below may be out of date.
           </Banner>
         )}
         <div className={styles.resultsBar}>
@@ -305,7 +326,7 @@ export function DealerListPage({ today: fixedToday }: DealerListPageProps) {
             {updating ? "Updating" : null}
           </span>
         </div>
-        <div className={styles.resultsBody} aria-busy={loading || updating}>
+        <div ref={resultsRef} className={styles.resultsBody} aria-busy={loading || updating}>
           {content}
           {!failed && !loading && total > 0 && (
             <nav aria-label="Dealer list pages" className={styles.pager}>

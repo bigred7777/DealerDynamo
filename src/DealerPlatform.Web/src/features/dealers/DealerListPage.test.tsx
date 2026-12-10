@@ -1,3 +1,4 @@
+import { focusManager } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
@@ -6,7 +7,7 @@ import { axe } from "vitest-axe";
 import { paths } from "../../app/paths";
 import { routes } from "../../app/routes";
 import { BackButton } from "../../test/BackButton";
-import { fakeAccountServer } from "../../test/fakeAccount";
+import { fakeAccountServer, fakeEmail, fakePassword, fakeTotp } from "../../test/fakeAccount";
 import {
   channel,
   fakeTenantId,
@@ -40,7 +41,7 @@ const harbor = tenantSummary({
   id: fakeTenantId(2),
   name: "Harbor Sample Motors",
   status: "Trial",
-  trialEndsAt: "2026-12-31T12:00:00Z",
+  trialEndsAt: "2026-12-31T00:00:00Z",
   rooftopCount: 1,
   sms: channel(1, 1, true),
   email: channel(0, 1),
@@ -60,7 +61,7 @@ const summit = tenantSummary({
   id: fakeTenantId(5),
   name: "Summit Placeholder Group",
   status: "Trial",
-  trialEndsAt: "2026-12-03T12:00:00Z",
+  trialEndsAt: "2026-12-03T00:00:00Z",
   createdAt: "2026-11-01T12:00:00Z",
 });
 const dealers = [lakeside, harbor, ridge, pine, summit];
@@ -386,6 +387,68 @@ describe("DealerListPage", () => {
     expect(list.requests.map((r) => r.get("skip"))).toEqual(["400", "100"]);
   });
 
+  it("shows the loading state, never an empty state or impossible figures, while a past-the-end page is corrected", async () => {
+    const list = fakeTenantList(manyTenants(132));
+    signedInStaff();
+    server.use(
+      // The correcting request (page 3) is slow, so the moment between the two answers can be watched.
+      http.get("/ops/tenants", async ({ request }) => {
+        if (new URL(request.url).searchParams.get("skip") === "100") await new Promise((resolve) => setTimeout(resolve, 300));
+        return undefined;
+      }),
+      list.handler,
+    );
+    const seen: string[] = [];
+    const observer = new MutationObserver(() => {
+      seen.push(document.body.textContent);
+    });
+    observer.observe(document.body, { subtree: true, childList: true, characterData: true });
+    const app = renderApp("/dealers?page=9", undefined, {
+      routes: withRouteElement(routes, paths.dealers, <DealerListPage today={today} />),
+    });
+    await screen.findByRole("rowheader", { name: "Example Motors 101" }, { timeout: 3000 });
+    observer.disconnect();
+    expect(app.location()).toBe("/dealers?page=3");
+    const before = seen.slice(0, seen.findIndex((text) => text.includes("Example Motors 101")));
+    expect(before.some((text) => text.includes("Loading dealers"))).toBe(true);
+    expect(before.filter((text) => /No open dealers|No dealers|Showing/.test(text))).toEqual([]);
+    expect(screen.queryByRole("button", { name: "Next" })).toBeDisabled();
+  });
+
+  it("drops the page from the address when nothing is left to show", async () => {
+    const list = fakeTenantList(manyTenants(132));
+    const { app } = renderDealers("/dealers?page=3", list);
+    await screen.findByRole("rowheader", { name: "Example Motors 101" });
+    list.setItems([]);
+    const queryClient = app.queryClient;
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: ["tenants", "list"] });
+    });
+    expect(await screen.findByRole("heading", { name: "No open dealers" })).toBeInTheDocument();
+    expect(app.location()).toBe("/dealers");
+  });
+
+  it("drops a search still waiting to be applied when the person goes Back", async () => {
+    const { app } = renderDealers("/dealers");
+    await screen.findByRole("rowheader", { name: "Harbor Sample Motors" });
+    const user = userEvent.setup();
+    await user.selectOptions(statusFilter(), "Active");
+    await waitFor(() => {
+      expect(app.location()).toBe("/dealers?status=Active");
+    });
+    await user.type(search(), "har");
+    await user.click(screen.getByRole("button", { name: "Test back" }));
+    await waitFor(() => {
+      expect(app.location()).toBe("/dealers");
+    });
+    expect(search()).toHaveValue("");
+    // Well past the pause: the search was not applied to the entry Back landed on.
+    await new Promise((resolve) => setTimeout(resolve, searchDebounceMs + 150));
+    expect(app.location()).toBe("/dealers");
+    expect(app.locations.filter((location) => location.includes("q="))).toEqual([]);
+    expect(names()).toHaveLength(4);
+  });
+
   it("falls back to defaults for unknown or malformed values in the address", async () => {
     const { list } = renderDealers("/dealers?status=bogus&page=abc&closed=yes&q=");
     await screen.findByRole("rowheader", { name: "Harbor Sample Motors" });
@@ -445,6 +508,10 @@ describe("DealerListPage", () => {
     await userEvent.setup().click(within(alert).getByRole("button", { name: "Try again" }));
     expect(await screen.findByRole("rowheader", { name: "Harbor Sample Motors" })).toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    // "Try again" is gone with the error: focus goes to the table's region.
+    await waitFor(() => {
+      expect(screen.getByRole("region", { name: "Dealers" })).toHaveFocus();
+    });
   });
 
   it("keeps the list on screen when a refresh fails, and says it may be out of date", async () => {
@@ -468,6 +535,8 @@ describe("DealerListPage", () => {
     const banner = warning.closest("[role=status]");
     if (!(banner instanceof HTMLElement)) throw new Error("No banner");
     expect(banner).toHaveTextContent("The dealers below may be out of date.");
+    // The polite announcer says it too, since a status mounted with its words is often not read.
+    expect(announcer()).toHaveTextContent("The list could not be refreshed. The dealers below may be out of date.");
     expect(await axe(document.body)).toHaveNoViolations();
 
     fail = false;
@@ -476,6 +545,62 @@ describe("DealerListPage", () => {
       expect(screen.queryByText("The list could not be refreshed")).not.toBeInTheDocument();
     });
     expect(screen.getByRole("rowheader", { name: "Harbor Sample Motors" })).toBeInTheDocument();
+    // The button is gone: focus goes to the table's region instead of being lost.
+    await waitFor(() => {
+      expect(screen.getByRole("region", { name: "Dealers" })).toHaveFocus();
+    });
+    expect(announcer()).toHaveTextContent("1 dealer");
+  });
+
+  it("offers no retry when a refresh is refused, and says why", async () => {
+    let refuse = false;
+    signedInStaff();
+    server.use(
+      http.get("/ops/tenants", () =>
+        refuse ? problemResponse(403, "forbidden", "Forbidden") : HttpResponse.json({ total: 1, items: [harbor] }),
+      ),
+    );
+    const app = renderApp("/dealers", undefined, { routes: withRouteElement(routes, paths.dealers, <DealerListPage today={today} />) });
+    await screen.findByRole("rowheader", { name: "Harbor Sample Motors" });
+    refuse = true;
+    await act(async () => {
+      await app.queryClient.refetchQueries({ queryKey: ["tenants", "list"] });
+    });
+    const title = await screen.findByText("You do not have access to the dealer list");
+    const banner = title.closest("[role=status]");
+    if (!(banner instanceof HTMLElement)) throw new Error("No banner");
+    expect(banner).toHaveTextContent("If you think you should, ask whoever manages staff accounts.");
+    expect(within(banner).queryByRole("button", { name: "Try again" })).not.toBeInTheDocument();
+  });
+
+  it("shows Updating only for a change the person made, and does not refetch on every return to the tab", async () => {
+    const list = fakeTenantList(dealers, { delay: 100 });
+    const { app } = renderDealers("/dealers", list);
+    await screen.findByRole("rowheader", { name: "Harbor Sample Motors" });
+    expect(list.requests).toHaveLength(1);
+
+    // Returning to the tab soon after: no request.
+    act(() => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+    });
+    focusManager.setFocused(undefined);
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(list.requests).toHaveLength(1);
+
+    // A refresh in the background (here forced): no "Updating", not busy.
+    let refreshing: Promise<void> | undefined;
+    act(() => {
+      refreshing = app.queryClient.refetchQueries({ queryKey: ["tenants", "list"] });
+    });
+    await waitFor(() => {
+      expect(list.requests).toHaveLength(2);
+    });
+    expect(screen.queryByText("Updating")).not.toBeInTheDocument();
+    expect(busyRegion()).toHaveAttribute("aria-busy", "false");
+    await act(async () => {
+      await refreshing;
+    });
   });
 
   it("shows the error, not the previous page's rows, when the next page cannot be loaded", async () => {
@@ -507,6 +632,19 @@ describe("DealerListPage", () => {
     expect(within(alert).getByRole("button", { name: "Try again" })).toBeInTheDocument();
   });
 
+  it("offers no retry for a request the server refused as invalid", async () => {
+    signedInStaff();
+    server.use(
+      http.get("/ops/tenants", () =>
+        problemResponse(400, "validation-failed", "The search is not valid.", { errors: { search: "At most 100 characters." } }),
+      ),
+    );
+    renderApp("/dealers", undefined, { routes: withRouteElement(routes, paths.dealers, <DealerListPage today={today} />) });
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("The search is not valid.");
+    expect(within(alert).queryByRole("button", { name: "Try again" })).not.toBeInTheDocument();
+  });
+
   it("explains a refusal without offering to retry", async () => {
     signedInStaff();
     server.use(http.get("/ops/tenants", () => problemResponse(403, "forbidden", "Forbidden")));
@@ -529,6 +667,58 @@ describe("DealerListPage", () => {
       expect(app.location()).toMatch(/^\/sign-in/);
     });
     expect(screen.queryByText("The dealer list could not be loaded")).not.toBeInTheDocument();
+  });
+
+  it("sign-out leaves the cache empty, asks for nothing more, and the next account never sees the old rows", async () => {
+    const first = fakeAccountServer({ kind: "staff", session: "full", accountId: "00000000-0000-4000-8000-0000000000e1" });
+    let current = first;
+    let requests = 0;
+    const rowsFor = (fake: typeof first) => (fake === first ? [lakeside] : [harbor]);
+    server.use(
+      http.post("/api/account/logout", () => {
+        current.state.session = "none";
+        return new HttpResponse(null, { status: 204 });
+      }),
+      http.get("/ops/tenants", () => {
+        requests += 1;
+        if (current.state.session !== "full") return problemResponse(401, "unauthenticated", "Sign-in required.");
+        const items = rowsFor(current);
+        return HttpResponse.json({ total: items.length, items });
+      }),
+      ...first.handlers,
+    );
+    const seen: string[] = [];
+    const observer = new MutationObserver(() => {
+      seen.push(document.body.textContent);
+    });
+    const app = renderApp("/dealers", undefined, { routes: withRouteElement(routes, paths.dealers, <DealerListPage today={today} />) });
+    await screen.findByRole("rowheader", { name: "Lakeside Example Autos" });
+    const before = requests;
+
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Sign out" }));
+    expect(await screen.findByLabelText(/^Email address/)).toBeInTheDocument();
+    expect(app.queryClient.getQueryCache().getAll()).toHaveLength(0);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 150));
+    });
+    expect(app.queryClient.getQueryCache().getAll()).toHaveLength(0);
+    expect(requests).toBe(before);
+
+    // Someone else signs in on the same browser.
+    const second = fakeAccountServer({ kind: "staff", accountId: "00000000-0000-4000-8000-0000000000e2" });
+    current = second;
+    server.use(...second.handlers);
+    observer.observe(document.body, { subtree: true, childList: true, characterData: true });
+    await user.type(screen.getByLabelText(/^Email address/), fakeEmail.staff);
+    await user.type(screen.getByLabelText(/^Password/), fakePassword);
+    await user.click(screen.getByRole("button", { name: "Sign in" }));
+    await user.type(await screen.findByLabelText(/^Code/), fakeTotp);
+    await user.click(screen.getByRole("button", { name: "Continue" }));
+    expect(await screen.findByRole("rowheader", { name: "Harbor Sample Motors" })).toBeInTheDocument();
+    observer.disconnect();
+    expect(app.location()).toBe("/dealers");
+    expect(seen.some((text) => text.includes("Lakeside Example Autos"))).toBe(false);
   });
 
   it("Empty_result_explains_and_offers_clear_filters", async () => {

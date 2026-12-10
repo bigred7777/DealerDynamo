@@ -1,6 +1,6 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { useLocation, useNavigate } from "react-router";
+import { NavigationType, useLocation, useNavigate, useNavigationType } from "react-router";
 import { readApi } from "../../api/client";
 import { toApiError } from "../../api/problem";
 import {
@@ -26,20 +26,25 @@ export const tenantListKey = (query: TenantListQuery) => ["tenants", "list", que
  *
  * The list is fetched with TanStack Query keyed on the request's parameters. While another page or filter loads, the previous
  * result stays (`isPlaceholderData`), so the table does not empty and jump. A page past the end (for example after results shrank)
- * is replaced in the address with the last page that exists; until then `pastEnd` is true and the page shows the loading state.
+ * is replaced in the address with the last page that exists; until that page arrives `pastEnd` is true and the page shows the
+ * loading state. Back or Forward drops a search still waiting to be applied.
  */
 export function useDealerList() {
   const location = useLocation();
   const navigate = useNavigate();
+  const navigationType = useNavigationType();
   const view = useMemo(() => parseDealerListParams(new URLSearchParams(location.search)), [location.search]);
 
-  // What is in the search box. It follows the address when the address changes some other way (Back, Forward, Clear filters),
-  // unless the box already says the same thing (so a trailing space being typed is not taken away).
+  // What is in the search box. Whenever the address moves to another entry (Back, Forward, a link, Clear filters) and the box says
+  // something else, the box takes the address's search, so a search still waiting is dropped rather than applied to the entry
+  // landed on. Our own debounced replace matches the box, so it is left alone (a trailing space being typed is kept); Back and
+  // Forward (a POP) always reset it.
   const [searchText, setSearchText] = useState(view.q);
-  const [followedQ, setFollowedQ] = useState(view.q);
-  if (followedQ !== view.q) {
-    setFollowedQ(view.q);
-    if (normaliseSearch(searchText) !== view.q) {
+  const [followed, setFollowed] = useState({ q: view.q, key: location.key });
+  if (followed.q !== view.q || followed.key !== location.key) {
+    setFollowed({ q: view.q, key: location.key });
+    const popped = followed.key !== location.key && navigationType === NavigationType.Pop;
+    if (popped || normaliseSearch(searchText) !== view.q) {
       setSearchText(view.q);
     }
   }
@@ -77,16 +82,22 @@ export function useDealerList() {
       return { ...data, skip: query.skip };
     },
     placeholderData: keepPreviousData,
+    // Returning to the tab within this time does not ask again; a change of search, filter or page always does.
+    staleTime: 30_000,
   });
 
-  // Past the last page: show the last page that exists instead (a replace, so Back does not return to the empty page).
+  // Past the last page (for example after results shrank): the address is replaced with the last page that exists (page 1, and
+  // so no `page`, when nothing matches), so Back does not return to the empty page. Any empty answer for a page above 1 counts
+  // as past the end until the corrected page arrives, also while it stands in as the placeholder, so the page shows its loading
+  // state rather than an empty state or impossible figures. Only the view's own answer rewrites the address.
   const data = result.data;
-  const pastEnd = data !== undefined && !result.isPlaceholderData && data.items.length === 0 && data.total > 0 && view.page > 1;
+  const pastEnd = data !== undefined && data.items.length === 0 && view.page > 1;
+  const correct = pastEnd && !result.isPlaceholderData;
   useEffect(() => {
-    if (pastEnd) {
+    if (correct) {
       go({ ...view, page: lastPageOf(data.total) }, true);
     }
-  }, [pastEnd, data, view, go]);
+  }, [correct, data, view, go]);
 
   return {
     view,
