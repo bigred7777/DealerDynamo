@@ -73,3 +73,12 @@
   margin: var(--space-2) 0 0;
   padding-left: var(--space-5);
 }
+
+/* A notice read as the heading's description: styled like an information banner, without a live role. */
+.notice {
+  margin: 0;
+  padding: var(--space-3) var(--space-4);
+  background: var(--color-banner-info-bg);
+  border-left: var(--focus-ring-width) solid var(--color-banner-info-border);
+  border-radius: var(--radius-small);
+}

@@ -1,10 +1,12 @@
 import { screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { http } from "msw";
 import { describe, expect, it } from "vitest";
 import { axe } from "vitest-axe";
 import { fakeAccountServer, fakeEmail, fakePassword, fakeRecoveryCode, fakeTotp } from "../../test/fakeAccount";
 import { renderApp } from "../../test/renderApp";
 import { server } from "../../test/server";
+import { startSecondStep } from "./signInFlow";
 
 async function passwordStep() {
   const user = userEvent.setup();
@@ -85,6 +87,26 @@ describe("TwoFactorPage and RecoveryPage", () => {
     await user.type(screen.getByLabelText(/^Code/), "123 456");
     await user.click(screen.getByRole("button", { name: "Continue" }));
     expect(await screen.findByRole("heading", { level: 1, name: "Dealers" })).toBeInTheDocument();
+  });
+
+  it.each(["/sign-in/two-factor", "/sign-in/recovery"])("%s shows no form while the role check is running", async (route) => {
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    server.use(
+      http.get("/ops/me", async () => {
+        await gate;
+      }),
+      ...fakeAccountServer({ kind: "staff", session: "full" }).handlers,
+    );
+    startSecondStep();
+    const app = renderApp(route);
+    expect(await screen.findByRole("status", { name: "Checking whether you are signed in" })).toBeInTheDocument();
+    expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+    release();
+    expect(await screen.findByRole("heading", { level: 1, name: "Dealers" })).toBeInTheDocument();
+    expect(app.location()).toBe("/dealers");
   });
 
   it("a direct visit to either second step goes back to sign-in", async () => {

@@ -5,7 +5,7 @@ import { Link, Navigate } from "react-router";
 import { z } from "zod";
 import { api, resetAntiforgery } from "../../api/client";
 import { useAuth } from "../../app/useAuth";
-import { Button, Field, TextInput } from "../../ui";
+import { Button, Field, Spinner, TextInput } from "../../ui";
 import { AuthLayout } from "./AuthLayout";
 import styles from "./AuthLayout.module.css";
 import { send } from "./request";
@@ -57,33 +57,39 @@ export function RecoveryPage() {
 
   return (
     <AuthLayout title="Use a recovery code">
-      {problem !== undefined && <SecondStepBanner problem={problem} />}
-      {problem === undefined && finished && <SignedInWithoutAccess reason={auth.signedOutReason} />}
-      {problem?.kind !== "timedOut" && (
+      {auth.state === "loading" ? (
+        <Spinner label="Checking whether you are signed in" showLabel />
+      ) : (
         <>
-          <p className={styles.text}>
-            Enter one of the recovery codes you saved when you set up your authenticator app. Each code works once.
-          </p>
-          <form className={styles.form} noValidate onSubmit={(event) => void handleSubmit(onSubmit)(event)}>
-            <Field label="Recovery code" required error={errors.code?.message}>
-              <TextInput autoComplete="off" autoCapitalize="characters" spellCheck={false} {...register("code")} />
-            </Field>
-            <div className={styles.actions}>
-              <Button type="submit" variant="primary" busy={isSubmitting}>
-                Sign in
-              </Button>
-            </div>
-          </form>
-          <ul className={styles.links}>
-            <li>
-              <Link to="/sign-in/two-factor">Use your authenticator app instead</Link>
-            </li>
-            <li>
-              <Link to="/sign-in" onClick={endSecondStep}>
-                Start again
-              </Link>
-            </li>
-          </ul>
+          {problem !== undefined && <SecondStepBanner problem={problem} />}
+          {problem === undefined && finished && <SignedInWithoutAccess reason={auth.signedOutReason} />}
+          {problem?.kind !== "timedOut" && (
+            <>
+              <p className={styles.text}>
+                Enter one of the recovery codes you saved when you set up your authenticator app. Each code works once.
+              </p>
+              <form className={styles.form} noValidate onSubmit={(event) => void handleSubmit(onSubmit)(event)}>
+                <Field label="Recovery code" required error={errors.code?.message}>
+                  <TextInput autoComplete="off" autoCapitalize="characters" spellCheck={false} {...register("code")} />
+                </Field>
+                <div className={styles.actions}>
+                  <Button type="submit" variant="primary" busy={isSubmitting}>
+                    Sign in
+                  </Button>
+                </div>
+              </form>
+              <ul className={styles.links}>
+                <li>
+                  <Link to="/sign-in/two-factor">Use your authenticator app instead</Link>
+                </li>
+                <li>
+                  <Link to="/sign-in" onClick={endSecondStep}>
+                    Start again
+                  </Link>
+                </li>
+              </ul>
+            </>
+          )}
         </>
       )}
     </AuthLayout>

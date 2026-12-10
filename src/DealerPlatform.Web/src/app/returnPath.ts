@@ -52,7 +52,11 @@ export function isAuthPath(pathname: string): boolean {
  * - every segment percent-decodes, and once decoded it is not a sign-in or account page, does not start with a server-owned segment
  *   (`/api`, `/ops`, ...) and has no dot in its last segment (the server treats those paths as files).
  */
-export function safeReturnPath(path: string): string | undefined {
+export function safeReturnPath(path: unknown): string | undefined {
+  // Callers may pass whatever a router or history entry held.
+  if (typeof path !== "string") {
+    return undefined;
+  }
   const startsSafely = (value: string) => value.startsWith("/") && !value.startsWith("//") && !value.startsWith("/\\");
   // eslint-disable-next-line no-control-regex
   if (!startsSafely(path) || /[\s\u0000-\u001f\u007f]/.test(path)) {

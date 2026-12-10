@@ -75,6 +75,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const navigateRef = useRef(navigate);
   const signingOutRef = useRef(false);
   const probeRunRef = useRef(0);
+  // Set when a session ends: the query cache is cleared once the page that was using it has gone. Clearing it while that page is
+  // still mounted would make its queries fetch again, and get another 401, before the navigation lands.
+  const clearOnArrivalRef = useRef(false);
 
   useEffect(() => {
     locationRef.current = location;
@@ -109,7 +112,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           operator: current.state === "staff" ? current.operator : undefined,
           user: current.state === "dealerUser" ? current.user : undefined,
         });
-        if (signingOutRef.current || account === undefined) {
+        if (signingOutRef.current) {
+          return;
+        }
+        if (account === undefined) {
+          // A restricted session (password done, authenticator not set up) can expire too. Ending the restricted state here, for a
+          // 401 from any request, keeps the sign-in pages from sending the person back to enrolment, which would fetch, get 401 and
+          // loop. A second request answering 401 finds a plain signed-out state and is ignored.
+          if (current.state === "signedOut" && current.signedOutReason === "enrollmentRequired") {
+            probeRunRef.current += 1;
+            apply({ state: "signedOut" });
+            resetAntiforgery();
+            clearOnArrivalRef.current = true;
+            const ended: SignInNotice = { notice: "sessionEnded" };
+            void navigateRef.current("/sign-in", { replace: true, state: ended });
+          }
           return;
         }
         probeRunRef.current += 1;
@@ -118,11 +135,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         apply({ state: "signedOut" });
         resetAntiforgery();
         const notice: SignInNotice = { notice: "sessionEnded" };
+        clearOnArrivalRef.current = true;
         void navigateRef.current("/sign-in", { replace: true, state: notice });
-        queryClient.clear();
       }),
     [apply, queryClient],
   );
+
+  // Keyed on the location object, not the pathname: a replace to /sign-in from /sign-in is still an arrival.
+  useEffect(() => {
+    if (clearOnArrivalRef.current && isAuthPath(location.pathname)) {
+      clearOnArrivalRef.current = false;
+      queryClient.clear();
+    }
+  }, [location, queryClient]);
 
   // Once a signed-in person is on an ordinary page again, the remembered page has served its purpose.
   useEffect(() => {

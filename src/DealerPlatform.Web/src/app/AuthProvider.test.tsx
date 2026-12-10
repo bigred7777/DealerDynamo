@@ -109,6 +109,9 @@ describe("AuthProvider", () => {
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(app.queryClient.getQueryCache().getAll()).toHaveLength(0);
     expect(screen.getByText("Your session has ended. Sign in again to carry on where you were.")).toBeInTheDocument();
+    // No live role as well as the description, so it is read once.
+    expect(screen.queryByRole("status", { name: /session has ended/ })).not.toBeInTheDocument();
+    expect(screen.getByText(/Your session has ended/).closest("[role=status],[role=alert],[aria-live]")).toBeNull();
     // Read with the heading, which has focus; and gone from the router state, so a reload would not show it again.
     expect(screen.getByRole("heading", { level: 1, name: "Sign in" })).toHaveAccessibleDescription(
       "Your session has ended. Sign in again to carry on where you were.",
@@ -320,7 +323,8 @@ describe("AuthProvider", () => {
     await user.click(screen.getByRole("button", { name: "Test sign out" }));
 
     expect(await screen.findByRole("alert")).toHaveTextContent("Sign-out may not have finished on the server.");
-    expect(screen.getByRole("heading", { level: 1, name: "Sign in" })).toHaveAccessibleDescription(/Sign-out may not have finished/);
+    // The alert announces itself; it is not also the heading's description, so it is not read twice.
+    expect(screen.getByRole("heading", { level: 1, name: "Sign in" })).not.toHaveAccessibleDescription(/Sign-out/);
     await waitFor(() => {
       expect(app.locationState()).toBeNull();
     });

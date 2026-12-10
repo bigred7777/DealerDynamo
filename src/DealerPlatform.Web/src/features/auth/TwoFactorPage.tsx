@@ -5,7 +5,7 @@ import { Link, Navigate } from "react-router";
 import { z } from "zod";
 import { api, resetAntiforgery } from "../../api/client";
 import { useAuth } from "../../app/useAuth";
-import { Button, Field, TextInput } from "../../ui";
+import { Button, Field, Spinner, TextInput } from "../../ui";
 import { AuthLayout } from "./AuthLayout";
 import styles from "./AuthLayout.module.css";
 import { send } from "./request";
@@ -58,31 +58,37 @@ export function TwoFactorPage() {
 
   return (
     <AuthLayout title="Enter your sign-in code">
-      {problem !== undefined && <SecondStepBanner problem={problem} />}
-      {problem === undefined && finished && <SignedInWithoutAccess reason={auth.signedOutReason} />}
-      {problem?.kind !== "timedOut" && (
+      {auth.state === "loading" ? (
+        <Spinner label="Checking whether you are signed in" showLabel />
+      ) : (
         <>
-          <p className={styles.text}>Open the authenticator app on your phone and enter the 6-digit code it shows for DealerDynamo.</p>
-          <form className={styles.form} noValidate onSubmit={(event) => void handleSubmit(onSubmit)(event)}>
-            <Field label="Code" required error={errors.code?.message}>
-              <TextInput inputMode="numeric" autoComplete="one-time-code" spellCheck={false} {...register("code")} />
-            </Field>
-            <div className={styles.actions}>
-              <Button type="submit" variant="primary" busy={isSubmitting}>
-                Continue
-              </Button>
-            </div>
-          </form>
-          <ul className={styles.links}>
-            <li>
-              <Link to="/sign-in/recovery">Use a recovery code instead</Link>
-            </li>
-            <li>
-              <Link to="/sign-in" onClick={endSecondStep}>
-                Start again
-              </Link>
-            </li>
-          </ul>
+          {problem !== undefined && <SecondStepBanner problem={problem} />}
+          {problem === undefined && finished && <SignedInWithoutAccess reason={auth.signedOutReason} />}
+          {problem?.kind !== "timedOut" && (
+            <>
+              <p className={styles.text}>Open the authenticator app on your phone and enter the 6-digit code it shows for DealerDynamo.</p>
+              <form className={styles.form} noValidate onSubmit={(event) => void handleSubmit(onSubmit)(event)}>
+                <Field label="Code" required error={errors.code?.message}>
+                  <TextInput inputMode="numeric" autoComplete="one-time-code" spellCheck={false} {...register("code")} />
+                </Field>
+                <div className={styles.actions}>
+                  <Button type="submit" variant="primary" busy={isSubmitting}>
+                    Continue
+                  </Button>
+                </div>
+              </form>
+              <ul className={styles.links}>
+                <li>
+                  <Link to="/sign-in/recovery">Use a recovery code instead</Link>
+                </li>
+                <li>
+                  <Link to="/sign-in" onClick={endSecondStep}>
+                    Start again
+                  </Link>
+                </li>
+              </ul>
+            </>
+          )}
         </>
       )}
     </AuthLayout>

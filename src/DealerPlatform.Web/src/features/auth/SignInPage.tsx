@@ -88,27 +88,27 @@ export function SignInPage() {
     setFinished(true);
   };
 
-  const showNotice = problem === undefined && !finished && notice !== undefined;
+  const showNotice = auth.state !== "loading" && problem === undefined && !finished && notice !== undefined;
 
   return (
-    <AuthLayout title="Sign in" describedBy={showNotice ? noticeId : undefined}>
+    <AuthLayout title="Sign in" describedBy={showNotice && notice === "sessionEnded" ? noticeId : undefined}>
       {auth.state === "loading" ? (
         <Spinner label="Checking whether you are signed in" showLabel />
       ) : (
         <>
           {problem !== undefined && <Banner key={problem.id} tone="bad" title={problem.title} />}
           {problem === undefined && finished && <SignedInWithoutAccess reason={auth.signedOutReason} />}
-          {/* Tied to the heading, which gets focus, so the notice is read when the page opens. */}
-          {showNotice && (
-            <div id={noticeId}>
-              {notice === "sessionEnded" ? (
-                <Banner tone="info" title="Your session has ended. Sign in again to carry on where you were." />
-              ) : (
-                <Banner tone="bad" title="Sign-out may not have finished on the server.">
-                  You are signed out on this page. To be safe, close every browser window before you leave this computer.
-                </Banner>
-              )}
-            </div>
+          {/* Plain text, no live role: it is the description of the heading, which gets focus, so it is read once as the page opens. */}
+          {showNotice && notice === "sessionEnded" && (
+            <p id={noticeId} className={styles.notice}>
+              Your session has ended. Sign in again to carry on where you were.
+            </p>
+          )}
+          {/* An alert, announced on its own when it appears. */}
+          {showNotice && notice === "signOutIncomplete" && (
+            <Banner tone="bad" title="Sign-out may not have finished on the server.">
+              You are signed out on this page. To be safe, close every browser window before you leave this computer.
+            </Banner>
           )}
           <form className={styles.form} noValidate onSubmit={(event) => void handleSubmit(onSubmit)(event)}>
             <Field label="Email address" required error={errors.email?.message}>

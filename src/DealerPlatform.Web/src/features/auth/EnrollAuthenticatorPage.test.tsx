@@ -13,8 +13,16 @@ import {
   fakeTotp,
 } from "../../test/fakeAccount";
 import { problemResponse } from "../../test/handlers";
+import { useAuth } from "../../app/useAuth";
 import { renderApp } from "../../test/renderApp";
 import { server } from "../../test/server";
+
+function ReasonReadout() {
+  const { state, signedOutReason } = useAuth();
+  return <p data-testid="auth-reason">{`${state}:${signedOutReason ?? ""}`}</p>;
+}
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 describe("EnrollAuthenticatorPage", () => {
   it("Enrolment_is_forced_when_required_and_shows_recovery_codes_once", async () => {
@@ -108,6 +116,71 @@ describe("EnrollAuthenticatorPage", () => {
     );
     renderApp("/account/authenticator");
     expect(await screen.findByRole("button", { name: "Try again" })).toBeInTheDocument();
+  });
+
+  it("a restricted session that ends before the setup key arrives goes to sign-in once, with no loop", async () => {
+    const fake = fakeAccountServer({ kind: "staff", enrolled: false, session: "restricted" });
+    let releaseKey = () => {};
+    const keyGate = new Promise<void>((resolve) => {
+      releaseKey = resolve;
+    });
+    server.use(
+      // Holds the first setup-key request until the role check has answered "restricted"; then falls through to the fake.
+      http.get("/api/account/authenticator", async () => {
+        await keyGate;
+      }),
+      ...fake.handlers,
+    );
+    const app = renderApp("/account/authenticator", <ReasonReadout />);
+    await waitFor(() => {
+      expect(screen.getByTestId("auth-reason")).toHaveTextContent("signedOut:enrollmentRequired");
+    });
+
+    // The session ends (it expired, or was signed out in another tab).
+    fake.state.session = "none";
+    releaseKey();
+
+    expect(await screen.findByLabelText(/^Email address/)).toBeInTheDocument();
+    await sleep(200);
+    expect(app.location()).toBe("/sign-in");
+    expect(screen.getByTestId("auth-reason")).toHaveTextContent("signedOut:");
+    expect(screen.getByTestId("auth-reason")).not.toHaveTextContent("enrollmentRequired");
+    expect(fake.requests.filter((r) => r.path === "/api/account/authenticator")).toHaveLength(1);
+
+    // Signing in again works and leads back to enrolment.
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText(/^Email address/), fakeEmail.staff);
+    await user.type(screen.getByLabelText(/^Password/), fakePassword);
+    await user.click(screen.getByRole("button", { name: "Sign in" }));
+    expect(await screen.findByText(fakeAuthenticatorUri)).toBeInTheDocument();
+    expect(app.location()).toBe("/account/authenticator");
+  });
+
+  it("a restricted session that ends before the code is checked goes to sign-in once, with no loop", async () => {
+    const fake = fakeAccountServer({ kind: "staff", enrolled: false, session: "restricted" });
+    server.use(...fake.handlers);
+    const app = renderApp("/account/authenticator", <ReasonReadout />);
+    await screen.findByText(fakeAuthenticatorUri);
+    await waitFor(() => {
+      expect(screen.getByTestId("auth-reason")).toHaveTextContent("signedOut:enrollmentRequired");
+    });
+
+    fake.state.session = "none";
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText(/^Code/), fakeTotp);
+    await user.click(screen.getByRole("button", { name: "Check code" }));
+
+    expect(await screen.findByLabelText(/^Email address/)).toBeInTheDocument();
+    await sleep(200);
+    expect(app.location()).toBe("/sign-in");
+    expect(screen.getByTestId("auth-reason")).not.toHaveTextContent("enrollmentRequired");
+    expect(fake.requests.filter((r) => r.path === "/api/account/authenticator/verify")).toHaveLength(1);
+    expect(fake.requests.filter((r) => r.path === "/api/account/authenticator")).toHaveLength(1);
+
+    await user.type(screen.getByLabelText(/^Email address/), fakeEmail.staff);
+    await user.type(screen.getByLabelText(/^Password/), fakePassword);
+    await user.click(screen.getByRole("button", { name: "Sign in" }));
+    expect(await screen.findByText(fakeAuthenticatorUri)).toBeInTheDocument();
   });
 
   it("a visit without a session goes to sign-in", async () => {
