@@ -12,8 +12,14 @@ const useMutationImport = {
   message: "Use useAppMutation from src/api/useAppMutation: it keeps late results from an ended session away from callbacks.",
 };
 
-/** The API client module, however the path to it is written: ../api/client, ../api/./client, ../api/client.ts, .js, ... */
-const clientModule = "(^|/)api/(\\./)*client(\\.[cm]?[jt]sx?)?$";
+/** The API client module, however the path to it is written: ../api/client, ../api/./client, ../api//client, ../api/client.ts, ... */
+const clientModule = "(^|/)api(/+\\.)*/+client(\\.[cm]?[jt]sx?)?$";
+/** The same module as its own folder's files name it: ./client. */
+const siblingClientModule = "^\\.(/+\\.)*/+client(\\.[cm]?[jt]sx?)?$";
+/** A regex source as an esquery regex literal. */
+const inSelector = (source) => source.replaceAll("/", "\\/");
+const eitherClientModule = `(${inSelector(clientModule)})|(${inSelector(siblingClientModule)})`;
+
 const writeClientMessage =
   "Screens read with readApi and write with the `api` that useAppMutation hands to the mutation function: (variables, { api }) => api.PUT(...). That client is bound to the session mutate() was called in.";
 
@@ -22,10 +28,14 @@ const writeClientImport = {
   allowImportNames: ["readApi", "ApiClient", "ClientPaths"],
   message: writeClientMessage,
 };
-
-/** The same module as its own folder's files name it: ./client. */
-const siblingClientModule = "^\\./(\\./)*client(\\.[cm]?[jt]sx?)?$";
 const siblingClientImport = { ...writeClientImport, regex: siblingClientModule };
+
+/** `clientForTests` is for test files, whatever else a file may import from the client. */
+const testClientMessage = "clientForTests is for test files only.";
+const testClientImports = [
+  { regex: clientModule, importNames: ["clientForTests"], message: testClientMessage },
+  { regex: siblingClientModule, importNames: ["clientForTests"], message: testClientMessage },
+];
 
 /** Test support (src/test) is not for the app's own files. */
 const testSupportImport = {
@@ -33,42 +43,62 @@ const testSupportImport = {
   message: "src/test holds test support only: app files do not import it.",
 };
 
-/** import("…/api/client"): a dynamic import names nothing, so it cannot be limited to the read-only client. */
-const dynamicClientImport = {
-  selector: `ImportExpression[source.value=/${clientModule.replaceAll("/", "\\/")}/]`,
-  message: writeClientMessage,
-};
-
-const dynamicSiblingClientImport = {
-  selector: `ImportExpression[source.value=/${siblingClientModule.replaceAll("/", "\\/")}/]`,
-  message: writeClientMessage,
-};
-
-/** In the files that may use `api`: passing it on to other files. */
-const clientReExports = [
+/**
+ * Ways of loading a module that name nothing, so they cannot be limited to the read-only client: import() of the client, import()
+ * of anything that is not a plain string (a template, a variable), and Vite's import.meta.glob.
+ */
+const unnamedImports = [
+  { selector: `ImportExpression[source.value=/${eitherClientModule}/]`, message: writeClientMessage },
   {
-    selector: `:matches(ExportNamedDeclaration, ExportAllDeclaration)[source.value=/(${clientModule.replaceAll("/", "\\/")})|(${siblingClientModule.replaceAll("/", "\\/")})/]`,
-    message: "The API client is not re-exported: only the files ESLint names may use `api`.",
+    selector: "ImportExpression:not([source.type='Literal'])",
+    message: "import() takes a plain string here, so the rules on what a file may import can be checked.",
   },
   {
-    selector: "ExportNamedDeclaration[source=null] > ExportSpecifier[local.name=/^(api|apiForSession|clientForTests)$/]",
-    message: "The API client is not re-exported: only the files ESLint names may use `api`.",
+    selector: "MemberExpression[object.type='MetaProperty'][property.name=/^glob/]",
+    message: "import.meta.glob is not used: it loads modules without naming what is imported.",
   },
+];
+
+/** In the files that may use `api`: passing it on to other files, under any name. */
+const passOnMessage = "The API client is not passed on: only the files ESLint names may use `api`, and each imports it itself.";
+const clientNames = "/^(api|apiForSession|clientForTests)$/";
+const clientPassedOn = [
+  { selector: `:matches(ExportNamedDeclaration, ExportAllDeclaration)[source.value=/${eitherClientModule}/]`, message: passOnMessage },
+  { selector: `ExportNamedDeclaration[source=null] > ExportSpecifier[local.name=${clientNames}]`, message: passOnMessage },
+  { selector: `ExportDefaultDeclaration[declaration.name=${clientNames}]`, message: passOnMessage },
+  { selector: `ExportDefaultDeclaration[declaration.object.name=${clientNames}]`, message: passOnMessage },
+  // const client = api; const post = api.POST; const { POST } = api: an alias could be exported under a name no rule knows.
+  { selector: `VariableDeclarator[init.name=${clientNames}]`, message: passOnMessage },
+  { selector: `VariableDeclarator[init.object.name=${clientNames}]`, message: passOnMessage },
+  { selector: `AssignmentExpression[right.name=${clientNames}]`, message: passOnMessage },
 ];
 
 const requestMessage = "Requests go through the API client only (src/api/client.ts), which binds every write to its session.";
-const requestGlobals = [
-  { name: "fetch", message: requestMessage },
-  { name: "XMLHttpRequest", message: requestMessage },
-  { name: "EventSource", message: requestMessage },
-  { name: "WebSocket", message: requestMessage },
-];
+const requestNames = "/^(fetch|XMLHttpRequest|sendBeacon|WebSocket|EventSource)$/";
+const requestGlobals = ["fetch", "XMLHttpRequest", "EventSource", "WebSocket"].map((name) => ({ name, message: requestMessage }));
 const requestProperties = [
   { object: "navigator", property: "sendBeacon", message: requestMessage },
   ...["window", "globalThis", "self"].flatMap((object) =>
-    ["fetch", "XMLHttpRequest"].map((property) => ({ object, property, message: requestMessage })),
+    ["fetch", "XMLHttpRequest", "EventSource", "WebSocket"].map((property) => ({ object, property, message: requestMessage })),
   ),
 ];
+/** The same names reached through any object (window.navigator.sendBeacon, w.fetch, x["fetch"]) or taken out by destructuring. */
+const requestMembers = [
+  { selector: `MemberExpression[computed=false][property.name=${requestNames}]`, message: requestMessage },
+  { selector: `MemberExpression[computed=true][property.value=${requestNames}]`, message: requestMessage },
+  { selector: `ObjectPattern > Property[key.name=${requestNames}]`, message: requestMessage },
+];
+
+/** The auth pages that import `api` today, each by name: a new file in that folder is a screen like any other until it is added. */
+const authFilesUsingApi = [
+  "AcceptInvitePage",
+  "EnrollAuthenticatorPage",
+  "ForgotPasswordPage",
+  "RecoveryPage",
+  "ResetPasswordPage",
+  "SignInPage",
+  "TwoFactorPage",
+].map((name) => `src/features/auth/${name}.tsx`);
 
 export default tseslint.config(
   {
@@ -111,37 +141,37 @@ export default tseslint.config(
     // mutate() was called in. The module-level `api` reads the session only when a write is made, which is too late inside a
     // mutation that has waited, so screens cannot import it (or `apiForSession`) at all, statically or with import(): they read
     // with `readApi`, which has no write methods. An import rule rather than a rule on `api.POST(...)` calls, because the handed
-    // client is also called `api`. Nothing sends a request by any other means either.
+    // client is also called `api`. Nothing sends a request by any other means either. These rules stop accidents and shortcuts;
+    // the checks in src/api/client.ts are the guard.
     files: ["src/**/*.{ts,tsx}"],
     rules: {
       "no-restricted-imports": ["error", { paths: [useMutationImport], patterns: [writeClientImport, testSupportImport] }],
-      "no-restricted-syntax": ["error", dynamicClientImport],
+      "no-restricted-syntax": ["error", ...unnamedImports, ...requestMembers],
       "no-restricted-globals": ["error", ...requestGlobals],
       "no-restricted-properties": ["error", ...requestProperties],
     },
   },
   {
-    // The client's own folder is no exception, apart from the two files named below; there the module is "./client".
+    // The client's own folder is no exception, apart from useAppMutation.ts below; there the module is "./client".
     files: ["src/api/**/*.{ts,tsx}"],
     rules: {
       "no-restricted-imports": ["error", { paths: [useMutationImport], patterns: [writeClientImport, siblingClientImport, testSupportImport] }],
-      "no-restricted-syntax": ["error", dynamicClientImport, dynamicSiblingClientImport],
     },
   },
   {
-    // The files that may use the module-level `api`, each for a reason: the sign-in and account pages and sign-out make their
-    // writes at once, outside any mutation; useAppMutation makes the session's client. They may not pass the client on.
-    files: ["src/features/auth/**/*.{ts,tsx}", "src/app/AuthProvider.tsx", "src/api/useAppMutation.ts"],
-    ignores: ["**/*.test.{ts,tsx}"],
+    // The files that may use the module-level `api`, each by name and for a reason: the sign-in and account pages and sign-out
+    // make their writes at once, outside any mutation; useAppMutation makes the session's client. They may not pass it on.
+    files: [...authFilesUsingApi, "src/app/AuthProvider.tsx", "src/api/useAppMutation.ts"],
     rules: {
-      "no-restricted-imports": ["error", { paths: [useMutationImport], patterns: [testSupportImport] }],
-      "no-restricted-syntax": ["error", dynamicClientImport, dynamicSiblingClientImport, ...clientReExports],
+      "no-restricted-imports": ["error", { paths: [useMutationImport], patterns: [testSupportImport, ...testClientImports] }],
+      "no-restricted-syntax": ["error", ...unnamedImports, ...requestMembers, ...clientPassedOn],
     },
   },
   {
     // The client itself: the one file that calls fetch.
     files: ["src/api/client.ts"],
     rules: {
+      "no-restricted-syntax": ["error", ...unnamedImports],
       "no-restricted-globals": "off",
       "no-restricted-properties": "off",
     },
@@ -151,21 +181,24 @@ export default tseslint.config(
     files: ["src/test/**/*.{ts,tsx}"],
     rules: {
       "no-restricted-imports": ["error", { paths: [useMutationImport], patterns: [writeClientImport] }],
+      "no-restricted-syntax": ["error", ...unnamedImports],
       "no-restricted-globals": "off",
       "no-restricted-properties": "off",
     },
   },
   {
+    // Tests may load the client any way they like and call fetch.
     files: ["src/**/*.test.{ts,tsx}"],
     rules: {
       "no-restricted-imports": ["error", { paths: [useMutationImport] }],
+      "no-restricted-syntax": "off",
       "no-restricted-globals": "off",
       "no-restricted-properties": "off",
     },
   },
   {
-    // Tests may load the client any way they like; the test set-up loads it with import() to reset its token between tests.
-    files: ["src/**/*.test.{ts,tsx}", "src/test/setup.ts"],
+    // The test set-up loads the client with import() to reset its token between tests.
+    files: ["src/test/setup.ts"],
     rules: {
       "no-restricted-syntax": "off",
     },

@@ -297,18 +297,35 @@ function rawClient(boundTo: number | undefined): Client<ClientPaths> {
   return client;
 }
 
-/** `method`, refusing (before anything is built or sent) a call whose options hold anything but the allowed four. */
+/**
+ * `method`, taking only the allowed four options. A call whose options hold anything else is refused before anything is built or
+ * sent. What reaches openapi-fetch is a new object with those four and nothing more: it reads its options by destructuring, which
+ * also sees inherited and non-enumerable properties, and those must not get through either.
+ */
 function restricted<Arguments extends unknown[], Result>(method: (...rest: Arguments) => Promise<Result>): (...rest: Arguments) => Promise<Result> {
   return (...rest) => {
-    const init = rest[1];
-    if (typeof init === "object" && init !== null) {
-      const refused = Object.keys(init).find((key) => !allowedOptions.has(key));
-      if (refused !== undefined) {
-        // Rejected rather than thrown: callers await the call or chain on it.
-        return Promise.reject(new Error(`A request cannot carry the option "${refused}".`));
+    const init: unknown = rest[1];
+    if (typeof init !== "object" || init === null) {
+      return method(...([rest[0]] as unknown as Arguments));
+    }
+    const given = init as Record<string, unknown>;
+    const names = new Set<string>(Object.getOwnPropertyNames(given));
+    // Inherited enumerable properties too.
+    for (const name in given) {
+      names.add(name);
+    }
+    const refused = [...names].find((name) => !allowedOptions.has(name));
+    if (refused !== undefined) {
+      // Rejected rather than thrown: callers await the call or chain on it.
+      return Promise.reject(new Error(`A request cannot carry the option "${refused}".`));
+    }
+    const clean: Record<string, unknown> = {};
+    for (const name of allowedOptions) {
+      if (given[name] !== undefined) {
+        clean[name] = given[name];
       }
     }
-    return method(...rest);
+    return method(...([rest[0], clean] as unknown as Arguments));
   };
 }
 
@@ -337,10 +354,14 @@ export function apiForSession(session: number): ApiClient {
 }
 
 /**
- * For this folder's tests only (ESLint lets no other file import it). The same client without the option refusal, so a test can
+ * For tests only: ESLint lets no other file import it, and outside the test mode it throws. The same client without the option refusal, so a test can
  * give a request its own middleware (to act between the antiforgery middleware and the send) or body serializer. It still sends
  * through `send` with the antiforgery middleware, which refuses a request's own `fetch`.
  */
 export function clientForTests(boundTo?: number): Client<ClientPaths> {
+  // Vite replaces the mode when it builds, so in the built app this function only throws.
+  if (import.meta.env.MODE !== "test") {
+    throw new Error("clientForTests is for tests only.");
+  }
   return rawClient(boundTo);
 }

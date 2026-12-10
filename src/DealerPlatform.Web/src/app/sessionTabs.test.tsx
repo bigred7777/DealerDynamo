@@ -4,7 +4,7 @@ import { http } from "msw";
 import { describe, expect, it } from "vitest";
 import { api } from "../api/client";
 import { currentSessionGeneration, SessionEndedError } from "../api/queryClient";
-import { fakeAccountServer, fakeEmail, fakePassword, fakeTotp } from "../test/fakeAccount";
+import { fakeAccountServer, fakeEmail, fakePassword, fakeRecoveryCodes, fakeTotp } from "../test/fakeAccount";
 import { postedMessages } from "../test/fakeBroadcastChannel";
 import { problemResponse } from "../test/handlers";
 import { renderApp, type RenderAppResult } from "../test/renderApp";
@@ -236,6 +236,66 @@ describe("tabs tell each other when the session changes", () => {
     expect(await tab.view.findByText(endedNotice)).toBeInTheDocument();
     await settle();
     expect(messages()).toEqual(["started"]);
+  });
+
+  describe.each(["ended", "started"] as const)("a tab setting up its authenticator app right after signing in that hears \"%s\"", (message) => {
+    /** Signs in with a password on an account with no authenticator: the app goes straight to the enrolment page. */
+    async function reachSetup() {
+      const fake = fakeAccountServer({ kind: "staff", enrolled: false });
+      server.use(...fake.handlers);
+      const tab = openTab("/sign-in");
+      const user = userEvent.setup();
+      await user.type(await tab.view.findByLabelText(/^Email address/), fakeEmail.staff);
+      await user.type(tab.view.getByLabelText(/^Password/), fakePassword);
+      await user.click(tab.view.getByRole("button", { name: "Sign in" }));
+      expect(await tab.view.findByText(/^otpauth:/)).toBeInTheDocument();
+      expect(tab.view.getByText("TEST KEYT ESTK EYTE STKE Y234")).toBeInTheDocument();
+      return { fake, tab, user };
+    }
+
+    async function expectEnded(tab: Awaited<ReturnType<typeof reachSetup>>["tab"]) {
+      await waitFor(() => {
+        expect(tab.location()).toBe("/sign-in");
+      });
+      expect(await tab.view.findByText(endedNotice)).toBeInTheDocument();
+      await settle();
+      // It stays there: no role check turns it into whoever is signed in now, and nothing sends it back to enrolment.
+      expect(tab.location()).toBe("/sign-in");
+      expect(tab.view.getByTestId("auth-state")).toHaveTextContent("signedOut");
+      // The setup key and the recovery codes are gone from the page and from the cache.
+      expect(tab.view.queryByText(/otpauth:/)).not.toBeInTheDocument();
+      expect(tab.view.queryByText(/TEST KEYT/)).not.toBeInTheDocument();
+      expect(tab.view.queryByText(/TEST\d-CODE\d/)).not.toBeInTheDocument();
+      expect(document.body.textContent).not.toContain("TESTKEY");
+      expect(tab.queryClient.getQueryCache().getAll()).toEqual([]);
+    }
+
+    it("at the setup key: goes to sign-in, and the key is gone", async () => {
+      const { fake, tab } = await reachSetup();
+      const said = messages().length;
+
+      // In the other tab someone signed out, or signed in: either way the cookies are no longer this person's.
+      fake.state.session = message === "started" ? "full" : "none";
+      fake.state.enrolled = message === "started";
+      otherTab().postMessage(message);
+
+      await expectEnded(tab);
+      // This tab said "started" once when it signed in, and nothing since.
+      expect(messages().slice(0, said)).toEqual(["started"]);
+      expect(messages().slice(said)).toEqual([message]);
+    });
+
+    it("at the recovery codes: goes to sign-in, and the codes are gone", async () => {
+      const { fake, tab, user } = await reachSetup();
+      await user.type(tab.view.getByLabelText(/^Code/), fakeTotp);
+      await user.click(tab.view.getByRole("button", { name: "Check code" }));
+      expect(await tab.view.findByText(fakeRecoveryCodes[0] ?? "")).toBeInTheDocument();
+
+      if (message === "ended") fake.state.session = "none";
+      otherTab().postMessage(message);
+
+      await expectEnded(tab);
+    });
   });
 
   it("anything else on the channel is ignored", async () => {

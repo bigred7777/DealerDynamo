@@ -45,6 +45,8 @@ describe("ESLint keeps the write-capable API clients out of screens", () => {
     ["with the file extension", screen, useApi("../api/client.ts")],
     ["with a .js extension", screen, useApi("../api/client.js")],
     ["with a dot segment in the path", screen, useApi("../api/./client")],
+    ["with a doubled slash", screen, useApi("../api//client")],
+    ["with doubled slashes around a dot segment", featureScreen, useApi("../../api//.//client.ts")],
     ["with several dot segments and an extension", featureScreen, useApi("../../api/././client.mjs")],
     ["under another name", screen, 'import { api as client } from "../api/client";\nvoid client;\n'],
     ["as a namespace", screen, 'import * as client from "../api/client";\nvoid client;\n'],
@@ -61,11 +63,23 @@ describe("ESLint keeps the write-capable API clients out of screens", () => {
     ["a plain path", 'export const load = () => import("../api/client");\n'],
     ["a dot segment", 'export const load = () => import("../api/./client");\n'],
     ["an extension", 'export const load = () => import("../api/client.js");\n'],
+    ["a doubled slash", 'export const load = () => import("../api//client");\n'],
     ["await and destructuring", 'export async function load() {\n  const { api } = await import("../api/client");\n  return api;\n}\n'],
+    ["a template literal", "export const load = () => import(`../api/client`);\n"],
+    ["a variable", 'const where = "../api/client";\nexport const load = () => import(where);\n'],
+    ["a joined string", 'export const load = () => import("../api/" + "client");\n'],
+    ["import.meta.glob", 'export const all = import.meta.glob("../api/client.ts", { eager: true });\n'],
+    ["import.meta.globEager", 'export const all = import.meta.globEager("../api/*.ts");\n'],
   ])("a screen cannot import it dynamically: %s", async (_, source) => {
-    const messages = await restrictions(screen, source);
-    expect(messages).toHaveLength(1);
-    expect(messages[0]).toContain("no-restricted-syntax");
+    for (const filePath of [screen, "src/api/etag.ts", "src/test/render.tsx", signInPage]) {
+      const messages = await restrictions(filePath, source);
+      expect(messages, filePath).toHaveLength(1);
+      expect(messages[0]).toContain("no-restricted-syntax");
+    }
+  }, slow);
+
+  it("import() of another module by a plain string is still allowed", async () => {
+    expect(await restrictions(screen, 'export const load = () => import("./paths");\n')).toEqual([]);
   }, slow);
 
   it("a screen can import the read-only client and the types", async () => {
@@ -97,10 +111,40 @@ describe("ESLint keeps the write-capable API clients out of screens", () => {
     ["an export of the imported name", 'import { api } from "../../api/client";\nexport { api };\n'],
     ["an export under another name", 'import { api } from "../../api/client";\nexport { api as client };\n'],
     ["a dynamic import", 'export const load = () => import("../../api/client");\n'],
+    ["a default export", 'import { api } from "../../api/client";\nexport default api;\n'],
+    ["a default export of one method", 'import { api } from "../../api/client";\nexport default api.POST;\n'],
+    ["an exported variable", 'import { api } from "../../api/client";\nexport const client = api;\n'],
+    ["an alias exported later", 'import { api } from "../../api/client";\nconst client = api;\nexport { client };\n'],
+    ["an exported method", 'import { api } from "../../api/client";\nexport const post = api.POST;\n'],
+    ["exported destructured methods", 'import { api } from "../../api/client";\nexport const { POST } = api;\n'],
+    ["an assignment to something exported", 'import { api } from "../../api/client";\nexport const holder: { client?: unknown } = {};\nholder.client = api;\n'],
   ])("but they cannot pass it on: %s", async (_, source) => {
     const messages = await restrictions(signInPage, source);
-    expect(messages).toHaveLength(1);
-    expect(messages[0]).toContain("no-restricted-syntax");
+    // `export *` is also reported for carrying clientForTests along: one or two messages.
+    expect(messages.length).toBeGreaterThanOrEqual(1);
+    expect(messages.length).toBeLessThanOrEqual(2);
+    expect(messages.some((message) => message.includes("no-restricted-syntax"))).toBe(true);
+  }, slow);
+
+  it("a new file in the auth folder is a screen like any other: only the named files may import api", async () => {
+    // Existing auth files that do not import api today stand in for a file someone adds.
+    for (const filePath of ["src/features/auth/request.ts", "src/features/auth/AuthLayout.tsx", "src/features/auth/signInFlow.ts"]) {
+      expect(await restrictions(filePath, useApi("../../api/client")), filePath).toHaveLength(1);
+      expect(await restrictions(filePath, 'export { api } from "../../api/client";\n'), filePath).toHaveLength(1);
+    }
+  }, slow);
+
+  it("clientForTests is for test files only, the files that may use api included", async () => {
+    const source = (path: string) => `import { clientForTests } from "${path}";\nvoid clientForTests;\n`;
+    for (const filePath of [signInPage, "src/app/AuthProvider.tsx", screen, "src/test/render.tsx"]) {
+      const messages = await restrictions(filePath, source(filePath === signInPage ? "../../api/client" : "../api/client"));
+      expect(messages, filePath).toHaveLength(1);
+      expect(messages[0]).toContain("no-restricted-imports");
+    }
+    expect(await restrictions("src/api/useAppMutation.ts", source("./client"))).toHaveLength(1);
+    expect(await restrictions("src/api/etag.ts", source("./client"))).toHaveLength(1);
+    expect(await restrictions("src/api/client.test.ts", source("./client"))).toEqual([]);
+    expect(await restrictions("src/app/Shell.test.tsx", source("../api/client"))).toEqual([]);
   }, slow);
 
   it("app files cannot import test support, where a re-export could hide", async () => {
@@ -123,20 +167,46 @@ describe("ESLint keeps the write-capable API clients out of screens", () => {
 
 describe("ESLint keeps every other way of sending a request out of the app", () => {
   it.each([
-    ["fetch", 'export const send = () => fetch("/ops/tenants", { method: "POST" });\n', "no-restricted-globals"],
-    ["XMLHttpRequest", "export const make = () => new XMLHttpRequest();\n", "no-restricted-globals"],
-    ["window.fetch", 'export const send = () => window.fetch("/ops/tenants");\n', "no-restricted-properties"],
-    ["globalThis.fetch", 'export const send = () => globalThis.fetch("/ops/tenants");\n', "no-restricted-properties"],
-    ["self.fetch", 'export const send = () => self.fetch("/ops/tenants");\n', "no-restricted-properties"],
-    ["window.XMLHttpRequest", "export const make = () => new window.XMLHttpRequest();\n", "no-restricted-properties"],
-    ["navigator.sendBeacon", 'export const send = () => navigator.sendBeacon("/ops/tenants", "test");\n', "no-restricted-properties"],
-    ["fetch taken out of globalThis", "export const { fetch: send } = globalThis;\n", "no-restricted-properties"],
+    ["fetch", 'export const send = () => fetch("/ops/tenants", { method: "POST" });\n', "no-restricted-"],
+    ["XMLHttpRequest", "export const make = () => new XMLHttpRequest();\n", "no-restricted-"],
+    ["window.fetch", 'export const send = () => window.fetch("/ops/tenants");\n', "no-restricted-"],
+    ["globalThis.fetch", 'export const send = () => globalThis.fetch("/ops/tenants");\n', "no-restricted-"],
+    ["self.fetch", 'export const send = () => self.fetch("/ops/tenants");\n', "no-restricted-"],
+    ["window.XMLHttpRequest", "export const make = () => new window.XMLHttpRequest();\n", "no-restricted-"],
+    ["navigator.sendBeacon", 'export const send = () => navigator.sendBeacon("/ops/tenants", "test");\n', "no-restricted-"],
+    ["fetch taken out of globalThis", "export const { fetch: send } = globalThis;\n", "no-restricted-"],
+    ["window.navigator.sendBeacon", 'export const send = () => window.navigator.sendBeacon("/ops/tenants", "test");\n', "no-restricted-"],
+    ["new window.WebSocket", 'export const open = () => new window.WebSocket("wss://other.example.test");\n', "no-restricted-"],
+    ["window.EventSource", "export const Source = window.EventSource;\n", "no-restricted-"],
+    ["globalThis.window.fetch", 'export const send = () => globalThis.window.fetch("/ops/tenants");\n', "no-restricted-"],
+    ["document.defaultView.fetch", 'export const send = () => document.defaultView?.fetch("/ops/tenants");\n', "no-restricted-"],
+    ["an alias of window", 'const w = window;\nexport const send = () => w.fetch("/ops/tenants");\n', "no-restricted-"],
+    ["a computed name", 'export const send = () => window["fetch"]("/ops/tenants");\n', "no-restricted-"],
+    ["fetch taken out of an alias", "const w = window;\nexport const { fetch: send } = w;\n", "no-restricted-"],
+    ["sendBeacon bound for later", "export const beacon = navigator.sendBeacon.bind(navigator);\n", "no-restricted-"],
   ])("%s is refused in a screen, a sign-in page and the mutation hook", async (_, source, rule) => {
     for (const filePath of [screen, signInPage, "src/api/useAppMutation.ts", "src/api/queryClient.ts"]) {
       const messages = await restrictions(filePath, source);
-      expect(messages, filePath).toHaveLength(1);
-      expect(messages[0]).toContain(rule);
+      // One spelling can be reported by two rules (the bare-global rule and the any-object rule): at least one, all of this kind.
+      expect(messages.length, filePath).toBeGreaterThanOrEqual(1);
+      expect(messages.length, filePath).toBeLessThanOrEqual(2);
+      for (const message of messages) {
+        expect(message).toContain(rule);
+      }
     }
+  }, slow);
+
+  it("names that only look alike, and the handed client's methods, are not refused", async () => {
+    const source = [
+      'import type { QueryClient } from "@tanstack/react-query";',
+      'import type { ApiClient } from "../api/client";',
+      "export const load = (queryClient: QueryClient) => queryClient.fetchQuery({ queryKey: [\"test\"], queryFn: () => 1 });",
+      "export const refetching = (query: { refetch: () => void; isFetching: boolean; fetchStatus: string }) => [query.refetch, query.isFetching, query.fetchStatus];",
+      'export const save = (api: ApiClient) => api.POST("/api/account/logout");',
+      'export const read = (api: ApiClient) => api.GET("/ops/tenants");',
+      "",
+    ].join("\n");
+    expect(await restrictions(screen, source)).toEqual([]);
   }, slow);
 
   it("the client itself and tests may call fetch", async () => {

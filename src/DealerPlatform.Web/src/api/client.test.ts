@@ -521,7 +521,7 @@ describe("api client", () => {
     form.append("file", new File(["line one\nline two"], "notes.txt", { type: "text/plain" }));
 
     // A body the JSON serializer does not make: a multipart form with a file.
-    const { response } = await clientForTests().POST("/api/account/login", { body: {}, bodySerializer: () => form });
+    const { response } = await api.POST("/api/account/login", { body: form as unknown as { email: string; password: string } });
 
     expect(response.status).toBe(200);
     expect(received).toEqual([
@@ -875,6 +875,40 @@ describe("api client", () => {
         expect(data).toBe('{"id":"test-id"}');
         expect(bodies).toEqual([{ status: "Active", reason: "" }]);
       });
+    });
+
+    it("options the caller's object only inherits or hides do not get through either", async () => {
+      countTokenRequests();
+      const urls: string[] = [];
+      server.use(
+        http.post("/api/account/logout", ({ request }) => {
+          urls.push(request.url);
+          return new HttpResponse(null, { status: 204 });
+        }),
+      );
+      const ran = vi.fn();
+      const smuggled = { baseUrl: "https://other.example.test", middleware: [{ onRequest: ran }] };
+
+      // Inherited and enumerable: seen and refused.
+      const inherited: unknown = await api.POST("/api/account/logout", Object.create(smuggled) as Record<string, unknown>).catch((e: unknown) => e);
+      expect(inherited).toBeInstanceOf(Error);
+      expect((inherited as Error).message).toBe('A request cannot carry the option "baseUrl".');
+      expect(urls).toEqual([]);
+
+      // Own but not enumerable: seen and refused.
+      const hiddenOwn = Object.defineProperty({}, "middleware", { value: smuggled.middleware, enumerable: false }) as Record<string, unknown>;
+      const own: unknown = await apiForSession(currentSessionGeneration()).POST("/api/account/logout", hiddenOwn).catch((e: unknown) => e);
+      expect((own as Error).message).toBe('A request cannot carry the option "middleware".');
+
+      // Inherited and not enumerable: nothing lists it, and it never reaches openapi-fetch, which is given a new object.
+      const hiddenProto = Object.defineProperties({}, {
+        baseUrl: { value: smuggled.baseUrl, enumerable: false },
+        middleware: { value: smuggled.middleware, enumerable: false },
+      });
+      const { response } = await api.POST("/api/account/logout", Object.create(hiddenProto) as Record<string, unknown>);
+      expect(response.status).toBe(204);
+      expect(urls).toEqual([`${globalThis.location.origin}/api/account/logout`]);
+      expect(ran).not.toHaveBeenCalled();
     });
 
     it("a request's own fetch is refused by the middleware too, where the option check is not in front of it", async () => {

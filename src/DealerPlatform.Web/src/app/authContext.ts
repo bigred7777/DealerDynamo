@@ -40,9 +40,11 @@ export interface AuthContextValue {
   /**
    * Called by the sign-in pages the moment a sign-in succeeds (a full or a restricted session now exists): forgets the signed-out
    * visitor's antiforgery token, stops any write that began before the sign-in from being sent under the new session, and tells
-   * this browser's other tabs. Call `refresh()` afterwards to load who signed in.
+   * this browser's other tabs. After a full sign-in, call `refresh()` next to load who signed in. When the sign-in answer says the
+   * authenticator app must be set up first, pass "enrollmentRequired" instead: the state becomes signed out with that reason at
+   * once (what the role check would answer), so the enrolment page counts as a session in progress and is ended like one.
    */
-  sessionStarted(): void;
+  sessionStarted(restricted?: "enrollmentRequired"): void;
   /** Runs the role check again (`GET /ops/me`, then `GET /api/me`). The state stays as it is while the check runs. */
   refresh(): Promise<void>;
   /**

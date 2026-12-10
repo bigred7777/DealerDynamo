@@ -249,11 +249,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [leaveForSignIn, announce],
   );
 
-  const sessionStarted = useCallback(() => {
-    markSessionStarted();
-    resetAntiforgery();
-    announce("started");
-  }, [announce]);
+  const sessionStarted = useCallback(
+    (restricted?: "enrollmentRequired") => {
+      markSessionStarted();
+      resetAntiforgery();
+      if (restricted !== undefined) {
+        // A restricted session: known from the sign-in answer, without a role check. A check still on its way (from before the
+        // sign-in) no longer counts. From here a 401 or another tab's message ends this session like any other.
+        probeRunRef.current += 1;
+        apply({ state: "signedOut", signedOutReason: restricted });
+      }
+      announce("started");
+    },
+    [announce, apply],
+  );
 
   // Another tab says the browser's session changed. This tab's own session, if it has one, is over: the cookies now belong to
   // nobody or to whoever signed in there. It is ended exactly as an expiry is, and nothing is announced in return (the tab that
