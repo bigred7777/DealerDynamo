@@ -258,6 +258,7 @@ function RecoveryCodes({ codes }: { codes: string[] }) {
       <p className={styles.text}>
         If you lose your phone, each of these codes lets you sign in once instead of a code from the app. Keep them somewhere safe, such as
         a password manager. They will not be shown again.
+        If you leave or reload this page before saving them, they are lost.
       </p>
       <ul className={enrolStyles.codes} aria-label="Recovery codes">
         {codes.map((code) => (

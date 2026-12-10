@@ -81,6 +81,8 @@ describe("EnrollAuthenticatorPage", () => {
     const list = screen.getByRole("list", { name: "Recovery codes" });
     expect(within(list).getAllByRole("listitem").map((item) => item.textContent)).toEqual(fakeRecoveryCodes);
     expect(screen.queryByText(fakeAuthenticatorUri)).not.toBeInTheDocument();
+    // Leaving or reloading the page loses the codes, and the page says so.
+    expect(screen.getByText(/If you leave or reload this page before saving them, they are lost\./)).toBeInTheDocument();
     expect(await axe(document.body)).toHaveNoViolations();
 
     await user.click(screen.getByRole("button", { name: "Copy codes" }));
