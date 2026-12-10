@@ -1,4 +1,4 @@
-import { Navigate, Outlet, useParams } from "react-router";
+import { Navigate, Outlet, useLocation, useParams } from "react-router";
 import { NotFoundPage } from "./NotFoundPage";
 import { isTenantId, paths } from "./paths";
 
@@ -11,8 +11,9 @@ export function RequireTenantId() {
   return isTenantId(tenantId) ? <Outlet /> : <NotFoundPage />;
 }
 
-/** `/dealers/:tenantId` itself: the dealer's page opens on the texting tab. */
+/** `/dealers/:tenantId` itself: the dealer's page opens on the texting tab. Router state is passed on (the new-dealer page's news). */
 export function DealerHomeRedirect() {
   const { tenantId = "" } = useParams();
-  return <Navigate to={paths.dealerTexting(tenantId)} replace />;
+  const { state } = useLocation() as { state: unknown };
+  return <Navigate to={paths.dealerTexting(tenantId)} replace state={state} />;
 }

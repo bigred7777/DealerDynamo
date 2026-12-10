@@ -6,27 +6,25 @@ import { RecoveryPage } from "../features/auth/RecoveryPage";
 import { ResetPasswordPage } from "../features/auth/ResetPasswordPage";
 import { SignInPage } from "../features/auth/SignInPage";
 import { TwoFactorPage } from "../features/auth/TwoFactorPage";
+import { CreateDealerPage } from "../features/dealers/CreateDealerPage";
 import { DealerListPage } from "../features/dealers/DealerListPage";
 import { DealerUserPlaceholderPage } from "../features/placeholder/DealerUserPlaceholderPage";
-import { DealerTabPlaceholderPage, StaffPlaceholderPage } from "../features/placeholder/StaffPlaceholderPage";
+import { DealerTabPlaceholderPage } from "../features/placeholder/StaffPlaceholderPage";
 import { HomeRedirect } from "./HomeRedirect";
 import { NotFoundRoute } from "./NotFoundPage";
-import { paths, routePatterns } from "./paths";
+import { routePatterns } from "./paths";
 import { RequireDealerUser, RequireStaff } from "./RequireStaff";
 import { DealerHomeRedirect, RequireTenantId } from "./RequireTenantId";
 import { Shell } from "./Shell";
 
 /**
- * The staff console's pages: rendered inside `RequireStaff` and the `Shell`. `/dealers` is the dealer list (Task 8); Tasks 9 to 15
- * replace the placeholder elements here with their pages (and Task 10 replaces `RequireTenantId` with the dealer layout, keeping its
+ * The staff console's pages: rendered inside `RequireStaff` and the `Shell`. `/dealers` is the dealer list (Task 8), `/dealers/new`
+ * creates one (Task 9); Tasks 10 to 15 replace the placeholder elements here with their pages (and Task 10 replaces `RequireTenantId` with the dealer layout, keeping its
  * id check). Build links with `paths`.
  */
 export const staffRoutes: RouteObject[] = [
   { path: routePatterns.dealers, element: <DealerListPage /> },
-  {
-    path: routePatterns.newDealer,
-    element: <StaffPlaceholderPage title="New dealer" breadcrumb={[{ label: "Dealers", to: paths.dealers }, { label: "New dealer" }]} />,
-  },
+  { path: routePatterns.newDealer, element: <CreateDealerPage /> },
   {
     path: routePatterns.dealer,
     element: <RequireTenantId />,

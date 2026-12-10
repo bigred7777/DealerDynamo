@@ -1,0 +1,63 @@
+/* The new-dealer form: one column of a readable width, which fits 1024 to 1280 px beside the side menu without sideways scrolling. */
+
+.intro {
+  max-width: 40rem;
+  margin: var(--space-4) 0;
+  color: var(--color-text-muted);
+}
+
+/* Focused by script when a save fails for a reason no field shows. */
+.banner {
+  max-width: 40rem;
+  margin-top: var(--space-4);
+}
+
+.banner:focus-visible {
+  outline: var(--focus-ring-width) solid var(--color-focus);
+  outline-offset: var(--focus-ring-offset);
+}
+
+.line {
+  margin: 0;
+}
+
+.line + .line {
+  margin-top: var(--space-1);
+}
+
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+  max-width: 40rem;
+  min-width: 0;
+}
+
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.legend {
+  margin-bottom: var(--space-3);
+  padding: 0;
+  font-size: var(--font-size-lg);
+  font-weight: var(--font-weight-semibold);
+  line-height: var(--line-height-heading);
+}
+
+.short {
+  max-width: 20rem;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-4);
+}

@@ -1,0 +1,20 @@
+/**
+ * The plans a new dealer can start on. There is no endpoint that lists plans, so this copies what the server accepts, which is
+ * decided in two places that must agree:
+ * - the seeded plan rows, `ReferenceData.Plans` (src/DealerPlatform.Data/Seed/ReferenceData.cs), and
+ * - the plan-to-module mapping inside `platform.usp_CreateTenant` (src/DealerPlatform.Data/Sql/Repeatable/110_usp_create_tenant.sql),
+ *   which refuses a plan it has no modules for ("Unknown plan.").
+ * config/planCodes.test.ts reads both files and fails when this list differs from the codes in both.
+ */
+export interface PlanOption {
+  /** The value sent to the server. */
+  code: string;
+  /** What staff see: the plan's name and what it includes. */
+  label: string;
+}
+
+export const planOptions: readonly PlanOption[] = [
+  { code: "crm", label: "CRM" },
+  { code: "crm-web", label: "CRM and websites" },
+  { code: "dms", label: "Full DMS (CRM, websites and dealer management)" },
+];

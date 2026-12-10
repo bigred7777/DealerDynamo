@@ -69,6 +69,17 @@ describe("toApiError", () => {
     expect(invalid.messages).toBeUndefined();
   });
 
+  it("keeps the problem's detail apart from the message", () => {
+    const refusal = toApiError(problem(400, {}), {
+      type: "https://dealer-platform/errors/validation-failed",
+      title: "The request is not valid.",
+      detail: "Unknown plan.",
+    });
+    expect(refusal.message).toBe("The request is not valid.");
+    expect(refusal.detail).toBe("Unknown plan.");
+    expect(toApiError(problem(400, {}), { title: "The request is not valid." }).detail).toBeUndefined();
+  });
+
   it("Message_is_safe_to_show", () => {
     // A body that is not a problem document (a proxy's HTML page, an echo of the request) never reaches the message.
     const html = toApiError(new Response("<html>secret-ish</html>", { status: 502 }), "<html>secret-ish</html>");
