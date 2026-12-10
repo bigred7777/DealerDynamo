@@ -46,6 +46,9 @@ app.UseMiddleware<CorrelationMiddleware>();
 app.UseMiddleware<RequestLoggingMiddleware>(); // inside the correlation scope; secret path segments redacted
 app.UsePlatformExceptionHandler();
 app.UseRouting();
+// Plan 6 Task 1: the web app's files and index.html fallback (GET/HEAD, no endpoint matched, not a reserved prefix), answered before
+// authentication so they are anonymous and touch no cookie; nosniff on every response.
+app.UsePlatformSpa();
 app.UsePlatformRealtime(); // hub origin check, before authentication
 app.UsePlatformAuth();
 

@@ -45,9 +45,17 @@ public sealed class ApiFactory(PlatformFixture platform) : WebApplicationFactory
     /// <summary>The test host's <c>SendGrid:ParentApiKey</c> (Plan 4 Task 11: suppression sync <c>on-behalf-of</c> a subuser); obviously fake.</summary>
     public const string SendGridParentApiKey = "fake-sendgrid-parent-key-0000";
 
+    /// <summary>
+    /// Plan 6 Task 1: the test host's web root, an empty directory outside the repository (the host creates it), so API tests never see a
+    /// local build of the web app in <c>src/DealerPlatform.Api/wwwroot</c>: without a build every path answers as the API alone does.
+    /// Tests of the web app's hosting override it with their own temporary web root.
+    /// </summary>
+    public static readonly string EmptyWebRoot = Path.Combine(Path.GetTempPath(), "dp-test-empty-webroot");
+
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         builder.UseEnvironment(IdentityTestHost.EnvironmentName);
+        builder.UseWebRoot(EmptyWebRoot);
         builder.UseSetting("ConnectionStrings:App", platform.Sql.AppConnectionString);
         builder.UseSetting("ConnectionStrings:Platform", platform.Sql.PlatformConnectionString);
         builder.UseSetting("ConnectionStrings:" + IdentitySetup.ConnectionStringName, platform.Sql.IdentityConnectionString);
