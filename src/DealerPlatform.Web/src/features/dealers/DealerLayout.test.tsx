@@ -10,6 +10,7 @@ import { paths, routePatterns } from "../../app/paths";
 import { routes } from "../../app/routes";
 import { fakeAccountServer } from "../../test/fakeAccount";
 import { fakeLimits } from "../../test/fixtures/limits";
+import { anyDealerOnboarding } from "../../test/fixtures/onboarding";
 import { fakeSettings } from "../../test/fixtures/settings";
 import { fakeDealer, fakeServerNow, fakeTenantId, tenantDetail, type TenantDetail } from "../../test/fixtures/tenants";
 import { problemResponse } from "../../test/handlers";
@@ -30,6 +31,7 @@ function lakeside(overrides: Partial<TenantDetail> = {}): TenantDetail {
 
 function signIn() {
   server.use(...fakeAccountServer({ kind: "staff", session: "full" }).handlers);
+  server.use(...anyDealerOnboarding()); // the texting tab, which a dealer's page opens on
 }
 
 function open(route: string, extra?: ReactNode) {
@@ -294,7 +296,8 @@ describe("DealerLayout", () => {
     expect(screen.getByText(/Closing cannot be undone/)).toBeInTheDocument();
     expect(screen.getByText("Closed")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Change status" })).not.toBeInTheDocument();
-    expect(screen.getByText(/nothing on this tab can be changed/i)).toBeInTheDocument();
+    // The texting tab says so once its reads are in.
+    expect(await screen.findByText(/nothing on this tab can be changed/i)).toBeInTheDocument();
     expect(await axe(document.body)).toHaveNoViolations();
   });
 

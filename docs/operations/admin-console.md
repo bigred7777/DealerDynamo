@@ -328,7 +328,8 @@ If something is missing, the dealer must do it in Twilio first.
    for incoming texts and the one for delivery results. Nothing else in the dealer's account is changed. The texting registration steps are
    then marked done.
 6. Assign the dealer's numbers to stores, one at a time. Each number must be in the connected messaging service, and a store may have only
-   as many numbers as its contract allows.
+   as many numbers as its contract allows. The list of messaging services shows, for each number, which of this dealer's stores already
+   uses it.
 7. Mark the STOP handling step done (see below), send the test text for each store, and mark each store live, as for a managed dealer.
 
 **The webhook-replacement warning.** If the messaging service's webhook addresses currently point somewhere else (for example to another

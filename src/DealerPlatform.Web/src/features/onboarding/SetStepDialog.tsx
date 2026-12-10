@@ -12,13 +12,15 @@ import { useSingleFlight } from "../../app/useSingleFlight";
 import { Banner, Button, Dialog, Field, TextArea, useToast } from "../../ui";
 import { CharacterCount } from "../settings/CharacterCount";
 import styles from "./Onboarding.module.css";
-import { serverStep, trackSegment, unitOf } from "./onboardingModel";
+import { useOptionalActionStore } from "./actionStore";
+import { serverStep, stepKey, trackSegment, unitOf } from "./onboardingModel";
 import { describeStepError } from "./onboardingReasons";
-import { stateWords } from "./onboardingStatus";
+import { serverStepStatus, stateWords, wordsForServerStatus } from "./onboardingStatus";
 import { ReasonLines } from "./ReasonLines";
-import { stepForServerStep } from "./stepCatalog";
-import type { OnboardingOverview, OnboardingTrack, StepView } from "./types";
-import { onboardingKey } from "./useOnboarding";
+import { findStep, onboardingTabs } from "./stepCatalog";
+import { useWizard } from "./wizardContext";
+import type { OnboardingTrack, StepView } from "./types";
+import { onboardingKey, type OnboardingData } from "./useOnboarding";
 
 type SetStepRequest = components["schemas"]["OpsSetStepRequest"];
 /** The statuses staff may give a step completed by hand. */
@@ -34,25 +36,6 @@ const schema = z.object({
     .max(maxStepReasonLength, { error: `Enter a reason of at most ${String(maxStepReasonLength)} characters.` }),
 });
 type Values = z.input<typeof schema>;
-
-/** The server's current status words of a step, from the cached onboarding. */
-function statusWordsOf(step: StepView | undefined): string {
-  if (step === undefined) return stateWords.notStarted;
-  switch (step.status) {
-    case "NotStarted":
-      return stateWords.notStarted;
-    case "InProgress":
-      return stateWords.inProgress;
-    case "WaitingOnProvider":
-      return stateWords.waiting;
-    case "ActionRequired":
-      return stateWords.needsAttention;
-    case "Failed":
-      return stateWords.failed;
-    case "Done":
-      return stateWords.done;
-  }
-}
 
 export interface SetStepDialogProps {
   tenantId: string;
@@ -96,8 +79,21 @@ interface Problem {
  * the reason stays, and Reload reads the step again and pins its new version, saying its status now. 409 out of order names the step
  * to finish first. No answer or a 5xx: nothing was confirmed, the onboarding is read again, nothing is retried. The reason is free
  * text: the mutation keeps nothing once finished (`gcTime: 0`).
+ *
+ * Only a step completed by hand may be set Done here: for any other step (by its catalog definition) the dialog throws in
+ * development and renders nothing in production; if such a request ever reached the server, its refusal
+ * (`onboarding-step-provisioned`) is shown with its words.
  */
-export function SetStepDialog({
+export function SetStepDialog(props: SetStepDialogProps) {
+  const definition = findStep([props.track], props.step);
+  if (props.target === "Done" && definition?.manual !== true) {
+    if (import.meta.env.DEV) throw new Error(`${props.track}/${props.step} is not completed by hand: it cannot be marked done.`);
+    return null;
+  }
+  return <SetStepForm {...props} />;
+}
+
+function SetStepForm({
   tenantId,
   track,
   rooftopId,
@@ -114,6 +110,8 @@ export function SetStepDialog({
   onDone,
 }: SetStepDialogProps) {
   const queryClient = useQueryClient();
+  const store = useOptionalActionStore();
+  const wizard = useWizard();
   const toast = useToast();
   const runOnce = useSingleFlight();
   const formId = useId();
@@ -165,11 +163,16 @@ export function SetStepDialog({
     setReloading(true);
     try {
       await queryClient.refetchQueries({ queryKey: onboardingKey(tenantId) }, { throwOnError: true });
-      const data = queryClient.getQueryData<OnboardingOverview>(onboardingKey(tenantId));
+      const data = queryClient.getQueryData<OnboardingData>(onboardingKey(tenantId));
       const latest = serverStep(unitOf(data?.tracks ?? [], track, rooftopId), step);
+      const definition = findStep([track], step);
+      const words =
+        latest === undefined || definition === undefined || data === undefined
+          ? stateWords.notStarted
+          : serverStepStatus(latest, { definition, now: new Date(data.readAt + data.offsetMs) }).words;
       setPinned(latest?.rowVersion ?? null);
       setProblem(undefined);
-      setNotice(`This step is now: ${statusWordsOf(latest)}. Check that this change is still right.`);
+      setNotice(`This step is now: ${words}. Check that this change is still right.`);
     } catch {
       show({ title: "The step could not be read again.", lines: ["Try again in a moment. What you typed is still here."], reload: true });
     } finally {
@@ -210,7 +213,8 @@ export function SetStepDialog({
       return;
     }
     const code = reasonCodeOf(error);
-    const blocking = error.blockingStep === undefined ? undefined : stepForServerStep(track, error.blockingStep);
+    const tabTracks = onboardingTabs.texting.includes(track) ? onboardingTabs.texting : onboardingTabs.email;
+    const blocking = error.blockingStep === undefined ? undefined : findStep([track, ...tabTracks], error.blockingStep, wizard?.mode);
     show({
       title: code === undefined ? "The step was not changed." : describeStepError(code).title,
       lines: [
@@ -230,6 +234,10 @@ export function SetStepDialog({
         failed(error);
         return;
       }
+      // The toast says it: the rail does not say the step's new status again.
+      const definition = findStep([track], step);
+      const words = wordsForServerStatus(target);
+      if (definition !== undefined && words !== undefined) store?.expectChange(stepKey(track, rooftopId, definition.id), words);
       void queryClient.invalidateQueries({ queryKey: onboardingKey(tenantId) });
       onDone();
       toast.show(doneMessage);

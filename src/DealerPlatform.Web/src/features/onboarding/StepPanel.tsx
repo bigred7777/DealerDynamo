@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Banner, Button } from "../../ui";
+import shared from "../../ui/shared.module.css";
 import styles from "./Onboarding.module.css";
 import type { WizardStepState } from "./onboardingModel";
 import { describeStepError } from "./onboardingReasons";
@@ -8,15 +9,23 @@ import { ReasonLines } from "./ReasonLines";
 import { SetStepDialog } from "./SetStepDialog";
 import { StatusLabel } from "./StatusLabel";
 import type { OnboardingTrack } from "./types";
+import { StepReadOnlyContext } from "./stepReadOnly";
 import { useWizard } from "./wizardContext";
 
-/** The manual step's "Mark as done": where the step is and what marking it done means. */
+/**
+ * The manual step's "Mark as done": what marking it done means. Shown only for a step whose catalog definition is manual (a step the
+ * server completes never gets the control, whatever the page passes).
+ */
 export interface ManualStepOptions {
   tenantId: string;
-  /** The step's unit: null for the whole group, else the store. */
-  rooftopId: string | null;
   /** What marking it done means, in plain words, for the confirmation. */
   confirmation: ReactNode;
+  /** The confirmation's title (default "Mark {step} as done?"), for a step whose sign-off needs plainer words ("Put the store live?"). */
+  confirmTitle?: string | undefined;
+  /** The confirming button's words (default "Mark as done"). */
+  confirmLabel?: string | undefined;
+  /** Why it cannot be marked done yet ("Finish "Test text" first."), shown instead of the button. */
+  unavailable?: ReactNode;
   /** Help under the reason field (for the carrier opt-out: give the Twilio Support ticket number). */
   reasonHelp?: string | undefined;
 }
@@ -27,7 +36,7 @@ export interface StepPanelProps {
   lastRefreshed: number;
   /** Re-read the onboarding ("Refresh now"). Never re-runs an action. */
   onRefresh: () => unknown;
-  /** The step's action, when it can be run now (the caller confirms dangerous ones first). */
+  /** The step's action, when it can be run now (the caller confirms dangerous ones first). Never shown while the step waits. */
   onRun?: (() => void) | undefined;
   runLabel?: string | undefined;
   /** The action is running: the button shows it and ignores presses. */
@@ -36,7 +45,10 @@ export interface StepPanelProps {
   runUnavailable?: ReactNode;
   /** A step completed by hand: offers "Mark as done" with a reason and a confirmation. */
   manual?: ManualStepOptions | undefined;
-  /** Nothing can be changed (a Closed dealer): no action, no "Mark as done"; the status and Next stay. */
+  /**
+   * Nothing can be changed (a Closed dealer): no action, no "Mark as done"; the inputs are inside a disabled fieldset and
+   * `useStepReadOnly()` tells them to show values as text. The status and Next stay.
+   */
   readOnly?: boolean | undefined;
   /** The result of the last run (`ActionOutcome`), under the inputs. */
   outcome?: ReactNode;
@@ -49,7 +61,8 @@ const providerOf = (track: OnboardingTrack) => (track.startsWith("Sms") ? "Twili
 /**
  * One step's panel, inside `WizardLayout`: its heading ("Step 4: Campaign", focusable, focused when the person chooses the step),
  * the server's status in words, what the step does and who or what completes it, then by status:
- * - Waiting: what is happening, "Submitted {time}", that the provider is asked every 15 minutes, "This page last refreshed at {time}"
+ * - Waiting: what is happening, "Last changed {time}" (when the step was submitted, or last written), that the provider is asked
+ *   every 15 minutes, "This page last refreshed at {time}"
  *   and "Refresh now" (a re-read only; re-running a waiting step's action would only delay the next check).
  * - In progress: that it is running now and the page refreshes by itself.
  * - Needs attention or Failed: the reason and what to do, with the codes for support; an unfinished step says "This did not finish.
@@ -76,7 +89,7 @@ export function StepPanel({ step, lastRefreshed, onRefresh, onRun, runLabel, run
       <>
         {definition.waitingNote !== undefined && <p className={styles.line}>{definition.waitingNote}</p>}
         <ul className={styles.facts}>
-          {view?.updatedAt != null && <li>Submitted {formatInstant(view.updatedAt)}</li>}
+          {view?.updatedAt != null && <li>Last changed {formatInstant(view.updatedAt)}</li>}
           <li>We ask {provider} for the result every 15 minutes.</li>
         </ul>
       </>
@@ -118,13 +131,14 @@ export function StepPanel({ step, lastRefreshed, onRefresh, onRun, runLabel, run
 
   // After "Mark as done", the button that opened the dialog goes once the re-read shows the step done: the heading takes focus then.
   const focusAfterMark = useRef(false);
-  const markShown = manual !== undefined && !readOnly && !done;
+  const markShown = definition.manual && manual !== undefined && !readOnly && !done;
   useEffect(() => {
     if (markShown || !focusAfterMark.current) return;
     focusAfterMark.current = false;
     headingRef.current?.focus();
   }, [markShown]);
 
+  const runShown = !readOnly && onRun !== undefined && runLabel !== undefined && runUnavailable === undefined && status.state !== "waiting";
   const showRefresh = status.state === "waiting" || (status.state === "inProgress" && status.polls === "fast");
   const canMark = markShown;
 
@@ -152,16 +166,24 @@ export function StepPanel({ step, lastRefreshed, onRefresh, onRun, runLabel, run
         </div>
       )}
       <p className={styles.muted}>{definition.completedBy}</p>
-      {children !== undefined && children !== null && <div className={styles.inputs}>{children}</div>}
+      {children !== undefined && children !== null && (
+        <StepReadOnlyContext.Provider value={readOnly}>
+          <fieldset disabled={readOnly} className={styles.fieldset}>
+            <legend className={shared.visuallyHidden}>{definition.title}</legend>
+            <div className={styles.inputs}>{children}</div>
+          </fieldset>
+        </StepReadOnlyContext.Provider>
+      )}
       {outcome}
       <div className={styles.actions}>
-        {!readOnly && onRun !== undefined && runLabel !== undefined && runUnavailable === undefined && (
+        {runShown && (
           <Button variant="primary" busy={runBusy} onClick={onRun}>
             {runLabel}
           </Button>
         )}
         {!readOnly && runUnavailable !== undefined && runUnavailable !== null && <div className={styles.muted}>{runUnavailable}</div>}
-        {canMark && (
+        {canMark && manual.unavailable !== undefined && manual.unavailable !== null && <div className={styles.muted}>{manual.unavailable}</div>}
+        {canMark && (manual.unavailable === undefined || manual.unavailable === null) && (
           <Button
             variant="primary"
             onClick={() => {
@@ -196,12 +218,12 @@ export function StepPanel({ step, lastRefreshed, onRefresh, onRun, runLabel, run
         <SetStepDialog
           tenantId={manual.tenantId}
           track={definition.track}
-          rooftopId={manual.rooftopId}
+          rooftopId={step.rooftopId}
           step={definition.serverStep}
           openedWith={view}
           target="Done"
-          title={`Mark ${lowerFirst(definition.title)} as done?`}
-          confirmLabel="Mark as done"
+          title={manual.confirmTitle ?? `Mark ${lowerFirst(definition.title)} as done?`}
+          confirmLabel={manual.confirmLabel ?? "Mark as done"}
           reasonHelp={manual.reasonHelp}
           doneMessage={`${definition.title} marked as done.`}
           onClose={() => {

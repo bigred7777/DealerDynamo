@@ -69,13 +69,50 @@ export interface FakeOnboardingOptions {
   entitlements?: Entitlement[];
   /** Phone numbers (E.164) of customers who agreed to texts, for the test text. */
   optedInNumbers?: string[];
+  /** Phone numbers (E.164) of customers who did not agree to texts (the test text is refused `sms-no-optin`). */
+  numbersWithoutConsent?: string[];
+  /** The store is in its quiet hours: a test text is refused `quiet-hours`. */
+  quietHours?: boolean;
+  /** The store has no number to send from (the test text is refused `no-sender-address`). */
+  noSenderAddress?: boolean;
   /** The server's clock. Default `fakeServerNow`. */
   now?: () => Date;
-  /** Milliseconds a provisioning action takes; while it runs its step reads InProgress. Default 0. */
-  actionDelay?: number;
   /** The business name in the campaign's opt-in wording. */
   brandName?: string;
+  /** Bring-your-own: the dealers' own Twilio accounts the fake knows, by Account SID, with the keys Twilio accepts for each. */
+  twilioAccounts?: Record<string, TwilioAccountFixture>;
 }
+
+/** A dealer's own Twilio account at the fake: the keys it accepts and its messaging services. Every value is obviously fake. */
+export interface TwilioAccountFixture {
+  authToken: string;
+  apiKey?: { sid: string; secret: string };
+  services?: TwilioServiceFixture[];
+  /** More services than were read (`truncated` in the list). */
+  truncated?: boolean;
+}
+
+/** One messaging service of a dealer's own account. */
+export interface TwilioServiceFixture {
+  sid: string;
+  friendlyName: string | null;
+  /** Twilio's `campaign_status` (`VERIFIED` = approved), null for no campaign. */
+  campaignStatus: string | null;
+  campaignSid?: string;
+  numbers: { sid: string; e164: string | null }[];
+  numbersTruncated?: boolean;
+  /** Where its webhooks point, by host (null when empty). `fakeWebhookHost` is DealerDynamo's own. */
+  inboundHost: string | null;
+  statusHost: string | null;
+  /** For DealerDynamo's own host: whose route key the addresses carry (this connection's, or another DealerDynamo connection's). */
+  ourAddressesOf?: "this" | "another";
+  useInboundWebhookOnNumber?: boolean;
+  /** Twilio's `inbound_method`; default POST. */
+  inboundMethod?: string;
+}
+
+/** DealerDynamo's own webhook host in the fake (`Webhooks:PublicBaseUrl`). */
+export const fakeWebhookHost = "hooks.dealerdynamo.example";
 
 export interface FakeOnboarding {
   handlers: HttpHandler[];
@@ -90,6 +127,20 @@ export interface FakeOnboarding {
   connections: () => Connection[];
   /** Answer requests to `path` ("" for the onboarding read, "sms/brand", "step", "business-profile", ...) with this instead. */
   answerWith: (path: string, respond: (() => Response | Promise<Response>) | undefined) => void;
+  /** Another operator saves business details for the unit (null: the group) behind the page's back: a new profile version. */
+  saveProfile: (rooftopId: string | null) => void;
+  /** How many numbers the store has (senders), as the server counts them. */
+  numbersOf: (rooftopId: string) => number;
+  /** From now on, actions stop with their step InProgress until the returned function is called (which releases them all). */
+  holdActions: () => () => void;
+  /** Bring-your-own: the dealer's account at the fake (its services can be changed by a test, as the dealer would in Twilio). */
+  twilioAccount: (accountSid: string) => TwilioAccountFixture | undefined;
+  /** Bring-your-own: from now on Twilio refuses the stored keys (401), as after the dealer changed the Auth Token. */
+  twilioRejectsKeys: () => void;
+  /** Bring-your-own: the next key check is refused with this code (`twilio-key-scope-missing`, `provider-unreachable`, `account-changed`). */
+  refuseNextKeys: (code: string) => void;
+  /** Which store sends from each number (E.164), as the server's senders say. */
+  assignedNumbers: () => ReadonlyMap<string, string>;
 }
 
 let sequence = 0;
@@ -113,6 +164,8 @@ const outOfOrder = (blockingStep: string, reasonCode: string | null = "out-of-or
     ...(reasonCode === null ? {} : { reasonCode }),
   });
 
+// eslint-disable-next-line no-control-regex
+const controlCharacters = /[\u0000-\u001f\u007f-\u009f]/;
 const statuses: readonly StepStatus[] = ["InProgress", "WaitingOnProvider", "ActionRequired", "Done", "Failed"];
 const states = /^[A-Z]{2}$/;
 
@@ -129,9 +182,26 @@ const states = /^[A-Z]{2}$/;
  *   code); If-Match once the row exists (428 / 412), none when it does not (412); clears `lastError`; 200 with the step and its ETag.
  * - The `/sms/*` actions with their preconditions and refusals (409 `onboarding-out-of-order` with `blockingStep` and a reason code;
  *   409 `provisioning-failed` with a reason code), answering 200 with the step as stored. A waiting or done step's action answers the
- *   stored state. With `actionDelay`, the step reads InProgress while the action runs.
+ *   stored state. After `holdActions()`, an action stops with its step InProgress (as the real server records its intent) until
+ *   released.
  * - The campaign text, the throughput (If-Match on the campaign step, required), the store unit revert, the connections and the
  *   contract limits.
+ * - One action per dealer at a time (409 `provisioning-busy` while another runs, as the server's lock); managed actions refused
+ *   (409 `account-mode-dealer-owned`) when texting is the dealer's own account (a dealer's connection, or the contract limit with no
+ *   connection). An `answerWith` override's provider failure is recorded on the step as the server would (502
+ *   `provider-outcome-unknown` / 503 `provider-unavailable`: InProgress with the code; 422 or `twilio-auth-failed`: ActionRequired).
+ * - The GET carries a `Date` header from the fake's clock.
+ * Simplified on purpose: the order of some validations differs from the server's (a refusal may name another invalid field first);
+ * a store is "live" here when its `live` step is Done (the server also needs its brand track Done).
+ * - Bring-your-own Twilio (Task 14): `POST .../connections` (validation, `account-mode-mismatch`, a Draft connection, the route key in
+ *   the 201 only), `PUT .../connections/{id}/secret` (If-Match; a dealer's keys checked against `twilioAccounts`; a refusal stores
+ *   nothing, records the code and carries the new ETag: 400 with the code in `errors.credentials`, 409 `account-changed`; success sets
+ *   the hint, `verifiedAccountRef` and AuthFailed → Active), `.../status` and `.../stop-reply` with the server's order of checks, the
+ *   adoption list (`assignedRooftopId` from the senders), `adopt-service` (the server's refusals in order; consent for replaced hosts;
+ *   the four brand steps Done, adopted) and `adopt-number`. `twilioRejectsKeys()` makes Twilio answer 401 (502 `twilio-auth-failed`,
+ *   an Active connection AuthFailed).
+ * Not modelled yet (Task 15): the email actions and their `own-domain-required` rule; nor the messaging service's
+ * `webhook-update-failed` re-run, the store revert's AuthFailed connection case, the URL update's own failures or webhook promotion.
  * The reconciler never runs by itself: tests move waiting steps with `setStep`.
  */
 export function fakeOnboarding(tenantId: string, options: FakeOnboardingOptions): FakeOnboarding {
@@ -143,6 +213,7 @@ export function fakeOnboarding(tenantId: string, options: FakeOnboardingOptions)
   const overrides = new Map<string, () => Response | Promise<Response>>();
   let readCount = 0;
   let numberCount = 0;
+  const senders = new Map<string, number>();
   const same = (id: unknown) => String(id).toLowerCase() === tenantId.toLowerCase();
   const storeIds = () => options.rooftops.map((r) => r.id);
 
@@ -204,6 +275,13 @@ export function fakeOnboarding(tenantId: string, options: FakeOnboardingOptions)
     ],
   });
 
+  const entitled = (key: string, rooftopId: string | null) =>
+    (options.entitlements ?? []).find((e) => e.key === key && e.rooftopId === rooftopId)?.value ??
+    (options.entitlements ?? []).find((e) => e.key === key && e.rooftopId === null)?.value;
+  const dealerOwned = () => {
+    const live = connections.filter((c) => c.channel === "Sms" && c.status !== "Disabled");
+    return live.length > 0 ? live.some((c) => c.ownership === "Dealer") : entitled("sms.dealerOwnedAccount", null) === "true";
+  };
   const ownBrandOf = (storeId: string) => (status("SmsBrand", storeId, "business-profile") === "Done" ? storeId : null);
   const unitConnection = (rooftopId: string | null) =>
     connections.find((c) => c.provider === "Twilio" && c.channel === "Sms" && c.rooftopId === rooftopId && c.status !== "Disabled");
@@ -211,11 +289,13 @@ export function fakeOnboarding(tenantId: string, options: FakeOnboardingOptions)
     const r = row(track, rooftopId, step);
     return HttpResponse.json({ action, rooftopId, step, status: r?.status ?? null, providerRef: r?.providerRef ?? null, lastError: r?.lastError ?? null, ...extra });
   };
-  /** Runs an action: InProgress at once, then the final state after `actionDelay`. */
+  /** Set by `holdActions()`: actions wait on it after recording their intent. */
+  let gate: Promise<void> | undefined;
+  /** Runs an action: InProgress at once (its intent), held while `gate` is set, then the final state. */
   const act = async (track: Track, rooftopId: string | null, step: string, final: Omit<StepRowFixture, "track" | "rooftopId" | "step">) => {
-    if ((options.actionDelay ?? 0) > 0) {
+    if (gate !== undefined) {
       put({ track, rooftopId, step, status: "InProgress", updatedBy: fakeOperatorId });
-      await new Promise((resolve) => setTimeout(resolve, options.actionDelay));
+      await gate;
     }
     put({ track, rooftopId, step, updatedBy: "twilio-provisioning", ...final });
   };
@@ -233,13 +313,87 @@ export function fakeOnboarding(tenantId: string, options: FakeOnboardingOptions)
   const knownStore = (rooftopId: string | null) => rooftopId === null || storeIds().includes(rooftopId);
   const notFound = () => problemResponse(404, "not-found", "No such rooftop for this tenant.");
 
+  /** The step each action records a provider failure on (the real server's FailAsync). */
+  const failureStep: Partial<Record<string, { track: Track; step: string }>> = {
+    "sms/business-profile": { track: "SmsBrand", step: "business-profile" },
+    "sms/brand": { track: "SmsBrand", step: "brand" },
+    "sms/campaign": { track: "SmsBrand", step: "campaign" },
+    "sms/messaging-service": { track: "SmsBrand", step: "messaging-service" },
+    "sms/number": { track: "SmsRooftop", step: "number" },
+  };
+  /** An overriding answer that the real server would also have recorded on the step: do the same. */
+  const recordOverride = async (path: string, body: Body, response: Response) => {
+    const target = failureStep[path];
+    if (target === undefined || response.status < 422) return;
+    const problem = (await response.clone().json().catch(() => ({}))) as { reasonCode?: unknown };
+    const code = typeof problem.reasonCode === "string" ? problem.reasonCode : undefined;
+    if (code === undefined) return;
+    const rooftopId = rooftopOf(body);
+    if (code === "provider-outcome-unknown" || code === "provider-unavailable") {
+      put({ track: target.track, rooftopId, step: target.step, status: "InProgress", lastError: code, updatedBy: "twilio-provisioning" });
+    } else if (response.status === 422 || code === "twilio-auth-failed") {
+      put({ track: target.track, rooftopId, step: target.step, status: "ActionRequired", lastError: code, updatedBy: "twilio-provisioning" });
+    }
+  };
+  const managedActions = new Set(["sms/subaccount", "sms/business-profile", "sms/brand", "sms/campaign", "sms/messaging-service", "sms/number"]);
+  let running = false;
+  /** The refusals the server makes before taking the dealer's lock (the store not being a brand unit). */
+  const beforeLock = (path: string, body: Body): Response | undefined => {
+    const rooftopId = rooftopOf(body);
+    if (rooftopId === null || !knownStore(rooftopId)) return undefined;
+    if (path === "sms/subaccount" && !profiles.has(rooftopId)) return refused("not-a-brand-unit");
+    if (path === "sms/campaign" && ownBrandOf(rooftopId) === null) {
+      return refused(entitled("sms.campaignPerRooftop", rooftopId) === "true" ? "campaign-per-rooftop-not-supported" : "not-a-brand-unit");
+    }
+    return undefined;
+  };
+  /** The adoption actions' refusals made before the dealer's lock (OpsAdoptionEndpoints, then TwilioAdoption up to `LockAsync`). */
+  const beforeAdoptionLock = (path: string, body: Body): Response | undefined => {
+    if (path === "sms/adopt-service") {
+      const sid = body["messagingServiceSid"];
+      if (typeof sid !== "string" || sid.trim() === "") return invalid("messagingServiceSid", "Required.");
+      if (!isSid(sid.trim())) return invalid("messagingServiceSid", "Not valid.");
+    } else if (path === "sms/adopt-number") {
+      const rooftopId = body["rooftopId"];
+      if (typeof rooftopId !== "string" || rooftopId === "") return invalid("rooftopId", "Required.");
+      const sid = body["phoneNumberSid"];
+      if (typeof sid !== "string" || sid.trim() === "") return invalid("phoneNumberSid", "Required.");
+      if (!isSid(sid.trim())) return invalid("phoneNumberSid", "Not valid.");
+    } else {
+      return undefined;
+    }
+    if (!knownStore(rooftopOf(body))) return notFound();
+    if (!dealerOwned()) return refused("not-dealer-owned");
+    return undefined;
+  };
+  /** The request an action is answering (for the business-profile action's If-Match). */
+  let currentRequest: Request | undefined;
   const action = (path: string, handle: (body: Body) => Response | Promise<Response>) =>
     http.post(`${base}/${path}`, async ({ params, request }) => {
       if (!same(params["tenantId"])) return undefined;
       const body = ((await record(request, path)) ?? {}) as Body;
       const override = overrides.get(path);
-      if (override !== undefined) return await override();
-      return await handle(body);
+      if (override !== undefined) {
+        const response = await override();
+        await recordOverride(path, body, response);
+        return response;
+      }
+      // As the server: the mode and the store's brand unit are checked before the dealer's lock is taken.
+      if (managedActions.has(path) && dealerOwned()) return refused("account-mode-dealer-owned");
+      const adoptionEarly = beforeAdoptionLock(path, body);
+      if (adoptionEarly !== undefined) return adoptionEarly;
+      const early = beforeLock(path, body);
+      if (early !== undefined) return early;
+      // One action per dealer at a time (the server's application lock).
+      if (running) return refused("provisioning-busy");
+      running = true;
+      currentRequest = request;
+      try {
+        return await handle(body);
+      } finally {
+        running = false;
+        currentRequest = undefined;
+      }
     });
 
   function validateProfile(body: Body): Response | undefined {
@@ -249,7 +403,7 @@ export function fakeOnboarding(tenantId: string, options: FakeOnboardingOptions)
     const textField = (field: string, value: unknown, max: number) => {
       const t = text(value);
       if (t === "") errors[field] = "Required.";
-      else if (t.length > max) errors[field] = `At most ${String(max)} characters, without control characters.`;
+      else if (t.length > max || controlCharacters.test(t)) errors[field] = `At most ${String(max)} characters, without control characters.`;
     };
     textField("legalName", body["legalName"], 200);
     if (!/^(?:\d{2}-\d{7}|\d{9})$/.test(text(body["ein"]))) errors["ein"] = "Must be NN-NNNNNNN or 9 digits.";
@@ -270,6 +424,68 @@ export function fakeOnboarding(tenantId: string, options: FakeOnboardingOptions)
       : problemResponse(400, "validation-failed", "The request is not valid.", { detail: "One or more fields are invalid.", errors });
   }
 
+  // ---- bring-your-own Twilio (connections, keys, adoption) ----------------------------------------------------------------------
+  const accounts = options.twilioAccounts ?? {};
+  /** Which store sends from each number (E.164), as the server's senders. */
+  const assigned = new Map<string, string>();
+  let keysRejected = false;
+  let nextKeyRefusal: string | undefined;
+  let connectionCount = 0;
+  const conflict = (reasonCode: string, title: string) => problemResponse(409, "conflict", title, { detail: reasonCode, reasonCode });
+  const configOf = (c: Connection): Record<string, unknown> => (typeof c.config === "object" && c.config !== null ? (c.config as Record<string, unknown>) : {});
+  const configText = (c: Connection | undefined, name: string) => {
+    const value = c === undefined ? undefined : configOf(c)[name];
+    return typeof value === "string" && value !== "" ? value : undefined;
+  };
+  const replaceConnection = (id: string, change: (c: Connection) => Connection) => {
+    connections = connections.map((c) => (c.id === id ? { ...change(c), rowVersion: nextVersion() } : c));
+    return connections.find((c) => c.id === id);
+  };
+  const etagHeader = (c: Connection | undefined) => ({ ETag: quoted(c?.rowVersion ?? "") });
+  const isSid = (value: string) => value.length > 0 && value.length <= 64 && /^[A-Za-z0-9]+$/.test(value);
+  /** The unit's dealer-owned connection the server's adoption uses (`TwilioProvisioning.UnitConnectionAsync`). */
+  const dealerConnection = (rooftopId: string | null) => {
+    const found = unitConnection(rooftopId);
+    return found?.ownership === "Dealer" ? found : undefined;
+  };
+  const verified = (c: Connection) => c.secretVersion > 0 && configText(c, "accountSid") !== undefined && configText(c, "verifiedAccountRef") === configText(c, "accountSid");
+  /** The checks every adoption call makes before calling Twilio: the unit's connection and its verified keys. */
+  const adoptionUnit = (rooftopId: string | null): { connection: Connection; account: TwilioAccountFixture } | Response => {
+    const c = dealerConnection(rooftopId);
+    if (c === undefined) return refused("dealer-connection-missing");
+    const account = accounts[configText(c, "accountSid") ?? ""];
+    if (!verified(c) || account === undefined) return refused("dealer-keys-not-verified");
+    return { connection: c, account };
+  };
+  /** Twilio answered 401 to the stored keys: the server marks an Active connection AuthFailed and answers 502. */
+  const keysRefusedByTwilio = (c: Connection) => {
+    replaceConnection(c.id, (x) => ({ ...x, status: x.status === "Active" ? "AuthFailed" : x.status, lastError: "twilio-auth-failed" }));
+    return problemResponse(502, "provisioning-failed", "The provider call did not complete.", { reasonCode: "twilio-auth-failed" });
+  };
+  const serviceView = (c: Connection, service: TwilioServiceFixture) => ({
+    sid: service.sid,
+    friendlyName: service.friendlyName,
+    campaignSid: service.campaignStatus === null ? null : (service.campaignSid ?? `${service.sid}Campaign`),
+    campaignStatus: service.campaignStatus,
+    numbers: service.numbers.map((n) => ({ sid: n.sid, e164: n.e164, assignedRooftopId: n.e164 === null ? null : (assigned.get(n.e164) ?? null) })),
+    numbersTruncated: service.numbersTruncated ?? false,
+    inboundRequestHost: service.inboundHost,
+    inboundIsOurs: service.inboundHost === fakeWebhookHost,
+    statusCallbackHost: service.statusHost,
+    statusIsOurs: service.statusHost === fakeWebhookHost,
+    useInboundWebhookOnNumber: service.useInboundWebhookOnNumber ?? false,
+    adopted: configText(c, "messagingServiceSid") === service.sid,
+  });
+  /** The hosts adopting would replace without consent: another host, or ours carrying another connection's route key. */
+  const replacedHosts = (service: TwilioServiceFixture) => {
+    const hosts = [service.inboundHost, service.statusHost].filter(
+      (host): host is string => host !== null && (host !== fakeWebhookHost || service.ourAddressesOf === "another"),
+    );
+    return [...new Set(hosts)];
+  };
+  const ownedByThis = (service: TwilioServiceFixture) =>
+    service.inboundHost === fakeWebhookHost && service.statusHost === fakeWebhookHost && service.ourAddressesOf !== "another";
+
   const handlers: HttpHandler[] = [
     http.get(base, async ({ params, request }) => {
       if (!same(params["tenantId"])) return undefined;
@@ -277,7 +493,7 @@ export function fakeOnboarding(tenantId: string, options: FakeOnboardingOptions)
       readCount += 1;
       const override = overrides.get("");
       if (override !== undefined) return await override();
-      return HttpResponse.json(overview());
+      return HttpResponse.json(overview(), { headers: { Date: now().toUTCString() } });
     }),
     http.put(`${base}/business-profile`, async ({ params, request }) => {
       if (!same(params["tenantId"])) return undefined;
@@ -360,7 +576,16 @@ export function fakeOnboarding(tenantId: string, options: FakeOnboardingOptions)
       const rooftopId = rooftopOf(body);
       if (!knownStore(rooftopId)) return notFound();
       if (rooftopId !== null && !profiles.has(rooftopId)) return refused("not-a-brand-unit");
-      const existing = unitConnection(rooftopId);
+      // Reused only with its subaccount and secret (the server's rule); otherwise a new one is made.
+      const found = unitConnection(rooftopId);
+      const usable = (c: Connection) => {
+        const config = c.config as { subaccountSid?: unknown } | null;
+        return typeof config?.subaccountSid === "string" && config.subaccountSid !== "" && c.secretVersion > 0;
+      };
+      const existing = found !== undefined && usable(found) ? found : undefined;
+      if (existing === undefined && rooftopId !== null && entitled("sms.separateSubaccount", rooftopId) !== "true" && unitConnection(null) === undefined) {
+        return outOfOrder("subaccount", "subaccount-missing");
+      }
       if (existing !== undefined) return HttpResponse.json({ action: "subaccount", rooftopId, step: null, status: existing.status, providerRef: null, lastError: existing.lastError, connectionId: existing.id });
       const created = connection("Sms", {
         id: `00000000-0000-4000-8000-0000000c${String(connections.length + 10).padStart(4, "0")}`,
@@ -371,11 +596,33 @@ export function fakeOnboarding(tenantId: string, options: FakeOnboardingOptions)
       return HttpResponse.json({ action: "subaccount", rooftopId, step: null, status: "Active", providerRef: null, lastError: null, connectionId: created.id });
     }),
     action("sms/business-profile", async (body) => {
+      const businessTypes = ["Limited Liability Corporation", "Corporation", "Partnership", "Sole Proprietorship", "Co-operative", "Non-profit Corporation"];
+      if (text(body["businessType"]) !== "" && !businessTypes.includes(text(body["businessType"]))) return invalid("businessType", "Must be one of the business types.");
+      const withProfile = ["legalName", "ein", "address", "contact", "website"].some((field) => body[field] !== undefined && body[field] !== null);
+      if (withProfile) {
+        const problem = validateProfile(body);
+        if (problem !== undefined) return problem;
+      }
       const rooftopId = rooftopOf(body);
       if (!knownStore(rooftopId)) return notFound();
       if (unitConnection(rooftopId) === undefined) return outOfOrder("subaccount", "subaccount-missing");
       const current = status("SmsBrand", rooftopId, "business-profile");
-      if (current === "Done" || current === "WaitingOnProvider") return view("business-profile", rooftopId, "SmsBrand", "business-profile");
+      if (!withProfile && (current === "Done" || current === "WaitingOnProvider")) return view("business-profile", rooftopId, "SmsBrand", "business-profile");
+      const stepExtension = () => {
+        const r = row("SmsBrand", rooftopId, "business-profile");
+        return { step: { action: "business-profile", rooftopId, step: "business-profile", status: r?.status ?? null, providerRef: r?.providerRef ?? null, lastError: r?.lastError ?? null } };
+      };
+      if (withProfile && current === "Done") return refused("business-profile-approved", stepExtension());
+      if (withProfile && current === "WaitingOnProvider") return refused("business-profile-in-review", stepExtension());
+      if (withProfile) {
+        const ifMatch = currentRequest?.headers.get("If-Match") ?? null;
+        const stored = profiles.get(rooftopId ?? "");
+        if (stored === undefined && ifMatch !== null) return stale();
+        if (stored !== undefined && ifMatch === null) return required();
+        if (stored !== undefined && ifMatch !== quoted(stored)) return stale();
+        if (row("SmsBrand", rooftopId, "business-profile") === undefined) put({ track: "SmsBrand", rooftopId, step: "business-profile", status: "NotStarted" });
+        profiles.set(rooftopId ?? "", nextVersion());
+      }
       if (!profiles.has(rooftopId ?? "")) return refused("onboarding-profile-missing");
       await act("SmsBrand", rooftopId, "business-profile", { status: "WaitingOnProvider", providerRef: "test-profile-1" });
       return view("business-profile", rooftopId, "SmsBrand", "business-profile");
@@ -399,12 +646,18 @@ export function fakeOnboarding(tenantId: string, options: FakeOnboardingOptions)
       const useCase = text(body["useCase"]).toUpperCase();
       if (!["MIXED", "MARKETING", "CUSTOMER_CARE", "ACCOUNT_NOTIFICATION", "LOW_VOLUME", "DELIVERY_NOTIFICATION"].includes(useCase)) return invalid("useCase", "Not valid.");
       const samples = Array.isArray(body["sampleMessages"]) ? (body["sampleMessages"] as unknown[]).map(text) : [];
-      if (samples.length < 2 || samples.length > 5 || samples.some((s) => s.length < 20 || s.length > 1024)) return invalid("sampleMessages", "Not valid.");
+      if (samples.length < 2 || samples.length > 5 || samples.some((s) => s.length < 20 || s.length > 1024 || controlCharacters.test(s))) {
+        return invalid("sampleMessages", "Not valid.");
+      }
       if (!knownStore(rooftopId)) return notFound();
+      if (rooftopId !== null && ownBrandOf(rooftopId) === null) {
+        return refused(entitled("sms.campaignPerRooftop", rooftopId) === "true" ? "campaign-per-rooftop-not-supported" : "not-a-brand-unit");
+      }
       if (unitConnection(rooftopId) === undefined) return outOfOrder("subaccount", "subaccount-missing");
       if (status("SmsBrand", rooftopId, "brand") !== "Done") return outOfOrder("brand");
       const current = status("SmsBrand", rooftopId, "campaign");
       if (current === "Done" || current === "WaitingOnProvider") return view("campaign", rooftopId, "SmsBrand", "campaign");
+      if ((row("SmsBrand", rooftopId, "brand")?.providerRef ?? null) === null) return refused("brand-not-registered");
       const brand = (options.brandName ?? "Example Brand").toLowerCase();
       if (samples.some((s) => !s.toLowerCase().includes(brand))) return invalid("sampleMessages", "sample-must-name-brand");
       put({ track: "SmsBrand", rooftopId, step: "messaging-service", status: "InProgress", providerRef: "test-service-1" });
@@ -427,12 +680,17 @@ export function fakeOnboarding(tenantId: string, options: FakeOnboardingOptions)
       if (!knownStore(rooftopId)) return notFound();
       const brandUnit = ownBrandOf(rooftopId);
       if (status("SmsBrand", brandUnit, "messaging-service") !== "Done") return outOfOrder("messaging-service");
+      if (unitConnection(brandUnit) === undefined) return outOfOrder("subaccount", "subaccount-missing");
       const limit = Number(options.entitlements?.find((e) => e.key === "sms.numbersPerRooftop" && (e.rooftopId === rooftopId || e.rooftopId === null))?.value ?? "1");
-      const bought = [...rows.values()].filter((r) => r.track === "SmsRooftop" && r.rooftopId === rooftopId && r.step === "number" && r.status === "Done").length;
+      // The store's senders (numbers bought), as the server counts them against `sms.numbersPerRooftop`.
+      const stepDone = status("SmsRooftop", rooftopId, "number") === "Done";
+      const bought = senders.get(rooftopId) ?? (stepDone ? 1 : 0);
       if (bought >= limit) return refused("numbers-per-rooftop-exceeded");
       numberCount += 1;
+      senders.set(rooftopId, bought + 1);
       const phone = `+1555010${String(numberCount).padStart(4, "0")}`;
-      await act("SmsRooftop", rooftopId, "number", { status: "Done", providerRef: `test-number-${String(numberCount)}` });
+      // A further number for a Done step leaves the step as it is (the server does not rewrite it).
+      if (!stepDone) await act("SmsRooftop", rooftopId, "number", { status: "Done", providerRef: `test-number-${String(numberCount).padStart(4, "0")}` });
       return view("number", rooftopId, "SmsRooftop", "number", { number: phone });
     }),
     action("sms/test-send", (body) => {
@@ -446,9 +704,263 @@ export function fakeOnboarding(tenantId: string, options: FakeOnboardingOptions)
       const blocking = serverSteps.SmsBrand.find((s) => status("SmsBrand", brandUnit, s) !== "Done");
       if (blocking !== undefined) return outOfOrder(blocking);
       if (status("SmsRooftop", rooftopId, "number") !== "Done") return outOfOrder("number");
-      if (!(options.optedInNumbers ?? []).includes(point)) return refused("test-send-no-customer");
-      put({ track: "SmsRooftop", rooftopId, step: "test-send", status: "WaitingOnProvider", providerRef: "00000000-0000-4000-8000-0000000b0001" });
+      const optedIn = (options.optedInNumbers ?? []).includes(point);
+      if (!optedIn && !(options.numbersWithoutConsent ?? []).includes(point)) return refused("test-send-no-customer");
+      if (options.noSenderAddress === true) return refused("no-sender-address");
+      if (!optedIn) return refused("sms-no-optin");
+      if (options.quietHours === true) return refused("quiet-hours");
+      // A re-run on a live store's Done step keeps it Done and follows the new text (test-send-pending); otherwise it waits.
+      const live = status("SmsRooftop", rooftopId, "test-send") === "Done" && status("SmsRooftop", rooftopId, "live") === "Done";
+      put({
+        track: "SmsRooftop",
+        rooftopId,
+        step: "test-send",
+        status: live ? "Done" : "WaitingOnProvider",
+        lastError: live ? "test-send-pending" : null,
+        providerRef: "00000000-0000-4000-8000-0000000b0001",
+      });
       return view("test-send", rooftopId, "SmsRooftop", "test-send", { messageId: "00000000-0000-4000-8000-0000000b0001" });
+    }),
+    // ---- connections (OpsConnectionEndpoints, ProviderConnectionService) ----
+    http.post("/ops/tenants/:tenantId/connections", async ({ params, request }) => {
+      if (!same(params["tenantId"])) return undefined;
+      const body = ((await record(request, "connections")) ?? {}) as Body;
+      const override = overrides.get("connections");
+      if (override !== undefined) return await override();
+      const provider = text(body["provider"]);
+      const channel = text(body["channel"]);
+      const ownership = body["ownership"] === undefined || body["ownership"] === null ? "Platform" : text(body["ownership"]);
+      if (provider !== "Twilio" && provider !== "SendGrid") return invalid("provider", "Must be Twilio or SendGrid.");
+      if (channel !== "Sms" && channel !== "Email") return invalid("channel", "Must be Sms or Email.");
+      if (ownership !== "Platform" && ownership !== "Dealer") return invalid("ownership", "Must be Platform or Dealer.");
+      if ((provider === "Twilio") !== (channel === "Sms")) return invalid("channel", `A ${provider} connection serves ${provider === "Twilio" ? "Sms" : "Email"}.`);
+      const config = body["config"] ?? {};
+      if (typeof config !== "object" || Array.isArray(config)) return invalid("config", "Must be a JSON object.");
+      const configRecord = config as Record<string, unknown>;
+      if (Object.keys(configRecord).some((key) => /secret|token|password|passwd|pwd|api[_-]?key|credential|private[_-]?key/i.test(key))) {
+        return invalid("config", "A key looks like a secret. Credentials are set with PUT .../secret, never in config.");
+      }
+      if ("verifiedAccountRef" in configRecord) return invalid("config.verifiedAccountRef", "Set by key verification, never in config.");
+      const accountSid = typeof configRecord["accountSid"] === "string" ? configRecord["accountSid"].trim() : "";
+      if (ownership === "Dealer" && provider === "Twilio" && !(accountSid.length >= 2 && isSid(accountSid))) {
+        return invalid("config.accountSid", "Required for a dealer-owned Twilio connection: the dealer's account SID (letters and digits).");
+      }
+      const rooftopId = rooftopOf(body);
+      if (!knownStore(rooftopId)) return notFound();
+      const entitledOwn = entitled(channel === "Sms" ? "sms.dealerOwnedAccount" : "email.dealerOwnedAccount", null) === "true";
+      const otherKind = connections.some((c) => c.channel === channel && c.ownership !== ownership && c.status !== "Disabled");
+      if (entitledOwn !== (ownership === "Dealer") || otherKind) return conflict("account-mode-mismatch", "The connection's ownership does not match the channel's account mode.");
+      connectionCount += 1;
+      const created = connection(channel, {
+        id: `00000000-0000-4000-8000-0000000e${String(connectionCount).padStart(4, "0")}`,
+        rooftopId,
+        provider,
+        ownership,
+        config: configRecord,
+        status: "Draft",
+        secretVersion: 0,
+        createdAt: now().toISOString(),
+        rowVersion: nextVersion(),
+        providerHandlesStopReply: provider === "Twilio" ? configRecord["providerHandlesStopReply"] === true : null,
+      });
+      connections = [...connections, created];
+      // The webhook route key is shown once, in this answer only (obviously fake here).
+      return HttpResponse.json({ ...created, webhookRouteKey: "fake-route-key-shown-once-0001" }, { status: 201, headers: etagHeader(created) });
+    }),
+    http.put("/ops/tenants/:tenantId/connections/:connectionId/secret", async ({ params, request }) => {
+      if (!same(params["tenantId"])) return undefined;
+      const body = ((await record(request, "secret")) ?? {}) as Body;
+      const override = overrides.get("secret");
+      if (override !== undefined) return await override();
+      const credentials = body["credentials"];
+      if (typeof credentials !== "object" || credentials === null) return invalid("credentials", "Required.");
+      const ifMatch = request.headers.get("If-Match");
+      if (ifMatch === null) return required();
+      if (!/^"[^"]+"$/.test(ifMatch)) return stale();
+      const current = connections.find((c) => c.id === String(params["connectionId"]));
+      if (current === undefined) return problemResponse(404, "not-found", "No such connection.");
+      const creds = credentials as Record<string, unknown>;
+      const twilio = current.provider === "Twilio";
+      const fields: [string, boolean][] = [["twilioAuthToken", true], ["twilioApiKeySid", true], ["twilioApiKeySecret", true], ["sendGridApiKey", false]];
+      for (const [name, forTwilio] of fields) {
+        const value = creds[name];
+        if (value === undefined || value === null) continue;
+        if (forTwilio !== twilio) return invalid(`credentials.${name}`, `Not used by a ${current.provider} connection.`);
+        if (typeof value !== "string" || value.trim() === "") return invalid(`credentials.${name}`, "Must not be blank.");
+        if (value.length > 512) return invalid(`credentials.${name}`, "At most 512 characters.");
+        if (value !== value.trim() || controlCharacters.test(value)) return invalid(`credentials.${name}`, "Must not contain control characters or start or end with whitespace.");
+      }
+      const has = (name: string) => creds[name] !== undefined && creds[name] !== null;
+      if (twilio && !has("twilioAuthToken")) return invalid("credentials.twilioAuthToken", "Required: Twilio signs webhooks with the auth token, even when sends use an API key.");
+      if (twilio && has("twilioApiKeySid") !== has("twilioApiKeySecret")) {
+        return invalid(has("twilioApiKeySid") ? "credentials.twilioApiKeySecret" : "credentials.twilioApiKeySid", "The API key SID and secret go together.");
+      }
+      if (!twilio && !has("sendGridApiKey")) return invalid("credentials.sendGridApiKey", "Required.");
+      if (ifMatch !== quoted(current.rowVersion)) return stale();
+      const primary = String(twilio ? creds["twilioAuthToken"] : creds["sendGridApiKey"]);
+      const store = () =>
+        replaceConnection(current.id, (c) => ({
+          ...c,
+          config: twilio && c.ownership === "Dealer" ? { ...configOf(c), verifiedAccountRef: configText(c, "accountSid") } : c.config,
+          secretVersion: c.secretVersion + 1,
+          secretHint: primary.length > 8 ? primary.slice(-4) : "****",
+          secretSetAt: now().toISOString(),
+          secretSetBy: fakeOperatorId,
+          lastVerifiedAt: c.ownership === "Dealer" ? now().toISOString() : c.lastVerifiedAt,
+          lastError: null,
+          status: c.status === "AuthFailed" ? "Active" : c.status,
+        }));
+      if (current.ownership !== "Dealer") return new HttpResponse(null, { status: 204, headers: etagHeader(store()) });
+      // A dealer's keys are checked with the provider first; a refusal stores nothing, records the code and carries the new ETag.
+      const account = accounts[configText(current, "accountSid") ?? ""];
+      let refusal = nextKeyRefusal;
+      nextKeyRefusal = undefined;
+      if (refusal === undefined && twilio) {
+        const keyPair = has("twilioApiKeySid") ? { sid: String(creds["twilioApiKeySid"]), secret: String(creds["twilioApiKeySecret"]) } : undefined;
+        if (account === undefined || account.authToken !== primary) refusal = "twilio-auth-failed";
+        else if (keyPair !== undefined && (account.apiKey?.sid !== keyPair.sid || account.apiKey.secret !== keyPair.secret)) refusal = "twilio-auth-failed";
+      }
+      if (refusal === "account-changed") {
+        const changed = replaceConnection(current.id, (c) => ({ ...c, lastError: "account-changed" }));
+        return problemResponse(409, "conflict", "The keys belong to another provider account than the connection's.", { detail: "account-changed", reasonCode: "account-changed" }, etagHeader(changed));
+      }
+      if (refusal !== undefined) {
+        const code = refusal;
+        const changed = replaceConnection(current.id, (c) => ({ ...c, lastError: code }));
+        return problemResponse(400, "validation-failed", "The request is not valid.", { detail: "One or more fields are invalid.", errors: { credentials: code } }, etagHeader(changed));
+      }
+      return new HttpResponse(null, { status: 204, headers: etagHeader(store()) });
+    }),
+    http.post("/ops/tenants/:tenantId/connections/:connectionId/status", async ({ params, request }) => {
+      if (!same(params["tenantId"])) return undefined;
+      const body = ((await record(request, "connection-status")) ?? {}) as Body;
+      const override = overrides.get("connection-status");
+      if (override !== undefined) return await override();
+      const target = ["Active", "Disabled"].find((v) => v.toLowerCase() === text(body["status"]).toLowerCase());
+      if (target === undefined) return invalid("status", "Must be Active or Disabled.");
+      if (text(body["reason"]) === "") return invalid("reason", "Required for a status change.");
+      if (text(body["reason"]).length > 500) return invalid("reason", "At most 500 characters.");
+      const ifMatch = request.headers.get("If-Match");
+      if (ifMatch === null) return required();
+      const current = connections.find((c) => c.id === String(params["connectionId"]));
+      if (current === undefined) return problemResponse(404, "not-found", "No such connection.");
+      if (ifMatch !== quoted(current.rowVersion)) return stale();
+      if (target === "Active" && current.secretVersion === 0) return invalid("status", "Set the connection's secret before activating it.");
+      if (target === "Active" && current.status === "Disabled") {
+        const others = connections.filter((c) => c.channel === current.channel && c.id !== current.id && c.status !== "Disabled");
+        const mismatch = others.length > 0 ? others.some((c) => c.ownership !== current.ownership) : (entitled("sms.dealerOwnedAccount", null) === "true") !== (current.ownership === "Dealer");
+        if (mismatch) return conflict("account-mode-mismatch", "The connection's ownership does not match the channel's account mode.");
+      }
+      if (target === "Active" && connections.some((c) => c.id !== current.id && c.channel === current.channel && c.rooftopId === current.rooftopId && c.status === "Active")) {
+        return problemResponse(409, "conflict", "Another connection is already active for this rooftop (or the tenant) and channel; disable it first.");
+      }
+      const saved = current.status === target ? current : replaceConnection(current.id, (c) => ({ ...c, status: target as Connection["status"] }));
+      return new HttpResponse(null, { status: 204, headers: etagHeader(saved) });
+    }),
+    http.post("/ops/tenants/:tenantId/connections/:connectionId/stop-reply", async ({ params, request }) => {
+      if (!same(params["tenantId"])) return undefined;
+      const body = ((await record(request, "stop-reply")) ?? {}) as Body;
+      const override = overrides.get("stop-reply");
+      if (override !== undefined) return await override();
+      const value = body["providerHandlesStopReply"];
+      if (typeof value !== "boolean") return invalid("providerHandlesStopReply", "Required: true or false.");
+      if (text(body["reason"]) === "") return invalid("reason", "Required for a change of this setting.");
+      if (text(body["reason"]).length > 500) return invalid("reason", "At most 500 characters.");
+      const ifMatch = request.headers.get("If-Match");
+      if (ifMatch === null) return required();
+      const current = connections.find((c) => c.id === String(params["connectionId"]));
+      if (current === undefined) return problemResponse(404, "not-found", "No such connection.");
+      if (current.provider !== "Twilio") return invalid("providerHandlesStopReply", "Only a Twilio connection has this setting.");
+      if (ifMatch !== quoted(current.rowVersion)) return stale();
+      if (current.status === "Disabled") return conflict("connection-disabled", "The connection is disabled.");
+      if (configOf(current)["providerHandlesStopReply"] === value) return new HttpResponse(null, { status: 204, headers: etagHeader(current) });
+      const saved = replaceConnection(current.id, (c) => ({ ...c, config: { ...configOf(c), providerHandlesStopReply: value }, providerHandlesStopReply: value }));
+      return new HttpResponse(null, { status: 204, headers: etagHeader(saved) });
+    }),
+    // ---- bring-your-own adoption (OpsAdoptionEndpoints, TwilioAdoption) ----
+    http.get(`${base}/sms/adoption`, async ({ params, request }) => {
+      if (!same(params["tenantId"])) return undefined;
+      await record(request, "sms/adoption");
+      const override = overrides.get("sms/adoption");
+      if (override !== undefined) return await override();
+      const rooftopId = new URL(request.url).searchParams.get("rooftopId");
+      if (!knownStore(rooftopId)) return notFound();
+      if (!dealerOwned()) return refused("not-dealer-owned");
+      const unit = adoptionUnit(rooftopId);
+      if (unit instanceof Response) return unit;
+      if (keysRejected) return keysRefusedByTwilio(unit.connection);
+      const services = unit.account.services ?? [];
+      return HttpResponse.json({
+        services: services.map((service) => serviceView(unit.connection, service)),
+        truncated: unit.account.truncated === true || services.some((service) => service.numbersTruncated === true),
+      });
+    }),
+    action("sms/adopt-service", (body) => {
+      const sid = text(body["messagingServiceSid"]);
+      const rooftopId = rooftopOf(body);
+      if (!knownStore(rooftopId)) return notFound();
+      const serviceStep = row("SmsBrand", rooftopId, "messaging-service");
+      if (serviceStep?.status === "Done" && !serviceStep.adopted) return refused("mode-switch-not-supported");
+      const unit = adoptionUnit(rooftopId);
+      if (unit instanceof Response) return unit;
+      const recorded = configText(unit.connection, "messagingServiceSid");
+      if (recorded !== undefined && recorded !== sid) return refused("service-already-adopted");
+      if (keysRejected) return keysRefusedByTwilio(unit.connection);
+      const service = (unit.account.services ?? []).find((x) => x.sid === sid);
+      if (service === undefined) return refused("service-not-found");
+      if (service.useInboundWebhookOnNumber === true) return refused("inbound-webhook-on-number");
+      if (service.inboundMethod !== undefined && service.inboundMethod.toUpperCase() !== "POST") return refused("inbound-method-not-post");
+      if (service.campaignStatus !== "VERIFIED") return refused("campaign-not-approved");
+      if (service.numbers.length === 0) return refused("no-numbers");
+      const allDone = ["business-profile", "brand", "campaign", "messaging-service"].every((step) => {
+        const r = row("SmsBrand", rooftopId, step);
+        return r?.status === "Done" && r.adopted && r.lastError === null;
+      });
+      if (ownedByThis(service) && recorded === sid && allDone) return view("adopt-service", rooftopId, "SmsBrand", "messaging-service", { connectionId: unit.connection.id });
+      if (!ownedByThis(service)) {
+        const hosts = replacedHosts(service);
+        if (hosts.length > 0 && body["replaceWebhooks"] !== true) {
+          return problemResponse(409, "provisioning-failed", "The action could not run.", {
+            detail: `The messaging service already sends its webhooks to ${hosts.join(", ")}. Adopting it replaces them; send replaceWebhooks: true to go ahead.`,
+            reasonCode: "webhooks-would-be-replaced",
+          });
+        }
+        // The only change made in the dealer's account: the service's two webhook addresses, now this connection's.
+        service.inboundHost = fakeWebhookHost;
+        service.statusHost = fakeWebhookHost;
+        service.ourAddressesOf = "this";
+      }
+      replaceConnection(unit.connection.id, (c) => ({ ...c, config: { ...configOf(c), messagingServiceSid: sid, campaignSid: service.campaignSid ?? `${sid}Campaign` } }));
+      const refs: Record<string, string | null> = { "business-profile": null, brand: null, campaign: service.campaignSid ?? `${sid}Campaign`, "messaging-service": sid };
+      for (const [step, providerRef] of Object.entries(refs)) {
+        put({ track: "SmsBrand", rooftopId, step, status: "Done", lastError: null, adopted: true, updatedBy: fakeOperatorId, ...(providerRef === null ? {} : { providerRef }) });
+      }
+      return view("adopt-service", rooftopId, "SmsBrand", "messaging-service", { connectionId: unit.connection.id });
+    }),
+    action("sms/adopt-number", (body) => {
+      const rooftopId = rooftopOf(body);
+      const numberSid = text(body["phoneNumberSid"]);
+      if (rooftopId === null || !knownStore(rooftopId)) return rooftopId === null ? invalid("rooftopId", "Required.") : notFound();
+      const brandUnit = ownBrandOf(rooftopId);
+      const serviceStep = row("SmsBrand", brandUnit, "messaging-service");
+      if (serviceStep?.status !== "Done" || !serviceStep.adopted) return outOfOrder("messaging-service");
+      const unit = adoptionUnit(brandUnit);
+      if (unit instanceof Response) return unit;
+      const serviceSid = configText(unit.connection, "messagingServiceSid");
+      if (serviceSid === undefined) return outOfOrder("messaging-service");
+      if (keysRejected) return keysRefusedByTwilio(unit.connection);
+      const number = (unit.account.services ?? []).find((x) => x.sid === serviceSid)?.numbers.find((n) => n.sid === numberSid);
+      if (number?.e164 == null) return refused("number-not-in-service");
+      const holder = assigned.get(number.e164);
+      if (holder === rooftopId) return view("adopt-number", rooftopId, "SmsRooftop", "number", { connectionId: unit.connection.id, number: number.e164 });
+      if (holder !== undefined) return refused("number-assigned-to-another-rooftop");
+      const limit = Number(options.entitlements?.find((e) => e.key === "sms.numbersPerRooftop" && (e.rooftopId === rooftopId || e.rooftopId === null))?.value ?? "1");
+      const held = [...assigned.values()].filter((r) => r === rooftopId).length;
+      if (held >= limit) return refused("numbers-per-rooftop-exceeded");
+      assigned.set(number.e164, rooftopId);
+      senders.set(rooftopId, held + 1);
+      if (status("SmsRooftop", rooftopId, "number") !== "Done") put({ track: "SmsRooftop", rooftopId, step: "number", status: "Done", providerRef: numberSid, updatedBy: fakeOperatorId });
+      return view("adopt-number", rooftopId, "SmsRooftop", "number", { connectionId: unit.connection.id, number: number.e164 });
     }),
     // Registered after the literal routes: the generic step endpoint.
     http.post(`${base}/:track/:step`, async ({ params, request }) => {
@@ -467,6 +979,10 @@ export function fakeOnboarding(tenantId: string, options: FakeOnboardingOptions)
       const reason = text(body["reason"]);
       if (reason === "") return invalid("reason", "Required for a step change.");
       if (reason.length > 500) return invalid("reason", "At most 500 characters.");
+      if (text(body["note"]).length > 500) return invalid("note", "At most 500 characters.");
+      if (!manualSteps.has(`${track}/${step}`) && body["providerRef"] !== undefined && body["providerRef"] !== null) {
+        return invalid("providerRef", "Not accepted for a step a provisioning action sets.");
+      }
       if (!manualSteps.has(`${track}/${step}`) && target !== "InProgress" && target !== "ActionRequired") {
         return problemResponse(409, "onboarding-step-provisioned", "The step is set by provisioning.", { reasonCode: "onboarding-step-provisioned" });
       }
@@ -520,9 +1036,44 @@ export function fakeOnboarding(tenantId: string, options: FakeOnboardingOptions)
     overview,
     setStep: put,
     connections: () => connections,
+    saveProfile: (rooftopId) => {
+      if (row("SmsBrand", rooftopId, "business-profile") === undefined) put({ track: "SmsBrand", rooftopId, step: "business-profile", status: "NotStarted" });
+      profiles.set(rooftopId ?? "", nextVersion());
+    },
+    numbersOf: (rooftopId) => senders.get(rooftopId) ?? (status("SmsRooftop", rooftopId, "number") === "Done" ? 1 : 0),
+    holdActions: () => {
+      let release: () => void = () => undefined;
+      gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      return () => {
+        gate = undefined;
+        release();
+      };
+    },
+    twilioAccount: (accountSid) => accounts[accountSid],
+    twilioRejectsKeys: () => {
+      keysRejected = true;
+    },
+    refuseNextKeys: (code) => {
+      nextKeyRefusal = code;
+    },
+    assignedNumbers: () => assigned,
     answerWith: (path, respond) => {
       if (respond === undefined) overrides.delete(path);
       else overrides.set(path, respond);
     },
   };
+}
+
+/**
+ * For tests that open a dealer's page without being about texting: the texting tab's reads (onboarding, connections, contract
+ * limits) answered for any dealer with nothing set up and no contract. Register them before a test's own fakes, so those win.
+ */
+export function anyDealerOnboarding(): HttpHandler[] {
+  return [
+    http.get("/ops/tenants/:tenantId/onboarding", () => HttpResponse.json({ tracks: [] })),
+    http.get("/ops/tenants/:tenantId/connections", () => HttpResponse.json([])),
+    http.get("/ops/tenants/:tenantId/entitlements", () => HttpResponse.json([])),
+  ];
 }

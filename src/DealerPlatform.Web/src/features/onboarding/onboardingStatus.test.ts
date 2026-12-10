@@ -23,7 +23,7 @@ function step(overrides: Partial<StepView>): StepView {
   };
 }
 const provisioned = { definition: { manual: false }, now };
-const doneBefore = step({ step: "business-profile", status: "Done", updatedAt: ago(60 * 60_000) });
+const prepared = { definition: { manual: false, preparedBy: "campaign" }, now };
 
 describe("serverStepStatus", () => {
   it("Maps_each_server_status_to_its_words", () => {
@@ -45,27 +45,29 @@ describe("serverStepStatus", () => {
 
   it("In_progress_is_running_only_while_fresh_and_without_an_error", () => {
     const fresh = step({ status: "InProgress", updatedAt: ago(staleAfterMs - 1_000) });
-    expect(serverStepStatus(fresh, { ...provisioned, previous: doneBefore })).toMatchObject({ state: "inProgress", polls: "fast" });
+    expect(serverStepStatus(fresh, provisioned)).toMatchObject({ state: "inProgress", polls: "fast" });
     const stale = step({ status: "InProgress", updatedAt: ago(staleAfterMs + 1_000) });
-    expect(serverStepStatus(stale, { ...provisioned, previous: doneBefore })).toMatchObject({ state: "needsAttention", unfinished: true, polls: false });
+    expect(serverStepStatus(stale, provisioned)).toMatchObject({ state: "needsAttention", unfinished: true, polls: false });
     for (const code of ["provider-outcome-unknown", "provider-unavailable"]) {
       const failed = step({ status: "InProgress", lastError: code, updatedAt: ago(1_000) });
-      expect(serverStepStatus(failed, { ...provisioned, previous: doneBefore })).toMatchObject({ state: "needsAttention", unfinished: true, code, polls: false });
+      expect(serverStepStatus(failed, provisioned)).toMatchObject({ state: "needsAttention", unfinished: true, code, polls: false });
     }
   });
 
   it("A_step_prepared_by_an_earlier_one_is_not_started", () => {
     // The campaign step creates the messaging service and leaves its step InProgress while the campaign waits.
-    const prepared = step({ step: "messaging-service", status: "InProgress", updatedAt: ago(10 * 60_000) });
+    const service = step({ step: "messaging-service", status: "InProgress", updatedAt: ago(10 * 60_000) });
     const waiting = step({ step: "campaign", status: "WaitingOnProvider", updatedAt: ago(10 * 60_000 - 5) });
-    expect(serverStepStatus(prepared, { ...provisioned, previous: waiting })).toMatchObject({ state: "notStarted", polls: false });
+    expect(serverStepStatus(service, { ...prepared, preparer: waiting })).toMatchObject({ state: "notStarted", polls: false });
     // The campaign was approved later: still not run since.
     const approved = step({ step: "campaign", status: "Done", updatedAt: ago(60_000) });
-    expect(serverStepStatus(prepared, { ...provisioned, previous: approved })).toMatchObject({ state: "notStarted" });
+    expect(serverStepStatus(service, { ...prepared, preparer: approved })).toMatchObject({ state: "notStarted" });
     // Run after the approval and cut off: did not finish.
     const cutOff = step({ step: "messaging-service", status: "InProgress", updatedAt: ago(staleAfterMs + 60_000) });
     const approvedEarlier = step({ step: "campaign", status: "Done", updatedAt: ago(staleAfterMs + 120_000) });
-    expect(serverStepStatus(cutOff, { ...provisioned, previous: approvedEarlier })).toMatchObject({ state: "needsAttention", unfinished: true });
+    expect(serverStepStatus(cutOff, { ...prepared, preparer: approvedEarlier })).toMatchObject({ state: "needsAttention", unfinished: true });
+    // A step without `preparedBy` is never read as prepared: an old InProgress did not finish.
+    expect(serverStepStatus(service, provisioned)).toMatchObject({ state: "needsAttention", unfinished: true });
   });
 
   it("A_manual_step_in_progress_is_never_polled_or_unfinished", () => {
@@ -95,6 +97,8 @@ describe("derived statuses", () => {
     expect(connectionStatus([connection("Sms", { status: "Disabled" })], null).state).toBe("notStarted");
     expect(connectionStatus([connection("Sms", { rooftopId: store })], null).state).toBe("notStarted");
     expect(connectionStatus([connection("Email")], null).state).toBe("notStarted");
+    // The dealer's own account is not DealerDynamo's Twilio account.
+    expect(connectionStatus([connection("Sms", { ownership: "Dealer" })], null).state).toBe("notStarted");
     expect(connectionStatus([connection("Sms")], null).state).toBe("done");
     expect(connectionStatus([connection("Sms", { status: "AuthFailed", lastError: "twilio-auth-failed" })], null)).toMatchObject({
       state: "needsAttention",

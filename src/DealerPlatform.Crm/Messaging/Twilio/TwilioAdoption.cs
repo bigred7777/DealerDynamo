@@ -18,8 +18,12 @@ using LogLevel = Microsoft.Extensions.Logging.LogLevel;
 
 namespace DealerPlatform.Crm.Messaging.Twilio;
 
-/// <summary>One number of a dealer's messaging service: its Twilio SID and its E.164 form (null when Twilio's value is not a phone number).</summary>
-public sealed record AdoptionNumber(string Sid, string? E164);
+/// <summary>
+/// One number of a dealer's messaging service: its Twilio SID and its E.164 form (null when Twilio's value is not a phone number).
+/// <see cref="AssignedRooftopId"/> (staff console Task 14): the store of this dealer that already sends from the number (a sender that is not
+/// Disabled with that address), null when none does. Only ever one of this dealer's own stores.
+/// </summary>
+public sealed record AdoptionNumber(string Sid, string? E164, Guid? AssignedRooftopId = null);
 
 /// <summary>
 /// One messaging service of a dealer's own Twilio account, as <see cref="TwilioAdoption.ListAsync"/> shows it. <see cref="CampaignStatus"/> is
@@ -173,6 +177,19 @@ public sealed partial class TwilioAdoption(
                 campaign is { } c ? Sid(c) : null, campaign is { } s ? TwilioProvisioningClient.Text(s, "campaign_status") : null, numbers, numbersTruncated,
                 inboundHost, inboundOurs, statusHost, statusOurs, TwilioProvisioningClient.Flag(service, "use_inbound_webhook_on_number"), sid == adopted));
         }
+
+        // Staff console Task 14: which of this dealer's stores already sends from each number. The tenant's own senders only (filtered by
+        // tenant explicitly, on top of the context's tenant scope), read once and matched in memory (a long number list never becomes a
+        // long IN list).
+        var holders = (await db.Set<ProviderSender>().AsNoTracking()
+                .Where(x => x.TenantId == tenantId && x.Channel == ProviderChannel.Sms && x.Status != ProviderSenderStatus.Disabled)
+                .OrderBy(x => x.CreatedAt).ThenBy(x => x.Id).Select(x => new { x.Address, x.RooftopId }).ToListAsync(ct))
+            .GroupBy(x => x.Address, StringComparer.Ordinal).ToDictionary(g => g.Key, g => g.First().RooftopId, StringComparer.Ordinal);
+        if (holders.Count > 0)
+            result = result.Select(service => service with
+            {
+                Numbers = service.Numbers.Select(n => n.E164 is { } e164 && holders.TryGetValue(e164, out var rooftop) ? n with { AssignedRooftopId = rooftop } : n).ToList(),
+            }).ToList();
         return new AdoptionCandidates(result, truncated);
     }
 

@@ -1,6 +1,6 @@
 import { valueAt, type Entitlement } from "../limits/limitRows";
-import { connectionStatus, profileStatus, serverStepStatus, type StepStatus } from "./onboardingStatus";
-import { trackSteps, type StepDefinition } from "./stepCatalog";
+import { connectionStatus, dealerAccountStatus, dealerKeysStatus, profileStatus, serverStepStatus, type StepStatus } from "./onboardingStatus";
+import { trackSteps, type AccountMode, type StepDefinition } from "./stepCatalog";
 import type { Channel, Connection, OnboardingTrack, StepView, TrackView, UnitView } from "./types";
 
 /** The unit of `track` for `rooftopId` (null: the whole group), or undefined when the server lists none. */
@@ -45,15 +45,27 @@ export function channelIncluded(channel: Channel, entitlements: readonly Entitle
 
 /** A wizard step with the server's data behind it and its status. */
 export interface WizardStepState {
+  /** The unit the step belongs to: null for the whole group, else the store. */
+  rooftopId: string | null;
   definition: StepDefinition;
   /** The server's step (for `step` and `profile` sources), or undefined. */
   view: StepView | undefined;
   status: StepStatus;
 }
 
+/** The key of a unit of a track, for tagging step state ("SmsBrand:group", "SmsRooftop:<store id>"). */
+export function unitKey(track: OnboardingTrack, rooftopId: string | null): string {
+  return `${track}:${rooftopId ?? "group"}`;
+}
+
+/** The key of one step of one unit (`unitKey` + step id): what an action's outcome and the rail's announcements belong to. */
+export function stepKey(track: OnboardingTrack, rooftopId: string | null, stepId: string): string {
+  return `${unitKey(track, rooftopId)}/${stepId}`;
+}
+
 /**
- * The wizard steps of `track` for the unit `rooftopId` (null: the group), each with its status at `now`. A unit the server does not
- * list yet has every step Not started.
+ * The wizard steps of `track` that apply in `mode`, for the unit `rooftopId` (null: the group), each with its status at `now` (the
+ * server's time as the page knows it). A unit the server does not list yet has every step Not started.
  */
 export function wizardSteps(
   tracks: readonly TrackView[],
@@ -61,14 +73,15 @@ export function wizardSteps(
   track: OnboardingTrack,
   rooftopId: string | null,
   now: Date,
+  mode: AccountMode,
 ): WizardStepState[] {
   const unit = unitOf(tracks, track, rooftopId);
-  const definitions = trackSteps(track);
-  const serverOrder = definitions.filter((d) => d.source === "step");
-  return definitions.map((definition) => {
+  return trackSteps(track, mode).map((definition) => {
     const view = definition.serverStep === null ? undefined : serverStep(unit, definition.serverStep);
-    if (definition.source === "connection") return { definition, view, status: connectionStatus(connections, rooftopId) };
-    if (definition.source === "profile") return { definition, view, status: profileStatus(view) };
+    if (definition.source === "connection") return { rooftopId, definition, view, status: connectionStatus(connections, rooftopId) };
+    if (definition.source === "dealerAccount") return { rooftopId, definition, view, status: dealerAccountStatus(connections, rooftopId) };
+    if (definition.source === "dealerKeys") return { rooftopId, definition, view, status: dealerKeysStatus(connections, rooftopId) };
+    if (definition.source === "profile") return { rooftopId, definition, view, status: profileStatus(view) };
     const empty: StepView = {
       step: definition.serverStep ?? definition.id,
       status: "NotStarted",
@@ -82,11 +95,13 @@ export function wizardSteps(
       profileRowVersion: null,
       adopted: false,
     };
-    const index = serverOrder.indexOf(definition);
-    const before = index > 0 ? serverOrder[index - 1] : undefined;
-    const beforeStep = before?.serverStep ?? null;
-    const previous = beforeStep === null ? undefined : (serverStep(unit, beforeStep) ?? { ...empty, step: beforeStep });
-    return { definition, view, status: serverStepStatus(view ?? empty, { definition, previous, now }) };
+    const preparer = definition.preparedBy === undefined ? undefined : serverStep(unit, definition.preparedBy);
+    // Bring-your-own: a messaging service done without the adoption marker was set up in managed mode. It is not this mode's
+    // progress, and connecting the dealer's own service over it is refused: engineering switches modes.
+    if (definition.standsFor !== undefined && view?.status === "Done" && !view.adopted) {
+      return { rooftopId, definition, view, status: { state: "needsAttention", words: "Needs attention", code: "mode-switch-not-supported", polls: false } };
+    }
+    return { rooftopId, definition, view, status: serverStepStatus(view ?? empty, { definition, preparer, now }) };
   });
 }
 

@@ -8,6 +8,7 @@ import { axe } from "vitest-axe";
 import { useToast } from "../ui";
 import { fakeAccountServer, fakeEmail, fakePassword, fakeTotp } from "../test/fakeAccount";
 import { fakeLimits } from "../test/fixtures/limits";
+import { anyDealerOnboarding } from "../test/fixtures/onboarding";
 import { fakeSettings } from "../test/fixtures/settings";
 import { fakeDealer, tenantDetail } from "../test/fixtures/tenants";
 import { renderApp } from "../test/renderApp";
@@ -36,6 +37,7 @@ function TestNavigation() {
 function signedInStaff() {
   const fake = fakeAccountServer({ kind: "staff", session: "full" });
   server.use(...fake.handlers);
+  server.use(...anyDealerOnboarding()); // the texting tab, which a dealer's page opens on
   return fake;
 }
 

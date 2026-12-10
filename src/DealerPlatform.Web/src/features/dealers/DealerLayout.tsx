@@ -11,6 +11,7 @@ import { cx } from "../../ui/cx";
 import { accountState } from "./dealerRows";
 import styles from "./DealerLayout.module.css";
 import { InviteFailedBanner } from "./InviteFailedBanner";
+import { OnboardingActionsProvider } from "../onboarding/OnboardingActionsProvider";
 import { StatusDialog } from "./StatusDialog";
 import { StatusMenu } from "./StatusMenu";
 import type { TenantStatus } from "./statusChanges";
@@ -154,7 +155,10 @@ function DealerLoaded({ tenant, today: fixedToday }: { tenant: TenantDetail; tod
             {tabLabel}
           </h2>
         )}
-        <Outlet context={context} />
+        {/* The dealer's onboarding actions outlive a tab change; keyed by the dealer, so nothing carries over to another. */}
+        <OnboardingActionsProvider key={tenant.id}>
+          <Outlet context={context} />
+        </OnboardingActionsProvider>
       </section>
       {dialog !== undefined && <StatusDialog tenant={tenant} target={dialog} today={today} onClose={closeDialog} onChanged={closeDialog} />}
     </>

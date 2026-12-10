@@ -615,6 +615,36 @@ public sealed class TwilioAdoptionTests(PlatformFixture platform) : IAsyncLifeti
         Assert.DoesNotContain(Writes(h), w => w.Uri.AbsolutePath.Contains("PhoneNumbers", StringComparison.Ordinal));
     }
 
+    /// <summary>
+    /// Staff console Task 14: the list says which of this dealer's stores already sends from each number (<c>assignedRooftopId</c>), and
+    /// never names another dealer's store, even for the same phone number.
+    /// </summary>
+    [Fact]
+    public async Task List_says_which_store_uses_each_number_and_only_for_this_dealer()
+    {
+        var h = await HostAsync();
+        var d = await DealerAsync(h);
+        var (service, _, numbers) = ReadyService(h, d, numbers: 2);
+
+        // Another dealer sends from a phone number that this dealer's service also lists.
+        var other = await DealerAsync(h);
+        var (otherService, _, otherNumbers) = ReadyService(h, other, numbers: 1);
+        await AdoptServiceAsync(h, other, otherService.Sid);
+        await AdoptNumberAsync(h, other, other.RooftopA, otherNumbers[0].Sid);
+        var shared = h.Twilio.AddNumber(d.AccountSid, otherNumbers[0].Fields["phone_number"], service.Sid);
+
+        await AdoptServiceAsync(h, d, service.Sid);
+        await AdoptNumberAsync(h, d, d.RooftopB, numbers[1].Sid);
+
+        var list = await SendAsync(h, HttpMethod.Get, $"/ops/tenants/{d.TenantId}/onboarding/sms/adoption");
+        var listed = list.GetProperty("services").EnumerateArray().Single(s => s.GetProperty("sid").GetString() == service.Sid)
+            .GetProperty("numbers").EnumerateArray().ToDictionary(n => n.GetProperty("sid").GetString()!, n => n.GetProperty("assignedRooftopId"));
+        Assert.Equal(d.RooftopB, listed[numbers[1].Sid].GetGuid());
+        Assert.Equal(JsonValueKind.Null, listed[numbers[0].Sid].ValueKind);
+        Assert.Equal(JsonValueKind.Null, listed[shared.Sid].ValueKind);
+        Assert.DoesNotContain(other.RooftopA.ToString(), _seen.Last(), StringComparison.OrdinalIgnoreCase);
+    }
+
     [Fact]
     public async Task Adopt_twice_is_idempotent()
     {
