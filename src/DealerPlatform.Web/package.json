@@ -14,7 +14,8 @@
     "typecheck": "tsc -b",
     "test": "vitest run",
     "test:watch": "vitest",
-    "e2e": "playwright test",
+    "e2e": "playwright test --project=chromium",
+    "e2e:build": "playwright test --project=production",
     "gen:api": "openapi-typescript openapi/v1.json -o src/api/schema.d.ts",
     "check:api": "node scripts/check-api.mjs"
   },
