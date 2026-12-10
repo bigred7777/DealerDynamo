@@ -64,6 +64,11 @@ describe("statusChangeText", () => {
     expect(text).toMatch(/If STOP confirmations still matter, keep its texting contract limit, texting connection and number/);
   });
 
+  it("names a menu item the new status offers for restarting the release", () => {
+    expect(statusChangeText("Suspended", "Trial").effects.join(" ")).toMatch(/use Make Active or Change trial end date/);
+    expect(statusChangeText("Suspended", "Trial").effects.join(" ")).not.toMatch(/Set to Active again/);
+  });
+
   it("tells staff how to restart the release when held leads do not appear", () => {
     expect(statusChangeText("Suspended", "Active").effects.join(" ")).toMatch(/use Set to Active again/);
     expect(statusChangeText("Suspended", "Active").effects.join(" ")).toMatch(/staff at the dealer are notified then/);

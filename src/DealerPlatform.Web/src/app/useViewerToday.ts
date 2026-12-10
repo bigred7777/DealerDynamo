@@ -16,8 +16,18 @@ export function useViewerToday(fixed?: Date): Date {
       const now = new Date();
       setToday((previous) => (sameLocalDay(previous, now) ? previous : now));
     };
-    const nextMidnight = new Date(today.getFullYear(), today.getMonth(), today.getDate() + 1, 0, 0, 1);
-    const timer = setTimeout(refresh, Math.max(nextMidnight.getTime() - Date.now(), 1000));
+    // One timer at a time, for just after the next local midnight; when it fires early (clock changes, throttled timers) and it
+    // is still the same day, the next one is scheduled from the new time.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const schedule = () => {
+      const now = new Date();
+      const nextMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 1);
+      timer = setTimeout(() => {
+        refresh();
+        schedule();
+      }, Math.max(nextMidnight.getTime() - now.getTime(), 1000));
+    };
+    schedule();
     window.addEventListener("focus", refresh);
     document.addEventListener("visibilitychange", refresh);
     return () => {
@@ -25,6 +35,6 @@ export function useViewerToday(fixed?: Date): Date {
       window.removeEventListener("focus", refresh);
       document.removeEventListener("visibilitychange", refresh);
     };
-  }, [fixed, today]);
+  }, [fixed]);
   return fixed ?? today;
 }

@@ -1,9 +1,10 @@
-import { useEffect, useId, useRef, useState, type SubmitEvent } from "react";
+import { useEffect, useId, useRef, type SubmitEvent } from "react";
 import { Link } from "react-router";
 import { ApiError, NetworkError } from "../../api/problem";
 import { paths } from "../../app/paths";
 import { formatDate } from "../../app/dates";
 import { usePageTitle } from "../../app/usePageTitle";
+import { useViewerToday } from "../../app/useViewerToday";
 import {
   Banner,
   Button,
@@ -127,8 +128,8 @@ function failureWords(error: unknown): { title: string; detail: string; retry: b
  */
 export function DealerListPage({ today: fixedToday }: DealerListPageProps) {
   usePageTitle("Dealers");
-  // Read once per visit: a list left open past midnight keeps the day it was opened on until it is next opened.
-  const [today] = useState(() => fixedToday ?? new Date());
+  // Kept current: a list left open past midnight moves to the new day (trial pills).
+  const today = useViewerToday(fixedToday);
   const list = useDealerList();
   const { view, result, pastEnd } = list;
   const searchRef = useRef<HTMLInputElement>(null);

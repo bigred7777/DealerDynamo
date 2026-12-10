@@ -9,7 +9,7 @@ import { useAppMutation } from "../../api/useAppMutation";
 import type { components } from "../../api/schema";
 import { formatUtcDate, localTomorrowInput, utcDayOf, utcDayToInstant } from "../../app/dates";
 import { useSingleFlight } from "../../app/useSingleFlight";
-import { Banner, Button, Dialog, Field, TextArea, TextInput, useToast } from "../../ui";
+import { Banner, Button, Checkbox, Dialog, Field, TextArea, TextInput, useToast } from "../../ui";
 import shared from "../../ui/shared.module.css";
 import {
   maxReasonLength,
@@ -82,8 +82,12 @@ function countAnnouncement(left: number): string {
  * Saved: the dealer's cache entry takes the new status at once, every `["tenants"]` query is invalidated (the dealer and the
  * lists), a toast names what changed, and `onChanged` lets the caller close the dialog and place focus. Refused: the dialog stays
  * open with everything typed and says why in a Banner inside it (field refusals on their fields); a 409 `tenant-closed` also
- * refreshes the dealer, so the page behind becomes read-only. No answer or a 5xx: nothing was confirmed, and nothing is retried.
- * The reason is free text: the mutation keeps nothing once finished (`gcTime: 0`).
+ * refreshes the dealer, so the page behind becomes read-only. No answer or a 5xx: nothing was confirmed, the dealer is read again,
+ * and nothing is retried. The reason is free text: the mutation keeps nothing once finished (`gcTime: 0`).
+ *
+ * The dealer is read again on opening; a changed status needs the notice's checkbox ticked before anything is sent. Once the dealer
+ * is Closed (found so, or refused as `tenant-closed`) the dialog is final: no confirm button, read-only fields, and the submit
+ * handler sends nothing. Notices are said through the dialog's own polite announcer.
  */
 export function StatusDialog({ tenant, target, today, onClose, onChanged }: StatusDialogProps) {
   const queryClient = useQueryClient();
@@ -92,25 +96,29 @@ export function StatusDialog({ tenant, target, today, onClose, onChanged }: Stat
   const formId = useId();
   const countId = useId();
   const bannerRef = useRef<HTMLDivElement>(null);
-  const noticeRef = useRef<HTMLDivElement>(null);
+  const ackRef = useRef<HTMLInputElement>(null);
+  const ackErrorId = useId();
   const [problem, setProblem] = useState<Problem | undefined>(undefined);
   const text = statusChangeText(tenant.status, target);
 
   // The dialog may open on cached data, and the server has no version check: read the dealer again now. Until that answer is in,
-  // the confirm button waits. The status the dialog opened for is kept: when the dealer's status turns out (or later becomes)
-  // different, a notice says so and the next confirm only acknowledges it (`seen`), so sending takes one more deliberate press.
+  // the confirm button waits; if the read fails, a warning says the latest status could not be checked (the person may go on).
+  // The status the dialog opened for is kept: while the dealer's status is different, a notice says so and nothing is sent until
+  // the person ticks "I have checked..." in it, a control of its own, so no double press or repeated Enter can both acknowledge
+  // and send. The tick holds for the status it was given for (`ackFor`): a new, different status needs a new tick; back on the
+  // status the dialog opened for, none is needed.
   const [openedFor] = useState(tenant.status);
-  const [seen, setSeen] = useState(tenant.status);
-  const [noticeFocus, setNoticeFocus] = useState(0);
+  const [ackFor, setAckFor] = useState<TenantStatus | undefined>(undefined);
+  const [ackError, setAckError] = useState(false);
   const [checking, setChecking] = useState(true);
+  const [checkFailed, setCheckFailed] = useState(false);
   useEffect(() => {
-    void queryClient.invalidateQueries({ queryKey: dealerKey(tenant.id) }).finally(() => {
+    const key = dealerKey(tenant.id);
+    void queryClient.invalidateQueries({ queryKey: key }).finally(() => {
       setChecking(false);
+      setCheckFailed(queryClient.getQueryState(key)?.status === "error");
     });
   }, [queryClient, tenant.id]);
-  useEffect(() => {
-    if (noticeFocus > 0) noticeRef.current?.focus();
-  }, [noticeFocus]);
 
   // A Closed dealer's status cannot change: found closed (by the refresh, or by a refused change), only Cancel is left.
   const [refusedClosed, setRefusedClosed] = useState(false);
@@ -228,11 +236,13 @@ export function StatusDialog({ tenant, target, today, onClose, onChanged }: Stat
 
   const onSubmit = async (values: StatusFormValues) => {
     await runOnce(async () => {
-      // The status as last read: if it is not the one the person has seen, show the notice and wait for another confirm.
+      // Nothing can be sent for a Closed dealer (Enter in a field still submits the form when the button is gone).
       const latest = queryClient.getQueryData<TenantDetail>(dealerKey(tenant.id))?.status ?? tenant.status;
-      if (latest !== seen) {
-        setSeen(latest);
-        setNoticeFocus((n) => n + 1);
+      if (final || latest === "Closed") return;
+      // The status as last read differs from the one the dialog opened for and has not been ticked as checked: wait for the tick.
+      if (latest !== openedFor && ackFor !== latest) {
+        setAckError(true);
+        ackRef.current?.focus();
         return;
       }
       const body: StatusRequest = { status: target, reason: values.reason };
@@ -259,6 +269,12 @@ export function StatusDialog({ tenant, target, today, onClose, onChanged }: Stat
   const nameMatches = target !== "Closed" || typedName.trim() === tenant.name.trim();
   const busy = isSubmitting || change.isPending;
   const changedSinceOpen = !final && tenant.status !== openedFor;
+  const acknowledged = ackFor === tenant.status;
+  const announcement = changedSinceOpen
+    ? `${tenant.name} is now ${statusWords(tenant.status)}. Check that this change is still right.`
+    : checkFailed && !final
+      ? "We could not check the dealer's latest status."
+      : "";
 
   return (
     <Dialog
@@ -301,14 +317,34 @@ export function StatusDialog({ tenant, target, today, onClose, onChanged }: Stat
           <p className={styles.line}>It was closed after you opened this window. Closing cannot be undone.</p>
         </Banner>
       )}
+      {/* Always present, so the notices below are announced when they appear (a status Banner mounted with its words often is not). */}
+      <span aria-live="polite" aria-atomic="true" className={shared.visuallyHidden} data-testid="status-dialog-announcer">
+        {announcement}
+      </span>
+      {checkFailed && !final && (
+        <Banner tone="warn" title="We could not check the dealer's latest status.">
+          <p className={styles.line}>You can still continue. The dealer's status shown here may be out of date.</p>
+        </Banner>
+      )}
       {changedSinceOpen && (
-        <div ref={noticeRef} tabIndex={-1} className={styles.banner}>
-          <Banner tone="warn" title={`${tenant.name} is now ${statusWords(tenant.status)}.`}>
-            <p className={styles.line}>
-              Its status changed after you opened this window. Check that this change is still right, then confirm again.
+        <Banner tone="warn" title={`${tenant.name} is now ${statusWords(tenant.status)}.`}>
+          <p className={styles.line}>Its status changed after you opened this window. Check that this change is still right.</p>
+          <Checkbox
+            ref={ackRef}
+            label="I have checked that this change is still right"
+            checked={acknowledged}
+            aria-invalid={ackError && !acknowledged ? true : undefined}
+            aria-describedby={ackError && !acknowledged ? ackErrorId : undefined}
+            onChange={(event) => {
+              setAckFor(event.target.checked ? tenant.status : undefined);
+            }}
+          />
+          {ackError && !acknowledged && (
+            <p id={ackErrorId} className={styles.ackError}>
+              Tick the box to confirm this change is still right.
             </p>
-          </Banner>
-        </div>
+          )}
+        </Banner>
       )}
       <p className={styles.lead}>What happens:</p>
       <ul className={styles.effects}>
@@ -321,6 +357,10 @@ export function StatusDialog({ tenant, target, today, onClose, onChanged }: Stat
         noValidate
         className={styles.form}
         onSubmit={(event) => {
+          if (final) {
+            event.preventDefault();
+            return;
+          }
           setProblem(undefined);
           void handleSubmit(onSubmit)(event);
         }}
@@ -335,7 +375,7 @@ export function StatusDialog({ tenant, target, today, onClose, onChanged }: Stat
             }
             error={errors.trialEnd?.message}
           >
-            <TextInput type="date" min={localTomorrowInput(today)} className={styles.date} {...register("trialEnd")} />
+            <TextInput type="date" min={localTomorrowInput(today)} readOnly={final} className={styles.date} {...register("trialEnd")} />
           </Field>
         )}
         <Field
@@ -344,7 +384,7 @@ export function StatusDialog({ tenant, target, today, onClose, onChanged }: Stat
           help={reasonHelp}
           error={errors.reason?.message}
         >
-          <TextArea aria-describedby={countId} {...register("reason")} />
+          <TextArea aria-describedby={countId} readOnly={final} {...register("reason")} />
         </Field>
         <p id={countId} className={left < 0 ? styles.countOver : styles.count}>
           {`${String(reasonLength)} of ${String(maxReasonLength)} characters`}
@@ -359,7 +399,7 @@ export function StatusDialog({ tenant, target, today, onClose, onChanged }: Stat
             help={`Type ${tenant.name} exactly as shown, with the same capital letters.`}
             error={errors.confirmName?.message}
           >
-            <TextInput autoComplete="off" spellCheck={false} {...register("confirmName")} />
+            <TextInput autoComplete="off" spellCheck={false} readOnly={final} {...register("confirmName")} />
           </Field>
         )}
       </form>

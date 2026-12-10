@@ -44,3 +44,10 @@
   color: var(--color-danger);
   font-weight: var(--font-weight-semibold);
 }
+
+/* The acknowledgement's error: in words, with a bold weight, not by colour alone. */
+.ackError {
+  margin: var(--space-2) 0 0;
+  color: var(--color-danger);
+  font-weight: var(--font-weight-semibold);
+}

@@ -75,14 +75,16 @@ const suspendEffects = [
   "Staff can still view the dealer and change settings as the dealer.",
 ];
 
-const releaseEffects = [
+const releaseEffectsBase = [
   "The dealer's users can sign in again, and texts and emails are sent again.",
   "Leads held during the suspension are released in the order they arrived. Each one's response clock starts now, not when it arrived.",
   "Held texts and emails from people the dealer does not know become leads, and staff at the dealer are notified then.",
   "Paused marketing campaigns carry on within about 15 minutes with their original content, however old. " +
     "Cancel any that should not go out before you continue.",
-  "If the held leads do not appear, use Set to Active again.",
 ];
+
+/** Going live again from Suspended; `remedy` names the menu item that restarts the release from the new status. */
+const releaseEffects = (remedy: string) => [...releaseEffectsBase, `If the held leads do not appear, use ${remedy}.`];
 
 const trialEffects = [
   "The dealer stays live, as on Active.",
@@ -106,7 +108,7 @@ export function statusChangeText(from: TenantStatus, target: TenantStatus): Stat
     case "Suspended":
       return { title: "Suspend dealer", confirm: "Suspend dealer", effects: suspendEffects };
     case "Active":
-      if (from === "Suspended") return { title: "Reactivate dealer", confirm: "Reactivate dealer", effects: releaseEffects };
+      if (from === "Suspended") return { title: "Reactivate dealer", confirm: "Reactivate dealer", effects: releaseEffects("Set to Active again") };
       if (from === "Active") {
         return {
           title: "Set to Active again",
@@ -130,7 +132,9 @@ export function statusChangeText(from: TenantStatus, target: TenantStatus): Stat
       return {
         title: "Set to Trial",
         confirm: "Set to Trial",
-        effects: from === "Suspended" ? [...releaseEffects, trialEffects[1] ?? ""] : trialEffects,
+        // On Trial the menu offers Make Active and Change trial end date, either of which starts the release again.
+        effects:
+          from === "Suspended" ? [...releaseEffects("Make Active or Change trial end date"), trialEffects[1] ?? ""] : trialEffects,
       };
     case "Closed":
       return { title: "Close dealer", confirm: "Close dealer", effects: closeEffects };

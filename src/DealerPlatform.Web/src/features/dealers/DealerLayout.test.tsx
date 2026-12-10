@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import type { ReactNode } from "react";
@@ -393,13 +393,14 @@ describe("DealerLayout", () => {
     open(paths.dealer(lakesideId));
     await screen.findByRole("heading", { level: 1, name: "Lakeside Fictional Motors" });
     const user = userEvent.setup();
-    const box = within(await choose(user, "Suspend"));
-    await user.type(box.getByRole("textbox", { name: /Reason/ }), "Unpaid invoices");
-    await user.click(box.getByRole("button", { name: "Suspend dealer" }));
-    expect(box.getByRole("button", { name: "Suspend dealer" })).toHaveAttribute("aria-disabled", "true");
-    // A second press and Enter in a field send nothing more.
-    await user.click(box.getByRole("button", { name: "Suspend dealer" }));
-    await user.type(box.getByRole("textbox", { name: /Type|Reason/ }), "{Enter}");
+    const box = within(await choose(user, "Set to Trial"));
+    await user.type(box.getByLabelText(/Trial end date/), "2027-01-15");
+    await user.type(box.getByRole("textbox", { name: /Reason/ }), "Pilot");
+    await user.click(box.getByRole("button", { name: "Set to Trial" }));
+    expect(box.getByRole("button", { name: "Set to Trial" })).toHaveAttribute("aria-disabled", "true");
+    // A second press, and Enter in the date field (a form's only text-like input submits it), send nothing more.
+    await user.click(box.getByRole("button", { name: "Set to Trial" }));
+    await user.type(box.getByLabelText(/Trial end date/), "{Enter}");
     await user.keyboard("{Escape}");
     expect(dialog()).toBeInTheDocument();
     await waitFor(() => {
@@ -416,6 +417,16 @@ describe("DealerLayout", () => {
     for (let i = 0; i < 5; i += 1) await user.tab();
     expect(screen.queryByRole("group", { name: "Change status" })).not.toBeInTheDocument();
     expect(changeStatus()).toHaveAttribute("aria-expanded", "false");
+  });
+
+  it("the status menu stays open when focus goes to nothing (a mouse click in Safari does not focus the button)", async () => {
+    await openDealer();
+    const user = userEvent.setup();
+    await user.click(changeStatus());
+    act(() => {
+      changeStatus().blur();
+    });
+    expect(screen.getByRole("group", { name: "Change status" })).toBeInTheDocument();
   });
 
   it("the status menu closes with Escape and gives focus back to its button", async () => {
@@ -453,24 +464,36 @@ describe("DealerLayout", () => {
     expect(fake.statusBodies).toEqual([{ status: "Active", reason: "Held leads did not appear" }]);
   });
 
-  it("reads the dealer again on opening, and asks for one more confirm when its status has changed", async () => {
+  it("reads the dealer again on opening, and needs a tick before sending when its status has changed", async () => {
     const { fake } = await openDealer(lakeside({ status: "Trial", trialEndsAt: "2026-12-31T23:59:59Z" }));
     // Someone else suspended it since the page loaded: the page still shows Trial from its cache.
     fake.setTenant(lakeside({ status: "Suspended" }));
     const user = userEvent.setup();
     const box = within(await choose(user, "Change trial end date"));
-    const notice = await box.findByText("Lakeside Fictional Motors is now Suspended.");
-    expect(notice).toBeInTheDocument();
-    expect(box.getByText(/Check that this change is still right, then confirm again/)).toBeInTheDocument();
+    expect(await box.findByText("Lakeside Fictional Motors is now Suspended.")).toBeInTheDocument();
+    // Announced politely through an announcer that was there before the notice.
+    expect(box.getByTestId("status-dialog-announcer")).toHaveTextContent(
+      "Lakeside Fictional Motors is now Suspended. Check that this change is still right.",
+    );
+    const tick = box.getByRole("checkbox", { name: "I have checked that this change is still right" });
+    expect(tick).not.toBeChecked();
     expect(await axe(document.body)).toHaveNoViolations();
     await user.type(box.getByRole("textbox", { name: /Reason/ }), "Extended pilot");
 
-    // The first press only acknowledges the change.
+    // Without the tick nothing is sent: not by a press, not by a double press, not by Enter twice in the date field.
     await user.click(box.getByRole("button", { name: "Set to Trial" }));
-    expect(fake.statusBodies).toHaveLength(0);
+    expect(await box.findByText("Tick the box to confirm this change is still right.")).toBeInTheDocument();
     await waitFor(() => {
-      expect(notice.closest("[tabindex]")).toHaveFocus();
+      expect(tick).toHaveFocus();
     });
+    expect(tick).toHaveAccessibleDescription("Tick the box to confirm this change is still right.");
+    await user.dblClick(box.getByRole("button", { name: "Set to Trial" }));
+    await user.type(box.getByLabelText(/Trial end date/), "{Enter}{Enter}");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(fake.statusBodies).toHaveLength(0);
+    expect(await axe(document.body)).toHaveNoViolations();
+
+    await user.click(tick);
     await user.click(box.getByRole("button", { name: "Set to Trial" }));
     await waitFor(() => {
       expect(fake.statusBodies).toEqual([{ status: "Trial", reason: "Extended pilot", trialEndsAt: "2026-12-31T23:59:59Z" }]);
@@ -478,6 +501,46 @@ describe("DealerLayout", () => {
     // One read for the page, one for the dialog, one after the change: no storm.
     await waitFor(() => {
       expect(fake.detailRequests()).toBe(3);
+    });
+  });
+
+  it("back on the status it opened for, the dialog sends on the next press without another tick", async () => {
+    const { app, fake } = await openDealer(lakeside({ status: "Trial", trialEndsAt: "2026-12-31T23:59:59Z" }));
+    fake.setTenant(lakeside({ status: "Suspended" }));
+    const user = userEvent.setup();
+    const box = within(await choose(user, "Change trial end date"));
+    await user.click(await box.findByRole("checkbox", { name: "I have checked that this change is still right" }));
+    // It changes back (someone else again), and the page learns of it.
+    fake.setTenant(lakeside({ status: "Trial", trialEndsAt: "2026-12-31T23:59:59Z" }));
+    await app.queryClient.invalidateQueries({ queryKey: ["tenants", "detail"] });
+    await waitFor(() => {
+      expect(box.queryByRole("checkbox")).not.toBeInTheDocument();
+    });
+    await user.type(box.getByRole("textbox", { name: /Reason/ }), "Extended pilot");
+    await user.click(box.getByRole("button", { name: "Save trial end date" }));
+    await waitFor(() => {
+      expect(fake.statusBodies).toHaveLength(1);
+    });
+  });
+
+  it("says when the dealer's latest status could not be checked, and still lets the person continue", async () => {
+    signIn();
+    let failReads = false;
+    const fake = fakeDealer(lakeside());
+    server.use(http.get("/ops/tenants/:tenantId", () => (failReads ? HttpResponse.error() : undefined)), ...fake.handlers);
+    open(paths.dealer(lakesideId));
+    await screen.findByRole("heading", { level: 1, name: "Lakeside Fictional Motors" });
+    failReads = true;
+    const user = userEvent.setup();
+    const box = within(await choose(user, "Suspend"));
+    expect(await box.findByText("We could not check the dealer's latest status.", { selector: "p" })).toBeInTheDocument();
+    expect(box.getByTestId("status-dialog-announcer")).toHaveTextContent("We could not check the dealer's latest status.");
+    expect(await axe(document.body)).toHaveNoViolations();
+    failReads = false;
+    await user.type(box.getByRole("textbox", { name: /Reason/ }), "Unpaid invoices");
+    await user.click(box.getByRole("button", { name: "Suspend dealer" }));
+    await waitFor(() => {
+      expect(fake.statusBodies).toHaveLength(1);
     });
   });
 
@@ -489,9 +552,47 @@ describe("DealerLayout", () => {
     expect(await box.findByText("Lakeside Fictional Motors is now Closed, so its status can no longer change.")).toBeInTheDocument();
     expect(box.queryByRole("button", { name: "Suspend dealer" })).not.toBeInTheDocument();
     expect(box.getByRole("button", { name: "Cancel" })).toBeInTheDocument();
+    expect(box.getByRole("textbox", { name: /Reason/ })).toHaveAttribute("readonly");
     expect(await axe(document.body)).toHaveNoViolations();
     expect(fake.statusBodies).toHaveLength(0);
     expect(fake.detailRequests()).toBe(2);
+  });
+
+  it.each([
+    ["Close", "name", /Type the dealer's name/],
+    ["Set to Trial", "date", /Trial end date/],
+  ] as const)("final after being found closed: Enter in the %s dialog's %s field sends nothing", async (item, _field, label) => {
+    const { fake } = await openDealer();
+    fake.setTenant(lakeside({ status: "Closed" }));
+    const user = userEvent.setup();
+    const box = within(await choose(user, item));
+    await box.findByText("Lakeside Fictional Motors is now Closed, so its status can no longer change.");
+    const input = box.getByLabelText(label);
+    expect(input).toHaveAttribute("readonly");
+    await user.type(input, "{Enter}{Enter}");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(fake.statusBodies).toHaveLength(0);
+  });
+
+  it.each([
+    ["Close", "Close dealer", /Type the dealer's name/],
+    ["Set to Trial", "Set to Trial", /Trial end date/],
+  ] as const)("final after a tenant-closed refusal: Enter in the %s dialog sends nothing more", async (item, confirm, label) => {
+    const { fake } = await openDealer();
+    const user = userEvent.setup();
+    const box = within(await choose(user, item));
+    fake.setTenant(lakeside({ status: "Closed" }));
+    await user.type(box.getByRole("textbox", { name: /Reason/ }), "Leaving");
+    if (item === "Close") await user.type(box.getByLabelText(label), "Lakeside Fictional Motors");
+    else await user.type(box.getByLabelText(label), "2027-01-15");
+    await user.click(box.getByRole("button", { name: confirm }));
+    expect(await box.findByText(/Code for support: tenant-closed/)).toBeInTheDocument();
+    await waitFor(() => {
+      expect(box.queryByRole("button", { name: confirm })).not.toBeInTheDocument();
+    });
+    await user.type(box.getByLabelText(label), "{Enter}{Enter}");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(fake.statusBodies).toHaveLength(1);
   });
 
   it("Unknown_dealer_shows_not_found", async () => {

@@ -35,10 +35,12 @@ export function StatusMenu({ status, buttonRef, onChoose }: StatusMenuProps) {
         buttonRef.current?.focus();
       }
     };
-    // Focus moved out of the menu (Tab past the last item, or elsewhere): close it.
+    // Focus moved to another element outside the menu (Tab past the last item): close it. A null `relatedTarget` is ignored:
+    // Safari and Firefox on macOS do not focus a button on a mouse click, so focus "leaves to nothing" just before the click on an
+    // item lands; clicks outside are handled by the pointerdown listener.
     const container = containerRef.current;
     const onFocusOut = (event: FocusEvent) => {
-      if (!(event.relatedTarget instanceof Node && container?.contains(event.relatedTarget) === true)) setOpen(false);
+      if (event.relatedTarget instanceof Node && container?.contains(event.relatedTarget) !== true) setOpen(false);
     };
     document.addEventListener("pointerdown", onPointerDown);
     document.addEventListener("keydown", onKeyDown);

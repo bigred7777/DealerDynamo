@@ -30,4 +30,20 @@ describe("useViewerToday", () => {
     });
     expect(result.current.getDate()).toBe(13);
   });
+
+  it("schedules the next check when its timer fires while it is still the same day", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 11, 10, 23, 59, 0));
+    const { result } = renderHook(() => useViewerToday());
+    // The clock is set back an hour: the timer due at midnight fires while it is still 10 Dec.
+    vi.setSystemTime(new Date(2026, 11, 10, 22, 59, 0));
+    act(() => {
+      vi.advanceTimersByTime(61_000);
+    });
+    expect(result.current.getDate()).toBe(10);
+    act(() => {
+      vi.advanceTimersByTime(61 * 60_000);
+    });
+    expect(result.current.getDate()).toBe(11);
+  });
 });
