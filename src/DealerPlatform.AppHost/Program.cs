@@ -11,7 +11,8 @@ var sql = builder.AddSqlServer("sql")
     .WithImageTag("2022-CU27-GDR2-ubuntu-22.04")
     .WithDataVolume();
 var database = sql.AddDatabase("database", DevBootstrap.DatabaseName);
-// The test fixtures' pinned images (tests/DealerPlatform.Testing/RabbitMqFixture.cs and RedisFixture.cs), so local runs use the same brokers.
+// The same image tags as the test fixtures (tests/DealerPlatform.Testing/RabbitMqFixture.cs and RedisFixture.cs): RabbitMQ is pinned; Redis
+// uses the floating 7-alpine tag, as RedisFixture.cs does.
 var rabbit = builder.AddRabbitMQ("rabbit")
     .WithImageTag("4.4.1-management-alpine");
 var redis = builder.AddRedis("redis")

@@ -3,7 +3,7 @@
     <OutputType>Exe</OutputType>
     <IsPackable>false</IsPackable>
     <!-- Names this machine's Aspire secrets file (~/.aspire/secrets/<id>/Development.json), where the generated parameters (SQL and broker passwords,
-         the development KEK) are kept between runs. Aspire 17 copied values stored by the 13.x host's user secrets under the same id. -->
+         the development KEK) are kept between runs. Aspire 17 copies values stored by the 13.x host's user secrets (same id) on its first run. -->
     <UserSecretsId>513f70cc-4c5a-44d9-a244-7601c6e3116d</UserSecretsId>
   </PropertyGroup>
   <!-- Aspire 17: a standard .NET project (Aspire.AppHost.Sdk is deprecated). The DCP and the dashboard come from the installed Aspire CLI bundle,
@@ -16,7 +16,9 @@
     <PackageReference Include="Aspire.Hosting.Redis" Version="17.0.1" />
     <PackageReference Include="Aspire.Hosting.SqlServer" Version="17.0.1" />
     <!-- Aspire.Hosting.SqlServer 17.0.1 depends on 10.0.15, which has a high severity advisory (GHSA-jhxf-6qff-p2jg); 10.0.16 is the patched build.
-         Remove this line once an Aspire.Hosting.SqlServer release depends on a patched version. -->
+         Remove this line once an Aspire.Hosting.SqlServer release depends on a patched version: check with
+         `dotnet list src/DealerPlatform.AppHost package` and its vulnerable and include-transitive options (each written with two leading hyphens,
+         which an XML comment cannot hold); restore fails with NU1903 while it is still needed. -->
     <PackageReference Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
   </ItemGroup>
 </Project>
