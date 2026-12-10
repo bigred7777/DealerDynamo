@@ -351,6 +351,65 @@ public sealed class SendGridProvisioningTests(PlatformFixture platform) : IAsync
     }
 
     [Fact]
+    public async Task Own_domain_records_can_be_read_without_writing_and_another_domain_replaces_an_unverified_one()
+    {
+        // Staff console Task 15: GET own-domain reads the unit's domain and its records (with SendGrid's per-record state) again; it takes no
+        // lock, writes no step and no audit row, and creates nothing. Before verification another domain re-points the unit.
+        var (tenantId, rooftopA, _) = await TenantAsync();
+        await CrmTestData.EnableMessagingAsync(Sql, tenantId, [], ContactChannel.Email);
+        await using (var db = TenantScope.Create(Sql, tenantId))
+        {
+            db.RemoveRange(await db.Set<MessagingOnboarding>().ToListAsync());
+            await db.SaveChangesAsync();
+        }
+        var h = await HostAsync();
+        await GroupLiveOnSubdomainAsync(h, tenantId);
+        var read = $"/ops/tenants/{tenantId}/onboarding/email/own-domain?rooftopId={rooftopA}";
+
+        // Nothing requested yet: out of order at domain-requested; an unknown store: 404.
+        var none = await SendAsync(h, HttpMethod.Get, read, null, HttpStatusCode.Conflict, "https://dealer-platform/errors/onboarding-out-of-order");
+        Assert.Equal(OnboardingSteps.DomainRequested, none.GetProperty("blockingStep").GetString());
+        await SendAsync(h, HttpMethod.Get, $"/ops/tenants/{tenantId}/onboarding/email/own-domain?rooftopId={Guid.NewGuid()}", null, HttpStatusCode.NotFound);
+
+        var requested = await ActAsync(h, tenantId, "own-domain", new { rooftopId = rooftopA, domain = "fakemotors-read.example" });
+        var records = requested.GetProperty("dnsRecords").EnumerateArray().ToList();
+        Assert.All(records, r => Assert.False(r.GetProperty("valid").GetBoolean()));
+        // The dealer publishes one record: the read says which one SendGrid found.
+        var first = records[0];
+        h.SendGrid.ExternalDns[first.GetProperty("host").GetString()!] = first.GetProperty("data").GetString()!;
+        var stepBefore = (await StepAsync(tenantId, OnboardingTrack.EmailRooftopDomain, rooftopA, OnboardingSteps.DomainRequested))!;
+        var auditBefore = (await AdminQueryAsync(tenantId, "SELECT COUNT(*) FROM platform.AuditLog WHERE TenantId = @t", ("@t", tenantId)))[0][0];
+        while (h.Fake.Requests.TryDequeue(out _))
+        {
+        }
+
+        var again = await SendAsync(h, HttpMethod.Get, read, null, HttpStatusCode.OK);
+        Assert.Equal(("fakemotors-read.example", rooftopA), (again.GetProperty("domain").GetString(), again.GetProperty("rooftopId").GetGuid()));
+        var states = again.GetProperty("dnsRecords").EnumerateArray().ToDictionary(r => r.GetProperty("host").GetString()!, r => r.GetProperty("valid").GetBoolean());
+        Assert.Equal(records.Count, states.Count);
+        Assert.True(states[first.GetProperty("host").GetString()!]);
+        Assert.Equal(records.Count - 1, states.Values.Count(v => !v));
+        Assert.All(h.Fake.Requests, r => Assert.Equal(HttpMethod.Get, r.Method));
+        var stepAfter = (await StepAsync(tenantId, OnboardingTrack.EmailRooftopDomain, rooftopA, OnboardingSteps.DomainRequested))!;
+        Assert.Equal(stepBefore.RowVersion, stepAfter.RowVersion);
+        Assert.Equal(auditBefore, (await AdminQueryAsync(tenantId, "SELECT COUNT(*) FROM platform.AuditLog WHERE TenantId = @t", ("@t", tenantId)))[0][0]);
+        // The domain and the record values are not logged.
+        Assert.DoesNotContain("fakemotors-read.example", string.Join("\n", _api.Logs.Entries.Select(e => e.AllText)), StringComparison.Ordinal);
+
+        // A failed check, then another domain before verification: the unit now names the new domain, its own records come back, the check's
+        // result stays on domain-verified until the next check, and the first domain's authentication is left in SendGrid (not deleted).
+        await ActAsync(h, tenantId, "own-domain/verify", new { rooftopId = rooftopA }, HttpStatusCode.Conflict, ProvisioningFailed);
+        var swapped = await ActAsync(h, tenantId, "own-domain", new { rooftopId = rooftopA, domain = "fakemotors-other.example" });
+        Assert.All(swapped.GetProperty("dnsRecords").EnumerateArray(), r => Assert.EndsWith("fakemotors-other.example", r.GetProperty("host").GetString()!, StringComparison.Ordinal));
+        Assert.Equal("fakemotors-other.example", (await StepAsync(tenantId, OnboardingTrack.EmailRooftopDomain, rooftopA, OnboardingSteps.DomainRequested))!.ProviderRef);
+        Assert.Equal((OnboardingStepStatus.ActionRequired, SendGridProvisioning.DomainNotVerified),
+            ((await StepAsync(tenantId, OnboardingTrack.EmailRooftopDomain, rooftopA, OnboardingSteps.DomainVerified))!.Status,
+             (await StepAsync(tenantId, OnboardingTrack.EmailRooftopDomain, rooftopA, OnboardingSteps.DomainVerified))!.LastError));
+        Assert.Contains(h.SendGrid.Domains.Values, d => d.Name == "fakemotors-read.example");
+        Assert.Equal("fakemotors-other.example", (await SendAsync(h, HttpMethod.Get, read, null, HttpStatusCode.OK)).GetProperty("domain").GetString());
+    }
+
+    [Fact]
     public async Task Own_domain_verify_switches_from_address()
     {
         var (tenantId, rooftopA, rooftopB) = await TenantAsync();

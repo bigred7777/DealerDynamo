@@ -391,7 +391,9 @@ customer gets two confirmations.
    bounces, unsubscribes and spam reports). The dealer's other webhooks are not touched.
    - If the dealer's SendGrid plan allows only one event webhook and it is already used by another system, the platform refuses
      (`webhooks-would-be-replaced`) and names the other host. Tell the dealer that the other system will stop receiving those events.
-     Only once the dealer agrees, connect again and confirm the replacement.
+     Only once the dealer agrees, connect again and confirm the replacement. The staff console asks for that confirmation itself, naming
+     the hosts the refusal found. Confirming replaces the account's only webhook as it is at that moment: if the dealer changed it in the
+     meantime, that one is replaced instead.
    - If the plan allows several webhooks and all are in use, the platform refuses (`webhook-limit-reached`). It never chooses which of the
      dealer's webhooks to remove: the dealer must remove one, then you connect again.
    - If the webhook the platform set up now points to DealerDynamo but belongs to a different DealerDynamo connection (another dealer
@@ -400,7 +402,8 @@ customer gets two confirmations.
    - If the dealer's email was set up in managed mode, or was connected to a different SendGrid account before, connecting is refused
      (`mode-switch-not-supported`) before anything is changed in the dealer's account. That needs engineering (section 6).
 5. Set up the dealer's own sending domain, for the whole group or for a store. The platform gives you the DNS records the dealer must
-   publish for that domain. Verify it once the dealer has published them and a DMARC record (a DNS record that tells mail servers how to
+   publish for that domain. The records can be shown again at any time; each says whether SendGrid found it the last time it checked
+   the domain. Showing them changes nothing. Verify it once the dealer has published them and a DMARC record (a DNS record that tells mail servers how to
    treat mail that fails authentication), as in the managed own-domain steps.
 6. Send the test email, then sign off email for the group.
 

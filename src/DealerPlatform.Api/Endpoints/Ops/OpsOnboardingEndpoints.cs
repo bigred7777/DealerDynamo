@@ -77,7 +77,8 @@ namespace DealerPlatform.Api.Endpoints.Ops;
 /// <item><c>test-send</c> <c>{rooftopId, to}</c>: a Transactional test email (returns the message id).</item>
 /// <item><c>own-domain</c> <c>{rooftopId?, domain}</c>: authenticates the dealer's own domain; returns <c>dnsRecords</c> for the dealer to
 /// publish (nothing is written to the platform zone). <c>own-domain/verify</c> <c>{rooftopId?}</c>: validates it and moves the From
-/// address(es) to it.</item>
+/// address(es) to it. Staff console Task 15: <c>GET own-domain?rooftopId=</c> reads the unit's domain and its records (each with SendGrid's
+/// <c>valid</c>) again, read only.</item>
 /// </list></item>
 /// </list>
 /// </summary>
@@ -211,6 +212,7 @@ public static partial class OpsOnboardingEndpoints
             ProvisionAsync(tenantId, "email-own-domain", context, connections, request, loggers,
                 (db, actor) => provisioning.OwnDomainAsync(db, tenantId, body.RooftopId, body.Domain, actor, ct), ct))
             .WithName("provisionEmailOwnDomain").Produces<ProvisioningView>();
+        group.MapGet("/email/own-domain", OwnDomainRecordsAsync).WithName("getEmailOwnDomain").Produces<SendGridProvisioning.OwnDomainRecords>();
         group.MapPost("/email/own-domain/verify", (Guid tenantId, OpsUnitRequest body, HttpContext context, ApiConnectionStrings connections,
                 RequestTenantContext request, SendGridProvisioning provisioning, ILoggerFactory loggers, CancellationToken ct) =>
             ProvisionAsync(tenantId, "email-own-domain-verify", context, connections, request, loggers,
@@ -459,6 +461,30 @@ public static partial class OpsOnboardingEndpoints
             (db, actor) => provisioning.BusinessProfileAsync(db, tenantId, body.RooftopId, input, precondition, businessType, actor, ct), ct);
     }
 
+    /// <summary>
+    /// Staff console Task 15: <c>GET /email/own-domain?rooftopId=</c>, the unit's own domain and its DNS records with SendGrid's per-record state
+    /// (<see cref="SendGridProvisioning.OwnDomainRecordsAsync"/>). Read only: no provisioning lock, no step written, no audit row. Problems as the
+    /// actions'.
+    /// </summary>
+    private static async Task<IResult> OwnDomainRecordsAsync(
+        Guid tenantId, Guid? rooftopId, HttpContext context, ApiConnectionStrings connections, RequestTenantContext request,
+        SendGridProvisioning provisioning, ILoggerFactory loggers, CancellationToken ct)
+    {
+        var subject = OpsEndpoints.Subject(context);
+        SendGridProvisioning.OwnDomainRecords? records;
+        ProvisioningResult.Problem? problem;
+        await using (var connection = await OpsEndpoints.OpenAsync(connections, tenantId, subject, request, ct))
+        {
+            await using var db = OpsSettingsEndpoints.Context(connection, tenantId, request);
+            if (!await db.Set<Tenant>().AnyAsync(t => t.Id == tenantId, ct))
+                return OpsSettingsEndpoints.TenantNotFound();
+            (records, problem) = await provisioning.OwnDomainRecordsAsync(db, tenantId, rooftopId, ct);
+        }
+
+        LogRead(Logger(loggers), subject, tenantId, problem?.ReasonCode ?? "ok");
+        return problem is not null ? Provisioned(problem) : TypedResults.Ok(records);
+    }
+
     private static async Task<IResult> CampaignTextAsync(
         Guid tenantId, Guid? rooftopId, HttpContext context, ApiConnectionStrings connections, RequestTenantContext request,
         TwilioProvisioning provisioning, CancellationToken ct)
@@ -503,8 +529,13 @@ public static partial class OpsOnboardingEndpoints
         var problem = (ProvisioningResult.Problem)result;
         // Plan 5 Task 8: a refusal with its own short explanation (never a credential, a URL or personal data).
         if (problem.Detail is not null && problem.Kind == ProvisioningProblemKind.Conflict)
-            return Problems.Result(StatusCodes.Status409Conflict, ProblemTypes.ProvisioningFailed, "The action could not run.", problem.Detail,
-                new Dictionary<string, object?> { ["reasonCode"] = problem.ReasonCode });
+        {
+            var detailed = new Dictionary<string, object?> { ["reasonCode"] = problem.ReasonCode };
+            // Staff console Task 15: the hosts a webhook refusal is about, as data (host names only), so a confirmation never parses the detail.
+            if (problem.WebhookHosts is not null)
+                detailed["webhookHosts"] = problem.WebhookHosts;
+            return Problems.Result(StatusCodes.Status409Conflict, ProblemTypes.ProvisioningFailed, "The action could not run.", problem.Detail, detailed);
+        }
         var extensions = new Dictionary<string, object?> { ["reasonCode"] = problem.ReasonCode };
         if (problem.View is not null)
             extensions["step"] = problem.View;
@@ -594,6 +625,9 @@ public static partial class OpsOnboardingEndpoints
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Operator {OperatorId} ran onboarding provisioning {Action} for tenant {TenantId}: {Outcome}")]
     private static partial void LogProvisioned(ILogger logger, string operatorId, string action, Guid tenantId, string outcome);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Operator {OperatorId} read the own-domain records of tenant {TenantId}: {Outcome}")]
+    private static partial void LogRead(ILogger logger, string operatorId, Guid tenantId, string outcome);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Operator {OperatorId} reverted the brand unit of rooftop {RooftopId} of tenant {TenantId}")]
     private static partial void LogReverted(ILogger logger, string operatorId, Guid rooftopId, Guid tenantId);

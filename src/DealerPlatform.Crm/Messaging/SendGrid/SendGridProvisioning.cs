@@ -568,7 +568,10 @@ public sealed partial class SendGridProvisioning(
         return new SendGridCallResult.NotFound();
     }
 
-    /// <summary>The records of a domain authentication's <c>dns</c> object (host, type, data), in name order; null when it has none or one is malformed.</summary>
+    /// <summary>
+    /// The records of a domain authentication's <c>dns</c> object (host, type, data, and SendGrid's per-record <c>valid</c>), in name order; null when
+    /// it has none or one is malformed.
+    /// </summary>
     private static List<DnsRecordView>? Records(JsonElement domain)
     {
         if (domain.ValueKind != JsonValueKind.Object || !domain.TryGetProperty("dns", out var dns) || dns.ValueKind != JsonValueKind.Object)
@@ -581,7 +584,8 @@ public sealed partial class SendGridProvisioning(
             var data = SendGridProvisioningClient.Text(member.Value, "data");
             if (host is null || type is null || data is null)
                 return null;
-            records.Add(new DnsRecordView(host.Trim().TrimEnd('.').ToLowerInvariant(), type.Trim().ToLowerInvariant(), data.Trim().TrimEnd('.').ToLowerInvariant()));
+            records.Add(new DnsRecordView(host.Trim().TrimEnd('.').ToLowerInvariant(), type.Trim().ToLowerInvariant(), data.Trim().TrimEnd('.').ToLowerInvariant(),
+                SendGridProvisioningClient.Flag(member.Value, "valid")));
         }
         return records.Count > 0 ? records : null;
     }
@@ -1086,6 +1090,50 @@ public sealed partial class SendGridProvisioning(
                 OnboardingStepStatus.ActionRequired, UnexpectedDnsRecord, actor, ct);
         var finished = await FinishAsync(db, tenantId, action, track, rooftopId, OnboardingSteps.DomainRequested, OnboardingStepStatus.Done, domain, actor, ct);
         return finished is ProvisioningResult.Ok done ? new ProvisioningResult.Ok(done.View with { DnsRecords = records }) : finished;
+    }
+
+    /// <summary>Staff console Task 15: a unit's own domain as SendGrid has it now: its name and its records with SendGrid's per-record state.</summary>
+    public sealed record OwnDomainRecords(Guid? RooftopId, string Domain, IReadOnlyList<DnsRecordView> DnsRecords);
+
+    /// <summary>
+    /// Staff console Task 15: <c>GET own-domain?rooftopId=</c>, read only. The unit's requested domain (<c>domain-requested</c> Done, its
+    /// ProviderRef) looked up in the account that authenticated it (the group's subuser through the parent key, or a dealer-owned channel's own
+    /// account with its own key), answered with its records and SendGrid's per-record <c>valid</c>. No lock, no step written, nothing audited: a
+    /// look-up never creates (a domain SendGrid no longer has is 422 <c>provider-object-missing</c>). Refused as the actions are: 503 platform
+    /// settings (managed only), 404 store, 409 <see cref="SendGridAdoption.NotConnected"/> (dealer-owned), the account problems, 409
+    /// <c>onboarding-out-of-order</c> at <c>domain-requested</c> while none is requested; SendGrid failures as reason codes (a refused dealer key:
+    /// <see cref="SendGridAdoption.AuthFailedCode"/>). Logs carry reason codes only, never the domain or a record.
+    /// </summary>
+    public async Task<(OwnDomainRecords? Records, ProvisioningResult.Problem? Problem)> OwnDomainRecordsAsync(
+        PlatformDbContext db, Guid tenantId, Guid? rooftopId, CancellationToken ct)
+    {
+        var dealerOwned = await DealerOwnedAsync(db, tenantId, ct);
+        var parentKey = ParentKey();
+        if (!dealerOwned && parentKey is null)
+            return (null, NotConfigured(ParentNotConfigured));
+        if (!dealerOwned && SharedParentDomain() is null)
+            return (null, NotConfigured(DomainNotConfigured));
+        if (rooftopId is { } r && !await RooftopExistsAsync(db, r, ct))
+            return (null, new ProvisioningResult.Problem(ProvisioningProblemKind.NotFound, "rooftop-not-found"));
+        if (dealerOwned && await NotConnectedAsync(db, ct) is { } notConnected)
+            return (null, notConnected);
+        var (account, accountProblem) = await AccountAsync(db, tenantId, dealerOwned, parentKey, ct);
+        if (account is null)
+            return (null, accountProblem);
+        if (await StepRowAsync(db, DomainTrack(rooftopId), rooftopId, OnboardingSteps.DomainRequested, ct)
+            is not { Status: OnboardingStepStatus.Done, ProviderRef: { Length: > 0 } domain })
+            return (null, new ProvisioningResult.Problem(ProvisioningProblemKind.OutOfOrder, "out-of-order", BlockingStep: OnboardingSteps.DomainRequested));
+
+        var found = await FindDomainAsync(account.Key, account.OnBehalfOf, domain, ct);
+        if (found is SendGridCallResult.Ok ok && Records(ok.Body) is { } records)
+            return (new OwnDomainRecords(rooftopId, domain, records), null);
+        var (kind, _, code) = Classify(found is SendGridCallResult.Ok ? new SendGridCallResult.Unavailable() : found);
+        if (found is SendGridCallResult.NotFound)
+            code = "provider-object-missing";
+        else if (dealerOwned && found is SendGridCallResult.AuthFailed)
+            code = SendGridAdoption.AuthFailedCode;
+        LogCallFailed(logger, tenantId, "own-domain-read", OnboardingSteps.DomainRequested, code);
+        return (null, new ProvisioningResult.Problem(kind, code));
     }
 
     /// <summary>

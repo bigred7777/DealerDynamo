@@ -5304,6 +5304,98 @@
             "cookie": [ ]
           }
         ]
+      },
+      "get": {
+        "tags": [
+          "Ops"
+        ],
+        "operationId": "getEmailOwnDomain",
+        "parameters": [
+          {
+            "name": "tenantId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "rooftopId",
+            "in": "query",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OwnDomainRecords"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request is not valid (problem type validation-failed, field messages in errors), or the antiforgery token is missing or invalid.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sign-in required.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed for this account (or a restricted session, or an impersonation it does not allow).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The resource was not found.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error, as RFC 9457 problem details.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "cookie": [ ]
+          }
+        ]
       }
     },
     "/ops/tenants/{tenantId}/onboarding/email/own-domain/verify": {
@@ -7914,7 +8006,8 @@
         "required": [
           "host",
           "type",
-          "data"
+          "data",
+          "valid"
         ],
         "type": "object",
         "properties": {
@@ -7926,6 +8019,9 @@
           },
           "data": {
             "type": "string"
+          },
+          "valid": {
+            "type": "boolean"
           }
         }
       },
@@ -9724,6 +9820,32 @@
           }
         }
       },
+      "OwnDomainRecords": {
+        "required": [
+          "rooftopId",
+          "domain",
+          "dnsRecords"
+        ],
+        "type": "object",
+        "properties": {
+          "rooftopId": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "uuid"
+          },
+          "domain": {
+            "type": "string"
+          },
+          "dnsRecords": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DnsRecordView"
+            }
+          }
+        }
+      },
       "Problem": {
         "type": "object",
         "properties": {
@@ -9778,6 +9900,27 @@
           "blockingStep": {
             "type": "string",
             "description": "Onboarding: the earlier step to finish first (onboarding-out-of-order)."
+          },
+          "webhookHosts": {
+            "type": "array",
+            "items": {
+              "required": [
+                "host",
+                "ours"
+              ],
+              "type": "object",
+              "properties": {
+                "host": {
+                  "type": "string",
+                  "description": "A host name, never a URL."
+                },
+                "ours": {
+                  "type": "boolean",
+                  "description": "DealerDynamo's own webhook host."
+                }
+              }
+            },
+            "description": "Onboarding (webhooks-would-be-replaced, webhook-limit-reached): the webhooks' host names, read in this request; ours = DealerDynamo's own host."
           },
           "step": {
             "$ref": "#/components/schemas/ProvisioningView"

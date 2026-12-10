@@ -73,8 +73,17 @@ public sealed record ProvisioningView(
     public IReadOnlyList<DnsRecordView>? DnsRecords { get; init; }
 }
 
-/// <summary>Plan 4 Task 13: one DNS record of a SendGrid domain authentication (<c>cname</c>), as the dealer publishes it.</summary>
-public sealed record DnsRecordView(string Host, string Type, string Data);
+/// <summary>
+/// Plan 4 Task 13: one DNS record of a SendGrid domain authentication (<c>cname</c>), as the dealer publishes it. Staff console Task 15:
+/// <see cref="Valid"/> is SendGrid's own per-record flag (as of its last validation of the domain).
+/// </summary>
+public sealed record DnsRecordView(string Host, string Type, string Data, bool Valid);
+
+/// <summary>
+/// Staff console Task 15: one webhook a refusal is about, by host name only (never the URL, which can carry another system's token).
+/// <see cref="Ours"/>: the host is DealerDynamo's own webhook host (the webhook may belong to another DealerDynamo connection).
+/// </summary>
+public sealed record WebhookHostView(string Host, bool Ours);
 
 /// <summary>The outcome of a <see cref="TwilioProvisioning"/> action.</summary>
 public abstract record ProvisioningResult
@@ -86,11 +95,13 @@ public abstract record ProvisioningResult
     /// <summary>
     /// Not completed. <see cref="ReasonCode"/> is a short code (never provider text); <see cref="Field"/> names the invalid field;
     /// <see cref="BlockingStep"/> the step to finish first; <see cref="View"/> the step's state when one was moved. Plan 5 Task 8:
-    /// <see cref="Detail"/> is a short human explanation for the problem body (never a credential, a full URL or personal data).
+    /// <see cref="Detail"/> is a short human explanation for the problem body (never a credential, a full URL or personal data). Staff console
+    /// Task 15: <see cref="WebhookHosts"/>, the host names of the webhooks a refusal is about (read in the same request), for the problem body's
+    /// <c>webhookHosts</c> extension.
     /// </summary>
     public sealed record Problem(
         ProvisioningProblemKind Kind, string ReasonCode, string? Field = null, string? BlockingStep = null, ProvisioningView? View = null,
-        string? Detail = null)
+        string? Detail = null, IReadOnlyList<WebhookHostView>? WebhookHosts = null)
         : ProvisioningResult;
 }
 
