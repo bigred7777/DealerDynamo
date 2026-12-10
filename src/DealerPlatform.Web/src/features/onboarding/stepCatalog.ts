@@ -9,11 +9,28 @@ import type { OnboardingTrack } from "./types";
  */
 export type StepSource = "step" | "profile" | "connection";
 
+/**
+ * How the dealer's channel is set up: `managed` (DealerDynamo's own provider account creates everything) or `dealerOwned` (the
+ * dealer's own account is connected). The server's steps are the same in both; the mode decides which wizard-only steps apply and
+ * which actions complete the server's steps.
+ */
+export type AccountMode = "managed" | "dealerOwned";
+
+const bothModes: readonly AccountMode[] = ["managed", "dealerOwned"];
+const managedOnly: readonly AccountMode[] = ["managed"];
+
 /** One wizard step: what staff read about it, and how it is completed. */
 export interface StepDefinition {
   track: OnboardingTrack;
-  /** The step's id in the wizard and the address (`?step=`). Unique within a tab. */
+  /** The step's id in the wizard and the address (`?step=`). Unique within a tab (`onboardingTabs`). */
   id: string;
+  /** The modes the step applies in. A step that does not apply is left out of the wizard for that mode. */
+  modes: readonly AccountMode[];
+  /**
+   * The server step that sets this one up before it is run (the campaign action creates the messaging service and leaves its step
+   * InProgress): while that step is not Done, or became Done after this step's last change, this step reads Not started.
+   */
+  preparedBy?: string;
   source: StepSource;
   /** The server's step name behind it (for `profile`, the step whose `hasProfile` it reads); null for `connection`. */
   serverStep: string | null;
@@ -45,6 +62,7 @@ const catalog: Readonly<Record<OnboardingTrack, readonly StepDefinition[]>> = {
       id: "business-details",
       source: "profile",
       serverStep: "business-profile",
+      modes: managedOnly,
       title: "Business details",
       description:
         "The business's legal name, tax ID, address and a contact person, exactly as registered with the tax authorities. Twilio and the carriers check them against official records.",
@@ -56,6 +74,7 @@ const catalog: Readonly<Record<OnboardingTrack, readonly StepDefinition[]>> = {
       id: "subaccount",
       source: "connection",
       serverStep: null,
+      modes: managedOnly,
       title: "Twilio account",
       description:
         "A Twilio account for this dealer under DealerDynamo's own Twilio account, so one dealer's texting never affects another's.",
@@ -66,6 +85,7 @@ const catalog: Readonly<Record<OnboardingTrack, readonly StepDefinition[]>> = {
       track: "SmsBrand",
       id: "business-profile",
       source: "step",
+      modes: bothModes,
       serverStep: "business-profile",
       title: "Register business",
       description: "Sends the business details to Twilio, which reviews them before the brand can be registered.",
@@ -77,6 +97,7 @@ const catalog: Readonly<Record<OnboardingTrack, readonly StepDefinition[]>> = {
       track: "SmsBrand",
       id: "brand",
       source: "step",
+      modes: bothModes,
       serverStep: "brand",
       title: "Register brand",
       description: "Registers the dealer's brand with the carriers' texting registry.",
@@ -89,6 +110,7 @@ const catalog: Readonly<Record<OnboardingTrack, readonly StepDefinition[]>> = {
       track: "SmsBrand",
       id: "campaign",
       source: "step",
+      modes: bothModes,
       serverStep: "campaign",
       title: "Campaign",
       description: "Registers what the dealer will text customers about, with sample messages and how customers agree to receive texts.",
@@ -100,7 +122,9 @@ const catalog: Readonly<Record<OnboardingTrack, readonly StepDefinition[]>> = {
       track: "SmsBrand",
       id: "messaging-service",
       source: "step",
+      modes: bothModes,
       serverStep: "messaging-service",
+      preparedBy: "campaign",
       title: "Messaging service",
       description: "Connects the dealer's texting to DealerDynamo, so replies, delivery reports and opt-outs come back to the CRM.",
       completedBy: "Done when DealerDynamo has set up the service, after you run this step.",
@@ -110,6 +134,7 @@ const catalog: Readonly<Record<OnboardingTrack, readonly StepDefinition[]>> = {
       track: "SmsBrand",
       id: "carrier-optout",
       source: "step",
+      modes: bothModes,
       serverStep: "carrier-optout",
       title: "Carrier opt-out",
       description:
@@ -123,6 +148,7 @@ const catalog: Readonly<Record<OnboardingTrack, readonly StepDefinition[]>> = {
       track: "SmsRooftop",
       id: "number",
       source: "step",
+      modes: bothModes,
       serverStep: "number",
       title: "Phone number",
       description: "Buys a local phone number for the store to text from.",
@@ -133,6 +159,7 @@ const catalog: Readonly<Record<OnboardingTrack, readonly StepDefinition[]>> = {
       track: "SmsRooftop",
       id: "test-send",
       source: "step",
+      modes: bothModes,
       serverStep: "test-send",
       title: "Test text",
       description: "Sends a test text from the store's number to a real phone, to show that texting works.",
@@ -144,6 +171,7 @@ const catalog: Readonly<Record<OnboardingTrack, readonly StepDefinition[]>> = {
       track: "SmsRooftop",
       id: "live",
       source: "step",
+      modes: bothModes,
       serverStep: "live",
       title: "Go live",
       description: "Staff sign-off. From then on the store sends texts.",
@@ -156,6 +184,7 @@ const catalog: Readonly<Record<OnboardingTrack, readonly StepDefinition[]>> = {
       track: "EmailGroup",
       id: "subuser",
       source: "step",
+      modes: bothModes,
       serverStep: "subuser",
       title: "SendGrid account",
       description: "A SendGrid account for this dealer under DealerDynamo's own SendGrid account.",
@@ -166,6 +195,7 @@ const catalog: Readonly<Record<OnboardingTrack, readonly StepDefinition[]>> = {
       track: "EmailGroup",
       id: "subdomain",
       source: "step",
+      modes: bothModes,
       serverStep: "subdomain",
       title: "Sending domain",
       description: "Sets up the dealer's sending address on a DealerDynamo domain, so its email is trusted by mail providers.",
@@ -177,6 +207,7 @@ const catalog: Readonly<Record<OnboardingTrack, readonly StepDefinition[]>> = {
       track: "EmailGroup",
       id: "test-send",
       source: "step",
+      modes: bothModes,
       serverStep: "test-send",
       title: "Test email",
       description: "Sends a test email to a real address, to show that email works.",
@@ -188,6 +219,7 @@ const catalog: Readonly<Record<OnboardingTrack, readonly StepDefinition[]>> = {
       track: "EmailGroup",
       id: "live",
       source: "step",
+      modes: bothModes,
       serverStep: "live",
       title: "Go live",
       description: "Staff sign-off. From then on the dealer sends email.",
@@ -198,8 +230,9 @@ const catalog: Readonly<Record<OnboardingTrack, readonly StepDefinition[]>> = {
   EmailRooftopDomain: [
     {
       track: "EmailRooftopDomain",
-      id: "domain-requested",
+      id: "store-domain-requested",
       source: "step",
+      modes: bothModes,
       serverStep: "domain-requested",
       title: "Store's own domain",
       description: "Starts sending from the store's own domain: the dealer publishes the records DealerDynamo gives.",
@@ -208,8 +241,9 @@ const catalog: Readonly<Record<OnboardingTrack, readonly StepDefinition[]>> = {
     },
     {
       track: "EmailRooftopDomain",
-      id: "domain-verified",
+      id: "store-domain-verified",
       source: "step",
+      modes: bothModes,
       serverStep: "domain-verified",
       title: "Check the store's domain",
       description: "Checks that the dealer has published the records.",
@@ -218,8 +252,9 @@ const catalog: Readonly<Record<OnboardingTrack, readonly StepDefinition[]>> = {
     },
     {
       track: "EmailRooftopDomain",
-      id: "live",
+      id: "store-domain-live",
       source: "step",
+      modes: bothModes,
       serverStep: "live",
       title: "Store's domain in use",
       description: "The store's email is sent from its own domain.",
@@ -230,8 +265,9 @@ const catalog: Readonly<Record<OnboardingTrack, readonly StepDefinition[]>> = {
   EmailGroupDomain: [
     {
       track: "EmailGroupDomain",
-      id: "domain-requested",
+      id: "group-domain-requested",
       source: "step",
+      modes: bothModes,
       serverStep: "domain-requested",
       title: "Dealer's own domain",
       description: "Starts sending from the dealer's own domain: the dealer publishes the records DealerDynamo gives.",
@@ -240,8 +276,9 @@ const catalog: Readonly<Record<OnboardingTrack, readonly StepDefinition[]>> = {
     },
     {
       track: "EmailGroupDomain",
-      id: "domain-verified",
+      id: "group-domain-verified",
       source: "step",
+      modes: bothModes,
       serverStep: "domain-verified",
       title: "Check the dealer's domain",
       description: "Checks that the dealer has published the records.",
@@ -250,8 +287,9 @@ const catalog: Readonly<Record<OnboardingTrack, readonly StepDefinition[]>> = {
     },
     {
       track: "EmailGroupDomain",
-      id: "live",
+      id: "group-domain-live",
       source: "step",
+      modes: bothModes,
       serverStep: "live",
       title: "Dealer's domain in use",
       description: "The dealer's email is sent from its own domain.",
@@ -264,9 +302,20 @@ const catalog: Readonly<Record<OnboardingTrack, readonly StepDefinition[]>> = {
 /** The tracks the catalog describes, in the server's order. */
 export const onboardingTracks: readonly OnboardingTrack[] = ["SmsBrand", "SmsRooftop", "EmailGroup", "EmailRooftopDomain", "EmailGroupDomain"];
 
-/** The wizard steps of `track`, in order. */
-export function trackSteps(track: OnboardingTrack): readonly StepDefinition[] {
+/** The tracks each wizard tab shows, in lookup order (the store's track first is never assumed). Step ids are unique within a tab. */
+export const onboardingTabs: Readonly<Record<"texting" | "email", readonly OnboardingTrack[]>> = {
+  texting: ["SmsBrand", "SmsRooftop"],
+  email: ["EmailGroup", "EmailRooftopDomain", "EmailGroupDomain"],
+};
+
+/** Every step of `track`, in order, whatever the mode (for checks against the server). */
+export function allTrackSteps(track: OnboardingTrack): readonly StepDefinition[] {
   return catalog[track];
+}
+
+/** The wizard steps of `track` that apply in `mode`, in order. */
+export function trackSteps(track: OnboardingTrack, mode: AccountMode): readonly StepDefinition[] {
+  return catalog[track].filter((d) => d.modes.includes(mode));
 }
 
 /** The definition of step `id` of `track`, or undefined for one the catalog does not know. */
@@ -275,9 +324,13 @@ export function stepDefinition(track: OnboardingTrack, id: string): StepDefiniti
 }
 
 /**
- * The wizard step a server step name stands for in `track` (the `step`-sourced one, else the step with that id, such as
- * `subaccount`), for naming a step the server says to finish first.
+ * The wizard step a server step name (or a wizard step id, such as `subaccount`) stands for, looked up in `tracks` in order: the
+ * server names brand steps when it refuses a store's action (a phone number needs the brand's messaging service).
  */
-export function stepForServerStep(track: OnboardingTrack, serverStep: string): StepDefinition | undefined {
-  return catalog[track].find((d) => d.source === "step" && d.serverStep === serverStep) ?? catalog[track].find((d) => d.id === serverStep);
+export function findStep(tracks: readonly OnboardingTrack[], name: string): StepDefinition | undefined {
+  for (const track of tracks) {
+    const found = catalog[track].find((d) => d.source === "step" && d.serverStep === name) ?? catalog[track].find((d) => d.id === name);
+    if (found !== undefined) return found;
+  }
+  return undefined;
 }

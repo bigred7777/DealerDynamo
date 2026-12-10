@@ -1,13 +1,13 @@
 import { useQuery } from "@tanstack/react-query";
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import { readApi } from "../../api/client";
 import { ApiError, toApiError } from "../../api/problem";
-import { dealerKey } from "../dealers/useDealer";
+import { dealerKey, useDealer } from "../dealers/useDealer";
+import type { Entitlement } from "../limits/limitRows";
 import { entitlementsKey, fetchEntitlements, limitsKey } from "../limits/useContractLimits";
-import { isDealerOwned as dealerOwned, wizardSteps } from "./onboardingModel";
+import { isDealerOwned as dealerOwned } from "./onboardingModel";
 import { pollInterval, type StepStatus } from "./onboardingStatus";
-import { onboardingTracks } from "./stepCatalog";
-import type { Channel, TrackView } from "./types";
+import type { Channel, Connection, TrackView } from "./types";
 
 /** The onboarding query (`GET /ops/tenants/{tenantId}/onboarding`), under the dealer's key so a status change refreshes it too. */
 export const onboardingKey = (tenantId: string) => [...dealerKey(tenantId), "onboarding"] as const;
@@ -15,58 +15,84 @@ export const onboardingKey = (tenantId: string) => [...dealerKey(tenantId), "onb
 export const connectionsKey = (tenantId: string) => [...limitsKey(tenantId), "connections"] as const;
 
 /**
- * Which step statuses decide polling: the steps on screen. Called with the latest tracks and the injected `now` on every poll
- * decision. The default watches every step of every track.
+ * What the onboarding query holds: the tracks, when they were read by the injected clock (`readAt`, milliseconds), and how far the
+ * server's clock is ahead of the injected one (`offsetMs`, from the response's `Date` header; 0 without one).
  */
-export type WatchSteps = (tracks: readonly TrackView[], now: Date) => readonly StepStatus[];
+export interface OnboardingData {
+  tracks: TrackView[];
+  readAt: number;
+  offsetMs: number;
+}
 
-const watchAll: WatchSteps = (tracks, now) =>
-  onboardingTracks.flatMap((track) =>
-    (tracks.find((t) => t.track === track)?.units ?? []).flatMap((unit) => wizardSteps(tracks, [], track, unit.rooftopId, now).map((s) => s.status)),
-  );
+/**
+ * The three reads a wizard needs, all loaded. A `WizardLayout` takes this, so a wizard cannot be shown before the connections are
+ * in (the "Twilio account" step would read Not started, then Done).
+ */
+export interface OnboardingReady {
+  tracks: TrackView[];
+  connections: Connection[];
+  entitlements: Entitlement[];
+  /** When the onboarding was last read, by the injected clock (milliseconds). */
+  readAt: number;
+  /** The server's time as the page knows it now: the injected clock plus the offset seen at the last read. */
+  serverNow: () => Date;
+}
+
+/**
+ * Which step statuses decide polling: the steps on screen, worked out from the latest tracks and connections at the server's time.
+ * Called on every poll decision.
+ */
+export type WatchSteps = (tracks: readonly TrackView[], connections: readonly Connection[], serverNow: Date) => readonly StepStatus[];
 
 export interface UseOnboardingOptions {
-  /** The clock (tests fix it). Read for the polling rule and `isDealerOwned`. */
+  /** The clock (tests fix it). The only source of time for the polling rule, `readAt` and `isDealerOwned`. */
   now: () => Date;
   /** The steps on screen, for the polling rule. Read from a ref, so a new function each render is fine. */
-  watch?: WatchSteps | undefined;
+  watch: WatchSteps;
 }
 
 /** Why the last re-read failed while data is on screen: `forbidden` (403) or `failed` (anything else). */
 export type RefreshProblem = "forbidden" | "failed";
 
+function offsetFrom(response: Response, readAt: number): number {
+  const header = response.headers.get("Date");
+  const server = header === null ? Number.NaN : Date.parse(header);
+  return Number.isNaN(server) ? 0 : server - readAt;
+}
+
 /**
  * A dealer's onboarding, for the wizard tabs. Three reads, each under `dealerKey(tenantId)`:
  * - the onboarding (`onboardingKey`): polled while a step on screen (`watch`) is running (every 15 s) or waiting on the provider
- *   (every 60 s), otherwise not. Polling pauses while the browser tab is hidden (TanStack's default) and re-reads on return. A failed
- *   poll keeps the data (`refreshProblem` says so; it does not change from poll to poll, so a page's announcer says it once).
- * - the connections (`connectionsKey`): the "Twilio account" step and the mode. Not polled; refresh after an action that changes them.
+ *   (every 60 s), otherwise not, and never for a Closed dealer. Polling pauses while the browser tab is hidden (TanStack's default);
+ *   the data is always stale, so returning to the tab re-reads at once. A failed poll keeps the data (`refreshProblem` says so; it
+ *   does not change from poll to poll, so a page's announcer says it once, and it clears when a read succeeds again).
+ * - the connections (`connectionsKey`): the "Twilio account" step and the mode. Not polled; refreshed by the actions that change them.
  * - the contract limits (`entitlementsKey`, shared with the Contract limits tab): the mode before any connection, and the contract.
  *
- * `isDealerOwned(channel)` is the server's rule (see `onboardingModel.isDealerOwned`), or undefined until both reads it needs are in.
- * `refetch()` re-reads the onboarding only ("Refresh now"). `lastRefreshed` is when the onboarding was last read (0 before).
+ * `ready` is all three, loaded (undefined until then); `isDealerOwned(channel)` is the server's rule (undefined until loaded);
+ * `refetch()` re-reads the onboarding only ("Refresh now"); `lastRefreshed` is `readAt` by the injected clock (0 before).
  */
-export function useOnboarding(tenantId: string, { now, watch = watchAll }: UseOnboardingOptions) {
+export function useOnboarding(tenantId: string, { now, watch }: UseOnboardingOptions) {
+  const { isClosed } = useDealer(tenantId);
   const watchRef = useRef(watch);
   const nowRef = useRef(now);
-  useEffect(() => {
-    watchRef.current = watch;
-    nowRef.current = now;
-  });
+  const closedRef = useRef(isClosed);
+  const connectionsRef = useRef<readonly Connection[]>([]);
 
   const overview = useQuery({
     queryKey: onboardingKey(tenantId),
-    queryFn: async ({ signal }) => {
+    queryFn: async ({ signal }): Promise<OnboardingData> => {
       const { data, error, response } = await readApi.GET("/ops/tenants/{tenantId}/onboarding", { params: { path: { tenantId } }, signal });
       if (data === undefined || !response.ok) throw toApiError(response, error);
-      return data;
+      const readAt = nowRef.current().getTime();
+      return { tracks: data.tracks, readAt, offsetMs: offsetFrom(response, readAt) };
     },
     // Always stale: returning to the browser tab (or to this dealer tab) re-reads at once, so the page catches up after a pause.
     staleTime: 0,
     refetchInterval: (query) => {
       const data = query.state.data;
-      if (data === undefined) return false;
-      return pollInterval(watchRef.current(data.tracks, nowRef.current()));
+      if (data === undefined || closedRef.current) return false;
+      return pollInterval(watchRef.current(data.tracks, connectionsRef.current, new Date(nowRef.current().getTime() + data.offsetMs)));
     },
   });
   const connections = useQuery({
@@ -84,30 +110,52 @@ export function useOnboarding(tenantId: string, { now, watch = watchAll }: UseOn
     staleTime: 30_000,
   });
 
+  useEffect(() => {
+    watchRef.current = watch;
+    nowRef.current = now;
+    closedRef.current = isClosed;
+    connectionsRef.current = connections.data ?? [];
+  });
+
   const connectionList = connections.data;
   const entitlementList = entitlements.data;
+  const data = overview.data;
   const isDealerOwned = useCallback(
     (channel: Channel): boolean | undefined =>
       connectionList === undefined || entitlementList === undefined ? undefined : dealerOwned(channel, connectionList, entitlementList, nowRef.current()),
     [connectionList, entitlementList],
   );
+  const ready = useMemo<OnboardingReady | undefined>(
+    () =>
+      data === undefined || connectionList === undefined || entitlementList === undefined
+        ? undefined
+        : {
+            tracks: data.tracks,
+            connections: connectionList,
+            entitlements: entitlementList,
+            readAt: data.readAt,
+            serverNow: () => new Date(nowRef.current().getTime() + data.offsetMs),
+          },
+    [data, connectionList, entitlementList],
+  );
   const { refetch } = overview;
   const refetchOverview = useCallback(() => refetch(), [refetch]);
 
   let refreshProblem: RefreshProblem | undefined;
-  if (overview.isError && overview.data !== undefined) {
+  if (overview.isError && data !== undefined) {
     refreshProblem = overview.error instanceof ApiError && overview.error.status === 403 ? "forbidden" : "failed";
   }
 
   return {
+    ready,
     /** The tracks as last read; undefined until the first read succeeds. */
-    tracks: overview.data?.tracks,
+    tracks: data?.tracks,
     overview,
     connections,
     entitlements,
     isDealerOwned,
     refetch: refetchOverview,
-    lastRefreshed: overview.dataUpdatedAt,
+    lastRefreshed: data?.readAt ?? 0,
     refreshProblem,
   };
 }

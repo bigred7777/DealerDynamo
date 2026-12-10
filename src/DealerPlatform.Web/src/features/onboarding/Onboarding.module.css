@@ -170,3 +170,10 @@
   flex-direction: column;
   gap: var(--space-3);
 }
+
+.fieldset {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}

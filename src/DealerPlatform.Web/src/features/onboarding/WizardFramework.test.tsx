@@ -3,127 +3,125 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse } from "msw";
 import { useState } from "react";
+import { Link } from "react-router";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
 import { paths, routePatterns } from "../../app/paths";
 import { routes } from "../../app/routes";
 import { BackButton } from "../../test/BackButton";
 import { fakeAccountServer } from "../../test/fakeAccount";
-import { connection } from "../../test/fixtures/limits";
+import { connection, fakeLimits } from "../../test/fixtures/limits";
 import { fakeOnboarding, type FakeOnboardingOptions, type StepRowFixture } from "../../test/fixtures/onboarding";
 import { fakeDealer, fakeRooftopId, fakeServerNow, fakeTenantId, tenantDetail } from "../../test/fixtures/tenants";
 import { problemResponse } from "../../test/handlers";
 import { renderApp } from "../../test/renderApp";
+import { renderWithProviders } from "../../test/render";
 import { withRouteElement } from "../../test/routeTable";
 import { server } from "../../test/server";
 import { DealerLayout } from "../dealers/DealerLayout";
 import { useDealer, useDealerTenantId } from "../dealers/useDealer";
 import { ActionOutcome } from "./ActionOutcome";
 import { ConfirmActionDialog } from "./ConfirmActionDialog";
-import { wizardSteps, type WizardStepState } from "./onboardingModel";
+import { stepKey, unitKey, wizardSteps, type WizardStepState } from "./onboardingModel";
 import { fastPollMs, firstIncomplete, slowPollMs } from "./onboardingStatus";
+import { SetStepDialog } from "./SetStepDialog";
+import { onboardingTabs } from "./stepCatalog";
 import { StepPanel } from "./StepPanel";
-import { connectionsKey, useOnboarding } from "./useOnboarding";
+import type { Connection, TrackView } from "./types";
+import { connectionsKey, useOnboarding, type OnboardingReady } from "./useOnboarding";
 import { useProvisioningAction } from "./useProvisioningAction";
 import { useWizardStep } from "./useWizardStep";
 import { WizardLayout } from "./WizardLayout";
 
 const tenantId = fakeTenantId(41);
 const north = fakeRooftopId(1);
+const south = fakeRooftopId(2);
 const rooftops = [
   { id: north, name: "Example North Store" },
-  { id: fakeRooftopId(2), name: "Example South Store" },
+  { id: south, name: "Example South Store" },
 ];
 const at = (minutesAgo: number) => new Date(fakeServerNow.getTime() - minutesAgo * 60_000).toISOString();
 
-type ActionPath = "sms/subaccount" | "sms/business-profile" | "sms/brand" | "sms/messaging-service";
+type ActionPath = "sms/subaccount" | "sms/business-profile" | "sms/brand" | "sms/messaging-service" | "sms/number";
 const actions: Partial<Record<string, ActionPath>> = {
   subaccount: "sms/subaccount",
   "business-profile": "sms/business-profile",
   brand: "sms/brand",
   "messaging-service": "sms/messaging-service",
+  number: "sms/number",
 };
 
-/**
- * A minimal wizard page built only from the framework (the real texting page comes later): the group's brand steps, then the first
- * store's steps. Provisioned steps run their action (the brand step after a confirmation); manual steps offer "Mark as done".
- */
-function TestWizardPage({ now }: { now: () => Date }) {
+/** One step's panel with its own action helper (the rule: one per step component). It passes every control on purpose. */
+function TestStep({ step, ready, onRefresh, readOnly }: { step: WizardStepState; ready: OnboardingReady; onRefresh: () => unknown; readOnly: boolean }) {
   const id = useDealerTenantId();
-  const { tenant, isClosed } = useDealer(id);
-  const steps = (tracks: Parameters<typeof wizardSteps>[0], connections: Parameters<typeof wizardSteps>[1], when: Date): WizardStepState[] => [
-    ...wizardSteps(tracks, connections, "SmsBrand", null, when),
-    ...wizardSteps(tracks, connections, "SmsRooftop", north, when),
-  ];
-  const onboarding = useOnboarding(id, { now, watch: (tracks, when) => steps(tracks, [], when).map((s) => s.status) });
-  const all = onboarding.tracks === undefined ? [] : steps(onboarding.tracks, onboarding.connections.data ?? [], now());
-  const { current, select } = useWizardStep(
-    all.map((s) => s.definition.id),
-    onboarding.tracks === undefined ? undefined : (firstIncomplete(all)?.definition.id ?? all[0]?.definition.id),
-  );
   const [confirming, setConfirming] = useState(false);
+  const path = actions[step.definition.id];
   const action = useProvisioningAction({
     tenantId: id,
-    send: (api, path: ActionPath) => {
-      const request = { params: { path: { tenantId: id } }, body: { rooftopId: null } };
-      switch (path) {
+    owner: { key: stepKey(step.definition.track, step.rooftopId, step.definition.id), title: step.definition.title },
+    send: (api, which: ActionPath) => {
+      const request = { params: { path: { tenantId: id } } };
+      switch (which) {
         case "sms/subaccount":
-          return api.POST("/ops/tenants/{tenantId}/onboarding/sms/subaccount", request);
+          return api.POST("/ops/tenants/{tenantId}/onboarding/sms/subaccount", { ...request, body: { rooftopId: null } });
         case "sms/business-profile":
-          // The body's address and contact are required members: null sends no profile (the stored one is used).
           return api.POST("/ops/tenants/{tenantId}/onboarding/sms/business-profile", { ...request, body: { rooftopId: null, address: null, contact: null } });
         case "sms/brand":
-          return api.POST("/ops/tenants/{tenantId}/onboarding/sms/brand", request);
+          return api.POST("/ops/tenants/{tenantId}/onboarding/sms/brand", { ...request, body: { rooftopId: null } });
         case "sms/messaging-service":
-          return api.POST("/ops/tenants/{tenantId}/onboarding/sms/messaging-service", request);
+          return api.POST("/ops/tenants/{tenantId}/onboarding/sms/messaging-service", { ...request, body: { rooftopId: null } });
+        case "sms/number":
+          return api.POST("/ops/tenants/{tenantId}/onboarding/sms/number", { ...request, body: { rooftopId: step.rooftopId } });
       }
     },
     alsoRefresh: [connectionsKey(id)],
   });
-  if (tenant === undefined || onboarding.tracks === undefined) return <p>Loading</p>;
-  const selected = all.find((s) => s.definition.id === current) ?? all[0];
-  if (selected === undefined) return null;
-  const path = actions[selected.definition.id];
-  const run =
-    path === undefined
-      ? undefined
-      : () => {
-          if (selected.definition.id === "brand") setConfirming(true);
-          else void action.run(path);
-        };
+  const start = () => {
+    if (path === undefined) return;
+    const serverName = step.definition.serverStep;
+    const alreadyUnderWay =
+      step.definition.source !== "step" || serverName === null
+        ? undefined
+        : (tracks: readonly TrackView[]) => {
+            const latest = tracks.find((t) => t.track === step.definition.track)?.units.find((u) => u.rooftopId === step.rooftopId)?.steps.find((x) => x.step === serverName);
+            return latest?.status === "WaitingOnProvider" || latest?.status === "Done";
+          };
+    void action.run(path, { alreadyUnderWay }).then(() => {
+      setConfirming(false);
+    });
+  };
   return (
-    <>
-      {onboarding.refreshProblem !== undefined && <p role="status">The setup could not be refreshed.</p>}
-      <WizardLayout
-        label="Texting setup steps"
-        current={selected.definition.id}
-        onSelect={(next) => {
-          action.clear();
-          select(next);
-        }}
-        groups={[
-          { label: "Brand: Whole group", steps: all.slice(0, 7).map((s) => ({ id: s.definition.id, title: s.definition.title, status: s.status })) },
-          { label: "Store: Example North Store", steps: all.slice(7).map((s) => ({ id: s.definition.id, title: s.definition.title, status: s.status })) },
-        ]}
-      >
-        <StepPanel
-          key={selected.definition.id}
-          step={selected}
-          lastRefreshed={onboarding.lastRefreshed}
-          onRefresh={onboarding.refetch}
-          readOnly={isClosed}
-          onRun={selected.status.state === "done" || selected.status.state === "waiting" ? undefined : run}
-          runLabel={`Run ${selected.definition.title.toLowerCase()}`}
-          runBusy={action.busy}
-          manual={selected.definition.manual ? { tenantId: id, rooftopId: selected.definition.track === "SmsRooftop" ? north : null, confirmation: <p>It means the check is done.</p> } : undefined}
-          outcome={<ActionOutcome outcome={action.outcome} track={selected.definition.track} onReload={() => void onboarding.refetch()} />}
-        >
-          <label>
-            Notes for this step <input name="notes" />
-          </label>
-        </StepPanel>
-      </WizardLayout>
-      {confirming && path !== undefined && (
+    <StepPanel
+      step={step}
+      lastRefreshed={ready.readAt}
+      onRefresh={onRefresh}
+      readOnly={readOnly}
+      onRun={
+        path === undefined || step.status.state === "done"
+          ? undefined
+          : () => {
+              if (step.definition.id === "brand") setConfirming(true);
+              else start();
+            }
+      }
+      runLabel={`Run ${step.definition.title.toLowerCase()}`}
+      runBusy={action.busy}
+      manual={{ tenantId: id, confirmation: <p>It means the check is done.</p> }}
+      outcome={
+        <ActionOutcome
+          outcome={action.outcome}
+          onShown={action.shown}
+          tracks={onboardingTabs.texting}
+          onReload={() => {
+            void onRefresh();
+          }}
+        />
+      }
+    >
+      <label>
+        Notes for this step <input name="notes" />
+      </label>
+      {confirming && (
         <ConfirmActionDialog
           title="Register the brand with the carriers?"
           confirmLabel="Register the brand"
@@ -132,15 +130,63 @@ function TestWizardPage({ now }: { now: () => Date }) {
           onClose={() => {
             setConfirming(false);
           }}
-          onConfirm={() => {
-            void action.run(path).then(() => {
-              setConfirming(false);
-            });
-          }}
+          onConfirm={start}
         >
           <p>This registers the brand with the carriers' registry. It cannot be withdrawn here.</p>
         </ConfirmActionDialog>
       )}
+    </StepPanel>
+  );
+}
+
+/**
+ * A minimal wizard page built only from the framework (the real texting page comes later): the group's brand steps, then one
+ * store's steps, with a button to show the other store.
+ */
+function TestWizardPage({ now }: { now: () => Date }) {
+  const id = useDealerTenantId();
+  const { tenant, isClosed } = useDealer(id);
+  const [store, setStore] = useState(north);
+  const steps = (tracks: readonly TrackView[], connections: readonly Connection[], when: Date): WizardStepState[] => [
+    ...wizardSteps(tracks, connections, "SmsBrand", null, when, "managed"),
+    ...wizardSteps(tracks, connections, "SmsRooftop", store, when, "managed"),
+  ];
+  const onboarding = useOnboarding(id, { now, watch: (tracks, connections, when) => steps(tracks, connections, when).map((s) => s.status) });
+  const ready = onboarding.ready;
+  const all = ready === undefined ? [] : steps(ready.tracks, ready.connections, ready.serverNow());
+  const { current, select } = useWizardStep(
+    all.map((s) => s.definition.id),
+    ready === undefined ? undefined : (firstIncomplete(all)?.definition.id ?? all[0]?.definition.id),
+  );
+  if (tenant === undefined || ready === undefined) return <p>Loading</p>;
+  const selected = all.find((s) => s.definition.id === current) ?? all[0];
+  if (selected === undefined) return null;
+  const rail = (list: WizardStepState[]) =>
+    list.map((s) => ({ id: s.definition.id, unitKey: unitKey(s.definition.track, s.rooftopId), title: s.definition.title, status: s.status }));
+  return (
+    <>
+      <Link to={paths.dealerLimits(id)}>Test limits link</Link>
+      <button
+        type="button"
+        onClick={() => {
+          setStore(store === north ? south : north);
+        }}
+      >
+        Test show the other store
+      </button>
+      {onboarding.refreshProblem !== undefined && <p role="status">The setup could not be refreshed.</p>}
+      <WizardLayout
+        ready={ready}
+        label="Texting setup steps"
+        current={selected.definition.id}
+        onSelect={select}
+        groups={[
+          { label: "Brand: Whole group", steps: rail(all.slice(0, 7)) },
+          { label: `Store: ${store === north ? "Example North Store" : "Example South Store"}`, steps: rail(all.slice(7)) },
+        ]}
+      >
+        <TestStep key={stepKey(selected.definition.track, selected.rooftopId, selected.definition.id)} step={selected} ready={ready} onRefresh={onboarding.refetch} readOnly={isClosed} />
+      </WizardLayout>
     </>
   );
 }
@@ -148,8 +194,14 @@ function TestWizardPage({ now }: { now: () => Date }) {
 /** Steps done up to and including `upTo` of the group's brand (the profile saved, the Twilio account made). */
 function doneUpTo(upTo: string): Pick<FakeOnboardingOptions, "rows" | "profiles" | "connections"> {
   const order = ["business-profile", "brand", "campaign", "messaging-service", "carrier-optout"];
-  const rows: StepRowFixture[] = order.slice(0, order.indexOf(upTo) + 1).map((step) => ({ track: "SmsBrand", step, status: "Done", updatedAt: at(600) }));
+  const rows: StepRowFixture[] = order
+    .slice(0, order.indexOf(upTo) + 1)
+    .map((step) => ({ track: "SmsBrand", step, status: "Done", updatedAt: at(600), providerRef: `test-${step}` }));
   return { rows, profiles: [null], connections: [connection("Sms", { config: { subaccountSid: "test-subaccount-1" } })] };
+}
+
+function withRow(options: Pick<FakeOnboardingOptions, "rows" | "profiles" | "connections">, ...rows: StepRowFixture[]) {
+  return { ...options, rows: [...(options.rows ?? []), ...rows] };
 }
 
 interface OpenOptions {
@@ -160,6 +212,7 @@ interface OpenOptions {
 
 async function open(options: Partial<FakeOnboardingOptions> = {}, { path = paths.dealerTexting(tenantId), status = "Active", now = () => fakeServerNow }: OpenOptions = {}) {
   server.use(...fakeAccountServer({ kind: "staff", session: "full" }).handlers);
+  server.use(...fakeLimits(tenantId).handlers); // the Contract limits tab, for tests that start there
   server.use(...fakeDealer(tenantDetail({ id: tenantId, name: "Birch Fictional Motors", status, rooftops: rooftops.map((r) => ({ ...r, timeZone: "Eastern Standard Time" })) })).handlers);
   const fake = fakeOnboarding(tenantId, { rooftops, ...options });
   server.use(...fake.handlers);
@@ -170,7 +223,7 @@ async function open(options: Partial<FakeOnboardingOptions> = {}, { path = paths
       <TestWizardPage now={now} />,
     ),
   });
-  await screen.findByRole("navigation", { name: "Texting setup steps" });
+  if (path.includes("/texting")) await screen.findByRole("navigation", { name: "Texting setup steps" });
   return { app, fake, user: userEvent.setup() };
 }
 
@@ -178,6 +231,25 @@ const rail = () => screen.getByRole("navigation", { name: "Texting setup steps" 
 const railButton = (name: RegExp) => within(rail()).getByRole("button", { name });
 const panel = () => screen.getByRole("region", { name: /^Step \d+:/ });
 const next = () => within(panel()).getByRole("button", { name: /^Next:/ });
+const announcer = () => screen.getByTestId("wizard-announcer");
+/**
+ * Waits (in real time: `waitFor` checks on the faked interval timer, and a read count changes no DOM) until the onboarding has been
+ * read `count` times, then checks it is exactly that.
+ */
+async function readsReach(fake: { reads: () => number }, count: number) {
+  for (let waited = 0; fake.reads() < count && waited < 2_000; waited += 10) {
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    });
+  }
+  expect(fake.reads()).toBe(count);
+}
+
+async function tick(ms: number) {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+}
 
 afterEach(() => {
   vi.useRealTimers();
@@ -195,17 +267,32 @@ describe("onboarding wizard framework", () => {
     expect(railButton(/^1\. Business details, Done$/)).toBeInTheDocument();
     expect(railButton(/^4\. Register brand, Not started$/)).toHaveAttribute("aria-current", "step");
     expect(within(rail()).getByRole("list", { name: "Store: Example North Store" })).toBeInTheDocument();
-    // Choosing a step is a history entry, and its heading takes focus.
+    // Choosing a step is a history entry, and its heading takes focus; choosing the step shown adds nothing.
     await user.click(railButton(/^2\. Twilio account/));
     const heading = await screen.findByRole("heading", { level: 3, name: "Step 2: Twilio account" });
     await waitFor(() => {
       expect(heading).toHaveFocus();
     });
     expect(app.location()).toBe(paths.dealerTexting(tenantId, { step: "subaccount" }));
+    const shown = app.locations.length;
+    await user.click(railButton(/^2\. Twilio account/));
+    expect(app.locations).toHaveLength(shown);
     await user.click(screen.getByRole("button", { name: "Test back" }));
     expect(await screen.findByRole("heading", { level: 3, name: "Step 4: Register brand" })).toBeInTheDocument();
-    // A step in the address wins; an unknown one falls back.
     expect(await axe(document.body)).toHaveNoViolations();
+  });
+
+  it("The_fallback_step_replaces_the_address_and_adds_no_history_entry", async () => {
+    const { app, user } = await open(doneUpTo("business-profile"), { path: paths.dealerLimits(tenantId) });
+    await user.click(await screen.findByRole("link", { name: "Texting" }));
+    await waitFor(() => {
+      expect(app.location()).toBe(paths.dealerTexting(tenantId, { step: "brand" }));
+    });
+    // Back leaves the tab: the step was written in place, not pushed over the address without it.
+    await user.click(screen.getByRole("button", { name: "Test back" }));
+    await waitFor(() => {
+      expect(app.location()).toBe(paths.dealerLimits(tenantId));
+    });
   });
 
   it("Unknown_step_in_the_address_falls_back_to_the_first_incomplete", async () => {
@@ -217,7 +304,7 @@ describe("onboarding wizard framework", () => {
   });
 
   it("Next_is_disabled_until_the_server_says_done", async () => {
-    const { user } = await open({ ...doneUpTo("business-profile"), actionDelay: 0 }, { path: paths.dealerTexting(tenantId, { step: "messaging-service" }) });
+    const { user } = await open(doneUpTo("business-profile"), { path: paths.dealerTexting(tenantId, { step: "messaging-service" }) });
     expect(next()).toBeDisabled();
     expect(next()).toHaveAccessibleName("Next: Carrier opt-out");
     expect(next()).toHaveAccessibleDescription("Next is available once this step is done.");
@@ -237,11 +324,9 @@ describe("onboarding wizard framework", () => {
   });
 
   it("Failed_step_shows_reason_and_remedy_and_blocks_next", async () => {
-    const options = doneUpTo("business-profile");
-    const { user } = await open(
-      { ...options, rows: [...(options.rows ?? []), { track: "SmsBrand", step: "brand", status: "ActionRequired", lastError: "brand-failed:30794" }] },
-      { path: paths.dealerTexting(tenantId, { step: "brand" }) },
-    );
+    const { fake, user } = await open(withRow(doneUpTo("business-profile"), { track: "SmsBrand", step: "brand", status: "ActionRequired", lastError: "brand-failed:30794" }), {
+      path: paths.dealerTexting(tenantId, { step: "brand" }),
+    });
     const box = panel();
     expect(within(box).getByText("Needs attention", { exact: false })).toBeInTheDocument();
     expect(within(box).getByText("The carriers' registry rejected the brand.")).toBeInTheDocument();
@@ -249,27 +334,35 @@ describe("onboarding wizard framework", () => {
     expect(within(box).getByText("Code for support: brand-failed:30794")).toBeInTheDocument();
     expect(within(box).getByText("Provider's code: 30794")).toBeInTheDocument();
     expect(next()).toBeDisabled();
-    // The inputs stay, and so does what was typed, when the status changes under it.
-    await user.type(within(box).getByRole("textbox", { name: "Notes for this step" }), "typed before");
     expect(await axe(document.body)).toHaveNoViolations();
 
-    // A step marked failed by staff says so, also without a code.
-    await user.click(railButton(/^1\. Business details/));
-    await screen.findByRole("heading", { level: 3, name: "Step 1: Business details" });
+    // The status changes under the panel (another rejection): the new reason shows, the panel stays and keeps what was typed.
+    await user.type(within(box).getByRole("textbox", { name: "Notes for this step" }), "typed before");
+    fake.setStep({ track: "SmsBrand", step: "brand", status: "ActionRequired", lastError: "trust-hub-noncompliant" });
+    act(() => {
+      focusManager.setFocused(false);
+    });
+    act(() => {
+      focusManager.setFocused(true);
+    });
+    expect(await within(box).findByText("Twilio's check found the business details incomplete or inconsistent.")).toBeInTheDocument();
+    expect(panel()).toBe(box);
+    expect(within(box).getByRole("textbox", { name: "Notes for this step" })).toHaveValue("typed before");
+    expect(next()).toBeDisabled();
   });
 
   it("Failed_status_from_staff_shows_failed_words", async () => {
-    const options = doneUpTo("messaging-service");
-    await open(
-      { ...options, rows: [...(options.rows ?? []), { track: "SmsBrand", step: "carrier-optout", status: "Failed" }] },
-      { path: paths.dealerTexting(tenantId, { step: "carrier-optout" }) },
-    );
+    await open(withRow(doneUpTo("messaging-service"), { track: "SmsBrand", step: "carrier-optout", status: "Failed" }), {
+      path: paths.dealerTexting(tenantId, { step: "carrier-optout" }),
+    });
     expect(within(panel()).getByText("Staff marked this step as failed.")).toBeInTheDocument();
     expect(railButton(/^7\. Carrier opt-out, Failed$/)).toBeInTheDocument();
+    expect(next()).toBeDisabled();
   });
 
   it("Provisioned_steps_have_no_mark_done_control", async () => {
-    const { user } = await open(doneUpTo("business-profile"));
+    // The page passes "Mark as done" options and an action for every step: the framework decides.
+    const { user } = await open(withRow(doneUpTo("business-profile"), { track: "SmsBrand", step: "brand", status: "WaitingOnProvider", updatedAt: at(30) }));
     for (const name of [/^2\. Twilio account/, /^3\. Register business/, /^4\. Register brand/, /^5\. Campaign/, /^6\. Messaging service/, /^8\. Phone number/, /^9\. Test text/]) {
       await user.click(railButton(name));
       await waitFor(() => {
@@ -278,55 +371,76 @@ describe("onboarding wizard framework", () => {
       expect(within(panel()).queryByRole("button", { name: /Mark as done/ })).not.toBeInTheDocument();
       expect(within(panel()).getByText(/^(Done when|Marked as done)/)).toBeInTheDocument();
     }
+    // The waiting step has no action either, although the page offers one.
+    await user.click(railButton(/^4\. Register brand/));
+    await waitFor(() => {
+      expect(railButton(/^4\. Register brand/)).toHaveAttribute("aria-current", "step");
+    });
+    expect(within(panel()).queryByRole("button", { name: /^Run/ })).not.toBeInTheDocument();
     // Manual steps do have it.
     await user.click(railButton(/^7\. Carrier opt-out/));
     expect(await within(panel()).findByRole("button", { name: "Mark as done" })).toBeInTheDocument();
   });
 
+  it("The_mark_done_dialog_refuses_a_step_the_server_completes", () => {
+    const quiet = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    try {
+      expect(() =>
+        renderWithProviders(
+          <SetStepDialog
+            tenantId={tenantId}
+            track="SmsBrand"
+            rooftopId={null}
+            step="brand"
+            openedWith={undefined}
+            target="Done"
+            title="Mark brand as done?"
+            confirmLabel="Mark as done"
+            doneMessage="Done."
+            onClose={() => undefined}
+            onDone={() => undefined}
+          >
+            <p>Not allowed.</p>
+          </SetStepDialog>,
+        ),
+      ).toThrow("SmsBrand/brand is not completed by hand: it cannot be marked done.");
+    } finally {
+      quiet.mockRestore();
+    }
+  });
+
   it("Waiting_step_polls_and_offers_check_now", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-    const options = doneUpTo("business-profile");
-    const { fake, user } = await open(
-      { ...options, rows: [...(options.rows ?? []), { track: "SmsBrand", step: "brand", status: "WaitingOnProvider", updatedAt: "2026-12-08T17:30:00Z" }] },
-      { path: paths.dealerTexting(tenantId, { step: "brand" }) },
-    );
+    const { fake, user } = await open(withRow(doneUpTo("business-profile"), { track: "SmsBrand", step: "brand", status: "WaitingOnProvider", updatedAt: "2026-12-08T17:30:00Z" }), {
+      path: paths.dealerTexting(tenantId, { step: "brand" }),
+    });
     const box = panel();
     expect(within(box).getByText(/The carriers' registry is reviewing the brand/)).toBeInTheDocument();
-    expect(within(box).getByText("Submitted 8 Dec 2026, 12:30 PM EST")).toBeInTheDocument();
+    expect(within(box).getByText("Last changed 8 Dec 2026, 12:30 PM EST")).toBeInTheDocument();
     expect(within(box).getByText("We ask Twilio for the result every 15 minutes.")).toBeInTheDocument();
-    expect(within(box).getByText(/^This page last refreshed at \d+ Dec 2026, \d+:\d\d (AM|PM) EST\.$/)).toBeInTheDocument();
-    // No action on a waiting step: running it again would only delay the next check.
+    // The refresh time is the injected clock's.
+    expect(within(box).getByText("This page last refreshed at 10 Dec 2026, 10:00 AM EST.")).toBeInTheDocument();
     expect(within(box).queryByRole("button", { name: /^Run/ })).not.toBeInTheDocument();
 
     // A waiting step is re-read every 60 seconds, not every 15.
     const reads = fake.reads();
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(fastPollMs);
-    });
+    await tick(fastPollMs);
     expect(fake.reads()).toBe(reads);
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(slowPollMs - fastPollMs);
-    });
-    await waitFor(() => {
-      expect(fake.reads()).toBe(reads + 1);
-    });
+    await tick(slowPollMs - fastPollMs);
+    await readsReach(fake, reads + 1);
 
     // "Refresh now" only re-reads: no action is sent.
     await user.click(within(box).getByRole("button", { name: "Refresh now" }));
-    await waitFor(() => {
-      expect(fake.reads()).toBe(reads + 2);
-    });
+    await readsReach(fake, reads + 2);
     expect(fake.requests.filter((r) => r.method !== "GET")).toEqual([]);
 
     // The reconciler approves the brand: the next poll shows it, says it once, and moves nothing.
     await user.type(within(box).getByRole("textbox", { name: "Notes for this step" }), "kept");
     const focused = document.activeElement;
     fake.setStep({ track: "SmsBrand", step: "brand", status: "Done", updatedBy: "onboarding-reconciler" });
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(slowPollMs);
-    });
+    await tick(slowPollMs);
     await waitFor(() => {
-      expect(screen.getByTestId("wizard-announcer")).toHaveTextContent("Register brand: Done.");
+      expect(announcer()).toHaveTextContent("Register brand: Done.");
     });
     expect(panel()).toBe(box);
     expect(within(box).getByRole("textbox", { name: "Notes for this step" })).toHaveValue("kept");
@@ -337,56 +451,70 @@ describe("onboarding wizard framework", () => {
 
   it("Polling_stops_when_nothing_is_in_progress_and_when_hidden", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-    const options = doneUpTo("business-profile");
-    const { fake } = await open({ ...options, rows: [...(options.rows ?? []), { track: "SmsBrand", step: "brand", status: "InProgress", updatedAt: at(1) }] }, {
+    const { fake } = await open(withRow(doneUpTo("business-profile"), { track: "SmsBrand", step: "brand", status: "InProgress", updatedAt: at(1) }), {
       path: paths.dealerTexting(tenantId, { step: "brand" }),
     });
     expect(within(panel()).getByText("This step is running now. This page refreshes by itself.")).toBeInTheDocument();
     // Running: every 15 seconds.
     let reads = fake.reads();
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(fastPollMs);
-    });
-    await waitFor(() => {
-      expect(fake.reads()).toBe(reads + 1);
-    });
+    await tick(fastPollMs);
+    await readsReach(fake, reads + 1);
 
     // Hidden: no polls; back: one catch-up read.
     act(() => {
       focusManager.setFocused(false);
     });
     reads = fake.reads();
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(fastPollMs * 4);
-    });
+    await tick(fastPollMs * 4);
     expect(fake.reads()).toBe(reads);
     act(() => {
       focusManager.setFocused(true);
     });
+    await readsReach(fake, reads + 1);
+
+    // It now waits on the provider: every 60 seconds.
+    fake.setStep({ track: "SmsBrand", step: "brand", status: "WaitingOnProvider" });
+    await tick(fastPollMs);
     await waitFor(() => {
-      expect(fake.reads()).toBe(reads + 1);
+      expect(railButton(/^4\. Register brand, Waiting$/)).toBeInTheDocument();
     });
+    reads = fake.reads();
+    await tick(fastPollMs * 3);
+    expect(fake.reads()).toBe(reads);
+    await tick(slowPollMs - fastPollMs * 3);
+    await readsReach(fake, reads + 1);
 
     // It finishes: nothing on screen runs or waits, so polling stops.
     fake.setStep({ track: "SmsBrand", step: "brand", status: "Done" });
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(fastPollMs);
-    });
+    await tick(slowPollMs);
     await waitFor(() => {
       expect(railButton(/^4\. Register brand, Done$/)).toBeInTheDocument();
     });
     reads = fake.reads();
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(slowPollMs * 3);
-    });
+    await tick(slowPollMs * 3);
     expect(fake.reads()).toBe(reads);
+  });
+
+  it("Polling_starts_again_after_an_action_leaves_a_step_waiting", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const { fake, user } = await open(doneUpTo("business-profile"), { path: paths.dealerTexting(tenantId, { step: "brand" }) });
+    let reads = fake.reads();
+    await tick(slowPollMs * 2);
+    expect(fake.reads()).toBe(reads);
+    await user.click(within(panel()).getByRole("button", { name: "Run register brand" }));
+    await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Register the brand" }));
+    await waitFor(() => {
+      expect(railButton(/^4\. Register brand, Waiting$/)).toBeInTheDocument();
+    });
+    reads = fake.reads();
+    await tick(slowPollMs);
+    await readsReach(fake, reads + 1);
   });
 
   it("Unfinished_step_says_run_it_again_and_is_not_polled", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-    const options = doneUpTo("business-profile");
     const { fake } = await open(
-      { ...options, rows: [...(options.rows ?? []), { track: "SmsBrand", step: "brand", status: "InProgress", lastError: "provider-outcome-unknown", updatedAt: at(1) }] },
+      withRow(doneUpTo("business-profile"), { track: "SmsBrand", step: "brand", status: "InProgress", lastError: "provider-outcome-unknown", updatedAt: at(1) }),
       { path: paths.dealerTexting(tenantId, { step: "brand" }) },
     );
     const box = panel();
@@ -395,33 +523,33 @@ describe("onboarding wizard framework", () => {
     expect(within(box).getByText("Code for support: provider-outcome-unknown")).toBeInTheDocument();
     expect(within(box).getByRole("button", { name: "Run register brand" })).toBeInTheDocument();
     const reads = fake.reads();
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(slowPollMs * 2);
-    });
+    await tick(slowPollMs * 2);
     expect(fake.reads()).toBe(reads);
   });
 
-  it("A_poll_that_fails_keeps_the_data_and_says_so_once", async () => {
+  it("A_failed_poll_is_retried_keeps_the_data_and_clears_on_recovery", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
-    const options = doneUpTo("business-profile");
-    const { fake } = await open(
-      { ...options, rows: [...(options.rows ?? []), { track: "SmsBrand", step: "brand", status: "WaitingOnProvider", updatedAt: at(30) }] },
-      { path: paths.dealerTexting(tenantId, { step: "brand" }) },
-    );
-    fake.answerWith("", () => problemResponse(403, "forbidden", "Not allowed."));
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(slowPollMs);
+    const { fake } = await open(withRow(doneUpTo("business-profile"), { track: "SmsBrand", step: "brand", status: "WaitingOnProvider", updatedAt: at(30) }), {
+      path: paths.dealerTexting(tenantId, { step: "brand" }),
     });
+    fake.answerWith("", () => problemResponse(500, "server-error", "Something went wrong."));
+    const reads = fake.reads();
+    await tick(slowPollMs);
     expect(await screen.findByText("The setup could not be refreshed.")).toBeInTheDocument();
+    // The app retries a 5xx twice before giving up.
+    expect(fake.reads()).toBe(reads + 3);
     expect(screen.getByRole("heading", { level: 3, name: "Step 4: Register brand" })).toBeInTheDocument();
+    fake.answerWith("", undefined);
+    await tick(slowPollMs);
+    await waitFor(() => {
+      expect(screen.queryByText("The setup could not be refreshed.")).not.toBeInTheDocument();
+    });
   });
 
   it("Manual_step_can_be_marked_done_with_confirmation", async () => {
-    const options = doneUpTo("messaging-service");
-    const { fake, user } = await open(
-      { ...options, rows: [...(options.rows ?? []), { track: "SmsBrand", step: "carrier-optout", status: "ActionRequired" }] },
-      { path: paths.dealerTexting(tenantId, { step: "carrier-optout" }) },
-    );
+    const { fake, user } = await open(withRow(doneUpTo("messaging-service"), { track: "SmsBrand", step: "carrier-optout", status: "ActionRequired" }), {
+      path: paths.dealerTexting(tenantId, { step: "carrier-optout" }),
+    });
     await user.click(within(panel()).getByRole("button", { name: "Mark as done" }));
     const dialog = await screen.findByRole("dialog", { name: "Mark carrier opt-out as done?" });
     expect(within(dialog).getByText("It means the check is done.")).toBeInTheDocument();
@@ -450,12 +578,13 @@ describe("onboarding wizard framework", () => {
     expect(write?.path).toBe("sms-brand/carrier-optout");
     expect(write?.body).toEqual({ rooftopId: null, status: "Done", reason: "Twilio Support ticket 00000" });
     expect(write?.ifMatch).not.toBe(`"${before ?? ""}"`);
-    // The button is gone once the re-read shows Done: the heading takes focus.
+    // The button is gone once the re-read shows Done: the heading takes focus. The toast says it; the rail does not repeat it.
     const heading = screen.getByRole("heading", { level: 3, name: "Step 7: Carrier opt-out" });
     await waitFor(() => {
       expect(heading).toHaveFocus();
     });
-    expect(within(panel()).queryByRole("button", { name: "Mark as done" })).not.toBeInTheDocument();
+    expect(railButton(/^7\. Carrier opt-out, Done$/)).toBeInTheDocument();
+    expect(announcer()).not.toHaveTextContent("Carrier opt-out: Done");
     expect(within(await screen.findByRole("region", { name: "Notifications" })).getAllByText("Carrier opt-out marked as done.").length).toBeGreaterThan(0);
   });
 
@@ -473,8 +602,7 @@ describe("onboarding wizard framework", () => {
   it("Actions_are_sent_once_and_their_outcomes_explained", async () => {
     const { fake, user } = await open({ profiles: [null] }, { path: paths.dealerTexting(tenantId, { step: "subaccount" }) });
     // Twilio account: one request however often it is pressed; the connection is read again.
-    const runButton = within(panel()).getByRole("button", { name: "Run twilio account" });
-    await user.dblClick(runButton);
+    await user.dblClick(within(panel()).getByRole("button", { name: "Run twilio account" }));
     await waitFor(() => {
       expect(railButton(/^2\. Twilio account, Done$/)).toBeInTheDocument();
     });
@@ -486,24 +614,31 @@ describe("onboarding wizard framework", () => {
     const reads = fake.reads();
     await user.click(await within(panel()).findByRole("button", { name: "Run register business" }));
     expect(await within(panel()).findByText("Another setup step for this dealer was running, so this one did not start.")).toBeInTheDocument();
-    await waitFor(() => {
-      expect(fake.reads()).toBeGreaterThan(reads);
-    });
+    expect(fake.reads()).toBeGreaterThan(reads);
 
     // No answer: not confirmed, never retried.
     fake.answerWith("sms/business-profile", () => HttpResponse.error());
     await user.click(within(panel()).getByRole("button", { name: "Run register business" }));
     expect(await within(panel()).findByText("We could not confirm whether this worked.")).toBeInTheDocument();
-    // A 502 with a reason code is a known answer.
+    // A 502 with a reason code is a known answer, and the step records it.
     fake.answerWith("sms/business-profile", () =>
       problemResponse(502, "provisioning-failed", "The provider call did not complete.", { reasonCode: "provider-outcome-unknown" }),
     );
     await user.click(within(panel()).getByRole("button", { name: "Run register business" }));
-    expect(await within(panel()).findByText("Code for support: provider-outcome-unknown")).toBeInTheDocument();
+    // Said by the outcome and by the step's own status (which the server recorded).
+    await waitFor(() => {
+      expect(within(panel()).getAllByText("Code for support: provider-outcome-unknown")).toHaveLength(2);
+    });
+    expect(await within(panel()).findByText("This did not finish. Run it again.")).toBeInTheDocument();
     expect(fake.requests.filter((r) => r.path === "sms/business-profile")).toHaveLength(3);
+    // A refusal without a code still says what to do.
+    fake.answerWith("sms/business-profile", () => problemResponse(409, "conflict", "The action could not run."));
+    await user.click(within(panel()).getByRole("button", { name: "Run register business" }));
+    expect(await within(panel()).findByText("The step was refused.")).toBeInTheDocument();
+    expect(within(panel()).getByText("Check the step's status, and report it to engineering if it keeps happening.")).toBeInTheDocument();
     expect(await axe(document.body)).toHaveNoViolations();
 
-    // The server's own refusal: the step to finish first.
+    // The server's own refusal names the step to finish first, with a way to it.
     fake.answerWith("sms/business-profile", undefined);
     await user.click(railButton(/^4\. Register brand/));
     await user.click(await within(panel()).findByRole("button", { name: "Run register brand" }));
@@ -512,11 +647,129 @@ describe("onboarding wizard framework", () => {
     expect(await within(panel()).findByText('Finish "Register business" first.')).toBeInTheDocument();
   });
 
+  it("Someone_else_got_there_first_so_nothing_is_sent", async () => {
+    const { fake, user } = await open(doneUpTo("business-profile"), { path: paths.dealerTexting(tenantId, { step: "brand" }) });
+    fake.setStep({ track: "SmsBrand", step: "brand", status: "WaitingOnProvider" });
+    await user.click(within(panel()).getByRole("button", { name: "Run register brand" }));
+    await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Register the brand" }));
+    expect(await within(panel()).findByText("This was already under way, so nothing new was started.")).toBeInTheDocument();
+    expect(fake.requests.filter((r) => r.path === "sms/brand")).toEqual([]);
+    expect(railButton(/^4\. Register brand, Waiting$/)).toBeInTheDocument();
+  });
+
+  it("A_closed_dealers_wizard_is_never_polled", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const { fake } = await open(withRow(doneUpTo("business-profile"), { track: "SmsBrand", step: "brand", status: "WaitingOnProvider", updatedAt: at(30) }), {
+      path: paths.dealerTexting(tenantId, { step: "brand" }),
+      status: "Closed",
+    });
+    const reads = fake.reads();
+    await tick(slowPollMs * 3);
+    expect(fake.reads()).toBe(reads);
+  });
+
+  it("Busy_lasts_until_the_re_read_and_a_second_press_sends_nothing", async () => {
+    const { fake, user } = await open(withRow(doneUpTo("business-profile"), { track: "SmsBrand", step: "brand", status: "Done" }), {
+      path: paths.dealerTexting(tenantId, { step: "messaging-service" }),
+    });
+    fake.setStep({ track: "SmsBrand", step: "campaign", status: "Done", providerRef: "test-campaign" });
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await waitFor(() => {
+      expect(within(panel()).getByRole("button", { name: "Run messaging service" })).toBeInTheDocument();
+    });
+    // The read just before sending passes; the re-read after the action is held.
+    let reads = 0;
+    fake.answerWith("", async () => {
+      reads += 1;
+      if (reads > 1) await held;
+      return HttpResponse.json(fake.overview());
+    });
+    const button = within(panel()).getByRole("button", { name: "Run messaging service" });
+    await user.click(button);
+    await waitFor(() => {
+      expect(fake.requests.filter((r) => r.path === "sms/messaging-service")).toHaveLength(1);
+    });
+    // The action is answered, but the re-read is held: still busy, and another press sends nothing.
+    await waitFor(() => {
+      expect(fake.requests.filter((r) => r.path === "" && r.method === "GET").length).toBeGreaterThan(0);
+    });
+    expect(button).toHaveAttribute("aria-disabled", "true");
+    await user.click(button);
+    expect(fake.requests.filter((r) => r.path === "sms/messaging-service")).toHaveLength(1);
+    fake.answerWith("", undefined);
+    release();
+    await waitFor(() => {
+      expect(railButton(/^6\. Messaging service, Done$/)).toBeInTheDocument();
+    });
+    expect(within(panel()).queryByRole("button", { name: "Run messaging service" })).not.toBeInTheDocument();
+  });
+
+  it("A_store_action_blocked_by_a_brand_step_names_it_and_offers_a_way_there", async () => {
+    const { user } = await open(doneUpTo("brand"), { path: paths.dealerTexting(tenantId, { step: "number" }) });
+    await user.click(within(panel()).getByRole("button", { name: "Run phone number" }));
+    expect(await within(panel()).findByText('Finish "Messaging service" first.')).toBeInTheDocument();
+    await user.click(within(panel()).getByRole("button", { name: "Go to Messaging service" }));
+    const heading = await screen.findByRole("heading", { level: 3, name: "Step 6: Messaging service" });
+    await waitFor(() => {
+      expect(heading).toHaveFocus();
+    });
+  });
+
+  it("An_outcome_belongs_to_its_step_and_waits_there_if_the_person_moves_on", async () => {
+    const { fake, user } = await open({ profiles: [null], connections: [connection("Sms", { config: { subaccountSid: "test-subaccount-1" } })] }, {
+      path: paths.dealerTexting(tenantId, { step: "business-profile" }),
+    });
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    fake.answerWith("sms/business-profile", async () => {
+      await held;
+      return problemResponse(422, "provisioning-failed", "The provider refused the request.", { reasonCode: "trust-hub-noncompliant" });
+    });
+    await user.click(within(panel()).getByRole("button", { name: "Run register business" }));
+    await user.click(railButton(/^2\. Twilio account/));
+    const other = await screen.findByRole("region", { name: "Step 2: Twilio account" });
+    release();
+    await waitFor(() => {
+      expect(announcer()).toHaveTextContent("Register business: Twilio's check found the business details incomplete or inconsistent.");
+    });
+    // Not on the step shown, and focus stays where the person is.
+    expect(within(other).queryByText(/Twilio's check found/)).not.toBeInTheDocument();
+    const heading = within(other).getByRole("heading", { level: 3 });
+    expect(heading).toHaveFocus();
+    // Back on its own step it is shown, without taking focus.
+    await user.click(railButton(/^3\. Register business/));
+    const own = await screen.findByRole("region", { name: "Step 3: Register business" });
+    await waitFor(() => {
+      expect(within(own).getAllByText("Code for support: trust-hub-noncompliant")).toHaveLength(2);
+    });
+    await waitFor(() => {
+      expect(within(own).getByRole("heading", { level: 3 })).toHaveFocus();
+    });
+  });
+
+  it("Changing_the_store_shown_announces_nothing", async () => {
+    const { user } = await open(
+      withRow(doneUpTo("messaging-service"), { track: "SmsRooftop", rooftopId: north, step: "number", status: "Done" }),
+      { path: paths.dealerTexting(tenantId, { step: "carrier-optout" }) },
+    );
+    expect(railButton(/^8\. Phone number, Done$/)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Test show the other store" }));
+    await waitFor(() => {
+      expect(railButton(/^8\. Phone number, Not started$/)).toBeInTheDocument();
+    });
+    expect(announcer()).toHaveTextContent("");
+  });
+
   it("Closed_dealer_is_read_only", async () => {
-    const options = doneUpTo("messaging-service");
-    await open(options, { path: paths.dealerTexting(tenantId, { step: "carrier-optout" }), status: "Closed" });
+    await open(doneUpTo("messaging-service"), { path: paths.dealerTexting(tenantId, { step: "carrier-optout" }), status: "Closed" });
     expect(within(panel()).queryByRole("button", { name: "Mark as done" })).not.toBeInTheDocument();
     expect(within(panel()).queryByRole("button", { name: /^Run/ })).not.toBeInTheDocument();
+    expect(within(panel()).getByRole("textbox", { name: "Notes for this step" })).toBeDisabled();
     expect(within(panel()).getByText("Not started", { exact: false })).toBeInTheDocument();
   });
 });

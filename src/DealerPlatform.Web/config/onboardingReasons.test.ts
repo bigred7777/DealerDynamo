@@ -50,18 +50,40 @@ function consentCodes(): string[] {
   return [...codes, quiet ?? ""];
 }
 
-function serverCodes(): string[] {
-  const found = new Set<string>();
-  for (const path of sources) {
-    const text = read(path)
-      .split("\n")
-      // Log lines and log message templates name outcomes for engineers, not codes on a step.
-      .filter((line) => !/\bLog[A-Z]\w*\(|\[LoggerMessage/.test(line))
-      .join("\n");
-    for (const m of text.matchAll(/"([a-z][a-z0-9]*(?:-[a-z0-9]+)+)"/g)) found.add(m[1] ?? "");
-  }
+/** The codes of one source file: every kebab-case literal outside log lines, minus `notCodes`. */
+function codesIn(path: string): string[] {
+  const text = read(path)
+    .split("\n")
+    // Log lines and log message templates name outcomes for engineers, not codes on a step.
+    .filter((line) => !/\bLog[A-Z]\w*\(|\[LoggerMessage/.test(line))
+    .join("\n");
+  const found = new Set([...text.matchAll(/"([a-z][a-z0-9]*(?:-[a-z0-9]+)+)"/g)].map((m) => m[1] ?? ""));
   return [...found].filter((code) => !Object.hasOwn(notCodes, code)).sort();
 }
+
+function serverCodes(): string[] {
+  return [...new Set(sources.flatMap(codesIn))].sort();
+}
+
+/**
+ * How many codes each source file has today. A change here means the server's codes changed: check the wording (new codes need
+ * words; codes that went away may leave wording behind, see the next test).
+ */
+const expectedCounts: Readonly<Record<string, number>> = {
+  "DealerPlatform.Crm/Messaging/Twilio/TwilioProvisioning.cs": 43,
+  "DealerPlatform.Crm/Onboarding/OnboardingReconcilerJobHandler.cs": 7,
+  "DealerPlatform.Crm/Onboarding/WebhookPromotion.cs": 3,
+  "DealerPlatform.Crm/Onboarding/OnboardingService.cs": 2,
+  "DealerPlatform.Api/Endpoints/Ops/OpsOnboardingEndpoints.cs": 2,
+};
+
+/** Wording entries that are not literals of those sources, each with where the code comes from. */
+const wordedElsewhere: Readonly<Record<string, string>> = {
+  "connection-draft": "the console's own code for a Twilio connection left in Draft",
+  "onboarding-out-of-order": "a problem type without a reason code (the step endpoint)",
+  "onboarding-brand-registered": "a problem type without a reason code (the store unit revert)",
+  "onboarding-brand-submitted": "a problem type (the store unit revert; its reason code is worded too)",
+};
 
 describe("onboarding reason codes", () => {
   it("Every_code_the_server_can_emit_has_plain_words", () => {
@@ -69,6 +91,15 @@ describe("onboarding reason codes", () => {
     expect(codes.length).toBeGreaterThan(40);
     const unworded = codes.filter((code) => !onboardingReasonCodes.includes(code) && !isGuideCode(code));
     expect(unworded).toEqual([]);
+  });
+
+  it("Each_source_file_has_the_expected_number_of_codes", () => {
+    expect(Object.fromEntries(sources.map((path) => [path, codesIn(path).length]))).toEqual(expectedCounts);
+  });
+
+  it("Every_wording_entry_is_still_a_code_the_server_or_the_console_uses", () => {
+    const used = new Set([...serverCodes(), ...consentCodes(), ...Object.keys(wordedElsewhere)]);
+    expect(onboardingReasonCodes.filter((code) => !used.has(code))).toEqual([]);
   });
 
   it("Every_listed_non_code_is_still_in_the_source", () => {

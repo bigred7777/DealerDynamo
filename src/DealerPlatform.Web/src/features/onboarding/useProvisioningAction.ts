@@ -1,29 +1,39 @@
 import { useQueryClient, type QueryKey } from "@tanstack/react-query";
-import { useCallback, useState } from "react";
+import { useCallback } from "react";
 import type { ApiClient } from "../../api/client";
 import { ApiError, reasonCodeOf, toApiError } from "../../api/problem";
 import { isSessionEnded } from "../../api/queryClient";
 import { useAppMutation } from "../../api/useAppMutation";
-import { useSingleFlight } from "../../app/useSingleFlight";
-import { onboardingKey } from "./useOnboarding";
+import { useActionStore, type TaggedOutcome } from "./actionStore";
+import { stateWords, wordsForServerStatus } from "./onboardingStatus";
+import type { TrackView } from "./types";
+import { onboardingKey, type OnboardingData } from "./useOnboarding";
 
 /**
  * How a provisioning action ended, for `ActionOutcome`:
- * - `done`: 200; `data` is what the server answered (the step as stored after the action).
+ * - `done`: 200; `data` is what the server answered. `already`: a fresh read just before sending showed the step already under way
+ *   (`RunOptions.alreadyUnderWay`), so nothing was sent (`data` undefined): someone else got there first.
  * - `unconfirmed`: no answer, or a 5xx without a reason code: it may or may not have happened.
- * - `busy`: another action of this dealer was running (409 `provisioning-busy`): someone else got there first.
+ * - `busy`: another action of this dealer was running (409 `provisioning-busy`).
  * - `stale`: 412 or 428 (an action that carried a version, such as business details sent with it).
  * - `forbidden`: 403.
  * - `refused`: any other refusal, with its code (a 502 or 503 with a code is a known answer, not "unconfirmed"), the step to finish
- *   first (`blockingStep`), and field errors for the caller's form.
+ *   first (`blockingStep`), field errors for the caller's form, and the safe message.
  */
 export type ActionOutcome<TData> =
-  | { kind: "done"; data: TData | undefined }
+  | { kind: "done"; data: TData | undefined; already: boolean }
   | { kind: "unconfirmed" }
   | { kind: "busy" }
   | { kind: "stale" }
   | { kind: "forbidden" }
-  | { kind: "refused"; status: number; code: string | undefined; blockingStep: string | undefined; fieldErrors: Record<string, string[]> | undefined };
+  | {
+      kind: "refused";
+      status: number;
+      code: string | undefined;
+      blockingStep: string | undefined;
+      fieldErrors: Record<string, string[]> | undefined;
+      message: string;
+    };
 
 /** What `send` returns: an openapi-fetch result. */
 export interface SendResult<TData> {
@@ -32,12 +42,28 @@ export interface SendResult<TData> {
   response: Response;
 }
 
+/** The step an action belongs to: its key (`stepKey`) and its title (for the announcement when it ends on another step). */
+export interface ActionOwner {
+  key: string;
+  title: string;
+}
+
 export interface ProvisioningActionOptions<TVariables, TData> {
   tenantId: string;
+  owner: ActionOwner;
   /** Makes the one request, through the `api` it is handed. */
   send: (api: ApiClient, variables: TVariables) => Promise<SendResult<TData>>;
   /** More queries to re-read after the action (for example the connections after the Twilio account step). */
   alsoRefresh?: readonly QueryKey[] | undefined;
+}
+
+export interface RunOptions {
+  /**
+   * "Someone else got there first": the onboarding is read again before sending, and when this says the step is already under way
+   * (waiting or done), nothing is sent and the outcome is `done` with `already`. Leave it out for a deliberate re-run (a messaging
+   * service's new webhook key, another test text).
+   */
+  alreadyUnderWay?: ((tracks: readonly TrackView[]) => boolean) | undefined;
 }
 
 const noKeys: readonly QueryKey[] = [];
@@ -50,20 +76,28 @@ export function classifyFailure(error: unknown): ActionOutcome<never> {
   if (code === "provisioning-busy") return { kind: "busy" };
   if (error.status === 412 || error.status === 428) return { kind: "stale" };
   if (error.status === 403) return { kind: "forbidden" };
-  return { kind: "refused", status: error.status, code, blockingStep: error.blockingStep, fieldErrors: error.fieldErrors };
+  return { kind: "refused", status: error.status, code, blockingStep: error.blockingStep, fieldErrors: error.fieldErrors, message: error.message };
+}
+
+function statusOf(data: unknown): string | undefined {
+  if (typeof data !== "object" || data === null || !("status" in data)) return undefined;
+  const value: unknown = data.status;
+  return typeof value === "string" ? value : undefined;
 }
 
 /**
- * A provisioning action of the onboarding (`POST .../onboarding/sms/...`): no version check, so it is guarded instead. One run at a
- * time (`run` while one is going does nothing and resolves undefined), sent once (never retried), and whatever the result, the
- * onboarding (and `alsoRefresh`) is read again, because the server records failures on the step too. The variables are kept by
- * nothing once the run is over (`gcTime: 0`). `outcome` is the last run's result until `clear()` or the next run; `busy` is true while
- * the request is out. A run whose session ended resolves undefined and shows nothing.
+ * A provisioning action of the onboarding (`POST .../onboarding/sms/...`): no version check, so it is guarded instead.
+ * - One run per step at a time, across remounts (the wizard's action store): `run` while one is going does nothing and resolves
+ *   undefined. Sent once, never retried. The variables are kept by nothing once the run is over (`gcTime: 0`).
+ * - `busy` covers the request and the re-read after it: the onboarding (and `alsoRefresh`) are read again and awaited before the
+ *   outcome is recorded and the step released, so the button never comes back on data from before the run.
+ * - The outcome is the owner step's: it shows on that step only; if the person moved to another step meanwhile, it is announced and
+ *   waits for them (see `ActionStore`). A run whose session ended records nothing.
+ * Use one per step component (each with its own `owner`).
  */
-export function useProvisioningAction<TVariables, TData>({ tenantId, send, alsoRefresh = noKeys }: ProvisioningActionOptions<TVariables, TData>) {
+export function useProvisioningAction<TVariables, TData>({ tenantId, owner, send, alsoRefresh = noKeys }: ProvisioningActionOptions<TVariables, TData>) {
   const queryClient = useQueryClient();
-  const runOnce = useSingleFlight();
-  const [outcome, setOutcome] = useState<ActionOutcome<TData> | undefined>(undefined);
+  const store = useActionStore();
   const mutation = useAppMutation({
     gcTime: 0,
     mutationFn: async (variables: TVariables, { api }) => {
@@ -73,34 +107,55 @@ export function useProvisioningAction<TVariables, TData>({ tenantId, send, alsoR
     },
   });
   const { mutateAsync } = mutation;
-
-  const refresh = useCallback(() => {
-    for (const key of [onboardingKey(tenantId), ...alsoRefresh]) void queryClient.invalidateQueries({ queryKey: key });
-  }, [queryClient, tenantId, alsoRefresh]);
+  const { key, title } = owner;
 
   const run = useCallback(
-    async (variables: TVariables): Promise<ActionOutcome<TData> | undefined> => {
-      let result: ActionOutcome<TData> | undefined;
-      await runOnce(async () => {
-        setOutcome(undefined);
-        try {
-          const data = await mutateAsync(variables);
-          result = { kind: "done", data };
-        } catch (error) {
-          if (isSessionEnded(error)) return;
-          result = classifyFailure(error);
+    async (variables: TVariables, { alreadyUnderWay }: RunOptions = {}): Promise<ActionOutcome<TData> | undefined> => {
+      if (!store.begin(key)) return undefined;
+      if (alreadyUnderWay !== undefined) {
+        // A failed read does not stop the action: the server's actions answer a step already under way with its stored state.
+        await queryClient.refetchQueries({ queryKey: onboardingKey(tenantId) });
+        const tracks = queryClient.getQueryData<OnboardingData>(onboardingKey(tenantId))?.tracks;
+        if (tracks !== undefined && alreadyUnderWay(tracks)) {
+          const already: ActionOutcome<TData> = { kind: "done", data: undefined, already: true };
+          store.finish(key, title, already);
+          return already;
         }
-        setOutcome(result);
-        refresh();
-      });
+      }
+      let result: ActionOutcome<TData> | undefined;
+      try {
+        const data = await mutateAsync(variables);
+        result = { kind: "done", data, already: false };
+      } catch (error) {
+        if (!isSessionEnded(error)) result = classifyFailure(error);
+      }
+      if (result !== undefined) {
+        // The person hears this result from its banner: the rail need not announce the status it leads to.
+        const words =
+          result.kind === "done"
+            ? wordsForServerStatus(statusOf(result.data))
+            : result.kind === "refused" && result.code !== undefined && (result.status === 422 || result.status >= 500)
+              ? stateWords.needsAttention
+              : undefined;
+        if (words !== undefined) store.expectChange(key, words);
+        await Promise.all([onboardingKey(tenantId), ...alsoRefresh].map((queryKey) => queryClient.invalidateQueries({ queryKey })));
+      }
+      store.finish(key, title, result);
       return result;
     },
-    [runOnce, mutateAsync, refresh],
+    [store, key, title, mutateAsync, queryClient, tenantId, alsoRefresh],
   );
 
+  const shown = useCallback(
+    (serial: number) => {
+      store.shown(key, serial);
+    },
+    [store, key],
+  );
   const clear = useCallback(() => {
-    setOutcome(undefined);
-  }, []);
+    store.clear(key);
+  }, [store, key]);
 
-  return { run, busy: mutation.isPending, outcome, clear };
+  const outcome: TaggedOutcome | undefined = store.outcome(key);
+  return { run, busy: store.busy(key), outcome, shown, clear };
 }

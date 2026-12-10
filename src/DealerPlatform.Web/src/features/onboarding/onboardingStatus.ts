@@ -4,9 +4,10 @@ import type { Connection, StepView } from "./types";
 
 /**
  * A step's status as the wizard shows it, in six words. From the server's step:
- * - `NotStarted` → Not started. Also an `InProgress` step that an earlier step prepared but that has not been run since that earlier
- *   step finished (the campaign step creates the messaging service and leaves its step `InProgress`).
- * - `InProgress` with no error, updated less than `staleAfterMs` ago → In progress (an action is running now; polled).
+ * - `NotStarted` → Not started. Also an `InProgress` step that the step named by its catalog `preparedBy` set up and that has not
+ *   been run since (the campaign step creates the messaging service and leaves its step `InProgress`).
+ * - `InProgress` with no error, updated less than `staleAfterMs` before `now` → In progress (an action is running now; polled).
+ *   `now` is the server's time as the page knows it (the injected clock corrected by the server's `Date` header, see `useOnboarding`).
  * - `InProgress` with an error (`provider-outcome-unknown`, `provider-unavailable`) or updated longer ago → Needs attention, marked
  *   `unfinished`: nothing will move it, so staff run the step again (it checks what already exists before creating anything).
  * - `WaitingOnProvider` → Waiting (polled slowly: the server asks the provider every 15 minutes).
@@ -25,6 +26,29 @@ export const stateWords: Readonly<Record<StepState, string>> = {
   failed: "Failed",
   done: "Done",
 };
+
+/**
+ * The words a server status reads as when nothing else is known about the step (its error, its age, the step before it): for what a
+ * change is expected to look like once it lands (the rail does not announce the person's own change a second time).
+ */
+export function wordsForServerStatus(status: string | null | undefined): string | undefined {
+  switch (status) {
+    case "NotStarted":
+      return stateWords.notStarted;
+    case "InProgress":
+      return stateWords.inProgress;
+    case "WaitingOnProvider":
+      return stateWords.waiting;
+    case "ActionRequired":
+      return stateWords.needsAttention;
+    case "Failed":
+      return stateWords.failed;
+    case "Done":
+      return stateWords.done;
+    default:
+      return undefined;
+  }
+}
 
 /** How often a step on screen asks for a re-read: `fast` while an action runs, `slow` while it waits on the provider. */
 export type PollSpeed = "fast" | "slow" | false;
@@ -54,14 +78,15 @@ function status(state: StepState, extra: Partial<StepStatus> = {}): StepStatus {
 }
 
 export interface ServerStepContext {
-  definition: Pick<StepDefinition, "manual">;
-  /** The server step before this one in its track and unit (undefined for the first). */
-  previous?: StepView | undefined;
+  definition: Pick<StepDefinition, "manual" | "preparedBy">;
+  /** The step named by the definition's `preparedBy`, as the server sent it (undefined when it has none). */
+  preparer?: StepView | undefined;
+  /** The server's time as the page knows it. */
   now: Date;
 }
 
 /** The status of a step whose source is the server's step (see `StepState`). */
-export function serverStepStatus(step: StepView, { definition, previous, now }: ServerStepContext): StepStatus {
+export function serverStepStatus(step: StepView, { definition, preparer, now }: ServerStepContext): StepStatus {
   const code = step.lastError ?? undefined;
   switch (step.status) {
     case "NotStarted":
@@ -77,9 +102,9 @@ export function serverStepStatus(step: StepView, { definition, previous, now }: 
     case "InProgress": {
       if (definition.manual) return status("inProgress");
       const updated = step.updatedAt === null ? Number.NaN : Date.parse(step.updatedAt);
-      if (previous !== undefined && code === undefined) {
-        const previousUpdated = previous.updatedAt === null ? Number.NaN : Date.parse(previous.updatedAt);
-        if (previous.status !== "Done" || previousUpdated > updated) return status("notStarted");
+      if (definition.preparedBy !== undefined && code === undefined) {
+        const preparerUpdated = preparer === undefined || preparer.updatedAt === null ? Number.NaN : Date.parse(preparer.updatedAt);
+        if (preparer?.status !== "Done" || preparerUpdated > updated) return status("notStarted");
       }
       const fresh = code === undefined && !Number.isNaN(updated) && now.getTime() - updated < staleAfterMs;
       return fresh ? status("inProgress", { polls: "fast" }) : status("needsAttention", { code, unfinished: true });
@@ -93,12 +118,14 @@ export function profileStatus(step: StepView | undefined): StepStatus {
 }
 
 /**
- * "Twilio account" of the brand unit `rooftopId` (null: the group), from the dealer's connections: its Twilio texting connections
- * that are not switched off. None → Not started; Active → Done; AuthFailed → Needs attention (the connection's error, else
+ * "Twilio account" of the brand unit `rooftopId` (null: the group), from the dealer's connections: its DealerDynamo-managed Twilio
+ * texting connections that are not switched off (a dealer's own account is not this step; that mode has its own steps). None → Not started; Active → Done; AuthFailed → Needs attention (the connection's error, else
  * `twilio-auth-failed`); Draft → Needs attention (`connection-draft`).
  */
 export function connectionStatus(connections: readonly Connection[], rooftopId: string | null): StepStatus {
-  const own = connections.filter((c) => c.provider === "Twilio" && c.channel === "Sms" && c.rooftopId === rooftopId && c.status !== "Disabled");
+  const own = connections.filter(
+    (c) => c.provider === "Twilio" && c.channel === "Sms" && c.ownership === "Platform" && c.rooftopId === rooftopId && c.status !== "Disabled",
+  );
   if (own.some((c) => c.status === "Active")) return status("done");
   const failed = own.find((c) => c.status === "AuthFailed");
   if (failed !== undefined) return status("needsAttention", { code: failed.lastError ?? "twilio-auth-failed" });

@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { onboardingTracks, trackSteps } from "../src/features/onboarding/stepCatalog";
+import { allTrackSteps, onboardingTabs, onboardingTracks, trackSteps } from "../src/features/onboarding/stepCatalog";
 
 /**
  * The wizard's step catalog must describe exactly the server's onboarding steps (`OnboardingSteps.cs`): every track, its steps in
@@ -47,24 +47,39 @@ describe("onboarding step catalog", () => {
     for (const track of onboardingTracks) {
       const fromServer = server.get(track) ?? [];
       pairs += fromServer.length;
-      const backed = trackSteps(track).filter((d) => d.source === "step").map((d) => d.serverStep);
-      expect(backed, track).toEqual(fromServer);
+      // The same server steps in both modes: the mode changes the actions, not the list.
+      for (const mode of ["managed", "dealerOwned"] as const) {
+        const backed = trackSteps(track, mode).filter((d) => d.source === "step").map((d) => d.serverStep);
+        expect(backed, `${track} ${mode}`).toEqual(fromServer);
+      }
     }
     expect(pairs).toBe(18);
   });
 
   it("Marks_exactly_the_servers_manual_steps", () => {
-    const manual = onboardingTracks.flatMap((track) => trackSteps(track).filter((d) => d.manual).map((d) => `${track}/${d.serverStep ?? ""}`));
+    const manual = onboardingTracks.flatMap((track) => allTrackSteps(track).filter((d) => d.manual).map((d) => `${track}/${d.serverStep ?? ""}`));
     expect(manual.sort()).toEqual(serverManual().sort());
     expect(manual.sort()).toEqual(["EmailGroup/live", "SmsBrand/carrier-optout", "SmsRooftop/live"]);
   });
 
-  it("Lists_the_wizards_own_steps_apart", () => {
-    const own = onboardingTracks.flatMap((track) => trackSteps(track).filter((d) => d.source !== "step").map((d) => `${track}/${d.id}:${d.source}`));
-    expect(own).toEqual(["SmsBrand/business-details:profile", "SmsBrand/subaccount:connection"]);
-    for (const track of onboardingTracks) {
-      const ids = trackSteps(track).map((d) => d.id);
-      expect(new Set(ids).size, track).toBe(ids.length);
+  it("Lists_the_wizards_own_steps_apart_with_their_modes", () => {
+    const own = onboardingTracks.flatMap((track) =>
+      allTrackSteps(track).filter((d) => d.source !== "step").map((d) => `${track}/${d.id}:${d.source}:${d.modes.join("+")}`),
+    );
+    expect(own).toEqual(["SmsBrand/business-details:profile:managed", "SmsBrand/subaccount:connection:managed"]);
+    expect(trackSteps("SmsBrand", "dealerOwned").some((d) => d.source !== "step")).toBe(false);
+  });
+
+  it("Step_ids_are_unique_within_each_tab_and_every_track_is_in_one_tab", () => {
+    for (const [tab, tracks] of Object.entries(onboardingTabs)) {
+      const ids = tracks.flatMap((track) => allTrackSteps(track).map((d) => d.id));
+      expect(new Set(ids).size, tab).toBe(ids.length);
     }
+    expect(Object.values(onboardingTabs).flat().sort()).toEqual([...onboardingTracks].sort());
+  });
+
+  it("Only_the_messaging_service_is_prepared_by_another_step", () => {
+    const prepared = onboardingTracks.flatMap((track) => allTrackSteps(track).filter((d) => d.preparedBy !== undefined).map((d) => `${track}/${d.id}<${d.preparedBy ?? ""}`));
+    expect(prepared).toEqual(["SmsBrand/messaging-service<campaign"]);
   });
 });

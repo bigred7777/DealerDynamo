@@ -1,17 +1,24 @@
 import { useEffect, useRef } from "react";
-import { Banner } from "../../ui";
+import { Banner, Button } from "../../ui";
+import type { TaggedOutcome } from "./actionStore";
 import styles from "./Onboarding.module.css";
 import { describeStepError } from "./onboardingReasons";
 import { ReasonLines } from "./ReasonLines";
-import { stepForServerStep } from "./stepCatalog";
+import { findStep } from "./stepCatalog";
 import type { OnboardingTrack } from "./types";
-import type { ActionOutcome as Outcome } from "./useProvisioningAction";
+import { useWizard } from "./wizardContext";
 
-export interface ActionOutcomeProps<TData> {
-  outcome: Outcome<TData> | undefined;
-  /** The track, to name a step the server says must be finished first. */
-  track: OnboardingTrack;
-  /** What a successful run did, in words; nothing is shown for success without it. */
+export interface ActionOutcomeProps {
+  /** The owner step's last outcome (`useProvisioningAction().outcome`); another step's is never passed here. */
+  outcome: TaggedOutcome | undefined;
+  /** Called once the outcome has been shown and focused, so it does not take focus again (`useProvisioningAction().shown`). */
+  onShown: (serial: number) => void;
+  /**
+   * The tab's tracks, in lookup order, to name a step the server says must be finished first: the step's own track first, then the
+   * brand or group track of the same channel (a store's phone number waits for the brand's messaging service).
+   */
+  tracks: readonly OnboardingTrack[];
+  /** What a successful run did, in words; nothing is shown for this person's own success without it. */
   doneText?: string | undefined;
   /** What to say when the result could not be confirmed (default: the status was read again; check it first). */
   unconfirmedText?: string | undefined;
@@ -22,33 +29,68 @@ export interface ActionOutcomeProps<TData> {
 }
 
 /**
- * The result of the last run of a step's action, under its inputs. Mounted when the result arrives and focused (it is a `bad` alert
- * or a status), so the person who pressed the button hears it; a later re-read does not re-announce it.
+ * The result of the last run of a step's action, under its inputs. It takes focus only when it arrived while its step was shown (it
+ * is then a `bad` alert or a status the person hears); an outcome that arrived while the person was on another step was announced by
+ * the layout and is shown here without focus. A re-read does not re-announce it. A step the server names as blocking gets a button
+ * that opens it, when it is in the rail.
  */
-export function ActionOutcome<TData>({ outcome, track, doneText, unconfirmedText, onReload, hasFieldErrors = false }: ActionOutcomeProps<TData>) {
+export function ActionOutcome({ outcome, onShown, tracks, doneText, unconfirmedText, onReload, hasFieldErrors = false }: ActionOutcomeProps) {
+  const wizard = useWizard();
   const ref = useRef<HTMLDivElement>(null);
+  const serial = outcome?.serial;
+  const focus = outcome?.focus === true;
   useEffect(() => {
-    if (outcome !== undefined) ref.current?.focus();
-  }, [outcome]);
-  if (outcome === undefined || (outcome.kind === "done" && doneText === undefined)) return null;
+    if (serial === undefined || !focus) return;
+    ref.current?.focus();
+    onShown(serial);
+  }, [serial, focus, onShown]);
+  if (outcome === undefined) return null;
+  const result = outcome.outcome;
+  if (result.kind === "done" && !result.already && doneText === undefined) return null;
+
+  const blockingLine = (name: string | undefined) => {
+    if (name === undefined) return null;
+    const step = findStep(tracks, name);
+    if (step === undefined) return <p className={styles.line}>Finish the step "{name}" first.</p>;
+    const inRail = wizard !== undefined && wizard.numberOf(step.id) !== undefined;
+    return (
+      <div className={styles.refresh}>
+        <p className={styles.line}>Finish "{step.title}" first.</p>
+        {inRail && (
+          <Button
+            variant="link"
+            onClick={() => {
+              wizard.select(step.id);
+            }}
+          >
+            Go to {step.title}
+          </Button>
+        )}
+      </div>
+    );
+  };
 
   let banner;
-  switch (outcome.kind) {
+  switch (result.kind) {
     case "done":
-      banner = <Banner tone="good" title={doneText ?? ""} />;
+      banner = result.already ? (
+        <Banner live={focus} tone="info" title="This was already under way, so nothing new was started.">
+          <p className={styles.line}>Someone else may have run it. Its status is shown above.</p>
+        </Banner>
+      ) : (
+        <Banner live={focus} tone="good" title={doneText ?? ""} />
+      );
       break;
     case "unconfirmed":
       banner = (
-        <Banner tone="bad" title="We could not confirm whether this worked.">
-          <p className={styles.line}>
-            {unconfirmedText ?? "The status shown here has been read again. Check it before you run the step again."}
-          </p>
+        <Banner live={focus} tone="bad" title="We could not confirm whether this worked.">
+          <p className={styles.line}>{unconfirmedText ?? "The status shown here has been read again. Check it before you run the step again."}</p>
         </Banner>
       );
       break;
     case "busy":
       banner = (
-        <Banner tone="warn" title="Another setup step for this dealer was running, so this one did not start.">
+        <Banner live={focus} tone="warn" title="Another setup step for this dealer was running, so this one did not start.">
           <p className={styles.line}>The status shown here has been read again. Check it before you run anything.</p>
         </Banner>
       );
@@ -56,6 +98,7 @@ export function ActionOutcome<TData>({ outcome, track, doneText, unconfirmedText
     case "stale":
       banner = (
         <Banner
+          live={focus}
           tone="bad"
           title="Someone else changed this after you opened it, so nothing was changed."
           action={onReload === undefined ? undefined : { label: "Reload", onClick: onReload }}
@@ -65,26 +108,28 @@ export function ActionOutcome<TData>({ outcome, track, doneText, unconfirmedText
       );
       break;
     case "forbidden":
-      banner = <Banner tone="bad" title="You do not have access to change this dealer's setup. If you think you should, ask whoever manages staff accounts." />;
+      banner = <Banner live={focus} tone="bad" title="You do not have access to change this dealer's setup. If you think you should, ask whoever manages staff accounts." />;
       break;
-    case "refused": {
-      const blocking = outcome.blockingStep === undefined ? undefined : stepForServerStep(track, outcome.blockingStep);
-      if (outcome.code === undefined) {
+    case "refused":
+      if (result.code !== undefined) {
         banner = (
-          <Banner tone="bad" title={hasFieldErrors && outcome.fieldErrors !== undefined ? "Correct the fields marked with a problem, then try again." : "The step was refused."}>
-            {blocking !== undefined && <p className={styles.line}>Finish "{blocking.title}" first.</p>}
+          <Banner live={focus} tone="bad" title={describeStepError(result.code).title}>
+            {blockingLine(result.blockingStep)}
+            <ReasonLines code={result.code} />
           </Banner>
         );
+      } else if (hasFieldErrors && result.fieldErrors !== undefined) {
+        banner = <Banner live={focus} tone="bad" title="Correct the fields marked with a problem, then try again." />;
       } else {
         banner = (
-          <Banner tone="bad" title={describeStepError(outcome.code).title}>
-            {blocking !== undefined && <p className={styles.line}>Finish "{blocking.title}" first.</p>}
-            <ReasonLines code={outcome.code} />
+          <Banner live={focus} tone="bad" title="The step was refused.">
+            {blockingLine(result.blockingStep)}
+            <p className={styles.line}>{result.message}</p>
+            <p className={styles.line}>Check the step's status, and report it to engineering if it keeps happening.</p>
           </Banner>
         );
       }
       break;
-    }
   }
   return (
     <div ref={ref} tabIndex={-1} className={styles.bannerWrap}>

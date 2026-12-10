@@ -22,7 +22,7 @@ export interface ConfirmActionDialogProps {
 /**
  * The confirmation before an action that registers something with carriers, buys something, sends a real message or switches
  * something on. Cancel closes it; the confirming button starts the action (the caller keeps it single-flight and closes the dialog
- * once the action has settled, showing the outcome in the step's panel).
+ * once the action has settled, showing the outcome in the step's panel). While it runs, the dialog says it can take a minute or two.
  */
 export function ConfirmActionDialog({ title, children, confirmLabel, tone = "primary", busy = false, problem, onConfirm, onClose }: ConfirmActionDialogProps) {
   return (
@@ -43,6 +43,11 @@ export function ConfirmActionDialog({ title, children, confirmLabel, tone = "pri
     >
       <div className={styles.dialogText}>
         {children}
+        {busy && (
+          <p className={styles.line} role="status">
+            This can take a minute or two. Keep this page open.
+          </p>
+        )}
         {problem}
       </div>
     </Dialog>

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { connection, entitlement, fakeEntitlementId } from "../../test/fixtures/limits";
 import { fakeOnboarding } from "../../test/fixtures/onboarding";
-import { brandUnitOf, channelIncluded, isDealerOwned, storeBrandUnits, trackSegment, wizardSteps } from "./onboardingModel";
+import { brandUnitOf, channelIncluded, isDealerOwned, stepKey, storeBrandUnits, trackSegment, unitKey, wizardSteps } from "./onboardingModel";
 
 const tenantId = "00000000-0000-4000-8000-000000000031";
 const north = "00000000-0000-4000-9000-000000000001";
@@ -23,7 +23,7 @@ describe("onboardingModel", () => {
         { track: "SmsBrand", step: "brand", status: "WaitingOnProvider" },
       ],
     });
-    const steps = wizardSteps(fake.overview().tracks, fake.connections(), "SmsBrand", null, now);
+    const steps = wizardSteps(fake.overview().tracks, fake.connections(), "SmsBrand", null, now, "managed");
     expect(steps.map((s) => [s.definition.id, s.status.words])).toEqual([
       ["business-details", "Done"],
       ["subaccount", "Done"],
@@ -34,7 +34,15 @@ describe("onboardingModel", () => {
       ["carrier-optout", "Not started"],
     ]);
     // A unit the server does not list: every step Not started.
-    expect(wizardSteps(fake.overview().tracks, [], "SmsBrand", south, now).every((s) => s.status.state === "notStarted")).toBe(true);
+    expect(wizardSteps(fake.overview().tracks, [], "SmsBrand", south, now, "managed").every((s) => s.status.state === "notStarted")).toBe(true);
+    // Bring-your-own: no business details and no DealerDynamo Twilio account; the server's steps stay.
+    expect(wizardSteps(fake.overview().tracks, [], "SmsBrand", null, now, "dealerOwned").map((s) => s.definition.id)).toEqual([
+      "business-profile",
+      "brand",
+      "campaign",
+      "messaging-service",
+      "carrier-optout",
+    ]);
   });
 
   it("A_store_texts_under_its_own_brand_only_once_its_registration_is_done", () => {
@@ -64,6 +72,11 @@ describe("onboardingModel", () => {
     expect(channelIncluded("Sms", storeOnly, null, now)).toBe(false);
     expect(channelIncluded("Sms", storeOnly, north, now)).toBe(true);
     expect(channelIncluded("Sms", storeOnly, south, now)).toBe(false);
+  });
+
+  it("Unit_and_step_keys_name_the_track_unit_and_step", () => {
+    expect(unitKey("SmsBrand", null)).toBe("SmsBrand:group");
+    expect(stepKey("SmsRooftop", north, "number")).toBe(`SmsRooftop:${north}/number`);
   });
 
   it("Track_segments_are_kebab_case", () => {
