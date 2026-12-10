@@ -13,6 +13,7 @@ export { Select, type SelectProps } from "./Select/Select";
 export { Spinner, type SpinnerProps } from "./Spinner/Spinner";
 export { Table, type Column, type TableProps } from "./Table/Table";
 export { Tabs, type TabItem, type TabsProps } from "./Tabs/Tabs";
+export { TextArea, type TextAreaProps } from "./TextArea/TextArea";
 export { TextInput, type TextInputProps } from "./TextInput/TextInput";
 export { ToastProvider, toastDuration } from "./Toast/Toast";
 export type { ToastApi, ToastOptions } from "./Toast/toastContext";

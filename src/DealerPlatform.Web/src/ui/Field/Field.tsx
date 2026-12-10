@@ -11,7 +11,7 @@ export interface FieldProps {
   error?: string | undefined;
   /** Shows "(required)" in the label and marks the control aria-required (not native required: validation is the form's job). */
   required?: boolean | undefined;
-  /** Exactly one TextInput, Select or Checkbox. Its own id, if it has one, is kept and the label points at it. */
+  /** Exactly one TextInput, TextArea, Select or Checkbox. Its own id, if it has one, is kept and the label points at it. */
   children: ReactElement;
 }
 

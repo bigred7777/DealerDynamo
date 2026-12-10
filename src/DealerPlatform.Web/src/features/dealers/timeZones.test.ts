@@ -26,6 +26,13 @@ describe("time zones for a new dealer", () => {
     }
   });
 
+  it("names the places on Atlantic time without daylight saving, the US Virgin Islands included", () => {
+    expect(timeZoneOptions.find((o) => o.windowsId === "SA Western Standard Time")?.label).toBe(
+      "Atlantic Time without daylight saving (Puerto Rico, US Virgin Islands, Blanc-Sablon)",
+    );
+    expect(defaultTimeZone("America/St_Thomas")).toBe("SA Western Standard Time");
+  });
+
   it("maps every browser zone it knows to an offered zone", () => {
     const offered = new Set(timeZoneOptions.map((o) => o.windowsId));
     for (const [iana, windows] of Object.entries(ianaToWindows)) {

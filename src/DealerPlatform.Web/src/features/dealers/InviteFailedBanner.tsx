@@ -34,7 +34,8 @@ function outcomeOf(error: unknown): Outcome | undefined {
  * the banner does not come back on reload; state for another dealer, or malformed, is ignored and left alone. Success shows a toast and removes the banner (focus goes to the page heading); a failed
  * email keeps it with the reason; an invitation that is no longer waiting (already accepted, or the user is gone) removes the action.
  *
- * Task 10 builds the real dealer page: move this there (it reads the router state itself; it needs only the tenant id).
+ * Rendered by `DealerLayout` above the tabs, so it stays on every tab, and keyed by the dealer id, so it never carries one dealer's
+ * administrator to another dealer.
  */
 export function InviteFailedBanner({ tenantId }: { tenantId: string }) {
   const location = useLocation();

@@ -1,4 +1,4 @@
-import { http, HttpResponse } from "msw";
+import { http, HttpResponse, type HttpHandler } from "msw";
 import type { components } from "../../api/schema";
 import { problemResponse } from "../handlers";
 
@@ -107,6 +107,117 @@ export function fakeTenantList(initial: TenantSummary[], { delay = 0 }: FakeTena
     requests,
     setItems: (next) => {
       items = next;
+    },
+  };
+}
+
+export type TenantDetail = components["schemas"]["OpsTenantDetail"];
+export type RooftopView = components["schemas"]["OpsRooftopView"];
+export type StatusRequest = components["schemas"]["OpsStatusRequest"];
+
+/** The fixed fake rooftop (store) id number `n` (1 and up). */
+export function fakeRooftopId(n: number): string {
+  return `00000000-0000-4000-9000-${n.toString(16).padStart(12, "0")}`;
+}
+
+/**
+ * One dealer as `GET /ops/tenants/{tenantId}` returns it: the list row's fields (same defaults as `tenantSummary`) plus its stores,
+ * by default two invented ones in Eastern time.
+ */
+export function tenantDetail(overrides: Partial<TenantDetail> & { name: string }): TenantDetail {
+  const { rooftops, ...rest } = overrides;
+  return {
+    ...tenantSummary(rest),
+    rooftops: rooftops ?? [
+      { id: fakeRooftopId(1), name: "Example North Store", timeZone: "Eastern Standard Time" },
+      { id: fakeRooftopId(2), name: "Example South Store", timeZone: "Eastern Standard Time" },
+    ],
+  };
+}
+
+/** The server's clock in `fakeDealer` unless a test gives its own: 10 Dec 2026, 3 pm UTC (10 am in New York, the tests' zone). */
+export const fakeServerNow = new Date("2026-12-10T15:00:00Z");
+
+export interface FakeDealerOptions {
+  /** The server's clock, for the "trial end must be in the future" rule. Default `fakeServerNow`. */
+  now?: () => Date;
+  /** Milliseconds to wait before answering a status change. Default 0. */
+  statusDelay?: number;
+}
+
+export interface FakeDealer {
+  handlers: HttpHandler[];
+  /** How many times `GET /ops/tenants/{tenantId}` was answered for this dealer. */
+  detailRequests: () => number;
+  /** Every body `POST /ops/tenants/{tenantId}/status` was sent, in order. */
+  statusBodies: StatusRequest[];
+  /** The dealer as the server holds it now. */
+  current: () => TenantDetail;
+  /** Change the dealer behind the page's back (for example someone else closes it). */
+  setTenant: (next: TenantDetail) => void;
+  /** Answer the next status changes with this instead of the server's rules (until set back to undefined). */
+  answerStatusWith: (respond: (() => Response) | undefined) => void;
+}
+
+const tenantStatuses = ["Trial", "Active", "Suspended", "Closed"] as const;
+
+/**
+ * A fake of one dealer's `GET /ops/tenants/{tenantId}` and `POST /ops/tenants/{tenantId}/status`, with the server's rules
+ * (OpsTenantListEndpoints.DetailAsync, OpsEndpoints.SetStatusAsync and platform.usp_SetTenantStatus). Requests for another id fall
+ * through to the next handler (so two fakes can stand side by side; an unknown dealer needs its own 404 handler). A status
+ * change needs a status name (any letter case) and a reason of 1 to 500 characters after trimming (400 with `errors`); a trial end
+ * only with Trial and after the server's clock (400); a Closed dealer gets 409 `tenant-closed`; otherwise the change is stored
+ * (the trial end kept for Trial, cleared for every other status) and answered 204. No `If-Match` is involved.
+ */
+export function fakeDealer(initial: TenantDetail, { now = () => fakeServerNow, statusDelay = 0 }: FakeDealerOptions = {}): FakeDealer {
+  let tenant = initial;
+  let detailCount = 0;
+  let override: (() => Response) | undefined;
+  const statusBodies: StatusRequest[] = [];
+  const same = (id: unknown) => typeof id === "string" && id.toLowerCase() === tenant.id.toLowerCase();
+  const handlers = [
+    http.get("/ops/tenants/:tenantId", ({ params }) => {
+      if (!same(params["tenantId"])) return undefined;
+      detailCount += 1;
+      return HttpResponse.json(tenant);
+    }),
+    http.post("/ops/tenants/:tenantId/status", async ({ params, request }) => {
+      if (!same(params["tenantId"])) return undefined;
+      const body = (await request.json()) as StatusRequest;
+      statusBodies.push(body);
+      if (statusDelay > 0) await new Promise((resolve) => setTimeout(resolve, statusDelay));
+      if (override !== undefined) return override();
+      const errors: Record<string, string> = {};
+      const status = tenantStatuses.find((s) => s.toLowerCase() === (body.status ?? "").trim().toLowerCase());
+      if (status === undefined) errors["status"] = "Required: Trial, Active, Suspended or Closed.";
+      const reason = (body.reason ?? "").trim();
+      if (reason.length === 0 || reason.length > 500) errors["reason"] = "Required, 1 to 500 characters.";
+      const trialEndsAt = body.trialEndsAt ?? null;
+      if (trialEndsAt !== null) {
+        if (status !== "Trial") errors["trialEndsAt"] = "Only with status Trial.";
+        else if (new Date(trialEndsAt).getTime() <= now().getTime()) errors["trialEndsAt"] = "Must be in the future.";
+      }
+      if (Object.keys(errors).length > 0) {
+        const detail = "One or more fields are invalid.";
+        return problemResponse(400, "validation-failed", "The request is not valid.", { detail, errors });
+      }
+      if (tenant.status === "Closed") {
+        return problemResponse(409, "tenant-closed", "The tenant is closed.", { detail: "A closed tenant's status cannot change." });
+      }
+      tenant = { ...tenant, status: status ?? tenant.status, trialEndsAt: status === "Trial" ? trialEndsAt : null };
+      return new HttpResponse(null, { status: 204 });
+    }),
+  ];
+  return {
+    handlers,
+    detailRequests: () => detailCount,
+    statusBodies,
+    current: () => tenant,
+    setTenant: (next) => {
+      tenant = next;
+    },
+    answerStatusWith: (respond) => {
+      override = respond;
     },
   };
 }

@@ -1,0 +1,46 @@
+/* The status dialog's body. The Dialog draws the frame, title and footer. */
+.banner:focus-visible {
+  outline: var(--focus-ring-width) solid var(--color-focus);
+  outline-offset: var(--focus-ring-offset);
+}
+
+.line {
+  margin: 0 0 var(--space-2);
+}
+
+.lead {
+  margin: 0;
+  font-weight: var(--font-weight-semibold);
+}
+
+.effects {
+  margin: 0;
+  padding-left: var(--space-5);
+}
+
+.effects li + li {
+  margin-top: var(--space-1);
+}
+
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.date {
+  max-width: 12rem;
+}
+
+.count,
+.countOver {
+  margin: 0;
+  font-size: var(--font-size-sm);
+  color: var(--color-text-muted);
+}
+
+/* Over the limit: in words ("511 of 500") and bold, not by colour alone. */
+.countOver {
+  color: var(--color-danger);
+  font-weight: var(--font-weight-semibold);
+}

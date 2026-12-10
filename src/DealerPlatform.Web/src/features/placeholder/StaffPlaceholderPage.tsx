@@ -1,8 +1,9 @@
-import { useParams } from "react-router";
-import { dealerTabs, paths, type DealerTab } from "../../app/paths";
+import { useId } from "react";
+import { dealerTabs, type DealerTab } from "../../app/paths";
 import { usePageTitle } from "../../app/usePageTitle";
 import { PageHeader, type BreadcrumbItem } from "../../ui";
-import { InviteFailedBanner } from "../dealers/InviteFailedBanner";
+import { useDealer, useDealerTenantId } from "../dealers/useDealer";
+import styles from "./StaffPlaceholderPage.module.css";
 
 export interface StaffPlaceholderPageProps {
   title: string;
@@ -16,16 +17,22 @@ export function StaffPlaceholderPage({ title, breadcrumb }: StaffPlaceholderPage
 }
 
 /**
- * A tab of a dealer's page, until Tasks 10 to 15 build it. It shows the "invitation could not be sent" banner when the new-dealer
- * page sent the person here with that news (Task 10 moves the banner to the real dealer page).
+ * A tab of a dealer's page, until Tasks 11 to 15 build it: rendered inside `DealerLayout` (which owns the page heading, the title
+ * and the invitation banner), so it shows only the tab's name as a section heading and, for a Closed dealer, that the tab is
+ * read-only. It reads the dealer as every tab page does: `useDealer`, nothing until it has loaded.
  */
 export function DealerTabPlaceholderPage({ tab }: { tab: DealerTab }) {
-  const { tenantId = "" } = useParams();
+  const { tenant, isClosed } = useDealer(useDealerTenantId());
+  const headingId = useId();
   const label = dealerTabs.find((item) => item.tab === tab)?.label ?? tab;
+  if (tenant === undefined) return null;
   return (
-    <>
-      <StaffPlaceholderPage title={label} breadcrumb={[{ label: "Dealers", to: paths.dealers }, { label }]} />
-      <InviteFailedBanner tenantId={tenantId} />
-    </>
+    <section aria-labelledby={headingId}>
+      <h2 id={headingId} className={styles.heading}>
+        {label}
+      </h2>
+      <p className={styles.text}>This part of the dealer's page is not built yet.</p>
+      {isClosed && <p className={styles.text}>The dealer is closed, so nothing on this tab can be changed.</p>}
+    </section>
   );
 }

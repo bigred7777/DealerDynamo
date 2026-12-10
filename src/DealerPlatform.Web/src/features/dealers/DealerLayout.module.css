@@ -1,0 +1,71 @@
+/* A dealer's page inside the shell's <main> (a flex column with gaps). Fits 1024 to 1280 px: everything wraps, nothing scrolls
+   sideways. */
+
+.loading {
+  display: flex;
+  justify-content: center;
+  padding: var(--space-7) 0;
+}
+
+.summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  margin-top: calc(-1 * var(--space-3));
+  color: var(--color-text-muted);
+}
+
+.line {
+  margin: 0;
+}
+
+/* The tabs: links, because each opens its own address. Wrap rather than scroll. */
+.tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  border-bottom: 1px solid var(--color-border);
+  list-style: none;
+}
+
+.tab {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--control-min-height);
+  padding: var(--space-2) var(--space-4);
+  border-bottom: 3px solid transparent;
+  color: var(--color-link);
+  font-size: var(--font-size-md);
+  font-weight: var(--font-weight-medium);
+  text-decoration: none;
+}
+
+.tab:hover {
+  color: var(--color-link-hover);
+  text-decoration: underline;
+}
+
+.tab:focus-visible {
+  outline: var(--focus-ring-width) solid var(--color-focus);
+  outline-offset: calc(-1 * var(--focus-ring-width));
+}
+
+/* The current tab: bold, dark and underlined by a thick bar, so it does not rest on colour alone (and aria-current says it). */
+.current {
+  border-bottom-color: var(--color-text);
+  color: var(--color-text);
+  font-weight: var(--font-weight-bold);
+}
+
+@media (forced-colors: active) {
+  .current {
+    border-bottom-color: CanvasText;
+  }
+}
+
+.panel {
+  min-width: 0;
+}

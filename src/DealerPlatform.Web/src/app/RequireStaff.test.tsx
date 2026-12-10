@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import { axe } from "vitest-axe";
 import { api } from "../api/client";
 import { fakeAccountServer, fakeEmail, fakePassword, fakeTotp } from "../test/fakeAccount";
+import { fakeDealer, tenantDetail } from "../test/fixtures/tenants";
 import { problemResponse } from "../test/handlers";
 import { renderApp } from "../test/renderApp";
 import { server } from "../test/server";
@@ -91,6 +92,7 @@ describe("RequireStaff", () => {
 
   it("sends a signed-out visitor to sign-in and back to the page afterwards", async () => {
     server.use(...fakeAccountServer({ kind: "staff" }).handlers);
+    server.use(...fakeDealer(tenantDetail({ id: tenantId, name: "Example Fictional Motors" })).handlers);
     const app = renderApp(`/dealers/${tenantId}/settings?area=texting`);
     expect(await screen.findByRole("heading", { level: 1, name: "Sign in" })).toBeInTheDocument();
     expect(app.location()).toBe("/sign-in");
@@ -101,7 +103,8 @@ describe("RequireStaff", () => {
     await waitFor(() => {
       expect(app.location()).toBe(`/dealers/${tenantId}/settings?area=texting`);
     });
-    expect(screen.getByRole("heading", { level: 1, name: "Settings" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { level: 1, name: "Example Fictional Motors" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 2, name: "Settings" })).toBeInTheDocument();
   });
 
   it("keeps the account a remembered path belongs to when the guard saves the same path", async () => {

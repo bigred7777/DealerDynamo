@@ -7,6 +7,7 @@ import { ResetPasswordPage } from "../features/auth/ResetPasswordPage";
 import { SignInPage } from "../features/auth/SignInPage";
 import { TwoFactorPage } from "../features/auth/TwoFactorPage";
 import { CreateDealerPage } from "../features/dealers/CreateDealerPage";
+import { DealerLayout } from "../features/dealers/DealerLayout";
 import { DealerListPage } from "../features/dealers/DealerListPage";
 import { DealerUserPlaceholderPage } from "../features/placeholder/DealerUserPlaceholderPage";
 import { DealerTabPlaceholderPage } from "../features/placeholder/StaffPlaceholderPage";
@@ -14,20 +15,20 @@ import { HomeRedirect } from "./HomeRedirect";
 import { NotFoundRoute } from "./NotFoundPage";
 import { routePatterns } from "./paths";
 import { RequireDealerUser, RequireStaff } from "./RequireStaff";
-import { DealerHomeRedirect, RequireTenantId } from "./RequireTenantId";
+import { DealerHomeRedirect } from "./RequireTenantId";
 import { Shell } from "./Shell";
 
 /**
  * The staff console's pages: rendered inside `RequireStaff` and the `Shell`. `/dealers` is the dealer list (Task 8), `/dealers/new`
- * creates one (Task 9); Tasks 10 to 15 replace the placeholder elements here with their pages (and Task 10 replaces `RequireTenantId` with the dealer layout, keeping its
- * id check). Build links with `paths`.
+ * creates one (Task 9), `/dealers/:tenantId` is a dealer's page (Task 10: `DealerLayout`, which checks the id, shows the header and
+ * renders the tab below). Tasks 11 to 15 replace the tab placeholders here with their pages. Build links with `paths`.
  */
 export const staffRoutes: RouteObject[] = [
   { path: routePatterns.dealers, element: <DealerListPage /> },
   { path: routePatterns.newDealer, element: <CreateDealerPage /> },
   {
     path: routePatterns.dealer,
-    element: <RequireTenantId />,
+    element: <DealerLayout />,
     children: [
       { index: true, element: <DealerHomeRedirect /> },
       { path: "texting", element: <DealerTabPlaceholderPage tab="texting" /> },

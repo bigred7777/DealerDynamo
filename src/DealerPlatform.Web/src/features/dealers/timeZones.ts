@@ -17,7 +17,7 @@ export interface TimeZoneOption {
 export const timeZoneOptions: readonly TimeZoneOption[] = [
   { windowsId: "Newfoundland Standard Time", label: "Newfoundland Time (St. John's)" },
   { windowsId: "Atlantic Standard Time", label: "Atlantic Time (Halifax)" },
-  { windowsId: "SA Western Standard Time", label: "Atlantic Time without daylight saving (Puerto Rico, Blanc-Sablon)" },
+  { windowsId: "SA Western Standard Time", label: "Atlantic Time without daylight saving (Puerto Rico, US Virgin Islands, Blanc-Sablon)" },
   { windowsId: "Eastern Standard Time", label: "Eastern Time (New York, Toronto)" },
   { windowsId: "SA Pacific Standard Time", label: "Eastern Time without daylight saving (Atikokan)" },
   { windowsId: "Central Standard Time", label: "Central Time (Chicago, Winnipeg)" },

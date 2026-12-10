@@ -7,7 +7,7 @@ import type { components } from "../../api/schema";
 import { paths } from "../../app/paths";
 import { routes } from "../../app/routes";
 import { fakeAccountServer } from "../../test/fakeAccount";
-import { fakeTenantId } from "../../test/fixtures/tenants";
+import { fakeDealer, fakeTenantId, tenantDetail } from "../../test/fixtures/tenants";
 import { problemResponse } from "../../test/handlers";
 import { renderApp } from "../../test/renderApp";
 import { withRouteElement } from "../../test/routeTable";
@@ -56,6 +56,8 @@ function fakeResend(...answers: (() => Response)[]) {
 
 function renderCreate({ browserTimeZone = "America/Chicago" }: { browserTimeZone?: string } = {}) {
   server.use(...fakeAccountServer({ kind: "staff", session: "full" }).handlers);
+  // The dealer's page, which opens after a successful save.
+  server.use(...fakeDealer(tenantDetail({ id: createdId, name: "Lakeside Example Group", status: "Trial" })).handlers);
   const app = renderApp(paths.newDealer, undefined, {
     routes: withRouteElement(routes, paths.newDealer, <CreateDealerPage browserTimeZone={browserTimeZone} />),
   });
@@ -402,9 +404,27 @@ describe("CreateDealerPage", () => {
     await screen.findByRole("heading", { level: 1, name: "Dealers" });
 
     const toasts = within(await screen.findByRole("region", { name: "Notifications" }));
-    expect(await toasts.findByText("The dealer was created.")).toBeInTheDocument();
+    expect(await toasts.findByText("The dealer “Lakeside Example Group” was created.")).toBeInTheDocument();
     expect(app.location()).toBe(paths.dealers);
     expect(app.locations).not.toContain(paths.dealer(createdId));
+  });
+
+  it("leaving during a save: a failed invitation is a warning that names the dealer group for engineering", async () => {
+    fakeCreate({ wait: 300, inviteSent: false });
+    await openForm();
+    const user = userEvent.setup();
+    await fill(user);
+    await user.click(createButton());
+    await user.click(within(screen.getByRole("navigation", { name: "Main menu" })).getByRole("link", { name: "Dealers" }));
+    await screen.findByRole("heading", { level: 1, name: "Dealers" });
+
+    const toasts = within(await screen.findByRole("region", { name: "Notifications" }));
+    expect(
+      await toasts.findByText(
+        "The dealer “Lakeside Example Group” was created, but the invitation email could not be sent. " +
+          "Ask engineering to send it again.",
+      ),
+    ).toBeInTheDocument();
   });
 
   it("leaving during a save: an unconfirmed failure is a toast telling the person to check the list", async () => {
@@ -419,7 +439,8 @@ describe("CreateDealerPage", () => {
     const toasts = within(await screen.findByRole("region", { name: "Notifications" }));
     expect(
       await toasts.findByText(
-        "We could not confirm whether the new dealer was created. Check the dealer list before you create it again.",
+        "We could not confirm whether the dealer “Lakeside Example Group” was created. " +
+          "Check the dealer list before you create it again.",
       ),
     ).toBeInTheDocument();
     expect(app.location()).toBe(paths.dealers);

@@ -47,11 +47,20 @@ const timeZoneHelpDefaulted =
   "Starts on your own time zone. Change it to the dealer's local time if it is different. It is used for things like when messages may be sent.";
 const timeZoneHelpPlain = "The dealer's local time. It is used for things like when messages may be sent.";
 
-/** The toast for a save that finished after the person left the page (the page cannot show it any more). */
-function leftPageFailure(error: unknown): string {
+/**
+ * The toasts for a save that finished after the person left the page (the page cannot show it any more). They name the dealer
+ * group (a business name, never personal data), so the person can find it in the list or tell engineering which one.
+ */
+function leftPageSuccess(name: string, inviteSent: boolean): string {
+  return inviteSent
+    ? `The dealer “${name}” was created.`
+    : `The dealer “${name}” was created, but the invitation email could not be sent. Ask engineering to send it again.`;
+}
+
+function leftPageFailure(error: unknown, name: string): string {
   return error instanceof ApiError && error.status < 500
-    ? "The new dealer was not created. Check the dealer list before you create it again."
-    : "We could not confirm whether the new dealer was created. Check the dealer list before you create it again.";
+    ? `The dealer “${name}” was not created. Check the dealer list before you create it again.`
+    : `We could not confirm whether the dealer “${name}” was created. Check the dealer list before you create it again.`;
 }
 
 /**
@@ -168,12 +177,7 @@ export function CreateDealerPage({ browserTimeZone }: CreateDealerPageProps) {
       try {
         const created = await create.mutateAsync(values);
         if (!mounted.current) {
-          toast.show(
-            created.inviteSent
-              ? "The dealer was created."
-              : "The dealer was created, but the invitation email could not be sent. Ask engineering to send it again.",
-            created.inviteSent ? {} : { tone: "warn" },
-          );
+          toast.show(leftPageSuccess(values.name, created.inviteSent), created.inviteSent ? {} : { tone: "warn" });
           return;
         }
         await navigate(
@@ -184,7 +188,7 @@ export function CreateDealerPage({ browserTimeZone }: CreateDealerPageProps) {
         // A result after the session ended is not shown: the person is on their way to sign in.
         if (isSessionEnded(error)) return;
         if (!mounted.current) {
-          toast.show(leftPageFailure(error), { tone: "bad" });
+          toast.show(leftPageFailure(error, values.name), { tone: "bad" });
           return;
         }
         showFailure(error, values);

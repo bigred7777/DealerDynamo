@@ -7,6 +7,7 @@ import { describe, expect, it } from "vitest";
 import { axe } from "vitest-axe";
 import { useToast } from "../ui";
 import { fakeAccountServer, fakeEmail, fakePassword, fakeTotp } from "../test/fakeAccount";
+import { fakeDealer, tenantDetail } from "../test/fixtures/tenants";
 import { renderApp } from "../test/renderApp";
 import { BackButton } from "../test/BackButton";
 import { withRouteElement } from "../test/routeTable";
@@ -225,11 +226,12 @@ describe("Shell", () => {
 
   it("opens /dealers/:tenantId on the texting tab and shows not found for an id that is not a dealer id", async () => {
     const fake = signedInStaff();
+    server.use(...fakeDealer(tenantDetail({ id: tenantId, name: "Example Fictional Motors" })).handlers);
     const app = renderApp(paths.dealer(tenantId));
     await waitFor(() => {
       expect(app.location()).toBe(`/dealers/${tenantId}/texting`);
     });
-    expect(await screen.findByRole("heading", { level: 1, name: "Texting" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { level: 2, name: "Texting" })).toBeInTheDocument();
     app.unmount();
 
     const second = renderApp("/dealers/not-a-dealer-id/texting");
@@ -247,10 +249,12 @@ describe("Shell", () => {
     ["settings", "Settings"],
   ])("has a staff page at /dealers/:tenantId/%s", async (tab, title) => {
     signedInStaff();
+    server.use(...fakeDealer(tenantDetail({ id: tenantId, name: "Example Fictional Motors" })).handlers);
     renderApp(`/dealers/${tenantId}/${tab}`);
-    expect(await screen.findByRole("heading", { level: 1, name: title })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { level: 1, name: "Example Fictional Motors" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 2, name: title })).toBeInTheDocument();
     await waitFor(() => {
-      expect(document.title).toBe(`${title} · DealerDynamo`);
+      expect(document.title).toBe(`Example Fictional Motors · ${title} · DealerDynamo`);
     });
     expect(await axe(document.body)).toHaveNoViolations();
   });
