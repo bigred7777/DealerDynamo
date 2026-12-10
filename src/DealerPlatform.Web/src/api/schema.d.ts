@@ -356,6 +356,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/ops/tenants/{tenantId}/entitlements/{entitlementId}/replace": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["replaceEntitlement"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/ops/tenants/{tenantId}/connections": {
         parameters: {
             query?: never;
@@ -1452,6 +1468,13 @@ export interface components {
         OpsRenewImpersonationResponse: {
             /** Format: date-time */
             expiresAt: string;
+        };
+        OpsReplaceEntitlementRequest: {
+            value?: null | string;
+            /** Format: date-time */
+            effectiveFrom?: null | string;
+            contractRef?: null | string;
+            reason?: null | string;
         };
         OpsRevertBrandUnitRequest: {
             reason?: null | string;
@@ -3041,6 +3064,103 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description The request is not valid (problem type validation-failed, field messages in errors), or the antiforgery token is missing or invalid. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Sign-in required. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not allowed for this account (or a restricted session, or an impersonation it does not allow). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The resource was not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description If-Match names another version (or is malformed): read the resource again. */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description If-Match is required. */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description An error, as RFC 9457 problem details. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    replaceEntitlement: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Antiforgery token from GET /api/account/antiforgery; required on every state-changing request. */
+                "X-CSRF-TOKEN": string;
+                /** @description The ETag of your last read of the resource (one strong ETag). Missing: 428; stale or malformed: 412. */
+                "If-Match": string;
+            };
+            path: {
+                tenantId: string;
+                entitlementId: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OpsReplaceEntitlementRequest"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    /** @description The resource's new version; send it back as If-Match. */
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OpsEntitlementView"];
+                };
             };
             /** @description The request is not valid (problem type validation-failed, field messages in errors), or the antiforgery token is missing or invalid. */
             400: {

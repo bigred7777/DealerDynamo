@@ -24,6 +24,8 @@ public sealed class EntitlementTests(PlatformFixture platform) : IAsyncLifetime
     private const string ValidationFailed = "https://dealer-platform/errors/validation-failed";
     private const string NotFound = "https://dealer-platform/errors/not-found";
     private const string EntitlementOverlap = "https://dealer-platform/errors/entitlement-overlap";
+    private const string PreconditionFailed = "https://dealer-platform/errors/precondition-failed";
+    private const string PreconditionRequired = "https://dealer-platform/errors/precondition-required";
     private static readonly string[] Configure = ["crm.configure"];
 
     /// <summary>A fixed instant on a whole second (columns are datetime2(3)).</summary>
@@ -463,4 +465,194 @@ public sealed class EntitlementTests(PlatformFixture platform) : IAsyncLifetime
         Assert.All(ops, r => Assert.Contains(op.AccountId.ToString(), (string)r[3]!, StringComparison.OrdinalIgnoreCase));
         Assert.Equal(("Operator", "Complaint rate above threshold"), ((string?)ops[1][1], (string?)ops[1][2]));
     }
+
+    // ---------------------------------------------------------------- replace (staff console Task 11)
+
+    private static string ReplacePath(Guid tenantId, Guid id) => $"/ops/tenants/{tenantId}/entitlements/{id}/replace";
+
+    private async Task<(Guid Id, string ETag)> GrantViaApiAsync(HttpClient client, Guid tenantId, object body)
+    {
+        var response = await PostAsync(client, $"/ops/tenants/{tenantId}/entitlements", body);
+        var view = await JsonAsync(response, HttpStatusCode.Created);
+        return (view.GetProperty("id").GetGuid(), response.Headers.ETag!.Tag);
+    }
+
+    private async Task<TenantEntitlement> RowAsync(Guid tenantId, Guid id)
+    {
+        await using var db = OpsDb(tenantId);
+        return await db.Set<TenantEntitlement>().AsNoTracking().SingleAsync(e => e.Id == id);
+    }
+
+    [Fact]
+    public async Task Replace_swaps_periods_in_one_step_and_audits_both_halves()
+    {
+        var (tenantId, a, _) = await TenantAsync();
+        var op = await OperatorSignIn.CreateAsync(_api.Services, _api.NewClient, _api.Time);
+        const string key = EntitlementKeys.SmsMonthlyAllowance;
+        var started = Now.AddDays(-10);
+        var (oldId, etag) = await GrantViaApiAsync(op.Client, tenantId,
+            new { key, value = "10000", effectiveFrom = started, contractRef = "MSA-0100", reason = "Original order" });
+
+        var from = Now;
+        var response = await PostAsync(op.Client, ReplacePath(tenantId, oldId),
+            new { value = "15000", effectiveFrom = from, contractRef = "MSA-0101", reason = "Raised at renewal" }, etag);
+        var view = await JsonAsync(response, HttpStatusCode.Created);
+        var newId = view.GetProperty("id").GetGuid();
+        Assert.NotEqual(oldId, newId);
+        Assert.False(string.IsNullOrEmpty(response.Headers.ETag?.Tag));
+        Assert.Equal((key, "15000", "MSA-0101", "Raised at renewal", "current"),
+            (view.GetProperty("key").GetString(), view.GetProperty("value").GetString(), view.GetProperty("contractRef").GetString(),
+                view.GetProperty("reason").GetString(), view.GetProperty("state").GetString()));
+        Assert.Equal(JsonValueKind.Null, view.GetProperty("rooftopId").ValueKind);
+        Assert.Equal(JsonValueKind.Null, view.GetProperty("effectiveTo").ValueKind);
+        Assert.Equal(from, view.GetProperty("effectiveFrom").GetDateTime().ToUniversalTime());
+
+        // The old period ends exactly where the new one starts; its terms are untouched.
+        var old = await RowAsync(tenantId, oldId);
+        Assert.Equal(from, DateTime.SpecifyKind(old.EffectiveTo!.Value, DateTimeKind.Utc));
+        Assert.Equal(("10000", "MSA-0100", "Original order"), (old.Value, old.ContractRef, old.Reason));
+        Assert.Equal("10000", await GetAsync(tenantId, a, key, from.AddMilliseconds(-1)));
+        Assert.Equal("15000", await GetAsync(tenantId, a, key, from));
+        Assert.Equal("15000", await GetAsync(tenantId, null, key, from.AddYears(1)));
+        Assert.Equal(2, await CountAsync(tenantId));
+
+        // The old version is now stale.
+        await ProblemAsync(await PostAsync(op.Client, ReplacePath(tenantId, oldId),
+            new { value = "20000", effectiveFrom = from.AddDays(-1), contractRef = "x", reason = "x" }, etag), HttpStatusCode.PreconditionFailed, PreconditionFailed);
+
+        // Audit: an end (Update, old row) and a grant (Insert, new row), both with the Operator tier and the reason; the Ops: rows name the
+        // operator and point at each other.
+        await using var admin = await Db.OpenAsync(Sql.AdminConnectionString, tenantId);
+        var entity = await Db.QueryAsync(admin,
+            "SELECT EntityId, Action, ActorTier, Reason FROM platform.AuditLog WHERE TenantId = @t AND EntityType = N'TenantEntitlement' AND Action NOT LIKE N'Ops:%' ORDER BY At, Id",
+            ("@t", tenantId));
+        // (Rows of one transaction may share a timestamp, so they are compared as a set.)
+        Assert.Equal(
+            new HashSet<(Guid, string, string?, string?)>
+            {
+                (oldId, "Insert", "Operator", "Original order"), (oldId, "Update", "Operator", "Raised at renewal"), (newId, "Insert", "Operator", "Raised at renewal"),
+            },
+            entity.Select(r => ((Guid)r[0]!, (string)r[1]!, (string?)r[2], (string?)r[3])).ToHashSet());
+        var ops = await Db.QueryAsync(admin,
+            "SELECT EntityId, Action, Reason, AfterJson FROM platform.AuditLog WHERE TenantId = @t AND Action LIKE N'Ops:%' ORDER BY At, Id", ("@t", tenantId));
+        Assert.Equal(
+            new HashSet<(Guid, string)> { (oldId, "Ops:GrantEntitlement"), (oldId, "Ops:EndEntitlement"), (newId, "Ops:GrantEntitlement") },
+            ops.Select(r => ((Guid)r[0]!, (string)r[1]!)).ToHashSet());
+        Assert.All(ops, r => Assert.Contains(op.AccountId.ToString(), (string)r[3]!, StringComparison.OrdinalIgnoreCase));
+        var endRow = ops.Single(r => (Guid)r[0]! == oldId && (string)r[1]! == "Ops:EndEntitlement");
+        var grantRow = ops.Single(r => (Guid)r[0]! == newId);
+        Assert.Equal(("Raised at renewal", "Raised at renewal"), ((string?)endRow[2], (string?)grantRow[2]));
+        Assert.Contains(newId.ToString(), (string)endRow[3]!, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains(oldId.ToString(), (string)grantRow[3]!, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task Replace_at_store_level_keeps_the_replaced_end()
+    {
+        var (tenantId, a, b) = await TenantAsync();
+        var op = await OperatorSignIn.CreateAsync(_api.Services, _api.NewClient, _api.Time);
+        const string key = EntitlementKeys.SmsNumbersPerRooftop;
+        Granted(await GrantAsync(tenantId, null, key, "2", T0, null));
+        var (storeId, etag) = await GrantViaApiAsync(op.Client, tenantId,
+            new { rooftopId = a, key, value = "3", effectiveFrom = T0, effectiveTo = T0.AddDays(30), contractRef = "MSA-0200", reason = "Store add-on" });
+
+        var view = await JsonAsync(await PostAsync(op.Client, ReplacePath(tenantId, storeId),
+            new { value = "4", effectiveFrom = T0.AddDays(10), contractRef = "MSA-0201", reason = "Store add-on raised" }, etag), HttpStatusCode.Created);
+        Assert.Equal(a, view.GetProperty("rooftopId").GetGuid());
+        Assert.Equal("future", view.GetProperty("state").GetString());
+        Assert.Equal(T0.AddDays(30), view.GetProperty("effectiveTo").GetDateTime().ToUniversalTime());
+
+        Assert.Equal(T0.AddDays(10), DateTime.SpecifyKind((await RowAsync(tenantId, storeId)).EffectiveTo!.Value, DateTimeKind.Utc));
+        Assert.Equal("3", await GetAsync(tenantId, a, key, T0.AddDays(5)));
+        Assert.Equal("4", await GetAsync(tenantId, a, key, T0.AddDays(10)));
+        Assert.Equal("2", await GetAsync(tenantId, a, key, T0.AddDays(30)));
+        Assert.Equal("2", await GetAsync(tenantId, b, key, T0.AddDays(15)));
+        Assert.Equal(3, await CountAsync(tenantId));
+    }
+
+    [Fact]
+    public async Task Replace_refusals_change_nothing()
+    {
+        var (tenantId, _, _) = await TenantAsync();
+        var op = await OperatorSignIn.CreateAsync(_api.Services, _api.NewClient, _api.Time);
+        const string key = EntitlementKeys.EmailMonthlyAllowance;
+        var (id, etag) = await GrantViaApiAsync(op.Client, tenantId,
+            new { key, value = "500", effectiveFrom = T0, effectiveTo = T0.AddDays(30), contractRef = "MSA-0300", reason = "Order" });
+        var path = ReplacePath(tenantId, id);
+        var good = new { value = "600", effectiveFrom = T0.AddDays(10), contractRef = "MSA-0301", reason = "Raised" };
+
+        async Task Unchanged()
+        {
+            var row = await RowAsync(tenantId, id);
+            Assert.Equal(T0.AddDays(30), DateTime.SpecifyKind(row.EffectiveTo!.Value, DateTimeKind.Utc));
+            Assert.Equal(etag, IfMatchOf(row.RowVersion));
+            Assert.Equal(1, await CountAsync(tenantId));
+        }
+
+        // Concurrency: missing (428), stale or unquoted (412), checked before anything else.
+        await ProblemAsync(await PostAsync(op.Client, path, good), HttpStatusCode.PreconditionRequired, PreconditionRequired);
+        await ProblemAsync(await PostAsync(op.Client, path, good, "\"AAAAAAAAAAE=\""), HttpStatusCode.PreconditionFailed, PreconditionFailed);
+        await ProblemAsync(await PostAsync(op.Client, path, good, etag.Trim('"')), HttpStatusCode.PreconditionFailed, PreconditionFailed);
+        await ProblemAsync(await PostAsync(op.Client, path, new { value = "600", effectiveFrom = T0, contractRef = "x", reason = "x" }, "\"AAAAAAAAAAE=\""),
+            HttpStatusCode.PreconditionFailed, PreconditionFailed);
+        await Unchanged();
+
+        // The grant half fails after the end half ran: the transaction rolls both back (the old period keeps its end and version).
+        var badValue = await ProblemAsync(await PostAsync(op.Client, path, new { value = "-1", effectiveFrom = T0.AddDays(10), contractRef = "x", reason = "x" }, etag),
+            HttpStatusCode.BadRequest, ValidationFailed);
+        Assert.True(badValue.GetProperty("errors").TryGetProperty("value", out _), badValue.GetRawText());
+        var noContract = await ProblemAsync(await PostAsync(op.Client, path, new { value = "600", effectiveFrom = T0.AddDays(10), contractRef = " ", reason = "x" }, etag),
+            HttpStatusCode.BadRequest, ValidationFailed);
+        Assert.True(noContract.GetProperty("errors").TryGetProperty("contractRef", out _), noContract.GetRawText());
+        await Unchanged();
+
+        // Request and period rules.
+        foreach (var (body, field) in new (object, string)[]
+                 {
+                     (new { effectiveFrom = T0.AddDays(10), contractRef = "x", reason = "x" }, "value"),
+                     (new { value = "600", contractRef = "x", reason = "x" }, "effectiveFrom"),
+                     (new { value = "600", effectiveFrom = T0.AddDays(10), contractRef = "x" }, "reason"),
+                     (new { value = "600", effectiveFrom = T0, contractRef = "x", reason = "x" }, "effectiveFrom"),
+                     (new { value = "600", effectiveFrom = T0.AddDays(-1), contractRef = "x", reason = "x" }, "effectiveFrom"),
+                     (new { value = "600", effectiveFrom = T0.AddDays(30), contractRef = "x", reason = "x" }, "effectiveFrom"),
+                 })
+        {
+            var problem = await ProblemAsync(await PostAsync(op.Client, path, body, etag), HttpStatusCode.BadRequest, ValidationFailed);
+            Assert.True(problem.GetProperty("errors").TryGetProperty(field, out _), $"{field}: {problem.GetRawText()}");
+        }
+        await Unchanged();
+
+        // Not this tenant's (or no such) entitlement: 404, nothing changed in either tenant.
+        var (other, _, _) = await TenantAsync();
+        await ProblemAsync(await PostAsync(op.Client, ReplacePath(other, id), good, etag), HttpStatusCode.NotFound, NotFound);
+        await ProblemAsync(await PostAsync(op.Client, ReplacePath(tenantId, Guid.NewGuid()), good, etag), HttpStatusCode.NotFound, NotFound);
+        await ProblemAsync(await PostAsync(op.Client, ReplacePath(Guid.NewGuid(), id), good, etag), HttpStatusCode.NotFound, NotFound);
+        Assert.Equal(0, await CountAsync(other));
+        await Unchanged();
+
+        // Impersonation and tenant users are refused.
+        await ProblemAsync(await PostAsync(op.Client, path, good, etag, impersonate: tenantId), HttpStatusCode.Forbidden, Forbidden);
+        var dealer = await DealerAsync(tenantId);
+        await ProblemAsync(await PostAsync(dealer.Client, path, good, etag), HttpStatusCode.Forbidden, Forbidden);
+        await Unchanged();
+
+        // A period that has already ended cannot be replaced.
+        var (pastId, pastTag) = await GrantViaApiAsync(op.Client, tenantId,
+            new { key = EntitlementKeys.SmsIncluded, value = "true", effectiveFrom = Now.AddDays(-10), effectiveTo = Now.AddDays(-1), contractRef = "x", reason = "x" });
+        var ended = await ProblemAsync(await PostAsync(op.Client, ReplacePath(tenantId, pastId),
+            new { value = "false", effectiveFrom = Now.AddDays(-5), contractRef = "x", reason = "x" }, pastTag), HttpStatusCode.BadRequest, ValidationFailed);
+        Assert.True(ended.GetProperty("errors").TryGetProperty("entitlementId", out _), ended.GetRawText());
+
+        // A key the platform does not act on yet cannot be replaced away from its default (as for a grant).
+        var (campaignId, campaignTag) = await GrantViaApiAsync(op.Client, tenantId,
+            new { key = EntitlementKeys.SmsCampaignPerRooftop, value = "false", effectiveFrom = T0, contractRef = "x", reason = "x" });
+        var notSupported = await ProblemAsync(await PostAsync(op.Client, ReplacePath(tenantId, campaignId),
+            new { value = "true", effectiveFrom = T0.AddDays(1), contractRef = "x", reason = "x" }, campaignTag), HttpStatusCode.Conflict,
+            "https://dealer-platform/errors/not-supported-yet");
+        Assert.Equal("not-supported-yet", notSupported.GetProperty("reasonCode").GetString());
+        Assert.Null((await RowAsync(tenantId, campaignId)).EffectiveTo);
+        Assert.Equal(3, await CountAsync(tenantId));
+    }
+
+    private static string IfMatchOf(byte[] rowVersion) => "\"" + Convert.ToBase64String(rowVersion) + "\"";
 }

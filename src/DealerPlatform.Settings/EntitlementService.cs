@@ -177,10 +177,7 @@ public sealed class EntitlementService(Func<Guid, PlatformDbContext> contexts, T
         try
         {
             // Serialises grants of this key for this tenant (every level: cheap, and the overlap read below then sees every commit).
-            await db.Database.ExecuteSqlRawAsync(
-                "DECLARE @r int; EXEC @r = sys.sp_getapplock @Resource = {0}, @LockMode = N'Exclusive', @LockOwner = N'Transaction', @LockTimeout = 10000; "
-                + "IF @r < 0 THROW 50090, N'EntitlementService: could not acquire the entitlement lock.', 1;",
-                [$"platform.TenantEntitlement:{tenantId:N}:{key}"], ct);
+            await LockKeyAsync(db, tenantId, key, ct);
 
             var periods = await db.Set<TenantEntitlement>().AsNoTracking()
                 .Where(e => e.TenantId == tenantId && e.Key == key && e.RooftopId == rooftopId)
@@ -261,6 +258,88 @@ public sealed class EntitlementService(Func<Guid, PlatformDbContext> contexts, T
         }
         return new EntitlementWriteResult.Ok(row.Id, row.RowVersion);
     }
+
+    /// <summary>
+    /// Replaces the entitlement <paramref name="entitlementId"/> from <paramref name="effectiveFrom"/> in ONE transaction (staff console Task 11):
+    /// ends it at <paramref name="effectiveFrom"/> (<see cref="EndAsync(PlatformDbContext, Guid, DateTime, string, EditableBy, EntitlementPrecondition?, CancellationToken)"/>,
+    /// checked against <paramref name="precondition"/>) and grants <paramref name="value"/> for the same key and level from there to the replaced
+    /// period's end (<see cref="GrantAsync"/>). Either both are saved or neither: any refusal of either half rolls the transaction back.
+    /// <para>
+    /// Order of checks: unknown entitlement (<see cref="EntitlementWriteResult.NotFound"/>), the row version (428 / 412, before anything else,
+    /// as for an end), a period that has already ended (<c>entitlementId</c>), a start not strictly inside the period (<c>effectiveFrom</c>), a
+    /// key the platform does not act on yet (<see cref="EntitlementWriteResult.NotSupported"/>), then the grant's own rules (value, contract
+    /// reference, reason, overlap). <paramref name="replacedBy"/> is the new row's id on success.
+    /// </para>
+    /// </summary>
+    public async Task<EntitlementWriteResult> ReplaceAsync(
+        PlatformDbContext db, Guid entitlementId, string value, DateTime effectiveFrom, string contractRef, string reason, EntitlementPrecondition precondition,
+        CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        ArgumentNullException.ThrowIfNull(precondition);
+        var tenantId = db.Tenant.TenantId ?? throw new InvalidOperationException("Replacing an entitlement needs a tenant context.");
+
+        var own = db.Database.CurrentTransaction is null ? await db.Database.BeginTransactionAsync(ct) : null;
+        try
+        {
+            var replaced = await db.Set<TenantEntitlement>().AsNoTracking()
+                .Where(e => e.TenantId == tenantId && e.Id == entitlementId)
+                .Select(e => new { e.Key, e.RooftopId, e.EffectiveFrom, e.EffectiveTo, e.RowVersion })
+                .SingleOrDefaultAsync(ct);
+            if (replaced is null)
+                return await RollBackAsync(own, new EntitlementWriteResult.NotFound(), ct);
+            if (precondition.IfMatch is null)
+                return await RollBackAsync(own, new EntitlementWriteResult.PreconditionRequired(), ct);
+            if (!replaced.RowVersion.AsSpan().SequenceEqual(precondition.IfMatch))
+                return await RollBackAsync(own, new EntitlementWriteResult.PreconditionFailed(), ct);
+
+            await LockKeyAsync(db, tenantId, replaced.Key, ct);
+            var from = ToUtc(effectiveFrom);
+            if (replaced.EffectiveTo is { } ended && ended <= UtcNow)
+                return await RollBackAsync(own, new EntitlementWriteResult.Invalid("entitlementId", "This period has already ended; grant a new one instead."), ct);
+            if (from <= replaced.EffectiveFrom)
+                return await RollBackAsync(own, new EntitlementWriteResult.Invalid("effectiveFrom", "Must be after the start of the period being replaced."), ct);
+            if (replaced.EffectiveTo is { } to && from >= to)
+                return await RollBackAsync(own, new EntitlementWriteResult.Invalid("effectiveFrom", "Must be before the end of the period being replaced."), ct);
+            if (EntitlementCatalog.All.TryGetValue(replaced.Key, out var definition) && !definition.Supported
+                && !string.Equals(value?.Trim(), definition.Default, StringComparison.OrdinalIgnoreCase))
+                return await RollBackAsync(own, new EntitlementWriteResult.NotSupported(), ct);
+
+            var end = await EndAsync(db, entitlementId, from, reason, EditableBy.Operator, precondition, ct);
+            if (end is not EntitlementWriteResult.Ok)
+                return await RollBackAsync(own, end, ct);
+            var grant = await GrantAsync(db, tenantId, replaced.RooftopId, replaced.Key, value ?? "", from, replaced.EffectiveTo, contractRef, reason, ct);
+            if (grant is not EntitlementWriteResult.Ok)
+                return await RollBackAsync(own, grant, ct);
+            if (own is not null)
+                await own.CommitAsync(ct);
+            return grant;
+        }
+        finally
+        {
+            if (own is not null)
+                await own.DisposeAsync();
+        }
+    }
+
+    /// <summary>
+    /// Rolls back the transaction <see cref="ReplaceAsync"/> opened (a caller's transaction is the caller's to roll back) and returns
+    /// <paramref name="result"/>.
+    /// </summary>
+    private static async Task<EntitlementWriteResult> RollBackAsync(
+        Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction? own, EntitlementWriteResult result, CancellationToken ct)
+    {
+        if (own is not null)
+            await own.RollbackAsync(ct);
+        return result;
+    }
+
+    /// <summary>The exclusive app lock on (tenant, key), held until the transaction ends (re-entrant within it).</summary>
+    private static Task LockKeyAsync(PlatformDbContext db, Guid tenantId, string key, CancellationToken ct) =>
+        db.Database.ExecuteSqlRawAsync(
+            "DECLARE @r int; EXEC @r = sys.sp_getapplock @Resource = {0}, @LockMode = N'Exclusive', @LockOwner = N'Transaction', @LockTimeout = 10000; "
+            + "IF @r < 0 THROW 50090, N'EntitlementService: could not acquire the entitlement lock.', 1;",
+            [$"platform.TenantEntitlement:{tenantId:N}:{key}"], ct);
 
     private static EntitlementWriteResult? ReasonError(ref string reason)
     {

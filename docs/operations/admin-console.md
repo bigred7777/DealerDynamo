@@ -199,6 +199,12 @@ The dealer list shows every dealer with its status, trial end date and the date 
 
 Monthly usage is shown per dealer and per store when you open a dealer, not in the list.
 
+**Changing a contract limit.** On a dealer's Contract limits tab, a change is recorded with a contract reference and a reason, and starts
+today or on a future date. A change to a limit that is already in effect (or already scheduled) is applied in one step: the old value ends
+exactly when the new one starts, and if anything goes wrong neither part is saved, so a dealer is never left on the default by a half-done
+change. If someone else changed the same limit while you were working, nothing is saved: the page says so, keeps what you typed, and asks
+you to reload and try again.
+
 ---
 
 ## 6. Managed and bring-your-own accounts

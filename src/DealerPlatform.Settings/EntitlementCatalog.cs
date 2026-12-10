@@ -107,7 +107,7 @@ public static class EntitlementCatalog
     }
 }
 
-/// <summary>The outcome of <see cref="EntitlementService.GrantAsync"/> and <see cref="EntitlementService.EndAsync(Data.PlatformDbContext, Guid, DateTime, string, CancellationToken)"/>.</summary>
+/// <summary>The outcome of <see cref="EntitlementService.GrantAsync"/>, <see cref="EntitlementService.ReplaceAsync"/> and <see cref="EntitlementService.EndAsync(Data.PlatformDbContext, Guid, DateTime, string, CancellationToken)"/>.</summary>
 public abstract record EntitlementWriteResult
 {
     private EntitlementWriteResult() { }
@@ -126,6 +126,12 @@ public abstract record EntitlementWriteResult
 
     /// <summary>The rooftop does not exist in the tenant.</summary>
     public sealed record RooftopNotFound : EntitlementWriteResult;
+
+    /// <summary>
+    /// The key is not <see cref="EntitlementDefinition.Supported"/> and the value is not its default (HTTP 409 <c>not-supported-yet</c>;
+    /// <see cref="EntitlementService.ReplaceAsync"/>; a grant checks this in its endpoint).
+    /// </summary>
+    public sealed record NotSupported : EntitlementWriteResult;
 
     /// <summary>The entitlement does not exist in the tenant.</summary>
     public sealed record NotFound : EntitlementWriteResult;

@@ -492,7 +492,7 @@ public sealed partial class OpenApiTests(PlatformFixture platform) : IAsyncLifet
         foreach (var (id, required) in new[]
                  {
                      ("adminPutConnectionSecret", true), ("opsPutConnectionSecret", true), ("setConnectionStatus", true), ("removeThirdPartyConsentSource", true),
-                     ("endEntitlement", true), ("setCampaignThroughput", true), ("putSetting", false), ("opsPutSetting", false), ("putBusinessProfile", false),
+                     ("endEntitlement", true), ("replaceEntitlement", true), ("setCampaignThroughput", true), ("putSetting", false), ("opsPutSetting", false), ("putBusinessProfile", false),
                      ("setOnboardingStep", false), ("revertBrandUnit", false), ("provisionSmsBusinessProfile", false),
                  })
         {
@@ -505,7 +505,7 @@ public sealed partial class OpenApiTests(PlatformFixture platform) : IAsyncLifet
 
         foreach (var (id, status) in new[]
                  {
-                     ("putSetting", "204"), ("opsPutSetting", "204"), ("adminPutConnectionSecret", "204"), ("grantEntitlement", "201"), ("createConnection", "201"),
+                     ("putSetting", "204"), ("opsPutSetting", "204"), ("adminPutConnectionSecret", "204"), ("grantEntitlement", "201"), ("replaceEntitlement", "201"), ("createConnection", "201"),
                      ("addThirdPartyConsentSource", "201"), ("setOnboardingStep", "200"), ("putBusinessProfile", "200"), ("setCampaignThroughput", "200"),
                  })
             Assert.True(Op(root, id).Body.GetProperty("responses").GetProperty(status).TryGetProperty("headers", out var headers) && headers.TryGetProperty("ETag", out _),
