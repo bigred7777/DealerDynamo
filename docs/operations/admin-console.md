@@ -215,9 +215,10 @@ already started cannot be cancelled; change the limit instead.
 reason, whether or not the dealer could have changed that setting themselves. Choose "Whole group" or a store at the top. A store's own
 value overrides the group's; **Clear back to the group value** removes the store's own value (with a reason), so the store follows the
 group value again, or the default when the group has none. Only a store's own value can be cleared: a group value can be changed but
-not removed. Clearing is refused when the store would end up with an impossible combination, for example quiet hours whose end comes
-before the group's start: change the other value first. If someone else changed the same setting while you were working, nothing is
-saved: reload and try again.
+not removed. Clearing an "off" value of the store (texting or email switched off there) makes the store follow the group value, which
+may be on. Clearing is refused when the store would end up with an impossible combination of quiet hours, for example when the group's
+"Sending starts" would come after the store's own "Sending ends": change the other value first. If someone else changed the same setting
+while you were working, nothing is saved: reload and try again.
 
 **Approved lead sources** (the third-party consent allowlist, see the [CRM operations guide](crm-intake.md#third-party-lead-consent-override)).
 To add one, pick it from the dealer's own lead sources, with a reason (the contract reference and the dealer's indemnity
@@ -227,7 +228,7 @@ kept. The list only has an effect while the contract limit "third-party lead con
 part of the texting campaign's registered opt-in wording, so after adding or removing a source, update the campaign text at Twilio to
 match.
 
-A Closed dealer's settings and approved lead sources can be looked at but not changed in the staff console; a Suspended dealer's can be
+In the staff console, a Closed dealer's settings and approved lead sources can be looked at but not changed; a Suspended dealer's can be
 changed.
 
 ---

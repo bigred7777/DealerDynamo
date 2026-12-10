@@ -33,16 +33,26 @@ differ from an upgraded one. The rule below makes that impossible.
 
 ### Grants outside the manifests (final fix wave T13)
 
-The manifests and `usp_ApplyGrants` manage `dp_app` only. A grant to any other role is written inline, either beside its
-routine in a repeatable (`GRANT EXECUTE … TO dp_platform`) or in the migration that creates the role, and its `Down`
-revokes it. Today that is:
+The manifests and `usp_ApplyGrants` manage `dp_app` only: a manifest row can grant only to `dp_app`, and `usp_ApplyGrants`
+revokes only `dp_app`'s permissions. A grant to (or DENY for) any other role is therefore written inline: `GRANT EXECUTE … TO
+dp_platform` beside its procedure in a repeatable, and every other grant (table, column or DENY) in a migration, whose `Down` revokes it
+(or drops the object). Today that is:
 
-* `dp_platform` (the ops endpoints' login): a member of `dp_app`, plus inline `GRANT EXECUTE` on privileged procedures.
-  Migration `PlatformImpersonationSession` (Plan 5 Task 6) adds `SELECT, INSERT ON platform.ImpersonationSession` and
-  `UPDATE ON platform.ImpersonationSession (ExpiresAt, EndedAt, UpdatedAt, UpdatedBy)`; that table's manifest row is
-  `None`, so `dp_app` (tenant users) can neither read nor write a session, and `dp_platform` holds only these grants on it.
-  Migration `PlatformTenantSettingClear` (staff console Task 12) adds `DELETE ON platform.TenantSetting`, for clearing a store's
-  own setting value; the manifest row stays `ReadWrite`, so `dp_app` cannot delete a setting.
+* `dp_platform` (the ops endpoints' login): a member of `dp_app`, plus `SELECT ON platform.Tenant` (frozen `004_db_roles.sql`),
+  plus:
+  * `GRANT EXECUTE` beside its procedure (repeatables): `platform.usp_CreateTenant`, `usp_SetTenantStatus`, `usp_SetFeatureFlag`,
+    `usp_LinkIdentity`, `identity.usp_CreateInvite`, `integration.usp_AssignInboundAddress`, `usp_RetireInboundAddress`,
+    `usp_PutProviderConnectionSecret`, `web.usp_VerifySiteDomain`.
+  * Migration `PlatformEntitlements`: `INSERT ON platform.TenantEntitlement` and `UPDATE ON platform.TenantEntitlement (EffectiveTo,
+    UpdatedAt, UpdatedBy)`; no DELETE.
+  * Migration `IntegrationProviderConnections`: `DENY EXECUTE ON integration.usp_GetProviderConnectionSecret` (it inherits the
+    EXECUTE `dp_app` holds; operators never read a secret back).
+  * Migration `CrmConsentCapturedBy`: `INSERT, DELETE ON crm.ThirdPartyConsentSource` (manifest `ReadOnly` for `dp_app`).
+  * Migration `PlatformImpersonationSession` (Plan 5 Task 6): `SELECT, INSERT ON platform.ImpersonationSession` and
+    `UPDATE ON platform.ImpersonationSession (ExpiresAt, EndedAt, UpdatedAt, UpdatedBy)`; that table's manifest row is `None`, so
+    `dp_app` (tenant users) can neither read nor write a session, and `dp_platform` holds only these grants on it.
+  * Migration `PlatformTenantSettingClear` (staff console Task 12): `DELETE ON platform.TenantSetting`, for clearing a store's own
+    setting value; the manifest row stays `ReadWrite`, so `dp_app` cannot delete a setting.
 * `dp_killswitch` (migration `CrmConsentCapturedBy`, the Workers' third-party consent kill switch login,
   `ConnectionStrings:KillSwitch`): a member of `dp_app`, plus one inline column grant,
   `UPDATE ON platform.TenantEntitlement (EffectiveTo, UpdatedAt, UpdatedBy)`. Nothing else may be granted to it. The

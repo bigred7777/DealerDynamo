@@ -5,7 +5,11 @@ using DealerPlatform.Data.Platform;
 using DealerPlatform.Platform.Tests.Api;
 using DealerPlatform.Settings;
 using DealerPlatform.Testing;
+using DealerPlatform.Data;
+using DealerPlatform.Data.Tenancy;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace DealerPlatform.Platform.Tests.Settings;
 
@@ -394,5 +398,90 @@ public sealed class SettingsEndpointTests(PlatformFixture platform) : IAsyncLife
         await ExpectAsync(await ClearAsync(op.Client, tenantId, SettingKeys.QuietHoursEnd, a, "ticket", storeEnd), HttpStatusCode.NoContent);
         var end = Item(await JsonAsync(await op.Client.GetAsync($"/ops/tenants/{tenantId}/settings?rooftopId={a}")), SettingKeys.QuietHoursEnd);
         Assert.Equal(("21:00", "default"), (end.GetProperty("value").GetString(), end.GetProperty("source").GetString()));
+    }
+
+    [Fact]
+    public async Task Clear_refuses_a_malformed_version_and_another_tenants_store()
+    {
+        var (tenantId, a, _) = await TenantAsync();
+        var (_, otherStore, _) = await TenantAsync();
+        var op = await OperatorAsync();
+        var set = await PutAsync(op.Client, $"/ops/tenants/{tenantId}/settings/{SettingKeys.SmsSenderName}", new { rooftopId = a, value = "Store A", reason = "ticket" });
+        await ExpectAsync(set, HttpStatusCode.NoContent);
+
+        await ProblemAsync(await ClearAsync(op.Client, tenantId, SettingKeys.SmsSenderName, a, "ticket", "not-a-version"), HttpStatusCode.PreconditionFailed);
+        // A real store, but another dealer's: not found here (RLS hides it).
+        await ProblemAsync(await ClearAsync(op.Client, tenantId, SettingKeys.SmsSenderName, otherStore, "ticket", set.Headers.ETag!.Tag), HttpStatusCode.NotFound, NotFound);
+        var row = Item(await JsonAsync(await op.Client.GetAsync($"/ops/tenants/{tenantId}/settings?rooftopId={a}")), SettingKeys.SmsSenderName);
+        Assert.Equal("rooftop", row.GetProperty("source").GetString());
+    }
+
+    [Fact]
+    public async Task Clear_loses_to_a_change_made_between_its_read_and_its_delete()
+    {
+        var (tenantId, a, _) = await TenantAsync();
+        var op = await OperatorAsync();
+        await ExpectAsync(await PutAsync(op.Client, $"/ops/tenants/{tenantId}/settings/{SettingKeys.SmsSenderName}", new { rooftopId = a, value = "Store A", reason = "ticket" }),
+            HttpStatusCode.NoContent);
+        byte[] version;
+        await using (var read = TenantScope.Create(Sql, tenantId))
+            version = (await read.Set<TenantSetting>().SingleAsync(s => s.RooftopId == a && s.Key == SettingKeys.SmsSenderName)).RowVersion;
+
+        // Someone else changes the row after the service has read and checked it, just before its delete is saved.
+        var options = new DbContextOptionsBuilder<PlatformDbContext>().UseSqlServer(Sql.PlatformConnectionString)
+            .AddInterceptors(new ChangeBeforeSave(Sql, tenantId, a)).Options;
+        await using (var db = new PlatformDbContext(options, new PinnedTenant(tenantId)))
+        {
+            var result = await _api.Services.GetRequiredService<SettingsService>()
+                .ClearAsync(db, tenantId, a, SettingKeys.SmsSenderName, EditableBy.Operator, "ticket", new SettingPrecondition(version), CancellationToken.None);
+            Assert.IsType<SettingWriteResult.PreconditionFailed>(result);
+        }
+
+        await using var check = TenantScope.Create(Sql, tenantId);
+        Assert.Equal("Changed meanwhile", (await check.Set<TenantSetting>().SingleAsync(s => s.RooftopId == a && s.Key == SettingKeys.SmsSenderName)).Value);
+    }
+
+    [Fact]
+    public async Task Clear_refuses_when_the_group_value_it_would_follow_is_not_valid()
+    {
+        var (tenantId, a, _) = await TenantAsync();
+        var op = await OperatorAsync();
+        var set = await PutAsync(op.Client, $"/ops/tenants/{tenantId}/settings/{SettingKeys.PostalAddress}", new { rooftopId = a, value = "1 Example Street", reason = "ticket" });
+        await ExpectAsync(set, HttpStatusCode.NoContent);
+        // A group value written outside the settings service (PostalAddress has no validator, only the type check).
+        await using (var db = TenantScope.Create(Sql, tenantId))
+        {
+            db.Add(new TenantSetting { TenantId = tenantId, Key = SettingKeys.PostalAddress, Value = "Bad\tvalue" });
+            await db.SaveChangesAsync();
+        }
+
+        var refused = await ProblemAsync(await ClearAsync(op.Client, tenantId, SettingKeys.PostalAddress, a, "ticket", set.Headers.ETag!.Tag), HttpStatusCode.BadRequest, ValidationFailed);
+        Assert.True(refused.GetProperty("errors").TryGetProperty("value", out _), refused.GetRawText());
+        var row = Item(await JsonAsync(await op.Client.GetAsync($"/ops/tenants/{tenantId}/settings?rooftopId={a}")), SettingKeys.PostalAddress);
+        Assert.Equal("rooftop", row.GetProperty("source").GetString());
+    }
+
+    private sealed record PinnedTenant(Guid? TenantId) : ITenantContext
+    {
+        public Guid? UserId => null;
+    }
+
+    /// <summary>Before the first save, updates the rooftop's sender name on its own connection (a new row version).</summary>
+    private sealed class ChangeBeforeSave(SqlServerFixture sql, Guid tenantId, Guid rooftopId) : SaveChangesInterceptor
+    {
+        private bool _done;
+
+        public override async ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            if (!_done)
+            {
+                _done = true;
+                await using var admin = await Db.OpenAsync(sql.AdminConnectionString, tenantId);
+                await Db.ScalarAsync(admin, "UPDATE platform.TenantSetting SET Value = N'Changed meanwhile' WHERE RooftopId = @r AND [Key] = @k",
+                    ("@r", rooftopId), ("@k", SettingKeys.SmsSenderName));
+            }
+            return result;
+        }
     }
 }

@@ -250,6 +250,37 @@ public class GrantTests(SqlServerFixture sql)
     }
 
     [Fact]
+    public async Task Operator_login_deletes_only_the_pinned_tenants_settings()
+    {
+        // Row-level security still binds the DELETE grant: pinned to tenant A, the operator login cannot delete tenant B's row.
+        var (a, _) = await TestData.SeedTenantAsync(sql, "SetA " + Unique());
+        var (b, _) = await TestData.SeedTenantAsync(sql, "SetB " + Unique());
+        Guid aRow, bRow;
+        await using (var db = TenantScope.Create(sql, a))
+        {
+            var row = new TenantSetting { TenantId = a, Key = "sms.senderName", Value = "A Motors" };
+            db.Add(row);
+            await db.SaveChangesAsync();
+            aRow = row.Id;
+        }
+        await using (var db = TenantScope.Create(sql, b))
+        {
+            var row = new TenantSetting { TenantId = b, Key = "sms.senderName", Value = "B Motors" };
+            db.Add(row);
+            await db.SaveChangesAsync();
+            bRow = row.Id;
+        }
+
+        await using (var platform = await Db.OpenAsync(sql.PlatformConnectionString, a))
+        {
+            Assert.Equal(0, (int)(await Db.ScalarAsync(platform, "DELETE platform.TenantSetting WHERE Id = @id; SELECT @@ROWCOUNT;", ("@id", bRow)))!);
+            Assert.Equal(1, (int)(await Db.ScalarAsync(platform, "DELETE platform.TenantSetting WHERE Id = @id; SELECT @@ROWCOUNT;", ("@id", aRow)))!);
+        }
+        await using (var admin = await Db.OpenAsync(sql.AdminConnectionString, b))
+            Assert.Equal(1, (int)(await Db.ScalarAsync(admin, "SELECT COUNT(*) FROM platform.TenantSetting WHERE Id = @id", ("@id", bRow)))!);
+    }
+
+    [Fact]
     public async Task Read_proc_write_tables_grant_select_and_explicitly_deny_writes()
     {
         await using var conn = await Db.OpenAsync(sql.AdminConnectionString);

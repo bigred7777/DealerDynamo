@@ -179,13 +179,15 @@ public sealed partial class SettingsService(ITenantSettingsCache cache, Entitlem
 
         // The value the store will follow, checked as a write of it at the store would be, against the store's other values without this row.
         var remaining = rows.Where(s => !ReferenceEquals(s, target)).ToList();
+        // The type check runs for every key (a group row written outside this service could hold a value of the wrong type); the
+        // validator, where the key has one, then sees the normalised value.
         var (fallback, _) = Resolve(key, rooftopId, remaining);
-        if (fallback is not null && definition.Validate is { } validate)
+        if (fallback is not null)
         {
             if (SettingsCatalog.Normalize(definition, fallback, out var normalized) is not null)
                 return new SettingWriteResult.Invalid("The value this store would follow is not valid; change the group value first.");
-            var context = await BuildContextAsync(db, tenantId, rooftopId, remaining, ct);
-            if (validate(normalized, context) is { } invalid)
+            if (definition.Validate is { } validate
+                && validate(normalized, await BuildContextAsync(db, tenantId, rooftopId, remaining, ct)) is { } invalid)
                 return new SettingWriteResult.Invalid(invalid);
         }
 
