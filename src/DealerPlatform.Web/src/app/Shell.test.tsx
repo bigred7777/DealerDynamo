@@ -8,6 +8,7 @@ import { axe } from "vitest-axe";
 import { useToast } from "../ui";
 import { fakeAccountServer, fakeEmail, fakePassword, fakeTotp } from "../test/fakeAccount";
 import { renderApp } from "../test/renderApp";
+import { BackButton } from "../test/BackButton";
 import { withRouteElement } from "../test/routeTable";
 import { server } from "../test/server";
 import { paths } from "./paths";
@@ -15,6 +16,19 @@ import { routes } from "./routes";
 import { usePageTitle } from "./usePageTitle";
 
 const tenantId = "00000000-0000-4000-8000-0000000000d1";
+
+/** Test helpers: Back, and a router navigation to the new-dealer page. */
+function TestNavigation() {
+  const navigate = useNavigate();
+  return (
+    <>
+      <BackButton />
+      <button type="button" onClick={() => void navigate(paths.newDealer)}>
+        Test go to new
+      </button>
+    </>
+  );
+}
 
 function signedInStaff() {
   const fake = fakeAccountServer({ kind: "staff", session: "full" });
@@ -77,6 +91,41 @@ describe("Shell", () => {
     // The next Tab does not go back through the menu.
     await user.tab();
     expect(screen.getByRole("navigation", { name: "Main menu" }).contains(document.activeElement)).toBe(false);
+  });
+
+  it("going Back to the first page the app loaded moves focus to its heading", async () => {
+    signedInStaff();
+    renderApp("/dealers", <TestNavigation />);
+    await screen.findByRole("heading", { level: 1, name: "Dealers" });
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Test go to new" }));
+    const newHeading = await screen.findByRole("heading", { level: 1, name: "New dealer" });
+    await waitFor(() => {
+      expect(newHeading).toHaveFocus();
+    });
+    await user.click(screen.getByRole("button", { name: "Test back" }));
+    const heading = await screen.findByRole("heading", { level: 1, name: "Dealers" });
+    await waitFor(() => {
+      expect(heading).toHaveFocus();
+    });
+  });
+
+  it("going Back to a first page reached through the / redirect moves focus to its heading", async () => {
+    signedInStaff();
+    const app = renderApp("/", <TestNavigation />);
+    await screen.findByRole("heading", { level: 1, name: "Dealers" });
+    expect(app.location()).toBe("/dealers");
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    // A fresh load still leaves focus alone.
+    expect(document.body).toHaveFocus();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Test go to new" }));
+    await screen.findByRole("heading", { level: 1, name: "New dealer" });
+    await user.click(screen.getByRole("button", { name: "Test back" }));
+    const heading = await screen.findByRole("heading", { level: 1, name: "Dealers" });
+    await waitFor(() => {
+      expect(heading).toHaveFocus();
+    });
   });
 
   it("Title_updates_on_navigation", async () => {

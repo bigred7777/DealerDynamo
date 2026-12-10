@@ -31,6 +31,14 @@ function guardCallbacks<TData, TError, TVariables, TOnMutateResult>(
   return guarded;
 }
 
+/** `mutate`'s arguments (variables, then per-call options) with the per-call callbacks guarded for the session `started`. */
+function guardArguments<Rest extends unknown[]>(rest: Rest, started: number): Rest {
+  // The callbacks are only passed through, so their exact types do not matter here.
+  const [variables, callOptions] = rest as unknown as [unknown, MutateOptions<unknown, unknown, unknown> | undefined];
+  const guarded = guardCallbacks(callOptions, started);
+  return (guarded === undefined ? [variables] : [variables, guarded]) as unknown as Rest;
+}
+
 /**
  * `useMutation` for every screen: the same options and result, with late results kept away from the screen.
  *
@@ -42,24 +50,27 @@ function guardCallbacks<TData, TError, TVariables, TOnMutateResult>(
  *   `catch (error) { if (isSessionEnded(error)) return; ... }`. This is the only place a screen needs `isSessionEnded`.
  * A mutation started after signing in again behaves normally.
  */
+/**
+ * The options `useAppMutation` takes: those of `useMutation` without `retry` (a write is sent once; the query client never
+ * retries), `scope` (a scoped mutation waits in a queue and could be sent after the session ended) and `throwOnError` (errors are
+ * shown on the page, never thrown to an error boundary that would replace it).
+ */
+export type AppMutationOptions<TData = unknown, TError = DefaultError, TVariables = void, TOnMutateResult = unknown> = Omit<
+  UseMutationOptions<TData, TError, TVariables, TOnMutateResult>,
+  "retry" | "scope" | "throwOnError"
+>;
+
 export function useAppMutation<TData = unknown, TError = DefaultError, TVariables = void, TOnMutateResult = unknown>(
-  options: UseMutationOptions<TData, TError, TVariables, TOnMutateResult>,
+  options: AppMutationOptions<TData, TError, TVariables, TOnMutateResult>,
 ): UseMutationResult<TData, TError, TVariables, TOnMutateResult> {
   const result = useMutation(options);
   const { mutate: rawMutate, mutateAsync: rawMutateAsync } = result;
 
   type Rest = Parameters<typeof rawMutate>;
 
-  /** The same arguments with the per-call callbacks guarded for the session current now. */
-  const guardArguments = (rest: Rest, started: number): Rest => {
-    const [variables, callOptions] = rest;
-    const guarded = guardCallbacks(callOptions, started);
-    return (guarded === undefined ? [variables] : [variables, guarded]) as Rest;
-  };
-
   const mutate = useCallback(
     (...rest: Rest) => {
-      rawMutate(...guardArguments(rest, currentSessionGeneration()));
+      rawMutate(...guardArguments<Rest>(rest, currentSessionGeneration()));
     },
     [rawMutate],
   );
@@ -68,7 +79,7 @@ export function useAppMutation<TData = unknown, TError = DefaultError, TVariable
     async (...rest: Rest) => {
       const started = currentSessionGeneration();
       try {
-        return await rawMutateAsync(...guardArguments(rest, started));
+        return await rawMutateAsync(...guardArguments<Rest>(rest, started));
       } catch (error) {
         if (started !== currentSessionGeneration()) {
           throw new SessionEndedError();

@@ -13,8 +13,8 @@ export interface AuthLayoutProps {
 /**
  * The frame of the sign-in and account pages (and the other pages outside the staff console: the dealership user's placeholder,
  * not found, access denied): the product name, a card with the page heading, and the content. Focus moves to the heading whenever
- * the title changes (each page and each step), so screen readers announce where the person now is. The title also names the page
- * through `usePageTitle`, which sets the document title and announces it.
+ * the title changes (each page and each step); that focus is how screen readers hear where the person now is. The title also
+ * names the page through `usePageTitle`, which sets the document title.
  */
 export function AuthLayout({ title, describedBy, children }: AuthLayoutProps) {
   const heading = useRef<HTMLHeadingElement>(null);

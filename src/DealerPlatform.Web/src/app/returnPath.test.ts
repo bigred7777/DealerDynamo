@@ -3,8 +3,10 @@ import {
   clearReturnPath,
   destinationFor,
   isAuthPath,
+  pauseGuardedPaths,
   rememberGuardedPath,
   rememberReturnPath,
+  resumeGuardedPaths,
   returnPathFor,
   safeReturnPath,
 } from "./returnPath";
@@ -128,5 +130,17 @@ describe("returnPath", () => {
       expect(returnPathFor(staff)).toBeUndefined();
       clearReturnPath();
     });
+  });
+});
+
+describe("rememberGuardedPath while paused", () => {
+  it("keeps an expiry's account-bound entry when a guard redirects from another page", () => {
+    rememberReturnPath({ pathname: "/dealers", search: "?view=a", hash: "" }, "staff", "test-operator-a");
+    pauseGuardedPaths();
+    rememberGuardedPath({ pathname: "/dealers/new", search: "", hash: "" }, "staff");
+    expect(returnPathFor({ role: "staff", id: "test-operator-a" })).toBe("/dealers?view=a");
+    expect(returnPathFor({ role: "staff", id: "test-operator-b" })).toBeUndefined();
+    resumeGuardedPaths();
+    clearReturnPath();
   });
 });

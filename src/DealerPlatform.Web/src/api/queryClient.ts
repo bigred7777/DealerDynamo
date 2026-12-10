@@ -127,7 +127,9 @@ export function createQueryClient({ retryDelay }: QueryClientOptions = {}): Quer
     }),
     defaultOptions: {
       queries: { retry: shouldRetryQuery, ...(retryDelay === undefined ? {} : { retryDelay }) },
-      mutations: { retry: false },
+      // Never retried, and never paused to wait for the network: a queued mutation sent later could go out under the next
+      // account's session.
+      mutations: { retry: false, networkMode: "always" },
     },
   });
 }

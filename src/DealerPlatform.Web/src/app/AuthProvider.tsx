@@ -137,6 +137,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             queryClient.clear();
           }
           if (attempt > 1) {
+            // The guards take over from here. They must not replace an expiry's account-bound return path with the page the
+            // person was taken to, nor remember anything for the next person after a sign-out: no guard saves until a sign-in.
+            pauseGuardedPaths();
             endEnding();
           }
           void navigateRef.current(paths.signIn, { replace: true, state: notice });

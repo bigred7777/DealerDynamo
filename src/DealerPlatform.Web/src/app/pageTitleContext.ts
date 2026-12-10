@@ -12,7 +12,7 @@ export function documentTitle(pageName: string): string {
 export interface PageTitleApi {
   /** Records the current page's name and sets the document title. `locationKey` is the router location's key. */
   setPageName(pageName: string, locationKey: string): void;
-  /** Whether the location with this key is the app's first page (the one the browser loaded). */
+  /** Whether this is still the app's first page (the one the browser loaded) and the person has not moved away from it yet. */
   isFirstPage(locationKey: string): boolean;
   /** Writes the current page's name into the polite live region: for when no heading could take focus. */
   announcePage(): void;

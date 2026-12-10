@@ -28,7 +28,8 @@ export default tseslint.config(
     },
   },
   {
-    files: ["src/**/*.tsx"],
+    // Hooks written as .ts files (useAuth.ts, usePageTitle.ts, useAppMutation.ts, ...) get the same rules as components.
+    files: ["src/**/*.{ts,tsx}"],
     ...reactHooks.configs.flat["recommended-latest"],
   },
   {

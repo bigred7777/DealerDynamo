@@ -1,6 +1,6 @@
 import createClient, { type Middleware } from "openapi-fetch";
 import { NetworkError, problemType } from "./problem";
-import { notifyUnauthorized } from "./queryClient";
+import { currentSessionGeneration, notifyUnauthorized, SessionEndedError } from "./queryClient";
 import type { paths } from "./schema";
 
 /** The header the API reads the antiforgery token from, on every state-changing request. */
@@ -110,8 +110,8 @@ function isSignIn(request: Request): boolean {
   return signInPaths.has(new URL(request.url).pathname);
 }
 
-/** Per request id: an unsent copy of the write (its body intact, for one retry) and the token it carried. */
-const writes = new Map<string, { copy: Request; token: string }>();
+/** Per request id: an unsent copy of the write (its body intact, for one retry), the token it carried and the session it began in. */
+const writes = new Map<string, { copy: Request; token: string; session: number }>();
 
 /**
  * Adds the antiforgery token to every state-changing request. A write the API refuses for a missing or stale token (a token is bound
@@ -130,7 +130,7 @@ const antiforgery: Middleware = {
     }
     request.headers.set(antiforgeryHeader, result.token);
     // Copied before sending: a body can be read only once, and the retry must send the same one.
-    writes.set(id, { copy: request.clone(), token: result.token });
+    writes.set(id, { copy: request.clone(), token: result.token, session: currentSessionGeneration() });
     return request;
   },
 
@@ -142,6 +142,12 @@ const antiforgery: Middleware = {
         notifyUnauthorized();
       }
       return response;
+    }
+
+    // The session this write began in has ended (sign-out or expiry) while it waited: a fresh token would belong to whoever is
+    // signed in now, so the write is not replayed. It fails as a late result, like the mutation guard's.
+    if (write.session !== currentSessionGeneration()) {
+      throw new SessionEndedError();
     }
 
     // Stale token: fetch a new one (unless another request already did) and retry this write once.

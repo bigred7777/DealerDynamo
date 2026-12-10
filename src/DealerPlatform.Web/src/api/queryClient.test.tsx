@@ -3,7 +3,7 @@
 import { QueryClientProvider, useMutation } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, expectTypeOf, it, vi } from "vitest";
 import { createQueryClient, isSessionEnded, markSessionEnded, SessionEndedError } from "./queryClient";
 import { useAppMutation } from "./useAppMutation";
 
@@ -162,5 +162,21 @@ describe("useAppMutation", () => {
         expect(settled).toBeInstanceOf(SessionEndedError);
       });
     }
+  });
+});
+
+describe("mutation defaults", () => {
+  it("mutations never retry and never wait for the network (so none is sent later under another session)", () => {
+    const defaults = createQueryClient().getDefaultOptions().mutations;
+    expect(defaults?.retry).toBe(false);
+    expect(defaults?.networkMode).toBe("always");
+  });
+
+  it("useAppMutation does not take retry, scope or throwOnError", () => {
+    type Options = Parameters<typeof useAppMutation>[0];
+    expectTypeOf<Options>().not.toHaveProperty("retry");
+    expectTypeOf<Options>().not.toHaveProperty("scope");
+    expectTypeOf<Options>().not.toHaveProperty("throwOnError");
+    expectTypeOf<Options>().toHaveProperty("mutationFn");
   });
 });

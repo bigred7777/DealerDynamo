@@ -5,7 +5,7 @@ import { problemResponse, testAntiforgeryToken } from "../test/handlers";
 import { server } from "../test/server";
 import { api, resetAntiforgery, type ClientPaths } from "./client";
 import { ApiError, NetworkError, toApiError } from "./problem";
-import { createQueryClient, onUnauthorized, queryClient } from "./queryClient";
+import { createQueryClient, markSessionEnded, onUnauthorized, queryClient, SessionEndedError } from "./queryClient";
 
 const tenantId = "00000000-0000-4000-8000-000000000001";
 
@@ -130,6 +130,35 @@ describe("api client", () => {
     expect(toApiError(response, error).type).toBe("https://dealer-platform/errors/antiforgery-invalid");
     expect(attempts).toBe(2);
     expect(tokens.count()).toBe(2);
+  });
+
+  it("A stale-token refusal that arrives after the session ended is not replayed", async () => {
+    const tokens = countTokenRequests();
+    let attempts = 0;
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    server.use(
+      http.post("/api/account/logout", async () => {
+        attempts += 1;
+        await held;
+        return problemResponse(400, "antiforgery-invalid", "The antiforgery token is missing or invalid.");
+      }),
+    );
+
+    const sent = api.POST("/api/account/logout").catch((e: unknown) => e);
+    await vi.waitFor(() => {
+      expect(attempts).toBe(1);
+    });
+    // The session ends (sign-out or expiry) while the write is waiting; the next account may already have a token.
+    markSessionEnded();
+    release();
+    const failure = await sent;
+
+    expect(failure).toBeInstanceOf(SessionEndedError);
+    expect(attempts).toBe(1);
+    expect(tokens.count()).toBe(1);
   });
 
   it("Stale_token_retry_replays_a_non_json_body", async () => {
