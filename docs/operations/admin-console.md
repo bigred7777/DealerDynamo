@@ -403,8 +403,9 @@ customer gets two confirmations.
      (`mode-switch-not-supported`) before anything is changed in the dealer's account. That needs engineering (section 6).
 5. Set up the dealer's own sending domain, for the whole group or for a store. The platform gives you the DNS records the dealer must
    publish for that domain. The records can be shown again at any time; each says whether SendGrid found it the last time it checked
-   the domain. Showing them changes nothing. Verify it once the dealer has published them and a DMARC record (a DNS record that tells mail servers how to
-   treat mail that fails authentication), as in the managed own-domain steps.
+   the domain. Showing them changes nothing in onboarding and records no provisioning action; for a bring-your-own account, reading the
+   dealer's key to ask SendGrid is recorded as any key read is. Verify it once the dealer has published them and a DMARC record (a DNS
+   record that tells mail servers how to treat mail that fails authentication), as in the managed own-domain steps.
 6. Send the test email, then sign off email for the group.
 
 **Email is sent only from the dealer's own domain.** There is no DealerDynamo subdomain in bring-your-own mode.

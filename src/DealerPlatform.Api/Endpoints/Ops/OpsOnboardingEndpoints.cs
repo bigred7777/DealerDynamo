@@ -463,8 +463,8 @@ public static partial class OpsOnboardingEndpoints
 
     /// <summary>
     /// Staff console Task 15: <c>GET /email/own-domain?rooftopId=</c>, the unit's own domain and its DNS records with SendGrid's per-record state
-    /// (<see cref="SendGridProvisioning.OwnDomainRecordsAsync"/>). Read only: no provisioning lock, no step written, no audit row. Problems as the
-    /// actions'.
+    /// (<see cref="SendGridProvisioning.OwnDomainRecordsAsync"/>). Read only: no provisioning lock, no step written, no provisioning audit row
+    /// (reading the dealer's key is audited as any key read). Problems as the actions'.
     /// </summary>
     private static async Task<IResult> OwnDomainRecordsAsync(
         Guid tenantId, Guid? rooftopId, HttpContext context, ApiConnectionStrings connections, RequestTenantContext request,

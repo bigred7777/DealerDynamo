@@ -1098,8 +1098,8 @@ public sealed partial class SendGridProvisioning(
     /// <summary>
     /// Staff console Task 15: <c>GET own-domain?rooftopId=</c>, read only. The unit's requested domain (<c>domain-requested</c> Done, its
     /// ProviderRef) looked up in the account that authenticated it (the group's subuser through the parent key, or a dealer-owned channel's own
-    /// account with its own key), answered with its records and SendGrid's per-record <c>valid</c>. No lock, no step written, nothing audited: a
-    /// look-up never creates (a domain SendGrid no longer has is 422 <c>provider-object-missing</c>). Refused as the actions are: 503 platform
+    /// account with its own key), answered with its records and SendGrid's per-record <c>valid</c>. No lock, no step written, no provisioning audit
+    /// row (reading a dealer-owned channel's key is audited as any key read is, by <see cref="ConnectionSecretReader"/>): a look-up never creates (a domain SendGrid no longer has is 422 <c>provider-object-missing</c>). Refused as the actions are: 503 platform
     /// settings (managed only), 404 store, 409 <see cref="SendGridAdoption.NotConnected"/> (dealer-owned), the account problems, 409
     /// <c>onboarding-out-of-order</c> at <c>domain-requested</c> while none is requested; SendGrid failures as reason codes (a refused dealer key:
     /// <see cref="SendGridAdoption.AuthFailedCode"/>). Logs carry reason codes only, never the domain or a record.
