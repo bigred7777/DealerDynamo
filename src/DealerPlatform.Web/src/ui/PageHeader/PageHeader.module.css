@@ -54,6 +54,11 @@
   overflow-wrap: anywhere;
 }
 
+/* Focus is moved to the heading by script when a page opens: no ring when that follows a click. */
+.title:focus:not(:focus-visible) {
+  outline: none;
+}
+
 .actions {
   display: flex;
   flex-wrap: wrap;

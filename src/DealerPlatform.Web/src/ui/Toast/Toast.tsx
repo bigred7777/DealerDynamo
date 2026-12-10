@@ -95,7 +95,10 @@ function ToastItem({ toast, onDismiss, onFocusEnter }: ToastItemProps) {
   );
 }
 
-/** Where focus goes when a focused toast closes and the element focus came from is gone: <main>, made focusable if need be. */
+/**
+ * Where focus goes when a focused toast closes and the element focus came from is gone: <main>. The staff console's <main> is
+ * focusable already (tabindex -1, no outline of its own); elsewhere it is made focusable here.
+ */
 function focusFallback() {
   const main = document.querySelector("main");
   if (main === null) return;
@@ -107,7 +110,8 @@ function focusFallback() {
  * Provides useToast(). Announcements and the visible toasts are kept apart:
  * - a visually hidden role=status live region (polite, not atomic, present from the start) receives only each message's text, so a
  *   new toast is announced once and earlier ones are not re-read;
- * - the visible list, with each toast's Close button, sits in a separate region labelled "Notifications" that is not live.
+ * - the visible list, with each toast's Close button, sits in a separate region labelled "Notifications" that is not live and is
+ *   rendered only while there are toasts.
  * Each toast dismisses itself after `toastDuration`, paused while hovered or focused; Close or Escape closes it. When a focused
  * toast closes, focus returns to the element it came from (or <main>).
  */
@@ -152,15 +156,16 @@ export function ToastProvider({ children }: { children: ReactNode }) {
           </p>
         ))}
       </div>
-      <section aria-label="Notifications" className={styles.region} {...regionProps}>
-        {toasts.length > 0 && (
+      {/* Only while there are toasts: an empty landmark would be listed by screen readers for nothing. */}
+      {toasts.length > 0 && (
+        <section aria-label="Notifications" className={styles.region} {...regionProps}>
           <ul className={styles.list}>
             {toasts.map((toast) => (
               <ToastItem key={toast.id} toast={toast} onDismiss={dismiss} onFocusEnter={rememberReturnFocus} />
             ))}
           </ul>
-        )}
-      </section>
+        </section>
+      )}
     </ToastContext>
   );
 }

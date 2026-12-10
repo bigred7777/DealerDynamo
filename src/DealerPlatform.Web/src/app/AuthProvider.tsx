@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { useLocation, useNavigate } from "react-router";
 import { api, resetAntiforgery } from "../api/client";
 import { problemType, toApiError } from "../api/problem";
-import { onUnauthorized } from "../api/queryClient";
+import { markSessionEnded, onUnauthorized } from "../api/queryClient";
 import { endSecondStep } from "../features/auth/signInFlow";
 import { AuthContext, signedInAccount, type AuthContextValue, type MeResponse, type Operator, type SignedOutReason } from "./authContext";
 import { clearReturnPath, isAuthPath, rememberReturnPath } from "./returnPath";
@@ -15,7 +15,8 @@ export interface SignInNotice {
 
 type Snapshot =
   | { state: "loading" }
-  | { state: "signedOut"; signedOutReason?: SignedOutReason | undefined }
+  // `ending`: the session has just ended and the app is on its way to the sign-in page (see `endingSession`).
+  | { state: "signedOut"; signedOutReason?: SignedOutReason | undefined; ending?: true }
   | { state: "staff"; operator: Operator }
   | { state: "dealerUser"; user: MeResponse };
 
@@ -75,8 +76,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const navigateRef = useRef(navigate);
   const signingOutRef = useRef(false);
   const probeRunRef = useRef(0);
-  // Set when a session ends: the query cache is cleared once the page that was using it has gone. Clearing it while that page is
-  // still mounted would make its queries fetch again, and get another 401, before the navigation lands.
+  // Set when a session ends (expiry or sign-out): the query cache is cleared once the page that was using it has gone, on arrival at
+  // the sign-in page. Clearing it while that page is still mounted would make its queries fetch again: after an expiry that is
+  // another 401, and after a sign-out whose request failed (the server session still valid) it would put the previous session's
+  // data back into the cleared cache.
   const clearOnArrivalRef = useRef(false);
 
   useEffect(() => {
@@ -121,7 +124,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           // loop. A second request answering 401 finds a plain signed-out state and is ignored.
           if (current.state === "signedOut" && current.signedOutReason === "enrollmentRequired") {
             probeRunRef.current += 1;
-            apply({ state: "signedOut" });
+            markSessionEnded();
+            apply({ state: "signedOut", ending: true });
             resetAntiforgery();
             clearOnArrivalRef.current = true;
             const ended: SignInNotice = { notice: "sessionEnded" };
@@ -132,7 +136,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         probeRunRef.current += 1;
         // Tied to this account: a different person signing in next goes to their own start page.
         rememberReturnPath(locationRef.current, account.role, account.id);
-        apply({ state: "signedOut" });
+        markSessionEnded();
+        apply({ state: "signedOut", ending: true });
         resetAntiforgery();
         const notice: SignInNotice = { notice: "sessionEnded" };
         clearOnArrivalRef.current = true;
@@ -141,13 +146,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [apply, queryClient],
   );
 
-  // Keyed on the location object, not the pathname: a replace to /sign-in from /sign-in is still an arrival.
+  // Keyed on the location object, not the pathname: a replace to /sign-in from /sign-in is still an arrival. The page that used the
+  // data has unmounted by now (guards wait while `endingSession` is true), so nothing refetches and nothing refills the cache.
   useEffect(() => {
     if (clearOnArrivalRef.current && isAuthPath(location.pathname)) {
       clearOnArrivalRef.current = false;
       queryClient.clear();
+      const current = snapshotRef.current;
+      if (current.state === "signedOut" && current.ending === true) {
+        apply({ state: "signedOut", signedOutReason: current.signedOutReason });
+      }
     }
-  }, [location, queryClient]);
+  }, [location, queryClient, apply]);
 
   // Once a signed-in person is on an ordinary page again, the remembered page has served its purpose.
   useEffect(() => {
@@ -165,17 +175,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     } catch {
       finished = false;
     }
-    // Cleared here whether or not the server answered.
+    // Cleared here whether or not the server answered. The query cache is cleared on arrival at the sign-in page, as after an expiry.
     probeRunRef.current += 1;
     clearReturnPath();
     endSecondStep();
-    apply({ state: "signedOut" });
+    markSessionEnded();
+    apply({ state: "signedOut", ending: true });
     resetAntiforgery();
-    queryClient.clear();
+    clearOnArrivalRef.current = true;
     const notice: SignInNotice = finished ? {} : { notice: "signOutIncomplete" };
     await navigateRef.current("/sign-in", { replace: true, state: notice });
     signingOutRef.current = false;
-  }, [apply, queryClient]);
+  }, [apply]);
 
   const value = useMemo<AuthContextValue>(
     () => ({
@@ -183,6 +194,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       operator: snapshot.state === "staff" ? snapshot.operator : undefined,
       user: snapshot.state === "dealerUser" ? snapshot.user : undefined,
       signedOutReason: snapshot.state === "signedOut" ? snapshot.signedOutReason : undefined,
+      endingSession: snapshot.state === "signedOut" && snapshot.ending === true,
       refresh,
       signOut,
     }),

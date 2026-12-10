@@ -1,11 +1,6 @@
-.shell {
-  margin: 0 auto;
-  max-width: 72rem;
-  padding: 2rem 1.5rem;
-}
-
-.title {
-  margin: 0;
-  font-size: 1.75rem;
-  line-height: 1.2;
+/* A page with only a loading spinner: centred near the top, like the pages it stands in for. */
+.loading {
+  display: flex;
+  justify-content: center;
+  padding: var(--space-7) var(--space-5);
 }

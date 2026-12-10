@@ -95,6 +95,19 @@ export function rememberReturnPath(location: InAppLocation, role: SignedInRole, 
   remembered = path === undefined ? undefined : { path, role, accountId };
 }
 
+/**
+ * For a guard sending a signed-out visitor to sign-in: remembers `location` for any account of `role`, unless the same path is
+ * already remembered for that role. Then the stored entry is kept as it is, so a path tied to the account whose session just ended
+ * stays tied to it (the guard can see the signed-out state before the provider's own navigation to sign-in lands).
+ */
+export function rememberGuardedPath(location: InAppLocation, role: SignedInRole): void {
+  const path = safeReturnPath(location.pathname + location.search + location.hash);
+  if (path !== undefined && remembered?.path === path && remembered.role === role) {
+    return;
+  }
+  rememberReturnPath(location, role);
+}
+
 /** The remembered path, if there is one for this account and it is still safe. Does not forget it: see `clearReturnPath`. */
 export function returnPathFor(account: SignedInAccount): string | undefined {
   if (remembered === undefined || remembered.role !== account.role) {

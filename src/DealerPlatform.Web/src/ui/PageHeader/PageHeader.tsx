@@ -41,7 +41,10 @@ export function PageHeader({ title, breadcrumb, actions }: PageHeaderProps) {
             </ol>
           </nav>
         )}
-        <h1 className={styles.title}>{title}</h1>
+        {/* Focusable by script only: the console moves focus here when a page opens (see Shell). */}
+        <h1 tabIndex={-1} className={styles.title}>
+          {title}
+        </h1>
       </div>
       {actions !== undefined && actions !== null && <div className={styles.actions}>{actions}</div>}
     </header>

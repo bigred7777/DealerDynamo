@@ -1,0 +1,51 @@
+/**
+ * The app's page addresses. Build links and navigation targets with these, never by hand, so a route can move in one place.
+ * The route table (`routes.tsx`) uses `routePatterns` for the same paths. No path ends in a segment with a dot, and none starts with
+ * a server-owned segment (`/api`, `/ops`, `/openapi`, `/intake`, `/webhooks`, `/u`, `/health`, `/hubs`).
+ */
+
+/** The tabs of a dealer's page, as the last path segment. */
+export type DealerTab = "texting" | "email" | "limits" | "settings";
+
+/** The tabs in the order the dealer page shows them, with their names. */
+export const dealerTabs: readonly { tab: DealerTab; label: string }[] = [
+  { tab: "texting", label: "Texting" },
+  { tab: "email", label: "Email" },
+  { tab: "limits", label: "Contract limits" },
+  { tab: "settings", label: "Settings" },
+];
+
+/** Route patterns, as written in the route table. */
+export const routePatterns = {
+  home: "/",
+  signIn: "/sign-in",
+  welcome: "/welcome",
+  dealers: "/dealers",
+  newDealer: "/dealers/new",
+  dealer: "/dealers/:tenantId",
+} as const;
+
+const dealerPath = (tenantId: string) => `/dealers/${encodeURIComponent(tenantId)}`;
+
+/** Concrete addresses. A tenant id is encoded, so an odd value cannot change the path's shape. */
+export const paths = {
+  home: "/",
+  signIn: "/sign-in",
+  welcome: "/welcome",
+  dealers: "/dealers",
+  newDealer: "/dealers/new",
+  /** A dealer's page; it opens on the texting tab. */
+  dealer: dealerPath,
+  dealerTab: (tenantId: string, tab: DealerTab) => `${dealerPath(tenantId)}/${tab}`,
+  dealerTexting: (tenantId: string) => `${dealerPath(tenantId)}/texting`,
+  dealerEmail: (tenantId: string) => `${dealerPath(tenantId)}/email`,
+  dealerLimits: (tenantId: string) => `${dealerPath(tenantId)}/limits`,
+  dealerSettings: (tenantId: string) => `${dealerPath(tenantId)}/settings`,
+} as const;
+
+const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+/** Whether a route's `:tenantId` is a tenant id (a UUID). Anything else gets the not-found page, without asking the API. */
+export function isTenantId(value: string | undefined): value is string {
+  return value !== undefined && uuid.test(value);
+}

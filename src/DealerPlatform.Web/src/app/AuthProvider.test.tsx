@@ -1,18 +1,21 @@
-import { useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { act, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
-import { describe, expect, it } from "vitest";
-import { useEffect } from "react";
-import { useLocation, useNavigate } from "react-router";
+import { describe, expect, it, vi } from "vitest";
+import { useEffect, type ReactNode } from "react";
+import { useLocation, useNavigate, type RouteObject } from "react-router";
 import { api } from "../api/client";
 import { toApiError } from "../api/problem";
+import { isSessionEnded } from "../api/queryClient";
 import { startSecondStep } from "../features/auth/signInFlow";
 import { fakeAccountServer, fakeEmail, fakeMe, fakeOperatorId, fakePassword, fakeTotp } from "../test/fakeAccount";
 import { problemResponse } from "../test/handlers";
 import { renderApp } from "../test/renderApp";
+import { withRouteElement } from "../test/routeTable";
 import { server } from "../test/server";
 import { rememberReturnPath } from "./returnPath";
+import { routes } from "./routes";
 import type { AuthContextValue } from "./authContext";
 import { useAuth } from "./useAuth";
 
@@ -188,7 +191,7 @@ describe("AuthProvider", () => {
         if (auth.state === "staff") values.add(auth);
       });
       return (
-        <button type="button" onClick={() => void navigate("/welcome")}>
+        <button type="button" onClick={() => void navigate("/dealers/new")}>
           Test go elsewhere
         </button>
       );
@@ -199,7 +202,7 @@ describe("AuthProvider", () => {
     });
     await userEvent.setup().click(screen.getByRole("button", { name: "Test go elsewhere" }));
     await waitFor(() => {
-      expect(app.location()).toBe("/welcome");
+      expect(app.location()).toBe("/dealers/new");
     });
     expect(values.size).toBe(1);
   });
@@ -331,5 +334,211 @@ describe("AuthProvider", () => {
     expect(app.location()).toBe("/sign-in");
     expect(screen.getByTestId("auth-state")).toHaveTextContent("signedOut");
     expect(app.queryClient.getQueryCache().getAll()).toHaveLength(0);
+  });
+});
+
+/** Rows a dealer-list stand-in shows, per signed-in account, so a test can tell one account's data from another's. */
+interface TenantsServer {
+  requests: number;
+  rows: Record<string, string[]>;
+}
+
+/**
+ * A real mounted query standing in for the dealer list, recording every set of rows it ever renders. `guarded`: as the page at
+ * `/dealers` (inside `RequireStaff` and the shell). Otherwise beside the routes while the address is `/dealers`, so it stays mounted
+ * until the navigation to sign-in lands: that checks the provider itself, without help from the guard unmounting the page early.
+ */
+function tenantsPage(seen: string[], guarded: boolean): { routes?: RouteObject[]; extra?: ReactNode } {
+  function TenantsPage() {
+    // Like a real page that shows who is signed in: it renders again whenever the auth state changes.
+    const auth = useAuth();
+    const query = useQuery({
+      queryKey: ["tenants"],
+      queryFn: async () => {
+        const { data, error, response } = await api.GET("/ops/tenants");
+        if (data === undefined || !response.ok) throw toApiError(response, error);
+        return data as unknown as { items: string[] };
+      },
+    });
+    const text = query.data?.items.join(", ") ?? "Loading dealers";
+    seen.push(`${auth.state}: ${text}`);
+    return guarded ? (
+      <>
+        <h1>Dealers</h1>
+        <p>{text}</p>
+      </>
+    ) : (
+      <p>{text}</p>
+    );
+  }
+  function OnDealers() {
+    return useLocation().pathname === "/dealers" ? <TenantsPage /> : null;
+  }
+  return guarded ? { routes: withRouteElement(routes, "/dealers", <TenantsPage />) } : { extra: <OnDealers /> };
+}
+
+/** /ops/tenants answering with the rows of whichever account the fake session belongs to, 401 without a session. */
+function tenantsHandler(fake: { state: { session: string } }, account: () => string, server: TenantsServer) {
+  return http.get("/ops/tenants", () => {
+    server.requests += 1;
+    return fake.state.session === "full"
+      ? HttpResponse.json({ items: server.rows[account()] ?? [] })
+      : problemResponse(401, "unauthenticated", "Sign-in required.");
+  });
+}
+
+async function settle() {
+  await act(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 150));
+  });
+}
+
+describe("AuthProvider: the cache when a session ends", () => {
+  it.each([
+    [204, "guarded page"],
+    [500, "guarded page"],
+    [204, "page outside a guard"],
+    [500, "page outside a guard"],
+  ] as const)(
+    "sign-out (logout answers %i, %s) leaves the cache empty, refetches nothing, and the next account never sees the old rows",
+    async (logoutStatus, placement) => {
+      const first = fakeAccountServer({ kind: "staff", session: "full", accountId: "test-operator-a" });
+      let account = "test-operator-a";
+      const tenants: TenantsServer = { requests: 0, rows: { "test-operator-a": ["test-row-a"], "test-operator-b": ["test-row-b"] } };
+      server.use(
+        http.post("/api/account/logout", () => {
+          if (logoutStatus !== 204) {
+            // The server failed: its session is still valid.
+            return problemResponse(500, "server-error", "Something went wrong.");
+          }
+          first.state.session = "none";
+          return new HttpResponse(null, { status: 204 });
+        }),
+        tenantsHandler(first, () => account, tenants),
+        ...first.handlers,
+      );
+      const seen: string[] = [];
+      const page = tenantsPage(seen, placement === "guarded page");
+      const app = renderApp("/dealers", page.extra, page.routes === undefined ? {} : { routes: page.routes });
+      expect(await screen.findByText("test-row-a")).toBeInTheDocument();
+      const before = tenants.requests;
+
+      await userEvent.setup().click(screen.getByRole("button", { name: "Sign out" }));
+      expect(await screen.findByLabelText(/^Email address/)).toBeInTheDocument();
+      expect(app.queryClient.getQueryCache().getAll()).toHaveLength(0);
+      await settle();
+      expect(app.queryClient.getQueryCache().getAll()).toHaveLength(0);
+      expect(tenants.requests).toBe(before);
+
+      // Someone else signs in on the same browser.
+      const seenBefore = seen.length;
+      const second = fakeAccountServer({ kind: "staff", accountId: "test-operator-b" });
+      account = "test-operator-b";
+      server.use(tenantsHandler(second, () => account, tenants), ...second.handlers);
+      await signInWithCode(fakeEmail.staff);
+      expect(await screen.findByText("test-row-b")).toBeInTheDocument();
+      expect(app.location()).toBe("/dealers");
+      expect(seen.slice(seenBefore).some((text) => text.includes("test-row-a"))).toBe(false);
+    },
+  );
+
+  it("session expiry leaves the cache empty, refetches nothing, and the next account never sees the old rows", async () => {
+    const first = fakeAccountServer({ kind: "staff", session: "full", accountId: "test-operator-a" });
+    let account = "test-operator-a";
+    const tenants: TenantsServer = { requests: 0, rows: { "test-operator-a": ["test-row-a"], "test-operator-b": ["test-row-b"] } };
+    server.use(tenantsHandler(first, () => account, tenants), ...first.handlers);
+    const seen: string[] = [];
+    const app = renderApp("/dealers", undefined, { routes: tenantsPage(seen, true).routes ?? routes });
+    expect(await screen.findByText("test-row-a")).toBeInTheDocument();
+
+    first.state.session = "none";
+    const before = tenants.requests;
+    await act(async () => {
+      await app.queryClient.invalidateQueries({ queryKey: ["tenants"] });
+    });
+    expect(await screen.findByLabelText(/^Email address/)).toBeInTheDocument();
+    expect(app.queryClient.getQueryCache().getAll()).toHaveLength(0);
+    await settle();
+    expect(app.queryClient.getQueryCache().getAll()).toHaveLength(0);
+    // The one request that found the session gone, and nothing after it.
+    expect(tenants.requests).toBe(before + 1);
+
+    const seenBefore = seen.length;
+    const second = fakeAccountServer({ kind: "staff", accountId: "test-operator-b" });
+    account = "test-operator-b";
+    server.use(tenantsHandler(second, () => account, tenants), ...second.handlers);
+    await signInWithCode(fakeEmail.staff);
+    expect(await screen.findByText("test-row-b")).toBeInTheDocument();
+    expect(seen.slice(seenBefore).some((text) => text.includes("test-row-a"))).toBe(false);
+  });
+
+  it("a change still being saved when the session ends does not write its result into the next session's cache", async () => {
+    const first = fakeAccountServer({ kind: "staff", session: "full", accountId: "test-operator-a" });
+    let account = "test-operator-a";
+    const tenants: TenantsServer = { requests: 0, rows: { "test-operator-a": ["test-row-a"], "test-operator-b": ["test-row-b"] } };
+    server.use(tenantsHandler(first, () => account, tenants), ...first.handlers);
+    let finishSave: (value: { items: string[] }) => void = () => undefined;
+    const onSuccess = vi.fn();
+    const onError = vi.fn();
+    function SavingPage() {
+      const queryClient = useQueryClient();
+      const tenantsQuery = useQuery({
+        queryKey: ["tenants"],
+        queryFn: async () => {
+          const { data, error, response } = await api.GET("/ops/tenants");
+          if (data === undefined || !response.ok) throw toApiError(response, error);
+          return data as unknown as { items: string[] };
+        },
+      });
+      const save = useMutation({
+        mutationFn: () =>
+          new Promise<{ items: string[] }>((resolve) => {
+            finishSave = resolve;
+          }),
+        onSuccess: (data) => {
+          onSuccess();
+          queryClient.setQueryData(["tenants"], data);
+        },
+        onError: (error) => {
+          if (!isSessionEnded(error)) onError();
+        },
+      });
+      return (
+        <>
+          <h1>Dealers</h1>
+          <p>{tenantsQuery.data?.items.join(", ") ?? "Loading dealers"}</p>
+          <button
+            type="button"
+            onClick={() => {
+              save.mutate();
+            }}
+          >
+            Test save
+          </button>
+        </>
+      );
+    }
+    const app = renderApp("/dealers", undefined, { routes: withRouteElement(routes, "/dealers", <SavingPage />) });
+    expect(await screen.findByText("test-row-a")).toBeInTheDocument();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Test save" }));
+    await user.click(screen.getByRole("button", { name: "Sign out" }));
+    await screen.findByLabelText(/^Email address/);
+
+    const second = fakeAccountServer({ kind: "staff", accountId: "test-operator-b" });
+    account = "test-operator-b";
+    server.use(tenantsHandler(second, () => account, tenants), ...second.handlers);
+    await signInWithCode(fakeEmail.staff);
+    expect(await screen.findByText("test-row-b")).toBeInTheDocument();
+
+    // The first session's save answers only now.
+    await act(async () => {
+      finishSave({ items: ["test-late-row-a"] });
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+    expect(onSuccess).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
+    expect(app.queryClient.getQueryData(["tenants"])).toEqual({ items: ["test-row-b"] });
+    expect(screen.queryByText(/test-late-row-a/)).not.toBeInTheDocument();
   });
 });

@@ -1,0 +1,220 @@
+import { screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { http, HttpResponse } from "msw";
+import { useState } from "react";
+import { useNavigate } from "react-router";
+import { describe, expect, it } from "vitest";
+import { axe } from "vitest-axe";
+import { useToast } from "../ui";
+import { fakeAccountServer, fakeEmail } from "../test/fakeAccount";
+import { renderApp } from "../test/renderApp";
+import { server } from "../test/server";
+import { paths } from "./paths";
+
+const tenantId = "00000000-0000-4000-8000-0000000000d1";
+
+function signedInStaff() {
+  const fake = fakeAccountServer({ kind: "staff", session: "full" });
+  server.use(...fake.handlers);
+  return fake;
+}
+
+describe("Shell", () => {
+  it("Staff_see_the_shell_and_menu", async () => {
+    signedInStaff();
+    const app = renderApp("/dealers");
+    expect(await screen.findByRole("heading", { level: 1, name: "Dealers" })).toBeInTheDocument();
+
+    // One main landmark, a labelled navigation landmark with the current item marked.
+    expect(screen.getAllByRole("main")).toHaveLength(1);
+    const menu = screen.getByRole("navigation", { name: "Main menu" });
+    const dealers = within(menu).getByRole("link", { name: "Dealers" });
+    expect(dealers).toHaveAttribute("href", "/dealers");
+    expect(dealers).toHaveAttribute("aria-current", "page");
+
+    // "Chat (coming)" is text that says it is unavailable, not a link and not focusable.
+    expect(within(menu).queryByRole("link", { name: /Chat/ })).not.toBeInTheDocument();
+    const chat = within(menu).getByText("Chat (coming)");
+    expect(chat.closest("[aria-disabled=true]")).not.toBeNull();
+    expect(chat.closest("a,button,[tabindex]")).toBeNull();
+    expect(within(menu).getByText(/not available yet/)).toBeInTheDocument();
+
+    // The operator's own address, and sign out.
+    expect(screen.getByText(fakeEmail.staff)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Sign out" })).toBeInTheDocument();
+    expect(app.location()).toBe("/dealers");
+    expect(await axe(document.body)).toHaveNoViolations();
+  });
+
+  it("marks the menu item current on pages under it and on none elsewhere", async () => {
+    signedInStaff();
+    renderApp(paths.newDealer);
+    expect(await screen.findByRole("heading", { level: 1, name: "New dealer" })).toBeInTheDocument();
+    const dealers = within(screen.getByRole("navigation", { name: "Main menu" })).getByRole("link", { name: "Dealers" });
+    // A page inside the section: the section is current, but this is not the page itself.
+    expect(dealers).toHaveAttribute("aria-current", "true");
+    expect(await axe(document.body)).toHaveNoViolations();
+  });
+
+  it("Skip_link_moves_focus_to_main", async () => {
+    signedInStaff();
+    renderApp("/dealers");
+    await screen.findByRole("heading", { level: 1, name: "Dealers" });
+    const user = userEvent.setup();
+    // The skip link is the first thing Tab reaches.
+    (document.activeElement as HTMLElement | null)?.blur();
+    await user.tab();
+    const skip = screen.getByRole("link", { name: "Skip to main content" });
+    expect(skip).toHaveFocus();
+    expect(skip).toHaveAttribute("href", "#main-content");
+    await user.keyboard("{Enter}");
+    const main = screen.getByRole("main");
+    expect(main).toHaveAttribute("id", "main-content");
+    expect(main).toHaveFocus();
+    // The next Tab does not go back through the menu.
+    await user.tab();
+    expect(screen.getByRole("navigation", { name: "Main menu" }).contains(document.activeElement)).toBe(false);
+  });
+
+  it("Title_updates_on_navigation", async () => {
+    signedInStaff();
+    renderApp(paths.newDealer);
+    await screen.findByRole("heading", { level: 1, name: "New dealer" });
+    await waitFor(() => {
+      expect(document.title).toBe("New dealer · DealerDynamo");
+    });
+    // The first page is not announced: the browser reads the title of a freshly loaded page itself.
+    expect(screen.getByTestId("page-announcer")).toBeEmptyDOMElement();
+
+    const user = userEvent.setup();
+    await user.click(within(screen.getByRole("navigation", { name: "Main menu" })).getByRole("link", { name: "Dealers" }));
+    const heading = await screen.findByRole("heading", { level: 1, name: "Dealers" });
+    await waitFor(() => {
+      expect(document.title).toBe("Dealers · DealerDynamo");
+    });
+    // Announced through a polite live region, and focus moves to the new page's heading.
+    const announcer = screen.getByTestId("page-announcer");
+    expect(announcer).toHaveAttribute("aria-live", "polite");
+    expect(announcer).toHaveTextContent("Dealers");
+    await waitFor(() => {
+      expect(heading).toHaveFocus();
+    });
+  });
+
+  it("does not move focus or announce when only the query string changes", async () => {
+    signedInStaff();
+    function Filter() {
+      const navigate = useNavigate();
+      return (
+        <button type="button" onClick={() => void navigate("/dealers?status=trial")}>
+          Test filter
+        </button>
+      );
+    }
+    const app = renderApp("/dealers/new", <Filter />);
+    await screen.findByRole("heading", { level: 1, name: "New dealer" });
+    const user = userEvent.setup();
+    await user.click(within(screen.getByRole("navigation", { name: "Main menu" })).getByRole("link", { name: "Dealers" }));
+    await screen.findByRole("heading", { level: 1, name: "Dealers" });
+    expect(screen.getByTestId("page-announcer")).toHaveTextContent("Dealers");
+
+    // A filter written into the address bar, as the dealer list does: same page, so focus stays where the person is.
+    const filter = screen.getByRole("button", { name: "Test filter" });
+    await user.click(filter);
+    await waitFor(() => {
+      expect(app.location()).toBe("/dealers?status=trial");
+    });
+    expect(filter).toHaveFocus();
+    expect(document.title).toBe("Dealers · DealerDynamo");
+  });
+
+  it("opens /dealers/:tenantId on the texting tab and shows not found for an id that is not a dealer id", async () => {
+    const fake = signedInStaff();
+    const app = renderApp(paths.dealer(tenantId));
+    await waitFor(() => {
+      expect(app.location()).toBe(`/dealers/${tenantId}/texting`);
+    });
+    expect(await screen.findByRole("heading", { level: 1, name: "Texting" })).toBeInTheDocument();
+    app.unmount();
+
+    const second = renderApp("/dealers/not-a-dealer-id/texting");
+    expect(await screen.findByRole("heading", { level: 1, name: "Page not found" })).toBeInTheDocument();
+    expect(screen.getByRole("navigation", { name: "Main menu" })).toBeInTheDocument();
+    expect(second.location()).toBe("/dealers/not-a-dealer-id/texting");
+    // Only the role probe: no request for the dealer.
+    expect(fake.requests.every((r) => r.path === "/ops/me")).toBe(true);
+  });
+
+  it.each([
+    ["texting", "Texting"],
+    ["email", "Email"],
+    ["limits", "Contract limits"],
+    ["settings", "Settings"],
+  ])("has a staff page at /dealers/:tenantId/%s", async (tab, title) => {
+    signedInStaff();
+    renderApp(`/dealers/${tenantId}/${tab}`);
+    expect(await screen.findByRole("heading", { level: 1, name: title })).toBeInTheDocument();
+    await waitFor(() => {
+      expect(document.title).toBe(`${title} · DealerDynamo`);
+    });
+    expect(await axe(document.body)).toHaveNoViolations();
+  });
+
+  it("signs out from the menu, showing that it is working", async () => {
+    let release: () => void = () => undefined;
+    const fake = fakeAccountServer({ kind: "staff", session: "full" });
+    server.use(
+      http.post("/api/account/logout", async () => {
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        fake.state.session = "none";
+        return new HttpResponse(null, { status: 204 });
+      }),
+      ...fake.handlers,
+    );
+    const app = renderApp("/dealers");
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Sign out" }));
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Sign out" })).toHaveAttribute("aria-disabled", "true");
+    });
+    release();
+    expect(await screen.findByRole("heading", { level: 1, name: "Sign in" })).toBeInTheDocument();
+    expect(app.location()).toBe("/sign-in");
+  });
+
+  it("when a focused toast closes and its opener is gone, focus goes to main without changing main", async () => {
+    signedInStaff();
+    // The opener goes away once it has shown the toast, so there is nowhere to return focus to.
+    function Toaster() {
+      const toast = useToast();
+      const [shown, setShown] = useState(true);
+      return shown ? (
+        <button
+          type="button"
+          onClick={() => {
+            toast.show("Test saved.");
+            setShown(false);
+          }}
+        >
+          Test toast
+        </button>
+      ) : null;
+    }
+    renderApp("/dealers", <Toaster />);
+    await screen.findByRole("heading", { level: 1, name: "Dealers" });
+    const main = screen.getByRole("main");
+    expect(main).toHaveAttribute("tabindex", "-1");
+    // No toasts: no empty "Notifications" landmark.
+    expect(screen.queryByRole("region", { name: "Notifications" })).not.toBeInTheDocument();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Test toast" }));
+    const region = screen.getByRole("region", { name: "Notifications" });
+    within(region).getByRole("button", { name: "Close" }).focus();
+    await user.keyboard("{Enter}");
+    expect(main).toHaveFocus();
+    expect(main).toHaveAttribute("tabindex", "-1");
+    expect(screen.queryByRole("region", { name: "Notifications" })).not.toBeInTheDocument();
+  });
+});

@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import type { RouteObject } from "react-router";
 import { AppRoutes } from "../app/App";
 import { AuthProvider } from "../app/AuthProvider";
 import { LocationProbe } from "./LocationProbe";
@@ -13,8 +14,15 @@ export interface RenderAppResult extends RenderWithProvidersResult {
   locationState: () => unknown;
 }
 
-/** Renders the app's routes inside the auth provider, as the app does, starting at `route`. `extra` is rendered beside the routes. */
-export function renderApp(route: string, extra?: ReactNode): RenderAppResult {
+export interface RenderAppOptions {
+  /** A route table to render in place of the app's (see `withRouteElement`); default the app's own. */
+  routes?: RouteObject[];
+}
+
+/**
+ * Renders the app's routes inside the auth provider, as the app does, starting at `route`. `extra` is rendered beside the routes.
+ */
+export function renderApp(route: string, extra?: ReactNode, { routes }: RenderAppOptions = {}): RenderAppResult {
   const locations: string[] = [];
   let state: unknown = null;
   const onLocation = (location: string, locationState: unknown) => {
@@ -23,7 +31,7 @@ export function renderApp(route: string, extra?: ReactNode): RenderAppResult {
   };
   const result = renderWithProviders(
     <AuthProvider>
-      <AppRoutes />
+      <AppRoutes {...(routes === undefined ? {} : { table: routes })} />
       <LocationProbe onLocation={onLocation} />
       {extra}
     </AuthProvider>,

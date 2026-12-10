@@ -1,4 +1,4 @@
-import { QueryClient } from "@tanstack/react-query";
+import { MutationCache, QueryClient } from "@tanstack/react-query";
 import { ApiError, NetworkError } from "./problem";
 
 type UnauthorizedHandler = () => void;
@@ -50,9 +50,56 @@ export interface QueryClientOptions {
   retryDelay?: number;
 }
 
-/** A query client with the app's rules: queries retry per `shouldRetryQuery`, mutations never retry. */
+/** Counts sessions that have ended in this page; see `markSessionEnded`. */
+let sessionGeneration = 0;
+
+/**
+ * Called by `AuthProvider` the moment a session ends (sign-out, expiry, or a restricted session that expires). Every mutation that
+ * started before this call and finishes after it is treated as a late result: see `createQueryClient`.
+ */
+export function markSessionEnded(): void {
+  sessionGeneration += 1;
+}
+
+/**
+ * The error a mutation fails with when the session it started in has ended before its answer came back. Its result is dropped so it
+ * cannot reach the next session's cache. The message is fixed and says nothing about the change.
+ */
+export class SessionEndedError extends Error {
+  constructor() {
+    super("The session ended before the change was confirmed.");
+    this.name = "SessionEndedError";
+  }
+}
+
+/** Whether a mutation's error is a late result from a session that has ended: show nothing for it (the person is signing in). */
+export function isSessionEnded(error: unknown): error is SessionEndedError {
+  return error instanceof SessionEndedError;
+}
+
+/**
+ * A query client with the app's rules: queries retry per `shouldRetryQuery`, mutations never retry.
+ *
+ * Late mutation results: the mutation cache notes the session each mutation starts in. If the session has ended by the time the
+ * mutation's answer arrives, the cache's own success hook (which TanStack Query runs before the mutation's `onSuccess`) throws
+ * `SessionEndedError`, so the mutation's `onSuccess` and success-path `onSettled` never run, nothing it would have written reaches
+ * the cache, and the mutation fails with that error instead. Every `useMutation` gets this without doing anything; a screen's
+ * `onError` (or a `mutateAsync` caller) should ignore an error for which `isSessionEnded(error)` is true.
+ */
 export function createQueryClient({ retryDelay }: QueryClientOptions = {}): QueryClient {
+  const startedIn = new WeakMap<object, number>();
   return new QueryClient({
+    mutationCache: new MutationCache({
+      onMutate: (_variables, mutation) => {
+        startedIn.set(mutation, sessionGeneration);
+      },
+      onSuccess: (_data, _variables, _onMutateResult, mutation) => {
+        const started = startedIn.get(mutation);
+        if (started !== undefined && started !== sessionGeneration) {
+          throw new SessionEndedError();
+        }
+      },
+    }),
     defaultOptions: {
       queries: { retry: shouldRetryQuery, ...(retryDelay === undefined ? {} : { retryDelay }) },
       mutations: { retry: false },
