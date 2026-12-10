@@ -7,6 +7,7 @@ import { describe, expect, it } from "vitest";
 import { axe } from "vitest-axe";
 import { useToast } from "../ui";
 import { fakeAccountServer, fakeEmail, fakePassword, fakeTotp } from "../test/fakeAccount";
+import { fakeLimits } from "../test/fixtures/limits";
 import { fakeDealer, tenantDetail } from "../test/fixtures/tenants";
 import { renderApp } from "../test/renderApp";
 import { BackButton } from "../test/BackButton";
@@ -250,6 +251,7 @@ describe("Shell", () => {
   ])("has a staff page at /dealers/:tenantId/%s", async (tab, title) => {
     signedInStaff();
     server.use(...fakeDealer(tenantDetail({ id: tenantId, name: "Example Fictional Motors" })).handlers);
+    server.use(...fakeLimits(tenantId).handlers); // the contract limits tab reads its limits
     renderApp(`/dealers/${tenantId}/${tab}`);
     expect(await screen.findByRole("heading", { level: 1, name: "Example Fictional Motors" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { level: 2, name: title })).toBeInTheDocument();

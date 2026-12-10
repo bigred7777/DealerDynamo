@@ -9,6 +9,7 @@ import { TwoFactorPage } from "../features/auth/TwoFactorPage";
 import { CreateDealerPage } from "../features/dealers/CreateDealerPage";
 import { DealerLayout } from "../features/dealers/DealerLayout";
 import { DealerListPage } from "../features/dealers/DealerListPage";
+import { ContractLimitsPage } from "../features/limits/ContractLimitsPage";
 import { DealerUserPlaceholderPage } from "../features/placeholder/DealerUserPlaceholderPage";
 import { DealerTabPlaceholderPage } from "../features/placeholder/StaffPlaceholderPage";
 import { HomeRedirect } from "./HomeRedirect";
@@ -33,7 +34,7 @@ export const staffRoutes: RouteObject[] = [
       { index: true, element: <DealerHomeRedirect /> },
       { path: "texting", element: <DealerTabPlaceholderPage /> },
       { path: "email", element: <DealerTabPlaceholderPage /> },
-      { path: "limits", element: <DealerTabPlaceholderPage /> },
+      { path: "limits", element: <ContractLimitsPage /> },
       { path: "settings", element: <DealerTabPlaceholderPage /> },
     ],
   },

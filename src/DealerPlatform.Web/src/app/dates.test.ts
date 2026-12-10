@@ -1,13 +1,17 @@
 import { describe, expect, it } from "vitest";
 import { accountState } from "../features/dealers/dealerRows";
 import {
+  earliestScheduledStartDay,
+  firstUtcDayStartingFrom,
   formatDate,
   formatUtcDate,
   isBeforeLocalDay,
   isBeforeUtcDay,
   isFutureUtcDay,
+  isSchedulableStartDay,
   localTomorrowInput,
   utcDayOf,
+  utcDayStartInstant,
   utcDayToInstant,
 } from "./dates";
 
@@ -157,5 +161,44 @@ describe("isFutureUtcDay", () => {
         "Trial ended 11 Dec 2026",
       );
     }
+  });
+});
+
+describe("scheduled period starts (contract limits)", () => {
+  it("carries a later day as the start of that day in UTC, and refuses an impossible day", () => {
+    expect(utcDayStartInstant("2027-01-15")).toBe("2027-01-15T00:00:00Z");
+    expect(utcDayStartInstant("2027-02-30")).toBeUndefined();
+    expect(utcDayStartInstant("")).toBeUndefined();
+    expect(formatUtcDate("2027-01-15T00:00:00Z")).toBe("15 Jan 2027");
+  });
+
+  // The earliest scheduled day for a viewer is the first UTC day starting at or after their next local midnight. Viewers in
+  // other zones: their next local midnight as an instant, computed by hand for December (no daylight saving changes then).
+  const cases: [string, string, string][] = [
+    ["Honolulu (UTC-10) on 10 Dec", "2026-12-11T10:00:00Z", "2026-12-12"],
+    ["New York (UTC-5) on 10 Dec", "2026-12-11T05:00:00Z", "2026-12-12"],
+    ["London (UTC) on 10 Dec", "2026-12-11T00:00:00Z", "2026-12-11"],
+    ["Sydney (UTC+11) on 11 Dec", "2026-12-11T13:00:00Z", "2026-12-12"],
+    ["Kiritimati (UTC+14) on 11 Dec", "2026-12-11T10:00:00Z", "2026-12-12"],
+  ];
+
+  it.each(cases)("for a viewer in %s the earliest day starts after every instant of their day", (_, nextMidnight, earliest) => {
+    const midnight = new Date(nextMidnight);
+    expect(firstUtcDayStartingFrom(midnight)).toBe(earliest);
+    const lastInstantOfToday = midnight.getTime() - 1;
+    // The earliest day starts after the viewer's whole local today (late evening included)...
+    expect(new Date(utcDayStartInstant(earliest) ?? "").getTime()).toBeGreaterThan(lastInstantOfToday);
+    // ...and the day before it would already have started by the end of their day (it would land in the past).
+    const before = new Date(new Date(`${earliest}T00:00:00Z`).getTime() - 86_400_000).toISOString().slice(0, 10);
+    expect(new Date(`${before}T00:00:00Z`).getTime()).toBeLessThanOrEqual(lastInstantOfToday);
+  });
+
+  it("uses the viewer's local day (the tests run in New York)", () => {
+    expect(earliestScheduledStartDay(new Date(2026, 11, 10, 0, 5))).toBe("2026-12-12");
+    expect(earliestScheduledStartDay(new Date(2026, 11, 10, 23, 55))).toBe("2026-12-12");
+    expect(isSchedulableStartDay("2026-12-12", new Date(2026, 11, 10, 9))).toBe(true);
+    expect(isSchedulableStartDay("2026-12-11", new Date(2026, 11, 10, 9))).toBe(false);
+    expect(isSchedulableStartDay("2026-02-30", new Date(2026, 0, 10, 9))).toBe(false);
+    expect(isSchedulableStartDay("", new Date(2026, 11, 10, 9))).toBe(false);
   });
 });

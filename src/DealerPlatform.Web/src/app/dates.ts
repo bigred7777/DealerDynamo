@@ -93,3 +93,37 @@ export function localTomorrowInput(localToday: Date): string {
   const pad = (n: number) => String(n).padStart(2, "0");
   return `${String(next.getFullYear())}-${pad(next.getMonth() + 1)}-${pad(next.getDate())}`;
 }
+
+/**
+ * Period starts (contract limits) are instants. A start on a later day is carried as the START of that day in UTC
+ * ("2027-01-15T00:00:00Z"), shown back by its UTC calendar date (`formatUtcDate`) like every calendar day. Undefined for an empty
+ * or impossible day. (A start of "today" is the current instant instead, so it takes effect at once.)
+ */
+export function utcDayStartInstant(day: string): string | undefined {
+  return utcDayToInstant(day) === undefined ? undefined : `${day}T00:00:00Z`;
+}
+
+const pad2 = (n: number) => String(n).padStart(2, "0");
+
+/** The first UTC calendar day ("2026-12-12") whose start (00:00 UTC) is at or after `instant`. */
+export function firstUtcDayStartingFrom(instant: Date): string {
+  const start = Date.UTC(instant.getUTCFullYear(), instant.getUTCMonth(), instant.getUTCDate());
+  const day = new Date(instant.getTime() > start ? start + 86_400_000 : start);
+  return `${String(day.getUTCFullYear())}-${pad2(day.getUTCMonth() + 1)}-${pad2(day.getUTCDate())}`;
+}
+
+/**
+ * The earliest day a period may be scheduled to start on (an `<input type="date">` value and `min`), for a viewer whose local
+ * today is `localToday`: the first UTC day starting at or after the viewer's next local midnight. So the start (00:00 UTC) is after
+ * every instant of the viewer's local today, and never lands in the past on the server's clock, whatever the time of day or zone:
+ * west of UTC that can be two days ahead (Honolulu on 10 Dec: 12 Dec), east of UTC it is the local tomorrow (Sydney on 11 Dec:
+ * 12 Dec). Anything sooner is "Today".
+ */
+export function earliestScheduledStartDay(localToday: Date): string {
+  return firstUtcDayStartingFrom(new Date(localToday.getFullYear(), localToday.getMonth(), localToday.getDate() + 1));
+}
+
+/** Whether `day` (a date input value) may be a scheduled start for a viewer whose local today is `localToday`. */
+export function isSchedulableStartDay(day: string, localToday: Date): boolean {
+  return utcDayStartInstant(day) !== undefined && day >= earliestScheduledStartDay(localToday);
+}
