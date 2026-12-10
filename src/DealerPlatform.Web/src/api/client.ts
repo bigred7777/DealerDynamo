@@ -27,8 +27,9 @@ export function resetAntiforgery(): void {
 }
 
 /**
- * The session each write (and its copy for the one retry) began in. `send` refuses a write whose session is no longer the current
- * one, whatever was awaited since the write began.
+ * The session each write (and its copy for the one retry) began in, and each read made through a session's client. `send` refuses
+ * a request whose session is no longer the current one, whatever was awaited since it began. A read through `api` or `readApi`
+ * has no entry and is always sent.
  */
 const boundSessions = new WeakMap<Request, number>();
 
@@ -42,15 +43,14 @@ function origin(): string {
  */
 async function send(request: Request): Promise<Response> {
   // The last check, in the same synchronous run as the fetch call: nothing can end the session between it and the bytes leaving.
-  if (!safeMethods.has(request.method)) {
-    const session = boundSessions.get(request);
-    if (session === undefined) {
+  const session = boundSessions.get(request);
+  if (session === undefined) {
+    if (!safeMethods.has(request.method)) {
       // A write that did not come through the antiforgery middleware has no session to be checked against: never send it.
       throw new Error("A write was not bound to a session.");
     }
-    if (session !== currentSessionGeneration()) {
-      throw new SessionEndedError();
-    }
+  } else if (session !== currentSessionGeneration()) {
+    throw new SessionEndedError();
   }
   try {
     return await globalThis.fetch(request);
@@ -148,14 +148,18 @@ function antiforgery(boundTo: number | undefined): Middleware {
       if (options.fetch !== send) {
         throw new Error("A request cannot bring its own fetch.");
       }
-      if (safeMethods.has(request.method)) {
-        return undefined;
-      }
-      // The session this write belongs to: given, or read before anything is awaited.
+      // The session this request belongs to: given, or read before anything is awaited.
       const session = boundTo ?? currentSessionGeneration();
       if (session !== currentSessionGeneration()) {
-        // A mutation's write made after its session ended: not even a token is asked for.
+        // A mutation's request made after its session ended: a write asks for no token, and a read would return the next
+        // account's data to the old session's code.
         throw new SessionEndedError();
+      }
+      if (safeMethods.has(request.method)) {
+        if (boundTo !== undefined) {
+          boundSessions.set(request, boundTo);
+        }
+        return undefined;
       }
       const result = await currentToken();
       if (session !== currentSessionGeneration()) {
@@ -234,8 +238,38 @@ export type ClientPaths = { [Path in keyof paths]: ClientPathItem<paths[Path]> }
 
 type Method = "get" | "put" | "post" | "delete" | "patch";
 type AnyMedia = `${string}/${string}`;
-/** A request's options, without openapi-fetch's per-request `fetch`: every request goes through this module's `send`. */
-type InitFor<Path extends keyof ClientPaths, M extends Method> = MaybeOptionalInit<ClientPaths[Path], M> & { fetch?: never };
+
+/** The only options a request may carry. Everything else openapi-fetch or `fetch` would take is refused (see `restricted`). */
+const allowedOptions: ReadonlySet<string> = new Set(["params", "body", "parseAs", "signal"]);
+/**
+ * The options openapi-fetch and `fetch` know that a request may not carry, as types: its own `fetch`, `middleware`, `baseUrl` or
+ * `Request` (each would go around `send` or the antiforgery middleware), `headers` (headers the API defines go in
+ * `params.header`; the antiforgery header is the middleware's), the serializers, and the `RequestInit` fields other than `signal`.
+ */
+type RefusedOptions = {
+  [Key in
+    | "fetch"
+    | "middleware"
+    | "baseUrl"
+    | "Request"
+    | "headers"
+    | "querySerializer"
+    | "bodySerializer"
+    | "pathSerializer"
+    | "method"
+    | "credentials"
+    | "mode"
+    | "cache"
+    | "redirect"
+    | "referrer"
+    | "referrerPolicy"
+    | "integrity"
+    | "keepalive"
+    | "priority"
+    | "window"
+    | "duplex"]?: never;
+};
+type InitFor<Path extends keyof ClientPaths, M extends Method> = MaybeOptionalInit<ClientPaths[Path], M> & RefusedOptions;
 /** As openapi-fetch's own: the options are optional when the operation needs none. */
 type InitArgument<Init> = object extends Init ? [(Init & Record<string, unknown>)?] : [Init & Record<string, unknown>];
 type ApiMethod<M extends Method> = <Path extends ClientPathsWithMethod<Client<ClientPaths>, M>, Init extends InitFor<Path, M>>(
@@ -245,8 +279,8 @@ type ApiMethod<M extends Method> = <Path extends ClientPathsWithMethod<Client<Cl
 
 /**
  * The typed API client as the app sees it: the five request methods, and nothing that could change how requests are sent (no
- * `use`, no per-request `fetch`). A refused request resolves with `error` (the problem details) and `response`: turn them into an
- * `ApiError` with `toApiError(response, error)`.
+ * `use`; of the per-request options only `params`, `body`, `parseAs` and `signal`). A refused request resolves with `error` (the
+ * problem details) and `response`: turn them into an `ApiError` with `toApiError(response, error)`.
  */
 export interface ApiClient {
   GET: ApiMethod<"get">;
@@ -256,12 +290,31 @@ export interface ApiClient {
   PATCH: ApiMethod<"patch">;
 }
 
-/** A client: same origin, with the sign-in cookies, sending through `send` only. Its writes belong to `boundTo`, if given. */
-function makeClient(boundTo: number | undefined): ApiClient {
+/** A client: same origin, with the sign-in cookies, sending through `send` only. Its requests belong to `boundTo`, if given. */
+function rawClient(boundTo: number | undefined): Client<ClientPaths> {
   const client = createClient<ClientPaths>({ baseUrl: origin(), credentials: "same-origin", fetch: send });
   client.use(antiforgery(boundTo));
-  const { GET, PUT, POST, DELETE, PATCH } = client;
-  return { GET, PUT, POST, DELETE, PATCH } as ApiClient;
+  return client;
+}
+
+/** `method`, refusing (before anything is built or sent) a call whose options hold anything but the allowed four. */
+function restricted<Arguments extends unknown[], Result>(method: (...rest: Arguments) => Promise<Result>): (...rest: Arguments) => Promise<Result> {
+  return (...rest) => {
+    const init = rest[1];
+    if (typeof init === "object" && init !== null) {
+      const refused = Object.keys(init).find((key) => !allowedOptions.has(key));
+      if (refused !== undefined) {
+        // Rejected rather than thrown: callers await the call or chain on it.
+        return Promise.reject(new Error(`A request cannot carry the option "${refused}".`));
+      }
+    }
+    return method(...rest);
+  };
+}
+
+function makeClient(boundTo: number | undefined): ApiClient {
+  const { GET, PUT, POST, DELETE, PATCH } = rawClient(boundTo);
+  return { GET: restricted(GET), PUT: restricted(PUT), POST: restricted(POST), DELETE: restricted(DELETE), PATCH: restricted(PATCH) } as ApiClient;
 }
 
 /**
@@ -275,10 +328,19 @@ export const api: ApiClient = makeClient(undefined);
 export const readApi: Pick<ApiClient, "GET"> = { GET: api.GET };
 
 /**
- * A client whose writes belong to `session` (a reading of `currentSessionGeneration()`), however long after that reading they are
- * made. Once that session is no longer the current one, every write through it fails with `SessionEndedError` and is not sent.
- * Reads are not bound. `useAppMutation` makes one per `mutate()` call; nothing else needs to.
+ * A client whose requests belong to `session` (a reading of `currentSessionGeneration()`), however long after that reading they
+ * are made. Once that session is no longer the current one, every request through it, write or read, fails with
+ * `SessionEndedError` and is not sent. `useAppMutation` makes one per `mutate()` call; nothing else needs to.
  */
 export function apiForSession(session: number): ApiClient {
   return makeClient(session);
+}
+
+/**
+ * For this folder's tests only (ESLint lets no other file import it). The same client without the option refusal, so a test can
+ * give a request its own middleware (to act between the antiforgery middleware and the send) or body serializer. It still sends
+ * through `send` with the antiforgery middleware, which refuses a request's own `fetch`.
+ */
+export function clientForTests(boundTo?: number): Client<ClientPaths> {
+  return rawClient(boundTo);
 }

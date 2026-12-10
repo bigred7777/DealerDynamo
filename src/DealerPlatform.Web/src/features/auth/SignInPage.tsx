@@ -3,7 +3,7 @@ import { useEffect, useId, useState } from "react";
 import { useForm } from "react-hook-form";
 import { Link, Navigate, useLocation, useNavigate } from "react-router";
 import { z } from "zod";
-import { api, resetAntiforgery } from "../../api/client";
+import { api } from "../../api/client";
 import type { SignInNotice } from "../../app/AuthProvider";
 import { useAuth } from "../../app/useAuth";
 import { Banner, Button, Field, Spinner, TextInput } from "../../ui";
@@ -79,8 +79,8 @@ export function SignInPage() {
       await navigate(paths.twoFactor);
       return;
     }
-    // The browser now has a session: the antiforgery token it had belongs to the signed-out visitor.
-    resetAntiforgery();
+    // The browser now has a session: the antiforgery token it had, and any write still waiting, belong to the signed-out visitor.
+    auth.sessionStarted();
     if (result.data.mfaEnrollmentRequired) {
       await navigate(paths.authenticator);
       return;

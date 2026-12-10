@@ -10,7 +10,7 @@ import {
 } from "@tanstack/react-query";
 import { useCallback } from "react";
 import { apiForSession, type ApiClient } from "./client";
-import { currentSessionGeneration, mutationRunSession, SessionEndedError, startMutationIn } from "./queryClient";
+import { currentSessionGeneration, isSessionEnded, mutationRunSession, SessionEndedError, startMutationIn } from "./queryClient";
 
 /** `options` with each callback replaced by one that does nothing once the session that `started` belongs to has ended. */
 function guardCallbacks<TData, TError, TVariables, TOnMutateResult>(
@@ -37,6 +37,22 @@ function guardCallbacks<TData, TError, TVariables, TOnMutateResult>(
     };
   }
   return guarded;
+}
+
+/**
+ * A hook-level callback (`onSuccess`, `onError`, `onSettled`) that does nothing once its run's session has ended. TanStack Query
+ * passes each of them the run's context object as the last argument; the session noted for it at `mutate()` is compared with the
+ * current one. The query client also removes these callbacks from a late mutation (`createQueryClient`), but a re-render in
+ * between puts them back, so this is the check that holds.
+ */
+function whileRunIsCurrent<Arguments extends unknown[], Result>(callback: (...rest: Arguments) => Result): (...rest: Arguments) => Result | undefined {
+  return (...rest) => {
+    const context: unknown = rest.at(-1);
+    if (typeof context !== "object" || context === null || mutationRunSession(context) !== currentSessionGeneration()) {
+      return undefined;
+    }
+    return callback(...rest);
+  };
 }
 
 /** `mutate`'s arguments (variables, then per-call options) with the per-call callbacks guarded for the session `started`. */
@@ -84,15 +100,20 @@ export type AppMutationOptions<TData = unknown, TError = DefaultError, TVariable
  * - none of the hook's `onSuccess`, `onError` or `onSettled` runs (the query client removes them; see `createQueryClient`);
  * - none of the per-call callbacks given to `mutate(variables, { onSuccess, onError, onSettled })` runs (guarded here);
  * - `mutateAsync` rejects with `SessionEndedError`, whatever the answer was. A `mutateAsync` caller should show nothing for it:
- *   `catch (error) { if (isSessionEnded(error)) return; ... }`. This is the only place a screen needs `isSessionEnded`.
+ *   `catch (error) { if (isSessionEnded(error)) return; ... }`. This is the only place a screen needs `isSessionEnded`;
+ * - the returned `error` is null and `isError` is false (the status reads "idle"), so a screen that renders `mutation.error`
+ *   shows nothing for it.
  * A mutation started after signing in again behaves normally.
  */
 export function useAppMutation<TData = unknown, TError = DefaultError, TVariables = void, TOnMutateResult = unknown>(
   options: AppMutationOptions<TData, TError, TVariables, TOnMutateResult>,
 ): UseMutationResult<TData, TError, TVariables, TOnMutateResult> {
-  const { mutationFn, ...rest } = options;
+  const { mutationFn, onSuccess, onError, onSettled, ...rest } = options;
   const result = useMutation<TData, TError, TVariables, TOnMutateResult>({
     ...rest,
+    ...(onSuccess === undefined ? {} : { onSuccess: whileRunIsCurrent(onSuccess) }),
+    ...(onError === undefined ? {} : { onError: whileRunIsCurrent(onError) }),
+    ...(onSettled === undefined ? {} : { onSettled: whileRunIsCurrent(onSettled) }),
     mutationFn: async (variables, context) => {
       const session = mutationRunSession(context);
       if (session === undefined) {
@@ -103,7 +124,15 @@ export function useAppMutation<TData = unknown, TError = DefaultError, TVariable
         // The session ended before the mutation function could run (for example while onMutate waited).
         throw new SessionEndedError();
       }
-      return mutationFn(variables, { ...context, api: apiForSession(session) });
+      try {
+        return await mutationFn(variables, { ...context, api: apiForSession(session) });
+      } catch (error) {
+        // Whatever a run fails with after its session ended, it is a late result: the mutation's error is `SessionEndedError`.
+        if (session !== currentSessionGeneration()) {
+          throw new SessionEndedError();
+        }
+        throw error;
+      }
     },
   });
   const { mutate: rawMutate, mutateAsync: rawMutateAsync } = result;
@@ -135,5 +164,14 @@ export function useAppMutation<TData = unknown, TError = DefaultError, TVariable
     [rawMutateAsync],
   );
 
+  if (isSessionEnded(result.error)) {
+    // A late result is not an error to show: the result reads as if the mutation had not been run.
+    return { ...result, mutate, mutateAsync, error: null, failureReason: null, isError: false, isIdle: true, status: "idle" } as UseMutationResult<
+      TData,
+      TError,
+      TVariables,
+      TOnMutateResult
+    >;
+  }
   return { ...result, mutate, mutateAsync };
 }

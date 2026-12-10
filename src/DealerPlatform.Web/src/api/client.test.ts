@@ -3,7 +3,7 @@ import { http, HttpResponse } from "msw";
 import { describe, expect, expectTypeOf, it, vi } from "vitest";
 import { problemResponse, testAntiforgeryToken } from "../test/handlers";
 import { server } from "../test/server";
-import { api, apiForSession, readApi, resetAntiforgery, type ClientPaths } from "./client";
+import { api, apiForSession, clientForTests, readApi, resetAntiforgery, type ClientPaths } from "./client";
 import { ApiError, NetworkError, toApiError } from "./problem";
 import { createQueryClient, currentSessionGeneration, markSessionEnded, onUnauthorized, queryClient, SessionEndedError } from "./queryClient";
 
@@ -385,7 +385,7 @@ describe("api client", () => {
     );
 
     // A request's own middleware runs after the antiforgery middleware and before the fetch: the last moment before sending.
-    const failure: unknown = await api
+    const failure: unknown = await clientForTests()
       .POST("/api/account/logout", {
         middleware: [
           {
@@ -417,7 +417,7 @@ describe("api client", () => {
     );
 
     // A later middleware swaps the request for another one, which the antiforgery middleware never saw.
-    const failure: unknown = await api
+    const failure: unknown = await clientForTests()
       .POST("/api/account/logout", { middleware: [{ onRequest: ({ request }) => new Request(request) }] })
       .catch((e: unknown) => e);
 
@@ -485,7 +485,7 @@ describe("api client", () => {
     release();
     const { response } = await read;
     // And one sent by a request's own middleware-ended session: a GET is not bound to a session.
-    const after = await api.GET("/ops/tenants/{tenantId}", {
+    const after = await clientForTests().GET("/ops/tenants/{tenantId}", {
       params: { path: { tenantId } },
       middleware: [
         {
@@ -521,7 +521,7 @@ describe("api client", () => {
     form.append("file", new File(["line one\nline two"], "notes.txt", { type: "text/plain" }));
 
     // A body the JSON serializer does not make: a multipart form with a file.
-    const { response } = await api.POST("/api/account/login", { body: {}, bodySerializer: () => form });
+    const { response } = await clientForTests().POST("/api/account/login", { body: {}, bodySerializer: () => form });
 
     expect(response.status).toBe(200);
     expect(received).toEqual([
@@ -711,7 +711,7 @@ describe("api client", () => {
       countTokenRequests();
       const attempts = logoutCounter();
 
-      const failure: unknown = await apiForSession(currentSessionGeneration())
+      const failure: unknown = await clientForTests(currentSessionGeneration())
         .POST("/api/account/logout", {
           middleware: [
             {
@@ -754,7 +754,7 @@ describe("api client", () => {
       expect(attempts).toBe(1);
     });
 
-    it("reads whatever its session: a GET is not bound", async () => {
+    it("refuses a read once its session has ended, while api and readApi still read", async () => {
       let reads = 0;
       server.use(
         http.get("/ops/tenants/:tenantId", () => {
@@ -763,19 +763,48 @@ describe("api client", () => {
         }),
       );
       const bound = apiForSession(currentSessionGeneration());
+      const before = await bound.GET("/ops/tenants/{tenantId}", { params: { path: { tenantId } } });
       markSessionEnded();
 
-      const { response } = await bound.GET("/ops/tenants/{tenantId}", { params: { path: { tenantId } } });
+      const failure: unknown = await bound.GET("/ops/tenants/{tenantId}", { params: { path: { tenantId } } }).catch((e: unknown) => e);
       await readApi.GET("/ops/tenants/{tenantId}", { params: { path: { tenantId } } });
+      await api.GET("/ops/tenants/{tenantId}", { params: { path: { tenantId } } });
 
-      expect(response.status).toBe(200);
-      expect(reads).toBe(2);
+      expect(before.response.status).toBe(200);
+      expect(failure).toBeInstanceOf(SessionEndedError);
+      expect(reads).toBe(3);
+    });
+
+    it("refuses a read whose session ends between its check and the send", async () => {
+      let reads = 0;
+      server.use(
+        http.get("/ops/tenants/:tenantId", () => {
+          reads += 1;
+          return HttpResponse.json({ id: tenantId });
+        }),
+      );
+
+      const failure: unknown = await clientForTests(currentSessionGeneration())
+        .GET("/ops/tenants/{tenantId}", {
+          params: { path: { tenantId } },
+          middleware: [
+            {
+              onRequest() {
+                markSessionEnded();
+                return undefined;
+              },
+            },
+          ],
+        })
+        .catch((e: unknown) => e);
+
+      expect(failure).toBeInstanceOf(SessionEndedError);
+      expect(reads).toBe(0);
     });
   });
 
-  describe("a request cannot bring its own fetch", () => {
-    it.each(["api", "apiForSession"] as const)("%s refuses the option for a write and a read, and calls neither fetch", async (which) => {
-      countTokenRequests();
+  describe("a request carries only params, body, parseAs and signal", () => {
+    const fakes = () => {
       let attempts = 0;
       server.use(
         http.post("/api/account/logout", () => {
@@ -787,29 +816,105 @@ describe("api client", () => {
           return HttpResponse.json({});
         }),
       );
-      const own = vi.fn((request: Request) => globalThis.fetch(request));
-      const client = which === "api" ? api : apiForSession(currentSessionGeneration());
-      // The option is not in the client's types; this is a caller that gets past them.
-      const smuggled = { fetch: own } as Record<string, unknown>;
+      return () => attempts;
+    };
+    const refusedOptions: Record<string, unknown> = {
+      fetch: (request: Request) => globalThis.fetch(request),
+      middleware: [{ onRequest: () => undefined }],
+      baseUrl: "https://other.example.test",
+      Request,
+      headers: { "X-CSRF-TOKEN": "test-callers-own-token" },
+      bodySerializer: () => "test",
+      querySerializer: () => "",
+      pathSerializer: () => "/api/account/logout",
+      method: "GET",
+      credentials: "include",
+      mode: "no-cors",
+      keepalive: true,
+      "test-unknown-option": 1,
+    };
 
-      const write: unknown = await client.POST("/api/account/logout", smuggled).catch((e: unknown) => e);
-      const read: unknown = await client.GET("/ops/tenants/{tenantId}", { params: { path: { tenantId } }, ...smuggled }).catch((e: unknown) => e);
+    describe.each(["api", "apiForSession"] as const)("%s", (which) => {
+      const client = () => (which === "api" ? api : apiForSession(currentSessionGeneration()));
+
+      it.each(Object.keys(refusedOptions))("refuses %s on a write and a read, and sends nothing", async (option) => {
+        const tokens = countTokenRequests();
+        const attempts = fakes();
+        // The option is not in the client's types; this is a caller that gets past them.
+        const smuggled = { [option]: refusedOptions[option] };
+
+        const write: unknown = await client().POST("/api/account/logout", smuggled).catch((e: unknown) => e);
+        const read: unknown = await client().GET("/ops/tenants/{tenantId}", { params: { path: { tenantId } }, ...smuggled }).catch((e: unknown) => e);
+
+        for (const failure of [write, read]) {
+          expect(failure).toBeInstanceOf(Error);
+          expect((failure as Error).message).toBe(`A request cannot carry the option "${option}".`);
+        }
+        expect(attempts()).toBe(0);
+        expect(tokens.count()).toBe(0);
+      });
+
+      it("takes params, body, parseAs and signal", async () => {
+        countTokenRequests();
+        const bodies: unknown[] = [];
+        server.use(
+          http.post("/ops/tenants/:tenantId/status", async ({ request }) => {
+            bodies.push(await request.json());
+            return HttpResponse.json({ id: "test-id" });
+          }),
+        );
+
+        const { data, response } = await client().POST("/ops/tenants/{tenantId}/status", {
+          params: { path: { tenantId } },
+          body: { status: "Active", reason: "" },
+          parseAs: "text",
+          signal: new AbortController().signal,
+        });
+
+        expect(response.status).toBe(200);
+        expect(data).toBe('{"id":"test-id"}');
+        expect(bodies).toEqual([{ status: "Active", reason: "" }]);
+      });
+    });
+
+    it("a request's own fetch is refused by the middleware too, where the option check is not in front of it", async () => {
+      countTokenRequests();
+      const attempts = fakes();
+      const own = vi.fn((request: Request) => globalThis.fetch(request));
+
+      const write: unknown = await clientForTests().POST("/api/account/logout", { fetch: own }).catch((e: unknown) => e);
+      const read: unknown = await clientForTests(currentSessionGeneration())
+        .GET("/ops/tenants/{tenantId}", { params: { path: { tenantId } }, fetch: own })
+        .catch((e: unknown) => e);
 
       for (const failure of [write, read]) {
         expect(failure).toBeInstanceOf(Error);
         expect((failure as Error).message).toBe("A request cannot bring its own fetch.");
       }
       expect(own).not.toHaveBeenCalled();
-      expect(attempts).toBe(0);
+      expect(attempts()).toBe(0);
     });
 
-    it("the option is not in the client's types, and the client cannot be given middleware of its own", () => {
-      // @ts-expect-error a request cannot bring its own fetch
-      const withOwnFetch = () => api.POST("/api/account/logout", { fetch: (request: Request) => globalThis.fetch(request) });
-      // @ts-expect-error nor can a session's client
-      const boundWithOwnFetch = () => apiForSession(0).POST("/api/account/logout", { fetch: (request: Request) => globalThis.fetch(request) });
-      // Never called: the two lines above are checked by the compiler only.
-      expect([withOwnFetch, boundWithOwnFetch]).toHaveLength(2);
+    it("the refused options are not in the client's types, and the client cannot be given middleware of its own", () => {
+      const own = (request: Request) => globalThis.fetch(request);
+      const never = [
+        // @ts-expect-error a request cannot bring its own fetch
+        () => api.POST("/api/account/logout", { fetch: own }),
+        // @ts-expect-error nor can a session's client
+        () => apiForSession(0).POST("/api/account/logout", { fetch: own }),
+        // @ts-expect-error no middleware of its own
+        () => api.POST("/api/account/logout", { middleware: [] }),
+        // @ts-expect-error no other address
+        () => api.POST("/api/account/logout", { baseUrl: "https://other.example.test" }),
+        // @ts-expect-error no headers of its own (the API's headers go in params.header)
+        () => api.POST("/api/account/logout", { headers: { "X-CSRF-TOKEN": "test-callers-own-token" } }),
+        // @ts-expect-error no serializer of its own
+        () => api.POST("/api/account/logout", { bodySerializer: () => "test" }),
+        // @ts-expect-error no other credentials mode
+        () => readApi.GET("/ops/tenants", { credentials: "include" }),
+      ];
+      // Never called: the lines above are checked by the compiler only.
+      expect(never).toHaveLength(7);
       expectTypeOf(api).not.toHaveProperty("use");
       expectTypeOf(api).not.toHaveProperty("request");
       expectTypeOf(readApi).not.toHaveProperty("POST");

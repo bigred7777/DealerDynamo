@@ -37,6 +37,12 @@ export interface AuthContextValue {
    * remembering the page themselves.
    */
   endingSession?: boolean | undefined;
+  /**
+   * Called by the sign-in pages the moment a sign-in succeeds (a full or a restricted session now exists): forgets the signed-out
+   * visitor's antiforgery token, stops any write that began before the sign-in from being sent under the new session, and tells
+   * this browser's other tabs. Call `refresh()` afterwards to load who signed in.
+   */
+  sessionStarted(): void;
   /** Runs the role check again (`GET /ops/me`, then `GET /api/me`). The state stays as it is while the check runs. */
   refresh(): Promise<void>;
   /**

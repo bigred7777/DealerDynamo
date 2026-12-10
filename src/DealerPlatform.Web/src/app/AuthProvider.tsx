@@ -3,8 +3,8 @@ import { useCallback, useContext, useEffect, useMemo, useRef, useState, type Rea
 import { useLocation, useNavigate } from "react-router";
 import { api, resetAntiforgery } from "../api/client";
 import { problemType, toApiError } from "../api/problem";
-import { markSessionEnded, onUnauthorized } from "../api/queryClient";
-import { endSecondStep } from "../features/auth/signInFlow";
+import { markSessionEnded, markSessionStarted, onUnauthorized } from "../api/queryClient";
+import { endSecondStep, hasSecondStep } from "../features/auth/signInFlow";
 import { ToastContext } from "../ui/Toast/toastContext";
 import { AuthContext, signedInAccount, type AuthContextValue, type MeResponse, type Operator, type SignedOutReason } from "./authContext";
 import { paths } from "./paths";
@@ -23,6 +23,13 @@ type Snapshot =
   | { state: "dealerUser"; user: MeResponse };
 
 const mfaEnrollmentRequired = problemType("mfa-enrollment-required");
+
+/**
+ * The channel on which this browser's tabs tell each other that the session changed. A message is one of these two words and
+ * nothing else: no account, no address. "ended": a tab signed out or found its session expired. "started": a tab signed in.
+ */
+export const sessionChannelName = "dp-session";
+type SessionMessage = "ended" | "started";
 
 /**
  * How long to wait for the sign-in page to arrive after a session ends before taking the person there again. A navigation can be
@@ -176,6 +183,26 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [apply, expectArrival],
   );
 
+  // One channel per provider (per tab). A BroadcastChannel never delivers a message to the object that posted it, so a tab does
+  // not hear itself. Browsers without it simply do not tell their other tabs.
+  const channelRef = useRef<BroadcastChannel | undefined>(undefined);
+  const heardRef = useRef<(message: unknown) => void>(() => undefined);
+  useEffect(() => {
+    if (typeof BroadcastChannel === "undefined") return undefined;
+    const channel = new BroadcastChannel(sessionChannelName);
+    channelRef.current = channel;
+    channel.onmessage = (event: MessageEvent<unknown>) => {
+      heardRef.current(event.data);
+    };
+    return () => {
+      channelRef.current = undefined;
+      channel.close();
+    };
+  }, []);
+  const announce = useCallback((message: SessionMessage) => {
+    channelRef.current?.postMessage(message);
+  }, []);
+
   const refresh = useCallback(async () => {
     probeRunRef.current += 1;
     const run = probeRunRef.current;
@@ -209,6 +236,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           if (current.state === "signedOut" && current.signedOutReason === "enrollmentRequired") {
             probeRunRef.current += 1;
             void leaveForSignIn({ notice: "sessionEnded" });
+            announce("ended");
           }
           return;
         }
@@ -216,9 +244,54 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         // Tied to this account: a different person signing in next goes to their own start page.
         rememberReturnPath(locationRef.current, account.role, account.id);
         void leaveForSignIn({ notice: "sessionEnded" });
+        announce("ended");
       }),
-    [leaveForSignIn],
+    [leaveForSignIn, announce],
   );
+
+  const sessionStarted = useCallback(() => {
+    markSessionStarted();
+    resetAntiforgery();
+    announce("started");
+  }, [announce]);
+
+  // Another tab says the browser's session changed. This tab's own session, if it has one, is over: the cookies now belong to
+  // nobody or to whoever signed in there. It is ended exactly as an expiry is, and nothing is announced in return (the tab that
+  // spoke already told everyone), so tabs cannot set each other off.
+  useEffect(() => {
+    heardRef.current = (message: unknown) => {
+      if (message !== "ended" && message !== "started") return;
+      const current = snapshotRef.current;
+      // This tab is itself signing out, or is already on its way to sign-in: nothing more to end.
+      if (signingOutRef.current || (current.state === "signedOut" && current.ending === true)) return;
+      const account = signedInAccount({
+        state: current.state,
+        operator: current.state === "staff" ? current.operator : undefined,
+        user: current.state === "dealerUser" ? current.user : undefined,
+      });
+      // Mid-flow: a restricted session (authenticator not set up yet), or a password accepted and a code still to enter.
+      const midFlow = (current.state === "signedOut" && current.signedOutReason === "enrollmentRequired") || hasSecondStep();
+      if (account !== undefined || midFlow) {
+        probeRunRef.current += 1;
+        if (account !== undefined) {
+          rememberReturnPath(locationRef.current, account.role, account.id);
+        }
+        endSecondStep();
+        void leaveForSignIn({ notice: "sessionEnded" });
+        return;
+      }
+      if (message === "started") {
+        // Nobody was signed in here, and now someone is: a write still waiting here belongs to the signed-out visitor, the token
+        // too, and the sign-in form is out of date. Check who is signed in.
+        markSessionStarted();
+        resetAntiforgery();
+        void refresh();
+      } else if (current.state === "loading") {
+        // The first check may have been answered before the other tab's session ended: check again.
+        void refresh();
+      }
+    };
+  }, [leaveForSignIn, refresh]);
 
   // Keyed on the location object, not the pathname: a replace to /sign-in from /sign-in is still an arrival. The page that used the
   // data has unmounted by now (guards wait while `endingSession` is true), so nothing refetches and nothing refills the cache.
@@ -254,9 +327,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // Until someone signs in again, a page reached afterwards (for example with Back) is not remembered for the next person.
     pauseGuardedPaths();
     endSecondStep();
-    await leaveForSignIn(finished ? {} : { notice: "signOutIncomplete" });
+    const left = leaveForSignIn(finished ? {} : { notice: "signOutIncomplete" });
+    if (finished) {
+      // Only when the server confirmed it: otherwise the other tabs' session may still be good, and they find out by themselves.
+      announce("ended");
+    }
+    await left;
     signingOutRef.current = false;
-  }, [leaveForSignIn]);
+  }, [leaveForSignIn, announce]);
 
   const value = useMemo<AuthContextValue>(
     () => ({
@@ -265,10 +343,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       user: snapshot.state === "dealerUser" ? snapshot.user : undefined,
       signedOutReason: snapshot.state === "signedOut" ? snapshot.signedOutReason : undefined,
       endingSession: snapshot.state === "signedOut" && snapshot.ending === true,
+      sessionStarted,
       refresh,
       signOut,
     }),
-    [snapshot, refresh, signOut],
+    [snapshot, sessionStarted, refresh, signOut],
   );
 
   return <AuthContext value={value}>{children}</AuthContext>;

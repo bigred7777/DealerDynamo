@@ -50,7 +50,7 @@ export interface QueryClientOptions {
   retryDelay?: number;
 }
 
-/** Counts sessions that have ended in this page; see `markSessionEnded`. */
+/** Raised each time a session ends or starts in this page; see `markSessionEnded` and `markSessionStarted`. */
 let sessionGeneration = 0;
 
 /**
@@ -61,7 +61,15 @@ export function markSessionEnded(): void {
   sessionGeneration += 1;
 }
 
-/** The current session's number; compare two readings to tell whether a session ended in between. */
+/**
+ * Called by `AuthProvider` the moment a sign-in succeeds (here or, as far as this tab is told, in another tab). A write that began
+ * while nobody was signed in belongs to the signed-out visitor: it is not sent or replayed under the session that has just begun.
+ */
+export function markSessionStarted(): void {
+  sessionGeneration += 1;
+}
+
+/** The current session's number; compare two readings to tell whether a session ended or started in between. */
 export function currentSessionGeneration(): number {
   return sessionGeneration;
 }

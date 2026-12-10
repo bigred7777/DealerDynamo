@@ -299,7 +299,11 @@ describe("useAppMutation: writes belong to the session mutate() was called in", 
 
     expect(result).toEqual({ etag: '"4"' });
     expect(received).toEqual([{ ifMatch: '"3"', body: { value: "test-value" } }]);
-    expect(hook.result.current.variables).toBe(saved);
+    // The hook's result follows the mutation a moment later (react-query batches its updates on a timer).
+    await waitFor(() => {
+      expect(hook.result.current.variables).toBe(saved);
+    });
+    expect(hook.result.current.isSuccess).toBe(true);
     expect(hookCalls.onMutate.mock.calls[0]?.[0]).toBe(saved);
     expect(hookCalls.onSuccess.mock.calls[0]?.slice(0, 2)).toEqual([{ etag: '"4"' }, saved]);
     expect(hookCalls.onSettled.mock.calls[0]?.slice(0, 3)).toEqual([{ etag: '"4"' }, null, saved]);
@@ -316,6 +320,11 @@ describe("useAppMutation: writes belong to the session mutate() was called in", 
     expect(error).toBeInstanceOf(ApiError);
     expect((error as ApiError).status).toBe(412);
     expect(variables).toBe(stale);
+    // An ordinary failure in the session is there to show.
+    await waitFor(() => {
+      expect(hook.result.current.isError).toBe(true);
+    });
+    expect(hook.result.current.error).toBe(error);
   });
 
   it("the handed client reads as usual, and its session is the one current at mutate()", async () => {
@@ -341,6 +350,179 @@ describe("useAppMutation: writes belong to the session mutate() was called in", 
 
     expect(result).toEqual({ status: 200, hasClient: true });
     expect(currentSessionGeneration()).toBe(started);
+  });
+
+  it.each([{ nextSignsIn: false }, { nextSignsIn: true }])(
+    "mutate() with callbacks: a write after the session ended is not sent, no callback runs and no error shows (next sign-in: $nextSignsIn)",
+    async ({ nextSignsIn }) => {
+      const sent = recordWrites();
+      const gate = deferred();
+      const callbacks = { onSuccess: vi.fn(), onError: vi.fn(), onSettled: vi.fn() };
+      const perCall = { onSuccess: vi.fn(), onError: vi.fn(), onSettled: vi.fn() };
+      const ran = vi.fn();
+      const { client, wrapper } = providers();
+      const hook = renderHook(
+        () =>
+          useAppMutation({
+            mutationFn: async (_: undefined, { api }) => {
+              await gate.promise;
+              ran();
+              return setStatus(api);
+            },
+            ...callbacks,
+          }),
+        { wrapper },
+      );
+
+      act(() => {
+        hook.result.current.mutate(undefined, perCall);
+      });
+      await waitFor(() => {
+        expect(hook.result.current.isPending).toBe(true);
+      });
+      endSession({ nextSignsIn });
+      await act(async () => {
+        gate.resolve();
+        await Promise.resolve();
+      });
+
+      await waitFor(() => {
+        expect(client.getMutationCache().getAll()[0]?.state.status).toBe("error");
+      });
+      expect(client.getMutationCache().getAll()[0]?.state.error).toBeInstanceOf(SessionEndedError);
+      expect(ran).toHaveBeenCalledTimes(1);
+      expect(sent).toEqual([]);
+      for (const callback of [...Object.values(callbacks), ...Object.values(perCall)]) {
+        expect(callback).not.toHaveBeenCalled();
+      }
+      // The screen is shown no error for it: the result reads as not run.
+      await waitFor(() => {
+        expect(hook.result.current.isPending).toBe(false);
+      });
+      expect(hook.result.current.error).toBeNull();
+      expect(hook.result.current.isError).toBe(false);
+      expect(hook.result.current.failureReason).toBeNull();
+      expect(hook.result.current.status).toBe("idle");
+    },
+  );
+
+  it("a failure of its own that comes after the session ended is not shown either", async () => {
+    const gate = deferred();
+    const { wrapper } = providers();
+    const hook = renderHook(
+      () =>
+        useAppMutation({
+          mutationFn: async () => {
+            await gate.promise;
+            throw new Error("test: late failure");
+          },
+        }),
+      { wrapper },
+    );
+
+    act(() => {
+      hook.result.current.mutate();
+    });
+    await waitFor(() => {
+      expect(hook.result.current.isPending).toBe(true);
+    });
+    endSession({ nextSignsIn: false });
+    await act(async () => {
+      gate.resolve();
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      expect(hook.result.current.isPending).toBe(false);
+    });
+    expect(hook.result.current.error).toBeNull();
+    expect(hook.result.current.isError).toBe(false);
+  });
+
+  it.each(["succeeds", "fails"] as const)(
+    "the hook's own callbacks check the run's session themselves: a late result that %s reaches none even if the query client's removal is undone",
+    async (outcome) => {
+      const gate = deferred();
+      const callbacks = { onSuccess: vi.fn(), onError: vi.fn(), onSettled: vi.fn() };
+      const { client, wrapper } = providers();
+      const hook = renderHook(
+        () =>
+          useAppMutation({
+            mutationFn: async () => {
+              await gate.promise;
+              if (outcome === "fails") throw new Error("test: late failure");
+              return "test-late-value";
+            },
+            ...callbacks,
+          }),
+        { wrapper },
+      );
+      act(() => {
+        hook.result.current.mutate();
+      });
+      await waitFor(() => {
+        expect(hook.result.current.isPending).toBe(true);
+      });
+      // As a re-render between the query client's hook and the screen's callback would: the observer hands the mutation its
+      // options again, which puts the removed callbacks back. Here the removal is simply made to do nothing.
+      const mutation = client.getMutationCache().getAll()[0];
+      expect(mutation).toBeDefined();
+      (mutation as unknown as { setOptions: () => void }).setOptions = () => undefined;
+
+      endSession({ nextSignsIn: true });
+      await act(async () => {
+        gate.resolve();
+        await Promise.resolve();
+      });
+      await waitFor(() => {
+        expect(mutation?.state.status).toBe("error");
+      });
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      });
+
+      for (const callback of Object.values(callbacks)) {
+        expect(callback).not.toHaveBeenCalled();
+      }
+    },
+  );
+
+  it("a read through the handed client after the session ended is refused too", async () => {
+    let reads = 0;
+    server.use(
+      http.get("/ops/tenants/:tenantId", () => {
+        reads += 1;
+        return HttpResponse.json({ id: tenantId });
+      }),
+    );
+    const gate = deferred();
+    const { wrapper } = providers();
+    const hook = renderHook(
+      () =>
+        useAppMutation({
+          mutationFn: async (_: undefined, { api }) => {
+            await api.GET("/ops/tenants/{tenantId}", { params: { path: { tenantId } } });
+            await gate.promise;
+            return api.GET("/ops/tenants/{tenantId}", { params: { path: { tenantId } } });
+          },
+        }),
+      { wrapper },
+    );
+
+    const outcome = settle(() => hook.result.current.mutateAsync(undefined));
+    await waitFor(() => {
+      expect(reads).toBe(1);
+    });
+    endSession({ nextSignsIn: true });
+    await act(async () => {
+      gate.resolve();
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      expect(outcome()).toBeInstanceOf(SessionEndedError);
+    });
+    expect(reads).toBe(1);
   });
 
   it("a mutation whose session was not noted at mutate() does not run its mutation function", async () => {

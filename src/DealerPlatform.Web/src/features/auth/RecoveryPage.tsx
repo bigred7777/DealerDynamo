@@ -3,7 +3,7 @@ import { useState } from "react";
 import { useForm } from "react-hook-form";
 import { Link, Navigate } from "react-router";
 import { z } from "zod";
-import { api, resetAntiforgery } from "../../api/client";
+import { api } from "../../api/client";
 import { useAuth } from "../../app/useAuth";
 import { Button, Field, Spinner, TextInput } from "../../ui";
 import { AuthLayout } from "./AuthLayout";
@@ -51,7 +51,7 @@ export function RecoveryPage() {
     }
     setValue("code", "");
     endSecondStep();
-    resetAntiforgery();
+    auth.sessionStarted();
     await auth.refresh();
     setFinished(true);
   };
