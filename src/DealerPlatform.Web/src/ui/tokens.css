@@ -1,0 +1,118 @@
+/*
+ * Design tokens for the staff console, taken from the staff mockups (docs/design/admin-console/mockups).
+ * Every --color-* value here must match src/ui/palette.ts, which is the source of the contrast table; config/tokens.test.ts checks
+ * that they agree. Colours appear in this file only: CSS modules use the variables.
+ * System fonts only: the Content-Security-Policy allows fonts from the app's own origin and nothing else.
+ */
+:root {
+  color-scheme: light;
+
+  /* Surfaces */
+  --color-page: #f4f6f8;
+  --color-surface: #ffffff;
+  --color-surface-sunken: #f4f6f8;
+
+  /* Text */
+  --color-text: #16202b;
+  --color-text-muted: #4a5866;
+  --color-text-inverse: #ffffff;
+
+  /* Links and actions */
+  --color-link: #1257a6;
+  --color-link-hover: #0b3f7a;
+  --color-primary: #1257a6;
+  --color-primary-hover: #0b3f7a;
+  --color-danger: #b42318;
+  --color-danger-hover: #8f1c13;
+  --color-disabled-bg: #c9d2da;
+  --color-disabled-text: #3d4a57;
+
+  /* Lines. --color-border and --color-divider are decorative; --color-border-control bounds inputs and meets 3:1. */
+  --color-border: #d9dfe5;
+  --color-divider: #e8ecf0;
+  --color-border-control: #6b7885;
+  --color-focus: #1257a6;
+
+  /* Progress bar */
+  --color-track: #e8ecf0;
+  --color-progress-info: #1257a6;
+  --color-progress-warn: #b45309;
+  --color-progress-bad: #b42318;
+
+  /* Pill tones */
+  --color-pill-neutral-text: #3d4a57;
+  --color-pill-neutral-bg: #e6eaee;
+  --color-pill-good-text: #14532d;
+  --color-pill-good-bg: #dcefe2;
+  --color-pill-warn-text: #7a4a00;
+  --color-pill-warn-bg: #fbecd0;
+  --color-pill-bad-text: #8a1c1c;
+  --color-pill-bad-bg: #f8dada;
+  --color-pill-info-text: #0f4a8a;
+  --color-pill-info-bg: #dbe8f7;
+
+  /* Banner tones */
+  --color-banner-neutral-title: #3d4a57;
+  --color-banner-neutral-bg: #f4f6f8;
+  --color-banner-neutral-border: #d9dfe5;
+  --color-banner-good-title: #14532d;
+  --color-banner-good-bg: #eef8f1;
+  --color-banner-good-border: #b5dcc1;
+  --color-banner-warn-title: #7a4a00;
+  --color-banner-warn-bg: #fff8e8;
+  --color-banner-warn-border: #ecd9a6;
+  --color-banner-bad-title: #8a1c1c;
+  --color-banner-bad-bg: #fdf0f0;
+  --color-banner-bad-border: #e8b4b4;
+  --color-banner-info-title: #0f4a8a;
+  --color-banner-info-bg: #eef4fb;
+  --color-banner-info-border: #b6cde9;
+
+  /* Spacing (4px steps as used in the mockups) */
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-5: 1.25rem;
+  --space-6: 1.5rem;
+  --space-7: 2rem;
+
+  /* Radius */
+  --radius-small: 4px;
+  --radius-control: 6px;
+  --radius-medium: 8px;
+  --radius-card: 10px;
+  --radius-pill: 999px;
+
+  /* Type scale (rem, so the user's font size setting applies): 12, 13, 14, 16, 19 and 26px at the default size */
+  --font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-size-xs: 0.75rem;
+  --font-size-sm: 0.8125rem;
+  --font-size-md: 0.875rem;
+  --font-size-lg: 1rem;
+  --font-size-xl: 1.1875rem;
+  --font-size-xxl: 1.625rem;
+  --font-weight-regular: 400;
+  --font-weight-medium: 500;
+  --font-weight-semibold: 600;
+  --font-weight-bold: 700;
+  --line-height-body: 1.5;
+  --line-height-heading: 1.25;
+
+  /* Controls: 44px targets as in the mockups */
+  --control-min-height: 2.75rem;
+  --focus-ring-width: 3px;
+  --focus-ring-offset: 2px;
+
+  /* Motion: turned off below when the user asks for reduced motion */
+  --motion-duration: 150ms;
+  --spinner-duration: 900ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --motion-duration: 0ms;
+    /* The spinner keeps turning, slowly: it is the only sign of activity and stops when the work ends (WCAG 2.2.2). */
+    --spinner-duration: 2400ms;
+  }
+}

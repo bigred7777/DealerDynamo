@@ -1,0 +1,14 @@
+/* Dark on light whatever the theme: phone cameras read that most reliably. */
+.qr {
+  display: block;
+  width: 12rem;
+  height: 12rem;
+}
+
+.light {
+  fill: #ffffff;
+}
+
+.dark {
+  fill: #000000;
+}

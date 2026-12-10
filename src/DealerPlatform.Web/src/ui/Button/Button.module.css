@@ -1,0 +1,102 @@
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  min-height: var(--control-min-height);
+  max-width: 100%;
+  padding: var(--space-2) var(--space-4);
+  border: 1px solid transparent;
+  border-radius: var(--radius-control);
+  font: inherit;
+  font-size: var(--font-size-md);
+  font-weight: var(--font-weight-semibold);
+  line-height: var(--line-height-heading);
+  text-align: center;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  transition:
+    background-color var(--motion-duration) ease,
+    border-color var(--motion-duration) ease,
+    color var(--motion-duration) ease;
+}
+
+.button:focus-visible {
+  outline: var(--focus-ring-width) solid var(--color-focus);
+  outline-offset: var(--focus-ring-offset);
+}
+
+.primary {
+  background: var(--color-primary);
+  color: var(--color-text-inverse);
+}
+
+.primary:hover {
+  background: var(--color-primary-hover);
+}
+
+.secondary {
+  background: var(--color-surface);
+  border-color: var(--color-border-control);
+  color: var(--color-text);
+}
+
+.secondary:hover {
+  background: var(--color-page);
+}
+
+.danger {
+  background: var(--color-danger);
+  color: var(--color-text-inverse);
+}
+
+.danger:hover {
+  background: var(--color-danger-hover);
+}
+
+.link {
+  min-height: var(--control-min-height);
+  padding: var(--space-2) var(--space-1);
+  background: transparent;
+  color: var(--color-link);
+  font-weight: var(--font-weight-regular);
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+}
+
+.link:hover {
+  color: var(--color-link-hover);
+}
+
+/* Disabled controls are exempt from contrast rules; these colours still pass 4.5:1. */
+.button:disabled {
+  background: var(--color-disabled-bg);
+  border-color: transparent;
+  color: var(--color-disabled-text);
+  cursor: not-allowed;
+}
+
+.link:disabled {
+  background: transparent;
+  text-decoration: none;
+}
+
+.busy {
+  cursor: progress;
+}
+
+.wheel {
+  width: 1em;
+  height: 1em;
+}
+
+/* Windows high contrast: keep the boundary of filled buttons visible. */
+@media (forced-colors: active) {
+  .button {
+    border-color: ButtonText;
+  }
+
+  .link {
+    border-color: transparent;
+  }
+}

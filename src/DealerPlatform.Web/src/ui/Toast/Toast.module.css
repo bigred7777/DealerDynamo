@@ -1,0 +1,68 @@
+/* Bottom of the screen, never wider than it (320px wide works). Empty, it takes no space and no clicks. */
+.region {
+  position: fixed;
+  right: var(--space-4);
+  bottom: var(--space-4);
+  left: var(--space-4);
+  z-index: 200;
+  display: flex;
+  justify-content: flex-end;
+  pointer-events: none;
+}
+
+.list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  width: 100%;
+  max-width: 24rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.toast {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-3);
+  padding: var(--space-2) var(--space-2) var(--space-2) var(--space-4);
+  border: 1px solid var(--color-border-control);
+  border-left-width: 4px;
+  border-radius: var(--radius-medium);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-size: var(--font-size-md);
+  pointer-events: auto;
+}
+
+.message {
+  flex: 1 1 12rem;
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.close {
+  flex: none;
+}
+
+.neutral {
+  border-left-color: var(--color-border-control);
+}
+
+.good {
+  border-left-color: var(--color-pill-good-text);
+}
+
+.warn {
+  border-left-color: var(--color-pill-warn-text);
+}
+
+.bad {
+  border-left-color: var(--color-pill-bad-text);
+}
+
+.info {
+  border-left-color: var(--color-pill-info-text);
+}

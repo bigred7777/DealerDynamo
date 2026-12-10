@@ -1,0 +1,33 @@
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.label {
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text);
+}
+
+.required {
+  font-weight: var(--font-weight-regular);
+  color: var(--color-text-muted);
+}
+
+.help {
+  margin: 0;
+  font-size: var(--font-size-xs);
+  color: var(--color-text-muted);
+}
+
+/* The words carry the meaning; the colour and the bar beside them repeat it. */
+.error {
+  margin: 0;
+  padding-left: var(--space-2);
+  border-left: var(--focus-ring-width) solid var(--color-danger);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-pill-bad-text);
+}

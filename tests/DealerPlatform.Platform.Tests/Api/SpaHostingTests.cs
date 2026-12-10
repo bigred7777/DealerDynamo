@@ -5,6 +5,8 @@ using DealerPlatform.Testing;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.Mvc.Testing.Handlers;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.FileProviders;
 
 namespace DealerPlatform.Platform.Tests.Api;
 
@@ -84,6 +86,27 @@ public sealed class SpaHostingTests(PlatformFixture platform) : IAsyncLifetime
     private static string? Header(HttpResponseMessage response, string name) =>
         response.Headers.TryGetValues(name, out var values) ? string.Join(", ", values)
         : response.Content.Headers.TryGetValues(name, out var content) ? string.Join(", ", content) : null;
+
+    /// <summary>
+    /// The test host's web root is its own temporary directory and nothing else: the API project's static web assets manifest (which lists
+    /// a local build in <c>src/DealerPlatform.Api/wwwroot</c>, or a stale one) is never layered over it. Holds whether or not that build exists.
+    /// </summary>
+    [Fact]
+    public void Web_root_is_only_the_test_directory()
+    {
+        var host = SpaHost();
+        var environment = host.Services.GetRequiredService<IWebHostEnvironment>();
+        var root = Path.Combine(_temp.FullName, "wwwroot");
+
+        Assert.Equal(Path.GetFullPath(root), Path.GetFullPath(environment.WebRootPath));
+        var files = Assert.IsType<PhysicalFileProvider>(environment.WebRootFileProvider);
+        Assert.Equal(Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar), files.Root.TrimEnd(Path.DirectorySeparatorChar));
+
+        var index = files.GetFileInfo("index.html");
+        Assert.True(index.Exists);
+        using var reader = new StreamReader(index.CreateReadStream());
+        Assert.Contains(IndexMarker, reader.ReadToEnd(), StringComparison.Ordinal);
+    }
 
     [Fact]
     public async Task Unknown_app_path_serves_index_html_anonymously()

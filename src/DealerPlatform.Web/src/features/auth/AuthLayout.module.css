@@ -1,0 +1,84 @@
+/* The sign-in and account pages: one centred card. Laid out for 1024 to 1280 px wide and more. */
+.page {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  min-height: 100vh;
+  padding: var(--space-7) var(--space-5);
+}
+
+.product {
+  margin: 0 0 var(--space-5);
+  font-size: var(--font-size-lg);
+  font-weight: var(--font-weight-bold);
+}
+
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  width: 100%;
+  max-width: 34rem;
+  padding: var(--space-6);
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+}
+
+.title {
+  margin: 0;
+  font-size: var(--font-size-xl);
+  line-height: var(--line-height-heading);
+}
+
+/* Focus is moved here by script, not by the keyboard: no ring for that. */
+.title:focus:not(:focus-visible) {
+  outline: none;
+}
+
+/* Shared by the pages. */
+.form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.text {
+  margin: 0;
+}
+
+.muted {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: var(--font-size-sm);
+}
+
+.links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-5);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+}
+
+.messages {
+  margin: var(--space-2) 0 0;
+  padding-left: var(--space-5);
+}
+
+/* A notice read as the heading's description: styled like an information banner, without a live role. */
+.notice {
+  margin: 0;
+  padding: var(--space-3) var(--space-4);
+  background: var(--color-banner-info-bg);
+  border-left: var(--focus-ring-width) solid var(--color-banner-info-border);
+  border-radius: var(--radius-small);
+}

@@ -1,0 +1,47 @@
+import { createContext } from "react";
+import type { components } from "../api/schema";
+import type { SignedInAccount } from "./returnPath";
+
+export type MeResponse = components["schemas"]["MeResponse"];
+
+/** Who is signed in: still checking, nobody (with a full session), a platform operator, or a dealership user. */
+export type AuthState = "loading" | "signedOut" | "staff" | "dealerUser";
+
+/** The signed-in platform operator (`GET /ops/me`). The API may have no email for an account, hence null. */
+export interface Operator {
+  id: string;
+  email: string | null;
+}
+
+/**
+ * Why the state is "signedOut" when the browser does have a session, or could not tell:
+ * - `enrollmentRequired`: signed in with a password, but the authenticator app is not set up yet; only `/account/authenticator`
+ *   works until it is (the API answers 403 `mfa-enrollment-required` to everything else).
+ * - `accessDenied`: signed in, but neither probe lets the account in (for example a disabled user or dealer: 403).
+ * - `unavailable`: the API could not be reached or failed (network error or 5xx), so the state is unknown.
+ * Undefined when the probes simply answered 401 (nobody is signed in).
+ */
+export type SignedOutReason = "enrollmentRequired" | "accessDenied" | "unavailable";
+
+export interface AuthContextValue {
+  state: AuthState;
+  /** Set when `state` is "staff". */
+  operator?: Operator | undefined;
+  /** Set when `state` is "dealerUser". */
+  user?: MeResponse | undefined;
+  /** Set only when `state` is "signedOut"; see `SignedOutReason`. */
+  signedOutReason?: SignedOutReason | undefined;
+  /** Runs the role check again (`GET /ops/me`, then `GET /api/me`). The state stays as it is while the check runs. */
+  refresh(): Promise<void>;
+  /** Signs out on the server, clears the query cache and the antiforgery token, and goes to `/sign-in`. */
+  signOut(): Promise<void>;
+}
+
+export const AuthContext = createContext<AuthContextValue | undefined>(undefined);
+
+/** The signed-in account (kind and id), or undefined when nobody is signed in. Used to tie a return path to one account. */
+export function signedInAccount(value: Pick<AuthContextValue, "state" | "operator" | "user">): SignedInAccount | undefined {
+  if (value.state === "staff" && value.operator !== undefined) return { role: "staff", id: value.operator.id };
+  if (value.state === "dealerUser" && value.user !== undefined) return { role: "dealerUser", id: value.user.userId };
+  return undefined;
+}

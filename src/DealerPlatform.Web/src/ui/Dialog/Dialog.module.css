@@ -1,0 +1,86 @@
+/* Locks page scrolling while a dialog is open (global.css reserves the scrollbar gutter, so nothing shifts), in CSS: Radix's own scroll lock injects a style element, which the CSP blocks. */
+:global(body):has(.backdrop) {
+  overflow: hidden;
+}
+
+/* Covers the page and scrolls when the dialog is taller than the screen (200% zoom, 320px wide). */
+.backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: grid;
+  place-items: center;
+  padding: var(--space-4);
+  overflow-y: auto;
+  background: color-mix(in srgb, var(--color-text) 55%, transparent);
+  /* Radix turns pointer events off on the body while a modal is open; the backdrop takes clicks so they can close the dialog. */
+  pointer-events: auto;
+}
+
+.dialog {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  width: 100%;
+  max-width: 34rem;
+  min-width: 0;
+  padding: var(--space-5);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+  background: var(--color-surface);
+  color: var(--color-text);
+}
+
+/* Drawn inside the dialog, on white: outside, it would sit on the dark backdrop at about 1.8:1. */
+.dialog:focus-visible {
+  outline: var(--focus-ring-width) solid var(--color-focus);
+  outline-offset: calc(-1 * var(--focus-ring-width));
+}
+
+.dialog:focus:not(:focus-visible) {
+  outline: none;
+}
+
+.header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.title {
+  flex: 1 1 12rem;
+  margin: 0;
+  font-size: var(--font-size-xl);
+  font-weight: var(--font-weight-bold);
+  line-height: var(--line-height-heading);
+  overflow-wrap: anywhere;
+}
+
+.close {
+  flex: none;
+}
+
+.description {
+  margin: 0;
+  font-size: var(--font-size-md);
+  color: var(--color-text-muted);
+}
+
+.body {
+  font-size: var(--font-size-md);
+}
+
+.footer {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-3);
+}
+
+@media (forced-colors: active) {
+  .dialog {
+    border: 2px solid CanvasText;
+  }
+}

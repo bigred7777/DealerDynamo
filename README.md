@@ -28,13 +28,13 @@ ASP.NET Core on .NET 10, SQL Server, RabbitMQ and Redis. One multi-tenant databa
 
 ## Run it locally
 
-You need the .NET 10 SDK and Docker. From the repository root:
+You need the .NET 10 SDK, Docker and Node.js 22 or later. From the repository root:
 
 ```sh
 dotnet run --project src/DealerPlatform.AppHost
 ```
 
-The .NET Aspire AppHost starts SQL Server (its data kept in a Docker volume), RabbitMQ and Redis in containers, then runs the migrator, which applies the migrations, loads the demo data and, on the first run, creates a platform operator account, `operator@example.com`. After that it starts the API and the Workers in the Development environment. Each runtime role connects through its own SQL login. The console prints the dashboard's login link, where you can follow each resource's state, logs and traces.
+The .NET Aspire AppHost starts SQL Server (its data kept in a Docker volume), RabbitMQ and Redis in containers, then runs the migrator, which applies the migrations, loads the demo data and, on the first run, creates a platform operator account, `operator@example.com`. After that it starts the API and the Workers in the Development environment. Once the API is running it starts `web`, the staff console's Vite dev server (`src/DealerPlatform.Web`, after an `npm install`), which proxies the API's paths to the API; open its HTTPS address from the dashboard. Its certificate is a self-signed development certificate, so the browser warns the first time. The web app's own commands are in [its README](src/DealerPlatform.Web/README.md). Each runtime role connects through its own SQL login. The console prints the dashboard's login link, where you can follow each resource's state, logs and traces.
 
 Every password and key (the SQL logins, the operator's password, the local encryption key) is generated on the first run and kept in this machine's user secrets for the AppHost. Nothing secret is in the repository. To read the operator's password:
 

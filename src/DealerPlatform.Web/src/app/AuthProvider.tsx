@@ -1,0 +1,193 @@
+import { useQueryClient } from "@tanstack/react-query";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useLocation, useNavigate } from "react-router";
+import { api, resetAntiforgery } from "../api/client";
+import { problemType, toApiError } from "../api/problem";
+import { onUnauthorized } from "../api/queryClient";
+import { endSecondStep } from "../features/auth/signInFlow";
+import { AuthContext, signedInAccount, type AuthContextValue, type MeResponse, type Operator, type SignedOutReason } from "./authContext";
+import { clearReturnPath, isAuthPath, rememberReturnPath } from "./returnPath";
+
+/** Router state the sign-in page reads to explain why the person is there. Holds no secret. */
+export interface SignInNotice {
+  notice?: "sessionEnded" | "signOutIncomplete";
+}
+
+type Snapshot =
+  | { state: "loading" }
+  | { state: "signedOut"; signedOutReason?: SignedOutReason | undefined }
+  | { state: "staff"; operator: Operator }
+  | { state: "dealerUser"; user: MeResponse };
+
+const mfaEnrollmentRequired = problemType("mfa-enrollment-required");
+
+/** The reason a refused probe gives, or undefined for a plain 401 (nobody signed in). */
+function refusalReason(response: Response, body: unknown): SignedOutReason | undefined {
+  const error = toApiError(response, body);
+  if (error.status === 401) return undefined;
+  if (error.type === mfaEnrollmentRequired) return "enrollmentRequired";
+  if (error.status === 403) return "accessDenied";
+  return "unavailable";
+}
+
+/**
+ * Who is signed in: `GET /ops/me` 200 means staff; otherwise `GET /api/me` 200 means a dealership user; both 401 means signed out.
+ * A restricted session (password done, authenticator not set up) gets 403 `mfa-enrollment-required` from both.
+ */
+async function probe(): Promise<Snapshot> {
+  try {
+    const ops = await api.GET("/ops/me");
+    if (ops.data !== undefined && ops.response.ok) {
+      return { state: "staff", operator: { id: ops.data.accountId, email: ops.data.email } };
+    }
+    const opsReason = refusalReason(ops.response, ops.error);
+    if (opsReason === "enrollmentRequired" || opsReason === "unavailable") {
+      return { state: "signedOut", signedOutReason: opsReason };
+    }
+    const me = await api.GET("/api/me");
+    if (me.data !== undefined && me.response.ok) {
+      return { state: "dealerUser", user: me.data };
+    }
+    // A 403 from /ops/me alone (a dealership user's session) says nothing: /api/me's answer decides.
+    return { state: "signedOut", signedOutReason: refusalReason(me.response, me.error) };
+  } catch {
+    return { state: "signedOut", signedOutReason: "unavailable" };
+  }
+}
+
+/**
+ * Provides `useAuth()`. Checks who is signed in when it mounts and on `refresh()`. Registers the app's one `onUnauthorized`
+ * handler: a 401 while signed in means the session ended, so it remembers the page, clears cached data and goes to `/sign-in`,
+ * from where the person returns to that page after signing in again. A 401 while not signed in (the probes on the sign-in pages)
+ * is the normal signed-out case and is ignored. Must be inside the router and the query client provider.
+ */
+export function AuthProvider({ children }: { children: ReactNode }) {
+  const queryClient = useQueryClient();
+  const navigate = useNavigate();
+  const location = useLocation();
+  const [snapshot, setSnapshot] = useState<Snapshot>({ state: "loading" });
+
+  // Read by the 401 handler and the async actions, which outlive a render.
+  const snapshotRef = useRef<Snapshot>(snapshot);
+  // navigate changes identity with every pathname; reading it (and the location) through refs lets the 401 handler be
+  // registered once and keeps signOut and the context value stable across navigations.
+  const locationRef = useRef(location);
+  const navigateRef = useRef(navigate);
+  const signingOutRef = useRef(false);
+  const probeRunRef = useRef(0);
+  // Set when a session ends: the query cache is cleared once the page that was using it has gone. Clearing it while that page is
+  // still mounted would make its queries fetch again, and get another 401, before the navigation lands.
+  const clearOnArrivalRef = useRef(false);
+
+  useEffect(() => {
+    locationRef.current = location;
+    navigateRef.current = navigate;
+  }, [location, navigate]);
+
+  const apply = useCallback((next: Snapshot) => {
+    snapshotRef.current = next;
+    setSnapshot(next);
+  }, []);
+
+  const refresh = useCallback(async () => {
+    probeRunRef.current += 1;
+    const run = probeRunRef.current;
+    const next = await probe();
+    // A later check (or a sign-out) has started since: its answer wins.
+    if (run === probeRunRef.current) {
+      apply(next);
+    }
+  }, [apply]);
+
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
+  useEffect(
+    () =>
+      onUnauthorized(() => {
+        const current = snapshotRef.current;
+        const account = signedInAccount({
+          state: current.state,
+          operator: current.state === "staff" ? current.operator : undefined,
+          user: current.state === "dealerUser" ? current.user : undefined,
+        });
+        if (signingOutRef.current) {
+          return;
+        }
+        if (account === undefined) {
+          // A restricted session (password done, authenticator not set up) can expire too. Ending the restricted state here, for a
+          // 401 from any request, keeps the sign-in pages from sending the person back to enrolment, which would fetch, get 401 and
+          // loop. A second request answering 401 finds a plain signed-out state and is ignored.
+          if (current.state === "signedOut" && current.signedOutReason === "enrollmentRequired") {
+            probeRunRef.current += 1;
+            apply({ state: "signedOut" });
+            resetAntiforgery();
+            clearOnArrivalRef.current = true;
+            const ended: SignInNotice = { notice: "sessionEnded" };
+            void navigateRef.current("/sign-in", { replace: true, state: ended });
+          }
+          return;
+        }
+        probeRunRef.current += 1;
+        // Tied to this account: a different person signing in next goes to their own start page.
+        rememberReturnPath(locationRef.current, account.role, account.id);
+        apply({ state: "signedOut" });
+        resetAntiforgery();
+        const notice: SignInNotice = { notice: "sessionEnded" };
+        clearOnArrivalRef.current = true;
+        void navigateRef.current("/sign-in", { replace: true, state: notice });
+      }),
+    [apply, queryClient],
+  );
+
+  // Keyed on the location object, not the pathname: a replace to /sign-in from /sign-in is still an arrival.
+  useEffect(() => {
+    if (clearOnArrivalRef.current && isAuthPath(location.pathname)) {
+      clearOnArrivalRef.current = false;
+      queryClient.clear();
+    }
+  }, [location, queryClient]);
+
+  // Once a signed-in person is on an ordinary page again, the remembered page has served its purpose.
+  useEffect(() => {
+    if ((snapshot.state === "staff" || snapshot.state === "dealerUser") && !isAuthPath(location.pathname)) {
+      clearReturnPath();
+    }
+  }, [snapshot.state, location.pathname]);
+
+  const signOut = useCallback(async () => {
+    signingOutRef.current = true;
+    let finished = false;
+    try {
+      const { response } = await api.POST("/api/account/logout");
+      finished = response.ok;
+    } catch {
+      finished = false;
+    }
+    // Cleared here whether or not the server answered.
+    probeRunRef.current += 1;
+    clearReturnPath();
+    endSecondStep();
+    apply({ state: "signedOut" });
+    resetAntiforgery();
+    queryClient.clear();
+    const notice: SignInNotice = finished ? {} : { notice: "signOutIncomplete" };
+    await navigateRef.current("/sign-in", { replace: true, state: notice });
+    signingOutRef.current = false;
+  }, [apply, queryClient]);
+
+  const value = useMemo<AuthContextValue>(
+    () => ({
+      state: snapshot.state,
+      operator: snapshot.state === "staff" ? snapshot.operator : undefined,
+      user: snapshot.state === "dealerUser" ? snapshot.user : undefined,
+      signedOutReason: snapshot.state === "signedOut" ? snapshot.signedOutReason : undefined,
+      refresh,
+      signOut,
+    }),
+    [snapshot, refresh, signOut],
+  );
+
+  return <AuthContext value={value}>{children}</AuthContext>;
+}

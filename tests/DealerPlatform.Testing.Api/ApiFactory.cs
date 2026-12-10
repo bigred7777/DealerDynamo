@@ -52,10 +52,18 @@ public sealed class ApiFactory(PlatformFixture platform) : WebApplicationFactory
     /// </summary>
     public static readonly string EmptyWebRoot = Path.Combine(Path.GetTempPath(), "dp-test-empty-webroot");
 
+    /// <summary>A static web assets manifest path that never exists (see <see cref="ConfigureWebHost"/>).</summary>
+    private static readonly string NoStaticWebAssetsManifest = Path.Combine(EmptyWebRoot, "no-static-web-assets.runtime.json");
+
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
         builder.UseEnvironment(IdentityTestHost.EnvironmentName);
         builder.UseWebRoot(EmptyWebRoot);
+        // The host runs in Development, where ASP.NET Core layers the API project's static web assets manifest over the web root. Once a
+        // build of the web app sits in src/DealerPlatform.Api/wwwroot at `dotnet build` time, that manifest lists it (and goes stale if the
+        // folder is deleted), so tests would see the real build instead of their own web root. A manifest path that does not exist makes the
+        // loader skip it: the configured web root is the only one. Test-only; production and publish are unchanged.
+        builder.UseSetting(WebHostDefaults.StaticWebAssetsKey, NoStaticWebAssetsManifest);
         builder.UseSetting("ConnectionStrings:App", platform.Sql.AppConnectionString);
         builder.UseSetting("ConnectionStrings:Platform", platform.Sql.PlatformConnectionString);
         builder.UseSetting("ConnectionStrings:" + IdentitySetup.ConnectionStringName, platform.Sql.IdentityConnectionString);

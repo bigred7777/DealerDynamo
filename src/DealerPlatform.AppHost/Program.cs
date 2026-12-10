@@ -30,7 +30,7 @@ var migrator = builder.AddProject<Projects.DealerPlatform_Migrator>("migrator")
     .WithEnvironment("Encryption__LocalKek", kek)
     .WithArgs(context => DevBootstrap.AddMigratorArgumentsAsync(context, database));
 
-builder.AddProject<Projects.DealerPlatform_Api>("api")
+var api = builder.AddProject<Projects.DealerPlatform_Api>("api")
     .WaitForCompletion(migrator).WaitFor(redis)
     .WithDevLogins(migrator, database, [logins["dp_app"], logins["dp_identity"], logins["dp_platform"]])
     .WithEnvironment("ASPNETCORE_ENVIRONMENT", "Development")
@@ -43,6 +43,15 @@ builder.AddProject<Projects.DealerPlatform_Api>("api")
     .WithEnvironment("Security__Kek__Provider", "Local")
     .WithEnvironment("Encryption__LocalKek", kek)
     .WithEnvironment("Crm__Unsubscribe__SigningKey", unsubscribeKey);
+
+// The staff console's Vite dev server (Plan 6). `npm install` runs first (a separate installer resource), then `npm run dev`. The reference
+// injects the API's address (API_HTTPS), which vite.config.ts proxies the server's paths to. Vite serves HTTPS with its own self-signed
+// development certificate (the API's __Host- cookies need HTTPS), so the endpoint Aspire allocates is marked https.
+builder.AddViteApp("web", "../DealerPlatform.Web")
+    .WithNpm(install: true)
+    .WithEndpoint("http", endpoint => endpoint.UriScheme = "https")
+    .WithReference(api)
+    .WaitFor(api);
 
 builder.AddProject<Projects.DealerPlatform_Workers>("workers")
     .WaitForCompletion(migrator).WaitFor(rabbit).WaitFor(redis)

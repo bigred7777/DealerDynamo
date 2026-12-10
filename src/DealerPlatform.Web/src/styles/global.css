@@ -1,0 +1,42 @@
+/* Page-wide base styles. The values come from src/ui/tokens.css, which main.tsx imports first. */
+:root {
+  /* Keeps the scrollbar's space when a dialog locks scrolling, so the page does not shift sideways. */
+  scrollbar-gutter: stable;
+  font-family: var(--font-family);
+  font-size: 100%;
+  line-height: var(--line-height-body);
+  color: var(--color-text);
+  background: var(--color-page);
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+}
+
+a {
+  color: var(--color-link);
+}
+
+a:hover {
+  color: var(--color-link-hover);
+}
+
+:focus-visible {
+  outline: var(--focus-ring-width) solid var(--color-focus);
+  outline-offset: var(--focus-ring-offset);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    transition-duration: 0ms !important;
+  }
+}
