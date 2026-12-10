@@ -545,7 +545,10 @@ counted, and the threshold is alerted on the next crossing with readable terms o
 
 Operator-tier settings (`PUT /ops/tenants/{id}/settings/{key}` with a reason): `CampaignAudienceScope`, `TimeZone`. Dealer settings (`PUT
 /api/settings/{key}`): quiet hours (narrow only), `PostalAddress`, `email.senderDisplayName`, `sms.senderName` (HELP text),
-`sms.campaignRatePerMinute` (throttles below the brand throughput only), `sms.enabled`, `email.enabled`.
+`sms.campaignRatePerMinute` (throttles below the brand throughput only), `sms.enabled`, `email.enabled`. An operator may change any of
+them through the ops PUT (always with a reason), and remove a store's own value with `DELETE /ops/tenants/{id}/settings/{key}?rooftopId=&reason=`
+(If-Match of the store row; the store then follows the tenant value or the default). `GET /ops/tenants/{id}/lead-sources` lists the
+dealer's live lead sources (at most 500, by name, with the total) for the allowlist below.
 
 ### Third-party lead consent override
 

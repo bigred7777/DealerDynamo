@@ -235,6 +235,21 @@ public class GrantTests(SqlServerFixture sql)
     }
 
     [Fact]
+    public async Task Only_the_operator_login_may_delete_a_tenant_setting()
+    {
+        // Staff console Task 12 (migration PlatformTenantSettingClear): clearing a store's value deletes its row on the operator login; the
+        // manifest keeps TenantSetting ReadWrite, so dealers (dp_app) never delete one.
+        var grants = (await Db.QueryAsync(sql.AdminConnectionString, """
+                SELECT USER_NAME(grantee_principal_id) + ' ' + state_desc COLLATE DATABASE_DEFAULT FROM sys.database_permissions
+                WHERE class = 1 AND major_id = OBJECT_ID(N'platform.TenantSetting') AND permission_name = 'DELETE';
+                """))
+            .Select(r => (string)r[0]!).ToArray();
+        Assert.Equal(["dp_platform GRANT"], grants);
+        Assert.Equal("ReadWrite", await Db.ScalarAsync(sql.AdminConnectionString,
+            "SELECT AppAccess FROM security.TableAccess WHERE SchemaName = N'platform' AND TableName = N'TenantSetting'"));
+    }
+
+    [Fact]
     public async Task Read_proc_write_tables_grant_select_and_explicitly_deny_writes()
     {
         await using var conn = await Db.OpenAsync(sql.AdminConnectionString);

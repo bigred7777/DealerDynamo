@@ -211,6 +211,25 @@ contract reference, until the cancelled change would have ended (or with no end)
 a store on the whole group's value, the whole group on the default. The panel says which before you confirm. A change that has
 already started cannot be cancelled; change the limit instead.
 
+**Changing a setting.** On a dealer's Settings tab you change settings as yourself, never as the dealer, and every change needs a
+reason, whether or not the dealer could have changed that setting themselves. Choose "Whole group" or a store at the top. A store's own
+value overrides the group's; **Clear back to the group value** removes the store's own value (with a reason), so the store follows the
+group value again, or the default when the group has none. Only a store's own value can be cleared: a group value can be changed but
+not removed. Clearing is refused when the store would end up with an impossible combination, for example quiet hours whose end comes
+before the group's start: change the other value first. If someone else changed the same setting while you were working, nothing is
+saved: reload and try again.
+
+**Approved lead sources** (the third-party consent allowlist, see the [CRM operations guide](crm-intake.md#third-party-lead-consent-override)).
+To add one, pick it from the dealer's own lead sources, with a reason (the contract reference and the dealer's indemnity
+acknowledgement). Lead sources are created when the first lead arrives from them, so a new dealer has none to pick from yet. Removing a
+source needs a reason: from then on, texts that rely on consent from that source's leads are refused; consent already recorded is
+kept. The list only has an effect while the contract limit "third-party lead consent" is allowed. While it is, the approved names are
+part of the texting campaign's registered opt-in wording, so after adding or removing a source, update the campaign text at Twilio to
+match.
+
+A Closed dealer's settings and approved lead sources can be looked at but not changed in the staff console; a Suspended dealer's can be
+changed.
+
 ---
 
 ## 6. Managed and bring-your-own accounts

@@ -25,6 +25,13 @@ namespace DealerPlatform.Api.Endpoints.Ops;
 /// <item><c>PUT /{key}</c>, body <c>{rooftopId?, value, reason}</c>: through <see cref="SettingsService"/> with tier Operator; the reason
 /// is required (400) and lands on the audit rows (<c>ActorTier</c>, <c>Reason</c>). If-Match as for the dealer endpoint (create without,
 /// update with). Committed, then the tenant's settings cache is invalidated. 204 with the new ETag.</item>
+/// <item><c>DELETE /{key}?rooftopId=&amp;reason=</c> (staff console Task 12): removes a store's own value through
+/// <see cref="SettingsService.ClearAsync"/>, so the store follows the group value (or the default) again. Store level only: no
+/// <c>rooftopId</c>, or a key set for the whole group only, is 400 (<c>rooftopId</c>); no reason is 400 (<c>reason</c>). If-Match of the store
+/// row required (428 / 412). No store row: 404; unknown tenant or rooftop: 404. The value the store falls back to must pass the key's
+/// validator with the store's other values (400 <c>value</c>, for example a quiet-hours window that would end before it starts). Audited
+/// as a Delete of the row (its old value in <c>BeforeJson</c>) with tier Operator and the reason, plus an <c>Ops:ClearSetting</c> row
+/// naming the operator; the cache is invalidated after the commit. 204, no ETag (there is no row left).</item>
 /// </list>
 /// <c>/ops/tenants/{tenantId}/entitlements</c> (Plan 4 Task 4): contract entitlements, written only here, as dp_platform (dp_app may only
 /// read <c>platform.TenantEntitlement</c>; there is no dealer endpoint). Same session, connection, impersonation refusal and audit
@@ -80,6 +87,7 @@ public static partial class OpsSettingsEndpoints
         group.MapGet("", ListAsync).WithName("opsListSettings").Produces<List<SettingsEndpoints.SettingView>>();
         group.MapPut("/{key}", PutAsync).WithName("opsPutSetting").Produces(StatusCodes.Status204NoContent)
             .WithIfMatch(IfMatchUse.Optional).WithETag(StatusCodes.Status204NoContent);
+        group.MapDelete("/{key}", ClearAsync).WithName("opsClearSetting").Produces(StatusCodes.Status204NoContent).WithIfMatch(IfMatchUse.Required);
 
         var entitlements = OperatorGroup(app, "/ops/tenants/{tenantId:guid}/entitlements", "Entitlements");
         entitlements.MapGet("", ListEntitlementsAsync).WithName("listEntitlements").Produces<List<EntitlementView>>();
@@ -153,6 +161,48 @@ public static partial class OpsSettingsEndpoints
         }
 
         LogChanged(loggers.CreateLogger(typeof(OpsSettingsEndpoints).FullName!), subject, key, tenantId);
+        await settings.InvalidateAsync(tenantId);
+        return SettingsEndpoints.Respond(result, context.Response);
+    }
+
+    private static async Task<IResult> ClearAsync(
+        Guid tenantId, string key, Guid? rooftopId, string? reason, HttpContext context, ApiConnectionStrings connections, RequestTenantContext request,
+        SettingsService settings, ILoggerFactory loggers, CancellationToken ct)
+    {
+        if (!SettingsCatalog.All.ContainsKey(key))
+            return SettingsEndpoints.UnknownKey();
+        if (rooftopId is not { } rooftop || rooftop == Guid.Empty)
+            return SettingsEndpoints.Invalid("rooftopId", "Required: only a store's own value can be cleared.");
+        if (string.IsNullOrWhiteSpace(reason))
+            return SettingsEndpoints.Invalid("reason", "Required for an operator change.");
+        if (!SettingsEndpoints.TryReadOptionalIfMatch(context.Request, out var ifMatch, out var problem))
+            return problem!;
+        if (ifMatch is null)
+            return SettingsEndpoints.Respond(new SettingWriteResult.PreconditionRequired(), context.Response);
+
+        var subject = OpsEndpoints.Subject(context);
+        SettingWriteResult result;
+        await using (var connection = await OpsEndpoints.OpenAsync(connections, tenantId, subject, request, ct))
+        {
+            await using var tx = (SqlTransaction)await connection.BeginTransactionAsync(ct);
+            await using var db = Context(connection, tenantId, request);
+            await db.Database.UseTransactionAsync(tx, ct);
+            if (!await db.Set<Tenant>().AnyAsync(t => t.Id == tenantId, ct))
+                return TenantNotFound();
+
+            result = await settings.ClearAsync(db, tenantId, rooftop, key, EditableBy.Operator, reason, new SettingPrecondition(ifMatch), ct);
+            if (result is SettingWriteResult.WrongScope)
+                return SettingsEndpoints.Invalid("rooftopId", "This setting is set for the whole group only, so a store has no value of its own to clear.");
+            if (result is not SettingWriteResult.Cleared cleared)
+                return SettingsEndpoints.Respond(result, context.Response);
+
+            using (db.BeginAuditActor(new AuditActor(nameof(EditableBy.Operator), reason.Trim())))
+                await db.AuditActionAsync(nameof(TenantSetting), cleared.SettingId, AuditSettings.OpsPrefix + "ClearSetting",
+                    JsonSerializer.Serialize(new { Operator = subject, Key = key, RooftopId = rooftop }, AuditSettings.Json), ct);
+            await tx.CommitAsync(ct);
+        }
+
+        LogCleared(loggers.CreateLogger(typeof(OpsSettingsEndpoints).FullName!), subject, key, tenantId);
         await settings.InvalidateAsync(tenantId);
         return SettingsEndpoints.Respond(result, context.Response);
     }
@@ -422,6 +472,9 @@ public static partial class OpsSettingsEndpoints
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Operator {OperatorId} changed setting {Key} of tenant {TenantId}")]
     private static partial void LogChanged(ILogger logger, string operatorId, string key, Guid tenantId);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Operator {OperatorId} cleared a store value of setting {Key} of tenant {TenantId}")]
+    private static partial void LogCleared(ILogger logger, string operatorId, string key, Guid tenantId);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Operator {OperatorId} did {Action} on entitlement {EntitlementId} of tenant {TenantId}")]
     private static partial void LogEntitlementChanged(ILogger logger, string operatorId, string action, Guid entitlementId, Guid tenantId);

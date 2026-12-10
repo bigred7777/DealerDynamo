@@ -351,6 +351,10 @@ public sealed partial class OpenApiTests(PlatformFixture platform) : IAsyncLifet
 
         // removeThirdPartyConsentSource answers 400 without its reason: documented as required.
         Assert.True(Op(root, "removeThirdPartyConsentSource").Parameter("reason", "query") is { } reason && reason.GetProperty("required").GetBoolean());
+        // Staff console Task 12: opsClearSetting answers 400 without its reason or rooftopId.
+        Assert.True(Op(root, "opsClearSetting").Parameter("reason", "query") is { } clearReason && clearReason.GetProperty("required").GetBoolean());
+        Assert.True(Op(root, "opsClearSetting").Parameter("rooftopId", "query") is { } clearRooftop && clearRooftop.GetProperty("required").GetBoolean());
+        Assert.Equal(["Internet", "Phone", "WalkIn", "Referral", "Event", "Service", "Marketing"], Values("OpsLeadSourceView", "category"));
         // adminPutConnectionSecret refuses impersonation: no impersonation headers (putSetting, the one marked write, has them).
         Assert.Null(Op(root, "adminPutConnectionSecret").Parameter("X-Impersonate-Tenant", "header"));
         Assert.NotNull(Op(root, "putSetting").Parameter("X-Impersonate-Tenant", "header"));
@@ -491,7 +495,7 @@ public sealed partial class OpenApiTests(PlatformFixture platform) : IAsyncLifet
         // If-Match: required where the endpoint answers 428 without it, optional on upserts; ETag on the responses that set it.
         foreach (var (id, required) in new[]
                  {
-                     ("adminPutConnectionSecret", true), ("opsPutConnectionSecret", true), ("setConnectionStatus", true), ("removeThirdPartyConsentSource", true),
+                     ("adminPutConnectionSecret", true), ("opsPutConnectionSecret", true), ("setConnectionStatus", true), ("removeThirdPartyConsentSource", true), ("opsClearSetting", true),
                      ("endEntitlement", true), ("replaceEntitlement", true), ("cancelScheduledEntitlement", true), ("setCampaignThroughput", true), ("putSetting", false), ("opsPutSetting", false), ("putBusinessProfile", false),
                      ("setOnboardingStep", false), ("revertBrandUnit", false), ("provisionSmsBusinessProfile", false),
                  })

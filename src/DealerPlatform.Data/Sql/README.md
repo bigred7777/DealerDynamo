@@ -41,6 +41,8 @@ revokes it. Today that is:
   Migration `PlatformImpersonationSession` (Plan 5 Task 6) adds `SELECT, INSERT ON platform.ImpersonationSession` and
   `UPDATE ON platform.ImpersonationSession (ExpiresAt, EndedAt, UpdatedAt, UpdatedBy)`; that table's manifest row is
   `None`, so `dp_app` (tenant users) can neither read nor write a session, and `dp_platform` holds only these grants on it.
+  Migration `PlatformTenantSettingClear` (staff console Task 12) adds `DELETE ON platform.TenantSetting`, for clearing a store's
+  own setting value; the manifest row stays `ReadWrite`, so `dp_app` cannot delete a setting.
 * `dp_killswitch` (migration `CrmConsentCapturedBy`, the Workers' third-party consent kill switch login,
   `ConnectionStrings:KillSwitch`): a member of `dp_app`, plus one inline column grant,
   `UPDATE ON platform.TenantEntitlement (EffectiveTo, UpdatedAt, UpdatedBy)`. Nothing else may be granted to it. The

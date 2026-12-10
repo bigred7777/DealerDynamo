@@ -130,6 +130,10 @@ public static class SettingsEndpoints
             case SettingWriteResult.Ok ok:
                 IfMatch.SetETag(response, ok.RowVersion);
                 return TypedResults.NoContent();
+            case SettingWriteResult.Cleared:
+                return TypedResults.NoContent();
+            case SettingWriteResult.NotFound:
+                return Problems.Result(StatusCodes.Status404NotFound, ProblemTypes.NotFound, "The store has no value of its own for this setting.");
             case SettingWriteResult.UnknownKey:
                 return UnknownKey();
             case SettingWriteResult.NotEditable:
