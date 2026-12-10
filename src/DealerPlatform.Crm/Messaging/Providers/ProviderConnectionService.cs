@@ -697,7 +697,9 @@ public sealed class ProviderConnectionService(IFieldEncryptor encryptor, TimePro
     /// <see cref="ProviderHandlesStopReplyKey"/> member of the config to the JSON boolean <paramref name="value"/> and changes nothing else (no
     /// other config member, nor the secret, its version or hint, the status or the ownership). Platform-owned and dealer-owned connections
     /// alike, in any status but <see cref="ProviderConnectionStatus.Disabled"/> (<see cref="ConnectionWriteResult.Conflict"/>
-    /// <see cref="ConnectionDisabled"/>); any other provider is <see cref="ConnectionWriteResult.Invalid"/> on <c>providerHandlesStopReply</c>.
+    /// <see cref="ConnectionDisabled"/>); any other provider is <see cref="ConnectionWriteResult.Invalid"/> on <c>providerHandlesStopReply</c>; a
+    /// stored config that is not a readable JSON object is <see cref="ConnectionWriteResult.Invalid"/> on <c>config</c> (nothing written). On
+    /// success the Ok result's row version equals <paramref name="ifMatch"/> exactly when nothing changed.
     /// <para>
     /// In the caller's transaction (or one opened here) the row is read <c>WITH (UPDLOCK, ROWLOCK)</c> and must still be at
     /// <paramref name="ifMatch"/> (else <see cref="ConnectionWriteResult.PreconditionFailed"/>); the save is guarded by the row version too.
@@ -736,8 +738,21 @@ public sealed class ProviderConnectionService(IFieldEncryptor encryptor, TimePro
         }
 
         var old = ProviderHandlesStopReplyOf(row) ?? false;
-        var config = System.Text.Json.Nodes.JsonNode.Parse(string.IsNullOrWhiteSpace(row.ConfigJson) ? "{}" : row.ConfigJson) as System.Text.Json.Nodes.JsonObject
-                     ?? throw new InvalidOperationException("The connection's config is not a JSON object.");
+        System.Text.Json.Nodes.JsonObject? config;
+        try
+        {
+            config = System.Text.Json.Nodes.JsonNode.Parse(string.IsNullOrWhiteSpace(row.ConfigJson) ? "{}" : row.ConfigJson) as System.Text.Json.Nodes.JsonObject;
+        }
+        catch (JsonException)
+        {
+            config = null;
+        }
+        if (config is null)
+        {
+            // Unreadable or not an object (the readers treat it as "off"): refused, nothing written; fix the config first.
+            db.Entry(row).State = EntityState.Detached;
+            return new ConnectionWriteResult.Invalid("config", "The connection's stored config is not a JSON object; it cannot be changed here.");
+        }
         // Already a JSON boolean with that value: nothing to write (a string "true" or another kind is rewritten as a real boolean).
         if (config[ProviderHandlesStopReplyKey] is System.Text.Json.Nodes.JsonValue current && current.GetValueKind() == (value ? JsonValueKind.True : JsonValueKind.False))
         {

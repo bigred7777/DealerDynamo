@@ -18,8 +18,8 @@ namespace DealerPlatform.Api.Endpoints.Admin;
 /// connection, dealer-owned or managed, whether the provider answers STOP itself (a setting, not a secret: true or false); null for SendGrid. A dealer-owned connection (<c>ownership</c> <c>Dealer</c>) shows its secret's hint (last 4),
 /// when it was set and by whom (the user's display name, or <see cref="AdminEndpoints.StaffActor"/>), when its keys were last verified, its last
 /// error as a reason code only, and its <c>rowVersion</c> (the If-Match of the secret PUT). A platform-managed connection (<c>ownership</c>
-/// <c>Managed</c>) shows only that it exists, its channel, provider, rooftop and status: every other field is null (the dealer never set its
-/// secret). Never a secret, its ciphertext or data key, the secret's version, or the connection's config (account and subaccount SIDs,
+/// <c>Managed</c>) shows only that it exists, its channel, provider, rooftop, status and (Twilio) <c>providerHandlesStopReply</c>: every other
+/// field is null (the dealer never set its secret). Never a secret, its ciphertext or data key, the secret's version, or the connection's config (account and subaccount SIDs,
 /// messaging service SIDs, subuser names, the verified account) or webhook route key.</item>
 /// <item><c>PUT /api/admin/connections/{connectionId}/secret</c>, body <c>{credentials}</c> (Twilio: <c>twilioAuthToken</c> and an optional API key
 /// pair; SendGrid: <c>sendGridApiKey</c>): the dealer enters the keys of their own provider account. Only a dealer-owned connection of the

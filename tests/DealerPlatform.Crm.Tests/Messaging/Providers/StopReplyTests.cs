@@ -206,6 +206,37 @@ public sealed class StopReplyTests(PlatformFixture platform) : IAsyncLifetime
 
     private static readonly string[] Secrets = [TwilioTenant.Token, "fake-twilio-token"];
 
+    /// <summary>As the admin login in the tenant's session (bypasses the service's validation; the table's CHECK still applies).</summary>
+    private async Task AdminExecAsync(Guid tenantId, string sql, params (string Name, object Value)[] args)
+    {
+        await using var admin = await Db.OpenAsync(Sql.AdminConnectionString, tenantId);
+        await Db.ExecAsync(admin, sql, args);
+    }
+
+    /// <summary>The operator log lines that report a stop-reply change on the connection.</summary>
+    private int ChangeLogCount(Guid connectionId) => _api.Logs.Entries.Count(e =>
+        e.AllText.Contains("SetProviderHandlesStopReply", StringComparison.Ordinal) && e.AllText.Contains(connectionId.ToString(), StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>A STOP from a new phone to the tenant's number, then the consumer's send of the confirmation it requested.</summary>
+    private async Task<(int Sends, SystemSmsRequest Row)> StopAsync(TwilioTenant t)
+    {
+        var phone = TwilioTenant.FictionalPhone();
+        var response = await PostInboundAsync(t, phone, "STOP");
+        Assert.True(response.StatusCode == HttpStatusCode.OK, await response.Content.ReadAsStringAsync());
+        Guid consentId;
+        await using (var db = TenantScope.Create(Sql, t.TenantId))
+            consentId = await db.Set<ContactConsent>()
+                .Where(c => c.ContactPoint == phone && c.Status == ConsentStatus.OptOut).Select(c => c.Id).SingleAsync();
+
+        var twilio = new RecordingSms();
+        await using (var db = TenantScope.Create(Sql, t.TenantId))
+            await SystemTexts(new FixedTime(Noon), twilio).SendAsync(db,
+                new SystemSmsRequestedEvent(Guid.NewGuid(), SystemSmsKinds.OptOutConfirmation, t.RooftopId, ConsentId: consentId), Ct);
+        await using (var db = TenantScope.Create(Sql, t.TenantId))
+            return (twilio.Sends, await db.Set<SystemSmsRequest>().AsNoTracking()
+                .SingleAsync(r => r.Kind == SystemSmsKinds.OptOutConfirmation && r.To == phone));
+    }
+
     // ---------------------------------------------------------------- tests
 
     [Fact]
@@ -237,10 +268,13 @@ public sealed class StopReplyTests(PlatformFixture platform) : IAsyncLifetime
         Assert.Equal(Reason, details.GetProperty("Reason").GetString());
         Assert.Equal(Reason, audit.Reason);
 
-        // The same value again: 204 with the current ETag, a reason still required, and no new audit row.
+        // The same value again: 204 with the current ETag, a reason still required, no new audit row and no "changed" log line.
+        Assert.Equal(1, ChangeLogCount(t.ConnectionId));
         var (_, same) = await SetAsync(op, t.TenantId, t.ConnectionId, new { providerHandlesStopReply = true, reason = "Checking it is still on" }, ETag(on));
         Assert.Equal(await CurrentETagAsync(t.TenantId, t.ConnectionId), ETag(same));
+        Assert.Equal(ETag(on), ETag(same));
         Assert.Single(await OpsAuditAsync(t.TenantId, t.ConnectionId));
+        Assert.Equal(1, ChangeLogCount(t.ConnectionId));
         await SetAsync(op, t.TenantId, t.ConnectionId, new { providerHandlesStopReply = true }, ETag(same), HttpStatusCode.BadRequest, ValidationFailed);
 
         // Back off: audited the other way round.
@@ -257,8 +291,13 @@ public sealed class StopReplyTests(PlatformFixture platform) : IAsyncLifetime
         var (tenantId, _, _) = await CrmTestData.TenantAsync(Sql, "Stop");
         await GrantAsync(tenantId, EntitlementKeys.SmsDealerOwnedAccount);
         var dealer = await ConnectionAsync(tenantId, ProviderKind.Twilio, new { accountSid = "FAKEDEALERACCOUNT0001", region = "Us1" }, ConnectionOwnership.Dealer);
+        // As verification and provisioning leave it: the verified account, a number and a nested object (written directly, as those paths do).
+        await AdminExecAsync(tenantId, "UPDATE integration.ProviderConnection SET ConfigJson = @c WHERE Id = @id",
+            ("@c", """{"accountSid":"FAKEDEALERACCOUNT0001","region":"Us1","verifiedAccountRef":"FAKEDEALERACCOUNT0001","retryLimit":3,"ratio":0.5,"routing":{"weights":[1,"two",{"deep":true}],"note":null}}"""),
+            ("@id", dealer));
         var dealerBefore = await RowAsync(tenantId, dealer);
         Assert.Equal(JsonValueKind.Undefined, StopReplyKind(dealerBefore.ConfigJson));
+        Assert.Equal(6, OtherMembers(dealerBefore.ConfigJson).Count);
         var dealerView = await OpsViewAsync(op, tenantId, dealer);
         Assert.False(dealerView.GetProperty("providerHandlesStopReply").GetBoolean());
         await SetAsync(op, tenantId, dealer, new { providerHandlesStopReply = true, reason = Reason }, IfMatchOf(dealerView));
@@ -346,38 +385,65 @@ public sealed class StopReplyTests(PlatformFixture platform) : IAsyncLifetime
         var op = await OperatorAsync();
         var t = await TwilioTenant.CreateAsync(_api, Sql, providerHandlesStopReply: false);
 
-        async Task<(int Sends, SystemSmsRequest Row)> StopAsync()
-        {
-            var phone = TwilioTenant.FictionalPhone();
-            var response = await PostInboundAsync(t, phone, "STOP");
-            Assert.True(response.StatusCode == HttpStatusCode.OK, await response.Content.ReadAsStringAsync());
-            Guid consentId;
-            await using (var db = TenantScope.Create(Sql, t.TenantId))
-                consentId = await db.Set<ContactConsent>()
-                    .Where(c => c.ContactPoint == phone && c.Status == ConsentStatus.OptOut).Select(c => c.Id).SingleAsync();
-
-            // The consumer's send of the confirmation the inbound STOP requested.
-            var twilio = new RecordingSms();
-            await using (var db = TenantScope.Create(Sql, t.TenantId))
-                await SystemTexts(new FixedTime(Noon), twilio).SendAsync(db,
-                    new SystemSmsRequestedEvent(Guid.NewGuid(), SystemSmsKinds.OptOutConfirmation, t.RooftopId, ConsentId: consentId), Ct);
-            await using (var db = TenantScope.Create(Sql, t.TenantId))
-                return (twilio.Sends, await db.Set<SystemSmsRequest>().AsNoTracking()
-                    .SingleAsync(r => r.Kind == SystemSmsKinds.OptOutConfirmation && r.To == phone));
-        }
-
         // Switched on through the endpoint: Twilio answers STOP, so ours is not sent.
         var (_, on) = await SetAsync(op, t.TenantId, t.ConnectionId, new { providerHandlesStopReply = true, reason = Reason },
             await CurrentETagAsync(t.TenantId, t.ConnectionId));
-        var suppressed = await StopAsync();
+        var suppressed = await StopAsync(t);
         Assert.Equal(0, suppressed.Sends);
         Assert.Equal((SystemSmsSender.ProviderHandlesStopReplyReason, (DateTime?)null), (suppressed.Row.FailureReason, suppressed.Row.SentAt));
 
         // Switched off again: the next STOP gets our confirmation.
         await SetAsync(op, t.TenantId, t.ConnectionId, new { providerHandlesStopReply = false, reason = "Twilio Support disabled its STOP handling" }, ETag(on));
-        var sent = await StopAsync();
+        var sent = await StopAsync(t);
         Assert.Equal(1, sent.Sends);
         Assert.NotNull(sent.Row.SentAt);
+    }
+
+    [Fact]
+    public async Task Stop_reply_legacy_string_is_rewritten_as_a_boolean()
+    {
+        var op = await OperatorAsync();
+        var t = await TwilioTenant.CreateAsync(_api, Sql);
+        // An old config holding the STRING "true": the senders read it as off, and so does the list.
+        await AdminExecAsync(t.TenantId, "UPDATE integration.ProviderConnection SET ConfigJson = JSON_MODIFY(ConfigJson, '$.providerHandlesStopReply', N'true') WHERE Id = @id",
+            ("@id", t.ConnectionId));
+        Assert.Equal(JsonValueKind.String, StopReplyKind((await RowAsync(t.TenantId, t.ConnectionId)).ConfigJson));
+        var view = await OpsViewAsync(op, t.TenantId, t.ConnectionId);
+        Assert.False(view.GetProperty("providerHandlesStopReply").GetBoolean());
+        Assert.Equal(1, (await StopAsync(t)).Sends);
+
+        // Setting true writes a real boolean (a change: audited from false), and the list and the sender now agree on "on".
+        await SetAsync(op, t.TenantId, t.ConnectionId, new { providerHandlesStopReply = true, reason = Reason }, IfMatchOf(view));
+        Assert.Equal(JsonValueKind.True, StopReplyKind((await RowAsync(t.TenantId, t.ConnectionId)).ConfigJson));
+        var audit = JsonDocument.Parse(Assert.Single(await OpsAuditAsync(t.TenantId, t.ConnectionId)).After).RootElement;
+        Assert.Equal((false, true), (audit.GetProperty("OldValue").GetBoolean(), audit.GetProperty("NewValue").GetBoolean()));
+        Assert.True((await OpsViewAsync(op, t.TenantId, t.ConnectionId)).GetProperty("providerHandlesStopReply").GetBoolean());
+        var suppressed = await StopAsync(t);
+        Assert.Equal((0, SystemSmsSender.ProviderHandlesStopReplyReason), (suppressed.Sends, suppressed.Row.FailureReason));
+    }
+
+    [Fact]
+    public async Task Stop_reply_refused_for_unreadable_config()
+    {
+        // The table's CHECK keeps such configs out; the write path must still refuse them cleanly (400, never a 500, nothing tracked). The test
+        // switches the CHECK off inside its own transaction (rolled back at the end) and calls the service on that connection.
+        var t = await TwilioTenant.CreateAsync(_api, Sql);
+        await using var db = TenantScope.Create(Sql, t.TenantId, connectionString: Sql.AdminConnectionString);
+        await using var tx = await db.Database.BeginTransactionAsync();
+        await db.Database.ExecuteSqlRawAsync("ALTER TABLE integration.ProviderConnection NOCHECK CONSTRAINT CK_ProviderConnection_ConfigJson");
+        foreach (var bad in new[] { "[]", "\"on\"", "{not json" })
+        {
+            await db.Database.ExecuteSqlAsync($"UPDATE integration.ProviderConnection SET ConfigJson = {bad} WHERE Id = {t.ConnectionId}");
+            var row = await db.Set<ProviderConnection>().AsNoTracking().SingleAsync(c => c.Id == t.ConnectionId);
+            Assert.False(ProviderConnectionService.ProviderHandlesStopReplyOf(row)); // the readers treat it as off
+
+            var result = await Connections.SetProviderHandlesStopReplyAsync(db, t.ConnectionId, true, Reason, row.RowVersion, "test-operator", Ct);
+            Assert.Equal("config", Assert.IsType<ConnectionWriteResult.Invalid>(result).Field);
+            Assert.Empty(db.ChangeTracker.Entries<ProviderConnection>());
+            var after = await db.Set<ProviderConnection>().AsNoTracking().SingleAsync(c => c.Id == t.ConnectionId);
+            Assert.Equal((bad, Convert.ToBase64String(row.RowVersion)), (after.ConfigJson, Convert.ToBase64String(after.RowVersion)));
+        }
+        await tx.RollbackAsync();
     }
 
     [Fact]

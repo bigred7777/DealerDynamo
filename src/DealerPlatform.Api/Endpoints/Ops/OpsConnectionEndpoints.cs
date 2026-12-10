@@ -280,7 +280,9 @@ public static partial class OpsConnectionEndpoints
             await tx.CommitAsync(ct);
         }
 
-        LogChanged(Logger(loggers), subject, "SetProviderHandlesStopReply", connectionId, tenantId);
+        // The setting already had that value: nothing was written (the row version is the one the caller sent), so nothing is logged.
+        if (!((ConnectionWriteResult.Ok)result).RowVersion.AsSpan().SequenceEqual(ifMatch))
+            LogChanged(Logger(loggers), subject, "SetProviderHandlesStopReply", connectionId, tenantId);
         return Respond(result, context.Response);
     }
 
