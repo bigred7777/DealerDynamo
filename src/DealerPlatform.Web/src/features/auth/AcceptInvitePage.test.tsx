@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import { axe } from "vitest-axe";
 import { fakeAccountServer } from "../../test/fakeAccount";
 import { problemResponse } from "../../test/handlers";
+import { BackButton } from "../../test/BackButton";
 import { renderApp } from "../../test/renderApp";
 import { server } from "../../test/server";
 
@@ -14,23 +15,34 @@ const newPassword = "Test-Password-12";
 describe("AcceptInvitePage", () => {
   it("Invite_token_is_removed_from_the_address_bar", async () => {
     const seen: { body: unknown; locationAtRequest: string }[] = [];
+    const holder: { app?: ReturnType<typeof renderApp> } = {};
+    // Records where the address bar was when the first request of any kind (the role check) went out.
+    const firstRequestAt: string[] = [];
     server.use(
+      http.all("*", () => {
+        if (firstRequestAt.length === 0) firstRequestAt.push(holder.app?.location() ?? "not rendered yet");
+      }),
       ...fakeAccountServer({ kind: "dealerUser" }).handlers,
       http.post("/api/account/invites/accept", async ({ request }) => {
-        seen.push({ body: await request.json(), locationAtRequest: app.location() });
+        seen.push({ body: await request.json(), locationAtRequest: holder.app?.location() ?? "" });
         return new HttpResponse(null, { status: 204 });
       }),
     );
-    const app = renderApp(`/account/accept-invite?token=${inviteToken}`);
+    const app = renderApp(`/account/accept-invite?token=${inviteToken}`, <BackButton />);
+    holder.app = app;
 
     expect(await screen.findByRole("heading", { level: 1, name: "Set your password" })).toHaveFocus();
     // Gone from the address bar at once, by replacing the entry (not by adding one).
     expect(app.location()).toBe("/account/accept-invite");
     expect(app.locations.filter((l) => l.includes(inviteToken))).toEqual([`/account/accept-invite?token=${inviteToken}`]);
     expect(document.body.textContent).not.toContain(inviteToken);
+    expect(firstRequestAt).toEqual(["/account/accept-invite"]);
     expect(await axe(document.body)).toHaveNoViolations();
 
+    // A replace, not a push: Back does not lead to the address with the token.
     const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Test back" }));
+    expect(app.location()).toBe("/account/accept-invite");
     await user.type(screen.getByLabelText(/^New password/), newPassword);
     await user.type(screen.getByLabelText(/^Type the new password again/), newPassword);
     await user.click(screen.getByRole("button", { name: "Set password" }));

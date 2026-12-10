@@ -4,7 +4,8 @@ import { useLocation, useNavigate } from "react-router";
 import { api, resetAntiforgery } from "../api/client";
 import { problemType, toApiError } from "../api/problem";
 import { onUnauthorized } from "../api/queryClient";
-import { AuthContext, type AuthContextValue, type MeResponse, type Operator, type SignedOutReason } from "./authContext";
+import { endSecondStep } from "../features/auth/signInFlow";
+import { AuthContext, signedInAccount, type AuthContextValue, type MeResponse, type Operator, type SignedOutReason } from "./authContext";
 import { clearReturnPath, isAuthPath, rememberReturnPath } from "./returnPath";
 
 /** Router state the sign-in page reads to explain why the person is there. Holds no secret. */
@@ -68,13 +69,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   // Read by the 401 handler and the async actions, which outlive a render.
   const snapshotRef = useRef<Snapshot>(snapshot);
+  // navigate changes identity with every pathname; reading it (and the location) through refs lets the 401 handler be
+  // registered once and keeps signOut and the context value stable across navigations.
   const locationRef = useRef(location);
+  const navigateRef = useRef(navigate);
   const signingOutRef = useRef(false);
   const probeRunRef = useRef(0);
 
   useEffect(() => {
     locationRef.current = location;
-  }, [location]);
+    navigateRef.current = navigate;
+  }, [location, navigate]);
 
   const apply = useCallback((next: Snapshot) => {
     snapshotRef.current = next;
@@ -99,18 +104,24 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     () =>
       onUnauthorized(() => {
         const current = snapshotRef.current;
-        if (signingOutRef.current || (current.state !== "staff" && current.state !== "dealerUser")) {
+        const account = signedInAccount({
+          state: current.state,
+          operator: current.state === "staff" ? current.operator : undefined,
+          user: current.state === "dealerUser" ? current.user : undefined,
+        });
+        if (signingOutRef.current || account === undefined) {
           return;
         }
         probeRunRef.current += 1;
-        rememberReturnPath(locationRef.current, current.state);
+        // Tied to this account: a different person signing in next goes to their own start page.
+        rememberReturnPath(locationRef.current, account.role, account.id);
         apply({ state: "signedOut" });
         resetAntiforgery();
         const notice: SignInNotice = { notice: "sessionEnded" };
-        void navigate("/sign-in", { replace: true, state: notice });
+        void navigateRef.current("/sign-in", { replace: true, state: notice });
         queryClient.clear();
       }),
-    [apply, navigate, queryClient],
+    [apply, queryClient],
   );
 
   // Once a signed-in person is on an ordinary page again, the remembered page has served its purpose.
@@ -132,13 +143,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // Cleared here whether or not the server answered.
     probeRunRef.current += 1;
     clearReturnPath();
+    endSecondStep();
     apply({ state: "signedOut" });
     resetAntiforgery();
     queryClient.clear();
     const notice: SignInNotice = finished ? {} : { notice: "signOutIncomplete" };
-    await navigate("/sign-in", { replace: true, state: notice });
+    await navigateRef.current("/sign-in", { replace: true, state: notice });
     signingOutRef.current = false;
-  }, [apply, navigate, queryClient]);
+  }, [apply, queryClient]);
 
   const value = useMemo<AuthContextValue>(
     () => ({

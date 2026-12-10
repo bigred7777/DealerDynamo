@@ -21,7 +21,7 @@ describe("TwoFactorPage and RecoveryPage", () => {
     server.use(...fake.handlers);
     const app = renderApp("/sign-in");
 
-    // Authenticator code: a wrong one is refused on the page, with the field kept for a new try.
+    // Authenticator code: a wrong one is refused on the page, and the field is emptied for a new try.
     const user = await passwordStep();
     const code = screen.getByLabelText(/^Code/);
     expect(code).toHaveAttribute("autocomplete", "one-time-code");
@@ -30,6 +30,7 @@ describe("TwoFactorPage and RecoveryPage", () => {
     await user.type(code, "000000");
     await user.click(screen.getByRole("button", { name: "Continue" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("That code is not right.");
+    expect(screen.getByLabelText(/^Code/)).toHaveValue("");
     expect(app.location()).toBe("/sign-in/two-factor");
     expect(await axe(document.body)).toHaveNoViolations();
 
@@ -48,6 +49,24 @@ describe("TwoFactorPage and RecoveryPage", () => {
     expect(await screen.findByRole("heading", { level: 1, name: "Dealers" })).toBeInTheDocument();
     expect(app.location()).toBe("/dealers");
     expect(fake.requests.find((r) => r.path === "/api/account/login/recovery" && r.body !== undefined)?.body).toEqual({ code: "TEST9-WRONG" });
+  });
+
+  it("a locked account at the code step and at the recovery step is told so", async () => {
+    const fake = fakeAccountServer({ kind: "staff" });
+    server.use(...fake.handlers);
+    renderApp("/sign-in");
+
+    const user = await passwordStep();
+    fake.state.codeLocked = true;
+    await user.type(screen.getByLabelText(/^Code/), fakeTotp);
+    await user.click(screen.getByRole("button", { name: "Continue" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("the account is locked for now");
+
+    await user.click(screen.getByRole("link", { name: "Use a recovery code instead" }));
+    await user.type(await screen.findByLabelText(/^Recovery code/), fakeRecoveryCode);
+    await user.click(screen.getByRole("button", { name: "Sign in" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("the account is locked for now");
+    expect(screen.queryByRole("heading", { level: 1, name: "Dealers" })).not.toBeInTheDocument();
   });
 
   it("checks the code's form before sending it", async () => {

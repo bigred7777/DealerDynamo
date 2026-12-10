@@ -11,9 +11,9 @@ import styles from "./AuthLayout.module.css";
 import { send } from "./request";
 import { normaliseCode, secondStepProblem, type SecondStepProblem } from "./secondStep";
 import { SecondStepBanner } from "./SecondStepBanner";
-import { SignedInRedirect } from "./SignedInRedirect";
 import { endSecondStep, hasSecondStep } from "./signInFlow";
 import { SignedInWithoutAccess } from "./SignedInWithoutAccess";
+import { useSignInRedirect } from "./useSignInRedirect";
 
 const schema = z.object({
   code: z.string().refine((code) => /^\d{6}$/.test(normaliseCode(code)), "Enter the 6-digit code from your authenticator app."),
@@ -23,6 +23,7 @@ type CodeValues = z.infer<typeof schema>;
 /** Step two of signing in: the 6-digit code from the authenticator app. Reachable only right after the password step. */
 export function TwoFactorPage() {
   const auth = useAuth();
+  const redirect = useSignInRedirect();
   // Decided once, when the page opens: a direct visit has no password step behind it.
   const [allowed] = useState(hasSecondStep);
   const [problem, setProblem] = useState<SecondStepProblem | undefined>(undefined);
@@ -34,8 +35,8 @@ export function TwoFactorPage() {
     formState: { errors, isSubmitting },
   } = useForm<CodeValues>({ resolver: zodResolver(schema), defaultValues: { code: "" } });
 
-  if (auth.state === "staff" || auth.state === "dealerUser") {
-    return <SignedInRedirect />;
+  if (redirect !== undefined) {
+    return <Navigate to={redirect} replace />;
   }
   if (!allowed) {
     return <Navigate to="/sign-in" replace />;

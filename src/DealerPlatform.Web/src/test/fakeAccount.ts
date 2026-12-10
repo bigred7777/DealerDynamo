@@ -16,6 +16,8 @@ export interface FakeAccountOptions {
   enrolled?: boolean;
   /** Start with a session already open. Default "none". */
   session?: FakeSession;
+  /** The account's id as the probes report it (operator account id or dealership user id). Defaults to the fixed fake ids. */
+  accountId?: string;
 }
 
 export const fakeEmail = { staff: "staff.person@example.com", dealerUser: "dealer.person@example.com" } as const;
@@ -44,7 +46,8 @@ export interface RecordedRequest {
 
 export interface FakeAccountServer {
   handlers: HttpHandler[];
-  state: { session: FakeSession; enrolled: boolean; locked: boolean };
+  /** `locked`: the password step answers 423. `codeLocked`: the code and recovery steps answer 423. */
+  state: { session: FakeSession; enrolled: boolean; locked: boolean; codeLocked: boolean };
   /** Every request these handlers answered, in order, with its JSON body (test data only). */
   requests: RecordedRequest[];
 }
@@ -62,8 +65,10 @@ function field(body: unknown, name: string): unknown {
   return typeof body === "object" && body !== null ? (body as Record<string, unknown>)[name] : undefined;
 }
 
-export function fakeAccountServer({ kind, enrolled = true, session = "none" }: FakeAccountOptions): FakeAccountServer {
-  const state = { session, enrolled, locked: false };
+export function fakeAccountServer({ kind, enrolled = true, session = "none", accountId }: FakeAccountOptions): FakeAccountServer {
+  const state = { session, enrolled, locked: false, codeLocked: false };
+  const operatorId = accountId ?? fakeOperatorId;
+  const me: MeResponse = accountId === undefined ? fakeMe : { ...fakeMe, userId: accountId };
   const requests: RecordedRequest[] = [];
   const record = async (request: Request): Promise<unknown> => {
     const body = request.method === "GET" ? undefined : await bodyOf(request);
@@ -77,7 +82,7 @@ export function fakeAccountServer({ kind, enrolled = true, session = "none" }: F
       if (state.session === "restricted") return mfaRequired();
       if (state.session !== "full") return unauthenticated();
       return kind === "staff"
-        ? HttpResponse.json({ accountId: fakeOperatorId, email: fakeEmail.staff })
+        ? HttpResponse.json({ accountId: operatorId, email: fakeEmail.staff })
         : problemResponse(403, "forbidden", "Access denied.");
     }),
     http.get("/api/me", async ({ request }) => {
@@ -85,7 +90,7 @@ export function fakeAccountServer({ kind, enrolled = true, session = "none" }: F
       if (state.session === "restricted") return mfaRequired();
       if (state.session !== "full") return unauthenticated();
       return kind === "dealerUser"
-        ? HttpResponse.json(fakeMe)
+        ? HttpResponse.json(me)
         : problemResponse(403, "tenant-access-denied", "Access denied.");
     }),
     http.post("/api/account/login", async ({ request }) => {
@@ -104,6 +109,7 @@ export function fakeAccountServer({ kind, enrolled = true, session = "none" }: F
     http.post("/api/account/login/2fa", async ({ request }) => {
       const body = await record(request);
       if (state.session !== "twoFactorStep") return problemResponse(401, "unauthenticated", "Sign in with your password first.");
+      if (state.codeLocked) return problemResponse(423, "account-locked", "The account is locked.");
       if (field(body, "code") !== fakeTotp) return problemResponse(401, "invalid-code", "The code is not valid.");
       state.session = "full";
       return new HttpResponse(null, { status: 204 });
@@ -111,6 +117,7 @@ export function fakeAccountServer({ kind, enrolled = true, session = "none" }: F
     http.post("/api/account/login/recovery", async ({ request }) => {
       const body = await record(request);
       if (state.session !== "twoFactorStep") return problemResponse(401, "unauthenticated", "Sign in with your password first.");
+      if (state.codeLocked) return problemResponse(423, "account-locked", "The account is locked.");
       if (field(body, "code") !== fakeRecoveryCode) return problemResponse(401, "invalid-code", "The code is not valid.");
       state.session = "full";
       return new HttpResponse(null, { status: 204 });

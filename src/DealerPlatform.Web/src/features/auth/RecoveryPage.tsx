@@ -11,9 +11,9 @@ import styles from "./AuthLayout.module.css";
 import { send } from "./request";
 import { secondStepProblem, type SecondStepProblem } from "./secondStep";
 import { SecondStepBanner } from "./SecondStepBanner";
-import { SignedInRedirect } from "./SignedInRedirect";
 import { endSecondStep, hasSecondStep } from "./signInFlow";
 import { SignedInWithoutAccess } from "./SignedInWithoutAccess";
+import { useSignInRedirect } from "./useSignInRedirect";
 
 const schema = z.object({
   code: z.string().trim().min(1, "Enter one of your recovery codes."),
@@ -23,6 +23,7 @@ type RecoveryValues = z.infer<typeof schema>;
 /** Step two of signing in, without the phone: one of the recovery codes saved at enrolment. Each code works once. */
 export function RecoveryPage() {
   const auth = useAuth();
+  const redirect = useSignInRedirect();
   const [allowed] = useState(hasSecondStep);
   const [problem, setProblem] = useState<SecondStepProblem | undefined>(undefined);
   const [finished, setFinished] = useState(false);
@@ -33,8 +34,8 @@ export function RecoveryPage() {
     formState: { errors, isSubmitting },
   } = useForm<RecoveryValues>({ resolver: zodResolver(schema), defaultValues: { code: "" } });
 
-  if (auth.state === "staff" || auth.state === "dealerUser") {
-    return <SignedInRedirect />;
+  if (redirect !== undefined) {
+    return <Navigate to={redirect} replace />;
   }
   if (!allowed) {
     return <Navigate to="/sign-in" replace />;

@@ -1,5 +1,6 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { http } from "msw";
 import { describe, expect, it } from "vitest";
 import { axe } from "vitest-axe";
 import {
@@ -11,6 +12,7 @@ import {
   fakeSharedKey,
   fakeTotp,
 } from "../../test/fakeAccount";
+import { problemResponse } from "../../test/handlers";
 import { renderApp } from "../../test/renderApp";
 import { server } from "../../test/server";
 
@@ -83,6 +85,29 @@ describe("EnrollAuthenticatorPage", () => {
     renderApp("/account/authenticator");
     expect(await screen.findByRole("alert")).toHaveTextContent("This account already has an authenticator app set up.");
     expect(screen.getByRole("link", { name: "Continue" })).toHaveAttribute("href", "/");
+  });
+
+  it("a refused account is told so, with sign out and no retry", async () => {
+    server.use(
+      http.get("/api/account/authenticator", () => problemResponse(403, "tenant-access-denied", "Access denied.")),
+      ...fakeAccountServer({ kind: "dealerUser", enrolled: false, session: "restricted" }).handlers,
+    );
+    const app = renderApp("/account/authenticator");
+    expect(await screen.findByRole("alert")).toHaveTextContent("This account cannot use DealerDynamo right now.");
+    expect(screen.queryByRole("button", { name: "Try again" })).not.toBeInTheDocument();
+    expect(await axe(document.body)).toHaveNoViolations();
+    await userEvent.setup().click(screen.getByRole("button", { name: "Sign out" }));
+    expect(await screen.findByRole("heading", { level: 1, name: "Sign in" })).toBeInTheDocument();
+    expect(app.location()).toBe("/sign-in");
+  });
+
+  it("a server error offers to try again", async () => {
+    server.use(
+      http.get("/api/account/authenticator", () => problemResponse(500, "server-error", "An unexpected error occurred.")),
+      ...fakeAccountServer({ kind: "staff", enrolled: false, session: "restricted" }).handlers,
+    );
+    renderApp("/account/authenticator");
+    expect(await screen.findByRole("button", { name: "Try again" })).toBeInTheDocument();
   });
 
   it("a visit without a session goes to sign-in", async () => {

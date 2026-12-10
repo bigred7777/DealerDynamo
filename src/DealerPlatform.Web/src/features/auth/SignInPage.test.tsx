@@ -7,6 +7,7 @@ import { problemResponse } from "../../test/handlers";
 import { renderApp } from "../../test/renderApp";
 import { server } from "../../test/server";
 import { http } from "msw";
+import { startSecondStep } from "./signInFlow";
 
 const genericMessage = "That email or password is not right, or the account is locked.";
 
@@ -66,13 +67,25 @@ describe("SignInPage", () => {
     expect(screen.getByLabelText(/^Email address/)).toHaveValue(fakeEmail.staff);
     expect(await axe(document.body)).toHaveNoViolations();
 
-    // A locked account and an unknown address get exactly the same words.
-    fake.state.locked = true;
+    // An unknown address (the server answers it like a wrong password) gets exactly the same words.
     const user = userEvent.setup();
+    await user.clear(screen.getByLabelText(/^Email address/));
+    await user.type(screen.getByLabelText(/^Email address/), "nobody@example.com");
     await user.type(screen.getByLabelText(/^Password/), fakePassword);
     await user.click(screen.getByRole("button", { name: "Sign in" }));
     await waitFor(() => {
       expect(fake.requests.filter((r) => r.path === "/api/account/login")).toHaveLength(2);
+    });
+    expect(await screen.findByRole("alert")).toHaveTextContent(genericMessage);
+
+    // So does a locked account (423).
+    fake.state.locked = true;
+    await user.clear(screen.getByLabelText(/^Email address/));
+    await user.type(screen.getByLabelText(/^Email address/), fakeEmail.staff);
+    await user.type(screen.getByLabelText(/^Password/), fakePassword);
+    await user.click(screen.getByRole("button", { name: "Sign in" }));
+    await waitFor(() => {
+      expect(fake.requests.filter((r) => r.path === "/api/account/login")).toHaveLength(3);
     });
     expect(await screen.findByRole("alert")).toHaveTextContent(genericMessage);
     expect(screen.getByRole("alert")).not.toHaveTextContent(/locked for|password is wrong|email is wrong/i);
@@ -138,6 +151,18 @@ describe("SignInPage", () => {
     expect(await screen.findByRole("heading", { level: 1, name: "Dealers" })).toBeInTheDocument();
     expect(app.location()).toBe("/dealers");
   });
+
+  it.each(["/sign-in", "/sign-in/two-factor", "/sign-in/recovery"])(
+    "a session waiting for enrolment that opens %s goes to enrolment",
+    async (route) => {
+      server.use(...fakeAccountServer({ kind: "staff", enrolled: false, session: "restricted" }).handlers);
+      startSecondStep();
+      const app = renderApp(route);
+      expect(await screen.findByRole("heading", { level: 1, name: "Set up your authenticator app" })).toBeInTheDocument();
+      expect(app.location()).toBe("/account/authenticator");
+      expect(screen.queryByLabelText(/^Password/)).not.toBeInTheDocument();
+    },
+  );
 
   it("never logs or stores the password or code", async () => {
     const spies = (["log", "info", "warn", "error", "debug"] as const).map((method) => vi.spyOn(console, method));

@@ -6,6 +6,7 @@ import { Link, Navigate } from "react-router";
 import { z } from "zod";
 import { api } from "../../api/client";
 import { ApiError, toApiError } from "../../api/problem";
+import { signedInAccount } from "../../app/authContext";
 import { destinationFor } from "../../app/returnPath";
 import { useAuth } from "../../app/useAuth";
 import { Banner, Button, Checkbox, ErrorState, Field, Spinner, TextInput } from "../../ui";
@@ -45,6 +46,7 @@ export function EnrollAuthenticatorPage() {
 }
 
 function Setup({ onVerified }: { onVerified: (codes: string[]) => void }) {
+  const auth = useAuth();
   const queryClient = useQueryClient();
   const [problem, setProblem] = useState<{ id: number; title: string } | undefined>(undefined);
   const [signInAgain, setSignInAgain] = useState(false);
@@ -105,12 +107,28 @@ function Setup({ onVerified }: { onVerified: (codes: string[]) => void }) {
         <Link to="/">Continue</Link>
       </Banner>
     );
+  } else if (failure?.status === 403) {
+    // For example a disabled user or dealer: trying again cannot help.
+    content = (
+      <>
+        <Banner tone="bad" title="This account cannot use DealerDynamo right now.">
+          The account or its dealer is not active. Ask your administrator for help.
+        </Banner>
+        <div className={styles.actions}>
+          <Button variant="secondary" onClick={() => void auth.signOut()}>
+            Sign out
+          </Button>
+        </div>
+      </>
+    );
   } else if (setup.isError) {
+    // Only a failed fetch or a server error can succeed on a second try.
+    const retryable = failure === undefined || failure.status >= 500;
     content = (
       <ErrorState
         title="We could not get your setup key."
         detail={setup.error.message}
-        onRetry={() => void setup.refetch()}
+        onRetry={retryable ? () => void setup.refetch() : undefined}
       />
     );
   } else {
@@ -147,6 +165,11 @@ function Setup({ onVerified }: { onVerified: (codes: string[]) => void }) {
             </form>
           </li>
         </ol>
+        <p className={styles.text}>
+          <Button variant="link" onClick={() => void auth.signOut()}>
+            Sign out and use a different account
+          </Button>
+        </p>
       </>
     );
   }
@@ -163,7 +186,8 @@ function RecoveryCodes({ codes }: { codes: string[] }) {
   const [done, setDone] = useState(false);
 
   if (done) {
-    return <Navigate to={auth.state === "staff" || auth.state === "dealerUser" ? destinationFor(auth.state) : "/sign-in"} replace />;
+    const account = signedInAccount(auth);
+    return <Navigate to={account === undefined ? "/sign-in" : destinationFor(account)} replace />;
   }
 
   const onContinue = async () => {

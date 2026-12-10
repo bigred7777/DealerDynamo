@@ -1,5 +1,6 @@
 import { createContext } from "react";
 import type { components } from "../api/schema";
+import type { SignedInAccount } from "./returnPath";
 
 export type MeResponse = components["schemas"]["MeResponse"];
 
@@ -37,3 +38,10 @@ export interface AuthContextValue {
 }
 
 export const AuthContext = createContext<AuthContextValue | undefined>(undefined);
+
+/** The signed-in account (kind and id), or undefined when nobody is signed in. Used to tie a return path to one account. */
+export function signedInAccount(value: Pick<AuthContextValue, "state" | "operator" | "user">): SignedInAccount | undefined {
+  if (value.state === "staff" && value.operator !== undefined) return { role: "staff", id: value.operator.id };
+  if (value.state === "dealerUser" && value.user !== undefined) return { role: "dealerUser", id: value.user.userId };
+  return undefined;
+}

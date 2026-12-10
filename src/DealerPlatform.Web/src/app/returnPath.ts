@@ -5,6 +5,12 @@
 
 export type SignedInRole = "staff" | "dealerUser";
 
+/** A signed-in account: its kind and its id (the operator's account id, or the dealership user's user id). */
+export interface SignedInAccount {
+  role: SignedInRole;
+  id: string;
+}
+
 export interface InAppLocation {
   pathname: string;
   search: string;
@@ -14,25 +20,42 @@ export interface InAppLocation {
 /** The start page for each kind of account. */
 export const homePath: Readonly<Record<SignedInRole, string>> = { staff: "/dealers", dealerUser: "/welcome" };
 
-let remembered: { path: string; role: SignedInRole } | undefined;
+/** First path segments the server owns (the dev proxy and the API's reserved prefixes): never app pages. */
+const serverSegments: ReadonlySet<string> = new Set(["api", "ops", "openapi", "intake", "webhooks", "u", "health", "hubs"]);
 
-/** The sign-in and account pages: never a place to return to. */
+let remembered: { path: string; role: SignedInRole; accountId: string | undefined } | undefined;
+
+/** The path's segments, percent-decoded as the router decodes them; undefined if any segment does not decode. */
+function decodedSegments(pathname: string): string[] | undefined {
+  try {
+    return pathname.split("/").map((segment) => decodeURIComponent(segment));
+  } catch {
+    return undefined;
+  }
+}
+
+/** The sign-in and account pages (compared decoded and case-insensitively, as the router matches): never a place to return to. */
 export function isAuthPath(pathname: string): boolean {
-  const path = pathname.toLowerCase().replace(/\/+$/, "");
-  return path === "/sign-in" || path.startsWith("/sign-in/") || path === "/account" || path.startsWith("/account/");
+  const segments = decodedSegments(pathname);
+  if (segments === undefined) {
+    return false;
+  }
+  const first = segments.find((segment) => segment !== "")?.toLowerCase();
+  return first === "sign-in" || first === "account";
 }
 
 /**
- * `path` as path, query string and hash if it is safe to send the person to: it starts with exactly one "/" (not "//" or "/\"),
- * has no control characters, stays on this origin once parsed, and is not a sign-in or account page. Otherwise undefined.
+ * `path` (path, query string and hash) if it is safe to send the person to, else undefined. Safe means all of:
+ * - no whitespace or control characters anywhere (browsers drop tabs and newlines while parsing, so "/\t/host" would become "//host");
+ * - starts with exactly one "/" (not "//" or "/\"), before and after normalising;
+ * - parsing it against this origin changes nothing (so no "." or ".." segments, no "%2e%2e", no backslashes) and stays on this origin;
+ * - every segment percent-decodes, and once decoded it is not a sign-in or account page, does not start with a server-owned segment
+ *   (`/api`, `/ops`, ...) and has no dot in its last segment (the server treats those paths as files).
  */
 export function safeReturnPath(path: string): string | undefined {
-  if (!path.startsWith("/") || path.startsWith("//") || path.startsWith("/\\")) {
-    return undefined;
-  }
-  // Browsers drop tabs and newlines while parsing, so "/\t/host" would become "//host".
+  const startsSafely = (value: string) => value.startsWith("/") && !value.startsWith("//") && !value.startsWith("/\\");
   // eslint-disable-next-line no-control-regex
-  if (/[\u0000-\u001f\u007f]/.test(path)) {
+  if (!startsSafely(path) || /[\s\u0000-\u001f\u007f]/.test(path)) {
     return undefined;
   }
   let url: URL;
@@ -41,32 +64,47 @@ export function safeReturnPath(path: string): string | undefined {
   } catch {
     return undefined;
   }
-  if (url.origin !== globalThis.location.origin || isAuthPath(url.pathname)) {
+  const normalised = url.pathname + url.search + url.hash;
+  if (url.origin !== globalThis.location.origin || normalised !== path || !startsSafely(normalised)) {
     return undefined;
   }
-  return url.pathname + url.search + url.hash;
+  const segments = decodedSegments(url.pathname);
+  if (segments === undefined || isAuthPath(url.pathname)) {
+    return undefined;
+  }
+  const named = segments.filter((segment) => segment !== "");
+  const first = named[0]?.toLowerCase();
+  const last = named.at(-1);
+  if ((first !== undefined && serverSegments.has(first)) || (last?.includes(".") ?? false)) {
+    return undefined;
+  }
+  return normalised;
 }
 
 /**
- * Remembers `location` to return to after the next sign-in, for the kind of account it belongs to: a path remembered for staff is
- * never offered to a dealership user, and the other way round. An unsafe location is not remembered (and clears any earlier one).
+ * Remembers `location` to return to after the next sign-in. With `accountId` (a session that ended), it is offered only to that same
+ * account signing in again. Without it (a signed-out visitor sent to sign-in by a guard), it is offered to any account of `role`.
+ * Either way it is never offered to the other kind of account. An unsafe location is not remembered, and clears any earlier one.
  */
-export function rememberReturnPath(location: InAppLocation, role: SignedInRole): void {
+export function rememberReturnPath(location: InAppLocation, role: SignedInRole, accountId?: string): void {
   const path = safeReturnPath(location.pathname + location.search + location.hash);
-  remembered = path === undefined ? undefined : { path, role };
+  remembered = path === undefined ? undefined : { path, role, accountId };
 }
 
-/** The remembered path, if there is one for `role` and it is still safe. Does not forget it: see `clearReturnPath`. */
-export function returnPathFor(role: SignedInRole): string | undefined {
-  if (remembered?.role !== role) {
+/** The remembered path, if there is one for this account and it is still safe. Does not forget it: see `clearReturnPath`. */
+export function returnPathFor(account: SignedInAccount): string | undefined {
+  if (remembered === undefined || remembered.role !== account.role) {
+    return undefined;
+  }
+  if (remembered.accountId !== undefined && remembered.accountId !== account.id) {
     return undefined;
   }
   return safeReturnPath(remembered.path);
 }
 
-/** Where a person who has just signed in goes: the remembered path for their role, else their start page. */
-export function destinationFor(role: SignedInRole): string {
-  return returnPathFor(role) ?? homePath[role];
+/** Where a person who has just signed in goes: the remembered path for their account, else their start page. */
+export function destinationFor(account: SignedInAccount): string {
+  return returnPathFor(account) ?? homePath[account.role];
 }
 
 /** Forgets the remembered path (once used, on sign-out, and between tests). */
