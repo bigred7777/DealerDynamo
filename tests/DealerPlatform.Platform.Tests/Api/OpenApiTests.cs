@@ -105,8 +105,8 @@ public sealed partial class OpenApiTests(PlatformFixture platform) : IAsyncLifet
         await using var production = api.WithWebHostBuilder(b =>
         {
             b.UseEnvironment("Production");
-            b.UseSetting("Account:PasswordResetUrl", "https://app.dealer.example/reset-password");
-            b.UseSetting("Account:InviteUrl", "https://app.dealer.example/accept-invite");
+            b.UseSetting("Account:PasswordResetUrl", "https://app.dealer.example/account/reset-password");
+            b.UseSetting("Account:InviteUrl", "https://app.dealer.example/account/accept-invite");
             b.UseSetting("Crm:Unsubscribe:PublicBaseUrl", "https://api.dealer.example");
             b.UseSetting("Security:Kek:Provider", "Local");
             b.UseSetting("Security:AllowLocalKek", "true");

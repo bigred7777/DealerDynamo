@@ -316,8 +316,8 @@ public sealed class KeyVaultKekTests(PlatformFixture platform)
     {
         ["Redis:ConnectionString"] = "redis.internal:6380,password=s3cret-redis,ssl=true",
         ["Redis:Environment"] = "prod",
-        ["Account:PasswordResetUrl"] = "https://app.dealer.example/reset-password",
-        ["Account:InviteUrl"] = "https://app.dealer.example/accept-invite",
+        ["Account:PasswordResetUrl"] = "https://app.dealer.example/account/reset-password",
+        ["Account:InviteUrl"] = "https://app.dealer.example/account/accept-invite",
         ["Crm:Webhooks:SigningKey"] = "s3cret-webhook-signing-key-0123456789abcdef",
         ["Crm:Unsubscribe:SigningKey"] = "s3cret-unsubscribe-signing-key-0123456789abcdef",
         ["Crm:Unsubscribe:PublicBaseUrl"] = "https://app.dealer.example",
@@ -454,8 +454,8 @@ public sealed class KeyVaultKekTests(PlatformFixture platform)
         var factory = api.WithWebHostBuilder(b =>
         {
             b.UseEnvironment("Production");
-            b.UseSetting("Account:PasswordResetUrl", "https://app.dealer.example/reset-password");
-            b.UseSetting("Account:InviteUrl", "https://app.dealer.example/accept-invite");
+            b.UseSetting("Account:PasswordResetUrl", "https://app.dealer.example/account/reset-password");
+            b.UseSetting("Account:InviteUrl", "https://app.dealer.example/account/accept-invite");
             b.UseSetting("Crm:Unsubscribe:PublicBaseUrl", "https://api.dealer.example");
         });
 

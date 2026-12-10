@@ -15,10 +15,10 @@ public sealed class AccountLinkOptions
     public const string SectionName = "Account";
 
     /// <summary>The SPA page that completes a password reset; the emailed link adds <c>?email=…&amp;token=…</c>.</summary>
-    public string PasswordResetUrl { get; set; } = "https://localhost/reset-password";
+    public string PasswordResetUrl { get; set; } = "https://localhost/account/reset-password";
 
     /// <summary>The SPA page that accepts an invite; the emailed link adds <c>?token=…</c> (the operator console sends it).</summary>
-    public string InviteUrl { get; set; } = "https://localhost/accept-invite";
+    public string InviteUrl { get; set; } = "https://localhost/account/accept-invite";
 
     /// <summary>Issuer shown by authenticator apps.</summary>
     public string AuthenticatorIssuer { get; set; } = "DealerPlatform";

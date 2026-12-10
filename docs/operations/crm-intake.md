@@ -887,6 +887,8 @@ Per tenant, optionally overridden per rooftop (`platform.TenantSetting`, rooftop
 Environment variables use `__` for `:`. "Required" means required outside the Development and Test environments: the host refuses
 to start without it, with a message that names the setting and never its value.
 
+`Account:PasswordResetUrl` and `Account:InviteUrl` must point at the web app's `/account/reset-password` and `/account/accept-invite` pages on the public host (for example `https://app.dealer.example/account/reset-password`), because the emailed links open those pages.
+
 | Setting | Environment variable | Host | Required | Default | Notes |
 |---|---|---|---|---|---|
 | `ConnectionStrings:App` | `ConnectionStrings__App` | API, Workers | yes (every environment) | none | *secret*; dp_app |
@@ -900,8 +902,8 @@ to start without it, with a message that names the setting and never its value.
 | `Redis:ConnectionString` | `Redis__ConnectionString` | API, Workers | yes | `localhost:6379` (refused outside Development) | *secret* when it carries a password |
 | `Redis:Environment` | `Redis__Environment` | API, Workers | yes, not `dev` | `dev` | key prefix `dp:{env}:`; must match between API and Workers |
 | `RabbitMq:Uri` | `RabbitMq__Uri` | Workers | yes, `amqp://` or `amqps://` | none | *secret*; the API never talks to the broker (it writes the outbox) |
-| `Account:PasswordResetUrl` | `Account__PasswordResetUrl` | API | yes, https, not localhost | `https://localhost/reset-password` | |
-| `Account:InviteUrl` | `Account__InviteUrl` | API | yes, https, not localhost | `https://localhost/accept-invite` | |
+| `Account:PasswordResetUrl` | `Account__PasswordResetUrl` | API | yes, https, not localhost | `https://localhost/account/reset-password` | |
+| `Account:InviteUrl` | `Account__InviteUrl` | API | yes, https, not localhost | `https://localhost/account/accept-invite` | |
 | `Security:Kek:*` | `Security__Kek__Provider`, `Security__Kek__AzureKeyVault__KeyId`, ... | API, Workers | yes (a provider; `Local` also needs `Security:AllowLocalKek=true`, not for real deployments) | none (`Local` in Development and Test) | the key-encryption key. Plan 4: the Workers decrypt provider connection secrets too, so they validate these settings at startup exactly as the API does. See [azure-key-vault.md](azure-key-vault.md) |
 | `Crm:Webhooks:SigningKey` | `Crm__Webhooks__SigningKey` | API only | yes (Development and Test exempt); at least 32 bytes wherever set | none | *secret*; signs email and SMS webhooks |
 | `Crm:Webhooks:PreviousSigningKey` | `Crm__Webhooks__PreviousSigningKey` | API only | no; at least 32 bytes when set | none | *secret*; verification only, during a key rotation |
