@@ -135,6 +135,8 @@ export interface FakeOnboarding {
   numbersOf: (rooftopId: string) => number;
   /** From now on, actions stop with their step InProgress until the returned function is called (which releases them all). */
   holdActions: () => () => void;
+  /** From now on, adoption list reads are recorded and then wait until the returned function is called. */
+  holdAdoptionList: () => () => void;
   /** Bring-your-own: the dealer's account at the fake (its services can be changed by a test, as the dealer would in Twilio). */
   twilioAccount: (accountSid: string) => TwilioAccountFixture | undefined;
   /** Bring-your-own: from now on Twilio refuses the stored keys (401), as after the dealer changed the Auth Token. */
@@ -297,6 +299,8 @@ export function fakeOnboarding(tenantId: string, options: FakeOnboardingOptions)
     const r = row(track, rooftopId, step);
     return HttpResponse.json({ action, rooftopId, step, status: r?.status ?? null, providerRef: r?.providerRef ?? null, lastError: r?.lastError ?? null, ...extra });
   };
+  /** Set by `holdAdoptionList()`: the adoption list waits on it after recording the request. */
+  let listGate: Promise<void> | undefined;
   /** Set by `holdActions()`: actions wait on it after recording their intent. */
   let gate: Promise<void> | undefined;
   /** Runs an action: InProgress at once (its intent), held while `gate` is set, then the final state. */
@@ -899,6 +903,7 @@ export function fakeOnboarding(tenantId: string, options: FakeOnboardingOptions)
     http.get(`${base}/sms/adoption`, async ({ params, request }) => {
       if (!same(params["tenantId"])) return undefined;
       await record(request, "sms/adoption");
+      if (listGate !== undefined) await listGate;
       const override = overrides.get("sms/adoption");
       if (override !== undefined) return await override();
       const rooftopId = new URL(request.url).searchParams.get("rooftopId");
@@ -1075,6 +1080,16 @@ export function fakeOnboarding(tenantId: string, options: FakeOnboardingOptions)
       });
       return () => {
         gate = undefined;
+        release();
+      };
+    },
+    holdAdoptionList: () => {
+      let release: () => void = () => undefined;
+      listGate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      return () => {
+        listGate = undefined;
         release();
       };
     },

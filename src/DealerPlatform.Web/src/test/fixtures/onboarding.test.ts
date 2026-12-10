@@ -409,6 +409,17 @@ describe("fakeOnboarding", () => {
       expect((await post("/sms/adopt-service", { messagingServiceSid: "TestService0001", replaceWebhooks: false })).status).toBe(200);
     });
 
+    it("A_held_adoption_list_is_recorded_and_answers_once_released", async () => {
+      const fake = setUp({ entitlements: [ownLimit], connections: [verified()], twilioAccounts: { [sid]: { authToken: "not-a-real-token", services: [service()] } } });
+      const release = fake.holdAdoptionList();
+      const pending = list();
+      // Released before it is awaited (no waiting in tests): it answers normally and was recorded once. That it waits while held is shown
+      // by the page test A_press_during_the_re_read_sends_nothing.
+      release();
+      expect((await pending).status).toBe(200);
+      expect(fake.requests.filter((r) => r.path === "sms/adoption")).toHaveLength(1);
+    });
+
     it("A_verified_campaign_without_a_sid_is_refused", async () => {
       setUp({ entitlements: [ownLimit], connections: [verified()], twilioAccounts: { [sid]: { authToken: "not-a-real-token", services: [service({ campaignSid: null })] } } });
       expect(await post("/sms/adopt-service", { messagingServiceSid: "TestService0001" })).toMatchObject({ status: 409, body: { reasonCode: "campaign-not-approved" } });

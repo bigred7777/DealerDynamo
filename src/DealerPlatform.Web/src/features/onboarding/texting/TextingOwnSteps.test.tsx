@@ -542,7 +542,7 @@ describe("Bring-your-own texting", () => {
     );
     await user.click(await within(panel()).findByRole("button", { name: "Connect Cedar texting" }));
     await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Connect the service" }));
-    const changed = await screen.findByRole("dialog", { name: '"Cedar texting" changed' });
+    const changed = await screen.findByRole("dialog", { name: '"Cedar texting" was not connected' });
     expect(within(changed).getByText(/The service's webhooks changed since the list was loaded/)).toBeInTheDocument();
     expect(within(changed).queryByRole("button", { name: /Replace/ })).not.toBeInTheDocument();
     expect(await axe(document.body)).toHaveNoViolations();
@@ -741,7 +741,12 @@ describe("Bring-your-own texting", () => {
     await user.click(within(dialog).getByRole("button", { name: "Switch this one off" }));
     expect(await within(dialog).findByText("Someone changed this connection after you opened this window, so nothing was changed.")).toBeInTheDocument();
     await user.click(within(dialog).getByRole("button", { name: "Reload" }));
-    expect(await within(dialog).findByText(/Keys are now stored for this connection/)).toBeInTheDocument();
+    const explanation = await within(dialog).findByText(/Keys are now stored for this connection/);
+    // The button the person was heading for is gone: focus goes to the explanation, and no "check it" line contradicts it.
+    await waitFor(() => {
+      expect(explanation).toHaveFocus();
+    });
+    expect(within(dialog).queryByText(/Reloaded/)).not.toBeInTheDocument();
     expect(within(dialog).queryByRole("button", { name: "Switch this one off" })).not.toBeInTheDocument();
     expect(within(dialog).queryByRole("textbox", { name: /Reason/ })).not.toBeInTheDocument();
     const disables = writes(fake, "connection-status").filter((r) => (r.body as { status: string }).status === "Disabled");
@@ -843,5 +848,97 @@ describe("Bring-your-own texting", () => {
     await user.click(railButton(/^7\. Go live/));
     await user.click(within(panel()).getByRole("button", { name: "Mark as done" }));
     expect(await screen.findByRole("dialog", { name: /Put Example North Store live/ })).toBeInTheDocument();
+  });
+
+  // ---- fix round 2: the consent rule and the re-read after a refusal ----
+
+  it.each<[string, Partial<TwilioServiceFixture>, RegExp, RegExp]>([
+    [
+      "incoming texts elsewhere, delivery results at DealerDynamo",
+      { inboundHost: "crm.example.com", statusHost: fakeWebhookHost, statusOf: "another" },
+      /^Now incoming texts go to crm\.example\.com\./,
+      /^Now delivery results go to hooks\.dealerdynamo\.example, DealerDynamo's own address\. It may belong to another DealerDynamo connection/,
+    ],
+    [
+      "delivery results elsewhere, incoming texts at DealerDynamo",
+      { inboundHost: fakeWebhookHost, inboundOf: "another", statusHost: "status.example.com" },
+      /^Now delivery results go to status\.example\.com\./,
+      /^Now incoming texts go to hooks\.dealerdynamo\.example, DealerDynamo's own address\. It may belong to another DealerDynamo connection/,
+    ],
+  ])("The_recorded_service_with_mixed_hosts_names_both_addresses: %s", async (_case, hosts, foreign, ours) => {
+    const { fake, user } = await open(
+      { connections: [connected()], rows: adopted("webhooks-changed", "ActionRequired"), twilioAccounts: { [sid]: { authToken: goodToken, services: [service(hosts)] } } },
+      { step: "own-service" },
+    );
+    await user.click(within(panel()).getByRole("button", { name: "Load the dealer's messaging services" }));
+    await user.click(await within(panel()).findByRole("button", { name: "Connect again Cedar texting" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText(foreign)).toBeInTheDocument();
+    expect(within(dialog).getByText(ours)).toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "Replace the webhooks and connect" }));
+    expect(await within(panel()).findByText("The messaging service is connected. Choose a number for each store next.")).toBeInTheDocument();
+    expect(writes(fake, "sms/adopt-service").map((r) => (r.body as { replaceWebhooks: boolean }).replaceWebhooks)).toEqual([true]);
+  });
+
+  /** Loads the list (no addresses), then the dealer points the service at their own system, and the person connects: refused. */
+  async function refusedAfterTheDealerChangedAnAddress(beforeConfirm: (fake: Awaited<ReturnType<typeof open>>["fake"]) => void) {
+    const opened = await open({ connections: [active()] }, { step: "own-service" });
+    const { fake, user } = opened;
+    await user.click(within(panel()).getByRole("button", { name: "Load the dealer's messaging services" }));
+    await user.click(await within(panel()).findByRole("button", { name: "Connect Cedar texting" }));
+    const listed = fake.twilioAccount(sid)?.services?.[0];
+    if (listed !== undefined) listed.inboundHost = "crm.example.com";
+    beforeConfirm(fake);
+    await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Connect the service" }));
+    return opened;
+  }
+
+  it("A_re_read_that_fails_offers_no_replace: no answer", async () => {
+    const { fake } = await refusedAfterTheDealerChangedAnAddress((f) => {
+      f.answerWith("sms/adoption", () => HttpResponse.error());
+    });
+    const dialog = await screen.findByRole("dialog", { name: '"Cedar texting" was not connected' });
+    expect(within(dialog).getByText("The list could not be read again. Nothing was connected.")).toBeInTheDocument();
+    expect(within(dialog).getByText("The dealer's messaging services could not be read.")).toBeInTheDocument();
+    expect(within(dialog).queryByRole("button", { name: /Replace/ })).not.toBeInTheDocument();
+    expect(writes(fake, "sms/adopt-service").map((r) => (r.body as { replaceWebhooks: boolean }).replaceWebhooks)).toEqual([false]);
+  });
+
+  it("A_re_read_that_fails_offers_no_replace: keys refused", async () => {
+    const { fake } = await refusedAfterTheDealerChangedAnAddress((f) => {
+      f.answerWith("sms/adoption", () => problemResponse(502, "provisioning-failed", "The provider call did not complete.", { reasonCode: "twilio-auth-failed" }));
+    });
+    const dialog = await screen.findByRole("dialog", { name: '"Cedar texting" was not connected' });
+    expect(within(dialog).getByText("The list could not be read again. Nothing was connected.")).toBeInTheDocument();
+    expect(within(dialog).getByText("Twilio no longer accepts the dealer's keys, so the list could not be read.")).toBeInTheDocument();
+    expect(within(dialog).queryByRole("button", { name: /Replace/ })).not.toBeInTheDocument();
+    expect(writes(fake, "sms/adopt-service").map((r) => (r.body as { replaceWebhooks: boolean }).replaceWebhooks)).toEqual([false]);
+  });
+
+  it("A_service_gone_from_the_fresh_list_is_said_and_nothing_is_written", async () => {
+    const { fake } = await refusedAfterTheDealerChangedAnAddress((f) => {
+      f.answerWith("sms/adoption", () => HttpResponse.json({ services: [], truncated: false }));
+    });
+    const dialog = await screen.findByRole("dialog", { name: '"Cedar texting" was not connected' });
+    expect(within(dialog).getByText(/The service is no longer in the dealer's Twilio account/)).toBeInTheDocument();
+    expect(within(dialog).queryByText(/webhooks changed/)).not.toBeInTheDocument();
+    expect(writes(fake, "sms/adopt-service")).toHaveLength(1);
+  });
+
+  it("A_press_during_the_re_read_sends_nothing", async () => {
+    let release: () => void = () => undefined;
+    const { fake, user } = await refusedAfterTheDealerChangedAnAddress((f) => {
+      release = f.holdAdoptionList();
+    });
+    await waitFor(() => {
+      expect(fake.requests.filter((r) => r.path === "sms/adoption")).toHaveLength(2);
+    });
+    const button = within(screen.getByRole("dialog")).getByRole("button", { name: /Connect the service|Working/ });
+    expect(button).toHaveAttribute("aria-disabled", "true");
+    await user.click(button);
+    expect(writes(fake, "sms/adopt-service")).toHaveLength(1);
+    release();
+    expect(await screen.findByText(/^Now incoming texts go to crm\.example\.com\./)).toBeInTheDocument();
+    expect(writes(fake, "sms/adopt-service")).toHaveLength(1);
   });
 });

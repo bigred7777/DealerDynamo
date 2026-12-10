@@ -42,8 +42,14 @@ export function useAdoptionList(tenantId: string, rooftopId: string | null) {
     load: () => {
       void refetch({ cancelRefetch: false });
     },
-    /** Loads the list again and answers it (joining a load already running); undefined when it could not be read. */
-    reload: async () => (await refetch({ cancelRefetch: false })).data,
+    /**
+     * Loads the list again (joining a load already running) and says whether this read succeeded: `ok` with the fresh list, else the
+     * error. On a failed read TanStack keeps the last list as `data`; it is not returned here, so nothing is built from an old list.
+     */
+    reload: async (): Promise<{ ok: true; list: AdoptionList } | { ok: false; error: unknown }> => {
+      const result = await refetch({ cancelRefetch: false });
+      return result.status === "success" ? { ok: true, list: result.data } : { ok: false, error: result.error };
+    },
   };
 }
 

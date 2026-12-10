@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { useSingleFlight } from "../../../../app/useSingleFlight";
 import { Button, Dialog, Spinner, Table, type Column } from "../../../../ui";
 import shared from "../../../../ui/shared.module.css";
 import { ActionOutcome } from "../../ActionOutcome";
@@ -22,15 +23,28 @@ interface Pending {
   foreign: WebhookTarget[];
   /** Addresses on DealerDynamo's own host that may belong to another DealerDynamo connection (they are moved here). */
   ours: WebhookTarget[];
-  /** The list read again after the server's refusal shows nothing to replace: the service changed, nothing can be confirmed. */
-  changed?: boolean;
+  /**
+   * After the server's refusal the list was read again and nothing can be confirmed: `changed` (the fresh row names nothing to
+   * replace), `gone` (the service is no longer in the dealer's account), `unread` (the list could not be read again; `error`).
+   */
+  blocked?: "changed" | "gone" | "unread" | undefined;
+  error?: unknown;
   rerun: boolean;
 }
 
-/** The first confirmation for a row: other systems' addresses, and DealerDynamo's own unless this is the service already recorded. */
-function pendingFor(service: AdoptionService, recorded: string | undefined): Pending {
+/**
+ * The consent a row asks for. `replaceWebhooks: true` is sent only from a confirmation that names every non-empty address of a row
+ * read for it, except an address known to be this connection's own where the server asks no consent. The list cannot tell who owns
+ * an address on DealerDynamo's host, so whenever `true` will be sent those are named too. It is sent when another system's address is
+ * on the row, or a DealerDynamo address on a service this connection has not recorded (it may be another connection's). Only the
+ * recorded service with nothing but DealerDynamo addresses is connected with `false`; the server then says if one is not its own.
+ */
+function consentFor(service: AdoptionService, recorded: string | undefined, rerun: boolean, all = false): Pending {
   const targets = webhookTargets(service);
-  return { service, foreign: targets.filter((t) => !t.ours), ours: service.sid === recorded ? [] : targets.filter((t) => t.ours), rerun: false };
+  const foreign = targets.filter((t) => !t.ours);
+  const ours = targets.filter((t) => t.ours);
+  const replace = all || foreign.length > 0 || (service.sid !== recorded && ours.length > 0);
+  return { service, foreign: replace ? foreign : [], ours: replace ? ours : [], rerun };
 }
 
 /**
@@ -39,9 +53,11 @@ function pendingFor(service: AdoptionService, recorded: string | undefined): Pen
  * the two webhooks point by host and whether that is DealerDynamo, and what the server would refuse as far as the list shows (the list
  * can be out of date, so "Connect" stays available and the server decides).
  *
- * Connecting is always confirmed. Webhooks pointing to another system: the confirmation names the host(s) that are replaced and sends
- * `replaceWebhooks: true`. Otherwise it sends `false`; if the server answers `webhooks-would-be-replaced` (the addresses on DealerDynamo's
- * host belong to another DealerDynamo connection), a second confirmation says so and sends `true`. The server's text is never parsed.
+ * Connecting is always confirmed, under the consent rule of `consentFor`: `replaceWebhooks: true` only from a confirmation naming every
+ * address of the row (per address, what it receives; DealerDynamo's own hedged as possibly another connection's). Otherwise `false`;
+ * if the server answers `webhooks-would-be-replaced`, the list is read again and a second confirmation is built from the fresh row only
+ * (a failed read, a service no longer listed or a row naming nothing: no consent, no write). One busy state covers the run and the
+ * re-read. The server's text is never parsed.
  * A first run reads the onboarding again and sends nothing when the service is already connected. Refusals show their remedies and
  * change nothing. After `webhooks-changed`, the connected service is connected again from its row.
  */
@@ -68,29 +84,45 @@ export function OwnServiceStep({ tenantId, dealerName, step, ready, onRefresh, r
   const modeSwitch = step.status.code === "mode-switch-not-supported";
   const canConnect = !readOnly && !done && blockedBy === undefined && !missing && !modeSwitch;
 
-  const confirm = async () => {
-    if (pending === undefined || pending.changed === true) return;
-    const replace = pending.foreign.length > 0 || pending.ours.length > 0;
-    const underWay = pending.rerun
-      ? undefined
-      : (tracks: readonly TrackView[]) => {
-          const latest = tracks.find((t) => t.track === "SmsBrand")?.units.find((u) => u.rooftopId === rooftopId)?.steps.find((s) => s.step === "messaging-service");
-          return latest?.status === "Done" || latest?.status === "WaitingOnProvider";
-        };
-    const result = await action.run({ sid: pending.service.sid, replace }, { alreadyUnderWay: underWay });
-    if (result?.kind === "refused" && result.code === "webhooks-would-be-replaced" && !replace) {
-      // The list may be out of date: read it again and ask from the fresh row (every address on DealerDynamo's host now counts, since the
-      // server says one belongs to another connection). Nothing to name there: the service changed, so nothing can be confirmed.
-      action.clear();
-      const fresh = (await reload())?.services.find((x) => x.sid === pending.service.sid);
-      const targets = fresh === undefined ? [] : webhookTargets(fresh);
-      const foreign = targets.filter((t) => !t.ours);
-      const ours = targets.filter((t) => t.ours);
-      setPending({ service: fresh ?? pending.service, foreign, ours, changed: foreign.length === 0 && ours.length === 0, rerun: true });
-      return;
-    }
-    setPending(undefined);
-  };
+  // One busy state over the run and the re-read after a refusal: a press meanwhile sends nothing.
+  const [working, setWorking] = useState(false);
+  const runOnce = useSingleFlight();
+  const confirm = () =>
+    runOnce(async () => {
+      if (pending === undefined || pending.blocked !== undefined) return;
+      setWorking(true);
+      try {
+        const replace = pending.foreign.length > 0 || pending.ours.length > 0;
+        const underWay = pending.rerun
+          ? undefined
+          : (tracks: readonly TrackView[]) => {
+              const latest = tracks.find((t) => t.track === "SmsBrand")?.units.find((u) => u.rooftopId === rooftopId)?.steps.find((s) => s.step === "messaging-service");
+              return latest?.status === "Done" || latest?.status === "WaitingOnProvider";
+            };
+        const result = await action.run({ sid: pending.service.sid, replace }, { alreadyUnderWay: underWay });
+        if (result?.kind === "refused" && result.code === "webhooks-would-be-replaced" && !replace) {
+          // The list may be out of date: read it again and ask only from a row this read returned (every address on DealerDynamo's host
+          // counts then, since the server says one is not this connection's). Nothing freshly read, or nothing to name: no consent.
+          action.clear();
+          const fresh = await reload();
+          if (!fresh.ok) {
+            setPending({ service: pending.service, foreign: [], ours: [], blocked: "unread", error: fresh.error, rerun: true });
+            return;
+          }
+          const row = fresh.list.services.find((x) => x.sid === pending.service.sid);
+          if (row === undefined) {
+            setPending({ service: pending.service, foreign: [], ours: [], blocked: "gone", rerun: true });
+            return;
+          }
+          const next = consentFor(row, recorded, true, true);
+          setPending(next.foreign.length === 0 && next.ours.length === 0 ? { ...next, blocked: "changed" } : next);
+          return;
+        }
+        setPending(undefined);
+      } finally {
+        setWorking(false);
+      }
+    });
 
   const error = query.error;
 
@@ -148,7 +180,7 @@ export function OwnServiceStep({ tenantId, dealerName, step, ready, onRefresh, r
             variant="secondary"
             busy={action.busy}
             onClick={() => {
-              setPending(pendingFor(s, recorded));
+              setPending(consentFor(s, recorded, false));
             }}
           >
             {s.sid === recorded ? "Connect again" : "Connect"}{" "}
@@ -210,9 +242,9 @@ export function OwnServiceStep({ tenantId, dealerName, step, ready, onRefresh, r
           <Table columns={columns} rows={list.services} rowKey={(s) => s.sid} caption="The dealer's messaging services" empty="The dealer's Twilio account has no messaging services." />
         </>
       )}
-      {pending?.changed === true && (
+      {pending?.blocked !== undefined && (
         <Dialog
-          title={`"${serviceName(pending.service)}" changed`}
+          title={`"${serviceName(pending.service)}" was not connected`}
           onClose={() => {
             setPending(undefined);
           }}
@@ -227,18 +259,29 @@ export function OwnServiceStep({ tenantId, dealerName, step, ready, onRefresh, r
             </Button>
           }
         >
-          <p className={styles.line}>
-            The service's webhooks changed since the list was loaded, so nothing was connected and there is nothing to confirm. Load the list again
-            and check the service.
-          </p>
+          {pending.blocked === "changed" && (
+            <p className={styles.line}>
+              The service's webhooks changed since the list was loaded, so nothing was connected and there is nothing to confirm. Load the list
+              again and check the service.
+            </p>
+          )}
+          {pending.blocked === "gone" && (
+            <p className={styles.line}>The service is no longer in the dealer's Twilio account, so nothing was connected. Check with the dealer.</p>
+          )}
+          {pending.blocked === "unread" && (
+            <>
+              <p className={styles.line}>The list could not be read again. Nothing was connected.</p>
+              <AdoptionListError tenantId={tenantId} error={pending.error} />
+            </>
+          )}
         </Dialog>
       )}
-      {pending !== undefined && pending.changed !== true && (
+      {pending !== undefined && pending.blocked === undefined && (
         <ConfirmActionDialog
           title={`Connect "${serviceName(pending.service)}" for ${dealerName}?`}
           confirmLabel={pending.foreign.length > 0 || pending.ours.length > 0 ? "Replace the webhooks and connect" : "Connect the service"}
           tone={pending.foreign.length > 0 || pending.ours.length > 0 ? "danger" : "primary"}
-          busy={action.busy}
+          busy={action.busy || working}
           onClose={() => {
             setPending(undefined);
           }}

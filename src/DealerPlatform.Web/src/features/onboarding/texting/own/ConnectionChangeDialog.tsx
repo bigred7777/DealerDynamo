@@ -86,6 +86,11 @@ export function ConnectionChangeDialog({
   const [problem, setProblem] = useState<{ id: number; title: string; code?: string | undefined; stale?: boolean } | undefined>(undefined);
   const [reloaded, setReloaded] = useState(false);
   const bannerRef = useRef<HTMLDivElement>(null);
+  const reasonRef = useRef<HTMLParagraphElement>(null);
+  const [focusReason, setFocusReason] = useState(0);
+  useEffect(() => {
+    if (focusReason > 0) reasonRef.current?.focus();
+  }, [focusReason]);
   useEffect(() => {
     if (problem !== undefined) bannerRef.current?.focus();
   }, [problem]);
@@ -117,7 +122,10 @@ export function ConnectionChangeDialog({
     }
     setPinned(latest);
     setProblem(undefined);
-    setReloaded(true);
+    // The change no longer applies: the confirm button the person was heading for is gone, so focus goes to the explanation.
+    const stillAllowed = allowed?.(latest) === undefined;
+    setReloaded(stillAllowed);
+    if (!stillAllowed) setFocusReason((n) => n + 1);
   };
   return (
     <Dialog
@@ -168,7 +176,7 @@ export function ConnectionChangeDialog({
         {notAllowed === undefined ? (
           explain(pinned)
         ) : (
-          <p className={styles.line} role="status">
+          <p ref={reasonRef} tabIndex={-1} className={styles.line} role="status">
             {notAllowed}
           </p>
         )}
