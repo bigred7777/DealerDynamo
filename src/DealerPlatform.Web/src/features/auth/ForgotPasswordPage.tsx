@@ -44,7 +44,7 @@ export function ForgotPasswordPage() {
 
   if (sent) {
     return (
-      <AuthLayout title="Check your email">
+      <AuthLayout title="Check your email" step="sent">
         <p className={styles.text}>If an account uses that email address, we have sent it a link to choose a new password.</p>
         <p className={styles.text}>The email can take a few minutes to arrive. Check your junk or spam folder if you do not see it.</p>
         <p className={styles.text}>
@@ -55,7 +55,7 @@ export function ForgotPasswordPage() {
   }
 
   return (
-    <AuthLayout title="Reset your password">
+    <AuthLayout title="Reset your password" step="form">
       {problem !== undefined && <Banner key={problem.id} tone="bad" title={problem.title} />}
       <p className={styles.text}>Enter the email address you sign in with. We will send you a link to choose a new password.</p>
       <form className={styles.form} noValidate onSubmit={(event) => void handleSubmit(onSubmit)(event)}>

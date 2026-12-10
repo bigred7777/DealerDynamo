@@ -45,7 +45,7 @@ export function AcceptInvitePage() {
 
   if (outcome === "done") {
     return (
-      <AuthLayout title="Your account is ready">
+      <AuthLayout title="Your account is ready" step="done">
         <p className={styles.text}>
           Sign in with the email address the invitation was sent to and your new password. You will then set up an authenticator app.
         </p>
@@ -58,7 +58,7 @@ export function AcceptInvitePage() {
 
   if (outcome === "emailInUse") {
     return (
-      <AuthLayout title="You already have an account">
+      <AuthLayout title="You already have an account" step="emailInUse">
         <p className={styles.text}>
           An account already uses this email address. Sign in with it, or reset its password if you have forgotten it.
         </p>
@@ -76,7 +76,7 @@ export function AcceptInvitePage() {
 
   if (outcome === "refused" || token === undefined) {
     return (
-      <AuthLayout title="This invitation link does not work">
+      <AuthLayout title="This invitation link does not work" step="refused">
         <p className={styles.text}>
           The invitation may have expired or was already used, or the link was cut short by your email program. Ask the person who
           invited you to send a new invitation.
@@ -89,7 +89,7 @@ export function AcceptInvitePage() {
   }
 
   return (
-    <AuthLayout title="Set your password">
+    <AuthLayout title="Set your password" step="form">
       <p className={styles.text}>You have been invited to DealerDynamo. Choose a password to finish making your account.</p>
       <NewPasswordForm submitLabel="Set password" onSubmit={onSubmit} problem={problem} />
     </AuthLayout>

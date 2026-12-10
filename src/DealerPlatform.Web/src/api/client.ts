@@ -26,6 +26,12 @@ export function resetAntiforgery(): void {
   generation += 1;
 }
 
+/**
+ * The session each write (and its copy for the one retry) began in. `send` refuses a write whose session is no longer the current
+ * one, whatever was awaited since the write began.
+ */
+const boundSessions = new WeakMap<Request, number>();
+
 function origin(): string {
   return globalThis.location.origin;
 }
@@ -35,6 +41,17 @@ function origin(): string {
  * global fetch is looked up per request, so a test's mock network (installed after this module loads) sees every request.
  */
 async function send(request: Request): Promise<Response> {
+  // The last check, in the same synchronous run as the fetch call: nothing can end the session between it and the bytes leaving.
+  if (!safeMethods.has(request.method)) {
+    const session = boundSessions.get(request);
+    if (session === undefined) {
+      // A write that did not come through the antiforgery middleware has no session to be checked against: never send it.
+      throw new Error("A write was not bound to a session.");
+    }
+    if (session !== currentSessionGeneration()) {
+      throw new SessionEndedError();
+    }
+  }
   try {
     return await globalThis.fetch(request);
   } catch (error) {
@@ -117,6 +134,10 @@ const writes = new Map<string, { copy: Request; token: string; session: number }
  * Adds the antiforgery token to every state-changing request. A write the API refuses for a missing or stale token (a token is bound
  * to the signed-in user, so signing in makes the previous one stale) is retried once with a fresh token; no other refusal is retried.
  * A 401 calls the `onUnauthorized` handler, except from the sign-in requests.
+ *
+ * A write belongs to the session it began in (`currentSessionGeneration()`, read before anything is awaited). After every await
+ * between there and a send (the first one or the retry) the session is compared again, and `send` compares once more as it calls
+ * fetch. A write whose session has ended fails with `SessionEndedError` and is never sent or replayed under the next session.
  */
 const antiforgery: Middleware = {
   async onRequest({ request, id }) {
@@ -136,7 +157,10 @@ const antiforgery: Middleware = {
     }
     request.headers.set(antiforgeryHeader, result.token);
     // Copied before sending: a body can be read only once, and the retry must send the same one.
-    writes.set(id, { copy: request.clone(), token: result.token, session });
+    const copy = request.clone();
+    boundSessions.set(request, session);
+    boundSessions.set(copy, session);
+    writes.set(id, { copy, token: result.token, session });
     return request;
   },
 
@@ -161,6 +185,11 @@ const antiforgery: Middleware = {
       token = undefined;
     }
     const fresh = await currentToken();
+    // The session ended (and the next may have begun) while the replacement token was on its way: that token, and the cookies the
+    // browser now holds, belong to whoever is signed in now. Never replay the write. Nothing is awaited between here and `send`.
+    if (write.session !== currentSessionGeneration()) {
+      throw new SessionEndedError();
+    }
     if ("refusal" in fresh) {
       return fresh.refusal.clone();
     }

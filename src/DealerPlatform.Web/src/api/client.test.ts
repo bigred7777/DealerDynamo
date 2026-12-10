@@ -195,6 +195,314 @@ describe("api client", () => {
     expect(attempts).toBe(0);
   });
 
+  /** The API's answer to a write whose token is missing or stale. */
+  const staleToken = () => problemResponse(400, "antiforgery-invalid", "The antiforgery token is missing or invalid.");
+  const statusBody = { status: "Active" as const, reason: "" };
+
+  it("A write refused for its token is not replayed when the session ends while the replacement token is fetched", async () => {
+    let tokenRequests = 0;
+    let releaseToken: () => void = () => undefined;
+    const tokenHeld = new Promise<void>((resolve) => {
+      releaseToken = resolve;
+    });
+    let attempts = 0;
+    server.use(
+      http.get("/api/account/antiforgery", async () => {
+        tokenRequests += 1;
+        if (tokenRequests === 2) {
+          await tokenHeld;
+        }
+        return HttpResponse.json({ token: `test-token-${String(tokenRequests)}` });
+      }),
+      http.post("/api/account/logout", () => {
+        attempts += 1;
+        return staleToken();
+      }),
+    );
+
+    // Session A's write is refused for its token; the replacement token request hangs.
+    const sent = api.POST("/api/account/logout").catch((e: unknown) => e);
+    await vi.waitFor(() => {
+      expect(tokenRequests).toBe(2);
+    });
+    expect(attempts).toBe(1);
+    // A ends (the app marks the session ended and resets the token); only then does the replacement token arrive.
+    markSessionEnded();
+    resetAntiforgery();
+    releaseToken();
+    const failure = await sent;
+
+    expect(failure).toBeInstanceOf(SessionEndedError);
+    expect(attempts).toBe(1);
+  });
+
+  it("A write refused for its token is not replayed under the next session, whose own writes go out with its own token", async () => {
+    let tokenRequests = 0;
+    let releaseToken: () => void = () => undefined;
+    const tokenHeld = new Promise<void>((resolve) => {
+      releaseToken = resolve;
+    });
+    const statusWrites: (string | null)[] = [];
+    const flagWrites: (string | null)[] = [];
+    server.use(
+      http.get("/api/account/antiforgery", async () => {
+        tokenRequests += 1;
+        const mine = tokenRequests;
+        if (mine === 2) {
+          // The replacement token for session A's write. By the time it is answered the browser holds session B's cookies.
+          await tokenHeld;
+        }
+        return HttpResponse.json({ token: `test-token-${String(mine)}` });
+      }),
+      http.post("/ops/tenants/:tenantId/status", ({ request }) => {
+        statusWrites.push(request.headers.get("X-CSRF-TOKEN"));
+        return staleToken();
+      }),
+      http.post("/ops/tenants/:tenantId/feature-flags", ({ request }) => {
+        flagWrites.push(request.headers.get("X-CSRF-TOKEN"));
+        return HttpResponse.json({});
+      }),
+    );
+
+    // Session A's write is refused for its token; the replacement token request hangs.
+    const sentByA = api.POST("/ops/tenants/{tenantId}/status", { params: { path: { tenantId } }, body: statusBody }).catch((e: unknown) => e);
+    await vi.waitFor(() => {
+      expect(tokenRequests).toBe(2);
+    });
+    // A ends, then B signs in (the app resets the token on both) and B writes: it does not wait on A's token request.
+    markSessionEnded();
+    resetAntiforgery();
+    resetAntiforgery();
+    const sentByB = await api.POST("/ops/tenants/{tenantId}/feature-flags", { params: { path: { tenantId } }, body: { module: "crm", enabled: true } });
+    expect(sentByB.response.status).toBe(200);
+    expect(tokenRequests).toBe(3);
+    // Only now is A's replacement token answered.
+    releaseToken();
+    const failure = await sentByA;
+
+    expect(failure).toBeInstanceOf(SessionEndedError);
+    expect(statusWrites).toEqual(["test-token-1"]);
+    // The late token was not kept: B's next write still carries B's token, with no new token request.
+    await api.POST("/ops/tenants/{tenantId}/feature-flags", { params: { path: { tenantId } }, body: { module: "crm", enabled: true } });
+    expect(flagWrites).toEqual(["test-token-3", "test-token-3"]);
+    expect(tokenRequests).toBe(3);
+  });
+
+  it("A refused replacement token is not reported to a write whose session ended while it was fetched", async () => {
+    let tokenRequests = 0;
+    let releaseToken: () => void = () => undefined;
+    const tokenHeld = new Promise<void>((resolve) => {
+      releaseToken = resolve;
+    });
+    let attempts = 0;
+    server.use(
+      http.get("/api/account/antiforgery", async () => {
+        tokenRequests += 1;
+        if (tokenRequests === 1) {
+          return HttpResponse.json({ token: "test-token-1" });
+        }
+        await tokenHeld;
+        return problemResponse(401, "unauthenticated", "Sign-in required.");
+      }),
+      http.post("/api/account/logout", () => {
+        attempts += 1;
+        return staleToken();
+      }),
+    );
+
+    const sent = api.POST("/api/account/logout").catch((e: unknown) => e);
+    await vi.waitFor(() => {
+      expect(tokenRequests).toBe(2);
+    });
+    markSessionEnded();
+    resetAntiforgery();
+    releaseToken();
+
+    // A late result like any other: not the token request's 401, which says nothing about this write.
+    expect(await sent).toBeInstanceOf(SessionEndedError);
+    expect(attempts).toBe(1);
+  });
+
+  it("A token requested under one session is neither kept for nor shared with the next session's writes", async () => {
+    let tokenRequests = 0;
+    let releaseToken: () => void = () => undefined;
+    const tokenHeld = new Promise<void>((resolve) => {
+      releaseToken = resolve;
+    });
+    const statusWrites: (string | null)[] = [];
+    const flagWrites: (string | null)[] = [];
+    server.use(
+      http.get("/api/account/antiforgery", async () => {
+        tokenRequests += 1;
+        const mine = tokenRequests;
+        if (mine === 1) {
+          await tokenHeld;
+        }
+        return HttpResponse.json({ token: `test-token-${String(mine)}` });
+      }),
+      http.post("/ops/tenants/:tenantId/status", ({ request }) => {
+        statusWrites.push(request.headers.get("X-CSRF-TOKEN"));
+        return HttpResponse.json({});
+      }),
+      http.post("/ops/tenants/:tenantId/feature-flags", ({ request }) => {
+        flagWrites.push(request.headers.get("X-CSRF-TOKEN"));
+        return HttpResponse.json({});
+      }),
+    );
+    const flag = () => api.POST("/ops/tenants/{tenantId}/feature-flags", { params: { path: { tenantId } }, body: { module: "crm", enabled: true } });
+
+    // Two of session A's writes wait on one token request, which hangs.
+    const first = api.POST("/ops/tenants/{tenantId}/status", { params: { path: { tenantId } }, body: statusBody }).catch((e: unknown) => e);
+    const second = api.POST("/ops/tenants/{tenantId}/status", { params: { path: { tenantId } }, body: statusBody }).catch((e: unknown) => e);
+    await vi.waitFor(() => {
+      expect(tokenRequests).toBe(1);
+    });
+    // A ends and B signs in. B's write starts its own token request instead of joining A's.
+    markSessionEnded();
+    resetAntiforgery();
+    resetAntiforgery();
+    await flag();
+    expect(tokenRequests).toBe(2);
+    // A's token arrives late: neither of A's writes is sent, and the token is not stored over B's.
+    releaseToken();
+    expect(await first).toBeInstanceOf(SessionEndedError);
+    expect(await second).toBeInstanceOf(SessionEndedError);
+    await flag();
+
+    expect(statusWrites).toEqual([]);
+    expect(flagWrites).toEqual(["test-token-2", "test-token-2"]);
+    expect(tokenRequests).toBe(2);
+  });
+
+  it("A session that ends after the last check and before the request leaves is caught at the point of sending", async () => {
+    countTokenRequests();
+    let attempts = 0;
+    server.use(
+      http.post("/api/account/logout", () => {
+        attempts += 1;
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+
+    // A request's own middleware runs after the antiforgery middleware and before the fetch: the last moment before sending.
+    const failure: unknown = await api
+      .POST("/api/account/logout", {
+        middleware: [
+          {
+            onRequest() {
+              markSessionEnded();
+              return undefined;
+            },
+          },
+        ],
+      })
+      .catch((e: unknown) => e);
+
+    expect(failure).toBeInstanceOf(SessionEndedError);
+    expect(attempts).toBe(0);
+    // The next session's write is not affected.
+    const { response } = await api.POST("/api/account/logout");
+    expect(response.status).toBe(204);
+    expect(attempts).toBe(1);
+  });
+
+  it("A write that reaches the point of sending without a session is not sent", async () => {
+    countTokenRequests();
+    let attempts = 0;
+    server.use(
+      http.post("/api/account/logout", () => {
+        attempts += 1;
+        return new HttpResponse(null, { status: 204 });
+      }),
+    );
+
+    // A later middleware swaps the request for another one, which the antiforgery middleware never saw.
+    const failure: unknown = await api
+      .POST("/api/account/logout", { middleware: [{ onRequest: ({ request }) => new Request(request) }] })
+      .catch((e: unknown) => e);
+
+    expect(failure).toBeInstanceOf(Error);
+    expect((failure as Error).message).toBe("A write was not bound to a session.");
+    expect(attempts).toBe(0);
+  });
+
+  it("Signing in does not stop the sign-in request's own replay or the first write after it", async () => {
+    const tokens = countTokenRequests();
+    const logins: (string | null)[] = [];
+    const writes: (string | null)[] = [];
+    server.use(
+      http.post("/api/account/login", ({ request }) => {
+        logins.push(request.headers.get("X-CSRF-TOKEN"));
+        return request.headers.get("X-CSRF-TOKEN") === "test-token-1"
+          ? staleToken()
+          : HttpResponse.json({ requiresTwoFactor: false, mfaEnrollmentRequired: false });
+      }),
+      http.post("/ops/tenants/:tenantId/status", ({ request }) => {
+        writes.push(request.headers.get("X-CSRF-TOKEN"));
+        return HttpResponse.json({});
+      }),
+    );
+
+    // An earlier session ended in this page; then the person signs in again.
+    markSessionEnded();
+    resetAntiforgery();
+    const login = await api.POST("/api/account/login", { body: { email: "operator@example.test", password: "not-a-real-password" } });
+    // What the sign-in page does on success: the token was the signed-out visitor's.
+    resetAntiforgery();
+    const write = await api.POST("/ops/tenants/{tenantId}/status", { params: { path: { tenantId } }, body: statusBody });
+
+    expect(login.response.status).toBe(200);
+    expect(logins).toEqual(["test-token-1", "test-token-2"]);
+    expect(write.response.status).toBe(200);
+    expect(writes).toEqual(["test-token-3"]);
+    expect(tokens.count()).toBe(3);
+  });
+
+  it("Requests that change nothing are sent whatever happens to the session", async () => {
+    let tokenRequests = 0;
+    let reads = 0;
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    server.use(
+      http.get("/api/account/antiforgery", () => {
+        tokenRequests += 1;
+        return HttpResponse.json({ token: "test-token-1" });
+      }),
+      http.get("/ops/tenants/:tenantId", async () => {
+        reads += 1;
+        await held;
+        return HttpResponse.json({ id: tenantId });
+      }),
+    );
+
+    const read = api.GET("/ops/tenants/{tenantId}", { params: { path: { tenantId } } });
+    await vi.waitFor(() => {
+      expect(reads).toBe(1);
+    });
+    markSessionEnded();
+    release();
+    const { response } = await read;
+    // And one sent by a request's own middleware-ended session: a GET is not bound to a session.
+    const after = await api.GET("/ops/tenants/{tenantId}", {
+      params: { path: { tenantId } },
+      middleware: [
+        {
+          onRequest() {
+            markSessionEnded();
+            return undefined;
+          },
+        },
+      ],
+    });
+
+    expect(response.status).toBe(200);
+    expect(after.response.status).toBe(200);
+    expect(reads).toBe(2);
+    expect(tokenRequests).toBe(0);
+  });
+
   it("Stale_token_retry_replays_a_non_json_body", async () => {
     countTokenRequests();
     const received: { token: string | null; note: FormDataEntryValue | null; file: string | undefined }[] = [];

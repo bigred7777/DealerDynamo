@@ -175,7 +175,11 @@ function Setup({ onVerified }: { onVerified: (codes: string[]) => void }) {
     );
   }
 
-  return <AuthLayout title="Set up your authenticator app">{content}</AuthLayout>;
+  return (
+    <AuthLayout title="Set up your authenticator app" step="setup">
+      {content}
+    </AuthLayout>
+  );
 }
 
 function RecoveryCodes({ codes }: { codes: string[] }) {
@@ -202,7 +206,7 @@ function RecoveryCodes({ codes }: { codes: string[] }) {
   };
 
   return (
-    <AuthLayout title="Save your recovery codes">
+    <AuthLayout title="Save your recovery codes" step="recoveryCodes">
       <p className={styles.text}>
         If you lose your phone, each of these codes lets you sign in once instead of a code from the app. Keep them somewhere safe, such as
         a password manager. They will not be shown again.
