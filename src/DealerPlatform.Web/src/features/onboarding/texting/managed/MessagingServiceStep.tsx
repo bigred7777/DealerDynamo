@@ -38,7 +38,7 @@ export function MessagingServiceStep({ tenantId, step, ready, onRefresh, readOnl
       runLabel={rerun ? "Run again" : "Set up the messaging service"}
       runBusy={run.action.busy}
       runUnavailable={firstRun ? blockedWords(blockedBy) : undefined}
-      outcome={<ActionOutcome outcome={run.action.outcome} onShown={run.action.shown} tracks={onboardingTabs.texting} doneText="The messaging service is set up." />}
+      outcome={<ActionOutcome owner={{ track: step.definition.track, rooftopId: step.rooftopId, view: step.view }} outcome={run.action.outcome} onShown={run.action.shown} tracks={onboardingTabs.texting} doneText="The messaging service is set up." />}
     >
       {run.pending !== undefined && (
         <ConfirmActionDialog

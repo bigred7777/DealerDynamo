@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { problemResponse } from "../handlers";
 import { server } from "../server";
 import { connection, entitlement, fakeEntitlementId } from "./limits";
@@ -48,13 +48,26 @@ describe("fakeOnboarding", () => {
   });
 
   it("Runs_one_action_per_dealer_at_a_time", async () => {
-    setUp({ actionDelay: 50, profiles: [null], connections: [managed], rows: brandDone("business-profile") });
+    const fake = setUp({ profiles: [null], connections: [managed], rows: brandDone("business-profile") });
+    const release = fake.holdActions();
     const first = post("/sms/brand", { rooftopId: null });
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    expect((await stepOf("SmsBrand", null, "brand"))?.status).toBe("InProgress");
+    await vi.waitFor(async () => {
+      expect((await stepOf("SmsBrand", null, "brand"))?.status).toBe("InProgress");
+    });
     const second = await post("/sms/subaccount", { rooftopId: null });
     expect(second).toMatchObject({ status: 409, body: { reasonCode: "provisioning-busy" } });
+    // The mode and the store's brand unit are checked before the lock: those refusals come first.
+    expect(await post("/sms/subaccount", { rooftopId: north })).toMatchObject({ status: 409, body: { reasonCode: "not-a-brand-unit" } });
+    release();
     expect((await first).status).toBe(200);
+    expect((await stepOf("SmsBrand", null, "brand"))?.status).toBe("WaitingOnProvider");
+  });
+
+  it("Reuses_a_stores_subaccount_only_with_its_id_and_secret", async () => {
+    const fake = setUp({ connections: [connection("Sms", { config: {}, secretVersion: 0 })] });
+    const answer = await post("/sms/subaccount", { rooftopId: null });
+    expect(answer.status).toBe(200);
+    expect(fake.connections()).toHaveLength(2);
   });
 
   it("Refuses_managed_actions_for_a_dealer_owned_channel", async () => {
@@ -88,7 +101,10 @@ describe("fakeOnboarding", () => {
     expect((await post("/sms/business-profile", { rooftopId: null, ...profile }, { "If-Match": '"stale"' })).status).toBe(412);
     server.resetHandlers();
     setUp({ connections: [managed], profiles: [null], rows: [{ track: "SmsBrand", step: "business-profile", status: "Done" }] });
-    expect(await post("/sms/business-profile", { rooftopId: null, ...profile })).toMatchObject({ status: 409, body: { reasonCode: "business-profile-approved" } });
+    expect(await post("/sms/business-profile", { rooftopId: null, ...profile })).toMatchObject({
+      status: 409,
+      body: { reasonCode: "business-profile-approved", step: { step: "business-profile", status: "Done" } },
+    });
     server.resetHandlers();
     setUp({ connections: [managed], profiles: [null], rows: [{ track: "SmsBrand", step: "business-profile", status: "WaitingOnProvider" }] });
     expect(await post("/sms/business-profile", { rooftopId: null, ...profile })).toMatchObject({ status: 409, body: { reasonCode: "business-profile-in-review" } });

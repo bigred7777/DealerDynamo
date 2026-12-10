@@ -216,6 +216,7 @@ export function CampaignStep({ tenantId, step, ready, onRefresh, readOnly, unitN
       outcome={
         <ActionOutcome
           outcome={run.action.outcome}
+          owner={{ track: step.definition.track, rooftopId: step.rooftopId, view: step.view }}
           onShown={run.action.shown}
           tracks={onboardingTabs.texting}
           hasFieldErrors={refusal?.fieldErrors !== undefined}

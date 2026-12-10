@@ -6,7 +6,7 @@ import { isSessionEnded } from "../../api/queryClient";
 import { useAppMutation } from "../../api/useAppMutation";
 import { useActionStore, type TaggedOutcome } from "./actionStore";
 import { stateWords, wordsForServerStatus } from "./onboardingStatus";
-import type { TrackView } from "./types";
+import type { OnboardingTrack, TrackView } from "./types";
 import { onboardingKey, type OnboardingData } from "./useOnboarding";
 
 /**
@@ -42,10 +42,16 @@ export interface SendResult<TData> {
   response: Response;
 }
 
-/** The step an action belongs to: its key (`stepKey`) and its title (for the announcement when it ends on another step). */
+/**
+ * The step an action belongs to: its key (`stepKey`), its title (for the announcement when it ends on another step), and where the
+ * server keeps it (`track`, `rooftopId`, `serverStep`; null for a step that is not a server step), to note its state after the action.
+ */
 export interface ActionOwner {
   key: string;
   title: string;
+  track: OnboardingTrack;
+  rooftopId: string | null;
+  serverStep: string | null;
 }
 
 export interface ProvisioningActionOptions<TVariables, TData> {
@@ -55,7 +61,11 @@ export interface ProvisioningActionOptions<TVariables, TData> {
   send: (api: ApiClient, variables: TVariables) => Promise<SendResult<TData>>;
   /** More queries to re-read after the action (for example the connections after the Twilio account step). */
   alsoRefresh?: readonly QueryKey[] | undefined;
+  /** How long to wait for the re-read after the action before releasing the step anyway (default 30 seconds). */
+  rereadTimeoutMs?: number | undefined;
 }
+
+export const rereadTimeoutMs = 30_000;
 
 export interface RunOptions {
   /**
@@ -95,7 +105,13 @@ function statusOf(data: unknown): string | undefined {
  *   waits for them (see `ActionStore`). A run whose session ended records nothing.
  * Use one per step component (each with its own `owner`).
  */
-export function useProvisioningAction<TVariables, TData>({ tenantId, owner, send, alsoRefresh = noKeys }: ProvisioningActionOptions<TVariables, TData>) {
+export function useProvisioningAction<TVariables, TData>({
+  tenantId,
+  owner,
+  send,
+  alsoRefresh = noKeys,
+  rereadTimeoutMs: timeoutMs = rereadTimeoutMs,
+}: ProvisioningActionOptions<TVariables, TData>) {
   const queryClient = useQueryClient();
   const store = useActionStore();
   const mutation = useAppMutation({
@@ -107,7 +123,7 @@ export function useProvisioningAction<TVariables, TData>({ tenantId, owner, send
     },
   });
   const { mutateAsync } = mutation;
-  const { key, title } = owner;
+  const { key, title, track, rooftopId, serverStep } = owner;
 
   const run = useCallback(
     async (variables: TVariables, { alreadyUnderWay }: RunOptions = {}): Promise<ActionOutcome<TData> | undefined> => {
@@ -138,12 +154,33 @@ export function useProvisioningAction<TVariables, TData>({ tenantId, owner, send
               ? stateWords.needsAttention
               : undefined;
         if (words !== undefined) store.expectChange(key, words);
-        await Promise.all([onboardingKey(tenantId), ...alsoRefresh].map((queryKey) => queryClient.invalidateQueries({ queryKey })));
       }
-      store.finish(key, title, result);
+      if (result === undefined) {
+        store.finish(key, title, undefined);
+        return undefined;
+      }
+      // The re-read, bounded: past the timeout the step is released and the outcome says the status could not be read again yet.
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const landed = await Promise.race([
+        // "all": read again even while no wizard is on screen (the person is on another tab), so the outcome's note of the step is right.
+        Promise.all([onboardingKey(tenantId), ...alsoRefresh].map((queryKey) => queryClient.invalidateQueries({ queryKey, refetchType: "all" }))).then(() => true),
+        new Promise<boolean>((resolve) => {
+          timer = setTimeout(() => {
+            resolve(false);
+          }, timeoutMs);
+        }),
+      ]);
+      clearTimeout(timer);
+      let signature: string | undefined;
+      if (landed && serverStep !== null) {
+        const tracks = queryClient.getQueryData<OnboardingData>(onboardingKey(tenantId))?.tracks ?? [];
+        const latest = tracks.find((t) => t.track === track)?.units.find((u) => u.rooftopId === rooftopId)?.steps.find((s) => s.step === serverStep);
+        signature = latest === undefined ? undefined : `${latest.status}|${latest.updatedAt ?? ""}`;
+      }
+      store.finish(key, title, result, { signature, unread: !landed });
       return result;
     },
-    [store, key, title, mutateAsync, queryClient, tenantId, alsoRefresh],
+    [store, key, title, track, rooftopId, serverStep, mutateAsync, queryClient, tenantId, alsoRefresh, timeoutMs],
   );
 
   const shown = useCallback(

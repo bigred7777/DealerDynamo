@@ -77,8 +77,6 @@ export interface FakeOnboardingOptions {
   noSenderAddress?: boolean;
   /** The server's clock. Default `fakeServerNow`. */
   now?: () => Date;
-  /** Milliseconds a provisioning action takes; while it runs its step reads InProgress. Default 0. */
-  actionDelay?: number;
   /** The business name in the campaign's opt-in wording. */
   brandName?: string;
 }
@@ -96,6 +94,8 @@ export interface FakeOnboarding {
   connections: () => Connection[];
   /** Answer requests to `path` ("" for the onboarding read, "sms/brand", "step", "business-profile", ...) with this instead. */
   answerWith: (path: string, respond: (() => Response | Promise<Response>) | undefined) => void;
+  /** From now on, actions stop with their step InProgress until the returned function is called (which releases them all). */
+  holdActions: () => () => void;
 }
 
 let sequence = 0;
@@ -135,7 +135,8 @@ const states = /^[A-Z]{2}$/;
  *   code); If-Match once the row exists (428 / 412), none when it does not (412); clears `lastError`; 200 with the step and its ETag.
  * - The `/sms/*` actions with their preconditions and refusals (409 `onboarding-out-of-order` with `blockingStep` and a reason code;
  *   409 `provisioning-failed` with a reason code), answering 200 with the step as stored. A waiting or done step's action answers the
- *   stored state. With `actionDelay`, the step reads InProgress while the action runs.
+ *   stored state. After `holdActions()`, an action stops with its step InProgress (as the real server records its intent) until
+ *   released.
  * - The campaign text, the throughput (If-Match on the campaign step, required), the store unit revert, the connections and the
  *   contract limits.
  * - One action per dealer at a time (409 `provisioning-busy` while another runs, as the server's lock); managed actions refused
@@ -143,6 +144,8 @@ const states = /^[A-Z]{2}$/;
  *   connection). An `answerWith` override's provider failure is recorded on the step as the server would (502
  *   `provider-outcome-unknown` / 503 `provider-unavailable`: InProgress with the code; 422 or `twilio-auth-failed`: ActionRequired).
  * - The GET carries a `Date` header from the fake's clock.
+ * Simplified on purpose: the order of some validations differs from the server's (a refusal may name another invalid field first);
+ * a store is "live" here when its `live` step is Done (the server also needs its brand track Done).
  * Not modelled yet (Tasks 14 and 15): the bring-your-own actions (adopt service, adopt number), the email actions and their
  * `own-domain-required` rule, the messaging service's `webhook-update-failed` re-run, the store revert's AuthFailed connection case.
  * The reconciler never runs by itself: tests move waiting steps with `setStep`.
@@ -231,11 +234,13 @@ export function fakeOnboarding(tenantId: string, options: FakeOnboardingOptions)
     const r = row(track, rooftopId, step);
     return HttpResponse.json({ action, rooftopId, step, status: r?.status ?? null, providerRef: r?.providerRef ?? null, lastError: r?.lastError ?? null, ...extra });
   };
-  /** Runs an action: InProgress at once, then the final state after `actionDelay`. */
+  /** Set by `holdActions()`: actions wait on it after recording their intent. */
+  let gate: Promise<void> | undefined;
+  /** Runs an action: InProgress at once (its intent), held while `gate` is set, then the final state. */
   const act = async (track: Track, rooftopId: string | null, step: string, final: Omit<StepRowFixture, "track" | "rooftopId" | "step">) => {
-    if ((options.actionDelay ?? 0) > 0) {
+    if (gate !== undefined) {
       put({ track, rooftopId, step, status: "InProgress", updatedBy: fakeOperatorId });
-      await new Promise((resolve) => setTimeout(resolve, options.actionDelay));
+      await gate;
     }
     put({ track, rooftopId, step, updatedBy: "twilio-provisioning", ...final });
   };
@@ -277,6 +282,16 @@ export function fakeOnboarding(tenantId: string, options: FakeOnboardingOptions)
   };
   const managedActions = new Set(["sms/subaccount", "sms/business-profile", "sms/brand", "sms/campaign", "sms/messaging-service", "sms/number"]);
   let running = false;
+  /** The refusals the server makes before taking the dealer's lock (the store not being a brand unit). */
+  const beforeLock = (path: string, body: Body): Response | undefined => {
+    const rooftopId = rooftopOf(body);
+    if (rooftopId === null || !knownStore(rooftopId)) return undefined;
+    if (path === "sms/subaccount" && !profiles.has(rooftopId)) return refused("not-a-brand-unit");
+    if (path === "sms/campaign" && ownBrandOf(rooftopId) === null) {
+      return refused(entitled("sms.campaignPerRooftop", rooftopId) === "true" ? "campaign-per-rooftop-not-supported" : "not-a-brand-unit");
+    }
+    return undefined;
+  };
   /** The request an action is answering (for the business-profile action's If-Match). */
   let currentRequest: Request | undefined;
   const action = (path: string, handle: (body: Body) => Response | Promise<Response>) =>
@@ -289,9 +304,12 @@ export function fakeOnboarding(tenantId: string, options: FakeOnboardingOptions)
         await recordOverride(path, body, response);
         return response;
       }
+      // As the server: the mode and the store's brand unit are checked before the dealer's lock is taken.
+      if (managedActions.has(path) && dealerOwned()) return refused("account-mode-dealer-owned");
+      const early = beforeLock(path, body);
+      if (early !== undefined) return early;
       // One action per dealer at a time (the server's application lock).
       if (running) return refused("provisioning-busy");
-      if (managedActions.has(path) && dealerOwned()) return refused("account-mode-dealer-owned");
       running = true;
       currentRequest = request;
       try {
@@ -420,7 +438,13 @@ export function fakeOnboarding(tenantId: string, options: FakeOnboardingOptions)
       const rooftopId = rooftopOf(body);
       if (!knownStore(rooftopId)) return notFound();
       if (rooftopId !== null && !profiles.has(rooftopId)) return refused("not-a-brand-unit");
-      const existing = unitConnection(rooftopId);
+      // Reused only with its subaccount and secret (the server's rule); otherwise a new one is made.
+      const found = unitConnection(rooftopId);
+      const usable = (c: Connection) => {
+        const config = c.config as { subaccountSid?: unknown } | null;
+        return typeof config?.subaccountSid === "string" && config.subaccountSid !== "" && c.secretVersion > 0;
+      };
+      const existing = found !== undefined && usable(found) ? found : undefined;
       if (existing === undefined && rooftopId !== null && entitled("sms.separateSubaccount", rooftopId) !== "true" && unitConnection(null) === undefined) {
         return outOfOrder("subaccount", "subaccount-missing");
       }
@@ -446,8 +470,12 @@ export function fakeOnboarding(tenantId: string, options: FakeOnboardingOptions)
       if (unitConnection(rooftopId) === undefined) return outOfOrder("subaccount", "subaccount-missing");
       const current = status("SmsBrand", rooftopId, "business-profile");
       if (!withProfile && (current === "Done" || current === "WaitingOnProvider")) return view("business-profile", rooftopId, "SmsBrand", "business-profile");
-      if (withProfile && current === "Done") return refused("business-profile-approved");
-      if (withProfile && current === "WaitingOnProvider") return refused("business-profile-in-review");
+      const stepExtension = () => {
+        const r = row("SmsBrand", rooftopId, "business-profile");
+        return { step: { action: "business-profile", rooftopId, step: "business-profile", status: r?.status ?? null, providerRef: r?.providerRef ?? null, lastError: r?.lastError ?? null } };
+      };
+      if (withProfile && current === "Done") return refused("business-profile-approved", stepExtension());
+      if (withProfile && current === "WaitingOnProvider") return refused("business-profile-in-review", stepExtension());
       if (withProfile) {
         const ifMatch = currentRequest?.headers.get("If-Match") ?? null;
         const stored = profiles.get(rooftopId ?? "");
@@ -623,6 +651,16 @@ export function fakeOnboarding(tenantId: string, options: FakeOnboardingOptions)
     overview,
     setStep: put,
     connections: () => connections,
+    holdActions: () => {
+      let release: () => void = () => undefined;
+      gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      return () => {
+        gate = undefined;
+        release();
+      };
+    },
     answerWith: (path, respond) => {
       if (respond === undefined) overrides.delete(path);
       else overrides.set(path, respond);

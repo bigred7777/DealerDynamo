@@ -38,7 +38,7 @@ export function TwilioAccountStep({ tenantId, dealerName, step, ready, onRefresh
       runLabel="Create the Twilio account"
       runBusy={run.action.busy}
       runUnavailable={exists ? undefined : blockedWords(blockedBy)}
-      outcome={<ActionOutcome outcome={run.action.outcome} onShown={run.action.shown} tracks={onboardingTabs.texting} doneText="The Twilio account was created." />}
+      outcome={<ActionOutcome owner={{ track: step.definition.track, rooftopId: step.rooftopId, view: step.view }} outcome={run.action.outcome} onShown={run.action.shown} tracks={onboardingTabs.texting} doneText="The Twilio account was created." />}
     >
       {run.pending !== undefined && (
         <ConfirmActionDialog

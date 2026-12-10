@@ -69,6 +69,7 @@ export function RegisterBusinessStep({ tenantId, step, ready, onRefresh, readOnl
       outcome={
         <ActionOutcome
           outcome={run.action.outcome}
+          owner={{ track: step.definition.track, rooftopId: step.rooftopId, view: step.view }}
           onShown={run.action.shown}
           tracks={onboardingTabs.texting}
           doneText="The business details were sent to Twilio for review."

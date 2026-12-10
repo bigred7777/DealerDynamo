@@ -5,12 +5,15 @@ import styles from "./Onboarding.module.css";
 import { describeStepError } from "./onboardingReasons";
 import { ReasonLines } from "./ReasonLines";
 import { findStep } from "./stepCatalog";
-import type { OnboardingTrack } from "./types";
+import { brandUnitOf } from "./onboardingModel";
+import type { OnboardingTrack, StepView } from "./types";
 import { useWizard } from "./wizardContext";
 
 export interface ActionOutcomeProps {
   /** The owner step's last outcome (`useProvisioningAction().outcome`); another step's is never passed here. */
   outcome: TaggedOutcome | undefined;
+  /** The step the outcome belongs to: its unit, for a blocking step of another track, and its current state, to hide an old outcome. */
+  owner: { track: OnboardingTrack; rooftopId: string | null; view: StepView | undefined };
   /** Called once the outcome has been shown and focused, so it does not take focus again (`useProvisioningAction().shown`). */
   onShown: (serial: number) => void;
   /**
@@ -34,7 +37,7 @@ export interface ActionOutcomeProps {
  * the layout and is shown here without focus. A re-read does not re-announce it. A step the server names as blocking gets a button
  * that opens it, when it is in the rail.
  */
-export function ActionOutcome({ outcome, onShown, tracks, doneText, unconfirmedText, onReload, hasFieldErrors = false }: ActionOutcomeProps) {
+export function ActionOutcome({ outcome, owner, onShown, tracks, doneText, unconfirmedText, onReload, hasFieldErrors = false }: ActionOutcomeProps) {
   const wizard = useWizard();
   const ref = useRef<HTMLDivElement>(null);
   const serial = outcome?.serial;
@@ -45,22 +48,36 @@ export function ActionOutcome({ outcome, onShown, tracks, doneText, unconfirmedT
     onShown(serial);
   }, [serial, focus, onShown]);
   if (outcome === undefined) return null;
+  // The step moved on since (a later status or change, not this action's): the outcome is old, so it is not shown under it.
+  const now = owner.view === undefined ? undefined : `${owner.view.status}|${owner.view.updatedAt ?? ""}`;
+  if (outcome.signature !== undefined && now !== undefined && now !== outcome.signature) return null;
   const result = outcome.outcome;
-  if (result.kind === "done" && !result.already && doneText === undefined) return null;
+  const unreadLine = outcome.unread === true && (
+    <p className={styles.line}>The status could not be read again yet. "Refresh now" or reloading the page will show it.</p>
+  );
+  if (result.kind === "done" && !result.already && doneText === undefined && outcome.unread !== true) return null;
 
   const blockingLine = (name: string | undefined) => {
     if (name === undefined) return null;
     const step = findStep(tracks, name);
     if (step === undefined) return <p className={styles.line}>Finish the step "{name}" first.</p>;
-    const inRail = wizard !== undefined && wizard.numberOf(step.id) !== undefined;
+    // The step's unit: the owner's, or, for a store's step blocked by a brand step, the store's own brand unit.
+    const rooftopId =
+      step.track === owner.track ? owner.rooftopId : owner.track === "SmsRooftop" && step.track === "SmsBrand" && owner.rooftopId !== null && wizard !== undefined
+        ? brandUnitOf(wizard.tracks, owner.rooftopId)
+        : null;
+    const reachable = wizard !== undefined && wizard.canSelectStep(step.track, rooftopId, step.id);
+    const ofStore = step.track !== owner.track && rooftopId !== null;
     return (
       <div className={styles.refresh}>
-        <p className={styles.line}>Finish "{step.title}" first.</p>
-        {inRail && (
+        <p className={styles.line}>
+          Finish "{step.title}"{ofStore ? " of the store's own registration" : ""} first.
+        </p>
+        {reachable && (
           <Button
             variant="link"
             onClick={() => {
-              wizard.select(step.id);
+              wizard.selectStep(step.track, rooftopId, step.id);
             }}
           >
             Go to {step.title}
@@ -78,7 +95,7 @@ export function ActionOutcome({ outcome, onShown, tracks, doneText, unconfirmedT
           <p className={styles.line}>Someone else may have run it. Its status is shown above.</p>
         </Banner>
       ) : (
-        <Banner live={focus} tone="good" title={doneText ?? ""} />
+        <Banner live={focus} tone="good" title={doneText ?? "The step ran."} />
       );
       break;
     case "unconfirmed":
@@ -134,6 +151,7 @@ export function ActionOutcome({ outcome, onShown, tracks, doneText, unconfirmedT
   return (
     <div ref={ref} tabIndex={-1} className={styles.bannerWrap}>
       {banner}
+      {unreadLine}
     </div>
   );
 }

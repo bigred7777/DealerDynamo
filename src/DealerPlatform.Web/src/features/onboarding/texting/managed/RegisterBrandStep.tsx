@@ -60,6 +60,7 @@ export function RegisterBrandStep({ tenantId, step, ready, onRefresh, readOnly, 
       outcome={
         <ActionOutcome
           outcome={run.action.outcome}
+          owner={{ track: step.definition.track, rooftopId: step.rooftopId, view: step.view }}
           onShown={run.action.shown}
           tracks={onboardingTabs.texting}
           hasFieldErrors={fieldErrors !== undefined}

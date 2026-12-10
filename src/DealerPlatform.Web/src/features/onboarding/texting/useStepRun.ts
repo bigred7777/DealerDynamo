@@ -32,7 +32,13 @@ function underWay(step: WizardStepState) {
 export function useStepRun<TValues, TData>({ tenantId, step, send, alsoRefresh }: StepRunOptions<TValues, TData>) {
   const action = useProvisioningAction({
     tenantId,
-    owner: { key: stepKey(step.definition.track, step.rooftopId, step.definition.id), title: step.definition.title },
+    owner: {
+      key: stepKey(step.definition.track, step.rooftopId, step.definition.id),
+      title: step.definition.title,
+      track: step.definition.track,
+      rooftopId: step.rooftopId,
+      serverStep: step.definition.source === "step" ? step.definition.serverStep : null,
+    },
     send,
     alsoRefresh,
   });

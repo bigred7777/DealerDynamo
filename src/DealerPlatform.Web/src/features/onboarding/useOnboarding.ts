@@ -22,6 +22,8 @@ export interface OnboardingData {
   tracks: TrackView[];
   readAt: number;
   offsetMs: number;
+  /** Counts the reads of this page (1 and up): tells one read from the next whatever the clock says. */
+  serial: number;
 }
 
 /**
@@ -34,6 +36,8 @@ export interface OnboardingReady {
   entitlements: Entitlement[];
   /** When the onboarding was last read, by the injected clock (milliseconds). */
   readAt: number;
+  /** Counts the reads (see `OnboardingData.serial`). */
+  readSerial: number;
   /** The server's time as the page knows it now: the injected clock plus the offset seen at the last read. */
   serverNow: () => Date;
 }
@@ -54,10 +58,15 @@ export interface UseOnboardingOptions {
 /** Why the last re-read failed while data is on screen: `forbidden` (403) or `failed` (anything else). */
 export type RefreshProblem = "forbidden" | "failed";
 
-function offsetFrom(response: Response, readAt: number): number {
-  const header = response.headers.get("Date");
-  const server = header === null ? Number.NaN : Date.parse(header);
-  return Number.isNaN(server) ? 0 : server - readAt;
+/** An offset beyond this is not believed (a wrong `Date` header, a proxy's cache): treated as none. */
+export const maxClockOffsetMs = 60 * 60_000;
+
+/** How far the server's clock (its `Date` header) is ahead of the injected one at `readAt`; 0 without a header or beyond an hour. */
+export function clockOffset(dateHeader: string | null, readAt: number): number {
+  const server = dateHeader === null ? Number.NaN : Date.parse(dateHeader);
+  if (Number.isNaN(server)) return 0;
+  const offset = server - readAt;
+  return Math.abs(offset) > maxClockOffsetMs ? 0 : offset;
 }
 
 /**
@@ -78,6 +87,7 @@ export function useOnboarding(tenantId: string, { now, watch }: UseOnboardingOpt
   const nowRef = useRef(now);
   const closedRef = useRef(isClosed);
   const connectionsRef = useRef<readonly Connection[]>([]);
+  const reads = useRef(0);
 
   const overview = useQuery({
     queryKey: onboardingKey(tenantId),
@@ -85,7 +95,8 @@ export function useOnboarding(tenantId: string, { now, watch }: UseOnboardingOpt
       const { data, error, response } = await readApi.GET("/ops/tenants/{tenantId}/onboarding", { params: { path: { tenantId } }, signal });
       if (data === undefined || !response.ok) throw toApiError(response, error);
       const readAt = nowRef.current().getTime();
-      return { tracks: data.tracks, readAt, offsetMs: offsetFrom(response, readAt) };
+      reads.current += 1;
+      return { tracks: data.tracks, readAt, offsetMs: clockOffset(response.headers.get("Date"), readAt), serial: reads.current };
     },
     // Always stale: returning to the browser tab (or to this dealer tab) re-reads at once, so the page catches up after a pause.
     staleTime: 0,
@@ -134,6 +145,7 @@ export function useOnboarding(tenantId: string, { now, watch }: UseOnboardingOpt
             connections: connectionList,
             entitlements: entitlementList,
             readAt: data.readAt,
+            readSerial: data.serial,
             serverNow: () => new Date(nowRef.current().getTime() + data.offsetMs),
           },
     [data, connectionList, entitlementList],
