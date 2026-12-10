@@ -12,6 +12,7 @@ import { problemResponse } from "../../test/handlers";
 import { renderApp } from "../../test/renderApp";
 import { withRouteElement } from "../../test/routeTable";
 import { server } from "../../test/server";
+import { anyDealerOnboarding } from "../../test/fixtures/onboarding";
 import { CreateDealerPage } from "./CreateDealerPage";
 
 type CreateTenantRequest = components["schemas"]["OpsCreateTenantRequest"];
@@ -56,6 +57,7 @@ function fakeResend(...answers: (() => Response)[]) {
 
 function renderCreate({ browserTimeZone = "America/Chicago" }: { browserTimeZone?: string } = {}) {
   server.use(...fakeAccountServer({ kind: "staff", session: "full" }).handlers);
+  server.use(...anyDealerOnboarding()); // the texting tab, which the new dealer's page opens on
   // The dealer's page, which opens after a successful save.
   server.use(...fakeDealer(tenantDetail({ id: createdId, name: "Lakeside Example Group", status: "Trial" })).handlers);
   const app = renderApp(paths.newDealer, undefined, {

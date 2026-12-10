@@ -629,3 +629,15 @@ export function fakeOnboarding(tenantId: string, options: FakeOnboardingOptions)
     },
   };
 }
+
+/**
+ * For tests that open a dealer's page without being about texting: the texting tab's reads (onboarding, connections, contract
+ * limits) answered for any dealer with nothing set up and no contract. Register them before a test's own fakes, so those win.
+ */
+export function anyDealerOnboarding(): HttpHandler[] {
+  return [
+    http.get("/ops/tenants/:tenantId/onboarding", () => HttpResponse.json({ tracks: [] })),
+    http.get("/ops/tenants/:tenantId/connections", () => HttpResponse.json([])),
+    http.get("/ops/tenants/:tenantId/entitlements", () => HttpResponse.json([])),
+  ];
+}
