@@ -1,4 +1,7 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { ActionOutcome } from "../../ActionOutcome";
+import { connectionStatus } from "../../onboardingStatus";
+import type { Connection } from "../../types";
 import { ConfirmActionDialog } from "../../ConfirmActionDialog";
 import styles from "../../Onboarding.module.css";
 import { onboardingTabs } from "../../stepCatalog";
@@ -15,11 +18,18 @@ import { useStepRun } from "../useStepRun";
  */
 export function TwilioAccountStep({ tenantId, dealerName, step, ready, onRefresh, readOnly, unitName, blockedBy }: TextingStepProps) {
   const rooftopId = step.rooftopId;
+  const queryClient = useQueryClient();
   const run = useStepRun({
     tenantId,
     step,
     send: (api) => api.POST("/ops/tenants/{tenantId}/onboarding/sms/subaccount", { params: { path: { tenantId } }, body: { rooftopId } }),
     alsoRefresh: [connectionsKey(tenantId)],
+    // Someone else may have created it meanwhile: the connections are read again just before sending.
+    alreadyDone: async () => {
+      await queryClient.refetchQueries({ queryKey: connectionsKey(tenantId) });
+      const connections = queryClient.getQueryData<Connection[]>(connectionsKey(tenantId)) ?? [];
+      return connectionStatus(connections, rooftopId).state !== "notStarted";
+    },
   });
   const exists = step.status.state !== "notStarted";
   return (

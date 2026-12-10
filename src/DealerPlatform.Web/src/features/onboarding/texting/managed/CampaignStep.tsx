@@ -1,6 +1,6 @@
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useFieldArray, useForm } from "react-hook-form";
 import { Link } from "react-router";
 import { readApi } from "../../../../api/client";
@@ -17,9 +17,9 @@ import styles from "../../Onboarding.module.css";
 import { describeStepError } from "../../onboardingReasons";
 import { onboardingTabs } from "../../stepCatalog";
 import { StepPanel } from "../../StepPanel";
-import { useStepReadOnly } from "../../stepReadOnly";
+import { serverStep, unitOf } from "../../onboardingModel";
 import type { StepView } from "../../types";
-import { onboardingKey } from "../../useOnboarding";
+import { onboardingKey, type OnboardingData } from "../../useOnboarding";
 import {
   campaignSchema,
   defaultThroughput,
@@ -35,6 +35,10 @@ import {
 import { blockedWords, type TextingStepProps } from "../stepProps";
 import { useStepRun } from "../useStepRun";
 
+/** The field array's path of sample `index` (RHF's own path type). */
+// eslint-disable-next-line @typescript-eslint/restrict-template-expressions -- RHF's path type is `samples.${number}.text`
+const sampleName = (index: number) => `samples.${index}.text` as const;
+
 const perMinute = (value: number) => `${value.toLocaleString("en-US")} ${value === 1 ? "text" : "texts"} a minute`;
 
 /**
@@ -42,11 +46,23 @@ const perMinute = (value: number) => `${value.toLocaleString("en-US")} ${value =
  * 1 to 6000, `If-Match` = the campaign step's row version, required): it paces the dealer's text campaigns. A value set here is never
  * replaced by the carrier's. The version is pinned when the form opens; 412 or 428 mean someone changed the step meanwhile.
  */
-function ThroughputForm({ tenantId, rooftopId, campaign, onDone }: { tenantId: string; rooftopId: string | null; campaign: StepView; onDone: () => void }) {
+function ThroughputForm({
+  tenantId,
+  rooftopId,
+  campaign,
+  onDone,
+}: {
+  tenantId: string;
+  rooftopId: string | null;
+  campaign: StepView;
+  onDone: (saved: boolean) => void;
+}) {
   const queryClient = useQueryClient();
   const runOnce = useSingleFlight();
-  const [pinned] = useState(campaign.rowVersion);
+  const [pinned, setPinned] = useState(campaign.rowVersion);
   const [problem, setProblem] = useState<string | undefined>(undefined);
+  const [stale, setStale] = useState(false);
+  const [notice, setNotice] = useState("");
   const bannerRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (problem !== undefined) bannerRef.current?.focus();
@@ -54,6 +70,7 @@ function ThroughputForm({ tenantId, rooftopId, campaign, onDone }: { tenantId: s
   const {
     register,
     handleSubmit,
+    setError,
     formState: { errors, isSubmitting },
   } = useForm<ThroughputValues>({
     resolver: zodResolver(throughputSchema),
@@ -86,7 +103,13 @@ function ThroughputForm({ tenantId, rooftopId, campaign, onDone }: { tenantId: s
               if (isSessionEnded(error)) return;
               void queryClient.invalidateQueries({ queryKey: onboardingKey(tenantId) });
               if (error instanceof ApiError && (error.status === 412 || error.status === 428)) {
-                setProblem("Someone changed the campaign after you opened this form, so nothing was saved. Close it and open it again to see the current value.");
+                setStale(true);
+                setProblem("Someone changed the campaign after you opened this form, so nothing was saved. What you typed is still here.");
+              } else if (error instanceof ApiError && error.status === 400 && error.fieldErrors !== undefined) {
+                if (error.fieldErrors["throughputPerMinute"] !== undefined) {
+                  setError("perMinute", { type: "server", message: `Enter a whole number from ${String(minThroughput)} to ${maxThroughput.toLocaleString("en-US")}.` });
+                }
+                if (error.fieldErrors["reason"] !== undefined) setError("reason", { type: "server", message: "The reason can be up to 500 characters." });
               } else if (!(error instanceof ApiError) || error.status >= 500) {
                 setProblem("We could not confirm whether the throughput was saved. Check the value shown before you try again.");
               } else {
@@ -95,16 +118,42 @@ function ThroughputForm({ tenantId, rooftopId, campaign, onDone }: { tenantId: s
               return;
             }
             void queryClient.invalidateQueries({ queryKey: onboardingKey(tenantId) });
-            onDone();
+            onDone(true);
           });
         })(event);
       }}
     >
       {problem !== undefined && (
         <div ref={bannerRef} tabIndex={-1} className={styles.bannerWrap}>
-          <Banner tone="bad" title={problem} />
+          <Banner
+            tone="bad"
+            title={problem}
+            action={
+              stale
+                ? {
+                    label: "Reload",
+                    onClick: () => {
+                      void (async () => {
+                        await queryClient.refetchQueries({ queryKey: onboardingKey(tenantId) });
+                        const data = queryClient.getQueryData<OnboardingData>(onboardingKey(tenantId));
+                        const latest = serverStep(unitOf(data?.tracks ?? [], "SmsBrand", rooftopId), "campaign");
+                        setPinned(latest?.rowVersion ?? null);
+                        setStale(false);
+                        setProblem(undefined);
+                        setNotice(
+                          `The campaign was read again: its throughput is now ${perMinute(latest?.throughputPerMinute ?? defaultThroughput)}. Saving now replaces it.`,
+                        );
+                      })();
+                    },
+                  }
+                : undefined
+            }
+          />
         </div>
       )}
+      <span aria-live="polite" className={styles.muted}>
+        {notice}
+      </span>
       <Field
         label="Texts a minute"
         required
@@ -120,7 +169,13 @@ function ThroughputForm({ tenantId, rooftopId, campaign, onDone }: { tenantId: s
         <Button type="submit" variant="primary" busy={isSubmitting || save.isPending}>
           Save throughput
         </Button>
-        <Button variant="secondary" disabled={isSubmitting || save.isPending} onClick={onDone}>
+        <Button
+          variant="secondary"
+          disabled={isSubmitting || save.isPending}
+          onClick={() => {
+            onDone(false);
+          }}
+        >
           Cancel
         </Button>
       </div>
@@ -154,6 +209,7 @@ function CampaignWording({ tenantId, rooftopId, submitted }: { tenantId: string;
       ) : (
         <blockquote className={styles.quote}>{text.data}</blockquote>
       )}
+      {submitted && <p className={styles.muted}>The copy that was registered is held by Twilio and the carriers.</p>}
       <p className={styles.muted}>
         It names lead providers only while third-party consent is allowed. <Link to={paths.dealerSettings(tenantId)}>See the approved lead sources in Settings</Link>
       </p>
@@ -168,7 +224,7 @@ function CampaignWording({ tenantId, rooftopId, submitted }: { tenantId: string;
  */
 export function CampaignStep({ tenantId, step, ready, onRefresh, readOnly, unitName, blockedBy }: TextingStepProps) {
   const rooftopId = step.rooftopId;
-  const showValues = useStepReadOnly() || readOnly;
+  const countErrorId = useId();
   const {
     register,
     handleSubmit,
@@ -186,6 +242,14 @@ export function CampaignStep({ tenantId, step, ready, onRefresh, readOnly, unitN
       }),
   });
   const [changingRate, setChangingRate] = useState(false);
+  const [rateSaved, setRateSaved] = useState("");
+  const changeRateRef = useRef<HTMLButtonElement>(null);
+  const focusChange = useRef(false);
+  useEffect(() => {
+    if (changingRate || !focusChange.current) return;
+    focusChange.current = false;
+    changeRateRef.current?.focus();
+  }, [changingRate]);
   const state = step.status.state;
   const canRun = state !== "done" && state !== "waiting";
   const submitted = state === "done" || state === "waiting";
@@ -225,7 +289,7 @@ export function CampaignStep({ tenantId, step, ready, onRefresh, readOnly, unitN
       }
     >
       <CampaignWording tenantId={tenantId} rooftopId={rooftopId} submitted={submitted} />
-      {canRun && !showValues && (
+      {canRun && !readOnly && (
         <form
           noValidate
           className={styles.inputs}
@@ -245,15 +309,14 @@ export function CampaignStep({ tenantId, step, ready, onRefresh, readOnly, unitN
             </Select>
           </Field>
           <p className={styles.line}>
-            Sample messages: {minSamples} to {maxSamples}, each at least 20 characters. Each sample must contain the business name exactly as registered
-            (the legal name in Business details).
+            Sample messages: {minSamples} to {maxSamples}, each at least 20 characters and one paragraph (no line breaks). Each sample must contain the
+            business name exactly as registered (the legal name in Business details).
           </p>
           {sampleError !== undefined && <p className={styles.line}>{sampleError}</p>}
           {samples.fields.map((field, index) => (
             <div key={field.id} className={styles.refresh}>
               <Field label={`Sample message ${String(index + 1)}`} required error={errors.samples?.[index]?.text?.message}>
-                {/* eslint-disable-next-line @typescript-eslint/restrict-template-expressions -- the field array's own path type */}
-                <TextArea {...register(`samples.${index}.text` as const)} />
+                <TextArea aria-describedby={errors.samples?.message === undefined ? undefined : countErrorId} {...register(sampleName(index))} />
               </Field>
               {samples.fields.length > minSamples && (
                 <Button
@@ -267,7 +330,11 @@ export function CampaignStep({ tenantId, step, ready, onRefresh, readOnly, unitN
               )}
             </div>
           ))}
-          {errors.samples?.message !== undefined && <p className={styles.line}>{errors.samples.message}</p>}
+          {errors.samples?.message !== undefined && (
+            <p id={countErrorId} className={styles.line}>
+              {errors.samples.message}
+            </p>
+          )}
           {samples.fields.length < maxSamples && (
             <Button
               variant="secondary"
@@ -283,6 +350,9 @@ export function CampaignStep({ tenantId, step, ready, onRefresh, readOnly, unitN
       {campaign?.id != null && (
         <section aria-label="Campaign throughput" className={styles.inputs}>
           <h4 className={styles.subheading}>Throughput</h4>
+          <span aria-live="polite" className={styles.muted}>
+            {rateSaved}
+          </span>
           <p className={styles.line}>
             {rate === null
               ? `${perMinute(defaultThroughput)} (the default, until the carrier reports a rate).`
@@ -294,14 +364,18 @@ export function CampaignStep({ tenantId, step, ready, onRefresh, readOnly, unitN
                 tenantId={tenantId}
                 rooftopId={rooftopId}
                 campaign={campaign}
-                onDone={() => {
+                onDone={(saved) => {
+                  focusChange.current = true;
+                  setRateSaved(saved ? "Throughput saved." : "");
                   setChangingRate(false);
                 }}
               />
             ) : (
               <Button
+                ref={changeRateRef}
                 variant="secondary"
                 onClick={() => {
+                  setRateSaved("");
                   setChangingRate(true);
                 }}
               >

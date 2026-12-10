@@ -157,6 +157,60 @@ describe("fakeOnboarding", () => {
     expect(await post("/sms/test-send", { rooftopId: north, to: "+15550100002" })).toMatchObject({ status: 200, body: { status: "Done", lastError: "test-send-pending" } });
   });
 
+  it("A_test_text_again_on_a_store_that_is_not_live_waits_again", async () => {
+    setUp({
+      connections: [managed],
+      rows: [
+        ...brandDone("carrier-optout"),
+        { track: "SmsRooftop", rooftopId: north, step: "number", status: "Done" },
+        { track: "SmsRooftop", rooftopId: north, step: "test-send", status: "Done" },
+      ],
+      optedInNumbers: ["+15550100002"],
+    });
+    expect(await post("/sms/test-send", { rooftopId: north, to: "+15550100002" })).toMatchObject({ status: 200, body: { status: "WaitingOnProvider", lastError: null } });
+  });
+
+  it("A_further_number_counts_against_the_stores_limit_and_leaves_the_step_as_it_is", async () => {
+    const fake = setUp({
+      connections: [managed],
+      rows: [...brandDone("messaging-service"), { track: "SmsRooftop", rooftopId: north, step: "number", status: "Done", providerRef: "test-number-a" }],
+    });
+    expect(await post("/sms/number", { rooftopId: north })).toMatchObject({ status: 409, body: { reasonCode: "numbers-per-rooftop-exceeded" } });
+    server.resetHandlers();
+    const more = setUp({
+      connections: [managed],
+      rows: [...brandDone("messaging-service"), { track: "SmsRooftop", rooftopId: north, step: "number", status: "Done", providerRef: "test-number-a" }],
+      entitlements: [entitlement({ id: fakeEntitlementId(4), key: "sms.numbersPerRooftop", value: "2" })],
+    });
+    expect((await post("/sms/number", { rooftopId: north })).status).toBe(200);
+    expect(more.numbersOf(north)).toBe(2);
+    expect(await stepOf("SmsRooftop", north, "number")).toMatchObject({ status: "Done" });
+    expect(await post("/sms/number", { rooftopId: north })).toMatchObject({ status: 409, body: { reasonCode: "numbers-per-rooftop-exceeded" } });
+    expect(fake.numbersOf(north)).toBe(1);
+  });
+
+  it("Refuses_control_characters_in_profile_fields_and_samples", async () => {
+    setUp({ connections: [managed], rows: brandDone("brand") });
+    const response = await fetch(url("/business-profile"), {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ...profile, legalName: "Example\nMotors" }),
+    });
+    expect(response.status).toBe(400);
+    expect(((await response.json()) as { errors: Record<string, string> }).errors).toHaveProperty("legalName");
+    expect(
+      await post("/sms/campaign", { rooftopId: null, useCase: "MIXED", sampleMessages: ["Example Brand: line one\nline two here", "Example Brand: thanks for visiting."] }),
+    ).toMatchObject({ status: 400, body: { errors: { sampleMessages: expect.any(String) as unknown } } });
+  });
+
+  it("Saves_a_profile_for_another_operator_behind_the_page", async () => {
+    const fake = setUp();
+    fake.saveProfile(null);
+    expect(await stepOf("SmsBrand", null, "business-profile")).toMatchObject({ status: "NotStarted" });
+    const { body } = await read();
+    expect((body.tracks[0]?.units[0]?.steps[0] as unknown as { hasProfile: boolean }).hasProfile).toBe(true);
+  });
+
   it("Messaging_service_can_run_again_once_done", async () => {
     setUp({ connections: [managed], rows: brandDone("messaging-service") });
     expect(await post("/sms/messaging-service", { rooftopId: null })).toMatchObject({ status: 200, body: { status: "Done" } });

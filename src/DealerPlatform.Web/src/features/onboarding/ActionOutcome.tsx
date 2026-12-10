@@ -52,10 +52,12 @@ export function ActionOutcome({ outcome, owner, onShown, tracks, doneText, uncon
   const now = owner.view === undefined ? undefined : `${owner.view.status}|${owner.view.updatedAt ?? ""}`;
   if (outcome.signature !== undefined && now !== undefined && now !== outcome.signature) return null;
   const result = outcome.outcome;
-  const unreadLine = outcome.unread === true && (
+  // The re-read after the action did not land in time; a read since then (by a poll or "Refresh now") shows the status, so the line goes.
+  const unread = outcome.unread === true && (wizard === undefined || outcome.unreadAfter === undefined || wizard.readSerial <= outcome.unreadAfter);
+  const unreadLine = unread && (
     <p className={styles.line}>The status could not be read again yet. "Refresh now" or reloading the page will show it.</p>
   );
-  if (result.kind === "done" && !result.already && doneText === undefined && outcome.unread !== true) return null;
+  if (result.kind === "done" && !result.already && doneText === undefined && !unread) return null;
 
   const blockingLine = (name: string | undefined) => {
     if (name === undefined) return null;

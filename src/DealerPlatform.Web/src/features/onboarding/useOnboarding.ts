@@ -18,11 +18,14 @@ export const connectionsKey = (tenantId: string) => [...limitsKey(tenantId), "co
  * What the onboarding query holds: the tracks, when they were read by the injected clock (`readAt`, milliseconds), and how far the
  * server's clock is ahead of the injected one (`offsetMs`, from the response's `Date` header; 0 without one).
  */
+/** The reads of any dealer's onboarding so far in this page load (see `OnboardingData.serial`); only ever goes up. */
+let readCount = 0;
+
 export interface OnboardingData {
   tracks: TrackView[];
   readAt: number;
   offsetMs: number;
-  /** Counts the reads of this page (1 and up): tells one read from the next whatever the clock says. */
+  /** Counts the reads (1 and up, across every page and remount): tells one read from a later one whatever the clock says. */
   serial: number;
 }
 
@@ -87,7 +90,6 @@ export function useOnboarding(tenantId: string, { now, watch }: UseOnboardingOpt
   const nowRef = useRef(now);
   const closedRef = useRef(isClosed);
   const connectionsRef = useRef<readonly Connection[]>([]);
-  const reads = useRef(0);
 
   const overview = useQuery({
     queryKey: onboardingKey(tenantId),
@@ -95,8 +97,8 @@ export function useOnboarding(tenantId: string, { now, watch }: UseOnboardingOpt
       const { data, error, response } = await readApi.GET("/ops/tenants/{tenantId}/onboarding", { params: { path: { tenantId } }, signal });
       if (data === undefined || !response.ok) throw toApiError(response, error);
       const readAt = nowRef.current().getTime();
-      reads.current += 1;
-      return { tracks: data.tracks, readAt, offsetMs: clockOffset(response.headers.get("Date"), readAt), serial: reads.current };
+      readCount += 1;
+      return { tracks: data.tracks, readAt, offsetMs: clockOffset(response.headers.get("Date"), readAt), serial: readCount };
     },
     // Always stale: returning to the browser tab (or to this dealer tab) re-reads at once, so the page catches up after a pause.
     staleTime: 0,

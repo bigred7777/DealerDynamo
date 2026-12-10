@@ -10,6 +10,8 @@ export interface StepRunOptions<TValues, TData> {
   step: WizardStepState;
   send: (api: ApiClient, values: TValues) => Promise<SendResult<TData>>;
   alsoRefresh?: readonly QueryKey[] | undefined;
+  /** For a step that is not a server step: whether it is already done, read fresh just before a first run. */
+  alreadyDone?: (() => Promise<boolean>) | undefined;
 }
 
 /** Whether the step is already waiting or done in freshly read tracks (someone else got there first). */
@@ -29,7 +31,7 @@ function underWay(step: WizardStepState) {
  * once (a first run checks, by a fresh read, that nobody got there first; a deliberate re-run does not), then closes it. One per
  * step component (the action belongs to `step`).
  */
-export function useStepRun<TValues, TData>({ tenantId, step, send, alsoRefresh }: StepRunOptions<TValues, TData>) {
+export function useStepRun<TValues, TData>({ tenantId, step, send, alsoRefresh, alreadyDone }: StepRunOptions<TValues, TData>) {
   const action = useProvisioningAction({
     tenantId,
     owner: {
@@ -47,9 +49,9 @@ export function useStepRun<TValues, TData>({ tenantId, step, send, alsoRefresh }
   const confirm = useCallback(async () => {
     if (pending === undefined) return;
     const fresh = step.definition.source === "step" && !pending.rerun ? underWay(step) : undefined;
-    await run(pending.values, { alreadyUnderWay: fresh });
+    await run(pending.values, { alreadyUnderWay: fresh, alreadyDone: pending.rerun ? undefined : alreadyDone });
     setPending(undefined);
-  }, [pending, run, step]);
+  }, [pending, run, step, alreadyDone]);
   return {
     action,
     pending,

@@ -274,7 +274,9 @@ export function BusinessDetailsStep({ tenantId, step, ready, onRefresh, readOnly
   const saved = view?.hasProfile === true;
   const registration = view?.status;
   const locked = registration === "WaitingOnProvider" || registration === "Done";
-  const [replacing, setReplacing] = useState(false);
+  // Open from the start when nothing is saved, and from "Replace"; it stays open until saved or cancelled, whatever a re-read shows
+  // meanwhile (someone else saving details must never take away what this person typed).
+  const [editing, setEditing] = useState(!saved);
   const [justSaved, setJustSaved] = useState(false);
   const summaryRef = useRef<HTMLDivElement>(null);
   const replaceRef = useRef<HTMLButtonElement>(null);
@@ -282,7 +284,7 @@ export function BusinessDetailsStep({ tenantId, step, ready, onRefresh, readOnly
     if (justSaved) summaryRef.current?.focus();
   }, [justSaved]);
 
-  const formOpen = !readOnly && !locked && (!saved || replacing);
+  const formOpen = !readOnly && !locked && editing;
   return (
     <StepPanel step={step} lastRefreshed={ready.readAt} onRefresh={onRefresh} readOnly={readOnly}>
       {saved && (
@@ -318,13 +320,13 @@ export function BusinessDetailsStep({ tenantId, step, ready, onRefresh, readOnly
           onCancel={
             saved
               ? () => {
-                  setReplacing(false);
+                  setEditing(false);
                   queueMicrotask(() => replaceRef.current?.focus());
                 }
               : undefined
           }
           onSaved={() => {
-            setReplacing(false);
+            setEditing(false);
             setJustSaved(true);
           }}
         />
@@ -337,7 +339,7 @@ export function BusinessDetailsStep({ tenantId, step, ready, onRefresh, readOnly
             variant="secondary"
             onClick={() => {
               setJustSaved(false);
-              setReplacing(true);
+              setEditing(true);
             }}
           >
             Replace business details

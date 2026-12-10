@@ -1,4 +1,5 @@
-import { useCallback, type ReactNode } from "react";
+import { useCallback, useState, type ReactNode } from "react";
+import { systemNow } from "../../../app/clock";
 import { Link, useSearchParams } from "react-router";
 import { ApiError } from "../../../api/problem";
 import { paths, wizardParams } from "../../../app/paths";
@@ -30,9 +31,6 @@ export interface TextingWizardPageProps {
   now?: (() => Date) | undefined;
 }
 
-// The one place in this folder that reads the real clock: the default for the injected `now`.
-// eslint-disable-next-line no-restricted-syntax
-const systemNow = () => new Date();
 
 const retryable = (error: unknown) => !(error instanceof ApiError) || error.status >= 500;
 
@@ -88,17 +86,25 @@ export function TextingWizardPage({ now = systemNow }: TextingWizardPageProps) {
   const tenantId = useDealerTenantId();
   const { tenant, isClosed, rooftops } = useDealer(tenantId);
   const [searchParams, setSearchParams] = useSearchParams();
-  // The brand unit and the store in the address, when they are this dealer's; otherwise the group and the first store.
+  // The store whose own registration was just started here (no unit at the server until its business details are saved).
+  const [pendingBrand, setPendingBrand] = useState<string | null>(null);
+  // The brand unit in the address, when it is a store of this dealer's with its own registration (or the one just started);
+  // otherwise the group. The store in the address, when it is this dealer's; otherwise the first store.
   const askedBrand = searchParams.get(wizardParams.brand);
-  const brand = rooftops.find((r) => r.id.toLowerCase() === askedBrand?.toLowerCase())?.id ?? null;
+  const askedBrandId = rooftops.find((r) => r.id.toLowerCase() === askedBrand?.toLowerCase())?.id;
+  const brandIn = useCallback(
+    (tracks: readonly TrackView[]) =>
+      askedBrandId !== undefined && (askedBrandId === pendingBrand || storeBrandUnits(tracks).includes(askedBrandId)) ? askedBrandId : null,
+    [askedBrandId, pendingBrand],
+  );
   const askedStore = searchParams.get(wizardParams.store);
   const store = rooftops.find((r) => r.id.toLowerCase() === askedStore?.toLowerCase())?.id ?? rooftops[0]?.id;
   const allSteps = useCallback(
     (tracks: readonly TrackView[], connections: readonly Connection[], when: Date) => ({
-      brand: wizardSteps(tracks, connections, "SmsBrand", brand, when, "managed"),
+      brand: wizardSteps(tracks, connections, "SmsBrand", brandIn(tracks), when, "managed"),
       store: store === undefined ? [] : wizardSteps(tracks, connections, "SmsRooftop", store, when, "managed"),
     }),
-    [brand, store],
+    [brandIn, store],
   );
   const onboarding = useOnboarding(tenantId, {
     now,
@@ -108,6 +114,7 @@ export function TextingWizardPage({ now = systemNow }: TextingWizardPageProps) {
     },
   });
   const { ready } = onboarding;
+  const brand = ready === undefined ? null : brandIn(ready.tracks);
   const shown = ready === undefined ? { brand: [], store: [] } : allSteps(ready.tracks, ready.connections, ready.serverNow());
   const steps = [...shown.brand, ...shown.store];
   const { current, select } = useWizardStep(
@@ -240,6 +247,7 @@ export function TextingWizardPage({ now = systemNow }: TextingWizardPageProps) {
         store={store}
         readOnly={isClosed}
         onBrand={(next, register) => {
+          if (register === true) setPendingBrand(next);
           setView({ brand: next, ...(register === true ? { step: "business-details" } : {}) });
         }}
         onStore={(next) => {

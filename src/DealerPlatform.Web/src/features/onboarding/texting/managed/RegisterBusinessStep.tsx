@@ -5,14 +5,11 @@ import { ConfirmActionDialog } from "../../ConfirmActionDialog";
 import styles from "../../Onboarding.module.css";
 import { onboardingTabs } from "../../stepCatalog";
 import { StepPanel } from "../../StepPanel";
-import { useStepReadOnly } from "../../stepReadOnly";
 import { businessTypes } from "../forms";
 import { blockedWords, type TextingStepProps } from "../stepProps";
 import { useStepRun } from "../useStepRun";
 
 function BusinessTypeField({ value, onChange }: { value: string; onChange: (value: string) => void }) {
-  const readOnly = useStepReadOnly();
-  if (readOnly) return <p className={styles.line}>Business type: {value}</p>;
   return (
     <Field label="Business type" help="As registered with the tax authorities.">
       <Select
@@ -76,7 +73,8 @@ export function RegisterBusinessStep({ tenantId, step, ready, onRefresh, readOnl
         />
       }
     >
-      {canRun && <BusinessTypeField value={businessType} onChange={setBusinessType} />}
+      {/* Read-only (a Closed dealer): nothing was chosen, so no type is shown. */}
+      {canRun && !readOnly && <BusinessTypeField value={businessType} onChange={setBusinessType} />}
       {run.pending !== undefined && (
         <ConfirmActionDialog
           title={`Send the business details of ${unitName} to Twilio?`}

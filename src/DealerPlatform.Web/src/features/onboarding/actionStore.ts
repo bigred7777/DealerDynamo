@@ -13,6 +13,8 @@ export interface TaggedOutcome {
   focus: boolean;
   signature?: string | undefined;
   unread?: boolean | undefined;
+  /** With `unread`: the serial of the last read when the outcome was recorded; a later read (a higher serial) hides the unread line. */
+  unreadAfter?: number | undefined;
 }
 
 /** What a mounted `WizardLayout` lends the store: which step is on screen, its announcer, and the rail's "expected change" list. */
@@ -38,7 +40,7 @@ export interface ActionStore {
   busy: (key: string) => boolean;
   outcome: (key: string) => TaggedOutcome | undefined;
   begin: (key: string) => boolean;
-  finish: (key: string, title: string, outcome: ActionOutcome<unknown> | undefined, extra?: { signature?: string | undefined; unread?: boolean }) => void;
+  finish: (key: string, title: string, outcome: ActionOutcome<unknown> | undefined, extra?: { signature?: string | undefined; unread?: boolean; unreadAfter?: number | undefined }) => void;
   shown: (key: string, serial: number) => void;
   clear: (key: string) => void;
   expectChange: (key: string, words: string) => void;

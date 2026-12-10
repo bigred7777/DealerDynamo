@@ -168,9 +168,10 @@ export function WizardLayout({ ready, label, groups, current, onSelect, onSelect
   }, [current, currentKey]);
 
   const tracks = ready.tracks;
+  const readSerial = ready.readSerial;
   const context = useMemo(
-    () => ({ current, nextOf, select, numberOf, tracks, canSelectStep, selectStep }),
-    [current, nextOf, select, numberOf, tracks, canSelectStep, selectStep],
+    () => ({ current, nextOf, select, numberOf, tracks, readSerial, canSelectStep, selectStep }),
+    [current, nextOf, select, numberOf, tracks, readSerial, canSelectStep, selectStep],
   );
 
   return (

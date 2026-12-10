@@ -12,6 +12,8 @@ export interface WizardContextValue {
   numberOf: (id: string) => number | undefined;
   /** The tracks as last read (to work out which unit a step the server names belongs to). */
   tracks: readonly TrackView[];
+  /** The serial of the last read (`OnboardingReady.readSerial`): an outcome recorded before a later read is told apart by it. */
+  readSerial: number;
   /** Whether step `id` of the unit (`track`, `rooftopId`) can be opened: it is in the rail, or the page can show its unit. */
   canSelectStep: (track: OnboardingTrack, rooftopId: string | null, id: string) => boolean;
   /** Open step `id` of the unit as the person's own choice (its heading takes focus once shown). */

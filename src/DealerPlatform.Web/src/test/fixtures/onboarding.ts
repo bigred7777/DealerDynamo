@@ -94,6 +94,10 @@ export interface FakeOnboarding {
   connections: () => Connection[];
   /** Answer requests to `path` ("" for the onboarding read, "sms/brand", "step", "business-profile", ...) with this instead. */
   answerWith: (path: string, respond: (() => Response | Promise<Response>) | undefined) => void;
+  /** Another operator saves business details for the unit (null: the group) behind the page's back: a new profile version. */
+  saveProfile: (rooftopId: string | null) => void;
+  /** How many numbers the store has (senders), as the server counts them. */
+  numbersOf: (rooftopId: string) => number;
   /** From now on, actions stop with their step InProgress until the returned function is called (which releases them all). */
   holdActions: () => () => void;
 }
@@ -119,6 +123,8 @@ const outOfOrder = (blockingStep: string, reasonCode: string | null = "out-of-or
     ...(reasonCode === null ? {} : { reasonCode }),
   });
 
+// eslint-disable-next-line no-control-regex
+const controlCharacters = /[\u0000-\u001f\u007f-\u009f]/;
 const statuses: readonly StepStatus[] = ["InProgress", "WaitingOnProvider", "ActionRequired", "Done", "Failed"];
 const states = /^[A-Z]{2}$/;
 
@@ -159,6 +165,7 @@ export function fakeOnboarding(tenantId: string, options: FakeOnboardingOptions)
   const overrides = new Map<string, () => Response | Promise<Response>>();
   let readCount = 0;
   let numberCount = 0;
+  const senders = new Map<string, number>();
   const same = (id: unknown) => String(id).toLowerCase() === tenantId.toLowerCase();
   const storeIds = () => options.rooftops.map((r) => r.id);
 
@@ -327,7 +334,7 @@ export function fakeOnboarding(tenantId: string, options: FakeOnboardingOptions)
     const textField = (field: string, value: unknown, max: number) => {
       const t = text(value);
       if (t === "") errors[field] = "Required.";
-      else if (t.length > max) errors[field] = `At most ${String(max)} characters, without control characters.`;
+      else if (t.length > max || controlCharacters.test(t)) errors[field] = `At most ${String(max)} characters, without control characters.`;
     };
     textField("legalName", body["legalName"], 200);
     if (!/^(?:\d{2}-\d{7}|\d{9})$/.test(text(body["ein"]))) errors["ein"] = "Must be NN-NNNNNNN or 9 digits.";
@@ -508,7 +515,9 @@ export function fakeOnboarding(tenantId: string, options: FakeOnboardingOptions)
       const useCase = text(body["useCase"]).toUpperCase();
       if (!["MIXED", "MARKETING", "CUSTOMER_CARE", "ACCOUNT_NOTIFICATION", "LOW_VOLUME", "DELIVERY_NOTIFICATION"].includes(useCase)) return invalid("useCase", "Not valid.");
       const samples = Array.isArray(body["sampleMessages"]) ? (body["sampleMessages"] as unknown[]).map(text) : [];
-      if (samples.length < 2 || samples.length > 5 || samples.some((s) => s.length < 20 || s.length > 1024)) return invalid("sampleMessages", "Not valid.");
+      if (samples.length < 2 || samples.length > 5 || samples.some((s) => s.length < 20 || s.length > 1024 || controlCharacters.test(s))) {
+        return invalid("sampleMessages", "Not valid.");
+      }
       if (!knownStore(rooftopId)) return notFound();
       if (rooftopId !== null && ownBrandOf(rooftopId) === null) {
         return refused(entitled("sms.campaignPerRooftop", rooftopId) === "true" ? "campaign-per-rooftop-not-supported" : "not-a-brand-unit");
@@ -542,11 +551,15 @@ export function fakeOnboarding(tenantId: string, options: FakeOnboardingOptions)
       if (status("SmsBrand", brandUnit, "messaging-service") !== "Done") return outOfOrder("messaging-service");
       if (unitConnection(brandUnit) === undefined) return outOfOrder("subaccount", "subaccount-missing");
       const limit = Number(options.entitlements?.find((e) => e.key === "sms.numbersPerRooftop" && (e.rooftopId === rooftopId || e.rooftopId === null))?.value ?? "1");
-      const bought = [...rows.values()].filter((r) => r.track === "SmsRooftop" && r.rooftopId === rooftopId && r.step === "number" && r.status === "Done").length;
+      // The store's senders (numbers bought), as the server counts them against `sms.numbersPerRooftop`.
+      const stepDone = status("SmsRooftop", rooftopId, "number") === "Done";
+      const bought = senders.get(rooftopId) ?? (stepDone ? 1 : 0);
       if (bought >= limit) return refused("numbers-per-rooftop-exceeded");
       numberCount += 1;
+      senders.set(rooftopId, bought + 1);
       const phone = `+1555010${String(numberCount).padStart(4, "0")}`;
-      await act("SmsRooftop", rooftopId, "number", { status: "Done", providerRef: `test-number-${String(numberCount)}` });
+      // A further number for a Done step leaves the step as it is (the server does not rewrite it).
+      if (!stepDone) await act("SmsRooftop", rooftopId, "number", { status: "Done", providerRef: `test-number-${String(numberCount).padStart(4, "0")}` });
       return view("number", rooftopId, "SmsRooftop", "number", { number: phone });
     }),
     action("sms/test-send", (body) => {
@@ -651,6 +664,11 @@ export function fakeOnboarding(tenantId: string, options: FakeOnboardingOptions)
     overview,
     setStep: put,
     connections: () => connections,
+    saveProfile: (rooftopId) => {
+      if (row("SmsBrand", rooftopId, "business-profile") === undefined) put({ track: "SmsBrand", rooftopId, step: "business-profile", status: "NotStarted" });
+      profiles.set(rooftopId ?? "", nextVersion());
+    },
+    numbersOf: (rooftopId) => senders.get(rooftopId) ?? (status("SmsRooftop", rooftopId, "number") === "Done" ? 1 : 0),
     holdActions: () => {
       let release: () => void = () => undefined;
       gate = new Promise<void>((resolve) => {

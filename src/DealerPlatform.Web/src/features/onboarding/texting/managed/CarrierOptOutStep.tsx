@@ -2,7 +2,7 @@ import { CopyButton } from "../../../auth/CopyButton";
 import styles from "../../Onboarding.module.css";
 import { StepPanel } from "../../StepPanel";
 import type { Connection } from "../../types";
-import type { TextingStepProps } from "../stepProps";
+import { blockedWords, type TextingStepProps } from "../stepProps";
 import { supportRequest } from "./carrierOptOut";
 
 /** The subaccount id in a managed connection's config, when it has one. */
@@ -18,7 +18,7 @@ function subaccountOf(connection: Connection | undefined): string | undefined {
  * confirmed that the subaccount's own STOP handling is off, or the unit's connection is set so that Twilio answers STOP and the CRM
  * does not (`providerHandlesStopReply`, shown read-only: this console cannot change it yet).
  */
-export function CarrierOptOutStep({ tenantId, step, ready, onRefresh, readOnly, unitName }: TextingStepProps) {
+export function CarrierOptOutStep({ tenantId, step, ready, onRefresh, readOnly, unitName, blockedBy }: TextingStepProps) {
   const connection = ready.connections.find(
     (c) => c.provider === "Twilio" && c.channel === "Sms" && c.ownership === "Platform" && c.rooftopId === step.rooftopId && c.status !== "Disabled",
   );
@@ -33,6 +33,7 @@ export function CarrierOptOutStep({ tenantId, step, ready, onRefresh, readOnly, 
       readOnly={readOnly}
       manual={{
         tenantId,
+        unavailable: blockedWords(blockedBy),
         reasonHelp: "Give the Twilio Support ticket number, or say that the connection lets Twilio answer STOP.",
         confirmation: (
           <p className={styles.line}>

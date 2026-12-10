@@ -1,10 +1,12 @@
 import { zodResolver } from "@hookform/resolvers/zod";
+import { useEffect } from "react";
 import { useForm } from "react-hook-form";
 import { describeReason } from "../../../../api/reasonCodes";
 import { Field, TextInput } from "../../../../ui";
 import { ActionOutcome } from "../../ActionOutcome";
 import { ConfirmActionDialog } from "../../ConfirmActionDialog";
 import styles from "../../Onboarding.module.css";
+import { serverStep, unitOf } from "../../onboardingModel";
 import { onboardingTabs } from "../../stepCatalog";
 import { StepPanel } from "../../StepPanel";
 import { formatPhone, testTextBody, testTextSchema, type TestTextValues } from "../forms";
@@ -15,14 +17,19 @@ import { useStepRun } from "../useStepRun";
  * "Test text" (`sendSmsTest`, `{rooftopId, to}`): a real text from the store's number to the phone typed here, which must be a
  * customer of this dealer who agreed to texts; it is not sent during the store's quiet hours. Every press sends another text, so every
  * send is confirmed; the first checks that no test is already on its way, "Send another test text" does not. A Suspended dealer sends
- * nothing, so the action is not offered and `tenant-inactive` is explained. The number typed stays in the form only (never in the
- * address, the query cache or a log; the action keeps no variables once done).
+ * nothing, so the action is not offered and `tenant-inactive` is explained. The number typed is held by the form only (never in the
+ * address, the query cache or a log; the action keeps no variables once done) and the field is emptied after a send that went out.
+ *
+ * Another test text on a store that is not live yet takes the Done step back to waiting until the new text is delivered (and to
+ * needing attention if it fails), so the store cannot be put live until then: the confirmation says so. On a live store the step stays
+ * Done.
  */
-export function TestTextStep({ tenantId, step, ready, onRefresh, readOnly, suspended, unitName, blockedBy }: TextingStepProps) {
+export function TestTextStep({ tenantId, step, ready, onRefresh, readOnly, suspended, unitName, blockedBy, unavailable }: TextingStepProps) {
   const rooftopId = step.rooftopId;
   const {
     register,
     handleSubmit,
+    reset,
     formState: { errors },
   } = useForm<TestTextValues>({ resolver: zodResolver(testTextSchema), defaultValues: { to: "" } });
   const run = useStepRun({
@@ -36,6 +43,12 @@ export function TestTextStep({ tenantId, step, ready, onRefresh, readOnly, suspe
   const refusal = run.action.outcome?.outcome.kind === "refused" ? run.action.outcome.outcome : undefined;
   const toRefused = refusal?.fieldErrors?.["to"] !== undefined;
   const inactive = describeReason("tenant-inactive");
+  const live = serverStep(unitOf(ready.tracks, "SmsRooftop", rooftopId), "live")?.status === "Done";
+  // A send that went out: the number is not kept in the field.
+  const sent = run.action.outcome?.outcome.kind === "done" ? run.action.outcome.serial : undefined;
+  useEffect(() => {
+    if (sent !== undefined) reset({ to: "" });
+  }, [sent, reset]);
   return (
     <StepPanel
       step={step}
@@ -56,7 +69,7 @@ export function TestTextStep({ tenantId, step, ready, onRefresh, readOnly, suspe
             <p className={styles.line}>{inactive.remedy}</p>
           </>
         ) : again ? undefined : (
-          blockedWords(blockedBy)
+          (unavailable ?? blockedWords(blockedBy))
         )
       }
       outcome={
@@ -100,6 +113,14 @@ export function TestTextStep({ tenantId, step, ready, onRefresh, readOnly, suspe
           <p className={styles.line}>A real text goes to that phone now, from {unitName}'s number:</p>
           <blockquote className={styles.quote}>{testTextBody(unitName)}</blockquote>
           <p className={styles.line}>Each send is a new text.</p>
+          {run.pending.rerun &&
+            (live ? (
+              <p className={styles.line}>{unitName} stays live; the result shows on this step.</p>
+            ) : (
+              <p className={styles.line}>
+                This step goes back to waiting until the new text is delivered, and {unitName} cannot be put live until then.
+              </p>
+            ))}
         </ConfirmActionDialog>
       )}
     </StepPanel>

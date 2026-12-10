@@ -74,6 +74,8 @@ export interface RunOptions {
    * service's new webhook key, another test text).
    */
   alreadyUnderWay?: ((tracks: readonly TrackView[]) => boolean) | undefined;
+  /** The same for a step that is not a server step (the Twilio account: its connection): reads what it needs itself. */
+  alreadyDone?: (() => Promise<boolean>) | undefined;
 }
 
 const noKeys: readonly QueryKey[] = [];
@@ -126,8 +128,13 @@ export function useProvisioningAction<TVariables, TData>({
   const { key, title, track, rooftopId, serverStep } = owner;
 
   const run = useCallback(
-    async (variables: TVariables, { alreadyUnderWay }: RunOptions = {}): Promise<ActionOutcome<TData> | undefined> => {
+    async (variables: TVariables, { alreadyUnderWay, alreadyDone }: RunOptions = {}): Promise<ActionOutcome<TData> | undefined> => {
       if (!store.begin(key)) return undefined;
+      if (alreadyDone !== undefined && (await alreadyDone().catch(() => false))) {
+        const already: ActionOutcome<TData> = { kind: "done", data: undefined, already: true };
+        store.finish(key, title, already);
+        return already;
+      }
       if (alreadyUnderWay !== undefined) {
         // A failed read does not stop the action: the server's actions answer a step already under way with its stored state.
         await queryClient.refetchQueries({ queryKey: onboardingKey(tenantId) });
@@ -177,7 +184,11 @@ export function useProvisioningAction<TVariables, TData>({
         const latest = tracks.find((t) => t.track === track)?.units.find((u) => u.rooftopId === rooftopId)?.steps.find((s) => s.step === serverStep);
         signature = latest === undefined ? undefined : `${latest.status}|${latest.updatedAt ?? ""}`;
       }
-      store.finish(key, title, result, { signature, unread: !landed });
+      store.finish(key, title, result, {
+        signature,
+        unread: !landed,
+        unreadAfter: landed ? undefined : queryClient.getQueryData<OnboardingData>(onboardingKey(tenantId))?.serial,
+      });
       return result;
     },
     [store, key, title, track, rooftopId, serverStep, mutateAsync, queryClient, tenantId, alsoRefresh, timeoutMs],

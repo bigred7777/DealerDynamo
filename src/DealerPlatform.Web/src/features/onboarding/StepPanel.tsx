@@ -24,6 +24,8 @@ export interface ManualStepOptions {
   confirmTitle?: string | undefined;
   /** The confirming button's words (default "Mark as done"). */
   confirmLabel?: string | undefined;
+  /** Why it cannot be marked done yet ("Finish "Test text" first."), shown instead of the button. */
+  unavailable?: ReactNode;
   /** Help under the reason field (for the carrier opt-out: give the Twilio Support ticket number). */
   reasonHelp?: string | undefined;
 }
@@ -180,7 +182,8 @@ export function StepPanel({ step, lastRefreshed, onRefresh, onRun, runLabel, run
           </Button>
         )}
         {!readOnly && runUnavailable !== undefined && runUnavailable !== null && <div className={styles.muted}>{runUnavailable}</div>}
-        {canMark && (
+        {canMark && manual.unavailable !== undefined && manual.unavailable !== null && <div className={styles.muted}>{manual.unavailable}</div>}
+        {canMark && (manual.unavailable === undefined || manual.unavailable === null) && (
           <Button
             variant="primary"
             onClick={() => {

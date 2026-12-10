@@ -57,7 +57,7 @@ export function OnboardingActionsProvider({ children }: { children: ReactNode })
         setEntries((previous) => {
           const outcomes = new Map(previous.outcomes);
           if (outcome === undefined) outcomes.delete(key);
-          else outcomes.set(key, { outcome, serial: next, focus: onScreen, signature: extra.signature, unread: extra.unread });
+          else outcomes.set(key, { outcome, serial: next, focus: onScreen, signature: extra.signature, unread: extra.unread, unreadAfter: extra.unreadAfter });
           return { busy, outcomes };
         });
       },

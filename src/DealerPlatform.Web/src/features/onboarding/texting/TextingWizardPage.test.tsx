@@ -154,21 +154,27 @@ describe("TextingWizardPage", () => {
       await user.type(within(box).getByRole("textbox", { name: /phone/ }), "+15550100001");
     };
     await fill();
-    // Someone saves details meanwhile: 428 (a profile now exists), what was typed stays, Reload pins the new version.
-    fake.answerWith("business-profile", () => problemResponse(428, "precondition-required", "This update needs an If-Match header."));
+    // Another operator saves details meanwhile: the server answers 428 (a profile now exists and no If-Match was sent).
+    fake.saveProfile(null);
     await user.click(within(box).getByRole("button", { name: "Save business details" }));
-    expect(await within(box).findByText(/Someone saved business details for Cedar Fictional Motors after you opened this form/)).toBeInTheDocument();
-    expect(within(box).getByRole("textbox", { name: /Tax ID/ })).toHaveValue("00-0000000");
-    fake.answerWith("business-profile", undefined);
-    await user.click(within(box).getByRole("button", { name: "Reload" }));
-    expect(await within(box).findByText("No business details are saved now. Saving stores what you typed.")).toBeInTheDocument();
+    expect(await within(panel()).findByText(/Someone saved business details for Cedar Fictional Motors after you opened this form/)).toBeInTheDocument();
+    expect(posts(fake, "business-profile").at(-1)?.ifMatch).toBeNull();
+    expect(within(panel()).getByRole("textbox", { name: /Tax ID/ })).toHaveValue("00-0000000");
+    // Reload: the re-read shows a saved profile, and the form stays open with everything typed.
+    await user.click(within(panel()).getByRole("button", { name: "Reload" }));
+    expect(await within(panel()).findByText("Business details were saved by someone else. Saving now replaces them with what you typed.")).toBeInTheDocument();
+    expect(within(panel()).getByRole("textbox", { name: /Tax ID/ })).toHaveValue("00-0000000");
+    expect(within(panel()).getByRole("textbox", { name: /Legal name/ })).toHaveValue("Cedar Fictional Motors LLC");
+    expect(within(panel()).getByRole("button", { name: "Cancel" })).toBeInTheDocument();
+    const otherVersion = fake.overview().tracks[0]?.units[0]?.steps[0]?.profileRowVersion;
+    expect(otherVersion).toBeTruthy();
 
-    await user.click(within(box).getByRole("button", { name: "Save business details" }));
+    await user.click(within(panel()).getByRole("button", { name: "Save business details" }));
     const summary = await within(panel()).findByText("Business details saved.");
     expect(within(panel()).getByText("Tax ID: entered")).toBeInTheDocument();
     expect(panel()).not.toHaveTextContent("00-0000000");
     const write = posts(fake, "business-profile").at(-1);
-    expect(write?.ifMatch).toBeNull();
+    expect(write?.ifMatch).toBe(`"${otherVersion ?? ""}"`);
     expect(write?.body).toEqual({
       rooftopId: null,
       legalName: "Cedar Fictional Motors LLC",
@@ -197,6 +203,29 @@ describe("TextingWizardPage", () => {
     expect(await axe(document.body)).toHaveNoViolations();
   });
 
+  it("Business_details_form_stays_open_while_a_background_read_finds_a_saved_profile", async () => {
+    const { fake, user } = await open({}, { step: "business-details" });
+    await rail();
+    await user.type(within(panel()).getByRole("textbox", { name: /Legal name/ }), "Cedar Fictional Motors LLC");
+    await user.type(within(panel()).getByRole("textbox", { name: /Tax ID/ }), "00-0000000");
+    const reads = fake.requests.filter((r) => r.method === "GET").length;
+    fake.saveProfile(null);
+    act(() => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+    });
+    await waitFor(() => {
+      expect(fake.requests.filter((r) => r.method === "GET").length).toBeGreaterThan(reads);
+    });
+    await waitFor(() => {
+      expect(railButton(/^1\. Business details, Done$/)).toBeInTheDocument();
+    });
+    expect(within(panel()).getByRole("textbox", { name: /Legal name/ })).toHaveValue("Cedar Fictional Motors LLC");
+    expect(within(panel()).getByRole("textbox", { name: /Tax ID/ })).toHaveValue("00-0000000");
+    await user.type(within(panel()).getByRole("textbox", { name: /Legal name/ }), " Two");
+    expect(within(panel()).getByRole("textbox", { name: /Legal name/ })).toHaveValue("Cedar Fictional Motors LLC Two");
+  });
+
   it("Business_details_are_locked_while_waiting_or_approved", async () => {
     const options = withRow({ profiles: [null], connections: [managed()] }, { track: "SmsBrand", step: "business-profile", status: "WaitingOnProvider" });
     await open(options, { step: "business-details" });
@@ -217,6 +246,19 @@ describe("TextingWizardPage", () => {
     expect(posts(fake, "sms/subaccount").map((r) => r.body)).toEqual([{ rooftopId: null }]);
     expect(railButton(/^2\. Twilio account, Done$/)).toBeInTheDocument();
     expect(within(panel()).queryByRole("button", { name: "Create the Twilio account" })).not.toBeInTheDocument();
+  });
+
+  it("Twilio_account_made_meanwhile_by_someone_else_is_not_made_again", async () => {
+    const { fake, user } = await open({ profiles: [null] }, { step: "subaccount" });
+    await rail();
+    // Another operator creates it behind the page's back.
+    fake.connections().push(managed());
+    await user.click(within(panel()).getByRole("button", { name: "Create the Twilio account" }));
+    await confirmIn(user, "Create a Twilio account for Cedar Fictional Motors?", "Create the account");
+    await waitFor(() => {
+      expect(railButton(/^2\. Twilio account, Done$/)).toBeInTheDocument();
+    });
+    expect(posts(fake, "sms/subaccount")).toEqual([]);
   });
 
   it("Register_business_sends_the_type_and_no_new_details", async () => {
@@ -302,6 +344,56 @@ describe("TextingWizardPage", () => {
     expect(write?.body).toEqual({ rooftopId: null, throughputPerMinute: 120 });
   });
 
+  it("Campaign_throughput_form_returns_focus_reloads_a_newer_version_and_maps_field_errors", async () => {
+    const { fake, user } = await open(withRow(doneUpTo("brand"), { track: "SmsBrand", step: "campaign", status: "WaitingOnProvider" }), { step: "campaign" });
+    await rail();
+    // Cancel: focus back on "Change throughput".
+    await user.click(within(panel()).getByRole("button", { name: "Change throughput" }));
+    await user.click(within(panel()).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => {
+      expect(within(panel()).getByRole("button", { name: "Change throughput" })).toHaveFocus();
+    });
+    await user.click(within(panel()).getByRole("button", { name: "Change throughput" }));
+    const rate = () => within(panel()).getByRole("textbox", { name: /Texts a minute/ });
+    await user.clear(rate());
+    await user.type(rate(), "90");
+    await user.type(within(panel()).getByRole("textbox", { name: /Reason/ }), "Carrier raised the rate");
+    // The server's field refusals land on their fields.
+    fake.answerWith("sms/campaign/throughput", () =>
+      problemResponse(400, "validation-failed", "The request is not valid.", { errors: { throughputPerMinute: "Must be a whole number from 1 to 6000." } }),
+    );
+    await user.click(within(panel()).getByRole("button", { name: "Save throughput" }));
+    expect(await within(panel()).findByText("Enter a whole number from 1 to 6,000.")).toBeInTheDocument();
+    fake.answerWith("sms/campaign/throughput", undefined);
+    // Someone changes the campaign meanwhile: 412, Reload pins the newer version and keeps what was typed.
+    fake.setStep({ track: "SmsBrand", step: "campaign", status: "WaitingOnProvider" });
+    await user.click(within(panel()).getByRole("button", { name: "Save throughput" }));
+    expect(await within(panel()).findByText(/Someone changed the campaign after you opened this form, so nothing was saved\./)).toBeInTheDocument();
+    await user.click(within(panel()).getByRole("button", { name: "Reload" }));
+    expect(await within(panel()).findByText(/^The campaign was read again: its throughput is now 60 texts a minute/)).toBeInTheDocument();
+    expect(rate()).toHaveValue("90");
+    expect(within(panel()).getByRole("textbox", { name: /Reason/ })).toHaveValue("Carrier raised the rate");
+    const version = fake.overview().tracks[0]?.units[0]?.steps.find((s) => s.step === "campaign")?.rowVersion;
+    await user.click(within(panel()).getByRole("button", { name: "Save throughput" }));
+    // Saved: said once, and focus back on "Change throughput".
+    expect(await within(panel()).findByText("Throughput saved.")).toBeInTheDocument();
+    expect(within(panel()).getAllByText("Throughput saved.")).toHaveLength(1);
+    await waitFor(() => {
+      expect(within(panel()).getByRole("button", { name: "Change throughput" })).toHaveFocus();
+    });
+    const write = posts(fake, "sms/campaign/throughput").at(-1);
+    expect(write?.ifMatch).toBe(`"${version ?? ""}"`);
+    expect(write?.body).toEqual({ rooftopId: null, throughputPerMinute: 90, reason: "Carrier raised the rate" });
+  });
+
+  it("Register_business_on_a_closed_dealer_shows_no_business_type", async () => {
+    await open({ profiles: [null], connections: [managed()] }, { step: "business-profile", dealer: { status: "Closed" } });
+    await rail();
+    expect(within(panel()).queryByRole("combobox", { name: "Business type" })).not.toBeInTheDocument();
+    expect(within(panel()).queryByText(/^Business type:/)).not.toBeInTheDocument();
+    expect(within(panel()).queryByRole("button", { name: "Send for review" })).not.toBeInTheDocument();
+  });
+
   it("Messaging_service_runs_again_only_after_webhook_update_failed", async () => {
     const { fake, user } = await open(withRow(doneUpTo("campaign"), { track: "SmsBrand", step: "messaging-service", status: "Done" }), {
       step: "messaging-service",
@@ -354,7 +446,16 @@ describe("TextingWizardPage", () => {
       const box = await go(user, name);
       expect(within(box).queryByRole("button", { name: "Mark as done" })).not.toBeInTheDocument();
     }
-    expect(within(await go(user, /^7\. Carrier opt-out/)).getByRole("button", { name: "Mark as done" })).toBeInTheDocument();
+    // Carrier opt-out is a manual step: until the steps before it are done it says why it cannot be marked done yet.
+    const optOut = await go(user, /^7\. Carrier opt-out/);
+    expect(within(optOut).queryByRole("button", { name: "Mark as done" })).not.toBeInTheDocument();
+    expect(within(optOut).getByText('Finish "Register brand" first.')).toBeInTheDocument();
+  });
+
+  it("Carrier_opt_out_can_be_marked_done_once_the_steps_before_it_are", async () => {
+    await open(doneUpTo("messaging-service"), { step: "carrier-optout" });
+    await rail();
+    expect(within(panel()).getByRole("button", { name: "Mark as done" })).toBeInTheDocument();
   });
 
   it("Waiting_step_polls_and_offers_check_now", async () => {

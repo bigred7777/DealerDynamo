@@ -3,14 +3,14 @@ import { Button } from "../../../../ui";
 import styles from "../../Onboarding.module.css";
 import { SetStepDialog } from "../../SetStepDialog";
 import { StepPanel } from "../../StepPanel";
-import type { TextingStepProps } from "../stepProps";
+import { blockedWords, type TextingStepProps } from "../stepProps";
 
 /**
  * "Go live" (manual; `setOnboardingStep` `SmsRooftop/live` Done with a reason): from then on the store sends texts. On a live store,
  * "Take this store out of live" sets the step to ActionRequired (any other status than Done stops the store's texting at once; the
  * server allows it on this manual step), with a reason; "Mark as done" puts it live again.
  */
-export function GoLiveStep({ tenantId, step, ready, onRefresh, readOnly, unitName }: TextingStepProps) {
+export function GoLiveStep({ tenantId, step, ready, onRefresh, readOnly, suspended, unitName, blockedBy, unavailable }: TextingStepProps) {
   const [takingOut, setTakingOut] = useState(false);
   const live = step.status.state === "done";
   const outButton = useRef<HTMLButtonElement>(null);
@@ -29,6 +29,7 @@ export function GoLiveStep({ tenantId, step, ready, onRefresh, readOnly, unitNam
       readOnly={readOnly}
       manual={{
         tenantId,
+        unavailable: unavailable ?? blockedWords(blockedBy),
         confirmTitle: `Put ${unitName} live for texting?`,
         confirmLabel: "Put live",
         reasonHelp: "Why the store can go live now, for example that the test text arrived. It is kept in the dealer's history with your name.",
@@ -39,11 +40,16 @@ export function GoLiveStep({ tenantId, step, ready, onRefresh, readOnly, unitNam
               settings allow.
             </p>
             <p className={styles.line}>Staff can take it out of live again.</p>
+            {suspended && <p className={styles.line}>The dealer is Suspended, so nothing is sent until it is reactivated.</p>}
           </>
         ),
       }}
     >
-      {live && <p className={styles.line}>{unitName} is live for texting.</p>}
+      {live && (
+        <p className={styles.line}>
+          {unitName} is live for texting{suspended ? ", but the dealer is Suspended, so nothing is sent until it is reactivated" : ""}.
+        </p>
+      )}
       {takenOut && <p className={styles.line}>{unitName} is not live: staff took it out of live. Mark this step as done to put it live again.</p>}
       {live && !readOnly && (
         <Button
@@ -77,7 +83,13 @@ export function GoLiveStep({ tenantId, step, ready, onRefresh, readOnly, unitNam
             setTakingOut(false);
           }}
         >
-          <p className={styles.line}>{unitName} stops sending texts at once. Texts that fall due while it is out of live are not sent later.</p>
+          <p className={styles.line}>
+            {unitName} stops sending texts at once. Single texts that fall due while it is out of live are not sent, not even later.
+          </p>
+          <p className={styles.line}>
+            A campaign that is sending pauses, and carries on if the store is put live again within 24 hours; after that its remaining customers are
+            skipped. To stop a campaign, cancel it in the dealer's Campaigns.
+          </p>
           <p className={styles.line}>Its phone number and registration stay. Marking this step as done puts it live again.</p>
         </SetStepDialog>
       )}

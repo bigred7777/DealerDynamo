@@ -11,7 +11,7 @@ import { useSingleFlight } from "../../../app/useSingleFlight";
 import { Banner, Button, Dialog, Field, Select, TextArea, useToast } from "../../../ui";
 import { CharacterCount } from "../../settings/CharacterCount";
 import styles from "../Onboarding.module.css";
-import { unitOf } from "../onboardingModel";
+import { brandUnitOf, unitOf } from "../onboardingModel";
 import { describeStepError } from "../onboardingReasons";
 import { ReasonLines } from "../ReasonLines";
 import type { Connection, TrackView, UnitView } from "../types";
@@ -154,7 +154,19 @@ export function BrandControls({ tenantId, dealerName, stores, tracks, connection
   const [registering, setRegistering] = useState(false);
   const [candidate, setCandidate] = useState("");
   const [reverting, setReverting] = useState(false);
-  const registerRef = useRef<HTMLButtonElement>(null);
+  // After "Register separately" or a revert, focus goes to the Brand registration selector (the button that opened the dialog may be gone,
+  // and the selector shows what changed). The dialog returns focus to its opener in a task queued as it closes, so this is queued after.
+  const brandSelectRef = useRef<HTMLSelectElement>(null);
+  const [focusBrand, setFocusBrand] = useState(0);
+  useEffect(() => {
+    if (focusBrand === 0) return;
+    const timer = setTimeout(() => {
+      brandSelectRef.current?.focus();
+    }, 0);
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [focusBrand]);
   const others = stores.filter((s) => !storeUnits.includes(s.id));
   const brandStore = brand === null ? undefined : stores.find((s) => s.id === brand);
   const unit = brand === null ? undefined : unitOf(tracks, "SmsBrand", brand);
@@ -164,6 +176,7 @@ export function BrandControls({ tenantId, dealerName, stores, tracks, connection
     <div className={styles.selectors}>
       <Field label="Brand registration" help="A store with its own tax ID is registered separately from the group.">
         <Select
+          ref={brandSelectRef}
           value={brand ?? ""}
           className={styles.selector}
           onChange={(event) => {
@@ -188,14 +201,13 @@ export function BrandControls({ tenantId, dealerName, stores, tracks, connection
         >
           {stores.map((s) => (
             <option key={s.id} value={s.id}>
-              {s.name}
+              {s.name} ({brandUnitOf(tracks, s.id) === s.id ? "texts under its own registration" : "texts under the group's registration"})
             </option>
           ))}
         </Select>
       </Field>
       {!readOnly && others.length > 0 && (
         <Button
-          ref={registerRef}
           variant="secondary"
           onClick={() => {
             setCandidate(others[0]?.id ?? "");
@@ -236,6 +248,7 @@ export function BrandControls({ tenantId, dealerName, stores, tracks, connection
                 onClick={() => {
                   setRegistering(false);
                   if (chosen !== undefined) onBrand(chosen.id, true);
+                  setFocusBrand((n) => n + 1);
                 }}
               >
                 Register separately
@@ -280,6 +293,7 @@ export function BrandControls({ tenantId, dealerName, stores, tracks, connection
           onDone={() => {
             setReverting(false);
             onBrand(null);
+            setFocusBrand((n) => n + 1);
           }}
         />
       )}

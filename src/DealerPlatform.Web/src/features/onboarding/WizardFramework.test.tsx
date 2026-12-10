@@ -35,6 +35,7 @@ import { useWizardStep } from "./useWizardStep";
 import { WizardLayout } from "./WizardLayout";
 
 const tenantId = fakeTenantId(41);
+const otherTenantId = fakeTenantId(42);
 const north = fakeRooftopId(1);
 const south = fakeRooftopId(2);
 const rooftops = [
@@ -177,6 +178,7 @@ function TestWizardPage({ now }: { now: () => Date }) {
   return (
     <>
       <Link to={paths.dealerLimits(id)}>Test limits link</Link>
+      <Link to={paths.dealerTexting(otherTenantId, { step: "business-profile" })}>Test other dealer</Link>
       <button
         type="button"
         onClick={() => {
@@ -832,7 +834,11 @@ describe("onboarding wizard framework", () => {
     await waitFor(() => {
       expect(fake.overview().tracks[0]?.units[0]?.steps[0]?.status).toBe("WaitingOnProvider");
     });
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    // The action's own re-read (a GET of the overview after its POST) has landed before going back.
+    await vi.waitFor(() => {
+      const post = fake.requests.findIndex((r) => r.path === "sms/business-profile");
+      expect(fake.requests.slice(post + 1).some((r) => r.method === "GET" && r.path === "")).toBe(true);
+    });
     await user.click(screen.getByRole("link", { name: "Texting" }));
     const box = await screen.findByRole("region", { name: "Step 3: Register business" });
     await waitFor(() => {
@@ -844,11 +850,39 @@ describe("onboarding wizard framework", () => {
     expect(within(box).getByText("Register business ran.").closest("[tabindex]")).not.toHaveFocus();
   });
 
+  it("A_dealers_action_outcomes_are_gone_once_another_dealer_is_opened", async () => {
+    const { fake, user } = await open({ profiles: [null], connections: [connection("Sms", { config: { subaccountSid: "test-subaccount-1" } })] }, {
+      path: paths.dealerTexting(tenantId, { step: "business-profile" }),
+    });
+    server.use(...fakeDealer(tenantDetail({ id: otherTenantId, name: "Elm Fictional Motors", rooftops: rooftops.map((r) => ({ ...r, timeZone: "Eastern Standard Time" })) })).handlers);
+    server.use(...fakeOnboarding(otherTenantId, { rooftops, profiles: [null] }).handlers);
+    fake.answerWith("sms/business-profile", () => problemResponse(409, "provisioning-failed", "The action could not run.", { reasonCode: "provisioning-busy" }));
+    await user.click(within(panel()).getByRole("button", { name: "Run register business" }));
+    const words = "Another setup step for this dealer was running, so this one did not start.";
+    expect(await within(panel()).findByText(words)).toBeInTheDocument();
+    // Another dealer, then back: the first dealer's outcome was kept for that dealer's page only.
+    await user.click(screen.getByRole("link", { name: "Test other dealer" }));
+    expect(await screen.findByRole("heading", { level: 1, name: "Elm Fictional Motors" })).toBeInTheDocument();
+    await screen.findByRole("region", { name: "Step 3: Register business" });
+    expect(within(panel()).queryByText(words)).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Test back" }));
+    expect(await screen.findByRole("heading", { level: 1, name: "Birch Fictional Motors" })).toBeInTheDocument();
+    await screen.findByRole("region", { name: "Step 3: Register business" });
+    expect(within(panel()).queryByText(words)).not.toBeInTheDocument();
+  });
+
   it("A_re_read_that_does_not_land_in_30_seconds_releases_the_step_and_says_so", async () => {
     const { fake } = await open({ profiles: [null] }, { path: paths.dealerTexting(tenantId, { step: "subaccount" }) });
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime.bind(vi) });
-    fake.answerWith("", () => new Promise<Response>(() => undefined));
+    let land: (response: Response) => void = () => undefined;
+    fake.answerWith(
+      "",
+      () =>
+        new Promise<Response>((resolve) => {
+          land = resolve;
+        }),
+    );
     await user.click(within(panel()).getByRole("button", { name: "Run twilio account" }));
     await waitFor(() => {
       expect(fake.requests.filter((r) => r.path === "sms/subaccount")).toHaveLength(1);
@@ -857,6 +891,51 @@ describe("onboarding wizard framework", () => {
       await vi.advanceTimersByTimeAsync(rereadTimeoutMs);
     });
     expect(await within(panel()).findByText(/The status could not be read again yet\./)).toBeInTheDocument();
+    // The step is released (no longer busy), and a later read that lands takes the line away.
+    expect(within(panel()).getByRole("button", { name: /^Next:/ })).not.toHaveAttribute("aria-disabled", "true");
+    fake.answerWith("", undefined);
+    land(HttpResponse.json(fake.overview()));
+    await waitFor(() => {
+      expect(within(panel()).queryByText(/The status could not be read again yet\./)).not.toBeInTheDocument();
+    });
+  });
+
+  it("A_step_whose_re_read_timed_out_can_be_run_again", async () => {
+    const { fake } = await open(
+      { profiles: [null], connections: [connection("Sms", { config: { subaccountSid: "test-subaccount-1" } })] },
+      { path: paths.dealerTexting(tenantId, { step: "business-profile" }) },
+    );
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime.bind(vi) });
+    // The action's own check reads first; the read after it never lands.
+    let refuse: () => void = () => undefined;
+    fake.answerWith(
+      "sms/business-profile",
+      () =>
+        new Promise<Response>((resolve) => {
+          refuse = () => {
+            resolve(problemResponse(503, "provider-unavailable", "The provider is unavailable."));
+          };
+        }),
+    );
+    await user.click(within(panel()).getByRole("button", { name: "Run register business" }));
+    await waitFor(() => {
+      expect(fake.requests.filter((r) => r.path === "sms/business-profile")).toHaveLength(1);
+    });
+    fake.answerWith("", () => new Promise<Response>(() => undefined));
+    refuse();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(rereadTimeoutMs);
+    });
+    expect(await within(panel()).findByText(/The status could not be read again yet\./)).toBeInTheDocument();
+    const again = within(panel()).getByRole("button", { name: "Run register business" });
+    expect(again).not.toHaveAttribute("aria-disabled", "true");
+    fake.answerWith("", undefined);
+    fake.answerWith("sms/business-profile", undefined);
+    await user.click(again);
+    await waitFor(() => {
+      expect(fake.requests.filter((r) => r.path === "sms/business-profile")).toHaveLength(2);
+    });
   });
 
   it("An_old_outcome_is_not_shown_once_the_step_moved_on", async () => {

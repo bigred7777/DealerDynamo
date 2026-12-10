@@ -193,7 +193,7 @@ export const campaignSchema = z.object({
           .trim()
           .min(minSampleLength, { error: `Write at least ${String(minSampleLength)} characters.` })
           .max(maxSampleLength, { error: `A sample can be up to ${String(maxSampleLength).toLocaleString()} characters.` })
-          .refine((value) => !controlCharacters.test(value), { error: "A sample cannot contain special control characters." }),
+          .refine((value) => !controlCharacters.test(value), { error: "A sample must be one paragraph: no line breaks or special control characters." }),
       }),
     )
     .min(minSamples, { error: `Give at least ${String(minSamples)} sample messages.` })
