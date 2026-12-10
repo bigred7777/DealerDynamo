@@ -67,6 +67,15 @@ const clientPassedOn = [
   { selector: `ExportNamedDeclaration[source=null] > ExportSpecifier[local.name=${clientNames}]`, message: passOnMessage },
   { selector: `ExportDefaultDeclaration[declaration.name=${clientNames}]`, message: passOnMessage },
   { selector: `ExportDefaultDeclaration[declaration.object.name=${clientNames}]`, message: passOnMessage },
+  // import { api as client }, import * as client, import client: the rules below know the client by its own names only.
+  ...["api", "apiForSession", "clientForTests"].map((name) => ({
+    selector: `ImportDeclaration[source.value=/${eitherClientModule}/] > ImportSpecifier[imported.name='${name}']:not([local.name='${name}'])`,
+    message: "Import the API client under its own name.",
+  })),
+  {
+    selector: `ImportDeclaration[source.value=/${eitherClientModule}/] > :matches(ImportNamespaceSpecifier, ImportDefaultSpecifier)`,
+    message: "Import the API client by name: import { api } from ...",
+  },
   // const client = api; const post = api.POST; const { POST } = api: an alias could be exported under a name no rule knows.
   { selector: `VariableDeclarator[init.name=${clientNames}]`, message: passOnMessage },
   { selector: `VariableDeclarator[init.object.name=${clientNames}]`, message: passOnMessage },

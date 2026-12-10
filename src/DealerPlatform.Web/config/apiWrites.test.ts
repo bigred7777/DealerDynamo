@@ -117,6 +117,12 @@ describe("ESLint keeps the write-capable API clients out of screens", () => {
     ["an alias exported later", 'import { api } from "../../api/client";\nconst client = api;\nexport { client };\n'],
     ["an exported method", 'import { api } from "../../api/client";\nexport const post = api.POST;\n'],
     ["exported destructured methods", 'import { api } from "../../api/client";\nexport const { POST } = api;\n'],
+    ["a renamed import, exported", 'import { api as client } from "../../api/client";\nexport { client };\n'],
+    ["a renamed import, in an exported variable", 'import { api as client } from "../../api/client";\nexport const c = client;\n'],
+    ["a renamed import, only used", 'import { api as client } from "../../api/client";\nvoid client;\n'],
+    ["a renamed apiForSession", 'import { apiForSession as make } from "../../api/client";\nexport { make };\n'],
+    ["a namespace import", 'import * as client from "../../api/client";\nexport { client };\n'],
+    ["a default import", 'import client from "../../api/client";\nexport { client };\n'],
     ["an assignment to something exported", 'import { api } from "../../api/client";\nexport const holder: { client?: unknown } = {};\nholder.client = api;\n'],
   ])("but they cannot pass it on: %s", async (_, source) => {
     const messages = await restrictions(signInPage, source);
@@ -124,6 +130,15 @@ describe("ESLint keeps the write-capable API clients out of screens", () => {
     expect(messages.length).toBeGreaterThanOrEqual(1);
     expect(messages.length).toBeLessThanOrEqual(2);
     expect(messages.some((message) => message.includes("no-restricted-syntax"))).toBe(true);
+  }, slow);
+
+  it("in useAppMutation.ts the same holds for ./client", async () => {
+    const renamed = await restrictions("src/api/useAppMutation.ts", 'import { apiForSession as make } from "./client";\nexport { make };\n');
+    expect(renamed.some((message) => message.includes("under its own name"))).toBe(true);
+    const namespace = await restrictions("src/api/useAppMutation.ts", 'import * as client from "./client";\nexport { client };\n');
+    expect(namespace.some((message) => message.includes("by name"))).toBe(true);
+    // A type import under another name is not the client.
+    expect(await restrictions(signInPage, 'import type { ApiClient as Client } from "../../api/client";\nexport type T = Client;\n')).toEqual([]);
   }, slow);
 
   it("a new file in the auth folder is a screen like any other: only the named files may import api", async () => {

@@ -1,12 +1,13 @@
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useForm } from "react-hook-form";
 import { Link, Navigate } from "react-router";
 import { z } from "zod";
 import { api } from "../../api/client";
 import { ApiError, toApiError } from "../../api/problem";
 import { signedInAccount } from "../../app/authContext";
+import { LoadingPage } from "../../app/guardViews";
 import { destinationFor } from "../../app/returnPath";
 import { useAuth } from "../../app/useAuth";
 import { Banner, Button, Checkbox, ErrorState, Field, Spinner, TextInput } from "../../ui";
@@ -37,6 +38,10 @@ function grouped(key: string): string {
  * as a QR code drawn here, then checks a code from the app. On success the API turns the session into a full one and returns the
  * recovery codes once: they are shown with Copy and a required "I have saved these" confirmation, and leaving the page drops them.
  * Reachable in the restricted session that a password-only sign-in gives an account without an authenticator.
+ *
+ * Whenever the server's session changes under this page (the code is accepted, or the account turns out to be set up already) the
+ * role check runs at once, so the rest of the app never works from a "still to enrol" state that is no longer true. This page does
+ * not move on because of that: the recovery codes stay until the person confirms they have saved them.
  */
 export function EnrollAuthenticatorPage() {
   const [codes, setCodes] = useState<string[] | undefined>(undefined);
@@ -48,7 +53,6 @@ export function EnrollAuthenticatorPage() {
 
 function Setup({ onVerified }: { onVerified: (codes: string[]) => void }) {
   const auth = useAuth();
-  const queryClient = useQueryClient();
   const [problem, setProblem] = useState<{ id: number; title: string } | undefined>(undefined);
   const [signInAgain, setSignInAgain] = useState(false);
   const setup = useQuery({
@@ -73,7 +77,27 @@ function Setup({ onVerified }: { onVerified: (codes: string[]) => void }) {
   } = useForm<CodeValues>({ resolver: zodResolver(schema), defaultValues: { code: "" } });
 
   const failure = setup.error instanceof ApiError ? setup.error : undefined;
+  // The account has an authenticator already, so the session is not (or no longer) the restricted one the app may believe it is:
+  // find out who is signed in, so "Continue" leads somewhere. `checked` turns true when that answer is in.
+  const alreadyEnrolled = isProblem(failure, "mfa-already-enrolled");
+  const [checked, setChecked] = useState(false);
+  const asked = useRef(false);
+  useEffect(() => {
+    // Once: `auth` is a new object after every check, this one included.
+    if (!alreadyEnrolled || asked.current) return;
+    asked.current = true;
+    void auth.refresh().finally(() => {
+      setChecked(true);
+    });
+  }, [alreadyEnrolled, auth]);
+
   if (signInAgain || failure?.status === 401) {
+    // A session that ended here: the provider is already taking the person to sign-in, with the reason. Navigating from here
+    // as well would replace that and lose the reason.
+    if (auth.endingSession === true) {
+      return <LoadingPage />;
+    }
+    // Nobody was signed in to begin with.
     return <Navigate to={paths.signIn} replace />;
   }
 
@@ -92,21 +116,40 @@ function Setup({ onVerified }: { onVerified: (codes: string[]) => void }) {
           ? "This account already has an authenticator app set up."
           : result.message;
       setProblem({ id: (problem?.id ?? 0) + 1, title });
+      if (isProblem(result.error, "mfa-already-enrolled")) {
+        // Set up elsewhere in the meantime: the session's standing may have changed with it.
+        void auth.refresh();
+      }
       return;
     }
-    // The key has done its job: drop it from the cache before showing the codes.
-    queryClient.removeQueries({ queryKey: authenticatorKey });
+    // The key has done its job. The codes page drops it from the cache once this one, which still watches it, has gone.
     onVerified(result.data.recoveryCodes);
+    // The session is a full one from this moment: bring the app's state up to date now, not when "Continue" is pressed. The
+    // codes stay on screen: this page does not redirect on the answer.
+    void auth.refresh();
   };
+
+  const account = signedInAccount(auth);
 
   let content;
   if (setup.isPending) {
     content = <Spinner label="Getting your setup key" showLabel />;
   } else if (isProblem(failure, "mfa-already-enrolled")) {
     content = (
-      <Banner tone="bad" title="This account already has an authenticator app set up.">
-        <Link to="/">Continue</Link>
-      </Banner>
+      <>
+        <Banner tone="bad" title="This account already has an authenticator app set up.">
+          {account !== undefined && <Link to={destinationFor(account)}>Continue</Link>}
+        </Banner>
+        {account === undefined && !checked && <Spinner label="Checking who is signed in" showLabel />}
+        {account === undefined && checked && (
+          // The role check does not let this session in either (for example it is still a restricted one): the way on is to sign in again.
+          <div className={styles.actions}>
+            <Button variant="secondary" onClick={() => void auth.signOut()}>
+              Sign out and sign in again
+            </Button>
+          </div>
+        )}
+      </>
     );
   } else if (failure?.status === 403) {
     // For example a disabled user or dealer: trying again cannot help.
@@ -184,6 +227,11 @@ function Setup({ onVerified }: { onVerified: (codes: string[]) => void }) {
 
 function RecoveryCodes({ codes }: { codes: string[] }) {
   const auth = useAuth();
+  const queryClient = useQueryClient();
+  // Removed here, after the setup step has unmounted: removing it under a mounted query would fetch the key again.
+  useEffect(() => {
+    queryClient.removeQueries({ queryKey: authenticatorKey });
+  }, [queryClient]);
   const errorId = useId();
   const [saved, setSaved] = useState(false);
   const [missing, setMissing] = useState(false);
