@@ -65,6 +65,36 @@ describe("onboardingModel", () => {
     expect(words([dealer({ status: "Disabled", secretVersion: 0 })])).toEqual(["Not started", "Not started"]);
   });
 
+  it("Bring_your_own_email_account_and_keys_read_the_dealers_sendgrid_connection", () => {
+    const fake = fakeOnboarding(tenantId, { rooftops });
+    const dealer = (overrides: Parameters<typeof connection>[1]) => connection("Email", { ownership: "Dealer", config: { region: "Global" }, ...overrides });
+    const words = (connections: ReturnType<typeof connection>[]) =>
+      wizardSteps(fake.overview().tracks, connections, "EmailGroup", null, now, "dealerOwned").slice(0, 2).map((s) => s.status.words);
+    expect(words([])).toEqual(["Not started", "Not started"]);
+    // A texting connection or a managed email connection is not the dealer's SendGrid account.
+    expect(words([connection("Sms", { ownership: "Dealer", config: { accountSid: "TestAccount0001" } }), connection("Email")])).toEqual(["Not started", "Not started"]);
+    expect(words([dealer({ status: "Draft", secretVersion: 0 })])).toEqual(["Done", "Not started"]);
+    // SendGrid names the account only when it accepts a key (its id), so a recorded account is what counts.
+    const verified = { region: "Global", verifiedAccountRef: "1000001" };
+    expect(words([dealer({ status: "Draft", secretVersion: 1, config: { region: "Global" } })])).toEqual(["Done", "Not started"]);
+    expect(words([dealer({ status: "Draft", secretVersion: 1, config: verified })])).toEqual(["Done", "In progress"]);
+    expect(words([dealer({ status: "Draft", secretVersion: 1, config: verified, lastError: "sendgrid-auth-failed" })])).toEqual(["Done", "Needs attention"]);
+    expect(words([dealer({ status: "Active", secretVersion: 1, config: verified })])).toEqual(["Done", "Done"]);
+    const failed = wizardSteps(fake.overview().tracks, [dealer({ status: "AuthFailed", secretVersion: 1, config: verified, lastError: null })], "EmailGroup", null, now, "dealerOwned")[1];
+    expect(failed?.status.code).toBe("sendgrid-auth-failed");
+  });
+
+  it("Email_connect_reads_managed_era_progress_on_the_sendgrid_account_step", () => {
+    const managedEra = fakeOnboarding(tenantId, { rooftops, rows: [{ track: "EmailGroup", step: "subuser", status: "Done" }] });
+    const connect = wizardSteps(managedEra.overview().tracks, [], "EmailGroup", null, now, "dealerOwned").find((s) => s.definition.id === "own-connect");
+    expect(connect?.status).toMatchObject({ state: "needsAttention", code: "mode-switch-not-supported" });
+    const adopted = fakeOnboarding(tenantId, { rooftops, rows: [{ track: "EmailGroup", step: "subuser", status: "Done", adopted: true }] });
+    expect(wizardSteps(adopted.overview().tracks, [], "EmailGroup", null, now, "dealerOwned").find((s) => s.definition.id === "own-connect")?.status.state).toBe("notStarted");
+    expect(findStep(onboardingTabs.email, "subdomain", "dealerOwned")?.id).toBe("own-connect");
+    expect(findStep(onboardingTabs.email, "subuser", "dealerOwned")?.id).toBe("own-connect");
+    expect(findStep(onboardingTabs.email, "subdomain")?.id).toBe("subdomain");
+  });
+
   it("A_server_step_name_finds_the_step_of_the_mode", () => {
     expect(findStep(onboardingTabs.texting, "messaging-service")?.id).toBe("messaging-service");
     expect(findStep(onboardingTabs.texting, "messaging-service", "dealerOwned")?.id).toBe("own-service");

@@ -21,7 +21,7 @@ import {
   type TwilioKeysValues,
 } from "./connectionKeys";
 import styles from "./Onboarding.module.css";
-import { describeStepError } from "./onboardingReasons";
+import { useStepError } from "./reasonChannel";
 import { ReasonLines } from "./ReasonLines";
 import type { Connection } from "./types";
 import { connectionsKey } from "./useOnboarding";
@@ -71,6 +71,7 @@ const emptySendGrid: SendGridKeysValues = { apiKey: "" };
  * result that cannot be confirmed says so and reads the connections again.
  */
 export function ConnectionKeysForm({ provider, connection, onSaved, onCancel, expect }: ConnectionKeysFormProps) {
+  const describeStepError = useStepError();
   const tenantId = useDealerTenantId();
   const queryClient = useQueryClient();
   const toast = useToast();
@@ -261,7 +262,7 @@ export function ConnectionKeysForm({ provider, connection, onSaved, onCancel, ex
             {secretField("apiKeySecret", "API key secret", "Optional. Only with the API key SID.", false)}
           </>
         ) : (
-          secretField("apiKey", "API key", "A SendGrid API key with the permissions listed in the staff guide, section 6.1.", true)
+          secretField("apiKey", "API key", "A SendGrid API key with the eight permissions listed on this step.", true)
         )}
         {busy && (
           <p className={styles.line} role="status">

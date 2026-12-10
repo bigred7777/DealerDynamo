@@ -1,4 +1,5 @@
 import { describeReason, type ReasonDescription } from "../../api/reasonCodes";
+import type { Channel } from "./types";
 
 /** A step error explained: what happened and what to do, plus the codes to give support. */
 export interface StepErrorDescription extends ReasonDescription {
@@ -10,8 +11,9 @@ export interface StepErrorDescription extends ReasonDescription {
 
 /**
  * The onboarding codes the server records on a step (`lastError`) or sends as a refusal's `reasonCode` (or as a field error's
- * message), in plain words. `config/onboardingReasons.test.ts` reads the server's texting onboarding sources and fails when one of
- * their codes has no entry here or in the staff guide's table (`describeReason`). Tasks 14 and 15 add their sources and codes.
+ * message), in plain words. `config/onboardingReasons.test.ts` reads the server's onboarding sources (texting and email) and fails
+ * when one of their codes has no entry here or in the staff guide's table (`describeReason`). A few shared codes have their own email
+ * words (`emailReasons`).
  */
 const reasons: Readonly<Record<string, ReasonDescription>> = {
   // Running steps
@@ -235,12 +237,128 @@ const reasons: Readonly<Record<string, ReasonDescription>> = {
     title: "SendGrid did not find what it was asked for with this key. Nothing was stored.",
     remedy: "Check the key with the dealer and enter it again. Report it to engineering if it keeps happening.",
   },
+
+  // Email (Task 15): platform settings
+  "sendgrid-parent-not-configured": {
+    title: "DealerDynamo's own SendGrid account is not set up on this system, so no SendGrid step can run.",
+    remedy: "Report it to engineering.",
+  },
+  "sendgrid-ips-not-configured": { title: "DealerDynamo's sending addresses for SendGrid are not set up on this system.", remedy: "Report it to engineering." },
+  "email-domain-not-configured": { title: "DealerDynamo's shared email domain is not set up on this system.", remedy: "Report it to engineering." },
+  "dns-not-configured": { title: "DealerDynamo's DNS service is not set up on this system.", remedy: "Report it to engineering." },
+  "dns-zone-mismatch": { title: "DealerDynamo's shared email domain and its DNS service do not match.", remedy: "Report it to engineering." },
+  "sendgrid-parent-auth-failed": {
+    title: "SendGrid did not accept the key it was called with.",
+    remedy: "For a dealer's own account, enter a working key on the Keys step. Otherwise report it to engineering.",
+  },
+  "sendgrid-not-found": {
+    title: "SendGrid did not find something it was asked for.",
+    remedy: "Run the step again. Report it to engineering if it keeps happening.",
+  },
+  "connection-config-invalid": {
+    title: "The dealer's email connection has settings DealerDynamo cannot read.",
+    remedy: "Report it to engineering.",
+  },
+  // Sending domain and webhook
+  "dns-record-out-of-scope": {
+    title: "SendGrid asked for a DNS record outside this dealer's own part of DealerDynamo's domain, so nothing was written.",
+    remedy: "Report it to engineering.",
+  },
+  "sendgrid-bad-public-key": {
+    title: "SendGrid gave a signing key DealerDynamo cannot use for the webhook.",
+    remedy: "Run the step again. Report it to engineering if it keeps happening.",
+  },
+  // Own domains
+  "subdomain-required": {
+    title: "The dealer's email account is not set up yet, so no domain can be added.",
+    remedy: "Finish the earlier email steps first.",
+  },
+  "own-domain-is-platform-domain": {
+    title: "That is DealerDynamo's own domain, not the dealer's.",
+    remedy: "Enter the dealer's own domain, for example the one their website uses.",
+  },
+  "own-domain-already-verified": {
+    title: "A different domain is already verified here, so it cannot be replaced.",
+    remedy: "Changing a verified domain needs engineering.",
+  },
+  "sendgrid-unexpected-dns-record": {
+    title: "SendGrid asked for DNS records DealerDynamo did not expect for this domain.",
+    remedy: "Report it to engineering before trying again.",
+  },
+  "domain-not-verified": {
+    title: "SendGrid did not find all the DNS records yet.",
+    remedy: "Check with the dealer that every record below is published exactly as shown. New records can take up to a few hours to be seen. Then check again.",
+  },
+  "dmarc-missing": {
+    title: "The DNS records were found, but the domain has no usable DMARC record.",
+    remedy: "Ask the dealer to publish the DMARC record shown below (exactly one, on this exact domain), then check again.",
+  },
+  "dmarc-lookup-unavailable": {
+    title: "The DMARC record could not be looked up just now.",
+    remedy: "Check again in a few minutes.",
+  },
+  // Test email
+  "email-undeliverable": {
+    title: "Email to this address has bounced before, so it is not sent.",
+    remedy: "Use another customer's address.",
+  },
+};
+
+/**
+ * The words of codes shared with texting whose texting words would be wrong for email (they name Twilio, a phone number or a text).
+ * Used when the code is read on the email tab (`describeStepError(code, "Email")`).
+ */
+const emailReasons: Readonly<Record<string, ReasonDescription>> = {
+  "provider-object-missing": {
+    title: "Something DealerDynamo set up at SendGrid for this dealer no longer exists.",
+    remedy: "Report it to engineering before running anything again.",
+  },
+  "webhooks-base-url-not-configured": {
+    title: "The address SendGrid sends delivery results to is not set up on this system.",
+    remedy: "Report it to engineering.",
+  },
+  "connection-create-refused": { title: "The SendGrid account's connection could not be recorded.", remedy: "Report it to engineering." },
+  "connection-secret-refused": { title: "The SendGrid account's key could not be stored.", remedy: "Report it to engineering." },
+  "webhook-update-failed": {
+    title: "SendGrid did not accept the new webhook address, so the old one is still in use.",
+    remedy: "Run the Sending domain step again within 7 days, or deliveries, bounces and unsubscribes stop reaching the CRM.",
+  },
+  "webhook-promote-failed": {
+    title: "The new webhook address could not be switched on in time.",
+    remedy: "Run the step again.",
+  },
+  "webhook-promote-pending": {
+    title: "The new webhook address is waiting to be switched on.",
+    remedy: "Nothing to do: DealerDynamo finishes it within about 15 minutes.",
+  },
+  "test-send-no-customer": {
+    title: "The address does not belong to a customer of this dealer.",
+    remedy: "Use the email address of a customer already in this dealer's CRM, for example a staff member added as a customer.",
+  },
+  "no-sender-address": {
+    title: "The store has no reply address for email yet.",
+    remedy: "Ask engineering to set up the store's email intake address, then send again.",
+  },
+  "test-send-pending": {
+    title: "A new test email is on its way.",
+    remedy: "Nothing to do. The result shows here once it is reported.",
+  },
+  "test-send-failed": {
+    title: "The test email was not delivered.",
+    remedy: "Check the address, then send another. Give support the provider's code.",
+  },
+  "test-send-missing": {
+    title: "The test email could not be found.",
+    remedy: "Send another test email.",
+  },
 };
 
 /** Codes with a provider's number after a colon: `brand-failed:30794`. */
 const withProviderCode = /^(brand-failed|campaign-failed|test-send-failed):(\d{1,8})$/;
 /** Twilio's own refusal: `twilio-21212`, or `twilio-http-400` without a Twilio code. */
 const twilioCode = /^twilio-(?:http-)?(\d{1,8})$/;
+/** SendGrid's refusal by its HTTP status: `sendgrid-http-400`. */
+const sendGridCode = /^sendgrid-http-(\d{1,8})$/;
 
 /** Whether the staff guide's table (`describeReason`) has wording for `code`: its fallback for an unknown code names the code. */
 export function isGuideCode(code: string): boolean {
@@ -250,20 +368,24 @@ export function isGuideCode(code: string): boolean {
 /** The onboarding codes with their own wording here (for the coupling test). */
 export const onboardingReasonCodes: readonly string[] = Object.keys(reasons);
 
+/** The codes with their own email wording (each also has texting words, or is the guide's). */
+export const emailReasonCodes: readonly string[] = Object.keys(emailReasons);
+
 /**
  * `code` (a step's `lastError`, a refusal's `reasonCode`, or a field error the server wrote as a code) in plain words. Onboarding
  * codes first, then the staff guide's codes (`describeReason`), whose fallback names an unknown code. A code carrying a provider's
  * number keeps it apart, for support.
  */
-export function describeStepError(code: string): StepErrorDescription {
+export function describeStepError(code: string, channel: Channel = "Sms"): StepErrorDescription {
+  const words = (key: string) => (channel === "Email" && Object.hasOwn(emailReasons, key) ? emailReasons[key] : reasons[key]);
   const parameterised = withProviderCode.exec(code);
   if (parameterised !== null) {
     const base = parameterised[1] ?? "";
-    const known = reasons[base];
+    const known = words(base);
     if (known !== undefined) return { ...known, code, providerCode: parameterised[2] ?? "" };
   }
-  if (Object.hasOwn(reasons, code)) {
-    const known = reasons[code];
+  if (Object.hasOwn(reasons, code) || (channel === "Email" && Object.hasOwn(emailReasons, code))) {
+    const known = words(code);
     if (known !== undefined) return { ...known, code };
   }
   // The guide's own Twilio codes (twilio-auth-failed, twilio-forbidden, ...) win over the generic Twilio refusal.
@@ -276,6 +398,15 @@ export function describeStepError(code: string): StepErrorDescription {
       remedy: "Check what was entered and run the step again. Give support the provider's code if it keeps happening.",
       code,
       providerCode: twilio[1] ?? "",
+    };
+  }
+  const sendGrid = sendGridCode.exec(code);
+  if (sendGrid !== null) {
+    return {
+      title: "SendGrid refused the request.",
+      remedy: "Check what was entered and run the step again. Give support the provider's code if it keeps happening.",
+      code,
+      providerCode: sendGrid[1] ?? "",
     };
   }
   return { ...guide, code };

@@ -1,9 +1,13 @@
 import { useMemo, useRef, useState, type ReactNode } from "react";
 import { ActionStoreContext, type ActionStore, type TaggedOutcome, type WizardHost } from "./actionStore";
 import { describeStepError } from "./onboardingReasons";
+import type { Channel } from "./types";
 import type { ActionOutcome } from "./useProvisioningAction";
 
-function summary(outcome: ActionOutcome<unknown>): string {
+/** A step key's channel: its track is the key's start (`EmailGroup:group/test-send`). */
+const channelOfKey = (key: string): Channel => (key.startsWith("Email") ? "Email" : "Sms");
+
+function summary(outcome: ActionOutcome<unknown>, channel: Channel): string {
   switch (outcome.kind) {
     case "done":
       return outcome.already ? "it was already under way" : "it finished";
@@ -15,7 +19,7 @@ function summary(outcome: ActionOutcome<unknown>): string {
     case "forbidden":
       return "nothing was changed";
     case "refused":
-      return outcome.code === undefined ? "it was refused" : describeStepError(outcome.code).title;
+      return outcome.code === undefined ? "it was refused" : describeStepError(outcome.code, channel).title;
   }
 }
 
@@ -51,7 +55,7 @@ export function OnboardingActionsProvider({ children }: { children: ReactNode })
         busyKeys.current.delete(key);
         const busy = new Set(busyKeys.current);
         const onScreen = host.current?.currentKey() === key;
-        if (outcome !== undefined && !onScreen) host.current?.announce(`${title}: ${summary(outcome)}.`);
+        if (outcome !== undefined && !onScreen) host.current?.announce(`${title}: ${summary(outcome, channelOfKey(key))}.`);
         serial.current += 1;
         const next = serial.current;
         setEntries((previous) => {

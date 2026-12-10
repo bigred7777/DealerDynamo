@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { describeReason } from "../../api/reasonCodes";
-import { describeStepError, isGuideCode } from "./onboardingReasons";
+import { describeStepError, emailReasonCodes, isGuideCode } from "./onboardingReasons";
 
 describe("describeStepError", () => {
   it("Explains_onboarding_codes_in_plain_words", () => {
@@ -29,5 +29,14 @@ describe("describeStepError", () => {
       const reason = describeStepError(code);
       expect(`${reason.title} ${reason.remedy}`).not.toMatch(/—/);
     }
+  });
+
+  it("Shared_codes_have_email_words_on_the_email_tab", () => {
+    expect(describeStepError("test-send-no-customer").title).toBe("The number does not belong to a customer of this dealer.");
+    expect(describeStepError("test-send-no-customer", "Email").title).toBe("The address does not belong to a customer of this dealer.");
+    expect(describeStepError("test-send-failed:550", "Email")).toMatchObject({ title: "The test email was not delivered.", providerCode: "550" });
+    // A code with no email words reads the same on both tabs.
+    expect(describeStepError("provisioning-busy", "Email")).toEqual(describeStepError("provisioning-busy"));
+    for (const code of emailReasonCodes) expect(describeStepError(code, "Email").title).not.toMatch(/Twilio|phone|text\b/);
   });
 });

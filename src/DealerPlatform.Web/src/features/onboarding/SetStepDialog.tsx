@@ -14,7 +14,7 @@ import { CharacterCount } from "../settings/CharacterCount";
 import styles from "./Onboarding.module.css";
 import { useOptionalActionStore } from "./actionStore";
 import { serverStep, stepKey, trackSegment, unitOf } from "./onboardingModel";
-import { describeStepError } from "./onboardingReasons";
+import { useStepError } from "./reasonChannel";
 import { serverStepStatus, stateWords, wordsForServerStatus } from "./onboardingStatus";
 import { ReasonLines } from "./ReasonLines";
 import { findStep, onboardingTabs } from "./stepCatalog";
@@ -109,6 +109,7 @@ function SetStepForm({
   onClose,
   onDone,
 }: SetStepDialogProps) {
+  const describeStepError = useStepError();
   const queryClient = useQueryClient();
   const store = useOptionalActionStore();
   const wizard = useWizard();

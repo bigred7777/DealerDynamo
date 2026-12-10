@@ -2,7 +2,7 @@ import { useEffect, useRef } from "react";
 import { Banner, Button } from "../../ui";
 import type { TaggedOutcome } from "./actionStore";
 import styles from "./Onboarding.module.css";
-import { describeStepError } from "./onboardingReasons";
+import { useStepError } from "./reasonChannel";
 import { ReasonLines } from "./ReasonLines";
 import { findStep } from "./stepCatalog";
 import { brandUnitOf } from "./onboardingModel";
@@ -38,6 +38,7 @@ export interface ActionOutcomeProps {
  * that opens it, when it is in the rail.
  */
 export function ActionOutcome({ outcome, owner, onShown, tracks, doneText, unconfirmedText, onReload, hasFieldErrors = false }: ActionOutcomeProps) {
+  const describeStepError = useStepError();
   const wizard = useWizard();
   const ref = useRef<HTMLDivElement>(null);
   const serial = outcome?.serial;

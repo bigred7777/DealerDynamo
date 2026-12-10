@@ -36,6 +36,11 @@ export class ApiError extends Error {
   readonly correlationId?: string;
   /** Onboarding: the earlier step to finish first (top-level `blockingStep` member of 409 `onboarding-out-of-order`). */
   readonly blockingStep?: string;
+  /**
+   * Onboarding: the webhooks a SendGrid connect refusal is about (`webhookHosts` of 409 `webhooks-would-be-replaced` and
+   * `webhook-limit-reached`), host names only, read by the server in that request. `ours`: DealerDynamo's own webhook host.
+   */
+  readonly webhookHosts?: readonly WebhookHost[];
 
   constructor(status: number, message: string, details: ApiErrorDetails = {}) {
     super(message);
@@ -48,7 +53,14 @@ export class ApiError extends Error {
     if (details.etag !== undefined) this.etag = details.etag;
     if (details.correlationId !== undefined) this.correlationId = details.correlationId;
     if (details.blockingStep !== undefined) this.blockingStep = details.blockingStep;
+    if (details.webhookHosts !== undefined) this.webhookHosts = details.webhookHosts;
   }
+}
+
+/** One webhook a refusal names, by host only. */
+export interface WebhookHost {
+  host: string;
+  ours: boolean;
 }
 
 export interface ApiErrorDetails {
@@ -60,6 +72,7 @@ export interface ApiErrorDetails {
   etag?: string | undefined;
   correlationId?: string | undefined;
   blockingStep?: string | undefined;
+  webhookHosts?: readonly WebhookHost[] | undefined;
 }
 
 /**
@@ -110,7 +123,16 @@ export function toApiError(response: Response, body: unknown): ApiError {
     etag: readEtag(response),
     correlationId: text(problem["correlationId"]),
     blockingStep: text(problem["blockingStep"]),
+    webhookHosts: webhookHostsOf(problem["webhookHosts"]),
   });
+}
+
+/** The `webhookHosts` member when it is a list of `{host, ours}` (anything else in it is left out), else undefined. */
+function webhookHostsOf(value: unknown): WebhookHost[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  return value.flatMap((item: unknown) =>
+    isRecord(item) && typeof item["host"] === "string" && item["host"] !== "" ? [{ host: item["host"], ours: item["ours"] === true }] : [],
+  );
 }
 
 /**

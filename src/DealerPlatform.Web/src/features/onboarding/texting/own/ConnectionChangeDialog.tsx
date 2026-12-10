@@ -13,7 +13,7 @@ import { Banner, Button, Dialog, Field, TextArea, useToast } from "../../../../u
 import { CharacterCount } from "../../../settings/CharacterCount";
 import { useOptionalActionStore } from "../../actionStore";
 import styles from "../../Onboarding.module.css";
-import { describeStepError } from "../../onboardingReasons";
+import { useStepError } from "../../reasonChannel";
 import { ReasonLines } from "../../ReasonLines";
 import type { Connection } from "../../types";
 import { connectionsKey } from "../../useOnboarding";
@@ -77,6 +77,7 @@ export function ConnectionChangeDialog({
   onClose,
   onDone,
 }: ConnectionChangeDialogProps) {
+  const describeStepError = useStepError();
   const queryClient = useQueryClient();
   const toast = useToast();
   const store = useOptionalActionStore();

@@ -3,7 +3,7 @@ import { Banner, Button } from "../../ui";
 import shared from "../../ui/shared.module.css";
 import styles from "./Onboarding.module.css";
 import type { WizardStepState } from "./onboardingModel";
-import { describeStepError } from "./onboardingReasons";
+import { useStepError } from "./reasonChannel";
 import { formatInstant } from "./onboardingStatus";
 import { ReasonLines } from "./ReasonLines";
 import { SetStepDialog } from "./SetStepDialog";
@@ -72,6 +72,7 @@ const providerOf = (track: OnboardingTrack) => (track.startsWith("Sms") ? "Twili
  * hand (never for a step the server completes), and "Next", enabled only when the server says the step is Done.
  */
 export function StepPanel({ step, lastRefreshed, onRefresh, onRun, runLabel, runBusy = false, runUnavailable, manual, readOnly = false, outcome, children }: StepPanelProps) {
+  const describeStepError = useStepError();
   const wizard = useWizard();
   const headingId = useId();
   const nextHelpId = useId();

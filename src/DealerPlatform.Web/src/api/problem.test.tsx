@@ -251,4 +251,18 @@ describe("reasonCodeOf", () => {
     // Other refusals have no blocking step.
     expect(toApiError(problem(409, {}), { type: problemType("conflict") }).blockingStep).toBeUndefined();
   });
+
+  it("Webhook_refusals_keep_their_hosts_as_data_and_nothing_else", async () => {
+    const { problemType } = await import("./problem");
+    const refused = toApiError(problem(409, {}), {
+      type: problemType("provisioning-failed"),
+      reasonCode: "webhooks-would-be-replaced",
+      webhookHosts: [{ host: "crm.example.com", ours: false }, { host: "hooks.example.org", ours: true }, { url: "https://x.example.com/?k=1" }, "text"],
+    });
+    expect(refused.webhookHosts).toEqual([
+      { host: "crm.example.com", ours: false },
+      { host: "hooks.example.org", ours: true },
+    ]);
+    expect(toApiError(problem(409, {}), { type: problemType("conflict") }).webhookHosts).toBeUndefined();
+  });
 });
