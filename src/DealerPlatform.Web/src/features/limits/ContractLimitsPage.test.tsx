@@ -739,6 +739,36 @@ describe("ContractLimitsPage", () => {
     expect(fake.writes.map((w) => w.ifMatch)).toEqual([expect.stringMatching(/^"/), `"${fresh?.rowVersion ?? ""}"`]);
   });
 
+  it("Cancel_panel_sends_nothing_after_a_change_behind_it_until_reload", async () => {
+    const { app, fake, user } = await open();
+    await user.click(screen.getByRole("button", { name: "Cancel the change to monthly text allowance on 1 Jan 2027" }));
+    const panel = screen.getByRole("region", { name: "Cancel this scheduled change" });
+    await user.type(within(panel).getByRole("textbox", { name: /Reason/ }), "Renewal withdrawn");
+    // Someone else gives the renewal an end; a background refresh brings it in.
+    fake.touch(ids.smsAllowanceRenewal, { effectiveTo: "2027-06-01T00:00:00Z" });
+    await app.queryClient.invalidateQueries({ queryKey: ["tenants"] });
+    expect(await within(panel).findByText("Reload to see what cancelling it will do now, then confirm. What you typed is kept.")).toBeInTheDocument();
+    // The outcome still says what the panel opened with.
+    expect(
+      within(panel).getByText("It will not take effect. The current value of 10,000 texts for the whole group will continue after 1 Jan 2027."),
+    ).toBeInTheDocument();
+    expect(await axe(document.body)).toHaveNoViolations();
+    await user.click(within(panel).getByRole("button", { name: "Cancel the change" }));
+    expect(fake.writes).toEqual([]);
+    expect(within(panel).getByRole("textbox", { name: /Reason/ })).toHaveValue("Renewal withdrawn");
+
+    await user.click(within(panel).getByRole("button", { name: "Reload" }));
+    expect(
+      within(panel).getByText(
+        "It will not take effect. The current value of 10,000 texts for the whole group will continue after 1 Jan 2027, until 1 Jun 2027.",
+      ),
+    ).toBeInTheDocument();
+    const fresh = fake.entitlements().find((e) => e.id === ids.smsAllowanceRenewal);
+    await user.click(within(panel).getByRole("button", { name: "Cancel the change" }));
+    await (await toasts()).findByText(/The scheduled change to monthly text allowance was cancelled\./);
+    expect(fake.writes.map((w) => w.ifMatch)).toEqual([`"${fresh?.rowVersion ?? ""}"`]);
+  });
+
   it("Cancel_refused_by_the_server_as_started_closes_with_the_section_banner", async () => {
     const server_ = { now: new Date("2026-12-31T23:00:00Z") };
     server.use(...fakeAccountServer({ kind: "staff", session: "full" }).handlers);

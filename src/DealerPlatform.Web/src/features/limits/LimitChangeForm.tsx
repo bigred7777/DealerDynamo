@@ -143,6 +143,10 @@ export function LimitChangeForm({
   const busy = isSubmitting || change.isPending;
   useEffect(() => {
     onBusyChange(busy);
+    // A panel that goes away while saving must not leave the page busy.
+    return () => {
+      onBusyChange(false);
+    };
   }, [busy, onBusyChange]);
 
   useEffect(() => {

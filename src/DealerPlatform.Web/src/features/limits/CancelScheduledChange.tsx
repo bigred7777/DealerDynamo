@@ -12,6 +12,7 @@ import { limitDefinition } from "./limitCatalog";
 import { cancelSchema, type CancelValues } from "./limitChangeForm";
 import { describeWriteFailure, type WriteProblem } from "./limitErrors";
 import { cancelOutcome, extendedOutcome, lowerFirst, nothingBeforeOutcome, type Entitlement, type Store } from "./limitRows";
+import shared from "../../ui/shared.module.css";
 import styles from "./ContractLimitsPage.module.css";
 import { entitlementsKey, limitsKey } from "./useContractLimits";
 
@@ -65,7 +66,14 @@ export function CancelScheduledChange({
   const bannerRef = useRef<HTMLDivElement>(null);
   const [problem, setProblem] = useState<(WriteProblem & { id: number; focus: boolean }) | undefined>(undefined);
   const label = limitDefinition(period.key)?.label ?? period.key;
-  const outcome = cancelOutcome(entitlements, period, stores);
+  // What the panel opened with: the version Confirm sends and the outcome it says. A background refresh after someone else changed the
+  // scheduled change gives `period` a new version; the panel then says so and sends nothing until Reload re-pins.
+  const [pinned, setPinned] = useState(() => ({ rowVersion: period.rowVersion, outcome: cancelOutcome(entitlements, period, stores) }));
+  const stale = period.rowVersion !== pinned.rowVersion;
+  const staleRef = useRef<HTMLDivElement>(null);
+  const repin = (list: readonly Entitlement[], current: Entitlement) => {
+    setPinned({ rowVersion: current.rowVersion, outcome: cancelOutcome(list, current, stores) });
+  };
 
   useEffect(() => {
     headingRef.current?.focus();
@@ -112,6 +120,10 @@ export function CancelScheduledChange({
   const busy = isSubmitting || cancel.isPending;
   useEffect(() => {
     onBusyChange(busy);
+    // A panel that goes away while saving must not leave the page busy.
+    return () => {
+      onBusyChange(false);
+    };
   }, [busy, onBusyChange]);
 
   const show = (next: WriteProblem, focus: boolean) => {
@@ -125,8 +137,13 @@ export function CancelScheduledChange({
         void queryClient.invalidateQueries({ queryKey: limitsKey(tenantId) });
         return;
       }
+      if (stale) {
+        // Changed since the panel opened: nothing is sent until Reload (a separate, deliberate action).
+        staleRef.current?.focus();
+        return;
+      }
       try {
-        await cancel.mutateAsync({ reason: values.reason.trim(), rowVersion: period.rowVersion });
+        await cancel.mutateAsync({ reason: values.reason.trim(), rowVersion: pinned.rowVersion });
       } catch (error) {
         if (isSessionEnded(error)) return;
         const gone =
@@ -163,8 +180,9 @@ export function CancelScheduledChange({
             return;
           }
           // Still scheduled, but changed by someone else: keep the panel and what was typed; the preview above is from the re-read,
-          // and the next confirm sends the version just read.
+          // and the next confirm sends the version just read (re-pinned here).
           if (!mounted.current) return;
+          repin(queryClient.getQueryData<Entitlement[]>(entitlementsKey(tenantId)) ?? entitlements, latest);
           show(
             {
               lines: [
@@ -214,8 +232,31 @@ export function CancelScheduledChange({
         Cancel this scheduled change
       </h4>
       <p id={outcomeId} className={styles.summary}>
-        {`It will not take effect. ${outcome}`}
+        {`It will not take effect. ${pinned.outcome}`}
       </p>
+      {/* Always present, so the notice below is announced when it appears. */}
+      <span aria-live="polite" aria-atomic="true" className={shared.visuallyHidden}>
+        {stale ? "Someone else changed this scheduled change since you opened it." : ""}
+      </span>
+      {stale && (
+        <div ref={staleRef} tabIndex={-1} className={styles.bannerWrap}>
+          <Banner
+            tone="warn"
+            live={false}
+            title="Someone else changed this scheduled change since you opened it."
+            action={{
+              label: "Reload",
+              onClick: () => {
+                repin(entitlements, period);
+                setProblem(undefined);
+                headingRef.current?.focus();
+              },
+            }}
+          >
+            <p className={styles.line}>Reload to see what cancelling it will do now, then confirm. What you typed is kept.</p>
+          </Banner>
+        </div>
+      )}
       {problem !== undefined && (
         <div ref={bannerRef} tabIndex={-1} className={styles.bannerWrap}>
           <Banner
