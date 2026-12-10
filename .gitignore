@@ -10,3 +10,11 @@ TestResults/
 
 # The web app build output (Plan 6), served by the API
 src/DealerPlatform.Api/wwwroot/
+
+# The web app (src/DealerPlatform.Web): dependencies, any stray Vite output, Playwright output
+node_modules/
+dist/
+test-results/
+playwright-report/
+blob-report/
+playwright/.cache/
