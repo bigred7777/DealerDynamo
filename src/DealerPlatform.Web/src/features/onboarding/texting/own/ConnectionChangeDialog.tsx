@@ -23,9 +23,10 @@ const reasonSchema = z.object({
 });
 type ReasonValues = z.input<typeof reasonSchema>;
 
-/** What the write is handed: the reason (trimmed) and the `If-Match` header of the version pinned when the dialog opened. */
+/** What the write is handed: the reason (trimmed), the connection as pinned, and the `If-Match` header of that version. */
 export interface ConnectionChange {
   reason: string;
+  connection: Connection;
   header: { "If-Match": string };
 }
 
@@ -39,6 +40,11 @@ export interface ConnectionChangeDialogProps {
   /** What the change means, in plain words, for the connection as pinned (shown again after a Reload). */
   explain: (connection: Connection) => ReactNode;
   reasonHelp: string;
+  /**
+   * Whether the change still applies to the connection as pinned: undefined when it does, else why not (shown instead of `explain`,
+   * and no write is possible). Checked on the version pinned at opening, after every Reload, and again at confirm.
+   */
+  allowed?: ((connection: Connection) => string | undefined) | undefined;
   /** The one write, through the `api` it is handed. */
   send: (api: ApiClient, change: ConnectionChange) => Promise<{ error?: unknown; response: Response }>;
   /** The toast after a change that went through. */
@@ -64,6 +70,7 @@ export function ConnectionChangeDialog({
   tone = "primary",
   explain,
   reasonHelp,
+  allowed,
   send,
   doneMessage,
   expect,
@@ -97,6 +104,7 @@ export function ConnectionChangeDialog({
     },
   });
   const busy = isSubmitting || mutation.isPending;
+  const notAllowed = allowed?.(pinned);
   const show = (next: { title: string; code?: string | undefined; stale?: boolean }) => {
     setProblem((previous) => ({ id: (previous?.id ?? 0) + 1, ...next }));
   };
@@ -121,9 +129,11 @@ export function ConnectionChangeDialog({
           <Button variant="secondary" disabled={busy} onClick={onClose}>
             Cancel
           </Button>
-          <Button type="submit" form={formId} variant={tone} busy={busy}>
-            {confirmLabel}
-          </Button>
+          {notAllowed === undefined && (
+            <Button type="submit" form={formId} variant={tone} busy={busy}>
+              {confirmLabel}
+            </Button>
+          )}
         </>
       }
     >
@@ -155,7 +165,14 @@ export function ConnectionChangeDialog({
             Reloaded. Check what it says now before you confirm.
           </p>
         )}
-        {explain(pinned)}
+        {notAllowed === undefined ? (
+          explain(pinned)
+        ) : (
+          <p className={styles.line} role="status">
+            {notAllowed}
+          </p>
+        )}
+        {notAllowed === undefined && (
         <form
           id={formId}
           noValidate
@@ -163,8 +180,10 @@ export function ConnectionChangeDialog({
             setProblem(undefined);
             void handleSubmit(async (values) => {
               await runOnce(async () => {
+                // Checked again at confirm: the change must still apply to the version that will be sent.
+                if (allowed?.(pinned) !== undefined) return;
                 try {
-                  await mutation.mutateAsync({ reason: values.reason.trim(), header: ifMatchFromRowVersion(pinned.rowVersion) });
+                  await mutation.mutateAsync({ reason: values.reason.trim(), connection: pinned, header: ifMatchFromRowVersion(pinned.rowVersion) });
                 } catch (error) {
                   if (isSessionEnded(error)) return;
                   if (!(error instanceof ApiError) || (error.status >= 500 && reasonCodeOf(error) === undefined)) {
@@ -176,7 +195,14 @@ export function ConnectionChangeDialog({
                     show({ title: "You do not have access to change this dealer's setup. If you think you should, ask whoever manages staff accounts." });
                   } else {
                     const code = reasonCodeOf(error);
-                    show(code === undefined ? { title: `Nothing was changed. ${error.message}` } : { title: describeStepError(code).title, code });
+                    const fieldMessages = Object.values(error.fieldErrors ?? {}).flat();
+                    show(
+                      code !== undefined
+                        ? { title: describeStepError(code).title, code }
+                        : fieldMessages.length > 0
+                          ? { title: `Nothing was changed. ${fieldMessages.join(" ")}` }
+                          : { title: `Nothing was changed. ${error.message}` },
+                    );
                   }
                   return;
                 }
@@ -193,6 +219,7 @@ export function ConnectionChangeDialog({
           </Field>
           <CharacterCount value={reason} max={500} />
         </form>
+        )}
       </div>
     </Dialog>
   );

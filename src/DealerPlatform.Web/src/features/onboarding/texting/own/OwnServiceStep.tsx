@@ -1,32 +1,36 @@
-import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
-import { ApiError, reasonCodeOf } from "../../../../api/problem";
-import { Banner, Button, Spinner, Table, type Column } from "../../../../ui";
+import { useState } from "react";
+import { Button, Dialog, Spinner, Table, type Column } from "../../../../ui";
 import shared from "../../../../ui/shared.module.css";
 import { ActionOutcome } from "../../ActionOutcome";
 import { ConfirmActionDialog } from "../../ConfirmActionDialog";
 import styles from "../../Onboarding.module.css";
 import { stepKey } from "../../onboardingModel";
-import { describeStepError } from "../../onboardingReasons";
 import { configValue, dealerConnectionOf } from "../../onboardingStatus";
-import { ReasonLines } from "../../ReasonLines";
 import { onboardingTabs } from "../../stepCatalog";
 import { StepPanel } from "../../StepPanel";
 import type { TrackView } from "../../types";
 import { connectionsKey } from "../../useOnboarding";
 import { useProvisioningAction } from "../../useProvisioningAction";
-import { useWizard } from "../../wizardContext";
 import { blockedWords, type TextingStepProps } from "../stepProps";
-import { campaignWords, foreignHosts, hostWords, ourHost, serviceIssues, serviceName, useAdoptionList, type AdoptionService } from "./adoption";
+import { AdoptionListError } from "./AdoptionListError";
+import { campaignWords, hostWords, serviceIssues, serviceName, targetWords, useAdoptionList, webhookTargets, type AdoptionService, type WebhookTarget } from "./adoption";
 
-/** What the confirmation is about: the service, and which replacement (if any) it asks consent for. */
+/** What the confirmation is about: the service, and which replacement (if any) it asks consent for, per address. */
 interface Pending {
   service: AdoptionService;
-  /** The other systems' hosts the service's webhooks point to now (they are replaced). */
-  foreign: string[];
-  /** DealerDynamo's own host, when the server said the addresses there belong to another DealerDynamo connection. */
-  ours?: string | undefined;
+  /** Addresses on other systems' hosts (they are replaced). */
+  foreign: WebhookTarget[];
+  /** Addresses on DealerDynamo's own host that may belong to another DealerDynamo connection (they are moved here). */
+  ours: WebhookTarget[];
+  /** The list read again after the server's refusal shows nothing to replace: the service changed, nothing can be confirmed. */
+  changed?: boolean;
   rerun: boolean;
+}
+
+/** The first confirmation for a row: other systems' addresses, and DealerDynamo's own unless this is the service already recorded. */
+function pendingFor(service: AdoptionService, recorded: string | undefined): Pending {
+  const targets = webhookTargets(service);
+  return { service, foreign: targets.filter((t) => !t.ours), ours: service.sid === recorded ? [] : targets.filter((t) => t.ours), rerun: false };
 }
 
 /**
@@ -42,12 +46,10 @@ interface Pending {
  * change nothing. After `webhooks-changed`, the connected service is connected again from its row.
  */
 export function OwnServiceStep({ tenantId, dealerName, step, ready, onRefresh, readOnly, blockedBy }: TextingStepProps) {
-  const queryClient = useQueryClient();
-  const wizard = useWizard();
   const rooftopId = step.rooftopId;
   const connection = dealerConnectionOf(ready.connections, rooftopId);
   const recorded = configValue(connection, "messagingServiceSid");
-  const { query, load } = useAdoptionList(tenantId, rooftopId);
+  const { query, load, reload } = useAdoptionList(tenantId, rooftopId);
   const action = useProvisioningAction({
     tenantId,
     owner: { key: stepKey(step.definition.track, rooftopId, step.definition.id), title: step.definition.title, track: step.definition.track, rooftopId, serverStep: "messaging-service" },
@@ -67,8 +69,8 @@ export function OwnServiceStep({ tenantId, dealerName, step, ready, onRefresh, r
   const canConnect = !readOnly && !done && blockedBy === undefined && !missing && !modeSwitch;
 
   const confirm = async () => {
-    if (pending === undefined) return;
-    const replace = pending.foreign.length > 0 || pending.ours !== undefined;
+    if (pending === undefined || pending.changed === true) return;
+    const replace = pending.foreign.length > 0 || pending.ours.length > 0;
     const underWay = pending.rerun
       ? undefined
       : (tracks: readonly TrackView[]) => {
@@ -77,21 +79,20 @@ export function OwnServiceStep({ tenantId, dealerName, step, ready, onRefresh, r
         };
     const result = await action.run({ sid: pending.service.sid, replace }, { alreadyUnderWay: underWay });
     if (result?.kind === "refused" && result.code === "webhooks-would-be-replaced" && !replace) {
-      // The server knows these addresses belong to another DealerDynamo connection: ask again, for that, naming the host from the row.
+      // The list may be out of date: read it again and ask from the fresh row (every address on DealerDynamo's host now counts, since the
+      // server says one belongs to another connection). Nothing to name there: the service changed, so nothing can be confirmed.
       action.clear();
-      setPending({ service: pending.service, foreign: foreignHosts(pending.service), ours: ourHost(pending.service) ?? "DealerDynamo's own address", rerun: true });
+      const fresh = (await reload())?.services.find((x) => x.sid === pending.service.sid);
+      const targets = fresh === undefined ? [] : webhookTargets(fresh);
+      const foreign = targets.filter((t) => !t.ours);
+      const ours = targets.filter((t) => t.ours);
+      setPending({ service: fresh ?? pending.service, foreign, ours, changed: foreign.length === 0 && ours.length === 0, rerun: true });
       return;
     }
     setPending(undefined);
   };
 
   const error = query.error;
-  const keysRefused = error instanceof ApiError && reasonCodeOf(error) === "twilio-auth-failed";
-  const listCode = error instanceof ApiError ? reasonCodeOf(error) : undefined;
-  // Twilio refused the stored keys while listing: the server marked the connection, so the Keys step reads it again.
-  useEffect(() => {
-    if (keysRefused) void queryClient.invalidateQueries({ queryKey: connectionsKey(tenantId) });
-  }, [keysRefused, queryClient, tenantId]);
 
   const columns: Column<AdoptionService>[] = [
     {
@@ -147,7 +148,7 @@ export function OwnServiceStep({ tenantId, dealerName, step, ready, onRefresh, r
             variant="secondary"
             busy={action.busy}
             onClick={() => {
-              setPending({ service: s, foreign: foreignHosts(s), rerun: false });
+              setPending(pendingFor(s, recorded));
             }}
           >
             {s.sid === recorded ? "Connect again" : "Connect"}{" "}
@@ -185,43 +186,19 @@ export function OwnServiceStep({ tenantId, dealerName, step, ready, onRefresh, r
         </p>
       )}
       {done && <p className={styles.line}>The dealer's messaging service is connected{recorded === undefined ? "." : ` (Twilio id ending ${recorded.slice(-4)}).`}</p>}
-      <p className={styles.muted}>Loading the list asks Twilio about every service and its numbers, so it can take a while. It is read only when you ask.</p>
-      <div className={styles.actions}>
-        <Button variant="secondary" busy={query.isFetching} onClick={load}>
-          {list === undefined ? "Load the dealer's messaging services" : "Load the list again"}
-        </Button>
-      </div>
-      {query.isFetching && <Spinner label="Reading the dealer's messaging services from Twilio" />}
-      {error !== null && !query.isFetching && (
-        <div className={styles.bannerWrap}>
-          {keysRefused ? (
-            <Banner
-              tone="bad"
-              title="Twilio no longer accepts the dealer's keys, so the list could not be read."
-              action={
-                wizard?.canSelectStep("SmsBrand", rooftopId, "own-keys") === true
-                  ? {
-                      label: "Go to Keys",
-                      onClick: () => {
-                        wizard.select("own-keys");
-                      },
-                    }
-                  : undefined
-              }
-            >
-              <p className={styles.line}>Texting through this account stops until working keys are entered in the Keys step.</p>
-            </Banner>
-          ) : listCode !== undefined ? (
-            <Banner tone="bad" title={describeStepError(listCode).title}>
-              <ReasonLines code={listCode} />
-            </Banner>
-          ) : (
-            <Banner tone="bad" title="The dealer's messaging services could not be read.">
-              <p className={styles.line}>Nothing was changed. Try loading the list again.</p>
-            </Banner>
-          )}
-        </div>
+      {/* A Closed dealer is read-only: not even this read, since Twilio refusing the keys there changes the connection. */}
+      {!readOnly && (
+        <>
+          <p className={styles.muted}>Loading the list asks Twilio about every service and its numbers, so it can take a while. It is read only when you ask.</p>
+          <div className={styles.actions}>
+            <Button variant="secondary" busy={query.isFetching} onClick={load}>
+              {list === undefined ? "Load the dealer's messaging services" : "Load the list again"}
+            </Button>
+          </div>
+        </>
       )}
+      {query.isFetching && <Spinner label="Reading the dealer's messaging services from Twilio" />}
+      {error !== null && !query.isFetching && <AdoptionListError tenantId={tenantId} error={error} />}
       {list !== undefined && (
         <>
           {list.truncated && (
@@ -233,11 +210,34 @@ export function OwnServiceStep({ tenantId, dealerName, step, ready, onRefresh, r
           <Table columns={columns} rows={list.services} rowKey={(s) => s.sid} caption="The dealer's messaging services" empty="The dealer's Twilio account has no messaging services." />
         </>
       )}
-      {pending !== undefined && (
+      {pending?.changed === true && (
+        <Dialog
+          title={`"${serviceName(pending.service)}" changed`}
+          onClose={() => {
+            setPending(undefined);
+          }}
+          footer={
+            <Button
+              variant="secondary"
+              onClick={() => {
+                setPending(undefined);
+              }}
+            >
+              Back to the list
+            </Button>
+          }
+        >
+          <p className={styles.line}>
+            The service's webhooks changed since the list was loaded, so nothing was connected and there is nothing to confirm. Load the list again
+            and check the service.
+          </p>
+        </Dialog>
+      )}
+      {pending !== undefined && pending.changed !== true && (
         <ConfirmActionDialog
           title={`Connect "${serviceName(pending.service)}" for ${dealerName}?`}
-          confirmLabel={pending.foreign.length > 0 || pending.ours !== undefined ? "Replace the webhooks and connect" : "Connect the service"}
-          tone={pending.foreign.length > 0 || pending.ours !== undefined ? "danger" : "primary"}
+          confirmLabel={pending.foreign.length > 0 || pending.ours.length > 0 ? "Replace the webhooks and connect" : "Connect the service"}
+          tone={pending.foreign.length > 0 || pending.ours.length > 0 ? "danger" : "primary"}
           busy={action.busy}
           onClose={() => {
             setPending(undefined);
@@ -250,15 +250,16 @@ export function OwnServiceStep({ tenantId, dealerName, step, ready, onRefresh, r
           </p>
           {pending.foreign.length > 0 && (
             <p className={styles.line}>
-              Its webhooks now go to {pending.foreign.join(" and ")}. Connecting replaces them: that system stops receiving this service's incoming
-              texts and delivery results. Do this only once the dealer has agreed.
+              Now {targetWords(pending.foreign)}. Connecting replaces {pending.foreign.length === 1 ? "that address" : "those addresses"}: that system
+              stops receiving this service's {pending.foreign.map((t) => t.receives).join(" and ")}. Do this only once the dealer has agreed.
             </p>
           )}
-          {pending.ours !== undefined && (
+          {pending.ours.length > 0 && (
             <p className={styles.line}>
-              Its webhooks go to DealerDynamo's own address ({pending.ours}), but they may belong to another DealerDynamo connection, for example
-              another dealer with keys to this Twilio account. Connecting moves them here: that connection stops receiving this service's replies and
-              STOP messages. Find out which connection uses it before you confirm.
+              Now {targetWords(pending.ours)}, DealerDynamo's own address. It may belong to another DealerDynamo connection, for example another dealer
+              with keys to this Twilio account; that connection will stop receiving this service's {pending.ours.map((t) => t.receives).join(" and ")}
+              {pending.ours.some((t) => t.receives === "incoming texts") ? ", including STOP messages" : ""}. Find out which connection uses it before you
+              confirm.
             </p>
           )}
         </ConfirmActionDialog>

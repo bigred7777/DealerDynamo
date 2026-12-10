@@ -396,7 +396,7 @@ describe("fakeOnboarding", () => {
     });
 
     it("Adopting_asks_consent_before_replacing_hosts_and_marks_the_brand_steps_done", async () => {
-      const own = service({ inboundHost: fakeWebhookHost, statusHost: fakeWebhookHost, ourAddressesOf: "another" });
+      const own = service({ inboundHost: fakeWebhookHost, statusHost: fakeWebhookHost, inboundOf: "another", statusOf: "another" });
       const fake = setUp({ entitlements: [ownLimit], connections: [verified()], twilioAccounts: { [sid]: { authToken: "not-a-real-token", services: [own] } } });
       expect(await post("/sms/adopt-service", { messagingServiceSid: "TestService0001", replaceWebhooks: false })).toMatchObject({
         status: 409,
@@ -407,6 +407,52 @@ describe("fakeOnboarding", () => {
       expect(configOf(fake.connections()[0])).toMatchObject({ messagingServiceSid: "TestService0001" });
       // Again: nothing to replace, nothing changes.
       expect((await post("/sms/adopt-service", { messagingServiceSid: "TestService0001", replaceWebhooks: false })).status).toBe(200);
+    });
+
+    it("A_verified_campaign_without_a_sid_is_refused", async () => {
+      setUp({ entitlements: [ownLimit], connections: [verified()], twilioAccounts: { [sid]: { authToken: "not-a-real-token", services: [service({ campaignSid: null })] } } });
+      expect(await post("/sms/adopt-service", { messagingServiceSid: "TestService0001" })).toMatchObject({ status: 409, body: { reasonCode: "campaign-not-approved" } });
+    });
+
+    it("Consent_is_asked_per_address_when_only_one_is_another_connections", async () => {
+      const mixed = service({ inboundHost: fakeWebhookHost, statusHost: fakeWebhookHost, statusOf: "another" });
+      setUp({ entitlements: [ownLimit], connections: [verified()], twilioAccounts: { [sid]: { authToken: "not-a-real-token", services: [mixed] } } });
+      expect(await post("/sms/adopt-service", { messagingServiceSid: "TestService0001", replaceWebhooks: false })).toMatchObject({
+        status: 409,
+        body: { reasonCode: "webhooks-would-be-replaced" },
+      });
+      expect((await post("/sms/adopt-service", { messagingServiceSid: "TestService0001", replaceWebhooks: true })).status).toBe(200);
+    });
+
+    it("A_number_the_store_holds_on_another_connection_is_refused", async () => {
+      const fake = setUp({ entitlements: [ownLimit], connections: [verified()], twilioAccounts: { [sid]: { authToken: "not-a-real-token", services: [service()] } } });
+      await post("/sms/adopt-service", { messagingServiceSid: "TestService0001" });
+      fake.assignNumber("+15550100001", north, "00000000-0000-4000-8000-0000000c0099");
+      expect(await post("/sms/adopt-number", { rooftopId: north, phoneNumberSid: "TestNumber0001" })).toMatchObject({ status: 409, body: { reasonCode: "number-assigned-to-another-rooftop" } });
+    });
+
+    it("The_stores_number_limit_wins_over_the_groups", async () => {
+      const limits = [
+        ownLimit,
+        entitlement({ id: fakeEntitlementId(10), key: "sms.numbersPerRooftop", value: "1" }),
+        entitlement({ id: fakeEntitlementId(11), key: "sms.numbersPerRooftop", value: "2", rooftopId: north }),
+      ];
+      setUp({ entitlements: limits, connections: [verified()], twilioAccounts: { [sid]: { authToken: "not-a-real-token", services: [service()] } } });
+      await post("/sms/adopt-service", { messagingServiceSid: "TestService0001" });
+      expect((await post("/sms/adopt-number", { rooftopId: north, phoneNumberSid: "TestNumber0001" })).status).toBe(200);
+      expect((await post("/sms/adopt-number", { rooftopId: north, phoneNumberSid: "TestNumber0002" })).status).toBe(200);
+    });
+
+    it.each(["Draft", "AuthFailed"] as const)("A_test_text_is_queued_whatever_the_%s_connection_as_the_server_queues_it", async (status) => {
+      // The server's queue checks the customer, consent, quiet hours and the store's inbound address, not the connection: a Draft or
+      // AuthFailed connection's test text is queued (200) and blocked later at sending, so the step fails by the reconciler.
+      setUp({
+        entitlements: [ownLimit],
+        connections: [verified({ status })],
+        optedInNumbers: ["+15550100099"],
+        rows: [...brandDone("carrier-optout"), { track: "SmsRooftop", rooftopId: north, step: "number", status: "Done" }],
+      });
+      expect(await post("/sms/test-send", { rooftopId: north, to: "+15550100099" })).toMatchObject({ status: 200, body: { status: "WaitingOnProvider" } });
     });
 
     it("A_number_needs_the_adopted_service_and_is_one_stores_only", async () => {

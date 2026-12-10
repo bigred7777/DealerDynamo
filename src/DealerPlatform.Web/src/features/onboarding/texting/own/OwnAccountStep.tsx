@@ -33,7 +33,7 @@ export function OwnAccountStep({ tenantId, dealerName, step, ready, onRefresh, r
     register,
     handleSubmit,
     setFocus,
-    formState: { errors },
+    formState: { errors, isDirty },
   } = useForm<AccountValues>({ resolver: zodResolver(accountSchema), defaultValues: { accountSid: "", stopReplies: false } });
   const run = useStepRun({
     tenantId,
@@ -60,6 +60,9 @@ export function OwnAccountStep({ tenantId, dealerName, step, ready, onRefresh, r
     },
   });
   const [changing, setChanging] = useState<"stop" | "disable" | undefined>(undefined);
+  // The step opened with no account, and the person was typing one when a re-read found an account someone else saved.
+  const [openedEmpty] = useState(connection === undefined);
+  const savedByOther = openedEmpty && connection !== undefined && isDirty && run.action.outcome === undefined;
   // After "Use a different Account SID" the button is gone: the Account SID field of the form that replaces it takes focus.
   const [focusSid, setFocusSid] = useState(0);
   useEffect(() => {
@@ -131,6 +134,11 @@ export function OwnAccountStep({ tenantId, dealerName, step, ready, onRefresh, r
         )
       ) : (
         <>
+          {savedByOther && (
+            <p className={styles.line} role="status">
+              Someone else saved the dealer's Twilio account while you were typing. What you typed was not saved; the saved account is shown here.
+            </p>
+          )}
           <ul className={styles.facts}>
             <li>Account SID: {accountSid ?? "(not readable)"}</li>
             <li>STOP replies: {stopReplyWords(connection.providerHandlesStopReply)}</li>
@@ -194,8 +202,8 @@ export function OwnAccountStep({ tenantId, dealerName, step, ready, onRefresh, r
           reasonHelp="For example, whether the dealer's Twilio account has its own STOP replies switched on. It is kept with your name and the old and new setting."
           send={(api, change) =>
             api.POST("/ops/tenants/{tenantId}/connections/{connectionId}/stop-reply", {
-              params: { path: { tenantId, connectionId: connection.id }, header: change.header },
-              body: { providerHandlesStopReply: connection.providerHandlesStopReply !== true, reason: change.reason },
+              params: { path: { tenantId, connectionId: change.connection.id }, header: change.header },
+              body: { providerHandlesStopReply: change.connection.providerHandlesStopReply !== true, reason: change.reason },
             })
           }
           doneMessage="The STOP setting was changed."
@@ -217,15 +225,21 @@ export function OwnAccountStep({ tenantId, dealerName, step, ready, onRefresh, r
           explain={(c) => (
             <>
               <p className={styles.line}>
-                The connection to {configValue(c, "accountSid") ?? "this account"} is switched off for good, and you can enter another Account SID.
+                The connection to {configValue(c, "accountSid") ?? "this account"} is switched off (this console does not switch it back on), and you
+                can enter another Account SID.
               </p>
               <p className={styles.line}>Nothing is changed in the dealer's Twilio account.</p>
             </>
           )}
           reasonHelp="For example, that the Account SID was mistyped. It is kept in the dealer's history with your name."
+          allowed={(c) =>
+            c.secretVersion === 0 && c.status === "Draft"
+              ? undefined
+              : "Keys are now stored for this connection (or it is switched on), so its Account SID can no longer be swapped here."
+          }
           send={(api, change) =>
             api.POST("/ops/tenants/{tenantId}/connections/{connectionId}/status", {
-              params: { path: { tenantId, connectionId: connection.id }, header: change.header },
+              params: { path: { tenantId, connectionId: change.connection.id }, header: change.header },
               body: { status: "Disabled", reason: change.reason },
             })
           }

@@ -42,6 +42,8 @@ export function useAdoptionList(tenantId: string, rooftopId: string | null) {
     load: () => {
       void refetch({ cancelRefetch: false });
     },
+    /** Loads the list again and answers it (joining a load already running); undefined when it could not be read. */
+    reload: async () => (await refetch({ cancelRefetch: false })).data,
   };
 }
 
@@ -59,19 +61,24 @@ export function hostWords(host: string | null, ours: boolean): string {
   return ours ? `${host} (DealerDynamo)` : host;
 }
 
-/** The hosts of other systems the service's webhooks point to now (connecting replaces them): never DealerDynamo's own. */
-export function foreignHosts(service: AdoptionService): string[] {
-  const hosts: string[] = [];
-  if (service.inboundRequestHost !== null && !service.inboundIsOurs) hosts.push(service.inboundRequestHost);
-  if (service.statusCallbackHost !== null && !service.statusIsOurs) hosts.push(service.statusCallbackHost);
-  return [...new Set(hosts)];
+/** One of a service's two webhook addresses: what it receives, its host and whether that host is DealerDynamo's own. */
+export interface WebhookTarget {
+  receives: "incoming texts" | "delivery results";
+  host: string;
+  ours: boolean;
 }
 
-/** DealerDynamo's own host when the service's webhooks point there (they may be another DealerDynamo connection's). */
-export function ourHost(service: AdoptionService): string | undefined {
-  if (service.inboundIsOurs && service.inboundRequestHost !== null) return service.inboundRequestHost;
-  if (service.statusIsOurs && service.statusCallbackHost !== null) return service.statusCallbackHost;
-  return undefined;
+/** The service's webhook addresses that are set, per address. */
+export function webhookTargets(service: AdoptionService): WebhookTarget[] {
+  const targets: WebhookTarget[] = [];
+  if (service.inboundRequestHost !== null) targets.push({ receives: "incoming texts", host: service.inboundRequestHost, ours: service.inboundIsOurs });
+  if (service.statusCallbackHost !== null) targets.push({ receives: "delivery results", host: service.statusCallbackHost, ours: service.statusIsOurs });
+  return targets;
+}
+
+/** "incoming texts go to crm.example.com and delivery results go to status.example.com". */
+export function targetWords(targets: readonly WebhookTarget[]): string {
+  return targets.map((t) => `${t.receives} go to ${t.host}`).join(" and ");
 }
 
 /** What the server will refuse about a service, as far as the list shows it (it may be out of date: the server decides). */

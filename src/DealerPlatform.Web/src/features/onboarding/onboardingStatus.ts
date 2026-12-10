@@ -170,13 +170,16 @@ export function dealerAccountStatus(connections: readonly Connection[], rooftopI
 /**
  * Bring-your-own "Keys", from the unit's dealer-owned connection: none or no keys → Not started; Twilio stopped accepting the keys
  * (AuthFailed) → Needs attention with the code; keys accepted but the connection not switched on (Draft) → In progress (staff switch
- * it on next; nothing runs by itself, so it is not polled); keys accepted and Active → Done.
+ * it on next; nothing runs by itself, so it is not polled), unless Twilio refused them since (`twilio-auth-failed` on the Draft
+ * connection: Needs attention); keys accepted and Active → Done.
  */
 export function dealerKeysStatus(connections: readonly Connection[], rooftopId: string | null): StepStatus {
   const connection = dealerConnectionOf(connections, rooftopId);
   if (connection === undefined) return status("notStarted");
   if (connection.status === "AuthFailed") return status("needsAttention", { code: connection.lastError ?? "twilio-auth-failed" });
   if (!keysVerified(connection)) return status("notStarted");
+  // A Draft connection whose keys Twilio refused since (a list or a check got a 401, or new keys were refused): not ready to switch on.
+  if (connection.status === "Draft" && connection.lastError === "twilio-auth-failed") return status("needsAttention", { code: "twilio-auth-failed" });
   return connection.status === "Active" ? status("done") : status("inProgress");
 }
 

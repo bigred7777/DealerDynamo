@@ -98,14 +98,16 @@ export interface TwilioServiceFixture {
   friendlyName: string | null;
   /** Twilio's `campaign_status` (`VERIFIED` = approved), null for no campaign. */
   campaignStatus: string | null;
-  campaignSid?: string;
+  /** The campaign's SID; null for a campaign record without one (the server then refuses `campaign-not-approved`). */
+  campaignSid?: string | null;
   numbers: { sid: string; e164: string | null }[];
   numbersTruncated?: boolean;
   /** Where its webhooks point, by host (null when empty). `fakeWebhookHost` is DealerDynamo's own. */
   inboundHost: string | null;
   statusHost: string | null;
-  /** For DealerDynamo's own host: whose route key the addresses carry (this connection's, or another DealerDynamo connection's). */
-  ourAddressesOf?: "this" | "another";
+  /** For an address on DealerDynamo's own host: whose route key it carries (this connection's, the default, or another one's). */
+  inboundOf?: "this" | "another";
+  statusOf?: "this" | "another";
   useInboundWebhookOnNumber?: boolean;
   /** Twilio's `inbound_method`; default POST. */
   inboundMethod?: string;
@@ -141,6 +143,10 @@ export interface FakeOnboarding {
   refuseNextKeys: (code: string) => void;
   /** Which store sends from each number (E.164), as the server's senders say. */
   assignedNumbers: () => ReadonlyMap<string, string>;
+  /** A sender for the number exists already (for example from an earlier connection of the same store). */
+  assignNumber: (e164: string, rooftopId: string, connectionId: string) => void;
+  /** Someone changed the connection behind the page's back: it is now at this version (raw base64). */
+  setConnectionVersion: (id: string, rowVersion: string) => void;
 }
 
 let sequence = 0;
@@ -199,7 +205,9 @@ const states = /^[A-Z]{2}$/;
  *   the hint, `verifiedAccountRef` and AuthFailed → Active), `.../status` and `.../stop-reply` with the server's order of checks, the
  *   adoption list (`assignedRooftopId` from the senders), `adopt-service` (the server's refusals in order; consent for replaced hosts;
  *   the four brand steps Done, adopted) and `adopt-number`. `twilioRejectsKeys()` makes Twilio answer 401 (502 `twilio-auth-failed`,
- *   an Active connection AuthFailed).
+ *   an Active connection AuthFailed). Webhook ownership is per address (`inboundOf`, `statusOf`); a store's contract limit wins over
+ *   the group's; a sender is the store's own only on the same connection. The test text is queued whatever the connection's status,
+ *   as the server's queue does (the send gate blocks it later).
  * Not modelled yet (Task 15): the email actions and their `own-domain-required` rule; nor the messaging service's
  * `webhook-update-failed` re-run, the store revert's AuthFailed connection case, the URL update's own failures or webhook promotion.
  * The reconciler never runs by itself: tests move waiting steps with `setStep`.
@@ -428,6 +436,13 @@ export function fakeOnboarding(tenantId: string, options: FakeOnboardingOptions)
   const accounts = options.twilioAccounts ?? {};
   /** Which store sends from each number (E.164), as the server's senders. */
   const assigned = new Map<string, string>();
+  /** The connection each assigned number's sender belongs to. */
+  const assignedConnection = new Map<string, string>();
+  /** A store's value of a contract limit wins over the group's (`EntitlementService.ValueAsync`). */
+  const limitFor = (key: string, rooftopId: string, fallback: string) =>
+    (options.entitlements ?? []).find((e) => e.key === key && e.rooftopId === rooftopId)?.value ??
+    (options.entitlements ?? []).find((e) => e.key === key && e.rooftopId === null)?.value ??
+    fallback;
   let keysRejected = false;
   let nextKeyRefusal: string | undefined;
   let connectionCount = 0;
@@ -465,7 +480,7 @@ export function fakeOnboarding(tenantId: string, options: FakeOnboardingOptions)
   const serviceView = (c: Connection, service: TwilioServiceFixture) => ({
     sid: service.sid,
     friendlyName: service.friendlyName,
-    campaignSid: service.campaignStatus === null ? null : (service.campaignSid ?? `${service.sid}Campaign`),
+    campaignSid: service.campaignStatus === null ? null : campaignSidOf(service),
     campaignStatus: service.campaignStatus,
     numbers: service.numbers.map((n) => ({ sid: n.sid, e164: n.e164, assignedRooftopId: n.e164 === null ? null : (assigned.get(n.e164) ?? null) })),
     numbersTruncated: service.numbersTruncated ?? false,
@@ -476,15 +491,18 @@ export function fakeOnboarding(tenantId: string, options: FakeOnboardingOptions)
     useInboundWebhookOnNumber: service.useInboundWebhookOnNumber ?? false,
     adopted: configText(c, "messagingServiceSid") === service.sid,
   });
-  /** The hosts adopting would replace without consent: another host, or ours carrying another connection's route key. */
+  /** The hosts adopting would replace without consent, per address: another host, or ours carrying another connection's route key. */
   const replacedHosts = (service: TwilioServiceFixture) => {
-    const hosts = [service.inboundHost, service.statusHost].filter(
-      (host): host is string => host !== null && (host !== fakeWebhookHost || service.ourAddressesOf === "another"),
-    );
+    const replaced = (host: string | null, of: "this" | "another" | undefined) => host !== null && (host !== fakeWebhookHost || of === "another");
+    const hosts = [
+      ...(replaced(service.inboundHost, service.inboundOf) && service.inboundHost !== null ? [service.inboundHost] : []),
+      ...(replaced(service.statusHost, service.statusOf) && service.statusHost !== null ? [service.statusHost] : []),
+    ];
     return [...new Set(hosts)];
   };
+  const campaignSidOf = (service: TwilioServiceFixture) => (service.campaignSid === undefined ? `${service.sid}Campaign` : service.campaignSid);
   const ownedByThis = (service: TwilioServiceFixture) =>
-    service.inboundHost === fakeWebhookHost && service.statusHost === fakeWebhookHost && service.ourAddressesOf !== "another";
+    service.inboundHost === fakeWebhookHost && service.statusHost === fakeWebhookHost && service.inboundOf !== "another" && service.statusOf !== "another";
 
   const handlers: HttpHandler[] = [
     http.get(base, async ({ params, request }) => {
@@ -681,7 +699,7 @@ export function fakeOnboarding(tenantId: string, options: FakeOnboardingOptions)
       const brandUnit = ownBrandOf(rooftopId);
       if (status("SmsBrand", brandUnit, "messaging-service") !== "Done") return outOfOrder("messaging-service");
       if (unitConnection(brandUnit) === undefined) return outOfOrder("subaccount", "subaccount-missing");
-      const limit = Number(options.entitlements?.find((e) => e.key === "sms.numbersPerRooftop" && (e.rooftopId === rooftopId || e.rooftopId === null))?.value ?? "1");
+      const limit = Number(limitFor("sms.numbersPerRooftop", rooftopId, "1"));
       // The store's senders (numbers bought), as the server counts them against `sms.numbersPerRooftop`.
       const stepDone = status("SmsRooftop", rooftopId, "number") === "Done";
       const bought = senders.get(rooftopId) ?? (stepDone ? 1 : 0);
@@ -910,7 +928,7 @@ export function fakeOnboarding(tenantId: string, options: FakeOnboardingOptions)
       if (service === undefined) return refused("service-not-found");
       if (service.useInboundWebhookOnNumber === true) return refused("inbound-webhook-on-number");
       if (service.inboundMethod !== undefined && service.inboundMethod.toUpperCase() !== "POST") return refused("inbound-method-not-post");
-      if (service.campaignStatus !== "VERIFIED") return refused("campaign-not-approved");
+      if (service.campaignStatus !== "VERIFIED" || campaignSidOf(service) === null) return refused("campaign-not-approved");
       if (service.numbers.length === 0) return refused("no-numbers");
       const allDone = ["business-profile", "brand", "campaign", "messaging-service"].every((step) => {
         const r = row("SmsBrand", rooftopId, step);
@@ -928,10 +946,12 @@ export function fakeOnboarding(tenantId: string, options: FakeOnboardingOptions)
         // The only change made in the dealer's account: the service's two webhook addresses, now this connection's.
         service.inboundHost = fakeWebhookHost;
         service.statusHost = fakeWebhookHost;
-        service.ourAddressesOf = "this";
+        service.inboundOf = "this";
+        service.statusOf = "this";
       }
-      replaceConnection(unit.connection.id, (c) => ({ ...c, config: { ...configOf(c), messagingServiceSid: sid, campaignSid: service.campaignSid ?? `${sid}Campaign` } }));
-      const refs: Record<string, string | null> = { "business-profile": null, brand: null, campaign: service.campaignSid ?? `${sid}Campaign`, "messaging-service": sid };
+      const campaignSid = campaignSidOf(service) ?? "";
+      replaceConnection(unit.connection.id, (c) => ({ ...c, config: { ...configOf(c), messagingServiceSid: sid, campaignSid } }));
+      const refs: Record<string, string | null> = { "business-profile": null, brand: null, campaign: campaignSid, "messaging-service": sid };
       for (const [step, providerRef] of Object.entries(refs)) {
         put({ track: "SmsBrand", rooftopId, step, status: "Done", lastError: null, adopted: true, updatedBy: fakeOperatorId, ...(providerRef === null ? {} : { providerRef }) });
       }
@@ -952,12 +972,17 @@ export function fakeOnboarding(tenantId: string, options: FakeOnboardingOptions)
       const number = (unit.account.services ?? []).find((x) => x.sid === serviceSid)?.numbers.find((n) => n.sid === numberSid);
       if (number?.e164 == null) return refused("number-not-in-service");
       const holder = assigned.get(number.e164);
-      if (holder === rooftopId) return view("adopt-number", rooftopId, "SmsRooftop", "number", { connectionId: unit.connection.id, number: number.e164 });
+      // The store's own sender on this connection: nothing to do. Any other sender with the address (another store, or this store on
+      // another connection) is a refusal, as the server's holders check.
+      if (holder === rooftopId && assignedConnection.get(number.e164) === unit.connection.id) {
+        return view("adopt-number", rooftopId, "SmsRooftop", "number", { connectionId: unit.connection.id, number: number.e164 });
+      }
       if (holder !== undefined) return refused("number-assigned-to-another-rooftop");
-      const limit = Number(options.entitlements?.find((e) => e.key === "sms.numbersPerRooftop" && (e.rooftopId === rooftopId || e.rooftopId === null))?.value ?? "1");
+      const limit = Number(limitFor("sms.numbersPerRooftop", rooftopId, "1"));
       const held = [...assigned.values()].filter((r) => r === rooftopId).length;
       if (held >= limit) return refused("numbers-per-rooftop-exceeded");
       assigned.set(number.e164, rooftopId);
+      assignedConnection.set(number.e164, unit.connection.id);
       senders.set(rooftopId, held + 1);
       if (status("SmsRooftop", rooftopId, "number") !== "Done") put({ track: "SmsRooftop", rooftopId, step: "number", status: "Done", providerRef: numberSid, updatedBy: fakeOperatorId });
       return view("adopt-number", rooftopId, "SmsRooftop", "number", { connectionId: unit.connection.id, number: number.e164 });
@@ -1020,6 +1045,8 @@ export function fakeOnboarding(tenantId: string, options: FakeOnboardingOptions)
     http.get("/ops/tenants/:tenantId/connections", async ({ params, request }) => {
       if (!same(params["tenantId"])) return undefined;
       await record(request, "connections");
+      const override = overrides.get("connections-list");
+      if (override !== undefined) return await override();
       return HttpResponse.json(connections);
     }),
     http.get("/ops/tenants/:tenantId/entitlements", async ({ params, request }) => {
@@ -1059,6 +1086,13 @@ export function fakeOnboarding(tenantId: string, options: FakeOnboardingOptions)
       nextKeyRefusal = code;
     },
     assignedNumbers: () => assigned,
+    assignNumber: (e164, rooftopId, connectionId) => {
+      assigned.set(e164, rooftopId);
+      assignedConnection.set(e164, connectionId);
+    },
+    setConnectionVersion: (id, rowVersion) => {
+      connections = connections.map((c) => (c.id === id ? { ...c, rowVersion } : c));
+    },
     answerWith: (path, respond) => {
       if (respond === undefined) overrides.delete(path);
       else overrides.set(path, respond);

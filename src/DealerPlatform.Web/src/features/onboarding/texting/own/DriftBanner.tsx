@@ -24,18 +24,18 @@ export function DriftBanners({ drifts }: { drifts: readonly Drift[] }) {
             live={false}
             title={`${drift.stepTitle}: ${words.title}`}
             action={
-              repair !== undefined && wizard !== undefined && wizard.current !== repair.id
+              repair !== undefined && wizard !== undefined && wizard.current !== repair.id && wizard.canSelectStep("SmsBrand", null, repair.id)
                 ? {
                     label: repair.label,
                     onClick: () => {
-                      wizard.select(repair.id);
+                      wizard.selectStep("SmsBrand", null, repair.id);
                     },
                   }
                 : undefined
             }
           >
-            {drift.repair !== undefined && <p className={styles.line}>{drift.repair}</p>}
             <ReasonLines code={drift.code} />
+            {drift.repair !== undefined && <p className={styles.line}>{drift.repair}</p>}
           </Banner>
         );
       })}
