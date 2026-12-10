@@ -9,7 +9,7 @@ describe("Pill", () => {
   it.each(tones)("renders the %s tone with its text", (tone) => {
     render(<Pill tone={tone}>Waiting on carrier</Pill>);
     const pill = screen.getByText("Waiting on carrier");
-    expect(pill.className).toMatch(new RegExp(tone));
+    expect(pill).toHaveAttribute("data-tone", tone);
   });
 
   it("is plain text, not a control, so the words carry the meaning", () => {

@@ -1,5 +1,7 @@
 /* Page-wide base styles. The values come from src/ui/tokens.css, which main.tsx imports first. */
 :root {
+  /* Keeps the scrollbar's space when a dialog locks scrolling, so the page does not shift sideways. */
+  scrollbar-gutter: stable;
   font-family: var(--font-family);
   font-size: 100%;
   line-height: var(--line-height-body);

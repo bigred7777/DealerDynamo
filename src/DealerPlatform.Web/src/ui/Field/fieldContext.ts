@@ -22,7 +22,8 @@ export function useFieldControlProps(own: { id?: string | undefined; "aria-descr
     id: own.id ?? field.id,
     "aria-describedby": describedBy === "" ? undefined : describedBy,
     "aria-invalid": field.invalid ? (true as const) : undefined,
+    // aria-required only: a native required attribute would let the browser's validation bubble pre-empt React Hook Form and
+    // the Field's own error.
     "aria-required": field.required ? (true as const) : undefined,
-    required: field.required ? true : undefined,
   };
 }

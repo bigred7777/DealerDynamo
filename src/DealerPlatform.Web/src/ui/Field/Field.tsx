@@ -9,7 +9,7 @@ export interface FieldProps {
   help?: string | undefined;
   /** Shown under the control; marks the control aria-invalid and is announced when it appears. */
   error?: string | undefined;
-  /** Shows "(required)" in the label and marks the control required and aria-required. */
+  /** Shows "(required)" in the label and marks the control aria-required (not native required: validation is the form's job). */
   required?: boolean | undefined;
   /** Exactly one TextInput, Select or Checkbox. Its own id, if it has one, is kept and the label points at it. */
   children: ReactElement;
@@ -17,7 +17,7 @@ export interface FieldProps {
 
 /**
  * A labelled form control with optional help and error text. The control reads the wiring from context: its id (the label's
- * htmlFor), aria-describedby (help id, then error id), aria-invalid and required. Errors are written into a polite live region
+ * htmlFor), aria-describedby (help id, then error id), aria-invalid and aria-required. Errors are written into a polite live region
  * that is always present, so a new error is announced without moving focus.
  */
 export function Field({ label, help, error, required = false, children }: FieldProps) {
@@ -50,7 +50,7 @@ export function Field({ label, help, error, required = false, children }: FieldP
         </p>
       )}
       <FieldContext value={context}>{children}</FieldContext>
-      <div aria-live="polite" data-testid="field-error-region">
+      <div aria-live="polite">
         {hasError && (
           <p id={errorId} className={styles.error}>
             <span className={shared.visuallyHidden}>Error:</span> <span>{error}</span>

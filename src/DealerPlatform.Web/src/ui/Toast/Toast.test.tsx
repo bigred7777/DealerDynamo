@@ -1,4 +1,4 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
@@ -21,6 +21,11 @@ function Saver({ message = "Limit saved.", tone }: { message?: string; tone?: "g
   );
 }
 
+/** The visible toast list. The live region holds a second, visually hidden copy of each message for screen readers. */
+function visible() {
+  return within(screen.getByRole("region", { name: "Notifications" }));
+}
+
 describe("Toast", () => {
   beforeEach(() => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
@@ -29,7 +34,7 @@ describe("Toast", () => {
     vi.useRealTimers();
   });
 
-  it("shows messages in one polite live region that exists before the first toast", async () => {
+  it("announces messages through one polite, non-atomic live region that exists before the first toast and holds no buttons", async () => {
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime.bind(vi) });
     render(
       <ToastProvider>
@@ -38,15 +43,93 @@ describe("Toast", () => {
     );
     const regions = screen.getAllByRole("status");
     expect(regions).toHaveLength(1);
-    const region = regions[0] as HTMLElement;
-    expect(region).toHaveAttribute("aria-live", "polite");
-    expect(region).toHaveAccessibleName("Notifications");
+    const live = regions[0] as HTMLElement;
+    expect(live).toHaveAttribute("aria-live", "polite");
+    expect(live).toHaveAttribute("aria-atomic", "false");
+    expect(live).toBeEmptyDOMElement();
 
     await user.click(screen.getByRole("button", { name: "Save" }));
+    expect(live).toHaveTextContent("Limit saved.");
+    const first = live.firstElementChild;
+    expect(first).not.toBeNull();
+
+    // A second toast adds one message node; the first is neither re-created nor re-read.
     await user.click(screen.getByRole("button", { name: "Save" }));
-    expect(region).toHaveTextContent("Limit saved.");
-    expect(screen.getAllByText("Limit saved.")).toHaveLength(2);
+    expect(live.children).toHaveLength(2);
+    expect(live.firstElementChild).toBe(first);
+    expect(first?.isConnected).toBe(true);
+    expect(within(live).queryByRole("button")).not.toBeInTheDocument();
     expect(screen.getAllByRole("status")).toHaveLength(1);
+  });
+
+  it("shows the toasts with their Close buttons in a labelled region outside the live region", async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime.bind(vi) });
+    render(
+      <ToastProvider>
+        <Saver />
+      </ToastProvider>,
+    );
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    const region = screen.getByRole("region", { name: "Notifications" });
+    expect(region).not.toHaveAttribute("aria-live");
+    expect(region.closest("[aria-live]")).toBeNull();
+    expect(within(region).getByText("Limit saved.")).toBeInTheDocument();
+    expect(within(region).getByRole("button", { name: "Close" })).toBeInTheDocument();
+  });
+
+  it("removes the message from the live region when the toast goes", async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime.bind(vi) });
+    render(
+      <ToastProvider>
+        <Saver />
+      </ToastProvider>,
+    );
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await user.click(screen.getByRole("button", { name: "Close" }));
+    expect(screen.getByRole("status")).toBeEmptyDOMElement();
+  });
+
+  it("returns focus to where it was when a focused toast is closed", async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime.bind(vi) });
+    render(
+      <ToastProvider>
+        <main>
+          <Saver />
+        </main>
+      </ToastProvider>,
+    );
+    const save = screen.getByRole("button", { name: "Save" });
+    await user.click(save);
+    await user.click(save);
+    await user.tab();
+    const [firstClose] = screen.getAllByRole("button", { name: "Close" });
+    expect(firstClose).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(save).toHaveFocus();
+
+    // Escape works the same way.
+    await user.tab();
+    expect(screen.getByRole("button", { name: "Close" })).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(save).toHaveFocus();
+  });
+
+  it("falls back to main when there is nowhere to return focus to", async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime.bind(vi) });
+    render(
+      <ToastProvider>
+        <main>
+          <Saver />
+        </main>
+      </ToastProvider>,
+    );
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    (document.activeElement as HTMLElement | null)?.blur();
+    act(() => {
+      screen.getByRole("button", { name: "Close" }).focus();
+    });
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("main")).toHaveFocus();
   });
 
   it("dismisses itself after a while", async () => {
@@ -57,15 +140,15 @@ describe("Toast", () => {
       </ToastProvider>,
     );
     await user.click(screen.getByRole("button", { name: "Save" }));
-    expect(screen.getByText("Limit saved.")).toBeInTheDocument();
+    expect(visible().getByText("Limit saved.")).toBeInTheDocument();
     act(() => {
       vi.advanceTimersByTime(toastDuration - 100);
     });
-    expect(screen.getByText("Limit saved.")).toBeInTheDocument();
+    expect(visible().getByText("Limit saved.")).toBeInTheDocument();
     act(() => {
       vi.advanceTimersByTime(200);
     });
-    expect(screen.queryByText("Limit saved.")).not.toBeInTheDocument();
+    expect(visible().queryByText("Limit saved.")).not.toBeInTheDocument();
   });
 
   it("can be dismissed by keyboard, with its Close button or Escape", async () => {
@@ -83,11 +166,11 @@ describe("Toast", () => {
 
     (closes[0] as HTMLElement).focus();
     await user.keyboard("{Enter}");
-    expect(screen.getAllByText("Limit saved.")).toHaveLength(1);
+    expect(visible().getAllByText("Limit saved.")).toHaveLength(1);
 
     screen.getByRole("button", { name: "Close" }).focus();
     await user.keyboard("{Escape}");
-    expect(screen.queryByText("Limit saved.")).not.toBeInTheDocument();
+    expect(visible().queryByText("Limit saved.")).not.toBeInTheDocument();
   });
 
   it("does not dismiss itself while the pointer or focus is on it", async () => {
@@ -98,20 +181,20 @@ describe("Toast", () => {
       </ToastProvider>,
     );
     await user.click(screen.getByRole("button", { name: "Save" }));
-    await user.hover(screen.getByText("Limit saved."));
+    await user.hover(visible().getByText("Limit saved."));
     act(() => {
       vi.advanceTimersByTime(toastDuration * 3);
     });
-    expect(screen.getByText("Limit saved.")).toBeInTheDocument();
+    expect(visible().getByText("Limit saved.")).toBeInTheDocument();
 
     act(() => {
       screen.getByRole("button", { name: "Close" }).focus();
     });
-    await user.unhover(screen.getByText("Limit saved."));
+    await user.unhover(visible().getByText("Limit saved."));
     act(() => {
       vi.advanceTimersByTime(toastDuration * 3);
     });
-    expect(screen.getByText("Limit saved.")).toBeInTheDocument();
+    expect(visible().getByText("Limit saved.")).toBeInTheDocument();
 
     // Once both have left, the timer starts again.
     act(() => {
@@ -120,7 +203,7 @@ describe("Toast", () => {
     act(() => {
       vi.advanceTimersByTime(toastDuration + 100);
     });
-    expect(screen.queryByText("Limit saved.")).not.toBeInTheDocument();
+    expect(visible().queryByText("Limit saved.")).not.toBeInTheDocument();
   });
 
   it("marks the tone in words as well as colour", async () => {

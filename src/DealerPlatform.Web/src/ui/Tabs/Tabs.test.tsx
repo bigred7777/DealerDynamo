@@ -65,6 +65,16 @@ describe("Tabs", () => {
     expect(screen.getByRole("tabpanel", { name: "Contract limits" })).toHaveTextContent("Limits table");
   });
 
+  it.each(["has space", "dot.value", "slash/value", "", "ünïcode"])("rejects the tab value %j, which would make a bad element id", (value) => {
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    expect(() => render(<Tabs label="Areas" items={[{ value, label: "One", content: "x" }]} />)).toThrow(/letters, digits and hyphens/);
+  });
+
+  it("accepts letters, digits and hyphens", () => {
+    render(<Tabs label="Areas" items={[{ value: "Step-2-texting", label: "One", content: "x" }]} />);
+    expect(screen.getByRole("tab", { name: "One" })).toBeInTheDocument();
+  });
+
   it("has no axe violations", async () => {
     const { container } = render(<Tabs label="Onboarding areas" items={items} />);
     expect(await axe(container)).toHaveNoViolations();

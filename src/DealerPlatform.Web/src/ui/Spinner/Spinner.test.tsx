@@ -1,7 +1,10 @@
 import { render, screen } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
 import { axe } from "vitest-axe";
+import shared from "../shared.module.css";
 import { Spinner } from "./Spinner";
+
+const hidden = shared.visuallyHidden as string;
 
 describe("Spinner", () => {
   it("is a status named by its label, with the graphic hidden from assistive technology", () => {
@@ -14,9 +17,9 @@ describe("Spinner", () => {
 
   it("keeps the label visually hidden unless asked to show it", () => {
     const { rerender } = render(<Spinner label="Loading dealers" />);
-    expect(screen.getByText("Loading dealers").className).toMatch(/visuallyHidden/);
+    expect(screen.getByText("Loading dealers")).toHaveClass(hidden);
     rerender(<Spinner label="Loading dealers" showLabel />);
-    expect(screen.getByText("Loading dealers").className).not.toMatch(/visuallyHidden/);
+    expect(screen.getByText("Loading dealers")).not.toHaveClass(hidden);
   });
 
   it("has no axe violations", async () => {

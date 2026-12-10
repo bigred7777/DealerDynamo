@@ -1,9 +1,11 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
 import { Button } from "../Button/Button";
+import { ToastProvider } from "../Toast/Toast";
+import { useToast } from "../Toast/useToast";
 import { Dialog } from "./Dialog";
 
 function SuspendExample({ busy = false, onClose }: { busy?: boolean; onClose?: () => void }) {
@@ -38,6 +40,31 @@ function SuspendExample({ busy = false, onClose }: { busy?: boolean; onClose?: (
           <p>Body text</p>
         </Dialog>
       )}
+    </main>
+  );
+}
+
+/** The element behind the dialog that covers the page: the dialog's parent. */
+function backdrop(): HTMLElement {
+  const parent = screen.getByRole("dialog").parentElement;
+  if (parent === null) throw new Error("The dialog has no parent element.");
+  return parent;
+}
+
+function ToastingDialog({ onClose }: { onClose: () => void }) {
+  const toast = useToast();
+  return (
+    <main>
+      <Dialog title="Change a limit" onClose={onClose} footer={null}>
+        <Button
+          variant="secondary"
+          onClick={() => {
+            toast.show("Something happened elsewhere.");
+          }}
+        >
+          Show toast
+        </Button>
+      </Dialog>
     </main>
   );
 }
@@ -111,7 +138,7 @@ describe("Dialog", () => {
     await user.click(screen.getByRole("button", { name: "Suspend" }));
     const dialog = await screen.findByRole("dialog");
     await user.keyboard("{Escape}");
-    await user.click(screen.getByTestId("dialog-backdrop"));
+    await user.click(backdrop());
     expect(screen.getByRole("button", { name: "Close" })).toBeDisabled();
     expect(onClose).not.toHaveBeenCalled();
     expect(dialog).toBeInTheDocument();
@@ -123,7 +150,50 @@ describe("Dialog", () => {
     render(<SuspendExample onClose={onClose} />);
     await user.click(screen.getByRole("button", { name: "Suspend" }));
     await screen.findByRole("dialog");
-    await user.click(screen.getByTestId("dialog-backdrop"));
+    await user.click(backdrop());
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("hides the page behind it from assistive technology while open, and not after", async () => {
+    const user = userEvent.setup();
+    render(<SuspendExample />);
+    const before = screen.getByRole("button", { name: "Before" });
+    const trigger = screen.getByRole("button", { name: "Suspend" });
+    await user.click(trigger);
+    await screen.findByRole("dialog");
+    // Radix's hideOthers marks everything outside the dialog aria-hidden, except live regions (and so their ancestors, whose other
+    // children it hides one by one). Each Button's live region keeps <main> itself unmarked, so check the content, not <main>.
+    expect(before.closest("[aria-hidden='true']")).not.toBeNull();
+    expect(trigger.closest("[aria-hidden='true']")).not.toBeNull();
+    expect(screen.queryByRole("button", { name: "Before" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Suspend" })).not.toBeInTheDocument();
+
+    await user.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+    expect(document.querySelectorAll("[data-aria-hidden]")).toHaveLength(0);
+    expect(screen.getByRole("button", { name: "Before" })).toBe(before);
+    expect(screen.getByRole("button", { name: "Suspend" })).toBe(trigger);
+  });
+
+  it("does not treat a click on a toast as a click outside", async () => {
+    const user = userEvent.setup({ pointerEventsCheck: 0 });
+    const onClose = vi.fn();
+    render(
+      <ToastProvider>
+        <ToastingDialog onClose={onClose} />
+      </ToastProvider>,
+    );
+    await user.click(await screen.findByRole("button", { name: "Show toast" }));
+    // The toast list is aria-hidden while the modal is open (only the live region stays exposed), so find it by its marker.
+    const region = document.querySelector<HTMLElement>("[data-toast-region]");
+    expect(region).not.toBeNull();
+    await user.click(within(region as HTMLElement).getByText("Something happened elsewhere."));
+    expect(onClose).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    // A real click outside still closes it.
+    await user.click(backdrop());
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 

@@ -20,9 +20,10 @@ export interface BannerProps {
 const prefixes: Partial<Record<Tone, string>> = { bad: "Problem: ", warn: "Warning: " };
 
 /**
- * A message across the content. Tone bad is role=alert (announced at once when it appears); every other tone is role=status
- * (announced politely when it appears or changes). Bad and warn start with the words "Problem:" and "Warning:", so the meaning
- * never depends on colour. Render it when the condition arises rather than toggling it with CSS, so it is announced.
+ * A message across the content. Tone bad is role=alert, which screen readers reliably announce when it is mounted. Every other
+ * tone is role=status: a status mounted with its content already inside is often not announced, so when the announcement matters
+ * for those tones, mount the banner empty and then fill it, or pair it with a toast. Bad and warn start with the words "Problem:"
+ * and "Warning:", so the meaning never depends on colour. Mount banners when the condition arises; do not toggle them with CSS.
  */
 export function Banner({ tone, title, children, action }: BannerProps) {
   const prefix = prefixes[tone];

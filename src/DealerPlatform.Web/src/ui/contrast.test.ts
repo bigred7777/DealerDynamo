@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { contrastRatio, relativeLuminance } from "./contrast";
-import { basePairs, bannerPairs, palette } from "./palette";
+import { basePairs, bannerPairs, contrastPairs, palette } from "./palette";
 
 describe("relativeLuminance", () => {
   it("is 0 for black and 1 for white", () => {
@@ -42,6 +42,15 @@ describe("contrastRatio", () => {
 });
 
 describe("palette contrast table", () => {
+  it.each(contrastPairs)("$name uses the minimum for its kind ($kind)", ({ kind, minimum }) => {
+    // Text always needs 4.5:1; only pairs typed as a control boundary or a graphic may use 3:1 (WCAG 1.4.11).
+    expect(minimum).toBe(kind === "text" ? 4.5 : 3);
+  });
+
+  it("has text pairs for every kind of text", () => {
+    expect(contrastPairs.filter((pair) => pair.kind === "text").length).toBeGreaterThan(30);
+  });
+
   it.each([...basePairs, ...bannerPairs])("$name meets $minimum:1", ({ foreground, background, minimum }) => {
     expect(contrastRatio(palette[foreground], palette[background])).toBeGreaterThanOrEqual(minimum);
   });

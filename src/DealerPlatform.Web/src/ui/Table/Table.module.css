@@ -43,7 +43,7 @@ tbody tr:last-child > .cell,
   border-bottom: 0;
 }
 
-.end {
+.table [data-align="end"] {
   text-align: end;
   font-variant-numeric: tabular-nums;
 }

@@ -2,7 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, 
 import { Button } from "../Button/Button";
 import { cx } from "../cx";
 import type { Tone } from "../palette";
-import { ToastContext, type ToastApi, type ToastOptions } from "./toastContext";
+import shared from "../shared.module.css";
+import { ToastContext, toastRegionAttribute, type ToastApi, type ToastOptions } from "./toastContext";
 import styles from "./Toast.module.css";
 
 /** How long a toast stays, in milliseconds, while the pointer and focus are elsewhere. */
@@ -16,43 +17,68 @@ interface ToastEntry {
 
 const prefixes: Partial<Record<Tone, string>> = { bad: "Problem: ", warn: "Warning: " };
 
-function ToastItem({ toast, onDismiss }: { toast: ToastEntry; onDismiss: (id: number) => void }) {
+function MessageText({ toast }: { toast: ToastEntry }) {
+  const prefix = prefixes[toast.tone];
+  return (
+    <>
+      {prefix !== undefined && <strong>{prefix}</strong>}
+      {toast.message}
+    </>
+  );
+}
+
+interface ToastItemProps {
+  toast: ToastEntry;
+  onDismiss: (id: number, hadFocus: boolean) => void;
+  /** Called when focus enters this toast from outside the toast list, with the element it came from. */
+  onFocusEnter: (from: HTMLElement | null) => void;
+}
+
+function ToastItem({ toast, onDismiss, onFocusEnter }: ToastItemProps) {
   const [paused, setPaused] = useState(false);
   const [hovered, setHovered] = useState(false);
+  const itemRef = useRef<HTMLLIElement>(null);
   const messageId = `toast-${String(toast.id)}-message`;
+
+  const dismiss = useCallback(() => {
+    onDismiss(toast.id, itemRef.current?.contains(document.activeElement) === true);
+  }, [onDismiss, toast.id]);
 
   useEffect(() => {
     if (paused || hovered) return undefined;
-    const timer = setTimeout(() => {
-      onDismiss(toast.id);
-    }, toastDuration);
+    const timer = setTimeout(dismiss, toastDuration);
     return () => {
       clearTimeout(timer);
     };
-  }, [paused, hovered, onDismiss, toast.id]);
+  }, [paused, hovered, dismiss]);
 
   function handleKeyDown(event: KeyboardEvent<HTMLLIElement>) {
     if (event.key === "Escape") {
       event.stopPropagation();
-      onDismiss(toast.id);
+      dismiss();
     }
   }
 
-  const prefix = prefixes[toast.tone];
   return (
     // Pausing on hover and focus gives people time to read or reach the Close button (WCAG 2.2.1). Escape is handled on the item
     // so it works wherever focus is inside it; the Close button is the keyboard control.
     // eslint-disable-next-line jsx-a11y/no-noninteractive-element-interactions
     <li
+      ref={itemRef}
       className={cx(styles.toast, styles[toast.tone])}
+      data-tone={toast.tone}
       onMouseEnter={() => {
         setHovered(true);
       }}
       onMouseLeave={() => {
         setHovered(false);
       }}
-      onFocus={() => {
+      onFocus={(event) => {
         setPaused(true);
+        const from = event.relatedTarget;
+        if (!(from instanceof Element && from.closest(`[${toastRegionAttribute}]`) !== null)) {
+          onFocusEnter(from instanceof HTMLElement ? from : null);
+        }
       }}
       onBlur={(event) => {
         if (!event.currentTarget.contains(event.relatedTarget)) setPaused(false);
@@ -60,33 +86,43 @@ function ToastItem({ toast, onDismiss }: { toast: ToastEntry; onDismiss: (id: nu
       onKeyDown={handleKeyDown}
     >
       <p id={messageId} className={styles.message}>
-        {prefix !== undefined && <strong>{prefix}</strong>}
-        {toast.message}
+        <MessageText toast={toast} />
       </p>
-      <Button
-        variant="link"
-        aria-describedby={messageId}
-        className={styles.close}
-        onClick={() => {
-          onDismiss(toast.id);
-        }}
-      >
+      <Button variant="link" aria-describedby={messageId} className={styles.close} onClick={dismiss}>
         Close
       </Button>
     </li>
   );
 }
 
+/** Where focus goes when a focused toast closes and the element focus came from is gone: <main>, made focusable if need be. */
+function focusFallback() {
+  const main = document.querySelector("main");
+  if (main === null) return;
+  if (!main.hasAttribute("tabindex")) main.setAttribute("tabindex", "-1");
+  main.focus();
+}
+
 /**
- * Provides useToast(). Toasts are listed in one polite live region (role=status, present from the start, so each new toast is
- * announced) at the bottom of the screen. Each dismisses itself after `toastDuration`, paused while hovered or focused, and has
- * a Close button; Escape inside a toast closes it.
+ * Provides useToast(). Announcements and the visible toasts are kept apart:
+ * - a visually hidden role=status live region (polite, not atomic, present from the start) receives only each message's text, so a
+ *   new toast is announced once and earlier ones are not re-read;
+ * - the visible list, with each toast's Close button, sits in a separate region labelled "Notifications" that is not live.
+ * Each toast dismisses itself after `toastDuration`, paused while hovered or focused; Close or Escape closes it. When a focused
+ * toast closes, focus returns to the element it came from (or <main>).
  */
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<ToastEntry[]>([]);
   const nextId = useRef(1);
+  const returnFocusRef = useRef<HTMLElement | null>(null);
 
-  const dismiss = useCallback((id: number) => {
+  const dismiss = useCallback((id: number, hadFocus: boolean) => {
+    if (hadFocus) {
+      // Move focus before the toast is removed, so it never drops to <body>.
+      const target = returnFocusRef.current;
+      if (target?.isConnected === true) target.focus();
+      else focusFallback();
+    }
     setToasts((current) => current.filter((toast) => toast.id !== id));
   }, []);
 
@@ -100,14 +136,27 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     [],
   );
 
+  const rememberReturnFocus = useCallback((from: HTMLElement | null) => {
+    returnFocusRef.current = from;
+  }, []);
+
+  const regionProps = { [toastRegionAttribute]: "" };
+
   return (
     <ToastContext value={api}>
       {children}
-      <section role="status" aria-live="polite" aria-label="Notifications" className={styles.region}>
+      <div role="status" aria-live="polite" aria-atomic="false" className={shared.visuallyHidden}>
+        {toasts.map((toast) => (
+          <p key={toast.id}>
+            <MessageText toast={toast} />
+          </p>
+        ))}
+      </div>
+      <section aria-label="Notifications" className={styles.region} {...regionProps}>
         {toasts.length > 0 && (
           <ul className={styles.list}>
             {toasts.map((toast) => (
-              <ToastItem key={toast.id} toast={toast} onDismiss={dismiss} />
+              <ToastItem key={toast.id} toast={toast} onDismiss={dismiss} onFocusEnter={rememberReturnFocus} />
             ))}
           </ul>
         )}

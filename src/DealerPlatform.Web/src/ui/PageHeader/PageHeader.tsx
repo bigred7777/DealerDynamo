@@ -17,7 +17,8 @@ export interface PageHeaderProps {
   actions?: ReactNode;
 }
 
-/** The top of a page: breadcrumb, h1 and actions. Must be rendered inside the router. */
+/** The top of a page: breadcrumb, h1 and actions. Must be rendered inside the router, and inside <main> (its <header> is then a plain
+ * section header, not a second banner landmark). */
 export function PageHeader({ title, breadcrumb, actions }: PageHeaderProps) {
   return (
     <header className={styles.header}>

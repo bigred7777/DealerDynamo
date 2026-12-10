@@ -73,7 +73,9 @@ export interface ContrastPair {
   name: string;
   foreground: ColorToken;
   background: ColorToken;
-  /** WCAG 2.1 AA: 4.5 for text, 3 for large text and for control boundaries and graphics (1.4.11). */
+  /** "text" pairs must meet 4.5:1 (a test enforces it); only "boundary" (control edges, focus ring) and "graphic" pairs may use 3:1. */
+  kind: "text" | "boundary" | "graphic";
+  /** WCAG 2.1 AA: 4.5 for text, 3 for control boundaries and graphics (1.4.11). Large text is not used to relax any pair. */
   minimum: 4.5 | 3;
 }
 
@@ -81,41 +83,42 @@ export const pillPairs: readonly ContrastPair[] = tones.map((tone) => ({
   name: `pill ${tone}`,
   foreground: `--color-pill-${tone}-text`,
   background: `--color-pill-${tone}-bg`,
+  kind: "text",
   minimum: 4.5,
 }));
 
 export const bannerPairs: readonly ContrastPair[] = tones.flatMap((tone): ContrastPair[] => [
-  { name: `banner ${tone} title`, foreground: `--color-banner-${tone}-title`, background: `--color-banner-${tone}-bg`, minimum: 4.5 },
-  { name: `banner ${tone} body`, foreground: "--color-text", background: `--color-banner-${tone}-bg`, minimum: 4.5 },
-  { name: `banner ${tone} muted`, foreground: "--color-text-muted", background: `--color-banner-${tone}-bg`, minimum: 4.5 },
+  { name: `banner ${tone} title`, foreground: `--color-banner-${tone}-title`, background: `--color-banner-${tone}-bg`, kind: "text", minimum: 4.5 },
+  { name: `banner ${tone} body`, foreground: "--color-text", background: `--color-banner-${tone}-bg`, kind: "text", minimum: 4.5 },
+  { name: `banner ${tone} muted`, foreground: "--color-text-muted", background: `--color-banner-${tone}-bg`, kind: "text", minimum: 4.5 },
 ]);
 
 export const basePairs: readonly ContrastPair[] = [
-  { name: "body text on page", foreground: "--color-text", background: "--color-page", minimum: 4.5 },
-  { name: "body text on surface", foreground: "--color-text", background: "--color-surface", minimum: 4.5 },
-  { name: "muted text on page", foreground: "--color-text-muted", background: "--color-page", minimum: 4.5 },
-  { name: "muted text on surface", foreground: "--color-text-muted", background: "--color-surface", minimum: 4.5 },
-  { name: "muted text on sunken surface", foreground: "--color-text-muted", background: "--color-surface-sunken", minimum: 4.5 },
-  { name: "link on page", foreground: "--color-link", background: "--color-page", minimum: 4.5 },
-  { name: "link on surface", foreground: "--color-link", background: "--color-surface", minimum: 4.5 },
-  { name: "link hover on surface", foreground: "--color-link-hover", background: "--color-surface", minimum: 4.5 },
-  { name: "primary button text", foreground: "--color-text-inverse", background: "--color-primary", minimum: 4.5 },
-  { name: "primary button text on hover", foreground: "--color-text-inverse", background: "--color-primary-hover", minimum: 4.5 },
-  { name: "danger button text", foreground: "--color-text-inverse", background: "--color-danger", minimum: 4.5 },
-  { name: "danger button text on hover", foreground: "--color-text-inverse", background: "--color-danger-hover", minimum: 4.5 },
-  { name: "field error text on surface", foreground: "--color-pill-bad-text", background: "--color-surface", minimum: 4.5 },
-  { name: "field error text on page", foreground: "--color-pill-bad-text", background: "--color-page", minimum: 4.5 },
-  { name: "secondary button text", foreground: "--color-text", background: "--color-surface", minimum: 4.5 },
-  { name: "selected tab text", foreground: "--color-text-inverse", background: "--color-text", minimum: 4.5 },
-  { name: "disabled button text", foreground: "--color-disabled-text", background: "--color-disabled-bg", minimum: 4.5 },
-  { name: "control boundary on surface", foreground: "--color-border-control", background: "--color-surface", minimum: 3 },
-  { name: "control boundary on page", foreground: "--color-border-control", background: "--color-page", minimum: 3 },
-  { name: "focus ring on surface", foreground: "--color-focus", background: "--color-surface", minimum: 3 },
-  { name: "focus ring on page", foreground: "--color-focus", background: "--color-page", minimum: 3 },
-  { name: "progress info on track", foreground: "--color-progress-info", background: "--color-track", minimum: 3 },
-  { name: "progress warn on track", foreground: "--color-progress-warn", background: "--color-track", minimum: 3 },
-  { name: "progress bad on track", foreground: "--color-progress-bad", background: "--color-track", minimum: 3 },
-  { name: "progress track boundary on surface", foreground: "--color-border-control", background: "--color-surface", minimum: 3 },
+  { name: "body text on page", foreground: "--color-text", background: "--color-page", kind: "text", minimum: 4.5 },
+  { name: "body text on surface", foreground: "--color-text", background: "--color-surface", kind: "text", minimum: 4.5 },
+  { name: "muted text on page", foreground: "--color-text-muted", background: "--color-page", kind: "text", minimum: 4.5 },
+  { name: "muted text on surface", foreground: "--color-text-muted", background: "--color-surface", kind: "text", minimum: 4.5 },
+  { name: "muted text on sunken surface", foreground: "--color-text-muted", background: "--color-surface-sunken", kind: "text", minimum: 4.5 },
+  { name: "link on page", foreground: "--color-link", background: "--color-page", kind: "text", minimum: 4.5 },
+  { name: "link on surface", foreground: "--color-link", background: "--color-surface", kind: "text", minimum: 4.5 },
+  { name: "link hover on surface", foreground: "--color-link-hover", background: "--color-surface", kind: "text", minimum: 4.5 },
+  { name: "primary button text", foreground: "--color-text-inverse", background: "--color-primary", kind: "text", minimum: 4.5 },
+  { name: "primary button text on hover", foreground: "--color-text-inverse", background: "--color-primary-hover", kind: "text", minimum: 4.5 },
+  { name: "danger button text", foreground: "--color-text-inverse", background: "--color-danger", kind: "text", minimum: 4.5 },
+  { name: "danger button text on hover", foreground: "--color-text-inverse", background: "--color-danger-hover", kind: "text", minimum: 4.5 },
+  { name: "field error text on surface", foreground: "--color-pill-bad-text", background: "--color-surface", kind: "text", minimum: 4.5 },
+  { name: "field error text on page", foreground: "--color-pill-bad-text", background: "--color-page", kind: "text", minimum: 4.5 },
+  { name: "secondary button text", foreground: "--color-text", background: "--color-surface", kind: "text", minimum: 4.5 },
+  { name: "selected tab text", foreground: "--color-text-inverse", background: "--color-text", kind: "text", minimum: 4.5 },
+  { name: "disabled button text", foreground: "--color-disabled-text", background: "--color-disabled-bg", kind: "text", minimum: 4.5 },
+  { name: "control boundary on surface", foreground: "--color-border-control", background: "--color-surface", kind: "boundary", minimum: 3 },
+  { name: "control boundary on page", foreground: "--color-border-control", background: "--color-page", kind: "boundary", minimum: 3 },
+  { name: "focus ring on surface", foreground: "--color-focus", background: "--color-surface", kind: "boundary", minimum: 3 },
+  { name: "focus ring on page", foreground: "--color-focus", background: "--color-page", kind: "boundary", minimum: 3 },
+  { name: "progress info on track", foreground: "--color-progress-info", background: "--color-track", kind: "graphic", minimum: 3 },
+  { name: "progress warn on track", foreground: "--color-progress-warn", background: "--color-track", kind: "graphic", minimum: 3 },
+  { name: "progress bad on track", foreground: "--color-progress-bad", background: "--color-track", kind: "graphic", minimum: 3 },
+  { name: "progress track boundary on surface", foreground: "--color-border-control", background: "--color-surface", kind: "boundary", minimum: 3 },
 ];
 
 export const contrastPairs: readonly ContrastPair[] = [...basePairs, ...pillPairs, ...bannerPairs];

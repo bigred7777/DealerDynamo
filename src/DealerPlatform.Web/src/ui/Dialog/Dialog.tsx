@@ -1,6 +1,7 @@
 import { Dialog as RadixDialog } from "radix-ui";
 import { useLayoutEffect, useRef, type ReactNode } from "react";
 import { Button } from "../Button/Button";
+import { toastRegionAttribute } from "../Toast/toastContext";
 import styles from "./Dialog.module.css";
 
 export interface DialogProps {
@@ -23,6 +24,13 @@ export interface DialogProps {
  * A modal dialog on Radix Dialog. Focus moves to the dialog when it opens, is trapped inside while open, and returns to the element
  * that had focus before (normally the button that opened it) when it closes. Radix's Overlay is not used: it locks scrolling by
  * injecting a style element, which the Content-Security-Policy blocks. The backdrop here is a plain element styled by CSS.
+ *
+ * Errors that happen while the dialog is open belong in the dialog (a Banner in `children`), not in a toast: the toast's Close
+ * button is outside the focus trap. Toast only after the dialog has closed. A click on a toast is not treated as a click outside,
+ * so it never closes the dialog (and loses what was typed).
+ *
+ * `children` and `footer` are separate containers: a form in `children` needs its submit button in `footer` to name it, as in
+ * <Button type="submit" form="form-id">.
  */
 export function Dialog({ open = true, title, description, onClose, children, footer, busy = false }: DialogProps) {
   const contentRef = useRef<HTMLDivElement>(null);
@@ -37,6 +45,10 @@ export function Dialog({ open = true, title, description, onClose, children, foo
 
   const descriptionProps = description === undefined ? { "aria-describedby": undefined } : {};
 
+  function isFromToast(target: EventTarget | null): boolean {
+    return target instanceof Element && target.closest(`[${toastRegionAttribute}]`) !== null;
+  }
+
   return (
     <RadixDialog.Root
       open={open}
@@ -45,7 +57,7 @@ export function Dialog({ open = true, title, description, onClose, children, foo
       }}
     >
       <RadixDialog.Portal>
-        <div className={styles.backdrop} data-testid="dialog-backdrop">
+        <div className={styles.backdrop}>
           <RadixDialog.Content
             ref={contentRef}
             className={styles.dialog}
@@ -63,7 +75,7 @@ export function Dialog({ open = true, title, description, onClose, children, foo
               if (busy) event.preventDefault();
             }}
             onInteractOutside={(event) => {
-              if (busy) event.preventDefault();
+              if (busy || isFromToast(event.target) || isFromToast(event.detail.originalEvent.target)) event.preventDefault();
             }}
           >
             <div className={styles.header}>

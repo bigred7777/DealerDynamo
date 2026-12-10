@@ -2,7 +2,10 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { axe } from "vitest-axe";
+import shared from "../shared.module.css";
 import { Table, type Column } from "./Table";
+
+const hidden = shared.visuallyHidden as string;
 
 interface Dealer {
   id: string;
@@ -28,7 +31,7 @@ describe("Table", () => {
     expect(table.tagName).toBe("TABLE");
     const caption = table.querySelector("caption");
     expect(caption).toHaveTextContent("Dealer groups");
-    expect(caption?.className).toMatch(/visuallyHidden/);
+    expect(caption).toHaveClass(hidden);
   });
 
   it("uses column headers with scope=col, including a visually hidden one", () => {
@@ -39,7 +42,8 @@ describe("Table", () => {
       expect(th.tagName).toBe("TH");
       expect(th).toHaveAttribute("scope", "col");
     }
-    expect(within(headers[2] as HTMLElement).getByText("Actions").className).toMatch(/visuallyHidden/);
+    expect(within(headers[2] as HTMLElement).getByText("Actions")).toHaveClass(hidden);
+    expect(headers[1]).toHaveAttribute("data-align", "end");
   });
 
   it("renders one row per item with cells from the columns, and row headers where asked", () => {
@@ -49,7 +53,8 @@ describe("Table", () => {
     const first = bodyRows[0] as HTMLElement;
     expect(within(first).getByRole("rowheader", { name: "Example Motors" })).toHaveAttribute("scope", "row");
     expect(within(first).getAllByRole("cell").map((td) => td.textContent)).toEqual(["4", "Open Example Motors"]);
-    expect(within(first).getByRole("cell", { name: "4" }).className).toMatch(/end/);
+    expect(within(first).getByRole("cell", { name: "4" })).toHaveAttribute("data-align", "end");
+    expect(within(first).getByRole("rowheader")).not.toHaveAttribute("data-align");
   });
 
   it("shows empty in place of the body rows and keeps the header", () => {

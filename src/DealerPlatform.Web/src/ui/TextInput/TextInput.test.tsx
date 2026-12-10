@@ -15,7 +15,7 @@ interface LimitForm {
 function ReasonForm({ onValid }: { onValid: (values: LimitForm) => void }) {
   const { register, handleSubmit, formState } = useForm<LimitForm>({ defaultValues: { reason: "" } });
   return (
-    <form noValidate aria-label="Change a limit" onSubmit={(event) => void handleSubmit(onValid)(event)}>
+    <form aria-label="Change a limit" onSubmit={(event) => void handleSubmit(onValid)(event)}>
       <Field label="Reason" required error={formState.errors.reason?.message}>
         <TextInput {...register("reason", { required: "Enter a reason." })} />
       </Field>

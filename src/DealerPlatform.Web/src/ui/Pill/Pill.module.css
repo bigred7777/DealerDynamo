@@ -10,27 +10,27 @@
   overflow-wrap: anywhere;
 }
 
-.neutral {
+.pill[data-tone="neutral"] {
   background: var(--color-pill-neutral-bg);
   color: var(--color-pill-neutral-text);
 }
 
-.good {
+.pill[data-tone="good"] {
   background: var(--color-pill-good-bg);
   color: var(--color-pill-good-text);
 }
 
-.warn {
+.pill[data-tone="warn"] {
   background: var(--color-pill-warn-bg);
   color: var(--color-pill-warn-text);
 }
 
-.bad {
+.pill[data-tone="bad"] {
   background: var(--color-pill-bad-bg);
   color: var(--color-pill-bad-text);
 }
 
-.info {
+.pill[data-tone="info"] {
   background: var(--color-pill-info-bg);
   color: var(--color-pill-info-text);
 }

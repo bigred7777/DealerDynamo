@@ -27,6 +27,11 @@ export interface TableProps<T> {
   empty: ReactNode;
 }
 
+/** "end" as a data attribute for the CSS; nothing for the default. */
+function alignOf<T>(column: Column<T>): "end" | undefined {
+  return column.align === "end" ? "end" : undefined;
+}
+
 /**
  * A real <table> with a visually hidden caption and scope=col headers. No sorting or paging. A table wider than the screen scrolls
  * inside its own region, which is named by the caption and focusable so keyboard users can scroll it.
@@ -44,7 +49,7 @@ export function Table<T>({ columns, rows, rowKey, caption, empty }: TableProps<T
         <thead>
           <tr>
             {columns.map((column) => (
-              <th key={column.key} scope="col" className={cx(styles.header, column.align === "end" && styles.end)}>
+              <th key={column.key} scope="col" className={styles.header} data-align={alignOf(column)}>
                 {column.hideHeader === true ? <span className={shared.visuallyHidden}>{column.header}</span> : column.header}
               </th>
             ))}
@@ -61,13 +66,12 @@ export function Table<T>({ columns, rows, rowKey, caption, empty }: TableProps<T
             rows.map((row) => (
               <tr key={rowKey(row)}>
                 {columns.map((column) => {
-                  const className = cx(styles.cell, column.align === "end" && styles.end);
                   return column.rowHeader === true ? (
-                    <th key={column.key} scope="row" className={cx(className, styles.rowHeader)}>
+                    <th key={column.key} scope="row" className={cx(styles.cell, styles.rowHeader)} data-align={alignOf(column)}>
                       {column.cell(row)}
                     </th>
                   ) : (
-                    <td key={column.key} className={className}>
+                    <td key={column.key} className={styles.cell} data-align={alignOf(column)}>
                       {column.cell(row)}
                     </td>
                   );

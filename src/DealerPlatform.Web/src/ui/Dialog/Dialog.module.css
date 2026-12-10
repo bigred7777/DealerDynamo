@@ -1,4 +1,4 @@
-/* Locks page scrolling while a dialog is open, in CSS: Radix's own scroll lock injects a style element, which the CSP blocks. */
+/* Locks page scrolling while a dialog is open (global.css reserves the scrollbar gutter, so nothing shifts), in CSS: Radix's own scroll lock injects a style element, which the CSP blocks. */
 :global(body):has(.backdrop) {
   overflow: hidden;
 }
@@ -31,9 +31,10 @@
   color: var(--color-text);
 }
 
+/* Drawn inside the dialog, on white: outside, it would sit on the dark backdrop at about 1.8:1. */
 .dialog:focus-visible {
   outline: var(--focus-ring-width) solid var(--color-focus);
-  outline-offset: var(--focus-ring-offset);
+  outline-offset: calc(-1 * var(--focus-ring-width));
 }
 
 .dialog:focus:not(:focus-visible) {

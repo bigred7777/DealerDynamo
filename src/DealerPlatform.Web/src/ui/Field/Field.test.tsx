@@ -1,8 +1,10 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it } from "vitest";
+import type { SyntheticEvent } from "react";
+import { describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
 import { Checkbox } from "../Checkbox/Checkbox";
+import shared from "../shared.module.css";
 import { Select } from "../Select/Select";
 import { TextInput } from "../TextInput/TextInput";
 import { Field } from "./Field";
@@ -36,12 +38,12 @@ describe("Field", () => {
   });
 
   it("announces the error when it appears, from a live region that was already there", () => {
-    const { rerender } = render(
+    const { container, rerender } = render(
       <Field label="Reason">
         <TextInput />
       </Field>,
     );
-    const live = screen.getByTestId("field-error-region");
+    const live = container.querySelector("[aria-live='polite']");
     expect(live).toHaveAttribute("aria-live", "polite");
     expect(live).toBeEmptyDOMElement();
     rerender(
@@ -49,7 +51,7 @@ describe("Field", () => {
         <TextInput />
       </Field>,
     );
-    expect(screen.getByTestId("field-error-region")).toBe(live);
+    expect(container.querySelector("[aria-live='polite']")).toBe(live);
     expect(live).toHaveTextContent("Enter a reason.");
   });
 
@@ -59,11 +61,14 @@ describe("Field", () => {
         <TextInput />
       </Field>,
     );
-    // A visible word, not just a red border.
-    expect(screen.getByText("Enter a reason.").closest("p")?.textContent).toMatch(/^Error: /);
+    // On screen the message text itself (and the bar beside it) carries the meaning, not its colour. Screen readers also get a
+    // visually hidden "Error:" before it.
+    const error = screen.getByText("Enter a reason.").closest("p");
+    expect(error?.textContent).toBe("Error: Enter a reason.");
+    expect(within(error as HTMLElement).getByText("Error:")).toHaveClass(shared.visuallyHidden as string);
   });
 
-  it("marks required controls in text and for assistive technology", () => {
+  it("marks required controls in text and with aria-required, not the native attribute", () => {
     render(
       <Field label="Reason" required>
         <TextInput />
@@ -71,8 +76,29 @@ describe("Field", () => {
     );
     const input = screen.getByRole("textbox", { name: /^Reason/ });
     expect(input).toHaveAttribute("aria-required", "true");
-    expect(input).toBeRequired();
+    // No native required: the browser's own validation bubble must never pre-empt React Hook Form and the Field's error.
+    expect(input).not.toHaveAttribute("required");
     expect(screen.getByText("(required)")).toBeInTheDocument();
+  });
+
+  it("lets a plain form submit with a required field empty, so the form's own validation decides", async () => {
+    const user = userEvent.setup();
+    const onSubmit = vi.fn((event: SyntheticEvent) => {
+      event.preventDefault();
+    });
+    render(
+      <form aria-label="Change a limit" onSubmit={onSubmit}>
+        <Field label="Reason" required>
+          <TextInput />
+        </Field>
+        <Field label="Confirm">
+          <Checkbox label="I checked the numbers" />
+        </Field>
+        <button type="submit">Save</button>
+      </form>,
+    );
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    expect(onSubmit).toHaveBeenCalledTimes(1);
   });
 
   it("wires a Select the same way", () => {

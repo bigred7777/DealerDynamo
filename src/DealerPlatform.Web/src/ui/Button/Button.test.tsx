@@ -91,6 +91,42 @@ describe("Button", () => {
     expect(onSubmit).not.toHaveBeenCalled();
   });
 
+  it("does not submit its form on Enter in a text field while busy", async () => {
+    const user = userEvent.setup();
+    const onSubmit = vi.fn((event: SyntheticEvent) => {
+      event.preventDefault();
+    });
+    render(
+      <form onSubmit={onSubmit} aria-label="Limit">
+        <label htmlFor="reason">Reason</label>
+        <input id="reason" type="text" />
+        <Button variant="primary" type="submit" busy>
+          Save change
+        </Button>
+      </form>,
+    );
+    await user.type(screen.getByRole("textbox", { name: "Reason" }), "Approved{Enter}");
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  it("submits on Enter in a text field when not busy (the check above is meaningful)", async () => {
+    const user = userEvent.setup();
+    const onSubmit = vi.fn((event: SyntheticEvent) => {
+      event.preventDefault();
+    });
+    render(
+      <form onSubmit={onSubmit} aria-label="Limit">
+        <label htmlFor="reason">Reason</label>
+        <input id="reason" type="text" />
+        <Button variant="primary" type="submit">
+          Save change
+        </Button>
+      </form>,
+    );
+    await user.type(screen.getByRole("textbox", { name: "Reason" }), "Approved{Enter}");
+    expect(onSubmit).toHaveBeenCalledTimes(1);
+  });
+
   it("is natively disabled when disabled and not busy", () => {
     render(
       <Button variant="primary" disabled>
