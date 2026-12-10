@@ -8,6 +8,7 @@ import { axe } from "vitest-axe";
 import { useToast } from "../ui";
 import { fakeAccountServer, fakeEmail, fakePassword, fakeTotp } from "../test/fakeAccount";
 import { fakeLimits } from "../test/fixtures/limits";
+import { fakeSettings } from "../test/fixtures/settings";
 import { fakeDealer, tenantDetail } from "../test/fixtures/tenants";
 import { renderApp } from "../test/renderApp";
 import { BackButton } from "../test/BackButton";
@@ -252,6 +253,7 @@ describe("Shell", () => {
     signedInStaff();
     server.use(...fakeDealer(tenantDetail({ id: tenantId, name: "Example Fictional Motors" })).handlers);
     server.use(...fakeLimits(tenantId).handlers); // the contract limits tab reads its limits
+    server.use(...fakeSettings(tenantId).handlers); // the settings tab reads its settings and lead sources
     renderApp(`/dealers/${tenantId}/${tab}`);
     expect(await screen.findByRole("heading", { level: 1, name: "Example Fictional Motors" })).toBeInTheDocument();
     expect(screen.getByRole("heading", { level: 2, name: title })).toBeInTheDocument();

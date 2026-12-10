@@ -11,6 +11,7 @@ import { DealerLayout } from "../features/dealers/DealerLayout";
 import { DealerListPage } from "../features/dealers/DealerListPage";
 import { ContractLimitsPage } from "../features/limits/ContractLimitsPage";
 import { DealerUserPlaceholderPage } from "../features/placeholder/DealerUserPlaceholderPage";
+import { SettingsPage } from "../features/settings/SettingsPage";
 import { DealerTabPlaceholderPage } from "../features/placeholder/StaffPlaceholderPage";
 import { HomeRedirect } from "./HomeRedirect";
 import { NotFoundRoute } from "./NotFoundPage";
@@ -35,7 +36,7 @@ export const staffRoutes: RouteObject[] = [
       { path: "texting", element: <DealerTabPlaceholderPage /> },
       { path: "email", element: <DealerTabPlaceholderPage /> },
       { path: "limits", element: <ContractLimitsPage /> },
-      { path: "settings", element: <DealerTabPlaceholderPage /> },
+      { path: "settings", element: <SettingsPage /> },
     ],
   },
 ];

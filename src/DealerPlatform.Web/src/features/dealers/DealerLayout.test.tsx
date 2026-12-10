@@ -10,6 +10,7 @@ import { paths, routePatterns } from "../../app/paths";
 import { routes } from "../../app/routes";
 import { fakeAccountServer } from "../../test/fakeAccount";
 import { fakeLimits } from "../../test/fixtures/limits";
+import { fakeSettings } from "../../test/fixtures/settings";
 import { fakeDealer, fakeServerNow, fakeTenantId, tenantDetail, type TenantDetail } from "../../test/fixtures/tenants";
 import { problemResponse } from "../../test/handlers";
 import { renderApp } from "../../test/renderApp";
@@ -41,6 +42,7 @@ async function openDealer(tenant: TenantDetail = lakeside(), route = paths.deale
   const fake = fakeDealer(tenant);
   server.use(...fake.handlers);
   server.use(...fakeLimits(tenant.id).handlers); // the contract limits tab reads its limits
+  server.use(...fakeSettings(tenant.id).handlers); // the settings tab reads its settings and lead sources
   const app = open(route, extra);
   await screen.findByRole("heading", { level: 1, name: tenant.name });
   return { app, fake };

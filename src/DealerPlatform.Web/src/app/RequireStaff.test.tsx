@@ -7,6 +7,7 @@ import { axe } from "vitest-axe";
 import { api } from "../api/client";
 import { fakeAccountServer, fakeEmail, fakePassword, fakeTotp } from "../test/fakeAccount";
 import { fakeDealer, tenantDetail } from "../test/fixtures/tenants";
+import { fakeSettings } from "../test/fixtures/settings";
 import { problemResponse } from "../test/handlers";
 import { renderApp } from "../test/renderApp";
 import { server } from "../test/server";
@@ -93,6 +94,7 @@ describe("RequireStaff", () => {
   it("sends a signed-out visitor to sign-in and back to the page afterwards", async () => {
     server.use(...fakeAccountServer({ kind: "staff" }).handlers);
     server.use(...fakeDealer(tenantDetail({ id: tenantId, name: "Example Fictional Motors" })).handlers);
+    server.use(...fakeSettings(tenantId).handlers); // the settings tab reads its settings and lead sources
     const app = renderApp(`/dealers/${tenantId}/settings?area=texting`);
     expect(await screen.findByRole("heading", { level: 1, name: "Sign in" })).toBeInTheDocument();
     expect(app.location()).toBe("/sign-in");
