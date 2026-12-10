@@ -21,8 +21,10 @@ Without Aspire, start the API yourself and point the dev server at it:
 DP_API_ORIGIN=https://localhost:52133 npm run dev
 ```
 
-(`$env:DP_API_ORIGIN="https://localhost:52133"; npm run dev` in PowerShell.) Without either variable the dev server uses
-`https://localhost:52133`, the API's launch profile.
+(`$env:DP_API_ORIGIN="https://localhost:52133"; npm run dev` in PowerShell.) The first of these that is set wins: `API_HTTPS`, then
+`services__api__https__0` (both set by the AppHost), then `DP_API_ORIGIN`, then `https://localhost:52133` (the API's launch profile). The
+proxy skips certificate checks only when that origin's host is `localhost`, `127.0.0.1` or `::1` (the API's development certificate) and
+verifies the certificate of any other host.
 
 The dev server is HTTPS only: the API's `__Host-` cookies are accepted only over HTTPS. It makes its own self-signed certificate on first start
 (kept under `node_modules/.vite`), so the browser shows a warning the first time. Requests whose first path segment is one the server owns
@@ -34,10 +36,10 @@ never have a dot in their last path segment, because the server treats such path
 | Script | What it does |
 | --- | --- |
 | `npm run dev` | Vite dev server (HTTPS) |
-| `npm run build` | Type-checks, then builds into `../DealerPlatform.Api/wwwroot`, emptying it first |
+| `npm run build` | Type-checks (`tsc -b`), then builds into `../DealerPlatform.Api/wwwroot`, emptying it first |
 | `npm run preview` | Serves the last build locally |
 | `npm run lint` | ESLint (TypeScript, React hooks, `jsx-a11y` strict); any warning fails |
-| `npm run typecheck` | `tsc --noEmit` |
+| `npm run typecheck` | `tsc -b`: type-checks the browser code (`tsconfig.app.json`) and the Node tooling (`tsconfig.node.json`); emits nothing |
 | `npm test` / `npm run test:watch` | Vitest (jsdom, Testing Library, `vitest-axe`), once or watching |
 | `npm run e2e` | Playwright end-to-end tests in `e2e/` (install browsers first: `npx playwright install`) |
 | `npm run gen:api` | Generates `src/api/schema.d.ts` from `openapi/v1.json` |

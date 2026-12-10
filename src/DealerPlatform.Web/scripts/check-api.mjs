@@ -18,29 +18,31 @@ const cli = join(dirname(packageJsonPath), typeof bin === "string" ? bin : bin["
 
 const workDir = mkdtempSync(join(tmpdir(), "dp-check-api-"));
 const generated = join(workDir, "schema.d.ts");
+// Failures set process.exitCode instead of calling process.exit, so the finally block always removes the temporary folder.
 try {
   const run = spawnSync(process.execPath, [cli, snapshot, "-o", generated], { cwd: root, encoding: "utf8" });
-  if (run.status !== 0) {
-    process.stderr.write(run.stdout + run.stderr);
-    console.error("check:api: openapi-typescript failed.");
-    process.exit(1);
-  }
+  if (run.error !== undefined || run.status !== 0) {
+    process.stderr.write(run.error?.message ?? `${run.stdout ?? ""}${run.stderr ?? ""}`);
+    console.error("\ncheck:api: openapi-typescript failed.");
+    process.exitCode = 1;
+  } else {
+    // Compare without line-ending differences (a Windows checkout may convert the committed file to CRLF).
+    const normalize = (text) => text.replace(/\r\n/g, "\n");
+    const expected = normalize(readFileSync(generated, "utf8"));
+    let actual;
+    try {
+      actual = normalize(readFileSync(committed, "utf8"));
+    } catch {
+      actual = undefined;
+    }
 
-  // Compare without line-ending differences (a Windows checkout may convert the committed file to CRLF).
-  const normalize = (text) => text.replace(/\r\n/g, "\n");
-  const expected = normalize(readFileSync(generated, "utf8"));
-  let actual;
-  try {
-    actual = normalize(readFileSync(committed, "utf8"));
-  } catch {
-    actual = undefined;
+    if (actual === expected) {
+      console.log("check:api: src/api/schema.d.ts is up to date with openapi/v1.json.");
+    } else {
+      console.error("check:api: src/api/schema.d.ts does not match openapi/v1.json. Run `npm run gen:api` and commit the result.");
+      process.exitCode = 1;
+    }
   }
-
-  if (actual !== expected) {
-    console.error("check:api: src/api/schema.d.ts does not match openapi/v1.json. Run `npm run gen:api` and commit the result.");
-    process.exit(1);
-  }
-  console.log("check:api: src/api/schema.d.ts is up to date with openapi/v1.json.");
 } finally {
   rmSync(workDir, { recursive: true, force: true });
 }

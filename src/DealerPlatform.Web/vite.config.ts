@@ -3,26 +3,15 @@ import { fileURLToPath } from "node:url";
 import basicSsl from "@vitejs/plugin-basic-ssl";
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
+import { apiProxyOptions, serverPathPattern } from "./config/proxy";
 
-// The API origin the dev server proxies to. Under Aspire the AppHost's reference to the `api` resource injects API_HTTPS (and the
-// equivalent .NET service-discovery variable); without Aspire, set DP_API_ORIGIN. The last fallback is the API's launch profile.
+// The API origin the dev server proxies to, first set wins: API_HTTPS, then services__api__https__0 (both injected by the AppHost's
+// reference to the `api` resource), then DP_API_ORIGIN (for running without Aspire), then the API's launch profile address.
 const apiOrigin =
   process.env["API_HTTPS"] ??
   process.env["services__api__https__0"] ??
   process.env["DP_API_ORIGIN"] ??
   "https://localhost:52133";
-
-// Paths the server owns, matched by first path segment only (so /api and /api/x are proxied, /apiary is not).
-const serverPrefixes = ["api", "ops", "openapi", "intake", "webhooks", "u", "health", "hubs"];
-
-const proxyToApi = {
-  target: apiOrigin,
-  // The API's local certificate is a development certificate; nothing else is proxied by this dev-only server.
-  secure: false,
-  // Keep the browser's Host, so the API sees the dev server's origin and its __Host- cookies bind to it.
-  changeOrigin: false,
-  ws: true,
-};
 
 export default defineConfig({
   // HTTPS in development: the API's __Host- cookies are accepted only over HTTPS. The plugin makes a self-signed certificate under
@@ -30,8 +19,9 @@ export default defineConfig({
   plugins: [react(), basicSsl()],
   server: {
     strictPort: true,
+    // Paths the server owns go to the API (same matching as the server's reserved prefixes); `vite preview` inherits this proxy.
     proxy: {
-      [`^/(${serverPrefixes.join("|")})(?:[/?#]|$)`]: proxyToApi,
+      [serverPathPattern]: apiProxyOptions(apiOrigin),
     },
   },
   build: {
@@ -44,12 +34,12 @@ export default defineConfig({
   test: {
     environment: "jsdom",
     setupFiles: ["./src/test/setup.ts"],
-    include: ["src/**/*.test.{ts,tsx}"],
+    include: ["src/**/*.test.{ts,tsx}", "config/**/*.test.ts"],
     // Type-level tests: the files below are also checked by the TypeScript compiler as part of `npm test`.
     typecheck: {
       enabled: true,
       include: ["src/**/*.test.ts"],
-      tsconfig: "./tsconfig.json",
+      tsconfig: "./tsconfig.app.json",
     },
   },
 });
