@@ -2,7 +2,19 @@ import { describe, expect, it } from "vitest";
 import { entitlement, fakeEntitlementId, usage } from "../../test/fixtures/limits";
 import { limitCatalog } from "./limitCatalog";
 import { limitChangeSchema, normalizeCount } from "./limitChangeForm";
-import { buildLimitTables, formatMonth, formatValue, planChange, scheduledChanges, usageWarnings, type RooftopUsage } from "./limitRows";
+import {
+  buildLimitTables,
+  cancelOutcome,
+  changeSummary,
+  formatMonth,
+  formatValue,
+  planChange,
+  samePlan,
+  scheduledChanges,
+  usageWarnings,
+  valueAt,
+  type RooftopUsage,
+} from "./limitRows";
 
 const storeA = { id: "00000000-0000-4000-8000-0000000000a1", name: "Example A Store" };
 const storeB = { id: "00000000-0000-4000-8000-0000000000b1", name: "Example B Store" };
@@ -105,6 +117,10 @@ describe("words", () => {
     expect(normalizeCount(" 007 ")).toBe("7");
     expect(normalizeCount("12.5")).toBeUndefined();
     expect(normalizeCount("-1")).toBeUndefined();
+    expect(normalizeCount("12,50")).toBeUndefined();
+    expect(normalizeCount("1,2345")).toBeUndefined();
+    expect(normalizeCount("1 000")).toBeUndefined();
+    expect(normalizeCount("1,234,567")).toBe("1234567");
     const schema = limitChangeSchema({ kind: "count", today: () => new Date(2026, 11, 10) });
     const base = { appliesTo: "", starts: "today" as const, startDate: "", contractRef: "MSA-1", reason: "Why" };
     expect(schema.safeParse({ ...base, value: "2147483647" }).success).toBe(true);
@@ -112,5 +128,49 @@ describe("words", () => {
     expect(schema.safeParse({ ...base, value: "1", starts: "later", startDate: "2026-12-11" }).success).toBe(false);
     expect(schema.safeParse({ ...base, value: "1", starts: "later", startDate: "2026-12-12" }).success).toBe(true);
     expect(schema.safeParse({ ...base, value: "1", contractRef: "x".repeat(101) }).success).toBe(false);
+  });
+});
+
+describe("what a change or a cancel does", () => {
+  const key = "sms.monthlyAllowance";
+  const current = entitlement({ id: fakeEntitlementId(30), key, value: "1000", effectiveTo: "2027-01-01T00:00:00Z", state: "current" });
+  const renewal = entitlement({ id: fakeEntitlementId(31), key, value: "2000", effectiveFrom: "2027-01-01T00:00:00Z", state: "future" });
+  const store = entitlement({ id: fakeEntitlementId(32), key, value: "300", rooftopId: storeA.id });
+  const rows = [current, renewal, store];
+
+  it("resolves the value at a level and instant as the server does", () => {
+    expect(valueAt(rows, key, null, "2026-12-10T00:00:00Z")).toBe("1000");
+    expect(valueAt(rows, key, null, "2027-01-01T00:00:00Z")).toBe("2000");
+    expect(valueAt(rows, key, storeA.id, "2027-01-01T00:00:00Z")).toBe("300");
+    expect(valueAt(rows, key, storeB.id, "2026-12-10T00:00:00Z")).toBe("1000");
+    expect(valueAt([], key, null, "2026-12-10T00:00:00Z")).toBe("0");
+  });
+
+  it("compares plans by write: kind, period and version, end", () => {
+    const a = planChange(rows, key, null, "2026-12-10T00:00:00Z");
+    expect(samePlan(a, planChange(rows, key, null, "2026-12-10T00:00:00Z"))).toBe(true);
+    expect(samePlan(a, planChange([{ ...current, rowVersion: "bmV3" }, renewal], key, null, "2026-12-10T00:00:00Z"))).toBe(false);
+    expect(samePlan({ kind: "grant", effectiveTo: null }, { kind: "grant", effectiveTo: "2027-01-01T00:00:00Z" })).toBe(false);
+  });
+
+  it("says what a cancel leaves in place", () => {
+    expect(cancelOutcome(rows, renewal, [storeA])).toBe("The current value of 1,000 texts for the whole group will continue after 1 Jan 2027.");
+    expect(cancelOutcome([renewal], renewal, [storeA])).toBe("From 1 Jan 2027 the whole group stays on the default (No limit).");
+    const storeLater = { ...renewal, id: fakeEntitlementId(33), rooftopId: storeA.id };
+    expect(cancelOutcome([storeLater], storeLater, [storeA])).toBe("From 1 Jan 2027 Example A Store stays on the whole group's value.");
+  });
+
+  it("summarises a change, its end and a zero allowance", () => {
+    const definition = limitCatalog[key];
+    if (definition === undefined) throw new Error("catalog");
+    const base = { entitlements: rows, key, definition, dealerName: "Example Motors", stores: [storeA], rooftopId: null, startsToday: true };
+    expect(changeSummary({ ...base, value: "1500", start: "2026-12-10T15:00:00Z" })).toBe(
+      "Changes the monthly text allowance for Example Motors (whole group) from 1,000 texts to 1,500 texts, starting today, until 1 Jan 2027, when the scheduled change to 2,000 texts starts.",
+    );
+    expect(changeSummary({ ...base, value: "0", start: "2027-02-01T00:00:00Z", startsToday: false })).toBe(
+      "Changes the monthly text allowance for Example Motors (whole group) from 2,000 texts to No limit, starting 1 Feb 2027. 0 removes the limit: texts will never stop at an allowance.",
+    );
+    expect(changeSummary({ ...base, value: undefined, start: "2026-12-10T15:00:00Z" })).toBeUndefined();
+    expect(changeSummary({ ...base, value: "5", start: "2027-01-01T00:00:00Z", startsToday: false })).toMatch(/already starts on 1 Jan 2027/);
   });
 });

@@ -19,11 +19,14 @@ export function startDateMessage(today: Date): string {
   return `Choose a date. The earliest date you can choose is ${formatUtcDate(`${earliestScheduledStartDay(today)}T00:00:00Z`)}.`;
 }
 
-/** A count as typed ("12,000", " 12 000 ") as the API takes it ("12000"); undefined when it is not a whole number 0 or more. */
+/**
+ * A count as typed as the API takes it: plain digits ("12000") or correctly grouped thousands ("12,000"), with spaces around allowed;
+ * undefined for anything else ("12,50", "12.5", "-1", "1 000").
+ */
 export function normalizeCount(typed: string): string | undefined {
-  const compact = typed.replace(/[\s,]/g, "");
-  if (!/^\d+$/.test(compact)) return undefined;
-  return String(Number(compact));
+  const trimmed = typed.trim();
+  if (!/^\d+$/.test(trimmed) && !/^\d{1,3}(,\d{3})+$/.test(trimmed)) return undefined;
+  return String(Number(trimmed.replace(/,/g, "")));
 }
 
 export interface LimitChangeOptions {

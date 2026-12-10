@@ -25,6 +25,10 @@ function serverCatalog(): ServerKey[] {
   const start = source.indexOf("Ordered =");
   expect(start, "EntitlementCatalog.Ordered").toBeGreaterThan(-1);
   const list = source.slice(start, source.indexOf("];", start));
+  // Every entry must match the pattern below: a differently written one would otherwise be skipped silently.
+  const entries = list.match(/\bnew\(/g)?.length ?? 0;
+  const parsed = [...list.matchAll(/new\(EntitlementKeys\.(\w+), EntitlementType\.(Bool|Int), "([^"]*)"([^)]*)\)/g)];
+  expect(parsed.length, "every entry of EntitlementCatalog.Ordered is parsed").toBe(entries);
   return [...list.matchAll(/new\(EntitlementKeys\.(\w+), EntitlementType\.(Bool|Int), "([^"]*)"([^)]*)\)/g)].map((m) => {
     const key = constants.get(m[1] ?? "");
     expect(key, `EntitlementKeys.${m[1] ?? ""}`).toBeDefined();

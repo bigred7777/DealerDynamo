@@ -1,4 +1,4 @@
-import { ApiError, problemType, reasonCodeOf } from "../../api/problem";
+import { ApiError, NetworkError, problemType, reasonCodeOf } from "../../api/problem";
 import { describeReason } from "../../api/reasonCodes";
 
 /** A refusal or failure of a contract limit write, in plain words, for a `bad` Banner inside the panel. */
@@ -17,8 +17,22 @@ export interface WriteProblem {
  * sentences are never shown: each known refusal gets fixed words; an unknown reason code is described by `describeReason` with
  * the code for support. A 401 is the sign-in layer's: undefined (show nothing).
  */
-export function describeWriteFailure(error: unknown, what: string, fieldWords: WriteProblem["fields"]): WriteProblem | undefined {
-  if (!(error instanceof ApiError) || error.status >= 500) {
+export function describeWriteFailure(
+  error: unknown,
+  what: string,
+  fieldWords: WriteProblem["fields"],
+  entitlementIdWords = "The period this change replaces has already ended. Reload to see the latest values, then try again.",
+): WriteProblem | undefined {
+  if (!(error instanceof ApiError) && !(error instanceof NetworkError)) {
+    // Thrown before any request went out (for example a malformed row version): a programming error.
+    return {
+      lines: ["Something went wrong. Nothing was sent.", "Reload the page and try again, and report it to engineering if it happens again."],
+      reload: false,
+      unconfirmed: false,
+      fields: {},
+    };
+  }
+  if (error instanceof NetworkError || error.status >= 500) {
     return {
       lines: ["We could not confirm whether the change was saved.", "What you typed is still here. Check the table before you try again."],
       reload: false,
@@ -28,7 +42,9 @@ export function describeWriteFailure(error: unknown, what: string, fieldWords: W
   }
   if (error.status === 401) return undefined;
   const base = { reload: false, unconfirmed: false, fields: {} };
-  if (error.status === 412) {
+  // 412 (stale version) and 409 entitlement-overlap (a grant has no version: someone else set this limit at this level meanwhile) mean
+  // the same to staff: someone else changed it.
+  if (error.status === 412 || error.type === problemType("entitlement-overlap")) {
     return {
       ...base,
       reload: true,
@@ -51,9 +67,6 @@ export function describeWriteFailure(error: unknown, what: string, fieldWords: W
   if (error.status === 404) {
     return { ...base, reload: true, lines: ["Nothing was saved.", "This dealer or this limit no longer exists. Reload to see the latest values."] };
   }
-  if (error.type === problemType("entitlement-overlap")) {
-    return { ...base, lines: ["Nothing was saved.", "This change overlaps another change to the same limit. Check the scheduled changes, then try again."] };
-  }
   if (error.status === 400 && error.fieldErrors !== undefined) {
     const fields: WriteProblem["fields"] = {};
     const lines = ["Nothing was saved."];
@@ -64,7 +77,7 @@ export function describeWriteFailure(error: unknown, what: string, fieldWords: W
         if (words !== undefined) fields[target] = words;
         else lines.push("The server did not accept the start. Reload to see the latest values, then try again.");
       } else if (name === "entitlementId") {
-        lines.push("The period this change replaces has already ended. Reload to see the latest values, then try again.");
+        lines.push(entitlementIdWords);
       } else if (name === "rooftopId") {
         lines.push("This limit can only be set for the whole group.");
       } else {
@@ -72,7 +85,8 @@ export function describeWriteFailure(error: unknown, what: string, fieldWords: W
       }
     }
     if (Object.keys(fields).length > 0) lines.push("Correct the fields marked with a problem, then try again.");
-    return { ...base, reload: lines.some((l) => l.startsWith("The period") || l.startsWith("The server did not accept the start")), lines, fields };
+    const reload = error.fieldErrors["entitlementId"] !== undefined || lines.some((l) => l.startsWith("The server did not accept the start"));
+    return { ...base, reload, lines, fields };
   }
   const code = reasonCodeOf(error);
   if (code === "not-supported-yet") return { ...base, lines: ["Nothing was saved.", "This limit cannot be changed yet."] };

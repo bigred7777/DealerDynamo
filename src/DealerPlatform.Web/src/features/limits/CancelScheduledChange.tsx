@@ -11,13 +11,18 @@ import { Banner, Button, Field, TextArea, useToast } from "../../ui";
 import { limitDefinition } from "./limitCatalog";
 import { cancelSchema, type CancelValues } from "./limitChangeForm";
 import { describeWriteFailure, type WriteProblem } from "./limitErrors";
-import { lowerFirst, type Entitlement } from "./limitRows";
+import { cancelOutcome, extendedOutcome, lowerFirst, nothingBeforeOutcome, type Entitlement, type Store } from "./limitRows";
 import styles from "./ContractLimitsPage.module.css";
 import { limitsKey } from "./useContractLimits";
 
 export interface CancelScheduledChangeProps {
   tenantId: string;
   period: Entitlement;
+  /** The entitlements as the page shows them: what the cancel leaves in place is worked out from these before confirming. */
+  entitlements: readonly Entitlement[];
+  stores: readonly Store[];
+  /** The current instant: a change that has started cannot be cancelled. */
+  now: () => Date;
   /** "Keep it": discard, no prompt. Never called while saving. */
   onClose: () => void;
   /** Cancelled: the panel has done its toast and cache work; the page closes it and places focus. */
@@ -26,19 +31,23 @@ export interface CancelScheduledChangeProps {
 }
 
 /**
- * Cancelling a scheduled change: ends that future period at its own start (`endEntitlement`, `{ endAt: effectiveFrom, reason }`,
- * with the version this page read as `If-Match`), so it never applies. The reason is required (the server requires it and keeps it
- * in the record). Refusals keep the panel open with the reason typed; a 412 offers Reload.
+ * Cancelling a scheduled change: `cancelScheduledEntitlement` (with the version this page read as `If-Match`, and a required reason).
+ * The server, in one step, ends the change at its own start and extends the period that ended there (if any) back over it, so what
+ * was in effect before carries on. The panel says that outcome before confirming, worked out from the list ("The current value of
+ * 10,000 texts for the whole group will continue after 1 Jan 2027." or "From 1 Jan 2027 the whole group stays on the default (No
+ * limit)."), and the toast says what the server reports it did. A change that has started is refused here (and the list read again).
  */
-export function CancelScheduledChange({ tenantId, period, onClose, onDone, onBusyChange }: CancelScheduledChangeProps) {
+export function CancelScheduledChange({ tenantId, period, entitlements, stores, now, onClose, onDone, onBusyChange }: CancelScheduledChangeProps) {
   const queryClient = useQueryClient();
   const toast = useToast();
   const runOnce = useSingleFlight();
   const headingId = useId();
+  const outcomeId = useId();
   const headingRef = useRef<HTMLHeadingElement>(null);
   const bannerRef = useRef<HTMLDivElement>(null);
   const [problem, setProblem] = useState<(WriteProblem & { id: number; focus: boolean }) | undefined>(undefined);
   const label = limitDefinition(period.key)?.label ?? period.key;
+  const outcome = cancelOutcome(entitlements, period, stores);
 
   useEffect(() => {
     headingRef.current?.focus();
@@ -62,35 +71,60 @@ export function CancelScheduledChange({ tenantId, period, onClose, onDone, onBus
     formState: { errors, isSubmitting },
   } = useForm<CancelValues>({ resolver: zodResolver(cancelSchema), defaultValues: { reason: "" } });
 
-  const end = useAppMutation({
+  const cancel = useAppMutation({
     gcTime: 0,
     mutationFn: async (reason: string, { api }) => {
-      const { error, response } = await api.POST("/ops/tenants/{tenantId}/entitlements/{entitlementId}/end", {
+      const { data, error, response } = await api.POST("/ops/tenants/{tenantId}/entitlements/{entitlementId}/cancel", {
         params: { path: { tenantId, entitlementId: period.id }, header: ifMatchFromRowVersion(period.rowVersion) },
-        body: { endAt: period.effectiveFrom, reason },
+        body: { reason },
       });
-      if (!response.ok) throw toApiError(response, error);
+      if (data === undefined || !response.ok) throw toApiError(response, error);
+      return data;
     },
-    onSuccess: () => {
-      void queryClient.invalidateQueries({ queryKey: limitsKey(tenantId) });
-      toast.show(`The scheduled change to ${lowerFirst(label)} was cancelled.`);
+    onSuccess: (result) => {
+      // The limits, and the dealer and the lists (the account limit decides the "Own account" pill while there is no connection).
+      void queryClient.invalidateQueries({ queryKey: ["tenants"] });
+      const after = result.extended === null ? nothingBeforeOutcome(period, stores) : extendedOutcome(result.extended, period.effectiveFrom, stores);
+      toast.show(`The scheduled change to ${lowerFirst(label)} was cancelled. ${after}`);
     },
   });
 
-  const busy = isSubmitting || end.isPending;
+  const busy = isSubmitting || cancel.isPending;
   useEffect(() => {
     onBusyChange(busy);
   }, [busy, onBusyChange]);
 
+  const show = (next: WriteProblem, focus: boolean) => {
+    setProblem((previous) => ({ ...next, id: (previous?.id ?? 0) + 1, focus }));
+  };
+
   const onSubmit = async (values: CancelValues) => {
     await runOnce(async () => {
+      if (Date.parse(period.effectiveFrom) <= now().getTime()) {
+        void queryClient.invalidateQueries({ queryKey: limitsKey(tenantId) });
+        show(
+          {
+            lines: ["Nothing was saved.", "This change has already started, so it cannot be cancelled. Change the limit instead."],
+            reload: false,
+            unconfirmed: false,
+            fields: {},
+          },
+          true,
+        );
+        return;
+      }
       try {
-        await end.mutateAsync(values.reason.trim());
+        await cancel.mutateAsync(values.reason.trim());
       } catch (error) {
         if (isSessionEnded(error)) return;
-        const failure = describeWriteFailure(error, "this scheduled change", { reason: "Enter a reason, up to 500 characters." });
+        const failure = describeWriteFailure(
+          error,
+          "this scheduled change",
+          { reason: "Enter a reason, up to 500 characters." },
+          "This change has already started or was already cancelled. Reload to see the latest values.",
+        );
         if (failure === undefined) return;
-        if (failure.unconfirmed) void queryClient.invalidateQueries({ queryKey: limitsKey(tenantId) });
+        if (failure.unconfirmed || failure.reload) void queryClient.invalidateQueries({ queryKey: limitsKey(tenantId) });
         if (!mounted.current) {
           toast.show(
             failure.unconfirmed
@@ -105,7 +139,7 @@ export function CancelScheduledChange({ tenantId, period, onClose, onDone, onBus
           setError("reason", { type: "server", message: reasonWords });
           setFocus("reason");
         }
-        setProblem((previous) => ({ ...failure, id: (previous?.id ?? 0) + 1, focus: reasonWords === undefined }));
+        show(failure, reasonWords === undefined);
         return;
       }
       if (mounted.current) onDone();
@@ -117,7 +151,9 @@ export function CancelScheduledChange({ tenantId, period, onClose, onDone, onBus
       <h4 id={headingId} ref={headingRef} tabIndex={-1} className={styles.panelHeading}>
         Cancel this scheduled change
       </h4>
-      <p className={styles.line}>It will not take effect. The value in effect before it stays.</p>
+      <p id={outcomeId} className={styles.summary}>
+        {`It will not take effect. ${outcome}`}
+      </p>
       {problem !== undefined && (
         <div ref={bannerRef} tabIndex={-1} className={styles.bannerWrap}>
           <Banner
@@ -155,7 +191,7 @@ export function CancelScheduledChange({ tenantId, period, onClose, onDone, onBus
           <TextArea {...register("reason")} />
         </Field>
         <div className={styles.actions}>
-          <Button type="submit" variant="danger" busy={busy}>
+          <Button type="submit" variant="danger" busy={busy} aria-describedby={outcomeId}>
             Cancel the change
           </Button>
           <Button variant="secondary" disabled={busy} onClick={onClose}>

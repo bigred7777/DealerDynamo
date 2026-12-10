@@ -176,18 +176,27 @@ export function ContractLimitsPage({ now = systemNow }: ContractLimitsPageProps)
     return (own ?? group)?.value === "true";
   };
 
+  const accountLock = (channel: "Sms" | "Email"): string | undefined => {
+    if (connections.isPending) return "Checking the connections.";
+    if (connections.isError) return "Could not check this channel's connections, so it cannot be changed here right now.";
+    return channelHasConnection(connections.data, channel) ? "Set during onboarding. Changing it needs engineering." : undefined;
+  };
+
+  /** Why a scheduled change cannot be cancelled here, or undefined when it can. */
+  const cancelBlocked = (period: { key: string }): string | undefined => {
+    const definition = limitDefinition(period.key);
+    if (definition === undefined) return "This limit is not known to this console, so the change cannot be cancelled here.";
+    if (definition.account !== undefined) return accountLock(definition.account);
+    return undefined;
+  };
+
   const changeCell = (row: LimitRow): ReactNode => {
     const definition = row.definition;
     if (isClosed || definition === undefined) return null;
     if (definition.unsupported === true) return <span className={styles.muted}>Cannot be changed yet.</span>;
     if (definition.account !== undefined) {
-      if (connections.isPending) return <span className={styles.muted}>Checking the connections.</span>;
-      if (connections.isError) {
-        return <span className={styles.muted}>Could not check this channel's connections, so it cannot be changed here right now.</span>;
-      }
-      if (channelHasConnection(connections.data, definition.account)) {
-        return <span className={styles.muted}>Set during onboarding. Changing it needs engineering.</span>;
-      }
+      const lock = accountLock(definition.account);
+      if (lock !== undefined) return <span className={styles.muted}>{lock}</span>;
     }
     const id = buttonId(row.id);
     return (
@@ -260,18 +269,16 @@ export function ContractLimitsPage({ now = systemNow }: ContractLimitsPageProps)
     if (isClosed || panel?.kind !== "change") return null;
     const definition = limitDefinition(panel.key);
     if (definition?.group !== group) return null;
-    const current =
-      tables[group].find((r) => r.key === panel.key && r.rooftopId === panel.rooftopId) ??
-      tables[group].find((r) => r.key === panel.key && r.rooftopId === null);
     return (
       <LimitChangeForm
         key={panel.serial}
         tenantId={tenantId}
+        dealerName={tenant.name}
         limitKey={panel.key}
         definition={definition}
         rooftopId={panel.rooftopId}
         stores={rooftops}
-        currentValue={current?.value ?? definition.defaultValue}
+        entitlements={entitlements.data}
         today={today}
         now={now}
         onClose={closePanel}
@@ -372,7 +379,8 @@ export function ContractLimitsPage({ now = systemNow }: ContractLimitsPageProps)
                 <li key={period.id} className={styles.scheduledItem}>
                   <p className={styles.line}>{scheduledChangeText(period, rooftops)}</p>
                   <p className={styles.muted}>{`Reason: ${reason}. Contract reference: ${contractRef}.`}</p>
-                  {!isClosed && (
+                  {!isClosed && cancelBlocked(period) !== undefined && <p className={styles.muted}>{cancelBlocked(period)}</p>}
+                  {!isClosed && cancelBlocked(period) === undefined && (
                     <div>
                       <Button
                         id={id}
@@ -394,6 +402,9 @@ export function ContractLimitsPage({ now = systemNow }: ContractLimitsPageProps)
                       key={panel.serial}
                       tenantId={tenantId}
                       period={period}
+                      entitlements={entitlements.data}
+                      stores={rooftops}
+                      now={now}
                       onClose={closePanel}
                       onDone={() => {
                         setPanel(undefined);

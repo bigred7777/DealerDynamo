@@ -104,7 +104,7 @@ export function appliesToLabel(rooftopId: string | null, stores: readonly Store[
 
 /** A value in words: "Yes", "10,000 texts", "No limit", "Managed by DealerDynamo"; the raw value for a key the console does not know. */
 export function formatValue(definition: LimitDefinition | undefined, value: string): string {
-  if (definition === undefined) return value;
+  if (definition === undefined) return value === "" ? "Not set" : value;
   if (definition.kind === "yesNo") {
     if (value === "true") return definition.yes ?? "Yes";
     if (value === "false") return definition.no ?? "No";
@@ -275,4 +275,113 @@ export function planChange(entitlements: readonly Entitlement[], key: string, ro
  */
 export function channelHasConnection(connections: readonly Connection[], channel: Channel): boolean {
   return connections.some((c) => c.channel === channel);
+}
+
+/** The periods of `key` at one level (null: the whole group) that apply to some instant (not cancelled). */
+function periodsAt(entitlements: readonly Entitlement[], key: string, rooftopId: string | null): Entitlement[] {
+  return entitlements.filter((e) => e.key === key && sameLevel(e.rooftopId, rooftopId) && !isEmpty(e));
+}
+
+function covering(periods: readonly Entitlement[], at: number): Entitlement | undefined {
+  return periods.find((e) => Date.parse(e.effectiveFrom) <= at && (e.effectiveTo === null || at < Date.parse(e.effectiveTo)));
+}
+
+/**
+ * The value of `key` in effect at `rooftopId` (null: the whole group) at the instant `at`, as the server resolves it: the store's own
+ * period, then the whole group's, then the catalog default ("" for a key the console does not know).
+ */
+export function valueAt(entitlements: readonly Entitlement[], key: string, rooftopId: string | null, at: string): string {
+  const instant = Date.parse(at);
+  const own = rooftopId === null ? undefined : covering(periodsAt(entitlements, key, rooftopId), instant);
+  const group = covering(periodsAt(entitlements, key, null), instant);
+  return own?.value ?? group?.value ?? limitDefinition(key)?.defaultValue ?? "";
+}
+
+/** Whether two plans would send the same write (same kind, same period at the same version, same end). */
+export function samePlan(a: ChangePlan, b: ChangePlan): boolean {
+  if (a.kind === "grant" && b.kind === "grant") return a.effectiveTo === b.effectiveTo;
+  if (a.kind === "replace" && b.kind === "replace") return a.period.id === b.period.id && a.period.rowVersion === b.period.rowVersion;
+  if (a.kind === "startsThen" && b.kind === "startsThen") return a.period.id === b.period.id;
+  return false;
+}
+
+/** The period of the same key and level that ends exactly where `scheduled` starts: the one a cancel extends back over it. */
+export function periodBefore(entitlements: readonly Entitlement[], scheduled: Entitlement): Entitlement | undefined {
+  const start = Date.parse(scheduled.effectiveFrom);
+  return periodsAt(entitlements, scheduled.key, scheduled.rooftopId).find(
+    (e) => e.id !== scheduled.id && e.effectiveTo !== null && Date.parse(e.effectiveTo) === start && Date.parse(e.effectiveFrom) < start,
+  );
+}
+
+/** "the whole group" or the store's name. */
+export function levelWords(rooftopId: string | null, stores: readonly Store[]): string {
+  return rooftopId === null ? "the whole group" : appliesToLabel(rooftopId, stores);
+}
+
+/**
+ * What cancelling `scheduled` leaves in place, in words, from the list as read: "The current value of 10,000 texts for the whole group
+ * will continue after 1 Jan 2027." when a period ends where it starts (the cancel extends it), else what applies from its date.
+ */
+export function cancelOutcome(entitlements: readonly Entitlement[], scheduled: Entitlement, stores: readonly Store[]): string {
+  const before = periodBefore(entitlements, scheduled);
+  return before === undefined ? nothingBeforeOutcome(scheduled, stores) : extendedOutcome(before, scheduled.effectiveFrom, stores);
+}
+
+/** What applies from a cancelled change's date when no period ended there: the group's value (for a store) or the default. */
+export function nothingBeforeOutcome(scheduled: Entitlement, stores: readonly Store[]): string {
+  const definition = limitDefinition(scheduled.key);
+  const date = formatUtcDate(scheduled.effectiveFrom);
+  const level = levelWords(scheduled.rooftopId, stores);
+  if (scheduled.rooftopId !== null) return `From ${date} ${level} stays on the whole group's value.`;
+  return `From ${date} ${level} stays on the default (${formatValue(definition, definition?.defaultValue ?? "")}).`;
+}
+
+/** "The current value of 10,000 texts for the whole group will continue after 1 Jan 2027." for the period a cancel extended. */
+export function extendedOutcome(before: Entitlement, after: string, stores: readonly Store[]): string {
+  const value = `${formatValue(limitDefinition(before.key), before.value)} for ${levelWords(before.rooftopId, stores)}`;
+  const which = before.state === "current" ? `The current value of ${value}` : `The value before it, ${value},`;
+  return `${which} will continue after ${formatUtcDate(after)}.`;
+}
+
+export interface SummaryInput {
+  entitlements: readonly Entitlement[];
+  key: string;
+  definition: LimitDefinition;
+  dealerName: string;
+  stores: readonly Store[];
+  rooftopId: string | null;
+  /** The new value as the API takes it, or undefined while what is typed is not a valid value. */
+  value: string | undefined;
+  /** The start instant, or undefined while no valid later date is chosen. */
+  start: string | undefined;
+  startsToday: boolean;
+}
+
+/**
+ * Exactly what Save will do, in one or two sentences: "Changes the monthly text allowance for Harbor Motors (whole group) from 10,000
+ * texts to 15,000 texts, starting 1 Jan 2027, until 1 Feb 2027, when the scheduled change to 20,000 texts starts." Undefined while
+ * the value or the date is not valid yet.
+ */
+export function changeSummary(input: SummaryInput): string | undefined {
+  const { entitlements, key, definition, dealerName, stores, rooftopId, value, start, startsToday } = input;
+  if (value === undefined || start === undefined) return undefined;
+  const plan = planChange(entitlements, key, rooftopId, start);
+  if (plan.kind === "startsThen") {
+    return `A scheduled change to this limit already starts on ${formatUtcDate(start)}. Cancel it under Scheduled changes first, or choose another date.`;
+  }
+  const level = rooftopId === null ? "whole group" : appliesToLabel(rooftopId, stores);
+  const from = formatValue(definition, valueAt(entitlements, key, rooftopId, start));
+  const to = formatValue(definition, value);
+  const when = startsToday ? "starting today" : `starting ${formatUtcDate(start)}`;
+  const end = plan.kind === "grant" ? plan.effectiveTo : plan.period.effectiveTo;
+  let until = "";
+  if (end !== null) {
+    const next = periodsAt(entitlements, key, rooftopId).find((e) => Date.parse(e.effectiveFrom) === Date.parse(end));
+    until = next === undefined ? `, until ${formatUtcDate(end)}` : `, until ${formatUtcDate(end)}, when the scheduled change to ${formatValue(definition, next.value)} starts`;
+  }
+  const sentence = `Changes the ${lowerFirst(definition.label)} for ${dealerName} (${level}) from ${from} to ${to}, ${when}${until}.`;
+  if (definition.allowance !== undefined && value === "0") {
+    return `${sentence} 0 removes the limit: ${definition.allowance.unit} will never stop at an allowance.`;
+  }
+  return sentence;
 }

@@ -154,3 +154,10 @@
   border-radius: var(--radius-card);
   background: var(--color-surface);
 }
+
+.summary {
+  margin: 0;
+  padding: var(--space-3) var(--space-4);
+  border-left: 3px solid var(--color-border-control);
+  background: var(--color-surface-sunken);
+}

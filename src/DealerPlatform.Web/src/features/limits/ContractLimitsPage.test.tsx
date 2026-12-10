@@ -182,7 +182,7 @@ describe("ContractLimitsPage", () => {
     // "Raise the allowance" opens the change form for the level that governs that store: the whole group.
     await user.click(screen.getByRole("button", { name: "Raise the allowance for Example South Store" }));
     const box = form();
-    expect(within(box).getByRole("heading", { level: 3, name: "Change monthly text allowance" })).toHaveFocus();
+    expect(within(box).getByRole("heading", { level: 4, name: "Change monthly text allowance" })).toHaveFocus();
     expect(within(box).getByRole("combobox", { name: /Applies to/ })).toHaveValue("");
     expect(await axe(document.body)).toHaveNoViolations();
   });
@@ -212,6 +212,7 @@ describe("ContractLimitsPage", () => {
     expect(within(group).getByText("Usage is counted but never blocked.")).toBeInTheDocument();
     expect(screen.queryByText(/Texting is at/)).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Raise the allowance/ })).not.toBeInTheDocument();
+    expect(await axe(document.body)).toHaveNoViolations();
   });
 
   it("Account_rows_lock_once_connected", async () => {
@@ -231,7 +232,7 @@ describe("ContractLimitsPage", () => {
     expect(within(form()).getByRole("heading", { name: "Change separate sub-account per store" })).toHaveFocus();
     await fillAndSave(user, { select: "Yes", reason: "Store add-on signed" });
 
-    expect((await toasts()).getByText("Separate sub-account per store changed for the whole group.")).toBeInTheDocument();
+    expect((await toasts()).getByText("Separate sub-account per store changed to Yes for the whole group.")).toBeInTheDocument();
     expect(fake.writes).toEqual([
       {
         kind: "grant",
@@ -261,7 +262,7 @@ describe("ContractLimitsPage", () => {
     const before = fake.entitlements().find((e) => e.id === ids.smsAllowance);
     await user.click(within(row("Texting", "Monthly text allowance")).getByRole("button"));
     await fillAndSave(user, { value: "12,000" });
-    await (await toasts()).findByText("Monthly text allowance changed for the whole group.");
+    await (await toasts()).findByText("Monthly text allowance changed to 12,000 texts for the whole group.");
     expect(fake.writes).toEqual([
       {
         kind: "replace",
@@ -291,7 +292,7 @@ describe("ContractLimitsPage", () => {
     await user.clear(date);
     await user.type(date, "2027-02-01");
     await user.click(within(box).getByRole("button", { name: "Save change" }));
-    await (await toasts()).findByText("Phone numbers per store changed for Example South Store from 1 Feb 2027.");
+    await (await toasts()).findByText("Phone numbers per store changed to 2 for Example South Store from 1 Feb 2027.");
     expect(fake.writes).toEqual([
       {
         kind: "grant",
@@ -324,6 +325,13 @@ describe("ContractLimitsPage", () => {
     expect(fake.writes).toEqual([]);
     expect(await axe(document.body)).toHaveNoViolations();
 
+    // Commas only as thousands separators.
+    await user.clear(within(box).getByRole("textbox", { name: /New value/ }));
+    await user.type(within(box).getByRole("textbox", { name: /New value/ }), "12,50");
+    await user.click(within(box).getByRole("button", { name: "Save change" }));
+    expect(await within(box).findByText("Enter a whole number, 0 or more, with no decimals.")).toBeInTheDocument();
+    expect(fake.writes).toEqual([]);
+
     // Cancel discards and gives focus back to the row's button.
     await user.click(within(box).getByRole("button", { name: "Cancel" }));
     expect(screen.queryByRole("region", { name: /^Change / })).not.toBeInTheDocument();
@@ -340,7 +348,11 @@ describe("ContractLimitsPage", () => {
 
     await user.click(within(item).getByRole("button", { name: "Cancel the change to monthly text allowance on 1 Jan 2027" }));
     const panel = screen.getByRole("region", { name: "Cancel this scheduled change" });
-    expect(within(panel).getByRole("heading", { name: "Cancel this scheduled change" })).toHaveFocus();
+    expect(within(panel).getByRole("heading", { level: 4, name: "Cancel this scheduled change" })).toHaveFocus();
+    // The outcome, worked out from the list before confirming: the current value carries on.
+    expect(
+      within(panel).getByText("It will not take effect. The current value of 10,000 texts for the whole group will continue after 1 Jan 2027."),
+    ).toBeInTheDocument();
     await user.click(within(panel).getByRole("button", { name: "Cancel the change" }));
     expect(await within(panel).findByText("Enter a reason, up to 500 characters.")).toBeInTheDocument();
     expect(fake.writes).toEqual([]);
@@ -348,23 +360,66 @@ describe("ContractLimitsPage", () => {
 
     await user.type(within(panel).getByRole("textbox", { name: /Reason/ }), "Renewal withdrawn");
     await user.click(within(panel).getByRole("button", { name: "Cancel the change" }));
-    await (await toasts()).findByText("The scheduled change to monthly text allowance was cancelled.");
+    await (await toasts()).findByText(
+      "The scheduled change to monthly text allowance was cancelled. The current value of 10,000 texts for the whole group will continue after 1 Jan 2027.",
+    );
     expect(fake.writes).toEqual([
-      {
-        kind: "end",
-        entitlementId: ids.smsAllowanceRenewal,
-        ifMatch: `"${renewal?.rowVersion ?? ""}"`,
-        body: { endAt: "2027-01-01T00:00:00Z", reason: "Renewal withdrawn" },
-      },
+      { kind: "cancel", entitlementId: ids.smsAllowanceRenewal, ifMatch: `"${renewal?.rowVersion ?? ""}"`, body: { reason: "Renewal withdrawn" } },
     ]);
     expect(await screen.findByText("No changes are scheduled.")).toBeInTheDocument();
+    // The earlier period carries on, open-ended.
+    await waitFor(() => {
+      expect(within(row("Texting", "Monthly text allowance")).getByText("1 Nov 2026")).toBeInTheDocument();
+    });
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { level: 3, name: "Scheduled changes" })).toHaveFocus();
+    });
+  });
+
+  it("Cancelling_a_change_with_nothing_before_it_says_the_default_applies", async () => {
+    const later = entitlement({ id: fakeEntitlementId(60), key: "sms.separateSubaccount", value: "true", effectiveFrom: "2027-02-01T00:00:00Z" });
+    const { fake, user } = await open({ entitlements: [...contract().filter((e) => e.id !== ids.smsAllowanceRenewal), later] });
+    await user.click(screen.getByRole("button", { name: "Cancel the change to separate sub-account per store on 1 Feb 2027" }));
+    const panel = screen.getByRole("region", { name: "Cancel this scheduled change" });
+    expect(within(panel).getByText("It will not take effect. From 1 Feb 2027 the whole group stays on the default (No).")).toBeInTheDocument();
+    await user.type(within(panel).getByRole("textbox", { name: /Reason/ }), "Not bought");
+    await user.click(within(panel).getByRole("button", { name: "Cancel the change" }));
+    await (await toasts()).findByText(
+      "The scheduled change to separate sub-account per store was cancelled. From 1 Feb 2027 the whole group stays on the default (No).",
+    );
+    expect(fake.writes.map((w) => w.kind)).toEqual(["cancel"]);
+  });
+
+  it("A_change_that_has_started_is_not_cancelled", async () => {
+    // The page's clock is past the change's start (the list was read before it started).
+    server.use(...fakeAccountServer({ kind: "staff", session: "full" }).handlers);
+    server.use(...fakeDealer(dealer()).handlers);
+    const fake = fakeLimits(tenantId, { entitlements: contract(), usage: usageRows() });
+    server.use(...fake.handlers);
+    renderApp(paths.dealerLimits(tenantId), undefined, {
+      routes: withRouteElement(
+        withRouteElement(routes, routePatterns.dealer, <DealerLayout today={now} />),
+        `${routePatterns.dealer}/limits`,
+        <ContractLimitsPage now={() => new Date("2027-01-02T00:00:00Z")} />,
+      ),
+    });
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Cancel the change to monthly text allowance on 1 Jan 2027" }));
+    const panel = screen.getByRole("region", { name: "Cancel this scheduled change" });
+    await user.type(within(panel).getByRole("textbox", { name: /Reason/ }), "Too late");
+    await user.click(within(panel).getByRole("button", { name: "Cancel the change" }));
+    expect(await within(panel).findByRole("alert")).toHaveTextContent("This change has already started, so it cannot be cancelled. Change the limit instead.");
+    expect(fake.writes).toEqual([]);
   });
 
   it("Limit_change_conflict_keeps_the_form", async () => {
     const { fake, user } = await open();
     await user.click(within(row("Texting", "Monthly text allowance")).getByRole("button"));
-    // Someone else changes the same period after this page read it.
-    fake.touch(ids.smsAllowance, { value: "11000" });
+    // Someone else changes the same period after the save's own fresh read: the server refuses with 412.
+    fake.answerWritesWith(() => {
+      fake.touch(ids.smsAllowance, { value: "11000" });
+      return problemResponse(412, "precondition-failed", "The resource was changed by someone else.");
+    });
     await fillAndSave(user, { value: "12000", reason: "Raised for the sale" });
 
     const box = form();
@@ -378,32 +433,132 @@ describe("ContractLimitsPage", () => {
     expect(within(box).getByRole("textbox", { name: /Reason/ })).toHaveValue("Raised for the sale");
     expect(await axe(document.body)).toHaveNoViolations();
 
-    const reads = fake.listRequests();
+    fake.answerWritesWith(undefined);
     await user.click(within(alert).getByRole("button", { name: "Reload" }));
-    await waitFor(() => {
-      expect(fake.listRequests()).toBeGreaterThan(reads);
-    });
-    await waitFor(() => {
-      expect(within(row("Texting", "Monthly text allowance")).getByText("11,000 texts")).toBeInTheDocument();
-    });
-    expect(within(form()).getByRole("textbox", { name: /New value/ })).toHaveValue("12000");
+    const notice = await within(box).findByText("Reloaded. The value is now 11,000 texts. Check your change and save again.");
+    expect(notice.closest("[tabindex='-1']")).toHaveFocus();
+    expect(within(row("Texting", "Monthly text allowance")).getByText("11,000 texts")).toBeInTheDocument();
+    expect(within(box).getByRole("textbox", { name: /New value/ })).toHaveValue("12000");
+    expect(within(box).getByText(/from 11,000 texts to 12,000 texts/)).toBeInTheDocument();
 
     // Saving again sends the version just read.
     const latest = fake.entitlements().find((e) => e.id === ids.smsAllowance);
-    await user.click(within(form()).getByRole("button", { name: "Save change" }));
-    await (await toasts()).findByText("Monthly text allowance changed for the whole group.");
+    await user.click(within(box).getByRole("button", { name: "Save change" }));
+    await (await toasts()).findByText("Monthly text allowance changed to 12,000 texts for the whole group.");
     expect(fake.writes.map((w) => w.ifMatch)).toEqual([expect.any(String), `"${latest?.rowVersion ?? ""}"`]);
-    expect(fake.writes).toHaveLength(2);
+  });
+
+  it("Change_made_meanwhile_is_caught_before_sending", async () => {
+    const { fake, user } = await open();
+    await user.click(within(row("Texting", "Monthly text allowance")).getByRole("button"));
+    fake.touch(ids.smsAllowance, { value: "11000" });
+    await fillAndSave(user, { value: "12000" });
+    const alert = await within(form()).findByRole("alert");
+    expect(alert).toHaveTextContent("Someone else changed this limit while you were working. Nothing was saved.");
+    expect(alert).toHaveTextContent("The value is now 11,000 texts. Check your change and the summary, then save again.");
+    expect(fake.writes).toEqual([]);
+    await waitFor(() => {
+      expect(within(form()).getByText(/from 11,000 texts to 12,000 texts/)).toBeInTheDocument();
+    });
+    await user.click(within(form()).getByRole("button", { name: "Save change" }));
+    await (await toasts()).findByText("Monthly text allowance changed to 12,000 texts for the whole group.");
+    expect(fake.writes).toHaveLength(1);
+  });
+
+  it("A_grant_made_by_someone_else_meanwhile_is_caught", async () => {
+    const { fake, user } = await open();
+    await user.click(within(row("Texting", "Separate sub-account per store")).getByRole("button"));
+    fake.add(entitlement({ id: fakeEntitlementId(70), key: "sms.separateSubaccount", value: "true", effectiveFrom: "2026-12-10T12:00:00Z" }));
+    await fillAndSave(user, { select: "No" });
+    expect(await within(form()).findByRole("alert")).toHaveTextContent("The value is now Yes. Check your change and the summary, then save again.");
+    expect(fake.writes).toEqual([]);
+
+    // A grant racing past the fresh read is refused as an overlap: the same words, with Reload.
+    fake.answerWritesWith(() => problemResponse(409, "entitlement-overlap", "The period overlaps another entitlement for this key at this level."));
+    await user.click(within(form()).getByRole("button", { name: "Save change" }));
+    await waitFor(() => {
+      expect(within(form()).getByRole("alert")).toHaveTextContent("Someone else changed this limit while you were working. Nothing was saved.");
+    });
+    expect(within(within(form()).getByRole("alert")).getByRole("button", { name: "Reload" })).toBeInTheDocument();
+  });
+
+  it("A_cancelled_next_change_is_caught_before_a_grant_ends_at_it", async () => {
+    const storeChange = entitlement({
+      id: fakeEntitlementId(71),
+      key: "sms.numbersPerRooftop",
+      value: "3",
+      rooftopId: south,
+      effectiveFrom: "2027-02-01T00:00:00Z",
+    });
+    const { fake, user } = await open({ entitlements: [...contract(), storeChange] });
+    await user.click(within(row("Texting", "Phone numbers per store")).getByRole("button"));
+    await user.selectOptions(within(form()).getByRole("combobox", { name: /Applies to/ }), "Example South Store");
+    await user.type(within(form()).getByRole("textbox", { name: /New value/ }), "2");
+    expect(
+      within(form()).getByText(
+        "Changes the phone numbers per store for Harbor Fictional Motors (Example South Store) from 1 to 2, starting today, until 1 Feb 2027, when the scheduled change to 3 starts.",
+      ),
+    ).toBeInTheDocument();
+    // Someone cancels that scheduled change meanwhile: the grant would no longer end there.
+    fake.touch(storeChange.id, { effectiveTo: storeChange.effectiveFrom });
+    await fillAndSave(user, {});
+    expect(await within(form()).findByRole("alert")).toHaveTextContent("Someone else changed this limit while you were working. Nothing was saved.");
+    expect(fake.writes).toEqual([]);
+    await waitFor(() => {
+      expect(within(form()).getByText("Changes the phone numbers per store for Harbor Fictional Motors (Example South Store) from 1 to 2, starting today.")).toBeInTheDocument();
+    });
+  });
+
+  it("Summary_says_exactly_what_will_be_saved_and_follows_the_level", async () => {
+    const { user } = await open();
+    await user.click(within(row("Texting", "Monthly text allowance")).getByRole("button"));
+    const box = form();
+    expect(within(box).getByText("Enter the new value and when it starts to see exactly what will be saved.")).toBeInTheDocument();
+    expect(within(box).getByText("Now: 10,000 texts for the whole group. 0 means no limit.")).toBeInTheDocument();
+    await user.type(within(box).getByRole("textbox", { name: /New value/ }), "15,000");
+    expect(
+      within(box).getByText(
+        "Changes the monthly text allowance for Harbor Fictional Motors (whole group) from 10,000 texts to 15,000 texts, starting today, until 1 Jan 2027, when the scheduled change to 15,000 texts starts.",
+      ),
+    ).toBeInTheDocument();
+    // The "Now:" line and the summary follow the level chosen.
+    await user.selectOptions(within(box).getByRole("combobox", { name: /Applies to/ }), "Example North Store");
+    expect(within(box).getByText("Now: 2,500 texts for Example North Store. 0 means no limit.")).toBeInTheDocument();
+    expect(
+      within(box).getByText("Changes the monthly text allowance for Harbor Fictional Motors (Example North Store) from 2,500 texts to 15,000 texts, starting today."),
+    ).toBeInTheDocument();
+    await user.clear(within(box).getByRole("textbox", { name: /New value/ }));
+    await user.type(within(box).getByRole("textbox", { name: /New value/ }), "0");
+    expect(within(box).getByText(/0 removes the limit: texts will never stop at an allowance\.$/)).toBeInTheDocument();
+    expect(within(box).getByRole("button", { name: "Save change" })).toHaveAccessibleDescription(/0 removes the limit/);
+  });
+
+  it("A_change_starting_exactly_when_a_scheduled_change_starts_is_refused_here", async () => {
+    const { fake, user } = await open();
+    await user.click(within(row("Texting", "Monthly text allowance")).getByRole("button"));
+    const box = form();
+    await user.selectOptions(within(box).getByRole("combobox", { name: "Starts" }), "On a later date");
+    await user.type(within(box).getByLabelText(/Start date/), "2027-01-01");
+    await user.type(within(box).getByRole("textbox", { name: /New value/ }), "20000");
+    expect(within(box).getByText(/A scheduled change to this limit already starts on 1 Jan 2027/)).toBeInTheDocument();
+    await fillAndSave(user, {});
+    expect(await within(box).findByRole("alert")).toHaveTextContent("Cancel it under Scheduled changes first, or choose another date.");
+    expect(fake.writes).toEqual([]);
   });
 
   it("Refusals_and_unconfirmed_saves_keep_the_form_and_never_retry", async () => {
     const { fake, user } = await open();
     await user.click(within(row("Texting", "Third-party lead consent")).getByRole("button"));
-    fake.answerWritesWith(() => problemResponse(409, "entitlement-overlap", "The period overlaps another entitlement for this key at this level."));
-    await fillAndSave(user, { select: "No" });
-    expect(await within(form()).findByRole("alert")).toHaveTextContent(
-      "This change overlaps another change to the same limit. Check the scheduled changes, then try again.",
+    // A refused start goes on Starts when it is "Today" (the date field is not shown).
+    fake.answerWritesWith(() =>
+      problemResponse(400, "validation-failed", "The request is not valid.", { errors: { effectiveFrom: ["Must be after the start."] } }),
     );
+    await fillAndSave(user, { select: "No" });
+    const starts = within(form()).getByRole("combobox", { name: "Starts" });
+    await waitFor(() => {
+      expect(starts).toHaveAccessibleDescription(/The server did not accept this start. Choose today or a later date./);
+    });
+    expect(starts).toHaveFocus();
     expect(within(form()).getByRole("combobox", { name: /New value/ })).toHaveValue("false");
 
     fake.answerWritesWith(() => HttpResponse.error());
@@ -415,12 +570,55 @@ describe("ContractLimitsPage", () => {
     expect(fake.writes).toHaveLength(2);
   });
 
+  it("A_programming_error_before_sending_says_nothing_was_sent", async () => {
+    const { fake, user } = await open({
+      entitlements: contract().map((e) => (e.id === ids.numbers ? { ...e, rowVersion: '"already-quoted"' } : e)),
+    });
+    await user.click(within(row("Texting", "Phone numbers per store")).getByRole("button"));
+    await fillAndSave(user, { value: "2" });
+    const alert = await within(form()).findByRole("alert");
+    expect(alert).toHaveTextContent("Something went wrong. Nothing was sent.");
+    expect(fake.writes).toEqual([]);
+  });
+
   it("Unknown_limit_key_is_shown_under_other", async () => {
-    await open({ entitlements: [...contract(), entitlement({ id: fakeEntitlementId(50), key: "sms.futureThing", value: "7" })] });
+    await open({
+      entitlements: [
+        ...contract(),
+        entitlement({ id: fakeEntitlementId(50), key: "sms.futureThing", value: "7" }),
+        entitlement({ id: fakeEntitlementId(51), key: "email.laterThing", value: "on", effectiveFrom: "2027-03-01T00:00:00Z" }),
+      ],
+    });
     const other = row("Other", "sms.futureThing");
     expect(within(other).getByText("7")).toBeInTheDocument();
     expect(within(other).queryByRole("button")).not.toBeInTheDocument();
     expect(screen.getByRole("heading", { level: 3, name: "Other" })).toBeInTheDocument();
+    // Only a scheduled period: "Not set" now, and the change listed (not cancellable here).
+    const later = row("Other", "email.laterThing");
+    expect(within(later).getAllByText("Not set")).toHaveLength(2);
+    const item = within(screen.getByRole("list", { name: "Scheduled changes" }))
+      .getByText("email.laterThing changes to on for the whole group on 1 Mar 2027.")
+      .closest("li") as HTMLElement;
+    expect(within(item).queryByRole("button")).not.toBeInTheDocument();
+    expect(within(item).getByText("This limit is not known to this console, so the change cannot be cancelled here.")).toBeInTheDocument();
+    expect(await axe(document.body)).toHaveNoViolations();
+  });
+
+  it("Account_rows_stay_locked_when_connections_cannot_be_read_and_locked_scheduled_changes_cannot_be_cancelled", async () => {
+    const accountChange = entitlement({ id: fakeEntitlementId(80), key: "sms.dealerOwnedAccount", value: "true", effectiveFrom: "2027-02-01T00:00:00Z" });
+    await open({
+      connections: "error",
+      entitlements: [...contract().map((e) => (e.id === ids.smsAccount ? { ...e, effectiveTo: "2027-02-01T00:00:00Z" } : e)), accountChange],
+    });
+    const note = "Could not check this channel's connections, so it cannot be changed here right now.";
+    await waitFor(() => {
+      expect(within(row("Texting", "Account")).getByText(note)).toBeInTheDocument();
+    });
+    expect(within(row("Texting", "Account")).queryByRole("button")).not.toBeInTheDocument();
+    const item = within(screen.getByRole("list", { name: "Scheduled changes" })).getByText(/^Account changes to/).closest("li") as HTMLElement;
+    expect(within(item).getByText(note)).toBeInTheDocument();
+    expect(within(item).queryByRole("button")).not.toBeInTheDocument();
+    expect(await axe(document.body)).toHaveNoViolations();
   });
 
   it("Closed_dealer_is_read_only", async () => {

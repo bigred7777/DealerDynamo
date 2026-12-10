@@ -7,15 +7,15 @@ import { toApiError } from "../../api/problem";
 import { isSessionEnded } from "../../api/queryClient";
 import type { components } from "../../api/schema";
 import { useAppMutation } from "../../api/useAppMutation";
-import { earliestScheduledStartDay, formatUtcDate, utcDayStartInstant } from "../../app/dates";
+import { earliestScheduledStartDay, formatUtcDate, isSchedulableStartDay, utcDayStartInstant } from "../../app/dates";
 import { useSingleFlight } from "../../app/useSingleFlight";
 import { Banner, Button, Field, Select, TextArea, TextInput, useToast } from "../../ui";
-import type { LimitDefinition } from "./limitCatalog";
+import { maxCount, type LimitDefinition } from "./limitCatalog";
 import { fieldOrder, limitChangeSchema, normalizeCount, type LimitChangeValues } from "./limitChangeForm";
 import { describeWriteFailure, type WriteProblem } from "./limitErrors";
-import { formatValue, lowerFirst, planChange, type Entitlement, type Store } from "./limitRows";
+import { changeSummary, formatValue, levelWords, lowerFirst, planChange, samePlan, valueAt, type Entitlement, type Store } from "./limitRows";
 import styles from "./ContractLimitsPage.module.css";
-import { entitlementsKey, limitsKey } from "./useContractLimits";
+import { entitlementsKey, fetchEntitlements, limitsKey } from "./useContractLimits";
 
 type GrantRequest = components["schemas"]["OpsGrantEntitlementRequest"];
 type ReplaceRequest = components["schemas"]["OpsReplaceEntitlementRequest"];
@@ -25,13 +25,15 @@ type ChangeVariables = { kind: "grant"; body: GrantRequest } | { kind: "replace"
 
 export interface LimitChangeFormProps {
   tenantId: string;
+  /** The dealer's name, for the summary of what Save will do. */
+  dealerName: string;
   limitKey: string;
   definition: LimitDefinition;
   /** The level the panel opens on: null for the whole group, or a store id. */
   rooftopId: string | null;
   stores: readonly Store[];
-  /** The value in effect at that level now, as the API writes it (for the "Now:" help). */
-  currentValue: string;
+  /** The entitlements as the page shows them: the summary and "Now:" are computed from these, and Save checks them against a fresh read. */
+  entitlements: readonly Entitlement[];
   /** The viewer's local today (the layout's), for the earliest scheduled day. */
   today: Date;
   /** The current instant, read when saving ("Today" starts now). */
@@ -59,11 +61,12 @@ export interface LimitChangeFormProps {
  */
 export function LimitChangeForm({
   tenantId,
+  dealerName,
   limitKey,
   definition,
   rooftopId,
   stores,
-  currentValue,
+  entitlements,
   today,
   now,
   onClose,
@@ -76,7 +79,8 @@ export function LimitChangeForm({
   const headingId = useId();
   const headingRef = useRef<HTMLHeadingElement>(null);
   const bannerRef = useRef<HTMLDivElement>(null);
-  const [problem, setProblem] = useState<(WriteProblem & { id: number; focus: boolean }) | undefined>(undefined);
+  const [problem, setProblem] = useState<(WriteProblem & { id: number; focus: boolean; tone?: "bad" | "info" }) | undefined>(undefined);
+  const summaryId = useId();
   const title = `Change ${lowerFirst(definition.label)}`;
   const earliest = earliestScheduledStartDay(today);
 
@@ -91,6 +95,8 @@ export function LimitChangeForm({
       mounted.current = false;
     };
   }, []);
+  // Read through a function: the page can go away during any await, which narrowing on `mounted.current` would hide.
+  const isMounted = () => mounted.current;
 
   const {
     register,
@@ -104,7 +110,8 @@ export function LimitChangeForm({
     defaultValues: { value: "", appliesTo: rooftopId ?? "", starts: "today", startDate: "", contractRef: "", reason: "" },
     shouldFocusError: true,
   });
-  const starts = useWatch({ control, name: "starts" });
+  const [starts, typedValue, appliesTo, startDate] = useWatch({ control, name: ["starts", "value", "appliesTo", "startDate"] });
+  const level = definition.groupOnly === true || appliesTo === "" ? null : appliesTo;
 
   const change = useAppMutation({
     // The reason and contract reference are free text: keep nothing once the run is over.
@@ -123,10 +130,10 @@ export function LimitChangeForm({
       return data;
     },
     onSuccess: (saved: Entitlement) => {
-      void queryClient.invalidateQueries({ queryKey: limitsKey(tenantId) });
-      const level = saved.rooftopId === null ? "the whole group" : (stores.find((s) => s.id.toLowerCase() === saved.rooftopId?.toLowerCase())?.name ?? "the store");
+      // The limits, and the dealer and the lists (the account limit decides the "Own account" pill while there is no connection).
+      void queryClient.invalidateQueries({ queryKey: ["tenants"] });
       const from = saved.state === "future" ? ` from ${formatUtcDate(saved.effectiveFrom)}` : "";
-      toast.show(`${definition.label} changed for ${level}${from}.`);
+      toast.show(`${definition.label} changed to ${formatValue(definition, saved.value)} for ${levelWords(saved.rooftopId, stores)}${from}.`);
     },
   });
 
@@ -139,8 +146,8 @@ export function LimitChangeForm({
     if (problem?.focus === true) bannerRef.current?.focus();
   }, [problem]);
 
-  const showProblem = (next: WriteProblem, focus: boolean) => {
-    setProblem((previous) => ({ ...next, id: (previous?.id ?? 0) + 1, focus }));
+  const showProblem = (next: WriteProblem, focus: boolean, tone: "bad" | "info" = "bad") => {
+    setProblem((previous) => ({ ...next, id: (previous?.id ?? 0) + 1, focus, tone }));
   };
 
   const fieldWords = {
@@ -150,16 +157,57 @@ export function LimitChangeForm({
     reason: "Enter a reason, up to 500 characters.",
   };
 
+  const conflictLines = (fresh: readonly Entitlement[], at: string) => [
+    "Someone else changed this limit while you were working. Nothing was saved.",
+    `The value is now ${formatValue(definition, valueAt(fresh, limitKey, level, at))}. Check your change and the summary, then save again. What you typed is still here.`,
+  ];
+
+  const onReload = async () => {
+    await queryClient.invalidateQueries({ queryKey: limitsKey(tenantId) });
+    const fresh = queryClient.getQueryData<Entitlement[]>(entitlementsKey(tenantId)) ?? [];
+    showProblem(
+      {
+        lines: [`Reloaded. The value is now ${formatValue(definition, valueAt(fresh, limitKey, level, new Date().toISOString()))}. Check your change and save again.`],
+        reload: false,
+        unconfirmed: false,
+        fields: {},
+      },
+      true,
+      "info",
+    );
+  };
+
   const onSubmit = async (values: LimitChangeValues) => {
     await runOnce(async () => {
       const start = values.starts === "today" ? now().toISOString() : utcDayStartInstant(values.startDate);
       if (start === undefined) return; // the schema has already refused it
-      const level = definition.groupOnly === true || values.appliesTo === "" ? null : values.appliesTo;
       const value = definition.kind === "count" ? (normalizeCount(values.value) ?? values.value) : values.value;
       const contractRef = values.contractRef.trim();
       const reason = values.reason.trim();
-      const latest = queryClient.getQueryData<Entitlement[]>(entitlementsKey(tenantId)) ?? [];
-      const plan = planChange(latest, limitKey, level, start);
+      // What the summary showed, against a fresh read: a grant has no version check, so a change made meanwhile must be caught here.
+      const shown = planChange(entitlements, limitKey, level, start);
+      let fresh: Entitlement[];
+      try {
+        fresh = await queryClient.query({
+          queryKey: entitlementsKey(tenantId),
+          queryFn: ({ signal }) => fetchEntitlements(tenantId, signal),
+          staleTime: 0,
+        });
+      } catch (error) {
+        if (isSessionEnded(error) || !isMounted()) return;
+        showProblem(
+          {
+            lines: ["Nothing was sent, because the latest values of this limit could not be checked.", "What you typed is still here. Try again."],
+            reload: false,
+            unconfirmed: false,
+            fields: {},
+          },
+          true,
+        );
+        return;
+      }
+      if (!isMounted()) return;
+      const plan = planChange(fresh, limitKey, level, start);
       if (plan.kind === "startsThen") {
         showProblem(
           {
@@ -175,6 +223,10 @@ export function LimitChangeForm({
         );
         return;
       }
+      if (!samePlan(shown, plan)) {
+        showProblem({ lines: conflictLines(fresh, start), reload: false, unconfirmed: false, fields: {} }, true);
+        return;
+      }
       const variables: ChangeVariables =
         plan.kind === "replace"
           ? { kind: "replace", entitlementId: plan.period.id, rowVersion: plan.period.rowVersion, body: { value, effectiveFrom: start, contractRef, reason } }
@@ -185,8 +237,8 @@ export function LimitChangeForm({
         if (isSessionEnded(error)) return;
         const failure = describeWriteFailure(error, "this limit", fieldWords);
         if (failure === undefined) return;
-        if (failure.unconfirmed) void queryClient.invalidateQueries({ queryKey: limitsKey(tenantId) });
-        if (!mounted.current) {
+        if (failure.unconfirmed || failure.reload) void queryClient.invalidateQueries({ queryKey: limitsKey(tenantId) });
+        if (!isMounted()) {
           toast.show(
             failure.unconfirmed
               ? `We could not confirm whether ${lowerFirst(definition.label)} changed. Check the contract limits before you try again.`
@@ -197,12 +249,15 @@ export function LimitChangeForm({
         }
         let focused = false;
         for (const name of fieldOrder) {
-          const requestName = name === "startDate" ? "effectiveFrom" : name;
-          const words = requestName === "value" || requestName === "effectiveFrom" || requestName === "contractRef" || requestName === "reason"
-            ? failure.fields[requestName]
-            : undefined;
+          const requestName = name === "starts" || name === "startDate" ? "effectiveFrom" : name;
+          const words =
+            requestName === "value" || requestName === "effectiveFrom" || requestName === "contractRef" || requestName === "reason"
+              ? failure.fields[requestName]
+              : undefined;
           if (words === undefined) continue;
+          // A refused start goes on the control in use: the date for a later day, Starts for "Today".
           if (name === "startDate" && values.starts !== "later") continue;
+          if (name === "starts" && values.starts !== "today") continue;
           setError(name, { type: "server", message: words });
           if (!focused) setFocus(name);
           focused = true;
@@ -210,30 +265,55 @@ export function LimitChangeForm({
         showProblem(failure, !focused);
         return;
       }
-      if (mounted.current) onSaved();
+      if (isMounted()) onSaved();
     });
   };
 
-  const valueHelp = `Now: ${formatValue(definition, currentValue)}.${definition.allowance !== undefined ? " 0 means no limit." : ""}`;
+  // The summary of what Save will do, from what is typed and the list as shown ("today" is read as the layout's today here).
+  const summaryValue =
+    definition.kind === "yesNo"
+      ? typedValue === "true" || typedValue === "false"
+        ? typedValue
+        : undefined
+      : (() => {
+          const count = normalizeCount(typedValue);
+          return count !== undefined && Number(count) <= maxCount ? count : undefined;
+        })();
+  const summaryStart = starts === "today" ? today.toISOString() : isSchedulableStartDay(startDate, today) ? utcDayStartInstant(startDate) : undefined;
+  const summary = changeSummary({
+    entitlements,
+    key: limitKey,
+    definition,
+    dealerName,
+    stores,
+    rooftopId: level,
+    value: summaryValue,
+    start: summaryStart,
+    startsToday: starts === "today",
+  });
+
+  const valueHelp = `Now: ${formatValue(definition, valueAt(entitlements, limitKey, level, today.toISOString()))} for ${levelWords(level, stores)}.${
+    definition.allowance !== undefined ? " 0 means no limit." : ""
+  }`;
   const unit = definition.allowance?.unit;
 
   return (
     <section aria-labelledby={headingId} className={styles.panel}>
-      <h3 id={headingId} ref={headingRef} tabIndex={-1} className={styles.panelHeading}>
+      <h4 id={headingId} ref={headingRef} tabIndex={-1} className={styles.panelHeading}>
         {title}
-      </h3>
+      </h4>
       {problem !== undefined && (
         <div ref={bannerRef} tabIndex={-1} className={styles.bannerWrap}>
           <Banner
             key={problem.id}
-            tone="bad"
+            tone={problem.tone ?? "bad"}
             title={problem.lines[0] ?? ""}
             action={
               problem.reload
                 ? {
                     label: "Reload",
                     onClick: () => {
-                      void queryClient.invalidateQueries({ queryKey: limitsKey(tenantId) });
+                      void onReload();
                     },
                   }
                 : undefined
@@ -310,8 +390,11 @@ export function LimitChangeForm({
             {`Raising the allowance takes effect at once. Paused automated ${unit} resume, and the dealer gets a fresh warning at 80% of the new figure.`}
           </p>
         )}
+        <p id={summaryId} className={styles.summary}>
+          {summary ?? "Enter the new value and when it starts to see exactly what will be saved."}
+        </p>
         <div className={styles.actions}>
-          <Button type="submit" variant="primary" busy={busy}>
+          <Button type="submit" variant="primary" busy={busy} aria-describedby={summaryId}>
             Save change
           </Button>
           <Button variant="secondary" disabled={busy} onClick={onClose}>

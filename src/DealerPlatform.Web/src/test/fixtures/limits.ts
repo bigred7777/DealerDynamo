@@ -11,6 +11,7 @@ export type ConsentSource = components["schemas"]["OpsThirdPartyConsentSourceVie
 type GrantRequest = components["schemas"]["OpsGrantEntitlementRequest"];
 type ReplaceRequest = components["schemas"]["OpsReplaceEntitlementRequest"];
 type EndRequest = components["schemas"]["OpsEndEntitlementRequest"];
+type CancelRequest = components["schemas"]["OpsCancelEntitlementRequest"];
 
 let sequence = 0;
 
@@ -87,17 +88,18 @@ export function consentSource(n: number): ConsentSource {
 export interface FakeLimitsOptions {
   entitlements?: Entitlement[];
   usage?: RooftopUsage[];
-  connections?: Connection[];
+  /** The dealer's connections, or "error" to answer the read with a 500. */
+  connections?: Connection[] | "error";
   consentSources?: ConsentSource[];
   /** The server's clock (period states, "already ended"). Default `fakeServerNow`. */
   now?: () => Date;
 }
 
 export interface WriteRecord {
-  kind: "grant" | "replace" | "end";
+  kind: "grant" | "replace" | "end" | "cancel";
   entitlementId?: string;
   ifMatch: string | null;
-  body: GrantRequest | ReplaceRequest | EndRequest;
+  body: GrantRequest | ReplaceRequest | EndRequest | CancelRequest;
 }
 
 export interface FakeLimits {
@@ -106,6 +108,8 @@ export interface FakeLimits {
   entitlements: () => Entitlement[];
   /** How many times the list of entitlements was read. */
   listRequests: () => number;
+  /** Someone else adds a period behind the page's back. */
+  add: (period: Entitlement) => void;
   /** Someone else changes a period behind the page's back (a new row version). */
   touch: (id: string, change?: Partial<Entitlement>) => void;
   setUsage: (next: RooftopUsage[]) => void;
@@ -122,7 +126,8 @@ const invalid = (field: string, message: string) =>
   problemResponse(400, "validation-failed", "The request is not valid.", { detail: "One or more fields are invalid.", errors: { [field]: [message] } });
 
 /**
- * A fake of one dealer's contract limit endpoints with the server's rules (OpsSettingsEndpoints, EntitlementService): list (state by
+ * A fake of one dealer's contract limit endpoints with the server's rules (OpsSettingsEndpoints, EntitlementService): cancel (If-Match;
+ * not started; ends it at its start and extends the period that ended there back over it; 200 `{cancelled, extended}`), list (state by
  * the fake's clock), grant (no If-Match; 409 `entitlement-overlap`), replace (If-Match of the replaced period, quoted: 428 / 412;
  * start strictly inside the period; 201 with the new period and its ETag; the old one ends at the start), end (If-Match: 428 /
  * 412; end within the period; 204). Plus usage, connections and approved lead sources as given. Values are checked by kind
@@ -206,7 +211,7 @@ export function fakeLimits(tenantId: string, options: FakeLimitsOptions = {}): F
       if (override !== undefined) return override();
       const old = rows.find((e) => e.id === id);
       if (old === undefined) return problemResponse(404, "not-found", "The tenant or record was not found.");
-      if (ifMatch === null) return problemResponse(428, "precondition-required", "Ending an entitlement needs an If-Match header.");
+      if (ifMatch === null) return problemResponse(428, "precondition-required", "Changing an entitlement needs an If-Match header.");
       if (ifMatch !== quoted(old)) return problemResponse(412, "precondition-failed", "The resource was changed by someone else.");
       if (body.effectiveFrom === undefined || body.effectiveFrom === null) return invalid("effectiveFrom", "Required.");
       const from = Date.parse(body.effectiveFrom);
@@ -241,7 +246,7 @@ export function fakeLimits(tenantId: string, options: FakeLimitsOptions = {}): F
       if ((body.reason ?? "").trim() === "") return invalid("reason", "Required to end an entitlement.");
       const old = rows.find((e) => e.id === id);
       if (old === undefined) return problemResponse(404, "not-found", "The tenant or record was not found.");
-      if (ifMatch === null) return problemResponse(428, "precondition-required", "Ending an entitlement needs an If-Match header.");
+      if (ifMatch === null) return problemResponse(428, "precondition-required", "Changing an entitlement needs an If-Match header.");
       if (ifMatch !== quoted(old)) return problemResponse(412, "precondition-failed", "The resource was changed by someone else.");
       const end = Date.parse(body.endAt);
       if (end < Date.parse(old.effectiveFrom)) return invalid("endAt", "Must not be before the entitlement's start (effectiveFrom).");
@@ -250,9 +255,45 @@ export function fakeLimits(tenantId: string, options: FakeLimitsOptions = {}): F
       rows = rows.map((e) => (e.id === id ? ended : e));
       return new HttpResponse(null, { status: 204, headers: { ETag: quoted(ended) } });
     }),
+    http.post("/ops/tenants/:tenantId/entitlements/:entitlementId/cancel", async ({ params, request }) => {
+      if (!same(params["tenantId"])) return undefined;
+      const id = String(params["entitlementId"]);
+      const body = (await request.json()) as CancelRequest;
+      const ifMatch = request.headers.get("If-Match");
+      writes.push({ kind: "cancel", entitlementId: id, ifMatch, body });
+      if (override !== undefined) return override();
+      if (ifMatch === null) return problemResponse(428, "precondition-required", "Changing an entitlement needs an If-Match header.");
+      const scheduled = rows.find((e) => e.id === id);
+      if (scheduled === undefined) return problemResponse(404, "not-found", "The tenant or record was not found.");
+      if (ifMatch !== quoted(scheduled)) return problemResponse(412, "precondition-failed", "The resource was changed by someone else.");
+      if ((body.reason ?? "").trim() === "") return invalid("reason", "Required to cancel an entitlement.");
+      const start = Date.parse(scheduled.effectiveFrom);
+      if (start <= now().getTime()) return invalid("entitlementId", "This change has already started, so it cannot be cancelled.");
+      if (scheduled.effectiveTo !== null && Date.parse(scheduled.effectiveTo) <= start) return invalid("entitlementId", "This change was already cancelled.");
+      const cancelled = { ...scheduled, effectiveTo: scheduled.effectiveFrom, rowVersion: nextVersion() };
+      const earlier = rows.find(
+        (e) =>
+          e.id !== id &&
+          e.key === scheduled.key &&
+          (e.rooftopId ?? "") === (scheduled.rooftopId ?? "") &&
+          e.effectiveTo !== null &&
+          Date.parse(e.effectiveTo) === start &&
+          Date.parse(e.effectiveFrom) < start,
+      );
+      const extended = earlier === undefined ? undefined : { ...earlier, effectiveTo: scheduled.effectiveTo, rowVersion: nextVersion() };
+      rows = rows.map((e) => (e.id === id ? cancelled : extended !== undefined && e.id === extended.id ? extended : e));
+      return HttpResponse.json(
+        { cancelled: view(cancelled), extended: extended === undefined ? null : view(extended) },
+        { headers: { ETag: quoted(cancelled) } },
+      );
+    }),
     http.get("/ops/tenants/:tenantId/usage", ({ params }) => (same(params["tenantId"]) ? HttpResponse.json(usageRows) : undefined)),
     http.get("/ops/tenants/:tenantId/connections", ({ params }) =>
-      same(params["tenantId"]) ? HttpResponse.json(options.connections ?? []) : undefined,
+      !same(params["tenantId"])
+        ? undefined
+        : options.connections === "error"
+          ? problemResponse(500, "server-error", "Server error")
+          : HttpResponse.json(options.connections ?? []),
     ),
     http.get("/ops/tenants/:tenantId/third-party-consent-sources", ({ params }) =>
       same(params["tenantId"]) ? HttpResponse.json(options.consentSources ?? []) : undefined,
@@ -264,6 +305,9 @@ export function fakeLimits(tenantId: string, options: FakeLimitsOptions = {}): F
     writes,
     entitlements: () => rows.map(view),
     listRequests: () => lists,
+    add: (period) => {
+      rows = [...rows, period];
+    },
     touch: (id, change = {}) => {
       rows = rows.map((e) => (e.id === id ? { ...e, ...change, rowVersion: nextVersion() } : e));
     },
