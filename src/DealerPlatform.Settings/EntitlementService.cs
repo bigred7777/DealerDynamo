@@ -453,14 +453,21 @@ public sealed class EntitlementService(Func<Guid, PlatformDbContext> contexts, T
 
         private async Task RollBackAsync(CancellationToken ct)
         {
-            if (_own is not null)
-                await _own.RollbackAsync(ct);
-            else if (_db.Database.CurrentTransaction is { } caller)
-                await caller.RollbackToSavepointAsync(_savepoint!, ct);
-            // Everything the step tracked (read, changed or added) goes; rows the caller tracked before the step and the step never wrote stay.
-            foreach (var entry in _db.ChangeTracker.Entries<TenantEntitlement>().ToList())
-                if (entry.State == EntityState.Added || _touched.Contains(entry.Entity.Id) || !_trackedBefore.Contains(entry.Entity.Id))
-                    entry.State = EntityState.Detached;
+            try
+            {
+                if (_own is not null)
+                    await _own.RollbackAsync(ct);
+                else if (_db.Database.CurrentTransaction is { } caller)
+                    await caller.RollbackToSavepointAsync(_savepoint!, ct);
+            }
+            finally
+            {
+                // Even when the rollback throws: everything the step tracked (read, changed or added) goes; rows the caller tracked
+                // before the step and the step never wrote stay.
+                foreach (var entry in _db.ChangeTracker.Entries<TenantEntitlement>().ToList())
+                    if (entry.State == EntityState.Added || _touched.Contains(entry.Entity.Id) || !_trackedBefore.Contains(entry.Entity.Id))
+                        entry.State = EntityState.Detached;
+            }
         }
 
         public async ValueTask DisposeAsync()
