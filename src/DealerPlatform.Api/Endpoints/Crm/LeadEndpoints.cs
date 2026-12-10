@@ -15,7 +15,7 @@ namespace DealerPlatform.Api.Endpoints.Crm;
 /// body rooftop outside that scope. Paging is <c>page</c> / <c>pageSize</c> (default 25, max 100). Changes need <c>If-Match</c>
 /// (428 missing, 412 stale) and answer 204 with the new <c>ETag</c>. Request and response bodies never reach the logs (PII).
 /// <list type="bullet">
-/// <item><c>GET /api/leads?rooftopId=&amp;status=&amp;assignedTo=me|{userId}&amp;receivedFrom=&amp;receivedTo=</c> and <c>GET /api/leads/{id}</c> (<c>lead.read</c>).</item>
+/// <item><c>GET /api/leads?rooftopId=&amp;status=&amp;assignedTo=me|{userId}&amp;receivedFrom=&amp;receivedTo=</c> and <c>GET /api/leads/{id}</c> (<c>lead.read</c>). Both carry <c>releasedAt</c> (Plan 6 Task 2): when a lead held while the dealer was suspended was released (its first-response clock starts there); null for a lead never held.</item>
 /// <item><c>POST /api/leads</c> (<c>lead.write</c>): manual or phone-up entry, processed in the same transaction (<see cref="LeadService.CreateManualAsync"/>) → 201 <c>{leadId, outcome}</c>.</item>
 /// <item><c>POST /api/leads/{id}/assign {userId, bdcUserId?}</c> (<c>lead.assign</c>); the target must hold <c>lead.write</c> at the lead's rooftop (400 otherwise). 200 <c>{opportunityMoved}</c> with the new ETag: the lead's open opportunity follows the lead when it was unowned or owned by the previous assignee (<see cref="LeadService.AssignAsync"/>).</item>
 /// <item><c>POST /api/leads/{id}/status {status, reason?}</c> (<c>lead.write</c>): 409 <c>invalid-transition</c> for a move not allowed, 400 for a missing reason.</item>
@@ -31,12 +31,12 @@ public static class LeadEndpoints
 
     public sealed record LeadListItem(
         Guid Id, Guid RooftopId, Guid CustomerId, Guid LeadSourceId, string Type, string Status, DateTime ReceivedAt, Guid? AssignedUserId,
-        Guid? BdcUserId, DateTime? FirstResponseAt, Guid? DuplicateOfLeadId);
+        Guid? BdcUserId, DateTime? FirstResponseAt, Guid? DuplicateOfLeadId, DateTime? ReleasedAt);
 
     public sealed record LeadDetail(
         Guid Id, Guid RooftopId, Guid CustomerId, Guid LeadSourceId, string Type, string Status, DateTime ReceivedAt, Guid? AssignedUserId,
         Guid? BdcUserId, DateTime? FirstResponseAt, Guid? DuplicateOfLeadId, Guid? VehicleOfInterestId, int? DesiredYear, string? DesiredMake,
-        string? DesiredModel, string? TradeInDescription, string RowVersion);
+        string? DesiredModel, string? TradeInDescription, string RowVersion, DateTime? ReleasedAt);
 
     public sealed record PersonRequest(string? FirstName, string? LastName, string? Email, string? Phone, string? PostalCode);
 
@@ -116,11 +116,11 @@ public static class LeadEndpoints
 
         var total = await query.CountAsync(ct);
         var items = await query.OrderByDescending(l => l.ReceivedAt).ThenBy(l => l.Id).Skip((p - 1) * size).Take(size)
-            .Select(l => new { l.Id, l.RooftopId, l.CustomerId, l.LeadSourceId, l.Type, l.Status, l.ReceivedAt, l.AssignedUserId, l.BdcUserId, l.FirstResponseAt, l.DuplicateOfLeadId })
+            .Select(l => new { l.Id, l.RooftopId, l.CustomerId, l.LeadSourceId, l.Type, l.Status, l.ReceivedAt, l.AssignedUserId, l.BdcUserId, l.FirstResponseAt, l.DuplicateOfLeadId, l.ReleasedAt })
             .ToListAsync(ct);
         return TypedResults.Ok(new PagedResult<LeadListItem>(
             [.. items.Select(l => new LeadListItem(l.Id, l.RooftopId, l.CustomerId, l.LeadSourceId, l.Type.ToString(), l.Status.ToString(), l.ReceivedAt,
-                l.AssignedUserId, l.BdcUserId, l.FirstResponseAt, l.DuplicateOfLeadId))], p, size, total));
+                l.AssignedUserId, l.BdcUserId, l.FirstResponseAt, l.DuplicateOfLeadId, l.ReleasedAt))], p, size, total));
     }
 
     private static async Task<IResult> GetAsync(Guid id, HttpResponse response, PlatformDbContext db, IRooftopScope scope, CancellationToken ct)
@@ -131,7 +131,7 @@ public static class LeadEndpoints
         IfMatch.SetETag(response, l.RowVersion);
         return TypedResults.Ok(new LeadDetail(l.Id, l.RooftopId, l.CustomerId, l.LeadSourceId, l.Type.ToString(), l.Status.ToString(), l.ReceivedAt,
             l.AssignedUserId, l.BdcUserId, l.FirstResponseAt, l.DuplicateOfLeadId, l.VehicleOfInterestId, l.DesiredYear, l.DesiredMake,
-            l.DesiredModel, l.TradeInDescription, Convert.ToBase64String(l.RowVersion)));
+            l.DesiredModel, l.TradeInDescription, Convert.ToBase64String(l.RowVersion), l.ReleasedAt));
     }
 
     private static async Task<IResult> CreateAsync(ManualLeadRequest body, LeadService leads, IRooftopScope scope, CancellationToken ct)

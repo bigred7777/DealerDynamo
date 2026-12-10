@@ -612,4 +612,59 @@ public sealed class HeldLeadTests(PlatformFixture platform) : IAsyncLifetime
         var payload = JsonDocument.Parse(released.PayloadJson).RootElement;
         Assert.Equal((held.RawPayloadId, LeadReceived.CurrentVersion - 1), (payload.GetProperty("rawPayloadId").GetGuid(), payload.GetProperty("version").GetInt32()));
     }
+
+    // ---------------------------------------------------------------- Plan 6 Task 2
+
+    [Fact]
+    public async Task Release_query_uses_the_held_index()
+    {
+        var (tenantId, a, _) = await CrmTestData.TenantAsync(Sql, "Held");
+        await CrmTestData.SetTenantStatusAsync(Sql, tenantId, TenantStatus.Suspended);
+        var held = await AcceptAsync(tenantId, a);
+        await CrmTestData.SetTenantStatusAsync(Sql, tenantId, TenantStatus.Active);
+
+        // The release job's own batch read with the filtered index forced: SQL Server refuses the hint (error 8622, no plan) unless the
+        // query's predicate matches the index's filter, which a parameterised status never does. So this proves the index can serve it.
+        await using var db = TenantScope.Create(Sql, tenantId);
+        await using var tx = await db.Database.BeginTransactionAsync();
+        var rows = await db.Database.SqlQuery<HeldLeadReleaseJobHandler.HeldRow>(
+            HeldLeadReleaseJobHandler.BatchQuery(tenantId, HeldLeadReleaseJobHandler.LockHints + ", INDEX(IX_LeadRawPayload_Held)")).ToListAsync();
+        Assert.Equal(held.RawPayloadId, Assert.Single(rows).Id);
+    }
+
+    [Fact]
+    public async Task Lead_views_carry_released_at()
+    {
+        var (tenantId, a, _) = await CrmTestData.TenantAsync(Sql, "Held");
+        var handler = ReceivedHandler();
+
+        // One lead processed on arrival (never held), one held while suspended and released later.
+        var direct = await AcceptAsync(tenantId, a);
+        await HandleReceivedAsync(tenantId, Assert.Single(await ReceivedEventsAsync(tenantId)), handler);
+        await CrmTestData.SetTenantStatusAsync(Sql, tenantId, TenantStatus.Suspended);
+        var held = await AcceptAsync(tenantId, a);
+        await CrmTestData.SetTenantStatusAsync(Sql, tenantId, TenantStatus.Active);
+        Assert.False(await RunReleaseAsync(tenantId));
+        var releasedEvent = (await ReceivedEventsAsync(tenantId)).Single(e =>
+            JsonDocument.Parse(e.PayloadJson).RootElement.GetProperty("rawPayloadId").GetGuid() == held.RawPayloadId);
+        await HandleReceivedAsync(tenantId, releasedEvent, handler);
+
+        var leads = await ReadAsync(tenantId, db => db.Set<Lead>().AsNoTracking().ToListAsync());
+        var directLead = leads.Single(l => l.RawPayloadId == direct.RawPayloadId);
+        var heldLead = leads.Single(l => l.RawPayloadId == held.RawPayloadId);
+        Assert.Null(directLead.ReleasedAt);
+        Assert.NotNull(heldLead.ReleasedAt);
+
+        var reader = await TestSignIn.CreateAsync(Sql, _api.NewClient, tenantId, _api.Time);
+        await CrmTestData.GrantAsync(Sql, tenantId, reader.UserId, ["lead.read"], a);
+        var list = JsonDocument.Parse(await reader.Client.GetStringAsync($"/api/leads?rooftopId={a}")).RootElement.GetProperty("items");
+        JsonElement Item(Guid id) => list.EnumerateArray().Single(i => i.GetProperty("id").GetGuid() == id);
+        Assert.Equal(JsonValueKind.Null, Item(directLead.Id).GetProperty("releasedAt").ValueKind);
+        Assert.Equal(heldLead.ReleasedAt!.Value, Item(heldLead.Id).GetProperty("releasedAt").GetDateTime(), TimeSpan.FromMilliseconds(1));
+
+        var directDetail = JsonDocument.Parse(await reader.Client.GetStringAsync($"/api/leads/{directLead.Id}")).RootElement;
+        var heldDetail = JsonDocument.Parse(await reader.Client.GetStringAsync($"/api/leads/{heldLead.Id}")).RootElement;
+        Assert.Equal(JsonValueKind.Null, directDetail.GetProperty("releasedAt").ValueKind);
+        Assert.Equal(heldLead.ReleasedAt!.Value, heldDetail.GetProperty("releasedAt").GetDateTime(), TimeSpan.FromMilliseconds(1));
+    }
 }

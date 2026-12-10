@@ -67,14 +67,8 @@ public sealed partial class HeldLeadReleaseJobHandler(TimeProvider time, ILogger
             return;
         }
 
-        var held = nameof(LeadRawPayloadStatus.Held);
         // One more than a batch, to know whether to come back.
-        var rows = await db.Database.SqlQuery<HeldRow>($"""
-                SELECT TOP ({BatchSize + 1}) Id, ParsedJson
-                FROM crm.LeadRawPayload WITH (UPDLOCK, ROWLOCK)
-                WHERE TenantId = {tenantId} AND ProcessingStatus = {held} AND IsDeleted = 0 AND ParsedJson IS NOT NULL
-                ORDER BY ReceivedAt, Id
-                """).ToListAsync(ct);
+        var rows = await db.Database.SqlQuery<HeldRow>(BatchQuery(tenantId)).ToListAsync(ct);
         if (AfterSelect is { } afterSelect)
             await afterSelect(ct);
         var taken = rows.Take(BatchSize).Select(r => (r.Id, Lead: Read(r.ParsedJson))).ToList();
@@ -141,5 +135,22 @@ public sealed partial class HeldLeadReleaseJobHandler(TimeProvider time, ILogger
         Message = "Held raw lead payload {RawPayloadId} of tenant {TenantId} cannot be released: its parsed lead is unreadable; set aside as rejected ({Reason}).")]
     private static partial void LogUnreadable(ILogger logger, Guid rawPayloadId, Guid tenantId, string reason);
 
-    private sealed record HeldRow(Guid Id, string ParsedJson);
+    internal sealed record HeldRow(Guid Id, string ParsedJson);
+
+    /// <summary>The table hints of the batch read: the rows stay locked until the run commits.</summary>
+    internal const string LockHints = "UPDLOCK, ROWLOCK";
+
+    /// <summary>
+    /// The batch read (one more row than <see cref="BatchSize"/>, oldest first). The tenant is a parameter; the status is NOT
+    /// (Plan 6 Task 2): SQL Server matches the filtered index <c>IX_LeadRawPayload_Held</c> (filter <c>ProcessingStatus = N'Held'</c>) only to
+    /// a predicate that states the same literal, never to a parameter. <paramref name="tableHints"/> is a test seam (a test adds an index hint
+    /// to prove the index can serve the query); production always uses <see cref="LockHints"/>.
+    /// </summary>
+    internal static FormattableString BatchQuery(Guid tenantId, string tableHints = LockHints) =>
+        System.Runtime.CompilerServices.FormattableStringFactory.Create($$"""
+            SELECT TOP ({{BatchSize + 1}}) Id, ParsedJson
+            FROM crm.LeadRawPayload WITH ({{tableHints}})
+            WHERE TenantId = {0} AND ProcessingStatus = N'Held' AND IsDeleted = 0 AND ParsedJson IS NOT NULL
+            ORDER BY ReceivedAt, Id
+            """, tenantId);
 }

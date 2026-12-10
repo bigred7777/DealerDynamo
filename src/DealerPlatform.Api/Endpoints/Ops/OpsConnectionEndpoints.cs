@@ -38,6 +38,12 @@ namespace DealerPlatform.Api.Endpoints.Ops;
 /// and its response carries the connection's new ETag (for a retry with corrected keys).</item>
 /// <item><c>POST /{connectionId}/status</c>, body <c>{status, reason}</c>: Active (needs a secret; 409 while another connection is active for
 /// the same rooftop-or-tenant and channel) or Disabled. Reason required (it lands on the audit rows). If-Match required. 204 with the new ETag.</item>
+/// <item><c>POST /{connectionId}/stop-reply</c>, body <c>{providerHandlesStopReply, reason}</c> (Plan 6 Task 2): whether the provider answers STOP
+/// itself (then the platform sends no STOP confirmation of its own), changed after creation. A Twilio connection only (else 400 on
+/// <c>providerHandlesStopReply</c>), platform- or dealer-owned, in any status but Disabled (409 <c>connection-disabled</c>). The value is required
+/// (missing or null: 400, never read as false); reason 1 to 500 characters after trimming. If-Match required. 204 with the connection's ETag,
+/// also when the value was already the requested one (then nothing is written or audited); a change is audited
+/// (<c>Ops:SetProviderHandlesStopReply</c> with the operator, the old and new value and the reason). Only that config member changes.</item>
 /// </list>
 /// </summary>
 public static partial class OpsConnectionEndpoints
@@ -49,14 +55,19 @@ public static partial class OpsConnectionEndpoints
 
     public sealed record OpsSetConnectionStatusRequest(string? Status, string? Reason);
 
+    /// <summary>The stop-reply body (Plan 6 Task 2). Nullable so a missing value is refused, never read as false.</summary>
+    public sealed record OpsSetProviderHandlesStopReplyRequest(bool? ProviderHandlesStopReply, string? Reason);
+
     /// <summary>
     /// A connection as operators see it: the secret's version and hint, never the secret. <see cref="WebhookRouteKey"/> (Plan 4 Task 9) only
     /// in the 201 of the create: the connection's webhook route key (for <c>/webhooks/twilio/{routeKey}/sms|status</c>), shown once; only its
-    /// hash and ciphertext are stored.
+    /// hash and ciphertext are stored. <see cref="ProviderHandlesStopReply"/> (Plan 6 Task 2): a Twilio connection's STOP-reply setting as the
+    /// senders read it; null for SendGrid.
     /// </summary>
     public sealed record ConnectionView(
         Guid Id, Guid? RooftopId, string Provider, string Channel, string Ownership, JsonElement Config, string Status, DateTime? LastVerifiedAt,
-        string? LastError, int SecretVersion, string? SecretHint, DateTime? SecretSetAt, string? SecretSetBy, DateTime CreatedAt, string RowVersion)
+        string? LastError, int SecretVersion, string? SecretHint, DateTime? SecretSetAt, string? SecretSetBy, DateTime CreatedAt, string RowVersion,
+        bool? ProviderHandlesStopReply)
     {
         [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
         public string? WebhookRouteKey { get; init; }
@@ -72,6 +83,8 @@ public static partial class OpsConnectionEndpoints
             .WithIfMatch(IfMatchUse.Required).WithETag(StatusCodes.Status204NoContent, StatusCodes.Status400BadRequest);
         group.MapPost("/{connectionId:guid}/status", SetStatusAsync).WithName("setConnectionStatus").Produces(StatusCodes.Status204NoContent)
             .WithIfMatch(IfMatchUse.Required).WithETag(StatusCodes.Status204NoContent);
+        group.MapPost("/{connectionId:guid}/stop-reply", SetProviderHandlesStopReplyAsync).WithName("setProviderHandlesStopReply")
+            .Produces(StatusCodes.Status204NoContent).WithIfMatch(IfMatchUse.Required).WithETag(StatusCodes.Status204NoContent);
         return app;
     }
 
@@ -233,6 +246,44 @@ public static partial class OpsConnectionEndpoints
         return Respond(result, context.Response);
     }
 
+    private static async Task<IResult> SetProviderHandlesStopReplyAsync(
+        Guid tenantId, Guid connectionId, OpsSetProviderHandlesStopReplyRequest body, HttpContext context, ApiConnectionStrings connections,
+        RequestTenantContext request, ProviderConnectionService service, ILoggerFactory loggers, CancellationToken ct)
+    {
+        if (body.ProviderHandlesStopReply is not { } value)
+            return SettingsEndpoints.Invalid(ProviderConnectionService.ProviderHandlesStopReplyKey, "Required: true or false.");
+        if (string.IsNullOrWhiteSpace(body.Reason))
+            return SettingsEndpoints.Invalid("reason", "Required for a change of this setting.");
+        var reason = body.Reason.Trim();
+        if (reason.Length > AuditActor.MaxReasonLength)
+            return SettingsEndpoints.Invalid("reason", $"At most {AuditActor.MaxReasonLength} characters.");
+        if (!IfMatch.TryRead(context.Request, out var ifMatch, out var problem))
+            return problem!;
+
+        var subject = OpsEndpoints.Subject(context);
+        ConnectionWriteResult result;
+        await using (var connection = await OpsEndpoints.OpenAsync(connections, tenantId, subject, request, ct))
+        {
+            await using var tx = (SqlTransaction)await connection.BeginTransactionAsync(ct);
+            await using var db = OpsSettingsEndpoints.Context(connection, tenantId, request);
+            await db.Database.UseTransactionAsync(tx, ct);
+            if (!await db.Set<Tenant>().AnyAsync(t => t.Id == tenantId, ct))
+                return OpsSettingsEndpoints.TenantNotFound();
+
+            // The entity row records the config change (tier Operator, the reason); the service adds the Ops: row naming the operator.
+            using (db.BeginAuditActor(new AuditActor(nameof(EditableBy.Operator), reason)))
+            {
+                result = await service.SetProviderHandlesStopReplyAsync(db, connectionId, value, reason, ifMatch, subject, ct);
+                if (result is not ConnectionWriteResult.Ok)
+                    return Respond(result, context.Response);
+            }
+            await tx.CommitAsync(ct);
+        }
+
+        LogChanged(Logger(loggers), subject, "SetProviderHandlesStopReply", connectionId, tenantId);
+        return Respond(result, context.Response);
+    }
+
     /// <summary>An enum member by name, any case; numbers are refused (a JSON client sends names).</summary>
     private static bool TryParse<TEnum>(string? value, out TEnum result) where TEnum : struct, Enum
     {
@@ -247,7 +298,7 @@ public static partial class OpsConnectionEndpoints
         using var config = JsonDocument.Parse(c.ConfigJson);
         return new(c.Id, c.RooftopId, c.Provider.ToString(), c.Channel.ToString(), c.Ownership.ToString(), config.RootElement.Clone(),
             c.Status.ToString(), c.LastVerifiedAt, c.LastError, c.SecretVersion, c.SecretHint, c.SecretSetAt, c.SecretSetBy, c.CreatedAt,
-            Convert.ToBase64String(c.RowVersion));
+            Convert.ToBase64String(c.RowVersion), ProviderConnectionService.ProviderHandlesStopReplyOf(c));
     }
 
     /// <summary>The HTTP answer for a <see cref="ConnectionWriteResult"/>; on success 204 with the connection's new ETag.</summary>
@@ -286,6 +337,7 @@ public static partial class OpsConnectionEndpoints
         ProviderConnectionService.AccountChanged => "The keys belong to another provider account than the connection's.",
         ProviderConnectionService.NotDealerOwned => "The connection is not dealer-owned.",
         ProviderConnectionService.DealerOwnedNeedsVerification => "A dealer-owned connection's keys are stored only once verified.",
+        ProviderConnectionService.ConnectionDisabled => "The connection is disabled.",
         _ => "The connection's state does not allow this.",
     };
 

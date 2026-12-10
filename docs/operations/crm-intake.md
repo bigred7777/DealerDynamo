@@ -130,7 +130,8 @@ replies and campaigns, is in the [staff guide](admin-console.md).
 **The release job** (`crm.lead.release_held`, refId = the tenant id). Changing a tenant's status to Trial or Active
 (`POST /ops/tenants/{id}/status`) schedules it, due at once, in the same transaction as the change. Each run takes the tenant's oldest 200
 held rows (by `ReceivedAt`, then `Id`), moves them back to `Received`, enqueues `crm.lead.received` and schedules a reconcile job for each,
-in that order, and runs again at once while more remain (the read uses the filtered index `IX_LeadRawPayload_Held`). It does nothing (and
+in that order, and runs again at once while more remain (the read uses the filtered index `IX_LeadRawPayload_Held`: the query states the
+status as the literal `N'Held'`, never a parameter, because SQL Server matches a filtered index only to the same literal). It does nothing (and
 does not reschedule) if the tenant is not Trial or Active when it runs. Each released row gets `ReleasedAt` = the release time: lead
 processing copies it to `crm.Lead.ReleasedAt` and starts the lead's **first-response clock there** (the `crm.lead.first_response_due` job is
 due at release + `LeadResponseSlaMinutes`, and the dashboard's response time is measured from it), while `Lead.ReceivedAt` stays the true
@@ -479,7 +480,9 @@ Mark `sms-brand/carrier-optout` Done (with the ticket number as the reason) once
 once the unit's connection has `providerHandlesStopReply: true` (so the CRM does not answer STOP twice). If Twilio keeps its handling on, STOP
 still reaches the CRM (Twilio forwards the inbound text), the CRM still records the opt-out, and Twilio blocks the CRM's own confirmation
 with 21610 (recorded, harmless). A connection whose `ConfigJson` has `providerHandlesStopReply: true` suppresses the CRM's confirmation
-instead; there is no endpoint yet to set it on a provisioned connection.
+instead. Set it at creation, or later on any non-Disabled Twilio connection (platform- or dealer-owned) with
+`POST /ops/tenants/{tenantId}/connections/{connectionId}/stop-reply` `{providerHandlesStopReply: true|false, reason}` (If-Match required; 204 with
+the new ETag; audited `Ops:SetProviderHandlesStopReply` with the old and new value when it changes). The next STOP confirmation follows it.
 
 ### SendGrid: plan, IPs and subusers
 
