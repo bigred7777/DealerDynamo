@@ -25,6 +25,7 @@ import { ActionOutcome } from "./ActionOutcome";
 import { ConfirmActionDialog } from "./ConfirmActionDialog";
 import { stepKey, unitKey, wizardSteps, type WizardStepState } from "./onboardingModel";
 import { fastPollMs, firstIncomplete, slowPollMs } from "./onboardingStatus";
+import { describeStepError } from "./onboardingReasons";
 import { SetStepDialog } from "./SetStepDialog";
 import { onboardingTabs } from "./stepCatalog";
 import { StepPanel } from "./StepPanel";
@@ -647,11 +648,13 @@ describe("onboarding wizard framework", () => {
       problemResponse(502, "provisioning-failed", "The provider call did not complete.", { reasonCode: "provider-outcome-unknown" }),
     );
     await user.click(within(panel()).getByRole("button", { name: "Run register business" }));
-    // Said by the outcome and by the step's own status (which the server recorded).
-    await waitFor(() => {
-      expect(within(panel()).getAllByText("Code for support: provider-outcome-unknown")).toHaveLength(2);
-    });
+    // Said by the outcome and by the step's own status (which the server recorded); the code for support once (Task 16).
+    const unknown = describeStepError("provider-outcome-unknown");
     expect(await within(panel()).findByText("This did not finish. Run it again.")).toBeInTheDocument();
+    expect(within(panel()).getByText(`Reason: ${unknown.title}`)).toBeInTheDocument();
+    expect(within(panel()).getByText(unknown.title)).toBeInTheDocument();
+    expect(within(panel()).getByText(unknown.remedy)).toBeInTheDocument();
+    expect(within(panel()).getAllByText("Code for support: provider-outcome-unknown")).toHaveLength(1);
     expect(fake.requests.filter((r) => r.path === "sms/business-profile")).toHaveLength(3);
     // A refusal without a code still says what to do.
     fake.answerWith("sms/business-profile", () => problemResponse(409, "conflict", "The action could not run."));
@@ -767,8 +770,11 @@ describe("onboarding wizard framework", () => {
     await user.click(railButton(/^3\. Register business/));
     const own = await screen.findByRole("region", { name: "Step 3: Register business" });
     await waitFor(() => {
-      expect(within(own).getAllByText("Code for support: trust-hub-noncompliant")).toHaveLength(2);
+      expect(within(own).getAllByText(describeStepError("trust-hub-noncompliant").title)).toHaveLength(2);
     });
+    // The outcome keeps what to do; the code for support is given once, by the step's status (Task 16).
+    expect(within(own).getAllByText(describeStepError("trust-hub-noncompliant").remedy)).toHaveLength(2);
+    expect(within(own).getAllByText("Code for support: trust-hub-noncompliant")).toHaveLength(1);
     await waitFor(() => {
       expect(within(own).getByRole("heading", { level: 3 })).toHaveFocus();
     });

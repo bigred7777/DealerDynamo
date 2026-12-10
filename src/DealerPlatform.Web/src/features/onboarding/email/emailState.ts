@@ -1,7 +1,8 @@
-import { serverStep, unitOf } from "../onboardingModel";
+import { serverStep, stepKey, unitOf } from "../onboardingModel";
 import { dealerConnectionOf } from "../onboardingStatus";
 import type { AccountMode } from "../stepCatalog";
 import type { Connection, OnboardingTrack, StepView, TrackView } from "../types";
+import type { ActionOutcome } from "../useProvisioningAction";
 import type { DmarcState } from "./DnsRecordsTable";
 
 /** The server's steps of the own-domain tracks (`OnboardingSteps`), in order. */
@@ -147,15 +148,29 @@ export function dmarcStateOf(verify: StepView | undefined): DmarcState {
  * The unit's `domain-verified` step when its last write is a check of the domain requested now, else undefined. Another domain
  * requested before verification leaves the row of the earlier domain's check (the server rewrites only `domain-requested`), so a row
  * older than the request (or as old) is not this domain's: its result is not shown as the new domain's, and the new domain's first
- * check is confirmed. (The server does not stamp a check that leaves the row as it was, so a repeated identical result can read as
- * "not checked yet": the cautious side.)
+ * check is confirmed. The server does not stamp a check that leaves the row as it was, so a check of the new domain that ends exactly
+ * as the earlier one did still looks older than the request: `checkedHere` (this person checked the domain requested now, in this
+ * session: `ActionStore.checkedDomain`) makes such a row this domain's. After a reload it reads as "not checked yet": the cautious side.
  */
-export function checkOfRequestedDomain(tracks: readonly TrackView[], rooftopId: string | null): StepView | undefined {
+export function checkOfRequestedDomain(tracks: readonly TrackView[], rooftopId: string | null, checkedHere = false): StepView | undefined {
   const unit = unitOf(tracks, domainTrackOf(rooftopId), rooftopId);
   const requested = serverStep(unit, "domain-requested");
   const verify = serverStep(unit, "domain-verified");
   if (verify === undefined || verify.id === null || verify.status === "NotStarted") return undefined;
-  if (verify.status === "Done") return verify;
+  if (verify.status === "Done" || checkedHere) return verify;
   if (requested?.updatedAt == null || verify.updatedAt == null) return undefined;
   return Date.parse(verify.updatedAt) > Date.parse(requested.updatedAt) ? verify : undefined;
+}
+
+/** The verify step's key for a unit (the action store's key for its checks). */
+export function verifyStepKey(rooftopId: string | null): string {
+  return stepKey(domainTrackOf(rooftopId), rooftopId, rooftopId === null ? "group-domain-verified" : "store-domain-verified");
+}
+
+/** The verify action's refusals that mean the check itself ran and its result is on the step's row (SendGridProvisioning.OwnDomainVerifyAsync). */
+const checkResults: ReadonlySet<string> = new Set(["domain-not-verified", "dmarc-missing", "dmarc-lookup-unavailable", "provider-object-missing"]);
+
+/** Whether a verify run's answer means the server checked the domain and recorded what it found (a success, or one of `checkResults`). */
+export function checkRan(outcome: ActionOutcome<unknown>): boolean {
+  return outcome.kind === "done" || (outcome.kind === "refused" && outcome.code !== undefined && checkResults.has(outcome.code));
 }

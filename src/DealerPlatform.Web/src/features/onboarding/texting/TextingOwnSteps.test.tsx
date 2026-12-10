@@ -861,6 +861,26 @@ describe("Bring-your-own texting", () => {
     expect(await screen.findByRole("dialog", { name: /Put Example North Store live/ })).toBeInTheDocument();
   });
 
+  it.each([
+    ["Draft", "The dealer's Twilio connection is not switched on, so a test text would not be sent. Switch it on in the Keys step first."],
+    ["AuthFailed", "Twilio no longer accepts the dealer's keys, so a test text would not be sent. Enter working keys in the Keys step first."],
+  ] as const)("Test_text_is_not_offered_while_the_connection_is_%s", async (status, words) => {
+    // Task 16: as the test email step does, the test text step says why nothing would be sent instead of offering a send that fails.
+    const rows: StepRowFixture[] = [
+      ...adopted(),
+      { track: "SmsBrand", step: "carrier-optout", status: "Done" },
+      { track: "SmsRooftop", rooftopId: north, step: "number", status: "Done", providerRef: "TestNumber0001" },
+    ];
+    const { fake } = await open(
+      { connections: [connected({ status, ...(status === "AuthFailed" ? { lastError: "twilio-auth-failed" } : {}) })], rows },
+      { step: "test-send", store: north },
+    );
+    expect(await within(panel()).findByText(words)).toBeInTheDocument();
+    expect(within(panel()).queryByRole("button", { name: /Send/ })).not.toBeInTheDocument();
+    expect(writes(fake, "sms/test-send")).toHaveLength(0);
+    expect(await axe(document.body)).toHaveNoViolations();
+  });
+
   // ---- fix round 2: the consent rule and the re-read after a refusal ----
 
   it.each<[string, Partial<TwilioServiceFixture>, RegExp, RegExp]>([
@@ -934,6 +954,18 @@ describe("Bring-your-own texting", () => {
     expect(within(dialog).getByText(/The service is no longer in the dealer's Twilio account/)).toBeInTheDocument();
     expect(within(dialog).queryByText(/webhooks changed/)).not.toBeInTheDocument();
     expect(writes(fake, "sms/adopt-service")).toHaveLength(1);
+  });
+
+  it("A_service_missing_from_a_fresh_list_that_was_cut_short_is_not_called_gone", async () => {
+    // Task 16: a list cut short does not show that the service left the dealer's account.
+    const { fake } = await refusedAfterTheDealerChangedAnAddress((f) => {
+      f.answerWith("sms/adoption", () => HttpResponse.json({ services: [], truncated: true }));
+    });
+    const dialog = await screen.findByRole("dialog", { name: '"Cedar texting" was not connected' });
+    expect(within(dialog).getByText(/The service is not in the list read just now, so nothing was connected/)).toBeInTheDocument();
+    expect(within(dialog).queryByText(/no longer in the dealer's Twilio account/)).not.toBeInTheDocument();
+    expect(writes(fake, "sms/adopt-service")).toHaveLength(1);
+    expect(await axe(document.body)).toHaveNoViolations();
   });
 
   it("A_press_during_the_re_read_sends_nothing", async () => {

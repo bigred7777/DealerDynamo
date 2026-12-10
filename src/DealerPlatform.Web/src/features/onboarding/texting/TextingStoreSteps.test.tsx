@@ -113,7 +113,8 @@ describe("Texting wizard: store steps and store brands", () => {
     const dialog = await confirm(user, "Buy an additional number for Example North Store?", "Buy the additional number");
     expect(within(dialog).getByText(/This buys an additional local number/)).toBeInTheDocument();
     expect(within(dialog).getByText(/Do this only once, after the store moved to its own registration: the console cannot tell whether that number was already bought/)).toBeInTheDocument();
-    expect(await within(panel()).findByText(/^A number was bought for Example North Store: /)).toBeInTheDocument();
+    // The success says it is done once (Task 16): the console cannot tell later whether it was bought.
+    expect(await within(panel()).findByText(/^A number was bought for Example North Store: \(555\) \d{3}-\d{4}\. Do not buy it again\.$/)).toBeInTheDocument();
     expect(posts(fake, "sms/number").map((r) => r.body)).toEqual([{ rooftopId: north }]);
     expect(fake.numbersOf(north)).toBe(2);
     // A third number is over the store's limit: said, and pointed to Contract limits.

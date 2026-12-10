@@ -45,6 +45,13 @@ export interface ActionStore {
   clear: (key: string) => void;
   expectChange: (key: string, words: string) => void;
   attach: (host: WizardHost) => () => void;
+  /**
+   * Own-domain checks this person made in this session. `noteCheckedDomain(key, domain)` once the server has run a check of `domain` on
+   * the verify step `key`, whatever it found; `checkedDomain(key, domain)` asks. The server does not stamp a check that leaves the step's
+   * row as it was, so the row alone cannot tell a check of the domain requested now from an earlier domain's check that ended the same way.
+   */
+  checkedDomain: (key: string, domain: string) => boolean;
+  noteCheckedDomain: (key: string, domain: string) => void;
 }
 
 export const ActionStoreContext = createContext<ActionStore | undefined>(undefined);

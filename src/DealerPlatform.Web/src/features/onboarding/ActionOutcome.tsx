@@ -132,10 +132,12 @@ export function ActionOutcome({ outcome, owner, onShown, tracks, doneText, uncon
       break;
     case "refused":
       if (result.code !== undefined) {
+        // The server recorded this code on the step, whose status above shows it with the codes for support: not repeated here.
+        const codesAbove = owner.view !== undefined && owner.view.lastError === result.code && owner.view.status !== "WaitingOnProvider";
         banner = (
           <Banner live={focus} tone="bad" title={describeStepError(result.code).title}>
             {blockingLine(result.blockingStep)}
-            <ReasonLines code={result.code} />
+            <ReasonLines code={result.code} codes={!codesAbove} />
           </Banner>
         );
       } else if (hasFieldErrors && result.fieldErrors !== undefined) {

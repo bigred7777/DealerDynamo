@@ -1,14 +1,16 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useSingleFlight } from "../../../app/useSingleFlight";
 import { ActionOutcome } from "../ActionOutcome";
+import { useActionStore } from "../actionStore";
 import { ConfirmActionDialog } from "../ConfirmActionDialog";
 import styles from "../Onboarding.module.css";
 import { serverStep, unitOf } from "../onboardingModel";
+import { stateWords } from "../onboardingStatus";
 import { onboardingTabs } from "../stepCatalog";
 import { StepPanel } from "../StepPanel";
 import { useStepRun } from "../texting/useStepRun";
 import { DomainRecords } from "./DomainRecords";
-import { checkOfRequestedDomain, dmarcStateOf, requestedDomain } from "./emailState";
+import { checkOfRequestedDomain, checkRan, dmarcStateOf, requestedDomain, verifyStepKey } from "./emailState";
 import { useOwnDomainRecords } from "./ownDomain";
 import { blockedWords, type EmailStepProps } from "./stepProps";
 import { verifyConsequence } from "./wording";
@@ -19,7 +21,8 @@ import { verifyConsequence } from "./wording";
  * waiting step: a refusal leaves the server's state (records not found, DMARC missing or not answered) with its reason, and nothing
  * checks again by itself. The first check of the domain requested now is confirmed, because of what a success does at once
  * (`verifyConsequence`); whether it was checked is read from the server's rows (`checkOfRequestedDomain`), so it holds after a reload
- * and after another domain was requested. After that "Check now" runs the same check without a confirmation (it never takes a
+ * and after another domain was requested, and from this session's own checks (the action store's `checkedDomain`), because the server
+ * does not stamp a check that ends exactly as the one before. After that "Check now" runs the same check without a confirmation (it never takes a
  * verified domain down). One check at a time: the run and the records' read after it share one busy state.
  */
 export function DomainVerifyStep({ tenantId, dealerName, step, ready, onRefresh, readOnly, unitName, blockedBy, mode }: EmailStepProps) {
@@ -27,16 +30,27 @@ export function DomainVerifyStep({ tenantId, dealerName, step, ready, onRefresh,
   const isGroup = rooftopId === null;
   const domain = requestedDomain(ready.tracks, rooftopId);
   const records = useOwnDomainRecords(tenantId, rooftopId);
+  const store = useActionStore();
+  const key = verifyStepKey(rooftopId);
+  // The domain a check now running is of, for its answer.
+  const checking = useRef<string | undefined>(undefined);
   const run = useStepRun({
     tenantId,
     step,
     send: (api) => api.POST("/ops/tenants/{tenantId}/onboarding/email/own-domain/verify", { params: { path: { tenantId } }, body: { rooftopId } }),
+    onAnswer: (outcome) => {
+      const checked = checking.current;
+      if (checked === undefined || !checkRan(outcome) || outcome.kind === "done") return;
+      // The step now reads as the check left it (Needs attention); its own outcome says so, so the rail does not announce it too.
+      store.expectChange(key, stateWords.needsAttention);
+      store.noteCheckedDomain(key, checked);
+    },
   });
   const once = useSingleFlight();
   const [rereading, setRereading] = useState(false);
   // The domain this person's last check here was of: a result is shown only while that domain is still the one requested.
   const [checkedFor, setCheckedFor] = useState<string | undefined>(undefined);
-  const lastCheck = checkOfRequestedDomain(ready.tracks, rooftopId);
+  const lastCheck = checkOfRequestedDomain(ready.tracks, rooftopId, domain !== undefined && store.checkedDomain(key, domain));
   const checkedBefore = lastCheck !== undefined;
   const done = step.status.state === "done";
   const group = unitOf(ready.tracks, "EmailGroup", null);
@@ -46,10 +60,12 @@ export function DomainVerifyStep({ tenantId, dealerName, step, ready, onRefresh,
     void once(async () => {
       setRereading(true);
       setCheckedFor(domain);
+      checking.current = domain;
       try {
         await send();
         if (!readOnly) await records.reload();
       } finally {
+        checking.current = undefined;
         setRereading(false);
       }
     });

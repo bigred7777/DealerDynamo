@@ -80,7 +80,11 @@ export function PhoneNumberStep({ tenantId, step, ready, onRefresh, readOnly, un
           onShown={run.action.shown}
           tracks={onboardingTabs.texting}
           hasFieldErrors={areaRefused}
-          doneText={bought === undefined ? `A number was bought for ${unitName}.` : `A number was bought for ${unitName}: ${formatPhone(bought)}.`}
+          doneText={
+            // A store on its own registration: the console cannot tell later whether its own number was bought, so the success says it once.
+            (bought === undefined ? `A number was bought for ${unitName}.` : `A number was bought for ${unitName}: ${formatPhone(bought)}.`) +
+            (ownUnit ? " Do not buy it again." : "")
+          }
         />
       }
     >

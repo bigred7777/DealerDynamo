@@ -3,7 +3,7 @@ import { useCallback, useState } from "react";
 import type { ApiClient } from "../../../api/client";
 import { stepKey, type WizardStepState } from "../onboardingModel";
 import type { TrackView } from "../types";
-import { useProvisioningAction, type SendResult } from "../useProvisioningAction";
+import { useProvisioningAction, type ActionOutcome, type SendResult } from "../useProvisioningAction";
 
 export interface StepRunOptions<TValues, TData> {
   tenantId: string;
@@ -12,6 +12,8 @@ export interface StepRunOptions<TValues, TData> {
   alsoRefresh?: readonly QueryKey[] | undefined;
   /** For a step that is not a server step: whether it is already done, read fresh just before a first run. */
   alreadyDone?: (() => Promise<boolean | "unread">) | undefined;
+  /** The server's answer, as soon as it is known (see `useProvisioningAction`). */
+  onAnswer?: ((outcome: ActionOutcome<TData>) => void) | undefined;
 }
 
 /** Whether the step is already waiting or done in freshly read tracks (someone else got there first). */
@@ -31,7 +33,7 @@ function underWay(step: WizardStepState) {
  * once (a first run checks, by a fresh read, that nobody got there first; a deliberate re-run does not), then closes it. One per
  * step component (the action belongs to `step`).
  */
-export function useStepRun<TValues, TData>({ tenantId, step, send, alsoRefresh, alreadyDone }: StepRunOptions<TValues, TData>) {
+export function useStepRun<TValues, TData>({ tenantId, step, send, alsoRefresh, alreadyDone, onAnswer }: StepRunOptions<TValues, TData>) {
   const action = useProvisioningAction({
     tenantId,
     owner: {
@@ -43,6 +45,7 @@ export function useStepRun<TValues, TData>({ tenantId, step, send, alsoRefresh, 
     },
     send,
     alsoRefresh,
+    onAnswer,
   });
   const [pending, setPending] = useState<{ values: TValues; rerun: boolean } | undefined>(undefined);
   const { run } = action;

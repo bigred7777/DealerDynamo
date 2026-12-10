@@ -284,6 +284,41 @@ describe("Email onboarding, managed and own domain", () => {
     expect(await within(panel()).findByText(/The domain is verified and in use for Example North Store/)).toBeInTheDocument();
   });
 
+  it("A_check_of_the_new_domain_that_ends_as_the_old_one_did_counts_as_checked", async () => {
+    // Task 16: the server does not stamp a check that leaves the row as it was, so a check of domain B ending exactly as A's last check
+    // looked older than B's request. A check made here of the domain requested now counts as checked, whatever the row's time says.
+    const { fake, user } = await open({ rows: [...accountDone, ...requested()] }, { store: north, step: "store-domain-verified" });
+    await within(panel()).findByRole("table", { name: `DNS records for ${domain}` });
+    await user.click(within(panel()).getByRole("button", { name: "Verify the domain" }));
+    await user.click(within(dialog()).getByRole("button", { name: "Verify the domain" }));
+    await within(panel()).findByRole("button", { name: "Check now" });
+    await user.click(within(rail()).getByRole("button", { name: /Request the store's domain/ }));
+    await user.click(await within(panel()).findByRole("button", { name: "Use a different domain" }));
+    await user.type(within(panel()).getByRole("textbox", { name: /Different domain/ }), "cedar-motors.example.com");
+    await user.click(within(panel()).getByRole("button", { name: "Request this domain instead" }));
+    await user.click(within(dialog()).getByRole("button", { name: "Use this domain instead" }));
+    await within(panel()).findByRole("table", { name: "DNS records for cedar-motors.example.com" });
+    await user.click(within(rail()).getByRole("button", { name: /Verify the store's domain/ }));
+
+    // B's first check is confirmed and ends as A's did (records not found yet).
+    await user.click(await within(panel()).findByRole("button", { name: "Verify the domain" }));
+    await user.click(within(dialog()).getByRole("button", { name: "Verify the domain" }));
+    expect((await within(panel()).findAllByText("SendGrid did not find all the DNS records yet.")).length).toBeGreaterThan(0);
+    expect(await within(panel()).findByRole("button", { name: "Check now" })).toBeInTheDocument();
+    expect(within(panel()).queryByText(/This domain has not been checked yet/)).not.toBeInTheDocument();
+    expect(within(rail()).getByRole("button", { name: /Verify the store's domain/ })).not.toHaveTextContent("Not started");
+
+    // The next check is not confirmed again, and it still counts after moving to another step and back.
+    await user.click(within(rail()).getByRole("button", { name: /Request the store's domain/ }));
+    await user.click(within(rail()).getByRole("button", { name: /Verify the store's domain/ }));
+    fake.publishRecords("cedar-motors.example.com");
+    fake.publishDmarc("cedar-motors.example.com");
+    await user.click(await within(panel()).findByRole("button", { name: "Check now" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(await within(panel()).findByText(/The domain is verified and in use for Example North Store/)).toBeInTheDocument();
+    expect(await axe(document.body)).toHaveNoViolations();
+  });
+
   it("After_a_reload_a_domain_requested_since_its_last_check_needs_the_confirmation", async () => {
     const rows: StepRowFixture[] = [
       ...accountDone,

@@ -25,9 +25,10 @@ interface Pending {
   ours: WebhookTarget[];
   /**
    * After the server's refusal the list was read again and nothing can be confirmed: `changed` (the fresh row names nothing to
-   * replace), `gone` (the service is no longer in the dealer's account), `unread` (the list could not be read again; `error`).
+   * replace), `gone` (the service is no longer in the dealer's account), `notListed` (not in a list that was cut short, so it may still
+   * be there), `unread` (the list could not be read again; `error`).
    */
-  blocked?: "changed" | "gone" | "unread" | undefined;
+  blocked?: "changed" | "gone" | "notListed" | "unread" | undefined;
   error?: unknown;
   rerun: boolean;
 }
@@ -111,7 +112,7 @@ export function OwnServiceStep({ tenantId, dealerName, step, ready, onRefresh, r
           }
           const row = fresh.list.services.find((x) => x.sid === pending.service.sid);
           if (row === undefined) {
-            setPending({ service: pending.service, foreign: [], ours: [], blocked: "gone", rerun: true });
+            setPending({ service: pending.service, foreign: [], ours: [], blocked: fresh.list.truncated ? "notListed" : "gone", rerun: true });
             return;
           }
           const next = consentFor(row, recorded, true, true);
@@ -267,6 +268,12 @@ export function OwnServiceStep({ tenantId, dealerName, step, ready, onRefresh, r
           )}
           {pending.blocked === "gone" && (
             <p className={styles.line}>The service is no longer in the dealer's Twilio account, so nothing was connected. Check with the dealer.</p>
+          )}
+          {pending.blocked === "notListed" && (
+            <p className={styles.line}>
+              The service is not in the list read just now, so nothing was connected. That list was cut short, so the service may still be in
+              the dealer's Twilio account. Check with the dealer.
+            </p>
           )}
           {pending.blocked === "unread" && (
             <>
