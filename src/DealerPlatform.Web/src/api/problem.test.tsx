@@ -57,13 +57,15 @@ describe("toApiError", () => {
     expect(invalid.reasonCode).toBeUndefined();
     expect(invalid.fieldErrors).toEqual({ reason: ["Required, 1 to 500 characters."], value: ["Too long.", "Not a number."] });
 
-    // password-rejected lists the unmet password rules.
+    // password-rejected lists the unmet password rules as a bare list: messages, not fields.
     const rejected = toApiError(problem(400, {}), {
       type: "https://dealer-platform/errors/password-rejected",
       title: "The password does not meet the requirements.",
       errors: ["Passwords must be at least 12 characters."],
     });
-    expect(rejected.fieldErrors).toEqual({ password: ["Passwords must be at least 12 characters."] });
+    expect(rejected.messages).toEqual(["Passwords must be at least 12 characters."]);
+    expect(rejected.fieldErrors).toBeUndefined();
+    expect(invalid.messages).toBeUndefined();
   });
 
   it("Message_is_safe_to_show", () => {

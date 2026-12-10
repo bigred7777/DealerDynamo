@@ -1,5 +1,5 @@
 import createClient, { type Middleware } from "openapi-fetch";
-import { problemType } from "./problem";
+import { NetworkError, problemType } from "./problem";
 import { notifyUnauthorized } from "./queryClient";
 import type { paths } from "./schema";
 
@@ -30,8 +30,24 @@ function origin(): string {
   return globalThis.location.origin;
 }
 
+/**
+ * Sends a request; a fetch that fails without a response becomes a `NetworkError`. An aborted request keeps its `AbortError`. The
+ * global fetch is looked up per request, so a test's mock network (installed after this module loads) sees every request.
+ */
+async function send(request: Request): Promise<Response> {
+  try {
+    return await globalThis.fetch(request);
+  } catch (error) {
+    // By name: the DOMException class can differ between the page and the fetch implementation (as in tests).
+    if (typeof error === "object" && error !== null && "name" in error && error.name === "AbortError") {
+      throw error;
+    }
+    throw new NetworkError(error);
+  }
+}
+
 async function fetchToken(): Promise<TokenResult> {
-  const response = await globalThis.fetch(
+  const response = await send(
     new Request(origin() + antiforgeryPath, { method: "GET", credentials: "same-origin", headers: { Accept: "application/json" } }),
   );
   if (!response.ok) {
@@ -41,7 +57,13 @@ async function fetchToken(): Promise<TokenResult> {
     }
     return { refusal: response };
   }
-  const body: unknown = await response.json();
+  let body: unknown;
+  try {
+    body = await response.json();
+  } catch {
+    // Never pass the parser's message on: it can quote the response.
+    throw new Error("The antiforgery token response was not understood.");
+  }
   if (typeof body !== "object" || body === null || !("token" in body) || typeof body.token !== "string" || body.token === "") {
     throw new Error("The antiforgery token response was not understood.");
   }
@@ -131,7 +153,7 @@ const antiforgery: Middleware = {
       return fresh.refusal.clone();
     }
     write.copy.headers.set(antiforgeryHeader, fresh.token);
-    const retried = await globalThis.fetch(write.copy);
+    const retried = await send(write.copy);
     if (retried.status === 401 && !isSignIn(request)) {
       notifyUnauthorized();
     }
@@ -164,7 +186,6 @@ export type ClientPaths = { [Path in keyof paths]: ClientPathItem<paths[Path]> }
 export const api = createClient<ClientPaths>({
   baseUrl: origin(),
   credentials: "same-origin",
-  // Looked up per request, so a test's mock network (installed after this module loads) sees every request.
-  fetch: (request: Request) => globalThis.fetch(request),
+  fetch: send,
 });
 api.use(antiforgery);

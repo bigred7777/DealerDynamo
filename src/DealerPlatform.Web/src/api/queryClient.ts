@@ -1,5 +1,5 @@
 import { QueryClient } from "@tanstack/react-query";
-import { ApiError } from "./problem";
+import { ApiError, NetworkError } from "./problem";
 
 type UnauthorizedHandler = () => void;
 
@@ -18,6 +18,11 @@ export function onUnauthorized(fn: UnauthorizedHandler): () => void {
   };
 }
 
+/** Forgets the registered handler; for tests, so one test's handler cannot reach the next. */
+export function resetUnauthorized(): void {
+  unauthorizedHandler = undefined;
+}
+
 /** Called by the API client on a 401; not for screens. */
 export function notifyUnauthorized(): void {
   unauthorizedHandler?.();
@@ -26,7 +31,10 @@ export function notifyUnauthorized(): void {
 /** How many times a failed query is tried again. */
 const queryRetries = 2;
 
-/** A query is retried after a network error (fetch throws a TypeError) or a 5xx, never after a 4xx or any other error. */
+/**
+ * A query is retried after a failed fetch (`NetworkError`, made by the API client) or a 5xx, never after a 4xx, an aborted request
+ * or any other error (a bug in a query function is not retried).
+ */
 export function shouldRetryQuery(failureCount: number, error: unknown): boolean {
   if (failureCount >= queryRetries) {
     return false;
@@ -34,7 +42,7 @@ export function shouldRetryQuery(failureCount: number, error: unknown): boolean 
   if (error instanceof ApiError) {
     return error.status >= 500;
   }
-  return error instanceof TypeError;
+  return error instanceof NetworkError;
 }
 
 export interface QueryClientOptions {

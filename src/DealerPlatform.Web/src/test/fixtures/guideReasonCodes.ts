@@ -1,7 +1,8 @@
 /**
  * Every code in the reason-code table of the staff guide, docs/operations/admin-console.md section 7 ("Reason codes"), in the
- * guide's order: 43 codes. Copied by hand from the table's first column (the browser tests cannot read the repository's files).
- * When the guide's table gains a row, add the code here and a message in src/api/reasonCodes.ts.
+ * guide's order: 43 codes, copied from the table's first column. The browser-environment test of `describeReason` imports this list;
+ * config/guideReasonCodes.test.ts (Node environment) reads the guide and fails when this list and the table differ. When the guide's
+ * table gains a row, add the code here and a message in src/api/reasonCodes.ts.
  */
 export const guideReasonCodes: readonly string[] = [
   "tenant-inactive",

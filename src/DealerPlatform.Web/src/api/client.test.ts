@@ -4,7 +4,7 @@ import { describe, expect, expectTypeOf, it, vi } from "vitest";
 import { problemResponse, testAntiforgeryToken } from "../test/handlers";
 import { server } from "../test/server";
 import { api, resetAntiforgery, type ClientPaths } from "./client";
-import { ApiError, toApiError } from "./problem";
+import { ApiError, NetworkError, toApiError } from "./problem";
 import { createQueryClient, onUnauthorized, queryClient } from "./queryClient";
 
 const tenantId = "00000000-0000-4000-8000-000000000001";
@@ -132,6 +132,43 @@ describe("api client", () => {
     expect(tokens.count()).toBe(2);
   });
 
+  it("Stale_token_retry_replays_a_non_json_body", async () => {
+    countTokenRequests();
+    const received: { token: string | null; note: FormDataEntryValue | null; file: string | undefined }[] = [];
+    server.use(
+      http.post("/api/account/login", async ({ request }) => {
+        const form = await request.formData();
+        const file = form.get("file");
+        received.push({ token: request.headers.get("X-CSRF-TOKEN"), note: form.get("note"), file: file !== null && typeof file !== "string" ? await file.text() : undefined });
+        return request.headers.get("X-CSRF-TOKEN") === "test-token-1"
+          ? problemResponse(400, "antiforgery-invalid", "The antiforgery token is missing or invalid.")
+          : HttpResponse.json({ requiresTwoFactor: true, mfaEnrollmentRequired: false });
+      }),
+    );
+    const form = new FormData();
+    form.append("note", "replayed text");
+    form.append("file", new File(["line one\nline two"], "notes.txt", { type: "text/plain" }));
+
+    // A body the JSON serializer does not make: a multipart form with a file.
+    const { response } = await api.POST("/api/account/login", { body: {}, bodySerializer: () => form });
+
+    expect(response.status).toBe(200);
+    expect(received).toEqual([
+      { token: "test-token-1", note: "replayed text", file: "line one\nline two" },
+      { token: "test-token-2", note: "replayed text", file: "line one\nline two" },
+    ]);
+  });
+
+  it("Token_response_that_is_not_json_is_not_understood", async () => {
+    server.use(
+      http.get("/api/account/antiforgery", () => new HttpResponse("<html>quoted page text</html>", { headers: { "Content-Type": "text/html" } })),
+    );
+    const failure: unknown = await api.POST("/api/account/logout").catch((e: unknown) => e);
+    expect(failure).toBeInstanceOf(Error);
+    expect(failure).not.toBeInstanceOf(SyntaxError);
+    expect((failure as Error).message).toBe("The antiforgery token response was not understood.");
+  });
+
   it("Other_refusals_are_never_retried", async () => {
     const tokens = countTokenRequests();
     const counts = { validation: 0, conflict: 0, server: 0, network: 0 };
@@ -157,7 +194,7 @@ describe("api client", () => {
     await api.POST("/ops/tenants/{tenantId}/status", { params: { path: { tenantId } }, body: { status: "Active", reason: "" } });
     await api.POST("/ops/tenants/{tenantId}/feature-flags", { params: { path: { tenantId } }, body: { module: "crm", enabled: true } });
     await api.POST("/api/account/logout");
-    await expect(api.POST("/api/account/password/forgot", { body: { email: "operator@example.test" } })).rejects.toThrow(TypeError);
+    await expect(api.POST("/api/account/password/forgot", { body: { email: "operator@example.test" } })).rejects.toBeInstanceOf(NetworkError);
 
     expect(counts).toEqual({ validation: 1, conflict: 1, server: 1, network: 1 });
     expect(tokens.count()).toBe(1);
@@ -184,7 +221,6 @@ describe("api client", () => {
     unsubscribe();
     await api.POST("/api/account/logout");
     expect(handler).toHaveBeenCalledTimes(2);
-    queryClient.clear();
   });
 
   it("Sign_in_refusals_do_not_call_the_unauthorized_handler", async () => {
@@ -290,6 +326,43 @@ describe("query client", () => {
     );
 
     await expect(client.query({ queryKey: ["tenant", tenantId], queryFn: getTenant })).rejects.toMatchObject({ status: 502 });
+    expect(attempts).toBe(3);
+  });
+
+  it("Query_function_bugs_are_not_retried", async () => {
+    const client = createQueryClient({ retryDelay: 0 });
+    let runs = 0;
+    const failure = client.query({
+      queryKey: ["buggy"],
+      queryFn: () => {
+        runs += 1;
+        throw new TypeError("Cannot read properties of undefined");
+      },
+    });
+    await expect(failure).rejects.toBeInstanceOf(TypeError);
+    expect(runs).toBe(1);
+  });
+
+  it("Aborted_requests_stay_abort_errors", async () => {
+    server.use(http.get("/ops/tenants/:tenantId", () => HttpResponse.json({})));
+    const controller = new AbortController();
+    controller.abort();
+    const failure: unknown = await api.GET("/ops/tenants/{tenantId}", { params: { path: { tenantId } }, signal: controller.signal }).catch((e: unknown) => e);
+    expect(failure).not.toBeInstanceOf(NetworkError);
+    expect((failure as Error).name).toBe("AbortError");
+  });
+
+  it("Queries_retry_failed_fetches_twice", async () => {
+    const client = createQueryClient({ retryDelay: 0 });
+    let attempts = 0;
+    server.use(
+      http.get("/ops/tenants/:tenantId", () => {
+        attempts += 1;
+        return HttpResponse.error();
+      }),
+    );
+
+    await expect(client.query({ queryKey: ["tenant", tenantId], queryFn: getTenant })).rejects.toBeInstanceOf(NetworkError);
     expect(attempts).toBe(3);
   });
 

@@ -7,5 +7,5 @@ import { handlers } from "./handlers";
  */
 export const server = setupServer(...handlers);
 
-/** Requests no handler answered during the current test (method and URL only, never a body). */
+/** Requests no handler answered during the current test, as "METHOD /path" (never a query string, header or body). */
 export const unhandledRequests: string[] = [];

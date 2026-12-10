@@ -10,7 +10,7 @@ export function problemType(slug: string): string {
 
 /**
  * A refused API request: the status, the problem details the API sent (RFC 9457) and the response's `ETag`.
- * `message` is safe to show: it comes from the status or the problem's fixed title, never from a request body or raw response text.
+ * `message` is safe to show: it comes from the status or the problem's title, never from a request body or raw response text.
  */
 export class ApiError extends Error {
   override readonly name = "ApiError";
@@ -19,8 +19,10 @@ export class ApiError extends Error {
   readonly type?: string;
   /** The machine-readable code refining the type (top-level `reasonCode` member); see `describeReason`. */
   readonly reasonCode?: string;
-  /** Field name to messages (validation-failed); the unmet password rules go under `password` (password-rejected). */
+  /** Field name to messages (validation-failed). Only real field maps; a bare list of messages is in `messages`. */
   readonly fieldErrors?: Record<string, string[]>;
+  /** Messages not tied to a field: a bare `errors` list, such as the unmet password rules (password-rejected). */
+  readonly messages?: string[];
   /** The resource's current version, when the refusal carries one (some refused writes do; a 412 does not). */
   readonly etag?: string;
   /** The request's correlation id, for a support reference. */
@@ -32,6 +34,7 @@ export class ApiError extends Error {
     if (details.type !== undefined) this.type = details.type;
     if (details.reasonCode !== undefined) this.reasonCode = details.reasonCode;
     if (details.fieldErrors !== undefined) this.fieldErrors = details.fieldErrors;
+    if (details.messages !== undefined) this.messages = details.messages;
     if (details.etag !== undefined) this.etag = details.etag;
     if (details.correlationId !== undefined) this.correlationId = details.correlationId;
   }
@@ -41,6 +44,7 @@ export interface ApiErrorDetails {
   type?: string | undefined;
   reasonCode?: string | undefined;
   fieldErrors?: Record<string, string[]> | undefined;
+  messages?: string[] | undefined;
   etag?: string | undefined;
   correlationId?: string | undefined;
 }
@@ -53,6 +57,18 @@ export function isStaleWrite(error: unknown): error is ApiError {
   return error instanceof ApiError && error.status === 412;
 }
 
+/**
+ * A request that got no response: the fetch itself failed (offline, DNS, connection reset). Queries retry these; an aborted
+ * request stays an `AbortError` and is not one of these.
+ */
+export class NetworkError extends Error {
+  override readonly name = "NetworkError";
+
+  constructor(cause: unknown) {
+    super("The server could not be reached. Check your connection and try again.", { cause });
+  }
+}
+
 /** Builds an `ApiError` from a refused response and its parsed body (openapi-fetch's `error`). */
 export function toApiError(response: Response, body: unknown): ApiError {
   const problem = isRecord(body) ? body : {};
@@ -61,14 +77,16 @@ export function toApiError(response: Response, body: unknown): ApiError {
     type,
     reasonCode: text(problem["reasonCode"]),
     fieldErrors: fieldErrorsOf(problem["errors"]),
+    messages: messagesOf(problem["errors"]),
     etag: readEtag(response),
     correlationId: text(problem["correlationId"]),
   });
 }
 
 /**
- * The message to show. Statuses with a fixed meaning get plain wording; otherwise the problem's title, which the API keeps to a
- * fixed summary of the problem type (never a submitted value); otherwise wording for the status.
+ * The message to show. Statuses with a fixed meaning get plain wording; otherwise the problem's title, a short summary the API
+ * writes itself (it never includes a request body, though a title may name an id from the request's path); otherwise wording for
+ * the status.
  */
 function messageFor(status: number, title: string | undefined): string {
   switch (status) {
@@ -86,12 +104,17 @@ function messageFor(status: number, title: string | undefined): string {
   }
 }
 
-/** `errors` as field to messages: the API writes one message per field, ASP.NET's own validation a list, password-rejected a bare list. */
-function fieldErrorsOf(errors: unknown): Record<string, string[]> | undefined {
-  if (Array.isArray(errors)) {
-    const messages = errors.filter((m): m is string => typeof m === "string");
-    return messages.length > 0 ? { password: messages } : undefined;
+/** A bare `errors` list (password-rejected), else undefined. */
+function messagesOf(errors: unknown): string[] | undefined {
+  if (!Array.isArray(errors)) {
+    return undefined;
   }
+  const messages = errors.filter((m): m is string => typeof m === "string");
+  return messages.length > 0 ? messages : undefined;
+}
+
+/** `errors` as field to messages: the API writes one message per field, ASP.NET's own validation a list. */
+function fieldErrorsOf(errors: unknown): Record<string, string[]> | undefined {
   if (!isRecord(errors)) {
     return undefined;
   }

@@ -123,7 +123,8 @@ const reasons: Readonly<Record<string, ReasonDescription>> = {
   },
   "webhooks-would-be-replaced": {
     title: "Connecting would replace webhook addresses that point to another system or to a different DealerDynamo connection, so nothing was changed.",
-    remedy: "Agree with the dealer what will stop working, then connect again and confirm the replacement.",
+    remedy:
+      "Agree with the dealer what will stop working, or find out which DealerDynamo connection uses it, then connect again and confirm the replacement.",
   },
   "webhooks-changed": {
     title: "Someone changed or removed our webhook in the dealer's account, so that channel is no longer live at the dealer.",
