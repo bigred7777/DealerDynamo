@@ -1,4 +1,4 @@
-import createClient, { type Middleware } from "openapi-fetch";
+import createClient, { type Client, type ClientPathsWithMethod, type FetchResponse, type MaybeOptionalInit, type Middleware } from "openapi-fetch";
 import { NetworkError, problemType } from "./problem";
 import { currentSessionGeneration, notifyUnauthorized, SessionEndedError } from "./queryClient";
 import type { paths } from "./schema";
@@ -135,76 +135,88 @@ const writes = new Map<string, { copy: Request; token: string; session: number }
  * to the signed-in user, so signing in makes the previous one stale) is retried once with a fresh token; no other refusal is retried.
  * A 401 calls the `onUnauthorized` handler, except from the sign-in requests.
  *
- * A write belongs to the session it began in (`currentSessionGeneration()`, read before anything is awaited). After every await
- * between there and a send (the first one or the retry) the session is compared again, and `send` compares once more as it calls
- * fetch. A write whose session has ended fails with `SessionEndedError` and is never sent or replayed under the next session.
+ * A write belongs to one session: the one given as `boundTo` (a mutation's client: the session `mutate()` was called in), or else
+ * the current one when the write is made (`currentSessionGeneration()`, read before anything is awaited). The session is compared
+ * with the current one when the write is made, after every await between there and a send (the first one or the retry), and once
+ * more in `send` as it calls fetch. A write whose session has ended fails with `SessionEndedError` and is never sent or replayed
+ * under the next session. Every client made here shares the token, the token request and the `writes` map.
  */
-const antiforgery: Middleware = {
-  async onRequest({ request, id }) {
-    if (safeMethods.has(request.method)) {
-      return undefined;
-    }
-    // The session this write belongs to: read before anything is awaited.
-    const session = currentSessionGeneration();
-    const result = await currentToken();
-    if (session !== currentSessionGeneration()) {
-      // The session ended while the token was on its way (the token may even be the old session's): never send the write.
-      throw new SessionEndedError();
-    }
-    if ("refusal" in result) {
-      // Answer with the token request's refusal; the write is not sent.
-      return result.refusal.clone();
-    }
-    request.headers.set(antiforgeryHeader, result.token);
-    // Copied before sending: a body can be read only once, and the retry must send the same one.
-    const copy = request.clone();
-    boundSessions.set(request, session);
-    boundSessions.set(copy, session);
-    writes.set(id, { copy, token: result.token, session });
-    return request;
-  },
+function antiforgery(boundTo: number | undefined): Middleware {
+  return {
+    async onRequest({ request, id, options }) {
+      // openapi-fetch lets a single request name its own fetch, which would go around `send` and its checks: never allowed.
+      if (options.fetch !== send) {
+        throw new Error("A request cannot bring its own fetch.");
+      }
+      if (safeMethods.has(request.method)) {
+        return undefined;
+      }
+      // The session this write belongs to: given, or read before anything is awaited.
+      const session = boundTo ?? currentSessionGeneration();
+      if (session !== currentSessionGeneration()) {
+        // A mutation's write made after its session ended: not even a token is asked for.
+        throw new SessionEndedError();
+      }
+      const result = await currentToken();
+      if (session !== currentSessionGeneration()) {
+        // The session ended while the token was on its way (the token may even be the old session's): never send the write.
+        throw new SessionEndedError();
+      }
+      if ("refusal" in result) {
+        // Answer with the token request's refusal; the write is not sent.
+        return result.refusal.clone();
+      }
+      request.headers.set(antiforgeryHeader, result.token);
+      // Copied before sending: a body can be read only once, and the retry must send the same one.
+      const copy = request.clone();
+      boundSessions.set(request, session);
+      boundSessions.set(copy, session);
+      writes.set(id, { copy, token: result.token, session });
+      return request;
+    },
 
-  async onResponse({ request, response, id }) {
-    const write = writes.get(id);
-    writes.delete(id);
-    if (write === undefined || !(await isAntiforgeryRefusal(response))) {
-      if (response.status === 401 && !isSignIn(request)) {
+    async onResponse({ request, response, id }) {
+      const write = writes.get(id);
+      writes.delete(id);
+      if (write === undefined || !(await isAntiforgeryRefusal(response))) {
+        if (response.status === 401 && !isSignIn(request)) {
+          notifyUnauthorized();
+        }
+        return response;
+      }
+
+      // The session this write began in has ended (sign-out or expiry) while it waited: a fresh token would belong to whoever is
+      // signed in now, so the write is not replayed. It fails as a late result, like the mutation guard's.
+      if (write.session !== currentSessionGeneration()) {
+        throw new SessionEndedError();
+      }
+
+      // Stale token: fetch a new one (unless another request already did) and retry this write once.
+      if (token === write.token) {
+        token = undefined;
+      }
+      const fresh = await currentToken();
+      // The session ended (and the next may have begun) while the replacement token was on its way: that token, and the cookies the
+      // browser now holds, belong to whoever is signed in now. Never replay the write. Nothing is awaited between here and `send`.
+      if (write.session !== currentSessionGeneration()) {
+        throw new SessionEndedError();
+      }
+      if ("refusal" in fresh) {
+        return fresh.refusal.clone();
+      }
+      write.copy.headers.set(antiforgeryHeader, fresh.token);
+      const retried = await send(write.copy);
+      if (retried.status === 401 && !isSignIn(request)) {
         notifyUnauthorized();
       }
-      return response;
-    }
+      return retried;
+    },
 
-    // The session this write began in has ended (sign-out or expiry) while it waited: a fresh token would belong to whoever is
-    // signed in now, so the write is not replayed. It fails as a late result, like the mutation guard's.
-    if (write.session !== currentSessionGeneration()) {
-      throw new SessionEndedError();
-    }
-
-    // Stale token: fetch a new one (unless another request already did) and retry this write once.
-    if (token === write.token) {
-      token = undefined;
-    }
-    const fresh = await currentToken();
-    // The session ended (and the next may have begun) while the replacement token was on its way: that token, and the cookies the
-    // browser now holds, belong to whoever is signed in now. Never replay the write. Nothing is awaited between here and `send`.
-    if (write.session !== currentSessionGeneration()) {
-      throw new SessionEndedError();
-    }
-    if ("refusal" in fresh) {
-      return fresh.refusal.clone();
-    }
-    write.copy.headers.set(antiforgeryHeader, fresh.token);
-    const retried = await send(write.copy);
-    if (retried.status === 401 && !isSignIn(request)) {
-      notifyUnauthorized();
-    }
-    return retried;
-  },
-
-  onError({ id }) {
-    writes.delete(id);
-  },
-};
+    onError({ id }) {
+      writes.delete(id);
+    },
+  };
+}
 
 /** Removes the antiforgery header from the generated operation types: the middleware adds it, so callers never pass it. */
 type WithoutAntiforgery<Header> = Omit<Header, typeof antiforgeryHeader>;
@@ -220,13 +232,53 @@ type ClientPathItem<Item> = { [Key in keyof Item]: Key extends "parameters" ? It
 /** The API's paths as the client takes them: the generated `paths`, without the antiforgery header the middleware adds. */
 export type ClientPaths = { [Path in keyof paths]: ClientPathItem<paths[Path]> };
 
+type Method = "get" | "put" | "post" | "delete" | "patch";
+type AnyMedia = `${string}/${string}`;
+/** A request's options, without openapi-fetch's per-request `fetch`: every request goes through this module's `send`. */
+type InitFor<Path extends keyof ClientPaths, M extends Method> = MaybeOptionalInit<ClientPaths[Path], M> & { fetch?: never };
+/** As openapi-fetch's own: the options are optional when the operation needs none. */
+type InitArgument<Init> = object extends Init ? [(Init & Record<string, unknown>)?] : [Init & Record<string, unknown>];
+type ApiMethod<M extends Method> = <Path extends ClientPathsWithMethod<Client<ClientPaths>, M>, Init extends InitFor<Path, M>>(
+  url: Path,
+  ...init: InitArgument<Init>
+) => Promise<FetchResponse<Extract<ClientPaths[Path][M], Record<string | number, unknown>>, Init, AnyMedia>>;
+
 /**
- * The typed API client. Same origin, with the sign-in cookies. A refused request resolves with `error` (the problem details) and
- * `response`: turn them into an `ApiError` with `toApiError(response, error)`.
+ * The typed API client as the app sees it: the five request methods, and nothing that could change how requests are sent (no
+ * `use`, no per-request `fetch`). A refused request resolves with `error` (the problem details) and `response`: turn them into an
+ * `ApiError` with `toApiError(response, error)`.
  */
-export const api = createClient<ClientPaths>({
-  baseUrl: origin(),
-  credentials: "same-origin",
-  fetch: send,
-});
-api.use(antiforgery);
+export interface ApiClient {
+  GET: ApiMethod<"get">;
+  PUT: ApiMethod<"put">;
+  POST: ApiMethod<"post">;
+  DELETE: ApiMethod<"delete">;
+  PATCH: ApiMethod<"patch">;
+}
+
+/** A client: same origin, with the sign-in cookies, sending through `send` only. Its writes belong to `boundTo`, if given. */
+function makeClient(boundTo: number | undefined): ApiClient {
+  const client = createClient<ClientPaths>({ baseUrl: origin(), credentials: "same-origin", fetch: send });
+  client.use(antiforgery(boundTo));
+  const { GET, PUT, POST, DELETE, PATCH } = client;
+  return { GET, PUT, POST, DELETE, PATCH } as ApiClient;
+}
+
+/**
+ * The client for code outside mutations: the sign-in and account pages, sign-out, and this folder. A write belongs to the session
+ * that is current when the call is made. Screens do not import it (ESLint refuses): they read with `readApi` and write with the
+ * client `useAppMutation` hands to the mutation function.
+ */
+export const api: ApiClient = makeClient(undefined);
+
+/** The client for queries: it can only read. */
+export const readApi: Pick<ApiClient, "GET"> = { GET: api.GET };
+
+/**
+ * A client whose writes belong to `session` (a reading of `currentSessionGeneration()`), however long after that reading they are
+ * made. Once that session is no longer the current one, every write through it fails with `SessionEndedError` and is not sent.
+ * Reads are not bound. `useAppMutation` makes one per `mutate()` call; nothing else needs to.
+ */
+export function apiForSession(session: number): ApiClient {
+  return makeClient(session);
+}

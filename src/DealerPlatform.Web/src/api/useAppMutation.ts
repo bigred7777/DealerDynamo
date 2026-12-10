@@ -1,8 +1,16 @@
 // The one place that may import useMutation (see the no-restricted-imports rule in eslint.config.js).
-// eslint-disable-next-line no-restricted-imports
-import { useMutation, type DefaultError, type MutateOptions, type UseMutationOptions, type UseMutationResult } from "@tanstack/react-query";
+import {
+  // eslint-disable-next-line no-restricted-imports
+  useMutation,
+  type DefaultError,
+  type MutateOptions,
+  type MutationFunctionContext,
+  type UseMutationOptions,
+  type UseMutationResult,
+} from "@tanstack/react-query";
 import { useCallback } from "react";
-import { currentSessionGeneration, SessionEndedError } from "./queryClient";
+import { apiForSession, type ApiClient } from "./client";
+import { currentSessionGeneration, mutationRunSession, SessionEndedError, startMutationIn } from "./queryClient";
 
 /** `options` with each callback replaced by one that does nothing once the session that `started` belongs to has ended. */
 function guardCallbacks<TData, TError, TVariables, TOnMutateResult>(
@@ -39,8 +47,37 @@ function guardArguments<Rest extends unknown[]>(rest: Rest, started: number): Re
   return (guarded === undefined ? [variables] : [variables, guarded]) as unknown as Rest;
 }
 
+/** What a mutation function is called with besides its variables: TanStack Query's own context, and the client to write with. */
+export interface AppMutationContext extends MutationFunctionContext {
+  /**
+   * The API client for this run. Its writes belong to the session `mutate()` was called in: after that session ends they fail with
+   * `SessionEndedError` and are not sent, however long the mutation function waited first and however many writes it makes.
+   */
+  api: ApiClient;
+}
+
 /**
- * `useMutation` for every screen: the same options and result, with late results kept away from the screen.
+ * The options `useAppMutation` takes: those of `useMutation`, with a `mutationFn` that is handed the client to write with, and
+ * without `retry` (a write is sent once; the query client never retries), `scope` (a scoped mutation waits in a queue and would
+ * start after its `mutate()` call returned), `networkMode` (the query client's "always" must hold: "online" would pause a write
+ * until the network returns) and `throwOnError` (errors are shown on the page, never thrown to an error boundary that would
+ * replace it).
+ */
+export type AppMutationOptions<TData = unknown, TError = DefaultError, TVariables = void, TOnMutateResult = unknown> = Omit<
+  UseMutationOptions<TData, TError, TVariables, TOnMutateResult>,
+  "mutationFn" | "retry" | "scope" | "networkMode" | "throwOnError"
+> & {
+  mutationFn: (variables: TVariables, context: AppMutationContext) => Promise<TData>;
+};
+
+/**
+ * `useMutation` for every screen: the same options and result, with every write bound to the session it was started in and late
+ * results kept away from the screen.
+ *
+ * The session. `mutate` and `mutateAsync` read the current session before anything else happens, and everything about that run
+ * uses that one reading. The mutation function is called with `(variables, { api })`: write through that `api`. If the session
+ * has ended by the time the mutation function would run (an `onMutate` may await), it is not called. If it ends while the
+ * mutation function is waiting, any write it then makes through `api` is refused and not sent.
  *
  * A mutation that is still waiting when the session ends (sign-out or expiry) and answers afterwards, with success or failure, is
  * a late result. For a late result:
@@ -50,28 +87,35 @@ function guardArguments<Rest extends unknown[]>(rest: Rest, started: number): Re
  *   `catch (error) { if (isSessionEnded(error)) return; ... }`. This is the only place a screen needs `isSessionEnded`.
  * A mutation started after signing in again behaves normally.
  */
-/**
- * The options `useAppMutation` takes: those of `useMutation` without `retry` (a write is sent once; the query client never
- * retries), `scope` (a scoped mutation waits in a queue and could be sent after the session ended), `networkMode` (the query
- * client's "always" must hold: "online" would pause a write until the network returns, perhaps under another session) and
- * `throwOnError` (errors are shown on the page, never thrown to an error boundary that would replace it).
- */
-export type AppMutationOptions<TData = unknown, TError = DefaultError, TVariables = void, TOnMutateResult = unknown> = Omit<
-  UseMutationOptions<TData, TError, TVariables, TOnMutateResult>,
-  "retry" | "scope" | "networkMode" | "throwOnError"
->;
-
 export function useAppMutation<TData = unknown, TError = DefaultError, TVariables = void, TOnMutateResult = unknown>(
   options: AppMutationOptions<TData, TError, TVariables, TOnMutateResult>,
 ): UseMutationResult<TData, TError, TVariables, TOnMutateResult> {
-  const result = useMutation(options);
+  const { mutationFn, ...rest } = options;
+  const result = useMutation<TData, TError, TVariables, TOnMutateResult>({
+    ...rest,
+    mutationFn: async (variables, context) => {
+      const session = mutationRunSession(context);
+      if (session === undefined) {
+        // Not started through this hook's mutate or mutateAsync (or not with the app's query client): no session to bind to.
+        throw new Error("A mutation was started without a session.");
+      }
+      if (session !== currentSessionGeneration()) {
+        // The session ended before the mutation function could run (for example while onMutate waited).
+        throw new SessionEndedError();
+      }
+      return mutationFn(variables, { ...context, api: apiForSession(session) });
+    },
+  });
   const { mutate: rawMutate, mutateAsync: rawMutateAsync } = result;
 
   type Rest = Parameters<typeof rawMutate>;
 
   const mutate = useCallback(
     (...rest: Rest) => {
-      rawMutate(...guardArguments<Rest>(rest, currentSessionGeneration()));
+      const started = currentSessionGeneration();
+      startMutationIn(started, () => {
+        rawMutate(...guardArguments<Rest>(rest, started));
+      });
     },
     [rawMutate],
   );
@@ -80,7 +124,7 @@ export function useAppMutation<TData = unknown, TError = DefaultError, TVariable
     async (...rest: Rest) => {
       const started = currentSessionGeneration();
       try {
-        return await rawMutateAsync(...guardArguments<Rest>(rest, started));
+        return await startMutationIn(started, () => rawMutateAsync(...guardArguments<Rest>(rest, started)));
       } catch (error) {
         if (started !== currentSessionGeneration()) {
           throw new SessionEndedError();

@@ -3,9 +3,9 @@ import { http, HttpResponse } from "msw";
 import { describe, expect, expectTypeOf, it, vi } from "vitest";
 import { problemResponse, testAntiforgeryToken } from "../test/handlers";
 import { server } from "../test/server";
-import { api, resetAntiforgery, type ClientPaths } from "./client";
+import { api, apiForSession, readApi, resetAntiforgery, type ClientPaths } from "./client";
 import { ApiError, NetworkError, toApiError } from "./problem";
-import { createQueryClient, markSessionEnded, onUnauthorized, queryClient, SessionEndedError } from "./queryClient";
+import { createQueryClient, currentSessionGeneration, markSessionEnded, onUnauthorized, queryClient, SessionEndedError } from "./queryClient";
 
 const tenantId = "00000000-0000-4000-8000-000000000001";
 
@@ -636,6 +636,187 @@ describe("api client", () => {
     expect(writes).toBe(0);
     expect(handler).toHaveBeenCalledTimes(1);
     unsubscribe();
+  });
+
+  describe("a client for one session", () => {
+    const logoutCounter = () => {
+      let attempts = 0;
+      server.use(
+        http.post("/api/account/logout", () => {
+          attempts += 1;
+          return new HttpResponse(null, { status: 204 });
+        }),
+      );
+      return () => attempts;
+    };
+
+    it("sends its writes while that session is the current one, with the shared token", async () => {
+      const tokens = countTokenRequests();
+      const attempts = logoutCounter();
+      const bound = apiForSession(currentSessionGeneration());
+
+      await api.POST("/api/account/logout");
+      const { response } = await bound.POST("/api/account/logout");
+      await apiForSession(currentSessionGeneration()).POST("/api/account/logout");
+
+      expect(response.status).toBe(204);
+      expect(attempts()).toBe(3);
+      expect(tokens.count()).toBe(1);
+    });
+
+    it("refuses a write at once when its session is no longer the current one: no token request, nothing sent", async () => {
+      const tokens = countTokenRequests();
+      const attempts = logoutCounter();
+      const bound = apiForSession(currentSessionGeneration());
+      markSessionEnded();
+      resetAntiforgery();
+
+      const failure: unknown = await bound.POST("/api/account/logout").catch((e: unknown) => e);
+
+      expect(failure).toBeInstanceOf(SessionEndedError);
+      expect(attempts()).toBe(0);
+      expect(tokens.count()).toBe(0);
+      // The module-level client reads the session when called, so it is not affected.
+      expect((await api.POST("/api/account/logout")).response.status).toBe(204);
+    });
+
+    it("refuses a write whose session ends while its token is fetched", async () => {
+      let tokenRequests = 0;
+      let releaseToken: () => void = () => undefined;
+      const tokenHeld = new Promise<void>((resolve) => {
+        releaseToken = resolve;
+      });
+      server.use(
+        http.get("/api/account/antiforgery", async () => {
+          tokenRequests += 1;
+          await tokenHeld;
+          return HttpResponse.json({ token: "test-token-1" });
+        }),
+      );
+      const attempts = logoutCounter();
+
+      const sent = apiForSession(currentSessionGeneration()).POST("/api/account/logout").catch((e: unknown) => e);
+      await vi.waitFor(() => {
+        expect(tokenRequests).toBe(1);
+      });
+      markSessionEnded();
+      resetAntiforgery();
+      releaseToken();
+
+      expect(await sent).toBeInstanceOf(SessionEndedError);
+      expect(attempts()).toBe(0);
+    });
+
+    it("refuses a write whose session ends between the last check and the send", async () => {
+      countTokenRequests();
+      const attempts = logoutCounter();
+
+      const failure: unknown = await apiForSession(currentSessionGeneration())
+        .POST("/api/account/logout", {
+          middleware: [
+            {
+              onRequest() {
+                markSessionEnded();
+                return undefined;
+              },
+            },
+          ],
+        })
+        .catch((e: unknown) => e);
+
+      expect(failure).toBeInstanceOf(SessionEndedError);
+      expect(attempts()).toBe(0);
+    });
+
+    it("does not replay a refused write once its session has ended", async () => {
+      countTokenRequests();
+      let attempts = 0;
+      let release: () => void = () => undefined;
+      const held = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      server.use(
+        http.post("/api/account/logout", async () => {
+          attempts += 1;
+          await held;
+          return problemResponse(400, "antiforgery-invalid", "The antiforgery token is missing or invalid.");
+        }),
+      );
+
+      const sent = apiForSession(currentSessionGeneration()).POST("/api/account/logout").catch((e: unknown) => e);
+      await vi.waitFor(() => {
+        expect(attempts).toBe(1);
+      });
+      markSessionEnded();
+      release();
+
+      expect(await sent).toBeInstanceOf(SessionEndedError);
+      expect(attempts).toBe(1);
+    });
+
+    it("reads whatever its session: a GET is not bound", async () => {
+      let reads = 0;
+      server.use(
+        http.get("/ops/tenants/:tenantId", () => {
+          reads += 1;
+          return HttpResponse.json({ id: tenantId });
+        }),
+      );
+      const bound = apiForSession(currentSessionGeneration());
+      markSessionEnded();
+
+      const { response } = await bound.GET("/ops/tenants/{tenantId}", { params: { path: { tenantId } } });
+      await readApi.GET("/ops/tenants/{tenantId}", { params: { path: { tenantId } } });
+
+      expect(response.status).toBe(200);
+      expect(reads).toBe(2);
+    });
+  });
+
+  describe("a request cannot bring its own fetch", () => {
+    it.each(["api", "apiForSession"] as const)("%s refuses the option for a write and a read, and calls neither fetch", async (which) => {
+      countTokenRequests();
+      let attempts = 0;
+      server.use(
+        http.post("/api/account/logout", () => {
+          attempts += 1;
+          return new HttpResponse(null, { status: 204 });
+        }),
+        http.get("/ops/tenants/:tenantId", () => {
+          attempts += 1;
+          return HttpResponse.json({});
+        }),
+      );
+      const own = vi.fn((request: Request) => globalThis.fetch(request));
+      const client = which === "api" ? api : apiForSession(currentSessionGeneration());
+      // The option is not in the client's types; this is a caller that gets past them.
+      const smuggled = { fetch: own } as Record<string, unknown>;
+
+      const write: unknown = await client.POST("/api/account/logout", smuggled).catch((e: unknown) => e);
+      const read: unknown = await client.GET("/ops/tenants/{tenantId}", { params: { path: { tenantId } }, ...smuggled }).catch((e: unknown) => e);
+
+      for (const failure of [write, read]) {
+        expect(failure).toBeInstanceOf(Error);
+        expect((failure as Error).message).toBe("A request cannot bring its own fetch.");
+      }
+      expect(own).not.toHaveBeenCalled();
+      expect(attempts).toBe(0);
+    });
+
+    it("the option is not in the client's types, and the client cannot be given middleware of its own", () => {
+      // @ts-expect-error a request cannot bring its own fetch
+      const withOwnFetch = () => api.POST("/api/account/logout", { fetch: (request: Request) => globalThis.fetch(request) });
+      // @ts-expect-error nor can a session's client
+      const boundWithOwnFetch = () => apiForSession(0).POST("/api/account/logout", { fetch: (request: Request) => globalThis.fetch(request) });
+      // Never called: the two lines above are checked by the compiler only.
+      expect([withOwnFetch, boundWithOwnFetch]).toHaveLength(2);
+      expectTypeOf(api).not.toHaveProperty("use");
+      expectTypeOf(api).not.toHaveProperty("request");
+      expectTypeOf(readApi).not.toHaveProperty("POST");
+      expectTypeOf(readApi).not.toHaveProperty("PUT");
+      expectTypeOf(readApi).not.toHaveProperty("PATCH");
+      expectTypeOf(readApi).not.toHaveProperty("DELETE");
+    });
   });
 
   it("Write_parameters_do_not_ask_for_the_antiforgery_header", () => {

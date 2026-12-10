@@ -82,6 +82,33 @@ export function isSessionEnded(error: unknown): error is SessionEndedError {
   return error instanceof SessionEndedError;
 }
 
+/** The session a `mutate()` call that is being made right now was made in; set only for the length of that call. */
+let startingSession: number | undefined;
+/** Per mutation run (keyed by the context object TanStack Query makes for it): the session its `mutate()` call was made in. */
+const runSessions = new WeakMap<object, number>();
+
+/**
+ * For `useAppMutation` only. Runs `start` (a `mutate` or `mutateAsync` call) so that the mutation it starts belongs to `session`.
+ * TanStack Query calls the mutation cache's `onMutate` inside that call, before anything is awaited; `createQueryClient` notes the
+ * session there, for the late-result guard and for `mutationRunSession`.
+ */
+export function startMutationIn<T>(session: number, start: () => T): T {
+  startingSession = session;
+  try {
+    return start();
+  } finally {
+    startingSession = undefined;
+  }
+}
+
+/**
+ * For `useAppMutation` only. The session a mutation run belongs to, by the context its mutation function is called with;
+ * undefined for a run that `startMutationIn` did not start.
+ */
+export function mutationRunSession(context: object): number | undefined {
+  return runSessions.get(context);
+}
+
 /** A mutation as the cache hooks see it: its options can be replaced. */
 interface GuardedMutation {
   options: object;
@@ -110,8 +137,12 @@ export function createQueryClient({ retryDelay }: QueryClientOptions = {}): Quer
   };
   return new QueryClient({
     mutationCache: new MutationCache({
-      onMutate: (_variables, mutation) => {
-        startedIn.set(mutation, sessionGeneration);
+      onMutate: (_variables, mutation, context) => {
+        // Called synchronously inside mutate(). A mutation made with useAppMutation hands over the session it read there.
+        startedIn.set(mutation, startingSession ?? sessionGeneration);
+        if (startingSession !== undefined) {
+          runSessions.set(context, startingSession);
+        }
       },
       onSuccess: (_data, _variables, _onMutateResult, mutation) => {
         if (isLate(mutation)) {
