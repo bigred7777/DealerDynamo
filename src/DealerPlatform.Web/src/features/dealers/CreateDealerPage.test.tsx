@@ -123,6 +123,10 @@ describe("CreateDealerPage", () => {
     // The browser's zone (America/Chicago) picks the default, sent as the Windows id the server checks.
     expect(timeZone()).toHaveValue("Central Standard Time");
     expect(within(timeZone()).getByRole("option", { selected: true })).toHaveTextContent("Central Time (Chicago, Winnipeg)");
+    // The default is the staff member's own zone, and the help says so.
+    expect(timeZone()).toHaveAccessibleDescription(
+      "Starts on your own time zone. Change it to the dealer's local time if it is different. It is used for things like when messages may be sent.",
+    );
     expect(await axe(document.body)).toHaveNoViolations();
 
     // A dealer list already in the cache must be refetched once the dealer exists.
@@ -151,6 +155,10 @@ describe("CreateDealerPage", () => {
     // The invitation was sent: no banner, and nothing carried in the router state.
     expect(screen.queryByText(/invitation email could not be sent/)).not.toBeInTheDocument();
     expect(app.locationState()).toBeNull();
+    // The administrator's name and email are not kept in the mutation cache once the page has moved on.
+    await waitFor(() => {
+      expect(app.queryClient.getMutationCache().getAll()).toHaveLength(0);
+    });
   });
 
   it("Server_field_errors_land_on_fields", async () => {
@@ -189,7 +197,7 @@ describe("CreateDealerPage", () => {
     });
   });
 
-  it("shows a validation refusal without field errors in the banner, keeps the input and focuses the banner", async () => {
+  it("shows a validation refusal without field errors in the banner in plain words, keeps the input and focuses the banner", async () => {
     fakeCreate({ respond: () => problemResponse(400, "validation-failed", "The request is not valid.", { detail: "Unknown plan." }) });
     const app = await openForm();
     const user = userEvent.setup();
@@ -198,7 +206,8 @@ describe("CreateDealerPage", () => {
 
     const banner = await screen.findByRole("alert");
     expect(banner).toHaveTextContent("The dealer was not created.");
-    expect(banner).toHaveTextContent("Unknown plan.");
+    expect(banner).toHaveTextContent("The plan was not accepted. Choose a plan from the list and try again.");
+    expect(banner).not.toHaveTextContent("Unknown plan.");
     await waitFor(() => {
       expect(banner.closest("[tabindex='-1']")).toHaveFocus();
     });
@@ -217,7 +226,12 @@ describe("CreateDealerPage", () => {
 
     const banner = await screen.findByRole("alert");
     expect(banner).toHaveTextContent("We could not confirm whether the dealer was created.");
-    expect(banner).toHaveTextContent("Check the dealer list before you try again");
+    expect(banner).toHaveTextContent("Check the dealer list for \u201cLakeside Example Group\u201d before you try again");
+    // The list opens in a new tab, so what was typed stays here; it is searched for the dealer group name.
+    const listLink = within(banner).getByRole("link", { name: "Open the dealer list (opens in a new tab)" });
+    expect(listLink).toHaveAttribute("href", "/dealers?q=Lakeside+Example+Group");
+    expect(listLink).toHaveAttribute("target", "_blank");
+    expect(listLink).toHaveAttribute("rel", "noopener");
     expect(groupName()).toHaveValue("  Lakeside Example Group  ");
     expect(bodies).toHaveLength(1);
     await waitFor(() => {
@@ -246,11 +260,13 @@ describe("CreateDealerPage", () => {
 
     const banner = await screen.findByText(/The dealer was created but the invitation email could not be sent/);
     expect(app.location()).toBe(paths.dealerTexting(createdId));
-    // Read once and cleared, so a reload does not show it again; it never carried the address.
+    // Read once and cleared, so a reload does not show it again.
     await waitFor(() => {
       expect(app.locationState()).toBeNull();
     });
-    expect(JSON.stringify(app.locations)).not.toContain("example.com");
+    // As it arrived, the state held the flag and the two ids, nothing else (no name, no address).
+    const arrived = app.states[app.locations.indexOf(paths.dealer(createdId))];
+    expect(arrived).toStrictEqual({ inviteFailed: true, tenantId: createdId, adminUserId });
     // An alert, so it is heard as the page opens.
     expect(screen.getByRole("alert")).toHaveTextContent(/invitation email could not be sent/);
     expect(await axe(document.body)).toHaveNoViolations();
@@ -322,6 +338,107 @@ describe("CreateDealerPage", () => {
     expect(bodies).toHaveLength(1);
   });
 
+  it("two quick Enter presses send one request", async () => {
+    const bodies = fakeCreate({ wait: 300 });
+    const app = await openForm();
+    const user = userEvent.setup();
+    await fill(user);
+    // Both presses land before the busy state can render.
+    await user.type(adminEmail(), "{Enter}{Enter}");
+    await waitFor(() => {
+      expect(app.location()).toBe(paths.dealerTexting(createdId));
+    });
+    expect(bodies).toHaveLength(1);
+  });
+
+  it("the busy button does not submit at all while saving", async () => {
+    // The ref guard would stop a second save only after the form's checks ran; the busy button stops the attempt itself, so an
+    // emptied field shows no error.
+    const bodies = fakeCreate({ wait: 400 });
+    await openForm();
+    const user = userEvent.setup();
+    await fill(user);
+    await user.click(createButton());
+    await waitFor(() => {
+      expect(createButton()).toHaveAttribute("aria-disabled", "true");
+    });
+    await user.clear(groupName());
+    await user.click(createButton());
+    expect(screen.queryByText("Enter the dealer group name.")).not.toBeInTheDocument();
+    await waitFor(() => {
+      expect(bodies).toHaveLength(1);
+    });
+  });
+
+  it("Back to the dealer list is inert while saving, and says why", async () => {
+    fakeCreate({ wait: 400 });
+    const app = await openForm();
+    const user = userEvent.setup();
+    await fill(user);
+    await user.click(createButton());
+    const back = await screen.findByRole("link", { name: "Back to the dealer list" });
+    await waitFor(() => {
+      expect(screen.getByRole("link", { name: "Back to the dealer list" })).toHaveAttribute("aria-disabled", "true");
+    });
+    expect(screen.getByRole("link", { name: "Back to the dealer list" })).toHaveAccessibleDescription(
+      "Saving. Stay on this page until it finishes.",
+    );
+    expect(await axe(document.body)).toHaveNoViolations();
+    await user.click(screen.getByRole("link", { name: "Back to the dealer list" }));
+    expect(app.location()).toBe(paths.newDealer);
+    expect(back).toBeDefined();
+    await waitFor(() => {
+      expect(app.location()).toBe(paths.dealerTexting(createdId));
+    });
+  });
+
+  it("leaving during a save: success is a toast and does not pull the person back", async () => {
+    fakeCreate({ wait: 300 });
+    const app = await openForm();
+    const user = userEvent.setup();
+    await fill(user);
+    await user.click(createButton());
+    await user.click(within(screen.getByRole("navigation", { name: "Main menu" })).getByRole("link", { name: "Dealers" }));
+    await screen.findByRole("heading", { level: 1, name: "Dealers" });
+
+    const toasts = within(await screen.findByRole("region", { name: "Notifications" }));
+    expect(await toasts.findByText("The dealer was created.")).toBeInTheDocument();
+    expect(app.location()).toBe(paths.dealers);
+    expect(app.locations).not.toContain(paths.dealer(createdId));
+  });
+
+  it("leaving during a save: an unconfirmed failure is a toast telling the person to check the list", async () => {
+    fakeCreate({ wait: 300, respond: () => HttpResponse.error() });
+    const app = await openForm();
+    const user = userEvent.setup();
+    await fill(user);
+    await user.click(createButton());
+    await user.click(within(screen.getByRole("navigation", { name: "Main menu" })).getByRole("link", { name: "Dealers" }));
+    await screen.findByRole("heading", { level: 1, name: "Dealers" });
+
+    const toasts = within(await screen.findByRole("region", { name: "Notifications" }));
+    expect(
+      await toasts.findByText(
+        "We could not confirm whether the new dealer was created. Check the dealer list before you create it again.",
+      ),
+    ).toBeInTheDocument();
+    expect(app.location()).toBe(paths.dealers);
+  });
+
+  it("a new attempt clears an old banner, even one that fails the form's own checks", async () => {
+    fakeCreate({ respond: () => problemResponse(400, "validation-failed", "The request is not valid.", { detail: "Unknown plan." }) });
+    await openForm();
+    const user = userEvent.setup();
+    await fill(user);
+    await user.click(createButton());
+    expect(await screen.findByRole("alert")).toHaveTextContent("The dealer was not created.");
+
+    await user.clear(groupName());
+    await user.click(createButton());
+    expect(await screen.findByText("Enter the dealer group name.")).toBeInTheDocument();
+    expect(screen.queryByText("The dealer was not created.")).not.toBeInTheDocument();
+  });
+
   it("Required_fields_are_marked_and_validated_before_sending", async () => {
     const bodies = fakeCreate();
     // A browser zone outside the list: no default, so the time zone must be chosen.
@@ -333,6 +450,8 @@ describe("CreateDealerPage", () => {
       expect(control).toHaveAttribute("aria-required", "true");
     }
     expect(timeZone()).toHaveValue("");
+    // No default, so the help does not talk about one.
+    expect(timeZone()).toHaveAccessibleDescription("The dealer's local time. It is used for things like when messages may be sent.");
     // The dealer code's rule is told as help.
     expect(dealerCode()).toHaveAccessibleDescription(expect.stringContaining("Up to 40 characters") as string);
 

@@ -1,6 +1,6 @@
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useForm } from "react-hook-form";
 import { Link, useNavigate } from "react-router";
 import { ApiError, toApiError } from "../../api/problem";
@@ -9,7 +9,8 @@ import { describeReason } from "../../api/reasonCodes";
 import { useAppMutation } from "../../api/useAppMutation";
 import { paths } from "../../app/paths";
 import { usePageTitle } from "../../app/usePageTitle";
-import { Banner, Button, Field, PageHeader, Select, TextInput } from "../../ui";
+import { useSingleFlight } from "../../app/useSingleFlight";
+import { Banner, Button, Field, PageHeader, Select, TextInput, useToast } from "../../ui";
 import {
   createDealerFields,
   createDealerSchema,
@@ -19,7 +20,9 @@ import {
   nameMax,
   type CreateDealerValues,
 } from "./createDealerForm";
+import { createRefusalWords } from "./createDealerErrors";
 import styles from "./CreateDealerPage.module.css";
+import { defaultDealerListView, dealerListSearch } from "./dealerListParams";
 import { inviteFailedState } from "./inviteState";
 import { planOptions } from "./plans";
 import { browserTimeZone as readBrowserTimeZone, defaultTimeZone, timeZoneOptions } from "./timeZones";
@@ -36,6 +39,19 @@ interface SaveProblem {
   lines: string[];
   /** Move focus to the banner (when no field has an error to take it). */
   focus: boolean;
+  /** After an unconfirmed save: the dealer group name to look for in the dealer list (a business name, never personal data). */
+  checkListFor?: string | undefined;
+}
+
+const timeZoneHelpDefaulted =
+  "Starts on your own time zone. Change it to the dealer's local time if it is different. It is used for things like when messages may be sent.";
+const timeZoneHelpPlain = "The dealer's local time. It is used for things like when messages may be sent.";
+
+/** The toast for a save that finished after the person left the page (the page cannot show it any more). */
+function leftPageFailure(error: unknown): string {
+  return error instanceof ApiError && error.status < 500
+    ? "The new dealer was not created. Check the dealer list before you create it again."
+    : "We could not confirm whether the new dealer was created. Check the dealer list before you create it again.";
 }
 
 /**
@@ -46,17 +62,28 @@ interface SaveProblem {
  * is told so through router state (a flag and the administrator's user id) and offers to send it again. A refusal keeps everything
  * typed: field errors go on their fields (focus to the first), anything else to a banner (focus to the banner). A network failure or
  * server error may or may not have created the dealer, so the banner says nothing was confirmed and nothing is retried. The save
- * is sent once: the button is busy while it is under way, and a second submit (Enter in a field) is ignored.
+ * is sent once: the button is busy while it is under way, and a second submit (Enter in a field) is ignored. While it is under way
+ * "Back to the dealer list" is inert; if the person leaves anyway (the menu), the result comes as a toast and nothing navigates.
+ * The mutation keeps nothing in its cache once finished (`gcTime: 0`): its variables hold the administrator's name and email.
  */
 export function CreateDealerPage({ browserTimeZone }: CreateDealerPageProps) {
   usePageTitle("New dealer");
   const navigate = useNavigate();
   const queryClient = useQueryClient();
+  const toast = useToast();
+  const runOnce = useSingleFlight();
+  const savingNoteId = useId();
+  /** Whether the page is still open: a save that finishes after the person left reports through a toast and does not navigate. */
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const [initialZone] = useState(() => defaultTimeZone(browserTimeZone ?? readBrowserTimeZone()) ?? "");
   const [problem, setProblem] = useState<SaveProblem | undefined>(undefined);
   const bannerRef = useRef<HTMLDivElement>(null);
-  /** A save is under way: a second submit while it is (Enter in a field) does nothing. */
-  const saving = useRef(false);
 
   const {
     register,
@@ -78,6 +105,8 @@ export function CreateDealerPage({ browserTimeZone }: CreateDealerPageProps) {
   });
 
   const create = useAppMutation({
+    // The variables hold the administrator's name and email: keep nothing once the run is over.
+    gcTime: 0,
     mutationFn: async (values: CreateDealerValues, { api }) => {
       const { data, error, response } = await api.POST("/ops/tenants", { body: values });
       if (data === undefined || !response.ok) throw toApiError(response, error);
@@ -92,20 +121,20 @@ export function CreateDealerPage({ browserTimeZone }: CreateDealerPageProps) {
     if (problem?.focus === true) bannerRef.current?.focus();
   }, [problem]);
 
-  const showProblem = (title: string, lines: string[], focus: boolean) => {
-    setProblem((previous) => ({ id: (previous?.id ?? 0) + 1, title, lines, focus }));
+  const showProblem = (title: string, lines: string[], focus: boolean, checkListFor?: string) => {
+    setProblem((previous) => ({ id: (previous?.id ?? 0) + 1, title, lines, focus, checkListFor }));
   };
 
-  const showFailure = (error: unknown) => {
+  const showFailure = (error: unknown, values: CreateDealerValues) => {
     if (!(error instanceof ApiError) || error.status >= 500) {
       // No answer, or the server failed part way: the dealer may or may not exist now.
       showProblem(
         "We could not confirm whether the dealer was created.",
         [
-          "Check the dealer list before you try again, so the dealer is not created twice. What you typed is still here.",
-          ...(error instanceof ApiError ? [error.message] : []),
+          `What you typed is still here. Check the dealer list for “${values.name}” before you try again, so the dealer is not created twice.`,
         ],
         true,
+        values.name,
       );
       return;
     }
@@ -125,29 +154,45 @@ export function CreateDealerPage({ browserTimeZone }: CreateDealerPageProps) {
       if (first !== undefined) setFocus(first);
       return;
     }
-    const lines = [error.detail ?? error.message];
+    // The server's own sentences are never shown as written: a 400's detail goes through this endpoint's mapping.
+    const lines = [error.status === 400 ? createRefusalWords(error.serverDetail) : error.message];
     if (error.reasonCode !== undefined) {
       const reason = describeReason(error.reasonCode);
-      lines.push(reason.title, reason.remedy);
+      lines.push(reason.title, reason.remedy, `Code for support: ${error.reasonCode}`);
     }
     showProblem(title, lines, true);
   };
 
   const onSubmit = async (values: CreateDealerValues) => {
-    if (saving.current) return;
-    saving.current = true;
-    setProblem(undefined);
-    try {
-      const created = await create.mutateAsync(values);
-      await navigate(paths.dealer(created.tenantId), created.inviteSent ? {} : { state: inviteFailedState(created.adminUserId) });
-    } catch (error) {
-      // A result after the session ended is not shown: the person is on their way to sign in.
-      if (isSessionEnded(error)) return;
-      showFailure(error);
-    } finally {
-      saving.current = false;
-    }
+    await runOnce(async () => {
+      try {
+        const created = await create.mutateAsync(values);
+        if (!mounted.current) {
+          toast.show(
+            created.inviteSent
+              ? "The dealer was created."
+              : "The dealer was created, but the invitation email could not be sent. Ask engineering to send it again.",
+            created.inviteSent ? {} : { tone: "warn" },
+          );
+          return;
+        }
+        await navigate(
+          paths.dealer(created.tenantId),
+          created.inviteSent ? {} : { state: inviteFailedState(created.tenantId, created.adminUserId) },
+        );
+      } catch (error) {
+        // A result after the session ended is not shown: the person is on their way to sign in.
+        if (isSessionEnded(error)) return;
+        if (!mounted.current) {
+          toast.show(leftPageFailure(error), { tone: "bad" });
+          return;
+        }
+        showFailure(error, values);
+      }
+    });
   };
+
+  const busy = isSubmitting || create.isPending;
 
   return (
     <>
@@ -160,13 +205,32 @@ export function CreateDealerPage({ browserTimeZone }: CreateDealerPageProps) {
                 {line}
               </p>
             ))}
+            {problem.checkListFor !== undefined && (
+              <p className={styles.line}>
+                <Link
+                  to={paths.dealers + dealerListSearch({ ...defaultDealerListView, q: problem.checkListFor })}
+                  target="_blank"
+                  rel="noopener"
+                >
+                  Open the dealer list (opens in a new tab)
+                </Link>
+              </p>
+            )}
           </Banner>
         </div>
       )}
       <p className={styles.intro}>
         Every field is required. The administrator gets an email inviting them to set up their sign-in.
       </p>
-      <form className={styles.form} noValidate onSubmit={(event) => void handleSubmit(onSubmit)(event)}>
+      <form
+        className={styles.form}
+        noValidate
+        onSubmit={(event) => {
+          // Every attempt starts clean, including one that then fails the form's own checks.
+          setProblem(undefined);
+          void handleSubmit(onSubmit)(event);
+        }}
+      >
         <fieldset className={styles.section}>
           <legend className={styles.legend}>Dealer</legend>
           <Field
@@ -196,7 +260,7 @@ export function CreateDealerPage({ browserTimeZone }: CreateDealerPageProps) {
           <Field
             label="Time zone"
             required
-            help="The dealer's local time, used for things like when messages may be sent."
+            help={initialZone === "" ? timeZoneHelpPlain : timeZoneHelpDefaulted}
             error={errors.timeZone?.message}
           >
             <Select {...register("timeZone")}>
@@ -239,10 +303,30 @@ export function CreateDealerPage({ browserTimeZone }: CreateDealerPageProps) {
           </Field>
         </fieldset>
         <div className={styles.actions}>
-          <Button type="submit" variant="primary" busy={isSubmitting || create.isPending}>
+          <Button type="submit" variant="primary" busy={busy}>
             Create dealer
           </Button>
-          <Link to={paths.dealers}>Back to the dealer list</Link>
+          {busy ? (
+            <>
+              {/* Inert while saving: leaving would lose the result. Still focusable, and says why. */}
+              <Link
+                to={paths.dealers}
+                aria-disabled="true"
+                aria-describedby={savingNoteId}
+                className={styles.inert}
+                onClick={(event) => {
+                  event.preventDefault();
+                }}
+              >
+                Back to the dealer list
+              </Link>
+              <p id={savingNoteId} className={styles.savingNote}>
+                Saving. Stay on this page until it finishes.
+              </p>
+            </>
+          ) : (
+            <Link to={paths.dealers}>Back to the dealer list</Link>
+          )}
         </div>
       </form>
     </>

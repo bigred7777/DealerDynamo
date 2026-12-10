@@ -12,6 +12,8 @@ export interface RenderAppResult extends RenderWithProvidersResult {
   locations: string[];
   /** The router state of the current location. */
   locationState: () => unknown;
+  /** The router state of every location in `locations`, in the same order. */
+  states: unknown[];
 }
 
 export interface RenderAppOptions {
@@ -24,9 +26,11 @@ export interface RenderAppOptions {
  */
 export function renderApp(route: string, extra?: ReactNode, { routes }: RenderAppOptions = {}): RenderAppResult {
   const locations: string[] = [];
+  const states: unknown[] = [];
   let state: unknown = null;
   const onLocation = (location: string, locationState: unknown) => {
     locations.push(location);
+    states.push(locationState);
     state = locationState;
   };
   const result = renderWithProviders(
@@ -37,5 +41,5 @@ export function renderApp(route: string, extra?: ReactNode, { routes }: RenderAp
     </AuthProvider>,
     { route },
   );
-  return { ...result, locations, location: () => locations.at(-1) ?? "", locationState: () => state };
+  return { ...result, locations, states, location: () => locations.at(-1) ?? "", locationState: () => state };
 }

@@ -17,7 +17,9 @@ export interface TimeZoneOption {
 export const timeZoneOptions: readonly TimeZoneOption[] = [
   { windowsId: "Newfoundland Standard Time", label: "Newfoundland Time (St. John's)" },
   { windowsId: "Atlantic Standard Time", label: "Atlantic Time (Halifax)" },
+  { windowsId: "SA Western Standard Time", label: "Atlantic Time without daylight saving (Puerto Rico, Blanc-Sablon)" },
   { windowsId: "Eastern Standard Time", label: "Eastern Time (New York, Toronto)" },
+  { windowsId: "SA Pacific Standard Time", label: "Eastern Time without daylight saving (Atikokan)" },
   { windowsId: "Central Standard Time", label: "Central Time (Chicago, Winnipeg)" },
   { windowsId: "Canada Central Standard Time", label: "Central Time without daylight saving (Saskatchewan)" },
   { windowsId: "Mountain Standard Time", label: "Mountain Time (Denver, Edmonton)" },
@@ -31,13 +33,12 @@ export const timeZoneOptions: readonly TimeZoneOption[] = [
 
 const zones = (windowsId: string, ...iana: string[]) => iana.map((id) => [id, windowsId] as const);
 
-/**
- * The browser's IANA zone to the option it selects by default. A zone not listed here (for example America/Atikokan or
- * America/Blanc-Sablon, which keep standard time all year and match no option, or any zone outside North America) gives no default.
- */
+/** The browser's IANA zone to the option it selects by default. A zone not listed here (any zone outside the United States and Canada) gives no default. */
 export const ianaToWindows: Readonly<Record<string, string>> = Object.fromEntries([
   ...zones("Newfoundland Standard Time", "America/St_Johns"),
   ...zones("Atlantic Standard Time", "America/Halifax", "America/Glace_Bay", "America/Moncton", "America/Goose_Bay"),
+  ...zones("SA Western Standard Time", "America/Puerto_Rico", "America/St_Thomas", "America/Blanc-Sablon"),
+  ...zones("SA Pacific Standard Time", "America/Atikokan", "America/Coral_Harbour"),
   ...zones(
     "Eastern Standard Time",
     "America/New_York",

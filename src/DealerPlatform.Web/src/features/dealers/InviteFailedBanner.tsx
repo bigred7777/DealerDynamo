@@ -31,7 +31,7 @@ function outcomeOf(error: unknown): Outcome | undefined {
 /**
  * On the dealer's page right after it was created: the invitation email to the first administrator failed, and "Send again" sends a
  * new one (`resendInvite`). Shown only when the new-dealer page said so through router state, which is read once and cleared, so
- * the banner does not come back on reload. Success shows a toast and removes the banner (focus goes to the page heading); a failed
+ * the banner does not come back on reload; state for another dealer, or malformed, is ignored and left alone. Success shows a toast and removes the banner (focus goes to the page heading); a failed
  * email keeps it with the reason; an invitation that is no longer waiting (already accepted, or the user is gone) removes the action.
  *
  * Task 10 builds the real dealer page: move this there (it reads the router state itself; it needs only the tenant id).
@@ -40,20 +40,23 @@ export function InviteFailedBanner({ tenantId }: { tenantId: string }) {
   const location = useLocation();
   const navigate = useNavigate();
   const toast = useToast();
-  // Read once: the state is cleared below, so a reload does not show the banner again.
-  const [adminUserId] = useState(() => readInviteFailed(location.state));
+  // Read once: the state is cleared below, so a reload does not show the banner again. Only state for this dealer counts.
+  const [adminUserId] = useState(() => readInviteFailed(location.state, tenantId));
   const [sent, setSent] = useState(false);
   const [outcome, setOutcome] = useState<Outcome>({ kind: "none" });
   const wrapperRef = useRef<HTMLDivElement>(null);
 
-  const hasRouterState = location.state !== null && location.state !== undefined;
+  // Clear only this banner's own state: other state on a dealer page belongs to whoever put it there.
+  const ownStatePresent = readInviteFailed(location.state, tenantId) !== undefined;
   useEffect(() => {
-    if (hasRouterState) {
+    if (ownStatePresent) {
       void navigate({ pathname: location.pathname, search: location.search, hash: location.hash }, { replace: true, state: null });
     }
-  }, [hasRouterState, location.pathname, location.search, location.hash, navigate]);
+  }, [ownStatePresent, location.pathname, location.search, location.hash, navigate]);
 
   const resend = useAppMutation({
+    // Nothing of a finished run is kept in the mutation cache.
+    gcTime: 0,
     mutationFn: async (userId: string, { api }) => {
       const { error, response } = await api.POST("/ops/tenants/{tenantId}/users/{userId}/invite", {
         params: { path: { tenantId, userId } },

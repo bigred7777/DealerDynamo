@@ -41,6 +41,10 @@ describe("time zones for a new dealer", () => {
     expect(defaultTimeZone("America/Whitehorse")).toBe("Yukon Standard Time");
     expect(defaultTimeZone("America/Iqaluit")).toBe("Eastern Standard Time");
     expect(defaultTimeZone("Pacific/Honolulu")).toBe("Hawaiian Standard Time");
+    expect(defaultTimeZone("America/Puerto_Rico")).toBe("SA Western Standard Time");
+    expect(defaultTimeZone("America/St_Thomas")).toBe("SA Western Standard Time");
+    expect(defaultTimeZone("America/Blanc-Sablon")).toBe("SA Western Standard Time");
+    expect(defaultTimeZone("America/Atikokan")).toBe("SA Pacific Standard Time");
     expect(defaultTimeZone("Europe/Paris")).toBeUndefined();
     expect(defaultTimeZone("toString")).toBeUndefined();
     expect(defaultTimeZone(undefined)).toBeUndefined();

@@ -18,10 +18,12 @@ export class ApiError extends Error {
   /** The problem type URI, such as https://dealer-platform/errors/precondition-failed. */
   readonly type?: string;
   /**
-   * The problem's `detail`: a sentence the API writes itself (for example "Unknown plan."). Show it only where the endpoint's
-   * details are known to name no submitted value; `message` is the safe default.
+   * The problem's `detail`, exactly as the server wrote it (for example "Unknown plan.", or a sentence naming body properties in
+   * camelCase). Not for staff as it is: a screen may show it only through its own per-endpoint mapping from the sentences that
+   * endpoint is known to send to plain wording, with a generic fallback (see `features/dealers/createDealerErrors.ts`). `message` is
+   * the safe default.
    */
-  readonly detail?: string;
+  readonly serverDetail?: string;
   /** The machine-readable code refining the type (top-level `reasonCode` member); see `describeReason`. */
   readonly reasonCode?: string;
   /** Field name to messages (validation-failed). Only real field maps; a bare list of messages is in `messages`. */
@@ -37,7 +39,7 @@ export class ApiError extends Error {
     super(message);
     this.status = status;
     if (details.type !== undefined) this.type = details.type;
-    if (details.detail !== undefined) this.detail = details.detail;
+    if (details.serverDetail !== undefined) this.serverDetail = details.serverDetail;
     if (details.reasonCode !== undefined) this.reasonCode = details.reasonCode;
     if (details.fieldErrors !== undefined) this.fieldErrors = details.fieldErrors;
     if (details.messages !== undefined) this.messages = details.messages;
@@ -48,7 +50,7 @@ export class ApiError extends Error {
 
 export interface ApiErrorDetails {
   type?: string | undefined;
-  detail?: string | undefined;
+  serverDetail?: string | undefined;
   reasonCode?: string | undefined;
   fieldErrors?: Record<string, string[]> | undefined;
   messages?: string[] | undefined;
@@ -82,7 +84,7 @@ export function toApiError(response: Response, body: unknown): ApiError {
   const type = text(problem["type"]);
   return new ApiError(response.status, messageFor(response.status, text(problem["title"])), {
     type,
-    detail: text(problem["detail"]),
+    serverDetail: text(problem["detail"]),
     reasonCode: text(problem["reasonCode"]),
     fieldErrors: fieldErrorsOf(problem["errors"]),
     messages: messagesOf(problem["errors"]),

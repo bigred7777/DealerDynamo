@@ -76,8 +76,8 @@ describe("toApiError", () => {
       detail: "Unknown plan.",
     });
     expect(refusal.message).toBe("The request is not valid.");
-    expect(refusal.detail).toBe("Unknown plan.");
-    expect(toApiError(problem(400, {}), { title: "The request is not valid." }).detail).toBeUndefined();
+    expect(refusal.serverDetail).toBe("Unknown plan.");
+    expect(toApiError(problem(400, {}), { title: "The request is not valid." }).serverDetail).toBeUndefined();
   });
 
   it("Message_is_safe_to_show", () => {
