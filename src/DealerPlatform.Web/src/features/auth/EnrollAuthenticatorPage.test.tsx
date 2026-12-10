@@ -1,0 +1,106 @@
+import { screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it } from "vitest";
+import { axe } from "vitest-axe";
+import {
+  fakeAccountServer,
+  fakeAuthenticatorUri,
+  fakeEmail,
+  fakePassword,
+  fakeRecoveryCodes,
+  fakeSharedKey,
+  fakeTotp,
+} from "../../test/fakeAccount";
+import { renderApp } from "../../test/renderApp";
+import { server } from "../../test/server";
+
+describe("EnrollAuthenticatorPage", () => {
+  it("Enrolment_is_forced_when_required_and_shows_recovery_codes_once", async () => {
+    const fake = fakeAccountServer({ kind: "staff", enrolled: false });
+    server.use(...fake.handlers);
+    const app = renderApp("/sign-in");
+    const user = userEvent.setup();
+
+    await user.type(await screen.findByLabelText(/^Email address/), fakeEmail.staff);
+    await user.type(screen.getByLabelText(/^Password/), fakePassword);
+    await user.click(screen.getByRole("button", { name: "Sign in" }));
+
+    // Forced: the person lands on enrolment, not on the dealer list.
+    expect(await screen.findByRole("heading", { level: 1, name: "Set up your authenticator app" })).toHaveFocus();
+    expect(app.location()).toBe("/account/authenticator");
+
+    // The key in groups, the link as text and a QR code drawn here (an SVG with a name, no image fetched).
+    expect(await screen.findByText("TEST KEYT ESTK EYTE STKE Y234")).toBeInTheDocument();
+    expect(screen.getByText(fakeAuthenticatorUri)).toBeInTheDocument();
+    const qr = screen.getByRole("img", { name: /QR code/ });
+    expect(qr.tagName.toLowerCase()).toBe("svg");
+    expect(qr.querySelector("path")?.getAttribute("d")).toMatch(/^M\d/);
+    expect(document.querySelector("img")).toBeNull();
+    expect(screen.getByText(/type the key into the app instead/i)).toBeInTheDocument();
+    expect(await axe(document.body)).toHaveNoViolations();
+
+    // Copy puts the key without spaces on the clipboard.
+    await user.click(screen.getByRole("button", { name: "Copy key" }));
+    expect(await navigator.clipboard.readText()).toBe(fakeSharedKey);
+
+    // A wrong code is refused on the page.
+    await user.type(screen.getByLabelText(/^Code/), "000000");
+    await user.click(screen.getByRole("button", { name: "Check code" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("That code is not right.");
+
+    await user.clear(screen.getByLabelText(/^Code/));
+    await user.type(screen.getByLabelText(/^Code/), fakeTotp);
+    await user.click(screen.getByRole("button", { name: "Check code" }));
+
+    // Recovery codes, once, with the setup key gone from the page.
+    expect(await screen.findByRole("heading", { level: 1, name: "Save your recovery codes" })).toHaveFocus();
+    const list = screen.getByRole("list", { name: "Recovery codes" });
+    expect(within(list).getAllByRole("listitem").map((item) => item.textContent)).toEqual(fakeRecoveryCodes);
+    expect(screen.queryByText(fakeAuthenticatorUri)).not.toBeInTheDocument();
+    expect(await axe(document.body)).toHaveNoViolations();
+
+    await user.click(screen.getByRole("button", { name: "Copy codes" }));
+    expect(await navigator.clipboard.readText()).toBe(fakeRecoveryCodes.join("\n"));
+
+    // The confirmation is required before going on.
+    await user.click(screen.getByRole("button", { name: "Continue" }));
+    expect(await screen.findByText("Tick the box to confirm you have saved the codes.")).toBeInTheDocument();
+    expect(app.location()).toBe("/account/authenticator");
+
+    await user.click(screen.getByRole("checkbox", { name: /I have saved these/ }));
+    await user.click(screen.getByRole("button", { name: "Continue" }));
+    expect(await screen.findByRole("heading", { level: 1, name: "Dealers" })).toBeInTheDocument();
+    expect(app.location()).toBe("/dealers");
+    expect(screen.queryByText(fakeRecoveryCodes[0] ?? "")).not.toBeInTheDocument();
+
+    // Nothing secret was kept in the query or mutation cache (the next test covers the refused second enrolment).
+    expect(app.queryClient.getQueryCache().getAll().some((q) => JSON.stringify(q.state.data ?? null).includes(fakeSharedKey))).toBe(false);
+    expect(app.queryClient.getMutationCache().getAll()).toHaveLength(0);
+  });
+
+  it("an enrolled account is told it already has an authenticator", async () => {
+    server.use(...fakeAccountServer({ kind: "staff", session: "full" }).handlers);
+    renderApp("/account/authenticator");
+    expect(await screen.findByRole("alert")).toHaveTextContent("This account already has an authenticator app set up.");
+    expect(screen.getByRole("link", { name: "Continue" })).toHaveAttribute("href", "/");
+  });
+
+  it("a visit without a session goes to sign-in", async () => {
+    server.use(...fakeAccountServer({ kind: "staff" }).handlers);
+    const app = renderApp("/account/authenticator");
+    expect(await screen.findByRole("heading", { level: 1, name: "Sign in" })).toBeInTheDocument();
+    await waitFor(() => {
+      expect(app.location()).toBe("/sign-in");
+    });
+  });
+
+  it("leaving the page drops the setup key from the query cache", async () => {
+    server.use(...fakeAccountServer({ kind: "staff", enrolled: false, session: "restricted" }).handlers);
+    const app = renderApp("/account/authenticator");
+    await screen.findByText(fakeAuthenticatorUri);
+    app.unmount();
+    await waitFor(() => {
+      expect(app.queryClient.getQueryCache().getAll()).toHaveLength(0);
+    });
+  });
+});

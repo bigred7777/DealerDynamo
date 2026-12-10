@@ -4,6 +4,8 @@ import { afterAll, afterEach, beforeAll, expect } from "vitest";
 import * as axeMatchers from "vitest-axe/matchers";
 import type { AxeMatchers } from "vitest-axe/matchers";
 import { queryClient, resetUnauthorized } from "../api/queryClient";
+import { clearReturnPath } from "../app/returnPath";
+import { endSecondStep } from "../features/auth/signInFlow";
 import { server, unhandledRequests } from "./server";
 
 expect.extend(axeMatchers);
@@ -45,6 +47,8 @@ afterEach(() => {
   resetAntiforgery?.();
   resetUnauthorized();
   queryClient.clear();
+  clearReturnPath();
+  endSecondStep();
   if (unhandledRequests.length > 0) {
     const requests = unhandledRequests.splice(0).join(", ");
     throw new Error(`The test made requests no mock handler answered: ${requests}`);
