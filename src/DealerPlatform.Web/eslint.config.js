@@ -41,6 +41,25 @@ export default tseslint.config(
     ...jsxA11y.flatConfigs.strict,
   },
   {
+    // Screens create mutations with useAppMutation (src/api/useAppMutation.ts), which keeps a result that answers after the
+    // session ended away from every callback.
+    files: ["src/**/*.{ts,tsx}"],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          paths: [
+            {
+              name: "@tanstack/react-query",
+              importNames: ["useMutation"],
+              message: "Use useAppMutation from src/api/useAppMutation: it keeps late results from an ended session away from callbacks.",
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
     files: ["*.{js,ts}", "config/**/*.ts", "e2e/**/*.ts", "scripts/**/*.{js,mjs}"],
     languageOptions: {
       globals: globals.node,

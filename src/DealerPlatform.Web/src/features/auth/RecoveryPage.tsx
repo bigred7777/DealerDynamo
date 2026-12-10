@@ -14,6 +14,7 @@ import { SecondStepBanner } from "./SecondStepBanner";
 import { endSecondStep, hasSecondStep } from "./signInFlow";
 import { SignedInWithoutAccess } from "./SignedInWithoutAccess";
 import { useSignInRedirect } from "./useSignInRedirect";
+import { paths } from "../../app/paths";
 
 const schema = z.object({
   code: z.string().trim().min(1, "Enter one of your recovery codes."),
@@ -38,7 +39,7 @@ export function RecoveryPage() {
     return <Navigate to={redirect} replace />;
   }
   if (!allowed) {
-    return <Navigate to="/sign-in" replace />;
+    return <Navigate to={paths.signIn} replace />;
   }
 
   const onSubmit = async ({ code }: RecoveryValues) => {
@@ -80,10 +81,10 @@ export function RecoveryPage() {
               </form>
               <ul className={styles.links}>
                 <li>
-                  <Link to="/sign-in/two-factor">Use your authenticator app instead</Link>
+                  <Link to={paths.twoFactor}>Use your authenticator app instead</Link>
                 </li>
                 <li>
-                  <Link to="/sign-in" onClick={endSecondStep}>
+                  <Link to={paths.signIn} onClick={endSecondStep}>
                     Start again
                   </Link>
                 </li>

@@ -1,13 +1,29 @@
+import { useQuery } from "@tanstack/react-query";
 import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { describe, expect, it } from "vitest";
 import { axe } from "vitest-axe";
+import { api } from "../api/client";
 import { fakeAccountServer, fakeEmail, fakePassword, fakeTotp } from "../test/fakeAccount";
 import { problemResponse } from "../test/handlers";
 import { renderApp } from "../test/renderApp";
 import { server } from "../test/server";
+import { withRouteElement } from "../test/routeTable";
 import { rememberReturnPath, returnPathFor } from "./returnPath";
+import { routes } from "./routes";
+
+/** Stands in for a staff page: asks for the dealer list the moment it mounts. */
+function StaffFetchingPage() {
+  const query = useQuery({
+    queryKey: ["tenants"],
+    queryFn: async () => {
+      const { data, response } = await api.GET("/ops/tenants");
+      return response.ok ? data : null;
+    },
+  });
+  return <h1>{query.isSuccess ? "Staff page loaded" : "Staff page"}</h1>;
+}
 
 const tenantId = "00000000-0000-4000-8000-0000000000d1";
 
@@ -20,7 +36,10 @@ async function signInWithCode(email: string) {
   await user.click(screen.getByRole("button", { name: "Continue" }));
 }
 
-/** Fails the test (through the unhandled-request check) on any /ops request other than the role probe, and counts them. */
+/**
+ * Records every /ops request other than the role probe (answered with a 500 so the page gets nothing); the tests assert the list
+ * is empty.
+ */
 function forbidOtherOpsRequests() {
   const calls: string[] = [];
   server.use(
@@ -60,9 +79,13 @@ describe("RequireStaff", () => {
   it("sends a dealership user from a staff page to the placeholder, with no other /ops request", async () => {
     server.use(...fakeAccountServer({ kind: "dealerUser", session: "full" }).handlers);
     const calls = forbidOtherOpsRequests();
-    const app = renderApp(`/dealers/${tenantId}/limits`);
+    // A live trap: the staff page fetches /ops/tenants as soon as it mounts.
+    const app = renderApp(`/dealers/${tenantId}/limits`, undefined, {
+      routes: withRouteElement(routes, "/dealers/:tenantId/limits", <StaffFetchingPage />),
+    });
     expect(await screen.findByRole("heading", { level: 1, name: "Your DealerDynamo workspace is being set up" })).toBeInTheDocument();
     expect(app.location()).toBe("/welcome");
+    await new Promise((resolve) => setTimeout(resolve, 50));
     expect(calls).toEqual([]);
   });
 

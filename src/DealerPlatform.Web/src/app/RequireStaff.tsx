@@ -3,6 +3,7 @@ import { Navigate, useLocation, useNavigate } from "react-router";
 import { AccessDeniedPage, LoadingPage, UnavailablePage } from "./guardViews";
 import { homePath, rememberGuardedPath, type SignedInRole } from "./returnPath";
 import { useAuth } from "./useAuth";
+import { paths } from "./paths";
 
 /**
  * Sends a visitor who is not signed in (or whose authenticator is not set up yet) on to `to`, remembering the page so they come back
@@ -34,13 +35,13 @@ function RequireRole({ needs, children }: { needs: SignedInRole; children: React
   }
   switch (auth.signedOutReason) {
     case "enrollmentRequired":
-      return <SendOn to="/account/authenticator" needs={needs} />;
+      return <SendOn to={paths.authenticator} needs={needs} />;
     case "accessDenied":
       return <AccessDeniedPage />;
     case "unavailable":
       return <UnavailablePage />;
     default:
-      return <SendOn to="/sign-in" needs={needs} />;
+      return <SendOn to={paths.signIn} needs={needs} />;
   }
 }
 

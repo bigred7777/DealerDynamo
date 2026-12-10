@@ -1,12 +1,14 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useLocation, useNavigate } from "react-router";
 import { api, resetAntiforgery } from "../api/client";
 import { problemType, toApiError } from "../api/problem";
 import { markSessionEnded, onUnauthorized } from "../api/queryClient";
 import { endSecondStep } from "../features/auth/signInFlow";
+import { ToastContext } from "../ui/Toast/toastContext";
 import { AuthContext, signedInAccount, type AuthContextValue, type MeResponse, type Operator, type SignedOutReason } from "./authContext";
-import { clearReturnPath, isAuthPath, rememberReturnPath } from "./returnPath";
+import { paths } from "./paths";
+import { clearReturnPath, isAuthPath, pauseGuardedPaths, rememberReturnPath, resumeGuardedPaths } from "./returnPath";
 
 /** Router state the sign-in page reads to explain why the person is there. Holds no secret. */
 export interface SignInNotice {
@@ -21,6 +23,12 @@ type Snapshot =
   | { state: "dealerUser"; user: MeResponse };
 
 const mfaEnrollmentRequired = problemType("mfa-enrollment-required");
+
+/**
+ * How long to wait for the sign-in page to arrive after a session ends before taking the person there again. A navigation can be
+ * superseded (another navigation in the same moment) or held up; without this the guards would show their loading state forever.
+ */
+export const signInArrivalTimeoutMs = 1000;
 
 /** The reason a refused probe gives, or undefined for a plain 401 (nobody signed in). */
 function refusalReason(response: Response, body: unknown): SignedOutReason | undefined {
@@ -81,16 +89,89 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   // another 401, and after a sign-out whose request failed (the server session still valid) it would put the previous session's
   // data back into the cleared cache.
   const clearOnArrivalRef = useRef(false);
+  const arrivalTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  // Toasts belong to the session that showed them. The provider is optional so AuthProvider also works without one (App.test).
+  const toasts = useContext(ToastContext);
+  const toastsRef = useRef(toasts);
 
   useEffect(() => {
     locationRef.current = location;
     navigateRef.current = navigate;
   }, [location, navigate]);
 
+  useEffect(() => {
+    toastsRef.current = toasts;
+  }, [toasts]);
+
   const apply = useCallback((next: Snapshot) => {
     snapshotRef.current = next;
     setSnapshot(next);
+    if (next.state === "staff" || next.state === "dealerUser") {
+      // Signed in again: guards may remember pages for signed-out visitors once more (see signOut).
+      resumeGuardedPaths();
+    }
   }, []);
+
+  /** Drops the `ending` flag, keeping the rest of the signed-out state. */
+  const endEnding = useCallback(() => {
+    const current = snapshotRef.current;
+    if (current.state === "signedOut" && current.ending === true) {
+      apply({ state: "signedOut", signedOutReason: current.signedOutReason });
+    }
+  }, [apply]);
+
+  /**
+   * Checks, after `signInArrivalTimeoutMs`, that the sign-in page arrived. If not: clear the cache now (the guards have replaced
+   * the old page with their loading state, so nothing refetches) and go to sign-in again. If that does not arrive either, drop the
+   * `ending` flag so the guards stop waiting and send the person to sign-in themselves.
+   */
+  const expectArrival = useCallback(
+    (notice: SignInNotice) => {
+      const schedule = (attempt: number) => {
+        clearTimeout(arrivalTimerRef.current);
+        arrivalTimerRef.current = setTimeout(() => {
+          const current = snapshotRef.current;
+          if (!(current.state === "signedOut" && current.ending === true)) return;
+          if (clearOnArrivalRef.current) {
+            clearOnArrivalRef.current = false;
+            queryClient.clear();
+          }
+          if (attempt > 1) {
+            endEnding();
+          }
+          void navigateRef.current(paths.signIn, { replace: true, state: notice });
+          if (attempt === 1) schedule(2);
+        }, signInArrivalTimeoutMs);
+      };
+      schedule(1);
+    },
+    [queryClient, endEnding],
+  );
+
+  useEffect(
+    () => () => {
+      clearTimeout(arrivalTimerRef.current);
+    },
+    [],
+  );
+
+  /**
+   * The session has ended: later answers to its mutations are dropped (`markSessionEnded`), its toasts are dismissed, guards wait
+   * (`ending`), and the person is taken to sign-in, where the query cache is cleared on arrival.
+   */
+  const leaveForSignIn = useCallback(
+    (notice: SignInNotice) => {
+      markSessionEnded();
+      toastsRef.current?.dismissAll();
+      apply({ state: "signedOut", ending: true });
+      resetAntiforgery();
+      clearOnArrivalRef.current = true;
+      const navigated = navigateRef.current(paths.signIn, { replace: true, state: notice });
+      expectArrival(notice);
+      return navigated;
+    },
+    [apply, expectArrival],
+  );
 
   const refresh = useCallback(async () => {
     probeRunRef.current += 1;
@@ -124,40 +205,29 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           // loop. A second request answering 401 finds a plain signed-out state and is ignored.
           if (current.state === "signedOut" && current.signedOutReason === "enrollmentRequired") {
             probeRunRef.current += 1;
-            markSessionEnded();
-            apply({ state: "signedOut", ending: true });
-            resetAntiforgery();
-            clearOnArrivalRef.current = true;
-            const ended: SignInNotice = { notice: "sessionEnded" };
-            void navigateRef.current("/sign-in", { replace: true, state: ended });
+            void leaveForSignIn({ notice: "sessionEnded" });
           }
           return;
         }
         probeRunRef.current += 1;
         // Tied to this account: a different person signing in next goes to their own start page.
         rememberReturnPath(locationRef.current, account.role, account.id);
-        markSessionEnded();
-        apply({ state: "signedOut", ending: true });
-        resetAntiforgery();
-        const notice: SignInNotice = { notice: "sessionEnded" };
-        clearOnArrivalRef.current = true;
-        void navigateRef.current("/sign-in", { replace: true, state: notice });
+        void leaveForSignIn({ notice: "sessionEnded" });
       }),
-    [apply, queryClient],
+    [leaveForSignIn],
   );
 
   // Keyed on the location object, not the pathname: a replace to /sign-in from /sign-in is still an arrival. The page that used the
   // data has unmounted by now (guards wait while `endingSession` is true), so nothing refetches and nothing refills the cache.
   useEffect(() => {
-    if (clearOnArrivalRef.current && isAuthPath(location.pathname)) {
+    if (!isAuthPath(location.pathname)) return;
+    if (clearOnArrivalRef.current) {
       clearOnArrivalRef.current = false;
       queryClient.clear();
-      const current = snapshotRef.current;
-      if (current.state === "signedOut" && current.ending === true) {
-        apply({ state: "signedOut", signedOutReason: current.signedOutReason });
-      }
     }
-  }, [location, queryClient, apply]);
+    clearTimeout(arrivalTimerRef.current);
+    endEnding();
+  }, [location, queryClient, endEnding]);
 
   // Once a signed-in person is on an ordinary page again, the remembered page has served its purpose.
   useEffect(() => {
@@ -178,15 +248,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // Cleared here whether or not the server answered. The query cache is cleared on arrival at the sign-in page, as after an expiry.
     probeRunRef.current += 1;
     clearReturnPath();
+    // Until someone signs in again, a page reached afterwards (for example with Back) is not remembered for the next person.
+    pauseGuardedPaths();
     endSecondStep();
-    markSessionEnded();
-    apply({ state: "signedOut", ending: true });
-    resetAntiforgery();
-    clearOnArrivalRef.current = true;
-    const notice: SignInNotice = finished ? {} : { notice: "signOutIncomplete" };
-    await navigateRef.current("/sign-in", { replace: true, state: notice });
+    await leaveForSignIn(finished ? {} : { notice: "signOutIncomplete" });
     signingOutRef.current = false;
-  }, [apply]);
+  }, [leaveForSignIn]);
 
   const value = useMemo<AuthContextValue>(
     () => ({

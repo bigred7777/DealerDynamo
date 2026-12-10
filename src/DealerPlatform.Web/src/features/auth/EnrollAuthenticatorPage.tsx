@@ -17,6 +17,7 @@ import enrolStyles from "./EnrollAuthenticatorPage.module.css";
 import { QrCode } from "./QrCode";
 import { isProblem, send } from "./request";
 import { normaliseCode } from "./secondStep";
+import { paths } from "../../app/paths";
 
 /** The setup key is a secret: this query lives only while this page shows it (gcTime 0) and is removed once it is used. */
 const authenticatorKey = ["account", "authenticator"] as const;
@@ -73,7 +74,7 @@ function Setup({ onVerified }: { onVerified: (codes: string[]) => void }) {
 
   const failure = setup.error instanceof ApiError ? setup.error : undefined;
   if (signInAgain || failure?.status === 401) {
-    return <Navigate to="/sign-in" replace />;
+    return <Navigate to={paths.signIn} replace />;
   }
 
   const onSubmit = async ({ code }: CodeValues) => {
@@ -187,7 +188,7 @@ function RecoveryCodes({ codes }: { codes: string[] }) {
 
   if (done) {
     const account = signedInAccount(auth);
-    return <Navigate to={account === undefined ? "/sign-in" : destinationFor(account)} replace />;
+    return <Navigate to={account === undefined ? paths.signIn : destinationFor(account)} replace />;
   }
 
   const onContinue = async () => {

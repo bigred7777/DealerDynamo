@@ -1,8 +1,11 @@
+// This file tests the query client's own guard, which covers a plain useMutation too.
+// eslint-disable-next-line no-restricted-imports
 import { QueryClientProvider, useMutation } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { describe, expect, it, vi } from "vitest";
 import { createQueryClient, isSessionEnded, markSessionEnded, SessionEndedError } from "./queryClient";
+import { useAppMutation } from "./useAppMutation";
 
 function setup() {
   const client = createQueryClient({ retryDelay: 0 });
@@ -33,7 +36,7 @@ function setup() {
   };
 }
 
-describe("late mutation results", () => {
+describe("late mutation results (the query client's own guard, for any useMutation)", () => {
   it("a mutation that finishes in the same session runs its callbacks as usual", async () => {
     const t = setup();
     act(() => {
@@ -72,9 +75,34 @@ describe("late mutation results", () => {
     expect(isSessionEnded(new Error("test"))).toBe(false);
     // The error says nothing about the data or the person.
     expect(error).toHaveProperty("message", "The session ended before the change was confirmed.");
-    // onError and onSettled still run (with the SessionEndedError), so a screen can tell and ignore it.
-    expect(t.onError).toHaveBeenCalledTimes(1);
-    expect(t.onSettled).toHaveBeenCalledTimes(1);
+    // No screen callback hears of it.
+    expect(t.onError).not.toHaveBeenCalled();
+    expect(t.onSettled).not.toHaveBeenCalled();
+  });
+
+  it("a mutation that fails after the session ended calls neither onError nor onSettled", async () => {
+    const client = createQueryClient({ retryDelay: 0 });
+    const onError = vi.fn();
+    const onSettled = vi.fn();
+    let fail: (error: unknown) => void = () => undefined;
+    const promise = new Promise<string>((_resolve, reject) => {
+      fail = reject;
+    });
+    const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>;
+    const hook = renderHook(() => useMutation({ mutationFn: () => promise, onError, onSettled }), { wrapper });
+    act(() => {
+      hook.result.current.mutate();
+    });
+    markSessionEnded();
+    await act(async () => {
+      fail(new Error("test: late failure"));
+      await Promise.resolve();
+    });
+    await waitFor(() => {
+      expect(hook.result.current.isError).toBe(true);
+    });
+    expect(onError).not.toHaveBeenCalled();
+    expect(onSettled).not.toHaveBeenCalled();
   });
 
   it("a mutation started after the session ended is not affected", async () => {
@@ -91,5 +119,48 @@ describe("late mutation results", () => {
       expect(t.hook.result.current.isSuccess).toBe(true);
     });
     expect(t.client.getQueryData(["saved"])).toBe("test-new-value");
+  });
+});
+
+describe("useAppMutation", () => {
+  it("mutateAsync rejects with SessionEndedError when the answer, success or failure, comes after the session ended", async () => {
+    const client = createQueryClient({ retryDelay: 0 });
+    const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>;
+    let finish: { resolve: (value: string) => void; reject: (error: unknown) => void } = { resolve: () => undefined, reject: () => undefined };
+    const hook = renderHook(
+      () =>
+        useAppMutation({
+          mutationFn: () =>
+            new Promise<string>((resolve, reject) => {
+              finish = { resolve, reject };
+            }),
+        }),
+      { wrapper },
+    );
+    for (const outcome of ["resolve", "reject"] as const) {
+      let settled: unknown;
+      act(() => {
+        hook.result.current.mutateAsync().then(
+          () => {
+            settled = "resolved";
+          },
+          (error: unknown) => {
+            settled = error;
+          },
+        );
+      });
+      await waitFor(() => {
+        expect(hook.result.current.isPending).toBe(true);
+      });
+      markSessionEnded();
+      await act(async () => {
+        if (outcome === "resolve") finish.resolve("test-late");
+        else finish.reject(new Error("test: late failure"));
+        await Promise.resolve();
+      });
+      await waitFor(() => {
+        expect(settled).toBeInstanceOf(SessionEndedError);
+      });
+    }
   });
 });

@@ -1,4 +1,4 @@
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
@@ -11,6 +11,7 @@ import { server } from "../test/server";
 import { api } from "./client";
 import { ifMatch, readEtag } from "./etag";
 import { ApiError, isStaleWrite, toApiError } from "./problem";
+import { useAppMutation } from "./useAppMutation";
 
 function problem(status: number, body: unknown, headers: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/problem+json", ...headers } });
@@ -120,7 +121,7 @@ function SettingForm() {
       return { value: row?.value ?? "", etag: row?.rowVersion ?? "" };
     },
   });
-  const save = useMutation({
+  const save = useAppMutation({
     mutationFn: async (next: string) => {
       const etag = setting.data?.etag ?? "";
       const { error, response } = await api.PUT("/ops/tenants/{tenantId}/settings/{key}", {

@@ -1,11 +1,32 @@
+import { useQuery } from "@tanstack/react-query";
 import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { describe, expect, it } from "vitest";
 import { axe } from "vitest-axe";
+import { api } from "../../api/client";
 import { fakeAccountServer, fakeEmail } from "../../test/fakeAccount";
 import { renderApp } from "../../test/renderApp";
+import { routes } from "../../app/routes";
+import { withRouteElement } from "../../test/routeTable";
 import { server } from "../../test/server";
+
+/** Stands in for a staff page: asks for the dealer list the moment it mounts. */
+function StaffFetchingPage() {
+  const query = useQuery({
+    queryKey: ["tenants"],
+    queryFn: async () => {
+      const { data, response } = await api.GET("/ops/tenants");
+      return response.ok ? data : null;
+    },
+  });
+  return (
+    <>
+      <h1>Staff dealer list</h1>
+      <p>{query.isSuccess ? "Loaded" : "Loading"}</p>
+    </>
+  );
+}
 
 describe("DealerUserPlaceholderPage", () => {
   it("Dealer_user_never_calls_ops_endpoints_after_the_role_check", async () => {
@@ -13,39 +34,39 @@ describe("DealerUserPlaceholderPage", () => {
     const forbidden: string[] = [];
     server.use(
       ...fake.handlers,
-      // Any /ops call other than the role probe fails the test.
+      // Any /ops call other than the role probe is recorded, and the test asserts there were none.
       http.all("/ops/*", ({ request }) => {
         const path = new URL(request.url).pathname;
         if (path === "/ops/me") return undefined;
         forbidden.push(`${request.method} ${path}`);
-        return HttpResponse.json({ problem: "test: this request must not be made" }, { status: 500 });
+        return HttpResponse.json({ items: [] });
       }),
     );
-    const app = renderApp("/");
-    const heading = await screen.findByRole("heading", { level: 1, name: "Your DealerDynamo workspace is being set up" });
-    await waitFor(() => {
-      expect(heading).toHaveFocus();
-    });
-    expect(app.location()).toBe("/welcome");
-    await waitFor(() => {
-      expect(document.title).toBe("Your DealerDynamo workspace is being set up · DealerDynamo");
-    });
-    expect(screen.getByText(fakeEmail.dealerUser)).toBeInTheDocument();
-    expect(screen.queryByRole("navigation", { name: "Main menu" })).not.toBeInTheDocument();
-    expect(await axe(document.body)).toHaveNoViolations();
+    // A live trap: the staff page at /dealers fetches /ops/tenants as soon as it mounts, as the dealer list will.
+    const table = withRouteElement(routes, "/dealers", <StaffFetchingPage />);
 
-    // Nothing cached for a dealership user.
-    expect(app.queryClient.getQueryCache().getAll()).toHaveLength(0);
-    app.unmount();
-
-    // Staff pages send the person straight back, still with no /ops request.
-    const second = renderApp("/dealers/new");
-    await screen.findByRole("heading", { level: 1, name: "Your DealerDynamo workspace is being set up" });
+    for (const start of ["/", "/dealers"]) {
+      const app = renderApp(start, undefined, { routes: table });
+      const heading = await screen.findByRole("heading", { level: 1, name: "Your DealerDynamo workspace is being set up" });
+      await waitFor(() => {
+        expect(heading).toHaveFocus();
+      });
+      expect(app.location()).toBe("/welcome");
+      await waitFor(() => {
+        expect(document.title).toBe("Your DealerDynamo workspace is being set up · DealerDynamo");
+      });
+      expect(screen.getByText(fakeEmail.dealerUser)).toBeInTheDocument();
+      expect(screen.queryByRole("navigation", { name: "Main menu" })).not.toBeInTheDocument();
+      expect(screen.queryByText("Staff dealer list")).not.toBeInTheDocument();
+      expect(await axe(document.body)).toHaveNoViolations();
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      // Nothing cached for a dealership user.
+      expect(app.queryClient.getQueryCache().getAll()).toHaveLength(0);
+      app.unmount();
+    }
 
     expect(forbidden).toEqual([]);
     expect(fake.requests.filter((r) => r.path === "/ops/me")).toHaveLength(2);
-    expect(second.location()).toBe("/welcome");
-    expect(second.queryClient.getQueryCache().getAll()).toHaveLength(0);
   });
 
   it("signs out", async () => {

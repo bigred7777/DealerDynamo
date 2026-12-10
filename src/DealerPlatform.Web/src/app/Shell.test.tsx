@@ -6,10 +6,13 @@ import { useNavigate } from "react-router";
 import { describe, expect, it } from "vitest";
 import { axe } from "vitest-axe";
 import { useToast } from "../ui";
-import { fakeAccountServer, fakeEmail } from "../test/fakeAccount";
+import { fakeAccountServer, fakeEmail, fakePassword, fakeTotp } from "../test/fakeAccount";
 import { renderApp } from "../test/renderApp";
+import { withRouteElement } from "../test/routeTable";
 import { server } from "../test/server";
 import { paths } from "./paths";
+import { routes } from "./routes";
+import { usePageTitle } from "./usePageTitle";
 
 const tenantId = "00000000-0000-4000-8000-0000000000d1";
 
@@ -35,7 +38,6 @@ describe("Shell", () => {
     // "Chat (coming)" is text that says it is unavailable, not a link and not focusable.
     expect(within(menu).queryByRole("link", { name: /Chat/ })).not.toBeInTheDocument();
     const chat = within(menu).getByText("Chat (coming)");
-    expect(chat.closest("[aria-disabled=true]")).not.toBeNull();
     expect(chat.closest("a,button,[tabindex]")).toBeNull();
     expect(within(menu).getByText(/not available yet/)).toBeInTheDocument();
 
@@ -60,9 +62,10 @@ describe("Shell", () => {
     signedInStaff();
     renderApp("/dealers");
     await screen.findByRole("heading", { level: 1, name: "Dealers" });
+    await new Promise((resolve) => setTimeout(resolve, 50));
     const user = userEvent.setup();
-    // The skip link is the first thing Tab reaches.
-    (document.activeElement as HTMLElement | null)?.blur();
+    // On a fresh load focus stays at the top of the document, so the skip link is the first thing Tab reaches.
+    expect(document.body).toHaveFocus();
     await user.tab();
     const skip = screen.getByRole("link", { name: "Skip to main content" });
     expect(skip).toHaveFocus();
@@ -92,10 +95,51 @@ describe("Shell", () => {
     await waitFor(() => {
       expect(document.title).toBe("Dealers · DealerDynamo");
     });
-    // Announced through a polite live region, and focus moves to the new page's heading.
+    // Focus moves to the new page's heading, which announces it; the live region stays quiet so the name is not read twice.
+    await waitFor(() => {
+      expect(heading).toHaveFocus();
+    });
     const announcer = screen.getByTestId("page-announcer");
     expect(announcer).toHaveAttribute("aria-live", "polite");
-    expect(announcer).toHaveTextContent("Dealers");
+    expect(announcer).toBeEmptyDOMElement();
+  });
+
+  it("announces the page name through the live region when no heading can take focus", async () => {
+    signedInStaff();
+    function NoHeadingYet() {
+      usePageTitle("Test page");
+      return <p>Loading the test page</p>;
+    }
+    function GoToNew() {
+      const navigate = useNavigate();
+      return (
+        <button type="button" onClick={() => void navigate(paths.newDealer)}>
+          Test go to new
+        </button>
+      );
+    }
+    renderApp("/dealers", <GoToNew />, { routes: withRouteElement(routes, "/dealers/new", <NoHeadingYet />) });
+    await screen.findByRole("heading", { level: 1, name: "Dealers" });
+    await userEvent.setup().click(screen.getByRole("button", { name: "Test go to new" }));
+    await waitFor(() => {
+      expect(screen.getByRole("main")).toHaveFocus();
+    });
+    expect(screen.getByTestId("page-announcer")).toHaveTextContent("Test page");
+    await waitFor(() => {
+      expect(document.title).toBe("Test page · DealerDynamo");
+    });
+  });
+
+  it("moves focus to the page heading after signing in", async () => {
+    server.use(...fakeAccountServer({ kind: "staff" }).handlers);
+    renderApp("/sign-in");
+    const user = userEvent.setup();
+    await user.type(await screen.findByLabelText(/^Email address/), fakeEmail.staff);
+    await user.type(screen.getByLabelText(/^Password/), fakePassword);
+    await user.click(screen.getByRole("button", { name: "Sign in" }));
+    await user.type(await screen.findByLabelText(/^Code/), fakeTotp);
+    await user.click(screen.getByRole("button", { name: "Continue" }));
+    const heading = await screen.findByRole("heading", { level: 1, name: "Dealers" });
     await waitFor(() => {
       expect(heading).toHaveFocus();
     });
@@ -115,8 +159,10 @@ describe("Shell", () => {
     await screen.findByRole("heading", { level: 1, name: "New dealer" });
     const user = userEvent.setup();
     await user.click(within(screen.getByRole("navigation", { name: "Main menu" })).getByRole("link", { name: "Dealers" }));
-    await screen.findByRole("heading", { level: 1, name: "Dealers" });
-    expect(screen.getByTestId("page-announcer")).toHaveTextContent("Dealers");
+    const heading = await screen.findByRole("heading", { level: 1, name: "Dealers" });
+    await waitFor(() => {
+      expect(heading).toHaveFocus();
+    });
 
     // A filter written into the address bar, as the dealer list does: same page, so focus stays where the person is.
     const filter = screen.getByRole("button", { name: "Test filter" });

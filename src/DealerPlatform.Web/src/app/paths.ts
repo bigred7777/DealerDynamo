@@ -19,6 +19,12 @@ export const dealerTabs: readonly { tab: DealerTab; label: string }[] = [
 export const routePatterns = {
   home: "/",
   signIn: "/sign-in",
+  twoFactor: "/sign-in/two-factor",
+  recovery: "/sign-in/recovery",
+  authenticator: "/account/authenticator",
+  forgotPassword: "/account/forgot-password",
+  resetPassword: "/account/reset-password",
+  acceptInvite: "/account/accept-invite",
   welcome: "/welcome",
   dealers: "/dealers",
   newDealer: "/dealers/new",
@@ -31,6 +37,17 @@ const dealerPath = (tenantId: string) => `/dealers/${encodeURIComponent(tenantId
 export const paths = {
   home: "/",
   signIn: "/sign-in",
+  /** The sign-in code step. */
+  twoFactor: "/sign-in/two-factor",
+  /** The recovery code step. */
+  recovery: "/sign-in/recovery",
+  /** Setting up the authenticator app (enrolment). */
+  authenticator: "/account/authenticator",
+  forgotPassword: "/account/forgot-password",
+  /** The page the password-reset email links to (the API's `Account:PasswordResetUrl`). */
+  resetPassword: "/account/reset-password",
+  /** The page the invitation email links to (the API's `Account:InviteUrl`). */
+  acceptInvite: "/account/accept-invite",
   welcome: "/welcome",
   dealers: "/dealers",
   newDealer: "/dealers/new",

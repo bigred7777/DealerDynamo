@@ -7,6 +7,7 @@ import { NewPasswordForm, type NewPasswordProblem } from "./NewPasswordForm";
 import { passwordProblem } from "./passwordProblem";
 import { isProblem, send } from "./request";
 import { useLinkParams } from "./useLinkParams";
+import { paths } from "../../app/paths";
 
 const linkParams = ["token"] as const;
 
@@ -49,7 +50,7 @@ export function AcceptInvitePage() {
           Sign in with the email address the invitation was sent to and your new password. You will then set up an authenticator app.
         </p>
         <p className={styles.text}>
-          <Link to="/sign-in">Sign in</Link>
+          <Link to={paths.signIn}>Sign in</Link>
         </p>
       </AuthLayout>
     );
@@ -63,10 +64,10 @@ export function AcceptInvitePage() {
         </p>
         <ul className={styles.links}>
           <li>
-            <Link to="/sign-in">Go to sign in</Link>
+            <Link to={paths.signIn}>Go to sign in</Link>
           </li>
           <li>
-            <Link to="/account/forgot-password">Reset your password</Link>
+            <Link to={paths.forgotPassword}>Reset your password</Link>
           </li>
         </ul>
       </AuthLayout>
@@ -81,7 +82,7 @@ export function AcceptInvitePage() {
           invited you to send a new invitation.
         </p>
         <p className={styles.text}>
-          <Link to="/sign-in">Go to sign in</Link>
+          <Link to={paths.signIn}>Go to sign in</Link>
         </p>
       </AuthLayout>
     );

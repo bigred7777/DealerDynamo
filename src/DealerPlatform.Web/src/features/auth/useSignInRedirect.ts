@@ -1,6 +1,7 @@
 import { signedInAccount } from "../../app/authContext";
 import { destinationFor } from "../../app/returnPath";
 import { useAuth } from "../../app/useAuth";
+import { paths } from "../../app/paths";
 
 /**
  * Where the sign-in pages send the person instead of showing themselves, or undefined to stay:
@@ -15,7 +16,7 @@ export function useSignInRedirect(): string | undefined {
     return destinationFor(account);
   }
   if (auth.state === "signedOut" && auth.signedOutReason === "enrollmentRequired") {
-    return "/account/authenticator";
+    return paths.authenticator;
   }
   return undefined;
 }

@@ -136,6 +136,9 @@ export function ToastProvider({ children }: { children: ReactNode }) {
         const id = nextId.current++;
         setToasts((current) => [...current, { id, message, tone: options?.tone ?? "neutral" }]);
       },
+      dismissAll() {
+        setToasts([]);
+      },
     }),
     [],
   );

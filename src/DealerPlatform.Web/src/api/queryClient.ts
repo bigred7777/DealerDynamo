@@ -55,14 +55,19 @@ let sessionGeneration = 0;
 
 /**
  * Called by `AuthProvider` the moment a session ends (sign-out, expiry, or a restricted session that expires). Every mutation that
- * started before this call and finishes after it is treated as a late result: see `createQueryClient`.
+ * started before this call and answers after it is a late result: see `createQueryClient` and `useAppMutation`.
  */
 export function markSessionEnded(): void {
   sessionGeneration += 1;
 }
 
+/** The current session's number; compare two readings to tell whether a session ended in between. */
+export function currentSessionGeneration(): number {
+  return sessionGeneration;
+}
+
 /**
- * The error a mutation fails with when the session it started in has ended before its answer came back. Its result is dropped so it
+ * The error a mutation fails with when the session it started in ended before its answer came back. Its result is dropped so it
  * cannot reach the next session's cache. The message is fixed and says nothing about the change.
  */
 export class SessionEndedError extends Error {
@@ -72,31 +77,51 @@ export class SessionEndedError extends Error {
   }
 }
 
-/** Whether a mutation's error is a late result from a session that has ended: show nothing for it (the person is signing in). */
+/** Whether an error is a late result from a session that has ended. Needed only by `mutateAsync` callers: show nothing for it. */
 export function isSessionEnded(error: unknown): error is SessionEndedError {
   return error instanceof SessionEndedError;
+}
+
+/** A mutation as the cache hooks see it: its options can be replaced. */
+interface GuardedMutation {
+  options: object;
+  setOptions: (options: never) => void;
 }
 
 /**
  * A query client with the app's rules: queries retry per `shouldRetryQuery`, mutations never retry.
  *
- * Late mutation results: the mutation cache notes the session each mutation starts in. If the session has ended by the time the
- * mutation's answer arrives, the cache's own success hook (which TanStack Query runs before the mutation's `onSuccess`) throws
- * `SessionEndedError`, so the mutation's `onSuccess` and success-path `onSettled` never run, nothing it would have written reaches
- * the cache, and the mutation fails with that error instead. Every `useMutation` gets this without doing anything; a screen's
- * `onError` (or a `mutateAsync` caller) should ignore an error for which `isSessionEnded(error)` is true.
+ * Late mutation results. The mutation cache notes the session each mutation starts in. TanStack Query runs the cache's own
+ * `onSuccess` and `onError` before the mutation's callbacks. When the session has ended by then, the cache hook removes the
+ * mutation's `onSuccess`, `onError` and `onSettled`, so no screen callback runs: no cache write, no optimistic rollback into the next
+ * session's cache, no toast or banner. On the success path it also throws `SessionEndedError`, so the mutation ends as an error and
+ * its data is never kept. (The error path must not throw: TanStack Query would report that as an unhandled rejection.) Per-call
+ * callbacks passed to `mutate(variables, { ... })` belong to the component's observer, which this cannot reach: `useAppMutation`
+ * covers those, and is the only way screens create mutations.
  */
 export function createQueryClient({ retryDelay }: QueryClientOptions = {}): QueryClient {
   const startedIn = new WeakMap<object, number>();
+  const isLate = (mutation: object) => {
+    const started = startedIn.get(mutation);
+    return started !== undefined && started !== sessionGeneration;
+  };
+  const silence = (mutation: GuardedMutation) => {
+    mutation.setOptions({ ...mutation.options, onSuccess: undefined, onError: undefined, onSettled: undefined } as never);
+  };
   return new QueryClient({
     mutationCache: new MutationCache({
       onMutate: (_variables, mutation) => {
         startedIn.set(mutation, sessionGeneration);
       },
       onSuccess: (_data, _variables, _onMutateResult, mutation) => {
-        const started = startedIn.get(mutation);
-        if (started !== undefined && started !== sessionGeneration) {
+        if (isLate(mutation)) {
+          silence(mutation);
           throw new SessionEndedError();
+        }
+      },
+      onError: (_error, _variables, _onMutateResult, mutation) => {
+        if (isLate(mutation)) {
+          silence(mutation);
         }
       },
     }),

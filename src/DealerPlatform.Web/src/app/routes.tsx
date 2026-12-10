@@ -47,13 +47,13 @@ export const staffRoutes: RouteObject[] = [
  */
 export const routes: RouteObject[] = [
   { path: routePatterns.home, element: <HomeRedirect /> },
-  { path: "/sign-in", element: <SignInPage /> },
-  { path: "/sign-in/two-factor", element: <TwoFactorPage /> },
-  { path: "/sign-in/recovery", element: <RecoveryPage /> },
-  { path: "/account/authenticator", element: <EnrollAuthenticatorPage /> },
-  { path: "/account/forgot-password", element: <ForgotPasswordPage /> },
-  { path: "/account/reset-password", element: <ResetPasswordPage /> },
-  { path: "/account/accept-invite", element: <AcceptInvitePage /> },
+  { path: routePatterns.signIn, element: <SignInPage /> },
+  { path: routePatterns.twoFactor, element: <TwoFactorPage /> },
+  { path: routePatterns.recovery, element: <RecoveryPage /> },
+  { path: routePatterns.authenticator, element: <EnrollAuthenticatorPage /> },
+  { path: routePatterns.forgotPassword, element: <ForgotPasswordPage /> },
+  { path: routePatterns.resetPassword, element: <ResetPasswordPage /> },
+  { path: routePatterns.acceptInvite, element: <AcceptInvitePage /> },
   {
     path: routePatterns.welcome,
     element: (

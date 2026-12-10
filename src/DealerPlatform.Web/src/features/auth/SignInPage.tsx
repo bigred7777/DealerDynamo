@@ -13,6 +13,7 @@ import { isProblem, send } from "./request";
 import { endSecondStep, startSecondStep } from "./signInFlow";
 import { SignedInWithoutAccess } from "./SignedInWithoutAccess";
 import { useSignInRedirect } from "./useSignInRedirect";
+import { paths } from "../../app/paths";
 
 /** The one message for a refused password step: it never says which part was wrong, or whether the address has an account. */
 const genericSignInMessage = "That email or password is not right, or the account is locked.";
@@ -75,13 +76,13 @@ export function SignInPage() {
     }
     if (result.data.requiresTwoFactor) {
       startSecondStep();
-      await navigate("/sign-in/two-factor");
+      await navigate(paths.twoFactor);
       return;
     }
     // The browser now has a session: the antiforgery token it had belongs to the signed-out visitor.
     resetAntiforgery();
     if (result.data.mfaEnrollmentRequired) {
-      await navigate("/account/authenticator");
+      await navigate(paths.authenticator);
       return;
     }
     await auth.refresh();
@@ -124,7 +125,7 @@ export function SignInPage() {
             </div>
           </form>
           <p className={styles.text}>
-            <Link to="/account/forgot-password">Forgot your password?</Link>
+            <Link to={paths.forgotPassword}>Forgot your password?</Link>
           </p>
         </>
       )}
