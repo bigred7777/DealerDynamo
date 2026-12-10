@@ -224,3 +224,12 @@ describe("conflict handling", () => {
     expect(screen.getByLabelText("Greeting")).toHaveValue("Good morning");
   });
 });
+
+describe("reasonCodeOf", () => {
+  it("takes the reasonCode member, else a problem type that is its own reason", async () => {
+    const { ApiError, problemType, reasonCodeOf } = await import("./problem");
+    expect(reasonCodeOf(new ApiError(409, "x", { reasonCode: "account-changed", type: problemType("conflict") }))).toBe("account-changed");
+    expect(reasonCodeOf(new ApiError(409, "x", { type: problemType("tenant-closed") }))).toBe("tenant-closed");
+    expect(reasonCodeOf(new ApiError(409, "x", { type: problemType("conflict") }))).toBeUndefined();
+  });
+});

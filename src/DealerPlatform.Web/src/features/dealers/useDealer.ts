@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { useParams } from "react-router";
+import { useOutletContext, useParams } from "react-router";
 import { readApi } from "../../api/client";
 import { toApiError } from "../../api/problem";
 import type { components } from "../../api/schema";
@@ -49,4 +49,18 @@ export function useDealer(tenantId: string) {
 /** The `:tenantId` of the dealer page's address. Inside `DealerLayout`'s tab pages it is always a tenant id (a UUID). */
 export function useDealerTenantId(): string {
   return useParams().tenantId ?? "";
+}
+
+/** What `DealerLayout` hands its tab pages besides the dealer. */
+export interface DealerPageContext {
+  /**
+   * The viewer's local today, kept current past midnight (`useViewerToday`). Use it for anything that depends on the day (trial
+   * ends, "expired"). Tests fix it through `<DealerLayout today={...} />`.
+   */
+  today: Date;
+}
+
+/** Inside a tab page of `DealerLayout`: `{ today }`. */
+export function useDealerPage(): DealerPageContext {
+  return useOutletContext<DealerPageContext>();
 }

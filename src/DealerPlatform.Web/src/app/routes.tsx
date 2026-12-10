@@ -31,10 +31,10 @@ export const staffRoutes: RouteObject[] = [
     element: <DealerLayout />,
     children: [
       { index: true, element: <DealerHomeRedirect /> },
-      { path: "texting", element: <DealerTabPlaceholderPage tab="texting" /> },
-      { path: "email", element: <DealerTabPlaceholderPage tab="email" /> },
-      { path: "limits", element: <DealerTabPlaceholderPage tab="limits" /> },
-      { path: "settings", element: <DealerTabPlaceholderPage tab="settings" /> },
+      { path: "texting", element: <DealerTabPlaceholderPage /> },
+      { path: "email", element: <DealerTabPlaceholderPage /> },
+      { path: "limits", element: <DealerTabPlaceholderPage /> },
+      { path: "settings", element: <DealerTabPlaceholderPage /> },
     ],
   },
 ];

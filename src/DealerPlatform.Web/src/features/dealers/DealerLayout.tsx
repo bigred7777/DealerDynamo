@@ -1,10 +1,11 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { NavLink, Outlet, useMatch, useParams } from "react-router";
 import { ApiError, NetworkError } from "../../api/problem";
 import { NotFoundPage } from "../../app/NotFoundPage";
 import { dealerTabs, isTenantId, paths, routePatterns } from "../../app/paths";
-import { mainContentId } from "../../app/Shell";
+import { mainContentId, navigationFocusAttribute } from "../../app/Shell";
 import { usePageTitle } from "../../app/usePageTitle";
+import { useViewerToday } from "../../app/useViewerToday";
 import { Banner, ErrorState, PageHeader, Pill, Spinner } from "../../ui";
 import { cx } from "../../ui/cx";
 import { accountState } from "./dealerRows";
@@ -13,10 +14,10 @@ import { InviteFailedBanner } from "./InviteFailedBanner";
 import { StatusDialog } from "./StatusDialog";
 import { StatusMenu } from "./StatusMenu";
 import type { TenantStatus } from "./statusChanges";
-import { useDealer, type TenantDetail } from "./useDealer";
+import { useDealer, type DealerPageContext, type TenantDetail } from "./useDealer";
 
 export interface DealerLayoutProps {
-  /** The viewer's current time (trial pill, trial end rule). Tests pass a fixed one; the app leaves it out. */
+  /** The viewer's local today (trial pill, trial end rule, tab pages). Tests pass a fixed one; the app leaves it out (kept current). */
   today?: Date | undefined;
 }
 
@@ -64,15 +65,24 @@ function DealerFailed({ error, onRetry }: { error: unknown; onRetry: () => void 
 }
 
 /** The dealer's page once it has loaded: header, account state, tabs, the tab's page and the status dialog. */
-function DealerLoaded({ tenant, today }: { tenant: TenantDetail; today: Date | undefined }) {
-  const tab = useMatch(`${routePatterns.dealer}/:tab`)?.params.tab;
+function DealerLoaded({ tenant, today: fixedToday }: { tenant: TenantDetail; today: Date | undefined }) {
+  // Any route under a tab (a nested page too) belongs to that tab: the pattern ends in a splat.
+  const tab = useMatch(`${routePatterns.dealer}/:tab/*`)?.params.tab;
   const tabLabel = dealerTabs.find((item) => item.tab === tab)?.label;
   usePageTitle(tabLabel === undefined ? tenant.name : `${tenant.name} · ${tabLabel}`);
-  const [viewerToday] = useState(() => today ?? new Date());
+  const today = useViewerToday(fixedToday);
   const [dialog, setDialog] = useState<TenantStatus | undefined>(undefined);
   const menuButtonRef = useRef<HTMLButtonElement>(null);
+  const tabHeadingId = useId();
   const isClosed = tenant.status === "Closed";
-  const account = accountState(tenant, viewerToday);
+  const context: DealerPageContext = { today };
+
+  // Focus on a change of page: arriving at the dealer, the shell focuses the h1 (the dealer's name). Moving between its tabs, the
+  // tab's h2 is marked for the shell instead, so the person lands on the part that changed. Tab pages never move focus themselves.
+  const [shownTab, setShownTab] = useState({ tab, switched: false });
+  if (shownTab.tab !== tab) setShownTab({ tab, switched: true });
+
+  const account = accountState(tenant, today);
 
   // Opened while the shell had to put focus on <main> (no heading yet while loading): the heading takes it now.
   useEffect(() => {
@@ -133,12 +143,20 @@ function DealerLoaded({ tenant, today }: { tenant: TenantDetail; today: Date | u
           ))}
         </ul>
       </nav>
-      <div className={styles.panel}>
-        <Outlet />
-      </div>
-      {dialog !== undefined && (
-        <StatusDialog tenant={tenant} target={dialog} now={today} onClose={closeDialog} onChanged={closeDialog} />
-      )}
+      <section aria-labelledby={tabHeadingId} className={styles.panel}>
+        {tabLabel !== undefined && (
+          <h2
+            id={tabHeadingId}
+            tabIndex={-1}
+            className={styles.tabHeading}
+            {...(shownTab.switched ? { [navigationFocusAttribute]: "" } : {})}
+          >
+            {tabLabel}
+          </h2>
+        )}
+        <Outlet context={context} />
+      </section>
+      {dialog !== undefined && <StatusDialog tenant={tenant} target={dialog} today={today} onClose={closeDialog} onChanged={closeDialog} />}
     </>
   );
 }
@@ -146,10 +164,10 @@ function DealerLoaded({ tenant, today }: { tenant: TenantDetail; today: Date | u
 /** One dealer's page, for a `tenantId` that is a tenant id. */
 function DealerPage({ tenantId, today }: { tenantId: string; today: Date | undefined }) {
   const { tenant, result } = useDealer(tenantId);
-  // `/dealers/:tenantId` itself only redirects to the texting tab (passing router state on): render nothing of the page there, so
-  // the invitation banner reads and clears its state once, on the tab. The dealer is already being fetched for it.
-  const onTab = useMatch(`${routePatterns.dealer}/:tab`) !== null;
-  if (!onTab) return <Outlet />;
+  // `/dealers/:tenantId` itself (the index route) only redirects to the texting tab (passing router state on): render nothing of the
+  // page there, so the invitation banner reads and clears its state once, on the tab. The dealer is already being fetched for it.
+  const onIndex = useMatch(routePatterns.dealer) !== null;
+  if (onIndex) return <Outlet />;
   if (tenant !== undefined) return <DealerLoaded tenant={tenant} today={today} />;
   const error = result.error;
   if (error instanceof ApiError && error.status === 404) return <NotFoundPage />;
@@ -172,7 +190,8 @@ function DealerPage({ tenantId, today }: { tenantId: string; today: Date | undef
  * Once loaded: the breadcrumb "Dealers / {name}", the name as the page heading, the account pill (as in the dealer list) and the
  * number of stores, the "Change status" menu (none for a Closed dealer, which instead shows "This dealer is closed"), the
  * invitation banner from the new-dealer page, the tabs as links (`nav` "Dealer sections", the current one `aria-current="page"`),
- * and the tab's own page (the child route). The tab pages render only once the dealer has loaded; they read it with `useDealer`.
+ * the tab's name as an h2, and the tab's own page (the child route, with `useDealerPage()` context `{ today }`). The tab pages render
+ * only once the dealer has loaded; they read it with `useDealer`.
  * The document title is "{name} · {tab}". Everything is keyed by the dealer id, so nothing (banner, dialog) carries over to
  * another dealer.
  */

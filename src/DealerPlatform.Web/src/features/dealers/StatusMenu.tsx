@@ -14,8 +14,8 @@ export interface StatusMenuProps {
 /**
  * The "Change status" menu: a disclosure (a button with `aria-expanded`) that shows one button per change the server allows from
  * `status` (`statusChangesFrom`). Not Radix's dropdown menu, whose modal mode injects a style element that the
- * Content-Security-Policy blocks. Escape closes it and puts focus back on its button; a click outside closes it. Render nothing
- * for a Closed dealer (the caller leaves it out).
+ * Content-Security-Policy blocks. Escape (while focus is in it) closes it and puts focus back on its button; a click outside, or
+ * focus leaving it, closes it. Render nothing for a Closed dealer (the caller leaves it out).
  */
 export function StatusMenu({ status, buttonRef, onChoose }: StatusMenuProps) {
   const [open, setOpen] = useState(false);
@@ -29,14 +29,22 @@ export function StatusMenu({ status, buttonRef, onChoose }: StatusMenuProps) {
       if (event.target instanceof Node && containerRef.current?.contains(event.target) !== true) setOpen(false);
     };
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
+      // Only while focus is in the menu: an Escape meant for something else is left alone.
+      if (event.key === "Escape" && containerRef.current?.contains(document.activeElement) === true) {
         setOpen(false);
         buttonRef.current?.focus();
       }
     };
+    // Focus moved out of the menu (Tab past the last item, or elsewhere): close it.
+    const container = containerRef.current;
+    const onFocusOut = (event: FocusEvent) => {
+      if (!(event.relatedTarget instanceof Node && container?.contains(event.relatedTarget) === true)) setOpen(false);
+    };
     document.addEventListener("pointerdown", onPointerDown);
     document.addEventListener("keydown", onKeyDown);
+    container?.addEventListener("focusout", onFocusOut);
     return () => {
+      container?.removeEventListener("focusout", onFocusOut);
       document.removeEventListener("pointerdown", onPointerDown);
       document.removeEventListener("keydown", onKeyDown);
     };

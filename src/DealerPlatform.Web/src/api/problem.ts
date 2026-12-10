@@ -66,6 +66,17 @@ export function isStaleWrite(error: unknown): error is ApiError {
   return error instanceof ApiError && error.status === 412;
 }
 
+/** Problem types that carry their reason in the type itself, with no `reasonCode` member (409 `tenant-closed`). */
+const reasonTypes = ["tenant-closed"] as const;
+
+/**
+ * The reason code of a refusal, for `describeReason`: the `reasonCode` member when there is one, else the slug of a problem type
+ * that is its own reason (409 `tenant-closed` from a Closed dealer has no `reasonCode`). Undefined when there is neither.
+ */
+export function reasonCodeOf(error: ApiError): string | undefined {
+  return error.reasonCode ?? reasonTypes.find((slug) => error.type === problemType(slug));
+}
+
 /**
  * A request that got no response: the fetch itself failed (offline, DNS, connection reset). Queries retry these; an aborted
  * request stays an `AbortError` and is not one of these.

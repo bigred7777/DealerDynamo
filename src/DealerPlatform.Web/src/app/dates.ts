@@ -3,12 +3,15 @@
  *
  * Two kinds of date, never mixed:
  * - An instant (such as a dealer's created date) is shown as the viewer's local calendar day: `formatDate`, `isBeforeLocalDay`.
- * - A calendar day (such as a trial end) is carried by the API as midnight UTC of that day (`YYYY-MM-DDT00:00:00Z`) and shown as that
- *   UTC calendar date to every viewer, wherever they are: `formatUtcDate`, `isBeforeUtcDay`. A stored value not at midnight UTC
- *   (older data) is read by its UTC calendar date the same way.
+ * - A calendar day (such as a trial end) is carried by the API as the last second of that day in UTC (`YYYY-MM-DDT23:59:59Z`) and
+ *   read back by its UTC calendar date, shown the same to every viewer wherever they are: `formatUtcDate`, `isBeforeUtcDay`.
+ *   Build one from a date input with `utcDayToInstant`, fill a date input with `utcDayOf`, and check a chosen day with
+ *   `isFutureUtcDay`. The last second (not midnight) is so the server, which refuses a trial end at or before its own clock,
+ *   accepts every day after the viewer's local today, in every time zone. Older values at another time of day (midnight UTC) are
+ *   read by their UTC calendar date the same way.
  *
- *  Month names are written out here rather than taken from
- * `Intl`, whose short month names differ between locales and versions ("Sep" or "Sept").
+ * Month names are written out here rather than taken from `Intl`, whose short month names differ between locales and versions
+ * ("Sep" or "Sept").
  */
 const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"] as const;
 
@@ -33,7 +36,7 @@ export function isBeforeLocalDay(value: string | Date, today: Date): boolean {
   return localDay(toDate(value)) < localDay(today);
 }
 
-/** "10 Dec 2026" for the UTC calendar day of `value` (a calendar day carried as midnight UTC); "" if it is not a date. */
+/** "10 Dec 2026" for the UTC calendar day of `value` (a calendar day, carried as `YYYY-MM-DDT23:59:59Z`); "" if it is not a date. */
 export function formatUtcDate(value: string | Date): string {
   const date = toDate(value);
   if (Number.isNaN(date.getTime())) {
@@ -43,8 +46,8 @@ export function formatUtcDate(value: string | Date): string {
 }
 
 /**
- * Whether the calendar day `value` carries (its UTC calendar date) is before the viewer's local calendar day `localToday`. So a day
- * ending on 10 Dec has not passed on the viewer's 10 Dec, and has from their 11 Dec, in every time zone.
+ * Whether the calendar day `value` carries (its UTC calendar date, whatever the time of day) is before the viewer's local calendar
+ * day `localToday`. So a day ending on 10 Dec has not passed on the viewer's 10 Dec, and has from their 11 Dec, in every time zone.
  */
 export function isBeforeUtcDay(value: string | Date, localToday: Date): boolean {
   return utcDay(toDate(value)) < localDay(localToday);
@@ -53,8 +56,8 @@ export function isBeforeUtcDay(value: string | Date, localToday: Date): boolean 
 const dayPattern = /^(\d{4})-(\d{2})-(\d{2})$/;
 
 /**
- * A calendar day from an `<input type="date">` ("2027-01-15") as the API carries it: midnight UTC of that day
- * ("2027-01-15T00:00:00Z"). Undefined for an empty or impossible day (such as 30 Feb). Never local midnight.
+ * A calendar day from an `<input type="date">` ("2027-01-15") as the API carries it: the last second of that day in UTC
+ * ("2027-01-15T23:59:59Z"). Undefined for an empty or impossible day (such as 30 Feb). Never a local time.
  */
 export function utcDayToInstant(day: string): string | undefined {
   const match = dayPattern.exec(day);
@@ -63,7 +66,7 @@ export function utcDayToInstant(day: string): string | undefined {
   const value = new Date(Date.UTC(year, month - 1, date));
   // Date.UTC rolls an impossible day over into the next month: refuse it instead.
   if (value.getUTCFullYear() !== year || value.getUTCMonth() !== month - 1 || value.getUTCDate() !== date) return undefined;
-  return `${day}T00:00:00Z`;
+  return `${day}T23:59:59Z`;
 }
 
 /** The value for an `<input type="date">` from a stored calendar day: its UTC date ("2026-12-31"); "" if it is not a date. */
@@ -75,14 +78,18 @@ export function utcDayOf(value: string): string {
 }
 
 /**
- * Whether a calendar day from a date input ("2027-01-15") may be given as a trial end: it is after the viewer's local today, and
- * its midnight UTC is still ahead of `now`, because the server refuses a trial end at or before its own clock
- * (OpsEndpoints.SetStatusAsync). So west of UTC late in the evening, tomorrow is already too early. False for an empty or
- * impossible day.
+ * Whether a calendar day from a date input ("2027-01-15") may be given as a trial end: it is after the viewer's local today
+ * (`localToday`, any time on that day). No instant is compared: carried as 23:59:59 UTC, every such day is still ahead of the
+ * server's clock. False for an empty or impossible day.
  */
-export function isFutureUtcDay(day: string, now: Date): boolean {
+export function isFutureUtcDay(day: string, localToday: Date): boolean {
   const instant = utcDayToInstant(day);
-  if (instant === undefined) return false;
-  const value = new Date(instant);
-  return utcDay(value) > localDay(now) && value.getTime() > now.getTime();
+  return instant !== undefined && utcDay(new Date(instant)) > localDay(localToday);
+}
+
+/** The value for an `<input type="date">` `min`: the viewer's local tomorrow ("2026-12-11" on their 10 Dec). */
+export function localTomorrowInput(localToday: Date): string {
+  const next = new Date(localToday.getFullYear(), localToday.getMonth(), localToday.getDate() + 1);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${String(next.getFullYear())}-${pad(next.getMonth() + 1)}-${pad(next.getDate())}`;
 }

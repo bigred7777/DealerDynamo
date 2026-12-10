@@ -13,27 +13,28 @@ describe("accountState", () => {
   });
 
   it("shows a running trial with its end date", () => {
-    const trial = tenantSummary({ name: "A", status: "Trial", trialEndsAt: "2026-12-31T00:00:00Z" });
+    const trial = tenantSummary({ name: "A", status: "Trial", trialEndsAt: "2026-12-31T23:59:59Z" });
     expect(accountState(trial, today)).toEqual({ text: "Trial until 31 Dec 2026", tone: "info" });
   });
 
   it("flags a trial whose end date has passed", () => {
-    const trial = tenantSummary({ name: "A", status: "Trial", trialEndsAt: "2026-12-03T00:00:00Z" });
+    const trial = tenantSummary({ name: "A", status: "Trial", trialEndsAt: "2026-12-03T23:59:59Z" });
     expect(accountState(trial, today)).toEqual({ text: "Trial ended 3 Dec 2026", tone: "warn" });
   });
 
   it("counts the end day itself as still running, and the day after as ended", () => {
-    const endsToday = tenantSummary({ name: "A", status: "Trial", trialEndsAt: "2026-12-10T00:00:00Z" });
+    const endsToday = tenantSummary({ name: "A", status: "Trial", trialEndsAt: "2026-12-10T23:59:59Z" });
     expect(accountState(endsToday, today)).toEqual({ text: "Trial until 10 Dec 2026", tone: "info" });
-    const endedYesterday = tenantSummary({ name: "A", status: "Trial", trialEndsAt: "2026-12-09T00:00:00Z" });
+    const endedYesterday = tenantSummary({ name: "A", status: "Trial", trialEndsAt: "2026-12-09T23:59:59Z" });
     expect(accountState(endedYesterday, today)).toEqual({ text: "Trial ended 9 Dec 2026", tone: "warn" });
   });
 
   it("reads the end as its UTC calendar day, even where the viewer's local date of that instant is earlier", () => {
-    // 10 Dec at midnight UTC is still 9 Dec in New York (the pinned test zone): the trial ends on 10 Dec all the same.
+    // Older data carried as midnight UTC: 10 Dec 00:00 UTC is still 9 Dec in New York (the pinned test zone), but the trial ends on
+    // 10 Dec all the same (the current convention carries the day as 23:59:59 UTC).
     const midnight = tenantSummary({ name: "A", status: "Trial", trialEndsAt: "2026-12-10T00:00:00Z" });
     expect(accountState(midnight, today).text).toBe("Trial until 10 Dec 2026");
-    // Older data not at midnight UTC: its UTC calendar day (10 Dec), not New York's (9 Dec, 21:00).
+    // Other older data: its UTC calendar day (10 Dec), not New York's (9 Dec, 21:00).
     const older = tenantSummary({ name: "A", status: "Trial", trialEndsAt: "2026-12-10T02:00:00Z" });
     expect(accountState(older, today).text).toBe("Trial until 10 Dec 2026");
     expect(accountState(older, new Date(2026, 11, 11, 0, 1))).toEqual({ text: "Trial ended 10 Dec 2026", tone: "warn" });

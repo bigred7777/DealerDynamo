@@ -69,3 +69,20 @@
 .panel {
   min-width: 0;
 }
+
+/* The tab's name. Focused by script when the person moves between tabs: no ring after a click. */
+.tabHeading {
+  margin: 0 0 var(--space-3);
+  font-size: var(--font-size-xl);
+  font-weight: var(--font-weight-bold);
+  line-height: var(--line-height-heading);
+}
+
+.tabHeading:focus-visible {
+  outline: var(--focus-ring-width) solid var(--color-focus);
+  outline-offset: var(--focus-ring-offset);
+}
+
+.tabHeading:focus:not(:focus-visible) {
+  outline: none;
+}

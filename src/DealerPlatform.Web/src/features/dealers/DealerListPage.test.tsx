@@ -41,7 +41,7 @@ const harbor = tenantSummary({
   id: fakeTenantId(2),
   name: "Harbor Sample Motors",
   status: "Trial",
-  trialEndsAt: "2026-12-31T00:00:00Z",
+  trialEndsAt: "2026-12-31T23:59:59Z",
   rooftopCount: 1,
   sms: channel(1, 1, true),
   email: channel(0, 1),
@@ -61,7 +61,7 @@ const summit = tenantSummary({
   id: fakeTenantId(5),
   name: "Summit Placeholder Group",
   status: "Trial",
-  trialEndsAt: "2026-12-03T00:00:00Z",
+  trialEndsAt: "2026-12-03T23:59:59Z",
   createdAt: "2026-11-01T12:00:00Z",
 });
 const dealers = [lakeside, harbor, ridge, pine, summit];

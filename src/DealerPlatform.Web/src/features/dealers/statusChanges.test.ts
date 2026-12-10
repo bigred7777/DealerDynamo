@@ -1,10 +1,17 @@
 import { describe, expect, it } from "vitest";
-import { maxReasonLength, statusChangesFrom, statusChangeText, statusFormSchema, type StatusFormValues } from "./statusChanges";
+import {
+  maxReasonLength,
+  statusChangedMessage,
+  statusChangesFrom,
+  statusChangeText,
+  statusFormSchema,
+  type StatusFormValues,
+} from "./statusChanges";
 
-const now = new Date("2026-12-10T15:00:00Z");
+const today = new Date(2026, 11, 10, 10, 0);
 
 function check(values: Partial<StatusFormValues>, options: Partial<Parameters<typeof statusFormSchema>[0]> = {}) {
-  const schema = statusFormSchema({ target: "Suspended", dealerName: "Lakeside Fictional Motors", now: () => now, ...options });
+  const schema = statusFormSchema({ target: "Suspended", dealerName: "Lakeside Fictional Motors", today: () => today, ...options });
   return schema.safeParse({ reason: "Unpaid invoices", trialEnd: "", confirmName: "", ...values });
 }
 
@@ -15,9 +22,9 @@ function messages(result: ReturnType<typeof check>): Record<string, string | und
 
 describe("statusChangesFrom", () => {
   it("offers every change the server allows from each status, close last", () => {
-    expect(statusChangesFrom("Active").map((c) => c.label)).toEqual(["Suspend", "Set to trial", "Set to Active again", "Close"]);
-    expect(statusChangesFrom("Trial").map((c) => c.label)).toEqual(["Make active", "Change trial end date", "Suspend", "Close"]);
-    expect(statusChangesFrom("Suspended").map((c) => c.label)).toEqual(["Reactivate", "Set to trial", "Close"]);
+    expect(statusChangesFrom("Active").map((c) => c.label)).toEqual(["Suspend", "Set to Trial", "Set to Active again", "Close"]);
+    expect(statusChangesFrom("Trial").map((c) => c.label)).toEqual(["Make Active", "Change trial end date", "Suspend", "Close"]);
+    expect(statusChangesFrom("Suspended").map((c) => c.label)).toEqual(["Reactivate", "Set to Trial", "Close"]);
   });
 
   it("offers nothing for a closed dealer, because closing is final", () => {
@@ -50,8 +57,30 @@ describe("statusChangeText", () => {
     }
   });
 
-  it("says closing cannot be undone", () => {
-    expect(statusChangeText("Trial", "Closed").effects.join(" ")).toMatch(/cannot be undone/);
+  it("says closing cannot be undone, what is kept, and how STOP confirmations keep working", () => {
+    const text = statusChangeText("Trial", "Closed").effects.join(" ");
+    expect(text).toMatch(/cannot be undone/);
+    expect(text).toMatch(/Its data is kept/);
+    expect(text).toMatch(/If STOP confirmations still matter, keep its texting contract limit, texting connection and number/);
+  });
+
+  it("tells staff how to restart the release when held leads do not appear", () => {
+    expect(statusChangeText("Suspended", "Active").effects.join(" ")).toMatch(/use Set to Active again/);
+    expect(statusChangeText("Suspended", "Active").effects.join(" ")).toMatch(/staff at the dealer are notified then/);
+  });
+
+  it("says Make Active marks the dealer, and does not claim anything about payment", () => {
+    expect(statusChangeText("Trial", "Active").effects.join(" ")).toMatch(/marked Active/);
+    expect(statusChangeText("Trial", "Active").effects.join(" ")).not.toMatch(/pay/);
+  });
+});
+
+describe("statusChangedMessage", () => {
+  it("names what changed, and says a repeated Active restarts the release", () => {
+    expect(statusChangedMessage("Lakeside", "Active", "Suspended", undefined)).toBe("Lakeside is now suspended.");
+    expect(statusChangedMessage("Lakeside", "Suspended", "Active", undefined)).toBe("Lakeside is now active.");
+    expect(statusChangedMessage("Lakeside", "Active", "Active", undefined)).toBe("Held leads for Lakeside are being released again.");
+    expect(statusChangedMessage("Lakeside", "Trial", "Trial", "15 Jan 2027")).toBe("Lakeside is now on trial until 15 Jan 2027.");
   });
 });
 

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router";
-import { ApiError, problemType, toApiError } from "../../api/problem";
+import { ApiError, problemType, reasonCodeOf, toApiError } from "../../api/problem";
 import { describeReason } from "../../api/reasonCodes";
 import { useAppMutation } from "../../api/useAppMutation";
 import { Banner, Button, useToast } from "../../ui";
@@ -19,8 +19,9 @@ function outcomeOf(error: unknown): Outcome | undefined {
       return { kind: "failed", lines: ["A new invitation was made, but the email could not be sent again. Try again later."] };
     }
     const lines = ["The invitation was not sent again.", error.message];
-    if (error.reasonCode !== undefined) {
-      const reason = describeReason(error.reasonCode);
+    const code = reasonCodeOf(error);
+    if (code !== undefined) {
+      const reason = describeReason(code);
       lines.push(reason.title, reason.remedy);
     }
     return { kind: "failed", lines };

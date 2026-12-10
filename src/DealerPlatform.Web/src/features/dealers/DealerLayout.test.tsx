@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import type { ReactNode } from "react";
@@ -46,12 +46,20 @@ async function openDealer(tenant: TenantDetail = lakeside(), route = paths.deale
 
 const changeStatus = () => screen.getByRole("button", { name: "Change status" });
 const dialog = () => screen.getByRole("dialog");
-const toasts = () => within(screen.getByRole("region", { name: "Notifications" }));
+const toasts = async () => within(await screen.findByRole("region", { name: "Notifications" }));
+
+/** Waits until the dialog has read the dealer again (its confirm button stops waiting). */
+async function settled(box: HTMLElement) {
+  await waitFor(() => {
+    expect(within(box).queryAllByRole("button").filter((b) => b.getAttribute("aria-disabled") === "true")).toEqual([]);
+  });
+  return box;
+}
 
 async function choose(user: UserEvent, label: string) {
   await user.click(changeStatus());
   await user.click(screen.getByRole("button", { name: label }));
-  return screen.findByRole("dialog");
+  return settled(await screen.findByRole("dialog"));
 }
 
 describe("DealerLayout", () => {
@@ -89,15 +97,39 @@ describe("DealerLayout", () => {
     await waitFor(() => {
       expect(document.title).toBe("Lakeside Fictional Motors · Contract limits · DealerDynamo");
     });
+    // Only the tab changed: focus goes to the tab's heading, not back to the dealer's name.
     await waitFor(() => {
-      expect(screen.getByRole("heading", { level: 1 })).toHaveFocus();
+      expect(screen.getByRole("heading", { level: 2, name: "Contract limits" })).toHaveFocus();
+    });
+    await user.click(within(tabs).getByRole("link", { name: "Email" }));
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { level: 2, name: "Email" })).toHaveFocus();
     });
     // One read of the dealer, shared by the header and every tab.
     expect(fake.detailRequests()).toBe(1);
   });
 
+  it("arriving at a dealer from elsewhere focuses the dealer's name once it has loaded", async () => {
+    function GoToDealer() {
+      const navigate = useNavigate();
+      return (
+        <button type="button" onClick={() => void navigate(paths.dealerEmail(lakesideId))}>
+          Test open dealer
+        </button>
+      );
+    }
+    signIn();
+    server.use(...fakeDealer(lakeside()).handlers);
+    open(paths.dealers, <GoToDealer />);
+    await userEvent.setup().click(await screen.findByRole("button", { name: "Test open dealer" }));
+    const heading = await screen.findByRole("heading", { level: 1, name: "Lakeside Fictional Motors" });
+    await waitFor(() => {
+      expect(heading).toHaveFocus();
+    });
+  });
+
   it("shows the trial end in the header pill", async () => {
-    await openDealer(lakeside({ status: "Trial", trialEndsAt: "2026-12-31T00:00:00Z" }));
+    await openDealer(lakeside({ status: "Trial", trialEndsAt: "2026-12-31T23:59:59Z" }));
     expect(screen.getByText("Trial until 31 Dec 2026")).toBeInTheDocument();
   });
 
@@ -111,12 +143,12 @@ describe("DealerLayout", () => {
     const menu = screen.getByRole("group", { name: "Change status" });
     expect(within(menu).getAllByRole("button").map((b) => b.textContent)).toEqual([
       "Suspend",
-      "Set to trial",
+      "Set to Trial",
       "Set to Active again",
       "Close",
     ]);
     await user.click(within(menu).getByRole("button", { name: "Suspend" }));
-    const box = within(await screen.findByRole("dialog"));
+    const box = within(await settled(await screen.findByRole("dialog")));
     expect(box.getByRole("heading", { name: "Suspend dealer" })).toBeInTheDocument();
     expect(box.getByText(/locked out/)).toBeInTheDocument();
     expect(box.getByText(/STOP/)).toBeInTheDocument();
@@ -138,14 +170,14 @@ describe("DealerLayout", () => {
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     });
     expect(fake.statusBodies).toEqual([{ status: "Suspended", reason: "Unpaid invoices" }]);
-    expect(await toasts().findByText("Lakeside Fictional Motors is now suspended.")).toBeInTheDocument();
+    expect(await (await toasts()).findByText("Lakeside Fictional Motors is now suspended.")).toBeInTheDocument();
     await waitFor(() => {
       expect(changeStatus()).toHaveFocus();
     });
     expect(await screen.findByText("Suspended")).toBeInTheDocument();
-    // The dealer and the lists are refreshed.
+    // The dealer and the lists are refreshed (reads: the page, the dialog's check on opening, after the change).
     await waitFor(() => {
-      expect(fake.detailRequests()).toBe(2);
+      expect(fake.detailRequests()).toBe(3);
     });
     expect(app.queryClient.getQueryState(["tenants", "list", { skip: 0 }])?.isInvalidated).toBe(true);
   });
@@ -170,12 +202,14 @@ describe("DealerLayout", () => {
   });
 
   it("Trial_needs_a_future_date_and_prefills_the_current_one", async () => {
-    const { fake } = await openDealer(lakeside({ status: "Trial", trialEndsAt: "2026-12-31T00:00:00Z" }));
+    const { fake } = await openDealer(lakeside({ status: "Trial", trialEndsAt: "2026-12-31T23:59:59Z" }));
     const user = userEvent.setup();
     const box = within(await choose(user, "Change trial end date"));
     const date = box.getByLabelText(/Trial end date/);
     expect(date).toHaveValue("2026-12-31");
     expect(date).toHaveAttribute("type", "date");
+    // The viewer's local tomorrow (the test's today is 10 Dec in New York).
+    expect(date).toHaveAttribute("min", "2026-12-11");
     expect(box.getByText(/Leave it empty for no end date. Emptying it removes the current end date, 31 Dec 2026./)).toBeInTheDocument();
     expect(box.getByText(/Nothing happens automatically when the end date passes/)).toBeInTheDocument();
 
@@ -192,13 +226,13 @@ describe("DealerLayout", () => {
     await waitFor(() => {
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     });
-    expect(fake.statusBodies).toEqual([{ status: "Trial", reason: "Extended pilot", trialEndsAt: "2027-01-15T00:00:00Z" }]);
-    expect(await toasts().findByText("Lakeside Fictional Motors is now on trial until 15 Jan 2027.")).toBeInTheDocument();
+    expect(fake.statusBodies).toEqual([{ status: "Trial", reason: "Extended pilot", trialEndsAt: "2027-01-15T23:59:59Z" }]);
+    expect(await (await toasts()).findByText("Lakeside Fictional Motors is now on trial until 15 Jan 2027.")).toBeInTheDocument();
     expect(await screen.findByText("Trial until 15 Jan 2027")).toBeInTheDocument();
   });
 
   it("an empty trial end clears the date", async () => {
-    const { fake } = await openDealer(lakeside({ status: "Trial", trialEndsAt: "2026-12-31T00:00:00Z" }));
+    const { fake } = await openDealer(lakeside({ status: "Trial", trialEndsAt: "2026-12-31T23:59:59Z" }));
     const user = userEvent.setup();
     const box = within(await choose(user, "Change trial end date"));
     await user.clear(box.getByLabelText(/Trial end date/));
@@ -207,16 +241,16 @@ describe("DealerLayout", () => {
     await waitFor(() => {
       expect(fake.statusBodies).toEqual([{ status: "Trial", reason: "No fixed end", trialEndsAt: null }]);
     });
-    expect(await toasts().findByText("Lakeside Fictional Motors is now on trial with no end date.")).toBeInTheDocument();
+    expect(await (await toasts()).findByText("Lakeside Fictional Motors is now on trial with no end date.")).toBeInTheDocument();
   });
 
   it("setting a suspended dealer to trial starts with no date and says the held leads are released", async () => {
     await openDealer(lakeside({ status: "Suspended" }));
     const user = userEvent.setup();
-    const box = within(await choose(user, "Set to trial"));
+    const box = within(await choose(user, "Set to Trial"));
     expect(box.getByLabelText(/Trial end date/)).toHaveValue("");
     expect(box.getByText(/in the order they arrived/)).toBeInTheDocument();
-    expect(box.getByRole("button", { name: "Set to trial" })).toBeInTheDocument();
+    expect(box.getByRole("button", { name: "Set to Trial" })).toBeInTheDocument();
   });
 
   it("Close_requires_typing_the_name", async () => {
@@ -242,7 +276,7 @@ describe("DealerLayout", () => {
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     });
     expect(fake.statusBodies).toEqual([{ status: "Closed", reason: "Dealer left" }]);
-    expect(await toasts().findByText("Lakeside Fictional Motors is now closed.")).toBeInTheDocument();
+    expect(await (await toasts()).findByText("Lakeside Fictional Motors is now closed.")).toBeInTheDocument();
     expect(await screen.findByText("This dealer is closed")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Change status" })).not.toBeInTheDocument();
     await waitFor(() => {
@@ -280,6 +314,11 @@ describe("DealerLayout", () => {
     // The dealer is refreshed, so the page behind becomes read-only.
     expect(await screen.findByText("This dealer is closed")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Change status" })).not.toBeInTheDocument();
+    // Nothing more can be confirmed: only Cancel (and Close) are left.
+    await waitFor(() => {
+      expect(box.queryByRole("button", { name: "Suspend dealer" })).not.toBeInTheDocument();
+    });
+    expect(await axe(document.body)).toHaveNoViolations();
 
     await user.click(box.getByRole("button", { name: "Cancel" }));
     await waitFor(() => {
@@ -301,6 +340,36 @@ describe("DealerLayout", () => {
     expect(alert).toHaveTextContent("We could not confirm whether the status changed.");
     expect(fake.statusBodies).toHaveLength(1);
     expect(box.getByRole("textbox", { name: /Reason/ })).toHaveValue("Unpaid invoices");
+    // The dealer is read again, so the page shows its real status (page, dialog's check, after the failure).
+    await waitFor(() => {
+      expect(fake.detailRequests()).toBe(3);
+    });
+  });
+
+  it("a failure that ends after the page was left is reported in a toast", async () => {
+    function Leave() {
+      const navigate = useNavigate();
+      return (
+        <button type="button" onClick={() => void navigate(paths.dealers)}>
+          Test leave
+        </button>
+      );
+    }
+    signIn();
+    const fake = fakeDealer(lakeside(), { statusDelay: 300 });
+    fake.answerStatusWith(() => problemResponse(403, "forbidden", "Forbidden."));
+    server.use(...fake.handlers);
+    open(paths.dealer(lakesideId), <Leave />);
+    await screen.findByRole("heading", { level: 1, name: "Lakeside Fictional Motors" });
+    const user = userEvent.setup();
+    const box = within(await choose(user, "Suspend"));
+    await user.type(box.getByRole("textbox", { name: /Reason/ }), "Unpaid invoices");
+    await user.click(box.getByRole("button", { name: "Suspend dealer" }));
+    // The dialog is modal, so this stands in for the browser's Back button.
+    fireEvent.click(screen.getByText("Test leave"));
+    await screen.findByRole("heading", { level: 1, name: "Dealers" });
+    const region = within(await screen.findByRole("region", { name: "Notifications" }));
+    expect(await region.findByText("The status of Lakeside Fictional Motors was not changed.")).toBeInTheDocument();
   });
 
   it("a field refusal from the server goes on the field", async () => {
@@ -309,10 +378,10 @@ describe("DealerLayout", () => {
       problemResponse(400, "validation-failed", "The request is not valid.", { errors: { trialEndsAt: "Must be in the future." } }),
     );
     const user = userEvent.setup();
-    const box = within(await choose(user, "Set to trial"));
+    const box = within(await choose(user, "Set to Trial"));
     await user.type(box.getByLabelText(/Trial end date/), "2026-12-20");
     await user.type(box.getByRole("textbox", { name: /Reason/ }), "Pilot");
-    await user.click(box.getByRole("button", { name: "Set to trial" }));
+    await user.click(box.getByRole("button", { name: "Set to Trial" }));
     expect(await box.findByText("Choose a day after today, or leave it empty.")).toBeInTheDocument();
     expect(box.getByRole("alert")).toHaveTextContent("The status was not changed.");
   });
@@ -328,12 +397,25 @@ describe("DealerLayout", () => {
     await user.type(box.getByRole("textbox", { name: /Reason/ }), "Unpaid invoices");
     await user.click(box.getByRole("button", { name: "Suspend dealer" }));
     expect(box.getByRole("button", { name: "Suspend dealer" })).toHaveAttribute("aria-disabled", "true");
+    // A second press and Enter in a field send nothing more.
+    await user.click(box.getByRole("button", { name: "Suspend dealer" }));
+    await user.type(box.getByRole("textbox", { name: /Type|Reason/ }), "{Enter}");
     await user.keyboard("{Escape}");
     expect(dialog()).toBeInTheDocument();
     await waitFor(() => {
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     });
     expect(fake.statusBodies).toHaveLength(1);
+  });
+
+  it("the status menu closes when focus leaves it", async () => {
+    await openDealer();
+    const user = userEvent.setup();
+    await user.click(changeStatus());
+    // Tab through the four items and out of the menu.
+    for (let i = 0; i < 5; i += 1) await user.tab();
+    expect(screen.queryByRole("group", { name: "Change status" })).not.toBeInTheDocument();
+    expect(changeStatus()).toHaveAttribute("aria-expanded", "false");
   });
 
   it("the status menu closes with Escape and gives focus back to its button", async () => {
@@ -344,6 +426,72 @@ describe("DealerLayout", () => {
     expect(screen.queryByRole("group", { name: "Change status" })).not.toBeInTheDocument();
     expect(changeStatus()).toHaveAttribute("aria-expanded", "false");
     expect(changeStatus()).toHaveFocus();
+  });
+
+  it.each([
+    ["Active", "Set to Trial", "Set to Trial", "Set to Trial", /stays on Trial until you change the status/],
+    ["Suspended", "Reactivate", "Reactivate dealer", "Reactivate dealer", /in the order they arrived/],
+    ["Trial", "Make Active", "Make Active", "Make dealer Active", /marked Active instead of Trial/],
+    ["Active", "Set to Active again", "Set to Active again", "Set to Active again", /starts releasing the held leads again/],
+  ] as const)("from %s, %s opens its own dialog", async (status, item, title, confirm, effect) => {
+    await openDealer(lakeside({ status }));
+    const user = userEvent.setup();
+    const box = within(await choose(user, item));
+    expect(box.getByRole("heading", { name: title })).toBeInTheDocument();
+    expect(box.getByRole("button", { name: confirm })).toBeInTheDocument();
+    expect(box.getByText(effect)).toBeInTheDocument();
+    expect(await axe(document.body)).toHaveNoViolations();
+  });
+
+  it("setting Active again says held leads are being released again", async () => {
+    const { fake } = await openDealer();
+    const user = userEvent.setup();
+    const box = within(await choose(user, "Set to Active again"));
+    await user.type(box.getByRole("textbox", { name: /Reason/ }), "Held leads did not appear");
+    await user.click(box.getByRole("button", { name: "Set to Active again" }));
+    expect(await (await toasts()).findByText("Held leads for Lakeside Fictional Motors are being released again.")).toBeInTheDocument();
+    expect(fake.statusBodies).toEqual([{ status: "Active", reason: "Held leads did not appear" }]);
+  });
+
+  it("reads the dealer again on opening, and asks for one more confirm when its status has changed", async () => {
+    const { fake } = await openDealer(lakeside({ status: "Trial", trialEndsAt: "2026-12-31T23:59:59Z" }));
+    // Someone else suspended it since the page loaded: the page still shows Trial from its cache.
+    fake.setTenant(lakeside({ status: "Suspended" }));
+    const user = userEvent.setup();
+    const box = within(await choose(user, "Change trial end date"));
+    const notice = await box.findByText("Lakeside Fictional Motors is now Suspended.");
+    expect(notice).toBeInTheDocument();
+    expect(box.getByText(/Check that this change is still right, then confirm again/)).toBeInTheDocument();
+    expect(await axe(document.body)).toHaveNoViolations();
+    await user.type(box.getByRole("textbox", { name: /Reason/ }), "Extended pilot");
+
+    // The first press only acknowledges the change.
+    await user.click(box.getByRole("button", { name: "Set to Trial" }));
+    expect(fake.statusBodies).toHaveLength(0);
+    await waitFor(() => {
+      expect(notice.closest("[tabindex]")).toHaveFocus();
+    });
+    await user.click(box.getByRole("button", { name: "Set to Trial" }));
+    await waitFor(() => {
+      expect(fake.statusBodies).toEqual([{ status: "Trial", reason: "Extended pilot", trialEndsAt: "2026-12-31T23:59:59Z" }]);
+    });
+    // One read for the page, one for the dialog, one after the change: no storm.
+    await waitFor(() => {
+      expect(fake.detailRequests()).toBe(3);
+    });
+  });
+
+  it("found closed on opening, the dialog says so and offers only Cancel", async () => {
+    const { fake } = await openDealer();
+    fake.setTenant(lakeside({ status: "Closed" }));
+    const user = userEvent.setup();
+    const box = within(await choose(user, "Suspend"));
+    expect(await box.findByText("Lakeside Fictional Motors is now Closed, so its status can no longer change.")).toBeInTheDocument();
+    expect(box.queryByRole("button", { name: "Suspend dealer" })).not.toBeInTheDocument();
+    expect(box.getByRole("button", { name: "Cancel" })).toBeInTheDocument();
+    expect(await axe(document.body)).toHaveNoViolations();
+    expect(fake.statusBodies).toHaveLength(0);
+    expect(fake.detailRequests()).toBe(2);
   });
 
   it("Unknown_dealer_shows_not_found", async () => {

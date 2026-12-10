@@ -2,12 +2,12 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState } from "react";
 import { useForm, useWatch } from "react-hook-form";
-import { ApiError, problemType, toApiError } from "../../api/problem";
+import { ApiError, reasonCodeOf, toApiError } from "../../api/problem";
 import { isSessionEnded } from "../../api/queryClient";
 import { describeReason } from "../../api/reasonCodes";
 import { useAppMutation } from "../../api/useAppMutation";
 import type { components } from "../../api/schema";
-import { formatUtcDate, utcDayOf, utcDayToInstant } from "../../app/dates";
+import { formatUtcDate, localTomorrowInput, utcDayOf, utcDayToInstant } from "../../app/dates";
 import { useSingleFlight } from "../../app/useSingleFlight";
 import { Banner, Button, Dialog, Field, TextArea, TextInput, useToast } from "../../ui";
 import shared from "../../ui/shared.module.css";
@@ -29,8 +29,8 @@ export interface StatusDialogProps {
   tenant: TenantDetail;
   /** The status to give the dealer. */
   target: TenantStatus;
-  /** The current time, for the trial end rule. Tests pass a fixed one; the app leaves it out (read when the form is checked). */
-  now?: Date | undefined;
+  /** The viewer's local today (the layout's, kept current): the trial end must be a later day. */
+  today: Date;
   /** Cancel, Close or Escape (never while saving). */
   onClose: () => void;
   /** The change was saved; the dialog has done its toast and cache work, and the caller closes it and places focus. */
@@ -52,6 +52,15 @@ function countStep(left: number): number | undefined {
   if (left <= 25) return 25;
   if (left <= 50) return 50;
   return undefined;
+}
+
+const reasonHelp =
+  "Why you are making this change. It is kept in the dealer's history with your name. The dealer's own history shows the change " +
+  "as made by “DealerDynamo staff”.";
+
+/** "on Trial", "Active", ...: how a status reads after "is". */
+function statusWords(status: TenantStatus): string {
+  return status === "Trial" ? "on Trial" : status;
 }
 
 function emptyingRemoves(trialEnd: string): string {
@@ -76,15 +85,45 @@ function countAnnouncement(left: number): string {
  * refreshes the dealer, so the page behind becomes read-only. No answer or a 5xx: nothing was confirmed, and nothing is retried.
  * The reason is free text: the mutation keeps nothing once finished (`gcTime: 0`).
  */
-export function StatusDialog({ tenant, target, now, onClose, onChanged }: StatusDialogProps) {
+export function StatusDialog({ tenant, target, today, onClose, onChanged }: StatusDialogProps) {
   const queryClient = useQueryClient();
   const toast = useToast();
   const runOnce = useSingleFlight();
   const formId = useId();
   const countId = useId();
   const bannerRef = useRef<HTMLDivElement>(null);
+  const noticeRef = useRef<HTMLDivElement>(null);
   const [problem, setProblem] = useState<Problem | undefined>(undefined);
   const text = statusChangeText(tenant.status, target);
+
+  // The dialog may open on cached data, and the server has no version check: read the dealer again now. Until that answer is in,
+  // the confirm button waits. The status the dialog opened for is kept: when the dealer's status turns out (or later becomes)
+  // different, a notice says so and the next confirm only acknowledges it (`seen`), so sending takes one more deliberate press.
+  const [openedFor] = useState(tenant.status);
+  const [seen, setSeen] = useState(tenant.status);
+  const [noticeFocus, setNoticeFocus] = useState(0);
+  const [checking, setChecking] = useState(true);
+  useEffect(() => {
+    void queryClient.invalidateQueries({ queryKey: dealerKey(tenant.id) }).finally(() => {
+      setChecking(false);
+    });
+  }, [queryClient, tenant.id]);
+  useEffect(() => {
+    if (noticeFocus > 0) noticeRef.current?.focus();
+  }, [noticeFocus]);
+
+  // A Closed dealer's status cannot change: found closed (by the refresh, or by a refused change), only Cancel is left.
+  const [refusedClosed, setRefusedClosed] = useState(false);
+  const final = refusedClosed || tenant.status === "Closed";
+
+  // A save that ends after the dialog is gone (the page was left) reports through a toast.
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const currentTrialEnd = tenant.status === "Trial" && tenant.trialEndsAt !== null ? tenant.trialEndsAt : undefined;
 
   const {
@@ -95,7 +134,7 @@ export function StatusDialog({ tenant, target, now, onClose, onChanged }: Status
     control,
     formState: { errors, isSubmitting },
   } = useForm<StatusFormValues>({
-    resolver: zodResolver(statusFormSchema({ target, dealerName: tenant.name, now: () => now ?? new Date() })),
+    resolver: zodResolver(statusFormSchema({ target, dealerName: tenant.name, today: () => today })),
     defaultValues: { reason: "", trialEnd: currentTrialEnd === undefined ? "" : utcDayOf(currentTrialEnd), confirmName: "" },
   });
 
@@ -107,13 +146,14 @@ export function StatusDialog({ tenant, target, now, onClose, onChanged }: Status
       if (!response.ok) throw toApiError(response, error);
     },
     onSuccess: (_data, body) => {
+      const from = queryClient.getQueryData<TenantDetail>(dealerKey(tenant.id))?.status ?? tenant.status;
       const trialEndsAt = body.status === "Trial" ? (body.trialEndsAt ?? null) : null;
       queryClient.setQueryData<TenantDetail>(dealerKey(tenant.id), (old) =>
         old === undefined ? old : { ...old, status: target, trialEndsAt },
       );
       void queryClient.invalidateQueries({ queryKey: ["tenants"] });
       onChanged(target);
-      toast.show(statusChangedMessage(tenant.name, target, trialEndsAt === null ? undefined : formatUtcDate(trialEndsAt)));
+      toast.show(statusChangedMessage(tenant.name, from, target, trialEndsAt === null ? undefined : formatUtcDate(trialEndsAt)));
     },
   });
 
@@ -126,7 +166,22 @@ export function StatusDialog({ tenant, target, now, onClose, onChanged }: Status
   };
 
   const showFailure = (error: unknown) => {
-    if (!(error instanceof ApiError) || error.status >= 500) {
+    const unconfirmed = !(error instanceof ApiError) || error.status >= 500;
+    if (unconfirmed) void queryClient.invalidateQueries({ queryKey: dealerKey(tenant.id) });
+    if (!mounted.current) {
+      if (error instanceof ApiError && error.status === 401) return;
+      toast.show(
+        unconfirmed
+          ? `We could not confirm whether the status of ${tenant.name} changed. Check the dealer's status before you try again.`
+          : `The status of ${tenant.name} was not changed.`,
+        { tone: "bad" },
+      );
+      if (error instanceof ApiError && reasonCodeOf(error) === "tenant-closed") {
+        void queryClient.invalidateQueries({ queryKey: dealerKey(tenant.id) });
+      }
+      return;
+    }
+    if (unconfirmed) {
       showProblem(
         [
           "We could not confirm whether the status changed.",
@@ -139,7 +194,7 @@ export function StatusDialog({ tenant, target, now, onClose, onChanged }: Status
     if (error.status === 401) return; // the sign-in layer takes over
     const lines = ["The status was not changed."];
     let fieldFocused = false;
-    const code = error.reasonCode ?? (error.type === problemType("tenant-closed") ? "tenant-closed" : undefined);
+    const code = reasonCodeOf(error);
     if (error.status === 400 && error.fieldErrors !== undefined) {
       // The server's own sentences are not shown: each field it names gets this dialog's words.
       const fields = error.fieldErrors;
@@ -164,12 +219,22 @@ export function StatusDialog({ tenant, target, now, onClose, onChanged }: Status
       const reason = describeReason(code);
       lines.push(reason.title, reason.remedy, `Code for support: ${code}`);
     }
-    if (code === "tenant-closed") void queryClient.invalidateQueries({ queryKey: dealerKey(tenant.id) });
+    if (code === "tenant-closed") {
+      setRefusedClosed(true);
+      void queryClient.invalidateQueries({ queryKey: dealerKey(tenant.id) });
+    }
     showProblem(lines, !fieldFocused);
   };
 
   const onSubmit = async (values: StatusFormValues) => {
     await runOnce(async () => {
+      // The status as last read: if it is not the one the person has seen, show the notice and wait for another confirm.
+      const latest = queryClient.getQueryData<TenantDetail>(dealerKey(tenant.id))?.status ?? tenant.status;
+      if (latest !== seen) {
+        setSeen(latest);
+        setNoticeFocus((n) => n + 1);
+        return;
+      }
       const body: StatusRequest = { status: target, reason: values.reason };
       if (target === "Trial") body.trialEndsAt = utcDayToInstant(values.trialEnd) ?? null;
       try {
@@ -193,11 +258,12 @@ export function StatusDialog({ tenant, target, now, onClose, onChanged }: Status
   const typedName = useWatch({ control, name: "confirmName" });
   const nameMatches = target !== "Closed" || typedName.trim() === tenant.name.trim();
   const busy = isSubmitting || change.isPending;
+  const changedSinceOpen = !final && tenant.status !== openedFor;
 
   return (
     <Dialog
       title={text.title}
-      description={`${tenant.name} is ${tenant.status === "Trial" ? "on Trial" : tenant.status} now.`}
+      description={`${tenant.name} is ${statusWords(tenant.status)} now.`}
       onClose={onClose}
       busy={busy}
       footer={
@@ -205,15 +271,17 @@ export function StatusDialog({ tenant, target, now, onClose, onChanged }: Status
           <Button variant="secondary" disabled={busy} onClick={onClose}>
             Cancel
           </Button>
-          <Button
-            type="submit"
-            form={formId}
-            variant={target === "Suspended" || target === "Closed" ? "danger" : "primary"}
-            busy={busy}
-            disabled={!nameMatches}
-          >
-            {text.confirm}
-          </Button>
+          {!final && (
+            <Button
+              type="submit"
+              form={formId}
+              variant={target === "Suspended" || target === "Closed" ? "danger" : "primary"}
+              busy={busy || checking}
+              disabled={!nameMatches}
+            >
+              {text.confirm}
+            </Button>
+          )}
         </>
       }
     >
@@ -225,6 +293,20 @@ export function StatusDialog({ tenant, target, now, onClose, onChanged }: Status
                 {line}
               </p>
             ))}
+          </Banner>
+        </div>
+      )}
+      {tenant.status === "Closed" && !refusedClosed && (
+        <Banner tone="warn" title={`${tenant.name} is now Closed, so its status can no longer change.`}>
+          <p className={styles.line}>It was closed after you opened this window. Closing cannot be undone.</p>
+        </Banner>
+      )}
+      {changedSinceOpen && (
+        <div ref={noticeRef} tabIndex={-1} className={styles.banner}>
+          <Banner tone="warn" title={`${tenant.name} is now ${statusWords(tenant.status)}.`}>
+            <p className={styles.line}>
+              Its status changed after you opened this window. Check that this change is still right, then confirm again.
+            </p>
           </Banner>
         </div>
       )}
@@ -253,13 +335,13 @@ export function StatusDialog({ tenant, target, now, onClose, onChanged }: Status
             }
             error={errors.trialEnd?.message}
           >
-            <TextInput type="date" className={styles.date} {...register("trialEnd")} />
+            <TextInput type="date" min={localTomorrowInput(today)} className={styles.date} {...register("trialEnd")} />
           </Field>
         )}
         <Field
           label="Reason"
           required
-          help="Why you are making this change. It is kept in the dealer's history with your name."
+          help={reasonHelp}
           error={errors.reason?.message}
         >
           <TextArea aria-describedby={countId} {...register("reason")} />

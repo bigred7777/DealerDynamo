@@ -18,7 +18,7 @@ export interface AccountState {
 
 /**
  * The account pill. Trial (info) with its end date: "Trial until 31 Dec 2026", or "Trial ended 3 Dec 2026" (warn) once that day has
- * passed. The trial end is a calendar day carried as midnight UTC: shown as its UTC date, and compared with the viewer's local
+ * passed. The trial end is a calendar day carried as the last second of that day in UTC: shown as its UTC date, and compared with the viewer's local
  * `today` (see `app/dates`); the end day itself still counts as running. Active good, Suspended warn, Closed neutral.
  */
 export function accountState(row: Pick<TenantSummary, "status" | "trialEndsAt">, today: Date): AccountState {
