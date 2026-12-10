@@ -15,6 +15,9 @@ public static class AuditSettings
     /// <summary>An operator request made as the tenant (written before the request runs).</summary>
     public const string Impersonate = "Impersonate";
 
+    /// <summary>The actor tier of every audit row written under an impersonation session (Plan 5 Task 6).</summary>
+    public const string ImpersonationTier = "Operator";
+
     /// <summary>Prefix of operator console actions ("Ops:{operation}").</summary>
     public const string OpsPrefix = "Ops:";
 

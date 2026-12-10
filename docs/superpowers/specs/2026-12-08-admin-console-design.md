@@ -124,7 +124,7 @@ Rules:
 
 ### 7.3 Account modes: managed and bring-your-own
 
-A new entitlement per channel, set by staff: `sms.accountMode` and `email.accountMode`, each `Managed` (default) or `DealerOwned`. Operator tier.
+A new entitlement per channel, set by staff: `sms.dealerOwnedAccount` and `email.dealerOwnedAccount` (true or false, default false, which means Managed). "DealerOwned mode" below means the entitlement is true.
 
 **Managed** is Plan 4 unchanged: the platform creates a Twilio subaccount or SendGrid subuser and stores its key.
 
@@ -179,7 +179,7 @@ The UI uses the existing `/ops/...` and `/api/settings` endpoints. New server wo
 - Dealer list for staff: extend `GET /ops/tenants` with status, trial end date, per-channel mode and onboarding summary, usage percentage, search, status filter and paging.
 - Status change: require a reason; add the trial end date.
 - Tenant status enforcement in sending, intake and the availability check (7.2).
-- `sms.accountMode` / `email.accountMode` entitlements; DealerOwned provisioning paths; key verification (7.3).
+- `sms.dealerOwnedAccount` / `email.dealerOwnedAccount` entitlements; DealerOwned provisioning paths; key verification (7.3).
 - Dealer administration API under `/api/admin/...`, requiring `tenant.admin`: read onboarding progress, read entitlements, read usage and alerts, read approved lead sources, read connection status, put provider keys (DealerOwned only, never while impersonated).
 - Usage and alerts read endpoints for staff and for the dealer.
 - Impersonation sessions (7.5).
@@ -232,4 +232,28 @@ An Aspire AppHost project and a ServiceDefaults project are added:
 
 ## 11. Next project: chat
 
-Staff-to-dealer chat is required for the first public release. It will have its own design. This project prepares for it: one app shell with a reserved menu entry in both areas, the realtime hub already in the API, and the rule that a dealer can only ever reach DealerDynamo staff.
+Staff-to-dealer chat is required for the first public release. It will have its own design. This project prepares for it: one app shell with a reserved menu entry in both areas, the realtime hub already in the API, and the rule that a dealership never reaches another dealership.
+
+Requirements the user has already given for chat (to be designed then, not built here):
+
+- Staff can chat with individual dealers.
+- A dealership's users can see a list of the other users in their own dealership with each one's current status (for example online or away), and chat with them.
+- A dealership's users can chat with DealerDynamo staff.
+- Users of one dealership can never see or chat with users of another dealership.
+
+## 12. Decisions made during the build (8 to 9 Dec 2026)
+
+These changed or added to the design above while the server groundwork (Plan 5) was built. The staff guide, `docs/operations/admin-console.md`, describes the result.
+
+- **Campaigns pause without limit while a dealer is Suspended.** The 24-hour skip in 7.2 does not apply to `tenant-inactive`: a campaign pauses for as long as the suspension lasts and resumes on reactivation with its original content. A Closed dealer's remaining recipients are skipped at the campaign's next run (within about 15 minutes).
+- **Follow-up sequences keep running during a suspension (user decision).** Each automated step that falls due is marked not sent (`tenant-inactive`) and the sequence advances, so a lead may use up its remaining steps before reactivation. Appointment reminders that fall due are not sent.
+- **Consent rules still apply to replies kept while Suspended.** A known customer's reply is stored without notifying staff, but it is still checked for opt-out wording, flagged for review and auto-converted on the usual schedule, and it stops the customer's follow-up sequence. A message from an unknown sender is held and becomes a lead on reactivation.
+- **No owner-rights database routines.** Status changes and the trial end date avoid `EXECUTE AS OWNER`, and there is no cross-tenant listing procedure. The staff dealer list reads each listed dealer in its own tenant context (at most 100 per page) and shows live stores out of total per channel instead of an onboarding summary; a row whose figures cannot be read says so. Usage is shown per dealer, not as a percentage in the list.
+- **SendGrid keys need exactly eight permissions** (`mail.send`, `user.username.read`, `user.webhooks.event.settings.read`, `user.webhooks.event.settings.update`, `whitelabel.read`, `whitelabel.create`, `whitelabel.update`, `suppression.bounces.delete`). EU-region SendGrid accounts are not supported in this release.
+- **Twilio refusals for inbound settings.** Connecting a dealer's messaging service is refused when it uses each number's own inbound webhook or delivers inbound texts by a method other than POST; the dealer changes it in Twilio. Once a service is connected, a different one cannot be connected; reconnecting the same one repairs changed webhooks.
+- **Dealer-owned email goes live only after the test send and sign-off.** A store is live for email only when the dealer's account is connected, the store (or the group) has a verified own domain, the test email has been delivered and staff have signed off.
+- **Staff need a session even to view the dealer administration area.** The bare impersonation header (read-only) does not reach it, because the area requires `tenant.admin` at every store, which only a session grants.
+- **Expired sessions cannot be renewed.** A session is renewable only before it expires, by the staff member who started it, up to 8 hours from its start; any staff member can end any session.
+- **R13: a released lead's response clock starts at release.** A lead held while the dealer was Suspended keeps its true arrival time, but its first-response deadline and its response time in reports start when the release job lets it go.
+- **R14: the connection decides whether a channel is dealer-owned.** A non-disabled dealer-owned connection makes the channel dealer-owned and managed connections make it managed; the `*.dealerOwnedAccount` entitlement only permits creating a dealer-owned connection and decides only while the channel has none (allowance, provisioning refusals, adoption and the admin and staff views all use this one rule).
+- **R15: switching a live channel's mode is refused at connect and needs engineering.** Adopting a Twilio service or connecting a SendGrid account over managed-era progress, or over steps adopted for another account, answers `mode-switch-not-supported` before any provider call.

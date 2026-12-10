@@ -5,6 +5,7 @@ using DealerPlatform.Crm.Intake;
 using DealerPlatform.Crm.Messaging;
 using DealerPlatform.Crm.Messaging.Providers;
 using DealerPlatform.Crm.Messaging.Usage;
+using DealerPlatform.Crm.Tenancy;
 using DealerPlatform.Data;
 using DealerPlatform.Data.Crm;
 using DealerPlatform.Data.Integration;
@@ -34,15 +35,21 @@ namespace DealerPlatform.Crm.Handlers;
 /// its status becomes <c>Sending</c>. A segment that is gone or no longer valid cancels the campaign (logged).</item>
 /// <item><b>Gate</b> (Plan 4 Task 6; user decision Q1): once per run with recipients to attempt, before pacing, <see cref="IMessagingProviderResolver"/>
 /// for the campaign's rooftop and channel (the only rooftop gated: every message of the campaign is sent from it, so a campaign is blocked or
-/// open as a whole). Blocked (<c>channel-not-entitled</c>, <c>channel-disabled</c>, <c>no-connection</c>, <c>channel-not-live</c>, or any
-/// other gate reason) → the campaign <b>pauses</b>: no <see cref="CampaignSend"/> row is written, nobody is skipped or failed, it stays
-/// <c>Sending</c> and the job runs again in <see cref="CampaignSendOptions.GateRecheckDelay"/> (15 min). The first blocked run stamps
+/// open as a whole). Blocked (<c>tenant-inactive</c>, <c>channel-not-entitled</c>, <c>channel-disabled</c>, <c>no-connection</c>,
+/// <c>channel-not-live</c>, or any other gate reason) → the campaign <b>pauses</b>: no <see cref="CampaignSend"/> row is written, nobody is
+/// skipped or failed, it stays <c>Sending</c> and the job runs again in <see cref="CampaignSendOptions.GateRecheckDelay"/> (15 min). The first blocked run stamps
 /// <see cref="Campaign.GateBlockedSince"/> and logs the pause once (Warning, ids and the reason slug); a run that finds the gate open clears it,
 /// logs the resume once and carries on where the campaign stopped (normal batch size and pacing). Only once the block has lasted
 /// <see cref="CampaignSendOptions.GateMaxWait"/> (24 h) without a break are the recipients skipped: every remaining one <c>Skipped(reason)</c>
 /// in that run, without pacing and with <c>AttemptedAt</c> null, and the campaign ends <c>Sent</c> (<see cref="SkipRemainingAsync"/>; one
-/// Warning). A run that finds the gate open after 24 h sends normally. <c>GateBlockedSince</c> is cleared when the campaign ends <c>Sent</c> or
-/// <c>Cancelled</c>. Cancelling a paused campaign works as for any <c>Sending</c> one (the guard stops a run already claimed). Each queued
+/// Warning). A run that finds the gate open after 24 h sends normally. <c>GateBlockedSince</c> (and <see cref="Campaign.GateBlockedReason"/>,
+/// the latest blocked run's reason) is cleared when the campaign ends <c>Sent</c> or <c>Cancelled</c>.
+/// <b>The <c>tenant-inactive</c> exception</b> (Plan 5 Task 3 fix round 1; the status read with <see cref="TenantAvailability.StatusAsync"/>
+/// on the job's context): while the dealer is <b>Suspended</b> the pause has no time limit (<see cref="CampaignSendOptions.GateMaxWait"/>
+/// does not apply; it rechecks every <see cref="CampaignSendOptions.GateRecheckDelay"/> and resumes on reactivation, however long that takes).
+/// A campaign that comes out of a <c>tenant-inactive</c> pause into another block starts that block's 24-hour clock afresh. A <b>Closed</b>
+/// dealer (final) has every remaining recipient <c>Skipped(tenant-inactive)</c> at once, with no wait, and the campaign ends <c>Sent</c> as after
+/// the cutoff. Cancelling a paused campaign works as for any <c>Sending</c> one (the guard stops a run already claimed). Each queued
 /// message passes the gate again at its claim; a Marketing message the gate fails there gives its recipient back to the campaign (fix round 1,
 /// I1: <see cref="CampaignRelease"/>), so it is sent when the gate reopens.
 /// Then (Plan 4 Task 7, unchanged by Q1) the rooftop's allowance (<see cref="AllowanceGate"/>, purpose Marketing): at or over it → every recipient of the batch
@@ -157,6 +164,7 @@ public sealed partial class CampaignSendJobHandler(
         {
             campaign.Status = CampaignStatus.Cancelled;
             campaign.GateBlockedSince = null;
+            campaign.GateBlockedReason = null;
             LogUnusable(logger, campaign.Id, unusable);
             return;
         }
@@ -190,9 +198,22 @@ public sealed partial class CampaignSendJobHandler(
             var gate = await GateAsync(db, campaign, channel!.Value, ct);
             if (gate is ProviderResolution.Blocked blocked)
             {
+                // Plan 5 Task 3 fix round 1: tenant-inactive pauses with no time limit while the dealer is Suspended; a Closed dealer (final)
+                // has its remaining recipients skipped at once. Coming out of a tenant-inactive pause into another block starts a fresh clock.
+                var tenantInactive = blocked.Reason == SendGateReasons.TenantInactive;
+                if (tenantInactive && await TenantAvailability.StatusAsync(db, ct) == TenantStatus.Closed)
+                {
+                    // Final review C6: no GateBlockedReason here (it is set only while GateBlockedSince is, as its doc says).
+                    await SkipRemainingAsync(db, campaign, channel.Value, blocked.Reason, campaign.GateBlockedSince ?? now, now, jobs, ct, tenantClosed: true);
+                    return;
+                }
+
+                if (!tenantInactive && campaign.GateBlockedReason == SendGateReasons.TenantInactive)
+                    campaign.GateBlockedSince = null;
                 var first = campaign.GateBlockedSince is null;
                 var since = campaign.GateBlockedSince ??= now;
-                if (now - since < options.GateMaxWait)
+                campaign.GateBlockedReason = blocked.Reason;
+                if (tenantInactive || now - since < options.GateMaxWait)
                 {
                     // Paused: nothing written for anyone (no skip, no NotBefore); the campaign stays Sending and checks again later.
                     var recheck = now + options.GateRecheckDelay;
@@ -212,6 +233,7 @@ public sealed partial class CampaignSendJobHandler(
             else if (campaign.GateBlockedSince is { } pausedSince)
             {
                 campaign.GateBlockedSince = null;
+                campaign.GateBlockedReason = null;
                 LogGateResumed(logger, campaign.Id, pausedSince);
             }
         }
@@ -239,6 +261,7 @@ public sealed partial class CampaignSendJobHandler(
         {
             campaign.Status = CampaignStatus.Sent;
             campaign.GateBlockedSince = null;
+            campaign.GateBlockedReason = null;
             LogCompleted(logger, campaign.Id, batch.Count);
             return;
         }
@@ -338,6 +361,7 @@ public sealed partial class CampaignSendJobHandler(
         {
             campaign.Status = CampaignStatus.Cancelled;
             campaign.GateBlockedSince = null;
+            campaign.GateBlockedReason = null;
             LogUnusable(logger, campaign.Id, "segment-invalid");
             return false;
         }
@@ -386,7 +410,7 @@ public sealed partial class CampaignSendJobHandler(
     /// </summary>
     private async Task SkipRemainingAsync(
         PlatformDbContext db, Campaign campaign, ContactChannel channel, string reason, DateTime since, DateTime now, SqlJobScheduler jobs,
-        CancellationToken ct)
+        CancellationToken ct, bool tenantClosed = false)
     {
         var sends = db.Set<CampaignSend>();
         var pending = db.Set<CampaignAudience>()
@@ -414,12 +438,15 @@ public sealed partial class CampaignSendJobHandler(
                 break;
         }
 
-        if (first)
+        if (first && tenantClosed)
+            LogTenantClosed(logger, campaign.Id, skipped);
+        else if (first)
             LogGateWaitOver(logger, campaign.Id, reason, since, skipped);
         if (!await pending.AnyAsync(ct))
         {
             campaign.Status = CampaignStatus.Sent;
             campaign.GateBlockedSince = null;
+            campaign.GateBlockedReason = null;
             LogCompleted(logger, campaign.Id, skipped);
             return;
         }
@@ -580,6 +607,9 @@ public sealed partial class CampaignSendJobHandler(
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Campaign {CampaignId}: the sending gate has been closed ({Reason}) since {Since:O}, past the maximum wait; the remaining recipients are skipped ({Count} in this run).")]
     private static partial void LogGateWaitOver(ILogger logger, Guid campaignId, string reason, DateTime since, int count);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Campaign {CampaignId}: the dealer's account is Closed (tenant-inactive); the remaining recipients are skipped ({Count} in this run).")]
+    private static partial void LogTenantClosed(ILogger logger, Guid campaignId, int count);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Campaign {CampaignId} resumed: the sending gate is open again (closed since {Since:O}).")]
     private static partial void LogGateResumed(ILogger logger, Guid campaignId, DateTime since);

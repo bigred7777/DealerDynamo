@@ -1,11 +1,13 @@
 using DealerPlatform.Api.Auth;
 using DealerPlatform.Api.Endpoints;
+using DealerPlatform.Api.Endpoints.Admin;
 using DealerPlatform.Api.Endpoints.Crm;
 using DealerPlatform.Api.Endpoints.Ops;
 using DealerPlatform.Api.Endpoints.Settings;
 using DealerPlatform.Api.Hosting;
 using DealerPlatform.Api.Realtime;
 using DealerPlatform.Crm;
+using DealerPlatform.ServiceDefaults;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -20,6 +22,9 @@ builder.Logging.AddJsonConsole(o =>
 // Plan 4 Task 15: ASP.NET Core's request log carries the raw path (webhook route keys, intake and unsubscribe tokens) and scopes it into every
 // line of the request; it stays off whatever the configuration says. RequestLoggingMiddleware logs requests with those segments redacted.
 RequestLoggingMiddleware.DisableRawRequestPathLogging(builder.Logging);
+// Plan 5 Task 1: OpenTelemetry (exported only when OTEL_EXPORTER_OTLP_ENDPOINT is set, as the Aspire AppHost does) and service discovery.
+// After the logging setup above, which clears the providers; the raw-path filters apply to the OpenTelemetry log provider too.
+builder.AddServiceDefaults();
 
 // Outside Development/Test, development defaults (Redis on localhost, localhost account links) refuse to start (M1).
 StartupValidation.Validate(builder.Configuration, builder.Environment);
@@ -31,6 +36,8 @@ builder.Services.AddPlatformForwardedHeaders(builder.Configuration);
 builder.Services.AddPlatformRealtime(builder.Configuration);
 builder.Services.AddCrm(builder.Configuration);
 builder.Services.AddPublicIntake(builder.Configuration);
+// Plan 5 Task 12: the OpenAPI document of the console and admin API, in Development and Test only (not registered elsewhere).
+builder.Services.AddPlatformOpenApi(builder.Environment);
 
 var app = builder.Build();
 
@@ -50,8 +57,13 @@ app.MapOpsSettingsEndpoints();
 app.MapOpsConnectionEndpoints();
 app.MapOpsThirdPartyConsentEndpoints();
 app.MapOpsOnboardingEndpoints();
+app.MapOpsAdoptionEndpoints();
+app.MapOpsImpersonationEndpoints();
+app.MapOpsTenantListEndpoints();
 app.MapCrmEndpoints();
 app.MapSettingsEndpoints();
+app.MapAdminEndpoints();
 app.MapPlatformRealtime();
+app.MapPlatformOpenApi(); // GET /openapi/v1.json: Development and Test only; anonymous, no tenant resolution
 
 app.Run();

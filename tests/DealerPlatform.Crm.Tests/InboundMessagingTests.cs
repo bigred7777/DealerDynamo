@@ -1525,7 +1525,7 @@ public sealed class InboundMessagingTests(PlatformFixture platform) : IAsyncLife
         await using (var db = TenantScope.Create(Sql, s.TenantId))
         {
             var accepted = await new LeadIntake(TimeProvider.System).AcceptAsync(db,
-                new IntakeInput(s.A, "adf", "web-form", Encoding.UTF8.GetBytes($"<adf>{Guid.NewGuid()}</adf>"), lead, null, null), enqueue: false, Ct);
+                new IntakeInput(s.A, "adf", "web-form", Encoding.UTF8.GetBytes($"<adf>{Guid.NewGuid()}</adf>"), lead, null, null), IntakeOptions.Manual, Ct);
             await processor.ProcessAsync(db, accepted.Lead!, Ct);
         }
 
@@ -1592,5 +1592,195 @@ public sealed class InboundMessagingTests(PlatformFixture platform) : IAsyncLife
             new { channel = "Sms", contactPoint = phone, status = "OptOut" }), HttpStatusCode.Created);
 
         Assert.Equal([(customerId, EnrollmentStopReasons.OptedOut, true)], stopper.Calls);
+    }
+
+    // ---------------------------------------------------------------- account status (Plan 5 Task 5)
+
+    [Theory]
+    [InlineData(TenantStatus.Suspended)]
+    [InlineData(TenantStatus.Closed)]
+    public async Task Stop_is_recorded_and_confirmed_while_suspended_and_closed(TenantStatus status)
+    {
+        var s = await StoreAsync();
+        await CrmTestData.SetTenantStatusAsync(Sql, s.TenantId, status);
+
+        await AcceptedAsync(SmsAsync(s, "STOP"));
+
+        var optOut = Assert.Single(await ConsentsAsync(s.TenantId, ContactChannel.Sms, s.Phone));
+        Assert.Equal((ConsentStatus.OptOut, InboundMessageService.SmsKeywordSource, (Guid?)s.CustomerId), (optOut.Status, optOut.Source, optOut.CustomerId));
+        var row = Assert.Single(await OutboxAsync(s.TenantId, CrmEvents.SystemSmsRequested));
+        Assert.Equal(optOut.Id, Payload(row).GetProperty("consentId").GetGuid());
+        // The confirmation is a system text: it goes out through the provider whatever the account status.
+        var sms = new RecordingSms();
+        await RunSystemSmsAsync(s.TenantId, row, sms);
+        var sent = Assert.Single(sms.Sent);
+        Assert.Equal((s.OurNumber, s.Phone), (sent.From, sent.To));
+        Assert.Empty(await InboundAsync(s.TenantId));
+    }
+
+    [Theory]
+    [InlineData(TenantStatus.Suspended)]
+    [InlineData(TenantStatus.Closed)]
+    public async Task Unknown_stop_tier2_phrase_and_start_are_honoured_while_inactive(TenantStatus status)
+    {
+        // Final review C1: consent handling never depends on the account status, for a number the dealer does not know too.
+        var s = await StoreAsync();
+        await CrmTestData.SetTenantStatusAsync(Sql, s.TenantId, status);
+        var stranger = FictionalPhone();
+
+        // STOP from an unknown number: recorded for the number (no customer), and confirmed.
+        await AcceptedAsync(SmsAsync(s, "STOP", from: stranger));
+        var stop = Assert.Single(await ConsentsAsync(s.TenantId, ContactChannel.Sms, stranger));
+        Assert.Equal((ConsentStatus.OptOut, InboundMessageService.SmsKeywordSource, (Guid?)null), (stop.Status, stop.Source, stop.CustomerId));
+
+        // A Tier 2 phrase from the known customer: an opt-out, confirmed.
+        await AcceptedAsync(SmsAsync(s, "please stop texting me"));
+        var phrase = Assert.Single(await ConsentsAsync(s.TenantId, ContactChannel.Sms, s.Phone));
+        Assert.Equal((ConsentStatus.OptOut, InboundMessageService.SmsPhraseSource, (Guid?)s.CustomerId), (phrase.Status, phrase.Source, phrase.CustomerId));
+
+        // START from the unknown number: opted back in (an inbound-initiated opt-in), no confirmation of its own.
+        await AcceptedAsync(SmsAsync(s, "START", from: stranger));
+        var latest = (await ConsentsAsync(s.TenantId, ContactChannel.Sms, stranger)).Last();
+        Assert.Equal((ConsentStatus.OptIn, ConsentBasis.InboundInitiated), (latest.Status, latest.Basis));
+
+        Assert.Equal(2, (await OutboxAsync(s.TenantId, CrmEvents.SystemSmsRequested)).Count);
+        Assert.Empty(await InboundAsync(s.TenantId));
+        Assert.Equal(0, await ReadAsync(s.TenantId, db => db.Set<LeadRawPayload>().CountAsync()));
+        Assert.Equal(0, await ReadAsync(s.TenantId, db => db.Set<Lead>().CountAsync()));
+        Assert.DoesNotContain(_api.Logs.Entries, l => l.AllText.Contains(stranger, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Help_is_answered_while_suspended()
+    {
+        var s = await StoreAsync();
+        await CrmTestData.SetTenantStatusAsync(Sql, s.TenantId, TenantStatus.Suspended);
+
+        await AcceptedAsync(SmsAsync(s, "HELP"));
+
+        var row = Assert.Single(await OutboxAsync(s.TenantId, CrmEvents.SystemSmsRequested));
+        var sms = new RecordingSms();
+        await RunSystemSmsAsync(s.TenantId, row, sms);
+        var sent = Assert.Single(sms.Sent);
+        Assert.Equal((s.OurNumber, s.Phone), (sent.From, sent.To));
+        Assert.StartsWith($"{await ReadAsync(s.TenantId, db => db.Set<Rooftop>().Where(r => r.Id == s.A).Select(r => r.Name).SingleAsync())}: For help", sent.Body, StringComparison.Ordinal);
+        Assert.Empty(await InboundAsync(s.TenantId));
+    }
+
+    [Fact]
+    public async Task Suspended_reply_from_known_customer_is_stored_without_notification()
+    {
+        var stopper = new RecordingStopper();
+        await using var api = _api.WithWebHostBuilder(b => b.ConfigureTestServices(sv => sv.AddSingleton<IEnrollmentStopper>(stopper)));
+        var s = await StoreAsync();
+        await CrmTestData.SetTenantStatusAsync(Sql, s.TenantId, TenantStatus.Suspended);
+
+        // A Tier 3 phrase too (fix round 1 ruling): the flag is recorded and automation stops as for an active dealer, but staff are not
+        // notified in real time.
+        const string body = "please stop calling, text me instead";
+        await AcceptedAsync(SmsAsync(s, body, id: "SMquiet1", client: api.CreateClient()));
+        await AcceptedAsync(EmailAsync(s.OurEmail, Mime(s.Email, s.OurEmail, "Re: the truck", "Is it still there?"), api.CreateClient()));
+
+        var messages = await InboundAsync(s.TenantId);
+        Assert.Equal(2, messages.Count);
+        var text = Assert.Single(messages, m => m.ProviderMessageId == "SMquiet1");
+        Assert.Equal((body, s.Phone, DeliveryStatus.Received), (text.Body, text.FromAddress, text.DeliveryStatus));
+        var conversations = await ReadAsync(s.TenantId, db => db.Set<Conversation>().AsNoTracking().ToListAsync());
+        Assert.Equal(2, conversations.Count);
+        Assert.All(conversations, c => Assert.Equal(s.CustomerId, c.CustomerId));
+        Assert.All(messages, m => Assert.Contains(conversations, c => c.Id == m.ConversationId));
+        // No notification-type event at all (message received, revocation flagged, system text): the outbox is empty.
+        Assert.Empty(await ReadAsync(s.TenantId, db => db.Set<OutboxMessage>().AsNoTracking().Select(m => m.RoutingKey).ToListAsync()));
+        var flag = Assert.Single(await FlagsAsync(s.TenantId));
+        Assert.Equal((PossibleRevocationStatus.Open, s.Phone, (Guid?)text.Id), (flag.Status, flag.ContactPoint, flag.MessageId));
+        Assert.Equal(2, stopper.Calls.Count);
+        Assert.All(stopper.Calls, c => Assert.Equal((s.CustomerId, EnrollmentStopReasons.CustomerReplied, true), c));
+        Assert.Equal(0, await ReadAsync(s.TenantId, db => db.Set<LeadRawPayload>().CountAsync()));
+        Assert.Equal(0, await ReadAsync(s.TenantId, db => db.Set<Lead>().CountAsync()));
+
+        // A resend is absorbed as before.
+        await AcceptedAsync(SmsAsync(s, body, id: "SMquiet1", client: api.CreateClient()));
+        Assert.Equal(2, (await InboundAsync(s.TenantId)).Count);
+        Assert.DoesNotContain(_api.Logs.Entries, l => l.AllText.Contains("text me instead", StringComparison.Ordinal) || l.AllText.Contains(s.Phone, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Suspended_message_from_unknown_number_is_held_as_lead()
+    {
+        var s = await StoreAsync();
+        await CrmTestData.SetTenantStatusAsync(Sql, s.TenantId, TenantStatus.Suspended);
+        var stranger = FictionalPhone();
+
+        await AcceptedAsync(SmsAsync(s, "Is the blue sedan still available?", from: stranger, id: "SMheld1"));
+        await AcceptedAsync(SmsAsync(s, "Is the blue sedan still available?", from: stranger, id: "SMheld1")); // provider retry
+
+        var raw = Assert.Single(await ReadAsync(s.TenantId, db => db.Set<LeadRawPayload>().AsNoTracking().ToListAsync()));
+        Assert.Equal((LeadRawPayloadStatus.Held, "sms", s.A), (raw.ProcessingStatus, raw.Format, raw.RooftopId));
+        Assert.NotNull(raw.ParsedJson);
+        Assert.Empty(await InboundAsync(s.TenantId));
+        Assert.Equal(0, await ReadAsync(s.TenantId, db => db.Set<Lead>().CountAsync()));
+        Assert.Equal(1, await ReadAsync(s.TenantId, db => db.Set<Customer>().CountAsync())); // only the store's own: the sender's is made on release
+        Assert.Empty(await OutboxAsync(s.TenantId, CrmEvents.LeadReceived));
+        Assert.Empty(await OutboxAsync(s.TenantId, CrmEvents.LeadCreated));
+        Assert.Empty(await OutboxAsync(s.TenantId, CrmEvents.MessageReceived));
+        Assert.DoesNotContain(_api.Logs.Entries, l => l.AllText.Contains("blue sedan", StringComparison.Ordinal) || l.AllText.Contains(stranger, StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Closed_reply_is_dropped()
+    {
+        var s = await StoreAsync();
+        await CrmTestData.SetTenantStatusAsync(Sql, s.TenantId, TenantStatus.Closed);
+
+        await AcceptedAsync(SmsAsync(s, "Can I come by Saturday?"));
+        await AcceptedAsync(SmsAsync(s, "Is the blue sedan still available?", from: FictionalPhone()));
+        await AcceptedAsync(EmailAsync(s.OurEmail, Mime(s.Email, s.OurEmail, "Re: the truck", "Is it still there?")));
+        await AcceptedAsync(EmailAsync(s.OurEmail, Mime($"new{Guid.NewGuid():N}@customer.example", s.OurEmail, "Hello", "Do you have vans?")));
+
+        Assert.Empty(await InboundAsync(s.TenantId));
+        Assert.Equal(0, await ReadAsync(s.TenantId, db => db.Set<LeadRawPayload>().CountAsync()));
+        Assert.Equal(0, await ReadAsync(s.TenantId, db => db.Set<Conversation>().CountAsync()));
+        Assert.Equal(0, await ReadAsync(s.TenantId, db => db.Set<Lead>().CountAsync()));
+        Assert.Empty(await OutboxAsync(s.TenantId, CrmEvents.MessageReceived));
+    }
+
+    [Fact]
+    public async Task Delivery_status_applies_while_suspended()
+    {
+        var s = await StoreAsync();
+        Guid sent;
+        await using (var db = TenantScope.Create(Sql, s.TenantId))
+        {
+            var conversation = new Conversation { TenantId = s.TenantId, CustomerId = s.CustomerId, Channel = ContactChannel.Sms, RooftopId = s.A };
+            db.Add(conversation);
+            var m = new Message
+            {
+                TenantId = s.TenantId, ConversationId = conversation.Id, Direction = Direction.Outbound, FromAddress = s.OurNumber, ToAddress = s.Phone,
+                Body = "x", DeliveryStatus = DeliveryStatus.Sent, ProviderMessageId = "SMsusp1", SentAt = DateTime.UtcNow, Purpose = MessagePurpose.Conversational,
+            };
+            db.Add(m);
+            await db.SaveChangesAsync();
+            sent = m.Id;
+        }
+        await CrmTestData.SetTenantStatusAsync(Sql, s.TenantId, TenantStatus.Suspended);
+
+        Assert.Equal(HttpStatusCode.NoContent, (await _api.NewClient().SendAsync(Signed("/webhooks/sms/status",
+            new { providerMessageId = "SMsusp1", status = "delivered", from = s.OurNumber }))).StatusCode);
+
+        Assert.Equal(DeliveryStatus.Delivered, await ReadAsync(s.TenantId, db => db.Set<Message>().Where(m => m.Id == sent).Select(m => m.DeliveryStatus).SingleAsync()));
+    }
+
+    [Fact]
+    public async Task Email_opt_out_recorded_while_closed()
+    {
+        var s = await StoreAsync();
+        await CrmTestData.SetTenantStatusAsync(Sql, s.TenantId, TenantStatus.Closed);
+
+        await AcceptedAsync(EmailAsync(s.OurEmail, Mime(s.Email, s.OurEmail, "Re: STOP", "Thanks, but no.")));
+
+        var optOut = Assert.Single(await ConsentsAsync(s.TenantId, ContactChannel.Email, s.Email));
+        Assert.Equal((ConsentStatus.OptOut, InboundMessageService.EmailKeywordSource, (Guid?)s.CustomerId), (optOut.Status, optOut.Source, optOut.CustomerId));
+        Assert.Empty(await InboundAsync(s.TenantId));
+        Assert.Empty(await OutboxAsync(s.TenantId, CrmEvents.SystemSmsRequested));
     }
 }

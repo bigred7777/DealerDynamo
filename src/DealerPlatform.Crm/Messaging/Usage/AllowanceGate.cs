@@ -1,3 +1,4 @@
+using DealerPlatform.Crm.Messaging.Providers;
 using DealerPlatform.Data;
 using DealerPlatform.Data.Crm;
 using DealerPlatform.Data.Integration;
@@ -14,7 +15,9 @@ namespace DealerPlatform.Crm.Messaging.Usage;
 /// <item>the purpose is <c>Automated</c> or <c>Marketing</c> (null, as everywhere in the send path, counts as Automated); or</item>
 /// <item>the purpose is <c>Transactional</c> or <c>Conversational</c> and the entitlement <c>allowance.blockEssential</c> is true.</item>
 /// </list>
-/// Never for a system text (<c>isSystem</c>: STOP/HELP confirmations; global constraint), never with an unlimited allowance (0 with the
+/// Never for a system text (<c>isSystem</c>: STOP/HELP confirmations; global constraint), never on a dealer-owned channel (Plan 5 Task 7; final review B2: by the single
+/// rule <see cref="ProviderConnectionService.IsDealerOwnedAsync"/>, a non-disabled dealer-owned connection, else the entitlement while the channel has
+/// no connection; usage is still metered and alerts), never with an unlimited allowance (0 with the
 /// channel included), and never when the allowance entitlements cannot be read (fails open, with a Warning). The check is not a reservation: sends claimed concurrently just under the allowance may each go out, so usage can
 /// overshoot by at most the units of the sends in flight at the boundary. Stateless (a singleton).
 /// </summary>
@@ -30,6 +33,10 @@ public sealed class AllowanceGate(UsageMeter usage)
     {
         ArgumentNullException.ThrowIfNull(db);
         if (isSystem)
+            return null;
+        // Plan 5 Task 7: a dealer-owned channel (the dealer pays its own provider) is never blocked by the allowance; UsageMeter still meters
+        // and still alerts at 80% and 100%.
+        if (await ProviderConnectionService.IsDealerOwnedAsync(db, tenantId, channel, nowUtc, ct))
             return null;
         // Fix round 1 (M2): unreadable terms (a malformed stored value) do not block: logged by the meter, the send goes ahead.
         var terms = await usage.TryTermsAsync(db, tenantId, rooftopId, channel, nowUtc, ct);

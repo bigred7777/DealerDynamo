@@ -25,20 +25,42 @@ namespace DealerPlatform.Api.Endpoints;
 /// the platform login (dp_platform) through its own connection, which is disposed at the end of the call. Tenant-scoped calls pin
 /// the tenant (and the operator's account id and IP, for the audit row) in SESSION_CONTEXT read-only. Every change writes an AuditLog
 /// row <c>Ops:{operation}</c> in the tenant, with the operator's account id, in the same transaction as the change. The tenant list
-/// has no tenant to audit into: it is logged (operator id only). Impersonation is not here: see <see cref="TenantResolutionMiddleware"/>.
+/// (<see cref="Ops.OpsTenantListEndpoints"/>) has no tenant to audit into: it is logged (operator id only). Impersonation is not here: see
+/// <see cref="TenantResolutionMiddleware"/>.
 /// </summary>
 public static partial class OpsEndpoints
 {
     public sealed record OperatorResponse(Guid AccountId, string? Email);
 
-    public sealed record TenantSummary(Guid Id, string Name, string Status, DateTime CreatedAt);
+    /// <summary>
+    /// A row of the staff dealer list (Plan 5 Task 11; <see cref="Ops.OpsTenantListEndpoints"/>). <see cref="RooftopCount"/>, <see cref="Sms"/>
+    /// and <see cref="Email"/> are read in the tenant's own context; when that read failed they are null and <see cref="SummaryAvailable"/> is
+    /// false (the row itself still comes from <c>platform.Tenant</c>).
+    /// </summary>
+    public sealed record TenantSummary(
+        Guid Id, string Name, string Status, DateTime? TrialEndsAt, DateTime CreatedAt, int? RooftopCount, ChannelSummary? Sms, ChannelSummary? Email,
+        bool SummaryAvailable);
+
+    /// <summary>
+    /// A channel of a <see cref="TenantSummary"/>: how many rooftops the tenant has, at how many of them the channel is live (the sending gate's
+    /// answer, <see cref="DealerPlatform.Crm.Onboarding.IChannelLiveStatus"/>), and whether the channel is dealer-owned (the shared rules of
+    /// <see cref="DealerPlatform.Crm.Messaging.Providers.ProviderConnectionService"/>).
+    /// </summary>
+    public sealed record ChannelSummary(int Rooftops, int LiveRooftops, bool DealerOwned);
 
     public sealed record CreateTenantRequest(
         string? Name, string? PlanCode, string? RooftopName, string? DealerCode, string? TimeZone, string? AdminEmail, string? AdminDisplayName);
 
     public sealed record CreateTenantResponse(Guid TenantId, bool InviteSent);
 
-    public sealed record StatusRequest(string? Status);
+    /// <summary>
+    /// <see cref="Reason"/>: required, 1 to 500 characters, kept in the audit row. <see cref="TrialEndsAt"/>: only with status Trial, in
+    /// the future (UTC; a value without an offset is read as UTC); any other status clears the tenant's trial end date.
+    /// </summary>
+    public sealed record StatusRequest(string? Status, string? Reason = null, DateTime? TrialEndsAt = null);
+
+    /// <summary>The longest status change reason (<c>platform.usp_SetTenantStatus @Reason NVARCHAR(500)</c>).</summary>
+    internal const int MaxReasonLength = 500;
 
     public sealed record FeatureFlagRequest(string? Module, bool? Enabled);
 
@@ -49,15 +71,18 @@ public static partial class OpsEndpoints
 
     public static IEndpointRouteBuilder MapOpsEndpoints(this IEndpointRouteBuilder app)
     {
-        var group = app.MapGroup("/ops").RequireAuthorization(AuthSetup.OperatorPolicy);
-        group.MapGet("/me", GetMeAsync);
-        group.MapGet("/tenants", ListTenantsAsync);
-        group.MapPost("/tenants", CreateTenantAsync);
-        group.MapPost("/tenants/{tenantId:guid}/status", SetStatusAsync);
-        group.MapPost("/tenants/{tenantId:guid}/feature-flags", SetFeatureFlagAsync);
-        group.MapPost("/tenants/{tenantId:guid}/site-domains/{siteDomainId:guid}/verify", VerifySiteDomainAsync);
-        group.MapPost("/tenants/{tenantId:guid}/inbound-addresses", AssignInboundAddressAsync);
-        group.MapPost("/tenants/{tenantId:guid}/users/{userId:guid}/invite", ResendInviteAsync);
+        var group = app.MapGroup("/ops").RequireAuthorization(AuthSetup.OperatorPolicy).WithTags("Ops");
+        // Names are the OpenAPI operation ids (Plan 5 Task 12); Produces documents the success body (the handlers return IResult).
+        group.MapGet("/me", GetMeAsync).WithName("getCurrentOperator").Produces<OperatorResponse>();
+        group.MapGet("/tenants", Ops.OpsTenantListEndpoints.ListAsync).WithName("listTenants").Produces<Ops.OpsTenantListEndpoints.TenantPage>();
+        group.MapPost("/tenants", CreateTenantAsync).WithName("createTenant").Produces<CreateTenantResponse>(StatusCodes.Status201Created);
+        group.MapPost("/tenants/{tenantId:guid}/status", SetStatusAsync).WithName("setTenantStatus").Produces(StatusCodes.Status204NoContent);
+        group.MapPost("/tenants/{tenantId:guid}/feature-flags", SetFeatureFlagAsync).WithName("setFeatureFlag").Produces(StatusCodes.Status204NoContent);
+        group.MapPost("/tenants/{tenantId:guid}/site-domains/{siteDomainId:guid}/verify", VerifySiteDomainAsync).WithName("verifySiteDomain")
+            .Produces(StatusCodes.Status204NoContent);
+        group.MapPost("/tenants/{tenantId:guid}/inbound-addresses", AssignInboundAddressAsync).WithName("assignInboundAddress")
+            .Produces<InboundAddressResponse>(StatusCodes.Status201Created);
+        group.MapPost("/tenants/{tenantId:guid}/users/{userId:guid}/invite", ResendInviteAsync).WithName("resendInvite").Produces(StatusCodes.Status204NoContent);
         return app;
     }
 
@@ -68,21 +93,6 @@ public static partial class OpsEndpoints
         return account is null
             ? Problems.Result(StatusCodes.Status401Unauthorized, ProblemTypes.Unauthenticated, "Sign-in required.")
             : TypedResults.Ok(new OperatorResponse(account.Id, account.Email));
-    }
-
-    private static async Task<IResult> ListTenantsAsync(
-        HttpContext context, ApiConnectionStrings connections, RequestTenantContext request, ILoggerFactory loggers, CancellationToken ct)
-    {
-        var subject = Subject(context);
-        // No tenant in SESSION_CONTEXT: platform.Tenant's FILTER predicate shows dp_platform every tenant; nothing else is readable.
-        await using var connection = await OpenAsync(connections, null, subject, request, ct);
-        await using var command = new SqlCommand("SELECT Id, Name, Status, CreatedAt FROM platform.Tenant ORDER BY Name, Id", connection);
-        await using var reader = await command.ExecuteReaderAsync(ct);
-        var tenants = new List<TenantSummary>();
-        while (await reader.ReadAsync(ct))
-            tenants.Add(new TenantSummary(reader.GetGuid(0), reader.GetString(1), reader.GetString(2), DateTime.SpecifyKind(reader.GetDateTime(3), DateTimeKind.Utc)));
-        LogListed(Logger(loggers), subject, tenants.Count);
-        return TypedResults.Ok(tenants);
     }
 
     private static async Task<IResult> CreateTenantAsync(
@@ -139,17 +149,51 @@ public static partial class OpsEndpoints
 
     private static async Task<IResult> SetStatusAsync(
         Guid tenantId, StatusRequest body, HttpContext context, ApiConnectionStrings connections, RequestTenantContext request,
-        ITenantSettingsCache settings, ILoggerFactory loggers, CancellationToken ct)
+        ITenantSettingsCache settings, TimeProvider time, ILoggerFactory loggers, CancellationToken ct)
     {
+        var errors = new Dictionary<string, string>(StringComparer.Ordinal);
         if (Invalid(body.Status, 32))
-            return Problems.Validation("status is required.");
+            errors["status"] = "Required: Trial, Active, Suspended or Closed.";
+        if (Invalid(body.Reason, MaxReasonLength))
+            errors["reason"] = $"Required, 1 to {MaxReasonLength} characters.";
+        // Any letter case, sent on as the enum's exact name (the procedure's check follows the database collation, and the stored value
+        // must parse as TenantStatus). A value that is no status name goes through unchanged: the procedure answers 50064.
+        var status = body.Status?.Trim();
+        status = Enum.GetNames<DealerPlatform.Data.Platform.TenantStatus>().FirstOrDefault(n => string.Equals(n, status, StringComparison.OrdinalIgnoreCase)) ?? status;
+        DateTime? trialEndsAt = body.TrialEndsAt is { } ends ? AsUtc(ends) : null;
+        if (trialEndsAt is { } end)
+        {
+            if (!string.Equals(status, nameof(DealerPlatform.Data.Platform.TenantStatus.Trial), StringComparison.Ordinal))
+                errors["trialEndsAt"] = "Only with status Trial.";
+            else if (end <= time.GetUtcNow().UtcDateTime)
+                errors["trialEndsAt"] = "Must be in the future.";
+        }
+        if (errors.Count > 0)
+            return InvalidFields(errors);
+
         var subject = Subject(context);
         try
         {
             await using var connection = await OpenAsync(connections, tenantId, subject, request, ct);
-            await using var command = new SqlCommand("platform.usp_SetTenantStatus", connection) { CommandType = CommandType.StoredProcedure };
-            command.Parameters.Add(new SqlParameter("@Status", SqlDbType.NVarChar, 32) { Value = body.Status!.Trim() });
-            await command.ExecuteNonQueryAsync(ct);
+            await using var tx = (SqlTransaction)await connection.BeginTransactionAsync(ct);
+            await using (var command = new SqlCommand("platform.usp_SetTenantStatus", connection, tx) { CommandType = CommandType.StoredProcedure })
+            {
+                command.Parameters.Add(new SqlParameter("@Status", SqlDbType.NVarChar, 32) { Value = status! });
+                command.Parameters.Add(new SqlParameter("@Reason", SqlDbType.NVarChar, MaxReasonLength) { Value = body.Reason!.Trim() });
+                command.Parameters.Add(new SqlParameter("@TrialEndsAt", SqlDbType.DateTime2) { Scale = 3, Value = (object?)trialEndsAt ?? DBNull.Value });
+                await command.ExecuteNonQueryAsync(ct);
+            }
+            // Plan 5 Task 4: a change to Trial or Active releases the leads held while the tenant was not active, in the same transaction
+            // as the change (scheduling an existing job again only moves its due time; the job does nothing when no lead is held).
+            if (Enum.TryParse<DealerPlatform.Data.Platform.TenantStatus>(status, ignoreCase: false, out var changedTo)
+                && DealerPlatform.Crm.Tenancy.TenantAvailability.IsActive(changedTo))
+            {
+                await using var db = Ops.OpsSettingsEndpoints.Context(connection, tenantId, request);
+                await db.Database.UseTransactionAsync(tx, ct);
+                await new DealerPlatform.Messaging.Scheduling.SqlJobScheduler(db).ScheduleAsync(
+                    DealerPlatform.Crm.Contracts.CrmEvents.ReleaseHeldLeadsJob, tenantId, time.GetUtcNow().UtcDateTime, ct);
+            }
+            await tx.CommitAsync(ct);
         }
         catch (SqlException e) when (Map(e) is { } problem)
         {
@@ -160,6 +204,14 @@ public static partial class OpsEndpoints
         await InvalidateAsync(settings, tenantId, log);
         return TypedResults.NoContent();
     }
+
+    /// <summary>A UTC instant: Local converted, Unspecified (no offset in the JSON) read as UTC.</summary>
+    private static DateTime AsUtc(DateTime value) => value.Kind switch
+    {
+        DateTimeKind.Utc => value,
+        DateTimeKind.Local => value.ToUniversalTime(),
+        _ => DateTime.SpecifyKind(value, DateTimeKind.Utc),
+    };
 
     private static async Task<IResult> SetFeatureFlagAsync(
         Guid tenantId, FeatureFlagRequest body, HttpContext context, ApiConnectionStrings connections, RequestTenantContext request,
@@ -379,6 +431,11 @@ public static partial class OpsEndpoints
 
     private static bool Invalid(string? value, int maxLength) => string.IsNullOrWhiteSpace(value) || value.Trim().Length > maxLength;
 
+    /// <summary>400 naming the invalid fields with what is wrong (never the submitted values).</summary>
+    private static IResult InvalidFields(Dictionary<string, string> errors) =>
+        Problems.Result(StatusCodes.Status400BadRequest, ProblemTypes.ValidationFailed, "The request is not valid.",
+            "One or more fields are invalid.", new Dictionary<string, object?> { ["errors"] = errors });
+
     private static IResult NotFound() =>
         Problems.Result(StatusCodes.Status404NotFound, ProblemTypes.NotFound, "The tenant or record was not found.");
 
@@ -394,6 +451,8 @@ public static partial class OpsEndpoints
         50063 => Problems.Validation("A required value is missing."),
         50064 => Problems.Validation("status must be Trial, Active, Suspended or Closed."),
         50065 => Problems.Validation("module must be Crm, Websites or Dms."),
+        50075 => InvalidFields(new Dictionary<string, string>(StringComparer.Ordinal) { ["reason"] = $"Required, 1 to {MaxReasonLength} characters." }),
+        50076 => Problems.Result(StatusCodes.Status409Conflict, ProblemTypes.TenantClosed, "The tenant is closed.", "A closed tenant's status cannot change."),
         _ => null,
     };
 
@@ -403,9 +462,6 @@ public static partial class OpsEndpoints
     {
         public Guid? UserId => null;
     }
-
-    [LoggerMessage(Level = LogLevel.Information, Message = "Operator {OperatorId} listed {Count} tenants")]
-    private static partial void LogListed(ILogger logger, string operatorId, int count);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Operator {OperatorId} created tenant {TenantId}")]
     private static partial void LogCreated(ILogger logger, string operatorId, Guid tenantId);

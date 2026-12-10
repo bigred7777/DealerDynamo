@@ -1,6 +1,11 @@
 <Project Sdk="Microsoft.NET.Sdk.Web">
   <PropertyGroup>
     <UserSecretsId>dealerplatform-api</UserSecretsId>
+    <!-- Plan 5 Task 12: build-time OpenAPI document (Microsoft.Extensions.ApiDescription.Server), opt-in and never part of a normal build:
+         run the GenerateOpenApiDocument target below. -->
+    <OpenApiGenerateDocuments Condition=" '$(OpenApiGenerateDocuments)' == '' ">false</OpenApiGenerateDocuments>
+    <_OpenApiPlaceholderSql>Server=openapi-generation.invalid</_OpenApiPlaceholderSql>
+    <_OpenApiPlaceholderRedis>openapi-generation.invalid:6379</_OpenApiPlaceholderRedis>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../DealerPlatform.Data/DealerPlatform.Data.csproj" />
@@ -11,10 +16,32 @@
     <!-- IJobScheduler (outbox-free scheduling in the request's transaction; manual leads' SLA job). No broker connection (R18). -->
     <ProjectReference Include="../DealerPlatform.Messaging/DealerPlatform.Messaging.csproj" />
     <ProjectReference Include="../DealerPlatform.Settings/DealerPlatform.Settings.csproj" />
+    <ProjectReference Include="../DealerPlatform.ServiceDefaults/DealerPlatform.ServiceDefaults.csproj" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.AspNetCore.SignalR.StackExchangeRedis" Version="10.0.15" />
+    <PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="10.0.15" />
+    <PackageReference Include="Microsoft.Extensions.ApiDescription.Server" Version="10.0.15" PrivateAssets="all" IncludeAssets="runtime; build; native; contentfiles; analyzers; buildtransitive" />
   </ItemGroup>
+  <!--
+    Plan 5 Task 12: `dotnet msbuild src/DealerPlatform.Api -t:GenerateOpenApiDocument` writes the OpenAPI document (the same one GET /openapi/v1.json
+    serves in Development) to obj/DealerPlatform.Api.json, or to -p:OpenApiDocumentsDirectory=<dir>. No infrastructure: the generator starts the
+    host in-process (no server, nothing listening) as Development, with placeholder connection strings and Redis on the reserved .invalid domain
+    (environment variables, which override user secrets and appsettings) and a throw-away random local KEK. The start-up work that tries to connect
+    (the Data Protection key ring, the SignalR backplane) fails to resolve the host and is ignored; the app's console log is off. The generator
+    refuses to run without these placeholder settings, so it never runs with an environment's real settings.
+  -->
+  <Target Name="GenerateOpenApiDocument">
+    <PropertyGroup>
+      <_OpenApiKek>$([System.Convert]::ToBase64String($([System.Convert]::FromHexString('$([System.Guid]::NewGuid().ToString("N"))$([System.Guid]::NewGuid().ToString("N"))'))))</_OpenApiKek>
+    </PropertyGroup>
+    <Exec Command="dotnet build &quot;$(MSBuildProjectFullPath)&quot; -nologo -p:OpenApiGenerateDocuments=true -p:OpenApiDocumentsDirectory=&quot;$(OpenApiDocumentsDirectory)&quot;"
+          EnvironmentVariables="ASPNETCORE_ENVIRONMENT=Development;DOTNET_ENVIRONMENT=Development;ConnectionStrings__App=$(_OpenApiPlaceholderSql);ConnectionStrings__Identity=$(_OpenApiPlaceholderSql);ConnectionStrings__Platform=$(_OpenApiPlaceholderSql);ConnectionStrings__Reporting=;Redis__ConnectionString=$(_OpenApiPlaceholderRedis);Encryption__LocalKek=$(_OpenApiKek);Security__Kek__Provider=Local;Logging__Console__LogLevel__Default=None" />
+  </Target>
+  <Target Name="_RequireOpenApiGenerationSettings" BeforeTargets="GenerateOpenApiDocuments">
+    <Error Condition=" '$(ASPNETCORE_ENVIRONMENT)' != 'Development' OR '$(ConnectionStrings__App)' != '$(_OpenApiPlaceholderSql)' OR '$(ConnectionStrings__Identity)' != '$(_OpenApiPlaceholderSql)' OR '$(ConnectionStrings__Platform)' != '$(_OpenApiPlaceholderSql)' OR '$(Redis__ConnectionString)' != '$(_OpenApiPlaceholderRedis)' "
+           Text="Generate the OpenAPI document with 'dotnet msbuild src/DealerPlatform.Api -t:GenerateOpenApiDocument' (Development, placeholder settings only)." />
+  </Target>
   <ItemGroup>
     <InternalsVisibleTo Include="DealerPlatform.Platform.Tests" />
     <InternalsVisibleTo Include="DealerPlatform.Crm.Tests" />

@@ -6,6 +6,7 @@ using DealerPlatform.Crm.Messaging;
 using DealerPlatform.Crm.Messaging.Providers;
 using DealerPlatform.Crm.Messaging.Sending;
 using DealerPlatform.Crm.Messaging.Twilio;
+using DealerPlatform.Data.Integration;
 using DealerPlatform.Testing;
 using DealerPlatform.Testing.Api;
 using DealerPlatform.Testing.Api.FakeProviders;
@@ -193,6 +194,23 @@ public sealed class TwilioProviderTests(PlatformFixture platform) : IAsyncLifeti
         var noSecret = await Assert.ThrowsAsync<ProviderSendException>(() => Provider(fake).SendAsync(t.Context with { SecretVersion = 99 }, Sms(), default));
         Assert.Equal((ProviderFailureKind.Transient, "twilio-secret-unavailable"), (noSecret.Kind, noSecret.Code));
         Assert.Empty(fake.Requests);
+    }
+
+    [Fact]
+    public void Dealer_config_needs_the_verified_account()
+    {
+        // Final review B7: a dealer-owned connection's accountSid is used only when it is the account the keys were verified for.
+        static TwilioConnectionConfig? Parse(string json, ConnectionOwnership ownership) =>
+            TwilioConnectionConfig.TryParse(System.Text.Json.JsonDocument.Parse(json).RootElement, ownership);
+        const string Account = "ACtest000000000000000000000000b7";
+        const string Service = "MGtest000000000000000000000000b7";
+        Assert.Equal(Account, Parse($$"""{"accountSid":"{{Account}}","verifiedAccountRef":"{{Account}}","messagingServiceSid":"{{Service}}"}""",
+            ConnectionOwnership.Dealer)?.AccountSid);
+        Assert.Null(Parse($$"""{"accountSid":"{{Account}}","messagingServiceSid":"{{Service}}"}""", ConnectionOwnership.Dealer));
+        Assert.Null(Parse($$"""{"accountSid":"{{Account}}","verifiedAccountRef":"ACtest000000000000000000000000zz","messagingServiceSid":"{{Service}}"}""",
+            ConnectionOwnership.Dealer));
+        // The platform shape is unchanged (its subaccount is ours).
+        Assert.Equal(Account, Parse($$"""{"subaccountSid":"{{Account}}","messagingServiceSid":"{{Service}}"}""", ConnectionOwnership.Platform)?.AccountSid);
     }
 
     // ---------------------------------------------------------------- lookup (carried requirement 1)

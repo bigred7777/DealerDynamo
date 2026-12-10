@@ -613,6 +613,51 @@ public sealed class AppointmentTests(PlatformFixture platform) : IAsyncLifetime
         Assert.Equal("Reminder: your appointment at " + c.RooftopName + " is Tue, Dec 17 at 2:30 PM.", (await OutboundAsync(c))[1].Body);
     }
 
+    private sealed class CountingSms : ISmsProvider
+    {
+        public int Calls;
+
+        public Task<ProviderSendResult> SendAsync(DealerPlatform.Crm.Messaging.Providers.ProviderConnectionContext connection, OutboundSms sms, CancellationToken ct)
+        {
+            Interlocked.Increment(ref Calls);
+            return Task.FromResult(new ProviderSendResult("s-" + Guid.NewGuid()));
+        }
+    }
+
+    [Fact]
+    public async Task Reminder_due_while_suspended_is_failed_and_never_sent_later()
+    {
+        // Final review C1: the reminder's text is queued, then failed by the sending gate (tenant-inactive) without a provider call, and it is
+        // not sent after reactivation.
+        var c = await SetupAsync();
+        await SmsOptInAsync(c);
+        var (id, _) = await CreateOkAsync(c, Start, userId: c.Rep);
+        var due = Start.AddHours(-24);
+        await CrmTestData.SetTenantStatusAsync(Sql, c.TenantId, TenantStatus.Suspended);
+
+        await RunReminderAsync(c, id, due);
+        var message = Assert.Single(await OutboundAsync(c));
+        var sms = new CountingSms();
+        var messages = CrmTestData.Messages(new FakeSettings(c.Settings), new FixedTime(due), sms, new NullEmail());
+        await using (var db = TenantScope.Create(Sql, c.TenantId))
+            Assert.Equal(SendOutcome.Failed, await messages.SendQueuedAsync(db, message.Id, Ct));
+        Assert.Equal(DeliveryStatus.Failed, Assert.Single(await OutboundAsync(c)).DeliveryStatus);
+        Assert.True(await ReadAsync(c.TenantId, db => db.Set<Activity>().AnyAsync(a => a.Outcome == MessageService.FailedOutcome
+            && a.Body!.Contains(DealerPlatform.Crm.Messaging.Providers.SendGateReasons.TenantInactive))));
+        Assert.Equal(0, sms.Calls);
+        // PINNED (current behaviour, final review C1; the guide says so): the appointment records the reminder as sent although nothing went
+        // out, because the reminder job marks it when the text is queued, before the send fails.
+        Assert.Equal(due, (await AppointmentAsync(c, id)).ReminderSentAt);
+
+        // Reactivated: not sent later (the job run again sends nothing more; the failed text stays failed).
+        await CrmTestData.SetTenantStatusAsync(Sql, c.TenantId, TenantStatus.Active);
+        await RunReminderAsync(c, id, due.AddHours(1));
+        await using (var db = TenantScope.Create(Sql, c.TenantId))
+            await messages.SendQueuedAsync(db, message.Id, Ct);
+        Assert.Equal(DeliveryStatus.Failed, Assert.Single(await OutboundAsync(c)).DeliveryStatus);
+        Assert.Equal(0, sms.Calls);
+    }
+
     /// <summary>Ruling 6: SMS blocked only by quiet hours is deferred to the allowed time, never sent by email instead.</summary>
     [Fact]
     public async Task Reminder_in_quiet_hours_is_deferred_not_emailed()

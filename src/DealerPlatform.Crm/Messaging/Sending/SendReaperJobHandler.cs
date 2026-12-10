@@ -281,7 +281,7 @@ public sealed partial class SendReaperJobHandler(
             if (connectionId is { } cid)
             {
                 var row = await db.Set<ProviderConnection>().AsNoTracking().Where(c => c.Id == cid)
-                    .Select(c => new { c.TenantId, c.Provider, c.SecretVersion, c.ConfigJson }).SingleOrDefaultAsync(ct);
+                    .Select(c => new { c.TenantId, c.Provider, c.SecretVersion, c.ConfigJson, c.Ownership }).SingleOrDefaultAsync(ct);
                 if (row is null)
                 {
                     LogNoConnection(logger, request.MessageId, cid);
@@ -289,7 +289,10 @@ public sealed partial class SendReaperJobHandler(
                 }
 
                 using var config = System.Text.Json.JsonDocument.Parse(string.IsNullOrWhiteSpace(row.ConfigJson) ? "{}" : row.ConfigJson);
-                connection = new ProviderConnectionContext(row.TenantId, cid, row.Provider, row.SecretVersion, config.RootElement.Clone());
+                connection = new ProviderConnectionContext(row.TenantId, cid, row.Provider, row.SecretVersion, config.RootElement.Clone())
+                {
+                    Ownership = row.Ownership,
+                };
             }
 
             Func<ProviderConnectionContext, SendLookup, CancellationToken, Task<SendLookupResult>>? lookup = channel == ContactChannel.Sms

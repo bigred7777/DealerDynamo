@@ -32,7 +32,8 @@ public sealed record ProcessResult(Guid LeadId, LeadProcessingOutcome Outcome);
 /// <c>DuplicateOfLeadId</c>, a note goes on the original, and nothing is routed or scheduled.</item>
 /// <item>Otherwise the lead is <c>New</c>; a <c>Sales</c> lead also gets an <see cref="Opportunity"/> (<c>New</c>). It is routed
 /// (<see cref="LeadRouter"/>) and the job <see cref="CrmEvents.FirstResponseDueJob"/> is scheduled at <c>ReceivedAt</c> +
-/// <c>TenantSetting "LeadResponseSlaMinutes"</c> (rooftop row first, then tenant; default 15). Then the lead is enrolled in the matching
+/// <c>TenantSetting "LeadResponseSlaMinutes"</c> (rooftop row first, then tenant; default 15); for a lead released from Held (final review
+/// C2, ruling R13) at its release (<c>LeadRawPayload.ReleasedAt</c>, copied to <c>Lead.ReleasedAt</c>) + the SLA instead. Then the lead is enrolled in the matching
 /// sales process (<see cref="EnrollmentService.EnrollAsync"/>, Task 13); a duplicate never is.</item>
 /// <item>Marks the raw payload <c>Processed</c> and enqueues <c>crm.lead.created</c>, then (not for a duplicate)
 /// <c>crm.lead.assigned</c> or <c>crm.lead.unassigned</c>. Payloads carry ids only.</item>
@@ -60,8 +61,8 @@ public sealed class LeadProcessor(
     private const int ConsentSourceMaxLength = 100;
 
     /// <summary>
-    /// Test seam: awaited at named steps inside the transaction (<c>after-customer</c>, <c>after-route</c>, <c>after-schedule</c>,
-    /// <c>before-events</c>) with the processing context, so tests can fail or deadlock processing midway.
+    /// Test seam: awaited at named steps inside the transaction (<c>before-customer</c>, <c>after-customer</c>, <c>after-route</c>,
+    /// <c>after-schedule</c>, <c>before-events</c>) with the processing context, so tests can fail or deadlock processing midway.
     /// </summary>
     internal Func<string, PlatformDbContext, CancellationToken, Task>? Checkpoint { get; set; }
 
@@ -92,7 +93,7 @@ public sealed class LeadProcessor(
     {
         // 1. The raw payload row, locked until commit: a second delivery of this lead waits here, then sees Processed.
         var raw = (await db.Database.SqlQuery<RawState>($"""
-                SELECT ProcessingStatus, ReceivedAt, Format, Source
+                SELECT ProcessingStatus, ReceivedAt, Format, Source, ReleasedAt
                 FROM crm.LeadRawPayload WITH (UPDLOCK, ROWLOCK)
                 WHERE Id = {lead.RawPayloadId} AND IsDeleted = 0
                 """).ToListAsync(ct)).SingleOrDefault()
@@ -110,11 +111,16 @@ public sealed class LeadProcessor(
         var now = time.GetUtcNow().UtcDateTime;
         var intakeAt = DateTime.SpecifyKind(raw.ReceivedAt, DateTimeKind.Utc);
         var receivedAt = lead.ReceivedAt is { } claimed && ToUtc(claimed) < intakeAt ? ToUtc(claimed) : intakeAt;
+        // Final review C2 (ruling R13): a lead released from Held starts its first-response clock at its release (a suspension is not the
+        // sales team's delay); ReceivedAt stays the true arrival. A lead never held: at its arrival, as before.
+        DateTime? releasedAt = raw.ReleasedAt is { } released ? Max(DateTime.SpecifyKind(released, DateTimeKind.Utc), receivedAt) : null;
+        var clockStart = releasedAt ?? receivedAt;
 
         // 2. Source.
         var sourceId = await GetOrCreateSourceAsync(db, tenantId, lead, now, ct);
 
         // 3. Customer (contact points added now, sorted), saved so the consent check and the row lock below see it.
+        await Step("before-customer", db, ct);
         var person = lead.Person;
         var match = await customers.CreateFromMatchAsync(db, new NewCustomer(
             CustomerType.Individual, person.FirstName, person.LastName, null, lead.RooftopId,
@@ -194,7 +200,7 @@ public sealed class LeadProcessor(
         {
             Id = Guid.NewGuid(), TenantId = tenantId, RooftopId = lead.RooftopId, CustomerId = customerId, LeadSourceId = sourceId,
             Type = lead.Type, Status = original is null ? LeadStatus.New : LeadStatus.Duplicate, DuplicateOfLeadId = original,
-            ReceivedAt = receivedAt, RawPayloadId = lead.RawPayloadId, DesiredYear = lead.Vehicle?.Year, DesiredMake = lead.Vehicle?.Make,
+            ReceivedAt = receivedAt, ReleasedAt = releasedAt, RawPayloadId = lead.RawPayloadId, DesiredYear = lead.Vehicle?.Year, DesiredMake = lead.Vehicle?.Make,
             DesiredModel = lead.Vehicle?.Model, TradeInDescription = lead.TradeIn,
         };
         db.Add(row);
@@ -238,7 +244,7 @@ public sealed class LeadProcessor(
             await Step("after-route", db, ct);
 
             // On this context's connection and transaction (SqlJobScheduler wraps exactly that), whoever owns the transaction.
-            await new SqlJobScheduler(db).ScheduleAsync(CrmEvents.FirstResponseDueJob, row.Id, receivedAt + sla, ct);
+            await new SqlJobScheduler(db).ScheduleAsync(CrmEvents.FirstResponseDueJob, row.Id, clockStart + sla, ct);
             await Step("after-schedule", db, ct);
 
             // 7b. Sales process (Task 13): only a New lead (never a linked duplicate, which takes this other branch) is enrolled, in
@@ -385,6 +391,8 @@ public sealed class LeadProcessor(
 
     private static DateTime Min(DateTime a, DateTime b) => a < b ? a : b;
 
+    private static DateTime Max(DateTime a, DateTime b) => a > b ? a : b;
+
     /// <summary>Whether a third-party consent carries proof (spec 7.9): the disclosure text shown, and an IP address or a certificate reference.</summary>
     private static bool HasProof(LeadConsent consent) =>
         !string.IsNullOrWhiteSpace(consent.TextShown)
@@ -398,5 +406,5 @@ public sealed class LeadProcessor(
         return s.Length <= max ? s : s[..max].TrimEnd();
     }
 
-    private sealed record RawState(string ProcessingStatus, DateTime ReceivedAt, string Format, string Source);
+    private sealed record RawState(string ProcessingStatus, DateTime ReceivedAt, string Format, string Source, DateTime? ReleasedAt);
 }

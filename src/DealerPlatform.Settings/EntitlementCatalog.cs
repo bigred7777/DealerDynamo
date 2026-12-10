@@ -31,6 +31,16 @@ public static class EntitlementKeys
     public const string SmsSeparateSubaccount = "sms.separateSubaccount";
     public const string SmsCampaignPerRooftop = "sms.campaignPerRooftop";
     public const string SmsAllowThirdPartyLeadConsent = "sms.allowThirdPartyLeadConsent";
+
+    /// <summary>
+    /// Plan 5 Task 7: the dealer brings its own Twilio account (dealer-owned mode) instead of a platform-managed subaccount. Tenant level only.
+    /// While true, SMS connections are created dealer-owned (their keys verified with Twilio before they are stored), the subaccount step is
+    /// refused and the SMS allowance never blocks (usage is still metered and still alerts).
+    /// </summary>
+    public const string SmsDealerOwnedAccount = "sms.dealerOwnedAccount";
+
+    /// <summary>Plan 5 Task 7: as <see cref="SmsDealerOwnedAccount"/>, for the dealer's own SendGrid account (the subuser step is refused). Tenant level only.</summary>
+    public const string EmailDealerOwnedAccount = "email.dealerOwnedAccount";
 }
 
 public enum EntitlementType
@@ -45,8 +55,10 @@ public enum EntitlementType
 /// <summary>
 /// One entitlement key: its value type and the value that applies when no period covers an instant. <see cref="Supported"/> false (Plan 4 Task 12
 /// fix round 1): the platform does not act on the key yet, so granting anything but <see cref="Default"/> is refused (409 <c>not-supported-yet</c>).
+/// <see cref="TenantLevelOnly"/> (Plan 5 Task 7): the key applies to the whole tenant, so a grant with a rooftop is refused
+/// (<see cref="EntitlementWriteResult.Invalid"/> on <c>rooftopId</c>).
 /// </summary>
-public sealed record EntitlementDefinition(string Key, EntitlementType Type, string Default, bool Supported = true);
+public sealed record EntitlementDefinition(string Key, EntitlementType Type, string Default, bool Supported = true, bool TenantLevelOnly = false);
 
 /// <summary>The code catalog of entitlement keys and defaults (brief values). Entitlements are off / zero / one number unless a contract says otherwise.</summary>
 public static class EntitlementCatalog
@@ -63,6 +75,8 @@ public static class EntitlementCatalog
         // Deferred (Task 12 fix round 1): per-rooftop campaigns are not built, so the override cannot be granted yet.
         new(EntitlementKeys.SmsCampaignPerRooftop, EntitlementType.Bool, "false", Supported: false),
         new(EntitlementKeys.SmsAllowThirdPartyLeadConsent, EntitlementType.Bool, "false"),
+        new(EntitlementKeys.SmsDealerOwnedAccount, EntitlementType.Bool, "false", TenantLevelOnly: true),
+        new(EntitlementKeys.EmailDealerOwnedAccount, EntitlementType.Bool, "false", TenantLevelOnly: true),
     ];
 
     /// <summary>Every definition, by key (ordinal).</summary>
@@ -107,7 +121,7 @@ public abstract record EntitlementWriteResult
     /// <summary>The period intersects another period of the same tenant, level (rooftop or tenant) and key (HTTP 409 <c>entitlement-overlap</c>).</summary>
     public sealed record Overlap : EntitlementWriteResult;
 
-    /// <summary>A field is not acceptable. <paramref name="Field"/> is the request field (<c>value</c>, <c>effectiveTo</c>, <c>endAt</c>, <c>contractRef</c>, <c>reason</c>).</summary>
+    /// <summary>A field is not acceptable. <paramref name="Field"/> is the request field (<c>value</c>, <c>effectiveTo</c>, <c>endAt</c>, <c>contractRef</c>, <c>reason</c>, <c>rooftopId</c>).</summary>
     public sealed record Invalid(string Field, string Message) : EntitlementWriteResult;
 
     /// <summary>The rooftop does not exist in the tenant.</summary>

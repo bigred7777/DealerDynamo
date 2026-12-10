@@ -744,7 +744,7 @@ public sealed class PipelineTests(PlatformFixture platform) : IAsyncLifetime
                 new LeadPerson("Web", "Form", null, "+15550108888", null), null, null, null, form,
                 new LeadConsent(ContactChannel.Sms, "+15550108888", "I agree to texts", DateTime.UtcNow.AddMinutes(-2)));
             var accepted = await new LeadIntake(TimeProvider.System).AcceptAsync(db,
-                new IntakeInput(a, "form", "website", Encoding.UTF8.GetBytes("{\"f\":\"" + form + "\"}"), lead, null, "web:" + form), enqueue: false, Ct);
+                new IntakeInput(a, "form", "website", Encoding.UTF8.GetBytes("{\"f\":\"" + form + "\"}"), lead, null, "web:" + form), IntakeOptions.Manual, Ct);
             await processor.ProcessAsync(db, accepted.Lead!, Ct);
         }
 

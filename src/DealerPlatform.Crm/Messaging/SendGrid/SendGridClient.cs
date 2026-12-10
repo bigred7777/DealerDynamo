@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
+using DealerPlatform.Data.Integration;
 
 namespace DealerPlatform.Crm.Messaging.SendGrid;
 
@@ -12,7 +13,9 @@ public enum SendGridRegion { Global, Eu }
 /// A SendGrid connection's non-secret config (<c>integration.ProviderConnection.ConfigJson</c>, camelCase; Plan 4 Task 11, spec 7.3/7.4):
 /// <list type="bullet">
 /// <item><c>subuser</c>: the dealer group's subuser name (suppression calls go <c>on-behalf-of</c> it). ASCII letters, digits, <c>-</c>,
-/// <c>_</c> and <c>.</c> only (it goes into a header).</item>
+/// <c>_</c> and <c>.</c> only (it goes into a header). Plan 5 Task 9: read only for a platform-owned connection; a dealer-owned connection
+/// (<see cref="ConnectionOwnership.Dealer"/>) is the dealer's own account, has no subuser (<see cref="Subuser"/> null) and is called with its
+/// own key and no <c>on-behalf-of</c>, so a stray <c>subuser</c> member there is never read.</item>
 /// <item><c>region</c>: <see cref="SendGridRegion"/>, default Global.</item>
 /// <item><c>eventWebhookPublicKey</c>: the subuser's signed event webhook verification key, as SendGrid shows it (base64 of the DER
 /// SubjectPublicKeyInfo of a P-256 key). Not secret, so it lives here (spec 7.4), not in the connection secret.</item>
@@ -22,21 +25,29 @@ public enum SendGridRegion { Global, Eu }
 /// <see cref="ToString"/> prints the region only.
 /// </summary>
 public sealed record SendGridConnectionConfig(
-    string Subuser, SendGridRegion Region, string? EventWebhookPublicKey, string? PreviousEventWebhookPublicKey, DateTime? PreviousKeyRetiredAt)
+    string? Subuser, SendGridRegion Region, string? EventWebhookPublicKey, string? PreviousEventWebhookPublicKey, DateTime? PreviousKeyRetiredAt)
 {
     public const int MaxSubuserLength = 64;
 
     /// <summary>How long a rotated-out event webhook key still verifies (global constraint).</summary>
     public static readonly TimeSpan RetiredKeyGrace = TimeSpan.FromHours(24);
 
-    /// <summary>The config, or null when the subuser is missing or malformed or the region unknown.</summary>
-    public static SendGridConnectionConfig? TryParse(JsonElement config)
+    /// <summary>
+    /// The config, or null when the region is unknown or, for a platform-owned connection (<paramref name="ownership"/>, the default), the subuser
+    /// is missing or malformed. A dealer-owned connection's config has no subuser (Plan 5 Task 9).
+    /// </summary>
+    public static SendGridConnectionConfig? TryParse(JsonElement config, ConnectionOwnership ownership = ConnectionOwnership.Platform)
     {
         if (config.ValueKind != JsonValueKind.Object)
             return null;
-        if (Text(config, "subuser") is not { Length: > 0 and <= MaxSubuserLength } subuser
-            || !subuser.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.'))
-            return null;
+        string? subuser = null;
+        if (ownership != ConnectionOwnership.Dealer)
+        {
+            if (Text(config, "subuser") is not { Length: > 0 and <= MaxSubuserLength } named
+                || !named.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.'))
+                return null;
+            subuser = named;
+        }
         var region = SendGridRegion.Global;
         if (config.TryGetProperty("region", out var r) && r.ValueKind != JsonValueKind.Null)
         {
@@ -89,7 +100,8 @@ public enum SendGridSuppressionList { Unsubscribes, Bounces }
 /// and asks for a named client per call: <see cref="SendClientName"/> (10 s timeout, global constraint; no retrying handler: a send POST is
 /// never retried automatically) and <see cref="ApiClientName"/> (30 s; the idempotent suppression DELETEs). Base URLs are fixed per
 /// <see cref="SendGridRegion"/>. Authentication is a bearer API key: the subuser's own key for sends, the platform parent key with
-/// <c>on-behalf-of</c> the subuser for suppression calls. Never logs; never puts a credential anywhere but the Authorization header, nor an
+/// <c>on-behalf-of</c> the subuser for suppression calls; for a dealer-owned account (Plan 5 Task 9) the dealer's own key for both, with no
+/// <c>on-behalf-of</c>. Never logs; never puts a credential anywhere but the Authorization header, nor an
 /// address anywhere but the request.
 /// </summary>
 public sealed class SendGridClient(IHttpClientFactory http)
@@ -133,16 +145,21 @@ public sealed class SendGridClient(IHttpClientFactory http)
         return http.CreateClient(SendClientName).SendAsync(request, HttpCompletionOption.ResponseContentRead, ct);
     }
 
-    /// <summary>DELETEs <paramref name="email"/> from the subuser's <paramref name="list"/>, with the parent key <c>on-behalf-of</c> the subuser.</summary>
+    /// <summary>
+    /// DELETEs <paramref name="email"/> from an account's <paramref name="list"/>: with the parent key <c>on-behalf-of</c> the subuser
+    /// (<paramref name="onBehalfOf"/>), or (Plan 5 Task 9) with a dealer's own key and <paramref name="onBehalfOf"/> null: no header at all.
+    /// </summary>
     public Task<HttpResponseMessage> DeleteSuppressionAsync(
-        SendGridRegion region, string parentApiKey, string subuser, SendGridSuppressionList list, string email, CancellationToken ct)
+        SendGridRegion region, string apiKey, string? onBehalfOf, SendGridSuppressionList list, string email, CancellationToken ct)
     {
-        ArgumentException.ThrowIfNullOrEmpty(parentApiKey);
-        ArgumentException.ThrowIfNullOrEmpty(subuser);
+        ArgumentException.ThrowIfNullOrEmpty(apiKey);
+        if (onBehalfOf is not null)
+            ArgumentException.ThrowIfNullOrEmpty(onBehalfOf);
         ArgumentException.ThrowIfNullOrEmpty(email);
         var request = new HttpRequestMessage(HttpMethod.Delete, new Uri(BaseUri(region), SuppressionPath(list, email)));
-        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", parentApiKey);
-        request.Headers.TryAddWithoutValidation("on-behalf-of", subuser);
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
+        if (onBehalfOf is not null)
+            request.Headers.TryAddWithoutValidation("on-behalf-of", onBehalfOf);
         return http.CreateClient(ApiClientName).SendAsync(request, HttpCompletionOption.ResponseContentRead, ct);
     }
 }

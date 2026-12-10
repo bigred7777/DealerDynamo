@@ -2,6 +2,7 @@ using DealerPlatform.Api.Auth;
 using DealerPlatform.Api.Authorization;
 using DealerPlatform.Api.Hosting;
 using DealerPlatform.Data;
+using DealerPlatform.Data.Auditing;
 using DealerPlatform.Data.Platform;
 using DealerPlatform.Settings;
 using Microsoft.EntityFrameworkCore;
@@ -25,7 +26,10 @@ namespace DealerPlatform.Api.Endpoints.Settings;
 /// tenant-wide templates and sales processes.</item>
 /// </list>
 /// The rooftop is not a route value (see the WARNING on <c>RequirePermission</c>): the handlers check it against <see cref="IRooftopScope"/>.
-/// An impersonating operator never writes here (impersonation is read-only, and its support permissions exclude <c>crm.configure</c>).
+/// An impersonating operator writes here only with a live impersonation session (Plan 5 Task 6: the PUT is marked
+/// <see cref="ImpersonatedWriteMetadata"/>; the session adds <c>crm.configure</c>), with the Dealer tier, audited as the operator
+/// (<c>ActorTier</c> Operator, the session's reason, operator id and session id). The bare impersonation header stays read-only, and
+/// without a session its support permissions exclude <c>crm.configure</c>.
 /// </summary>
 public static class SettingsEndpoints
 {
@@ -39,9 +43,11 @@ public static class SettingsEndpoints
 
     public static IEndpointRouteBuilder MapSettingsEndpoints(this IEndpointRouteBuilder app)
     {
-        var settings = app.MapGroup("/api/settings");
-        settings.MapGet("", ListAsync).RequirePermission(Permission);
-        settings.MapPut("/{key}", PutAsync).RequirePermission(Permission);
+        var settings = app.MapGroup("/api/settings").WithTags("Settings");
+        settings.MapGet("", ListAsync).RequirePermission(Permission).WithName("listSettings").Produces<List<SettingView>>();
+        // Plan 5 Task 6: the one endpoint an operator may write under an impersonation session (as the dealer's tier; audited as the operator).
+        settings.MapPut("/{key}", PutAsync).RequirePermission(Permission).AllowImpersonatedWrite().WithName("putSetting").Produces(StatusCodes.Status204NoContent)
+            .WithIfMatch(IfMatchUse.Optional).WithETag(StatusCodes.Status204NoContent);
         return app;
     }
 
@@ -72,7 +78,12 @@ public static class SettingsEndpoints
             return problem!;
 
         var tenantId = request.TenantId ?? throw new InvalidOperationException("Settings need a tenant context.");
-        var result = await settings.SetAsync(db, tenantId, body.RooftopId, key, body.Value, EditableBy.Dealer, null, new SettingPrecondition(ifMatch), ct);
+        // Under an impersonation session the operator acts with the Dealer tier (an Operator or System key is 403, as for a dealer); the
+        // audit row names the operator and the session's reason (the audit interceptor attributes every row of the request the same way).
+        var auditAs = request.ImpersonationSessionId is not null
+            ? new AuditActor(AuditSettings.ImpersonationTier, request.ImpersonationReason)
+            : null;
+        var result = await settings.SetAsync(db, tenantId, body.RooftopId, key, body.Value, EditableBy.Dealer, null, new SettingPrecondition(ifMatch), ct, auditAs);
         return Respond(result, response);
     }
 

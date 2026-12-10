@@ -36,7 +36,11 @@ public abstract record ConnectionWriteResult
     /// <summary>The expected row version does not match (412).</summary>
     public sealed record PreconditionFailed : ConnectionWriteResult;
 
-    /// <summary>Another connection is already active for the same tenant-or-rooftop and channel (409).</summary>
+    /// <summary>
+    /// Refused by the connection's state (409): another connection is already active for the same tenant-or-rooftop and channel, or (Plan 5
+    /// Task 7) a reason code: <see cref="ProviderConnectionService.AccountModeMismatch"/>, <see cref="ProviderConnectionService.AccountChanged"/>,
+    /// <see cref="ProviderConnectionService.NotDealerOwned"/>, <see cref="ProviderConnectionService.DealerOwnedNeedsVerification"/>.
+    /// </summary>
     public sealed record Conflict(string Message) : ConnectionWriteResult;
 }
 
@@ -52,8 +56,65 @@ public abstract record ConnectionWriteResult
 /// returns a credential.
 /// </para>
 /// </summary>
-public sealed class ProviderConnectionService(IFieldEncryptor encryptor, TimeProvider time, ProviderWebhookRouteService routes)
+public sealed class ProviderConnectionService(IFieldEncryptor encryptor, TimeProvider time, ProviderWebhookRouteService routes, ProviderKeyVerifier verifier)
 {
+    /// <summary>Plan 5 Task 7: the connection's ownership does not match the channel's mode (its dealer-owned entitlement), or the other mode's connection is in use (409).</summary>
+    public const string AccountModeMismatch = "account-mode-mismatch";
+
+    /// <summary>Plan 5 Task 7: verified keys belong to another account than the one the connection's current secret was verified for (409).</summary>
+    public const string AccountChanged = "account-changed";
+
+    /// <summary>Plan 5 Task 7: <see cref="PutDealerSecretAsync(PlatformDbContext, Guid, ProviderCredentials, string, CancellationToken)"/> on a platform-owned connection (409).</summary>
+    public const string NotDealerOwned = "not-dealer-owned";
+
+    /// <summary>
+    /// Fix round 1 (review M2): <see cref="PutSecretAsync(PlatformDbContext, Guid, Guid, ProviderCredentials, string, byte[], CancellationToken)"/>
+    /// on a dealer-owned connection (409): its keys are stored only once verified, through <see cref="PutDealerSecretAsync(PlatformDbContext, Guid, ProviderCredentials, string, CancellationToken)"/>.
+    /// </summary>
+    public const string DealerOwnedNeedsVerification = "dealer-owned-needs-verification";
+
+    /// <summary>Plan 5 Task 7: the config member naming a dealer-owned Twilio connection's account (required; not a secret).</summary>
+    public const string AccountSidKey = "accountSid";
+
+    /// <summary>Plan 5 Task 7: the config member recording the account the current secret was verified for (set by verification only; not a secret).</summary>
+    public const string VerifiedAccountRefKey = "verifiedAccountRef";
+
+    /// <summary>Plan 5 Task 7: the tenant-level entitlement that makes <paramref name="channel"/> dealer-owned.</summary>
+    public static string DealerOwnedEntitlement(ProviderChannel channel) => channel switch
+    {
+        ProviderChannel.Sms => EntitlementKeys.SmsDealerOwnedAccount,
+        ProviderChannel.Email => EntitlementKeys.EmailDealerOwnedAccount,
+        _ => throw new ArgumentOutOfRangeException(nameof(channel), channel, "Unknown channel."),
+    };
+
+    /// <summary>
+    /// Plan 5 Task 7: whether the channel's dealer-owned <b>entitlement</b> is on for the tenant now (read on the caller's context). The
+    /// entitlement only permits creating a dealer-owned connection; it is used alone by <see cref="CreateAsync(PlatformDbContext, Guid, Guid?, ProviderKind, ProviderChannel, JsonElement?, ConnectionOwnership, CancellationToken)"/>
+    /// and the re-activation check of <see cref="SetStatusAsync"/>. Everything else asks <see cref="IsDealerOwnedAsync"/>.
+    /// </summary>
+    public static Task<bool> IsDealerOwnedEntitlementAsync(PlatformDbContext db, Guid tenantId, ProviderChannel channel, DateTime nowUtc, CancellationToken ct) =>
+        EntitlementService.IsEnabledAsync(db, tenantId, null, DealerOwnedEntitlement(channel), nowUtc, ct);
+
+    /// <summary>
+    /// <b>The</b> definition of a dealer-owned channel (final review B2, ruling R14: the connection decides), shared by the allowance gate, the
+    /// Twilio and SendGrid provisioning refusals, the adopt and connect actions, the email live check and the admin and ops views. The tenant's
+    /// <paramref name="channel"/> is dealer-owned when it has a non-disabled dealer-owned connection for that channel, and platform-managed when
+    /// it has non-disabled connections for that channel and none of them is dealer-owned; only while it has no non-disabled connection for the
+    /// channel at all does the entitlement (<see cref="IsDealerOwnedEntitlementAsync"/>) decide. The connection is the fact the platform acts on;
+    /// the entitlement is the intent before one exists. (At send time the resolver uses the resolved connection's own
+    /// <see cref="ProviderConnection.Ownership"/>.) Read on the caller's context (bound to <paramref name="tenantId"/>).
+    /// </summary>
+    public static async Task<bool> IsDealerOwnedAsync(PlatformDbContext db, Guid tenantId, ProviderChannel channel, DateTime nowUtc, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        var owners = await db.Set<ProviderConnection>().AsNoTracking()
+            .Where(c => c.TenantId == tenantId && c.Channel == channel && c.Status != ProviderConnectionStatus.Disabled)
+            .Select(c => c.Ownership).ToListAsync(ct);
+        return owners.Count > 0
+            ? owners.Contains(ConnectionOwnership.Dealer)
+            : await IsDealerOwnedEntitlementAsync(db, tenantId, channel, nowUtc, ct);
+    }
+
     /// <summary>Longest accepted credential value.</summary>
     public const int MaxCredentialLength = 512;
 
@@ -176,24 +237,53 @@ public sealed class ProviderConnectionService(IFieldEncryptor encryptor, TimePro
             .ToListAsync(ct);
     }
 
+    /// <summary>Creates a platform-owned connection: <see cref="CreateAsync(PlatformDbContext, Guid, Guid?, ProviderKind, ProviderChannel, JsonElement?, ConnectionOwnership, CancellationToken)"/>.</summary>
+    public Task<ConnectionWriteResult> CreateAsync(
+        PlatformDbContext db, Guid tenantId, Guid? rooftopId, ProviderKind provider, ProviderChannel channel, JsonElement? config, CancellationToken ct) =>
+        CreateAsync(db, tenantId, rooftopId, provider, channel, config, ConnectionOwnership.Platform, ct);
+
     /// <summary>
-    /// Creates a <see cref="ProviderConnectionStatus.Draft"/>, platform-owned connection with no secret. Twilio serves Sms and SendGrid Email
+    /// Creates a <see cref="ProviderConnectionStatus.Draft"/> connection with no secret. Twilio serves Sms and SendGrid Email
     /// (any other pairing, or the Logging provider: <see cref="ConnectionWriteResult.Invalid"/>); config as <see cref="ValidateConfig"/>.
     /// Plan 4 Task 9: the connection gets its webhook route key in the same transaction (<see cref="ProviderWebhookRouteService.EnsureAsync"/>),
     /// returned once in <see cref="ConnectionWriteResult.Ok.WebhookRouteKey"/>.
+    /// <para>
+    /// Plan 5 Task 7: <paramref name="ownership"/> must match the channel's mode now: <see cref="ConnectionOwnership.Dealer"/> only while the
+    /// channel's dealer-owned entitlement (<see cref="DealerOwnedEntitlement"/>) is true, <see cref="ConnectionOwnership.Platform"/> only while it
+    /// is false; and no non-disabled connection of the other ownership may exist for the channel (switching modes in place is not supported:
+    /// disable the old connection first). Otherwise <see cref="ConnectionWriteResult.Conflict"/> <see cref="AccountModeMismatch"/>. A dealer-owned
+    /// Twilio connection's config must name the dealer's account (<see cref="AccountSidKey"/>); <see cref="VerifiedAccountRefKey"/> is never
+    /// accepted here (verification sets it).
+    /// </para>
     /// </summary>
     public async Task<ConnectionWriteResult> CreateAsync(
-        PlatformDbContext db, Guid tenantId, Guid? rooftopId, ProviderKind provider, ProviderChannel channel, JsonElement? config, CancellationToken ct)
+        PlatformDbContext db, Guid tenantId, Guid? rooftopId, ProviderKind provider, ProviderChannel channel, JsonElement? config,
+        ConnectionOwnership ownership, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(db);
         if (ChannelOf(provider) is not { } expected)
             return new ConnectionWriteResult.Invalid("provider", "Must be Twilio or SendGrid.");
         if (channel != expected)
             return new ConnectionWriteResult.Invalid("channel", $"A {provider} connection serves {expected}.");
+        if (ownership is not (ConnectionOwnership.Platform or ConnectionOwnership.Dealer))
+            return new ConnectionWriteResult.Invalid("ownership", "Must be Platform or Dealer.");
         if (ValidateConfig(config, out var json) is { } configError)
             return new ConnectionWriteResult.Invalid("config", configError);
+        using (var parsed = JsonDocument.Parse(json))
+        {
+            if (parsed.RootElement.TryGetProperty(VerifiedAccountRefKey, out _))
+                return new ConnectionWriteResult.Invalid("config." + VerifiedAccountRefKey, "Set by key verification, never in config.");
+            if (ownership == ConnectionOwnership.Dealer && provider == ProviderKind.Twilio && ProviderKeyVerifier.TwilioAccountSid(parsed.RootElement) is null)
+                return new ConnectionWriteResult.Invalid("config." + AccountSidKey,
+                    "Required for a dealer-owned Twilio connection: the dealer's account SID (letters and digits).");
+        }
         if (rooftopId is { } r && !await db.Set<Rooftop>().AnyAsync(x => x.Id == r, ct))
             return new ConnectionWriteResult.RooftopNotFound();
+        var dealerOwned = await IsDealerOwnedEntitlementAsync(db, tenantId, channel, EntitlementService.ToUtc(time.GetUtcNow().UtcDateTime), ct);
+        if (dealerOwned != (ownership == ConnectionOwnership.Dealer)
+            || await db.Set<ProviderConnection>().AnyAsync(
+                c => c.TenantId == tenantId && c.Channel == channel && c.Ownership != ownership && c.Status != ProviderConnectionStatus.Disabled, ct))
+            return new ConnectionWriteResult.Conflict(AccountModeMismatch);
 
         var row = new ProviderConnection
         {
@@ -201,7 +291,7 @@ public sealed class ProviderConnectionService(IFieldEncryptor encryptor, TimePro
             RooftopId = rooftopId,
             Provider = provider,
             Channel = channel,
-            Ownership = ConnectionOwnership.Platform,
+            Ownership = ownership,
             ConfigJson = json,
             Status = ProviderConnectionStatus.Draft,
         };
@@ -241,6 +331,12 @@ public sealed class ProviderConnectionService(IFieldEncryptor encryptor, TimePro
         var row = await db.Set<ProviderConnection>().SingleOrDefaultAsync(c => c.Id == connectionId, ct);
         if (row is null)
             return new ConnectionWriteResult.NotFound();
+        // Fix round 1 (review M2): never unverified keys on a dealer-owned connection.
+        if (row.Ownership == ConnectionOwnership.Dealer)
+        {
+            db.Entry(row).State = EntityState.Detached;
+            return new ConnectionWriteResult.Conflict(DealerOwnedNeedsVerification);
+        }
         if (ValidateCredentials(row.Provider, creds) is { } invalid)
             return invalid;
         if (expectedRowVersion is not null)
@@ -291,11 +387,167 @@ public sealed class ProviderConnectionService(IFieldEncryptor encryptor, TimePro
     }
 
     /// <summary>
+    /// Plan 5 Task 7: stores a dealer-owned connection's credentials once the provider accepted them, unconditionally (no row-version check). See
+    /// <see cref="PutDealerSecretAsync(PlatformDbContext, Guid, ProviderCredentials, string, byte[], Func{ConnectionWriteResult, CancellationToken, Task}, CancellationToken)"/>.
+    /// </summary>
+    public Task<ConnectionWriteResult> PutDealerSecretAsync(
+        PlatformDbContext db, Guid connectionId, ProviderCredentials credentials, string actor, CancellationToken ct) =>
+        PutDealerSecretAsync(db, connectionId, credentials, actor, null, null, ct);
+
+    /// <summary>
+    /// Plan 5 Task 7: the secret write of a dealer-owned connection (<see cref="ConnectionOwnership.Dealer"/>; else
+    /// <see cref="ConnectionWriteResult.Conflict"/> <see cref="NotDealerOwned"/>). Checks the credentials' shape
+    /// (<see cref="ValidateCredentials"/>), verifies them with the provider (<see cref="ProviderKeyVerifier"/>), and only when the provider accepted
+    /// them stores a new secret version as <see cref="PutSecretAsync(PlatformDbContext, Guid, Guid, ProviderCredentials, string, byte[], CancellationToken)"/>
+    /// does, sets <c>LastVerifiedAt</c>, clears <c>LastError</c>, records the verified account in config (<see cref="VerifiedAccountRefKey"/>) and
+    /// returns an <see cref="ProviderConnectionStatus.AuthFailed"/> connection to <see cref="ProviderConnectionStatus.Active"/>.
+    /// <list type="bullet">
+    /// <item>Refused by the provider (or the provider unreachable): <see cref="ConnectionWriteResult.Invalid"/> on <c>credentials</c> with the reason
+    /// code; the previous secret, its version and its hint are untouched, nothing of the supplied credentials is stored, and <c>LastError</c> is
+    /// set to the reason code.</item>
+    /// <item>Accepted, but for another account than the current secret's (<see cref="VerifiedAccountRefKey"/>): <see cref="ConnectionWriteResult.Conflict"/>
+    /// <see cref="AccountChanged"/>, nothing stored, <c>LastError</c> = <see cref="AccountChanged"/>.</item>
+    /// </list>
+    /// <para>
+    /// <b>Locking.</b> The provider call (up to two 30 s attempts per request) is made before any transaction is open, so no lock is held across it.
+    /// Then, in one short transaction opened here, the connection row is read again <c>WITH (UPDLOCK, ROWLOCK)</c>: if its secret version changed
+    /// since the first read (or, with <paramref name="expectedRowVersion"/>, its row version is not that one), another write won meanwhile and this
+    /// one is <see cref="ConnectionWriteResult.PreconditionFailed"/>, nothing stored. So two concurrent writes never interleave and a stale caller never
+    /// overwrites a newer secret. Hence the method must be called with no transaction open on <paramref name="db"/> (else
+    /// <see cref="InvalidOperationException"/>); <paramref name="beforeCommit"/> runs inside its transaction, after the change and before the commit,
+    /// for every outcome that writes (Ok, refused, account changed), so a caller can add its own audit row atomically.
+    /// </para>
+    /// Nothing here logs, audits or returns a credential.
+    /// </summary>
+    public async Task<ConnectionWriteResult> PutDealerSecretAsync(
+        PlatformDbContext db, Guid connectionId, ProviderCredentials credentials, string actor, byte[]? expectedRowVersion,
+        Func<ConnectionWriteResult, CancellationToken, Task>? beforeCommit, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        ArgumentException.ThrowIfNullOrWhiteSpace(actor);
+        if (db.Database.CurrentTransaction is not null)
+            throw new InvalidOperationException("PutDealerSecretAsync calls the provider: call it with no transaction open (it opens its own after verifying).");
+        var tenantId = db.Tenant.TenantId ?? throw new InvalidOperationException("A dealer secret write needs a tenant context.");
+
+        var read = await db.Set<ProviderConnection>().AsNoTracking().SingleOrDefaultAsync(c => c.Id == connectionId, ct);
+        if (read is null)
+            return new ConnectionWriteResult.NotFound();
+        if (read.Ownership != ConnectionOwnership.Dealer)
+            return new ConnectionWriteResult.Conflict(NotDealerOwned);
+        if (ValidateCredentials(read.Provider, credentials) is { } invalid)
+            return invalid;
+        if (expectedRowVersion is not null && !read.RowVersion.AsSpan().SequenceEqual(expectedRowVersion))
+            return new ConnectionWriteResult.PreconditionFailed();
+
+        KeyVerification verification;
+        using (var config = JsonDocument.Parse(string.IsNullOrWhiteSpace(read.ConfigJson) ? "{}" : read.ConfigJson))
+        {
+            if (read.Provider == ProviderKind.Twilio && ProviderKeyVerifier.TwilioAccountSid(config.RootElement) is null)
+                return new ConnectionWriteResult.Invalid("config." + AccountSidKey, "The connection's config does not name the dealer's Twilio account.");
+            verification = await verifier.VerifyAsync(read.Provider, config.RootElement, credentials, ct);
+        }
+
+        // Encrypted before the lock (the AAD row id is chosen here, as in PutSecretAsync); discarded unless stored.
+        var secretId = Guid.NewGuid();
+        var encrypted = verification is KeyVerification.Ok
+            ? await encryptor.EncryptAsync(tenantId, Purposes.ProviderConnectionCredentials, secretId, credentials.ToJson(), ct)
+            : null;
+
+        await using var tx = await db.Database.BeginTransactionAsync(ct);
+        var row = await db.Set<ProviderConnection>()
+            .FromSql($"SELECT * FROM integration.ProviderConnection WITH (UPDLOCK, ROWLOCK) WHERE Id = {connectionId}")
+            .SingleOrDefaultAsync(ct);
+        if (row is null)
+            return new ConnectionWriteResult.NotFound();
+        if (row.SecretVersion != read.SecretVersion || row.Ownership != ConnectionOwnership.Dealer
+            || (expectedRowVersion is not null && !row.RowVersion.AsSpan().SequenceEqual(expectedRowVersion))
+            || (verification is KeyVerification.Ok verified && row.Provider == ProviderKind.Twilio && !LockedAccountIs(row, verified.AccountRef)))
+        {
+            db.Entry(row).State = EntityState.Detached;
+            return new ConnectionWriteResult.PreconditionFailed();
+        }
+
+        ConnectionWriteResult result;
+        if (verification is KeyVerification.Rejected rejected)
+        {
+            row.LastError = LastErrorOf(rejected.ReasonCode);
+            await db.SaveChangesAsync(ct);
+            result = new ConnectionWriteResult.Invalid("credentials", rejected.ReasonCode);
+        }
+        else
+        {
+            var accountRef = ((KeyVerification.Ok)verification).AccountRef;
+            var config = System.Text.Json.Nodes.JsonNode.Parse(string.IsNullOrWhiteSpace(row.ConfigJson) ? "{}" : row.ConfigJson) as System.Text.Json.Nodes.JsonObject
+                         ?? new System.Text.Json.Nodes.JsonObject();
+            var recorded = config[VerifiedAccountRefKey] is System.Text.Json.Nodes.JsonValue v && v.TryGetValue<string>(out var text) ? text : null;
+            if (row.SecretVersion > 0 && recorded is not null && !string.Equals(recorded, accountRef, StringComparison.Ordinal))
+            {
+                row.LastError = AccountChanged;
+                await db.SaveChangesAsync(ct);
+                result = new ConnectionWriteResult.Conflict(AccountChanged);
+            }
+            else
+            {
+                config[VerifiedAccountRefKey] = accountRef;
+                using (var document = JsonDocument.Parse(config.ToJsonString()))
+                {
+                    if (ValidateConfig(document.RootElement, out var json) is { } error)
+                        throw new InvalidOperationException("The verified connection config is not valid: " + error);
+                    row.ConfigJson = json;
+                }
+
+                var stored = (await db.Database.SqlQuery<PutSecretRow>(
+                        $"EXEC integration.usp_PutProviderConnectionSecret @SecretId = {secretId}, @ConnectionId = {connectionId}, @Ciphertext = {encrypted!.Ciphertext}, @EncryptionKeyId = {encrypted.KeyId}")
+                    .ToListAsync(ct)).Single();
+                var now = time.GetUtcNow().UtcDateTime;
+                row.SecretVersion = stored.Version;
+                row.SecretHint = Hint(row.Provider, credentials);
+                row.SecretSetAt = now;
+                row.SecretSetBy = actor.Length > ProviderConnection.MaxSecretSetByLength ? actor[..ProviderConnection.MaxSecretSetByLength] : actor;
+                row.LastVerifiedAt = now;
+                row.LastError = null;
+                if (row.Status == ProviderConnectionStatus.AuthFailed)
+                    row.Status = ProviderConnectionStatus.Active;
+                try
+                {
+                    await db.SaveChangesAsync(ct);
+                }
+                catch (DbUpdateException e) when (CustomerService.IsUniqueViolation(e))
+                {
+                    // Back to Active collides with another connection made active meanwhile: nothing of this write is kept.
+                    db.Entry(row).State = EntityState.Detached;
+                    await tx.RollbackAsync(ct);
+                    return new ConnectionWriteResult.Conflict(
+                        "Another connection is already active for this rooftop (or the tenant) and channel; disable it first.");
+                }
+                result = new ConnectionWriteResult.Ok(row.Id, row.RowVersion, row.SecretVersion, row.SecretHint);
+            }
+        }
+
+        if (beforeCommit is not null)
+            await beforeCommit(result, ct);
+        await tx.CommitAsync(ct);
+        return result;
+    }
+
+    /// <summary>Fix round 1 (review M1): whether the locked row's config still names the Twilio account the keys were verified for.</summary>
+    private static bool LockedAccountIs(ProviderConnection row, string accountRef)
+    {
+        using var config = JsonDocument.Parse(string.IsNullOrWhiteSpace(row.ConfigJson) ? "{}" : row.ConfigJson);
+        return string.Equals(ProviderKeyVerifier.TwilioAccountSid(config.RootElement), accountRef, StringComparison.Ordinal);
+    }
+
+    private static string LastErrorOf(string reasonCode) =>
+        reasonCode.Length > ProviderConnection.MaxLastErrorLength ? reasonCode[..ProviderConnection.MaxLastErrorLength] : reasonCode;
+
+    /// <summary>
     /// An operator's status change: only <see cref="ProviderConnectionStatus.Active"/> or <see cref="ProviderConnectionStatus.Disabled"/>
     /// (Draft is the initial state, AuthFailed is set by the senders). Activating needs a secret, and fails with
     /// <see cref="ConnectionWriteResult.Conflict"/> while another connection is active for the same tenant-or-rooftop and channel. With
     /// <paramref name="expectedRowVersion"/>, the connection must still be at that version. Activating also ensures the connection has a
-    /// webhook route key (Plan 4 Task 9 fix round 1, M8), in the same transaction.
+    /// webhook route key (Plan 4 Task 9 fix round 1, M8), in the same transaction. Final review B2: re-activating a Disabled connection whose
+    /// ownership conflicts with the channel's current mode (another non-disabled connection of the other ownership, or, with none, the
+    /// dealer-owned entitlement) is refused with <see cref="AccountModeMismatch"/>.
     /// </summary>
     public async Task<ConnectionWriteResult> SetStatusAsync(
         PlatformDbContext db, Guid connectionId, ProviderConnectionStatus status, byte[]? expectedRowVersion, CancellationToken ct)
@@ -315,6 +567,11 @@ public sealed class ProviderConnectionService(IFieldEncryptor encryptor, TimePro
         }
         if (status == ProviderConnectionStatus.Active && row.SecretVersion == 0)
             return new ConnectionWriteResult.Invalid("status", "Set the connection's secret before activating it.");
+        // Final review B2: re-activating a Disabled connection is checked as creating one is. The channel's current mode is its other
+        // non-disabled connections' ownership (the connection decides), else the entitlement; a connection of the other mode is refused.
+        if (status == ProviderConnectionStatus.Active && row.Status == ProviderConnectionStatus.Disabled
+            && await ConflictsWithModeAsync(db, row, ct))
+            return new ConnectionWriteResult.Conflict(AccountModeMismatch);
 
         row.Status = status;
         await using var tx = db.Database.CurrentTransaction is null ? await db.Database.BeginTransactionAsync(ct) : null;
@@ -343,12 +600,29 @@ public sealed class ProviderConnectionService(IFieldEncryptor encryptor, TimePro
         return new ConnectionWriteResult.Ok(row.Id, row.RowVersion, row.SecretVersion, row.SecretHint) { WebhookRouteKey = routeKey };
     }
 
+    /// <summary>
+    /// Final review B2: whether <paramref name="row"/> (not counted itself) conflicts with its channel's current mode: another non-disabled
+    /// connection of the other ownership exists, or no other non-disabled connection exists and the entitlement says the other mode.
+    /// </summary>
+    private async Task<bool> ConflictsWithModeAsync(PlatformDbContext db, ProviderConnection row, CancellationToken ct)
+    {
+        var others = await db.Set<ProviderConnection>().AsNoTracking()
+            .Where(c => c.TenantId == row.TenantId && c.Channel == row.Channel && c.Id != row.Id && c.Status != ProviderConnectionStatus.Disabled)
+            .Select(c => c.Ownership).ToListAsync(ct);
+        if (others.Count > 0)
+            return others.Any(o => o != row.Ownership);
+        var entitled = await IsDealerOwnedEntitlementAsync(db, row.TenantId, row.Channel, EntitlementService.ToUtc(time.GetUtcNow().UtcDateTime), ct);
+        return entitled != (row.Ownership == ConnectionOwnership.Dealer);
+    }
+
     private const string SecretSavepoint = "dp_put_connection_secret";
 
     /// <summary>
     /// Plan 4 Task 12 (ruling 6): the provider refused the connection's credentials during provisioning or reconciliation (Twilio 401): status
     /// <see cref="ProviderConnectionStatus.AuthFailed"/> and <c>LastError</c> = <paramref name="reasonCode"/> (a code, never provider text). In the
-    /// caller's transaction, unconditionally; a Disabled connection stays Disabled. False when there is no such connection.
+    /// caller's transaction, unconditionally; a Disabled connection stays Disabled. Final review B10: only an Active connection becomes AuthFailed
+    /// (and so returns to Active on the next verified key PUT); a Draft connection stays Draft with the code as its <c>LastError</c>, so new keys
+    /// never switch on a connection staff had not switched on. False when there is no such connection.
     /// </summary>
     public async Task<bool> MarkAuthFailedAsync(PlatformDbContext db, Guid connectionId, string reasonCode, CancellationToken ct)
     {
@@ -357,9 +631,9 @@ public sealed class ProviderConnectionService(IFieldEncryptor encryptor, TimePro
         var row = await db.Set<ProviderConnection>().SingleOrDefaultAsync(c => c.Id == connectionId, ct);
         if (row is null)
             return false;
-        if (row.Status != ProviderConnectionStatus.Disabled)
+        if (row.Status == ProviderConnectionStatus.Active)
             row.Status = ProviderConnectionStatus.AuthFailed;
-        row.LastError = reasonCode.Length > ProviderConnection.MaxLastErrorLength ? reasonCode[..ProviderConnection.MaxLastErrorLength] : reasonCode;
+        row.LastError = LastErrorOf(reasonCode);
         await db.SaveChangesAsync(ct);
         return true;
     }

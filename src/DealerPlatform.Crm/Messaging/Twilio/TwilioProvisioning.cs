@@ -85,10 +85,12 @@ public abstract record ProvisioningResult
 
     /// <summary>
     /// Not completed. <see cref="ReasonCode"/> is a short code (never provider text); <see cref="Field"/> names the invalid field;
-    /// <see cref="BlockingStep"/> the step to finish first; <see cref="View"/> the step's state when one was moved.
+    /// <see cref="BlockingStep"/> the step to finish first; <see cref="View"/> the step's state when one was moved. Plan 5 Task 8:
+    /// <see cref="Detail"/> is a short human explanation for the problem body (never a credential, a full URL or personal data).
     /// </summary>
     public sealed record Problem(
-        ProvisioningProblemKind Kind, string ReasonCode, string? Field = null, string? BlockingStep = null, ProvisioningView? View = null)
+        ProvisioningProblemKind Kind, string ReasonCode, string? Field = null, string? BlockingStep = null, ProvisioningView? View = null,
+        string? Detail = null)
         : ProvisioningResult;
 }
 
@@ -138,6 +140,9 @@ public sealed partial class TwilioProvisioning(
     public const string WebhooksNotConfigured = "webhooks-base-url-not-configured";
     public const string Actor = "twilio-provisioning";
 
+    /// <summary>Plan 5 Task 7: the platform-account step is refused while the channel is dealer-owned (409).</summary>
+    public const string AccountModeDealerOwned = "account-mode-dealer-owned";
+
     /// <summary>Twilio's policy for a secondary customer profile (ISV), and for the A2P messaging profile trust product (public constants).</summary>
     public const string SecondaryProfilePolicySid = "RNdfbf3fae0e1107f8aded0e7cead80bf5";
 
@@ -181,7 +186,7 @@ public sealed partial class TwilioProvisioning(
     /// Takes the tenant's provisioning lock without waiting: session-owned (no transaction is held across HTTP calls), so the caller's connection
     /// stays open until the returned handle is disposed. Null when another holder has it.
     /// </summary>
-    private static async Task<IAsyncDisposable?> LockAsync(PlatformDbContext db, Guid tenantId, CancellationToken ct)
+    internal static async Task<IAsyncDisposable?> LockAsync(PlatformDbContext db, Guid tenantId, CancellationToken ct)
     {
         await db.Database.OpenConnectionAsync(ct);
         var resource = new SqlParameter("@resource", SqlDbType.NVarChar, 255) { Value = LockResource(tenantId) };
@@ -218,7 +223,19 @@ public sealed partial class TwilioProvisioning(
 
     private static ProvisioningResult.Problem NotConfigured(string code) => new(ProvisioningProblemKind.NotConfigured, code);
 
-    private static ProvisioningResult.Problem Busy() => new(ProvisioningProblemKind.Busy, "provisioning-busy");
+    internal static ProvisioningResult.Problem Busy() => new(ProvisioningProblemKind.Busy, "provisioning-busy");
+
+    /// <summary>
+    /// Plan 5 Task 7/8: whether the tenant's SMS account is the dealer's own, by the single rule (final review B2:
+    /// <see cref="ProviderConnectionService.IsDealerOwnedAsync"/>, a non-disabled dealer-owned SMS connection decides, else
+    /// <c>sms.dealerOwnedAccount</c> while there is no SMS connection). Every action that creates something
+    /// in a platform subaccount is then refused with <see cref="AccountModeDealerOwned"/>, first, before any provider call; the dealer's existing
+    /// objects are connected through <see cref="TwilioAdoption"/> instead.
+    /// </summary>
+    internal async Task<bool> DealerOwnedAsync(PlatformDbContext db, Guid tenantId, CancellationToken ct) =>
+        await ProviderConnectionService.IsDealerOwnedAsync(db, tenantId, ProviderChannel.Sms, EntitlementService.ToUtc(time.GetUtcNow().UtcDateTime), ct);
+
+    private static ProvisioningResult.Problem DealerOwnedRefused() => new(ProvisioningProblemKind.Conflict, AccountModeDealerOwned);
 
     // ---- units and connections ------------------------------------------------------------------------------------------------------------
 
@@ -362,6 +379,9 @@ public sealed partial class TwilioProvisioning(
     public async Task<ProvisioningResult> SubaccountAsync(PlatformDbContext db, Guid tenantId, Guid? rooftopId, string actor, CancellationToken ct)
     {
         const string action = "subaccount";
+        // Plan 5 Task 7: a dealer-owned SMS channel has no platform subaccount (the dealer's own account is connected instead).
+        if (await DealerOwnedAsync(db, tenantId, ct))
+            return DealerOwnedRefused();
         if (ParentAuth() is not { } parent)
             return NotConfigured(ParentNotConfigured);
         if (rooftopId is { } r)
@@ -461,6 +481,9 @@ public sealed partial class TwilioProvisioning(
     {
         const string action = OnboardingSteps.BusinessProfile;
         const OnboardingTrack track = OnboardingTrack.SmsBrand;
+        // Plan 5 Task 8: nothing is created in a dealer-owned account (its existing objects are adopted: TwilioAdoption).
+        if (await DealerOwnedAsync(db, tenantId, ct))
+            return DealerOwnedRefused();
         if (ParentAuth() is null)
             return NotConfigured(ParentNotConfigured);
         if (rooftopId is { } r && !await RooftopExistsAsync(db, r, ct))
@@ -707,6 +730,9 @@ public sealed partial class TwilioProvisioning(
     {
         const string action = OnboardingSteps.Brand;
         const OnboardingTrack track = OnboardingTrack.SmsBrand;
+        // Plan 5 Task 8: nothing is created in a dealer-owned account (its existing objects are adopted: TwilioAdoption).
+        if (await DealerOwnedAsync(db, tenantId, ct))
+            return DealerOwnedRefused();
         var companyType = string.IsNullOrWhiteSpace(input.CompanyType) ? "private" : input.CompanyType.Trim().ToLowerInvariant();
         if (!CompanyTypes.Contains(companyType))
             return new ProvisioningResult.Problem(ProvisioningProblemKind.Invalid, "invalid", "companyType");
@@ -842,6 +868,9 @@ public sealed partial class TwilioProvisioning(
     {
         const string action = OnboardingSteps.Campaign;
         const OnboardingTrack track = OnboardingTrack.SmsBrand;
+        // Plan 5 Task 8: nothing is created in a dealer-owned account (its existing objects are adopted: TwilioAdoption).
+        if (await DealerOwnedAsync(db, tenantId, ct))
+            return DealerOwnedRefused();
         var useCase = input.UseCase?.Trim().ToUpperInvariant();
         if (useCase is null || !UseCases.Contains(useCase))
             return new ProvisioningResult.Problem(ProvisioningProblemKind.Invalid, "invalid", "useCase");
@@ -964,6 +993,9 @@ public sealed partial class TwilioProvisioning(
     {
         const string action = OnboardingSteps.MessagingService;
         const OnboardingTrack track = OnboardingTrack.SmsBrand;
+        // Plan 5 Task 8: nothing is created in a dealer-owned account (its existing objects are adopted: TwilioAdoption).
+        if (await DealerOwnedAsync(db, tenantId, ct))
+            return DealerOwnedRefused();
         if (ParentAuth() is null)
             return NotConfigured(ParentNotConfigured);
         if (MessagingProviders.NormalizePublicBaseUrl(configuration[MessagingProviders.WebhooksPublicBaseUrlKey]) is not { } baseUrl)
@@ -1146,6 +1178,9 @@ public sealed partial class TwilioProvisioning(
     {
         const string action = OnboardingSteps.Number;
         const OnboardingTrack track = OnboardingTrack.SmsRooftop;
+        // Plan 5 Task 8: nothing is created in a dealer-owned account (its existing objects are adopted: TwilioAdoption).
+        if (await DealerOwnedAsync(db, tenantId, ct))
+            return DealerOwnedRefused();
         // Fix round 1 (M7): a NANP area code (NXX: three digits, the first 2-9).
         if (areaCode is not null && (areaCode.Length != 3 || !areaCode.All(char.IsAsciiDigit) || areaCode[0] is '0' or '1'))
             return new ProvisioningResult.Problem(ProvisioningProblemKind.Invalid, "invalid", "areaCode");
@@ -1285,7 +1320,7 @@ public sealed partial class TwilioProvisioning(
     }
 
     /// <summary>Creates the rooftop's crm Sms inbound address through <c>integration.usp_AssignInboundAddress</c> in the caller's transaction (dp_platform).</summary>
-    private static async Task<Guid> AssignInboundAddressAsync(PlatformDbContext db, Guid rooftopId, string phone, CancellationToken ct)
+    internal static async Task<Guid> AssignInboundAddressAsync(PlatformDbContext db, Guid rooftopId, string phone, CancellationToken ct)
     {
         var id = new SqlParameter("@id", SqlDbType.UniqueIdentifier) { Direction = ParameterDirection.Output };
         await db.Database.ExecuteSqlRawAsync(

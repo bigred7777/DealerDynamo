@@ -30,7 +30,8 @@ public sealed record SalespersonStats(Guid UserId, string DisplayName, int Leads
 /// <item><b>Leads</b>: <c>ReceivedAt</c> in range at the rooftop. A duplicate is a lead whose <c>Status</c> is <c>Duplicate</c> (how
 /// lead processing marks one, Task 7; staff moving it to <c>Working</c> un-marks it). <c>leads</c> excludes duplicates;
 /// <c>duplicates</c> counts them.</item>
-/// <item><b>First response</b>: per non-duplicate lead, <c>FirstResponseAt − ReceivedAt</c> in raw minutes (no business hours). A
+/// <item><b>First response</b>: per non-duplicate lead, <c>FirstResponseAt − ReceivedAt</c> in raw minutes (no business hours; final review
+/// C2, ruling R13: for a lead released from Held, <c>FirstResponseAt − ReleasedAt</c>, its clock started at release). A
 /// negative value is clamped to 0: a contact logged before the lead arrived (for example a call already under way when the web lead
 /// came in) counts as an immediate response. Median and average over leads with a response, computed here;
 /// <c>withinSla</c> = minutes ≤ the rooftop's SLA in effect now (<see cref="LeadProcessor.ResponseSla"/>), over leads with a response;
@@ -75,7 +76,7 @@ public sealed class CrmDashboardQueries(ReportingDbContext db, RooftopClock cloc
         // One small projection per source; SQL never returns entities. The context runs one query at a time.
         var leads = await db.Set<Lead>().AsNoTracking()
             .Where(l => l.RooftopId == rooftopId && l.ReceivedAt >= start && l.ReceivedAt < end)
-            .Select(l => new LeadRow(l.Status == LeadStatus.Duplicate, l.LeadSourceId, l.AssignedUserId, l.ReceivedAt, l.FirstResponseAt))
+            .Select(l => new LeadRow(l.Status == LeadStatus.Duplicate, l.LeadSourceId, l.AssignedUserId, l.ReleasedAt ?? l.ReceivedAt, l.FirstResponseAt))
             .ToListAsync(ct);
 
         var appointments = await db.Set<Appointment>().AsNoTracking()
@@ -115,7 +116,7 @@ public sealed class CrmDashboardQueries(ReportingDbContext db, RooftopClock cloc
 
         var live = leads.Where(l => !l.Duplicate).ToList();
         var minutes = live.Where(l => l.FirstResponseAt is not null)
-            .Select(l => Math.Max(0m, (decimal)(l.FirstResponseAt!.Value - l.ReceivedAt).Ticks / TimeSpan.TicksPerMinute))
+            .Select(l => Math.Max(0m, (decimal)(l.FirstResponseAt!.Value - l.ClockStart).Ticks / TimeSpan.TicksPerMinute))
             .Order().ToList();
         var slaMinutes = (decimal)sla.TotalMinutes;
         var firstResponse = new FirstResponseStats(
@@ -191,7 +192,8 @@ public sealed class CrmDashboardQueries(ReportingDbContext db, RooftopClock cloc
 
     internal static decimal Percent(int numerator, int denominator) => denominator == 0 ? 0m : Round(100m * numerator / denominator);
 
-    private sealed record LeadRow(bool Duplicate, Guid LeadSourceId, Guid? AssignedUserId, DateTime ReceivedAt, DateTime? FirstResponseAt);
+    /// <summary><see cref="ClockStart"/>: when the lead's first-response clock started (its release for a lead released from Held, else its arrival).</summary>
+    private sealed record LeadRow(bool Duplicate, Guid LeadSourceId, Guid? AssignedUserId, DateTime ClockStart, DateTime? FirstResponseAt);
 
     /// <param name="SetBy">The creator (<c>CreatedBy</c>), else the appointment's assigned <c>UserId</c>.</param>
     private sealed record AppointmentRow(bool Showed, Guid? SetBy);

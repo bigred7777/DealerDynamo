@@ -383,6 +383,27 @@ public sealed class DashboardTests(PlatformFixture platform) : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Released_lead_response_time_counts_from_release()
+    {
+        // Final review C2 (ruling R13): a lead released from Held measures its first response from the release, not from its arrival (it is
+        // still counted in the range of its arrival).
+        var c = await SetupAsync();
+        var source = await SourceAsync(c.TenantId, "Web");
+        var arrived = new DateTime(2026, 11, 3, 15, 0, 0, DateTimeKind.Utc);
+        var released = arrived.AddHours(10);
+        var lead = NewLead(c, c.A, source, arrived);
+        lead.ReleasedAt = released;
+        lead.FirstResponseAt = released.AddMinutes(6);
+        await SeedAsync(c.TenantId, null, db => db.Add(lead));
+
+        var d = await DashboardAsync(c.Manager.Client, c.A, "2026-11-02", "2026-11-06");
+        Assert.Equal(1, Int(d, "leads"));
+        var fr = d.GetProperty("firstResponse");
+        Assert.Equal(6m, Dec(fr, "medianMinutes"));
+        Assert.Equal(100m, Dec(fr, "withinSlaPercent"));
+    }
+
+    [Fact]
     public async Task Staff_sends_count_once_and_automated_sends_never()
     {
         var c = await SetupAsync(["report.read", "lead.read", "lead.write"]);

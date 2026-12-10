@@ -8,6 +8,7 @@ using DealerPlatform.Crm.Tests.Infrastructure;
 using DealerPlatform.Data;
 using DealerPlatform.Data.Crm;
 using DealerPlatform.Data.Integration;
+using DealerPlatform.Data.Platform;
 using DealerPlatform.Security.Encryption;
 using DealerPlatform.Testing;
 using Microsoft.EntityFrameworkCore;
@@ -90,10 +91,18 @@ public sealed class OnboardingStateTests(PlatformFixture platform) : IAsyncLifet
         Assert.IsType<OnboardingWriteResult.Ok>(await Service.PutProfileAsync(db, tenantId, rooftopId, ProfileInput(), "test", null, default));
     }
 
+    /// <summary>
+    /// <see cref="IChannelLiveStatus.IsLiveAsync"/>, checked against the batch answer (Plan 5 Task 11): <see cref="IChannelLiveStatus.LiveRooftopsAsync"/>
+    /// over every rooftop of the tenant must agree for this rooftop and channel.
+    /// </summary>
     private async Task<bool> IsLiveAsync(Guid tenantId, Guid rooftopId, ContactChannel channel)
     {
         await using var db = TenantScope.Create(Sql, tenantId);
-        return await Live.IsLiveAsync(db, tenantId, rooftopId, channel, default);
+        var live = await Live.IsLiveAsync(db, tenantId, rooftopId, channel, default);
+        var rooftops = await db.Set<Rooftop>().Select(r => r.Id).ToListAsync();
+        var batch = await Live.LiveRooftopsAsync(db, tenantId, rooftops, default);
+        Assert.Equal(live, (channel == ContactChannel.Sms ? batch.Sms : batch.Email).Contains(rooftopId));
+        return live;
     }
 
     /// <summary>The admin login as the tenant (RLS applies to it too).</summary>

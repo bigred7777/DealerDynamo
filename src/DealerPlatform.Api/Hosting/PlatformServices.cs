@@ -34,7 +34,8 @@ public static class PlatformServices
         // operator impersonating a tenant (its SESSION_CONTEXT is that tenant, with no user). That choice is only right after
         // TenantResolutionMiddleware has decided, so inside an HTTP request the context may be resolved only after it ran (in
         // endpoints, or middleware after UsePlatformAuth); resolving it earlier throws instead of silently picking dp_app.
-        // While impersonating, ImpersonationWriteGuard makes the context refuse every write (read-only support access).
+        // While impersonating, ImpersonationWriteGuard makes the context refuse every write (read-only support access), except on an
+        // endpoint marked ImpersonatedWriteMetadata under a live impersonation session (Plan 5 Task 6).
         services.AddHttpContextAccessor();
         services.AddSingleton<PermissionInvalidationInterceptor>();
         services.AddDbContext<PlatformDbContext>((sp, o) =>
@@ -45,9 +46,10 @@ public static class PlatformServices
                     "The request's PlatformDbContext was resolved before tenant resolution ran, so its login cannot be chosen yet. "
                     + "Resolve it in an endpoint or in middleware after UsePlatformAuth.");
             o.UseSqlServer(request.IsImpersonating ? connections.Platform : connections.App)
-                .AddInterceptors(sp.GetRequiredService<PermissionInvalidationInterceptor>(), new ImpersonationWriteGuard(request));
+                .AddInterceptors(sp.GetRequiredService<PermissionInvalidationInterceptor>(), new ImpersonationWriteGuard(request, sp.GetRequiredService<IHttpContextAccessor>()));
         });
         services.AddSingleton<ImpersonationAudit>();
+        services.AddSingleton<ImpersonationSessions>();
 
         // Dashboards and reports (Plan 3 Task 17): a read-only, never-tracking context on ConnectionStrings:Reporting when set (same
         // dp_app login, ApplicationIntent=ReadOnly), else App. It carries the request's tenant into SESSION_CONTEXT exactly like the
@@ -64,11 +66,16 @@ public static class PlatformServices
                 .UseQueryTrackingBehavior(QueryTrackingBehavior.NoTracking);
         });
 
-        // Background-style readers (settings cache, key store, status checks) get a NEW context bound to the tenant they ask for.
+        // Background-style readers (settings cache, key store, status checks) get a NEW context bound to the tenant they ask for. It carries
+        // no request info (its audit rows could not name an impersonating operator), so while the current request impersonates, every
+        // write on it is refused (Plan 5 Task 6), session or not.
         services.AddSingleton<Func<Guid, PlatformDbContext>>(sp =>
         {
             var appOptions = new DbContextOptionsBuilder<PlatformDbContext>()
-                .UseSqlServer(connections.App).AddInterceptors(sp.GetRequiredService<PermissionInvalidationInterceptor>()).Options;
+                .UseSqlServer(connections.App)
+                .AddInterceptors(sp.GetRequiredService<PermissionInvalidationInterceptor>(),
+                    ImpersonationWriteGuard.ForDetachedContexts(sp.GetRequiredService<IHttpContextAccessor>()))
+                .Options;
             return tenantId => new PlatformDbContext(appOptions, new FixedTenantContext(tenantId));
         });
 

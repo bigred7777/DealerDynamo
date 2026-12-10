@@ -8,8 +8,10 @@ using DealerPlatform.Api.Webhooks;
 using DealerPlatform.Caching;
 using DealerPlatform.Crm.Intake;
 using DealerPlatform.Crm.Messaging;
+using DealerPlatform.Crm.Tenancy;
 using DealerPlatform.Data;
 using DealerPlatform.Data.Crm;
+using DealerPlatform.Data.Platform;
 using InboundAddressKind = DealerPlatform.Data.Integration.InboundAddressKind;
 using Microsoft.AspNetCore.Http.Features;
 using MinDataRate = Microsoft.AspNetCore.Server.Kestrel.Core.MinDataRate;
@@ -58,6 +60,14 @@ namespace DealerPlatform.Api.Endpoints.Crm;
 /// content, so a 4xx would only loop or bounce). An unknown recipient, or an address with any other Purpose → 202, nothing stored,
 /// counted in <c>dp.crm.intake.email_unrouted</c> with <c>reason</c> <c>address</c> or <c>purpose</c>.
 /// </para>
+/// <para>
+/// <b>Account status (Plan 5 Task 4).</b> Once an address resolves, its tenant's status is read uncached
+/// (<see cref="TenantAvailability.StatusAsync"/>). <c>Closed</c>: the request is answered exactly as for an address that does not exist
+/// (ADF: 404; lead email: 202 with no body, counted with <c>reason</c> <c>closed</c>) and nothing is stored. <c>Suspended</c>: intake
+/// runs as usual and stores the parsed lead <c>Held</c> (<see cref="LeadIntake"/>); the provider gets its usual 202. Plan 5 Task 5: a
+/// dealer closed after that check is refused by intake itself (<see cref="IntakeResult.TenantClosed"/>, nothing stored), answered the
+/// same way. A <c>crm</c> email address is inbound messaging, not lead intake: its account-status handling belongs to the inbound handler.
+/// </para>
 /// </summary>
 public static partial class IntakeEndpoints
 {
@@ -96,7 +106,7 @@ public static partial class IntakeEndpoints
     private static readonly Meter IntakeMeter = new(MeterName);
     private static readonly Counter<long> EmailUnrouted = IntakeMeter.CreateCounter<long>(
         "dp.crm.intake.email_unrouted", unit: "{message}",
-        description: "Signed inbound emails dropped: the recipient is no inbound address (reason=address) or its purpose is unknown (reason=purpose).");
+        description: "Signed inbound emails dropped: the recipient is no inbound address (reason=address), its purpose is unknown (reason=purpose) or it is a lead address of a Closed tenant (reason=closed).");
 
     private static readonly ParserOptions MimeParserOptions = new() { MaxMimeDepth = 16 };
 
@@ -155,6 +165,24 @@ public static partial class IntakeEndpoints
         if (route is null)
             return NotFound();
 
+        bool closed;
+        try
+        {
+            await using var db = routing.ForTenant(route.TenantId, request);
+            closed = await TenantAvailability.StatusAsync(db, ct) == TenantStatus.Closed;
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            LogFailed(logger, "status", ex.GetType().Name, route.TenantId);
+            return Unavailable(context);
+        }
+        // Plan 5 Task 4: a Closed dealer's token answers exactly as a token that does not exist.
+        if (closed)
+        {
+            LogClosed(logger, route.TenantId);
+            return NotFound();
+        }
+
         using var scope = logger.BeginScope(new Dictionary<string, object> { ["TenantId"] = route.TenantId });
         // Keyed by the address row, so the token itself never reaches Redis.
         if (await LimitAsync(context, limiter, keys.Tenant(route.TenantId, $"rl:intake:adf:token:id:{route.InboundAddressId:N}"), PerTokenLimit) is { } byToken)
@@ -212,6 +240,16 @@ public static partial class IntakeEndpoints
             return Unavailable(context);
         }
 
+        // Plan 5 Task 5: closed between the status check above and intake (intake reads it again under the tenant-row lock).
+        if (result.TenantClosed)
+        {
+            LogClosed(logger, route.TenantId);
+            if (from == Route.Adf)
+                return NotFound();
+            EmailUnrouted.Add(1, new KeyValuePair<string, object?>("reason", "closed"));
+            return TypedResults.Accepted((string?)null);
+        }
+
         LogStored(logger, input.Source, result.RawPayloadId, result.Status.ToString(), result.AlreadyReceived);
         if (result.Status == LeadRawPayloadStatus.Rejected)
         {
@@ -267,15 +305,21 @@ public static partial class IntakeEndpoints
         {
             var route = await routing.ResolveAsync(InboundAddressKind.Email, recipient, ct);
             string? purpose = null;
+            var closed = false;
             if (route is not null)
             {
                 await using var db = routing.ForTenant(route.TenantId, request);
                 purpose = await InboundRouting.PurposeAsync(db, route.InboundAddressId, ct);
+                // Plan 5 Task 4: a Closed dealer's lead address answers as if it did not exist (a crm address is inbound messaging's).
+                closed = InboundPurposes.IsLeads(purpose) && await TenantAvailability.StatusAsync(db, ct) == TenantStatus.Closed;
             }
-            if (route is null || purpose is null)
+            if (route is null || purpose is null || closed)
             {
-                EmailUnrouted.Add(1, new KeyValuePair<string, object?>("reason", "address"));
-                LogUnrouted(logger);
+                EmailUnrouted.Add(1, new KeyValuePair<string, object?>("reason", closed ? "closed" : "address"));
+                if (closed)
+                    LogClosed(logger, route!.TenantId);
+                else
+                    LogUnrouted(logger);
                 return TypedResults.Accepted((string?)null);
             }
 
@@ -493,6 +537,9 @@ public static partial class IntakeEndpoints
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Inbound email recipient matched no inbound address; ignored")]
     private static partial void LogUnrouted(ILogger logger);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Lead intake for tenant {TenantId} refused: the tenant is Closed; answered as an unknown address")]
+    private static partial void LogClosed(ILogger logger, Guid tenantId);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Inbound address {InboundAddressId} has an unknown purpose; inbound email ignored")]
     private static partial void LogUnknownPurpose(ILogger logger, Guid inboundAddressId);

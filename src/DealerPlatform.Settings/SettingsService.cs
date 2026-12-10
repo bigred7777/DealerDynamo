@@ -12,7 +12,7 @@ namespace DealerPlatform.Settings;
 /// <summary>
 /// The one write path for <c>platform.TenantSetting</c> (spec 7.5), and the effective-value read.
 /// <para>
-/// <b>Writes</b> (<see cref="SetAsync(PlatformDbContext, Guid, Guid?, string, string, EditableBy, string?, SettingPrecondition?, CancellationToken)"/>),
+/// <b>Writes</b> (<see cref="SetAsync(PlatformDbContext, Guid, Guid?, string, string, EditableBy, string?, SettingPrecondition?, CancellationToken, AuditActor?)"/>),
 /// checked in this order: the key is in the catalog (<see cref="SettingWriteResult.UnknownKey"/>); the actor's tier reaches the
 /// definition's (<see cref="SettingWriteResult.NotEditable"/>); the rooftop matches the scope (<see cref="SettingWriteResult.WrongScope"/>);
 /// an operator gave a reason (<see cref="SettingWriteResult.ReasonRequired"/>) of at most 500 characters
@@ -45,11 +45,13 @@ public sealed partial class SettingsService(ITenantSettingsCache cache, Entitlem
     /// <summary>
     /// A write; with <paramref name="precondition"/>, a checked one (HTTP If-Match): an existing row needs the caller's version
     /// (<see cref="SettingWriteResult.PreconditionRequired"/> without it, <see cref="SettingWriteResult.PreconditionFailed"/> when stale);
-    /// a missing row is created without one. See the type remarks.
+    /// a missing row is created without one. With <paramref name="auditAs"/> (Plan 5 Task 6: an operator writing as the dealer under an
+    /// impersonation session), the audit row carries that actor instead of the one derived from <paramref name="actorTier"/> and
+    /// <paramref name="reason"/>; what may be written is still decided by <paramref name="actorTier"/>. See the type remarks.
     /// </summary>
     public async Task<SettingWriteResult> SetAsync(
         PlatformDbContext db, Guid tenantId, Guid? rooftopId, string key, string value, EditableBy actorTier, string? reason,
-        SettingPrecondition? precondition, CancellationToken ct)
+        SettingPrecondition? precondition, CancellationToken ct, AuditActor? auditAs = null)
     {
         ArgumentNullException.ThrowIfNull(db);
         ArgumentNullException.ThrowIfNull(key);
@@ -108,7 +110,7 @@ public sealed partial class SettingsService(ITenantSettingsCache cache, Entitlem
                 db.Entry(target).Property(s => s.RowVersion).OriginalValue = version;
         }
 
-        using var actor = db.BeginAuditActor(new AuditActor(actorTier.ToString(), reason));
+        using var actor = db.BeginAuditActor(auditAs ?? new AuditActor(actorTier.ToString(), reason));
         try
         {
             await db.SaveChangesAsync(ct);

@@ -43,6 +43,12 @@ public static class ProblemTypes
     public const string OptedOut = Base + "opted-out";
     public const string EntitlementOverlap = Base + "entitlement-overlap";
 
+    /// <summary>A Closed tenant's status cannot change (Plan 5 Task 2, <c>platform.usp_SetTenantStatus</c> error 50076).</summary>
+    public const string TenantClosed = Base + "tenant-closed";
+
+    /// <summary>An impersonation session has ended or reached its maximum lifetime and cannot be renewed (Plan 5 Task 6).</summary>
+    public const string ImpersonationExpired = Base + "impersonation-expired";
+
     /// <summary>An onboarding step was set Done while an earlier step of its track is not Done (Plan 4 Task 10).</summary>
     public const string OnboardingOutOfOrder = Base + "onboarding-out-of-order";
 

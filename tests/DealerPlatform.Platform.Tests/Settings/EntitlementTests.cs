@@ -156,6 +156,8 @@ public sealed class EntitlementTests(PlatformFixture platform) : IAsyncLifetime
                 ["sms.separateSubaccount"] = (EntitlementType.Bool, "false"),
                 ["sms.campaignPerRooftop"] = (EntitlementType.Bool, "false"),
                 ["sms.allowThirdPartyLeadConsent"] = (EntitlementType.Bool, "false"),
+                ["sms.dealerOwnedAccount"] = (EntitlementType.Bool, "false"),
+                ["email.dealerOwnedAccount"] = (EntitlementType.Bool, "false"),
             },
             EntitlementCatalog.All.ToDictionary(kv => kv.Key, kv => (kv.Value.Type, kv.Value.Default)));
 
@@ -201,6 +203,10 @@ public sealed class EntitlementTests(PlatformFixture platform) : IAsyncLifetime
         Assert.Equal("contractRef", Assert.IsType<EntitlementWriteResult.Invalid>(await GrantAsync(tenantId, a, EntitlementKeys.SmsIncluded, "true", T0, null, contractRef: new string('c', 101))).Field);
         Assert.Equal("reason", Assert.IsType<EntitlementWriteResult.Invalid>(await GrantAsync(tenantId, a, EntitlementKeys.SmsIncluded, "true", T0, null, reason: "")).Field);
         Assert.Equal("reason", Assert.IsType<EntitlementWriteResult.Invalid>(await GrantAsync(tenantId, a, EntitlementKeys.SmsIncluded, "true", T0, null, reason: new string('r', 501))).Field);
+        // Plan 5 Task 7: the dealer-owned account keys are tenant-level only (a rooftop grant is refused).
+        Assert.True(EntitlementCatalog.All[EntitlementKeys.SmsDealerOwnedAccount].TenantLevelOnly);
+        foreach (var k in new[] { EntitlementKeys.SmsDealerOwnedAccount, EntitlementKeys.EmailDealerOwnedAccount })
+            Assert.Equal("rooftopId", Assert.IsType<EntitlementWriteResult.Invalid>(await GrantAsync(tenantId, a, k, "true", T0.AddYears(2), null)).Field);
         Assert.Equal(5, await CountAsync(tenantId));
 
         // Values are stored normalised.

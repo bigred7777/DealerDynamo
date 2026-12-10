@@ -99,9 +99,11 @@ public sealed partial class RequestLoggingMiddleware(RequestDelegate next, ILogg
         ArgumentNullException.ThrowIfNull(logging);
         foreach (var (category, minimum) in RawPathCategories)
         {
-            // Provider-less, and for the console provider by type (a provider-specific configured rule would beat a provider-less one).
+            // Provider-less, and for the console and OpenTelemetry (Plan 5 Task 1) providers by type (a provider-specific configured rule
+            // would beat a provider-less one).
             logging.AddFilter(category, minimum);
             logging.AddFilter<Microsoft.Extensions.Logging.Console.ConsoleLoggerProvider>(category, minimum);
+            logging.AddFilter<OpenTelemetry.Logs.OpenTelemetryLoggerProvider>(category, minimum);
         }
 
         return logging;

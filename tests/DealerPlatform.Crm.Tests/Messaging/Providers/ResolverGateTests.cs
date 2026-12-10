@@ -812,4 +812,128 @@ public sealed class ResolverGateTests(PlatformFixture platform)
         Assert.Empty(await StartAsync(new MessagingProviderOptions { ForceLogging = true, Development = true }));
         Assert.Empty(await StartAsync(new MessagingProviderOptions { ForceLogging = false, Development = false }));
     }
+
+    // ---------------------------------------------------------------- Plan 5 Task 3: tenant status
+
+    /// <summary>Plan 5 Task 3: a Suspended tenant is blocked with tenant-inactive, before every other check.</summary>
+    [Fact]
+    public async Task Suspended_tenant_blocks_with_tenant_inactive_first()
+    {
+        // Not entitled and no connection rows (production options: no Logging fallback), so every other check would also fail.
+        var s = await SeedAsync();
+        var settings = new FakeSettings();
+        var sms = new RecordingSms();
+        var resolver = Resolver(settings, sms, options: new MessagingProviderOptions { LoggingWithoutConnection = false });
+        Assert.Equal(SendGateReasons.ChannelNotEntitled, Blocked(await ResolveAsync(resolver, s.TenantId, s.A)));
+
+        await CrmTestData.SetTenantStatusAsync(Sql, s.TenantId, TenantStatus.Suspended);
+        Assert.Equal(SendGateReasons.TenantInactive, Blocked(await ResolveAsync(resolver, s.TenantId, s.A)));
+        Assert.Equal(SendGateReasons.TenantInactive, Blocked(await ResolveAsync(resolver, s.TenantId, s.A, ContactChannel.Email)));
+        Assert.Equal(SendOutcome.Failed, await SendAsync(s, resolver, settings));
+        Assert.Empty(sms.Calls);
+        await AssertFailedAsync(s, SendGateReasons.TenantInactive);
+
+        // Reactivated (an open gate otherwise): the status is read uncached, so the next resolve is Ready.
+        var t = await SeedAsync();
+        await CrmTestData.EnableMessagingAsync(Sql, t.TenantId, [t.A]);
+        var open = Resolver(settings, sms);
+        await CrmTestData.SetTenantStatusAsync(Sql, t.TenantId, TenantStatus.Suspended);
+        Assert.Equal(SendGateReasons.TenantInactive, Blocked(await ResolveAsync(open, t.TenantId, t.A)));
+        await CrmTestData.SetTenantStatusAsync(Sql, t.TenantId, TenantStatus.Active);
+        Assert.IsType<ProviderResolution.Ready>(await ResolveAsync(open, t.TenantId, t.A));
+        await CrmTestData.SetTenantStatusAsync(Sql, t.TenantId, TenantStatus.Trial);
+        Assert.IsType<ProviderResolution.Ready>(await ResolveAsync(open, t.TenantId, t.A));
+    }
+
+    [Fact]
+    public async Task Closed_tenant_blocks()
+    {
+        var s = await SeedAsync();
+        await CrmTestData.EnableMessagingAsync(Sql, s.TenantId, [s.A]);
+        var settings = new FakeSettings();
+        var sms = new RecordingSms();
+        var resolver = Resolver(settings, sms);
+        Assert.IsType<ProviderResolution.Ready>(await ResolveAsync(resolver, s.TenantId, s.A));
+
+        await CrmTestData.SetTenantStatusAsync(Sql, s.TenantId, TenantStatus.Closed);
+        Assert.Equal(SendGateReasons.TenantInactive, Blocked(await ResolveAsync(resolver, s.TenantId, s.A)));
+        Assert.Equal(SendOutcome.Failed, await SendAsync(s, resolver, settings));
+        Assert.Empty(sms.Calls);
+        await AssertFailedAsync(s, SendGateReasons.TenantInactive);
+    }
+
+    /// <summary>Plan 5 Task 3: STOP confirmations and HELP replies (a compliance floor) are not blocked by the tenant's status.</summary>
+    [Fact]
+    public async Task System_text_is_not_blocked_by_status()
+    {
+        var s = await SeedOptOutAsync();
+        await CrmTestData.SetTenantStatusAsync(Sql, s.TenantId, TenantStatus.Suspended);
+        var settings = new FakeSettings();
+        var sms = new RecordingSms();
+        var resolver = Resolver(settings, sms);
+        Assert.Equal(SendGateReasons.TenantInactive, Blocked(await ResolveAsync(resolver, s.TenantId, s.A)));
+        await using (var db = TenantScope.Create(Sql, s.TenantId))
+        {
+            var ready = Assert.IsType<ProviderResolution.Ready>(await resolver.ResolveAsync(db, s.TenantId, s.A, ContactChannel.Sms, systemText: true, Ct));
+            Assert.Equal(s.OurNumber, ready.FromAddress);
+        }
+
+        var sender = SystemTexts(resolver, settings);
+        Assert.Equal(SendOutcome.Sent, await SystemSendAsync(s, sender,
+            new SystemSmsRequestedEvent(Guid.NewGuid(), SystemSmsKinds.OptOutConfirmation, s.A, ConsentId: s.ConsentId)));
+        var helpId = await HelpRowAsync(s);
+        Assert.Equal(SendOutcome.Sent, await SystemSendAsync(s, sender,
+            new SystemSmsRequestedEvent(Guid.NewGuid(), SystemSmsKinds.Help, s.A, SystemSmsRequestId: helpId)));
+        Assert.Equal(2, sms.Calls.Count);
+
+        // The other checks still apply to system texts: a Suspended tenant whose contract ends is blocked on the entitlement.
+        await EndAsync(s.TenantId, EntitlementKeys.SmsIncluded, Daytime.AddHours(-1));
+        await using (var db = TenantScope.Create(Sql, s.TenantId))
+            Assert.Equal(SendGateReasons.ChannelNotEntitled,
+                Blocked(await resolver.ResolveAsync(db, s.TenantId, s.A, ContactChannel.Sms, systemText: true, Ct)));
+    }
+
+    /// <summary>
+    /// Plan 5 Task 3 (at-most-once unchanged): a message already claimed into Sending when the tenant is suspended finishes normally; the
+    /// next claim is failed on tenant-inactive.
+    /// </summary>
+    [Fact]
+    public async Task Claimed_send_completes_next_claim_blocked()
+    {
+        var s = await SeedAsync();
+        await CrmTestData.EnableMessagingAsync(Sql, s.TenantId, [s.A]);
+        Guid secondId;
+        await using (var db = TenantScope.Create(Sql, s.TenantId))
+        {
+            var first = await db.Set<Message>().AsNoTracking().SingleAsync(m => m.Id == s.MessageId);
+            var second = new Message
+            {
+                TenantId = s.TenantId, ConversationId = first.ConversationId, Direction = Direction.Outbound, FromAddress = first.FromAddress,
+                ToAddress = first.ToAddress, Body = "Running late", DeliveryStatus = DeliveryStatus.Queued, SentAt = Daytime.AddMinutes(-1),
+                Purpose = MessagePurpose.Conversational,
+            };
+            db.Add(second);
+            await db.SaveChangesAsync();
+            secondId = second.Id;
+        }
+
+        var settings = new FakeSettings();
+        var sms = new RecordingSms();
+        var resolver = Resolver(settings, sms);
+        var sender = Sender(resolver, settings);
+        SendClaim claim;
+        await using (var db = TenantScope.Create(Sql, s.TenantId))
+            claim = Assert.IsType<SendClaim>(await sender.ClaimAsync(db, s.MessageId, Ct));
+        Assert.Equal(DeliveryStatus.Sending, (await MessageAsync(s)).Message.DeliveryStatus);
+
+        await CrmTestData.SetTenantStatusAsync(Sql, s.TenantId, TenantStatus.Suspended);
+        Assert.Equal(SendOutcome.Sent, await sender.SendClaimedAsync(claim, Ct));
+        Assert.Equal(s.MessageId, Assert.Single(sms.Calls).Sms.MessageId);
+        Assert.Equal(DeliveryStatus.Sent, (await MessageAsync(s)).Message.DeliveryStatus);
+
+        var next = s with { MessageId = secondId };
+        Assert.Equal(SendOutcome.Failed, await SendAsync(next, resolver, settings));
+        Assert.Single(sms.Calls);
+        await AssertFailedAsync(next, SendGateReasons.TenantInactive);
+    }
 }

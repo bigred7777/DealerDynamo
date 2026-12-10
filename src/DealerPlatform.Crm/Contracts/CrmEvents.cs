@@ -22,6 +22,13 @@ public static class CrmEvents
     public const string ReconcileJob = "crm.lead.reconcile";
 
     /// <summary>
+    /// The scheduled job (kind) that releases a tenant's <c>Held</c> raw leads (Plan 5 Task 4): refId is the tenant id. Scheduled by
+    /// <c>POST /ops/tenants/{id}/status</c> after a change to Trial or Active; each run releases one batch in arrival order and
+    /// reschedules itself while held leads remain.
+    /// </summary>
+    public const string ReleaseHeldLeadsJob = "crm.lead.release_held";
+
+    /// <summary>
     /// <c>crm.message.queued</c> (Plan 3 Task 11): an outbound <c>crm.Message</c> is <c>Queued</c>; consumer <c>crm-messages</c> sends it.
     /// Payload <see cref="MessageQueuedEvent"/> (the id only). Not bound by the realtime layer.
     /// </summary>

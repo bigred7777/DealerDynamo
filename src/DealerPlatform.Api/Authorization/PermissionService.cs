@@ -116,19 +116,30 @@ public sealed class PermissionService(RequestTenantContext request, PermissionCa
 {
     /// <summary>
     /// What an impersonating operator holds, at every rooftop of the tenant: the plain read permissions (codes ending ".read"),
-    /// never a sensitive read ("*.sensitive.read"), never a write. Impersonation is read-only support access; the middleware also
-    /// refuses every method but GET/HEAD.
+    /// never a sensitive read ("*.sensitive.read"), never a write. Bare impersonation is read-only support access; the middleware also
+    /// refuses every method but GET/HEAD (with a session, see <see cref="ImpersonationWritePermissions"/>).
     /// </summary>
     public static readonly IReadOnlySet<string> ImpersonationPermissions = DealerPlatform.Data.Seed.ReferenceData.Permissions
         .Select(p => p.Code)
         .Where(code => code.EndsWith(".read", StringComparison.Ordinal) && !code.Contains(".sensitive.", StringComparison.Ordinal))
         .ToHashSet(StringComparer.Ordinal);
 
+    /// <summary>
+    /// What an impersonation session adds (Plan 5 Task 6), exactly these two: the dealer's configuration and tenant administration. Never a
+    /// sensitive or secret-reading permission. Writes still reach only endpoints marked <see cref="Auth.ImpersonatedWriteMetadata"/>.
+    /// </summary>
+    public static readonly IReadOnlySet<string> ImpersonationWritePermissions = new HashSet<string>(StringComparer.Ordinal) { "crm.configure", "tenant.admin" };
+
+    /// <summary><see cref="ImpersonationPermissions"/> plus <see cref="ImpersonationWritePermissions"/>: what a request under a session holds.</summary>
+    internal static readonly IReadOnlySet<string> ImpersonationSessionPermissions =
+        ImpersonationPermissions.Union(ImpersonationWritePermissions).ToHashSet(StringComparer.Ordinal);
+
     private (Guid UserId, UserPermissions Permissions)? _loaded;
 
     /// <summary>
-    /// The permissions of an impersonated request (<see cref="ImpersonationPermissions"/> at each of the tenant's rooftops), memoised
-    /// like a user's. <see cref="UserPermissions.None"/> when the request is not impersonating.
+    /// The permissions of an impersonated request at each of the tenant's rooftops, memoised like a user's: with an impersonation session
+    /// (<see cref="RequestTenantContext.ImpersonationSessionId"/>) <see cref="ImpersonationSessionPermissions"/>, without one
+    /// <see cref="ImpersonationPermissions"/> only. <see cref="UserPermissions.None"/> when the request is not impersonating.
     /// </summary>
     public async Task<UserPermissions> GetForImpersonationAsync(CancellationToken ct)
     {
@@ -139,7 +150,8 @@ public sealed class PermissionService(RequestTenantContext request, PermissionCa
         List<Guid> rooftops;
         await using (var db = contexts(tenantId))
             rooftops = await db.Set<Rooftop>().AsNoTracking().Select(r => r.Id).ToListAsync(ct);
-        var permissions = new UserPermissions(rooftops.ToDictionary(id => id, _ => ImpersonationPermissions));
+        var set = request.ImpersonationSessionId is null ? ImpersonationPermissions : ImpersonationSessionPermissions;
+        var permissions = new UserPermissions(rooftops.ToDictionary(id => id, _ => set));
         _loaded = (Guid.Empty, permissions);
         return permissions;
     }

@@ -20,6 +20,12 @@ public class AuditLog : TenantEntity
 
     /// <summary>Why (<see cref="Auditing.AuditActor.Reason"/>); required by the settings service for operator writes.</summary>
     public string? Reason { get; set; }
+
+    /// <summary>The impersonating operator's account id when the row was written by an impersonated request (Plan 5 Task 6); null otherwise.</summary>
+    public string? OperatorSubject { get; set; }
+
+    /// <summary>The impersonation session the request ran under (Plan 5 Task 6: a scoped write); null otherwise.</summary>
+    public Guid? ImpersonationSessionId { get; set; }
 }
 
 public class AuditLogConfiguration : IEntityTypeConfiguration<AuditLog>
@@ -39,6 +45,7 @@ public class AuditLogConfiguration : IEntityTypeConfiguration<AuditLog>
         b.Property(x => x.At).HasColumnType("datetime2(3)");
         b.Property(x => x.ActorTier).HasMaxLength(Auditing.AuditActor.MaxTierLength);
         b.Property(x => x.Reason).HasMaxLength(Auditing.AuditActor.MaxReasonLength);
+        b.Property(x => x.OperatorSubject).HasMaxLength(ImpersonationSession.MaxOperatorSubjectLength);
         b.HasIndex(x => new { x.TenantId, x.EntityType, x.EntityId, x.At });
     }
 }

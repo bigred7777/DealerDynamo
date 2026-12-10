@@ -926,6 +926,23 @@ public sealed class CampaignTests(PlatformFixture platform) : IAsyncLifetime
         Assert.Single(await EmailConsentsAsync(tenantId, address));
     }
 
+    [Theory]
+    [InlineData(TenantStatus.Suspended)]
+    [InlineData(TenantStatus.Closed)]
+    public async Task Unsubscribe_link_works_while_the_dealer_is_inactive(TenantStatus status)
+    {
+        // Final review C1: an unsubscribe never depends on the account status.
+        var (tenantId, customerId, emailId, address) = await EmailRowAsync();
+        await CrmTestData.SetTenantStatusAsync(Sql, tenantId, status);
+        var token = Tokens().Issue(tenantId, emailId);
+
+        await PageAsync(await _api.NewClient().GetAsync($"/u/{token}"), HttpStatusCode.OK);
+        var optOut = Assert.Single(await EmailConsentsAsync(tenantId, address));
+        Assert.Equal((ConsentStatus.OptOut, UnsubscribeService.Source, customerId), (optOut.Status, optOut.Source, optOut.CustomerId));
+        await PageAsync(await _api.NewClient().PostAsync($"/u/{token}", new FormUrlEncodedContent([new("List-Unsubscribe", "One-Click")])), HttpStatusCode.OK);
+        Assert.Single(await EmailConsentsAsync(tenantId, address));
+    }
+
     [Fact]
     public async Task Unsubscribe_one_click_post_opts_out()
     {

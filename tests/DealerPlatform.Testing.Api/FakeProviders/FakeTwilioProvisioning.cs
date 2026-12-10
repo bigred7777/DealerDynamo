@@ -14,7 +14,10 @@ namespace DealerPlatform.Testing.Api.FakeProviders;
 /// obviously fake (<c>ACtest…</c>, <c>BUtest…</c>...), the repo is public. Requests are authenticated like Twilio: the parent's SID and token,
 /// or a subaccount's SID and its token (401 with code 20003 otherwise). Tests drive provider-side state changes (approval, rejection) through
 /// the public dictionaries, and inject failures with <see cref="Intercept"/> (answer instead of the fake) or <see cref="FailAfterApply"/> (the
-/// fake applies the request, then the call fails: an outcome the client cannot know).
+/// fake applies the request, then the call fails: an outcome the client cannot know). Plan 5 Task 8: a dealer's own account can be seeded
+/// with what it already has (<see cref="AddService"/>, <see cref="AddCampaign"/>, <see cref="AddNumber"/>); messaging services and a service's
+/// numbers are listed in pages as Twilio pages them (<c>PageSize</c>, <c>Page</c>, <c>meta.next_page_url</c>), and a service's campaign and
+/// numbers are visible only to the account that owns the service.
 /// </summary>
 public sealed class FakeTwilioProvisioning
 {
@@ -45,6 +48,13 @@ public sealed class FakeTwilioProvisioning
     public ConcurrentDictionary<string, Obj> Numbers { get; } = new();
     public ConcurrentDictionary<string, HashSet<string>> Pools { get; } = new();
 
+    /// <summary>
+    /// Plan 5 Task 7: API keys (SID → the account they belong to and their secret), Standard keys: a request made with an API key SID and secret
+    /// is authenticated as that key's account, for that account's own sub-resources only; the Accounts and Keys resources answer 401 (20003).
+    /// SIDs and secrets are obviously fake (<c>fake-api-key-…</c>).
+    /// </summary>
+    public ConcurrentDictionary<string, (string Account, string Secret)> ApiKeys { get; } = new();
+
     /// <summary>What an evaluation answers (<c>compliant</c> or <c>noncompliant</c>).</summary>
     public string EvaluationStatus { get; set; } = "compliant";
 
@@ -72,6 +82,57 @@ public sealed class FakeTwilioProvisioning
 
     public IEnumerable<Obj> AccountsNamed(string name) => Accounts.Values.Where(a => a.FriendlyName == name);
 
+    /// <summary>Plan 5 Task 7: a new API key of <paramref name="accountSid"/>: its SID and secret (both obviously fake).</summary>
+    public (string Sid, string Secret) AddApiKey(string accountSid)
+    {
+        var n = Interlocked.Increment(ref _next).ToString("D6", System.Globalization.CultureInfo.InvariantCulture);
+        var key = ("fake-api-key-sid-" + n, "fake-api-key-secret-" + n);
+        ApiKeys[key.Item1] = (accountSid, key.Item2);
+        return key;
+    }
+
+    /// <summary>
+    /// Plan 5 Task 8: a messaging service a dealer already has in its own account (<paramref name="account"/>), with the webhook URLs it carries
+    /// and Twilio's <c>use_inbound_webhook_on_number</c> flag.
+    /// </summary>
+    public Obj AddService(string account, string friendlyName, string? inboundRequestUrl = null, string? statusCallback = null, bool useInboundWebhookOnNumber = false)
+    {
+        var service = new Obj { Sid = NewSid("MG"), Account = account, FriendlyName = friendlyName };
+        service.Fields["inbound_request_url"] = inboundRequestUrl ?? "";
+        service.Fields["status_callback"] = statusCallback ?? "";
+        service.Fields[UseInboundWebhookOnNumberField] = useInboundWebhookOnNumber ? "true" : "false";
+        Services[service.Sid] = service;
+        return service;
+    }
+
+    /// <summary>Plan 5 Task 8: the US A2P campaign (Compliance/Usa2p record) of a dealer's service, in <paramref name="status"/> (<c>VERIFIED</c>...).</summary>
+    public Obj AddCampaign(string serviceSid, string status)
+    {
+        var service = Services[serviceSid];
+        var campaign = new Obj { Sid = NewSid("QE"), Account = service.Account, Status = status };
+        campaign.Fields["service"] = serviceSid;
+        campaign.Fields["BrandRegistrationSid"] = NewSid("BN");
+        Campaigns[campaign.Sid] = campaign;
+        return campaign;
+    }
+
+    /// <summary>Plan 5 Task 8: a number the dealer's account owns, in <paramref name="serviceSid"/>'s sender pool when given.</summary>
+    public Obj AddNumber(string account, string phone, string? serviceSid = null)
+    {
+        var number = new Obj { Sid = NewSid("PN"), Account = account, FriendlyName = "(dealer number)" };
+        number.Fields["phone_number"] = phone;
+        Numbers[number.Sid] = number;
+        if (serviceSid is not null)
+        {
+            var pool = Pools.GetOrAdd(serviceSid, _ => []);
+            lock (pool)
+                pool.Add(number.Sid);
+        }
+        return number;
+    }
+
+    private const string UseInboundWebhookOnNumberField = "use_inbound_webhook_on_number";
+
     /// <summary>The fake's answer to a provisioning request, or null for anything else (message sends).</summary>
     public HttpResponseMessage? TryHandle(FakeTwilio.Seen seen)
     {
@@ -87,6 +148,10 @@ public sealed class FakeTwilioProvisioning
         var (user, password) = Basic(seen.Authorization);
         var isParent = user == ParentSid && password == ParentToken;
         var sub = user is not null && Accounts.TryGetValue(user, out var a) && a.Fields["auth_token"] == password ? a : null;
+        // Plan 5 Task 7: an API key authenticates as its account.
+        var viaApiKey = false;
+        if (sub is null && user is not null && ApiKeys.TryGetValue(user, out var apiKey) && apiKey.Secret == password && Accounts.TryGetValue(apiKey.Account, out var keyAccount))
+            (sub, viaApiKey) = (keyAccount, true);
         if (!isParent && sub is null)
             return Error(HttpStatusCode.Unauthorized, 20003);
         var account = sub?.Sid ?? ParentSid;
@@ -112,7 +177,9 @@ public sealed class FakeTwilioProvisioning
             }
             else if ((m = Regex.Match(path, @"^/2010-04-01/Accounts/([^/]+)\.json$")).Success)
             {
-                if (!isParent)
+                // The parent reads any of its subaccounts; an account reads only itself with its token (Plan 5 Task 7). An API key (Standard) may
+                // not read the Accounts resource at all: 401 with 20003, as Twilio answers (fix round 1).
+                if (!isParent && (viaApiKey || sub!.Sid != m.Groups[1].Value))
                     return Error(HttpStatusCode.Unauthorized, 20003);
                 response = Accounts.TryGetValue(m.Groups[1].Value, out var found) ? Json(HttpStatusCode.OK, Account(found)) : Error(HttpStatusCode.NotFound, 20404);
             }
@@ -123,6 +190,9 @@ public sealed class FakeTwilioProvisioning
                 response = Collection(Addresses, account, m.Groups[2].Success ? m.Groups[2].Value : null, "AD", "addresses", seen, query, post, delete,
                     (o, form) => { foreach (var (k, v) in form) o.Fields[k] = v; }, o => Fields(o));
             }
+            else if (viaApiKey && Regex.IsMatch(path, @"^/2010-04-01/Accounts/[^/]+/Keys(?:/[^/]+)?\.json$"))
+                // Fix round 1: Standard API keys may not read the Keys resources either.
+                return Error(HttpStatusCode.Unauthorized, 20003);
             else if ((m = Regex.Match(path, @"^/2010-04-01/Accounts/([^/]+)/AvailablePhoneNumbers/US/Local\.json$")).Success)
             {
                 // Fictional 555 numbers, random so runs sharing one database never collide on the global inbound-address index.
@@ -207,7 +277,8 @@ public sealed class FakeTwilioProvisioning
             else if ((m = Regex.Match(path, @"^/v1/Services/([^/]+)/Compliance/Usa2p(?:/([^/]+))?$")).Success)
             {
                 var service = m.Groups[1].Value;
-                if (!Services.ContainsKey(service))
+                // Plan 5 Task 8: a service of another account is not found (sub-resources are scoped to the caller's account).
+                if (!Services.TryGetValue(service, out var owner) || owner.Account != account)
                     return Error(HttpStatusCode.NotFound, 20404);
                 response = Collection(Campaigns, account, m.Groups[2].Success ? m.Groups[2].Value : null, "QE", "compliance", seen, query, post, delete,
                     (o, form) =>
@@ -233,7 +304,11 @@ public sealed class FakeTwilioProvisioning
             }
             else if ((m = Regex.Match(path, @"^/v1/Services/([^/]+)/PhoneNumbers(?:/([^/]+))?$")).Success)
             {
-                var pool = Pools.GetOrAdd(m.Groups[1].Value, _ => []);
+                // Plan 5 Task 8: scoped to the caller's own services; items carry Twilio's documented members (phone_number when known).
+                if (!Services.TryGetValue(m.Groups[1].Value, out var owner) || owner.Account != account)
+                    return Error(HttpStatusCode.NotFound, 20404);
+                var serviceSid = m.Groups[1].Value;
+                var pool = Pools.GetOrAdd(serviceSid, _ => []);
                 if (post)
                 {
                     var numberSid = seen.Form["PhoneNumberSid"];
@@ -245,9 +320,14 @@ public sealed class FakeTwilioProvisioning
                     response = Json(HttpStatusCode.Created, new Dictionary<string, object?> { ["sid"] = numberSid });
                 }
                 else if (m.Groups[2].Success)
-                    response = pool.Contains(m.Groups[2].Value) ? Json(HttpStatusCode.OK, new Dictionary<string, object?> { ["sid"] = m.Groups[2].Value }) : Error(HttpStatusCode.NotFound, 20404);
+                    response = pool.Contains(m.Groups[2].Value) ? Json(HttpStatusCode.OK, PoolNumber(serviceSid, m.Groups[2].Value)) : Error(HttpStatusCode.NotFound, 20404);
                 else
-                    response = List("phone_numbers", pool.Select(s => new Dictionary<string, object?> { ["sid"] = s }), v1: true);
+                {
+                    List<string> sids;
+                    lock (pool)
+                        sids = pool.Order(StringComparer.Ordinal).ToList();
+                    response = Page("phone_numbers", sids.Select(s => (object)PoolNumber(serviceSid, s)), seen.Uri, query);
+                }
             }
             else if ((m = Regex.Match(path, @"^/v1/Services(?:/([^/]+))?$")).Success)
                 response = Collection(Services, account, m.Groups[1].Success ? m.Groups[1].Value : null, "MG", "services", seen, query, post, delete,
@@ -260,7 +340,9 @@ public sealed class FakeTwilioProvisioning
                             o.Fields["inbound_request_url"] = inbound;
                         if (form.TryGetValue("StatusCallback", out var status))
                             o.Fields["status_callback"] = status;
-                    }, o => Fields(o), v1: true);
+                        if (form.TryGetValue("UseInboundWebhookOnNumber", out var onNumber))
+                            o.Fields[UseInboundWebhookOnNumberField] = onNumber;
+                    }, ServiceView, v1: true, paged: true);
             else
                 return Error(HttpStatusCode.NotFound, 20404);
         }
@@ -273,7 +355,7 @@ public sealed class FakeTwilioProvisioning
     private HttpResponseMessage Collection(
         ConcurrentDictionary<string, Obj> store, string account, string? sid, string prefix, string listKey, FakeTwilio.Seen seen,
         System.Collections.Specialized.NameValueCollection query, bool post, bool delete, Action<Obj, IReadOnlyDictionary<string, string>> apply,
-        Func<Obj, object> render, bool v1 = false, Func<Obj, bool>? filter = null)
+        Func<Obj, object> render, bool v1 = false, Func<Obj, bool>? filter = null, bool paged = false)
     {
         if (sid is null)
         {
@@ -285,8 +367,9 @@ public sealed class FakeTwilioProvisioning
                 return Json(HttpStatusCode.Created, render(created));
             }
             var name = query["FriendlyName"];
-            return List(listKey, store.Values.Where(o => o.Account == account && (filter?.Invoke(o) ?? true) && (name is null || o.FriendlyName == name))
-                .OrderBy(o => o.Sid, StringComparer.Ordinal).Select(render), v1);
+            var items = store.Values.Where(o => o.Account == account && (filter?.Invoke(o) ?? true) && (name is null || o.FriendlyName == name))
+                .OrderBy(o => o.Sid, StringComparer.Ordinal).Select(render);
+            return paged ? Page(listKey, items, seen.Uri, query) : List(listKey, items, v1);
         }
 
         if (!store.TryGetValue(sid, out var found) || found.Account != account)
@@ -307,6 +390,41 @@ public sealed class FakeTwilioProvisioning
         foreach (var (k, v) in o.Fields)
             d[k] = v;
         return d;
+    }
+
+    /// <summary>Plan 5 Task 8: a messaging service as Twilio renders it (<c>use_inbound_webhook_on_number</c> a boolean).</summary>
+    private static Dictionary<string, object?> ServiceView(Obj o)
+    {
+        var d = Fields(o);
+        d[UseInboundWebhookOnNumberField] = string.Equals(o.Fields.GetValueOrDefault(UseInboundWebhookOnNumberField), "true", StringComparison.OrdinalIgnoreCase);
+        return d;
+    }
+
+    /// <summary>Plan 5 Task 8: a sender-pool entry (Twilio's PhoneNumber resource of a messaging service).</summary>
+    private Dictionary<string, object?> PoolNumber(string serviceSid, string numberSid) => new()
+    {
+        ["sid"] = numberSid, ["service_sid"] = serviceSid, ["account_sid"] = Services.TryGetValue(serviceSid, out var s) ? s.Account : null,
+        ["phone_number"] = Numbers.TryGetValue(numberSid, out var n) ? n.Fields.GetValueOrDefault("phone_number") : null, ["country_code"] = "US",
+        ["capabilities"] = new[] { "SMS" },
+    };
+
+    /// <summary>
+    /// Plan 5 Task 8: a v1 list page as Twilio pages it: <c>PageSize</c> (default 50) and <c>Page</c> (from 0) select the slice, and
+    /// <c>meta.next_page_url</c> is the absolute URL of the next page while there is one.
+    /// </summary>
+    private static HttpResponseMessage Page(string key, IEnumerable<object> items, Uri uri, System.Collections.Specialized.NameValueCollection query)
+    {
+        var size = int.TryParse(query["PageSize"], System.Globalization.CultureInfo.InvariantCulture, out var s) && s > 0 ? Math.Min(s, 1000) : 50;
+        var page = int.TryParse(query["Page"], System.Globalization.CultureInfo.InvariantCulture, out var p) && p >= 0 ? p : 0;
+        var all = items.ToList();
+        var slice = all.Skip(page * size).Take(size).ToList();
+        var next = (page + 1) * size < all.Count
+            ? $"https://{uri.Host}{uri.AbsolutePath}?PageSize={size}&Page={page + 1}"
+            : null;
+        return Json(HttpStatusCode.OK, new Dictionary<string, object?>
+        {
+            [key] = slice, ["meta"] = new Dictionary<string, object?> { ["page"] = page, ["page_size"] = size, ["key"] = key, ["next_page_url"] = next },
+        });
     }
 
     private static Dictionary<string, object?> Account(Obj o) => new()

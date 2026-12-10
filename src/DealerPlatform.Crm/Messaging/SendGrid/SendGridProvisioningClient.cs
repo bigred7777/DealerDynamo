@@ -22,8 +22,11 @@ public abstract record SendGridCallResult
     /// <summary>Another 4xx: SendGrid refused the request.</summary>
     public sealed record Rejected(int Status) : SendGridCallResult;
 
-    /// <summary>401 or 403: SendGrid refused the parent key (or its scopes).</summary>
-    public sealed record AuthFailed : SendGridCallResult;
+    /// <summary>
+    /// 401 or 403: SendGrid refused the key (or its scopes). <see cref="Status"/> tells them apart (Plan 5 Task 9 fix round 1): 401 is an unknown
+    /// or revoked key; 403 can also mean a missing scope.
+    /// </summary>
+    public sealed record AuthFailed(int Status = 401) : SendGridCallResult;
 
     /// <summary>Provably not processed: a connection failure before the request was written, 429, or (GET only) a 5xx or timeout after a retry.</summary>
     public sealed record Unavailable : SendGridCallResult;
@@ -133,7 +136,7 @@ public sealed class SendGridProvisioningClient(IHttpClientFactory http)
 
             return response.StatusCode switch
             {
-                HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden => new SendGridCallResult.AuthFailed(),
+                HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden => new SendGridCallResult.AuthFailed(status),
                 HttpStatusCode.NotFound => new SendGridCallResult.NotFound(),
                 HttpStatusCode.TooManyRequests => new SendGridCallResult.Unavailable(),
                 _ when status is >= 400 and < 500 => new SendGridCallResult.Rejected(status),
