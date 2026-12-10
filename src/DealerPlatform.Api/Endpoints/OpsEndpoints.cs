@@ -51,7 +51,8 @@ public static partial class OpsEndpoints
     public sealed record CreateTenantRequest(
         string? Name, string? PlanCode, string? RooftopName, string? DealerCode, string? TimeZone, string? AdminEmail, string? AdminDisplayName);
 
-    public sealed record CreateTenantResponse(Guid TenantId, bool InviteSent);
+    /// <summary><see cref="AdminUserId"/>: the invited administrator, for re-sending the invite (<c>resendInvite</c>).</summary>
+    public sealed record CreateTenantResponse(Guid TenantId, Guid AdminUserId, bool InviteSent);
 
     /// <summary>
     /// <see cref="Reason"/>: required, 1 to 500 characters, kept in the audit row. <see cref="TrialEndsAt"/>: only with status Trial, in
@@ -106,6 +107,7 @@ public static partial class OpsEndpoints
         var subject = Subject(context);
         var log = Logger(loggers);
         Guid tenantId;
+        Guid adminUserId;
         byte[] token;
         try
         {
@@ -123,8 +125,10 @@ public static partial class OpsEndpoints
             command.Parameters.Add(new SqlParameter("@AdminDisplayName", SqlDbType.NVarChar, 100) { Value = body.AdminDisplayName!.Trim() });
             var id = command.Parameters.Add(new SqlParameter("@TenantId", SqlDbType.UniqueIdentifier) { Direction = ParameterDirection.Output });
             var raw = command.Parameters.Add(new SqlParameter("@InviteToken", SqlDbType.VarBinary, 32) { Direction = ParameterDirection.Output });
+            var user = command.Parameters.Add(new SqlParameter("@AdminUserId", SqlDbType.UniqueIdentifier) { Direction = ParameterDirection.Output });
             await command.ExecuteNonQueryAsync(ct);
             tenantId = (Guid)id.Value;
+            adminUserId = (Guid)user.Value;
             token = (byte[])raw.Value;
         }
         catch (SqlException e) when (Map(e) is { } problem)
@@ -144,7 +148,7 @@ public static partial class OpsEndpoints
             sent = false;
             LogInviteNotSent(log, tenantId, e.GetType().Name); // not the exception: its message may name the recipient
         }
-        return TypedResults.Created($"/ops/tenants/{tenantId:D}", new CreateTenantResponse(tenantId, sent));
+        return TypedResults.Created($"/ops/tenants/{tenantId:D}", new CreateTenantResponse(tenantId, adminUserId, sent));
     }
 
     private static async Task<IResult> SetStatusAsync(

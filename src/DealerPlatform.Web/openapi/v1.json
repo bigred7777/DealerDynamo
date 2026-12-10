@@ -7972,11 +7972,16 @@
       "OpsCreateTenantResponse": {
         "required": [
           "tenantId",
+          "adminUserId",
           "inviteSent"
         ],
         "type": "object",
         "properties": {
           "tenantId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "adminUserId": {
             "type": "string",
             "format": "uuid"
           },

@@ -1,7 +1,8 @@
 -- Onboards a dealer group (Task 14): the Tenant (Trial), its first Rooftop, a Subscription to the plan, the plan's FeatureFlag
 -- rows, the TimeZone TenantSetting, the tenant's roles (usp_ProvisionTenantRoles), the admin User (Invited, no subject) with the
 -- GroupAdmin role at the rooftop, an invite (identity.usp_CreateInvite, raw token returned once in @InviteToken) and an
--- 'Ops:CreateTenant' AuditLog row, in one transaction.
+-- 'Ops:CreateTenant' AuditLog row, in one transaction. @AdminUserId returns the admin User's id (optional, so callers written
+-- before it existed still work), which the operator console needs to re-send the invite.
 -- Privileged: EXECUTE for dp_platform only (the operator console), never listed in security.ProcAccess. Must be called WITHOUT a
 -- tenant in SESSION_CONTEXT; it generates the tenant id and pins it in SESSION_CONTEXT read-only (RLS block predicates admit the
 -- inserts only for the session's tenant), so the connection is bound to the new tenant afterwards: the caller must dispose it
@@ -21,7 +22,8 @@ CREATE OR ALTER PROCEDURE platform.usp_CreateTenant
     @AdminEmail       NVARCHAR(320),
     @AdminDisplayName NVARCHAR(100),
     @TenantId         UNIQUEIDENTIFIER OUTPUT,
-    @InviteToken      VARBINARY(32) OUTPUT
+    @InviteToken      VARBINARY(32) OUTPUT,
+    @AdminUserId      UNIQUEIDENTIFIER = NULL OUTPUT
 AS
 BEGIN
     SET NOCOUNT ON;
@@ -29,6 +31,7 @@ BEGIN
 
     SET @TenantId = NULL;
     SET @InviteToken = NULL;
+    SET @AdminUserId = NULL;
 
     IF SESSION_CONTEXT(N'TenantId') IS NOT NULL
         THROW 50060, N'platform.usp_CreateTenant: must be called without a tenant in SESSION_CONTEXT.', 1;
@@ -105,6 +108,7 @@ BEGIN
 
     SET @TenantId = @Id;
     SET @InviteToken = @Token;
+    SET @AdminUserId = @UserId;
 END
 GO
 GRANT EXECUTE ON OBJECT::platform.usp_CreateTenant TO dp_platform;

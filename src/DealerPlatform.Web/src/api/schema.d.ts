@@ -1344,6 +1344,8 @@ export interface components {
         OpsCreateTenantResponse: {
             /** Format: uuid */
             tenantId: string;
+            /** Format: uuid */
+            adminUserId: string;
             inviteSent: boolean;
         };
         OpsEndEntitlementRequest: {
