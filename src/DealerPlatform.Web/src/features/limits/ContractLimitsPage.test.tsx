@@ -867,9 +867,14 @@ describe("ContractLimitsPage", () => {
         return problemResponse(500, "server-error", "Server error");
       });
       await fillAndSave(user, { value: "12000" });
-      // (waitFor polls with setInterval, which is faked here: wait on real timeouts instead.)
-      for (let i = 0; i < 100 && fake.writes.length === 0; i += 1) await new Promise((resolve) => setTimeout(resolve, 20));
-      expect(fake.writes).toHaveLength(1);
+      // Testing Library's waitFor polls with setInterval, which is faked here; Vitest's own polls on real timers (and moves the faked
+      // clock 50 ms per check, far from the form's 15 s refresh).
+      await vi.waitFor(
+        () => {
+          expect(fake.writes).toHaveLength(1);
+        },
+        { timeout: 2_000 },
+      );
       const before = /from 10,000 texts to 12,000 texts, starting today, until 1 Jan 2027/;
       clock.now = new Date("2027-01-01T00:00:05Z");
       act(() => {
