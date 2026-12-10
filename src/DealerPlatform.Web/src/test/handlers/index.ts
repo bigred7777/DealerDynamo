@@ -22,7 +22,13 @@ export function problemResponse(
   });
 }
 
-/** The default handlers every test starts with; a test adds its own with `server.use(...)`. */
+/**
+ * The default handlers every test starts with; a test adds its own with `server.use(...)`, which win over these.
+ *
+ * `GET /ops/tenants` answers an empty list because `/dealers` (the staff start page) loads it, and many tests that are not about
+ * the dealer list end up there. A test about the list uses `fakeTenantList` from `src/test/fixtures/tenants`.
+ */
 export const handlers = [
   http.get("/api/account/antiforgery", () => HttpResponse.json({ token: testAntiforgeryToken })),
+  http.get("/ops/tenants", () => HttpResponse.json({ total: 0, items: [] })),
 ];

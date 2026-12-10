@@ -8,6 +8,7 @@ import { useLocation, useNavigate, type RouteObject } from "react-router";
 import { api } from "../api/client";
 import { toApiError } from "../api/problem";
 import { startSecondStep } from "../features/auth/signInFlow";
+import { StaffPlaceholderPage } from "../features/placeholder/StaffPlaceholderPage";
 import { fakeAccountServer, fakeEmail, fakeMe, fakeOperatorId, fakePassword, fakeTotp } from "../test/fakeAccount";
 import { problemResponse } from "../test/handlers";
 import { renderApp } from "../test/renderApp";
@@ -19,6 +20,12 @@ import { rememberReturnPath } from "./returnPath";
 import { routes } from "./routes";
 import type { AuthContextValue } from "./authContext";
 import { useAuth } from "./useAuth";
+
+/**
+ * The app's routes with a plain page at /dealers in place of the dealer list, for tests whose own stand-in query reads
+ * /ops/tenants beside the routes: the real list would read it too, and its rows are not the stand-in's.
+ */
+const routesWithoutDealerList = withRouteElement(routes, "/dealers", <StaffPlaceholderPage title="Dealers" />);
 
 function AuthReadout() {
   const auth = useAuth();
@@ -266,7 +273,7 @@ describe("AuthProvider", () => {
     function OnDealers() {
       return useLocation().pathname === "/dealers" ? <Tenants /> : null;
     }
-    const app = renderApp("/dealers", <OnDealers />);
+    const app = renderApp("/dealers", <OnDealers />, { routes: routesWithoutDealerList });
     expect(await screen.findByText("test-row-1")).toBeInTheDocument();
 
     fake.state.session = "none";
@@ -378,7 +385,9 @@ function tenantsPage(seen: string[], guarded: boolean): { routes?: RouteObject[]
   function OnDealers() {
     return useLocation().pathname === "/dealers" ? <TenantsPage /> : null;
   }
-  return guarded ? { routes: withRouteElement(routes, "/dealers", <TenantsPage />) } : { extra: <OnDealers /> };
+  return guarded
+    ? { routes: withRouteElement(routes, "/dealers", <TenantsPage />) }
+    : { routes: routesWithoutDealerList, extra: <OnDealers /> };
 }
 
 /** /ops/tenants answering with the rows of whichever account the fake session belongs to, 401 without a session. */
@@ -512,7 +521,12 @@ describe("AuthProvider: ending a session", () => {
     const fake = fakeAccountServer({ kind: "staff", session: "full" });
     server.use(
       ...fake.handlers,
-      http.get("/ops/tenants", () => problemResponse(401, "unauthenticated", "Sign-in required.")),
+      // The dealer list at /dealers reads this too: an empty list while signed in, 401 once the session is gone.
+      http.get("/ops/tenants", () =>
+        fake.state.session === "full"
+          ? HttpResponse.json({ total: 0, items: [] })
+          : problemResponse(401, "unauthenticated", "Sign-in required."),
+      ),
     );
     function Toaster() {
       const toast = useToast();
