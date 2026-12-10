@@ -1206,6 +1206,8 @@ export interface components {
         AdoptionNumber: {
             sid: string;
             e164: null | string;
+            /** Format: uuid */
+            assignedRooftopId?: null | string;
         };
         AdoptionService: {
             sid: string;
