@@ -1,0 +1,246 @@
+import { screen, waitFor, within } from "@testing-library/react";
+import userEvent, { type UserEvent } from "@testing-library/user-event";
+import { describe, expect, it } from "vitest";
+import { axe } from "vitest-axe";
+import { describeReason } from "../../../api/reasonCodes";
+import { paths, routePatterns } from "../../../app/paths";
+import { routes } from "../../../app/routes";
+import { fakeAccountServer } from "../../../test/fakeAccount";
+import { connection, entitlement, fakeEntitlementId, fakeLimits } from "../../../test/fixtures/limits";
+import { fakeOnboarding, type FakeOnboardingOptions, type OnboardingRequest, type StepRowFixture } from "../../../test/fixtures/onboarding";
+import { fakeDealer, fakeRooftopId, fakeServerNow, fakeTenantId, tenantDetail, type TenantDetail } from "../../../test/fixtures/tenants";
+import { problemResponse } from "../../../test/handlers";
+import { renderApp } from "../../../test/renderApp";
+import { withRouteElement } from "../../../test/routeTable";
+import { server } from "../../../test/server";
+import { DealerLayout } from "../../dealers/DealerLayout";
+import { TextingWizardPage } from "./TextingWizardPage";
+
+const tenantId = fakeTenantId(62);
+const north = fakeRooftopId(1);
+const south = fakeRooftopId(2);
+const rooftops = [
+  { id: north, name: "Example North Store" },
+  { id: south, name: "Example South Store" },
+];
+const texting = [entitlement({ id: fakeEntitlementId(80), key: "sms.included", value: "true" })];
+const managed = () => connection("Sms", { config: { subaccountSid: "test-subaccount-1" } });
+const brandDone = (rooftopId: string | null = null): StepRowFixture[] =>
+  ["business-profile", "brand", "campaign", "messaging-service", "carrier-optout"].map((step) => ({
+    track: "SmsBrand",
+    rooftopId,
+    step,
+    status: "Done",
+    providerRef: `test-${step}`,
+  }));
+
+async function open(options: Partial<FakeOnboardingOptions> = {}, view: { brand?: string; store?: string; step?: string } = {}, dealer: Partial<TenantDetail> = {}) {
+  server.use(...fakeAccountServer({ kind: "staff", session: "full" }).handlers);
+  server.use(...fakeLimits(tenantId).handlers);
+  server.use(
+    ...fakeDealer(
+      tenantDetail({ id: tenantId, name: "Aspen Fictional Motors", rooftops: rooftops.map((r) => ({ ...r, timeZone: "Eastern Standard Time" })), ...dealer }),
+    ).handlers,
+  );
+  const fake = fakeOnboarding(tenantId, { rooftops, entitlements: texting, profiles: [null], connections: [managed()], rows: brandDone(), ...options });
+  server.use(...fake.handlers);
+  const app = renderApp(paths.dealerTexting(tenantId, view), undefined, {
+    routes: withRouteElement(
+      withRouteElement(routes, routePatterns.dealer, <DealerLayout today={fakeServerNow} />),
+      `${routePatterns.dealer}/texting`,
+      <TextingWizardPage now={() => fakeServerNow} />,
+    ),
+  });
+  await screen.findByRole("navigation", { name: "Texting setup steps" });
+  return { app, fake, user: userEvent.setup() };
+}
+
+/** The address's wizard parameters, whatever their order. */
+const view = (location: string) => Object.fromEntries(new URL(location, "http://localhost").searchParams);
+const panel = () => screen.getByRole("region", { name: /^Step \d+:/ });
+const railButton = (name: RegExp) => within(screen.getByRole("navigation", { name: "Texting setup steps" })).getByRole("button", { name });
+const posts = (fake: { requests: OnboardingRequest[] }, path: string) => fake.requests.filter((r) => r.method !== "GET" && r.path === path);
+async function confirm(user: UserEvent, title: string | RegExp, button: string) {
+  const dialog = await screen.findByRole("dialog", { name: title });
+  await user.click(within(dialog).getByRole("button", { name: button }));
+  return dialog;
+}
+
+describe("Texting wizard: store steps and store brands", () => {
+  it("Phone_number_is_bought_after_a_confirmation_and_shown", async () => {
+    const { fake, user } = await open({}, { store: north, step: "number" });
+    expect(screen.getByRole("list", { name: /^Store: Example North Store/ })).toBeInTheDocument();
+    const box = panel();
+    await user.type(within(box).getByRole("textbox", { name: /Area code/ }), "123");
+    await user.click(within(box).getByRole("button", { name: "Buy a phone number" }));
+    expect(await within(box).findByText("Enter three digits, the first from 2 to 9, or leave it empty.")).toBeInTheDocument();
+    await user.clear(within(box).getByRole("textbox", { name: /Area code/ }));
+    await user.type(within(box).getByRole("textbox", { name: /Area code/ }), "555");
+    // No number in that area code: said in plain words, nothing more bought.
+    fake.answerWith("sms/number", () => problemResponse(422, "provisioning-failed", "The provider refused the request.", { reasonCode: "no-numbers-available" }));
+    await user.click(within(box).getByRole("button", { name: "Buy a phone number" }));
+    const dialog = await confirm(user, "Buy a phone number for Example North Store?", "Buy the number");
+    expect(within(dialog).getByText("Twilio charges for this every month. The number cannot be released here.")).toBeInTheDocument();
+    // Said by the outcome and by the step's recorded status.
+    expect((await within(panel()).findAllByText("Twilio has no phone number available in that area code right now.")).length).toBeGreaterThan(0);
+    fake.answerWith("sms/number", undefined);
+    await user.click(within(panel()).getByRole("button", { name: "Buy a phone number" }));
+    await confirm(user, /Buy a phone number/, "Buy the number");
+    expect(await within(panel()).findByText("A number was bought for Example North Store: (555) 010-0001.")).toBeInTheDocument();
+    expect(posts(fake, "sms/number").at(-1)?.body).toEqual({ rooftopId: north, areaCode: "555" });
+    await waitFor(() => {
+      expect(railButton(/^8\. Phone number, Done$/)).toBeInTheDocument();
+    });
+    expect(within(panel()).getByText("A number has been bought for Example North Store.")).toBeInTheDocument();
+    expect(within(panel()).queryByRole("button", { name: "Buy a phone number" })).not.toBeInTheDocument();
+    expect(await axe(document.body)).toHaveNoViolations();
+  });
+
+  it("Test_text_goes_to_a_real_phone_after_a_confirmation_every_time", async () => {
+    const { app, fake, user } = await open(
+      { rows: [...brandDone(), { track: "SmsRooftop", rooftopId: north, step: "number", status: "Done" }], optedInNumbers: ["+15550100002"] },
+      { store: north, step: "test-send" },
+    );
+    const box = panel();
+    expect(within(box).getByText(/The test goes to a real phone\. The number must belong to a customer of this dealer who has agreed to receive texts/)).toBeInTheDocument();
+    expect(within(box).getByText(/not sent during the store's quiet hours/)).toBeInTheDocument();
+    await user.type(within(box).getByRole("textbox", { name: /Phone number to text/ }), "(555) 010-0002");
+    await user.click(within(box).getByRole("button", { name: "Send a test text" }));
+    const dialog = await screen.findByRole("dialog", { name: "Send a test text to (555) 010-0002?" });
+    expect(within(dialog).getByText("This is a test message from Example North Store to confirm texting is set up. No reply is needed.")).toBeInTheDocument();
+    expect(await axe(document.body)).toHaveNoViolations();
+    await user.click(within(dialog).getByRole("button", { name: "Send the test text" }));
+    expect(await within(panel()).findByText("The test text is on its way. This step is done when it is reported delivered.")).toBeInTheDocument();
+    expect(posts(fake, "sms/test-send").map((r) => r.body)).toEqual([{ rooftopId: north, to: "(555) 010-0002" }]);
+    // The number typed is never in the address.
+    expect(app.location()).not.toContain("0100002");
+    // Delivered: "Send another test text", confirmed again, sent without the "already under way" check.
+    fake.setStep({ track: "SmsRooftop", rooftopId: north, step: "test-send", status: "Done" });
+    await user.click(within(panel()).getByRole("button", { name: "Refresh now" }));
+    await waitFor(() => {
+      expect(railButton(/^9\. Test text, Done$/)).toBeInTheDocument();
+    });
+    const to = await within(panel()).findByRole("textbox", { name: /Phone number to text/ });
+    await user.clear(to);
+    await user.type(to, "+15550100002");
+    await user.click(within(panel()).getByRole("button", { name: "Send another test text" }));
+    await confirm(user, "Send a test text to (555) 010-0002?", "Send the test text");
+    await waitFor(() => {
+      expect(posts(fake, "sms/test-send")).toHaveLength(2);
+    });
+  });
+
+  it("Test_text_explains_tenant_inactive_for_a_suspended_dealer", async () => {
+    const { fake } = await open(
+      { rows: [...brandDone(), { track: "SmsRooftop", rooftopId: north, step: "number", status: "Done" }] },
+      { store: north, step: "test-send" },
+      { status: "Suspended" },
+    );
+    const box = panel();
+    expect(within(box).getByText(describeReason("tenant-inactive").title)).toBeInTheDocument();
+    expect(within(box).getByText(describeReason("tenant-inactive").remedy)).toBeInTheDocument();
+    expect(within(box).queryByRole("button", { name: /test text/ })).not.toBeInTheDocument();
+    expect(within(box).queryByRole("textbox")).not.toBeInTheDocument();
+    expect(posts(fake, "sms/test-send")).toEqual([]);
+    expect(await axe(document.body)).toHaveNoViolations();
+  });
+
+  it("Go_live_says_what_it_means_and_a_live_store_can_be_taken_out", async () => {
+    const rows: StepRowFixture[] = [
+      ...brandDone(),
+      { track: "SmsRooftop", rooftopId: north, step: "number", status: "Done" },
+      { track: "SmsRooftop", rooftopId: north, step: "test-send", status: "Done" },
+    ];
+    const { fake, user } = await open({ rows }, { store: north, step: "live" });
+    await user.click(within(panel()).getByRole("button", { name: "Mark as done" }));
+    const dialog = await screen.findByRole("dialog", { name: "Put Example North Store live for texting?" });
+    expect(within(dialog).getByText(/From now on Example North Store sends texts/)).toBeInTheDocument();
+    await user.type(within(dialog).getByRole("textbox", { name: /Reason/ }), "The test text arrived");
+    await user.click(within(dialog).getByRole("button", { name: "Put live" }));
+    await waitFor(() => {
+      expect(railButton(/^10\. Go live, Done$/)).toBeInTheDocument();
+    });
+    expect(within(panel()).getByText("Example North Store is live for texting.")).toBeInTheDocument();
+    // Out of live: a reason and a confirmation that says what stops.
+    await user.click(within(panel()).getByRole("button", { name: "Take this store out of live" }));
+    const out = await screen.findByRole("dialog", { name: "Take Example North Store out of live?" });
+    expect(within(out).getByText(/stops sending texts at once/)).toBeInTheDocument();
+    expect(await axe(document.body)).toHaveNoViolations();
+    await user.type(within(out).getByRole("textbox", { name: /Reason/ }), "Dealer asked to pause texting");
+    await user.click(within(out).getByRole("button", { name: "Take out of live" }));
+    await waitFor(() => {
+      expect(railButton(/^10\. Go live, Needs attention$/)).toBeInTheDocument();
+    });
+    expect(within(panel()).getByText(/staff took it out of live/)).toBeInTheDocument();
+    expect(posts(fake, "sms-rooftop/live").map((r) => r.body)).toEqual([
+      { rooftopId: north, status: "Done", reason: "The test text arrived" },
+      { rooftopId: north, status: "ActionRequired", reason: "Dealer asked to pause texting" },
+    ]);
+  });
+
+  it("Store_with_its_own_brand_gets_a_unit_switcher", async () => {
+    const { app, fake, user } = await open({ profiles: [null, north] });
+    const brandSelect = screen.getByRole("combobox", { name: /Brand registration/ });
+    expect(within(brandSelect).getByRole("option", { name: "Example North Store (registered separately)" })).toBeInTheDocument();
+    await user.selectOptions(brandSelect, north);
+    await waitFor(() => {
+      expect(app.location()).toContain(`brand=${north}`);
+    });
+    expect(screen.getByRole("list", { name: "Brand: Example North Store (registered separately)" })).toBeInTheDocument();
+    // Its Twilio account step says the store stops texting through the group.
+    await user.click(railButton(/^2\. Twilio account/));
+    await user.click(await within(panel()).findByRole("button", { name: "Create the Twilio account" }));
+    const account = await screen.findByRole("dialog", { name: "Create a Twilio account for Example North Store?" });
+    expect(within(account).getByText(/From now on Example North Store stops texting through the group/)).toBeInTheDocument();
+    await user.click(within(account).getByRole("button", { name: "Cancel" }));
+
+    // Undo the store's registration while nothing exists at Twilio for it.
+    await user.click(screen.getByRole("button", { name: "Stop registering Example North Store separately" }));
+    const revert = await screen.findByRole("dialog", { name: "Stop registering Example North Store separately?" });
+    expect(await axe(document.body)).toHaveNoViolations();
+    await user.type(within(revert).getByRole("textbox", { name: /Reason/ }), "Registered in error");
+    const version = fake.overview().tracks[0]?.units.find((u) => u.rooftopId === north)?.steps[0]?.rowVersion;
+    await user.click(within(revert).getByRole("button", { name: "Stop registering separately" }));
+    await waitFor(() => {
+      expect(app.location()).not.toContain("brand=");
+    });
+    const write = posts(fake, "revert").at(-1);
+    expect(write?.body).toEqual({ reason: "Registered in error" });
+    expect(write?.ifMatch).toBe(`"${version ?? ""}"`);
+    await waitFor(() => {
+      expect(within(screen.getByRole("combobox", { name: /Brand registration/ })).queryByRole("option", { name: /North Store/ })).not.toBeInTheDocument();
+    });
+
+    // Register another store under its own tax ID: its business details open.
+    await user.click(screen.getByRole("button", { name: "Register a store under its own tax ID" }));
+    const register = await screen.findByRole("dialog", { name: "Register a store under its own tax ID?" });
+    await user.selectOptions(within(register).getByRole("combobox", { name: "Store" }), south);
+    expect(within(register).getByText(/keeps texting through the group until it has its own Twilio account/)).toBeInTheDocument();
+    await user.click(within(register).getByRole("button", { name: "Register separately" }));
+    await waitFor(() => {
+      expect(view(app.location())).toEqual({ brand: south, step: "business-details" });
+    });
+    expect(await screen.findByRole("heading", { level: 3, name: "Step 1: Business details" })).toBeInTheDocument();
+    expect(within(panel()).getByRole("form", { name: "Business details of Example South Store" })).toBeInTheDocument();
+  });
+
+  it("Revert_is_not_offered_once_the_store_has_a_Twilio_account", async () => {
+    await open({ profiles: [null, north], connections: [managed(), connection("Sms", { id: "00000000-0000-4000-8000-0000000c0099", rooftopId: north })] }, { brand: north });
+    expect(screen.queryByRole("button", { name: /Stop registering/ })).not.toBeInTheDocument();
+  });
+
+  it("A_stores_steps_say_when_texting_is_not_in_its_contract", async () => {
+    await open({ entitlements: [entitlement({ id: fakeEntitlementId(81), key: "sms.included", value: "true", rooftopId: south })] }, { store: north, step: "number" });
+    expect(within(panel()).getByText("Texting is not in Example North Store's contract. Add it in Contract limits first.")).toBeInTheDocument();
+    expect(within(panel()).queryByRole("button", { name: "Buy a phone number" })).not.toBeInTheDocument();
+  });
+
+  it("Changing_the_store_keeps_the_brand_and_step_in_the_address", async () => {
+    const { app, user } = await open({}, { step: "number" });
+    await user.selectOptions(screen.getByRole("combobox", { name: /^Store/ }), south);
+    await waitFor(() => {
+      expect(view(app.location())).toEqual({ store: south, step: "number" });
+    });
+    expect(screen.getByRole("list", { name: /^Store: Example South Store/ })).toBeInTheDocument();
+  });
+});

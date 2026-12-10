@@ -216,3 +216,33 @@ export const throughputSchema = z.object({
   reason: z.string().trim().max(500, { error: "The reason can be up to 500 characters." }),
 });
 export type ThroughputValues = z.input<typeof throughputSchema>;
+
+/** An area code: three digits, the first 2 to 9 (`TwilioProvisioning.NumberAsync`); empty for any local number. */
+export const numberSchema = z.object({
+  areaCode: z
+    .string()
+    .trim()
+    .refine((value) => value === "" || /^[2-9]\d{2}$/.test(value), { error: "Enter three digits, the first from 2 to 9, or leave it empty." }),
+});
+export type NumberValues = z.input<typeof numberSchema>;
+
+/** The test text's destination: a US phone number (the server normalises it; it must be a customer's). */
+export const testTextSchema = z.object({
+  to: z
+    .string()
+    .trim()
+    .refine((value) => /^\+?1?\d{10}$/.test(value.replace(/[\s().-]/g, "")), { error: "Enter a US phone number with its area code." }),
+});
+export type TestTextValues = z.input<typeof testTextSchema>;
+
+/** "+15550100001" as "(555) 010-0001"; anything else as it is. */
+export function formatPhone(value: string): string {
+  const digits = value.replace(/\D/g, "");
+  const local = digits.length === 11 && digits.startsWith("1") ? digits.slice(1) : digits;
+  return local.length === 10 ? `(${local.slice(0, 3)}) ${local.slice(3, 6)}-${local.slice(6)}` : value;
+}
+
+/** The fixed text of the onboarding test (`TwilioProvisioning.TestSendBody`). */
+export function testTextBody(storeName: string): string {
+  return `This is a test message from ${storeName} to confirm texting is set up. No reply is needed.`;
+}

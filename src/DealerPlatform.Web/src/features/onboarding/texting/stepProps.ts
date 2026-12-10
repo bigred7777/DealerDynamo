@@ -17,6 +17,8 @@ export interface TextingStepProps {
   unitName: string;
   /** The first earlier step that is not done yet (its title), when the step cannot run yet. */
   blockedBy?: string | undefined;
+  /** Why the step cannot run at all now, in words (for a store: texting is not in its contract). Wins over `blockedBy`. */
+  unavailable?: string | undefined;
 }
 
 /** "Finish "Register brand" first." for `blockedBy`. */
