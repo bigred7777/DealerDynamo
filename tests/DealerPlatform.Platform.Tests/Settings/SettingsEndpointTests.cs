@@ -442,6 +442,21 @@ public sealed class SettingsEndpointTests(PlatformFixture platform) : IAsyncLife
     }
 
     [Fact]
+    public async Task Clear_of_a_setting_without_a_validator_falls_back_to_the_group_value()
+    {
+        var (tenantId, a, _) = await TenantAsync();
+        var op = await OperatorAsync();
+        var path = $"/ops/tenants/{tenantId}/settings/{SettingKeys.PostalAddress}";
+        await ExpectAsync(await PutAsync(op.Client, path, new { value = "1 Group Street\nSpringfield", reason = "ticket" }), HttpStatusCode.NoContent);
+        var set = await PutAsync(op.Client, path, new { rooftopId = a, value = "2 Store Road", reason = "ticket" });
+        await ExpectAsync(set, HttpStatusCode.NoContent);
+
+        await ExpectAsync(await ClearAsync(op.Client, tenantId, SettingKeys.PostalAddress, a, "Use the group address", set.Headers.ETag!.Tag), HttpStatusCode.NoContent);
+        var row = Item(await JsonAsync(await op.Client.GetAsync($"/ops/tenants/{tenantId}/settings?rooftopId={a}")), SettingKeys.PostalAddress);
+        Assert.Equal(("1 Group Street\nSpringfield", "tenant"), (row.GetProperty("value").GetString(), row.GetProperty("source").GetString()));
+    }
+
+    [Fact]
     public async Task Clear_refuses_when_the_group_value_it_would_follow_is_not_valid()
     {
         var (tenantId, a, _) = await TenantAsync();
