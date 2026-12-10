@@ -8,10 +8,13 @@ import { isSessionEnded } from "../../api/queryClient";
 import { useAppMutation } from "../../api/useAppMutation";
 import { useSingleFlight } from "../../app/useSingleFlight";
 import { Banner, Button, Field, Select, TextArea, TextInput, useToast } from "../../ui";
-import { timeZoneOptions } from "../dealers/timeZones";
+import { timeZoneLabel, timeZoneOptions, timeZoneShortName } from "../dealers/timeZones";
+import { CharacterCount } from "./CharacterCount";
+import { maxReasonLength } from "./settingCatalog";
 import { describeSettingFailure, type SettingProblem } from "./settingErrors";
 import { normalizeValue, settingChangeSchema, timeBoundsMessage, type SettingChangeValues } from "./settingForm";
-import { changeSentence, currentWords, formatValue, levelWords, lowerFirst, timeZoneWords, type SettingRow, type Store } from "./settingRows";
+import { changeSentence, currentWords, formatValue, isAlreadyOwnValue, levelWords, lowerFirst, sourceKind, type SettingRow, type SettingView, type Store } from "./settingRows";
+import shared from "../../ui/shared.module.css";
 import styles from "./SettingsPage.module.css";
 import { settingsKey, settingsListKey } from "./useSettings";
 
@@ -26,7 +29,10 @@ interface PutVariables {
 
 export interface SettingChangeFormProps {
   tenantId: string;
-  /** The row as the page shows it now (its value, source and row version at this level come from the latest read). */
+  /**
+   * The row as the page shows it now (latest read). The panel pins its value, source and row version when it opens and sends the pinned
+   * version; when the live row differs, it says so and holds Save back until Reload re-pins.
+   */
   row: SettingRow;
   /** The level: null for the whole group, or a store id. */
   rooftopId: string | null;
@@ -58,6 +64,14 @@ export function SettingChangeForm({ tenantId, row, rooftopId, stores, groupTimeZ
   const headingRef = useRef<HTMLHeadingElement>(null);
   const bannerRef = useRef<HTMLDivElement>(null);
   const [problem, setProblem] = useState<(SettingProblem & { id: number; focus: boolean; tone: "bad" | "info" }) | undefined>(undefined);
+  const [pinned, setPinned] = useState<Pick<SettingView, "value" | "source" | "rowVersion">>(() => ({
+    value: row.view.value,
+    source: row.view.source,
+    rowVersion: row.view.rowVersion,
+  }));
+  const pinnedRow: SettingRow = { ...row, view: { ...row.view, ...pinned }, source: sourceKind(pinned.source) };
+  const stale = row.view.value !== pinned.value || row.view.source !== pinned.source || row.view.rowVersion !== pinned.rowVersion;
+  const staleRef = useRef<HTMLDivElement>(null);
   const definition = row.definition;
   const control = definition.control;
   const level = levelWords(rooftopId, stores);
@@ -75,7 +89,7 @@ export function SettingChangeForm({ tenantId, row, rooftopId, stores, groupTimeZ
   }, []);
   const isMounted = () => mounted.current;
 
-  const initial = row.view.value ?? "";
+  const initial = pinned.value ?? "";
   const {
     register,
     handleSubmit,
@@ -88,7 +102,7 @@ export function SettingChangeForm({ tenantId, row, rooftopId, stores, groupTimeZ
     defaultValues: { value: initial, reason: "" },
     shouldFocusError: true,
   });
-  const typed = useWatch({ control: formControl, name: "value" });
+  const [typed, reasonTyped] = useWatch({ control: formControl, name: ["value", "reason"] });
 
   const save = useAppMutation({
     // The reason (and a postal address) are free text: keep nothing once the run is over.
@@ -114,6 +128,10 @@ export function SettingChangeForm({ tenantId, row, rooftopId, stores, groupTimeZ
   const busy = isSubmitting || save.isPending;
   useEffect(() => {
     onBusyChange(busy);
+    // A panel that goes away while saving (history navigation) must not leave the page busy.
+    return () => {
+      onBusyChange(false);
+    };
   }, [busy, onBusyChange]);
   useEffect(() => {
     if (problem?.focus === true) bannerRef.current?.focus();
@@ -123,17 +141,24 @@ export function SettingChangeForm({ tenantId, row, rooftopId, stores, groupTimeZ
     setProblem((previous) => ({ ...next, id: (previous?.id ?? 0) + 1, focus, tone }));
   };
 
+  /** Takes the live row as the one the change is made against. */
+  const repin = (view: SettingView) => {
+    setPinned({ value: view.value, source: view.source, rowVersion: view.rowVersion });
+  };
+
   const onReload = async () => {
     await queryClient.invalidateQueries({ queryKey: settingsKey(tenantId) });
     if (!isMounted()) return;
     const fresh = queryClient.getQueryState(settingsListKey(tenantId, rooftopId));
-    if (fresh?.status === "error") {
+    const latest = queryClient.getQueryData<SettingView[]>(settingsListKey(tenantId, rooftopId))?.find((v) => v.key === row.key);
+    if (fresh?.status === "error" || latest === undefined) {
       showProblem(
         { lines: ["The latest value could not be loaded. What you typed is still here. Try Reload again."], reload: true, unconfirmed: false, gone: false, fields: {} },
         true,
       );
       return;
     }
+    repin(latest);
     showProblem({ lines: ["Reloaded. Check the value now shown, then save again."], reload: false, unconfirmed: false, gone: false, fields: {} }, true, "info");
   };
 
@@ -141,8 +166,17 @@ export function SettingChangeForm({ tenantId, row, rooftopId, stores, groupTimeZ
     await runOnce(async () => {
       const value = normalizeValue(control, values.value);
       if (value === undefined) return; // the schema has already refused it
+      if (stale) {
+        // Someone else changed it since the panel opened: nothing is sent until Reload (a separate, deliberate action).
+        staleRef.current?.focus();
+        return;
+      }
+      if (isAlreadyOwnValue(pinnedRow, rooftopId, value)) {
+        showProblem({ lines: ["This is already the value. Nothing was sent."], reload: false, unconfirmed: false, gone: false, fields: {} }, true, "info");
+        return;
+      }
       try {
-        await save.mutateAsync({ key: row.key, rooftopId, value, reason: values.reason.trim(), rowVersion: row.view.rowVersion });
+        await save.mutateAsync({ key: row.key, rooftopId, value, reason: values.reason.trim(), rowVersion: pinned.rowVersion });
       } catch (error) {
         if (isSessionEnded(error)) return;
         const failure = describeSettingFailure(error, "change");
@@ -173,17 +207,21 @@ export function SettingChangeForm({ tenantId, row, rooftopId, stores, groupTimeZ
   };
 
   const typedValue = normalizeValue(control, typed);
-  const summary = changeSentence(row, rooftopId, stores, typedValue);
-  const now = `Now: ${currentWords(row, rooftopId)}.`;
+  const storeZone = rooftopId === null ? undefined : (stores.find((s) => s.id === rooftopId)?.timeZone ?? undefined);
+  const zoneName = storeZone === undefined || storeZone === "" ? undefined : timeZoneShortName(storeZone);
+  const summary = changeSentence(pinnedRow, rooftopId, stores, typedValue, zoneName);
+  const now = `Now: ${currentWords(pinnedRow, rooftopId)}.`;
   const zoneHelp =
     control.type !== "time"
       ? undefined
       : rooftopId === null
-        ? `Each store applies it in its own time zone.${groupTimeZone === null ? "" : ` The group's time zone is ${timeZoneWords(groupTimeZone)}.`}`
+        ? `Each store applies it in its own time zone.${groupTimeZone === null ? "" : ` The group's time zone is ${timeZoneLabel(groupTimeZone)}.`}`
         : (() => {
             const zone = stores.find((s) => s.id === rooftopId)?.timeZone;
-            return zone === undefined || zone === null || zone === "" ? "In the store's time zone, which is not set." : `In the store's time zone: ${timeZoneWords(zone)}.`;
+            return zone === undefined || zone === null || zone === "" ? "In the store's time zone, which is not set." : `In the store's time zone: ${timeZoneLabel(zone)}.`;
           })();
+
+  const staleWords = `Someone else changed this setting since you opened it. It is now ${currentWords(row, rooftopId)}.`;
 
   const valueField = () => {
     switch (control.type) {
@@ -226,9 +264,9 @@ export function SettingChangeForm({ tenantId, row, rooftopId, stores, groupTimeZ
         return <TextInput type="time" className={styles.time} {...register("value")} />;
       case "text":
         return control.multiline ? (
-          <TextArea maxLength={control.maxLength} {...register("value")} />
+          <TextArea {...register("value")} />
         ) : (
-          <TextInput autoComplete="off" maxLength={control.maxLength} className={styles.text} {...register("value")} />
+          <TextInput autoComplete="off" className={styles.text} {...register("value")} />
         );
       default:
         // A read-only setting never opens this panel.
@@ -251,6 +289,29 @@ export function SettingChangeForm({ tenantId, row, rooftopId, stores, groupTimeZ
       <h4 id={headingId} ref={headingRef} tabIndex={-1} className={styles.panelHeading}>
         {title}
       </h4>
+      {/* Always present, so the notice below is announced when it appears. */}
+      <span aria-live="polite" aria-atomic="true" className={shared.visuallyHidden}>
+        {stale ? staleWords : ""}
+      </span>
+      {stale && (
+        <div ref={staleRef} tabIndex={-1} className={styles.bannerWrap}>
+          <Banner
+            tone="warn"
+            live={false}
+            title="Someone else changed this setting since you opened it."
+            action={{
+              label: "Reload",
+              onClick: () => {
+                repin(row.view);
+                setProblem(undefined);
+                headingRef.current?.focus();
+              },
+            }}
+          >
+            <p className={styles.line}>{`It is now ${currentWords(row, rooftopId)}. Reload to make your change against that, then save. What you typed is kept.`}</p>
+          </Banner>
+        </div>
+      )}
       {problem !== undefined && (
         <div ref={bannerRef} tabIndex={-1} className={styles.bannerWrap}>
           <Banner
@@ -287,9 +348,11 @@ export function SettingChangeForm({ tenantId, row, rooftopId, stores, groupTimeZ
         <Field label="New value" required help={valueHelp} error={errors.value?.message}>
           {valueField()}
         </Field>
+        {control.type === "text" && <CharacterCount value={typed} max={control.maxLength} />}
         <Field label="Reason" required help="Why you are making this change. It is kept in the record with your name." error={errors.reason?.message}>
           <TextArea {...register("reason")} />
         </Field>
+        <CharacterCount value={reasonTyped} max={maxReasonLength} />
         <p id={summaryId} className={styles.summary}>
           {summary ?? "Enter a valid new value to see exactly what will be saved."}
         </p>

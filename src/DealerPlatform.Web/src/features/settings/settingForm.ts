@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { maxReasonLength, type SettingControl } from "./settingCatalog";
-import { formatTime } from "./settingRows";
+import { formatTimeOfDay } from "../../app/dates";
 
 export const reasonMessage = `Enter a reason, up to ${String(maxReasonLength)} characters.`;
 
@@ -33,8 +33,8 @@ const lineBreaks = /[\r\n]/;
 
 /** The message for a value outside a time control's bounds, mirroring the server's rule for that end of the sending window. */
 export function timeBoundsMessage(control: Extract<SettingControl, { type: "time" }>): string {
-  if (control.role === "start") return `Choose a time from ${formatTime(control.earliest)} and before ${formatTime(control.latest)}.`;
-  if (control.role === "end") return `Choose a time after ${formatTime(control.earliest)} and no later than ${formatTime(control.latest)}.`;
+  if (control.role === "start") return `Choose a time from ${formatTimeOfDay(control.earliest)} and before ${formatTimeOfDay(control.latest)}.`;
+  if (control.role === "end") return `Choose a time after ${formatTimeOfDay(control.earliest)} and no later than ${formatTimeOfDay(control.latest)}.`;
   return "Choose a time of day.";
 }
 

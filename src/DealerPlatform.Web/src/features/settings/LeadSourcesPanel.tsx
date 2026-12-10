@@ -179,13 +179,16 @@ export function LeadSourcesPanel({ tenantId, readOnly }: LeadSourcesPanelProps) 
     if (available.data.total === 0) {
       return <p className={styles.line}>This dealer has no lead sources yet. A lead source appears here after the first lead arrives from it.</p>;
     }
-    if (choices.length === 0 && !available.data.truncated) return <p className={styles.line}>Every lead source of this dealer is already approved.</p>;
+    const cutShort = available.data.truncated
+      ? `Only the first ${available.data.items.length.toLocaleString("en-US")} of the dealer's ${available.data.total.toLocaleString("en-US")} lead sources (by name) can be offered here. Ask engineering for one that is not listed.`
+      : undefined;
+    if (choices.length === 0) return <p className={styles.line}>{cutShort ?? "Every lead source of this dealer is already approved."}</p>;
     if (adding) {
       return (
         <AddLeadSource
           tenantId={tenantId}
           choices={choices}
-          truncatedOf={available.data.truncated ? available.data.total : undefined}
+          cutShort={cutShort}
           showTwilioNote={limit === "group" || limit === "someStores"}
           onClose={() => {
             setAdding(false);
@@ -298,7 +301,8 @@ export function LeadSourcesPanel({ tenantId, readOnly }: LeadSourcesPanelProps) 
 interface AddLeadSourceProps {
   tenantId: string;
   choices: readonly { id: string; name: string; category: string; provider: string | null }[];
-  truncatedOf: number | undefined;
+  /** Said when the server's list was cut short (it lists at most 500 sources, approved ones included). */
+  cutShort: string | undefined;
   showTwilioNote: boolean;
   onClose: () => void;
   onAdded: (name: string) => void;
@@ -307,7 +311,7 @@ interface AddLeadSourceProps {
   refresh: () => Promise<void>;
 }
 
-function AddLeadSource({ tenantId, choices, truncatedOf, showTwilioNote, onClose, onAdded, onRefused, refresh }: AddLeadSourceProps) {
+function AddLeadSource({ tenantId, choices, cutShort, showTwilioNote, onClose, onAdded, onRefused, refresh }: AddLeadSourceProps) {
   const runOnce = useSingleFlight();
   const headingId = useId();
   const headingRef = useRef<HTMLHeadingElement>(null);
@@ -401,11 +405,7 @@ function AddLeadSource({ tenantId, choices, truncatedOf, showTwilioNote, onClose
         <Field
           label="Lead source"
           required
-          help={
-            truncatedOf === undefined
-              ? "The dealer's lead sources that are not approved yet."
-              : `The first 500 of the dealer's ${truncatedOf.toLocaleString("en-US")} lead sources, by name, that are not approved yet.`
-          }
+          help={cutShort === undefined ? "The dealer's lead sources that are not approved yet." : `The dealer's lead sources that are not approved yet. ${cutShort}`}
           error={errors.leadSourceId?.message}
         >
           <Select {...register("leadSourceId")}>

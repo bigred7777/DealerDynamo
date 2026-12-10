@@ -1,5 +1,6 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { http } from "msw";
 import { describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
 import { paths, routePatterns } from "../../app/paths";
@@ -13,8 +14,20 @@ import { problemResponse } from "../../test/handlers";
 import { renderApp } from "../../test/renderApp";
 import { withRouteElement } from "../../test/routeTable";
 import { server } from "../../test/server";
+import { useNavigate } from "react-router";
 import { DealerLayout } from "../dealers/DealerLayout";
 import { dealerKey } from "../dealers/useDealer";
+import { settingsKey } from "./useSettings";
+
+/** Test helper: the browser's Forward button. */
+function ForwardButton() {
+  const navigate = useNavigate();
+  return (
+    <button type="button" onClick={() => void navigate(1)}>
+      Test forward
+    </button>
+  );
+}
 
 const tenantId = fakeTenantId(31);
 const north = fakeRooftopId(1); // "Example North Store", Eastern
@@ -54,9 +67,18 @@ async function open(options: FakeSettingsOptions = {}, { tenant = dealer(), path
     ...options,
   });
   server.use(...fake.handlers);
-  const app = renderApp(path, back ? <BackButton /> : undefined, {
-    routes: withRouteElement(routes, routePatterns.dealer, <DealerLayout today={fakeServerNow} />),
-  });
+  const app = renderApp(
+    path,
+    back ? (
+      <>
+        <BackButton />
+        <ForwardButton />
+      </>
+    ) : undefined,
+    {
+      routes: withRouteElement(routes, routePatterns.dealer, <DealerLayout today={fakeServerNow} />),
+    },
+  );
   await screen.findByRole("table", { name: "Sending hours" });
   return { app, fake, dealerFake, user: userEvent.setup() };
 }
@@ -95,7 +117,7 @@ describe("SettingsPage", () => {
   });
 
   it("Store_view_shows_the_store_value_inherited_values_and_the_clamp", async () => {
-    const { app } = await open({ clamped: ["email.enabled"] }, { path: `${paths.dealerSettings(tenantId)}?store=${north}` });
+    const { app } = await open({ clamped: ["email.enabled"] }, { path: paths.dealerSettings(tenantId, north) });
     expect(screen.getByRole("combobox", { name: /Show settings for/ })).toHaveValue(north);
     expect(cells(row("Texting", "Texting sender name")).slice(0, 2)).toEqual(["Maple North", "Example North Store"]);
     expect(cells(row("Sending hours", "Sending starts")).slice(0, 2)).toEqual(["9:00 AM", "Group"]);
@@ -116,7 +138,7 @@ describe("SettingsPage", () => {
   });
 
   it("Ignores_a_store_that_is_not_this_dealers", async () => {
-    const { fake } = await open({}, { path: `${paths.dealerSettings(tenantId)}?store=${fakeRooftopId(99)}` });
+    const { fake } = await open({}, { path: paths.dealerSettings(tenantId, fakeRooftopId(99)) });
     expect(screen.getByRole("combobox", { name: /Show settings for/ })).toHaveValue("");
     expect(fake.listRequests.every((level) => level === "group")).toBe(true);
   });
@@ -126,7 +148,7 @@ describe("SettingsPage", () => {
     // Choosing a store is a history push and keeps it in the address: Back returns to the whole group.
     await user.selectOptions(screen.getByRole("combobox", { name: /Show settings for/ }), north);
     await waitFor(() => {
-      expect(app.location()).toBe(`${paths.dealerSettings(tenantId)}?store=${north}`);
+      expect(app.location()).toBe(paths.dealerSettings(tenantId, north));
     });
     await screen.findByText("Maple North");
     await user.click(screen.getByRole("button", { name: "Test back" }));
@@ -146,7 +168,9 @@ describe("SettingsPage", () => {
     await user.type(time, "10:30");
     await user.type(within(change).getByRole("textbox", { name: /Reason/ }), "Store opens later");
     expect(
-      within(change).getByText("Sending starts for Example North Store changes from 9:00 AM (the group value) to 10:30 AM, as the store's own value."),
+      within(change).getByText(
+        "Sending starts for Example North Store changes from 9:00 AM (the group value) to 10:30 AM (Eastern Time), as the store's own value.",
+      ),
     ).toBeInTheDocument();
     await user.click(within(change).getByRole("button", { name: "Save change" }));
     await waitFor(() => {
@@ -179,7 +203,7 @@ describe("SettingsPage", () => {
   });
 
   it("Clearing_a_value_someone_else_already_cleared_says_so", async () => {
-    const { fake, user } = await open({}, { path: `${paths.dealerSettings(tenantId)}?store=${north}` });
+    const { fake, user } = await open({}, { path: paths.dealerSettings(tenantId, north) });
     await user.click(within(row("Texting", "Texting sender name")).getByRole("button", { name: /^Clear back to the group value/ }));
     fake.remove("sms.senderName", north);
     await user.type(within(panel()).getByRole("textbox", { name: /Reason/ }), "Tidy up");
@@ -305,6 +329,7 @@ describe("SettingsPage", () => {
     await user.type(value, "Maple Motors Group");
     await user.type(within(box).getByRole("textbox", { name: /Reason/ }), "Rebrand");
     fake.touch("sms.senderName", null, "Someone Else Motors");
+    const someoneElse = fake.rows().find((r) => r.key === "sms.senderName" && r.rooftopId === null)?.rowVersion ?? "";
     await user.click(within(box).getByRole("button", { name: "Save change" }));
     expect(await within(box).findByText("Someone else changed this setting while you were working. Nothing was saved.")).toBeInTheDocument();
     expect(value).toHaveValue("Maple Motors Group");
@@ -319,12 +344,15 @@ describe("SettingsPage", () => {
     await waitFor(() => {
       expect(cells(row("Texting", "Texting sender name"))[0]).toBe("Maple Motors Group");
     });
-    const latest = fake.writes.at(-1);
-    expect(latest?.ifMatch).not.toBe(fake.writes[0]?.ifMatch);
+    const touched = fake.rows().find((r) => r.key === "sms.senderName" && r.rooftopId === null);
+    expect(fake.writes).toHaveLength(2);
+    // The retry sent the version Reload read (the someone-else version), not the one the panel opened with.
+    expect(fake.writes[1]?.ifMatch).toBe(`"${someoneElse}"`);
+    expect(touched?.value).toBe("Maple Motors Group");
   });
 
   it("A_value_created_meanwhile_is_a_conflict_too", async () => {
-    const { fake, user } = await open({}, { path: `${paths.dealerSettings(tenantId)}?store=${south}` });
+    const { fake, user } = await open({}, { path: paths.dealerSettings(tenantId, south) });
     await user.click(within(row("Leads and appointments", "Lead response target")).getByRole("button", { name: /^Change/ }));
     const box = panel();
     const value = within(box).getByRole("textbox", { name: /New value/ });
@@ -427,13 +455,243 @@ describe("SettingsPage", () => {
   });
 
   it("Closed_dealer_is_read_only", async () => {
-    await open({}, { tenant: dealer({ status: "Closed" }), path: `${paths.dealerSettings(tenantId)}?store=${north}` });
+    await open({}, { tenant: dealer({ status: "Closed" }), path: paths.dealerSettings(tenantId, north) });
     expect(screen.getByText("This dealer is closed, so its settings cannot be changed.")).toBeInTheDocument();
     expect(cells(row("Texting", "Texting sender name")).slice(0, 2)).toEqual(["Maple North", "Example North Store"]);
     for (const name of ["Sending hours", "Texting", "Email", "Campaigns", "Leads and appointments", "Business details", "Approved lead sources"]) {
       expect(within(table(name)).queryByRole("button")).not.toBeInTheDocument();
     }
     expect(screen.queryByRole("button", { name: "Add a lead source" })).not.toBeInTheDocument();
+    expect(await axe(document.body)).toHaveNoViolations();
+  });
+
+  it("A_change_behind_an_open_panel_is_never_overwritten", async () => {
+    const { app, fake, user } = await open();
+    await user.click(within(row("Texting", "Texting sender name")).getByRole("button", { name: /^Change/ }));
+    const box = panel();
+    const value = within(box).getByRole("textbox", { name: /New value/ });
+    await user.clear(value);
+    await user.type(value, "Maple Motors Group");
+    await user.type(within(box).getByRole("textbox", { name: /Reason/ }), "Rebrand");
+    // Someone else changes it, and the page reads the list again in the background.
+    fake.touch("sms.senderName", null, "Someone Else Motors");
+    await app.queryClient.invalidateQueries({ queryKey: settingsKey(tenantId) });
+    expect(await within(box).findByText(/It is now Someone Else Motors\./, { selector: "p" })).toBeInTheDocument();
+    // "Now" and the summary still describe what the panel opened with.
+    expect(within(box).getByText(/Now: Maple Motors\./)).toBeInTheDocument();
+    expect(await axe(document.body)).toHaveNoViolations();
+    await user.click(within(box).getByRole("button", { name: "Save change" }));
+    expect(fake.writes).toHaveLength(0);
+    expect(value).toHaveValue("Maple Motors Group");
+
+    // Reload re-pins: the next save sends the new version.
+    await user.click(within(box).getByRole("button", { name: "Reload" }));
+    expect(within(box).queryByRole("button", { name: "Reload" })).not.toBeInTheDocument();
+    expect(within(box).getByText("Texting sender name for the whole group changes from Someone Else Motors to Maple Motors Group. Stores with their own value keep it.")).toBeInTheDocument();
+    const version = fake.rows().find((r) => r.key === "sms.senderName" && r.rooftopId === null)?.rowVersion ?? "";
+    await user.click(within(box).getByRole("button", { name: "Save change" }));
+    await waitFor(() => {
+      expect(fake.writes).toHaveLength(1);
+    });
+    expect(fake.writes[0]?.ifMatch).toBe(`"${version}"`);
+  });
+
+  it("A_change_behind_an_open_clear_panel_is_never_overwritten", async () => {
+    const { app, fake, user } = await open({}, { path: paths.dealerSettings(tenantId, north) });
+    await user.click(within(row("Texting", "Texting sender name")).getByRole("button", { name: /^Clear back to the group value/ }));
+    const box = panel();
+    await within(box).findByText("Example North Store's own value (Maple North) is removed. The store then follows the group value: Maple Motors.");
+    await user.type(within(box).getByRole("textbox", { name: /Reason/ }), "Tidy up");
+    fake.touch("sms.senderName", north, "North Again");
+    await app.queryClient.invalidateQueries({ queryKey: settingsKey(tenantId) });
+    expect(await within(box).findByText(/^The store's own value is now North Again/, { selector: "p" })).toBeInTheDocument();
+    await user.click(within(box).getByRole("button", { name: "Clear back to the group value" }));
+    expect(fake.writes).toHaveLength(0);
+    await user.click(within(box).getByRole("button", { name: "Reload" }));
+    expect(within(box).getByText("Example North Store's own value (North Again) is removed. The store then follows the group value: Maple Motors.")).toBeInTheDocument();
+    const version = fake.rows().find((r) => r.key === "sms.senderName" && r.rooftopId === north)?.rowVersion ?? "";
+    await user.click(within(box).getByRole("button", { name: "Clear back to the group value" }));
+    await waitFor(() => {
+      expect(fake.writes).toHaveLength(1);
+    });
+    expect(fake.writes[0]?.ifMatch).toBe(`"${version}"`);
+  });
+
+  it("The_clear_panel_reads_the_group_value_again_when_it_opens", async () => {
+    const { fake, user } = await open({}, { path: paths.dealerSettings(tenantId, north) });
+    const before = fake.listRequests.filter((level) => level === "group").length;
+    fake.touch("sms.senderName", null, "Maple Group Renamed"); // the page's copy of the group list is now out of date
+    await user.click(within(row("Texting", "Texting sender name")).getByRole("button", { name: /^Clear back to the group value/ }));
+    expect(
+      await within(panel()).findByText("Example North Store's own value (Maple North) is removed. The store then follows the group value: Maple Group Renamed."),
+    ).toBeInTheDocument();
+    expect(fake.listRequests.filter((level) => level === "group").length).toBeGreaterThan(before);
+  });
+
+  it("Back_during_a_save_does_not_leave_the_page_busy", async () => {
+    const { app, fake, user } = await open({}, { back: true });
+    await user.selectOptions(screen.getByRole("combobox", { name: /Show settings for/ }), north);
+    await screen.findByText("Maple North");
+    await user.click(within(row("Leads and appointments", "Lead response target")).getByRole("button", { name: /^Change/ }));
+    const box = panel();
+    const value = within(box).getByRole("textbox", { name: /New value/ });
+    await user.clear(value);
+    await user.type(value, "20");
+    await user.type(within(box).getByRole("textbox", { name: /Reason/ }), "Busy store");
+    let release: () => void = () => undefined;
+    fake.answerWritesWith(async () => {
+      await new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      return new Response(null, { status: 204 });
+    });
+    await user.click(within(box).getByRole("button", { name: "Save change" }));
+    await waitFor(() => {
+      expect(fake.writes).toHaveLength(1);
+    });
+    expect(screen.getByRole("combobox", { name: /Show settings for/ })).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "Test back" }));
+    await waitFor(() => {
+      expect(app.location()).toBe(paths.dealerSettings(tenantId));
+    });
+    expect(screen.queryByRole("region", { name: /^Change / })).not.toBeInTheDocument();
+    expect(screen.getByRole("combobox", { name: /Show settings for/ })).toBeEnabled();
+    expect(within(row("Texting", "Texting sender name")).getByRole("button", { name: /^Change/ })).not.toHaveAttribute("aria-disabled");
+    release();
+    // Forward does not bring the panel back.
+    await user.click(screen.getByRole("button", { name: "Test forward" }));
+    await screen.findByText("Maple North");
+    expect(screen.queryByRole("region", { name: /^Change / })).not.toBeInTheDocument();
+  });
+
+  it("Back_and_forward_without_a_save_do_not_reopen_a_panel_or_move_focus", async () => {
+    const { app, user } = await open({}, { back: true });
+    await user.selectOptions(screen.getByRole("combobox", { name: /Show settings for/ }), north);
+    await screen.findByText("Maple North");
+    await user.click(within(row("Texting", "Texting sender name")).getByRole("button", { name: /^Change/ }));
+    expect(panel()).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Test back" }));
+    await waitFor(() => {
+      expect(app.location()).toBe(paths.dealerSettings(tenantId));
+    });
+    expect(screen.queryByRole("region", { name: /^Change / })).not.toBeInTheDocument();
+    const forward = screen.getByRole("button", { name: "Test forward" });
+    await user.click(forward);
+    await screen.findByText("Maple North");
+    expect(screen.queryByRole("region", { name: /^Change / })).not.toBeInTheDocument();
+    expect(forward).toHaveFocus();
+  });
+
+  it("The_same_value_is_not_sent_unless_it_becomes_the_stores_own", async () => {
+    const { fake, user } = await open();
+    await user.click(within(row("Texting", "Texting sender name")).getByRole("button", { name: /^Change/ }));
+    let box = panel();
+    expect(within(box).getByText("This is already the value.")).toBeInTheDocument();
+    await user.type(within(box).getByRole("textbox", { name: /Reason/ }), "Checking");
+    await user.click(within(box).getByRole("button", { name: "Save change" }));
+    expect(await within(box).findByText("This is already the value. Nothing was sent.")).toBeInTheDocument();
+    expect(fake.writes).toHaveLength(0);
+    await user.click(within(box).getByRole("button", { name: "Cancel" }));
+
+    // At a store, the group's 9:00 AM made the store's own: allowed, and said exactly.
+    await user.selectOptions(screen.getByRole("combobox", { name: /Show settings for/ }), north);
+    await screen.findByText("Maple North");
+    await user.click(within(row("Sending hours", "Sending starts")).getByRole("button", { name: /^Change/ }));
+    box = panel();
+    expect(
+      within(box).getByText(
+        "Sending starts for Example North Store stays 9:00 AM (Eastern Time), but as the store's own value: it will no longer follow the group value.",
+      ),
+    ).toBeInTheDocument();
+    await user.type(within(box).getByRole("textbox", { name: /Reason/ }), "Pin the store's hours");
+    await user.click(within(box).getByRole("button", { name: "Save change" }));
+    await waitFor(() => {
+      expect(fake.writes).toHaveLength(1);
+    });
+    expect(fake.writes[0]).toMatchObject({ key: "QuietHoursStart", rooftopId: north, value: "09:00", ifMatch: null });
+  });
+
+  it("The_summary_keeps_an_address_on_its_lines_and_text_is_never_cut_off", async () => {
+    const { fake, user } = await open();
+    await user.click(within(row("Business details", "Postal address")).getByRole("button", { name: /^Change/ }));
+    const box = panel();
+    const address = within(box).getByRole("textbox", { name: /New value/ });
+    expect(address).not.toHaveAttribute("maxlength");
+    await user.type(address, "1 Example Street{Enter}Springfield");
+    const summary = within(box).getByText(/^Postal address for the whole group changes from Not set/);
+    expect(summary.textContent).toContain("1 Example Street\nSpringfield.");
+    // A sender name longer than its limit is kept as typed and refused with the count in words.
+    await user.click(within(box).getByRole("button", { name: "Cancel" }));
+    await user.click(within(row("Texting", "Texting sender name")).getByRole("button", { name: /^Change/ }));
+    const name = within(panel()).getByRole("textbox", { name: /New value/ });
+    await user.clear(name);
+    await user.click(name);
+    await user.paste("x".repeat(55));
+    expect(name).toHaveValue("x".repeat(55));
+    expect(within(panel()).getByText("55 of 50 characters")).toBeInTheDocument();
+    await user.type(within(panel()).getByRole("textbox", { name: /Reason/ }), "Too long");
+    await user.click(within(panel()).getByRole("button", { name: "Save change" }));
+    expect(await within(panel()).findByText("Use at most 50 characters.")).toBeInTheDocument();
+    expect(fake.writes).toHaveLength(0);
+    expect(await axe(document.body)).toHaveNoViolations();
+  });
+
+  it("Suspended_dealer_is_editable", async () => {
+    const { fake, user } = await open({}, { tenant: dealer({ status: "Suspended" }) });
+    expect(screen.queryByText("This dealer is closed, so its settings cannot be changed.")).not.toBeInTheDocument();
+    await user.click(within(row("Leads and appointments", "Lead response target")).getByRole("button", { name: /^Change/ }));
+    const box = panel();
+    const value = within(box).getByRole("textbox", { name: /New value/ });
+    await user.clear(value);
+    await user.type(value, "45");
+    await user.type(within(box).getByRole("textbox", { name: /Reason/ }), "While suspended");
+    await user.click(within(box).getByRole("button", { name: "Save change" }));
+    await waitFor(() => {
+      expect(fake.writes).toHaveLength(1);
+    });
+    expect(screen.getByRole("button", { name: "Add a lead source" })).toBeInTheDocument();
+  });
+
+  it("A_double_submit_sends_one_request", async () => {
+    const { fake, user } = await open();
+    await user.click(within(row("Leads and appointments", "Lead response target")).getByRole("button", { name: /^Change/ }));
+    const box = panel();
+    const value = within(box).getByRole("textbox", { name: /New value/ });
+    await user.clear(value);
+    await user.type(value, "45");
+    await user.type(within(box).getByRole("textbox", { name: /Reason/ }), "Faster");
+    await user.dblClick(within(box).getByRole("button", { name: "Save change" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("region", { name: /^Change / })).not.toBeInTheDocument();
+    });
+    expect(fake.writes).toHaveLength(1);
+  });
+
+  it("Template_and_cut_short_lead_source_list_are_said_in_words", async () => {
+    const many = Array.from({ length: 4 }, (_, i) => leadSource(10 + i, `Example Source ${String(i + 1)}`));
+    await open({
+      rows: [...baseRows(), settingRow("AppointmentReminderTemplateId", "00000000-0000-4000-8000-000000000777")],
+      leadSources: many,
+      leadSourceCap: 2,
+      approved: [approvedSource(1, many[0] ?? sources.web), approvedSource(2, many[1] ?? sources.web)],
+    });
+    expect(cells(row("Leads and appointments", "Appointment reminder message"))[0]).toBe("Chosen");
+    // The server's first two include both approved sources: nothing can be offered, and staff are told why.
+    expect(
+      await screen.findByText("Only the first 2 of the dealer's 4 lead sources (by name) can be offered here. Ask engineering for one that is not listed."),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Add a lead source" })).not.toBeInTheDocument();
+  });
+
+  it("A_failed_lead_source_read_shows_an_error", async () => {
+    server.use(...fakeAccountServer({ kind: "staff", session: "full" }).handlers);
+    server.use(...fakeDealer(dealer()).handlers);
+    server.use(...fakeSettings(tenantId, { rows: baseRows() }).handlers);
+    server.use(http.get("/ops/tenants/:tenantId/third-party-consent-sources", () => problemResponse(500, "server-error", "Server error")));
+    renderApp(paths.dealerSettings(tenantId), undefined, {
+      routes: withRouteElement(routes, routePatterns.dealer, <DealerLayout today={fakeServerNow} />),
+    });
+    expect(await screen.findByText("The approved lead sources could not be loaded.")).toBeInTheDocument();
     expect(await axe(document.body)).toHaveNoViolations();
   });
 

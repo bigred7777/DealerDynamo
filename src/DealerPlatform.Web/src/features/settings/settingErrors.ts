@@ -1,7 +1,7 @@
 import { ApiError, NetworkError, reasonCodeOf } from "../../api/problem";
 import { describeReason } from "../../api/reasonCodes";
 import { settingDefinition } from "./settingCatalog";
-import { formatTime } from "./settingRows";
+import { formatTimeOfDay } from "../../app/dates";
 
 /** A refusal or failure of a settings write, in plain words, for a Banner inside the panel. */
 export interface SettingProblem {
@@ -27,19 +27,19 @@ const windowEnd = (key: string) => (key === "QuietHoursStart" ? "start" : key ==
 const knownValueMessages: readonly { pattern: RegExp; words: (m: RegExpExecArray) => string }[] = [
   {
     pattern: /^Quiet hours may only narrow the (\d\d:\d\d)-(\d\d:\d\d) window: the start must be/,
-    words: (m) => `Sending can only start from ${formatTime(m[1] ?? "")} and before ${formatTime(m[2] ?? "")}.`,
+    words: (m) => `Sending can only start from ${formatTimeOfDay(m[1] ?? "")} and before ${formatTimeOfDay(m[2] ?? "")}.`,
   },
   {
     pattern: /^Quiet hours may only narrow the (\d\d:\d\d)-(\d\d:\d\d) window: the end must be/,
-    words: (m) => `Sending can only end after ${formatTime(m[1] ?? "")} and no later than ${formatTime(m[2] ?? "")}.`,
+    words: (m) => `Sending can only end after ${formatTimeOfDay(m[1] ?? "")} and no later than ${formatTimeOfDay(m[2] ?? "")}.`,
   },
   {
     pattern: /^The start must be before the effective (\w+) \((\d\d:\d\d)\)/,
-    words: (m) => `The start must be before the ${windowEnd(m[1] ?? "")} time in use here (${formatTime(m[2] ?? "")}). Change the ${windowEnd(m[1] ?? "")} first.`,
+    words: (m) => `The start must be before the ${windowEnd(m[1] ?? "")} time in use here (${formatTimeOfDay(m[2] ?? "")}). Change the ${windowEnd(m[1] ?? "")} first.`,
   },
   {
     pattern: /^The end must be after the effective (\w+) \((\d\d:\d\d)\)/,
-    words: (m) => `The end must be after the ${windowEnd(m[1] ?? "")} time in use here (${formatTime(m[2] ?? "")}). Change the ${windowEnd(m[1] ?? "")} first.`,
+    words: (m) => `The end must be after the ${windowEnd(m[1] ?? "")} time in use here (${formatTimeOfDay(m[2] ?? "")}). Change the ${windowEnd(m[1] ?? "")} first.`,
   },
   {
     pattern: /^Rooftop (.+) overrides only (\w+); this tenant (\w+) would leave/,
@@ -62,16 +62,39 @@ const knownValueMessages: readonly { pattern: RegExp; words: (m: RegExpExecArray
   { pattern: /^Control characters are not allowed\.$/, words: () => "Remove special characters such as tabs." },
 ];
 
-export const valueFallback = "The server did not accept this value. Check it and try again.";
+/**
+ * The same sentences when they refuse a clear (`opsClearSetting`): they then judge the group value the store would follow against the
+ * store's own other value, so they are worded from the store's side.
+ */
+const knownClearMessages: readonly { pattern: RegExp; words: (m: RegExpExecArray) => string }[] = [
+  {
+    // Clearing the store's start: the group start would not be before the store's own end.
+    pattern: /^The start must be before the effective (\w+) \((\d\d:\d\d)\)/,
+    words: (m) => `The group's start time would not come before this store's end time (${formatTimeOfDay(m[2] ?? "")}). Change the store's end first.`,
+  },
+  {
+    // Clearing the store's end: the group end would not be after the store's own start.
+    pattern: /^The end must be after the effective (\w+) \((\d\d:\d\d)\)/,
+    words: (m) => `The group's end time would come before this store's start time (${formatTimeOfDay(m[2] ?? "")}). Change the store's start first.`,
+  },
+  {
+    pattern: /^The value this store would follow is not valid/,
+    words: () => "The group value this store would follow is not valid. Change the group value first.",
+  },
+];
 
-/** The words for one `errors.value` sentence (or the fallback). */
-export function valueMessageWords(message: string | undefined): string {
-  if (message === undefined) return valueFallback;
-  for (const known of knownValueMessages) {
+export const valueFallback = "The server did not accept this value. Check it and try again.";
+export const clearFallback = "The store cannot follow the group value as it is. Check the group value and the store's other values, then try again.";
+
+/** The words for one `errors.value` sentence of a change or a clear (or the fallback). */
+export function valueMessageWords(message: string | undefined, operation: "change" | "clear" = "change"): string {
+  const fallback = operation === "clear" ? clearFallback : valueFallback;
+  if (message === undefined) return fallback;
+  for (const known of operation === "clear" ? knownClearMessages : knownValueMessages) {
     const match = known.pattern.exec(message);
     if (match !== null) return known.words(match);
   }
-  return valueFallback;
+  return fallback;
 }
 
 const base = { reload: false, unconfirmed: false, gone: false, fields: {} };
@@ -113,7 +136,7 @@ export function describeSettingFailure(error: unknown, operation: "change" | "cl
     const lines = ["Nothing was saved."];
     for (const [name, messages] of Object.entries(error.fieldErrors)) {
       if (name === "value") {
-        const words = valueMessageWords(messages[0]);
+        const words = valueMessageWords(messages[0], operation);
         // A clear has no value field: its refusal (the value the store would fall back to) goes in the banner.
         if (operation === "change") fields.value = words;
         else lines.push(words);

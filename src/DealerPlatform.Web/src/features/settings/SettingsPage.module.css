@@ -126,7 +126,22 @@
 
 .summary {
   margin: 0;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
   padding: var(--space-3) var(--space-4);
   border-left: 3px solid var(--color-border-control);
   background: var(--color-surface-sunken);
+}
+
+.count,
+.countOver {
+  margin: 0;
+  font-size: var(--font-size-sm);
+  color: var(--color-text-muted);
+}
+
+/* Over the limit: in words ("511 of 500") and bold, not by colour alone. */
+.countOver {
+  color: var(--color-danger);
+  font-weight: var(--font-weight-semibold);
 }

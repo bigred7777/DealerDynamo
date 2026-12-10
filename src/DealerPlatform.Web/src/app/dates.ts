@@ -127,3 +127,23 @@ export function earliestScheduledStartDay(localToday: Date): string {
 export function isSchedulableStartDay(day: string, localToday: Date): boolean {
   return utcDayStartInstant(day) !== undefined && day >= earliestScheduledStartDay(localToday);
 }
+
+/**
+ * A time of day as staff read it: "08:00" → "8:00 AM", "21:00" → "9:00 PM", "00:05" → "12:05 AM"; anything that is not "H:mm" or
+ * "HH:mm" comes back as it is. A time of day has no zone of its own: say which zone it is read in beside it (see `timeOfDayIn`).
+ */
+export function formatTimeOfDay(value: string): string {
+  const match = /^(\d{1,2}):(\d{2})$/.exec(value);
+  if (match === null) return value;
+  const hours = Number(match[1]);
+  const minutes = match[2] ?? "00";
+  if (hours > 23) return value;
+  const suffix = hours < 12 ? "AM" : "PM";
+  const twelve = hours % 12 === 0 ? 12 : hours % 12;
+  return `${String(twelve)}:${minutes} ${suffix}`;
+}
+
+/** "10:30 AM (Eastern Time)": a time of day with the name of the zone it is read in, or the time alone when there is no zone name. */
+export function timeOfDayIn(value: string, zoneName: string | undefined): string {
+  return zoneName === undefined || zoneName === "" ? formatTimeOfDay(value) : `${formatTimeOfDay(value)} (${zoneName})`;
+}

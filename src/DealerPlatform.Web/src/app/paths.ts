@@ -57,7 +57,9 @@ export const paths = {
   dealerTexting: (tenantId: string) => `${dealerPath(tenantId)}/texting`,
   dealerEmail: (tenantId: string) => `${dealerPath(tenantId)}/email`,
   dealerLimits: (tenantId: string) => `${dealerPath(tenantId)}/limits`,
-  dealerSettings: (tenantId: string) => `${dealerPath(tenantId)}/settings`,
+  /** The settings tab; with `rooftopId`, opened on that store's settings (`?store=`; the tab ignores a store not of this dealer). */
+  dealerSettings: (tenantId: string, rooftopId?: string) =>
+    `${dealerPath(tenantId)}/settings${rooftopId === undefined ? "" : `?${new URLSearchParams({ store: rooftopId }).toString()}`}`,
 } as const;
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;

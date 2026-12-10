@@ -1,7 +1,7 @@
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState } from "react";
-import { useForm } from "react-hook-form";
+import { useForm, useWatch } from "react-hook-form";
 import { ifMatchFromRowVersion } from "../../api/etag";
 import { toApiError } from "../../api/problem";
 import { isSessionEnded } from "../../api/queryClient";
@@ -10,9 +10,12 @@ import { useSingleFlight } from "../../app/useSingleFlight";
 import { Banner, Button, Field, TextArea, useToast } from "../../ui";
 import { describeSettingFailure, type SettingProblem } from "./settingErrors";
 import { reasonOnlySchema, type ReasonOnlyValues } from "./settingForm";
-import { clearSentence, lowerFirst, type SettingRow, type SettingView } from "./settingRows";
+import { CharacterCount } from "./CharacterCount";
+import { maxReasonLength } from "./settingCatalog";
+import { clearSentence, formatValue, lowerFirst, sourceKind, type SettingRow, type SettingView } from "./settingRows";
+import shared from "../../ui/shared.module.css";
 import styles from "./SettingsPage.module.css";
-import { settingsKey } from "./useSettings";
+import { fetchSettingsList, settingsKey, settingsListKey } from "./useSettings";
 
 interface ClearVariables {
   key: string;
@@ -27,7 +30,10 @@ export interface ClearStoreValueProps {
   row: SettingRow;
   rooftopId: string;
   storeName: string;
-  /** The same setting at the group level: what the store will follow. Undefined while it cannot be read. */
+  /**
+   * The same setting at the group level as the page has it (what the store will follow). The panel reads the group list again when it
+   * opens and pins that answer; Confirm waits for it.
+   */
   fallback: SettingView | undefined;
   onClose: () => void;
   onDone: () => void;
@@ -39,7 +45,9 @@ export interface ClearStoreValueProps {
 /**
  * "Clear back to the group value": removes the store's own value (`opsClearSetting`, `If-Match` of the store row, a required
  * reason), so the store follows the group value, or the default when the group has none. The panel says which value that is before
- * confirming. A refusal keeps the reason typed; 412 or 428 offers Reload; 404 means someone already removed it (the page says so).
+ * confirming, from a fresh read of the group list made when it opens. It pins the store row's version and value and that group value:
+ * when either changes behind it, it says so and holds Confirm back until Reload re-pins. A refusal keeps the reason typed; 412 or 428
+ * offers Reload; 404 means someone already removed it (the page says so).
  */
 export function ClearStoreValue({ tenantId, row, rooftopId, storeName, fallback, onClose, onDone, onGone, onBusyChange }: ClearStoreValueProps) {
   const queryClient = useQueryClient();
@@ -51,6 +59,41 @@ export function ClearStoreValue({ tenantId, row, rooftopId, storeName, fallback,
   const bannerRef = useRef<HTMLDivElement>(null);
   const [problem, setProblem] = useState<(SettingProblem & { id: number; focus: boolean; tone: "bad" | "info" }) | undefined>(undefined);
   const name = row.known ? lowerFirst(row.definition.name) : row.definition.name;
+  const [pinned, setPinned] = useState(() => ({ value: row.view.value, rowVersion: row.view.rowVersion }));
+  // The group value the store will follow: read again when the panel opens (undefined until that read has answered or failed).
+  const [pinnedFallback, setPinnedFallback] = useState<{ view: SettingView | undefined; checked: boolean } | undefined>(undefined);
+  const [checkFailed, setCheckFailed] = useState(false);
+  const staleRef = useRef<HTMLDivElement>(null);
+  const pinnedRow: SettingRow = { ...row, view: { ...row.view, value: pinned.value, rowVersion: pinned.rowVersion } };
+  const sameView = (a: SettingView | undefined, b: SettingView | undefined) => a?.value === b?.value && a?.source === b?.source;
+  const stale =
+    row.view.value !== pinned.value ||
+    row.view.rowVersion !== pinned.rowVersion ||
+    sourceKind(row.view.source) !== "store" ||
+    (pinnedFallback !== undefined && fallback !== undefined && !sameView(fallback, pinnedFallback.view));
+
+  useEffect(() => {
+    const run = { cancelled: false };
+    void (async () => {
+      try {
+        const fresh = await queryClient.query({
+          queryKey: settingsListKey(tenantId, null),
+          queryFn: ({ signal }) => fetchSettingsList(tenantId, null, signal),
+          staleTime: 0,
+        });
+        if (!run.cancelled) setPinnedFallback({ view: fresh.find((v) => v.key === row.key), checked: true });
+      } catch (error) {
+        if (run.cancelled || isSessionEnded(error)) return;
+        setCheckFailed(true);
+        setPinnedFallback({ view: fallback, checked: false });
+      }
+    })();
+    return () => {
+      run.cancelled = true;
+    };
+    // Once, when the panel opens: later changes are compared against what was pinned.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     headingRef.current?.focus();
@@ -73,7 +116,9 @@ export function ClearStoreValue({ tenantId, row, rooftopId, storeName, fallback,
     setError,
     setFocus,
     formState: { errors, isSubmitting },
+    control,
   } = useForm<ReasonOnlyValues>({ resolver: zodResolver(reasonOnlySchema), defaultValues: { reason: "" }, shouldFocusError: true });
+  const reasonTyped = useWatch({ control, name: "reason" });
 
   const clear = useAppMutation({
     gcTime: 0, // the reason is free text
@@ -96,7 +141,17 @@ export function ClearStoreValue({ tenantId, row, rooftopId, storeName, fallback,
   const busy = isSubmitting || clear.isPending;
   useEffect(() => {
     onBusyChange(busy);
+    // A panel that goes away while saving (history navigation) must not leave the page busy.
+    return () => {
+      onBusyChange(false);
+    };
   }, [busy, onBusyChange]);
+  const checking = pinnedFallback === undefined;
+
+  const repin = () => {
+    setPinned({ value: row.view.value, rowVersion: row.view.rowVersion });
+    setPinnedFallback({ view: fallback, checked: pinnedFallback?.checked ?? false });
+  };
 
   const showProblem = (next: SettingProblem, focus: boolean, tone: "bad" | "info" = "bad") => {
     setProblem((previous) => ({ ...next, id: (previous?.id ?? 0) + 1, focus, tone }));
@@ -104,13 +159,22 @@ export function ClearStoreValue({ tenantId, row, rooftopId, storeName, fallback,
 
   const onReload = async () => {
     await queryClient.invalidateQueries({ queryKey: settingsKey(tenantId) });
-    if (isMounted()) showProblem({ lines: ["Reloaded. Check the values now shown, then try again."], reload: false, unconfirmed: false, gone: false, fields: {} }, true, "info");
+    if (!isMounted()) return;
+    const own = queryClient.getQueryData<SettingView[]>(settingsListKey(tenantId, rooftopId))?.find((v) => v.key === row.key);
+    const group = queryClient.getQueryData<SettingView[]>(settingsListKey(tenantId, null))?.find((v) => v.key === row.key);
+    if (own !== undefined) setPinned({ value: own.value, rowVersion: own.rowVersion });
+    if (group !== undefined) setPinnedFallback({ view: group, checked: true });
+    showProblem({ lines: ["Reloaded. Check the values now shown, then try again."], reload: false, unconfirmed: false, gone: false, fields: {} }, true, "info");
   };
 
   const onSubmit = async (values: ReasonOnlyValues) => {
     await runOnce(async () => {
-      const rowVersion = row.view.rowVersion;
-      if (rowVersion === null) return; // no own value to clear: the page does not offer Clear then
+      const rowVersion = pinned.rowVersion;
+      if (rowVersion === null || checking) return; // no own value to clear (the page does not offer Clear then), or still checking
+      if (stale) {
+        staleRef.current?.focus();
+        return;
+      }
       try {
         await clear.mutateAsync({ key: row.key, rooftopId, reason: values.reason.trim(), rowVersion });
       } catch (error) {
@@ -171,8 +235,36 @@ export function ClearStoreValue({ tenantId, row, rooftopId, storeName, fallback,
           </Banner>
         </div>
       )}
+      {/* Always present, so the notices below are announced when they appear. */}
+      <span aria-live="polite" aria-atomic="true" className={shared.visuallyHidden}>
+        {stale ? "Someone else changed this setting since you opened it." : checkFailed ? "We could not check the latest group value." : ""}
+      </span>
+      {stale && (
+        <div ref={staleRef} tabIndex={-1} className={styles.bannerWrap}>
+          <Banner
+            tone="warn"
+            live={false}
+            title="Someone else changed this setting since you opened it."
+            action={{
+              label: "Reload",
+              onClick: () => {
+                repin();
+                setProblem(undefined);
+                headingRef.current?.focus();
+              },
+            }}
+          >
+            <p className={styles.line}>
+              {sourceKind(row.view.source) === "store"
+                ? `The store's own value is now ${formatValue(row.definition, row.view.value)}${fallback === undefined ? "" : `, and the group value is ${formatValue(row.definition, fallback.value)}`}. Reload to see what clearing does now.`
+                : "The store has no value of its own any more. Close this panel."}
+            </p>
+          </Banner>
+        </div>
+      )}
+      {checkFailed && <Banner tone="warn" live={false} title="We could not check the latest group value, so the value below may be out of date." />}
       <p id={outcomeId} className={styles.summary}>
-        {clearSentence(row, storeName, fallback)}
+        {checking ? "Checking the group value this store will follow." : clearSentence(pinnedRow, storeName, pinnedFallback.view)}
       </p>
       <form
         noValidate
@@ -185,8 +277,9 @@ export function ClearStoreValue({ tenantId, row, rooftopId, storeName, fallback,
         <Field label="Reason" required help="Why the store should follow the group value. It is kept in the record with your name." error={errors.reason?.message}>
           <TextArea {...register("reason")} />
         </Field>
+        <CharacterCount value={reasonTyped} max={maxReasonLength} />
         <div className={styles.actions}>
-          <Button type="submit" variant="primary" busy={busy} aria-describedby={outcomeId}>
+          <Button type="submit" variant="primary" busy={busy || checking} aria-describedby={outcomeId}>
             Clear back to the group value
           </Button>
           <Button variant="secondary" disabled={busy} onClick={onClose}>

@@ -58,6 +58,8 @@ export interface FakeSettingsOptions {
   /** A key whose tier the fake reports as System (to test a read-only system setting). */
   systemKeys?: string[];
   leadSources?: LeadSourceView[];
+  /** Answer the lead source list as cut short at this many items (the server's cap), with the true total. */
+  leadSourceCap?: number;
   approved?: ApprovedSource[];
   /** The contract limits as `GET /ops/tenants/{id}/entitlements` answers (whether the consent override is on). */
   entitlements?: Entitlement[];
@@ -219,7 +221,13 @@ export function fakeSettings(tenantId: string, options: FakeSettingsOptions = {}
       return new HttpResponse(null, { status: 204 });
     }),
     http.get("/ops/tenants/:tenantId/lead-sources", ({ params }) =>
-      same(params["tenantId"]) ? HttpResponse.json({ items: sources, total: sources.length, truncated: false }) : undefined,
+      same(params["tenantId"])
+        ? HttpResponse.json({
+            items: options.leadSourceCap === undefined ? sources : sources.slice(0, options.leadSourceCap),
+            total: sources.length,
+            truncated: options.leadSourceCap !== undefined && sources.length > options.leadSourceCap,
+          })
+        : undefined,
     ),
     http.get("/ops/tenants/:tenantId/third-party-consent-sources", ({ params }) => (same(params["tenantId"]) ? HttpResponse.json(approved) : undefined)),
     http.post("/ops/tenants/:tenantId/third-party-consent-sources", async ({ params, request }) => {

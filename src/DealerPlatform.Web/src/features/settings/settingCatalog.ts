@@ -22,8 +22,8 @@ export type SettingControl =
   /** A time of day, "HH:mm", in the store's time zone. `role` says which end of the sending window it is (the server's bounds). */
   | { type: "time"; earliest: string; latest: string; role: "start" | "end" | "any" }
   | { type: "timeZone" }
-  /** Shown, never changed here. */
-  | { type: "readOnly"; note: string };
+  /** Shown, never changed here. `shownAs: "chosen"` shows "Chosen" or the unset words instead of the raw value (an id). */
+  | { type: "readOnly"; note: string; shownAs?: "chosen" };
 
 export interface SettingDefinition {
   key: string;
@@ -61,7 +61,7 @@ export const settingCatalog: readonly SettingDefinition[] = [
     area: "hours",
     name: "Sending starts",
     description:
-      "Texts, and automated and marketing email, are sent only from this time, in the store's time zone. It can only narrow 8:00 AM to 9:00 PM.",
+      "Texts, and automated and marketing email, are sent only from this time in the store's time zone, and never outside the allowed hours in the customer's own time zone (from their phone number). It can only narrow 8:00 AM to 9:00 PM.",
     serverType: "TimeOfDay",
     scope: "Both",
     tier: "Dealer",
@@ -73,7 +73,7 @@ export const settingCatalog: readonly SettingDefinition[] = [
     area: "hours",
     name: "Sending ends",
     description:
-      "Texts, and automated and marketing email, stop at this time until the next day's start, in the store's time zone. It can only narrow 8:00 AM to 9:00 PM.",
+      "Texts, and automated and marketing email, stop at this time in the store's time zone until the next day's start, and are never sent outside the allowed hours in the customer's own time zone (from their phone number). It can only narrow 8:00 AM to 9:00 PM.",
     serverType: "TimeOfDay",
     scope: "Both",
     tier: "Dealer",
@@ -130,7 +130,7 @@ export const settingCatalog: readonly SettingDefinition[] = [
     tier: "Dealer",
     defaultValue: null,
     unsetWords: "Not chosen",
-    control: { type: "readOnly", note: "Chosen in the dealer's own area." },
+    control: { type: "readOnly", note: "Chosen in the dealer's own area.", shownAs: "chosen" },
   },
   {
     key: "LeadResponseSlaMinutes",

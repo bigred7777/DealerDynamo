@@ -1,5 +1,6 @@
 import type { components } from "../../api/schema";
-import { timeZoneOptions } from "../dealers/timeZones";
+import { formatTimeOfDay, timeOfDayIn } from "../../app/dates";
+import { timeZoneLabel } from "../dealers/timeZones";
 import { areas, genericDefinition, settingDefinition, type SettingArea, type SettingDefinition, type SettingTier } from "./settingCatalog";
 
 export type SettingView = components["schemas"]["SettingView"];
@@ -35,23 +36,6 @@ export function lowerFirst(text: string): string {
   return text.charAt(0).toLowerCase() + text.slice(1);
 }
 
-/** "08:00" → "8:00 AM", "21:00" → "9:00 PM"; anything else as it is. */
-export function formatTime(value: string): string {
-  const match = /^(\d{1,2}):(\d{2})$/.exec(value);
-  if (match === null) return value;
-  const hours = Number(match[1]);
-  const minutes = match[2] ?? "00";
-  if (hours > 23) return value;
-  const suffix = hours < 12 ? "AM" : "PM";
-  const twelve = hours % 12 === 0 ? 12 : hours % 12;
-  return `${String(twelve)}:${minutes} ${suffix}`;
-}
-
-/** A Windows time zone id in words ("Eastern Time (New York, Toronto)"), or the id itself when it is not in the list. */
-export function timeZoneWords(windowsId: string): string {
-  return timeZoneOptions.find((o) => o.windowsId === windowsId)?.label ?? windowsId;
-}
-
 /** A value as staff read it: "On", "15 minutes", "8:00 AM", the choice's words, or "Not set" (the definition's own words). */
 export function formatValue(definition: SettingDefinition, value: string | null): string {
   if (value === null || value === "") return definition.unsetWords ?? "Not set";
@@ -67,9 +51,11 @@ export function formatValue(definition: SettingDefinition, value: string | null)
     case "choice":
       return control.options.find((o) => o.value === value)?.label ?? value;
     case "time":
-      return formatTime(value);
+      return formatTimeOfDay(value);
     case "timeZone":
-      return timeZoneWords(value);
+      return timeZoneLabel(value);
+    case "readOnly":
+      return control.shownAs === "chosen" ? "Chosen" : value;
     default:
       return value;
   }
@@ -184,15 +170,38 @@ export function currentWords(row: SettingRow, rooftopId: string | null): string 
   return value;
 }
 
+/** Whether `value` is already the level's own value of `row` (nothing to save), as opposed to inherited or different. */
+export function isAlreadyOwnValue(row: SettingRow, rooftopId: string | null, value: string | undefined): boolean {
+  const own = rooftopId === null ? row.source === "group" : row.source === "store";
+  return value !== undefined && own && value === row.view.value;
+}
+
 /**
- * The sentence above Save: "Sending starts for Example North Store changes from 8:00 AM (the group value) to 9:00 AM, as the store's
- * own value." Undefined until a valid new value is typed.
+ * The sentence above Save, saying exactly what will be saved. `zoneName` is the zone a time of day is read in ("Eastern Time"), or
+ * undefined at the group level, where each store reads it in its own zone. Undefined until a valid new value is typed.
+ * - "Sending starts for Example North Store changes from 9:00 AM (the group value) to 10:30 AM (Eastern Time), as the store's own value."
+ * - Same value, already the level's own: "This is already the value." (nothing is sent).
+ * - Same value, inherited: "Sending starts for Example North Store stays 9:00 AM (Eastern Time), but as the store's own value: it will
+ *   no longer follow the group value."
  */
-export function changeSentence(row: SettingRow, rooftopId: string | null, stores: readonly Store[], value: string | undefined): string | undefined {
+export function changeSentence(
+  row: SettingRow,
+  rooftopId: string | null,
+  stores: readonly Store[],
+  value: string | undefined,
+  zoneName?: string,
+): string | undefined {
   if (value === undefined) return undefined;
+  if (isAlreadyOwnValue(row, rooftopId, value)) return "This is already the value.";
   const level = levelWords(rooftopId, stores);
+  const isTime = row.definition.control.type === "time";
+  const to = isTime ? `${timeOfDayIn(value, zoneName)}${rooftopId === null ? " in each store's own time zone" : ""}` : formatValue(row.definition, value);
+  if (value === row.view.value) {
+    const followed = row.source === "default" ? "the default" : "the group value";
+    const whose = rooftopId === null ? "the group's own value" : "the store's own value";
+    return `${row.definition.name} for ${level} stays ${to}, but as ${whose}: it will no longer follow ${followed}.`;
+  }
   const from = currentWords(row, rooftopId);
-  const to = formatValue(row.definition, value);
   const own = rooftopId !== null && row.source !== "store" ? ", as the store's own value" : "";
   const keep = rooftopId === null && row.definition.scope === "Both" ? " Stores with their own value keep it." : "";
   return `${row.definition.name} for ${level} changes from ${from} to ${to}${own}.${keep}`;
@@ -200,16 +209,22 @@ export function changeSentence(row: SettingRow, rooftopId: string | null, stores
 
 /**
  * The sentence of a clear: "Example North Store's own value (9:00 AM) is removed. The store then follows the group value: 8:00 AM."
- * `fallback` is the setting's row at the group level (what the store will follow), or undefined when it could not be read.
+ * `fallback` is the setting's row at the group level (what the store will follow), or undefined when it could not be read. When an
+ * on/off setting goes from off to on (or on to off) for the store, that is said explicitly.
  */
 export function clearSentence(row: SettingRow, storeName: string, fallback: SettingView | undefined): string {
   const own = formatValue(row.definition, row.view.value);
   const first = `${storeName}'s own value (${own}) is removed.`;
   if (fallback === undefined) return `${first} The store then follows the group value, or the default when the group has none.`;
   const value = formatValue(row.definition, fallback.value);
-  return sourceKind(fallback.source) === "group"
-    ? `${first} The store then follows the group value: ${value}.`
-    : `${first} The store then follows the default: ${value}.`;
+  const follows = sourceKind(fallback.source) === "group" ? `the group value: ${value}` : `the default: ${value}`;
+  const control = row.definition.control;
+  if (control.type === "yesNo" && row.view.value !== fallback.value && (fallback.value === "true" || fallback.value === "false")) {
+    const turned = fallback.value === "true" ? "on" : "off";
+    const because = sourceKind(fallback.source) === "group" ? `the group value is ${value}` : `the default is ${value}`;
+    return `${first} ${row.definition.name} will be turned ${turned} for ${storeName}, because ${because}.`;
+  }
+  return `${first} The store then follows ${follows}.`;
 }
 
 const consentKey = "sms.allowThirdPartyLeadConsent";

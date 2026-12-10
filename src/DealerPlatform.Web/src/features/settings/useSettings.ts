@@ -17,17 +17,20 @@ export const leadSourcesKey = (tenantId: string) => [...settingsKey(tenantId), "
 export const consentCountKey = (tenantId: string) => [...dealerKey(tenantId), "limits", "consentSources"] as const;
 
 /** `GET /ops/tenants/{tenantId}/settings` at a level: every setting's value there, where it comes from, and the row version there. */
+export async function fetchSettingsList(tenantId: string, rooftopId: string | null, signal?: AbortSignal) {
+  const { data, error, response } = await readApi.GET("/ops/tenants/{tenantId}/settings", {
+    params: { path: { tenantId }, query: rooftopId === null ? {} : { rooftopId } },
+    ...(signal === undefined ? {} : { signal }),
+  });
+  if (data === undefined || !response.ok) throw toApiError(response, error);
+  return data;
+}
+
+/** The settings list at a level, through the shared query (see `fetchSettingsList`). */
 export function useSettingsList(tenantId: string, rooftopId: string | null) {
   return useQuery({
     queryKey: settingsListKey(tenantId, rooftopId),
-    queryFn: async ({ signal }) => {
-      const { data, error, response } = await readApi.GET("/ops/tenants/{tenantId}/settings", {
-        params: { path: { tenantId }, query: rooftopId === null ? {} : { rooftopId } },
-        signal,
-      });
-      if (data === undefined || !response.ok) throw toApiError(response, error);
-      return data;
-    },
+    queryFn: ({ signal }) => fetchSettingsList(tenantId, rooftopId, signal),
     staleTime: 30_000,
   });
 }

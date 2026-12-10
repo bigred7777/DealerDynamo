@@ -48,6 +48,15 @@ export function SettingsPage() {
   const [focusTarget, setFocusTarget] = useState<{ id: string; serial: number } | undefined>(undefined);
   const [notice, setNotice] = useState<{ id: number; text: string } | undefined>(undefined);
   const noticeId = `${idPrefix}-notice`;
+  // The level shown (the address's store, or the whole group). When it changes, by the selector or by Back and Forward, any open panel
+  // closes and the page is no longer busy: a panel never comes back, or takes focus, because of history navigation.
+  const [shownLevel, setShownLevel] = useState(level);
+  if (shownLevel !== level) {
+    setShownLevel(level);
+    setPanel(undefined);
+    setPanelBusy(false);
+    setNotice(undefined);
+  }
 
   useEffect(() => {
     if (focusTarget === undefined) return;

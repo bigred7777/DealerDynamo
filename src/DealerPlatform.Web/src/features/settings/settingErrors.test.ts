@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ApiError, NetworkError } from "../../api/problem";
-import { describeSettingFailure, valueFallback, valueMessageWords } from "./settingErrors";
+import { clearFallback, describeSettingFailure, valueFallback, valueMessageWords } from "./settingErrors";
 
 describe("settingErrors", () => {
   it("maps the server's value sentences to plain words, never quoting raw keys", () => {
@@ -21,6 +21,15 @@ describe("settingErrors", () => {
     expect(valueMessageWords("Something new the server says.")).toBe(valueFallback);
   });
 
+  it("words a clear's refusal from the store's side", () => {
+    expect(valueMessageWords("The end must be after the effective QuietHoursStart (10:00); change the start first.", "clear")).toBe(
+      "The group's end time would come before this store's start time (10:00 AM). Change the store's start first.",
+    );
+    expect(valueMessageWords("The start must be before the effective QuietHoursEnd (09:00); change the end first.", "clear")).toBe(
+      "The group's start time would not come before this store's end time (9:00 AM). Change the store's end first.",
+    );
+  });
+
   it("treats 412 and 428 alike, and a 404 on clear as already removed", () => {
     for (const status of [412, 428]) expect(describeSettingFailure(new ApiError(status, "x"), "change")?.reload).toBe(true);
     expect(describeSettingFailure(new ApiError(404, "x"), "clear")).toMatchObject({ gone: true, reload: false });
@@ -32,6 +41,6 @@ describe("settingErrors", () => {
   it("puts a value refusal on the field for a change and in the banner for a clear", () => {
     const refusal = new ApiError(400, "x", { fieldErrors: { value: ["Must be between 1 and 720."] } });
     expect(describeSettingFailure(refusal, "change")?.fields.value).toBe("Enter a whole number from 1 to 720.");
-    expect(describeSettingFailure(refusal, "clear")?.lines).toContain("Enter a whole number from 1 to 720.");
+    expect(describeSettingFailure(refusal, "clear")?.lines).toContain(clearFallback);
   });
 });

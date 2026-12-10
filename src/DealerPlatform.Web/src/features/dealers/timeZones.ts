@@ -107,3 +107,13 @@ export function browserTimeZone(): string | undefined {
     return undefined;
   }
 }
+
+/** A Windows zone id in words ("Eastern Time (New York, Toronto)"), or the id itself when it is not one of the options. */
+export function timeZoneLabel(windowsId: string): string {
+  return timeZoneOptions.find((o) => o.windowsId === windowsId)?.label ?? windowsId;
+}
+
+/** A Windows zone id as a short name for beside a time ("Eastern Time"): the label without its examples, or the id itself. */
+export function timeZoneShortName(windowsId: string): string {
+  return timeZoneLabel(windowsId).replace(/ \(.*\)$/, "");
+}

@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { settingDefinition } from "./settingCatalog";
-import { buildSettingRows, changeSentence, clearSentence, consentLimitState, formatTime, formatValue, sourceWords, type SettingView } from "./settingRows";
+import { formatTimeOfDay as formatTime } from "../../app/dates";
+import { buildSettingRows, changeSentence, clearSentence, consentLimitState, formatValue, sourceWords, type SettingView } from "./settingRows";
 
 const view = (overrides: Partial<SettingView> & { key: string }): SettingView => ({
   value: null,
@@ -33,6 +34,8 @@ describe("settingRows", () => {
     expect(formatValue(definition("sms.enabled"), "false")).toBe("Off");
     expect(formatValue(definition("TimeZone"), "Pacific Standard Time")).toBe("Pacific Time (Los Angeles, Vancouver)");
     expect(formatValue(definition("TimeZone"), "Some Other Zone")).toBe("Some Other Zone");
+    expect(formatValue(definition("AppointmentReminderTemplateId"), "00000000-0000-4000-8000-000000000123")).toBe("Chosen");
+    expect(formatValue(definition("AppointmentReminderTemplateId"), null)).toBe("Not chosen");
   });
 
   it("names where a value comes from", () => {
@@ -76,14 +79,18 @@ describe("settingRows", () => {
   it("says exactly what a change and a clear will do", () => {
     const [inherited] = buildSettingRows([view({ key: "QuietHoursStart", value: "09:00", source: "tenant", type: "TimeOfDay" })], "store-1", false);
     if (inherited === undefined) throw new Error("row");
-    expect(changeSentence(inherited, "store-1", stores, "10:00")).toBe(
-      "Sending starts for Example North Store changes from 9:00 AM (the group value) to 10:00 AM, as the store's own value.",
+    expect(changeSentence(inherited, "store-1", stores, "10:00", "Eastern Time")).toBe(
+      "Sending starts for Example North Store changes from 9:00 AM (the group value) to 10:00 AM (Eastern Time), as the store's own value.",
+    );
+    // The same value: inherited becomes the store's own (said so), or already the level's own (nothing to save).
+    expect(changeSentence(inherited, "store-1", stores, "09:00", "Eastern Time")).toBe(
+      "Sending starts for Example North Store stays 9:00 AM (Eastern Time), but as the store's own value: it will no longer follow the group value.",
     );
     expect(changeSentence(inherited, "store-1", stores, undefined)).toBeUndefined();
     const [group] = buildSettingRows([view({ key: "QuietHoursStart", value: "08:00", source: "default", type: "TimeOfDay" })], null, false);
     if (group === undefined) throw new Error("row");
     expect(changeSentence(group, null, stores, "09:00")).toBe(
-      "Sending starts for the whole group changes from 8:00 AM (the default) to 9:00 AM. Stores with their own value keep it.",
+      "Sending starts for the whole group changes from 8:00 AM (the default) to 9:00 AM in each store's own time zone. Stores with their own value keep it.",
     );
     const [own] = buildSettingRows([view({ key: "sms.senderName", value: "North", source: "rooftop", rowVersion: "AAA=" })], "store-1", false);
     if (own === undefined) throw new Error("row");
@@ -93,6 +100,17 @@ describe("settingRows", () => {
     expect(clearSentence(own, "Example North Store", view({ key: "sms.senderName", value: null, source: "default" }))).toBe(
       "Example North Store's own value (North) is removed. The store then follows the default: Not set.",
     );
+    expect(changeSentence(own, "store-1", stores, "North")).toBe("This is already the value.");
+    // An on/off setting that changes for the store says so.
+    const [off] = buildSettingRows([view({ key: "sms.enabled", value: "false", source: "rooftop", type: "Bool", scope: "Rooftop", rowVersion: "AAA=" })], "store-1", false);
+    if (off === undefined) throw new Error("row");
+    expect(clearSentence(off, "Example North Store", view({ key: "sms.enabled", value: "true", source: "default" }))).toBe(
+      "Example North Store's own value (Off) is removed. Texting will be turned on for Example North Store, because the default is On.",
+    );
+    // A multi-line address keeps its lines in the sentence (the summary shows them with pre-line).
+    const [address] = buildSettingRows([view({ key: "PostalAddress", value: "1 Old Road", source: "tenant", type: "PostalAddress" })], null, false);
+    if (address === undefined) throw new Error("row");
+    expect(changeSentence(address, null, stores, "1 Example Street\nSpringfield")).toContain("to 1 Example Street\nSpringfield.");
   });
 
   it("tells whether the third-party consent override is in force", () => {
