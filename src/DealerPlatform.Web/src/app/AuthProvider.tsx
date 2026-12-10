@@ -1,12 +1,14 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useLocation, useNavigate } from "react-router";
 import { api, resetAntiforgery } from "../api/client";
 import { problemType, toApiError } from "../api/problem";
-import { onUnauthorized } from "../api/queryClient";
-import { endSecondStep } from "../features/auth/signInFlow";
+import { markSessionEnded, markSessionStarted, onUnauthorized } from "../api/queryClient";
+import { endSecondStep, hasSecondStep } from "../features/auth/signInFlow";
+import { ToastContext } from "../ui/Toast/toastContext";
 import { AuthContext, signedInAccount, type AuthContextValue, type MeResponse, type Operator, type SignedOutReason } from "./authContext";
-import { clearReturnPath, isAuthPath, rememberReturnPath } from "./returnPath";
+import { paths } from "./paths";
+import { clearReturnPath, isAuthPath, pauseGuardedPaths, rememberReturnPath, resumeGuardedPaths } from "./returnPath";
 
 /** Router state the sign-in page reads to explain why the person is there. Holds no secret. */
 export interface SignInNotice {
@@ -15,11 +17,25 @@ export interface SignInNotice {
 
 type Snapshot =
   | { state: "loading" }
-  | { state: "signedOut"; signedOutReason?: SignedOutReason | undefined }
+  // `ending`: the session has just ended and the app is on its way to the sign-in page (see `endingSession`).
+  | { state: "signedOut"; signedOutReason?: SignedOutReason | undefined; ending?: true }
   | { state: "staff"; operator: Operator }
   | { state: "dealerUser"; user: MeResponse };
 
 const mfaEnrollmentRequired = problemType("mfa-enrollment-required");
+
+/**
+ * The channel on which this browser's tabs tell each other that the session changed. A message is one of these two words and
+ * nothing else: no account, no address. "ended": a tab signed out or found its session expired. "started": a tab signed in.
+ */
+export const sessionChannelName = "dp-session";
+type SessionMessage = "ended" | "started";
+
+/**
+ * How long to wait for the sign-in page to arrive after a session ends before taking the person there again. A navigation can be
+ * superseded (another navigation in the same moment) or held up; without this the guards would show their loading state forever.
+ */
+export const signInArrivalTimeoutMs = 1000;
 
 /** The reason a refused probe gives, or undefined for a plain 401 (nobody signed in). */
 function refusalReason(response: Response, body: unknown): SignedOutReason | undefined {
@@ -75,18 +91,116 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const navigateRef = useRef(navigate);
   const signingOutRef = useRef(false);
   const probeRunRef = useRef(0);
-  // Set when a session ends: the query cache is cleared once the page that was using it has gone. Clearing it while that page is
-  // still mounted would make its queries fetch again, and get another 401, before the navigation lands.
+  // Set when a session ends (expiry or sign-out): the query cache is cleared once the page that was using it has gone, on arrival at
+  // the sign-in page. Clearing it while that page is still mounted would make its queries fetch again: after an expiry that is
+  // another 401, and after a sign-out whose request failed (the server session still valid) it would put the previous session's
+  // data back into the cleared cache.
   const clearOnArrivalRef = useRef(false);
+  const arrivalTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  // Toasts belong to the session that showed them. The provider is optional so AuthProvider also works without one (App.test).
+  const toasts = useContext(ToastContext);
+  const toastsRef = useRef(toasts);
 
   useEffect(() => {
     locationRef.current = location;
     navigateRef.current = navigate;
   }, [location, navigate]);
 
+  useEffect(() => {
+    toastsRef.current = toasts;
+  }, [toasts]);
+
   const apply = useCallback((next: Snapshot) => {
     snapshotRef.current = next;
     setSnapshot(next);
+    if (next.state === "staff" || next.state === "dealerUser") {
+      // Signed in again: guards may remember pages for signed-out visitors once more (see signOut).
+      resumeGuardedPaths();
+    }
+  }, []);
+
+  /** Drops the `ending` flag, keeping the rest of the signed-out state. */
+  const endEnding = useCallback(() => {
+    const current = snapshotRef.current;
+    if (current.state === "signedOut" && current.ending === true) {
+      apply({ state: "signedOut", signedOutReason: current.signedOutReason });
+    }
+  }, [apply]);
+
+  /**
+   * Checks, after `signInArrivalTimeoutMs`, that the sign-in page arrived. If not: clear the cache now (the guards have replaced
+   * the old page with their loading state, so nothing refetches) and go to sign-in again. If that does not arrive either, drop the
+   * `ending` flag so the guards stop waiting and send the person to sign-in themselves.
+   */
+  const expectArrival = useCallback(
+    (notice: SignInNotice) => {
+      const schedule = (attempt: number) => {
+        clearTimeout(arrivalTimerRef.current);
+        arrivalTimerRef.current = setTimeout(() => {
+          const current = snapshotRef.current;
+          if (!(current.state === "signedOut" && current.ending === true)) return;
+          if (clearOnArrivalRef.current) {
+            clearOnArrivalRef.current = false;
+            queryClient.clear();
+          }
+          if (attempt > 1) {
+            // The guards take over from here. They must not replace an expiry's account-bound return path with the page the
+            // person was taken to, nor remember anything for the next person after a sign-out: no guard saves until a sign-in.
+            pauseGuardedPaths();
+            endEnding();
+          }
+          void navigateRef.current(paths.signIn, { replace: true, state: notice });
+          if (attempt === 1) schedule(2);
+        }, signInArrivalTimeoutMs);
+      };
+      schedule(1);
+    },
+    [queryClient, endEnding],
+  );
+
+  useEffect(
+    () => () => {
+      clearTimeout(arrivalTimerRef.current);
+    },
+    [],
+  );
+
+  /**
+   * The session has ended: later answers to its mutations are dropped (`markSessionEnded`), its toasts are dismissed, guards wait
+   * (`ending`), and the person is taken to sign-in, where the query cache is cleared on arrival.
+   */
+  const leaveForSignIn = useCallback(
+    (notice: SignInNotice) => {
+      markSessionEnded();
+      toastsRef.current?.dismissAll();
+      apply({ state: "signedOut", ending: true });
+      resetAntiforgery();
+      clearOnArrivalRef.current = true;
+      const navigated = navigateRef.current(paths.signIn, { replace: true, state: notice });
+      expectArrival(notice);
+      return navigated;
+    },
+    [apply, expectArrival],
+  );
+
+  // One channel per provider (per tab). A BroadcastChannel never delivers a message to the object that posted it, so a tab does
+  // not hear itself. Browsers without it simply do not tell their other tabs.
+  const channelRef = useRef<BroadcastChannel | undefined>(undefined);
+  const heardRef = useRef<(message: unknown) => void>(() => undefined);
+  useEffect(() => {
+    if (typeof BroadcastChannel === "undefined") return undefined;
+    const channel = new BroadcastChannel(sessionChannelName);
+    channelRef.current = channel;
+    channel.onmessage = (event: MessageEvent<unknown>) => {
+      heardRef.current(event.data);
+    };
+    return () => {
+      channelRef.current = undefined;
+      channel.close();
+    };
+  }, []);
+  const announce = useCallback((message: SessionMessage) => {
+    channelRef.current?.postMessage(message);
   }, []);
 
   const refresh = useCallback(async () => {
@@ -121,33 +235,84 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           // loop. A second request answering 401 finds a plain signed-out state and is ignored.
           if (current.state === "signedOut" && current.signedOutReason === "enrollmentRequired") {
             probeRunRef.current += 1;
-            apply({ state: "signedOut" });
-            resetAntiforgery();
-            clearOnArrivalRef.current = true;
-            const ended: SignInNotice = { notice: "sessionEnded" };
-            void navigateRef.current("/sign-in", { replace: true, state: ended });
+            void leaveForSignIn({ notice: "sessionEnded" });
+            announce("ended");
           }
           return;
         }
         probeRunRef.current += 1;
         // Tied to this account: a different person signing in next goes to their own start page.
         rememberReturnPath(locationRef.current, account.role, account.id);
-        apply({ state: "signedOut" });
-        resetAntiforgery();
-        const notice: SignInNotice = { notice: "sessionEnded" };
-        clearOnArrivalRef.current = true;
-        void navigateRef.current("/sign-in", { replace: true, state: notice });
+        void leaveForSignIn({ notice: "sessionEnded" });
+        announce("ended");
       }),
-    [apply, queryClient],
+    [leaveForSignIn, announce],
   );
 
-  // Keyed on the location object, not the pathname: a replace to /sign-in from /sign-in is still an arrival.
+  const sessionStarted = useCallback(
+    (restricted?: "enrollmentRequired") => {
+      markSessionStarted();
+      resetAntiforgery();
+      if (restricted !== undefined) {
+        // A restricted session: known from the sign-in answer, without a role check. A check still on its way (from before the
+        // sign-in) no longer counts. From here a 401 or another tab's message ends this session like any other.
+        probeRunRef.current += 1;
+        apply({ state: "signedOut", signedOutReason: restricted });
+      }
+      announce("started");
+    },
+    [announce, apply],
+  );
+
+  // Another tab says the browser's session changed. This tab's own session, if it has one, is over: the cookies now belong to
+  // nobody or to whoever signed in there. It is ended exactly as an expiry is, and nothing is announced in return (the tab that
+  // spoke already told everyone), so tabs cannot set each other off.
   useEffect(() => {
-    if (clearOnArrivalRef.current && isAuthPath(location.pathname)) {
+    heardRef.current = (message: unknown) => {
+      if (message !== "ended" && message !== "started") return;
+      const current = snapshotRef.current;
+      // This tab is itself signing out, or is already on its way to sign-in: nothing more to end.
+      if (signingOutRef.current || (current.state === "signedOut" && current.ending === true)) return;
+      const account = signedInAccount({
+        state: current.state,
+        operator: current.state === "staff" ? current.operator : undefined,
+        user: current.state === "dealerUser" ? current.user : undefined,
+      });
+      // Mid-flow: a restricted session (authenticator not set up yet), or a password accepted and a code still to enter.
+      const midFlow = (current.state === "signedOut" && current.signedOutReason === "enrollmentRequired") || hasSecondStep();
+      if (account !== undefined || midFlow) {
+        probeRunRef.current += 1;
+        if (account !== undefined) {
+          rememberReturnPath(locationRef.current, account.role, account.id);
+        }
+        endSecondStep();
+        void leaveForSignIn({ notice: "sessionEnded" });
+        return;
+      }
+      if (message === "started") {
+        // Nobody was signed in here, and now someone is: a write still waiting here belongs to the signed-out visitor, the token
+        // too, and the sign-in form is out of date. Check who is signed in.
+        markSessionStarted();
+        resetAntiforgery();
+        void refresh();
+      } else if (current.state === "loading") {
+        // The first check may have been answered before the other tab's session ended: check again.
+        void refresh();
+      }
+    };
+  }, [leaveForSignIn, refresh]);
+
+  // Keyed on the location object, not the pathname: a replace to /sign-in from /sign-in is still an arrival. The page that used the
+  // data has unmounted by now (guards wait while `endingSession` is true), so nothing refetches and nothing refills the cache.
+  useEffect(() => {
+    if (!isAuthPath(location.pathname)) return;
+    if (clearOnArrivalRef.current) {
       clearOnArrivalRef.current = false;
       queryClient.clear();
     }
-  }, [location, queryClient]);
+    clearTimeout(arrivalTimerRef.current);
+    endEnding();
+  }, [location, queryClient, endEnding]);
 
   // Once a signed-in person is on an ordinary page again, the remembered page has served its purpose.
   useEffect(() => {
@@ -165,17 +330,20 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     } catch {
       finished = false;
     }
-    // Cleared here whether or not the server answered.
+    // Cleared here whether or not the server answered. The query cache is cleared on arrival at the sign-in page, as after an expiry.
     probeRunRef.current += 1;
     clearReturnPath();
+    // Until someone signs in again, a page reached afterwards (for example with Back) is not remembered for the next person.
+    pauseGuardedPaths();
     endSecondStep();
-    apply({ state: "signedOut" });
-    resetAntiforgery();
-    queryClient.clear();
-    const notice: SignInNotice = finished ? {} : { notice: "signOutIncomplete" };
-    await navigateRef.current("/sign-in", { replace: true, state: notice });
+    const left = leaveForSignIn(finished ? {} : { notice: "signOutIncomplete" });
+    if (finished) {
+      // Only when the server confirmed it: otherwise the other tabs' session may still be good, and they find out by themselves.
+      announce("ended");
+    }
+    await left;
     signingOutRef.current = false;
-  }, [apply, queryClient]);
+  }, [leaveForSignIn, announce]);
 
   const value = useMemo<AuthContextValue>(
     () => ({
@@ -183,10 +351,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       operator: snapshot.state === "staff" ? snapshot.operator : undefined,
       user: snapshot.state === "dealerUser" ? snapshot.user : undefined,
       signedOutReason: snapshot.state === "signedOut" ? snapshot.signedOutReason : undefined,
+      endingSession: snapshot.state === "signedOut" && snapshot.ending === true,
+      sessionStarted,
       refresh,
       signOut,
     }),
-    [snapshot, refresh, signOut],
+    [snapshot, sessionStarted, refresh, signOut],
   );
 
   return <AuthContext value={value}>{children}</AuthContext>;

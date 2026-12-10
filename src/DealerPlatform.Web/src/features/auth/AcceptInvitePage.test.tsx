@@ -31,7 +31,9 @@ describe("AcceptInvitePage", () => {
     const app = renderApp(`/account/accept-invite?token=${inviteToken}`, <BackButton />);
     holder.app = app;
 
-    expect(await screen.findByRole("heading", { level: 1, name: "Set your password" })).toHaveFocus();
+    expect(await screen.findByRole("heading", { level: 1, name: "Set your password" })).toBeInTheDocument();
+    // A fresh load leaves focus alone; the next step moves it to the heading.
+    expect(document.body).toHaveFocus();
     // Gone from the address bar at once, by replacing the entry (not by adding one).
     expect(app.location()).toBe("/account/accept-invite");
     expect(app.locations.filter((l) => l.includes(inviteToken))).toEqual([`/account/accept-invite?token=${inviteToken}`]);

@@ -6,6 +6,7 @@ using DealerPlatform.Api.Endpoints;
 using DealerPlatform.Api.Endpoints.Admin;
 using DealerPlatform.Api.Endpoints.Ops;
 using DealerPlatform.Crm.Messaging.Providers;
+using DealerPlatform.Data.Crm;
 using DealerPlatform.Data.Integration;
 using DealerPlatform.Data.Platform;
 using Microsoft.AspNetCore.Authorization;
@@ -122,6 +123,7 @@ public static class OpenApiSetup
         [typeof(OpsOnboardingEndpoints.StepWriteView)] = new() { ["status"] = StepStatuses },
         [typeof(OpsOnboardingEndpoints.OpsSetStepRequest)] = new() { ["status"] = StepStatuses.Where(n => n != nameof(OnboardingStepStatus.NotStarted)).ToArray() },
         [typeof(OpsEndpoints.TenantSummary)] = new() { ["status"] = TenantStatuses },
+        [typeof(OpsLeadSourceEndpoints.LeadSourceView)] = new() { ["category"] = Enum.GetNames<LeadSourceCategory>() },
         [typeof(OpsTenantListEndpoints.TenantDetail)] = new() { ["status"] = TenantStatuses },
         [typeof(OpsEndpoints.StatusRequest)] = new() { ["status"] = TenantStatuses },
     };
@@ -130,6 +132,7 @@ public static class OpenApiSetup
     private static readonly Dictionary<string, string[]> RequiredQueryParameters = new(StringComparer.Ordinal)
     {
         ["removeThirdPartyConsentSource"] = ["reason"],
+        ["opsClearSetting"] = ["rooftopId", "reason"],
     };
 
     /// <summary>Which type claimed each schema id (ids must be unique: <see cref="SchemaId"/>).</summary>

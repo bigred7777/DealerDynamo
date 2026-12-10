@@ -7,6 +7,7 @@ describe("ui index", () => {
       "Button",
       "Field",
       "TextInput",
+      "TextArea",
       "Select",
       "Checkbox",
       "Table",

@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Globalization;
 using DealerPlatform.Data;
 using DealerPlatform.Data.Auditing;
@@ -177,10 +178,7 @@ public sealed class EntitlementService(Func<Guid, PlatformDbContext> contexts, T
         try
         {
             // Serialises grants of this key for this tenant (every level: cheap, and the overlap read below then sees every commit).
-            await db.Database.ExecuteSqlRawAsync(
-                "DECLARE @r int; EXEC @r = sys.sp_getapplock @Resource = {0}, @LockMode = N'Exclusive', @LockOwner = N'Transaction', @LockTimeout = 10000; "
-                + "IF @r < 0 THROW 50090, N'EntitlementService: could not acquire the entitlement lock.', 1;",
-                [$"platform.TenantEntitlement:{tenantId:N}:{key}"], ct);
+            await LockKeyAsync(db, tenantId, key, ct);
 
             var periods = await db.Set<TenantEntitlement>().AsNoTracking()
                 .Where(e => e.TenantId == tenantId && e.Key == key && e.RooftopId == rooftopId)
@@ -261,6 +259,248 @@ public sealed class EntitlementService(Func<Guid, PlatformDbContext> contexts, T
         }
         return new EntitlementWriteResult.Ok(row.Id, row.RowVersion);
     }
+
+    /// <summary>
+    /// Replaces the entitlement <paramref name="entitlementId"/> from <paramref name="effectiveFrom"/> in ONE step (staff console Task 11):
+    /// ends it at <paramref name="effectiveFrom"/> (<see cref="EndAsync(PlatformDbContext, Guid, DateTime, string, EditableBy, EntitlementPrecondition?, CancellationToken)"/>,
+    /// checked against <paramref name="precondition"/>) and grants <paramref name="value"/> for the same key and level from there to the replaced
+    /// period's end (<see cref="GrantAsync"/>). Either both are saved or neither: any refusal rolls back to before the end, in the method's own
+    /// transaction, or to a savepoint in the caller's.
+    /// <para>
+    /// Order of checks: unknown entitlement (<see cref="EntitlementWriteResult.NotFound"/>), the row version (428 / 412, before anything else,
+    /// as for an end), a period that has already ended (<c>entitlementId</c>), a start not strictly inside the period (<c>effectiveFrom</c>), a
+    /// key the platform does not act on yet (<see cref="EntitlementWriteResult.NotSupported"/>), then the grant's own rules (value, contract
+    /// reference, reason, overlap). On success the result is the new row's <see cref="EntitlementWriteResult.Ok"/>.
+    /// </para>
+    /// <para>Precondition: <paramref name="db"/> has no pending changes (otherwise <see cref="InvalidOperationException"/>).</para>
+    /// </summary>
+    public async Task<EntitlementWriteResult> ReplaceAsync(
+        PlatformDbContext db, Guid entitlementId, string value, DateTime effectiveFrom, string contractRef, string reason, EntitlementPrecondition precondition,
+        CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        ArgumentNullException.ThrowIfNull(precondition);
+        var tenantId = db.Tenant.TenantId ?? throw new InvalidOperationException("Replacing an entitlement needs a tenant context.");
+
+        await using var step = await AtomicStep.BeginAsync(db, "EntitlementReplace", entitlementId, ct);
+        var replaced = await db.Set<TenantEntitlement>().AsNoTracking()
+            .Where(e => e.TenantId == tenantId && e.Id == entitlementId)
+            .Select(e => new { e.Key, e.RooftopId, e.EffectiveFrom, e.EffectiveTo, e.RowVersion })
+            .SingleOrDefaultAsync(ct);
+        if (replaced is null)
+            return await step.FailAsync(new EntitlementWriteResult.NotFound(), ct);
+        if (precondition.IfMatch is null)
+            return await step.FailAsync(new EntitlementWriteResult.PreconditionRequired(), ct);
+        if (!replaced.RowVersion.AsSpan().SequenceEqual(precondition.IfMatch))
+            return await step.FailAsync(new EntitlementWriteResult.PreconditionFailed(), ct);
+
+        await LockKeyAsync(db, tenantId, replaced.Key, ct);
+        var from = ToUtc(effectiveFrom);
+        if (replaced.EffectiveTo is { } ended && ended <= UtcNow)
+            return await step.FailAsync(new EntitlementWriteResult.Invalid("entitlementId", "This period has already ended; grant a new one instead."), ct);
+        if (from <= replaced.EffectiveFrom)
+            return await step.FailAsync(new EntitlementWriteResult.Invalid("effectiveFrom", "Must be after the start of the period being replaced."), ct);
+        if (replaced.EffectiveTo is { } to && from >= to)
+            return await step.FailAsync(new EntitlementWriteResult.Invalid("effectiveFrom", "Must be before the end of the period being replaced."), ct);
+        if (EntitlementCatalog.All.TryGetValue(replaced.Key, out var definition) && !definition.Supported
+            && !string.Equals(value?.Trim(), definition.Default, StringComparison.OrdinalIgnoreCase))
+            return await step.FailAsync(new EntitlementWriteResult.NotSupported(replaced.Key), ct);
+
+        var end = await EndAsync(db, entitlementId, from, reason, EditableBy.Operator, precondition, ct);
+        if (end is not EntitlementWriteResult.Ok)
+            return await step.FailAsync(end, ct);
+        var grant = await GrantAsync(db, tenantId, replaced.RooftopId, replaced.Key, value ?? "", from, replaced.EffectiveTo, contractRef, reason, ct);
+        if (grant is not EntitlementWriteResult.Ok granted)
+            return await step.FailAsync(grant, ct);
+        step.Touched(granted.EntitlementId);
+        await step.CommitAsync(ct);
+        return grant;
+    }
+
+    /// <summary>
+    /// Cancels the scheduled (not yet started) entitlement <paramref name="entitlementId"/> in ONE step, undoing a replace (staff console Task 11
+    /// fix round 1): ends it at its own start (an empty period, which applies to no instant) and, when a period of the same key and level ends
+    /// exactly where it starts, extends that earlier period to the cancelled one's end (open-ended if it was), so the value in effect before
+    /// carries on and the dealer is never left on the default. The earlier period is read under the (tenant, key) lock and written with the
+    /// version read, so a concurrent change to it is a <see cref="EntitlementWriteResult.PreconditionFailed"/> and nothing is saved. Either both
+    /// halves are saved or neither (own transaction, or a savepoint in the caller's).
+    /// <para>
+    /// Refusals: unknown (<see cref="EntitlementWriteResult.NotFound"/>), the row version (428 / 412, first), a period that has started by the app
+    /// clock or was already cancelled (<see cref="EntitlementWriteResult.Invalid"/> on <c>entitlementId</c>), no reason (<c>reason</c>). Success:
+    /// <see cref="EntitlementWriteResult.Cancelled"/> with the extended period's id, if any.
+    /// </para>
+    /// <para>Precondition: <paramref name="db"/> has no pending changes (otherwise <see cref="InvalidOperationException"/>).</para>
+    /// </summary>
+    public async Task<EntitlementWriteResult> CancelScheduledAsync(
+        PlatformDbContext db, Guid entitlementId, string reason, EntitlementPrecondition precondition, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        ArgumentNullException.ThrowIfNull(precondition);
+        var tenantId = db.Tenant.TenantId ?? throw new InvalidOperationException("Cancelling an entitlement needs a tenant context.");
+
+        await using var step = await AtomicStep.BeginAsync(db, "EntitlementCancel", entitlementId, ct);
+        var scheduled = await db.Set<TenantEntitlement>().AsNoTracking()
+            .Where(e => e.TenantId == tenantId && e.Id == entitlementId)
+            .Select(e => new { e.Key, e.RooftopId, e.EffectiveFrom, e.EffectiveTo, e.RowVersion })
+            .SingleOrDefaultAsync(ct);
+        if (scheduled is null)
+            return await step.FailAsync(new EntitlementWriteResult.NotFound(), ct);
+        if (precondition.IfMatch is null)
+            return await step.FailAsync(new EntitlementWriteResult.PreconditionRequired(), ct);
+        if (!scheduled.RowVersion.AsSpan().SequenceEqual(precondition.IfMatch))
+            return await step.FailAsync(new EntitlementWriteResult.PreconditionFailed(), ct);
+
+        await LockKeyAsync(db, tenantId, scheduled.Key, ct);
+        if (scheduled.EffectiveFrom <= UtcNow)
+            return await step.FailAsync(new EntitlementWriteResult.Invalid("entitlementId", "This change has already started, so it cannot be cancelled; change the limit instead."), ct);
+        if (scheduled.EffectiveTo is { } to && to <= scheduled.EffectiveFrom)
+            return await step.FailAsync(new EntitlementWriteResult.Invalid("entitlementId", "This change was already cancelled."), ct);
+
+        var end = await EndAsync(db, entitlementId, scheduled.EffectiveFrom, reason, EditableBy.Operator, precondition, ct);
+        if (end is not EntitlementWriteResult.Ok)
+            return await step.FailAsync(end, ct);
+
+        // The period that ends exactly where the cancelled one starts (same key and level; not an empty period), read under the lock.
+        var start = scheduled.EffectiveFrom;
+        var earlier = await db.Set<TenantEntitlement>()
+            .Where(e => e.TenantId == tenantId && e.Key == scheduled.Key && e.RooftopId == scheduled.RooftopId && e.Id != entitlementId
+                        && e.EffectiveTo == start && e.EffectiveFrom < start)
+            .SingleOrDefaultAsync(ct);
+        if (earlier is null)
+        {
+            await step.CommitAsync(ct);
+            return new EntitlementWriteResult.Cancelled(entitlementId, null);
+        }
+
+        step.Touched(earlier.Id);
+        earlier.EffectiveTo = scheduled.EffectiveTo;
+        using (db.BeginAuditActor(new AuditActor(nameof(EditableBy.Operator), reason.Trim())))
+        {
+            try
+            {
+                await db.SaveChangesAsync(ct);
+            }
+            catch (DbUpdateConcurrencyException)
+            {
+                return await step.FailAsync(new EntitlementWriteResult.PreconditionFailed(), ct);
+            }
+        }
+        await step.CommitAsync(ct);
+        return new EntitlementWriteResult.Cancelled(entitlementId, earlier.Id);
+    }
+
+    /// <summary>
+    /// One all-or-nothing step of several writes: its own transaction when the context has none, else a savepoint in the caller's. A failure
+    /// (a refusal through <see cref="FailAsync"/>, or an exception: the step is disposed without <see cref="CommitAsync"/>) rolls back to the
+    /// start of the step and detaches the entitlement rows the step read or wrote, so the context does not keep values that were never saved. Locks
+    /// taken inside the step are kept until the transaction ends.
+    /// <para>
+    /// Precondition: the context has no pending changes. The step's own saves would flush them, and a rollback would then lose them silently,
+    /// so <see cref="BeginAsync"/> refuses (throws) instead.
+    /// </para>
+    /// </summary>
+    private sealed class AtomicStep : IAsyncDisposable
+    {
+        private readonly PlatformDbContext _db;
+        private readonly Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction? _own;
+        private readonly string? _savepoint;
+        private readonly HashSet<Guid> _touched = [];
+        private readonly HashSet<Guid> _trackedBefore;
+        private bool _completed;
+
+        private AtomicStep(PlatformDbContext db, Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction? own, string? savepoint)
+        {
+            _db = db;
+            _own = own;
+            _savepoint = savepoint;
+            _trackedBefore = db.ChangeTracker.Entries<TenantEntitlement>().Select(e => e.Entity.Id).ToHashSet();
+        }
+
+        public static async Task<AtomicStep> BeginAsync(PlatformDbContext db, string name, Guid entitlementId, CancellationToken ct)
+        {
+            if (db.ChangeTracker.HasChanges())
+                throw new InvalidOperationException(
+                    "An entitlement replace or cancel needs a context with no pending changes: save or discard them first (a rollback of the step would lose them).");
+            AtomicStep step;
+            if (db.Database.CurrentTransaction is { } caller)
+            {
+                await caller.CreateSavepointAsync(name, ct);
+                step = new AtomicStep(db, null, name);
+            }
+            else
+            {
+                step = new AtomicStep(db, await db.Database.BeginTransactionAsync(ct), null);
+            }
+            step.Touched(entitlementId);
+            return step;
+        }
+
+        public void Touched(Guid id) => _touched.Add(id);
+
+        public async Task<EntitlementWriteResult> FailAsync(EntitlementWriteResult result, CancellationToken ct)
+        {
+            _completed = true;
+            await RollBackAsync(ct);
+            return result;
+        }
+
+        public async Task CommitAsync(CancellationToken ct)
+        {
+            _completed = true;
+            if (_own is not null)
+                await _own.CommitAsync(ct);
+        }
+
+        private async Task RollBackAsync(CancellationToken ct)
+        {
+            try
+            {
+                if (_own is not null)
+                    await _own.RollbackAsync(ct);
+                else if (_db.Database.CurrentTransaction is { } caller)
+                    await caller.RollbackToSavepointAsync(_savepoint!, ct);
+            }
+            finally
+            {
+                // Even when the rollback throws: everything the step tracked (read, changed or added) goes; rows the caller tracked
+                // before the step and the step never wrote stay.
+                foreach (var entry in _db.ChangeTracker.Entries<TenantEntitlement>().ToList())
+                    if (entry.State == EntityState.Added || _touched.Contains(entry.Entity.Id) || !_trackedBefore.Contains(entry.Entity.Id))
+                        entry.State = EntityState.Detached;
+            }
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            try
+            {
+                // Left without commit or refusal: an exception is on its way out. Undo the step; the exception still propagates.
+                if (!_completed)
+                {
+                    try
+                    {
+                        await RollBackAsync(CancellationToken.None);
+                    }
+                    catch (Exception e) when (e is DbException or InvalidOperationException)
+                    {
+                        // The connection or transaction is no longer usable: the caller's transaction cannot commit the step either.
+                    }
+                }
+            }
+            finally
+            {
+                if (_own is not null)
+                    await _own.DisposeAsync();
+            }
+        }
+    }
+
+    /// <summary>The exclusive app lock on (tenant, key), held until the transaction ends (re-entrant within it).</summary>
+    private static Task LockKeyAsync(PlatformDbContext db, Guid tenantId, string key, CancellationToken ct) =>
+        db.Database.ExecuteSqlRawAsync(
+            "DECLARE @r int; EXEC @r = sys.sp_getapplock @Resource = {0}, @LockMode = N'Exclusive', @LockOwner = N'Transaction', @LockTimeout = 10000; "
+            + "IF @r < 0 THROW 50090, N'EntitlementService: could not acquire the entitlement lock.', 1;",
+            [$"platform.TenantEntitlement:{tenantId:N}:{key}"], ct);
 
     private static EntitlementWriteResult? ReasonError(ref string reason)
     {

@@ -105,8 +105,8 @@ public sealed partial class OpenApiTests(PlatformFixture platform) : IAsyncLifet
         await using var production = api.WithWebHostBuilder(b =>
         {
             b.UseEnvironment("Production");
-            b.UseSetting("Account:PasswordResetUrl", "https://app.dealer.example/reset-password");
-            b.UseSetting("Account:InviteUrl", "https://app.dealer.example/accept-invite");
+            b.UseSetting("Account:PasswordResetUrl", "https://app.dealer.example/account/reset-password");
+            b.UseSetting("Account:InviteUrl", "https://app.dealer.example/account/accept-invite");
             b.UseSetting("Crm:Unsubscribe:PublicBaseUrl", "https://api.dealer.example");
             b.UseSetting("Security:Kek:Provider", "Local");
             b.UseSetting("Security:AllowLocalKek", "true");
@@ -351,6 +351,10 @@ public sealed partial class OpenApiTests(PlatformFixture platform) : IAsyncLifet
 
         // removeThirdPartyConsentSource answers 400 without its reason: documented as required.
         Assert.True(Op(root, "removeThirdPartyConsentSource").Parameter("reason", "query") is { } reason && reason.GetProperty("required").GetBoolean());
+        // Staff console Task 12: opsClearSetting answers 400 without its reason or rooftopId.
+        Assert.True(Op(root, "opsClearSetting").Parameter("reason", "query") is { } clearReason && clearReason.GetProperty("required").GetBoolean());
+        Assert.True(Op(root, "opsClearSetting").Parameter("rooftopId", "query") is { } clearRooftop && clearRooftop.GetProperty("required").GetBoolean());
+        Assert.Equal(["Internet", "Phone", "WalkIn", "Referral", "Event", "Service", "Marketing"], Values("OpsLeadSourceView", "category"));
         // adminPutConnectionSecret refuses impersonation: no impersonation headers (putSetting, the one marked write, has them).
         Assert.Null(Op(root, "adminPutConnectionSecret").Parameter("X-Impersonate-Tenant", "header"));
         Assert.NotNull(Op(root, "putSetting").Parameter("X-Impersonate-Tenant", "header"));
@@ -491,8 +495,8 @@ public sealed partial class OpenApiTests(PlatformFixture platform) : IAsyncLifet
         // If-Match: required where the endpoint answers 428 without it, optional on upserts; ETag on the responses that set it.
         foreach (var (id, required) in new[]
                  {
-                     ("adminPutConnectionSecret", true), ("opsPutConnectionSecret", true), ("setConnectionStatus", true), ("removeThirdPartyConsentSource", true),
-                     ("endEntitlement", true), ("setCampaignThroughput", true), ("putSetting", false), ("opsPutSetting", false), ("putBusinessProfile", false),
+                     ("adminPutConnectionSecret", true), ("opsPutConnectionSecret", true), ("setConnectionStatus", true), ("removeThirdPartyConsentSource", true), ("opsClearSetting", true),
+                     ("endEntitlement", true), ("replaceEntitlement", true), ("cancelScheduledEntitlement", true), ("setCampaignThroughput", true), ("putSetting", false), ("opsPutSetting", false), ("putBusinessProfile", false),
                      ("setOnboardingStep", false), ("revertBrandUnit", false), ("provisionSmsBusinessProfile", false),
                  })
         {
@@ -505,7 +509,7 @@ public sealed partial class OpenApiTests(PlatformFixture platform) : IAsyncLifet
 
         foreach (var (id, status) in new[]
                  {
-                     ("putSetting", "204"), ("opsPutSetting", "204"), ("adminPutConnectionSecret", "204"), ("grantEntitlement", "201"), ("createConnection", "201"),
+                     ("putSetting", "204"), ("opsPutSetting", "204"), ("adminPutConnectionSecret", "204"), ("grantEntitlement", "201"), ("replaceEntitlement", "201"), ("cancelScheduledEntitlement", "200"), ("createConnection", "201"),
                      ("addThirdPartyConsentSource", "201"), ("setOnboardingStep", "200"), ("putBusinessProfile", "200"), ("setCampaignThroughput", "200"),
                  })
             Assert.True(Op(root, id).Body.GetProperty("responses").GetProperty(status).TryGetProperty("headers", out var headers) && headers.TryGetProperty("ETag", out _),

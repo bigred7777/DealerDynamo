@@ -33,7 +33,9 @@ describe("ResetPasswordPage", () => {
     const app = renderApp(link, <BackButton />);
     holder.app = app;
 
-    expect(await screen.findByRole("heading", { level: 1, name: "Choose a new password" })).toHaveFocus();
+    expect(await screen.findByRole("heading", { level: 1, name: "Choose a new password" })).toBeInTheDocument();
+    // A fresh load leaves focus alone; the next step moves it to the heading.
+    expect(document.body).toHaveFocus();
     expect(app.location()).toBe("/account/reset-password");
     expect(app.locations.filter((l) => l.includes(resetToken) || l.includes("reset.person"))).toHaveLength(1);
     expect(app.locations.at(-1)).not.toMatch(/token|email/);

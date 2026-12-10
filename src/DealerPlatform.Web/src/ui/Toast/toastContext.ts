@@ -13,6 +13,8 @@ export interface ToastApi {
    * toast's Close button is outside its focus trap, and screen readers hear only the announcement.
    */
   show: (message: string, options?: ToastOptions) => void;
+  /** Removes every toast at once (the app calls it when a session ends, so nothing from it shows on the sign-in page). */
+  dismissAll: () => void;
 }
 
 export const ToastContext = createContext<ToastApi | null>(null);

@@ -1,0 +1,129 @@
+/* The staff dealer list. Fits 1024 to 1280 px wide (and more) beside the side menu without the page scrolling sideways: the
+   filters wrap, and the table's own region scrolls if a very long name ever makes it wider than the space. */
+
+/* "New dealer": a link (it opens a page), drawn like the primary button. */
+.newDealer {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--control-min-height);
+  padding: var(--space-2) var(--space-4);
+  border: 1px solid transparent;
+  border-radius: var(--radius-control);
+  background: var(--color-primary);
+  color: var(--color-text-inverse);
+  font-size: var(--font-size-md);
+  font-weight: var(--font-weight-semibold);
+  line-height: var(--line-height-heading);
+  text-decoration: none;
+}
+
+.newDealer:hover {
+  background: var(--color-primary-hover);
+  color: var(--color-text-inverse);
+}
+
+.newDealer:focus-visible {
+  outline: var(--focus-ring-width) solid var(--color-focus);
+  outline-offset: var(--focus-ring-offset);
+}
+
+@media (forced-colors: active) {
+  .newDealer {
+    border-color: LinkText;
+  }
+}
+
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: var(--space-4);
+  margin: var(--space-5) 0 var(--space-3);
+}
+
+.search {
+  flex: 1 1 18rem;
+  max-width: 28rem;
+  min-width: 0;
+}
+
+.status {
+  flex: 0 1 12rem;
+  min-width: 10rem;
+}
+
+/* Lined up with the controls, below the labels of the fields beside it. */
+.closed {
+  flex: 0 1 14rem;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding-top: var(--space-6);
+}
+
+.closedReason {
+  margin: 0;
+  font-size: var(--font-size-xs);
+  color: var(--color-text-muted);
+}
+
+.results {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+/* One line high whether or not it has text, so the table never moves when "Updating" or the summary comes and goes. */
+.resultsBar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-height: calc(var(--font-size-md) * var(--line-height-body));
+  font-size: var(--font-size-md);
+}
+
+.summary {
+  margin: 0;
+  color: var(--color-text-muted);
+}
+
+.resultsBody {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.updating {
+  color: var(--color-text-muted);
+  font-style: italic;
+}
+
+/* The first load: about the height of a page of rows, so the rows arriving do not push the paging down from nothing. */
+.loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 24rem;
+}
+
+.channel {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-1);
+}
+
+.unavailable {
+  color: var(--color-text-muted);
+  font-style: italic;
+}
+
+.pager {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}

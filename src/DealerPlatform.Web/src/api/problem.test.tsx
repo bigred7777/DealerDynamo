@@ -1,4 +1,4 @@
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
@@ -11,6 +11,7 @@ import { server } from "../test/server";
 import { api } from "./client";
 import { ifMatch, readEtag } from "./etag";
 import { ApiError, isStaleWrite, toApiError } from "./problem";
+import { useAppMutation } from "./useAppMutation";
 
 function problem(status: number, body: unknown, headers: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/problem+json", ...headers } });
@@ -68,6 +69,17 @@ describe("toApiError", () => {
     expect(invalid.messages).toBeUndefined();
   });
 
+  it("keeps the problem's detail apart from the message", () => {
+    const refusal = toApiError(problem(400, {}), {
+      type: "https://dealer-platform/errors/validation-failed",
+      title: "The request is not valid.",
+      detail: "Unknown plan.",
+    });
+    expect(refusal.message).toBe("The request is not valid.");
+    expect(refusal.serverDetail).toBe("Unknown plan.");
+    expect(toApiError(problem(400, {}), { title: "The request is not valid." }).serverDetail).toBeUndefined();
+  });
+
   it("Message_is_safe_to_show", () => {
     // A body that is not a problem document (a proxy's HTML page, an echo of the request) never reaches the message.
     const html = toApiError(new Response("<html>secret-ish</html>", { status: 502 }), "<html>secret-ish</html>");
@@ -120,7 +132,7 @@ function SettingForm() {
       return { value: row?.value ?? "", etag: row?.rowVersion ?? "" };
     },
   });
-  const save = useMutation({
+  const save = useAppMutation({
     mutationFn: async (next: string) => {
       const etag = setting.data?.etag ?? "";
       const { error, response } = await api.PUT("/ops/tenants/{tenantId}/settings/{key}", {
@@ -210,5 +222,33 @@ describe("conflict handling", () => {
       expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     });
     expect(screen.getByLabelText("Greeting")).toHaveValue("Good morning");
+  });
+});
+
+describe("reasonCodeOf", () => {
+  it("takes the reasonCode member, else a problem type that is its own reason", async () => {
+    const { ApiError, problemType, reasonCodeOf } = await import("./problem");
+    expect(reasonCodeOf(new ApiError(409, "x", { reasonCode: "account-changed", type: problemType("conflict") }))).toBe("account-changed");
+    expect(reasonCodeOf(new ApiError(409, "x", { type: problemType("tenant-closed") }))).toBe("tenant-closed");
+    expect(reasonCodeOf(new ApiError(409, "x", { type: problemType("conflict") }))).toBeUndefined();
+  });
+
+  it("Onboarding_refusals_without_a_reason_code_take_their_type_and_keep_the_blocking_step", async () => {
+    const { problemType, reasonCodeOf } = await import("./problem");
+    const outOfOrder = toApiError(
+      problem(409, { type: problemType("onboarding-out-of-order"), title: "An earlier onboarding step is not done.", blockingStep: "brand" }),
+      { type: problemType("onboarding-out-of-order"), title: "An earlier onboarding step is not done.", blockingStep: "brand" },
+    );
+    expect(reasonCodeOf(outOfOrder)).toBe("onboarding-out-of-order");
+    expect(outOfOrder.blockingStep).toBe("brand");
+    for (const slug of ["onboarding-profile-missing", "onboarding-brand-registered"]) {
+      expect(reasonCodeOf(toApiError(problem(409, {}), { type: problemType(slug) }))).toBe(slug);
+    }
+    // A provisioning action's out-of-order answer names its own code, which wins.
+    const action = toApiError(problem(409, {}), { type: problemType("onboarding-out-of-order"), reasonCode: "subaccount-missing", blockingStep: "subaccount" });
+    expect(reasonCodeOf(action)).toBe("subaccount-missing");
+    expect(action.blockingStep).toBe("subaccount");
+    // Other refusals have no blocking step.
+    expect(toApiError(problem(409, {}), { type: problemType("conflict") }).blockingStep).toBeUndefined();
   });
 });

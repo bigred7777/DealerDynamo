@@ -235,6 +235,52 @@ public class GrantTests(SqlServerFixture sql)
     }
 
     [Fact]
+    public async Task Only_the_operator_login_may_delete_a_tenant_setting()
+    {
+        // Staff console Task 12 (migration PlatformTenantSettingClear): clearing a store's value deletes its row on the operator login; the
+        // manifest keeps TenantSetting ReadWrite, so dealers (dp_app) never delete one.
+        var grants = (await Db.QueryAsync(sql.AdminConnectionString, """
+                SELECT USER_NAME(grantee_principal_id) + ' ' + state_desc COLLATE DATABASE_DEFAULT FROM sys.database_permissions
+                WHERE class = 1 AND major_id = OBJECT_ID(N'platform.TenantSetting') AND permission_name = 'DELETE';
+                """))
+            .Select(r => (string)r[0]!).ToArray();
+        Assert.Equal(["dp_platform GRANT"], grants);
+        Assert.Equal("ReadWrite", await Db.ScalarAsync(sql.AdminConnectionString,
+            "SELECT AppAccess FROM security.TableAccess WHERE SchemaName = N'platform' AND TableName = N'TenantSetting'"));
+    }
+
+    [Fact]
+    public async Task Operator_login_deletes_only_the_pinned_tenants_settings()
+    {
+        // Row-level security still binds the DELETE grant: pinned to tenant A, the operator login cannot delete tenant B's row.
+        var (a, _) = await TestData.SeedTenantAsync(sql, "SetA " + Unique());
+        var (b, _) = await TestData.SeedTenantAsync(sql, "SetB " + Unique());
+        Guid aRow, bRow;
+        await using (var db = TenantScope.Create(sql, a))
+        {
+            var row = new TenantSetting { TenantId = a, Key = "sms.senderName", Value = "A Motors" };
+            db.Add(row);
+            await db.SaveChangesAsync();
+            aRow = row.Id;
+        }
+        await using (var db = TenantScope.Create(sql, b))
+        {
+            var row = new TenantSetting { TenantId = b, Key = "sms.senderName", Value = "B Motors" };
+            db.Add(row);
+            await db.SaveChangesAsync();
+            bRow = row.Id;
+        }
+
+        await using (var platform = await Db.OpenAsync(sql.PlatformConnectionString, a))
+        {
+            Assert.Equal(0, (int)(await Db.ScalarAsync(platform, "DELETE platform.TenantSetting WHERE Id = @id; SELECT @@ROWCOUNT;", ("@id", bRow)))!);
+            Assert.Equal(1, (int)(await Db.ScalarAsync(platform, "DELETE platform.TenantSetting WHERE Id = @id; SELECT @@ROWCOUNT;", ("@id", aRow)))!);
+        }
+        await using (var admin = await Db.OpenAsync(sql.AdminConnectionString, b))
+            Assert.Equal(1, (int)(await Db.ScalarAsync(admin, "SELECT COUNT(*) FROM platform.TenantSetting WHERE Id = @id", ("@id", bRow)))!);
+    }
+
+    [Fact]
     public async Task Read_proc_write_tables_grant_select_and_explicitly_deny_writes()
     {
         await using var conn = await Db.OpenAsync(sql.AdminConnectionString);

@@ -31,9 +31,26 @@ export interface AuthContextValue {
   user?: MeResponse | undefined;
   /** Set only when `state` is "signedOut"; see `SignedOutReason`. */
   signedOutReason?: SignedOutReason | undefined;
+  /**
+   * True from the moment a session ends (sign-out or expiry) until the sign-in page is shown. The provider is already taking the
+   * person to sign-in (remembering the page when the session expired), so guards show a loading state instead of redirecting or
+   * remembering the page themselves.
+   */
+  endingSession?: boolean | undefined;
+  /**
+   * Called by the sign-in pages the moment a sign-in succeeds (a full or a restricted session now exists): forgets the signed-out
+   * visitor's antiforgery token, stops any write that began before the sign-in from being sent under the new session, and tells
+   * this browser's other tabs. After a full sign-in, call `refresh()` next to load who signed in. When the sign-in answer says the
+   * authenticator app must be set up first, pass "enrollmentRequired" instead: the state becomes signed out with that reason at
+   * once (what the role check would answer), so the enrolment page counts as a session in progress and is ended like one.
+   */
+  sessionStarted(restricted?: "enrollmentRequired"): void;
   /** Runs the role check again (`GET /ops/me`, then `GET /api/me`). The state stays as it is while the check runs. */
   refresh(): Promise<void>;
-  /** Signs out on the server, clears the query cache and the antiforgery token, and goes to `/sign-in`. */
+  /**
+   * Signs out on the server, clears the antiforgery token, and goes to `/sign-in`; the query cache is cleared on arrival there, once
+   * the previous page has gone. Local state is cleared whether or not the server answered.
+   */
   signOut(): Promise<void>;
 }
 

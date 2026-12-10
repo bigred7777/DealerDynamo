@@ -62,6 +62,20 @@ describe("Toast", () => {
     expect(screen.getAllByRole("status")).toHaveLength(1);
   });
 
+  it("has no Notifications region while there are no toasts", async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime.bind(vi) });
+    render(
+      <ToastProvider>
+        <Saver />
+      </ToastProvider>,
+    );
+    expect(screen.queryByRole("region", { name: "Notifications" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    expect(screen.getByRole("region", { name: "Notifications" })).toBeInTheDocument();
+    await user.click(visible().getByRole("button", { name: "Close" }));
+    expect(screen.queryByRole("region", { name: "Notifications" })).not.toBeInTheDocument();
+  });
+
   it("shows the toasts with their Close buttons in a labelled region outside the live region", async () => {
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime.bind(vi) });
     render(
@@ -148,7 +162,8 @@ describe("Toast", () => {
     act(() => {
       vi.advanceTimersByTime(200);
     });
-    expect(visible().queryByText("Limit saved.")).not.toBeInTheDocument();
+    // The last toast has gone, and the region with it.
+    expect(screen.queryByRole("region", { name: "Notifications" })).not.toBeInTheDocument();
   });
 
   it("can be dismissed by keyboard, with its Close button or Escape", async () => {
@@ -170,7 +185,8 @@ describe("Toast", () => {
 
     screen.getByRole("button", { name: "Close" }).focus();
     await user.keyboard("{Escape}");
-    expect(visible().queryByText("Limit saved.")).not.toBeInTheDocument();
+    // The last toast has gone, and the region with it.
+    expect(screen.queryByRole("region", { name: "Notifications" })).not.toBeInTheDocument();
   });
 
   it("does not dismiss itself while the pointer or focus is on it", async () => {
@@ -203,7 +219,8 @@ describe("Toast", () => {
     act(() => {
       vi.advanceTimersByTime(toastDuration + 100);
     });
-    expect(visible().queryByText("Limit saved.")).not.toBeInTheDocument();
+    // The last toast has gone, and the region with it.
+    expect(screen.queryByRole("region", { name: "Notifications" })).not.toBeInTheDocument();
   });
 
   it("marks the tone in words as well as colour", async () => {

@@ -88,10 +88,14 @@ public sealed class OpsTests(PlatformFixture platform) : IAsyncLifetime
         adminDisplayName = "Pat Admin",
     };
 
-    private async Task<Guid> CreateTenantAsync(Operator op, string adminEmail, string plan = "crm-web")
+    private async Task<Guid> CreateTenantAsync(Operator op, string adminEmail, string plan = "crm-web") =>
+        (await CreateTenantWithAdminAsync(op, adminEmail, plan)).TenantId;
+
+    /// <summary>Creates a tenant and returns the response's tenant id and the invited administrator's user id.</summary>
+    private async Task<(Guid TenantId, Guid AdminUserId)> CreateTenantWithAdminAsync(Operator op, string adminEmail, string plan = "crm-web")
     {
         var created = await JsonAsync(await op.Client.PostAsJsonAsync("/ops/tenants", NewTenantBody(adminEmail, plan)), HttpStatusCode.Created);
-        return created.GetProperty("tenantId").GetGuid();
+        return (created.GetProperty("tenantId").GetGuid(), created.GetProperty("adminUserId").GetGuid());
     }
 
     /// <summary>Audit rows of <paramref name="tenantId"/> with <paramref name="action"/> (admin connection, as that tenant).</summary>
@@ -130,7 +134,7 @@ public sealed class OpsTests(PlatformFixture platform) : IAsyncLifetime
     {
         var op = await OperatorAsync();
         var adminEmail = TestSignIn.NewEmail();
-        var t = await CreateTenantAsync(op, adminEmail);
+        var (t, adminUserId) = await CreateTenantWithAdminAsync(op, adminEmail);
 
         await using var admin = await Db.OpenAsync(Sql.AdminConnectionString, t);
         Assert.Equal("Trial", await Db.ScalarAsync(admin, "SELECT Status FROM platform.Tenant WHERE Id = @t", ("@t", t)));
@@ -152,6 +156,7 @@ public sealed class OpsTests(PlatformFixture platform) : IAsyncLifetime
         var users = await Db.QueryAsync(admin, "SELECT Id, Email, DisplayName, Status, IdentityProviderSubject FROM platform.[User] WHERE TenantId = @t", ("@t", t));
         var user = Assert.Single(users);
         var userId = (Guid)user[0]!;
+        Assert.Equal(userId, adminUserId); // the response names the invited administrator
         Assert.Equal(adminEmail, user[1]);
         Assert.Equal("Pat Admin", user[2]);
         Assert.Equal("Invited", user[3]);
@@ -221,12 +226,8 @@ public sealed class OpsTests(PlatformFixture platform) : IAsyncLifetime
     {
         var op = await OperatorAsync();
         var adminEmail = TestSignIn.NewEmail();
-        var t = await CreateTenantAsync(op, adminEmail, "crm");
+        var (t, userId) = await CreateTenantWithAdminAsync(op, adminEmail, "crm");
         var first = _api.Emails.LastLink(AccountEmailKind.Invite, adminEmail);
-
-        Guid userId;
-        await using (var admin = await Db.OpenAsync(Sql.AdminConnectionString, t))
-            userId = (Guid)(await Db.ScalarAsync(admin, "SELECT Id FROM platform.[User] WHERE TenantId = @t", ("@t", t)))!;
         await ExpectAsync(await op.Client.PostAsJsonAsync($"/ops/tenants/{t}/users/{userId}/invite", new { }), HttpStatusCode.NoContent);
         var second = _api.Emails.LastLink(AccountEmailKind.Invite, adminEmail);
         Assert.NotEqual(first, second);
@@ -518,10 +519,7 @@ public sealed class OpsTests(PlatformFixture platform) : IAsyncLifetime
         var created = await JsonAsync(await op.Client.PostAsJsonAsync("/ops/tenants", NewTenantBody(adminEmail, "crm")), HttpStatusCode.Created);
         Assert.False(created.GetProperty("inviteSent").GetBoolean());
         var t = created.GetProperty("tenantId").GetGuid();
-
-        Guid userId;
-        await using (var admin = await Db.OpenAsync(Sql.AdminConnectionString, t))
-            userId = (Guid)(await Db.ScalarAsync(admin, "SELECT Id FROM platform.[User] WHERE TenantId = @t", ("@t", t)))!;
+        var userId = created.GetProperty("adminUserId").GetGuid();
         await ProblemAsync(await op.Client.PostAsJsonAsync($"/ops/tenants/{t}/users/{userId}/invite", new { }), HttpStatusCode.BadGateway,
             "https://dealer-platform/errors/invite-email-failed");
 

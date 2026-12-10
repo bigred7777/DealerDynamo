@@ -14,8 +14,22 @@ import {
 } from "../../test/fakeAccount";
 import { problemResponse } from "../../test/handlers";
 import { useAuth } from "../../app/useAuth";
+import { routes } from "../../app/routes";
+import { BackButton } from "../../test/BackButton";
 import { renderApp } from "../../test/renderApp";
+import { withRouteElement } from "../../test/routeTable";
 import { server } from "../../test/server";
+
+const endedNotice = "Your session has ended. Sign in again to carry on where you were.";
+/** The app's routes with a plain page in place of the dealer list, which would ask the API for dealers. */
+const table = () => withRouteElement(routes, "/dealers", <h1>Test dealers page</h1>);
+
+async function signInWithPassword(user: ReturnType<typeof userEvent.setup>) {
+  await user.type(await screen.findByLabelText(/^Email address/), fakeEmail.staff);
+  await user.type(screen.getByLabelText(/^Password/), fakePassword);
+  await user.click(screen.getByRole("button", { name: "Sign in" }));
+  await screen.findByText(fakeAuthenticatorUri);
+}
 
 function ReasonReadout() {
   const { state, signedOutReason } = useAuth();
@@ -67,6 +81,8 @@ describe("EnrollAuthenticatorPage", () => {
     const list = screen.getByRole("list", { name: "Recovery codes" });
     expect(within(list).getAllByRole("listitem").map((item) => item.textContent)).toEqual(fakeRecoveryCodes);
     expect(screen.queryByText(fakeAuthenticatorUri)).not.toBeInTheDocument();
+    // Leaving or reloading the page loses the codes, and the page says so.
+    expect(screen.getByText(/If you leave or reload this page before saving them, they are lost\./)).toBeInTheDocument();
     expect(await axe(document.body)).toHaveNoViolations();
 
     await user.click(screen.getByRole("button", { name: "Copy codes" }));
@@ -92,7 +108,131 @@ describe("EnrollAuthenticatorPage", () => {
     server.use(...fakeAccountServer({ kind: "staff", session: "full" }).handlers);
     renderApp("/account/authenticator");
     expect(await screen.findByRole("alert")).toHaveTextContent("This account already has an authenticator app set up.");
-    expect(screen.getByRole("link", { name: "Continue" })).toHaveAttribute("href", "/");
+    // The role check has answered: the link leads to this account's start page.
+    expect(await screen.findByRole("link", { name: "Continue" })).toHaveAttribute("href", "/dealers");
+  });
+
+  it("the recovery codes stay until confirmed, although the role check has already found a full session", async () => {
+    const fake = fakeAccountServer({ kind: "staff", enrolled: false });
+    server.use(...fake.handlers);
+    const app = renderApp("/sign-in", <ReasonReadout />, { routes: table() });
+    const user = userEvent.setup();
+    await signInWithPassword(user);
+    expect(screen.getByTestId("auth-reason")).toHaveTextContent("signedOut:enrollmentRequired");
+
+    await user.type(screen.getByLabelText(/^Code/), fakeTotp);
+    await user.click(screen.getByRole("button", { name: "Check code" }));
+
+    // The app learns at once that the session is a full one...
+    await waitFor(() => {
+      expect(screen.getByTestId("auth-reason")).toHaveTextContent("staff:");
+    });
+    await sleep(100);
+    // ...and the codes are still there, on the same page, with nothing moved on.
+    expect(app.location()).toBe("/account/authenticator");
+    const codes = within(screen.getByRole("list", { name: "Recovery codes" })).getAllByRole("listitem");
+    expect(codes.map((code) => code.textContent)).toEqual(fakeRecoveryCodes);
+    // Continue still needs the confirmation.
+    await user.click(screen.getByRole("button", { name: "Continue" }));
+    expect(await screen.findByText("Tick the box to confirm you have saved the codes.")).toBeInTheDocument();
+    expect(app.location()).toBe("/account/authenticator");
+    await user.click(screen.getByRole("checkbox", { name: "I have saved these" }));
+    await user.click(screen.getByRole("button", { name: "Continue" }));
+    expect(await screen.findByRole("heading", { name: "Test dealers page" })).toBeInTheDocument();
+    expect(app.location()).toBe("/dealers");
+  });
+
+  it("Back at the recovery codes, before the role check has answered, still leads to the start page with no loop", async () => {
+    const fake = fakeAccountServer({ kind: "staff", enrolled: false });
+    server.use(...fake.handlers);
+    const app = renderApp("/sign-in", <><ReasonReadout /><BackButton /></>, { routes: table() });
+    const user = userEvent.setup();
+    await signInWithPassword(user);
+    // The role check that follows the code is held, so the app still believes the session is the restricted one.
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    server.use(
+      http.get(
+        "/ops/me",
+        async () => {
+          await gate;
+        },
+        { once: true },
+      ),
+    );
+    await user.type(screen.getByLabelText(/^Code/), fakeTotp);
+    await user.click(screen.getByRole("button", { name: "Check code" }));
+    expect(await screen.findByText(fakeRecoveryCodes[0] ?? "")).toBeInTheDocument();
+    expect(screen.getByTestId("auth-reason")).toHaveTextContent("signedOut:enrollmentRequired");
+
+    // Back: the sign-in page sends a restricted session to enrolment again, which finds the account already set up.
+    await user.click(screen.getByRole("button", { name: "Test back" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("This account already has an authenticator app set up.");
+    // That page checks who is signed in, so its way on leads somewhere.
+    await user.click(await screen.findByRole("link", { name: "Continue" }));
+
+    expect(await screen.findByRole("heading", { name: "Test dealers page" })).toBeInTheDocument();
+    release();
+    await sleep(200);
+    expect(app.location()).toBe("/dealers");
+    expect(screen.getByTestId("auth-reason")).toHaveTextContent("staff:");
+    // No loop: sign-in, enrolment, (back to) sign-in, enrolment, dealers; and a handful of requests.
+    expect(app.locations).toEqual(["/sign-in", "/account/authenticator", "/sign-in", "/account/authenticator", "/dealers"]);
+    expect(fake.requests.filter((r) => r.path === "/api/account/authenticator")).toHaveLength(2);
+    expect(fake.requests.filter((r) => r.path === "/ops/me").length).toBeLessThanOrEqual(4);
+  });
+
+  it("Back at the recovery codes after the role check has answered goes straight to the start page", async () => {
+    const fake = fakeAccountServer({ kind: "staff", enrolled: false });
+    server.use(...fake.handlers);
+    const app = renderApp("/sign-in", <><ReasonReadout /><BackButton /></>, { routes: table() });
+    const user = userEvent.setup();
+    await signInWithPassword(user);
+    await user.type(screen.getByLabelText(/^Code/), fakeTotp);
+    await user.click(screen.getByRole("button", { name: "Check code" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("auth-reason")).toHaveTextContent("staff:");
+    });
+
+    await user.click(screen.getByRole("button", { name: "Test back" }));
+
+    expect(await screen.findByRole("heading", { name: "Test dealers page" })).toBeInTheDocument();
+    await sleep(200);
+    expect(app.locations).toEqual(["/sign-in", "/account/authenticator", "/sign-in", "/dealers"]);
+    expect(fake.requests.filter((r) => r.path === "/api/account/authenticator")).toHaveLength(1);
+  });
+
+  it("a session that is still restricted cannot reach a guarded page", async () => {
+    const fake = fakeAccountServer({ kind: "staff", enrolled: false, session: "restricted" });
+    server.use(...fake.handlers);
+    const app = renderApp("/dealers", <ReasonReadout />, { routes: table() });
+
+    expect(await screen.findByText(fakeAuthenticatorUri)).toBeInTheDocument();
+    await sleep(200);
+    expect(app.location()).toBe("/account/authenticator");
+    expect(screen.getByTestId("auth-reason")).toHaveTextContent("signedOut:enrollmentRequired");
+    expect(screen.queryByRole("heading", { name: "Test dealers page" })).not.toBeInTheDocument();
+    expect(app.locations.length).toBeLessThanOrEqual(3);
+  });
+
+  it("a session the role check still refuses, on an account already set up, is offered a way out instead of a loop", async () => {
+    // Should not happen, but the server's two answers are separate: restricted for the role check, set up for the setup key.
+    const fake = fakeAccountServer({ kind: "staff", enrolled: true, session: "restricted" });
+    server.use(...fake.handlers);
+    const app = renderApp("/account/authenticator", <ReasonReadout />, { routes: table() });
+
+    expect(await screen.findByRole("alert")).toHaveTextContent("This account already has an authenticator app set up.");
+    const out = await screen.findByRole("button", { name: "Sign out and sign in again" });
+    expect(screen.queryByRole("link", { name: "Continue" })).not.toBeInTheDocument();
+    await sleep(200);
+    expect(app.locations).toEqual(["/account/authenticator"]);
+    expect(fake.requests.filter((r) => r.path === "/api/account/authenticator")).toHaveLength(1);
+
+    await userEvent.setup().click(out);
+    expect(await screen.findByLabelText(/^Email address/)).toBeInTheDocument();
+    expect(app.location()).toBe("/sign-in");
   });
 
   it("a refused account is told so, with sign out and no retry", async () => {
@@ -143,6 +283,8 @@ describe("EnrollAuthenticatorPage", () => {
     expect(await screen.findByLabelText(/^Email address/)).toBeInTheDocument();
     await sleep(200);
     expect(app.location()).toBe("/sign-in");
+    // The sign-in page says why the person is there.
+    expect(screen.getByText(endedNotice)).toBeInTheDocument();
     expect(screen.getByTestId("auth-reason")).toHaveTextContent("signedOut:");
     expect(screen.getByTestId("auth-reason")).not.toHaveTextContent("enrollmentRequired");
     expect(fake.requests.filter((r) => r.path === "/api/account/authenticator")).toHaveLength(1);
@@ -173,6 +315,7 @@ describe("EnrollAuthenticatorPage", () => {
     expect(await screen.findByLabelText(/^Email address/)).toBeInTheDocument();
     await sleep(200);
     expect(app.location()).toBe("/sign-in");
+    expect(screen.getByText(endedNotice)).toBeInTheDocument();
     expect(screen.getByTestId("auth-reason")).not.toHaveTextContent("enrollmentRequired");
     expect(fake.requests.filter((r) => r.path === "/api/account/authenticator/verify")).toHaveLength(1);
     expect(fake.requests.filter((r) => r.path === "/api/account/authenticator")).toHaveLength(1);
@@ -190,6 +333,8 @@ describe("EnrollAuthenticatorPage", () => {
     await waitFor(() => {
       expect(app.location()).toBe("/sign-in");
     });
+    // Nobody was signed in: no session ended.
+    expect(screen.queryByText(endedNotice)).not.toBeInTheDocument();
   });
 
   it("leaving the page drops the setup key from the query cache", async () => {

@@ -13,6 +13,13 @@ const apiOrigin =
   process.env["DP_API_ORIGIN"] ??
   "https://localhost:52133";
 
+// Tests run in one fixed time zone, whatever the machine's, so date tests mean the same everywhere. Set here, before anything reads a
+// date, and passed to the test workers below; tests that need another zone pass dates computed for it rather than changing this.
+const testTimeZone = "America/New_York";
+if (process.env["VITEST"] !== undefined) {
+  process.env["TZ"] = testTimeZone;
+}
+
 export default defineConfig({
   // HTTPS in development: the API's __Host- cookies are accepted only over HTTPS. The plugin makes a self-signed certificate under
   // node_modules/.vite at first start; no certificate or key is committed.
@@ -34,6 +41,7 @@ export default defineConfig({
   test: {
     environment: "jsdom",
     setupFiles: ["./src/test/setup.ts"],
+    env: { TZ: testTimeZone },
     include: ["src/**/*.test.{ts,tsx}", "config/**/*.test.ts"],
     // Type-level tests: the files below are also checked by the TypeScript compiler as part of `npm test`.
     typecheck: {

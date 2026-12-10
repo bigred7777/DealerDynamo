@@ -27,8 +27,8 @@ public sealed class StartupValidationTests(PlatformFixture platform)
     {
         ["Redis:ConnectionString"] = "redis.internal:6380,password=s3cret-redis,ssl=true",
         ["Redis:Environment"] = "prod",
-        ["Account:PasswordResetUrl"] = "https://app.dealer.example/reset-password",
-        ["Account:InviteUrl"] = "https://app.dealer.example/accept-invite",
+        ["Account:PasswordResetUrl"] = "https://app.dealer.example/account/reset-password",
+        ["Account:InviteUrl"] = "https://app.dealer.example/account/accept-invite",
         ["Security:Kek:Provider"] = "AzureKeyVault",
         ["Security:Kek:AzureKeyVault:KeyId"] = "https://kek-example.vault.azure.net/keys/dp-kek",
         ["Crm:Webhooks:SigningKey"] = "s3cret-webhook-signing-key-0123456789abcdef",
@@ -82,10 +82,10 @@ public sealed class StartupValidationTests(PlatformFixture platform)
     [InlineData("Redis:Environment", null)]
     [InlineData("Redis:Environment", "dev")]
     [InlineData("Account:PasswordResetUrl", null)]
-    [InlineData("Account:PasswordResetUrl", "https://localhost/reset-password")]
-    [InlineData("Account:PasswordResetUrl", "http://app.dealer.example/reset-password")]
-    [InlineData("Account:PasswordResetUrl", "/reset-password")]
-    [InlineData("Account:InviteUrl", "https://127.0.0.1/accept-invite")]
+    [InlineData("Account:PasswordResetUrl", "https://localhost/account/reset-password")]
+    [InlineData("Account:PasswordResetUrl", "http://app.dealer.example/account/reset-password")]
+    [InlineData("Account:PasswordResetUrl", "/account/reset-password")]
+    [InlineData("Account:InviteUrl", "https://127.0.0.1/account/accept-invite")]
     [InlineData("Crm:Webhooks:SigningKey", null)]
     [InlineData("Crm:Webhooks:SigningKey", "")]
     [InlineData("Crm:Webhooks:SigningKey", "s3cret-too-short")]

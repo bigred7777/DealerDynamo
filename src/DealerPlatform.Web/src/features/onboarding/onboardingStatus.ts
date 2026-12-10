@@ -1,0 +1,130 @@
+import { formatDate } from "../../app/dates";
+import type { StepDefinition } from "./stepCatalog";
+import type { Connection, StepView } from "./types";
+
+/**
+ * A step's status as the wizard shows it, in six words. From the server's step:
+ * - `NotStarted` → Not started. Also an `InProgress` step that an earlier step prepared but that has not been run since that earlier
+ *   step finished (the campaign step creates the messaging service and leaves its step `InProgress`).
+ * - `InProgress` with no error, updated less than `staleAfterMs` ago → In progress (an action is running now; polled).
+ * - `InProgress` with an error (`provider-outcome-unknown`, `provider-unavailable`) or updated longer ago → Needs attention, marked
+ *   `unfinished`: nothing will move it, so staff run the step again (it checks what already exists before creating anything).
+ * - `WaitingOnProvider` → Waiting (polled slowly: the server asks the provider every 15 minutes).
+ * - `ActionRequired` → Needs attention, with the code in `lastError`.
+ * - `Failed` → Failed. Only staff set it, and only on a step completed by hand.
+ * - `Done` → Done; with a `lastError` it carries a note (a warning, or "a new test text is on its way").
+ * Manual steps never run, so `InProgress` on one is simply In progress, never polled and never unfinished.
+ */
+export type StepState = "notStarted" | "inProgress" | "waiting" | "needsAttention" | "failed" | "done";
+
+export const stateWords: Readonly<Record<StepState, string>> = {
+  notStarted: "Not started",
+  inProgress: "In progress",
+  waiting: "Waiting",
+  needsAttention: "Needs attention",
+  failed: "Failed",
+  done: "Done",
+};
+
+/** How often a step on screen asks for a re-read: `fast` while an action runs, `slow` while it waits on the provider. */
+export type PollSpeed = "fast" | "slow" | false;
+
+export interface StepStatus {
+  state: StepState;
+  words: string;
+  /** The code to explain (Needs attention, Failed), or of a Done step's note. */
+  code?: string | undefined;
+  /** In progress but nothing will finish it: run the step again. */
+  unfinished?: boolean | undefined;
+  /** A Done step's note: `warn` for a known problem (run again), `info` for something on its way. */
+  note?: "warn" | "info" | undefined;
+  polls: PollSpeed;
+}
+
+/** An `InProgress` step older than this is no longer running: the request that set it ended without finishing it. */
+export const staleAfterMs = 5 * 60_000;
+export const fastPollMs = 15_000;
+export const slowPollMs = 60_000;
+
+/** Done-step codes that are not a problem: something is on its way. */
+const infoCodes = new Set(["test-send-pending", "webhook-promote-pending"]);
+
+function status(state: StepState, extra: Partial<StepStatus> = {}): StepStatus {
+  return { state, words: stateWords[state], polls: false, ...extra };
+}
+
+export interface ServerStepContext {
+  definition: Pick<StepDefinition, "manual">;
+  /** The server step before this one in its track and unit (undefined for the first). */
+  previous?: StepView | undefined;
+  now: Date;
+}
+
+/** The status of a step whose source is the server's step (see `StepState`). */
+export function serverStepStatus(step: StepView, { definition, previous, now }: ServerStepContext): StepStatus {
+  const code = step.lastError ?? undefined;
+  switch (step.status) {
+    case "NotStarted":
+      return status("notStarted");
+    case "WaitingOnProvider":
+      return status("waiting", { polls: "slow" });
+    case "ActionRequired":
+      return status("needsAttention", { code });
+    case "Failed":
+      return status("failed", { code });
+    case "Done":
+      return status("done", code === undefined ? {} : { code, note: infoCodes.has(code) ? "info" : "warn" });
+    case "InProgress": {
+      if (definition.manual) return status("inProgress");
+      const updated = step.updatedAt === null ? Number.NaN : Date.parse(step.updatedAt);
+      if (previous !== undefined && code === undefined) {
+        const previousUpdated = previous.updatedAt === null ? Number.NaN : Date.parse(previous.updatedAt);
+        if (previous.status !== "Done" || previousUpdated > updated) return status("notStarted");
+      }
+      const fresh = code === undefined && !Number.isNaN(updated) && now.getTime() - updated < staleAfterMs;
+      return fresh ? status("inProgress", { polls: "fast" }) : status("needsAttention", { code, unfinished: true });
+    }
+  }
+}
+
+/** "Business details": saved or not (the step's `hasProfile`; the details themselves are never returned). */
+export function profileStatus(step: StepView | undefined): StepStatus {
+  return step?.hasProfile === true ? status("done") : status("notStarted");
+}
+
+/**
+ * "Twilio account" of the brand unit `rooftopId` (null: the group), from the dealer's connections: its Twilio texting connections
+ * that are not switched off. None → Not started; Active → Done; AuthFailed → Needs attention (the connection's error, else
+ * `twilio-auth-failed`); Draft → Needs attention (`connection-draft`).
+ */
+export function connectionStatus(connections: readonly Connection[], rooftopId: string | null): StepStatus {
+  const own = connections.filter((c) => c.provider === "Twilio" && c.channel === "Sms" && c.rooftopId === rooftopId && c.status !== "Disabled");
+  if (own.some((c) => c.status === "Active")) return status("done");
+  const failed = own.find((c) => c.status === "AuthFailed");
+  if (failed !== undefined) return status("needsAttention", { code: failed.lastError ?? "twilio-auth-failed" });
+  if (own.length > 0) return status("needsAttention", { code: "connection-draft" });
+  return status("notStarted");
+}
+
+/** How often to re-read while these steps are on screen: 15 s while any runs, 60 s while any only waits, otherwise never. */
+export function pollInterval(statuses: readonly StepStatus[]): number | false {
+  if (statuses.some((s) => s.polls === "fast")) return fastPollMs;
+  if (statuses.some((s) => s.polls === "slow")) return slowPollMs;
+  return false;
+}
+
+/** The first step in `steps` that is not Done, else undefined. */
+export function firstIncomplete<T extends { status: StepStatus }>(steps: readonly T[]): T | undefined {
+  return steps.find((s) => s.status.state !== "done");
+}
+
+/**
+ * An instant in the viewer's own time zone, with the zone named: "10 Dec 2026, 10:00 AM EST". "" for a value that is not a date.
+ */
+export function formatInstant(value: string | Date | number): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  const parts = new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit", hour12: true, timeZoneName: "short" }).formatToParts(date);
+  const part = (type: Intl.DateTimeFormatPartTypes) => parts.find((p) => p.type === type)?.value ?? "";
+  return `${formatDate(date)}, ${part("hour")}:${part("minute")} ${part("dayPeriod").toUpperCase()} ${part("timeZoneName")}`;
+}

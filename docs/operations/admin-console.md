@@ -199,6 +199,38 @@ The dealer list shows every dealer with its status, trial end date and the date 
 
 Monthly usage is shown per dealer and per store when you open a dealer, not in the list.
 
+**Changing a contract limit.** On a dealer's Contract limits tab, a change is recorded with a contract reference and a reason, and starts
+today or on a future date. A change to a limit that is already in effect (or already scheduled) is applied in one step: the old value ends
+exactly when the new one starts, and if anything goes wrong neither part is saved, so a dealer is never left on the default by a half-done
+change. If someone else changed the same limit while you were working, nothing is saved: the page says so, keeps what you typed, and asks
+you to reload and try again.
+
+**Cancelling a scheduled change** puts back what was there before, in one step. If another value at the same level (the same store,
+or the whole group) ends exactly when the cancelled change would have started, that value carries on in its place, under its own
+contract reference, until the cancelled change would have ended (or with no end). Otherwise the limit stays as it is from that date:
+a store on the whole group's value, the whole group on the default. The panel says which before you confirm. A change that has
+already started cannot be cancelled; change the limit instead.
+
+**Changing a setting.** On a dealer's Settings tab you change settings as yourself, never as the dealer, and every change needs a
+reason, whether or not the dealer could have changed that setting themselves. Choose "Whole group" or a store at the top. A store's own
+value overrides the group's; **Clear back to the group value** removes the store's own value (with a reason), so the store follows the
+group value again, or the default when the group has none. Only a store's own value can be cleared: a group value can be changed but
+not removed. Texting and email on or off are set for each store only, with no group value: clearing a store's "off" goes back to the
+default, On (and the channel still sends only while the contract includes it); the panel says so before you confirm. Clearing is refused when the store would end up with an impossible combination of quiet hours, for example when the group's
+"Sending starts" would come after the store's own "Sending ends": change the other value first. If someone else changed the same setting
+while you were working, nothing is saved: reload and try again.
+
+**Approved lead sources** (the third-party consent allowlist, see the [CRM operations guide](crm-intake.md#third-party-lead-consent-override)).
+To add one, pick it from the dealer's own lead sources, with a reason (the contract reference and the dealer's indemnity
+acknowledgement). Lead sources are created when the first lead arrives from them, so a new dealer has none to pick from yet. Removing a
+source needs a reason: from then on, texts that rely on consent from that source's leads are refused; consent already recorded is
+kept. The list only has an effect while the contract limit "third-party lead consent" is allowed. While it is, the approved names are
+part of the texting campaign's registered opt-in wording, so after adding or removing a source, update the campaign text at Twilio to
+match.
+
+In the staff console, a Closed dealer's settings and approved lead sources can be looked at but not changed; a Suspended dealer's can be
+changed.
+
 ---
 
 ## 6. Managed and bring-your-own accounts

@@ -1,5 +1,15 @@
 import { describe, expect, it } from "vitest";
-import { clearReturnPath, destinationFor, isAuthPath, rememberReturnPath, returnPathFor, safeReturnPath } from "./returnPath";
+import {
+  clearReturnPath,
+  destinationFor,
+  isAuthPath,
+  pauseGuardedPaths,
+  rememberGuardedPath,
+  rememberReturnPath,
+  resumeGuardedPaths,
+  returnPathFor,
+  safeReturnPath,
+} from "./returnPath";
 
 const staff = { role: "staff", id: "test-operator-1" } as const;
 
@@ -95,5 +105,42 @@ describe("returnPath", () => {
     rememberReturnPath({ pathname: "/dealers/test-id", search: "", hash: "" }, "staff", staff.id);
     rememberReturnPath({ pathname: "/.//evil.example.com", search: "", hash: "" }, "staff", staff.id);
     expect(returnPathFor(staff)).toBeUndefined();
+  });
+
+  describe("rememberGuardedPath (a guard sending a signed-out visitor to sign-in)", () => {
+    it("keeps the account of an entry for the same path", () => {
+      rememberReturnPath({ pathname: "/dealers", search: "?status=trial", hash: "" }, "staff", staff.id);
+      rememberGuardedPath({ pathname: "/dealers", search: "?status=trial", hash: "" }, "staff");
+      expect(returnPathFor(staff)).toBe("/dealers?status=trial");
+      expect(returnPathFor({ role: "staff", id: "test-operator-2" })).toBeUndefined();
+    });
+
+    it("saves an unbound entry for a first visit", () => {
+      rememberGuardedPath({ pathname: "/dealers/new", search: "", hash: "" }, "staff");
+      expect(returnPathFor({ role: "staff", id: "test-operator-2" })).toBe("/dealers/new");
+      expect(returnPathFor({ role: "dealerUser", id: "test-user-1" })).toBeUndefined();
+    });
+
+    it("replaces an entry for a different path or role", () => {
+      rememberReturnPath({ pathname: "/dealers", search: "", hash: "" }, "staff", staff.id);
+      rememberGuardedPath({ pathname: "/dealers/new", search: "", hash: "" }, "staff");
+      expect(returnPathFor({ role: "staff", id: "test-operator-2" })).toBe("/dealers/new");
+      rememberGuardedPath({ pathname: "/dealers/new", search: "", hash: "" }, "dealerUser");
+      expect(returnPathFor({ role: "dealerUser", id: "test-user-1" })).toBe("/dealers/new");
+      expect(returnPathFor(staff)).toBeUndefined();
+      clearReturnPath();
+    });
+  });
+});
+
+describe("rememberGuardedPath while paused", () => {
+  it("keeps an expiry's account-bound entry when a guard redirects from another page", () => {
+    rememberReturnPath({ pathname: "/dealers", search: "?view=a", hash: "" }, "staff", "test-operator-a");
+    pauseGuardedPaths();
+    rememberGuardedPath({ pathname: "/dealers/new", search: "", hash: "" }, "staff");
+    expect(returnPathFor({ role: "staff", id: "test-operator-a" })).toBe("/dealers?view=a");
+    expect(returnPathFor({ role: "staff", id: "test-operator-b" })).toBeUndefined();
+    resumeGuardedPaths();
+    clearReturnPath();
   });
 });

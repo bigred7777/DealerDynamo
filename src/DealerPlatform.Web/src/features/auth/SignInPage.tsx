@@ -3,7 +3,7 @@ import { useEffect, useId, useState } from "react";
 import { useForm } from "react-hook-form";
 import { Link, Navigate, useLocation, useNavigate } from "react-router";
 import { z } from "zod";
-import { api, resetAntiforgery } from "../../api/client";
+import { api } from "../../api/client";
 import type { SignInNotice } from "../../app/AuthProvider";
 import { useAuth } from "../../app/useAuth";
 import { Banner, Button, Field, Spinner, TextInput } from "../../ui";
@@ -13,6 +13,7 @@ import { isProblem, send } from "./request";
 import { endSecondStep, startSecondStep } from "./signInFlow";
 import { SignedInWithoutAccess } from "./SignedInWithoutAccess";
 import { useSignInRedirect } from "./useSignInRedirect";
+import { paths } from "../../app/paths";
 
 /** The one message for a refused password step: it never says which part was wrong, or whether the address has an account. */
 const genericSignInMessage = "That email or password is not right, or the account is locked.";
@@ -75,15 +76,16 @@ export function SignInPage() {
     }
     if (result.data.requiresTwoFactor) {
       startSecondStep();
-      await navigate("/sign-in/two-factor");
+      await navigate(paths.twoFactor);
       return;
     }
-    // The browser now has a session: the antiforgery token it had belongs to the signed-out visitor.
-    resetAntiforgery();
+    // The browser now has a session: the antiforgery token it had, and any write still waiting, belong to the signed-out visitor.
     if (result.data.mfaEnrollmentRequired) {
-      await navigate("/account/authenticator");
+      auth.sessionStarted("enrollmentRequired");
+      await navigate(paths.authenticator);
       return;
     }
+    auth.sessionStarted();
     await auth.refresh();
     setFinished(true);
   };
@@ -124,7 +126,7 @@ export function SignInPage() {
             </div>
           </form>
           <p className={styles.text}>
-            <Link to="/account/forgot-password">Forgot your password?</Link>
+            <Link to={paths.forgotPassword}>Forgot your password?</Link>
           </p>
         </>
       )}

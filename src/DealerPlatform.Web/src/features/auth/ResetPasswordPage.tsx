@@ -7,6 +7,7 @@ import { NewPasswordForm, type NewPasswordProblem } from "./NewPasswordForm";
 import { passwordProblem } from "./passwordProblem";
 import { isProblem, send } from "./request";
 import { useLinkParams } from "./useLinkParams";
+import { paths } from "../../app/paths";
 
 const linkParams = ["email", "token"] as const;
 
@@ -41,10 +42,10 @@ export function ResetPasswordPage() {
 
   if (outcome === "done") {
     return (
-      <AuthLayout title="Your password has been changed">
+      <AuthLayout title="Your password has been changed" step="done">
         <p className={styles.text}>Sign in with your new password. Anywhere else this account was signed in will be signed out within a minute.</p>
         <p className={styles.text}>
-          <Link to="/sign-in">Sign in</Link>
+          <Link to={paths.signIn}>Sign in</Link>
         </p>
       </AuthLayout>
     );
@@ -52,16 +53,16 @@ export function ResetPasswordPage() {
 
   if (outcome === "refused" || link === undefined) {
     return (
-      <AuthLayout title="This reset link does not work">
+      <AuthLayout title="This reset link does not work" step="refused">
         <p className={styles.text}>
           The link may have expired, been used already, or been cut short by your email program. Ask for a new link and try again.
         </p>
         <ul className={styles.links}>
           <li>
-            <Link to="/account/forgot-password">Ask for a new link</Link>
+            <Link to={paths.forgotPassword}>Ask for a new link</Link>
           </li>
           <li>
-            <Link to="/sign-in">Back to sign in</Link>
+            <Link to={paths.signIn}>Back to sign in</Link>
           </li>
         </ul>
       </AuthLayout>
@@ -69,7 +70,7 @@ export function ResetPasswordPage() {
   }
 
   return (
-    <AuthLayout title="Choose a new password">
+    <AuthLayout title="Choose a new password" step="form">
       <p className={styles.text}>
         Choose a new password for <strong>{link.email}</strong>.
       </p>

@@ -1,0 +1,283 @@
+import type { OnboardingTrack } from "./types";
+
+/**
+ * Where a wizard step's status comes from:
+ * - `step`: the server's onboarding step of the same track and name (`serverStep`), as `GET .../onboarding` returns it.
+ * - `profile`: whether the brand unit's business details are saved (`hasProfile` on its `business-profile` step). The details are
+ *   never returned, so the step only knows whether they exist.
+ * - `connection`: the unit's Twilio connection in `GET .../connections` (the subaccount is a connection, not an onboarding step).
+ */
+export type StepSource = "step" | "profile" | "connection";
+
+/** One wizard step: what staff read about it, and how it is completed. */
+export interface StepDefinition {
+  track: OnboardingTrack;
+  /** The step's id in the wizard and the address (`?step=`). Unique within a tab. */
+  id: string;
+  source: StepSource;
+  /** The server's step name behind it (for `profile`, the step whose `hasProfile` it reads); null for `connection`. */
+  serverStep: string | null;
+  title: string;
+  /** What the step does, in plain words. */
+  description: string;
+  /** Shown while the step waits on the provider: what is happening and how long it usually takes. */
+  waitingNote?: string;
+  /** Who or what completes the step. */
+  completedBy: string;
+  /**
+   * Completed by staff by hand (`setOnboardingStep`): only `SmsBrand/carrier-optout`, `SmsRooftop/live` and `EmailGroup/live`
+   * (the server's `OnboardingSteps.Manual`). Every other step is completed only by the server, so it has no control that marks it done.
+   */
+  manual: boolean;
+}
+
+/**
+ * The steps of each track in wizard order. The server's steps are the same for managed and bring-your-own accounts: the mode
+ * changes which actions complete a step (provisioning for managed, connecting the dealer's own account for bring-your-own), not the
+ * list, so the catalog is keyed by track and step only. Two texting steps are the wizard's own: "Business details" (the stored
+ * profile, before it is sent) and "Twilio account" (the subaccount connection). `config/onboardingSteps.test.ts` checks the
+ * server-backed entries against the server's `OnboardingSteps`.
+ */
+const catalog: Readonly<Record<OnboardingTrack, readonly StepDefinition[]>> = {
+  SmsBrand: [
+    {
+      track: "SmsBrand",
+      id: "business-details",
+      source: "profile",
+      serverStep: "business-profile",
+      title: "Business details",
+      description:
+        "The business's legal name, tax ID, address and a contact person, exactly as registered with the tax authorities. Twilio and the carriers check them against official records.",
+      completedBy: "Done when staff save the business details here.",
+      manual: false,
+    },
+    {
+      track: "SmsBrand",
+      id: "subaccount",
+      source: "connection",
+      serverStep: null,
+      title: "Twilio account",
+      description:
+        "A Twilio account for this dealer under DealerDynamo's own Twilio account, so one dealer's texting never affects another's.",
+      completedBy: "Done when DealerDynamo has created the account, after you run this step.",
+      manual: false,
+    },
+    {
+      track: "SmsBrand",
+      id: "business-profile",
+      source: "step",
+      serverStep: "business-profile",
+      title: "Register business",
+      description: "Sends the business details to Twilio, which reviews them before the brand can be registered.",
+      waitingNote: "Twilio is reviewing the business details. This usually takes from a few hours to a few days.",
+      completedBy: "Done when Twilio approves the business details.",
+      manual: false,
+    },
+    {
+      track: "SmsBrand",
+      id: "brand",
+      source: "step",
+      serverStep: "brand",
+      title: "Register brand",
+      description: "Registers the dealer's brand with the carriers' texting registry.",
+      waitingNote:
+        "The carriers' registry is reviewing the brand. This usually takes a few days. For a public company, the contact person also gets an email they must answer.",
+      completedBy: "Done when the carriers approve the brand.",
+      manual: false,
+    },
+    {
+      track: "SmsBrand",
+      id: "campaign",
+      source: "step",
+      serverStep: "campaign",
+      title: "Campaign",
+      description: "Registers what the dealer will text customers about, with sample messages and how customers agree to receive texts.",
+      waitingNote: "The carriers are reviewing the campaign. This can take several days.",
+      completedBy: "Done when the carriers approve the campaign.",
+      manual: false,
+    },
+    {
+      track: "SmsBrand",
+      id: "messaging-service",
+      source: "step",
+      serverStep: "messaging-service",
+      title: "Messaging service",
+      description: "Connects the dealer's texting to DealerDynamo, so replies, delivery reports and opt-outs come back to the CRM.",
+      completedBy: "Done when DealerDynamo has set up the service, after you run this step.",
+      manual: false,
+    },
+    {
+      track: "SmsBrand",
+      id: "carrier-optout",
+      source: "step",
+      serverStep: "carrier-optout",
+      title: "Carrier opt-out",
+      description:
+        "Confirms that Twilio will not answer STOP messages itself, or that the connection is set so the CRM does not answer them a second time.",
+      completedBy: "Marked as done by staff once it is checked.",
+      manual: true,
+    },
+  ],
+  SmsRooftop: [
+    {
+      track: "SmsRooftop",
+      id: "number",
+      source: "step",
+      serverStep: "number",
+      title: "Phone number",
+      description: "Buys a local phone number for the store to text from.",
+      completedBy: "Done when DealerDynamo has bought the number, after you run this step.",
+      manual: false,
+    },
+    {
+      track: "SmsRooftop",
+      id: "test-send",
+      source: "step",
+      serverStep: "test-send",
+      title: "Test text",
+      description: "Sends a test text from the store's number to a real phone, to show that texting works.",
+      waitingNote: "The test text is on its way. This step is done when the phone company reports it delivered.",
+      completedBy: "Done when the test text is reported delivered.",
+      manual: false,
+    },
+    {
+      track: "SmsRooftop",
+      id: "live",
+      source: "step",
+      serverStep: "live",
+      title: "Go live",
+      description: "Staff sign-off. From then on the store sends texts.",
+      completedBy: "Marked as done by staff.",
+      manual: true,
+    },
+  ],
+  EmailGroup: [
+    {
+      track: "EmailGroup",
+      id: "subuser",
+      source: "step",
+      serverStep: "subuser",
+      title: "SendGrid account",
+      description: "A SendGrid account for this dealer under DealerDynamo's own SendGrid account.",
+      completedBy: "Done when the account is set up, after you run this step.",
+      manual: false,
+    },
+    {
+      track: "EmailGroup",
+      id: "subdomain",
+      source: "step",
+      serverStep: "subdomain",
+      title: "Sending domain",
+      description: "Sets up the dealer's sending address on a DealerDynamo domain, so its email is trusted by mail providers.",
+      waitingNote: "The domain's records are spreading across the internet. This usually takes from a few minutes to a few hours.",
+      completedBy: "Done when the domain is confirmed.",
+      manual: false,
+    },
+    {
+      track: "EmailGroup",
+      id: "test-send",
+      source: "step",
+      serverStep: "test-send",
+      title: "Test email",
+      description: "Sends a test email to a real address, to show that email works.",
+      waitingNote: "The test email is on its way. This step is done when it is reported delivered.",
+      completedBy: "Done when the test email is reported delivered.",
+      manual: false,
+    },
+    {
+      track: "EmailGroup",
+      id: "live",
+      source: "step",
+      serverStep: "live",
+      title: "Go live",
+      description: "Staff sign-off. From then on the dealer sends email.",
+      completedBy: "Marked as done by staff.",
+      manual: true,
+    },
+  ],
+  EmailRooftopDomain: [
+    {
+      track: "EmailRooftopDomain",
+      id: "domain-requested",
+      source: "step",
+      serverStep: "domain-requested",
+      title: "Store's own domain",
+      description: "Starts sending from the store's own domain: the dealer publishes the records DealerDynamo gives.",
+      completedBy: "Done when the domain is set up, after you run this step.",
+      manual: false,
+    },
+    {
+      track: "EmailRooftopDomain",
+      id: "domain-verified",
+      source: "step",
+      serverStep: "domain-verified",
+      title: "Check the store's domain",
+      description: "Checks that the dealer has published the records.",
+      completedBy: "Done when the records are found.",
+      manual: false,
+    },
+    {
+      track: "EmailRooftopDomain",
+      id: "live",
+      source: "step",
+      serverStep: "live",
+      title: "Store's domain in use",
+      description: "The store's email is sent from its own domain.",
+      completedBy: "Done when the domain check succeeds.",
+      manual: false,
+    },
+  ],
+  EmailGroupDomain: [
+    {
+      track: "EmailGroupDomain",
+      id: "domain-requested",
+      source: "step",
+      serverStep: "domain-requested",
+      title: "Dealer's own domain",
+      description: "Starts sending from the dealer's own domain: the dealer publishes the records DealerDynamo gives.",
+      completedBy: "Done when the domain is set up, after you run this step.",
+      manual: false,
+    },
+    {
+      track: "EmailGroupDomain",
+      id: "domain-verified",
+      source: "step",
+      serverStep: "domain-verified",
+      title: "Check the dealer's domain",
+      description: "Checks that the dealer has published the records.",
+      completedBy: "Done when the records are found.",
+      manual: false,
+    },
+    {
+      track: "EmailGroupDomain",
+      id: "live",
+      source: "step",
+      serverStep: "live",
+      title: "Dealer's domain in use",
+      description: "The dealer's email is sent from its own domain.",
+      completedBy: "Done when the domain check succeeds.",
+      manual: false,
+    },
+  ],
+};
+
+/** The tracks the catalog describes, in the server's order. */
+export const onboardingTracks: readonly OnboardingTrack[] = ["SmsBrand", "SmsRooftop", "EmailGroup", "EmailRooftopDomain", "EmailGroupDomain"];
+
+/** The wizard steps of `track`, in order. */
+export function trackSteps(track: OnboardingTrack): readonly StepDefinition[] {
+  return catalog[track];
+}
+
+/** The definition of step `id` of `track`, or undefined for one the catalog does not know. */
+export function stepDefinition(track: OnboardingTrack, id: string): StepDefinition | undefined {
+  return catalog[track].find((d) => d.id === id);
+}
+
+/**
+ * The wizard step a server step name stands for in `track` (the `step`-sourced one, else the step with that id, such as
+ * `subaccount`), for naming a step the server says to finish first.
+ */
+export function stepForServerStep(track: OnboardingTrack, serverStep: string): StepDefinition | undefined {
+  return catalog[track].find((d) => d.source === "step" && d.serverStep === serverStep) ?? catalog[track].find((d) => d.id === serverStep);
+}

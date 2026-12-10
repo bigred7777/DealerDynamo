@@ -96,6 +96,12 @@ public abstract record SettingWriteResult
     /// <summary>The rooftop does not exist in the tenant.</summary>
     public sealed record RooftopNotFound : SettingWriteResult;
 
+    /// <summary>A store's value was removed (<see cref="SettingsService.ClearAsync"/>); the store follows the group value or the default again.</summary>
+    public sealed record Cleared(Guid SettingId) : SettingWriteResult;
+
+    /// <summary>A clear found no store row for the key (HTTP 404).</summary>
+    public sealed record NotFound : SettingWriteResult;
+
     /// <summary>The row exists and the caller asked for a checked write without sending its version (HTTP 428).</summary>
     public sealed record PreconditionRequired : SettingWriteResult;
 

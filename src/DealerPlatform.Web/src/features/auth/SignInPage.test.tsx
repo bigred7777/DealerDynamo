@@ -25,8 +25,12 @@ describe("SignInPage", () => {
     server.use(...fake.handlers);
     const app = renderApp("/sign-in");
 
-    expect(await screen.findByRole("heading", { level: 1, name: "Sign in" })).toHaveFocus();
-    expect(document.title).toBe("Sign in | DealerDynamo");
+    expect(await screen.findByRole("heading", { level: 1, name: "Sign in" })).toBeInTheDocument();
+    await waitFor(() => {
+      expect(document.title).toBe("Sign in · DealerDynamo");
+    });
+    // A fresh load leaves focus alone (at the top of the document); every later step moves it to the heading.
+    expect(document.body).toHaveFocus();
     const user = await signIn(fakeEmail.staff, fakePassword);
 
     expect(await screen.findByRole("heading", { level: 1, name: "Enter your sign-in code" })).toHaveFocus();
@@ -50,7 +54,7 @@ describe("SignInPage", () => {
     await user.type(await screen.findByLabelText(/^Code/), fakeTotp);
     await user.click(screen.getByRole("button", { name: "Continue" }));
 
-    expect(await screen.findByRole("heading", { level: 1, name: "Welcome" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { level: 1, name: "Your DealerDynamo workspace is being set up" })).toBeInTheDocument();
     expect(app.location()).toBe("/welcome");
   });
 

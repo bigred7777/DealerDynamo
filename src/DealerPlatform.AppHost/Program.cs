@@ -2,7 +2,8 @@ using DealerPlatform.AppHost;
 
 // Local development only (Plan 5 Task 1): SQL Server, RabbitMQ and Redis in containers, the migrator, then the API and the Workers in the
 // Development environment (their startup validation refuses development defaults anywhere else). Every secret below is a parameter Aspire
-// generates on the first run and keeps in this machine's user secrets; nothing secret is committed.
+// generates on the first run and keeps in this machine's Aspire secrets file; nothing secret is committed. The API, Workers and Migrator are
+// added by path (Aspire 17's AddDotnetProject): Aspire builds each project before starting it, and the AppHost has no project references to them.
 var builder = DistributedApplication.CreateBuilder(args);
 
 // The test fixture's pinned engine build (tests/DealerPlatform.Testing/SqlServerFixture.cs), with the data kept in a named volume.
@@ -10,8 +11,12 @@ var sql = builder.AddSqlServer("sql")
     .WithImageTag("2022-CU27-GDR2-ubuntu-22.04")
     .WithDataVolume();
 var database = sql.AddDatabase("database", DevBootstrap.DatabaseName);
-var rabbit = builder.AddRabbitMQ("rabbit");
-var redis = builder.AddRedis("redis");
+// The same image tags as the test fixtures (tests/DealerPlatform.Testing/RabbitMqFixture.cs and RedisFixture.cs): RabbitMQ is pinned; Redis
+// uses the floating 7-alpine tag, as RedisFixture.cs does.
+var rabbit = builder.AddRabbitMQ("rabbit")
+    .WithImageTag("4.4.1-management-alpine");
+var redis = builder.AddRedis("redis")
+    .WithImageTag("7-alpine");
 
 var logins = DevBootstrap.AddLogins(builder);
 var operatorPassword = DevBootstrap.AddOperatorPassword(builder);
@@ -20,7 +25,7 @@ var operatorPassword = DevBootstrap.AddOperatorPassword(builder);
 var kek = DevBootstrap.AddKey(builder, "local-kek");
 var unsubscribeKey = DevBootstrap.AddKey(builder, "unsubscribe-signing-key");
 
-var migrator = builder.AddProject<Projects.DealerPlatform_Migrator>("migrator")
+var migrator = builder.AddDotnetProject("migrator", "../DealerPlatform.Migrator/DealerPlatform.Migrator.csproj")
     .WaitFor(database)
     .WithEnvironment("DOTNET_ENVIRONMENT", "Development")
     .WithEnvironment(DevBootstrap.AdminConnectionVariable, database)
@@ -30,7 +35,7 @@ var migrator = builder.AddProject<Projects.DealerPlatform_Migrator>("migrator")
     .WithEnvironment("Encryption__LocalKek", kek)
     .WithArgs(context => DevBootstrap.AddMigratorArgumentsAsync(context, database));
 
-var api = builder.AddProject<Projects.DealerPlatform_Api>("api")
+var api = builder.AddDotnetProject("api", "../DealerPlatform.Api/DealerPlatform.Api.csproj")
     .WaitForCompletion(migrator).WaitFor(redis)
     .WithDevLogins(migrator, database, [logins["dp_app"], logins["dp_identity"], logins["dp_platform"]])
     .WithEnvironment("ASPNETCORE_ENVIRONMENT", "Development")
@@ -53,7 +58,7 @@ builder.AddViteApp("web", "../DealerPlatform.Web")
     .WithReference(api)
     .WaitFor(api);
 
-builder.AddProject<Projects.DealerPlatform_Workers>("workers")
+builder.AddDotnetProject("workers", "../DealerPlatform.Workers/DealerPlatform.Workers.csproj")
     .WaitForCompletion(migrator).WaitFor(rabbit).WaitFor(redis)
     .WithDevLogins(migrator, database, [logins["dp_app"], logins["dp_relay"], logins["dp_scheduler"], logins["dp_killswitch"]])
     .WithEnvironment("DOTNET_ENVIRONMENT", "Development")

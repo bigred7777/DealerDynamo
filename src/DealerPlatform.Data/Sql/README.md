@@ -33,14 +33,36 @@ differ from an upgraded one. The rule below makes that impossible.
 
 ### Grants outside the manifests (final fix wave T13)
 
-The manifests and `usp_ApplyGrants` manage `dp_app` only. A grant to any other role is written inline, either beside its
-routine in a repeatable (`GRANT EXECUTE … TO dp_platform`) or in the migration that creates the role, and its `Down`
-revokes it. Today that is:
+The manifests and `usp_ApplyGrants` manage `dp_app` only: a manifest row can grant only to `dp_app`, and `usp_ApplyGrants`
+revokes only `dp_app`'s permissions. Every grant to (or DENY for) any other role is therefore written inline, in one of three places:
+the frozen script or migration that creates the role (its static grants), a repeatable (`GRANT EXECUTE … TO <role>` beside the
+procedure), or a migration (any later table, column, schema or DENY grant), whose `Down` revokes it (or drops the object or role).
+Every such grant today (checked against its source):
 
-* `dp_platform` (the ops endpoints' login): a member of `dp_app`, plus inline `GRANT EXECUTE` on privileged procedures.
-  Migration `PlatformImpersonationSession` (Plan 5 Task 6) adds `SELECT, INSERT ON platform.ImpersonationSession` and
-  `UPDATE ON platform.ImpersonationSession (ExpiresAt, EndedAt, UpdatedAt, UpdatedBy)`; that table's manifest row is
-  `None`, so `dp_app` (tenant users) can neither read nor write a session, and `dp_platform` holds only these grants on it.
+* `dp_platform` (the ops endpoints' login): a member of `dp_app`, plus `SELECT ON platform.Tenant` (frozen `004_db_roles.sql`),
+  plus:
+  * `GRANT EXECUTE` beside its procedure (repeatables): `platform.usp_CreateTenant`, `usp_SetTenantStatus`, `usp_SetFeatureFlag`,
+    `usp_LinkIdentity`, `identity.usp_CreateInvite`, `integration.usp_AssignInboundAddress`, `usp_RetireInboundAddress`,
+    `usp_PutProviderConnectionSecret`, `web.usp_VerifySiteDomain`.
+  * Migration `PlatformEntitlements`: `INSERT ON platform.TenantEntitlement` and `UPDATE ON platform.TenantEntitlement (EffectiveTo,
+    UpdatedAt, UpdatedBy)`; no DELETE.
+  * Migration `IntegrationProviderConnections`: `DENY EXECUTE ON integration.usp_GetProviderConnectionSecret` (it inherits the
+    EXECUTE `dp_app` holds; operators never read a secret back).
+  * Migration `CrmConsentCapturedBy`: `INSERT, DELETE ON crm.ThirdPartyConsentSource` (manifest `ReadOnly` for `dp_app`).
+  * Migration `PlatformImpersonationSession` (Plan 5 Task 6): `SELECT, INSERT ON platform.ImpersonationSession` and
+    `UPDATE ON platform.ImpersonationSession (ExpiresAt, EndedAt, UpdatedAt, UpdatedBy)`; that table's manifest row is `None`, so
+    `dp_app` (tenant users) can neither read nor write a session, and `dp_platform` holds only these grants on it.
+  * Migration `PlatformTenantSettingClear` (staff console Task 12): `DELETE ON platform.TenantSetting`, for clearing a store's own
+    setting value; the manifest row stays `ReadWrite`, so `dp_app` cannot delete a setting.
+* `dp_relay` (the outbox/inbox relay): frozen `004_db_roles.sql` grants `SELECT, UPDATE` on `platform.OutboxMessage` and
+  `platform.InboxMessage` and denies `UPDATE (TenantId)` on both; migration `RelayColumnGrants` narrows the outbox update to
+  `UPDATE (DispatchedAt, Attempts)` and revokes its inbox permissions; migration `OutboxPoison` adds `UPDATE (PoisonedAt)` on
+  `platform.OutboxMessage`.
+* `dp_identity` (the account store, frozen `006_identity_role.sql`; not a member of `dp_app`): `SELECT, INSERT, UPDATE, DELETE ON
+  SCHEMA::identity` with `DENY INSERT, UPDATE, DELETE` on `identity.__AccountsMigrationsHistory` and `identity.Invite` (the
+  `AccountStore` migration of `DealerPlatform.Identity`), and `EXECUTE ON platform.usp_AcceptInviteLink` (`Repeatable/109`).
+* `dp_scheduler` (the Workers' scheduler, frozen `007_scheduled_jobs.sql`): `EXECUTE` on `platform.usp_ClaimDueJobs`,
+  `usp_CompleteJob`, `usp_FailJob` and `usp_ReleaseJob` (`Repeatable/121`).
 * `dp_killswitch` (migration `CrmConsentCapturedBy`, the Workers' third-party consent kill switch login,
   `ConnectionStrings:KillSwitch`): a member of `dp_app`, plus one inline column grant,
   `UPDATE ON platform.TenantEntitlement (EffectiveTo, UpdatedAt, UpdatedBy)`. Nothing else may be granted to it. The

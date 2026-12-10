@@ -1,11 +1,12 @@
 import "@testing-library/jest-dom/vitest";
 import { cleanup } from "@testing-library/react";
-import { afterAll, afterEach, beforeAll, expect } from "vitest";
+import { afterAll, afterEach, beforeAll, expect, vi } from "vitest";
 import * as axeMatchers from "vitest-axe/matchers";
 import type { AxeMatchers } from "vitest-axe/matchers";
 import { queryClient, resetUnauthorized } from "../api/queryClient";
-import { clearReturnPath } from "../app/returnPath";
+import { clearReturnPath, resumeGuardedPaths } from "../app/returnPath";
 import { endSecondStep } from "../features/auth/signInFlow";
+import { FakeBroadcastChannel, resetFakeBroadcastChannels } from "./fakeBroadcastChannel";
 import { server, unhandledRequests } from "./server";
 
 expect.extend(axeMatchers);
@@ -26,6 +27,8 @@ function describeFrame(frame: { protocol: string; data: unknown }): string {
 beforeAll(async () => {
   if (typeof window !== "undefined") {
     ({ resetAntiforgery } = await import("../api/client"));
+    // Tabs tell each other about session changes on a BroadcastChannel: tests get an in-memory one, reset after each test.
+    vi.stubGlobal("BroadcastChannel", FakeBroadcastChannel);
   }
   // MSW 3 names the option onUnhandledFrame (MSW 2: onUnhandledRequest). This callback replaces MSW's own message (which prints the
   // request body) with method and path only, errors the request as the "error" strategy does, and records it, so the test fails
@@ -46,8 +49,10 @@ afterEach(() => {
   // Module-level state must not carry from one test to the next, even when a test fails before its own clean-up.
   resetAntiforgery?.();
   resetUnauthorized();
+  resetFakeBroadcastChannels();
   queryClient.clear();
   clearReturnPath();
+  resumeGuardedPaths();
   endSecondStep();
   if (unhandledRequests.length > 0) {
     const requests = unhandledRequests.splice(0).join(", ");

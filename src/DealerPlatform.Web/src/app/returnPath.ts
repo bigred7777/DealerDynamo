@@ -1,3 +1,5 @@
+import { paths } from "./paths";
+
 /**
  * Where to send a person after they sign in again: the in-app page they were on when their session ended. Kept in this module's
  * memory only (never in storage or the query string), so it lasts for this page session and no longer.
@@ -18,12 +20,29 @@ export interface InAppLocation {
 }
 
 /** The start page for each kind of account. */
-export const homePath: Readonly<Record<SignedInRole, string>> = { staff: "/dealers", dealerUser: "/welcome" };
+export const homePath: Readonly<Record<SignedInRole, string>> = { staff: paths.dealers, dealerUser: paths.welcome };
 
 /** First path segments the server owns (the dev proxy and the API's reserved prefixes): never app pages. */
 const serverSegments: ReadonlySet<string> = new Set(["api", "ops", "openapi", "intake", "webhooks", "u", "health", "hubs"]);
 
 let remembered: { path: string; role: SignedInRole; accountId: string | undefined } | undefined;
+
+/**
+ * True from an explicit sign-out, or from the moment the provider hands an ended session over to the guards (its arrival fallback),
+ * until the next successful sign-in: guards then remember nothing, so an expiry's account-bound path is kept and nothing is saved
+ * for the next person.
+ */
+let guardedPathsPaused = false;
+
+/** Stops guards remembering pages until someone signs in (after an explicit sign-out, and in the arrival fallback). */
+export function pauseGuardedPaths(): void {
+  guardedPathsPaused = true;
+}
+
+/** Once someone has signed in (and between tests). */
+export function resumeGuardedPaths(): void {
+  guardedPathsPaused = false;
+}
 
 /** The path's segments, percent-decoded as the router decodes them; undefined if any segment does not decode. */
 function decodedSegments(pathname: string): string[] | undefined {
@@ -93,6 +112,23 @@ export function safeReturnPath(path: unknown): string | undefined {
 export function rememberReturnPath(location: InAppLocation, role: SignedInRole, accountId?: string): void {
   const path = safeReturnPath(location.pathname + location.search + location.hash);
   remembered = path === undefined ? undefined : { path, role, accountId };
+}
+
+/**
+ * For a guard sending a signed-out visitor to sign-in: remembers `location` for any account of `role`, unless the same path is
+ * already remembered for that role. Then the stored entry is kept as it is, so a path tied to the account whose session just ended
+ * stays tied to it (the guard can see the signed-out state before the provider's own navigation to sign-in lands). Does nothing
+ * between an explicit sign-out and the next sign-in (see `pauseGuardedPaths`).
+ */
+export function rememberGuardedPath(location: InAppLocation, role: SignedInRole): void {
+  if (guardedPathsPaused) {
+    return;
+  }
+  const path = safeReturnPath(location.pathname + location.search + location.hash);
+  if (path !== undefined && remembered?.path === path && remembered.role === role) {
+    return;
+  }
+  rememberReturnPath(location, role);
 }
 
 /** The remembered path, if there is one for this account and it is still safe. Does not forget it: see `clearReturnPath`. */

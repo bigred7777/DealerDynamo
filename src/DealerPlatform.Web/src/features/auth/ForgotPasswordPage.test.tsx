@@ -21,7 +21,9 @@ describe("ForgotPasswordPage", () => {
     );
     renderApp("/account/forgot-password");
 
-    expect(await screen.findByRole("heading", { level: 1, name: "Reset your password" })).toHaveFocus();
+    expect(await screen.findByRole("heading", { level: 1, name: "Reset your password" })).toBeInTheDocument();
+    // A fresh load leaves focus alone; the next step moves it to the heading.
+    expect(document.body).toHaveFocus();
     expect(await axe(document.body)).toHaveNoViolations();
     const user = userEvent.setup();
     await user.type(screen.getByLabelText(/^Email address/), email);

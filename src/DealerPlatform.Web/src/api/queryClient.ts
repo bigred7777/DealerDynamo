@@ -1,4 +1,4 @@
-import { QueryClient } from "@tanstack/react-query";
+import { MutationCache, QueryClient } from "@tanstack/react-query";
 import { ApiError, NetworkError } from "./problem";
 
 type UnauthorizedHandler = () => void;
@@ -50,12 +50,125 @@ export interface QueryClientOptions {
   retryDelay?: number;
 }
 
-/** A query client with the app's rules: queries retry per `shouldRetryQuery`, mutations never retry. */
+/** Raised each time a session ends or starts in this page; see `markSessionEnded` and `markSessionStarted`. */
+let sessionGeneration = 0;
+
+/**
+ * Called by `AuthProvider` the moment a session ends (sign-out, expiry, or a restricted session that expires). Every mutation that
+ * started before this call and answers after it is a late result: see `createQueryClient` and `useAppMutation`.
+ */
+export function markSessionEnded(): void {
+  sessionGeneration += 1;
+}
+
+/**
+ * Called by `AuthProvider` the moment a sign-in succeeds (here or, as far as this tab is told, in another tab). A write that began
+ * while nobody was signed in belongs to the signed-out visitor: it is not sent or replayed under the session that has just begun.
+ */
+export function markSessionStarted(): void {
+  sessionGeneration += 1;
+}
+
+/** The current session's number; compare two readings to tell whether a session ended or started in between. */
+export function currentSessionGeneration(): number {
+  return sessionGeneration;
+}
+
+/**
+ * The error a mutation fails with when the session it started in ended before its answer came back. Its result is dropped so it
+ * cannot reach the next session's cache. The message is fixed and says nothing about the change.
+ */
+export class SessionEndedError extends Error {
+  constructor() {
+    super("The session ended before the change was confirmed.");
+    this.name = "SessionEndedError";
+  }
+}
+
+/** Whether an error is a late result from a session that has ended. Needed only by `mutateAsync` callers: show nothing for it. */
+export function isSessionEnded(error: unknown): error is SessionEndedError {
+  return error instanceof SessionEndedError;
+}
+
+/** The session a `mutate()` call that is being made right now was made in; set only for the length of that call. */
+let startingSession: number | undefined;
+/** Per mutation run (keyed by the context object TanStack Query makes for it): the session its `mutate()` call was made in. */
+const runSessions = new WeakMap<object, number>();
+
+/**
+ * For `useAppMutation` only. Runs `start` (a `mutate` or `mutateAsync` call) so that the mutation it starts belongs to `session`.
+ * TanStack Query calls the mutation cache's `onMutate` inside that call, before anything is awaited; `createQueryClient` notes the
+ * session there, for the late-result guard and for `mutationRunSession`.
+ */
+export function startMutationIn<T>(session: number, start: () => T): T {
+  startingSession = session;
+  try {
+    return start();
+  } finally {
+    startingSession = undefined;
+  }
+}
+
+/**
+ * For `useAppMutation` only. The session a mutation run belongs to, by the context its mutation function is called with;
+ * undefined for a run that `startMutationIn` did not start.
+ */
+export function mutationRunSession(context: object): number | undefined {
+  return runSessions.get(context);
+}
+
+/** A mutation as the cache hooks see it: its options can be replaced. */
+interface GuardedMutation {
+  options: object;
+  setOptions: (options: never) => void;
+}
+
+/**
+ * A query client with the app's rules: queries retry per `shouldRetryQuery`, mutations never retry.
+ *
+ * Late mutation results. The mutation cache notes the session each mutation starts in. TanStack Query runs the cache's own
+ * `onSuccess` and `onError` before the mutation's callbacks. When the session has ended by then, the cache hook removes the
+ * mutation's `onSuccess`, `onError` and `onSettled`, so no screen callback runs: no cache write, no optimistic rollback into the next
+ * session's cache, no toast or banner. On the success path it also throws `SessionEndedError`, so the mutation ends as an error and
+ * its data is never kept. (The error path must not throw: TanStack Query would report that as an unhandled rejection.) Per-call
+ * callbacks passed to `mutate(variables, { ... })` belong to the component's observer, which this cannot reach: `useAppMutation`
+ * covers those, and is the only way screens create mutations.
+ */
 export function createQueryClient({ retryDelay }: QueryClientOptions = {}): QueryClient {
+  const startedIn = new WeakMap<object, number>();
+  const isLate = (mutation: object) => {
+    const started = startedIn.get(mutation);
+    return started !== undefined && started !== sessionGeneration;
+  };
+  const silence = (mutation: GuardedMutation) => {
+    mutation.setOptions({ ...mutation.options, onSuccess: undefined, onError: undefined, onSettled: undefined } as never);
+  };
   return new QueryClient({
+    mutationCache: new MutationCache({
+      onMutate: (_variables, mutation, context) => {
+        // Called synchronously inside mutate(). A mutation made with useAppMutation hands over the session it read there.
+        startedIn.set(mutation, startingSession ?? sessionGeneration);
+        if (startingSession !== undefined) {
+          runSessions.set(context, startingSession);
+        }
+      },
+      onSuccess: (_data, _variables, _onMutateResult, mutation) => {
+        if (isLate(mutation)) {
+          silence(mutation);
+          throw new SessionEndedError();
+        }
+      },
+      onError: (_error, _variables, _onMutateResult, mutation) => {
+        if (isLate(mutation)) {
+          silence(mutation);
+        }
+      },
+    }),
     defaultOptions: {
       queries: { retry: shouldRetryQuery, ...(retryDelay === undefined ? {} : { retryDelay }) },
-      mutations: { retry: false },
+      // Never retried, and never paused to wait for the network: a queued mutation sent later could go out under the next
+      // account's session.
+      mutations: { retry: false, networkMode: "always" },
     },
   });
 }

@@ -1,0 +1,141 @@
+/* The staff console: a side menu and the page. Laid out for 1024 to 1280 px wide and more, without sideways scrolling. */
+.layout {
+  display: grid;
+  grid-template-columns: 15rem minmax(0, 1fr);
+  min-height: 100vh;
+}
+
+/* Off screen until it has keyboard focus, then shown at the top left above everything. */
+.skipLink {
+  position: absolute;
+  top: var(--space-2);
+  left: var(--space-2);
+  z-index: 300;
+  padding: var(--space-2) var(--space-4);
+  background: var(--color-surface);
+  color: var(--color-link);
+  border: 1px solid var(--color-border-control);
+  border-radius: var(--radius-control);
+  font-weight: var(--font-weight-semibold);
+}
+
+.skipLink:not(:focus) {
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+.sidebar {
+  position: sticky;
+  top: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+  height: 100vh;
+  overflow-y: auto;
+  padding: var(--space-5) var(--space-3);
+  background: var(--color-surface);
+  border-right: 1px solid var(--color-border);
+}
+
+.product {
+  margin: 0;
+  padding: 0 var(--space-3);
+  font-size: var(--font-size-lg);
+  font-weight: var(--font-weight-bold);
+}
+
+.productArea {
+  color: var(--color-text-muted);
+  font-weight: var(--font-weight-regular);
+}
+
+.menu {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.menuLink,
+.menuDisabled {
+  display: block;
+  padding: var(--space-2) var(--space-3);
+  border-left: 4px solid transparent;
+  border-radius: var(--radius-control);
+  font-size: var(--font-size-md);
+  line-height: var(--line-height-body);
+}
+
+.menuLink {
+  color: var(--color-text);
+  text-decoration: none;
+}
+
+.menuLink:hover {
+  color: var(--color-link-hover);
+  text-decoration: underline;
+}
+
+/* The current item: filled, bold and marked with a bar, so it does not rest on colour alone. */
+.menuLink[aria-current] {
+  background: var(--color-pill-info-bg);
+  border-left-color: var(--color-pill-info-text);
+  color: var(--color-pill-info-text);
+  font-weight: var(--font-weight-semibold);
+}
+
+.menuDisabled {
+  color: var(--color-text-muted);
+  cursor: default;
+}
+
+.account {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-2);
+  margin-top: auto;
+  padding: 0 var(--space-3);
+}
+
+.signedInAs {
+  margin: 0;
+  color: var(--color-text-muted);
+  font-size: var(--font-size-sm);
+}
+
+.email {
+  display: block;
+  color: var(--color-text);
+  overflow-wrap: anywhere;
+}
+
+.main {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+  min-width: 0;
+  padding: var(--space-7);
+}
+
+/* Focus lands on <main> from the skip link and when a toast closes. A ring round the whole page says little, so the page's heading
+   is marked instead. */
+.main:focus-visible {
+  outline: none;
+}
+
+.main:focus-visible h1 {
+  outline: var(--focus-ring-width) solid var(--color-focus);
+  outline-offset: var(--focus-ring-offset);
+}
+
+.main:focus:not(:focus-visible) {
+  outline: none;
+}

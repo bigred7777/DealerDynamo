@@ -15,6 +15,11 @@ export interface BannerProps {
   children?: ReactNode;
   /** Rendered as a real button (secondary), for example Reload after a conflicting save. */
   action?: BannerAction | undefined;
+  /**
+   * Default true: the banner is a live region (alert or status). False when the page says the same through its own always-present
+   * polite announcer, so it is not spoken twice.
+   */
+  live?: boolean | undefined;
 }
 
 const prefixes: Partial<Record<Tone, string>> = { bad: "Problem: ", warn: "Warning: " };
@@ -25,10 +30,10 @@ const prefixes: Partial<Record<Tone, string>> = { bad: "Problem: ", warn: "Warni
  * for those tones, mount the banner empty and then fill it, or pair it with a toast. Bad and warn start with the words "Problem:"
  * and "Warning:", so the meaning never depends on colour. Mount banners when the condition arises; do not toggle them with CSS.
  */
-export function Banner({ tone, title, children, action }: BannerProps) {
+export function Banner({ tone, title, children, action, live = true }: BannerProps) {
   const prefix = prefixes[tone];
   return (
-    <div role={tone === "bad" ? "alert" : "status"} className={cx(styles.banner, styles[tone])}>
+    <div role={live ? (tone === "bad" ? "alert" : "status") : undefined} className={cx(styles.banner, styles[tone])}>
       <div className={styles.text}>
         <p className={styles.title}>
           {prefix !== undefined && <span className={styles.prefix}>{prefix}</span>}

@@ -1,6 +1,6 @@
 import { createContext, useContext } from "react";
 
-/** What a Field tells the control inside it. TextInput, Select and Checkbox read it; other elements are not wired. */
+/** What a Field tells the control inside it. TextInput, TextArea, Select and Checkbox read it; other elements are not wired. */
 export interface FieldControlContext {
   id: string;
   /** Help id, then error id (error last), or undefined when there is neither. */

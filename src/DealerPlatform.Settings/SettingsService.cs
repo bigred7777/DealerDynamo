@@ -133,6 +133,83 @@ public sealed partial class SettingsService(ITenantSettingsCache cache, Entitlem
     }
 
     /// <summary>
+    /// Removes <paramref name="rooftopId"/>'s own value for <paramref name="key"/> (staff console Task 12), so the store follows the group value
+    /// or the default again. Always a checked write: the store row's version is required. Checked in this order: the key is in the catalog
+    /// (<see cref="SettingWriteResult.UnknownKey"/>); the actor's tier reaches the definition's (<see cref="SettingWriteResult.NotEditable"/>);
+    /// the key can be set per store (<see cref="SettingWriteResult.WrongScope"/> for a Tenant-scope key); a reason, when the actor is an
+    /// operator (<see cref="SettingWriteResult.ReasonRequired"/>, <see cref="SettingWriteResult.InvalidReason"/>); the rooftop exists; the
+    /// store has a row (<see cref="SettingWriteResult.NotFound"/>); its version (<see cref="SettingWriteResult.PreconditionRequired"/>,
+    /// <see cref="SettingWriteResult.PreconditionFailed"/>); then the value the store falls back to must pass the definition's validator with
+    /// the store's other values (the quiet-hours window: a store that keeps its own end must stay after the group start)
+    /// (<see cref="SettingWriteResult.Invalid"/>). The delete is audited like a write (a Delete row carrying the old value, with tier and
+    /// reason); the cache is invalidated as for <see cref="SetAsync(PlatformDbContext, Guid, Guid?, string, string, EditableBy, string?, SettingPrecondition?, CancellationToken, AuditActor?)"/>.
+    /// </summary>
+    public async Task<SettingWriteResult> ClearAsync(
+        PlatformDbContext db, Guid tenantId, Guid rooftopId, string key, EditableBy actorTier, string? reason, SettingPrecondition precondition,
+        CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        ArgumentNullException.ThrowIfNull(key);
+        ArgumentNullException.ThrowIfNull(precondition);
+        if (db.Tenant.TenantId != tenantId || tenantId == Guid.Empty)
+            throw new InvalidOperationException("The context is not bound to the tenant being written.");
+
+        if (!SettingsCatalog.All.TryGetValue(key, out var definition))
+            return new SettingWriteResult.UnknownKey();
+        if (actorTier < definition.EditableBy)
+            return new SettingWriteResult.NotEditable();
+        if (definition.Scope == SettingScope.Tenant)
+            return new SettingWriteResult.WrongScope();
+        reason = string.IsNullOrWhiteSpace(reason) ? null : reason.Trim();
+        if (actorTier == EditableBy.Operator && reason is null)
+            return new SettingWriteResult.ReasonRequired();
+        if (reason?.Length > AuditActor.MaxReasonLength)
+            return new SettingWriteResult.InvalidReason($"At most {AuditActor.MaxReasonLength} characters.");
+        if (!await db.Set<Rooftop>().AnyAsync(r => r.Id == rooftopId, ct))
+            return new SettingWriteResult.RooftopNotFound();
+
+        var rows = await db.Set<TenantSetting>().Where(s => s.TenantId == tenantId && (s.RooftopId == null || s.RooftopId == rooftopId)).ToListAsync(ct);
+        var target = rows.SingleOrDefault(s => s.Key == key && s.RooftopId == rooftopId);
+        if (target is null)
+            return new SettingWriteResult.NotFound();
+        if (precondition.IfMatch is null)
+            return new SettingWriteResult.PreconditionRequired();
+        if (!target.RowVersion.AsSpan().SequenceEqual(precondition.IfMatch))
+            return new SettingWriteResult.PreconditionFailed();
+
+        // The value the store will follow, checked as a write of it at the store would be, against the store's other values without this row.
+        var remaining = rows.Where(s => !ReferenceEquals(s, target)).ToList();
+        // The type check runs for every key (a group row written outside this service could hold a value of the wrong type); the
+        // validator, where the key has one, then sees the normalised value.
+        var (fallback, _) = Resolve(key, rooftopId, remaining);
+        if (fallback is not null)
+        {
+            if (SettingsCatalog.Normalize(definition, fallback, out var normalized) is not null)
+                return new SettingWriteResult.Invalid("The value this store would follow is not valid; change the group value first.");
+            if (definition.Validate is { } validate
+                && validate(normalized, await BuildContextAsync(db, tenantId, rooftopId, remaining, ct)) is { } invalid)
+                return new SettingWriteResult.Invalid(invalid);
+        }
+
+        db.Entry(target).Property(s => s.RowVersion).OriginalValue = precondition.IfMatch;
+        db.Remove(target);
+        using var actor = db.BeginAuditActor(new AuditActor(actorTier.ToString(), reason));
+        try
+        {
+            await db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            db.Entry(target).State = EntityState.Detached;
+            return new SettingWriteResult.PreconditionFailed();
+        }
+
+        if (db.Database.CurrentTransaction is null)
+            await InvalidateAsync(tenantId);
+        return new SettingWriteResult.Cleared(target.Id);
+    }
+
+    /// <summary>
     /// What a validator sees for a write at <paramref name="rooftopId"/> on <paramref name="db"/>: the stored values at that level and the
     /// effective entitlements now.
     /// </summary>

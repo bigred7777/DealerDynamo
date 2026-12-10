@@ -59,6 +59,7 @@ app.MapOpsEndpoints();
 app.MapOpsSettingsEndpoints();
 app.MapOpsConnectionEndpoints();
 app.MapOpsThirdPartyConsentEndpoints();
+app.MapOpsLeadSourceEndpoints();
 app.MapOpsOnboardingEndpoints();
 app.MapOpsAdoptionEndpoints();
 app.MapOpsImpersonationEndpoints();

@@ -28,23 +28,53 @@ ASP.NET Core on .NET 10, SQL Server, RabbitMQ and Redis. One multi-tenant databa
 
 ## Run it locally
 
-You need the .NET 10 SDK, Docker and Node.js 22 or later. From the repository root:
+You need the .NET 10 SDK, Docker, Node.js 22 or later and the Aspire CLI 17.0.1 or a later 17.x release. Check the CLI's version with:
 
 ```sh
-dotnet run --project src/DealerPlatform.AppHost
+aspire --version
 ```
 
-The .NET Aspire AppHost starts SQL Server (its data kept in a Docker volume), RabbitMQ and Redis in containers, then runs the migrator, which applies the migrations, loads the demo data and, on the first run, creates a platform operator account, `operator@example.com`. After that it starts the API and the Workers in the Development environment. Once the API is running it starts `web`, the staff console's Vite dev server (`src/DealerPlatform.Web`, after an `npm install`), which proxies the API's paths to the API; open its HTTPS address from the dashboard. Its certificate is a self-signed development certificate, so the browser warns the first time. The web app's own commands are in [its README](src/DealerPlatform.Web/README.md). Each runtime role connects through its own SQL login. The console prints the dashboard's login link, where you can follow each resource's state, logs and traces.
-
-Every password and key (the SQL logins, the operator's password, the local encryption key) is generated on the first run and kept in this machine's user secrets for the AppHost. Nothing secret is in the repository. To read the operator's password:
+If you don't have it, install it as a .NET global tool with `dotnet tool install -g Aspire.Cli`, or use one of the other ways on the Aspire site's install page. If it is older than 17.0.1, update it the same way you installed it: `dotnet tool update -g Aspire.Cli` for the .NET tool, or `aspire update --self` if you used the install script (an npm or Nix install prints the update steps instead). Then, from the repository root:
 
 ```sh
-dotnet user-secrets list --project src/DealerPlatform.AppHost
+aspire run
 ```
 
-The entry is `Parameters:operator-password`. Keep those secrets and the SQL volume together: the encryption key protects data in the database, so if you delete one, delete the other too (`docker volume ls` shows the volume, named after the AppHost).
+`aspire.config.json` in the repository root tells the CLI which project is the AppHost. From another folder, use `aspire run --apphost src/DealerPlatform.AppHost`. `dotnet run --project src/DealerPlatform.AppHost` still works too: it hands over to the Aspire CLI, and if the CLI isn't on your `PATH` the build fetches the matching version from NuGet with `dnx`. Stop the host with Ctrl+C, or with `aspire stop` from another terminal.
 
-The tests don't use the AppHost. They start their own containers: `dotnet test`.
+The Aspire AppHost starts SQL Server (its data kept in a Docker volume), RabbitMQ and Redis in containers, using the same image tags as the tests, then runs the migrator, which applies the migrations, loads the demo data and, on the first run, creates a platform operator account, `operator@example.com`. After that it builds and starts the API and the Workers in the Development environment. Once the API is running it starts `web`, the staff console's Vite dev server (`src/DealerPlatform.Web`, after an `npm install`), which proxies the API's paths to the API; open its HTTPS address from the dashboard. Its certificate is a self-signed development certificate, so the browser warns the first time. The web app's own commands are in [its README](src/DealerPlatform.Web/README.md). Each runtime role connects through its own SQL login. The console prints the dashboard's login link, where you can follow each resource's state, logs and traces. `aspire describe` lists the resources and their states from another terminal.
+
+Every password and key (the SQL logins, the operator's password, the local encryption key) is generated on the first run and kept on this machine in the AppHost's Aspire secrets file. Nothing secret is in the repository. To read the operator's password, from the repository root:
+
+```sh
+aspire secret get Parameters:operator-password
+```
+
+`aspire secret list` shows every entry and `aspire secret path` shows where the file is (under `.aspire/secrets` in your home folder, one file per environment; the local host uses `Development`). Keep those secrets and the SQL volume together: the encryption key protects data in the database, so if you delete one, delete the other too (`docker volume ls` shows the volume, named after the AppHost).
+
+### Upgrading from the Aspire 13 host
+
+The host moved from Aspire 13.6.5 to Aspire 17.0.1 in December 2026. What changed for you:
+
+- You start it with `aspire run` and need the Aspire CLI 17.0.1 or later (see above). The AppHost is now an ordinary .NET project; Aspire's dashboard and orchestrator come from the CLI rather than from NuGet packages.
+- The API, the Workers and the migrator are added to the AppHost by path, and Aspire builds each of them before it starts them.
+- RabbitMQ and Redis now use the same image tags as the tests, so the first run pulls them: RabbitMQ is pinned to `rabbitmq:4.4.1-management-alpine`, and Redis uses the floating `7-alpine` tag, as `tests/DealerPlatform.Testing/RedisFixture.cs` does.
+- Generated secrets moved from the .NET user-secrets store (`dotnet user-secrets list --project src/DealerPlatform.AppHost`) to the Aspire secrets file. You don't need to do anything: on its first run the new host copies the stored values across, so the SQL volume and the demo data keep working. The old user-secrets file is left as it was. If you ever start from scratch, delete the SQL volume and both secrets files, because the secrets and the SQL volume belong together. The new file is the one `aspire secret path` shows. Clear the old store too, with `dotnet user-secrets clear --project src/DealerPlatform.AppHost`; if only the new file is deleted, the CLI copies the old secrets back in on the next run. The old store is `%APPDATA%\Microsoft\UserSecrets\<id>\secrets.json` on Windows and `~/.microsoft/usersecrets/<id>/secrets.json` on Linux and macOS, where `<id>` is the `UserSecretsId` in the AppHost project file.
+- No containers, images or deployment settings were added: the host is still for local development only.
+
+#### First run on Windows after upgrading
+
+1. Back up the old user-secrets file (`%APPDATA%\Microsoft\UserSecrets\<id>\secrets.json`, where `<id>` is the `UserSecretsId` in the AppHost project file) to a safe place.
+2. Run `aspire --version` and check it shows 17.0.1 or a later 17.x release.
+3. From the repository root, run `aspire run`.
+4. In a second terminal, run `aspire secret path` to see where the new secrets file is, then `aspire secret list`. It should show the same `Parameters:*` keys as `dotnet user-secrets list --project src/DealerPlatform.AppHost`.
+5. Run `aspire describe`. The migrator should show as finished with exit code 0, and `api` and `workers` as running.
+6. Open the `web` address from the dashboard and sign in as `operator@example.com` with the password from `aspire secret get Parameters:operator-password`.
+7. Run `git status`: `aspire.config.json` should be unchanged.
+
+If the migrator fails right after the upgrade, the secrets were most likely not carried over, so the new host is using passwords and keys that don't match the SQL volume. Stop the host, put the backup back in place, and do not delete the SQL volume: it still holds data that only the old keys can read.
+
+The tests don't use the AppHost. They start their own containers: `dotnet test`. Building the whole solution also builds the AppHost, which sets up the Aspire CLI tooling if it is not already on the `PATH` (it needs network access the first time).
 
 To write the API's OpenAPI document (the console and dealer administration routes), with no database or containers needed:
 

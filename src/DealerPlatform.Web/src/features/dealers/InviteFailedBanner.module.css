@@ -1,0 +1,12 @@
+.wrapper {
+  margin-top: var(--space-4);
+}
+
+.wrapper:focus-visible {
+  outline: var(--focus-ring-width) solid var(--color-focus);
+  outline-offset: var(--focus-ring-offset);
+}
+
+.line {
+  margin: 0 0 var(--space-2);
+}

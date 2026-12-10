@@ -17,6 +17,13 @@ export class ApiError extends Error {
   readonly status: number;
   /** The problem type URI, such as https://dealer-platform/errors/precondition-failed. */
   readonly type?: string;
+  /**
+   * The problem's `detail`, exactly as the server wrote it (for example "Unknown plan.", or a sentence naming body properties in
+   * camelCase). Not for staff as it is: a screen may show it only through its own per-endpoint mapping from the sentences that
+   * endpoint is known to send to plain wording, with a generic fallback (see `features/dealers/createDealerErrors.ts`). `message` is
+   * the safe default.
+   */
+  readonly serverDetail?: string;
   /** The machine-readable code refining the type (top-level `reasonCode` member); see `describeReason`. */
   readonly reasonCode?: string;
   /** Field name to messages (validation-failed). Only real field maps; a bare list of messages is in `messages`. */
@@ -27,26 +34,32 @@ export class ApiError extends Error {
   readonly etag?: string;
   /** The request's correlation id, for a support reference. */
   readonly correlationId?: string;
+  /** Onboarding: the earlier step to finish first (top-level `blockingStep` member of 409 `onboarding-out-of-order`). */
+  readonly blockingStep?: string;
 
   constructor(status: number, message: string, details: ApiErrorDetails = {}) {
     super(message);
     this.status = status;
     if (details.type !== undefined) this.type = details.type;
+    if (details.serverDetail !== undefined) this.serverDetail = details.serverDetail;
     if (details.reasonCode !== undefined) this.reasonCode = details.reasonCode;
     if (details.fieldErrors !== undefined) this.fieldErrors = details.fieldErrors;
     if (details.messages !== undefined) this.messages = details.messages;
     if (details.etag !== undefined) this.etag = details.etag;
     if (details.correlationId !== undefined) this.correlationId = details.correlationId;
+    if (details.blockingStep !== undefined) this.blockingStep = details.blockingStep;
   }
 }
 
 export interface ApiErrorDetails {
   type?: string | undefined;
+  serverDetail?: string | undefined;
   reasonCode?: string | undefined;
   fieldErrors?: Record<string, string[]> | undefined;
   messages?: string[] | undefined;
   etag?: string | undefined;
   correlationId?: string | undefined;
+  blockingStep?: string | undefined;
 }
 
 /**
@@ -55,6 +68,21 @@ export interface ApiErrorDetails {
  */
 export function isStaleWrite(error: unknown): error is ApiError {
   return error instanceof ApiError && error.status === 412;
+}
+
+/**
+ * Problem types that carry their reason in the type itself, with no `reasonCode` member: 409 `tenant-closed`, and the onboarding
+ * refusals `onboarding-out-of-order` (from the step endpoint; the provisioning actions send a `reasonCode`), `onboarding-profile-missing`
+ * and `onboarding-brand-registered`.
+ */
+const reasonTypes = ["tenant-closed", "onboarding-out-of-order", "onboarding-profile-missing", "onboarding-brand-registered"] as const;
+
+/**
+ * The reason code of a refusal, for `describeReason`: the `reasonCode` member when there is one, else the slug of a problem type
+ * that is its own reason (409 `tenant-closed` from a Closed dealer has no `reasonCode`). Undefined when there is neither.
+ */
+export function reasonCodeOf(error: ApiError): string | undefined {
+  return error.reasonCode ?? reasonTypes.find((slug) => error.type === problemType(slug));
 }
 
 /**
@@ -75,11 +103,13 @@ export function toApiError(response: Response, body: unknown): ApiError {
   const type = text(problem["type"]);
   return new ApiError(response.status, messageFor(response.status, text(problem["title"])), {
     type,
+    serverDetail: text(problem["detail"]),
     reasonCode: text(problem["reasonCode"]),
     fieldErrors: fieldErrorsOf(problem["errors"]),
     messages: messagesOf(problem["errors"]),
     etag: readEtag(response),
     correlationId: text(problem["correlationId"]),
+    blockingStep: text(problem["blockingStep"]),
   });
 }
 
