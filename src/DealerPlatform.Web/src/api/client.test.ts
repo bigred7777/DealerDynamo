@@ -161,6 +161,40 @@ describe("api client", () => {
     expect(tokens.count()).toBe(1);
   });
 
+  it("A write whose token arrives after the session ended is never sent", async () => {
+    let tokenRequests = 0;
+    let releaseToken: () => void = () => undefined;
+    const tokenHeld = new Promise<void>((resolve) => {
+      releaseToken = resolve;
+    });
+    let attempts = 0;
+    server.use(
+      http.get("/api/account/antiforgery", async () => {
+        tokenRequests += 1;
+        await tokenHeld;
+        return HttpResponse.json({ token: "test-token-session-a" });
+      }),
+      http.post("/api/account/logout", () => {
+        attempts += 1;
+        return problemResponse(400, "antiforgery-invalid", "The antiforgery token is missing or invalid.");
+      }),
+    );
+
+    // Session A starts a write; its token request hangs.
+    const sent = api.POST("/api/account/logout").catch((e: unknown) => e);
+    await vi.waitFor(() => {
+      expect(tokenRequests).toBe(1);
+    });
+    // A ends and B signs in (the app resets the token on both); only then does A's token arrive.
+    markSessionEnded();
+    resetAntiforgery();
+    releaseToken();
+    const failure = await sent;
+
+    expect(failure).toBeInstanceOf(SessionEndedError);
+    expect(attempts).toBe(0);
+  });
+
   it("Stale_token_retry_replays_a_non_json_body", async () => {
     countTokenRequests();
     const received: { token: string | null; note: FormDataEntryValue | null; file: string | undefined }[] = [];

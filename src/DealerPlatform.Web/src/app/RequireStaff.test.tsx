@@ -160,9 +160,15 @@ describe("RequireStaff", () => {
     expect(screen.queryByLabelText(/^Email address/)).not.toBeInTheDocument();
     expect(app.location()).toBe("/dealers");
     expect(await axe(document.body)).toHaveNoViolations();
+    // A fresh load: focus is left alone.
+    expect(document.body).toHaveFocus();
     down = false;
     await userEvent.setup().click(screen.getByRole("button", { name: "Try again" }));
-    expect(await screen.findByRole("heading", { level: 1, name: "Dealers" })).toBeInTheDocument();
+    // Recovering counts as arriving on a new page: its heading takes focus.
+    const heading = await screen.findByRole("heading", { level: 1, name: "Dealers" });
+    await waitFor(() => {
+      expect(heading).toHaveFocus();
+    });
   });
 });
 

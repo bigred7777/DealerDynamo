@@ -20,8 +20,10 @@ export function PageTitleProvider({ children }: { children: ReactNode }) {
   const [announcement, setAnnouncement] = useState("");
   const current = useRef<string | undefined>(undefined);
   const firstKey = useRef<string | undefined>(undefined);
-  // Set once a page names itself at any other location, never reset: Back or Forward to the first page's history entry restores
-  // its key, but by then the person has moved and the page must be announced (focused) like any other.
+  const firstName = useRef<string | undefined>(undefined);
+  // Set once a page is named at any other location or with any other name, and never reset. Back or Forward to the first page's
+  // history entry restores its key, but by then the person has moved and the page must be announced (focused) like any other.
+  // A new name at the same location (a step of a form, or the page shown after "Try again" on the unavailable page) counts too.
   const leftFirstPage = useRef(false);
 
   const api = useMemo<PageTitleApi>(
@@ -29,15 +31,16 @@ export function PageTitleProvider({ children }: { children: ReactNode }) {
       setPageName(pageName, locationKey) {
         document.title = documentTitle(pageName);
         firstKey.current ??= locationKey;
-        if (locationKey !== firstKey.current) leftFirstPage.current = true;
+        firstName.current ??= pageName;
+        if (locationKey !== firstKey.current || pageName !== firstName.current) leftFirstPage.current = true;
         if (current.current !== pageName) {
           current.current = pageName;
           // A new page: an earlier announcement no longer applies.
           setAnnouncement("");
         }
       },
-      isFirstPage(locationKey) {
-        return !leftFirstPage.current && (firstKey.current === undefined || firstKey.current === locationKey);
+      isFirstPage() {
+        return !leftFirstPage.current;
       },
       announcePage() {
         if (current.current !== undefined) setAnnouncement(current.current);

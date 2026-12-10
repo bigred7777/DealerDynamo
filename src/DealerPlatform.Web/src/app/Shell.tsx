@@ -33,7 +33,7 @@ function MenuLink({ to, children }: { to: string; children: string }) {
  */
 export function Shell({ children }: { children?: ReactNode }) {
   const { operator } = useAuth();
-  const { pathname, key } = useLocation();
+  const { pathname } = useLocation();
   const titles = useContext(PageTitleContext);
   const mainRef = useRef<HTMLElement>(null);
   const handledPathname = useRef<string | undefined>(undefined);
@@ -43,14 +43,14 @@ export function Shell({ children }: { children?: ReactNode }) {
     const main = mainRef.current;
     if (main === null || handledPathname.current === pathname) return;
     handledPathname.current = pathname;
-    if (titles?.isFirstPage(key) === true) return;
+    if (titles?.isFirstPage() === true) return;
     const heading = main.querySelector<HTMLElement>("h1[tabindex]");
     heading?.focus();
     if (heading === null || document.activeElement !== heading) {
       main.focus();
       titles?.announcePage();
     }
-  }, [pathname, key, titles]);
+  }, [pathname, titles]);
 
   return (
     <div className={styles.layout}>

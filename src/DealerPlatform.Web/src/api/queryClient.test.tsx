@@ -172,11 +172,12 @@ describe("mutation defaults", () => {
     expect(defaults?.networkMode).toBe("always");
   });
 
-  it("useAppMutation does not take retry, scope or throwOnError", () => {
+  it("useAppMutation does not take retry, scope, throwOnError or networkMode", () => {
     type Options = Parameters<typeof useAppMutation>[0];
     expectTypeOf<Options>().not.toHaveProperty("retry");
     expectTypeOf<Options>().not.toHaveProperty("scope");
     expectTypeOf<Options>().not.toHaveProperty("throwOnError");
+    expectTypeOf<Options>().not.toHaveProperty("networkMode");
     expectTypeOf<Options>().toHaveProperty("mutationFn");
   });
 });

@@ -27,10 +27,14 @@ const serverSegments: ReadonlySet<string> = new Set(["api", "ops", "openapi", "i
 
 let remembered: { path: string; role: SignedInRole; accountId: string | undefined } | undefined;
 
-/** True from an explicit sign-out until the next successful sign-in: guards then remember nothing. */
+/**
+ * True from an explicit sign-out, or from the moment the provider hands an ended session over to the guards (its arrival fallback),
+ * until the next successful sign-in: guards then remember nothing, so an expiry's account-bound path is kept and nothing is saved
+ * for the next person.
+ */
 let guardedPathsPaused = false;
 
-/** After an explicit sign-out: pages the browser goes back to are not remembered for whoever signs in next. */
+/** Stops guards remembering pages until someone signs in (after an explicit sign-out, and in the arrival fallback). */
 export function pauseGuardedPaths(): void {
   guardedPathsPaused = true;
 }

@@ -47,11 +47,10 @@ describe("DealerUserPlaceholderPage", () => {
 
     for (const start of ["/", "/dealers"]) {
       const app = renderApp(start, undefined, { routes: table });
-      const heading = await screen.findByRole("heading", { level: 1, name: "Your DealerDynamo workspace is being set up" });
-      await waitFor(() => {
-        expect(heading).toHaveFocus();
-      });
+      await screen.findByRole("heading", { level: 1, name: "Your DealerDynamo workspace is being set up" });
       expect(app.location()).toBe("/welcome");
+      // A fresh load (here through a redirect) leaves focus alone.
+      expect(document.body).toHaveFocus();
       await waitFor(() => {
         expect(document.title).toBe("Your DealerDynamo workspace is being set up · DealerDynamo");
       });

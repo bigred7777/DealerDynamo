@@ -123,14 +123,20 @@ const antiforgery: Middleware = {
     if (safeMethods.has(request.method)) {
       return undefined;
     }
+    // The session this write belongs to: read before anything is awaited.
+    const session = currentSessionGeneration();
     const result = await currentToken();
+    if (session !== currentSessionGeneration()) {
+      // The session ended while the token was on its way (the token may even be the old session's): never send the write.
+      throw new SessionEndedError();
+    }
     if ("refusal" in result) {
       // Answer with the token request's refusal; the write is not sent.
       return result.refusal.clone();
     }
     request.headers.set(antiforgeryHeader, result.token);
     // Copied before sending: a body can be read only once, and the retry must send the same one.
-    writes.set(id, { copy: request.clone(), token: result.token, session: currentSessionGeneration() });
+    writes.set(id, { copy: request.clone(), token: result.token, session });
     return request;
   },
 

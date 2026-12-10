@@ -52,12 +52,13 @@ function guardArguments<Rest extends unknown[]>(rest: Rest, started: number): Re
  */
 /**
  * The options `useAppMutation` takes: those of `useMutation` without `retry` (a write is sent once; the query client never
- * retries), `scope` (a scoped mutation waits in a queue and could be sent after the session ended) and `throwOnError` (errors are
- * shown on the page, never thrown to an error boundary that would replace it).
+ * retries), `scope` (a scoped mutation waits in a queue and could be sent after the session ended), `networkMode` (the query
+ * client's "always" must hold: "online" would pause a write until the network returns, perhaps under another session) and
+ * `throwOnError` (errors are shown on the page, never thrown to an error boundary that would replace it).
  */
 export type AppMutationOptions<TData = unknown, TError = DefaultError, TVariables = void, TOnMutateResult = unknown> = Omit<
   UseMutationOptions<TData, TError, TVariables, TOnMutateResult>,
-  "retry" | "scope" | "throwOnError"
+  "retry" | "scope" | "networkMode" | "throwOnError"
 >;
 
 export function useAppMutation<TData = unknown, TError = DefaultError, TVariables = void, TOnMutateResult = unknown>(

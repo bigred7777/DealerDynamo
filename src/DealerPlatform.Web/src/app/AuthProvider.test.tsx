@@ -107,8 +107,11 @@ describe("AuthProvider", () => {
       await api.GET("/ops/tenants");
     });
 
-    // To sign-in, not an error page, with the cache cleared.
-    expect(await screen.findByRole("heading", { level: 1, name: "Sign in" })).toBeInTheDocument();
+    // To sign-in, not an error page, with the cache cleared; the sign-in heading takes focus (this is not a fresh load).
+    const signInHeading = await screen.findByRole("heading", { level: 1, name: "Sign in" });
+    await waitFor(() => {
+      expect(signInHeading).toHaveFocus();
+    });
     expect(app.location()).toBe("/sign-in");
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     expect(app.queryClient.getQueryCache().getAll()).toHaveLength(0);
