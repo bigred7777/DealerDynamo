@@ -517,6 +517,28 @@ describe("SettingsPage", () => {
     expect(fake.writes[0]?.ifMatch).toBe(`"${version}"`);
   });
 
+  it("A_change_to_the_group_value_behind_an_open_clear_panel_is_noticed", async () => {
+    const { app, fake, user } = await open({}, { path: paths.dealerSettings(tenantId, north) });
+    await user.click(within(row("Texting", "Texting sender name")).getByRole("button", { name: /^Clear back to the group value/ }));
+    const box = panel();
+    await within(box).findByText("Example North Store's own value (Maple North) is removed. The store then follows the group value: Maple Motors.");
+    await user.type(within(box).getByRole("textbox", { name: /Reason/ }), "Tidy up");
+    const ownVersion = fake.rows().find((r) => r.key === "sms.senderName" && r.rooftopId === north)?.rowVersion ?? "";
+    // Only the group value changes: the store's row is untouched.
+    fake.touch("sms.senderName", null, "Maple Group Renamed");
+    await app.queryClient.invalidateQueries({ queryKey: settingsKey(tenantId) });
+    expect(await within(box).findByText(/and the group value is Maple Group Renamed/, { selector: "p" })).toBeInTheDocument();
+    await user.click(within(box).getByRole("button", { name: "Clear back to the group value" }));
+    expect(fake.writes).toHaveLength(0);
+    await user.click(within(box).getByRole("button", { name: "Reload" }));
+    expect(within(box).getByText("Example North Store's own value (Maple North) is removed. The store then follows the group value: Maple Group Renamed.")).toBeInTheDocument();
+    await user.click(within(box).getByRole("button", { name: "Clear back to the group value" }));
+    await waitFor(() => {
+      expect(fake.writes).toHaveLength(1);
+    });
+    expect(fake.writes[0]?.ifMatch).toBe(`"${ownVersion}"`);
+  });
+
   it("The_clear_panel_reads_the_group_value_again_when_it_opens", async () => {
     const { fake, user } = await open({}, { path: paths.dealerSettings(tenantId, north) });
     const before = fake.listRequests.filter((level) => level === "group").length;

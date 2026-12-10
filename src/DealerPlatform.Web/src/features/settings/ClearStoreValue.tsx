@@ -150,7 +150,8 @@ export function ClearStoreValue({ tenantId, row, rooftopId, storeName, fallback,
 
   const repin = () => {
     setPinned({ value: row.view.value, rowVersion: row.view.rowVersion });
-    setPinnedFallback({ view: fallback, checked: pinnedFallback?.checked ?? false });
+    setPinnedFallback({ view: fallback, checked: fallback !== undefined || (pinnedFallback?.checked ?? false) });
+    if (fallback !== undefined) setCheckFailed(false);
   };
 
   const showProblem = (next: SettingProblem, focus: boolean, tone: "bad" | "info" = "bad") => {
@@ -163,7 +164,10 @@ export function ClearStoreValue({ tenantId, row, rooftopId, storeName, fallback,
     const own = queryClient.getQueryData<SettingView[]>(settingsListKey(tenantId, rooftopId))?.find((v) => v.key === row.key);
     const group = queryClient.getQueryData<SettingView[]>(settingsListKey(tenantId, null))?.find((v) => v.key === row.key);
     if (own !== undefined) setPinned({ value: own.value, rowVersion: own.rowVersion });
-    if (group !== undefined) setPinnedFallback({ view: group, checked: true });
+    if (group !== undefined) {
+      setPinnedFallback({ view: group, checked: true });
+      setCheckFailed(false);
+    }
     showProblem({ lines: ["Reloaded. Check the values now shown, then try again."], reload: false, unconfirmed: false, gone: false, fields: {} }, true, "info");
   };
 

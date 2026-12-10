@@ -13,6 +13,7 @@ function countStep(left: number): number | undefined {
 }
 
 function countAnnouncement(left: number): string {
+  if (left === -1) return "1 character too many";
   if (left < 0) return `${String(-left)} characters too many`;
   return left === 1 ? "1 character left" : `${String(left)} characters left`;
 }

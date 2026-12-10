@@ -769,6 +769,33 @@ describe("ContractLimitsPage", () => {
     expect(fake.writes.map((w) => w.ifMatch)).toEqual([`"${fresh?.rowVersion ?? ""}"`]);
   });
 
+  it("Cancel_panel_notices_when_another_period_changes_what_cancelling_does", async () => {
+    const { app, fake, user } = await open();
+    await user.click(screen.getByRole("button", { name: "Cancel the change to monthly text allowance on 1 Jan 2027" }));
+    const panel = screen.getByRole("region", { name: "Cancel this scheduled change" });
+    await user.type(within(panel).getByRole("textbox", { name: /Reason/ }), "Renewal withdrawn");
+    // Someone else changes the current allowance (not the scheduled change itself); a background refresh brings it in.
+    const renewal = fake.entitlements().find((e) => e.id === ids.smsAllowanceRenewal);
+    fake.touch(ids.smsAllowance, { value: "12000" });
+    await app.queryClient.invalidateQueries({ queryKey: ["tenants"] });
+    expect(
+      await within(panel).findByText("Reload to see what cancelling it will do now, then confirm. What you typed is kept."),
+    ).toBeInTheDocument();
+    expect(within(panel).getByText(/Someone else changed this limit since you opened it/, { selector: "p" })).toBeInTheDocument();
+    await user.click(within(panel).getByRole("button", { name: "Cancel the change" }));
+    expect(fake.writes).toEqual([]);
+    expect(within(panel).getByRole("textbox", { name: /Reason/ })).toHaveValue("Renewal withdrawn");
+
+    await user.click(within(panel).getByRole("button", { name: "Reload" }));
+    expect(
+      within(panel).getByText("It will not take effect. The current value of 12,000 texts for the whole group will continue after 1 Jan 2027."),
+    ).toBeInTheDocument();
+    await user.click(within(panel).getByRole("button", { name: "Cancel the change" }));
+    await (await toasts()).findByText(/The scheduled change to monthly text allowance was cancelled\./);
+    // The scheduled change itself did not change: its version is the one the panel opened with.
+    expect(fake.writes.map((w) => w.ifMatch)).toEqual([`"${renewal?.rowVersion ?? ""}"`]);
+  });
+
   it("Cancel_refused_by_the_server_as_started_closes_with_the_section_banner", async () => {
     const server_ = { now: new Date("2026-12-31T23:00:00Z") };
     server.use(...fakeAccountServer({ kind: "staff", session: "full" }).handlers);

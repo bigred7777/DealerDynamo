@@ -67,9 +67,11 @@ export function CancelScheduledChange({
   const [problem, setProblem] = useState<(WriteProblem & { id: number; focus: boolean }) | undefined>(undefined);
   const label = limitDefinition(period.key)?.label ?? period.key;
   // What the panel opened with: the version Confirm sends and the outcome it says. A background refresh after someone else changed the
-  // scheduled change gives `period` a new version; the panel then says so and sends nothing until Reload re-pins.
+  // scheduled change (or another period the outcome depends on) makes the panel say so; it sends nothing until Reload re-pins.
   const [pinned, setPinned] = useState(() => ({ rowVersion: period.rowVersion, outcome: cancelOutcome(entitlements, period, stores) }));
-  const stale = period.rowVersion !== pinned.rowVersion;
+  // Stale when the scheduled change itself changed, or when what cancelling it does now reads differently (another period of the limit
+  // changed: the outcome depends on the whole list).
+  const stale = period.rowVersion !== pinned.rowVersion || cancelOutcome(entitlements, period, stores) !== pinned.outcome;
   const staleRef = useRef<HTMLDivElement>(null);
   const repin = (list: readonly Entitlement[], current: Entitlement) => {
     setPinned({ rowVersion: current.rowVersion, outcome: cancelOutcome(list, current, stores) });
@@ -236,14 +238,22 @@ export function CancelScheduledChange({
       </p>
       {/* Always present, so the notice below is announced when it appears. */}
       <span aria-live="polite" aria-atomic="true" className={shared.visuallyHidden}>
-        {stale ? "Someone else changed this scheduled change since you opened it." : ""}
+        {stale
+          ? period.rowVersion !== pinned.rowVersion
+            ? "Someone else changed this scheduled change since you opened it."
+            : "Someone else changed this limit since you opened it, so cancelling now does something different."
+          : ""}
       </span>
       {stale && (
         <div ref={staleRef} tabIndex={-1} className={styles.bannerWrap}>
           <Banner
             tone="warn"
             live={false}
-            title="Someone else changed this scheduled change since you opened it."
+            title={
+              period.rowVersion !== pinned.rowVersion
+                ? "Someone else changed this scheduled change since you opened it."
+                : "Someone else changed this limit since you opened it, so cancelling now does something different."
+            }
             action={{
               label: "Reload",
               onClick: () => {
