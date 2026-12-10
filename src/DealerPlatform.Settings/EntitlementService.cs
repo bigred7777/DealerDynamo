@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Globalization;
 using DealerPlatform.Data;
 using DealerPlatform.Data.Auditing;
@@ -271,6 +272,7 @@ public sealed class EntitlementService(Func<Guid, PlatformDbContext> contexts, T
     /// key the platform does not act on yet (<see cref="EntitlementWriteResult.NotSupported"/>), then the grant's own rules (value, contract
     /// reference, reason, overlap). On success the result is the new row's <see cref="EntitlementWriteResult.Ok"/>.
     /// </para>
+    /// <para>Precondition: <paramref name="db"/> has no pending changes (otherwise <see cref="InvalidOperationException"/>).</para>
     /// </summary>
     public async Task<EntitlementWriteResult> ReplaceAsync(
         PlatformDbContext db, Guid entitlementId, string value, DateTime effectiveFrom, string contractRef, string reason, EntitlementPrecondition precondition,
@@ -327,6 +329,7 @@ public sealed class EntitlementService(Func<Guid, PlatformDbContext> contexts, T
     /// clock or was already cancelled (<see cref="EntitlementWriteResult.Invalid"/> on <c>entitlementId</c>), no reason (<c>reason</c>). Success:
     /// <see cref="EntitlementWriteResult.Cancelled"/> with the extended period's id, if any.
     /// </para>
+    /// <para>Precondition: <paramref name="db"/> has no pending changes (otherwise <see cref="InvalidOperationException"/>).</para>
     /// </summary>
     public async Task<EntitlementWriteResult> CancelScheduledAsync(
         PlatformDbContext db, Guid entitlementId, string reason, EntitlementPrecondition precondition, CancellationToken ct)
@@ -388,8 +391,13 @@ public sealed class EntitlementService(Func<Guid, PlatformDbContext> contexts, T
 
     /// <summary>
     /// One all-or-nothing step of several writes: its own transaction when the context has none, else a savepoint in the caller's. A failure
-    /// rolls back to the start of the step and detaches the entitlement rows the step touched, so the context does not keep values that were
-    /// never saved. Locks taken inside the step are kept until the transaction ends.
+    /// (a refusal through <see cref="FailAsync"/>, or an exception: the step is disposed without <see cref="CommitAsync"/>) rolls back to the
+    /// start of the step and detaches the entitlement rows the step read or wrote, so the context does not keep values that were never saved. Locks
+    /// taken inside the step are kept until the transaction ends.
+    /// <para>
+    /// Precondition: the context has no pending changes. The step's own saves would flush them, and a rollback would then lose them silently,
+    /// so <see cref="BeginAsync"/> refuses (throws) instead.
+    /// </para>
     /// </summary>
     private sealed class AtomicStep : IAsyncDisposable
     {
@@ -397,16 +405,22 @@ public sealed class EntitlementService(Func<Guid, PlatformDbContext> contexts, T
         private readonly Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction? _own;
         private readonly string? _savepoint;
         private readonly HashSet<Guid> _touched = [];
+        private readonly HashSet<Guid> _trackedBefore;
+        private bool _completed;
 
         private AtomicStep(PlatformDbContext db, Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction? own, string? savepoint)
         {
             _db = db;
             _own = own;
             _savepoint = savepoint;
+            _trackedBefore = db.ChangeTracker.Entries<TenantEntitlement>().Select(e => e.Entity.Id).ToHashSet();
         }
 
         public static async Task<AtomicStep> BeginAsync(PlatformDbContext db, string name, Guid entitlementId, CancellationToken ct)
         {
+            if (db.ChangeTracker.HasChanges())
+                throw new InvalidOperationException(
+                    "An entitlement replace or cancel needs a context with no pending changes: save or discard them first (a rollback of the step would lose them).");
             AtomicStep step;
             if (db.Database.CurrentTransaction is { } caller)
             {
@@ -425,26 +439,52 @@ public sealed class EntitlementService(Func<Guid, PlatformDbContext> contexts, T
 
         public async Task<EntitlementWriteResult> FailAsync(EntitlementWriteResult result, CancellationToken ct)
         {
-            if (_own is not null)
-                await _own.RollbackAsync(ct);
-            else if (_db.Database.CurrentTransaction is { } caller)
-                await caller.RollbackToSavepointAsync(_savepoint!, ct);
-            foreach (var entry in _db.ChangeTracker.Entries<TenantEntitlement>().ToList())
-                if (entry.State == EntityState.Added || _touched.Contains(entry.Entity.Id))
-                    entry.State = EntityState.Detached;
+            _completed = true;
+            await RollBackAsync(ct);
             return result;
         }
 
         public async Task CommitAsync(CancellationToken ct)
         {
+            _completed = true;
             if (_own is not null)
                 await _own.CommitAsync(ct);
         }
 
-        public async ValueTask DisposeAsync()
+        private async Task RollBackAsync(CancellationToken ct)
         {
             if (_own is not null)
-                await _own.DisposeAsync();
+                await _own.RollbackAsync(ct);
+            else if (_db.Database.CurrentTransaction is { } caller)
+                await caller.RollbackToSavepointAsync(_savepoint!, ct);
+            // Everything the step tracked (read, changed or added) goes; rows the caller tracked before the step and the step never wrote stay.
+            foreach (var entry in _db.ChangeTracker.Entries<TenantEntitlement>().ToList())
+                if (entry.State == EntityState.Added || _touched.Contains(entry.Entity.Id) || !_trackedBefore.Contains(entry.Entity.Id))
+                    entry.State = EntityState.Detached;
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            try
+            {
+                // Left without commit or refusal: an exception is on its way out. Undo the step; the exception still propagates.
+                if (!_completed)
+                {
+                    try
+                    {
+                        await RollBackAsync(CancellationToken.None);
+                    }
+                    catch (Exception e) when (e is DbException or InvalidOperationException)
+                    {
+                        // The connection or transaction is no longer usable: the caller's transaction cannot commit the step either.
+                    }
+                }
+            }
+            finally
+            {
+                if (_own is not null)
+                    await _own.DisposeAsync();
+            }
         }
     }
 

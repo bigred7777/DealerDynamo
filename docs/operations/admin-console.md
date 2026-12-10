@@ -205,9 +205,11 @@ exactly when the new one starts, and if anything goes wrong neither part is save
 change. If someone else changed the same limit while you were working, nothing is saved: the page says so, keeps what you typed, and asks
 you to reload and try again.
 
-**Cancelling a scheduled change** puts back what was there before, in one step: the value in effect before the change carries on past
-its date (if the change replaced a value), or the limit stays as it is (on the group value or the default) when nothing came before
-it. A change that has already started cannot be cancelled; change the limit instead.
+**Cancelling a scheduled change** puts back what was there before, in one step. If another value at the same level (the same store,
+or the whole group) ends exactly when the cancelled change would have started, that value carries on in its place, under its own
+contract reference, until the cancelled change would have ended (or with no end). Otherwise the limit stays as it is from that date:
+a store on the whole group's value, the whole group on the default. The panel says which before you confirm. A change that has
+already started cannot be cancelled; change the limit instead.
 
 ---
 
