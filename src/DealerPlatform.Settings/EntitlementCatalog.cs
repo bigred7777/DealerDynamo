@@ -131,7 +131,13 @@ public abstract record EntitlementWriteResult
     /// The key is not <see cref="EntitlementDefinition.Supported"/> and the value is not its default (HTTP 409 <c>not-supported-yet</c>;
     /// <see cref="EntitlementService.ReplaceAsync"/>; a grant checks this in its endpoint).
     /// </summary>
-    public sealed record NotSupported : EntitlementWriteResult;
+    public sealed record NotSupported(string Key) : EntitlementWriteResult;
+
+    /// <summary>
+    /// A scheduled period was cancelled (<see cref="EntitlementService.CancelScheduledAsync"/>): <paramref name="EntitlementId"/> now ends at its
+    /// start; <paramref name="ExtendedId"/> is the earlier period of the same key and level that was extended over it, or null when none ended there.
+    /// </summary>
+    public sealed record Cancelled(Guid EntitlementId, Guid? ExtendedId) : EntitlementWriteResult;
 
     /// <summary>The entitlement does not exist in the tenant.</summary>
     public sealed record NotFound : EntitlementWriteResult;

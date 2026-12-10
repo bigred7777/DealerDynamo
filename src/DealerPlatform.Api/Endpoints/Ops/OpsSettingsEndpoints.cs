@@ -45,6 +45,12 @@ namespace DealerPlatform.Api.Endpoints.Ops;
 /// required (428 / 412, checked first). Unknown entitlement or tenant: 404. A period that has already ended (<c>entitlementId</c>), a start
 /// not strictly inside the period (<c>effectiveFrom</c>), or the grant's 400s: 400. A key not supported yet: 409 <c>not-supported-yet</c>.
 /// 201 with the new period and its ETag, as for a grant; audited as an end (old row) and a grant (new row), the Ops: rows linking the two.</item>
+/// <item><c>POST /{entitlementId}/cancel</c>, body <c>{reason}</c> (Task 11 fix round 1): through <see cref="EntitlementService.CancelScheduledAsync"/>,
+/// in ONE transaction, ends a period that has not started at its own start and extends the period of the same key and level that ended there
+/// (if any) to the cancelled one's end, undoing a replace. If-Match of the scheduled period required (428 / 412, checked first; a concurrent
+/// change to the earlier period is 412 too). Unknown: 404. Started or already cancelled (<c>entitlementId</c>), or no reason: 400. 200 with
+/// <c>{cancelled, extended}</c> (extended null when nothing ended there) and the cancelled period's ETag; audited as an end and, when one was
+/// extended, an update of the earlier period, with <c>Ops:EndEntitlement</c> and <c>Ops:ExtendEntitlement</c> rows linking the two.</item>
 /// </list>
 /// Entitlements are not cached (they are read from SQL as of now), so nothing is invalidated.
 /// </summary>
@@ -58,6 +64,11 @@ public static partial class OpsSettingsEndpoints
     public sealed record OpsEndEntitlementRequest(DateTime? EndAt, string? Reason);
 
     public sealed record OpsReplaceEntitlementRequest(string? Value, DateTime? EffectiveFrom, string? ContractRef, string? Reason);
+
+    public sealed record OpsCancelEntitlementRequest(string? Reason);
+
+    /// <summary>The answer to a cancel: the cancelled period (now ending at its start) and the earlier period extended over it, if any.</summary>
+    public sealed record EntitlementCancelView(EntitlementView Cancelled, EntitlementView? Extended);
 
     public sealed record EntitlementView(
         Guid Id, Guid? RooftopId, string Key, string Value, DateTime EffectiveFrom, DateTime? EffectiveTo, string ContractRef, string Reason,
@@ -78,6 +89,8 @@ public static partial class OpsSettingsEndpoints
             .WithIfMatch(IfMatchUse.Required).WithETag(StatusCodes.Status204NoContent);
         entitlements.MapPost("/{entitlementId:guid}/replace", ReplaceEntitlementAsync).WithName("replaceEntitlement")
             .Produces<EntitlementView>(StatusCodes.Status201Created).WithIfMatch(IfMatchUse.Required).WithETag(StatusCodes.Status201Created);
+        entitlements.MapPost("/{entitlementId:guid}/cancel", CancelScheduledEntitlementAsync).WithName("cancelScheduledEntitlement")
+            .Produces<EntitlementCancelView>(StatusCodes.Status200OK).WithIfMatch(IfMatchUse.Required).WithETag(StatusCodes.Status200OK);
         return app;
     }
 
@@ -285,6 +298,59 @@ public static partial class OpsSettingsEndpoints
         return TypedResults.Created((string?)null, view);
     }
 
+    private static async Task<IResult> CancelScheduledEntitlementAsync(
+        Guid tenantId, Guid entitlementId, OpsCancelEntitlementRequest body, HttpContext context, ApiConnectionStrings connections,
+        RequestTenantContext request, EntitlementService entitlements, ILoggerFactory loggers, CancellationToken ct)
+    {
+        if (!SettingsEndpoints.TryReadOptionalIfMatch(context.Request, out var ifMatch, out var problem))
+            return problem!;
+        if (ifMatch is null)
+            return Respond(new EntitlementWriteResult.PreconditionRequired(), context.Response);
+        if (string.IsNullOrWhiteSpace(body.Reason))
+            return SettingsEndpoints.Invalid("reason", "Required to cancel an entitlement.");
+
+        var subject = OpsEndpoints.Subject(context);
+        EntitlementCancelView view;
+        Guid? extendedId;
+        await using (var connection = await OpsEndpoints.OpenAsync(connections, tenantId, subject, request, ct))
+        {
+            await using var tx = (SqlTransaction)await connection.BeginTransactionAsync(ct);
+            await using var db = Context(connection, tenantId, request);
+            await db.Database.UseTransactionAsync(tx, ct);
+            if (!await db.Set<Tenant>().AnyAsync(t => t.Id == tenantId, ct))
+                return TenantNotFound();
+
+            // Both halves in this transaction: returning without the commit below rolls back whatever was saved.
+            var result = await entitlements.CancelScheduledAsync(db, entitlementId, body.Reason, new EntitlementPrecondition(ifMatch), ct);
+            if (result is not EntitlementWriteResult.Cancelled cancelled)
+                return Respond(result, context.Response);
+            extendedId = cancelled.ExtendedId;
+
+            var rows = await db.Set<TenantEntitlement>().AsNoTracking().Where(e => e.Id == entitlementId || e.Id == extendedId).ToListAsync(ct);
+            var cancelledRow = rows.Single(e => e.Id == entitlementId);
+            var extendedRow = rows.SingleOrDefault(e => e.Id == extendedId);
+            var reason = body.Reason.Trim();
+            using (db.BeginAuditActor(new AuditActor(nameof(EditableBy.Operator), reason)))
+            {
+                await db.AuditActionAsync(nameof(TenantEntitlement), entitlementId, AuditSettings.OpsPrefix + "EndEntitlement",
+                    JsonSerializer.Serialize(new { Operator = subject, EndAt = cancelledRow.EffectiveFrom, Cancelled = true, Extended = extendedId }, AuditSettings.Json), ct);
+                if (extendedRow is not null)
+                    await db.AuditActionAsync(nameof(TenantEntitlement), extendedRow.Id, AuditSettings.OpsPrefix + "ExtendEntitlement",
+                        JsonSerializer.Serialize(new { Operator = subject, extendedRow.EffectiveTo, RestoredOver = entitlementId }, AuditSettings.Json), ct);
+            }
+            await tx.CommitAsync(ct);
+            var now = entitlements.UtcNow;
+            view = new EntitlementCancelView(View(cancelledRow, now), extendedRow is null ? null : View(extendedRow, now));
+        }
+
+        var log = loggers.CreateLogger(typeof(OpsSettingsEndpoints).FullName!);
+        LogEntitlementChanged(log, subject, "EndEntitlement", entitlementId, tenantId);
+        if (extendedId is { } extended)
+            LogEntitlementChanged(log, subject, "ExtendEntitlement", extended, tenantId);
+        IfMatch.SetETag(context.Response, Convert.FromBase64String(view.Cancelled.RowVersion));
+        return TypedResults.Ok(view);
+    }
+
     /// <summary>
     /// What follows a saved grant in its transaction (shared by grant and replace): the third-party consent kill switch when that override is
     /// granted (Plan 4 Task 8; final fix wave F8: always due now), and the <c>Ops:GrantEntitlement</c> audit row naming the operator (with the
@@ -306,9 +372,9 @@ public static partial class OpsSettingsEndpoints
     }
 
     /// <summary>409 <c>not-supported-yet</c>: a key the platform does not act on yet, away from its default (Plan 4 Task 12 fix round 1).</summary>
-    private static IResult NotSupportedYet(string? key) =>
+    private static IResult NotSupportedYet(string key) =>
         Problems.Result(StatusCodes.Status409Conflict, ProblemTypes.ForSlug("not-supported-yet"), "This entitlement is not supported yet.",
-            key is null ? "This entitlement cannot be granted until the platform supports it." : $"'{key}' cannot be granted until the platform supports it.", new Dictionary<string, object?> { ["reasonCode"] = "not-supported-yet" });
+            $"'{key}' cannot be granted until the platform supports it.", new Dictionary<string, object?> { ["reasonCode"] = "not-supported-yet" });
 
     private static EntitlementView View(TenantEntitlement e, DateTime now) =>
         new(e.Id, e.RooftopId, e.Key, e.Value, e.EffectiveFrom, e.EffectiveTo, e.ContractRef, e.Reason,
@@ -335,11 +401,11 @@ public static partial class OpsSettingsEndpoints
                 return SettingsEndpoints.RooftopNotFound();
             case EntitlementWriteResult.NotFound:
                 return TenantNotFound();
-            case EntitlementWriteResult.NotSupported:
-                return NotSupportedYet(null);
+            case EntitlementWriteResult.NotSupported notSupported:
+                return NotSupportedYet(notSupported.Key);
             case EntitlementWriteResult.PreconditionRequired:
                 return Problems.Result(StatusCodes.Status428PreconditionRequired, ProblemTypes.PreconditionRequired,
-                    "Ending an entitlement needs an If-Match header.", "Send the rowVersion from your last read of this entitlement as If-Match.");
+                    "Changing an entitlement needs an If-Match header.", "Send the rowVersion from your last read of this entitlement as If-Match.");
             case EntitlementWriteResult.PreconditionFailed:
                 return IfMatch.Stale();
             default:

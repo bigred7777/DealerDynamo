@@ -205,6 +205,10 @@ exactly when the new one starts, and if anything goes wrong neither part is save
 change. If someone else changed the same limit while you were working, nothing is saved: the page says so, keeps what you typed, and asks
 you to reload and try again.
 
+**Cancelling a scheduled change** puts back what was there before, in one step: the value in effect before the change carries on past
+its date (if the change replaced a value), or the limit stays as it is (on the group value or the default) when nothing came before
+it. A change that has already started cannot be cancelled; change the limit instead.
+
 ---
 
 ## 6. Managed and bring-your-own accounts

@@ -580,6 +580,7 @@ public sealed class EntitlementTests(PlatformFixture platform) : IAsyncLifetime
             new { key, value = "500", effectiveFrom = T0, effectiveTo = T0.AddDays(30), contractRef = "MSA-0300", reason = "Order" });
         var path = ReplacePath(tenantId, id);
         var good = new { value = "600", effectiveFrom = T0.AddDays(10), contractRef = "MSA-0301", reason = "Raised" };
+        var audits = await AuditCountAsync(tenantId);
 
         async Task Unchanged()
         {
@@ -587,6 +588,7 @@ public sealed class EntitlementTests(PlatformFixture platform) : IAsyncLifetime
             Assert.Equal(T0.AddDays(30), DateTime.SpecifyKind(row.EffectiveTo!.Value, DateTimeKind.Utc));
             Assert.Equal(etag, IfMatchOf(row.RowVersion));
             Assert.Equal(1, await CountAsync(tenantId));
+            Assert.Equal(audits, await AuditCountAsync(tenantId));
         }
 
         // Concurrency: missing (428), stale or unquoted (412), checked before anything else.
@@ -655,4 +657,242 @@ public sealed class EntitlementTests(PlatformFixture platform) : IAsyncLifetime
     }
 
     private static string IfMatchOf(byte[] rowVersion) => "\"" + Convert.ToBase64String(rowVersion) + "\"";
+
+    private async Task<int> AuditCountAsync(Guid tenantId)
+    {
+        await using var admin = await Db.OpenAsync(Sql.AdminConnectionString, tenantId);
+        return (int)(await Db.ScalarAsync(admin, "SELECT COUNT(*) FROM platform.AuditLog WHERE TenantId = @t AND EntityType = N'TenantEntitlement'", ("@t", tenantId)))!;
+    }
+
+    /// <summary>Changes a row's version behind a context's back (as another writer would), without changing its terms or period.</summary>
+    private async Task BumpVersionAsync(Guid tenantId, Guid id)
+    {
+        await using var admin = await Db.OpenAsync(Sql.AdminConnectionString, tenantId);
+        await Db.ScalarAsync(admin, "UPDATE platform.TenantEntitlement SET UpdatedAt = SYSUTCDATETIME() WHERE Id = @id", ("@id", id));
+    }
+
+    private static string CancelPath(Guid tenantId, Guid id) => $"/ops/tenants/{tenantId}/entitlements/{id}/cancel";
+
+    [Fact]
+    public async Task Replace_refusal_rolls_back_to_before_the_end_in_a_callers_transaction_and_in_its_own()
+    {
+        var (tenantId, _, _) = await TenantAsync();
+        const string key = EntitlementKeys.SmsNumbersPerRooftop;
+        var id = Granted(await GrantAsync(tenantId, null, key, "2", T0, null));
+        var version = (await RowAsync(tenantId, id)).RowVersion;
+
+        // In the caller's transaction: the grant half is refused after the end half saved; the step rolls back to its savepoint.
+        await using (var db = OpsDb(tenantId))
+        await using (var tx = await db.Database.BeginTransactionAsync())
+        {
+            var refused = await Entitlements.ReplaceAsync(db, id, "-1", T0.AddDays(5), "MSA-1", "Raised", new EntitlementPrecondition(version), default);
+            Assert.Equal("value", Assert.IsType<EntitlementWriteResult.Invalid>(refused).Field);
+            Assert.Null((await db.Set<TenantEntitlement>().AsNoTracking().SingleAsync(e => e.Id == id)).EffectiveTo);
+            Assert.Empty(db.ChangeTracker.Entries<TenantEntitlement>());
+            await tx.CommitAsync();
+        }
+        Assert.Null((await RowAsync(tenantId, id)).EffectiveTo);
+        Assert.Equal(1, await CountAsync(tenantId));
+
+        // In its own transaction: refused, nothing saved; then accepted, both halves saved.
+        await using (var db = OpsDb(tenantId))
+            Assert.IsType<EntitlementWriteResult.Invalid>(
+                await Entitlements.ReplaceAsync(db, id, "3", T0.AddDays(5), " ", "Raised", new EntitlementPrecondition(version), default));
+        Assert.Null((await RowAsync(tenantId, id)).EffectiveTo);
+        await using (var db = OpsDb(tenantId))
+            Granted(await Entitlements.ReplaceAsync(db, id, "3", T0.AddDays(5), "MSA-1", "Raised", new EntitlementPrecondition(version), default));
+        Assert.Equal(T0.AddDays(5), DateTime.SpecifyKind((await RowAsync(tenantId, id)).EffectiveTo!.Value, DateTimeKind.Utc));
+        Assert.Equal("3", await GetAsync(tenantId, null, key, T0.AddDays(5)));
+        Assert.Equal(2, await CountAsync(tenantId));
+    }
+
+    [Fact]
+    public async Task Replace_granting_third_party_consent_schedules_the_kill_switch()
+    {
+        var (tenantId, _, _) = await TenantAsync();
+        var op = await OperatorSignIn.CreateAsync(_api.Services, _api.NewClient, _api.Time);
+        var (id, etag) = await GrantViaApiAsync(op.Client, tenantId,
+            new { key = EntitlementKeys.SmsAllowThirdPartyLeadConsent, value = "false", effectiveFrom = Now.AddDays(-5), contractRef = "MSA-1", reason = "Order" });
+
+        async Task<int> PendingChecksAsync()
+        {
+            await using var admin = await Db.OpenAsync(Sql.AdminConnectionString, tenantId);
+            return (int)(await Db.ScalarAsync(admin,
+                "SELECT COUNT(*) FROM platform.ScheduledJob WHERE TenantId = @t AND Kind = N'crm.consent.third_party_check' AND RefId = @t AND CompletedAt IS NULL",
+                ("@t", tenantId)))!;
+        }
+
+        Assert.Equal(0, await PendingChecksAsync());
+        await JsonAsync(await PostAsync(op.Client, ReplacePath(tenantId, id),
+            new { value = "true", effectiveFrom = Now, contractRef = "MSA-2", reason = "Indemnity acknowledged" }, etag), HttpStatusCode.Created);
+        Assert.Equal(1, await PendingChecksAsync());
+    }
+
+    [Fact]
+    public async Task Cancel_after_replace_restores_the_earlier_period()
+    {
+        var (tenantId, a, b) = await TenantAsync();
+        var op = await OperatorSignIn.CreateAsync(_api.Services, _api.NewClient, _api.Time);
+
+        // Group level, open-ended: replaced from T0, then the scheduled change is cancelled.
+        const string key = EntitlementKeys.SmsMonthlyAllowance;
+        var (groupId, groupTag) = await GrantViaApiAsync(op.Client, tenantId,
+            new { key, value = "10000", effectiveFrom = Now.AddDays(-10), contractRef = "MSA-0400", reason = "Order" });
+        var replaced = await PostAsync(op.Client, ReplacePath(tenantId, groupId),
+            new { value = "15000", effectiveFrom = T0, contractRef = "MSA-0401", reason = "Renewal" }, groupTag);
+        var scheduledId = (await JsonAsync(replaced, HttpStatusCode.Created)).GetProperty("id").GetGuid();
+        Assert.Equal("15000", await GetAsync(tenantId, a, key, T0));
+
+        var response = await PostAsync(op.Client, CancelPath(tenantId, scheduledId), new { reason = "Renewal withdrawn" }, replaced.Headers.ETag!.Tag);
+        var body = await JsonAsync(response, HttpStatusCode.OK);
+        Assert.False(string.IsNullOrEmpty(response.Headers.ETag?.Tag));
+        var cancelled = body.GetProperty("cancelled");
+        Assert.Equal(scheduledId, cancelled.GetProperty("id").GetGuid());
+        Assert.Equal(T0, cancelled.GetProperty("effectiveTo").GetDateTime().ToUniversalTime());
+        var extended = body.GetProperty("extended");
+        Assert.Equal(groupId, extended.GetProperty("id").GetGuid());
+        Assert.Equal(JsonValueKind.Null, extended.GetProperty("effectiveTo").ValueKind);
+        Assert.Equal(("10000", "current"), (extended.GetProperty("value").GetString(), extended.GetProperty("state").GetString()));
+        Assert.Null((await RowAsync(tenantId, groupId)).EffectiveTo);
+        Assert.Equal("10000", await GetAsync(tenantId, a, key, T0.AddMilliseconds(-1)));
+        Assert.Equal("10000", await GetAsync(tenantId, a, key, T0));
+        Assert.Equal("10000", await GetAsync(tenantId, null, key, T0.AddYears(2)));
+
+        // Audit: the end (Update, scheduled row) and the extension (Update, earlier row) with the reason, plus the linked Ops: rows.
+        await using (var admin = await Db.OpenAsync(Sql.AdminConnectionString, tenantId))
+        {
+            var rows = await Db.QueryAsync(admin,
+                "SELECT EntityId, Action, ActorTier, Reason, AfterJson FROM platform.AuditLog WHERE TenantId = @t AND EntityType = N'TenantEntitlement' AND Reason = N'Renewal withdrawn'",
+                ("@t", tenantId));
+            Assert.Equal(
+                new HashSet<(Guid, string, string?, string?)>
+                {
+                    (scheduledId, "Update", "Operator", "Renewal withdrawn"), (groupId, "Update", "Operator", "Renewal withdrawn"),
+                    (scheduledId, "Ops:EndEntitlement", "Operator", "Renewal withdrawn"), (groupId, "Ops:ExtendEntitlement", "Operator", "Renewal withdrawn"),
+                },
+                rows.Select(r => ((Guid)r[0]!, (string)r[1]!, (string?)r[2], (string?)r[3])).ToHashSet());
+            var opsRows = rows.Where(r => ((string)r[1]!).StartsWith("Ops:", StringComparison.Ordinal)).ToList();
+            Assert.All(opsRows, r => Assert.Contains(op.AccountId.ToString(), (string)r[4]!, StringComparison.OrdinalIgnoreCase));
+            Assert.Contains(scheduledId.ToString(), (string)opsRows.Single(r => (string)r[1]! == "Ops:ExtendEntitlement")[4]!, StringComparison.OrdinalIgnoreCase);
+        }
+
+        // Store level, with an end: the earlier period gets its end back.
+        const string numbers = EntitlementKeys.SmsNumbersPerRooftop;
+        var (storeId, storeTag) = await GrantViaApiAsync(op.Client, tenantId,
+            new { rooftopId = b, key = numbers, value = "3", effectiveFrom = Now.AddDays(-1), effectiveTo = T0.AddDays(30), contractRef = "MSA-0500", reason = "Add-on" });
+        var storeReplaced = await PostAsync(op.Client, ReplacePath(tenantId, storeId),
+            new { value = "4", effectiveFrom = T0.AddDays(10), contractRef = "MSA-0501", reason = "More" }, storeTag);
+        var storeScheduled = (await JsonAsync(storeReplaced, HttpStatusCode.Created)).GetProperty("id").GetGuid();
+        var storeBody = await JsonAsync(await PostAsync(op.Client, CancelPath(tenantId, storeScheduled), new { reason = "Not wanted" }, storeReplaced.Headers.ETag!.Tag));
+        Assert.Equal(T0.AddDays(30), storeBody.GetProperty("extended").GetProperty("effectiveTo").GetDateTime().ToUniversalTime());
+        Assert.Equal(T0.AddDays(30), DateTime.SpecifyKind((await RowAsync(tenantId, storeId)).EffectiveTo!.Value, DateTimeKind.Utc));
+        Assert.Equal("3", await GetAsync(tenantId, b, numbers, T0.AddDays(20)));
+        Assert.Equal("1", await GetAsync(tenantId, b, numbers, T0.AddDays(30)));
+        Assert.Equal("1", await GetAsync(tenantId, a, numbers, T0.AddDays(20)));
+    }
+
+    [Fact]
+    public async Task Cancel_without_an_earlier_period_only_ends_it()
+    {
+        var (tenantId, a, _) = await TenantAsync();
+        var op = await OperatorSignIn.CreateAsync(_api.Services, _api.NewClient, _api.Time);
+        var (id, tag) = await GrantViaApiAsync(op.Client, tenantId,
+            new { key = EntitlementKeys.EmailIncluded, value = "true", effectiveFrom = T0.AddDays(60), contractRef = "MSA-0600", reason = "Later start" });
+        var body = await JsonAsync(await PostAsync(op.Client, CancelPath(tenantId, id), new { reason = "Deal fell through" }, tag));
+        Assert.Equal(JsonValueKind.Null, body.GetProperty("extended").ValueKind);
+        Assert.Equal(T0.AddDays(60), body.GetProperty("cancelled").GetProperty("effectiveTo").GetDateTime().ToUniversalTime());
+        Assert.Equal("false", await GetAsync(tenantId, a, EntitlementKeys.EmailIncluded, T0.AddDays(61)));
+        Assert.Equal(1, await CountAsync(tenantId));
+    }
+
+    [Fact]
+    public async Task Cancel_refusals_change_nothing()
+    {
+        var (tenantId, _, _) = await TenantAsync();
+        var op = await OperatorSignIn.CreateAsync(_api.Services, _api.NewClient, _api.Time);
+        const string key = EntitlementKeys.EmailMonthlyAllowance;
+        var (currentId, currentTag) = await GrantViaApiAsync(op.Client, tenantId,
+            new { key, value = "500", effectiveFrom = Now.AddDays(-1), effectiveTo = T0, contractRef = "MSA-0700", reason = "Order" });
+        var (futureId, futureTag) = await GrantViaApiAsync(op.Client, tenantId,
+            new { key, value = "900", effectiveFrom = T0, contractRef = "MSA-0701", reason = "Renewal" });
+        var audits = await AuditCountAsync(tenantId);
+        var path = CancelPath(tenantId, futureId);
+        var good = new { reason = "Withdrawn" };
+
+        async Task Unchanged()
+        {
+            Assert.Equal(T0, DateTime.SpecifyKind((await RowAsync(tenantId, currentId)).EffectiveTo!.Value, DateTimeKind.Utc));
+            var future = await RowAsync(tenantId, futureId);
+            Assert.Null(future.EffectiveTo);
+            Assert.Equal(futureTag, IfMatchOf(future.RowVersion));
+            Assert.Equal(2, await CountAsync(tenantId));
+            Assert.Equal(audits, await AuditCountAsync(tenantId));
+        }
+
+        await ProblemAsync(await PostAsync(op.Client, path, good), HttpStatusCode.PreconditionRequired, PreconditionRequired);
+        await ProblemAsync(await PostAsync(op.Client, path, good, "\"AAAAAAAAAAE=\""), HttpStatusCode.PreconditionFailed, PreconditionFailed);
+        await ProblemAsync(await PostAsync(op.Client, path, good, futureTag.Trim('"')), HttpStatusCode.PreconditionFailed, PreconditionFailed);
+        var noReason = await ProblemAsync(await PostAsync(op.Client, path, new { reason = " " }, futureTag), HttpStatusCode.BadRequest, ValidationFailed);
+        Assert.True(noReason.GetProperty("errors").TryGetProperty("reason", out _), noReason.GetRawText());
+        var started = await ProblemAsync(await PostAsync(op.Client, CancelPath(tenantId, currentId), good, currentTag), HttpStatusCode.BadRequest, ValidationFailed);
+        Assert.True(started.GetProperty("errors").TryGetProperty("entitlementId", out _), started.GetRawText());
+        var (other, _, _) = await TenantAsync();
+        await ProblemAsync(await PostAsync(op.Client, CancelPath(other, futureId), good, futureTag), HttpStatusCode.NotFound, NotFound);
+        await ProblemAsync(await PostAsync(op.Client, CancelPath(tenantId, Guid.NewGuid()), good, futureTag), HttpStatusCode.NotFound, NotFound);
+        await ProblemAsync(await PostAsync(op.Client, path, good, futureTag, impersonate: tenantId), HttpStatusCode.Forbidden, Forbidden);
+        var dealer = await DealerAsync(tenantId);
+        await ProblemAsync(await PostAsync(dealer.Client, path, good, futureTag), HttpStatusCode.Forbidden, Forbidden);
+        await Unchanged();
+
+        // Once cancelled, it cannot be cancelled again.
+        var done = await PostAsync(op.Client, path, good, futureTag);
+        await JsonAsync(done, HttpStatusCode.OK);
+        var again = await ProblemAsync(await PostAsync(op.Client, path, good, done.Headers.ETag!.Tag), HttpStatusCode.BadRequest, ValidationFailed);
+        Assert.True(again.GetProperty("errors").TryGetProperty("entitlementId", out _), again.GetRawText());
+    }
+
+    [Fact]
+    public async Task Cancel_conflict_on_the_earlier_period_rolls_everything_back()
+    {
+        var (tenantId, _, _) = await TenantAsync();
+        const string key = EntitlementKeys.SmsMonthlyAllowance;
+        var earlierId = Granted(await GrantAsync(tenantId, null, key, "1000", Now.AddDays(-10), null));
+        Guid scheduledId;
+        await using (var db = OpsDb(tenantId))
+            scheduledId = Granted(await Entitlements.ReplaceAsync(db, earlierId, "2000", T0, "MSA-1", "Renewal",
+                new EntitlementPrecondition((await RowAsync(tenantId, earlierId)).RowVersion), default));
+        var audits = await AuditCountAsync(tenantId);
+
+        async Task Unchanged()
+        {
+            Assert.Equal(T0, DateTime.SpecifyKind((await RowAsync(tenantId, earlierId)).EffectiveTo!.Value, DateTimeKind.Utc));
+            Assert.Null((await RowAsync(tenantId, scheduledId)).EffectiveTo);
+            Assert.Equal(audits, await AuditCountAsync(tenantId));
+        }
+
+        // The context read the earlier period before another writer changed it: the extension conflicts, and the end is undone too.
+        await using (var db = OpsDb(tenantId))
+        {
+            await db.Set<TenantEntitlement>().SingleAsync(e => e.Id == earlierId);
+            await BumpVersionAsync(tenantId, earlierId);
+            audits = await AuditCountAsync(tenantId);
+            var version = (await RowAsync(tenantId, scheduledId)).RowVersion;
+            Assert.IsType<EntitlementWriteResult.PreconditionFailed>(await Entitlements.CancelScheduledAsync(db, scheduledId, "Withdrawn", new EntitlementPrecondition(version), default));
+        }
+        await Unchanged();
+
+        // The same inside a caller's transaction: back to the savepoint, and the caller's transaction can still commit.
+        await using (var db = OpsDb(tenantId))
+        await using (var tx = await db.Database.BeginTransactionAsync())
+        {
+            await db.Set<TenantEntitlement>().SingleAsync(e => e.Id == earlierId);
+            await BumpVersionAsync(tenantId, earlierId);
+            audits = await AuditCountAsync(tenantId);
+            var version = (await RowAsync(tenantId, scheduledId)).RowVersion;
+            Assert.IsType<EntitlementWriteResult.PreconditionFailed>(await Entitlements.CancelScheduledAsync(db, scheduledId, "Withdrawn", new EntitlementPrecondition(version), default));
+            Assert.Null((await db.Set<TenantEntitlement>().AsNoTracking().SingleAsync(e => e.Id == scheduledId)).EffectiveTo);
+            await tx.CommitAsync();
+        }
+        await Unchanged();
+    }
 }
