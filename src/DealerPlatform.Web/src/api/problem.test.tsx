@@ -232,4 +232,23 @@ describe("reasonCodeOf", () => {
     expect(reasonCodeOf(new ApiError(409, "x", { type: problemType("tenant-closed") }))).toBe("tenant-closed");
     expect(reasonCodeOf(new ApiError(409, "x", { type: problemType("conflict") }))).toBeUndefined();
   });
+
+  it("Onboarding_refusals_without_a_reason_code_take_their_type_and_keep_the_blocking_step", async () => {
+    const { problemType, reasonCodeOf } = await import("./problem");
+    const outOfOrder = toApiError(
+      problem(409, { type: problemType("onboarding-out-of-order"), title: "An earlier onboarding step is not done.", blockingStep: "brand" }),
+      { type: problemType("onboarding-out-of-order"), title: "An earlier onboarding step is not done.", blockingStep: "brand" },
+    );
+    expect(reasonCodeOf(outOfOrder)).toBe("onboarding-out-of-order");
+    expect(outOfOrder.blockingStep).toBe("brand");
+    for (const slug of ["onboarding-profile-missing", "onboarding-brand-registered"]) {
+      expect(reasonCodeOf(toApiError(problem(409, {}), { type: problemType(slug) }))).toBe(slug);
+    }
+    // A provisioning action's out-of-order answer names its own code, which wins.
+    const action = toApiError(problem(409, {}), { type: problemType("onboarding-out-of-order"), reasonCode: "subaccount-missing", blockingStep: "subaccount" });
+    expect(reasonCodeOf(action)).toBe("subaccount-missing");
+    expect(action.blockingStep).toBe("subaccount");
+    // Other refusals have no blocking step.
+    expect(toApiError(problem(409, {}), { type: problemType("conflict") }).blockingStep).toBeUndefined();
+  });
 });

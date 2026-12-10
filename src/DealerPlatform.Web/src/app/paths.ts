@@ -33,6 +33,31 @@ export const routePatterns = {
 
 const dealerPath = (tenantId: string) => `/dealers/${encodeURIComponent(tenantId)}`;
 
+/**
+ * Where an onboarding wizard tab (texting, email) is opened: the brand unit (`brand`: a store id, or left out for the whole group),
+ * the store (`store`) and the step (`step`, a step id of the tab's step catalog). Each is a query parameter, left out when not given.
+ * The tab checks every value against what the dealer has and ignores one it does not know.
+ */
+export interface WizardView {
+  brand?: string | undefined;
+  store?: string | undefined;
+  step?: string | undefined;
+}
+
+/** The query parameter names of `WizardView`, for the pages that read them. */
+export const wizardParams = { brand: "brand", store: "store", step: "step" } as const;
+
+function wizardQuery(view: WizardView | undefined): string {
+  if (view === undefined) return "";
+  const query = new URLSearchParams();
+  for (const name of ["brand", "store", "step"] as const) {
+    const value = view[name];
+    if (value !== undefined && value !== "") query.set(wizardParams[name], value);
+  }
+  const text = query.toString();
+  return text === "" ? "" : `?${text}`;
+}
+
 /** Concrete addresses. A tenant id is encoded, so an odd value cannot change the path's shape. */
 export const paths = {
   home: "/",
@@ -54,8 +79,10 @@ export const paths = {
   /** A dealer's page; it opens on the texting tab. */
   dealer: dealerPath,
   dealerTab: (tenantId: string, tab: DealerTab) => `${dealerPath(tenantId)}/${tab}`,
-  dealerTexting: (tenantId: string) => `${dealerPath(tenantId)}/texting`,
-  dealerEmail: (tenantId: string) => `${dealerPath(tenantId)}/email`,
+  /** The texting tab; with `view`, opened on that brand unit, store and step (see `WizardView`). */
+  dealerTexting: (tenantId: string, view?: WizardView) => `${dealerPath(tenantId)}/texting${wizardQuery(view)}`,
+  /** The email tab; with `view`, opened on that store and step (see `WizardView`). */
+  dealerEmail: (tenantId: string, view?: WizardView) => `${dealerPath(tenantId)}/email${wizardQuery(view)}`,
   dealerLimits: (tenantId: string) => `${dealerPath(tenantId)}/limits`,
   /** The settings tab; with `rooftopId`, opened on that store's settings (`?store=`; the tab ignores a store not of this dealer). */
   dealerSettings: (tenantId: string, rooftopId?: string) =>

@@ -34,6 +34,8 @@ export class ApiError extends Error {
   readonly etag?: string;
   /** The request's correlation id, for a support reference. */
   readonly correlationId?: string;
+  /** Onboarding: the earlier step to finish first (top-level `blockingStep` member of 409 `onboarding-out-of-order`). */
+  readonly blockingStep?: string;
 
   constructor(status: number, message: string, details: ApiErrorDetails = {}) {
     super(message);
@@ -45,6 +47,7 @@ export class ApiError extends Error {
     if (details.messages !== undefined) this.messages = details.messages;
     if (details.etag !== undefined) this.etag = details.etag;
     if (details.correlationId !== undefined) this.correlationId = details.correlationId;
+    if (details.blockingStep !== undefined) this.blockingStep = details.blockingStep;
   }
 }
 
@@ -56,6 +59,7 @@ export interface ApiErrorDetails {
   messages?: string[] | undefined;
   etag?: string | undefined;
   correlationId?: string | undefined;
+  blockingStep?: string | undefined;
 }
 
 /**
@@ -66,8 +70,12 @@ export function isStaleWrite(error: unknown): error is ApiError {
   return error instanceof ApiError && error.status === 412;
 }
 
-/** Problem types that carry their reason in the type itself, with no `reasonCode` member (409 `tenant-closed`). */
-const reasonTypes = ["tenant-closed"] as const;
+/**
+ * Problem types that carry their reason in the type itself, with no `reasonCode` member: 409 `tenant-closed`, and the onboarding
+ * refusals `onboarding-out-of-order` (from the step endpoint; the provisioning actions send a `reasonCode`), `onboarding-profile-missing`
+ * and `onboarding-brand-registered`.
+ */
+const reasonTypes = ["tenant-closed", "onboarding-out-of-order", "onboarding-profile-missing", "onboarding-brand-registered"] as const;
 
 /**
  * The reason code of a refusal, for `describeReason`: the `reasonCode` member when there is one, else the slug of a problem type
@@ -101,6 +109,7 @@ export function toApiError(response: Response, body: unknown): ApiError {
     messages: messagesOf(problem["errors"]),
     etag: readEtag(response),
     correlationId: text(problem["correlationId"]),
+    blockingStep: text(problem["blockingStep"]),
   });
 }
 

@@ -1,0 +1,272 @@
+import { describeReason, type ReasonDescription } from "../../api/reasonCodes";
+
+/** A step error explained: what happened and what to do, plus the codes to give support. */
+export interface StepErrorDescription extends ReasonDescription {
+  /** The code as the server sent it, for support. */
+  code: string;
+  /** The provider's own error number, when the code carries one (`brand-failed:30794`, `twilio-21212`). */
+  providerCode?: string;
+}
+
+/**
+ * The onboarding codes the server records on a step (`lastError`) or sends as a refusal's `reasonCode` (or as a field error's
+ * message), in plain words. `config/onboardingReasons.test.ts` reads the server's texting onboarding sources and fails when one of
+ * their codes has no entry here or in the staff guide's table (`describeReason`). Tasks 14 and 15 add their sources and codes.
+ */
+const reasons: Readonly<Record<string, ReasonDescription>> = {
+  // Running steps
+  "provisioning-busy": {
+    title: "Another setup step for this dealer is running right now.",
+    remedy: "Wait a minute, then check the status shown here before you run anything again.",
+  },
+  "out-of-order": { title: "An earlier step is not done yet.", remedy: "Finish the earlier step first." },
+  "onboarding-out-of-order": { title: "An earlier step is not done yet.", remedy: "Finish the earlier step first." },
+  "onboarding-step-provisioned": {
+    title: "This step is completed by DealerDynamo, not by hand.",
+    remedy: "Run the step instead. Report it to engineering if you see this in normal use.",
+  },
+  "step-refused": {
+    title: "The step's status could not be recorded.",
+    remedy: "Refresh the page and check the status. Report it to engineering if it keeps happening.",
+  },
+  "rooftop-not-found": { title: "The store was not found for this dealer.", remedy: "Refresh the page. The store may have been removed." },
+  "precondition-required": {
+    title: "Someone else changed this after you opened it.",
+    remedy: "Reload to see the current state, then try again.",
+  },
+  "precondition-failed": {
+    title: "Someone else changed this after you opened it.",
+    remedy: "Reload to see the current state, then try again.",
+  },
+  "secret-access-denied": {
+    title: "The dealer's provider keys cannot be used while you are viewing as the dealer.",
+    remedy: "End the view-as-dealer session and run the step as yourself.",
+  },
+  "twilio-parent-not-configured": {
+    title: "DealerDynamo's own Twilio account is not set up on this system, so no Twilio step can run.",
+    remedy: "Report it to engineering.",
+  },
+  "twilio-parent-auth-failed": {
+    title: "Twilio did not accept DealerDynamo's own account keys.",
+    remedy: "Report it to engineering. Nothing was created.",
+  },
+  "webhooks-base-url-not-configured": {
+    title: "The address Twilio sends replies to is not set up on this system.",
+    remedy: "Report it to engineering.",
+  },
+  "twilio-not-found": {
+    title: "Something DealerDynamo created at Twilio for this dealer was not found.",
+    remedy: "Run the step again. Report it to engineering if it keeps happening.",
+  },
+  "provider-object-missing": {
+    title: "Something DealerDynamo registered at Twilio for this dealer no longer exists.",
+    remedy: "Report it to engineering before running anything again.",
+  },
+
+  // Twilio account (subaccount)
+  "subaccount-missing": { title: "The dealer's Twilio account has not been created yet.", remedy: "Run the Twilio account step first." },
+  "subaccount-token-missing": {
+    title: "The Twilio account's key is missing from its connection.",
+    remedy: "Report it to engineering.",
+  },
+  "not-a-brand-unit": {
+    title: "This store is not registered under its own tax ID.",
+    remedy: "Save the store's own business details first, or use the group's registration.",
+  },
+  "connection-create-refused": { title: "The Twilio account's connection could not be recorded.", remedy: "Report it to engineering." },
+  "connection-secret-refused": { title: "The Twilio account's key could not be stored.", remedy: "Report it to engineering." },
+  "connection-active-exists": {
+    title: "Another connection is already switched on for this dealer or store.",
+    remedy: "Check the dealer's connections. Report it to engineering if you are unsure which one is right.",
+  },
+  "connection-activate-refused": { title: "The Twilio account's connection could not be switched on.", remedy: "Report it to engineering." },
+  "connection-draft": {
+    title: "A Twilio connection was created for this account but never switched on.",
+    remedy: "Report it to engineering before running this step again.",
+  },
+
+  // Business details and registration
+  "onboarding-profile-missing": { title: "No business details are saved yet.", remedy: "Save the business details first." },
+  "profile-refused": { title: "The business details could not be saved.", remedy: "Check them and try again." },
+  "business-profile-in-review": {
+    title: "Twilio is reviewing the business details, so they cannot be changed now.",
+    remedy: "Wait for Twilio's answer.",
+  },
+  "business-profile-approved": {
+    title: "Twilio has already approved the business details, so they cannot be sent again.",
+    remedy: "Changing approved details needs engineering.",
+  },
+  "business-profile-not-submitted": {
+    title: "The business details have not been registered with Twilio yet.",
+    remedy: "Run the Register business step first.",
+  },
+  "trust-hub-noncompliant": {
+    title: "Twilio's check found the business details incomplete or inconsistent.",
+    remedy: "Check the legal name, tax ID, address and contact against the official records, replace them, and run the step again.",
+  },
+  "trust-hub-rejected": {
+    title: "Twilio rejected the business details.",
+    remedy: "Check them against the official records, replace them, and run the step again.",
+  },
+
+  // Brand and campaign
+  "brand-failed": {
+    title: "The carriers' registry rejected the brand.",
+    remedy: "Check the business details and company type, then run the step again. Give support the provider's code.",
+  },
+  "brand-not-registered": { title: "The brand has not been registered yet.", remedy: "Run the Register brand step first." },
+  "brand-in-progress": {
+    title: "The store's brand registration is under way, so it cannot be undone.",
+    remedy: "Wait for the carriers' answer.",
+  },
+  "provider-objects-exist": {
+    title: "Something has already been created at Twilio for this store's own registration, so it cannot be undone here.",
+    remedy: "Report it to engineering.",
+  },
+  "onboarding-brand-registered": {
+    title: "The store's brand is registered, so the store cannot go back to the group's registration.",
+    remedy: "Report it to engineering if this needs to change.",
+  },
+  "onboarding-brand-submitted": {
+    title: "Something has already been registered for this store, so it cannot go back to the group's registration here.",
+    remedy: "Report it to engineering.",
+  },
+  "campaign-failed": {
+    title: "The carriers rejected the campaign.",
+    remedy: "Check the use case and sample messages, then run the step again. Give support the provider's code.",
+  },
+  "campaign-per-rooftop-not-supported": {
+    title: "A separate campaign for one store is not supported yet.",
+    remedy: "Register the store under its own tax ID instead, or use the group's campaign.",
+  },
+  "sample-must-name-brand": {
+    title: "Every sample message must contain the business name exactly as registered.",
+    remedy: "Add the registered business name to each sample message.",
+  },
+  "opt-in-must-describe-third-party": {
+    title: "The opt-in wording must describe consent collected by the approved lead providers.",
+    remedy: "Use the wording shown here, which includes them.",
+  },
+  "opt-in-must-not-describe-third-party": {
+    title: "The opt-in wording mentions lead providers, but no lead provider is approved for this dealer.",
+    remedy: "Use the wording shown here.",
+  },
+  "campaign-not-registered": { title: "The campaign has not been registered yet.", remedy: "Run the Campaign step first." },
+  "campaign-not-attached": {
+    title: "The campaign is not attached to the messaging service at Twilio.",
+    remedy: "Run the step again. Report it to engineering if it keeps happening.",
+  },
+
+  // Messaging service
+  "webhook-update-failed": {
+    title: "Twilio did not accept the new reply address, so the old one is still in use.",
+    remedy: "Run the step again within 7 days, or replies and opt-outs stop reaching the CRM.",
+  },
+  "webhook-promote-failed": {
+    title: "The new reply address could not be switched on in time.",
+    remedy: "Run the step again.",
+  },
+  "webhook-promote-pending": {
+    title: "The new reply address is waiting to be switched on.",
+    remedy: "Nothing to do: DealerDynamo finishes it within about 15 minutes.",
+  },
+
+  // Phone number
+  "no-numbers-available": {
+    title: "Twilio has no phone number available in that area code right now.",
+    remedy: "Try another area code, or leave it empty for any local number.",
+  },
+
+  // Test text
+  "test-send-no-customer": {
+    title: "The number does not belong to a customer of this dealer.",
+    remedy: "Use the number of a customer who has agreed to texts, for example a staff member added as a customer.",
+  },
+  "sms-no-optin": {
+    title: "The customer with this number has not agreed to receive texts.",
+    remedy: "Use the number of a customer who has agreed to texts.",
+  },
+  "sms-requires-written-consent": {
+    title: "This customer needs written consent before they can be texted.",
+    remedy: "Use the number of a customer who has given written consent.",
+  },
+  "sms-consent-third-party": {
+    title: "This customer's consent came from a lead provider that is not approved.",
+    remedy: "Use the number of a customer who agreed to texts directly.",
+  },
+  "possible-revocation-pending": {
+    title: "This customer may have asked to stop texts, and staff have not decided yet.",
+    remedy: "Use another customer's number.",
+  },
+  "quiet-hours": {
+    title: "It is outside the store's sending hours, so the test text was not sent.",
+    remedy: "Try again during the store's sending hours.",
+  },
+  "quiet-hours-no-common-window": {
+    title: "The store's sending hours and the customer's leave no time to send.",
+    remedy: "Check the store's sending hours in Settings.",
+  },
+  "unsupported-channel": { title: "This channel cannot be used for this customer.", remedy: "Report it to engineering." },
+  "email-opted-out": { title: "This customer has opted out of email.", remedy: "Use another customer's address." },
+  "no-sender-address": {
+    title: "The store has no number to send from yet.",
+    remedy: "Finish the Phone number step first.",
+  },
+  "test-send-refused": { title: "The test could not be queued.", remedy: "Try again. Report it to engineering if it keeps happening." },
+  "test-send-pending": {
+    title: "A new test text is on its way.",
+    remedy: "Nothing to do. The result shows here once it is reported.",
+  },
+  "test-send-failed": {
+    title: "The test text was not delivered.",
+    remedy: "Check the number and that the phone can receive texts, then send another. Give support the provider's code.",
+  },
+  "test-send-missing": {
+    title: "The test text could not be found.",
+    remedy: "Send another test text.",
+  },
+};
+
+/** Codes with a provider's number after a colon: `brand-failed:30794`. */
+const withProviderCode = /^(brand-failed|campaign-failed|test-send-failed):(\d{1,8})$/;
+/** Twilio's own refusal: `twilio-21212`, or `twilio-http-400` without a Twilio code. */
+const twilioCode = /^twilio-(?:http-)?(\d{1,8})$/;
+
+/** Whether the staff guide's table (`describeReason`) has wording for `code`: its fallback for an unknown code names the code. */
+export function isGuideCode(code: string): boolean {
+  return code !== "" && describeReason(code).title !== `The request was refused with code ${code}.`;
+}
+
+/** The onboarding codes with their own wording here (for the coupling test). */
+export const onboardingReasonCodes: readonly string[] = Object.keys(reasons);
+
+/**
+ * `code` (a step's `lastError`, a refusal's `reasonCode`, or a field error the server wrote as a code) in plain words. Onboarding
+ * codes first, then the staff guide's codes (`describeReason`), whose fallback names an unknown code. A code carrying a provider's
+ * number keeps it apart, for support.
+ */
+export function describeStepError(code: string): StepErrorDescription {
+  const parameterised = withProviderCode.exec(code);
+  if (parameterised !== null) {
+    const base = parameterised[1] ?? "";
+    const known = reasons[base];
+    if (known !== undefined) return { ...known, code, providerCode: parameterised[2] ?? "" };
+  }
+  if (Object.hasOwn(reasons, code)) {
+    const known = reasons[code];
+    if (known !== undefined) return { ...known, code };
+  }
+  // The guide's own Twilio codes (twilio-auth-failed, twilio-forbidden, ...) win over the generic Twilio refusal.
+  const guide = describeReason(code);
+  if (isGuideCode(code)) return { ...guide, code };
+  const twilio = twilioCode.exec(code);
+  if (twilio !== null) {
+    return {
+      title: "Twilio refused the request.",
+      remedy: "Check what was entered and run the step again. Give support the provider's code if it keeps happening.",
+      code,
+      providerCode: twilio[1] ?? "",
+    };
+  }
+  return { ...guide, code };
+}
