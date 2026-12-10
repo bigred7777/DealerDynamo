@@ -56,6 +56,8 @@ export function OwnAccountStep({ tenantId, dealerName, step, ready, onRefresh, r
     alsoRefresh: [connectionsKey(tenantId)],
     alreadyDone: async () => {
       await queryClient.refetchQueries({ queryKey: connectionsKey(tenantId) });
+      // A failed read cannot tell whether the account was saved meanwhile: nothing is created then.
+      if (queryClient.getQueryState(connectionsKey(tenantId))?.status === "error") return "unread";
       return dealerConnectionOf(queryClient.getQueryData<Connection[]>(connectionsKey(tenantId)) ?? [], step.rooftopId) !== undefined;
     },
   });

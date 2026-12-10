@@ -14,6 +14,7 @@ import { renderApp } from "../../../test/renderApp";
 import { withRouteElement } from "../../../test/routeTable";
 import { server } from "../../../test/server";
 import { DealerLayout } from "../../dealers/DealerLayout";
+import { onboardingKey } from "../useOnboarding";
 import { EmailWizardPage } from "./EmailWizardPage";
 
 // Managed email and the dealer's own domains (Task 15). Every domain, address and value here is made up.
@@ -211,6 +212,92 @@ describe("Email onboarding, managed and own domain", () => {
     expect(await axe(document.body)).toHaveNoViolations();
   });
 
+  it("Records_are_read_once_after_each_check", async () => {
+    const { app, fake, user } = await open({ rows: [...accountDone, ...requested()] }, { store: north, step: "store-domain-verified" });
+    await within(panel()).findByRole("table", { name: `DNS records for ${domain}` });
+    const recordReads = () => reads(fake, "email/own-domain").length;
+    // A background re-read of the onboarding (as polling or a refocus does) must not read the records again.
+    const backgroundRead = async () => {
+      const before = fake.reads();
+      await app.queryClient.invalidateQueries({ queryKey: onboardingKey(tenantId) });
+      await vi.waitFor(() => {
+        expect(fake.reads()).toBeGreaterThan(before);
+      });
+    };
+    await vi.waitFor(() => {
+      expect(recordReads()).toBe(1);
+    });
+    // A refused first check: one more read.
+    await user.click(within(panel()).getByRole("button", { name: "Verify the domain" }));
+    await user.click(within(dialog()).getByRole("button", { name: "Verify the domain" }));
+    await vi.waitFor(() => {
+      expect(recordReads()).toBe(2);
+    });
+    await backgroundRead();
+    expect(recordReads()).toBe(2);
+    // Check now: one more.
+    await user.click(await within(panel()).findByRole("button", { name: "Check now" }));
+    await vi.waitFor(() => {
+      expect(recordReads()).toBe(3);
+    });
+    await backgroundRead();
+    expect(recordReads()).toBe(3);
+    // A failed read, then a check: still one read per check.
+    fake.answerWith("email/own-domain:get", () => HttpResponse.error());
+    await user.click(within(panel()).getByRole("button", { name: "Show the records again" }));
+    await within(panel()).findByText("The DNS records could not be read.");
+    expect(recordReads()).toBe(4);
+    await user.click(within(panel()).getByRole("button", { name: "Check now" }));
+    await vi.waitFor(() => {
+      expect(recordReads()).toBe(5);
+    });
+    await backgroundRead();
+    expect(recordReads()).toBe(5);
+  });
+
+  it("The_first_check_of_a_new_domain_is_confirmed_and_shows_no_earlier_result", async () => {
+    const { fake, user } = await open({ rows: [...accountDone, ...requested()] }, { store: north, step: "store-domain-verified" });
+    await within(panel()).findByRole("table", { name: `DNS records for ${domain}` });
+    // A's first check is refused.
+    await user.click(within(panel()).getByRole("button", { name: "Verify the domain" }));
+    await user.click(within(dialog()).getByRole("button", { name: "Verify the domain" }));
+    await within(panel()).findByRole("button", { name: "Check now" });
+    // Another domain, B: the server keeps A's check on domain-verified.
+    await user.click(within(rail()).getByRole("button", { name: /Request the store's domain/ }));
+    await user.click(await within(panel()).findByRole("button", { name: "Use a different domain" }));
+    await user.type(within(panel()).getByRole("textbox", { name: /Different domain/ }), "cedar-motors.example.com");
+    await user.click(within(panel()).getByRole("button", { name: "Request this domain instead" }));
+    await user.click(within(dialog()).getByRole("button", { name: "Use this domain instead" }));
+    await within(panel()).findByRole("table", { name: "DNS records for cedar-motors.example.com" });
+    fake.publishRecords("cedar-motors.example.com");
+    fake.publishDmarc("cedar-motors.example.com");
+    await user.click(within(rail()).getByRole("button", { name: /Verify the store's domain/ }));
+    // Not "Check now", no earlier reason, and the DMARC row is not A's result.
+    expect(await within(panel()).findByRole("button", { name: "Verify the domain" })).toBeInTheDocument();
+    expect(within(panel()).queryByRole("button", { name: "Check now" })).not.toBeInTheDocument();
+    expect(within(panel()).queryByText("SendGrid did not find all the DNS records yet.")).not.toBeInTheDocument();
+    expect(within(panel()).getByText(/This domain has not been checked yet/)).toBeInTheDocument();
+    expect(within(rail()).getByRole("button", { name: /Verify the store's domain/ })).toHaveTextContent("Not started");
+    await user.click(within(panel()).getByRole("button", { name: "Verify the domain" }));
+    expect(within(dialog()).getByText(/Once the records check out, Example North Store sends email from cedar-motors\.example\.com at once/)).toBeInTheDocument();
+    await user.click(within(dialog()).getByRole("button", { name: "Verify the domain" }));
+    expect(await within(panel()).findByText(/The domain is verified and in use for Example North Store/)).toBeInTheDocument();
+  });
+
+  it("After_a_reload_a_domain_requested_since_its_last_check_needs_the_confirmation", async () => {
+    const rows: StepRowFixture[] = [
+      ...accountDone,
+      { track: "EmailRooftopDomain", rooftopId: north, step: "domain-verified", status: "ActionRequired", lastError: "dmarc-missing", updatedAt: "2026-12-10T14:00:00Z" },
+      { track: "EmailRooftopDomain", rooftopId: north, step: "domain-requested", status: "Done", providerRef: "cedar-motors.example.com", updatedAt: "2026-12-10T14:05:00Z" },
+    ];
+    const { user } = await open({ rows }, { store: north, step: "store-domain-verified" });
+    const table = await within(panel()).findByRole("table", { name: "DNS records for cedar-motors.example.com" });
+    expect(within(within(table).getByRole("row", { name: /_dmarc\./ })).getByText("Checked once the records above are found")).toBeInTheDocument();
+    expect(within(panel()).queryByText("The DNS records were found, but the domain has no usable DMARC record.")).not.toBeInTheDocument();
+    await user.click(within(panel()).getByRole("button", { name: "Verify the domain" }));
+    expect(within(dialog()).getByRole("heading", { name: "Verify cedar-motors.example.com for Example North Store?" })).toBeInTheDocument();
+  });
+
   it("First_verify_says_what_happens_at_once", async () => {
     const { user } = await open({ rows: [...accountDone, ...requested(null, "cedar.example.com")] }, { step: "group-domain-verified" });
     await user.click(await within(panel()).findByRole("button", { name: "Verify the domain" }));
@@ -219,7 +306,7 @@ describe("Email onboarding, managed and own domain", () => {
         "Once the records check out, every store of Cedar Fictional Motors without a domain of its own sends email from cedar.example.com at once, even though the Test email and Go live steps are not done.",
       ),
     ).toBeInTheDocument();
-    expect(within(dialog()).getByText("Do this only when the dealer is ready for that store to send email.")).toBeInTheDocument();
+    expect(within(dialog()).getByText("Do this only when the dealer is ready for those stores to send email.")).toBeInTheDocument();
   });
 
   it("Use_a_different_domain_before_verification_says_what_happens", async () => {
@@ -237,7 +324,7 @@ describe("Email onboarding, managed and own domain", () => {
     expect(within(dialog()).getByText(/The DNS records for cedar-north\.example\.com are no longer used for Example North Store/)).toBeInTheDocument();
     expect(within(dialog()).getByText(/They stay set up in SendGrid/)).toBeInTheDocument();
     expect(within(dialog()).getByText("The dealer must publish the new records, and the domain must be verified again.")).toBeInTheDocument();
-    expect(within(dialog()).getByText("The last check's result stays shown until the new domain is checked.")).toBeInTheDocument();
+    expect(within(dialog()).getByText(/The new domain has not been checked yet; its first check is confirmed again/)).toBeInTheDocument();
     await user.click(within(dialog()).getByRole("button", { name: "Use this domain instead" }));
     expect(await within(panel()).findByRole("table", { name: "DNS records for cedar-motors.example.com" })).toBeInTheDocument();
     expect(within(panel()).queryByRole("textbox", { name: /Different domain/ })).not.toBeInTheDocument();
@@ -321,15 +408,49 @@ describe("Email onboarding, managed and own domain", () => {
   });
 
   it("Go_live_is_manual_and_can_be_undone_with_truthful_wording", async () => {
-    const rows: StepRowFixture[] = [...accountDone, { track: "EmailGroup", step: "test-send", status: "Done" }];
+    // North sends from its own verified domain; South from DealerDynamo's.
+    const rows: StepRowFixture[] = [
+      ...accountDone,
+      { track: "EmailGroup", step: "test-send", status: "Done" },
+      ...(["domain-requested", "domain-verified", "live"] as const).map((step) => ({
+        track: "EmailRooftopDomain" as const,
+        rooftopId: north,
+        step,
+        status: "Done" as const,
+        ...(step === "domain-requested" ? { providerRef: domain } : {}),
+      })),
+    ];
     const { fake, user } = await open({ rows }, { step: "live" });
-    await user.click(await within(panel()).findByRole("button", { name: "Mark as done" }));
+    await user.click(within(panel()).getByRole("button", { name: "Mark as done" }));
     expect(within(dialog()).getByRole("heading", { name: "Put Cedar Fictional Motors live for email?" })).toBeInTheDocument();
     await user.type(within(dialog()).getByRole("textbox", { name: /Reason/ }), "Test email arrived");
     await user.click(within(dialog()).getByRole("button", { name: "Put live" }));
     await user.click(await within(panel()).findByRole("button", { name: "Take email out of live" }));
-    expect(within(dialog()).getByText(/Stores sending from a verified domain of their\s+own or the dealer's keep sending/)).toBeInTheDocument();
-    expect(writes(fake, "email-group/live")).toHaveLength(1);
+    expect(within(dialog()).getByText(/Example South Store stops sending email at once: it sends\s+from DealerDynamo's domain\./)).toBeInTheDocument();
+    expect(within(dialog()).getByText(/Example North Store keeps sending: it sends from a verified domain of its own\s+or the dealer's\./)).toBeInTheDocument();
+    expect(within(dialog()).getByText(/Single emails from the stores that stop that fall due while email is out of live .* are not sent,\s+not even later\./)).toBeInTheDocument();
+    expect(within(dialog()).getByText(/A campaign that is sending from the stores that stop pauses, and carries on if email is put live again within 24 hours; after that its remaining\s+customers are skipped\./)).toBeInTheDocument();
+    expect(await axe(document.body)).toHaveNoViolations();
+    await user.type(within(dialog()).getByRole("textbox", { name: /Reason/ }), "Dealer asked to pause email");
+    await user.click(within(dialog()).getByRole("button", { name: "Take out of live" }));
+    expect(await within(panel()).findByText("Email is not live: staff took it out of live. Mark this step as done to put it live again.")).toBeInTheDocument();
+    expect(writes(fake, "email-group/live").map((r) => (r.body as { status: string }).status)).toEqual(["Done", "ActionRequired"]);
+  });
+
+  it("Taking_email_out_of_live_says_when_no_store_stops", async () => {
+    const domainRows = (rooftopId: string | null): StepRowFixture[] =>
+      (["domain-requested", "domain-verified", "live"] as const).map((step) => ({
+        track: rooftopId === null ? ("EmailGroupDomain" as const) : ("EmailRooftopDomain" as const),
+        rooftopId,
+        step,
+        status: "Done" as const,
+        ...(step === "domain-requested" ? { providerRef: "cedar.example.com" } : {}),
+      }));
+    const rows: StepRowFixture[] = [...accountDone, { track: "EmailGroup", step: "test-send", status: "Done" }, { track: "EmailGroup", step: "live", status: "Done" }, ...domainRows(null)];
+    const { user } = await open({ rows }, { step: "live" });
+    await user.click(within(panel()).getByRole("button", { name: "Take email out of live" }));
+    expect(within(dialog()).getByText(/No store stops sending email: every store of Cedar Fictional Motors sends from a verified domain/)).toBeInTheDocument();
+    expect(within(dialog()).queryByText(/campaign/)).not.toBeInTheDocument();
   });
 
   it("Email_not_in_contract_links_to_limits", async () => {
@@ -346,5 +467,57 @@ describe("Email onboarding, managed and own domain", () => {
     expect(within(panel()).queryByRole("button", { name: /Show the records|Use a different domain|Request/ })).not.toBeInTheDocument();
     expect(reads(fake, "email/own-domain")).toHaveLength(0);
     expect(await axe(document.body)).toHaveNoViolations();
+  });
+
+  it("Switching_the_domain_unit_keeps_the_same_domain_step_and_an_unknown_store_is_dropped", async () => {
+    const { app, user } = await open({ rows: accountDone }, { store: north, step: "store-domain-verified" });
+    await user.selectOptions(screen.getByRole("combobox", { name: /Own domain for/ }), "The whole group (the dealer's domain)");
+    await waitFor(() => {
+      expect(app.location()).toContain("step=group-domain-verified");
+    });
+    expect(app.location()).not.toContain("store=");
+    await user.selectOptions(screen.getByRole("combobox", { name: /Own domain for/ }), "Example South Store");
+    await waitFor(() => {
+      expect(app.location()).toContain("step=store-domain-verified");
+    });
+    expect(app.location()).toContain(`store=${south}`);
+  });
+
+  it("An_unknown_store_in_the_address_is_dropped", async () => {
+    const { app } = await open({ rows: accountDone }, { store: fakeRooftopId(9), step: "subuser" });
+    await waitFor(() => {
+      expect(app.location()).not.toContain("store=");
+    });
+    expect(app.location()).toContain("step=subuser");
+  });
+
+  it("Copying_the_same_item_twice_is_said_twice_and_a_refused_copy_says_so", async () => {
+    const { user } = await open({ rows: [...accountDone, ...requested()] }, { store: north, step: "store-domain-requested" });
+    const table = await within(panel()).findByRole("table", { name: `DNS records for ${domain}` });
+    const host = `em1234.${domain}`;
+    const button = within(table).getByRole("button", { name: `Copy the host ${host}` });
+    const announcer = () => screen.getByText((_, element) => element?.getAttribute("aria-live") === "polite" && element.textContent.startsWith(`Copied the host ${host}.`));
+    await user.click(button);
+    const first = (await waitFor(announcer)).textContent;
+    await user.click(button);
+    await waitFor(() => {
+      expect(announcer().textContent).not.toBe(first);
+    });
+    vi.spyOn(navigator.clipboard, "writeText").mockRejectedValue(new Error("refused"));
+    await user.click(button);
+    expect(await screen.findByText(/Copying did not work here\. Select the text and copy it yourself\./)).toBeInTheDocument();
+  });
+
+  it("Another_test_email_on_a_done_step_that_is_not_live_says_it_waits_again", async () => {
+    const { user } = await open({ rows: [...accountDone, { track: "EmailGroup", step: "test-send", status: "Done" }] }, { step: "test-send" });
+    await user.selectOptions(within(panel()).getByRole("combobox", { name: /^Send from/ }), "Example North Store");
+    await user.type(within(panel()).getByRole("textbox", { name: /Email address to send to/ }), customer);
+    await user.click(within(panel()).getByRole("button", { name: "Send another test email" }));
+    expect(within(dialog()).getByText("This step goes back to waiting until the new email is delivered, and email cannot be put live until then.")).toBeInTheDocument();
+  });
+
+  it("A_suspended_dealers_test_email_says_it_would_not_be_sent", async () => {
+    await open({ rows: accountDone }, { step: "test-send", dealer: { status: "Suspended" } });
+    expect(within(panel()).getByText("The dealer is Suspended, so a test email would not be sent. It can be sent once the dealer is reactivated.")).toBeInTheDocument();
   });
 });

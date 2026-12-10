@@ -1,8 +1,7 @@
 import { zodResolver } from "@hookform/resolvers/zod";
-import { useEffect } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useForm } from "react-hook-form";
 import { z } from "zod";
-import { describeReason } from "../../../api/reasonCodes";
 import { Field, Select, TextInput } from "../../../ui";
 import { ActionOutcome } from "../ActionOutcome";
 import { ConfirmActionDialog } from "../ConfirmActionDialog";
@@ -14,7 +13,6 @@ import { dealerEmailConnection, storeSendsEmail, usableDomain } from "./emailSta
 import { blockedWords, type EmailStepProps } from "./stepProps";
 
 const testEmailSchema = z.object({
-  rooftopId: z.string().min(1, { error: "Choose the store the test email is sent from." }),
   to: z
     .string()
     .trim()
@@ -22,7 +20,8 @@ const testEmailSchema = z.object({
     .max(254, { error: "Enter an email address of at most 254 characters." })
     .regex(/^[^@\s]+@[^@\s]+\.[^@\s]+$/, { error: "Enter an email address such as someone@example.com." }),
 });
-type TestEmailValues = z.input<typeof testEmailSchema>;
+type TestEmailFields = z.input<typeof testEmailSchema>;
+type TestEmailValues = TestEmailFields & { rooftopId: string };
 
 /** The fixed test email (`SendGridProvisioning.TestSendSubject`, `TestSendBody`). */
 const testSubject = (store: string) => `Test email from ${store}`;
@@ -34,7 +33,7 @@ const testBody = (store: string) => `This is a test email from ${store} to confi
  * only decides the From address. With more than one store nothing is chosen for the person. In bring-your-own mode only stores with a
  * domain in use can be chosen (the others are listed with why), and nothing is offered while the dealer's connection is not switched
  * on or SendGrid refuses its key (the email would fail). Every send is confirmed; the first checks that no test is already on its way.
- * A Suspended dealer sends nothing, so the action is not offered and `tenant-inactive` is explained. The address is held by the form
+ * A Suspended dealer sends nothing, so the action is not offered and that is said. The address is held by the form
  * only (never in the address bar, the query cache or a log; the action keeps no variables once done) and emptied after a send that
  * went out. Another test email takes a Done step back to waiting unless the chosen store already sends email; the confirmation says so.
  */
@@ -46,10 +45,13 @@ export function TestEmailStep({ tenantId, step, ready, onRefresh, readOnly, susp
     handleSubmit,
     resetField,
     formState: { errors },
-  } = useForm<TestEmailValues>({
-    resolver: zodResolver(testEmailSchema),
-    defaultValues: { rooftopId: eligible.length === 1 ? (eligible[0]?.id ?? "") : "", to: "" },
-  });
+  } = useForm<TestEmailFields>({ resolver: zodResolver(testEmailSchema), defaultValues: { to: "" } });
+  // The store follows the stores that can be chosen: the only one is chosen (visibly); with more than one only the person's own choice
+  // counts, and a choice no longer offered is dropped, so nothing is ever chosen silently.
+  const [picked, setPicked] = useState("");
+  const [storeMissing, setStoreMissing] = useState(false);
+  const storeRef = useRef<HTMLSelectElement>(null);
+  const storeId = eligible.length === 1 ? (eligible[0]?.id ?? "") : eligible.some((s) => s.id === picked) ? picked : "";
   const run = useStepRun({
     tenantId,
     step,
@@ -60,7 +62,6 @@ export function TestEmailStep({ tenantId, step, ready, onRefresh, readOnly, susp
   const again = state === "done" || state === "waiting";
   const refusal = run.action.outcome?.outcome.kind === "refused" ? run.action.outcome.outcome : undefined;
   const toRefused = refusal?.fieldErrors?.["to"] !== undefined;
-  const inactive = describeReason("tenant-inactive");
   const sent = run.action.outcome?.outcome.kind === "done" ? run.action.outcome.serial : undefined;
   useEffect(() => {
     if (sent !== undefined) resetField("to", { defaultValue: "" });
@@ -85,18 +86,17 @@ export function TestEmailStep({ tenantId, step, ready, onRefresh, readOnly, susp
       onRefresh={onRefresh}
       readOnly={readOnly}
       onRun={() => {
+        setStoreMissing(storeId === "");
         void handleSubmit((values) => {
-          run.ask(values, again);
+          if (storeId !== "") run.ask({ ...values, rooftopId: storeId }, again);
+          else storeRef.current?.focus();
         })();
       }}
       runLabel={again ? "Send another test email" : "Send a test email"}
       runBusy={run.action.busy}
       runUnavailable={
         suspended ? (
-          <>
-            <p className={styles.line}>{inactive.title}</p>
-            <p className={styles.line}>{inactive.remedy}</p>
-          </>
+          <p className={styles.line}>The dealer is Suspended, so a test email would not be sent. It can be sent once the dealer is reactivated.</p>
         ) : (
           (connectionProblem ?? (again ? noStore : (unavailable ?? blockedWords(blockedBy) ?? noStore)))
         )
@@ -126,8 +126,19 @@ export function TestEmailStep({ tenantId, step, ready, onRefresh, readOnly, susp
             The test goes to a real address. It must be the email address of a customer already in this dealer's CRM, for example a staff member
             added as a customer, who has not opted out of email.
           </p>
-          <Field label="Send from" required help="The store whose From address the test email uses." error={errors.rooftopId?.message}>
-            <Select {...register("rooftopId")}>
+          <Field
+            label="Send from"
+            required
+            help="The store whose From address the test email uses."
+            error={storeMissing && storeId === "" ? "Choose the store the test email is sent from." : undefined}
+          >
+            <Select
+              ref={storeRef}
+              value={storeId}
+              onChange={(event) => {
+                setPicked(event.target.value);
+              }}
+            >
               {eligible.length !== 1 && <option value="">Choose a store</option>}
               {eligible.map((s) => (
                 <option key={s.id} value={s.id}>

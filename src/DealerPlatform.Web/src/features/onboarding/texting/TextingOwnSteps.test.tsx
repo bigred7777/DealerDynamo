@@ -180,6 +180,17 @@ describe("Bring-your-own texting", () => {
     expect(JSON.stringify(app.queryClient.getMutationCache().getAll().map((m) => m.state))).not.toContain(routeKey);
   });
 
+  it("A_failed_connections_read_before_saving_the_account_creates_nothing", async () => {
+    const { fake, user } = await open();
+    await user.type(within(panel()).getByRole("textbox", { name: /Account SID/ }), sid);
+    await user.click(within(panel()).getByRole("button", { name: "Save the Twilio account" }));
+    const dialog = await screen.findByRole("dialog");
+    fake.answerWith("connections-list", () => problemResponse(403, "forbidden", "Not allowed."));
+    await user.click(within(dialog).getByRole("button", { name: "Save the Twilio account" }));
+    expect(await within(panel()).findByText("The dealer's connections could not be read, so nothing was created.")).toBeInTheDocument();
+    expect(writes(fake, "connections")).toHaveLength(0);
+  });
+
   it("Someone_else_saving_the_account_meanwhile_means_nothing_is_sent", async () => {
     const { fake, user } = await open();
     await user.type(within(panel()).getByRole("textbox", { name: /Account SID/ }), sid);

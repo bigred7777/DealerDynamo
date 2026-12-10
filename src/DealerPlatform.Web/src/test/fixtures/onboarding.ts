@@ -285,6 +285,11 @@ export function fakeOnboarding(tenantId: string, options: FakeOnboardingOptions)
   const same = (id: unknown) => String(id).toLowerCase() === tenantId.toLowerCase();
   const storeIds = () => options.rooftops.map((r) => r.id);
 
+  let writes = 0;
+  const stamp = () => {
+    writes += 1;
+    return new Date(now().getTime() + writes).toISOString();
+  };
   const put = (fixture: StepRowFixture) => {
     const rooftopId = fixture.rooftopId ?? null;
     const key = keyOf(fixture.track, rooftopId, fixture.step);
@@ -297,7 +302,8 @@ export function fakeOnboarding(tenantId: string, options: FakeOnboardingOptions)
       status: fixture.status,
       lastError: fixture.lastError ?? null,
       providerRef: fixture.providerRef ?? existing?.providerRef ?? null,
-      updatedAt: fixture.updatedAt ?? now().toISOString(),
+      // Every write a moment later than the one before (as the server's clock moves), so writes can be ordered by time.
+      updatedAt: fixture.updatedAt ?? stamp(),
       updatedBy: fixture.updatedBy ?? fakeOperatorId,
       rowVersion: nextVersion(),
       throughputPerMinute: fixture.throughputPerMinute ?? existing?.throughputPerMinute ?? null,
@@ -682,7 +688,12 @@ export function fakeOnboarding(tenantId: string, options: FakeOnboardingOptions)
   /** A failure of a verify: on a verified domain it stays Done with the code (never a demotion). */
   const verifyFailed = (rooftopId: string | null, wasDone: boolean, status: StepStatus, code: string, httpStatus: number) => {
     const track = domainTrack(rooftopId);
-    put({ track, rooftopId, step: "domain-verified", status: wasDone ? "Done" : status, lastError: code, updatedBy: "sendgrid-provisioning" });
+    const target = wasDone ? "Done" : status;
+    const current = row(track, rooftopId, "domain-verified");
+    // A check that leaves the row as it was is not saved at all (EF writes, and stamps, only a changed row).
+    if (current?.status !== target || current.lastError !== code) {
+      put({ track, rooftopId, step: "domain-verified", status: target, lastError: code, updatedBy: "sendgrid-provisioning" });
+    }
     const extra = { reasonCode: code, ...stepProblem(track, rooftopId, "domain-verified", "own-domain-verify") };
     return httpStatus === 503
       ? problemResponse(503, "provisioning-failed", "The provider is unavailable.", extra)
@@ -1007,10 +1018,8 @@ export function fakeOnboarding(tenantId: string, options: FakeOnboardingOptions)
       const domain = domainOf(rooftopId);
       if (domain === undefined) return outOfOrder("domain-requested");
       const wasDone = status(track, rooftopId, "domain-verified") === "Done";
-      if (gate !== undefined) {
-        if (!wasDone) put({ track, rooftopId, step: "domain-verified", status: "InProgress", updatedBy: fakeOperatorId });
-        await gate;
-      }
+      // The server writes nothing on domain-verified until it has the check's result.
+      if (gate !== undefined) await gate;
       if (!recordsOf(domain).every((r) => published.has(r.host))) return verifyFailed(rooftopId, wasDone, "ActionRequired", "domain-not-verified", 409);
       if (dmarcDown) return verifyFailed(rooftopId, wasDone, "InProgress", "dmarc-lookup-unavailable", 503);
       if (!dmarc.has(domain)) return verifyFailed(rooftopId, wasDone, "ActionRequired", "dmarc-missing", 409);
@@ -1376,15 +1385,18 @@ export function fakeOnboarding(tenantId: string, options: FakeOnboardingOptions)
       if (!manualSteps.has(`${track}/${step}`) && target !== "InProgress" && target !== "ActionRequired") {
         return problemResponse(409, "onboarding-step-provisioned", "The step is set by provisioning.", { reasonCode: "onboarding-step-provisioned" });
       }
-      const rooftopId = rooftopOf(body);
-      if ((track === "SmsRooftop" || track === "EmailRooftopDomain") && rooftopId === null) return invalid("rooftopId", `Required for the ${track} track.`);
-      if ((track === "EmailGroup" || track === "EmailGroupDomain") && rooftopId !== null) return invalid("rooftopId", `The ${track} track is the dealer group's; leave rooftopId out.`);
-      if (!knownStore(rooftopId)) return notFound();
-      // A dealer-owned email channel goes live only on a domain of the dealer's own (checked before the step's order and version).
+      // A malformed If-Match is refused before the dealer is looked up; then a dealer-owned email sign-off needs a domain of the dealer's
+      // own (before the step's store, order and version).
+      const sentIfMatch = request.headers.get("If-Match");
+      if (sentIfMatch !== null && !/^"[^"]+"$/.test(sentIfMatch)) return stale();
       if (track === "EmailGroup" && step === "live" && target === "Done" && emailDealerOwned()) {
         const ownDomain = trackDone("EmailGroupDomain", null) || storeIds().some((id) => trackDone("EmailRooftopDomain", id));
         if (!ownDomain) return refused("own-domain-required", { title: "The group has no domain of its own live yet." });
       }
+      const rooftopId = rooftopOf(body);
+      if ((track === "SmsRooftop" || track === "EmailRooftopDomain") && rooftopId === null) return invalid("rooftopId", `Required for the ${track} track.`);
+      if ((track === "EmailGroup" || track === "EmailGroupDomain") && rooftopId !== null) return invalid("rooftopId", `The ${track} track is the dealer group's; leave rooftopId out.`);
+      if (!knownStore(rooftopId)) return notFound();
       if (target === "Done") {
         const blocking = serverSteps[track].slice(0, index).find((s) => status(track, rooftopId, s) !== "Done");
         if (blocking !== undefined) return outOfOrder(blocking, null);

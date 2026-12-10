@@ -36,7 +36,11 @@ export interface DnsRecordsTableProps {
  * A copy is said through the table's own polite announcer.
  */
 export function DnsRecordsTable({ domain, records, dmarc }: DnsRecordsTableProps) {
-  const [said, setSaid] = useState("");
+  // Each copy is said, the same item twice too: the words alternate an invisible trailing space so the announcer hears a change.
+  const [said, setSaid] = useState({ text: "", n: 0 });
+  const say = (text: string) => {
+    setSaid((previous) => ({ text, n: previous.n + 1 }));
+  };
   const rows: Row[] = [
     ...records.map((r, i) => ({ key: `${String(i)}-${r.host}`, type: r.type.toUpperCase(), host: r.host, value: r.data, state: r.valid ? "Found" : "Not found yet" })),
     { key: "dmarc", type: "TXT", host: dmarcHost(domain), value: dmarcValue, state: dmarcWords[dmarc] },
@@ -44,9 +48,9 @@ export function DnsRecordsTable({ domain, records, dmarc }: DnsRecordsTableProps
   const copy = async (text: string, what: string) => {
     try {
       await navigator.clipboard.writeText(text);
-      setSaid(`Copied the ${what}.`);
+      say(`Copied the ${what}.`);
     } catch {
-      setSaid("Copying did not work here. Select the text and copy it yourself.");
+      say("Copying did not work here. Select the text and copy it yourself.");
     }
   };
   const copyButton = (text: string, what: string) => (
@@ -95,7 +99,7 @@ export function DnsRecordsTable({ domain, records, dmarc }: DnsRecordsTableProps
         <li>"Found" is what SendGrid saw the last time it checked the domain.</li>
       </ul>
       <span aria-live="polite" aria-atomic="true" className={shared.visuallyHidden}>
-        {said}
+        {said.n % 2 === 0 ? said.text : `${said.text}\u00a0`}
       </span>
     </div>
   );

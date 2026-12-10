@@ -60,6 +60,8 @@ export function OwnEmailAccountStep({ tenantId, dealerName, step, ready, onRefre
     alsoRefresh: [connectionsKey(tenantId)],
     alreadyDone: async () => {
       await queryClient.refetchQueries({ queryKey: connectionsKey(tenantId) });
+      // A failed read cannot tell whether the account was saved meanwhile: nothing is created then.
+      if (queryClient.getQueryState(connectionsKey(tenantId))?.status === "error") return "unread";
       return dealerEmailConnection(queryClient.getQueryData<Connection[]>(connectionsKey(tenantId)) ?? []) !== undefined;
     },
   });
@@ -87,6 +89,9 @@ export function OwnEmailAccountStep({ tenantId, dealerName, step, ready, onRefre
     })();
   };
   const accountRef = configValue(connection, "verifiedAccountRef");
+  // The region as stored (none means global, as the server reads it); anything else cannot be connected.
+  const region = configValue(connection, "region");
+  const unsupportedRegion = region === undefined || region.toLowerCase() === "global" ? undefined : region;
 
   return (
     <StepPanel
@@ -157,8 +162,18 @@ export function OwnEmailAccountStep({ tenantId, dealerName, step, ready, onRefre
               Someone else saved the dealer's SendGrid account while you were answering. Nothing you chose was saved; the saved account is shown here.
             </p>
           )}
+          {unsupportedRegion !== undefined && (
+            <Banner tone="warn" live={false} title={`This connection is set to the ${unsupportedRegion} region, which is not supported yet.`}>
+              <p className={styles.line}>
+                Connecting it will be refused (sendgrid-region-not-supported).{" "}
+                {connection.secretVersion === 0 && connection.status === "Draft"
+                  ? "Switch it off with \"Use a different SendGrid account\" and save the account again, once the dealer confirms the region."
+                  : "Ask engineering to change it."}
+              </p>
+            </Banner>
+          )}
           <ul className={styles.facts}>
-            <li>Region: global (not the EU region)</li>
+            <li>Region: {unsupportedRegion === undefined ? "global (not the EU region)" : unsupportedRegion}</li>
             <li>{accountRef === undefined ? "SendGrid account: named once its API key is accepted" : `SendGrid account id: ${accountRef}`}</li>
           </ul>
           {!readOnly && connection.secretVersion === 0 && connection.status === "Draft" && (

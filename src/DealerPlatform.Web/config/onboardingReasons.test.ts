@@ -101,7 +101,8 @@ const expectedCounts: Readonly<Record<string, number>> = {
 
 /** Wording entries that are not literals of those sources, each with where the code comes from. */
 const wordedElsewhere: Readonly<Record<string, string>> = {
-  "connection-draft": "the console's own code for a Twilio connection left in Draft",
+  "connection-draft": "the console's own code for a managed connection left in Draft",
+  "connections-unread": "the console's own code: the connections could not be read before creating one, so nothing was sent",
   "onboarding-out-of-order": "a problem type without a reason code (the step endpoint)",
   "onboarding-brand-registered": "a problem type without a reason code (the store unit revert)",
   "onboarding-brand-submitted": "a problem type (the store unit revert; its reason code is worded too)",
@@ -129,6 +130,42 @@ describe("onboarding reason codes", () => {
   it("Every_listed_non_code_is_still_in_the_source", () => {
     const all = sources.map(read).join("\n");
     for (const literal of Object.keys(notCodes)) expect(all, literal).toContain(`"${literal}"`);
+  });
+
+  it("Codes_the_email_tab_can_show_have_no_texting_words", () => {
+    // Every code an email step, refusal or connection can carry, in the email tab's words (`describeStepError(code, "Email")`).
+    const emailSources = [
+      "DealerPlatform.Crm/Messaging/SendGrid/SendGridProvisioning.cs",
+      "DealerPlatform.Crm/Messaging/SendGrid/SendGridAdoption.cs",
+      "DealerPlatform.Crm/Onboarding/WebhookPromotion.cs",
+      "DealerPlatform.Crm/Onboarding/OnboardingService.cs",
+      "DealerPlatform.Api/Endpoints/Ops/OpsOnboardingEndpoints.cs",
+      "DealerPlatform.Crm/Messaging/Providers/ProviderConnectionService.cs",
+      "DealerPlatform.Crm/Messaging/Providers/ProviderKeyVerifier.cs",
+    ];
+    const codes = [
+      ...new Set([
+        ...emailSources.flatMap(codesIn),
+        "email-opted-out",
+        "email-undeliverable",
+        "connection-draft",
+        "connections-unread",
+        "onboarding-out-of-order",
+        "test-send-pending",
+        "test-send-failed",
+        "test-send-missing",
+        "provider-outcome-unknown",
+        "provider-unavailable",
+      ]),
+    ]
+      // Texting-only codes in the shared files: the brand unit's revert and business profile (never on an email step).
+      .filter((code) => !code.startsWith("twilio-") && !["provider-objects-exist", "business-profile-in-review", "brand-in-progress"].includes(code));
+    expect(codes.length).toBeGreaterThan(40);
+    const texting = codes.filter((code) => {
+      const words = describeStepError(code, "Email");
+      return /Twilio|\bphone\b|\btexts?\b|\btexting\b/i.test(`${words.title} ${words.remedy}`);
+    });
+    expect(texting).toEqual([]);
   });
 
   it("Codes_carrying_a_providers_number_are_worded", () => {

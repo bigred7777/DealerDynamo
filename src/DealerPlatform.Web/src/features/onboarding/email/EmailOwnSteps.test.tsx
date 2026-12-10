@@ -21,6 +21,7 @@ import { renderApp } from "../../../test/renderApp";
 import { withRouteElement } from "../../../test/routeTable";
 import { server } from "../../../test/server";
 import { DealerLayout } from "../../dealers/DealerLayout";
+import { onboardingKey } from "../useOnboarding";
 import { EmailWizardPage } from "./EmailWizardPage";
 
 // Bring-your-own SendGrid (Task 15). Every key, id, domain and address here is made up and does not look like a real credential.
@@ -150,6 +151,20 @@ describe("Bring-your-own email", () => {
     expect(within(panel()).getByText("Example South Store: Not live: needs its own domain")).toBeInTheDocument();
   });
 
+  it("Taking_email_out_of_live_stops_every_store_in_this_mode", async () => {
+    const rows = [...connectedRows(), ...storeDomain(north, "cedar-north.example.com"), { track: "EmailGroup", step: "test-send", status: "Done" }, { track: "EmailGroup", step: "live", status: "Done" }] as StepRowFixture[];
+    const { fake, user } = await open({ connections: [active()], rows }, { step: "live" });
+    await user.click(within(panel()).getByRole("button", { name: "Take email out of live" }));
+    expect(within(dialog()).getByText("Every store of Cedar Fictional Motors stops sending email at once.")).toBeInTheDocument();
+    expect(within(dialog()).getByText(/Single emails from these stores that fall due while email is out of live .* are not sent,\s+not even later\./)).toBeInTheDocument();
+    expect(within(dialog()).getByText(/pauses, and carries on if email is put live again within 24 hours; after that its remaining\s+customers are skipped/)).toBeInTheDocument();
+    await user.type(within(dialog()).getByRole("textbox", { name: /Reason/ }), "Dealer asked to pause email");
+    await user.click(within(dialog()).getByRole("button", { name: "Take out of live" }));
+    expect(await toast("Email was taken out of live.")).toBeInTheDocument();
+    expect(await within(panel()).findByText("Example North Store: Not live yet: waiting for staff sign-off")).toBeInTheDocument();
+    expect(writes(fake, "email-group/live").map((r) => r.body)).toEqual([{ rooftopId: null, status: "ActionRequired", reason: "Dealer asked to pause email" }]);
+  });
+
   it("Go_live_refusal_from_the_server_is_shown", async () => {
     const rows = [...connectedRows(), ...storeDomain(north, "cedar-north.example.com"), { track: "EmailGroup", step: "test-send", status: "Done" }] as StepRowFixture[];
     const { fake, user } = await open({ connections: [active()], rows }, { step: "live" });
@@ -157,7 +172,10 @@ describe("Bring-your-own email", () => {
     await user.click(within(panel()).getByRole("button", { name: "Mark as done" }));
     await user.type(within(dialog()).getByRole("textbox", { name: /Reason/ }), "Test email arrived");
     await user.click(within(dialog()).getByRole("button", { name: "Put live" }));
-    expect(await within(dialog()).findByText(/own-domain-required/)).toBeInTheDocument();
+    expect(await within(dialog()).findByText("This needs a verified domain of the store's or the group's own, and there is none yet.")).toBeInTheDocument();
+    expect(within(dialog()).getByText("Verify the dealer's domain first.")).toBeInTheDocument();
+    expect(within(dialog()).getByText(/Code for support: own-domain-required/)).toBeInTheDocument();
+    expect(screen.getAllByRole("heading", { level: 1, name: "Cedar Fictional Motors", hidden: true })).toHaveLength(1);
   });
 
   it("Eu_region_must_be_confirmed_before_keys", async () => {
@@ -410,5 +428,131 @@ describe("Bring-your-own email", () => {
     }
     expect(fake.requests.filter((r) => r.path === "email/own-domain")).toHaveLength(0);
     expect(await axe(document.body)).toHaveNoViolations();
+  });
+
+  it("A_store_whose_conditions_hold_is_not_live_while_the_connection_is_not_switched_on", async () => {
+    const rows = [...connectedRows(), ...storeDomain(north, "cedar-north.example.com"), { track: "EmailGroup", step: "test-send", status: "Done" }, { track: "EmailGroup", step: "live", status: "Done" }] as StepRowFixture[];
+    await open({ connections: [active({ status: "AuthFailed", lastError: "sendgrid-auth-failed" })], rows }, { step: "live" });
+    expect(within(panel()).getByText(/Example North Store: Not sending: the dealer's SendGrid connection is not switched on, or SendGrid refuses its key/)).toBeInTheDocument();
+    expect(within(panel()).queryByText("Example North Store: Live")).not.toBeInTheDocument();
+  });
+
+  it("The_account_step_shows_the_stored_region_and_an_unsupported_one_with_its_remedy", async () => {
+    await open({ connections: [draft({ config: { region: "Eu" } })] }, { step: "own-email-account" });
+    expect(within(panel()).getByText("This connection is set to the Eu region, which is not supported yet.")).toBeInTheDocument();
+    expect(within(panel()).getByText(/Switch it off with "Use a different SendGrid account"/)).toBeInTheDocument();
+    expect(within(panel()).getByText("Region: Eu")).toBeInTheDocument();
+    expect(await axe(document.body)).toHaveNoViolations();
+  });
+
+  it("A_failed_connections_read_before_saving_the_account_creates_nothing", async () => {
+    const { fake, user } = await open();
+    await user.selectOptions(within(panel()).getByRole("combobox", { name: /in the EU region/ }), "No, it is not in the EU region");
+    await user.click(within(panel()).getByRole("button", { name: "Save the SendGrid account" }));
+    fake.answerWith("connections-list", () => problemResponse(403, "forbidden", "Not allowed."));
+    await user.click(within(dialog()).getByRole("button", { name: "Save the SendGrid account" }));
+    expect(await within(panel()).findByText("The dealer's connections could not be read, so nothing was created.")).toBeInTheDocument();
+    expect(writes(fake, "connections")).toHaveLength(0);
+  });
+
+  it("Closing_the_replacement_sends_nothing_and_connect_then_asks_again_without_consent", async () => {
+    const { fake, user } = await open(
+      { connections: [active()], sendGridAccounts: { [goodKey]: account({ maxWebhooks: 1, webhooks: [{ id: "theirs", host: "crm.example.com" }] }) } },
+      { step: "own-connect" },
+    );
+    await user.click(within(panel()).getByRole("button", { name: "Connect the account" }));
+    await user.click(within(dialog()).getByRole("button", { name: "Connect the account" }));
+    const replace = await screen.findByRole("dialog", { name: /Replace the webhook/ });
+    await user.click(within(replace).getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(writes(fake, "email/adopt").map((r) => r.body)).toEqual([{ replaceWebhook: false }]);
+    await user.click(within(panel()).getByRole("button", { name: "Connect the account" }));
+    await user.click(within(dialog()).getByRole("button", { name: "Connect the account" }));
+    await screen.findByRole("dialog", { name: /Replace the webhook/ });
+    expect(writes(fake, "email/adopt").map((r) => r.body)).toEqual([{ replaceWebhook: false }, { replaceWebhook: false }]);
+  });
+
+  it("Pressing_replace_twice_sends_one_replacement", async () => {
+    const { fake, user } = await open(
+      { connections: [active()], sendGridAccounts: { [goodKey]: account({ maxWebhooks: 1, webhooks: [{ id: "theirs", host: "crm.example.com" }] }) } },
+      { step: "own-connect" },
+    );
+    await user.click(within(panel()).getByRole("button", { name: "Connect the account" }));
+    await user.click(within(dialog()).getByRole("button", { name: "Connect the account" }));
+    const replace = await screen.findByRole("dialog", { name: /Replace the webhook/ });
+    const release = fake.holdActions();
+    await user.click(within(replace).getByRole("button", { name: "Replace the webhook and connect" }));
+    await vi.waitFor(() => {
+      expect(writes(fake, "email/adopt")).toHaveLength(2);
+    });
+    await user.click(within(replace).getByRole("button", { name: "Replace the webhook and connect" }));
+    release();
+    expect(await within(panel()).findByText("The dealer's SendGrid account is connected.")).toBeInTheDocument();
+    expect(writes(fake, "email/adopt").map((r) => r.body)).toEqual([{ replaceWebhook: false }, { replaceWebhook: true }]);
+  });
+
+  it("A_webhook_address_that_is_not_a_url_is_worded_as_such", async () => {
+    const { user } = await open(
+      { connections: [active()], sendGridAccounts: { [goodKey]: account({ maxWebhooks: 1, webhooks: [{ id: "odd", host: "(not a URL)" }] }) } },
+      { step: "own-connect" },
+    );
+    await user.click(within(panel()).getByRole("button", { name: "Connect the account" }));
+    await user.click(within(dialog()).getByRole("button", { name: "Connect the account" }));
+    const replace = await screen.findByRole("dialog", { name: /Replace the webhook/ });
+    expect(within(replace).getByText(/now sends to an address that is not a valid web address/)).toBeInTheDocument();
+    expect(within(replace).queryByText(/\(not a URL\)/)).not.toBeInTheDocument();
+  });
+
+  it("The_replacement_closes_with_a_line_when_a_re_read_shows_the_account_connected_meanwhile", async () => {
+    const { app, fake, user } = await open(
+      { connections: [active()], sendGridAccounts: { [goodKey]: account({ maxWebhooks: 1, webhooks: [{ id: "theirs", host: "crm.example.com" }] }) } },
+      { step: "own-connect" },
+    );
+    await user.click(within(panel()).getByRole("button", { name: "Connect the account" }));
+    await user.click(within(dialog()).getByRole("button", { name: "Connect the account" }));
+    await screen.findByRole("dialog", { name: /Replace the webhook/ });
+    for (const row of connectedRows()) fake.setStep(row);
+    await app.queryClient.invalidateQueries({ queryKey: onboardingKey(tenantId) });
+    expect(await screen.findByText("The account was connected meanwhile, so nothing needs to be replaced and nothing was sent.")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+    expect(writes(fake, "email/adopt")).toHaveLength(1);
+  });
+
+  it("Test_email_store_choice_follows_the_stores_with_a_domain_and_is_never_silent", async () => {
+    const { app, fake, user } = await open({ connections: [active()], rows: connectedRows() }, { step: "test-send" });
+    const store = () => within(panel()).getByRole("combobox", { name: /^Send from/ });
+    expect(within(panel()).getByText(/Verify the dealer's domain or a store's own domain first/)).toBeInTheDocument();
+    expect(store()).toHaveValue("");
+    // One store gets a domain: it is chosen, visibly (the only option).
+    for (const row of storeDomain(north, "cedar-north.example.com")) fake.setStep(row);
+    await app.queryClient.invalidateQueries({ queryKey: onboardingKey(tenantId) });
+    await waitFor(() => {
+      expect(store()).toHaveValue(north);
+    });
+    expect(within(store()).getAllByRole("option").map((o) => o.textContent)).toEqual(["Example North Store"]);
+    // A second one: the choice made for the person is undone.
+    for (const row of storeDomain(south, "cedar-south.example.com")) fake.setStep(row);
+    await app.queryClient.invalidateQueries({ queryKey: onboardingKey(tenantId) });
+    await waitFor(() => {
+      expect(store()).toHaveValue("");
+    });
+    await user.type(within(panel()).getByRole("textbox", { name: /Email address to send to/ }), customer);
+    await user.click(within(panel()).getByRole("button", { name: "Send a test email" }));
+    expect(await within(panel()).findByText("Choose the store the test email is sent from.")).toBeInTheDocument();
+    expect(store()).toHaveFocus();
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("Another_test_email_says_what_happens_to_the_done_step", async () => {
+    const rows = [...connectedRows(), ...storeDomain(north, "cedar-north.example.com"), { track: "EmailGroup", step: "test-send", status: "Done" }, { track: "EmailGroup", step: "live", status: "Done" }] as StepRowFixture[];
+    const { fake, user } = await open({ connections: [active()], rows }, { step: "test-send" });
+    await user.type(within(panel()).getByRole("textbox", { name: /Email address to send to/ }), customer);
+    await user.click(within(panel()).getByRole("button", { name: "Send another test email" }));
+    expect(within(dialog()).getByText("Example North Store already sends email and stays that way; the result shows on this step.")).toBeInTheDocument();
+    await user.click(within(dialog()).getByRole("button", { name: "Send the test email" }));
+    await within(panel()).findByText(/The test email was queued to be sent/);
+    expect(fake.overview().tracks.find((t) => t.track === "EmailGroup")?.units[0]?.steps.find((x) => x.step === "test-send")).toMatchObject({ status: "Done", lastError: "test-send-pending" });
   });
 });

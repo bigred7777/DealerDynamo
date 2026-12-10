@@ -100,8 +100,15 @@ export function goLiveConditions(tracks: readonly TrackView[], storeIds: readonl
   ];
 }
 
-/** Each store's email state in words, bring-your-own: live, or why not ("Not live: needs its own domain"). */
-export function storeLines(tracks: readonly TrackView[], stores: readonly { id: string; name: string }[]): { id: string; name: string; words: string }[] {
+/**
+ * Each store's email state in words, bring-your-own: live, or why not ("Not live: needs its own domain"). A store whose conditions
+ * hold is not called live while the dealer's `connection` is not Active (Draft, or AuthFailed): nothing is sent then.
+ */
+export function storeLines(
+  tracks: readonly TrackView[],
+  stores: readonly { id: string; name: string }[],
+  connection?: Connection,
+): { id: string; name: string; words: string }[] {
   const waitingFor: Readonly<Record<GoLiveCondition["id"], string>> = {
     connected: "the account to be connected",
     domain: "a domain",
@@ -118,7 +125,9 @@ export function storeLines(tracks: readonly TrackView[], stores: readonly { id: 
       usableDomain(tracks, store.id) === undefined
         ? "Not live: needs its own domain"
         : storeSendsEmail(tracks, store.id, "dealerOwned")
-          ? "Live"
+          ? connection === undefined || connection.status === "Active"
+            ? "Live"
+            : "Not sending: the dealer's SendGrid connection is not switched on, or SendGrid refuses its key (see the Keys step)"
           : `Not live yet: waiting for ${missing.join(", ")}`,
   }));
 }
@@ -132,4 +141,21 @@ export function dmarcStateOf(verify: StepView | undefined): DmarcState {
   if (verify?.lastError === "dmarc-missing") return "missing";
   if (verify?.lastError === "dmarc-lookup-unavailable") return "unavailable";
   return verify?.status === "Done" ? "found" : "notChecked";
+}
+
+/**
+ * The unit's `domain-verified` step when its last write is a check of the domain requested now, else undefined. Another domain
+ * requested before verification leaves the row of the earlier domain's check (the server rewrites only `domain-requested`), so a row
+ * older than the request (or as old) is not this domain's: its result is not shown as the new domain's, and the new domain's first
+ * check is confirmed. (The server does not stamp a check that leaves the row as it was, so a repeated identical result can read as
+ * "not checked yet": the cautious side.)
+ */
+export function checkOfRequestedDomain(tracks: readonly TrackView[], rooftopId: string | null): StepView | undefined {
+  const unit = unitOf(tracks, domainTrackOf(rooftopId), rooftopId);
+  const requested = serverStep(unit, "domain-requested");
+  const verify = serverStep(unit, "domain-verified");
+  if (verify === undefined || verify.id === null || verify.status === "NotStarted") return undefined;
+  if (verify.status === "Done") return verify;
+  if (requested?.updatedAt == null || verify.updatedAt == null) return undefined;
+  return Date.parse(verify.updatedAt) > Date.parse(requested.updatedAt) ? verify : undefined;
 }

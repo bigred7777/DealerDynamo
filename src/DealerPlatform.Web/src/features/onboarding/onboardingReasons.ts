@@ -233,6 +233,10 @@ const reasons: Readonly<Record<string, ReasonDescription>> = {
     title: "Twilio did not find the dealer's account with that Account SID. Nothing was stored.",
     remedy: "Check the Account SID with the dealer. If it was mistyped, use a different Account SID on the Twilio account step.",
   },
+  "connections-unread": {
+    title: "The dealer's connections could not be read, so nothing was created.",
+    remedy: "Try again. If it keeps happening, reload the page.",
+  },
   "sendgrid-http-404": {
     title: "SendGrid did not find what it was asked for with this key. Nothing was stored.",
     remedy: "Check the key with the dealer and enter it again. Report it to engineering if it keeps happening.",
@@ -319,6 +323,11 @@ const emailReasons: Readonly<Record<string, ReasonDescription>> = {
   },
   "connection-create-refused": { title: "The SendGrid account's connection could not be recorded.", remedy: "Report it to engineering." },
   "connection-secret-refused": { title: "The SendGrid account's key could not be stored.", remedy: "Report it to engineering." },
+  "connection-activate-refused": { title: "The SendGrid account's connection could not be switched on.", remedy: "Report it to engineering." },
+  "connection-draft": {
+    title: "A SendGrid connection was created for this account but never switched on.",
+    remedy: "Report it to engineering before running this step again.",
+  },
   "webhook-update-failed": {
     title: "SendGrid did not accept the new webhook address, so the old one is still in use.",
     remedy: "Run the Sending domain step again within 7 days, or deliveries, bounces and unsubscribes stop reaching the CRM.",

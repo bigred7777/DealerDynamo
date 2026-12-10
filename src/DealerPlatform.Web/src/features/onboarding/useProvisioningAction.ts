@@ -76,8 +76,11 @@ export interface RunOptions {
    * service's new webhook key, another test text).
    */
   alreadyUnderWay?: ((tracks: readonly TrackView[]) => boolean) | undefined;
-  /** The same for a step that is not a server step (the Twilio account: its connection): reads what it needs itself. */
-  alreadyDone?: (() => Promise<boolean>) | undefined;
+  /**
+   * The same for a step that is not a server step (the Twilio account: its connection): reads what it needs itself. "unread": the
+   * read failed, so whether it is done cannot be told: nothing is sent, and the outcome says so (`connections-unread`).
+   */
+  alreadyDone?: (() => Promise<boolean | "unread">) | undefined;
 }
 
 const noKeys: readonly QueryKey[] = [];
@@ -141,10 +144,18 @@ export function useProvisioningAction<TVariables, TData>({
   const run = useCallback(
     async (variables: TVariables, { alreadyUnderWay, alreadyDone }: RunOptions = {}): Promise<ActionOutcome<TData> | undefined> => {
       if (!store.begin(key)) return undefined;
-      if (alreadyDone !== undefined && (await alreadyDone().catch(() => false))) {
-        const already: ActionOutcome<TData> = { kind: "done", data: undefined, already: true };
-        store.finish(key, title, already);
-        return already;
+      if (alreadyDone !== undefined) {
+        const done = await alreadyDone().catch(() => "unread" as const);
+        if (done === "unread") {
+          const unread: ActionOutcome<TData> = { kind: "refused", status: 0, code: "connections-unread", blockingStep: undefined, fieldErrors: undefined, message: "" };
+          store.finish(key, title, unread);
+          return unread;
+        }
+        if (done) {
+          const already: ActionOutcome<TData> = { kind: "done", data: undefined, already: true };
+          store.finish(key, title, already);
+          return already;
+        }
       }
       if (alreadyUnderWay !== undefined) {
         // A failed read does not stop the action: the server's actions answer a step already under way with its stored state.

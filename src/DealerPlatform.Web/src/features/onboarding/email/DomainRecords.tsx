@@ -8,27 +8,26 @@ import { useStepError } from "../reasonChannel";
 import { connectionsKey } from "../useOnboarding";
 import { useWizard } from "../wizardContext";
 import { DnsRecordsTable, type DmarcState } from "./DnsRecordsTable";
-import { useOwnDomainRecords } from "./ownDomain";
+import type { OwnDomainRecordsQuery } from "./ownDomain";
 
 export interface DomainRecordsProps {
   tenantId: string;
-  rooftopId: string | null;
+  /** The unit's records read (`useOwnDomainRecords`), kept by the step so its own check can read them again. */
+  records: OwnDomainRecordsQuery;
   /** The unit's requested domain (from the onboarding). */
   domain: string;
   dmarc: DmarcState;
   /** A Closed dealer: nothing is read from SendGrid. */
   readOnly: boolean;
-  /** Changes after each check of the domain the person ran: the records are read again then. */
-  reload?: number | undefined;
 }
 
 /**
- * The unit's DNS records (`useOwnDomainRecords`): read once when the step is opened (and again for another domain), and again on
- * "Show the records again". A Closed dealer reads nothing. Errors as the adoption list's: a refused dealer key points to Keys (the
+ * The unit's DNS records (`useOwnDomainRecords`, kept by the step): read once when the step is opened (and again for another
+ * domain), on "Show the records again", and once after each check the person runs (by the step, inside the check's busy state). A Closed dealer reads nothing. Errors as the adoption list's: a refused dealer key points to Keys (the
  * connections are read again), other codes their words, no answer "load again".
  */
-export function DomainRecords({ tenantId, rooftopId, domain, dmarc, readOnly, reload = 0 }: DomainRecordsProps) {
-  const { query, load } = useOwnDomainRecords(tenantId, rooftopId);
+export function DomainRecords({ tenantId, records, domain, dmarc, readOnly }: DomainRecordsProps) {
+  const { query, load } = records;
   const loadedFor = useRef<string | undefined>(undefined);
   const current = query.data?.domain === domain ? query.data : undefined;
   useEffect(() => {
@@ -36,9 +35,6 @@ export function DomainRecords({ tenantId, rooftopId, domain, dmarc, readOnly, re
     loadedFor.current = domain;
     load();
   }, [readOnly, current, domain, load]);
-  useEffect(() => {
-    if (reload > 0 && !readOnly) load();
-  }, [reload, readOnly, load]);
   if (readOnly) return <p className={styles.line}>The domain is {domain}. Its DNS records are not read for a closed dealer.</p>;
   return (
     <div className={styles.inputs}>

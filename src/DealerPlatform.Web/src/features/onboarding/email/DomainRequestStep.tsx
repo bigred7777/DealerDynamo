@@ -12,8 +12,8 @@ import { StepPanel } from "../StepPanel";
 import { useStepRun } from "../texting/useStepRun";
 import type { ProvisioningView } from "../types";
 import { DomainRecords } from "./DomainRecords";
-import { dmarcStateOf, domainTrackOf, requestedDomain } from "./emailState";
-import { ownDomainKey, type OwnDomainRecords } from "./ownDomain";
+import { checkOfRequestedDomain, dmarcStateOf, domainTrackOf, requestedDomain } from "./emailState";
+import { ownDomainKey, useOwnDomainRecords, type OwnDomainRecords } from "./ownDomain";
 import { blockedWords, type EmailStepProps } from "./stepProps";
 
 const domainSchema = z.object({
@@ -54,6 +54,7 @@ export function DomainRequestStep({ tenantId, dealerName, step, ready, onRefresh
   const verified = verifiedStep?.status === "Done";
   // "Use a different domain" is open for the domain it was opened on: once another domain is in place (this request, or someone
   // else's), it closes by itself.
+  const records = useOwnDomainRecords(tenantId, rooftopId);
   const [editingFor, setEditingFor] = useState<string | undefined>(undefined);
   const editing = editingFor !== undefined && editingFor === domain;
   const {
@@ -76,8 +77,8 @@ export function DomainRequestStep({ tenantId, dealerName, step, ready, onRefresh
     if (answered === undefined || serial === undefined) return;
     const cached = queryClient.getQueryData<OwnDomainRecords>(ownDomainKey(tenantId, rooftopId));
     if (answered.providerRef !== null && answered.dnsRecords != null && cached?.domain !== answered.providerRef) {
-      const records: OwnDomainRecords = { rooftopId, domain: answered.providerRef, dnsRecords: answered.dnsRecords };
-      queryClient.setQueryData(ownDomainKey(tenantId, rooftopId), records);
+      const answer: OwnDomainRecords = { rooftopId, domain: answered.providerRef, dnsRecords: answered.dnsRecords };
+      queryClient.setQueryData(ownDomainKey(tenantId, rooftopId), answer);
     }
     reset({ domain: "" });
   }, [answered, serial, queryClient, tenantId, rooftopId, reset]);
@@ -118,7 +119,7 @@ export function DomainRequestStep({ tenantId, dealerName, step, ready, onRefresh
           <p className={styles.line}>
             Domain for {isGroup ? `${unitName} (every store without a domain of its own)` : unitName}: {domain}
           </p>
-          <DomainRecords tenantId={tenantId} rooftopId={rooftopId} domain={domain} dmarc={dmarcStateOf(verifiedStep)} readOnly={readOnly} />
+          <DomainRecords tenantId={tenantId} records={records} domain={domain} dmarc={dmarcStateOf(checkOfRequestedDomain(ready.tracks, rooftopId))} readOnly={readOnly} />
           {!readOnly &&
             (verified ? (
               <p className={styles.muted}>The domain is verified. Changing a verified domain needs engineering.</p>
@@ -191,7 +192,9 @@ export function DomainRequestStep({ tenantId, dealerName, step, ready, onRefresh
                 can remove them from their DNS. They stay set up in SendGrid.
               </p>
               <p className={styles.line}>The dealer must publish the new records, and the domain must be verified again.</p>
-              {verifiedStep?.lastError != null && <p className={styles.line}>The last check's result stays shown until the new domain is checked.</p>}
+              {verifiedStep?.lastError != null && (
+                <p className={styles.line}>The last check was of {domain}. The new domain has not been checked yet; its first check is confirmed again.</p>
+              )}
             </>
           ) : (
             <p className={styles.line}>No email is sent from it until it is verified.</p>

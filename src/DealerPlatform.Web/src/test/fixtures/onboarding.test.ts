@@ -619,6 +619,38 @@ describe("fakeOnboarding", () => {
       expect(await post("/email/test-send", { rooftopId: north, to: customer })).toMatchObject({ status: 409, body: { reasonCode: "own-domain-required" } });
     });
 
+    it("A_held_verify_writes_nothing_until_its_result_and_an_unchanged_result_is_not_stamped", async () => {
+      const fake = setUp({ rooftops: stores, connections: [platformEmail], rows: managedGroup });
+      await post("/email/own-domain", { domain: "cedar.example.com" });
+      await post("/email/own-domain/verify", {});
+      const first = fake.overview().tracks.find((t) => t.track === "EmailGroupDomain")?.units[0]?.steps.find((x) => x.step === "domain-verified");
+      const release = fake.holdActions();
+      const held = post("/email/own-domain/verify", {});
+      await vi.waitFor(() => {
+        expect(fake.requests.filter((r) => r.path === "email/own-domain/verify")).toHaveLength(2);
+      });
+      expect(fake.overview().tracks.find((t) => t.track === "EmailGroupDomain")?.units[0]?.steps.find((x) => x.step === "domain-verified")).toEqual(first);
+      release();
+      expect(await held).toMatchObject({ status: 409, body: { reasonCode: "domain-not-verified" } });
+      // The same result again: the row is not written (as EF saves only a changed row), so its time and version stay.
+      expect(fake.overview().tracks.find((t) => t.track === "EmailGroupDomain")?.units[0]?.steps.find((x) => x.step === "domain-verified")).toEqual(first);
+      // Writes are ordered in time: a request after the check is later than it.
+      await post("/email/own-domain", { domain: "cedar-motors.example.com" });
+      const requested = fake.overview().tracks.find((t) => t.track === "EmailGroupDomain")?.units[0]?.steps.find((x) => x.step === "domain-requested");
+      expect(Date.parse(requested?.updatedAt ?? "")).toBeGreaterThan(Date.parse(first?.updatedAt ?? ""));
+    });
+
+    it("The_sign_off_checks_a_malformed_version_before_the_own_domain_rule", async () => {
+      setUp({ rooftops: stores, entitlements: [ownEmail], connections: [dealerEmail()], rows: connectedRows, sendGridAccounts: { [key]: { userId: "1000001" } } });
+      const response = await fetch(url("/email-group/live"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "If-Match": "not-quoted" },
+        body: JSON.stringify({ status: "Done", reason: "Signed off" }),
+      });
+      expect(response.status).toBe(412);
+      expect(await post("/email-group/live", { status: "Done", reason: "Signed off", rooftopId: north })).toMatchObject({ status: 409, body: { reasonCode: "own-domain-required" } });
+    });
+
     it("SendGrid_keys_are_checked_and_record_the_account", async () => {
       const draft = connection("Email", { ownership: "Dealer", status: "Draft", secretVersion: 0, config: { region: "Global" } });
       const fake = setUp({ entitlements: [ownEmail], connections: [draft], sendGridAccounts: { [key]: { userId: "1000001" }, [otherKey]: { userId: "1000002" } } });

@@ -1,5 +1,5 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { useCallback, type ReactNode } from "react";
+import { useCallback, useEffect, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router";
 import { ApiError } from "../../../api/problem";
 import { systemNow } from "../../../app/clock";
@@ -22,7 +22,7 @@ import { WizardLayout, type WizardStep } from "../WizardLayout";
 import { DomainLiveStep } from "./DomainLiveStep";
 import { DomainRequestStep } from "./DomainRequestStep";
 import { DomainVerifyStep } from "./DomainVerifyStep";
-import { accountConnected, anyDomainInUse, domainInUse, domainTrackOf, requestedDomain } from "./emailState";
+import { accountConnected, anyDomainInUse, checkOfRequestedDomain, domainInUse, domainTrackOf, requestedDomain } from "./emailState";
 import { GoLiveStep } from "./GoLiveStep";
 import { SendingDomainStep } from "./managed/SendingDomainStep";
 import { SubuserStep } from "./managed/SubuserStep";
@@ -97,10 +97,28 @@ export function EmailWizardPage({ now = systemNow }: EmailWizardPageProps) {
   const [searchParams, setSearchParams] = useSearchParams();
   const askedStore = searchParams.get(wizardParams.store);
   const domainUnit = rooftops.find((r) => r.id.toLowerCase() === askedStore?.toLowerCase())?.id ?? null;
+  // A `?store=` that is not one of this dealer's stores is dropped from the address (the dealer's own domain is shown).
+  const unknownStore = askedStore !== null && domainUnit === null && rooftops.length > 0;
+  useEffect(() => {
+    if (!unknownStore) return;
+    setSearchParams(
+      (previous) => {
+        const params = new URLSearchParams(previous);
+        params.delete(wizardParams.store);
+        return params;
+      },
+      { replace: true },
+    );
+  }, [unknownStore, setSearchParams]);
   const allSteps = useCallback(
     (tracks: readonly TrackView[], connections: readonly Connection[], when: Date, mode: AccountMode) => {
       const group = wizardSteps(tracks, connections, "EmailGroup", null, when, mode);
-      const domain = wizardSteps(tracks, connections, domainTrackOf(domainUnit), domainUnit, when, mode);
+      // The verify step of a domain requested after its last check is not that check's: it reads Not started until checked.
+      const domain = wizardSteps(tracks, connections, domainTrackOf(domainUnit), domainUnit, when, mode).map((s) =>
+        s.definition.serverStep === "domain-verified" && s.status.state !== "notStarted" && checkOfRequestedDomain(tracks, domainUnit) === undefined
+          ? { ...s, status: { state: "notStarted" as const, words: "Not started", polls: false as const } }
+          : s,
+      );
       return {
         account: mode === "dealerOwned" ? group.filter((s) => accountIds.includes(s.definition.id)) : group,
         domain,
@@ -262,7 +280,17 @@ export function EmailWizardPage({ now = systemNow }: EmailWizardPageProps) {
               value={domainUnit ?? ""}
               className={styles.selector}
               onChange={(event) => {
-                setView({ store: event.target.value === "" ? null : event.target.value });
+                const next = event.target.value === "" ? null : event.target.value;
+                // The same domain step for the other unit: a store's step and the dealer's are the same step of their own track.
+                const shownId = selected.definition.id;
+                const step = shownId.startsWith("store-domain-")
+                  ? next === null
+                    ? shownId.replace("store-domain-", "group-domain-")
+                    : undefined
+                  : shownId.startsWith("group-domain-") && next !== null
+                    ? shownId.replace("group-domain-", "store-domain-")
+                    : undefined;
+                setView({ store: next, ...(step === undefined ? {} : { step }) });
               }}
             >
               <option value="">{unitWords(null)}</option>

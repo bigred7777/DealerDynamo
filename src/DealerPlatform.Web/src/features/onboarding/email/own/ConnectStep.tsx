@@ -10,6 +10,9 @@ import type { TrackView } from "../../types";
 import { connectionsKey } from "../../useOnboarding";
 import { blockedWords, type EmailStepProps } from "../stepProps";
 
+/** What the server names a webhook address that is not a URL (`SendGridAdoption.HostOf`). */
+const notAUrl = "(not a URL)";
+
 /** Whether the dealer's account is already connected in freshly read tracks (someone else got there first). */
 const connectedIn = (tracks: readonly TrackView[]) => {
   const steps = tracks.find((t) => t.track === "EmailGroup")?.units.find((u) => u.rooftopId === null)?.steps ?? [];
@@ -42,7 +45,11 @@ export function ConnectStep({ tenantId, dealerName, step, ready, onRefresh, read
   const outcome = run.action.outcome?.outcome;
   const limitHosts = outcome?.kind === "refused" && outcome.code === "webhook-limit-reached" ? (outcome.webhookHosts ?? []) : [];
 
+  // A background re-read can show the account connected meanwhile (someone else, or this person in another tab): the replacement is
+  // then no longer needed and is not offered.
+  const connectedMeanwhile = replacing !== undefined && connectedIn(ready.tracks);
   const connect = async () => {
+    setReplacing(undefined);
     const result = await run.action.run(false, { alreadyUnderWay: connectedIn });
     run.cancel();
     if (result?.kind === "refused" && result.code === "webhooks-would-be-replaced" && result.webhookHosts !== undefined && result.webhookHosts.length > 0) {
@@ -82,7 +89,10 @@ export function ConnectStep({ tenantId, dealerName, step, ready, onRefresh, read
     >
       {modeSwitch && <p className={styles.line}>Connect is not offered: switching this dealer's email between managed and bring-your-own needs engineering.</p>}
       {limitHosts.length > 0 && (
-        <p className={styles.line}>The account's event webhooks now send to: {limitHosts.map((h) => h.host).join(", ")}.</p>
+        <p className={styles.line}>
+          The account's event webhooks now send to:{" "}
+          {limitHosts.map((h) => (h.host === notAUrl ? "an address that is not a valid web address" : h.host)).join(", ")}.
+        </p>
       )}
       {run.pending !== undefined && (
         <ConfirmActionDialog
@@ -101,7 +111,12 @@ export function ConnectStep({ tenantId, dealerName, step, ready, onRefresh, read
           </p>
         </ConfirmActionDialog>
       )}
-      {replacing !== undefined && (
+      {connectedMeanwhile && (
+        <p className={styles.line} role="status">
+          The account was connected meanwhile, so nothing needs to be replaced and nothing was sent.
+        </p>
+      )}
+      {replacing !== undefined && !connectedMeanwhile && (
         <ConfirmActionDialog
           title={`Replace the webhook in ${dealerName}'s SendGrid account?`}
           confirmLabel="Replace the webhook and connect"
@@ -113,7 +128,12 @@ export function ConnectStep({ tenantId, dealerName, step, ready, onRefresh, read
           onConfirm={() => void replace()}
         >
           {replacing.map((h) =>
-            h.ours ? (
+            h.host === notAUrl ? (
+              <p key={h.host} className={styles.line}>
+                The account's only event webhook now sends to an address that is not a valid web address. Connecting replaces it. Do this only
+                once the dealer has agreed.
+              </p>
+            ) : h.ours ? (
               <p key={h.host} className={styles.line}>
                 The account's webhook sends to {h.host}, DealerDynamo's own address, but it may belong to another DealerDynamo connection, for example
                 another dealer with a key to this SendGrid account. Connecting moves it here: that connection stops receiving this account's

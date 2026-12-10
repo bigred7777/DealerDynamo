@@ -1,4 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
+import { useCallback } from "react";
 import { readApi } from "../../../api/client";
 import { toApiError } from "../../../api/problem";
 import type { components } from "../../../api/schema";
@@ -35,11 +36,20 @@ export function useOwnDomainRecords(tenantId: string, rooftopId: string | null) 
     retry: false,
   });
   const { refetch } = query;
+  // Stable across renders: effects and handlers may depend on them without running again on every render.
+  const load = useCallback(() => {
+    void refetch({ cancelRefetch: false });
+  }, [refetch]);
+  const reload = useCallback(async () => {
+    await refetch({ cancelRefetch: false });
+  }, [refetch]);
   return {
     query,
     /** Loads the records (a press while a load runs joins it). */
-    load: () => {
-      void refetch({ cancelRefetch: false });
-    },
+    load,
+    /** The same, awaited: for a check that reads the records once more inside its own busy state. */
+    reload,
   };
 }
+
+export type OwnDomainRecordsQuery = ReturnType<typeof useOwnDomainRecords>;

@@ -4,7 +4,8 @@ import styles from "../Onboarding.module.css";
 import { SetStepDialog } from "../SetStepDialog";
 import { StepPanel } from "../StepPanel";
 import emailStyles from "./Email.module.css";
-import { goLiveConditions, storeLines } from "./emailState";
+import { dealerEmailConnection, goLiveConditions, storeLines, usableDomain } from "./emailState";
+import type { TrackView } from "../types";
 import { blockedWords, type EmailStepProps } from "./stepProps";
 
 /**
@@ -76,7 +77,7 @@ export function GoLiveStep({ tenantId, dealerName, step, ready, onRefresh, readO
           </ol>
           <h4 className={styles.subheading}>Stores</h4>
           <ul className={styles.facts}>
-            {storeLines(ready.tracks, stores).map((s) => (
+            {storeLines(ready.tracks, stores, dealerEmailConnection(ready.connections)).map((s) => (
               <li key={s.id}>
                 {s.name}: {s.words}
               </li>
@@ -122,17 +123,63 @@ export function GoLiveStep({ tenantId, dealerName, step, ready, onRefresh, readO
             setTakingOut(false);
           }}
         >
-          {mode === "dealerOwned" ? (
-            <p className={styles.line}>Every store of {dealerName} stops sending email at once.</p>
-          ) : (
-            <p className={styles.line}>
-              Stores of {dealerName} sending from DealerDynamo's domain stop sending email at once. Stores sending from a verified domain of their
-              own or the dealer's keep sending.
-            </p>
-          )}
+          <TakeOutWords mode={mode} dealerName={dealerName} tracks={ready.tracks} stores={stores} />
           <p className={styles.line}>Its accounts, domains and test result stay. Marking this step as done puts it live again.</p>
         </SetStepDialog>
       )}
     </StepPanel>
+  );
+}
+
+/** "A", "A and B", "A, B and C". */
+function listWords(names: readonly string[]): string {
+  return names.length <= 1 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1] ?? ""}`;
+}
+
+/**
+ * What taking email out of live does (the server's live rule and the send gate): bring-your-own, every store stops; managed, only the
+ * stores sending from DealerDynamo's domain stop (a store whose own domain, or the dealer's, is wholly done keeps sending), said by
+ * name, and plainly when none stops. For the stores that stop: single emails falling due meanwhile are failed and never sent later; a
+ * sending campaign pauses, carries on if email is live again within 24 hours, and after that skips its remaining customers.
+ */
+function TakeOutWords({ mode, dealerName, tracks, stores }: { mode: EmailStepProps["mode"]; dealerName: string; tracks: readonly TrackView[]; stores: EmailStepProps["stores"] }) {
+  const stopping = mode === "dealerOwned" ? stores : stores.filter((s) => usableDomain(tracks, s.id) === undefined);
+  const keeping = stores.filter((s) => !stopping.includes(s));
+  if (stopping.length === 0) {
+    return (
+      <p className={styles.line}>
+        No store stops sending email: every store of {dealerName} sends from a verified domain of its own or the dealer's, which this step does
+        not change.
+      </p>
+    );
+  }
+  const from = mode === "dealerOwned" ? "these stores" : "the stores that stop";
+  return (
+    <>
+      {mode === "dealerOwned" ? (
+        <p className={styles.line}>Every store of {dealerName} stops sending email at once.</p>
+      ) : (
+        <>
+          <p className={styles.line}>
+            {listWords(stopping.map((s) => s.name))} {stopping.length === 1 ? "stops sending email at once: it sends" : "stop sending email at once: they send"}{" "}
+            from DealerDynamo's domain.
+          </p>
+          {keeping.length > 0 && (
+            <p className={styles.line}>
+              {listWords(keeping.map((s) => s.name))} {keeping.length === 1 ? "keeps sending: it sends from a verified domain of its own" : "keep sending: they send from a verified domain of their own"}{" "}
+              or the dealer's.
+            </p>
+          )}
+        </>
+      )}
+      <p className={styles.line}>
+        Single emails from {from} that fall due while email is out of live (replies, automated follow-ups, appointment reminders) are not sent,
+        not even later.
+      </p>
+      <p className={styles.line}>
+        A campaign that is sending from {from} pauses, and carries on if email is put live again within 24 hours; after that its remaining
+        customers are skipped. To stop a campaign, cancel it in the dealer's Campaigns.
+      </p>
+    </>
   );
 }
