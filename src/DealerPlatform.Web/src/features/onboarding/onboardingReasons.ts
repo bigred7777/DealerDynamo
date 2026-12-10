@@ -225,6 +225,16 @@ const reasons: Readonly<Record<string, ReasonDescription>> = {
     title: "The test text could not be found.",
     remedy: "Send another test text.",
   },
+
+  // Bring-your-own keys (the provider's check before they are stored)
+  "twilio-http-404": {
+    title: "Twilio did not find the dealer's account with that Account SID. Nothing was stored.",
+    remedy: "Check the Account SID with the dealer. If it was mistyped, use a different Account SID on the Twilio account step.",
+  },
+  "sendgrid-http-404": {
+    title: "SendGrid did not find what it was asked for with this key. Nothing was stored.",
+    remedy: "Check the key with the dealer and enter it again. Report it to engineering if it keeps happening.",
+  },
 };
 
 /** Codes with a provider's number after a colon: `brand-failed:30794`. */

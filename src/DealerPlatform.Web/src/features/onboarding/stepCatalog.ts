@@ -6,8 +6,10 @@ import type { OnboardingTrack } from "./types";
  * - `profile`: whether the brand unit's business details are saved (`hasProfile` on its `business-profile` step). The details are
  *   never returned, so the step only knows whether they exist.
  * - `connection`: the unit's Twilio connection in `GET .../connections` (the subaccount is a connection, not an onboarding step).
+ * - `dealerAccount`: bring-your-own, the unit's dealer-owned Twilio connection exists (it names the dealer's Account SID).
+ * - `dealerKeys`: bring-your-own, that connection's keys are stored and verified, and the connection is switched on.
  */
-export type StepSource = "step" | "profile" | "connection";
+export type StepSource = "step" | "profile" | "connection" | "dealerAccount" | "dealerKeys";
 
 /**
  * How the dealer's channel is set up: `managed` (DealerDynamo's own provider account creates everything) or `dealerOwned` (the
@@ -18,6 +20,7 @@ export type AccountMode = "managed" | "dealerOwned";
 
 const bothModes: readonly AccountMode[] = ["managed", "dealerOwned"];
 const managedOnly: readonly AccountMode[] = ["managed"];
+const dealerOwnedOnly: readonly AccountMode[] = ["dealerOwned"];
 
 /** One wizard step: what staff read about it, and how it is completed. */
 export interface StepDefinition {
@@ -32,8 +35,13 @@ export interface StepDefinition {
    */
   preparedBy?: string;
   source: StepSource;
-  /** The server's step name behind it (for `profile`, the step whose `hasProfile` it reads); null for `connection`. */
+  /** The server's step name behind it (for `profile`, the step whose `hasProfile` it reads); null for the connection sources. */
   serverStep: string | null;
+  /**
+   * Other server steps this step completes together with its own (bring-your-own: connecting the dealer's messaging service marks
+   * the business registration, the brand and the campaign done too). A refusal naming one of them names this step.
+   */
+  standsFor?: readonly string[];
   title: string;
   /** What the step does, in plain words. */
   description: string;
@@ -49,11 +57,14 @@ export interface StepDefinition {
 }
 
 /**
- * The steps of each track in wizard order. The server's steps are the same for managed and bring-your-own accounts: the mode
- * changes which actions complete a step (provisioning for managed, connecting the dealer's own account for bring-your-own), not the
- * list, so the catalog is keyed by track and step only. Two texting steps are the wizard's own: "Business details" (the stored
- * profile, before it is sent) and "Twilio account" (the subaccount connection). `config/onboardingSteps.test.ts` checks the
- * server-backed entries against the server's `OnboardingSteps`.
+ * The steps of each track in wizard order. The server's steps are the same for managed and bring-your-own accounts; the mode changes
+ * which actions complete them, so each mode has its own entries where its actions differ:
+ * - managed: "Business details" (the stored profile) and "Twilio account" (the subaccount connection) are the wizard's own; every
+ *   server step has its own entry.
+ * - bring-your-own: "Twilio account" (the dealer-owned connection) and "Keys" are the wizard's own; "Choose messaging service" stands
+ *   for the four server steps the adoption completes together (`standsFor`); "Choose number" adopts a number of that service.
+ * Ids are unique within a tab across both modes. `config/onboardingSteps.test.ts` checks the server-backed entries against the
+ * server's `OnboardingSteps`.
  */
 const catalog: Readonly<Record<OnboardingTrack, readonly StepDefinition[]>> = {
   SmsBrand: [
@@ -83,9 +94,33 @@ const catalog: Readonly<Record<OnboardingTrack, readonly StepDefinition[]>> = {
     },
     {
       track: "SmsBrand",
+      id: "own-account",
+      source: "dealerAccount",
+      serverStep: null,
+      modes: dealerOwnedOnly,
+      title: "Twilio account",
+      description:
+        "The dealer's own Twilio account, by its Account SID, and whether Twilio already answers STOP messages for it. Nothing is created in the dealer's account.",
+      completedBy: "Done when staff save the dealer's Account SID here.",
+      manual: false,
+    },
+    {
+      track: "SmsBrand",
+      id: "own-keys",
+      source: "dealerKeys",
+      serverStep: null,
+      modes: dealerOwnedOnly,
+      title: "Keys",
+      description:
+        "The keys DealerDynamo uses in the dealer's Twilio account. Twilio checks them before they are stored; then staff switch the connection on.",
+      completedBy: "Done when Twilio has accepted the keys and staff have switched the connection on.",
+      manual: false,
+    },
+    {
+      track: "SmsBrand",
       id: "business-profile",
       source: "step",
-      modes: bothModes,
+      modes: managedOnly,
       serverStep: "business-profile",
       title: "Register business",
       description: "Sends the business details to Twilio, which reviews them before the brand can be registered.",
@@ -97,7 +132,7 @@ const catalog: Readonly<Record<OnboardingTrack, readonly StepDefinition[]>> = {
       track: "SmsBrand",
       id: "brand",
       source: "step",
-      modes: bothModes,
+      modes: managedOnly,
       serverStep: "brand",
       title: "Register brand",
       description: "Registers the dealer's brand with the carriers' texting registry.",
@@ -110,7 +145,7 @@ const catalog: Readonly<Record<OnboardingTrack, readonly StepDefinition[]>> = {
       track: "SmsBrand",
       id: "campaign",
       source: "step",
-      modes: bothModes,
+      modes: managedOnly,
       serverStep: "campaign",
       title: "Campaign",
       description: "Registers what the dealer will text customers about, with sample messages and how customers agree to receive texts.",
@@ -122,12 +157,25 @@ const catalog: Readonly<Record<OnboardingTrack, readonly StepDefinition[]>> = {
       track: "SmsBrand",
       id: "messaging-service",
       source: "step",
-      modes: bothModes,
+      modes: managedOnly,
       serverStep: "messaging-service",
       preparedBy: "campaign",
       title: "Messaging service",
       description: "Connects the dealer's texting to DealerDynamo, so replies, delivery reports and opt-outs come back to the CRM.",
       completedBy: "Done when DealerDynamo has set up the service, after you run this step.",
+      manual: false,
+    },
+    {
+      track: "SmsBrand",
+      id: "own-service",
+      source: "step",
+      modes: dealerOwnedOnly,
+      serverStep: "messaging-service",
+      standsFor: ["business-profile", "brand", "campaign"],
+      title: "Choose messaging service",
+      description:
+        "Connects one of the dealer's own Twilio messaging services, with its approved campaign and its numbers. DealerDynamo changes only the service's two webhook addresses, so replies, delivery reports and opt-outs come back to the CRM.",
+      completedBy: "Done when DealerDynamo has connected the service, after you choose it here.",
       manual: false,
     },
     {
@@ -148,11 +196,22 @@ const catalog: Readonly<Record<OnboardingTrack, readonly StepDefinition[]>> = {
       track: "SmsRooftop",
       id: "number",
       source: "step",
-      modes: bothModes,
+      modes: managedOnly,
       serverStep: "number",
       title: "Phone number",
       description: "Buys a local phone number for the store to text from.",
       completedBy: "Done when DealerDynamo has bought the number, after you run this step.",
+      manual: false,
+    },
+    {
+      track: "SmsRooftop",
+      id: "own-number",
+      source: "step",
+      modes: dealerOwnedOnly,
+      serverStep: "number",
+      title: "Choose number",
+      description: "Chooses which of the numbers in the dealer's connected messaging service the store texts from. Nothing is bought.",
+      completedBy: "Done when DealerDynamo has made the number the store's, after you choose it here.",
       manual: false,
     },
     {
@@ -324,12 +383,17 @@ export function stepDefinition(track: OnboardingTrack, id: string): StepDefiniti
 }
 
 /**
- * The wizard step a server step name (or a wizard step id, such as `subaccount`) stands for, looked up in `tracks` in order: the
- * server names brand steps when it refuses a store's action (a phone number needs the brand's messaging service).
+ * The wizard step a server step name (or a wizard step id, such as `subaccount`) stands for in `mode`, looked up in `tracks` in order:
+ * the server names brand steps when it refuses a store's action (a phone number needs the brand's messaging service). In bring-your-own
+ * mode `business-profile`, `brand` and `campaign` name "Choose messaging service" (`standsFor`).
  */
-export function findStep(tracks: readonly OnboardingTrack[], name: string): StepDefinition | undefined {
+export function findStep(tracks: readonly OnboardingTrack[], name: string, mode: AccountMode = "managed"): StepDefinition | undefined {
   for (const track of tracks) {
-    const found = catalog[track].find((d) => d.source === "step" && d.serverStep === name) ?? catalog[track].find((d) => d.id === name);
+    const steps = catalog[track].filter((d) => d.modes.includes(mode));
+    const found =
+      steps.find((d) => d.source === "step" && d.serverStep === name) ??
+      steps.find((d) => d.standsFor?.includes(name) === true) ??
+      catalog[track].find((d) => d.id === name);
     if (found !== undefined) return found;
   }
   return undefined;

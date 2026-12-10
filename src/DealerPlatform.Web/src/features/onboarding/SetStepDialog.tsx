@@ -18,6 +18,7 @@ import { describeStepError } from "./onboardingReasons";
 import { serverStepStatus, stateWords, wordsForServerStatus } from "./onboardingStatus";
 import { ReasonLines } from "./ReasonLines";
 import { findStep, onboardingTabs } from "./stepCatalog";
+import { useWizard } from "./wizardContext";
 import type { OnboardingTrack, StepView } from "./types";
 import { onboardingKey, type OnboardingData } from "./useOnboarding";
 
@@ -110,6 +111,7 @@ function SetStepForm({
 }: SetStepDialogProps) {
   const queryClient = useQueryClient();
   const store = useOptionalActionStore();
+  const wizard = useWizard();
   const toast = useToast();
   const runOnce = useSingleFlight();
   const formId = useId();
@@ -212,7 +214,7 @@ function SetStepForm({
     }
     const code = reasonCodeOf(error);
     const tabTracks = onboardingTabs.texting.includes(track) ? onboardingTabs.texting : onboardingTabs.email;
-    const blocking = error.blockingStep === undefined ? undefined : findStep([track, ...tabTracks], error.blockingStep);
+    const blocking = error.blockingStep === undefined ? undefined : findStep([track, ...tabTracks], error.blockingStep, wizard?.mode);
     show({
       title: code === undefined ? "The step was not changed." : describeStepError(code).title,
       lines: [

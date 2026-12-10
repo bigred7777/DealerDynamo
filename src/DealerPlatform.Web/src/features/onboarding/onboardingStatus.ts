@@ -133,6 +133,53 @@ export function connectionStatus(connections: readonly Connection[], rooftopId: 
   return status("notStarted");
 }
 
+/**
+ * The brand unit's dealer-owned Twilio texting connection (bring-your-own) that is not switched off: the newest Active one, else the
+ * newest, as the server picks it (`TwilioProvisioning.UnitConnectionAsync`). Undefined when there is none.
+ */
+export function dealerConnectionOf(connections: readonly Connection[], rooftopId: string | null): Connection | undefined {
+  const own = connections.filter(
+    (c) => c.provider === "Twilio" && c.channel === "Sms" && c.ownership === "Dealer" && c.rooftopId === rooftopId && c.status !== "Disabled",
+  );
+  const newest = (list: Connection[]) => [...list].sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
+  return newest(own.filter((c) => c.status === "Active")) ?? newest(own);
+}
+
+/** A string member of a connection's config (`accountSid`, `verifiedAccountRef`, `messagingServiceSid`), or undefined. */
+export function configValue(connection: Connection | undefined, name: string): string | undefined {
+  const config: unknown = connection?.config;
+  if (typeof config !== "object" || config === null || !(name in config)) return undefined;
+  const value: unknown = (config as Record<string, unknown>)[name];
+  return typeof value === "string" && value !== "" ? value : undefined;
+}
+
+/**
+ * Whether a dealer-owned connection's stored keys were accepted by Twilio for its account: a secret is stored and the account it was
+ * verified for (`verifiedAccountRef`) is the connection's `accountSid` (what the server's adoption requires).
+ */
+export function keysVerified(connection: Connection | undefined): boolean {
+  return connection !== undefined && connection.secretVersion > 0 && configValue(connection, "accountSid") !== undefined
+    && configValue(connection, "verifiedAccountRef") === configValue(connection, "accountSid");
+}
+
+/** Bring-your-own "Twilio account": Done once the unit has a dealer-owned Twilio connection (it names the dealer's Account SID). */
+export function dealerAccountStatus(connections: readonly Connection[], rooftopId: string | null): StepStatus {
+  return dealerConnectionOf(connections, rooftopId) === undefined ? status("notStarted") : status("done");
+}
+
+/**
+ * Bring-your-own "Keys", from the unit's dealer-owned connection: none or no keys → Not started; Twilio stopped accepting the keys
+ * (AuthFailed) → Needs attention with the code; keys accepted but the connection not switched on (Draft) → In progress (staff switch
+ * it on next; nothing runs by itself, so it is not polled); keys accepted and Active → Done.
+ */
+export function dealerKeysStatus(connections: readonly Connection[], rooftopId: string | null): StepStatus {
+  const connection = dealerConnectionOf(connections, rooftopId);
+  if (connection === undefined) return status("notStarted");
+  if (connection.status === "AuthFailed") return status("needsAttention", { code: connection.lastError ?? "twilio-auth-failed" });
+  if (!keysVerified(connection)) return status("notStarted");
+  return connection.status === "Active" ? status("done") : status("inProgress");
+}
+
 /** How often to re-read while these steps are on screen: 15 s while any runs, 60 s while any only waits, otherwise never. */
 export function pollInterval(statuses: readonly StepStatus[]): number | false {
   if (statuses.some((s) => s.polls === "fast")) return fastPollMs;

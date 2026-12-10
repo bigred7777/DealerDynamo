@@ -107,10 +107,11 @@ describe("TextingWizardPage", () => {
     expect(await rail()).toBeInTheDocument();
   });
 
-  it("Dealer_owned_texting_shows_the_notice_and_no_managed_steps", async () => {
-    const { fake } = await open({ connections: [connection("Sms", { ownership: "Dealer" })] });
-    expect(await screen.findByText("This dealer texts through its own Twilio account (bring-your-own).")).toBeInTheDocument();
-    expect(screen.queryByRole("navigation", { name: "Texting setup steps" })).not.toBeInTheDocument();
+  it("Dealer_owned_texting_shows_the_bring_your_own_steps_and_no_managed_ones", async () => {
+    const { fake } = await open({ connections: [connection("Sms", { ownership: "Dealer", status: "Draft", secretVersion: 0, config: { accountSid: "TestAccount0001" } })] });
+    expect(await screen.findByRole("heading", { level: 3, name: "Step 2: Keys" })).toBeInTheDocument();
+    expect(railButton(/^1\. Twilio account, Done$/)).toBeInTheDocument();
+    expect(screen.queryByText(/Register business/)).not.toBeInTheDocument();
     expect(fake.requests.filter((r) => r.method !== "GET")).toEqual([]);
     expect(await axe(document.body)).toHaveNoViolations();
   });

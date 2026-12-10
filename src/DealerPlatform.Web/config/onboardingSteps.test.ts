@@ -47,11 +47,14 @@ describe("onboarding step catalog", () => {
     for (const track of onboardingTracks) {
       const fromServer = server.get(track) ?? [];
       pairs += fromServer.length;
-      // The same server steps in both modes: the mode changes the actions, not the list.
-      for (const mode of ["managed", "dealerOwned"] as const) {
-        const backed = trackSteps(track, mode).filter((d) => d.source === "step").map((d) => d.serverStep);
-        expect(backed, `${track} ${mode}`).toEqual(fromServer);
-      }
+      // Managed: every server step has its own entry, in order.
+      expect(trackSteps(track, "managed").filter((d) => d.source === "step").map((d) => d.serverStep), `${track} managed`).toEqual(fromServer);
+      // Bring-your-own: each server step has an entry, or is completed together with one (`standsFor`), in the server's order.
+      const own = trackSteps(track, "dealerOwned").filter((d) => d.source === "step");
+      const covered = own.flatMap((d) => [...(d.standsFor ?? []), d.serverStep ?? ""]);
+      expect([...covered].sort(), `${track} dealerOwned`).toEqual([...fromServer].sort());
+      const order = own.map((d) => fromServer.indexOf(d.serverStep ?? ""));
+      expect(order, `${track} dealerOwned order`).toEqual([...order].sort((a, b) => a - b));
     }
     expect(pairs).toBe(18);
   });
@@ -66,8 +69,20 @@ describe("onboarding step catalog", () => {
     const own = onboardingTracks.flatMap((track) =>
       allTrackSteps(track).filter((d) => d.source !== "step").map((d) => `${track}/${d.id}:${d.source}:${d.modes.join("+")}`),
     );
-    expect(own).toEqual(["SmsBrand/business-details:profile:managed", "SmsBrand/subaccount:connection:managed"]);
-    expect(trackSteps("SmsBrand", "dealerOwned").some((d) => d.source !== "step")).toBe(false);
+    expect(own).toEqual([
+      "SmsBrand/business-details:profile:managed",
+      "SmsBrand/subaccount:connection:managed",
+      "SmsBrand/own-account:dealerAccount:dealerOwned",
+      "SmsBrand/own-keys:dealerKeys:dealerOwned",
+    ]);
+    // Only the bring-your-own service stands for other server steps: the ones the server's adoption marks done with it.
+    const standing = onboardingTracks.flatMap((track) => allTrackSteps(track).filter((d) => d.standsFor !== undefined).map((d) => `${track}/${d.id}:${(d.standsFor ?? []).join("+")}`));
+    expect(standing).toEqual(["SmsBrand/own-service:business-profile+brand+campaign"]);
+    // And together with its own step, exactly the steps the server's adoption marks done (`OnboardingService.AdoptedSteps`).
+    const service = readFileSync(new URL("../../DealerPlatform.Crm/Onboarding/OnboardingService.cs", import.meta.url), "utf8");
+    const adopted = /AdoptedSteps =\s*\[([^\]]*)\]/.exec(service)?.[1]?.split(",").map((name) => constants.get(name.trim().replace("OnboardingSteps.", "")) ?? name.trim());
+    const ownService = allTrackSteps("SmsBrand").find((d) => d.id === "own-service");
+    expect([...(ownService?.standsFor ?? []), ownService?.serverStep]).toEqual(adopted);
   });
 
   it("Step_ids_are_unique_within_each_tab_and_every_track_is_in_one_tab", () => {

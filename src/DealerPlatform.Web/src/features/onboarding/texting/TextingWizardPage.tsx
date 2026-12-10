@@ -1,14 +1,15 @@
-import { useCallback, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { systemNow } from "../../../app/clock";
 import { Link, useSearchParams } from "react-router";
 import { ApiError } from "../../../api/problem";
 import { paths, wizardParams } from "../../../app/paths";
-import { Banner, ErrorState, Spinner } from "../../../ui";
+import { Banner, ErrorState, Field, Select, Spinner } from "../../../ui";
 import shared from "../../../ui/shared.module.css";
 import { useDealer, useDealerTenantId } from "../../dealers/useDealer";
 import styles from "../Onboarding.module.css";
-import { brandUnitOf, channelIncluded, stepKey, storeBrandUnits, unitKey, wizardSteps, type WizardStepState } from "../onboardingModel";
+import { brandUnitOf, channelIncluded, isDealerOwned, stepKey, storeBrandUnits, unitKey, wizardSteps, type WizardStepState } from "../onboardingModel";
 import { firstIncomplete } from "../onboardingStatus";
+import type { AccountMode } from "../stepCatalog";
 import type { Connection, TrackView } from "../types";
 import { useOnboarding } from "../useOnboarding";
 import { useWizardStep } from "../useWizardStep";
@@ -24,6 +25,13 @@ import { MessagingServiceStep } from "./managed/MessagingServiceStep";
 import { RegisterBrandStep } from "./managed/RegisterBrandStep";
 import { RegisterBusinessStep } from "./managed/RegisterBusinessStep";
 import { TwilioAccountStep } from "./managed/TwilioAccountStep";
+import { DriftBanners } from "./own/DriftBanner";
+import { driftsOf } from "./own/drift";
+import { OwnAccountStep } from "./own/OwnAccountStep";
+import { OwnCarrierOptOutStep } from "./own/OwnCarrierOptOutStep";
+import { OwnKeysStep } from "./own/OwnKeysStep";
+import { OwnNumberStep } from "./own/OwnNumberStep";
+import { OwnServiceStep } from "./own/OwnServiceStep";
 import type { TextingStepProps } from "./stepProps";
 
 export interface TextingWizardPageProps {
@@ -34,9 +42,17 @@ export interface TextingWizardPageProps {
 
 const retryable = (error: unknown) => !(error instanceof ApiError) || error.status >= 500;
 
-/** The step component for a texting step. */
-function stepComponent(props: TextingStepProps): ReactNode {
+/** The step component for a texting step (in bring-your-own mode, its own carrier opt-out wording). */
+function stepComponent(props: TextingStepProps, mode: AccountMode): ReactNode {
   switch (props.step.definition.id) {
+    case "own-account":
+      return <OwnAccountStep {...props} />;
+    case "own-keys":
+      return <OwnKeysStep {...props} />;
+    case "own-service":
+      return <OwnServiceStep {...props} />;
+    case "own-number":
+      return <OwnNumberStep {...props} />;
     case "business-details":
       return <BusinessDetailsStep {...props} />;
     case "subaccount":
@@ -50,7 +66,7 @@ function stepComponent(props: TextingStepProps): ReactNode {
     case "messaging-service":
       return <MessagingServiceStep {...props} />;
     case "carrier-optout":
-      return <CarrierOptOutStep {...props} />;
+      return mode === "dealerOwned" ? <OwnCarrierOptOutStep {...props} /> : <CarrierOptOutStep {...props} />;
     case "number":
       return <PhoneNumberStep {...props} />;
     case "test-send":
@@ -75,12 +91,16 @@ const railStep = (s: WizardStepState): WizardStep => ({
 });
 
 /**
- * The Texting tab of a dealer's page (inside `DealerLayout`): the onboarding wizard for texting in managed mode (DealerDynamo's own
- * Twilio account). Texting not in the contract: a notice linking to Contract limits, and no steps. A bring-your-own dealer: a notice
- * (those steps come next) and no managed actions. Otherwise the rail shows the selected brand registration's steps (the group's, or a
- * store's own), then the selected store's steps, one panel at a time; brand, store and step are in the address
- * (`paths.dealerTexting`), the first step not done when none is given. A Closed dealer's wizard is read-only. Headings
- * start at h3; the tab never moves focus on arrival.
+ * The Texting tab of a dealer's page (inside `DealerLayout`): the onboarding wizard for texting. Texting not in the contract: a notice
+ * linking to Contract limits, and no steps. The mode is the server's rule (`isDealerOwned`: the connections, else the contract limit):
+ * - managed (DealerDynamo's own Twilio account): the rail shows the selected brand registration's steps (the group's, or a store's
+ *   own), then the selected store's steps.
+ * - bring-your-own (the dealer's own Twilio account): the group's steps (Twilio account, Keys, Choose messaging service, Carrier
+ *   opt-out), then the selected store's (Choose number, Test text, Go live), with the drift banners above the step. A store with its
+ *   own registration gets a line and no steps (engineering sets that up). A dealer with the limit granted and no connection starts at
+ *   the Twilio account step.
+ * One panel at a time; brand, store and step are in the address (`paths.dealerTexting`), the first step not done when none is given.
+ * A Closed dealer's wizard is read-only. Headings start at h3; the tab never moves focus on arrival.
  */
 export function TextingWizardPage({ now = systemNow }: TextingWizardPageProps) {
   const tenantId = useDealerTenantId();
@@ -92,30 +112,41 @@ export function TextingWizardPage({ now = systemNow }: TextingWizardPageProps) {
   // otherwise the group. The store in the address, when it is this dealer's; otherwise the first store.
   const askedBrand = searchParams.get(wizardParams.brand);
   const askedBrandId = rooftops.find((r) => r.id.toLowerCase() === askedBrand?.toLowerCase())?.id;
+  // Bring-your-own: only the group's registration is set up here (a store on its own registration needs engineering).
   const brandIn = useCallback(
-    (tracks: readonly TrackView[]) =>
-      askedBrandId !== undefined && (askedBrandId === pendingBrand || storeBrandUnits(tracks).includes(askedBrandId)) ? askedBrandId : null,
+    (tracks: readonly TrackView[], mode: AccountMode) =>
+      mode === "managed" && askedBrandId !== undefined && (askedBrandId === pendingBrand || storeBrandUnits(tracks).includes(askedBrandId)) ? askedBrandId : null,
     [askedBrandId, pendingBrand],
   );
   const askedStore = searchParams.get(wizardParams.store);
   const store = rooftops.find((r) => r.id.toLowerCase() === askedStore?.toLowerCase())?.id ?? rooftops[0]?.id;
   const allSteps = useCallback(
-    (tracks: readonly TrackView[], connections: readonly Connection[], when: Date) => ({
-      brand: wizardSteps(tracks, connections, "SmsBrand", brandIn(tracks), when, "managed"),
-      store: store === undefined ? [] : wizardSteps(tracks, connections, "SmsRooftop", store, when, "managed"),
-    }),
+    (tracks: readonly TrackView[], connections: readonly Connection[], when: Date, mode: AccountMode) => {
+      // A store on its own registration has no steps here in bring-your-own mode.
+      const storeShown = store !== undefined && !(mode === "dealerOwned" && storeBrandUnits(tracks).includes(store));
+      return {
+        brand: wizardSteps(tracks, connections, "SmsBrand", brandIn(tracks, mode), when, mode),
+        store: storeShown ? wizardSteps(tracks, connections, "SmsRooftop", store, when, mode) : [],
+      };
+    },
     [brandIn, store],
   );
+  // The mode as last worked out (for the polling rule, which is handed the tracks and connections but not the contract limits).
+  const modeRef = useRef<AccountMode>("managed");
   const onboarding = useOnboarding(tenantId, {
     now,
     watch: (tracks, connections, when) => {
-      const both = allSteps(tracks, connections, when);
+      const both = allSteps(tracks, connections, when, modeRef.current);
       return [...both.brand, ...both.store].map((s) => s.status);
     },
   });
   const { ready } = onboarding;
-  const brand = ready === undefined ? null : brandIn(ready.tracks);
-  const shown = ready === undefined ? { brand: [], store: [] } : allSteps(ready.tracks, ready.connections, ready.serverNow());
+  const mode: AccountMode = ready !== undefined && isDealerOwned("Sms", ready.connections, ready.entitlements, now()) ? "dealerOwned" : "managed";
+  useEffect(() => {
+    modeRef.current = mode;
+  });
+  const brand = ready === undefined ? null : brandIn(ready.tracks, mode);
+  const shown = ready === undefined ? { brand: [], store: [] } : allSteps(ready.tracks, ready.connections, ready.serverNow(), mode);
   const steps = [...shown.brand, ...shown.store];
   const { current, select } = useWizardStep(
     steps.map((s) => s.definition.id),
@@ -166,16 +197,6 @@ export function TextingWizardPage({ now = systemNow }: TextingWizardPageProps) {
       </div>
     );
   }
-  if (onboarding.isDealerOwned("Sms") === true) {
-    return (
-      <div className={styles.page}>
-        {closedLine}
-        <p className={styles.line}>This dealer texts through its own Twilio account (bring-your-own).</p>
-        <p className={styles.line}>Setting up a bring-your-own account here is the next piece of work in this console. Nothing is created in DealerDynamo's Twilio account for it.</p>
-      </div>
-    );
-  }
-
   const selected = steps.find((s) => s.definition.id === current) ?? steps[0];
   if (selected === undefined) return null;
   const storeName = (id: string | null | undefined) => rooftops.find((r) => r.id === id)?.name ?? "the store";
@@ -186,8 +207,8 @@ export function TextingWizardPage({ now = systemNow }: TextingWizardPageProps) {
   const blockedFor = (step: WizardStepState): string | undefined => {
     if (step.definition.track === "SmsBrand") return blockedBy(shown.brand, shown.brand.indexOf(step));
     const unit = store === undefined ? null : brandUnitOf(ready.tracks, store);
-    const unitSteps = wizardSteps(ready.tracks, ready.connections, "SmsBrand", unit, ready.serverNow(), "managed");
-    const needed = step.definition.id === "number" ? unitSteps.filter((s) => s.definition.id !== "carrier-optout") : unitSteps;
+    const unitSteps = wizardSteps(ready.tracks, ready.connections, "SmsBrand", unit, ready.serverNow(), mode);
+    const needed = step.definition.id === "number" || step.definition.id === "own-number" ? unitSteps.filter((s) => s.definition.id !== "carrier-optout") : unitSteps;
     const fromBrand = needed.find((s) => s.status.state !== "done")?.definition.title;
     return fromBrand ?? blockedBy(shown.store, shown.store.indexOf(step));
   };
@@ -213,7 +234,9 @@ export function TextingWizardPage({ now = systemNow }: TextingWizardPageProps) {
   return (
     <div className={styles.page}>
       <p className={styles.line}>
-        Set up texting for {tenant.name} in DealerDynamo's own Twilio account. Each step says what it does and who or what completes it.
+        {mode === "dealerOwned"
+          ? `Set up texting for ${tenant.name} in the dealer's own Twilio account (bring-your-own). Nothing is created or bought in that account; DealerDynamo connects what the dealer already has. Each step says what it does and who or what completes it.`
+          : `Set up texting for ${tenant.name} in DealerDynamo's own Twilio account. Each step says what it does and who or what completes it.`}
       </p>
       {closedLine}
       <span aria-live="polite" aria-atomic="true" className={shared.visuallyHidden} data-testid="texting-announcer">
@@ -236,6 +259,25 @@ export function TextingWizardPage({ now = systemNow }: TextingWizardPageProps) {
           }
         />
       )}
+      {mode === "dealerOwned" ? (
+        <div className={styles.selectors}>
+          <Field label="Store" help="The store whose number, test text and sign-off are shown.">
+            <Select
+              value={store ?? ""}
+              className={styles.selector}
+              onChange={(event) => {
+                setView({ store: event.target.value });
+              }}
+            >
+              {rooftops.map((r) => (
+                <option key={r.id} value={r.id}>
+                  {r.name}
+                </option>
+              ))}
+            </Select>
+          </Field>
+        </div>
+      ) : (
       <BrandControls
         tenantId={tenantId}
         dealerName={tenant.name}
@@ -254,8 +296,15 @@ export function TextingWizardPage({ now = systemNow }: TextingWizardPageProps) {
           setView({ store: next });
         }}
       />
+      )}
+      {mode === "dealerOwned" && store !== undefined && storeBrandUnits(ready.tracks).includes(store) && (
+        <p className={styles.line}>
+          {storeName(store)} has its own texting registration. Setting that up in a dealer's own Twilio account is not done here: ask engineering.
+        </p>
+      )}
       <WizardLayout
         ready={ready}
+        mode={mode}
         label="Texting setup steps"
         current={selected.definition.id}
         onSelect={select}
@@ -265,7 +314,7 @@ export function TextingWizardPage({ now = systemNow }: TextingWizardPageProps) {
         }}
         groups={[
           { label: brand === null ? `Brand: ${tenant.name} (whole group)` : `Brand: ${brandName} (registered separately)`, steps: shown.brand.map(railStep) },
-          ...(store === undefined
+          ...(store === undefined || shown.store.length === 0
             ? []
             : [
                 {
@@ -275,6 +324,7 @@ export function TextingWizardPage({ now = systemNow }: TextingWizardPageProps) {
               ]),
         ]}
       >
+        {mode === "dealerOwned" && <DriftBanners drifts={driftsOf(ready.tracks, ready.connections, null)} />}
         <div key={stepKey(selected.definition.track, selected.rooftopId, selected.definition.id)}>
           {stepComponent({
             tenantId,
@@ -290,7 +340,7 @@ export function TextingWizardPage({ now = systemNow }: TextingWizardPageProps) {
               selected.definition.track === "SmsRooftop" && !channelIncluded("Sms", ready.entitlements, selected.rooftopId, at)
                 ? `Texting is not in ${storeName(selected.rooftopId)}'s contract. Add it in Contract limits first.`
                 : undefined,
-          })}
+          }, mode)}
         </div>
       </WizardLayout>
     </div>

@@ -61,7 +61,7 @@ export function ActionOutcome({ outcome, owner, onShown, tracks, doneText, uncon
 
   const blockingLine = (name: string | undefined) => {
     if (name === undefined) return null;
-    const step = findStep(tracks, name);
+    const step = findStep(tracks, name, wizard?.mode);
     if (step === undefined) return <p className={styles.line}>Finish the step "{name}" first.</p>;
     // The step's unit: the owner's, or, for a store's step blocked by a brand step, the store's own brand unit.
     const rooftopId =

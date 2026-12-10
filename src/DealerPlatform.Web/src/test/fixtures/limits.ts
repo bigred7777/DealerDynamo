@@ -69,8 +69,11 @@ export function connection(channel: "Sms" | "Email", overrides: Partial<Connecti
     secretHint: null,
     secretSetAt: null,
     secretSetBy: null,
+    createdAt: "2026-12-01T12:00:00Z",
+    rowVersion: "AAAAAAAAB9A=",
+    providerHandlesStopReply: channel === "Sms" ? false : null,
     ...overrides,
-  } as Connection;
+  };
 }
 
 export function consentSource(n: number): ConsentSource {

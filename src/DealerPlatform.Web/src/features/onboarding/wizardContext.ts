@@ -1,4 +1,5 @@
 import { createContext, useContext } from "react";
+import type { AccountMode } from "./stepCatalog";
 import type { OnboardingTrack, TrackView } from "./types";
 import type { WizardStep } from "./WizardLayout";
 
@@ -18,6 +19,8 @@ export interface WizardContextValue {
   canSelectStep: (track: OnboardingTrack, rooftopId: string | null, id: string) => boolean;
   /** Open step `id` of the unit as the person's own choice (its heading takes focus once shown). */
   selectStep: (track: OnboardingTrack, rooftopId: string | null, id: string) => void;
+  /** How the channel is set up: a step the server names is looked up among that mode's steps. */
+  mode: AccountMode;
 }
 
 export const WizardContext = createContext<WizardContextValue | undefined>(undefined);

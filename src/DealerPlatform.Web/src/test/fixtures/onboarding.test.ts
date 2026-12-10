@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { problemResponse } from "../handlers";
 import { server } from "../server";
 import { connection, entitlement, fakeEntitlementId } from "./limits";
-import { fakeOnboarding, type FakeOnboardingOptions, type StepRowFixture } from "./onboarding";
+import { fakeOnboarding, fakeWebhookHost, type FakeOnboardingOptions, type StepRowFixture, type TwilioServiceFixture } from "./onboarding";
 import { fakeServerNow } from "./tenants";
 
 // The fake onboarding server must be no more permissive than the real one: later screens are tested against it.
@@ -21,6 +21,7 @@ function setUp(options: Partial<FakeOnboardingOptions> = {}) {
   return fake;
 }
 
+const configOf = (c: { config: unknown } | undefined) => (c?.config ?? {}) as Record<string, unknown>;
 const url = (path: string) => new URL(`/ops/tenants/${tenantId}/onboarding${path}`, window.location.origin);
 async function post(path: string, body: unknown, headers: Record<string, string> = {}) {
   const response = await fetch(url(path), { method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify(body) });
@@ -236,5 +237,186 @@ describe("fakeOnboarding", () => {
     fake.answerWith("sms/brand", () => problemResponse(422, "provisioning-failed", "The provider refused the request.", { reasonCode: "twilio-21212" }));
     await post("/sms/brand", { rooftopId: null });
     expect(await stepOf("SmsBrand", null, "brand")).toMatchObject({ status: "ActionRequired", lastError: "twilio-21212" });
+  });
+
+  // ---- bring-your-own Twilio (Task 14) ----
+
+  describe("bring-your-own", () => {
+    const ownLimit = entitlement({ id: fakeEntitlementId(9), key: "sms.dealerOwnedAccount", value: "true" });
+    const sid = "TestAccount0001";
+    const service = (overrides: Partial<TwilioServiceFixture> = {}): TwilioServiceFixture => ({
+      sid: "TestService0001",
+      friendlyName: "Example texting",
+      campaignStatus: "VERIFIED",
+      numbers: [
+        { sid: "TestNumber0001", e164: "+15550100001" },
+        { sid: "TestNumber0002", e164: "+15550100002" },
+      ],
+      inboundHost: null,
+      statusHost: null,
+      ...overrides,
+    });
+    const verified = (overrides: Parameters<typeof connection>[1] = {}) =>
+      connection("Sms", { ownership: "Dealer", status: "Active", secretVersion: 1, config: { accountSid: sid, verifiedAccountRef: sid }, ...overrides });
+    const ops = (path: string) => new URL(`/ops/tenants/${tenantId}/${path}`, window.location.origin);
+    async function send(method: string, path: string, body: unknown, headers: Record<string, string> = {}) {
+      const response = await fetch(ops(path), { method, headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify(body) });
+      return { status: response.status, etag: response.headers.get("ETag"), body: (await response.json().catch(() => ({}))) as Record<string, unknown> };
+    }
+    const list = async (query = "") => {
+      const response = await fetch(url(`/sms/adoption${query}`));
+      return { status: response.status, body: (await response.json()) as Record<string, unknown> };
+    };
+
+    it("Creating_a_connection_checks_the_shape_the_mode_and_answers_a_draft_with_its_one_time_key", async () => {
+      const fake = setUp({ entitlements: [ownLimit] });
+      const body = { provider: "Twilio", channel: "Sms", ownership: "Dealer", config: { accountSid: "not-a-sid!" } };
+      expect(await send("POST", "connections", body)).toMatchObject({ status: 400, body: { errors: { "config.accountSid": expect.any(String) as unknown } } });
+      expect(await send("POST", "connections", { ...body, config: { accountSid: sid, authToken: "x" } })).toMatchObject({ status: 400, body: { errors: { config: expect.any(String) as unknown } } });
+      expect(await send("POST", "connections", { ...body, ownership: "Platform", config: {} })).toMatchObject({ status: 409, body: { reasonCode: "account-mode-mismatch" } });
+      const created = await send("POST", "connections", { ...body, config: { accountSid: sid, providerHandlesStopReply: true } });
+      expect(created).toMatchObject({ status: 201, body: { status: "Draft", secretVersion: 0, ownership: "Dealer", providerHandlesStopReply: true, webhookRouteKey: expect.any(String) as unknown } });
+      expect(created.etag).toMatch(/^"/);
+      // The key is in that answer only, not in the list.
+      expect(JSON.stringify(fake.connections())).not.toContain("webhookRouteKey");
+    });
+
+    it("Keys_are_checked_a_refusal_records_itself_and_carries_the_new_etag", async () => {
+      const draft = connection("Sms", { ownership: "Dealer", status: "Draft", secretVersion: 0, config: { accountSid: sid } });
+      const fake = setUp({ entitlements: [ownLimit], connections: [draft], twilioAccounts: { [sid]: { authToken: "not-a-real-token" } } });
+      const path = `connections/${draft.id}/secret`;
+      const etag = `"${draft.rowVersion}"`;
+      expect((await send("PUT", path, { credentials: { twilioAuthToken: "not-a-real-token" } })).status).toBe(428);
+      expect(await send("PUT", path, { credentials: { twilioApiKeySid: "test-key-1" } }, { "If-Match": etag })).toMatchObject({
+        status: 400,
+        body: { errors: { "credentials.twilioAuthToken": expect.any(String) as unknown } },
+      });
+      const refused = await send("PUT", path, { credentials: { twilioAuthToken: "also-not-a-real-token" } }, { "If-Match": etag });
+      expect(refused).toMatchObject({ status: 400, body: { errors: { credentials: "twilio-auth-failed" } } });
+      expect(refused.etag).not.toBe(etag);
+      expect(fake.connections()[0]).toMatchObject({ secretVersion: 0, lastError: "twilio-auth-failed" });
+      // The old version is stale now; the refusal's works.
+      expect((await send("PUT", path, { credentials: { twilioAuthToken: "not-a-real-token" } }, { "If-Match": etag })).status).toBe(412);
+      const saved = await send("PUT", path, { credentials: { twilioAuthToken: "not-a-real-token" } }, { "If-Match": refused.etag ?? "" });
+      expect(saved.status).toBe(204);
+      expect(fake.connections()[0]).toMatchObject({ secretVersion: 1, secretHint: "oken", lastError: null, config: { accountSid: sid, verifiedAccountRef: sid } });
+      fake.refuseNextKeys("account-changed");
+      const changed = await send("PUT", path, { credentials: { twilioAuthToken: "not-a-real-token" } }, { "If-Match": saved.etag ?? "" });
+      expect(changed).toMatchObject({ status: 409, body: { reasonCode: "account-changed" } });
+      expect(changed.etag).not.toBe(saved.etag);
+    });
+
+    it("New_keys_switch_an_auth_failed_connection_back_on", async () => {
+      const failed = verified({ status: "AuthFailed", lastError: "twilio-auth-failed" });
+      const fake = setUp({ entitlements: [ownLimit], connections: [failed], twilioAccounts: { [sid]: { authToken: "not-a-real-token" } } });
+      expect((await send("PUT", `connections/${failed.id}/secret`, { credentials: { twilioAuthToken: "not-a-real-token" } }, { "If-Match": `"${failed.rowVersion}"` })).status).toBe(204);
+      expect(fake.connections()[0]?.status).toBe("Active");
+    });
+
+    it("Switching_on_needs_a_reason_a_version_and_keys", async () => {
+      const draft = connection("Sms", { ownership: "Dealer", status: "Draft", secretVersion: 0, config: { accountSid: sid } });
+      const fake = setUp({ entitlements: [ownLimit], connections: [draft] });
+      const path = `connections/${draft.id}/status`;
+      expect(await send("POST", path, { status: "Active" }, { "If-Match": `"${draft.rowVersion}"` })).toMatchObject({ status: 400, body: { errors: { reason: expect.any(String) as unknown } } });
+      expect((await send("POST", path, { status: "Active", reason: "Keys accepted" })).status).toBe(428);
+      expect(await send("POST", path, { status: "Active", reason: "Keys accepted" }, { "If-Match": `"${draft.rowVersion}"` })).toMatchObject({ status: 400, body: { errors: { status: expect.any(String) as unknown } } });
+      const disabled = await send("POST", path, { status: "Disabled", reason: "Wrong Account SID" }, { "If-Match": `"${draft.rowVersion}"` });
+      expect(disabled.status).toBe(204);
+      expect(fake.connections()[0]?.status).toBe("Disabled");
+    });
+
+    it("The_stop_reply_setting_needs_a_value_a_reason_and_is_refused_on_a_disabled_connection", async () => {
+      const active = verified();
+      const fake = setUp({ entitlements: [ownLimit], connections: [active, verified({ id: "00000000-0000-4000-8000-0000000c0009", status: "Disabled" })] });
+      const path = `connections/${active.id}/stop-reply`;
+      const etag = `"${active.rowVersion}"`;
+      expect(await send("POST", path, { reason: "Twilio replies on" }, { "If-Match": etag })).toMatchObject({ status: 400, body: { errors: { providerHandlesStopReply: expect.any(String) as unknown } } });
+      expect(await send("POST", path, { providerHandlesStopReply: true }, { "If-Match": etag })).toMatchObject({ status: 400, body: { errors: { reason: expect.any(String) as unknown } } });
+      const changed = await send("POST", path, { providerHandlesStopReply: true, reason: "Twilio replies on" }, { "If-Match": etag });
+      expect(changed.status).toBe(204);
+      expect(fake.connections()[0]?.providerHandlesStopReply).toBe(true);
+      // Unchanged: the same version back.
+      expect((await send("POST", path, { providerHandlesStopReply: true, reason: "Again" }, { "If-Match": changed.etag ?? "" })).etag).toBe(changed.etag);
+      expect((await send("POST", path, { providerHandlesStopReply: false, reason: "Old version" }, { "If-Match": etag })).status).toBe(412);
+      const off = fake.connections()[1];
+      expect(await send("POST", `connections/${off?.id ?? ""}/stop-reply`, { providerHandlesStopReply: true, reason: "Off" }, { "If-Match": `"${off?.rowVersion ?? ""}"` })).toMatchObject({
+        status: 409,
+        body: { reasonCode: "connection-disabled" },
+      });
+    });
+
+    it("The_adoption_list_needs_the_dealers_verified_connection_and_says_which_store_uses_a_number", async () => {
+      setUp({ entitlements: [ownLimit] });
+      expect(await list()).toMatchObject({ status: 409, body: { reasonCode: "dealer-connection-missing" } });
+      server.resetHandlers();
+      setUp({ entitlements: [ownLimit], connections: [verified({ config: { accountSid: sid } })], twilioAccounts: { [sid]: { authToken: "not-a-real-token" } } });
+      expect(await list()).toMatchObject({ status: 409, body: { reasonCode: "dealer-keys-not-verified" } });
+      server.resetHandlers();
+      const fake = setUp({ entitlements: [ownLimit], connections: [verified()], twilioAccounts: { [sid]: { authToken: "not-a-real-token", services: [service({ inboundHost: "crm.example.com" })], truncated: true } } });
+      expect(await list()).toMatchObject({
+        status: 200,
+        body: { truncated: true, services: [{ sid: "TestService0001", campaignStatus: "VERIFIED", inboundRequestHost: "crm.example.com", inboundIsOurs: false, adopted: false }] },
+      });
+      expect((await post("/sms/adopt-service", { messagingServiceSid: "TestService0001", replaceWebhooks: true })).status).toBe(200);
+      expect((await post("/sms/adopt-number", { rooftopId: north, phoneNumberSid: "TestNumber0002" })).status).toBe(200);
+      const after = (await list()).body as { services: { adopted: boolean; numbers: { sid: string; assignedRooftopId: string | null }[] }[] };
+      expect(after.services[0]?.adopted).toBe(true);
+      expect(after.services[0]?.numbers).toEqual([
+        { sid: "TestNumber0001", e164: "+15550100001", assignedRooftopId: null },
+        { sid: "TestNumber0002", e164: "+15550100002", assignedRooftopId: north },
+      ]);
+      fake.twilioRejectsKeys();
+      expect(await list()).toMatchObject({ status: 502, body: { reasonCode: "twilio-auth-failed" } });
+      expect(fake.connections()[0]?.status).toBe("AuthFailed");
+    });
+
+    it.each<[string, Partial<TwilioServiceFixture>]>([
+      ["campaign-not-approved", { campaignStatus: "FAILED" }],
+      ["no-numbers", { numbers: [] }],
+      ["inbound-webhook-on-number", { useInboundWebhookOnNumber: true }],
+      ["inbound-method-not-post", { inboundMethod: "GET" }],
+    ])("Adopting_refuses_%s_and_changes_nothing", async (code, overrides) => {
+      const fake = setUp({ entitlements: [ownLimit], connections: [verified()], twilioAccounts: { [sid]: { authToken: "not-a-real-token", services: [service(overrides)] } } });
+      expect(await post("/sms/adopt-service", { messagingServiceSid: "TestService0001", replaceWebhooks: false })).toMatchObject({ status: 409, body: { reasonCode: code } });
+      expect((await stepOf("SmsBrand", null, "messaging-service"))?.status).toBe("NotStarted");
+      expect(configOf(fake.connections()[0])).not.toHaveProperty("messagingServiceSid");
+    });
+
+    it("Adopting_checks_in_the_servers_order", async () => {
+      // Field first, then the mode, then managed progress, then the connection.
+      setUp({ entitlements: [ownLimit], rows: [{ track: "SmsBrand", step: "messaging-service", status: "Done" }] });
+      expect(await post("/sms/adopt-service", { replaceWebhooks: false })).toMatchObject({ status: 400, body: { errors: { messagingServiceSid: expect.any(String) as unknown } } });
+      expect(await post("/sms/adopt-service", { messagingServiceSid: "TestService0001" })).toMatchObject({ status: 409, body: { reasonCode: "mode-switch-not-supported" } });
+      server.resetHandlers();
+      setUp({ connections: [managed] });
+      expect(await post("/sms/adopt-service", { messagingServiceSid: "TestService0001" })).toMatchObject({ status: 409, body: { reasonCode: "not-dealer-owned" } });
+      server.resetHandlers();
+      setUp({ entitlements: [ownLimit], connections: [verified({ config: { accountSid: sid, verifiedAccountRef: sid, messagingServiceSid: "TestService0009" } })], twilioAccounts: { [sid]: { authToken: "not-a-real-token", services: [service()] } } });
+      expect(await post("/sms/adopt-service", { messagingServiceSid: "TestService0001" })).toMatchObject({ status: 409, body: { reasonCode: "service-already-adopted" } });
+    });
+
+    it("Adopting_asks_consent_before_replacing_hosts_and_marks_the_brand_steps_done", async () => {
+      const own = service({ inboundHost: fakeWebhookHost, statusHost: fakeWebhookHost, ourAddressesOf: "another" });
+      const fake = setUp({ entitlements: [ownLimit], connections: [verified()], twilioAccounts: { [sid]: { authToken: "not-a-real-token", services: [own] } } });
+      expect(await post("/sms/adopt-service", { messagingServiceSid: "TestService0001", replaceWebhooks: false })).toMatchObject({
+        status: 409,
+        body: { reasonCode: "webhooks-would-be-replaced", detail: expect.stringContaining(fakeWebhookHost) as unknown },
+      });
+      expect((await post("/sms/adopt-service", { messagingServiceSid: "TestService0001", replaceWebhooks: true })).status).toBe(200);
+      for (const step of ["business-profile", "brand", "campaign", "messaging-service"]) expect((await stepOf("SmsBrand", null, step))?.status).toBe("Done");
+      expect(configOf(fake.connections()[0])).toMatchObject({ messagingServiceSid: "TestService0001" });
+      // Again: nothing to replace, nothing changes.
+      expect((await post("/sms/adopt-service", { messagingServiceSid: "TestService0001", replaceWebhooks: false })).status).toBe(200);
+    });
+
+    it("A_number_needs_the_adopted_service_and_is_one_stores_only", async () => {
+      setUp({ entitlements: [ownLimit], connections: [verified()], twilioAccounts: { [sid]: { authToken: "not-a-real-token", services: [service()] } } });
+      expect(await post("/sms/adopt-number", { rooftopId: north, phoneNumberSid: "TestNumber0001" })).toMatchObject({ status: 409, body: { blockingStep: "messaging-service" } });
+      await post("/sms/adopt-service", { messagingServiceSid: "TestService0001" });
+      expect(await post("/sms/adopt-number", { rooftopId: north, phoneNumberSid: "TestNumber0009" })).toMatchObject({ status: 409, body: { reasonCode: "number-not-in-service" } });
+      expect(await post("/sms/adopt-number", { rooftopId: north, phoneNumberSid: "TestNumber0001" })).toMatchObject({ status: 200, body: { number: "+15550100001" } });
+      expect(await post("/sms/adopt-number", { rooftopId: north, phoneNumberSid: "TestNumber0002" })).toMatchObject({ status: 409, body: { reasonCode: "numbers-per-rooftop-exceeded" } });
+      expect((await stepOf("SmsRooftop", north, "number"))?.status).toBe("Done");
+    });
   });
 });

@@ -5,6 +5,7 @@ import styles from "./Onboarding.module.css";
 import type { StepStatus } from "./onboardingStatus";
 import { StatusLabel } from "./StatusLabel";
 import { unitKey } from "./onboardingModel";
+import type { AccountMode } from "./stepCatalog";
 import type { OnboardingTrack } from "./types";
 import type { OnboardingReady } from "./useOnboarding";
 import { WizardContext } from "./wizardContext";
@@ -44,6 +45,8 @@ export interface WizardLayoutProps {
    * not offered.
    */
   onSelectUnit?: ((track: OnboardingTrack, rooftopId: string | null, stepId: string) => void) | undefined;
+  /** How the channel is set up (default managed): which catalog entries name a step the server refers to. */
+  mode?: AccountMode | undefined;
   /** The selected step's panel (a `StepPanel`). */
   children: ReactNode;
 }
@@ -63,7 +66,7 @@ const labelOf = (step: WizardStep) => (step.status.state === "done" && step.stat
  * unit, survive the person moving between steps, and an outcome that arrives while another step is shown is announced here once and
  * shown on its step, without focus, when the person returns.
  */
-export function WizardLayout({ ready, label, groups, current, onSelect, onSelectUnit, children }: WizardLayoutProps) {
+export function WizardLayout({ ready, label, groups, current, onSelect, onSelectUnit, mode = "managed", children }: WizardLayoutProps) {
   const groupIdBase = useId();
   const ordered = useMemo(() => groups.flatMap((g) => g.steps), [groups]);
   const panelRef = useRef<HTMLDivElement>(null);
@@ -170,8 +173,8 @@ export function WizardLayout({ ready, label, groups, current, onSelect, onSelect
   const tracks = ready.tracks;
   const readSerial = ready.readSerial;
   const context = useMemo(
-    () => ({ current, nextOf, select, numberOf, tracks, readSerial, canSelectStep, selectStep }),
-    [current, nextOf, select, numberOf, tracks, readSerial, canSelectStep, selectStep],
+    () => ({ current, nextOf, select, numberOf, tracks, readSerial, canSelectStep, selectStep, mode }),
+    [current, nextOf, select, numberOf, tracks, readSerial, canSelectStep, selectStep, mode],
   );
 
   return (

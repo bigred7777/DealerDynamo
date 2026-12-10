@@ -18,6 +18,11 @@ const sources = [
   "DealerPlatform.Crm/Onboarding/WebhookPromotion.cs",
   "DealerPlatform.Crm/Onboarding/OnboardingService.cs",
   "DealerPlatform.Api/Endpoints/Ops/OpsOnboardingEndpoints.cs",
+  // Task 14: bring-your-own Twilio (adoption, connections and their keys).
+  "DealerPlatform.Crm/Messaging/Twilio/TwilioAdoption.cs",
+  "DealerPlatform.Api/Endpoints/Ops/OpsAdoptionEndpoints.cs",
+  "DealerPlatform.Crm/Messaging/Providers/ProviderConnectionService.cs",
+  "DealerPlatform.Crm/Messaging/Providers/ProviderKeyVerifier.cs",
 ];
 
 /** Literals in those files that are not codes staff can see. */
@@ -38,6 +43,10 @@ const notCodes: Readonly<Record<string, string>> = {
   "email-test-send": "an action name (email, Task 15)",
   "email-own-domain": "an action name (email, Task 15)",
   "email-own-domain-verify": "an action name (email, Task 15)",
+  "adopt-service": "an action name (bring-your-own)",
+  "adopt-number": "an action name (bring-your-own)",
+  "adoption-list": "an action name in a log of a failed list (bring-your-own)",
+  "email-adopt": "an action name (bring-your-own email, Task 15)",
 };
 
 /** Codes the server writes outside those files that the test text can meet: consent refusals and quiet hours. */
@@ -75,6 +84,10 @@ const expectedCounts: Readonly<Record<string, number>> = {
   "DealerPlatform.Crm/Onboarding/WebhookPromotion.cs": 3,
   "DealerPlatform.Crm/Onboarding/OnboardingService.cs": 2,
   "DealerPlatform.Api/Endpoints/Ops/OpsOnboardingEndpoints.cs": 2,
+  "DealerPlatform.Crm/Messaging/Twilio/TwilioAdoption.cs": 22,
+  "DealerPlatform.Api/Endpoints/Ops/OpsAdoptionEndpoints.cs": 0,
+  "DealerPlatform.Crm/Messaging/Providers/ProviderConnectionService.cs": 5,
+  "DealerPlatform.Crm/Messaging/Providers/ProviderKeyVerifier.cs": 9,
 };
 
 /** Wording entries that are not literals of those sources, each with where the code comes from. */

@@ -1,5 +1,5 @@
 import { valueAt, type Entitlement } from "../limits/limitRows";
-import { connectionStatus, profileStatus, serverStepStatus, type StepStatus } from "./onboardingStatus";
+import { connectionStatus, dealerAccountStatus, dealerKeysStatus, profileStatus, serverStepStatus, type StepStatus } from "./onboardingStatus";
 import { trackSteps, type AccountMode, type StepDefinition } from "./stepCatalog";
 import type { Channel, Connection, OnboardingTrack, StepView, TrackView, UnitView } from "./types";
 
@@ -79,6 +79,8 @@ export function wizardSteps(
   return trackSteps(track, mode).map((definition) => {
     const view = definition.serverStep === null ? undefined : serverStep(unit, definition.serverStep);
     if (definition.source === "connection") return { rooftopId, definition, view, status: connectionStatus(connections, rooftopId) };
+    if (definition.source === "dealerAccount") return { rooftopId, definition, view, status: dealerAccountStatus(connections, rooftopId) };
+    if (definition.source === "dealerKeys") return { rooftopId, definition, view, status: dealerKeysStatus(connections, rooftopId) };
     if (definition.source === "profile") return { rooftopId, definition, view, status: profileStatus(view) };
     const empty: StepView = {
       step: definition.serverStep ?? definition.id,
@@ -94,6 +96,11 @@ export function wizardSteps(
       adopted: false,
     };
     const preparer = definition.preparedBy === undefined ? undefined : serverStep(unit, definition.preparedBy);
+    // Bring-your-own: a messaging service done without the adoption marker was set up in managed mode. It is not this mode's
+    // progress, and connecting the dealer's own service over it is refused: engineering switches modes.
+    if (definition.standsFor !== undefined && view?.status === "Done" && !view.adopted) {
+      return { rooftopId, definition, view, status: { state: "needsAttention", words: "Needs attention", code: "mode-switch-not-supported", polls: false } };
+    }
     return { rooftopId, definition, view, status: serverStepStatus(view ?? empty, { definition, preparer, now }) };
   });
 }
