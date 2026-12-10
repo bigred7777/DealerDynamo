@@ -43,6 +43,9 @@ never have a dot in their last path segment, because the server treats such path
 | `npm run gen:api` | Generates `src/api/schema.d.ts` from `openapi/v1.json` |
 | `npm run check:api` | Fails if `src/api/schema.d.ts` is out of date with `openapi/v1.json` |
 
+`src/DealerPlatform.Api/wwwroot` is only this app's build output: git-ignored, emptied and rewritten by every `npm run build`, and served by the
+API. Building the web app before running the server tests is safe: their test host uses its own temporary web root and ignores that folder.
+
 ## Regenerating API types
 
 `openapi/v1.json` is a snapshot of the API's OpenAPI document. A server test compares it with the live document, so never edit or reformat it
