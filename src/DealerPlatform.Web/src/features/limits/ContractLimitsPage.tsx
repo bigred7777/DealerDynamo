@@ -33,6 +33,8 @@ export interface ContractLimitsPageProps {
 type PanelRequest = { kind: "change"; key: string; rooftopId: string | null; openerId: string } | { kind: "cancel"; periodId: string; openerId: string };
 type Panel = PanelRequest & { serial: number };
 
+// The one place in this folder that reads the real clock: the default for the injected `now`.
+// eslint-disable-next-line no-restricted-syntax
 const systemNow = () => new Date();
 
 const sections: { group: LimitGroup | "other"; title: string }[] = [
@@ -110,6 +112,7 @@ export function ContractLimitsPage({ now = systemNow }: ContractLimitsPageProps)
   const [panel, setPanel] = useState<Panel | undefined>(undefined);
   const [panelBusy, setPanelBusy] = useState(false);
   const [focusTarget, setFocusTarget] = useState<{ id: string; serial: number } | undefined>(undefined);
+  const [scheduledNotice, setScheduledNotice] = useState<{ id: number; text: string } | undefined>(undefined);
 
   useEffect(() => {
     if (focusTarget === undefined) return;
@@ -129,6 +132,7 @@ export function ContractLimitsPage({ now = systemNow }: ContractLimitsPageProps)
   const buttonId = (rowId: string) => `${idPrefix}-change-${rowId}`;
   const open = (next: PanelRequest) => {
     if (panelBusy) return; // a save is under way in the open panel
+    setScheduledNotice(undefined);
     setPanel((previous) => ({ ...next, serial: (previous?.serial ?? 0) + 1 }));
   };
   const closePanel = () => {
@@ -145,7 +149,8 @@ export function ContractLimitsPage({ now = systemNow }: ContractLimitsPageProps)
       </div>
     );
   }
-  if (entitlements.isError) {
+  // The error state only when there is nothing to show: a failed refresh keeps the tables (and any open panel) with a warning.
+  if (entitlements.isError && entitlements.data === undefined) {
     const forbidden = entitlements.error instanceof ApiError && entitlements.error.status === 403;
     return (
       <ErrorState
@@ -167,9 +172,17 @@ export function ContractLimitsPage({ now = systemNow }: ContractLimitsPageProps)
     );
   }
 
-  const tables: LimitTables = buildLimitTables(entitlements.data, rooftops, usage.data ?? []);
+  const list = entitlements.data;
+  const tables: LimitTables = buildLimitTables(list, rooftops, usage.data ?? []);
   const warnings = usageWarnings(tables);
-  const scheduled = scheduledChanges(entitlements.data);
+  const scheduled = scheduledChanges(list);
+  // The scheduled change a cancel panel is open for is gone (it started, or someone else cancelled it): close the panel and say so.
+  if (panel?.kind === "cancel" && !scheduled.some((p) => p.id === panel.periodId)) {
+    setPanel(undefined);
+    setPanelBusy(false);
+    setScheduledNotice((previous) => ({ id: (previous?.id ?? 0) + 1, text: "That change is no longer scheduled." }));
+    setFocusTarget((previous) => ({ id: scheduledHeadingId, serial: (previous?.serial ?? 0) + 1 }));
+  }
   const blocksEssentialAt = (rooftopId: string | null) => {
     const own = tables.allowance.find((r) => r.key === "allowance.blockEssential" && r.rooftopId === rooftopId);
     const group = tables.allowance.find((r) => r.key === "allowance.blockEssential" && r.rooftopId === null);
@@ -278,7 +291,7 @@ export function ContractLimitsPage({ now = systemNow }: ContractLimitsPageProps)
         definition={definition}
         rooftopId={panel.rooftopId}
         stores={rooftops}
-        entitlements={entitlements.data}
+        entitlements={list}
         today={today}
         now={now}
         onClose={closePanel}
@@ -326,6 +339,26 @@ export function ContractLimitsPage({ now = systemNow }: ContractLimitsPageProps)
         What the contract allows. Only DealerDynamo staff can change these. The dealer's administrators see the same list, read-only.
       </p>
       {isClosed && <p className={styles.line}>This dealer is closed, so its contract limits cannot be changed.</p>}
+      {entitlements.isError && (
+        <Banner
+          tone="warn"
+          title={
+            entitlements.error instanceof ApiError && entitlements.error.status === 403
+              ? "You no longer have access to this dealer's contract limits, so what is shown may be out of date."
+              : "The contract limits could not be refreshed, so what is shown may be out of date."
+          }
+          action={
+            retryable(entitlements.error)
+              ? {
+                  label: "Try again",
+                  onClick: () => {
+                    void entitlements.refetch();
+                  },
+                }
+              : undefined
+          }
+        />
+      )}
       {usage.isError && (
         <Banner
           tone="warn"
@@ -366,6 +399,11 @@ export function ContractLimitsPage({ now = systemNow }: ContractLimitsPageProps)
           Scheduled changes
         </h3>
         <p className={styles.muted}>A change can start on a future date, such as a contract renewal.</p>
+        {/* Always present, so a notice below is announced when it appears. */}
+        <span aria-live="polite" aria-atomic="true" className={shared.visuallyHidden} data-testid="scheduled-announcer">
+          {scheduledNotice?.text ?? ""}
+        </span>
+        {scheduledNotice !== undefined && <Banner key={scheduledNotice.id} tone="warn" title={scheduledNotice.text} />}
         {scheduled.length === 0 ? (
           <p className={styles.line}>No changes are scheduled.</p>
         ) : (
@@ -402,13 +440,19 @@ export function ContractLimitsPage({ now = systemNow }: ContractLimitsPageProps)
                       key={panel.serial}
                       tenantId={tenantId}
                       period={period}
-                      entitlements={entitlements.data}
+                      entitlements={list}
                       stores={rooftops}
                       now={now}
                       onClose={closePanel}
                       onDone={() => {
                         setPanel(undefined);
                         setPanelBusy(false);
+                        returnFocus(scheduledHeadingId);
+                      }}
+                      onRefused={(message) => {
+                        setPanel(undefined);
+                        setPanelBusy(false);
+                        setScheduledNotice((previous) => ({ id: (previous?.id ?? 0) + 1, text: message }));
                         returnFocus(scheduledHeadingId);
                       }}
                       onBusyChange={onBusyChange}

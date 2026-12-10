@@ -21,11 +21,12 @@ export function startDateMessage(today: Date): string {
 
 /**
  * A count as typed as the API takes it: plain digits ("12000") or correctly grouped thousands ("12,000"), with spaces around allowed;
- * undefined for anything else ("12,50", "12.5", "-1", "1 000").
+ * undefined for anything else ("012", "12,50", "12.5", "-1", "1 000").
  */
 export function normalizeCount(typed: string): string | undefined {
   const trimmed = typed.trim();
-  if (!/^\d+$/.test(trimmed) && !/^\d{1,3}(,\d{3})+$/.test(trimmed)) return undefined;
+  // No leading zeros ("012"), except 0 itself.
+  if (!/^(0|[1-9]\d*)$/.test(trimmed) && !/^[1-9]\d{0,2}(,\d{3})+$/.test(trimmed)) return undefined;
   return String(Number(trimmed.replace(/,/g, "")));
 }
 

@@ -161,6 +161,20 @@ export default tseslint.config(
     },
   },
   {
+    // The contract limits pages work out what a change does from the time: they read it only from the injected clock (`now`), so
+    // tests can fix it and nothing quietly depends on the real date. The page's default clock is the one marked exception.
+    files: ["src/features/limits/**/*.{ts,tsx}"],
+    rules: {
+      "no-restricted-syntax": [
+        "error",
+        ...unnamedImports,
+        ...requestMembers,
+        { selector: "NewExpression[callee.name='Date'][arguments.length=0]", message: "Read the time from the injected `now` clock." },
+        { selector: "CallExpression[callee.object.name='Date'][callee.property.name='now']", message: "Read the time from the injected `now` clock." },
+      ],
+    },
+  },
+  {
     // The client's own folder is no exception, apart from useAppMutation.ts below; there the module is "./client".
     files: ["src/api/**/*.{ts,tsx}"],
     rules: {

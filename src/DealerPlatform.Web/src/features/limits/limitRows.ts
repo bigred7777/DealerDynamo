@@ -297,14 +297,6 @@ export function valueAt(entitlements: readonly Entitlement[], key: string, rooft
   return own?.value ?? group?.value ?? limitDefinition(key)?.defaultValue ?? "";
 }
 
-/** Whether two plans would send the same write (same kind, same period at the same version, same end). */
-export function samePlan(a: ChangePlan, b: ChangePlan): boolean {
-  if (a.kind === "grant" && b.kind === "grant") return a.effectiveTo === b.effectiveTo;
-  if (a.kind === "replace" && b.kind === "replace") return a.period.id === b.period.id && a.period.rowVersion === b.period.rowVersion;
-  if (a.kind === "startsThen" && b.kind === "startsThen") return a.period.id === b.period.id;
-  return false;
-}
-
 /** The period of the same key and level that ends exactly where `scheduled` starts: the one a cancel extends back over it. */
 export function periodBefore(entitlements: readonly Entitlement[], scheduled: Entitlement): Entitlement | undefined {
   const start = Date.parse(scheduled.effectiveFrom);
@@ -324,23 +316,35 @@ export function levelWords(rooftopId: string | null, stores: readonly Store[]): 
  */
 export function cancelOutcome(entitlements: readonly Entitlement[], scheduled: Entitlement, stores: readonly Store[]): string {
   const before = periodBefore(entitlements, scheduled);
-  return before === undefined ? nothingBeforeOutcome(scheduled, stores) : extendedOutcome(before, scheduled.effectiveFrom, stores);
+  return before === undefined
+    ? nothingBeforeOutcome(entitlements, scheduled, stores)
+    : extendedOutcome({ ...before, effectiveTo: scheduled.effectiveTo }, scheduled.effectiveFrom, stores);
 }
 
-/** What applies from a cancelled change's date when no period ended there: the group's value (for a store) or the default. */
-export function nothingBeforeOutcome(scheduled: Entitlement, stores: readonly Store[]): string {
+/**
+ * What applies from a cancelled change's date when no period ended there: for a store, the whole group's value then ("stays on the
+ * whole group's value (10,000 texts)"), for the whole group, the default.
+ */
+export function nothingBeforeOutcome(entitlements: readonly Entitlement[], scheduled: Entitlement, stores: readonly Store[]): string {
   const definition = limitDefinition(scheduled.key);
   const date = formatUtcDate(scheduled.effectiveFrom);
   const level = levelWords(scheduled.rooftopId, stores);
-  if (scheduled.rooftopId !== null) return `From ${date} ${level} stays on the whole group's value.`;
+  if (scheduled.rooftopId !== null) {
+    const group = formatValue(definition, valueAt(entitlements, scheduled.key, null, scheduled.effectiveFrom));
+    return `From ${date} ${level} stays on the whole group's value (${group}).`;
+  }
   return `From ${date} ${level} stays on the default (${formatValue(definition, definition?.defaultValue ?? "")}).`;
 }
 
-/** "The current value of 10,000 texts for the whole group will continue after 1 Jan 2027." for the period a cancel extended. */
+/**
+ * "The current value of 10,000 texts for the whole group will continue after 1 Jan 2027." (", until 1 Mar 2027" when it now has an
+ * end) for the period a cancel extends over the cancelled change, given with its end after the cancel.
+ */
 export function extendedOutcome(before: Entitlement, after: string, stores: readonly Store[]): string {
   const value = `${formatValue(limitDefinition(before.key), before.value)} for ${levelWords(before.rooftopId, stores)}`;
   const which = before.state === "current" ? `The current value of ${value}` : `The value before it, ${value},`;
-  return `${which} will continue after ${formatUtcDate(after)}.`;
+  const until = before.effectiveTo === null ? "" : `, until ${formatUtcDate(before.effectiveTo)}`;
+  return `${which} will continue after ${formatUtcDate(after)}${until}.`;
 }
 
 export interface SummaryInput {
@@ -357,21 +361,39 @@ export interface SummaryInput {
   startsToday: boolean;
 }
 
+/** What Save will do: the sentence shown above Save, whether it may be sent, and the write that sentence describes. */
+export interface ChangeDescription {
+  text: string;
+  /** False when nothing may be sent: a scheduled change starts exactly then, or the value is the one already in effect. */
+  sendable: boolean;
+  plan: ChangePlan;
+}
+
 /**
  * Exactly what Save will do, in one or two sentences: "Changes the monthly text allowance for Harbor Motors (whole group) from 10,000
  * texts to 15,000 texts, starting 1 Jan 2027, until 1 Feb 2027, when the scheduled change to 20,000 texts starts." Undefined while
- * the value or the date is not valid yet.
+ * the value or the date is not valid yet. Save computes it again from a fresh read at the real instant and sends only when the
+ * sentence is the one on screen, so what is sent is always what was shown.
  */
-export function changeSummary(input: SummaryInput): string | undefined {
+export function describeChange(input: SummaryInput): ChangeDescription | undefined {
   const { entitlements, key, definition, dealerName, stores, rooftopId, value, start, startsToday } = input;
   if (value === undefined || start === undefined) return undefined;
   const plan = planChange(entitlements, key, rooftopId, start);
   if (plan.kind === "startsThen") {
-    return `A scheduled change to this limit already starts on ${formatUtcDate(start)}. Cancel it under Scheduled changes first, or choose another date.`;
+    return {
+      text: `A scheduled change to this limit already starts on ${formatUtcDate(start)}. Cancel it under Scheduled changes first, or choose another date.`,
+      sendable: false,
+      plan,
+    };
   }
   const level = rooftopId === null ? "whole group" : appliesToLabel(rooftopId, stores);
-  const from = formatValue(definition, valueAt(entitlements, key, rooftopId, start));
+  const current = valueAt(entitlements, key, rooftopId, start);
+  const from = formatValue(definition, current);
   const to = formatValue(definition, value);
+  if (current === value) {
+    const when = startsToday ? "the current value" : `the value on ${formatUtcDate(start)}`;
+    return { text: `This is the same as ${when} for ${dealerName} (${level}): ${from}. Nothing would change.`, sendable: false, plan };
+  }
   const when = startsToday ? "starting today" : `starting ${formatUtcDate(start)}`;
   const end = plan.kind === "grant" ? plan.effectiveTo : plan.period.effectiveTo;
   let until = "";
@@ -380,8 +402,14 @@ export function changeSummary(input: SummaryInput): string | undefined {
     until = next === undefined ? `, until ${formatUtcDate(end)}` : `, until ${formatUtcDate(end)}, when the scheduled change to ${formatValue(definition, next.value)} starts`;
   }
   const sentence = `Changes the ${lowerFirst(definition.label)} for ${dealerName} (${level}) from ${from} to ${to}, ${when}${until}.`;
-  if (definition.allowance !== undefined && value === "0") {
-    return `${sentence} 0 removes the limit: ${definition.allowance.unit} will never stop at an allowance.`;
-  }
-  return sentence;
+  const text =
+    definition.allowance !== undefined && value === "0"
+      ? `${sentence} 0 removes the limit: ${definition.allowance.unit} will never stop at an allowance.`
+      : sentence;
+  return { text, sendable: true, plan };
+}
+
+/** The sentence alone (see `describeChange`). */
+export function changeSummary(input: SummaryInput): string | undefined {
+  return describeChange(input)?.text;
 }

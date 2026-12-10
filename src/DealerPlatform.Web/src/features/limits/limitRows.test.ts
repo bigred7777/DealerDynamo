@@ -6,10 +6,10 @@ import {
   buildLimitTables,
   cancelOutcome,
   changeSummary,
+  describeChange,
   formatMonth,
   formatValue,
   planChange,
-  samePlan,
   scheduledChanges,
   usageWarnings,
   valueAt,
@@ -114,7 +114,10 @@ describe("words", () => {
 
   it("reads counts as typed and checks them against the server's range", () => {
     expect(normalizeCount("12,000")).toBe("12000");
-    expect(normalizeCount(" 007 ")).toBe("7");
+    expect(normalizeCount(" 7 ")).toBe("7");
+    expect(normalizeCount("012")).toBeUndefined();
+    expect(normalizeCount("0")).toBe("0");
+    expect(normalizeCount("012,000")).toBeUndefined();
     expect(normalizeCount("12.5")).toBeUndefined();
     expect(normalizeCount("-1")).toBeUndefined();
     expect(normalizeCount("12,50")).toBeUndefined();
@@ -146,18 +149,20 @@ describe("what a change or a cancel does", () => {
     expect(valueAt([], key, null, "2026-12-10T00:00:00Z")).toBe("0");
   });
 
-  it("compares plans by write: kind, period and version, end", () => {
-    const a = planChange(rows, key, null, "2026-12-10T00:00:00Z");
-    expect(samePlan(a, planChange(rows, key, null, "2026-12-10T00:00:00Z"))).toBe(true);
-    expect(samePlan(a, planChange([{ ...current, rowVersion: "bmV3" }, renewal], key, null, "2026-12-10T00:00:00Z"))).toBe(false);
-    expect(samePlan({ kind: "grant", effectiveTo: null }, { kind: "grant", effectiveTo: "2027-01-01T00:00:00Z" })).toBe(false);
-  });
-
   it("says what a cancel leaves in place", () => {
     expect(cancelOutcome(rows, renewal, [storeA])).toBe("The current value of 1,000 texts for the whole group will continue after 1 Jan 2027.");
     expect(cancelOutcome([renewal], renewal, [storeA])).toBe("From 1 Jan 2027 the whole group stays on the default (No limit).");
     const storeLater = { ...renewal, id: fakeEntitlementId(33), rooftopId: storeA.id };
-    expect(cancelOutcome([storeLater], storeLater, [storeA])).toBe("From 1 Jan 2027 Example A Store stays on the whole group's value.");
+    expect(cancelOutcome([storeLater, current], storeLater, [storeA])).toBe(
+      "From 1 Jan 2027 Example A Store stays on the whole group's value (No limit).",
+    );
+    expect(cancelOutcome([storeLater, current, renewal], storeLater, [storeA])).toBe(
+      "From 1 Jan 2027 Example A Store stays on the whole group's value (2,000 texts).",
+    );
+    const ending = { ...renewal, effectiveTo: "2027-03-01T00:00:00Z" };
+    expect(cancelOutcome([current, ending], ending, [storeA])).toBe(
+      "The current value of 1,000 texts for the whole group will continue after 1 Jan 2027, until 1 Mar 2027.",
+    );
   });
 
   it("summarises a change, its end and a zero allowance", () => {
@@ -172,5 +177,9 @@ describe("what a change or a cancel does", () => {
     );
     expect(changeSummary({ ...base, value: undefined, start: "2026-12-10T15:00:00Z" })).toBeUndefined();
     expect(changeSummary({ ...base, value: "5", start: "2027-01-01T00:00:00Z", startsToday: false })).toMatch(/already starts on 1 Jan 2027/);
+    expect(describeChange({ ...base, value: "1000", start: "2026-12-10T15:00:00Z" })).toMatchObject({
+      text: "This is the same as the current value for Example Motors (whole group): 1,000 texts. Nothing would change.",
+      sendable: false,
+    });
   });
 });

@@ -113,6 +113,8 @@ export interface FakeLimits {
   /** Someone else changes a period behind the page's back (a new row version). */
   touch: (id: string, change?: Partial<Entitlement>) => void;
   setUsage: (next: RooftopUsage[]) => void;
+  /** Answer reads of the list with this instead (for a failed re-read); undefined goes back to the list. */
+  answerListWith: (respond: (() => Response) | undefined) => void;
   /** Answer the next writes with this instead of the fake's rules (for 5xx, network failures, refusals). */
   answerWritesWith: (respond: (() => Response) | undefined) => void;
 }
@@ -138,6 +140,7 @@ export function fakeLimits(tenantId: string, options: FakeLimitsOptions = {}): F
   let rows = [...(options.entitlements ?? [])];
   let usageRows = options.usage ?? [];
   let override: (() => Response) | undefined;
+  let listOverride: (() => Response) | undefined;
   let lists = 0;
   const writes: WriteRecord[] = [];
   const same = (id: unknown) => typeof id === "string" && id.toLowerCase() === tenantId.toLowerCase();
@@ -173,6 +176,7 @@ export function fakeLimits(tenantId: string, options: FakeLimitsOptions = {}): F
     http.get("/ops/tenants/:tenantId/entitlements", ({ params }) => {
       if (!same(params["tenantId"])) return undefined;
       lists += 1;
+      if (listOverride !== undefined) return listOverride();
       return HttpResponse.json(rows.map(view));
     }),
     http.post("/ops/tenants/:tenantId/entitlements", async ({ params, request }) => {
@@ -313,6 +317,9 @@ export function fakeLimits(tenantId: string, options: FakeLimitsOptions = {}): F
     },
     setUsage: (next) => {
       usageRows = next;
+    },
+    answerListWith: (respond) => {
+      listOverride = respond;
     },
     answerWritesWith: (respond) => {
       override = respond;

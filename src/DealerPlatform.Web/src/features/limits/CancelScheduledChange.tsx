@@ -3,7 +3,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState } from "react";
 import { useForm } from "react-hook-form";
 import { ifMatchFromRowVersion } from "../../api/etag";
-import { toApiError } from "../../api/problem";
+import { ApiError, toApiError } from "../../api/problem";
 import { isSessionEnded } from "../../api/queryClient";
 import { useAppMutation } from "../../api/useAppMutation";
 import { useSingleFlight } from "../../app/useSingleFlight";
@@ -13,7 +13,7 @@ import { cancelSchema, type CancelValues } from "./limitChangeForm";
 import { describeWriteFailure, type WriteProblem } from "./limitErrors";
 import { cancelOutcome, extendedOutcome, lowerFirst, nothingBeforeOutcome, type Entitlement, type Store } from "./limitRows";
 import styles from "./ContractLimitsPage.module.css";
-import { limitsKey } from "./useContractLimits";
+import { entitlementsKey, limitsKey } from "./useContractLimits";
 
 export interface CancelScheduledChangeProps {
   tenantId: string;
@@ -27,6 +27,12 @@ export interface CancelScheduledChangeProps {
   onClose: () => void;
   /** Cancelled: the panel has done its toast and cache work; the page closes it and places focus. */
   onDone: () => void;
+  /**
+   * Refused because the change is no longer there to cancel (it has started, or someone else cancelled or changed it): the page closes
+   * the panel, says `message` where it persists (the Scheduled changes section) and places focus there, since the item this panel sits
+   * in may disappear with the next read.
+   */
+  onRefused: (message: string) => void;
   onBusyChange: (busy: boolean) => void;
 }
 
@@ -37,7 +43,19 @@ export interface CancelScheduledChangeProps {
  * 10,000 texts for the whole group will continue after 1 Jan 2027." or "From 1 Jan 2027 the whole group stays on the default (No
  * limit)."), and the toast says what the server reports it did. A change that has started is refused here (and the list read again).
  */
-export function CancelScheduledChange({ tenantId, period, entitlements, stores, now, onClose, onDone, onBusyChange }: CancelScheduledChangeProps) {
+const startedWords = "That change has already started, so it can no longer be cancelled. Change the limit instead.";
+
+export function CancelScheduledChange({
+  tenantId,
+  period,
+  entitlements,
+  stores,
+  now,
+  onClose,
+  onDone,
+  onRefused,
+  onBusyChange,
+}: CancelScheduledChangeProps) {
   const queryClient = useQueryClient();
   const toast = useToast();
   const runOnce = useSingleFlight();
@@ -84,7 +102,8 @@ export function CancelScheduledChange({ tenantId, period, entitlements, stores, 
     onSuccess: (result) => {
       // The limits, and the dealer and the lists (the account limit decides the "Own account" pill while there is no connection).
       void queryClient.invalidateQueries({ queryKey: ["tenants"] });
-      const after = result.extended === null ? nothingBeforeOutcome(period, stores) : extendedOutcome(result.extended, period.effectiveFrom, stores);
+      const after =
+        result.extended === null ? nothingBeforeOutcome(entitlements, period, stores) : extendedOutcome(result.extended, period.effectiveFrom, stores);
       toast.show(`The scheduled change to ${lowerFirst(label)} was cancelled. ${after}`);
     },
   });
@@ -101,22 +120,31 @@ export function CancelScheduledChange({ tenantId, period, entitlements, stores, 
   const onSubmit = async (values: CancelValues) => {
     await runOnce(async () => {
       if (Date.parse(period.effectiveFrom) <= now().getTime()) {
+        onRefused(startedWords);
         void queryClient.invalidateQueries({ queryKey: limitsKey(tenantId) });
-        show(
-          {
-            lines: ["Nothing was saved.", "This change has already started, so it cannot be cancelled. Change the limit instead."],
-            reload: false,
-            unconfirmed: false,
-            fields: {},
-          },
-          true,
-        );
         return;
       }
       try {
         await cancel.mutateAsync(values.reason.trim());
       } catch (error) {
         if (isSessionEnded(error)) return;
+        const gone =
+          error instanceof ApiError &&
+          (error.status === 412 || error.status === 404 || (error.status === 400 && error.fieldErrors?.["entitlementId"] !== undefined));
+        if (gone) {
+          // Read again and say what happened to the change: the item (and this panel) may go with the new list.
+          await queryClient.invalidateQueries({ queryKey: limitsKey(tenantId) });
+          const latest = queryClient.getQueryData<Entitlement[]>(entitlementsKey(tenantId))?.find((e) => e.id === period.id);
+          const cancelled = latest === undefined || (latest.effectiveTo !== null && Date.parse(latest.effectiveTo) <= Date.parse(latest.effectiveFrom));
+          onRefused(
+            cancelled
+              ? "Someone else already cancelled that change."
+              : Date.parse(latest.effectiveFrom) <= now().getTime()
+                ? startedWords
+                : "Someone else changed that scheduled change while you were working, so it was not cancelled. Check it below and try again.",
+          );
+          return;
+        }
         const failure = describeWriteFailure(
           error,
           "this scheduled change",

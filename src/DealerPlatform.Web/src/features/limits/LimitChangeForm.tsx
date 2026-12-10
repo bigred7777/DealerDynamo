@@ -13,7 +13,7 @@ import { Banner, Button, Field, Select, TextArea, TextInput, useToast } from "..
 import { maxCount, type LimitDefinition } from "./limitCatalog";
 import { fieldOrder, limitChangeSchema, normalizeCount, type LimitChangeValues } from "./limitChangeForm";
 import { describeWriteFailure, type WriteProblem } from "./limitErrors";
-import { changeSummary, formatValue, levelWords, lowerFirst, planChange, samePlan, valueAt, type Entitlement, type Store } from "./limitRows";
+import { describeChange, formatValue, levelWords, lowerFirst, valueAt, type Entitlement, type Store } from "./limitRows";
 import styles from "./ContractLimitsPage.module.css";
 import { entitlementsKey, fetchEntitlements, limitsKey } from "./useContractLimits";
 
@@ -79,7 +79,10 @@ export function LimitChangeForm({
   const headingId = useId();
   const headingRef = useRef<HTMLHeadingElement>(null);
   const bannerRef = useRef<HTMLDivElement>(null);
-  const [problem, setProblem] = useState<(WriteProblem & { id: number; focus: boolean; tone?: "bad" | "info" }) | undefined>(undefined);
+  const [problem, setProblem] = useState<(WriteProblem & { id: number; focus: boolean; tone?: "bad" | "warn" | "info" }) | undefined>(undefined);
+  // The instant the summary and "Now:" are worked out for: kept fresh while the panel is open (see the effect below), and set to the
+  // save's own instant when Save checks the sentence.
+  const [clockNow, setClockNow] = useState(() => now());
   const summaryId = useId();
   const title = `Change ${lowerFirst(definition.label)}`;
   const earliest = earliestScheduledStartDay(today);
@@ -146,7 +149,7 @@ export function LimitChangeForm({
     if (problem?.focus === true) bannerRef.current?.focus();
   }, [problem]);
 
-  const showProblem = (next: WriteProblem, focus: boolean, tone: "bad" | "info" = "bad") => {
+  const showProblem = (next: WriteProblem, focus: boolean, tone: "bad" | "warn" | "info" = "bad") => {
     setProblem((previous) => ({ ...next, id: (previous?.id ?? 0) + 1, focus, tone }));
   };
 
@@ -157,17 +160,19 @@ export function LimitChangeForm({
     reason: "Enter a reason, up to 500 characters.",
   };
 
-  const conflictLines = (fresh: readonly Entitlement[], at: string) => [
-    "Someone else changed this limit while you were working. Nothing was saved.",
-    `The value is now ${formatValue(definition, valueAt(fresh, limitKey, level, at))}. Check your change and the summary, then save again. What you typed is still here.`,
-  ];
-
   const onReload = async () => {
     await queryClient.invalidateQueries({ queryKey: limitsKey(tenantId) });
+    if (queryClient.getQueryState(entitlementsKey(tenantId))?.status === "error") {
+      showProblem(
+        { lines: ["The latest values could not be loaded. What you typed is still here. Try Reload again."], reload: true, unconfirmed: false, fields: {} },
+        true,
+      );
+      return;
+    }
     const fresh = queryClient.getQueryData<Entitlement[]>(entitlementsKey(tenantId)) ?? [];
     showProblem(
       {
-        lines: [`Reloaded. The value is now ${formatValue(definition, valueAt(fresh, limitKey, level, new Date().toISOString()))}. Check your change and save again.`],
+        lines: [`Reloaded. The value is now ${formatValue(definition, valueAt(fresh, limitKey, level, now().toISOString()))}. Check your change and save again.`],
         reload: false,
         unconfirmed: false,
         fields: {},
@@ -179,20 +184,19 @@ export function LimitChangeForm({
 
   const onSubmit = async (values: LimitChangeValues) => {
     await runOnce(async () => {
-      const start = values.starts === "today" ? now().toISOString() : utcDayStartInstant(values.startDate);
+      const at = now();
+      const start = values.starts === "today" ? at.toISOString() : utcDayStartInstant(values.startDate);
       if (start === undefined) return; // the schema has already refused it
       const value = definition.kind === "count" ? (normalizeCount(values.value) ?? values.value) : values.value;
       const contractRef = values.contractRef.trim();
       const reason = values.reason.trim();
-      // What the summary showed, against a fresh read: a grant has no version check, so a change made meanwhile must be caught here.
-      const shown = planChange(entitlements, limitKey, level, start);
+      // The sentence on screen, checked against the same sentence worked out again from a fresh read at the real instant: a grant
+      // has no version check, and the summary can go out of date by time alone. Only a write the shown sentence describes is sent.
+      const shownText = described?.text;
       let fresh: Entitlement[];
       try {
-        fresh = await queryClient.query({
-          queryKey: entitlementsKey(tenantId),
-          queryFn: ({ signal }) => fetchEntitlements(tenantId, signal),
-          staleTime: 0,
-        });
+        // Read directly, not through the page's query: a failure here must not put the page into its error state (the panel would go).
+        fresh = await fetchEntitlements(tenantId);
       } catch (error) {
         if (isSessionEnded(error) || !isMounted()) return;
         showProblem(
@@ -207,24 +211,36 @@ export function LimitChangeForm({
         return;
       }
       if (!isMounted()) return;
-      const plan = planChange(fresh, limitKey, level, start);
-      if (plan.kind === "startsThen") {
+      queryClient.setQueryData(entitlementsKey(tenantId), fresh);
+      setClockNow(at);
+      const recomputed = describeChange({
+        entitlements: fresh,
+        key: limitKey,
+        definition,
+        dealerName,
+        stores,
+        rooftopId: level,
+        value,
+        start,
+        startsToday: values.starts === "today",
+      });
+      if (recomputed === undefined) return;
+      if (recomputed.text !== shownText) {
         showProblem(
           {
-            lines: [
-              "Nothing was saved.",
-              `A scheduled change to this limit already starts on ${formatUtcDate(plan.period.effectiveFrom)}. Cancel it under Scheduled changes first, or choose another date.`,
-            ],
+            lines: ["What will be saved has changed. Check it, then save again.", recomputed.text, "Nothing was sent. What you typed is still here."],
             reload: false,
             unconfirmed: false,
             fields: {},
           },
           true,
+          "warn",
         );
         return;
       }
-      if (!samePlan(shown, plan)) {
-        showProblem({ lines: conflictLines(fresh, start), reload: false, unconfirmed: false, fields: {} }, true);
+      const plan = recomputed.plan;
+      if (!recomputed.sendable || plan.kind === "startsThen") {
+        showProblem({ lines: ["Nothing was saved.", recomputed.text], reload: false, unconfirmed: false, fields: {} }, true);
         return;
       }
       const variables: ChangeVariables =
@@ -269,7 +285,7 @@ export function LimitChangeForm({
     });
   };
 
-  // The summary of what Save will do, from what is typed and the list as shown ("today" is read as the layout's today here).
+  // The summary of what Save will do, from what is typed, the list as shown and the panel's clock.
   const summaryValue =
     definition.kind === "yesNo"
       ? typedValue === "true" || typedValue === "false"
@@ -279,22 +295,47 @@ export function LimitChangeForm({
           const count = normalizeCount(typedValue);
           return count !== undefined && Number(count) <= maxCount ? count : undefined;
         })();
-  const summaryStart = starts === "today" ? today.toISOString() : isSchedulableStartDay(startDate, today) ? utcDayStartInstant(startDate) : undefined;
-  const summary = changeSummary({
-    entitlements,
-    key: limitKey,
-    definition,
-    dealerName,
-    stores,
-    rooftopId: level,
-    value: summaryValue,
-    start: summaryStart,
-    startsToday: starts === "today",
-  });
+  const startAt = (at: Date) =>
+    starts === "today" ? at.toISOString() : isSchedulableStartDay(startDate, today) ? utcDayStartInstant(startDate) : undefined;
+  const describeAt = (at: Date) =>
+    describeChange({
+      entitlements,
+      key: limitKey,
+      definition,
+      dealerName,
+      stores,
+      rooftopId: level,
+      value: summaryValue,
+      start: startAt(at),
+      startsToday: starts === "today",
+    });
+  const nowLineAt = (at: Date) =>
+    `Now: ${formatValue(definition, valueAt(entitlements, limitKey, level, at.toISOString()))} for ${levelWords(level, stores)}.${
+      definition.allowance !== undefined ? " 0 means no limit." : ""
+    }`;
+  const described = describeAt(clockNow);
+  const summary = described?.text;
 
-  const valueHelp = `Now: ${formatValue(definition, valueAt(entitlements, limitKey, level, today.toISOString()))} for ${levelWords(level, stores)}.${
-    definition.allowance !== undefined ? " 0 means no limit." : ""
-  }`;
+  // Keep the clock fresh while the panel is open (every 15 seconds, and when the window gets focus), re-rendering only when the
+  // sentence or "Now:" would read differently.
+  const wordsAt = useRef<(at: Date) => string>(() => "");
+  useEffect(() => {
+    wordsAt.current = (at) => `${describeAt(at)?.text ?? ""}|${nowLineAt(at)}`;
+  });
+  useEffect(() => {
+    const refresh = () => {
+      const at = now();
+      setClockNow((previous) => (wordsAt.current(at) === wordsAt.current(previous) ? previous : at));
+    };
+    const timer = setInterval(refresh, 15_000);
+    window.addEventListener("focus", refresh);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener("focus", refresh);
+    };
+  }, [now]);
+
+  const valueHelp = nowLineAt(clockNow);
   const unit = definition.allowance?.unit;
 
   return (
