@@ -1,0 +1,55 @@
+.progress {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-3);
+  min-width: 0;
+}
+
+/* The track has a control-coloured outline so the bar's extent is visible (1.4.11), even at 0. */
+.bar {
+  flex: 1 1 7.5rem;
+  min-width: 0;
+  height: 0.625rem;
+  appearance: none;
+  border: 1px solid var(--color-border-control);
+  border-radius: var(--radius-small);
+  background: var(--color-track);
+  color: var(--color-progress-info);
+  overflow: hidden;
+}
+
+.bar::-webkit-progress-bar {
+  background: var(--color-track);
+}
+
+.bar::-webkit-progress-value {
+  background: currentcolor;
+}
+
+.bar::-moz-progress-bar {
+  background: currentcolor;
+}
+
+.info {
+  color: var(--color-progress-info);
+}
+
+.warn {
+  color: var(--color-progress-warn);
+}
+
+.bad {
+  color: var(--color-progress-bad);
+}
+
+.valueText {
+  font-size: var(--font-size-sm);
+  color: var(--color-text-muted);
+}
+
+@media (forced-colors: active) {
+  .bar {
+    appearance: auto;
+  }
+}

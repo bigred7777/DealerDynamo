@@ -1,0 +1,24 @@
+.error {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-2);
+  padding: var(--space-5);
+  border: 1px solid var(--color-banner-bad-border);
+  border-left-width: 4px;
+  border-radius: var(--radius-card);
+  background: var(--color-banner-bad-bg);
+  color: var(--color-text);
+  font-size: var(--font-size-md);
+}
+
+.title {
+  margin: 0;
+  font-size: var(--font-size-lg);
+  font-weight: var(--font-weight-bold);
+  color: var(--color-banner-bad-title);
+}
+
+.detail {
+  margin: 0;
+}

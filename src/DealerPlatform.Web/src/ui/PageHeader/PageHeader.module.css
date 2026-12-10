@@ -1,0 +1,61 @@
+.header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--space-3);
+}
+
+.titles {
+  flex: 1 1 16rem;
+  min-width: 0;
+}
+
+.breadcrumb {
+  margin-bottom: var(--space-1);
+  font-size: var(--font-size-sm);
+  color: var(--color-text-muted);
+}
+
+.trail {
+  display: flex;
+  flex-wrap: wrap;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* The separator is drawn by CSS with empty alternative text, so screen readers do not read it (the list gives the structure). */
+.crumb + .crumb::before {
+  content: "/";
+  content: "/" / "";
+  padding: 0 var(--space-2);
+  color: var(--color-text-muted);
+}
+
+.crumb a {
+  color: var(--color-link);
+}
+
+.crumb a:hover {
+  color: var(--color-link-hover);
+}
+
+.crumb a:focus-visible {
+  outline: var(--focus-ring-width) solid var(--color-focus);
+  outline-offset: var(--focus-ring-offset);
+}
+
+.title {
+  margin: 0;
+  font-size: var(--font-size-xxl);
+  font-weight: var(--font-weight-bold);
+  line-height: var(--line-height-heading);
+  overflow-wrap: anywhere;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}

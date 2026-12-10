@@ -1,0 +1,29 @@
+.spinner {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--color-text-muted);
+  font-size: var(--font-size-md);
+}
+
+/* A ring with one coloured quarter, drawn with borders only: no images, no inline style. Also used by Button. */
+.wheel {
+  display: inline-block;
+  flex: none;
+  width: 1.25rem;
+  height: 1.25rem;
+  border: 2px solid currentcolor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: turn var(--spinner-duration) linear infinite;
+}
+
+.label {
+  color: var(--color-text);
+}
+
+@keyframes turn {
+  to {
+    transform: rotate(360deg);
+  }
+}
