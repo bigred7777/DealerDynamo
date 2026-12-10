@@ -7,3 +7,6 @@ TestResults/
 .vs/
 .idea/
 *.suo
+
+# The web app build output (Plan 6), served by the API
+src/DealerPlatform.Api/wwwroot/
