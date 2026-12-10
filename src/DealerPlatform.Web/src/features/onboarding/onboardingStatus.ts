@@ -1,6 +1,6 @@
 import { formatDate } from "../../app/dates";
 import type { StepDefinition } from "./stepCatalog";
-import type { Connection, StepView } from "./types";
+import type { Channel, Connection, StepView } from "./types";
 
 /**
  * A step's status as the wizard shows it, in six words. From the server's step:
@@ -133,13 +133,25 @@ export function connectionStatus(connections: readonly Connection[], rooftopId: 
   return status("notStarted");
 }
 
+/** The provider a channel's dealer-owned account is at: Twilio for texting, SendGrid for email. */
+export function providerOf(channel: Channel): "Twilio" | "SendGrid" {
+  return channel === "Sms" ? "Twilio" : "SendGrid";
+}
+
+/** The code the provider answers when it stops accepting a dealer's keys. */
+function authFailedCode(channel: Channel): string {
+  return channel === "Sms" ? "twilio-auth-failed" : "sendgrid-auth-failed";
+}
+
 /**
- * The brand unit's dealer-owned Twilio texting connection (bring-your-own) that is not switched off: the newest Active one, else the
- * newest, as the server picks it (`TwilioProvisioning.UnitConnectionAsync`). Undefined when there is none.
+ * The unit's dealer-owned connection (bring-your-own) of `channel` (texting by default: Twilio) that is not switched off: the newest
+ * Active one, else the newest, as the server picks it (`TwilioProvisioning.UnitConnectionAsync`, `SendGridProvisioning.GroupConnectionAsync`).
+ * Undefined when there is none.
  */
-export function dealerConnectionOf(connections: readonly Connection[], rooftopId: string | null): Connection | undefined {
+export function dealerConnectionOf(connections: readonly Connection[], rooftopId: string | null, channel: Channel = "Sms"): Connection | undefined {
+  const provider = providerOf(channel);
   const own = connections.filter(
-    (c) => c.provider === "Twilio" && c.channel === "Sms" && c.ownership === "Dealer" && c.rooftopId === rooftopId && c.status !== "Disabled",
+    (c) => c.provider === provider && c.channel === channel && c.ownership === "Dealer" && c.rooftopId === rooftopId && c.status !== "Disabled",
   );
   const newest = (list: Connection[]) => [...list].sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
   return newest(own.filter((c) => c.status === "Active")) ?? newest(own);
@@ -154,29 +166,35 @@ export function configValue(connection: Connection | undefined, name: string): s
 }
 
 /**
- * Whether a dealer-owned connection's stored keys were accepted by Twilio for its account: a secret is stored and the account it was
- * verified for (`verifiedAccountRef`) is the connection's `accountSid` (what the server's adoption requires).
+ * Whether a dealer-owned connection's stored keys were accepted by the provider for its account (what the server's adoption requires):
+ * a secret is stored and the account it was verified for (`verifiedAccountRef`) is on record. Twilio: it must be the connection's
+ * `accountSid`. SendGrid: the account's id, which only verification records (the connection names no account before).
  */
 export function keysVerified(connection: Connection | undefined): boolean {
-  return connection !== undefined && connection.secretVersion > 0 && configValue(connection, "accountSid") !== undefined
-    && configValue(connection, "verifiedAccountRef") === configValue(connection, "accountSid");
+  if (connection === undefined || connection.secretVersion <= 0) return false;
+  if (connection.provider === "SendGrid") return configValue(connection, "verifiedAccountRef") !== undefined;
+  return configValue(connection, "accountSid") !== undefined && configValue(connection, "verifiedAccountRef") === configValue(connection, "accountSid");
 }
 
-/** Bring-your-own "Twilio account": Done once the unit has a dealer-owned Twilio connection (it names the dealer's Account SID). */
-export function dealerAccountStatus(connections: readonly Connection[], rooftopId: string | null): StepStatus {
-  return dealerConnectionOf(connections, rooftopId) === undefined ? status("notStarted") : status("done");
+/** Bring-your-own provider account ("Twilio account", "SendGrid account"): Done once the unit has a dealer-owned connection of `channel`. */
+export function dealerAccountStatus(connections: readonly Connection[], rooftopId: string | null, channel: Channel = "Sms"): StepStatus {
+  return dealerConnectionOf(connections, rooftopId, channel) === undefined ? status("notStarted") : status("done");
 }
 
 /**
- * Bring-your-own "Keys", from the unit's dealer-owned connection: none or no keys → Not started; Twilio stopped accepting the keys
- * (AuthFailed) → Needs attention with the code; keys accepted but the connection not switched on (Draft) → In progress (staff switch
- * it on next; nothing runs by itself, so it is not polled); keys accepted and Active → Done.
+ * Bring-your-own "Keys", from the unit's dealer-owned connection of `channel`: none or no keys → Not started; the provider stopped
+ * accepting the keys (AuthFailed) → Needs attention with the code; keys accepted but the connection not switched on (Draft) → In
+ * progress (staff switch it on next; nothing runs by itself, so it is not polled), unless the provider refused them since (its
+ * auth-failed code on the Draft connection: Needs attention); keys accepted and Active → Done.
  */
-export function dealerKeysStatus(connections: readonly Connection[], rooftopId: string | null): StepStatus {
-  const connection = dealerConnectionOf(connections, rooftopId);
+export function dealerKeysStatus(connections: readonly Connection[], rooftopId: string | null, channel: Channel = "Sms"): StepStatus {
+  const connection = dealerConnectionOf(connections, rooftopId, channel);
+  const refused = authFailedCode(channel);
   if (connection === undefined) return status("notStarted");
-  if (connection.status === "AuthFailed") return status("needsAttention", { code: connection.lastError ?? "twilio-auth-failed" });
+  if (connection.status === "AuthFailed") return status("needsAttention", { code: connection.lastError ?? refused });
   if (!keysVerified(connection)) return status("notStarted");
+  // A Draft connection whose keys the provider refused since (a list or a check got a 401, or new keys were refused): not ready to switch on.
+  if (connection.status === "Draft" && connection.lastError === refused) return status("needsAttention", { code: refused });
   return connection.status === "Active" ? status("done") : status("inProgress");
 }
 

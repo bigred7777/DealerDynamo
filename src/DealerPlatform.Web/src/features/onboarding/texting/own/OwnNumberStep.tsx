@@ -12,6 +12,7 @@ import { StepPanel } from "../../StepPanel";
 import { formatPhone } from "../forms";
 import { blockedWords, type TextingStepProps } from "../stepProps";
 import { useStepRun } from "../useStepRun";
+import { AdoptionListError } from "./AdoptionListError";
 import { adoptionKey, useAdoptionList, type AdoptionList, type AdoptionNumber } from "./adoption";
 
 /**
@@ -119,14 +120,18 @@ export function OwnNumberStep({ tenantId, step, ready, onRefresh, readOnly, unit
       )}
       {!done && (
         <>
-          <p className={styles.muted}>The numbers come from the dealer's connected messaging service in Twilio. Reading them can take a while.</p>
-          <div className={styles.actions}>
-            <Button variant="secondary" busy={query.isFetching} onClick={load}>
-              {query.data === undefined ? "Load the numbers" : "Load the numbers again"}
-            </Button>
-          </div>
+          {!readOnly && (
+            <>
+              <p className={styles.muted}>The numbers come from the dealer's connected messaging service in Twilio. Reading them can take a while.</p>
+              <div className={styles.actions}>
+                <Button variant="secondary" busy={query.isFetching} onClick={load}>
+                  {query.data === undefined ? "Load the numbers" : "Load the numbers again"}
+                </Button>
+              </div>
+            </>
+          )}
           {query.isFetching && <Spinner label="Reading the numbers from Twilio" />}
-          {query.isError && !query.isFetching && <p className={styles.line}>The numbers could not be read. Nothing was changed. Try loading them again.</p>}
+          {query.isError && !query.isFetching && <AdoptionListError tenantId={tenantId} error={query.error} />}
           {query.data !== undefined && service === undefined && (
             <p className={styles.line}>The connected messaging service is not in the list. Load the numbers again, or check "Choose messaging service".</p>
           )}

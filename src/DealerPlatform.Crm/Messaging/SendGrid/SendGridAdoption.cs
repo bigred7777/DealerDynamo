@@ -213,11 +213,12 @@ public sealed partial class SendGridAdoption(
             if (webhooks.Count > 1)
                 return Refused(tenantId, action, WebhookLimitReached,
                     $"The SendGrid account already has the {webhooks.Count.ToString(CultureInfo.InvariantCulture)} event webhooks its plan allows"
-                    + (hosts.Count > 0 ? ", sending to " + string.Join(", ", hosts) : "") + ". Remove one in SendGrid, then connect again.");
+                    + (hosts.Count > 0 ? ", sending to " + string.Join(", ", hosts) : "") + ". Remove one in SendGrid, then connect again.",
+                    HostViews(hosts, baseUrl));
             if (hosts.Count > 0 && !replaceWebhook)
                 return Refused(tenantId, action, WebhooksWouldBeReplaced,
                     "The SendGrid account's event webhook already sends to " + string.Join(", ", hosts)
-                    + ". Its plan allows one webhook, so connecting replaces it; send replaceWebhook: true to go ahead.");
+                    + ". Its plan allows one webhook, so connecting replaces it; send replaceWebhook: true to go ahead.", HostViews(hosts, baseUrl));
             target = webhooks[0];
         }
 
@@ -227,7 +228,8 @@ public sealed partial class SendGridAdoption(
             && await TwilioAdoption.AnotherConnectionsHostAsync(db, SendGridProvisioningClient.Text(chosen, "url"), baseUrl, activeKey, connectionId,
                 "sendgrid", ProviderWebhookRouteService.RetiredGrace(configuration), ct) is { } otherHost)
             return Refused(tenantId, action, WebhooksWouldBeReplaced,
-                "The SendGrid account's event webhook already sends to " + otherHost + ". Connecting replaces it; send replaceWebhook: true to go ahead.");
+                "The SendGrid account's event webhook already sends to " + otherHost + ". Connecting replaces it; send replaceWebhook: true to go ahead.",
+                [new WebhookHostView(otherHost, true)]);
 
         var targetId = target is { } t ? SendGridProvisioningClient.Id(t, "id") : null;
         string? publicKey = null;
@@ -457,8 +459,19 @@ public sealed partial class SendGridAdoption(
         return problem;
     }
 
-    private ProvisioningResult.Problem Refused(Guid tenantId, string action, string code, string? detail = null) =>
-        Logged(tenantId, action, new ProvisioningResult.Problem(ProvisioningProblemKind.Conflict, code, Detail: detail));
+    private ProvisioningResult.Problem Refused(
+        Guid tenantId, string action, string code, string? detail = null, IReadOnlyList<WebhookHostView>? hosts = null) =>
+        Logged(tenantId, action, new ProvisioningResult.Problem(ProvisioningProblemKind.Conflict, code, Detail: detail, WebhookHosts: hosts));
+
+    /// <summary>
+    /// Staff console Task 15: the refusal's hosts, each marked when it is DealerDynamo's own webhook host (<paramref name="baseUrl"/>'s), for the
+    /// problem's <c>webhookHosts</c> extension. Host names only.
+    /// </summary>
+    private static List<WebhookHostView> HostViews(IEnumerable<string> hosts, string baseUrl)
+    {
+        var ours = HostOf(baseUrl);
+        return hosts.Select(h => new WebhookHostView(h, string.Equals(h, ours, StringComparison.OrdinalIgnoreCase))).ToList();
+    }
 
     /// <summary>A webhook URL's host name only (null when empty; <c>(not a URL)</c> when unparseable): never the URL, which can carry a token.</summary>
     private static string? HostOf(string? url)

@@ -763,7 +763,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        get: operations["getEmailOwnDomain"];
         put?: never;
         post: operations["provisionEmailOwnDomain"];
         delete?: never;
@@ -1249,6 +1249,7 @@ export interface components {
             host: string;
             type: string;
             data: string;
+            valid: boolean;
         };
         EmailRequest: {
             email?: null | string;
@@ -1682,6 +1683,12 @@ export interface components {
             rooftopId: null | string;
             steps: components["schemas"]["OpsStepView"][];
         };
+        OwnDomainRecords: {
+            /** Format: uuid */
+            rooftopId: null | string;
+            domain: string;
+            dnsRecords: components["schemas"]["DnsRecordView"][];
+        };
         /** @description RFC 9457 problem details (application/problem+json) with the API's extension members. */
         Problem: {
             /**
@@ -1713,6 +1720,13 @@ export interface components {
             } | string[];
             /** @description Onboarding: the earlier step to finish first (onboarding-out-of-order). */
             blockingStep?: string;
+            /** @description Onboarding (webhooks-would-be-replaced, webhook-limit-reached): the webhooks' host names, read in this request; ours = DealerDynamo's own host. */
+            webhookHosts?: {
+                /** @description A host name, never a URL. */
+                host: string;
+                /** @description DealerDynamo's own webhook host. */
+                ours: boolean;
+            }[];
             step?: components["schemas"]["ProvisioningView"];
         } & {
             [key: string]: unknown;
@@ -5388,6 +5402,75 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ProvisioningView"];
+                };
+            };
+            /** @description The request is not valid (problem type validation-failed, field messages in errors), or the antiforgery token is missing or invalid. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Sign-in required. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not allowed for this account (or a restricted session, or an impersonation it does not allow). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The resource was not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description An error, as RFC 9457 problem details. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    getEmailOwnDomain: {
+        parameters: {
+            query?: {
+                rooftopId?: string;
+            };
+            header?: never;
+            path: {
+                tenantId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OwnDomainRecords"];
                 };
             };
             /** @description The request is not valid (problem type validation-failed, field messages in errors), or the antiforgery token is missing or invalid. */

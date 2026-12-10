@@ -6,7 +6,8 @@ import type { OnboardingTrack } from "./types";
  * - `profile`: whether the brand unit's business details are saved (`hasProfile` on its `business-profile` step). The details are
  *   never returned, so the step only knows whether they exist.
  * - `connection`: the unit's Twilio connection in `GET .../connections` (the subaccount is a connection, not an onboarding step).
- * - `dealerAccount`: bring-your-own, the unit's dealer-owned Twilio connection exists (it names the dealer's Account SID).
+ * - `dealerAccount`: bring-your-own, the unit's dealer-owned connection of the track's channel exists (Twilio for texting, naming
+ *   the dealer's Account SID; SendGrid for email).
  * - `dealerKeys`: bring-your-own, that connection's keys are stored and verified, and the connection is switched on.
  */
 export type StepSource = "step" | "profile" | "connection" | "dealerAccount" | "dealerKeys";
@@ -42,6 +43,11 @@ export interface StepDefinition {
    * the business registration, the brand and the campaign done too). A refusal naming one of them names this step.
    */
   standsFor?: readonly string[];
+  /**
+   * Bring-your-own: the server step whose Done without the adoption marker means managed-mode progress (connecting is then refused
+   * `mode-switch-not-supported`). Default the step's own `serverStep`. Email: the SendGrid account step (`subuser`), as the server checks.
+   */
+  adoptedMarkerOn?: string;
   title: string;
   /** What the step does, in plain words. */
   description: string;
@@ -62,7 +68,9 @@ export interface StepDefinition {
  * - managed: "Business details" (the stored profile) and "Twilio account" (the subaccount connection) are the wizard's own; every
  *   server step has its own entry.
  * - bring-your-own: "Twilio account" (the dealer-owned connection) and "Keys" are the wizard's own; "Choose messaging service" stands
- *   for the four server steps the adoption completes together (`standsFor`); "Choose number" adopts a number of that service.
+ *   for the four server steps the adoption completes together (`standsFor`); "Choose number" adopts a number of that service. Email:
+ *   "SendGrid account" and "Keys" are the wizard's own; "Connect account" stands for the two server steps the connect action marks
+ *   done (`subuser`, `subdomain`).
  * Ids are unique within a tab across both modes. `config/onboardingSteps.test.ts` checks the server-backed entries against the
  * server's `OnboardingSteps`.
  */
@@ -243,23 +251,61 @@ const catalog: Readonly<Record<OnboardingTrack, readonly StepDefinition[]>> = {
       track: "EmailGroup",
       id: "subuser",
       source: "step",
-      modes: bothModes,
+      modes: managedOnly,
       serverStep: "subuser",
       title: "SendGrid account",
-      description: "A SendGrid account for this dealer under DealerDynamo's own SendGrid account.",
-      completedBy: "Done when the account is set up, after you run this step.",
+      description: "A SendGrid account for this dealer under DealerDynamo's own SendGrid account, so one dealer's email never affects another's.",
+      completedBy: "Done when DealerDynamo has set up the account, after you run this step.",
+      manual: false,
+    },
+    {
+      track: "EmailGroup",
+      id: "own-email-account",
+      source: "dealerAccount",
+      serverStep: null,
+      modes: dealerOwnedOnly,
+      title: "SendGrid account",
+      description:
+        "The dealer's own SendGrid account, saved as the dealer's email connection. Nothing is created or changed in the dealer's account by this step.",
+      completedBy: "Done when staff save the dealer's SendGrid account here.",
+      manual: false,
+    },
+    {
+      track: "EmailGroup",
+      id: "own-email-keys",
+      source: "dealerKeys",
+      serverStep: null,
+      modes: dealerOwnedOnly,
+      title: "Keys",
+      description: "The API key DealerDynamo uses in the dealer's SendGrid account. SendGrid checks it before it is stored; then staff switch the connection on.",
+      completedBy: "Done when SendGrid has accepted the key and staff have switched the connection on.",
       manual: false,
     },
     {
       track: "EmailGroup",
       id: "subdomain",
       source: "step",
-      modes: bothModes,
+      modes: managedOnly,
       serverStep: "subdomain",
       title: "Sending domain",
-      description: "Sets up the dealer's sending address on a DealerDynamo domain, so its email is trusted by mail providers.",
+      description:
+        "Sets up the dealer's sending address on a DealerDynamo domain, and the address SendGrid reports deliveries, bounces and unsubscribes to, so the dealer's email is trusted and its results come back to the CRM.",
       waitingNote: "The domain's records are spreading across the internet. This usually takes from a few minutes to a few hours.",
-      completedBy: "Done when the domain is confirmed.",
+      completedBy: "Done when SendGrid confirms the domain.",
+      manual: false,
+    },
+    {
+      track: "EmailGroup",
+      id: "own-connect",
+      source: "step",
+      modes: dealerOwnedOnly,
+      serverStep: "subdomain",
+      standsFor: ["subuser"],
+      adoptedMarkerOn: "subuser",
+      title: "Connect account",
+      description:
+        "Adds DealerDynamo's signed event webhook to the dealer's SendGrid account, so deliveries, bounces, unsubscribes and spam reports come back to the CRM. The dealer's other webhooks are not touched.",
+      completedBy: "Done when DealerDynamo has connected the account, after you run this step.",
       manual: false,
     },
     {
@@ -269,8 +315,8 @@ const catalog: Readonly<Record<OnboardingTrack, readonly StepDefinition[]>> = {
       modes: bothModes,
       serverStep: "test-send",
       title: "Test email",
-      description: "Sends a test email to a real address, to show that email works.",
-      waitingNote: "The test email is on its way. This step is done when it is reported delivered.",
+      description: "Sends a test email from one of the dealer's stores to a real customer's address, to show that email works.",
+      waitingNote: "The test email is on its way. This step is done when SendGrid reports it delivered.",
       completedBy: "Done when the test email is reported delivered.",
       manual: false,
     },
@@ -281,7 +327,7 @@ const catalog: Readonly<Record<OnboardingTrack, readonly StepDefinition[]>> = {
       modes: bothModes,
       serverStep: "live",
       title: "Go live",
-      description: "Staff sign-off. From then on the dealer sends email.",
+      description: "Staff sign-off. From then on the dealer's stores send email.",
       completedBy: "Marked as done by staff.",
       manual: true,
     },
@@ -293,9 +339,9 @@ const catalog: Readonly<Record<OnboardingTrack, readonly StepDefinition[]>> = {
       source: "step",
       modes: bothModes,
       serverStep: "domain-requested",
-      title: "Store's own domain",
-      description: "Starts sending from the store's own domain: the dealer publishes the records DealerDynamo gives.",
-      completedBy: "Done when the domain is set up, after you run this step.",
+      title: "Request the store's domain",
+      description: "Sets up the store's own domain in SendGrid. DealerDynamo then shows the DNS records the dealer must publish for it.",
+      completedBy: "Done when SendGrid has set up the domain, after you run this step.",
       manual: false,
     },
     {
@@ -304,9 +350,9 @@ const catalog: Readonly<Record<OnboardingTrack, readonly StepDefinition[]>> = {
       source: "step",
       modes: bothModes,
       serverStep: "domain-verified",
-      title: "Check the store's domain",
-      description: "Checks that the dealer has published the records.",
-      completedBy: "Done when the records are found.",
+      title: "Verify the store's domain",
+      description: "Checks that the dealer has published the DNS records and a DMARC record for the domain.",
+      completedBy: "Done when SendGrid finds the records and the DMARC record is found.",
       manual: false,
     },
     {
@@ -317,7 +363,7 @@ const catalog: Readonly<Record<OnboardingTrack, readonly StepDefinition[]>> = {
       serverStep: "live",
       title: "Store's domain in use",
       description: "The store's email is sent from its own domain.",
-      completedBy: "Done when the domain check succeeds.",
+      completedBy: "Done by DealerDynamo at the moment the domain is verified.",
       manual: false,
     },
   ],
@@ -328,9 +374,10 @@ const catalog: Readonly<Record<OnboardingTrack, readonly StepDefinition[]>> = {
       source: "step",
       modes: bothModes,
       serverStep: "domain-requested",
-      title: "Dealer's own domain",
-      description: "Starts sending from the dealer's own domain: the dealer publishes the records DealerDynamo gives.",
-      completedBy: "Done when the domain is set up, after you run this step.",
+      title: "Request the dealer's domain",
+      description:
+        "Sets up the dealer's own domain in SendGrid, for every store without a domain of its own. DealerDynamo then shows the DNS records the dealer must publish for it.",
+      completedBy: "Done when SendGrid has set up the domain, after you run this step.",
       manual: false,
     },
     {
@@ -339,9 +386,9 @@ const catalog: Readonly<Record<OnboardingTrack, readonly StepDefinition[]>> = {
       source: "step",
       modes: bothModes,
       serverStep: "domain-verified",
-      title: "Check the dealer's domain",
-      description: "Checks that the dealer has published the records.",
-      completedBy: "Done when the records are found.",
+      title: "Verify the dealer's domain",
+      description: "Checks that the dealer has published the DNS records and a DMARC record for the domain.",
+      completedBy: "Done when SendGrid finds the records and the DMARC record is found.",
       manual: false,
     },
     {
@@ -351,8 +398,8 @@ const catalog: Readonly<Record<OnboardingTrack, readonly StepDefinition[]>> = {
       modes: bothModes,
       serverStep: "live",
       title: "Dealer's domain in use",
-      description: "The dealer's email is sent from its own domain.",
-      completedBy: "Done when the domain check succeeds.",
+      description: "The dealer's stores send email from this domain, apart from stores with a domain of their own.",
+      completedBy: "Done by DealerDynamo at the moment the domain is verified.",
       manual: false,
     },
   ],

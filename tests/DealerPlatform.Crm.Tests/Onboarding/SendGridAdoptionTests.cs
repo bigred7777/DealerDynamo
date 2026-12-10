@@ -379,6 +379,9 @@ public sealed class SendGridAdoptionTests(PlatformFixture platform) : IAsyncLife
 
         var refused = await ConnectAsync(h, d, expected: HttpStatusCode.Conflict);
         Assert.Equal("webhooks-would-be-replaced", ReasonCode(refused));
+        // Staff console Task 15: the hosts as data, host names only.
+        var named = Assert.Single(refused.GetProperty("webhookHosts").EnumerateArray());
+        Assert.Equal(("crm.other-vendor.example", false), (named.GetProperty("host").GetString(), named.GetProperty("ours").GetBoolean()));
         var detail = refused.GetProperty("detail").GetString()!;
         Assert.Contains("crm.other-vendor.example", detail, StringComparison.Ordinal);
         foreach (var fragment in new[] { "fake-hook-token", "token=", "/sendgrid/events", "crm.other-vendor.example/" })
@@ -405,6 +408,9 @@ public sealed class SendGridAdoptionTests(PlatformFixture platform) : IAsyncLife
         var limit = await ConnectAsync(h, full, replaceWebhook: true, expected: HttpStatusCode.Conflict);
         Assert.Equal("webhook-limit-reached", ReasonCode(limit));
         Assert.Contains("analytics.third-party.example", limit.GetProperty("detail").GetString()!, StringComparison.Ordinal);
+        Assert.Equal(["crm.other-vendor.example", "analytics.third-party.example"],
+            limit.GetProperty("webhookHosts").EnumerateArray().Select(w => w.GetProperty("host").GetString()!).Order(StringComparer.Ordinal).Reverse().ToArray());
+        Assert.All(limit.GetProperty("webhookHosts").EnumerateArray(), w => Assert.False(w.GetProperty("ours").GetBoolean()));
         Assert.DoesNotContain("fake-hook-token", _seen.Last(), StringComparison.Ordinal);
         Assert.Empty(Writes(h));
     }
@@ -513,6 +519,74 @@ public sealed class SendGridAdoptionTests(PlatformFixture platform) : IAsyncLife
         foreach (var secret in new[] { d.Key, to, ApiFactory.SendGridParentApiKey })
             Assert.DoesNotContain(secret, string.Join("\n", _api.Logs.Entries.Select(e => e.AllText)), StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain(d.Key, everything, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task Own_domain_records_are_read_from_the_dealer_account()
+    {
+        // Staff console Task 15: the read uses the dealer's own key, never the parent key; refused before the account is connected.
+        var h = await HostAsync();
+        var d = await DealerAsync(h);
+        var read = $"/ops/tenants/{d.TenantId}/onboarding/email/own-domain";
+        Assert.Equal(SendGridAdoption.NotConnected, ReasonCode(await SendAsync(h, HttpMethod.Get, read, null, HttpStatusCode.Conflict, ProvisioningFailed)));
+        await ConnectAsync(h, d);
+        await ActAsync(h, d.TenantId, "own-domain", new { domain = "fakemotors-dealer-read.example" });
+        while (h.Fake.Requests.TryDequeue(out _))
+        {
+        }
+        var versions = await StepVersionsAsync(d.TenantId);
+        var provisioned = await ProvisionAuditCountAsync(d.TenantId);
+        var records = await SendAsync(h, HttpMethod.Get, read);
+        Assert.Equal("fakemotors-dealer-read.example", records.GetProperty("domain").GetString());
+        Assert.NotEmpty(records.GetProperty("dnsRecords").EnumerateArray());
+        AssertDealerAccountOnly(h, d);
+        Assert.Empty(Writes(h));
+        // Nothing in onboarding moved and no provisioning action was recorded (reading the key is audited as any key read).
+        Assert.Equal(versions, await StepVersionsAsync(d.TenantId));
+        Assert.Equal(provisioned, await ProvisionAuditCountAsync(d.TenantId));
+
+        // SendGrid refuses the key (401): the read says so and changes nothing, not even the connection's status or last error.
+        var before = await ConnectionAsync(d);
+        h.SendGrid.Intercept = seen => seen.Uri.AbsolutePath.StartsWith("/v3/whitelabel/domains", StringComparison.Ordinal)
+            ? FakeSendGridProvisioning.Error(HttpStatusCode.Unauthorized)
+            : null;
+        var refused = await SendAsync(h, HttpMethod.Get, read, null, HttpStatusCode.BadGateway, ProvisioningFailed);
+        Assert.Equal(SendGridAdoption.AuthFailedCode, ReasonCode(refused));
+        var after = await ConnectionAsync(d);
+        Assert.Equal((before.Status, before.LastError, Convert.ToBase64String(before.RowVersion)), (after.Status, after.LastError, Convert.ToBase64String(after.RowVersion)));
+        Assert.Equal(versions, await StepVersionsAsync(d.TenantId));
+        Assert.Equal(provisioned, await ProvisionAuditCountAsync(d.TenantId));
+    }
+
+    private async Task<string> StepVersionsAsync(Guid tenantId)
+    {
+        await using var db = TenantScope.Create(Sql, tenantId);
+        var rows = await db.Set<MessagingOnboarding>().AsNoTracking().OrderBy(o => o.Id).Select(o => new { o.Id, o.RowVersion }).ToListAsync();
+        return string.Join(",", rows.Select(r => r.Id + ":" + Convert.ToBase64String(r.RowVersion)));
+    }
+
+    private async Task<object?> ProvisionAuditCountAsync(Guid tenantId)
+    {
+        await using var admin = await Db.OpenAsync(Sql.AdminConnectionString, tenantId);
+        return (await Db.QueryAsync(admin, "SELECT COUNT(*) FROM platform.AuditLog WHERE TenantId = @t AND Action = N'Ops:ProvisionEmail'", ("@t", tenantId)))[0][0];
+    }
+
+    [Fact]
+    public async Task A_full_plan_whose_single_webhook_is_on_our_host_names_it_as_ours()
+    {
+        // Staff console Task 15 review (m2): the plan-full path, its one webhook on DealerDynamo's host under another connection's key and
+        // nothing recorded for this connection: the refusal's hosts mark it ours.
+        var h = await HostAsync();
+        var d = await DealerAsync(h);
+        d.Account.MaxWebhooks = 1;
+        var otherKey = System.Buffers.Text.Base64Url.EncodeToString(RandomNumberGenerator.GetBytes(16));
+        h.SendGrid.AddDealerWebhook(d.Account, ApiFactory.WebhooksPublicBaseUrl + SendGridEmailProvider.EventsPath(otherKey));
+        var refused = await ConnectAsync(h, d, expected: HttpStatusCode.Conflict);
+        Assert.Equal(SendGridAdoption.WebhooksWouldBeReplaced, ReasonCode(refused));
+        var host = Assert.Single(refused.GetProperty("webhookHosts").EnumerateArray());
+        Assert.Equal((new Uri(ApiFactory.WebhooksPublicBaseUrl).Host, true), (host.GetProperty("host").GetString(), host.GetProperty("ours").GetBoolean()));
+        Assert.DoesNotContain(otherKey, _seen.Last(), StringComparison.Ordinal);
+        Assert.Empty(Writes(h));
     }
 
     [Fact]
@@ -979,6 +1053,8 @@ public sealed class SendGridAdoptionTests(PlatformFixture platform) : IAsyncLife
         var refused = await ConnectAsync(h, d, expected: HttpStatusCode.Conflict);
         Assert.Equal(SendGridAdoption.WebhooksWouldBeReplaced, ReasonCode(refused));
         Assert.Contains("hooks.dealer.example", refused.GetProperty("detail").GetString()!, StringComparison.Ordinal);
+        var ours = Assert.Single(refused.GetProperty("webhookHosts").EnumerateArray());
+        Assert.Equal(("hooks.dealer.example", true), (ours.GetProperty("host").GetString(), ours.GetProperty("ours").GetBoolean()));
         Assert.DoesNotContain(otherKey, _seen.Last(), StringComparison.Ordinal);
         Assert.Empty(Writes(h));
         Assert.Equal(otherUrl, hook.Url);

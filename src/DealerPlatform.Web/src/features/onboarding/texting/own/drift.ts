@@ -42,7 +42,7 @@ export function driftsOf(tracks: readonly TrackView[], connections: readonly Con
     drifts.push({ code: "twilio-forbidden", stepTitle: serviceStep, tone: "warn", repairStep: { id: "own-keys", label: "Go to Keys" }, repair: "Or enter working keys there." });
   }
   if (campaign?.status === "Done" && campaign.lastError === "campaign-not-approved") {
-    drifts.push({ code: "campaign-not-approved", stepTitle: "the dealer's campaign (in Twilio)", tone: "info" });
+    drifts.push({ code: "campaign-not-approved", stepTitle: "the dealer's campaign (in Twilio)", tone: "info", repair: "Texting stays live for now." });
   }
   return drifts;
 }

@@ -1,4 +1,5 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
+import { HttpResponse } from "msw";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
@@ -179,6 +180,17 @@ describe("Bring-your-own texting", () => {
     expect(JSON.stringify(app.queryClient.getMutationCache().getAll().map((m) => m.state))).not.toContain(routeKey);
   });
 
+  it("A_failed_connections_read_before_saving_the_account_creates_nothing", async () => {
+    const { fake, user } = await open();
+    await user.type(within(panel()).getByRole("textbox", { name: /Account SID/ }), sid);
+    await user.click(within(panel()).getByRole("button", { name: "Save the Twilio account" }));
+    const dialog = await screen.findByRole("dialog");
+    fake.answerWith("connections-list", () => problemResponse(403, "forbidden", "Not allowed."));
+    await user.click(within(dialog).getByRole("button", { name: "Save the Twilio account" }));
+    expect(await within(panel()).findByText("The dealer's connections could not be read, so nothing was created.")).toBeInTheDocument();
+    expect(writes(fake, "connections")).toHaveLength(0);
+  });
+
   it("Someone_else_saving_the_account_meanwhile_means_nothing_is_sent", async () => {
     const { fake, user } = await open();
     await user.type(within(panel()).getByRole("textbox", { name: /Account SID/ }), sid);
@@ -254,9 +266,10 @@ describe("Bring-your-own texting", () => {
     const { app, fake, user } = await open({ connections: [draft()] }, { step: "own-keys" });
     const token = within(panel()).getByLabelText(/^Auth Token/);
     expect(token).toHaveAttribute("type", "password");
-    expect(token).toHaveAttribute("autocomplete", "off");
+    expect(token).toHaveAttribute("autocomplete", "new-password");
     expect(within(panel()).getByLabelText(/^API key secret/)).toHaveAttribute("type", "password");
-    expect(within(panel()).getByLabelText(/^API key secret/)).toHaveAttribute("autocomplete", "off");
+    expect(within(panel()).getByLabelText(/^API key secret/)).toHaveAttribute("autocomplete", "new-password");
+    expect(within(panel()).getByRole("textbox", { name: /API key SID/ })).toHaveAttribute("autocomplete", "off");
     expect(await axe(document.body)).toHaveNoViolations();
 
     // A refused save: the secret fields are empty afterwards (the API key SID, not a secret, stays for the retry).
@@ -308,9 +321,11 @@ describe("Bring-your-own texting", () => {
     expect(await axe(document.body)).toHaveNoViolations();
     const first = writes(fake, "secret")[0];
     expect(first?.ifMatch).toBe(`"${draft().rowVersion}"`);
-    // The retry carries the version the refusal answered with (it recorded the refusal), so it is not refused as stale.
+    // The retry carries the version the refusal answered with (it recorded the refusal), so it is not refused as stale. A connections
+    // read from now on answers the old version, so only the refusal's ETag can pass.
     const recorded = `"${fake.connections()[0]?.rowVersion ?? ""}"`;
     expect(recorded).not.toBe(first?.ifMatch);
+    fake.answerWith("connections-list", () => HttpResponse.json([draft()]));
     await typeKeys(user, goodToken);
     expect(await toast("The keys were checked with Twilio and saved.")).toBeInTheDocument();
     expect(writes(fake, "secret")[1]?.ifMatch).toBe(recorded);
@@ -323,6 +338,7 @@ describe("Bring-your-own texting", () => {
     await typeKeys(user, goodToken);
     expect(await within(panel()).findByText(/different provider account than the one already connected/)).toBeInTheDocument();
     const recorded = `"${fake.connections()[0]?.rowVersion ?? ""}"`;
+    fake.answerWith("connections-list", () => HttpResponse.json([active()]));
     await typeKeys(user, goodToken);
     expect(await toast("The keys were checked with Twilio and saved.")).toBeInTheDocument();
     expect(writes(fake, "secret")[1]?.ifMatch).toBe(recorded);
@@ -413,7 +429,17 @@ describe("Bring-your-own texting", () => {
     expect(rows[2]).toHaveTextContent("Incoming texts: not set.");
     expect(rows[3]).toHaveTextContent("Not approved yet (Twilio says IN_PROGRESS)");
     expect(await axe(document.body)).toHaveNoViolations();
-    // Read once; a re-render, a focus change or a poll does not read it again.
+    // Read once: returning to the browser tab re-reads the onboarding (always stale), but not the list.
+    const reads = fake.reads();
+    act(() => {
+      Object.defineProperty(document, "visibilityState", { value: "hidden", configurable: true });
+      window.dispatchEvent(new Event("visibilitychange"));
+      Object.defineProperty(document, "visibilityState", { value: "visible", configurable: true });
+      window.dispatchEvent(new Event("visibilitychange"));
+    });
+    await waitFor(() => {
+      expect(fake.reads()).toBeGreaterThan(reads);
+    });
     expect(fake.requests.filter((r) => r.path === "sms/adoption")).toHaveLength(1);
   });
 
@@ -444,7 +470,8 @@ describe("Bring-your-own texting", () => {
     await user.click(within(panel()).getByRole("button", { name: "Load the dealer's messaging services" }));
     await user.click(await within(panel()).findByRole("button", { name: "Connect Cedar texting" }));
     const dialog = await screen.findByRole("dialog", { name: 'Connect "Cedar texting" for Cedar Fictional Motors?' });
-    expect(within(dialog).getByText(/Its webhooks now go to crm.example.com and status.example.com. Connecting replaces them/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/Now incoming texts go to crm.example.com and delivery results go to status.example.com. Connecting replaces those addresses/)).toBeInTheDocument();
+    expect(within(dialog).queryByText(/another DealerDynamo connection/)).not.toBeInTheDocument();
     expect(await axe(document.body)).toHaveNoViolations();
     // Cancel sends nothing.
     await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
@@ -459,21 +486,79 @@ describe("Bring-your-own texting", () => {
     });
   });
 
-  it("Our_own_host_of_another_connection_asks_again_before_replacing", async () => {
-    const services = [service({ inboundHost: fakeWebhookHost, statusHost: fakeWebhookHost, ourAddressesOf: "another" })];
+  it("Our_own_host_on_a_service_not_yet_ours_is_named_before_replacing", async () => {
+    const services = [service({ inboundHost: fakeWebhookHost, statusHost: fakeWebhookHost, inboundOf: "another", statusOf: "another" })];
     const { fake, user } = await open({ connections: [active()], twilioAccounts: { [sid]: { authToken: goodToken, services } } }, { step: "own-service" });
     await user.click(within(panel()).getByRole("button", { name: "Load the dealer's messaging services" }));
     await user.click(await within(panel()).findByRole("button", { name: "Connect Cedar texting" }));
+    const dialog = await screen.findByRole("dialog");
+    const ours = within(dialog).getByText(/It may belong to another DealerDynamo connection/);
+    expect(ours).toHaveTextContent(`Now incoming texts go to ${fakeWebhookHost} and delivery results go to ${fakeWebhookHost}, DealerDynamo's own address`);
+    expect(ours).toHaveTextContent("that connection will stop receiving this service's incoming texts and delivery results, including STOP messages");
+    await user.click(within(dialog).getByRole("button", { name: "Replace the webhooks and connect" }));
+    expect(await within(panel()).findByText("The messaging service is connected. Choose a number for each store next.")).toBeInTheDocument();
+    expect(writes(fake, "sms/adopt-service").map((r) => (r.body as { replaceWebhooks: boolean }).replaceWebhooks)).toEqual([true]);
+  });
+
+  it.each<[string, Partial<TwilioServiceFixture>, RegExp, RegExp]>([
+    [
+      "incoming texts elsewhere, delivery results at DealerDynamo",
+      { inboundHost: "crm.example.com", statusHost: fakeWebhookHost, statusOf: "another" },
+      /^Now incoming texts go to crm\.example\.com\. Connecting replaces that address: that system stops receiving this service's incoming texts/,
+      new RegExp(`^Now delivery results go to ${fakeWebhookHost.replace(/\./g, "\\.")}, DealerDynamo's own address.*will stop receiving this service's delivery results[.] Find out`),
+    ],
+    [
+      "delivery results elsewhere, incoming texts at DealerDynamo",
+      { inboundHost: fakeWebhookHost, inboundOf: "another", statusHost: "status.example.com" },
+      /^Now delivery results go to status\.example\.com\. Connecting replaces that address: that system stops receiving this service's delivery results/,
+      new RegExp(`^Now incoming texts go to ${fakeWebhookHost.replace(/\./g, "\\.")}, DealerDynamo's own address.*incoming texts, including STOP messages`),
+    ],
+  ])("Mixed_hosts_name_both_addresses: %s", async (_case, hosts, foreign, ours) => {
+    const { fake, user } = await open({ connections: [active()], twilioAccounts: { [sid]: { authToken: goodToken, services: [service(hosts)] } } }, { step: "own-service" });
+    await user.click(within(panel()).getByRole("button", { name: "Load the dealer's messaging services" }));
+    await user.click(await within(panel()).findByRole("button", { name: "Connect Cedar texting" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText(foreign)).toBeInTheDocument();
+    expect(within(dialog).getByText(ours)).toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "Replace the webhooks and connect" }));
+    expect(await within(panel()).findByText("The messaging service is connected. Choose a number for each store next.")).toBeInTheDocument();
+    expect(writes(fake, "sms/adopt-service").map((r) => (r.body as { replaceWebhooks: boolean }).replaceWebhooks)).toEqual([true]);
+  });
+
+  it("The_second_confirmation_is_built_from_a_fresh_list", async () => {
+    const { fake, user } = await open({ connections: [active()] }, { step: "own-service" });
+    await user.click(within(panel()).getByRole("button", { name: "Load the dealer's messaging services" }));
+    await user.click(await within(panel()).findByRole("button", { name: "Connect Cedar texting" }));
     const first = await screen.findByRole("dialog");
-    expect(within(first).queryByText(/Connecting replaces them/)).not.toBeInTheDocument();
+    expect(within(first).queryByText(/^Now /)).not.toBeInTheDocument();
+    // Meanwhile the dealer points the service at their own system.
+    const account = fake.twilioAccount(sid);
+    const listed = account?.services?.[0];
+    if (listed !== undefined) listed.inboundHost = "crm.example.com";
     await user.click(within(first).getByRole("button", { name: "Connect the service" }));
-    const second = await screen.findByText(/they may belong to another DealerDynamo connection/);
-    expect(second).toHaveTextContent(fakeWebhookHost);
-    expect(second).toHaveTextContent("that connection stops receiving this service's replies and STOP messages");
+    const second = await screen.findByText(/^Now incoming texts go to crm\.example\.com\. Connecting replaces that address/);
+    expect(second).toBeInTheDocument();
+    expect(fake.requests.filter((r) => r.path === "sms/adoption")).toHaveLength(2);
     expect(writes(fake, "sms/adopt-service").map((r) => (r.body as { replaceWebhooks: boolean }).replaceWebhooks)).toEqual([false]);
     await user.click(screen.getByRole("button", { name: "Replace the webhooks and connect" }));
     expect(await within(panel()).findByText("The messaging service is connected. Choose a number for each store next.")).toBeInTheDocument();
     expect(writes(fake, "sms/adopt-service").map((r) => (r.body as { replaceWebhooks: boolean }).replaceWebhooks)).toEqual([false, true]);
+  });
+
+  it("A_refusal_the_fresh_list_cannot_explain_offers_no_replace", async () => {
+    const { fake, user } = await open({ connections: [active()] }, { step: "own-service" });
+    await user.click(within(panel()).getByRole("button", { name: "Load the dealer's messaging services" }));
+    fake.answerWith("sms/adopt-service", () =>
+      problemResponse(409, "provisioning-failed", "The action could not run.", { reasonCode: "webhooks-would-be-replaced", detail: "Hosts." }),
+    );
+    await user.click(await within(panel()).findByRole("button", { name: "Connect Cedar texting" }));
+    await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Connect the service" }));
+    const changed = await screen.findByRole("dialog", { name: '"Cedar texting" was not connected' });
+    expect(within(changed).getByText(/The service's webhooks changed since the list was loaded/)).toBeInTheDocument();
+    expect(within(changed).queryByRole("button", { name: /Replace/ })).not.toBeInTheDocument();
+    expect(await axe(document.body)).toHaveNoViolations();
+    await user.click(within(changed).getByRole("button", { name: "Back to the list" }));
+    expect(writes(fake, "sms/adopt-service")).toHaveLength(1);
   });
 
   it.each<[string, Partial<TwilioServiceFixture>, Partial<FakeOnboardingOptions>, RegExp]>([
@@ -506,7 +591,8 @@ describe("Bring-your-own texting", () => {
     expect(within(panel()).getAllByText(new RegExp(`Code for support: ${code}`)).length).toBeGreaterThan(0);
     // Nothing else changed: the step is not done and the connection records no service.
     expect(fake.overview().tracks[0]?.units[0]?.steps.find((s) => s.step === "messaging-service")?.status).toBe("NotStarted");
-    if (code !== "service-already-adopted") expect(JSON.stringify(fake.connections()[0]?.config)).not.toContain("messagingServiceSid");
+    if (code === "service-already-adopted") expect(fake.connections()[0]?.config).toEqual({ accountSid: sid, verifiedAccountRef: sid, messagingServiceSid: "TestService0009" });
+    else expect(JSON.stringify(fake.connections()[0]?.config)).not.toContain("messagingServiceSid");
   });
 
   it("Managed_era_progress_shows_the_mode_switch_remedy_and_offers_no_connect", async () => {
@@ -600,10 +686,270 @@ describe("Bring-your-own texting", () => {
     expect(screen.queryByRole("button", { name: /Register a store/ })).not.toBeInTheDocument();
   });
 
+  it("Closed_dealer_cannot_load_the_list_on_either_step", async () => {
+    await open({ connections: [connected()], rows: adopted() }, { step: "own-service", dealer: { status: "Closed" } });
+    expect(within(panel()).queryByRole("button", { name: /^Load/ })).not.toBeInTheDocument();
+    server.resetHandlers();
+  });
+
+  it("Closed_dealer_cannot_load_the_numbers", async () => {
+    await open({ connections: [connected()], rows: adopted() }, { step: "own-number", store: north, dealer: { status: "Closed" } });
+    expect(within(panel()).queryByRole("button", { name: /^Load/ })).not.toBeInTheDocument();
+  });
+
   it("Closed_dealer_is_read_only", async () => {
     await open({ connections: [draft()] }, { step: "own-keys", dealer: { status: "Closed" } });
     expect(within(panel()).queryByLabelText(/^Auth Token/)).not.toBeInTheDocument();
     expect(within(panel()).queryByRole("button", { name: /Enter|Switch/ })).not.toBeInTheDocument();
     expect(await axe(document.body)).toHaveNoViolations();
+  });
+
+  it("Keys_are_not_the_mutations_variables_while_the_request_is_in_flight", async () => {
+    const { app, fake, user } = await open({ connections: [draft()] }, { step: "own-keys" });
+    let inFlight: unknown[] = [];
+    fake.answerWith("secret", () => {
+      inFlight = app.queryClient.getMutationCache().getAll().map((m) => ({ status: m.state.status, variables: m.state.variables }));
+      return problemResponse(400, "validation-failed", "The request is not valid.", { errors: { credentials: "twilio-auth-failed" } }, { ETag: '"AAAAAAAAB9E="' });
+    });
+    await typeKeys(user, goodToken, { sid: "test-key-1", secret: keySecret });
+    expect(await within(panel()).findByText(/Twilio did not accept the keys/)).toBeInTheDocument();
+    // The request carried the keys in its body only; the mutation running at that moment held the If-Match value and nothing else.
+    expect(JSON.stringify(writes(fake, "secret")[0]?.body)).toContain(goodToken);
+    expect(inFlight).toEqual([{ status: "pending", variables: `"${draft().rowVersion}"` }]);
+    expect(JSON.stringify(inFlight)).not.toContain(goodToken);
+    expect(JSON.stringify(inFlight)).not.toContain(keySecret);
+  });
+
+  it("Keys_with_no_answer_say_so_and_keep_nothing", async () => {
+    const { app, fake, user } = await open({ connections: [draft()] }, { step: "own-keys" });
+    fake.answerWith("secret", () => HttpResponse.error());
+    await typeKeys(user, goodToken);
+    expect(await within(panel()).findByText("We could not confirm whether the keys were saved.")).toBeInTheDocument();
+    expect(within(panel()).getByText(/check the stored key shown here before you enter the keys again/)).toBeInTheDocument();
+    expect(within(panel()).getByLabelText(/^Auth Token/)).toHaveValue("");
+    expect(JSON.stringify(app.queryClient.getQueryCache().getAll().map((q) => q.state))).not.toContain(goodToken);
+    expect(JSON.stringify(app.queryClient.getMutationCache().getAll().map((m) => m.state))).not.toContain(goodToken);
+    expect(document.body).not.toHaveTextContent(goodToken);
+  });
+
+  it("A_different_account_sid_cannot_switch_off_a_connection_that_got_keys_meanwhile", async () => {
+    const { fake, user } = await open({ connections: [draft()] }, { step: "own-account" });
+    await user.click(within(panel()).getByRole("button", { name: "Use a different Account SID" }));
+    const dialog = await screen.findByRole("dialog", { name: "Use a different Account SID?" });
+    await user.type(within(dialog).getByRole("textbox", { name: /Reason/ }), "Mistyped Account SID");
+    // Meanwhile the dealer enters keys and staff switch the connection on.
+    const id = draft().id;
+    const put = await fetch(new URL(`/ops/tenants/${tenantId}/connections/${id}/secret`, window.location.origin), {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", "If-Match": `"${draft().rowVersion}"` },
+      body: JSON.stringify({ credentials: { twilioAuthToken: goodToken } }),
+    });
+    await fetch(new URL(`/ops/tenants/${tenantId}/connections/${id}/status`, window.location.origin), {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "If-Match": put.headers.get("ETag") ?? "" },
+      body: JSON.stringify({ status: "Active", reason: "Keys accepted" }),
+    });
+    await user.click(within(dialog).getByRole("button", { name: "Switch this one off" }));
+    expect(await within(dialog).findByText("Someone changed this connection after you opened this window, so nothing was changed.")).toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "Reload" }));
+    const explanation = await within(dialog).findByText(/Keys are now stored for this connection/);
+    // The button the person was heading for is gone: focus goes to the explanation, and no "check it" line contradicts it.
+    await waitFor(() => {
+      expect(explanation).toHaveFocus();
+    });
+    expect(within(dialog).queryByText(/Reloaded/)).not.toBeInTheDocument();
+    expect(within(dialog).queryByRole("button", { name: "Switch this one off" })).not.toBeInTheDocument();
+    expect(within(dialog).queryByRole("textbox", { name: /Reason/ })).not.toBeInTheDocument();
+    const disables = writes(fake, "connection-status").filter((r) => (r.body as { status: string }).status === "Disabled");
+    expect(disables).toHaveLength(1);
+    expect(fake.connections()[0]?.status).toBe("Active");
+  });
+
+  it("A_draft_whose_keys_twilio_refused_since_needs_attention_and_cannot_be_switched_on", async () => {
+    await open({ connections: [draft({ secretVersion: 1, secretHint: "-one", config: { accountSid: sid, verifiedAccountRef: sid }, lastError: "twilio-auth-failed" })] }, { step: "own-keys" });
+    expect(railButton(/^2\. Keys, Needs attention$/)).toBeInTheDocument();
+    expect(within(panel()).getByText("Twilio refused the dealer's keys the last time it was asked. Enter working keys before switching the connection on.")).toBeInTheDocument();
+    expect(within(panel()).queryByRole("button", { name: "Switch the connection on" })).not.toBeInTheDocument();
+    expect(within(panel()).queryByText(/The last keys entered were refused/)).not.toBeInTheDocument();
+  });
+
+  it("A_switch_on_refused_by_the_server_shows_its_message", async () => {
+    const { fake, user } = await open({ connections: [draft({ secretVersion: 1, config: { accountSid: sid, verifiedAccountRef: sid } })] }, { step: "own-keys" });
+    fake.answerWith("connection-status", () =>
+      problemResponse(400, "validation-failed", "The request is not valid.", { errors: { status: "Set the connection's secret before activating it." } }),
+    );
+    await user.click(within(panel()).getByRole("button", { name: "Switch the connection on" }));
+    const dialog = await screen.findByRole("dialog");
+    await user.type(within(dialog).getByRole("textbox", { name: /Reason/ }), "Keys accepted");
+    await user.click(within(dialog).getByRole("button", { name: "Switch it on" }));
+    expect(await within(dialog).findByText("Nothing was changed. Set the connection's secret before activating it.")).toBeInTheDocument();
+  });
+
+  it("Choose_number_list_error_points_to_keys", async () => {
+    const { fake, user } = await open({ connections: [connected()], rows: adopted() }, { step: "own-number", store: north });
+    fake.twilioRejectsKeys();
+    await user.click(within(panel()).getByRole("button", { name: "Load the numbers" }));
+    expect(await within(panel()).findByText("Twilio no longer accepts the dealer's keys, so the list could not be read.")).toBeInTheDocument();
+    await user.click(within(panel()).getByRole("button", { name: "Go to Keys" }));
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { level: 3, name: "Step 2: Keys" })).toHaveFocus();
+    });
+    await waitFor(() => {
+      expect(railButton(/^2\. Keys, Needs attention$/)).toBeInTheDocument();
+    });
+  });
+
+  it("Several_drifts_show_at_once", async () => {
+    const rows = adopted("twilio-forbidden").map((r) => (r.step === "campaign" ? { ...r, lastError: "campaign-not-approved" } : r));
+    await open({ connections: [connected({ status: "AuthFailed", lastError: "twilio-auth-failed" })], rows }, { step: "carrier-optout" });
+    expect(screen.getByText(/^Keys: /)).toBeInTheDocument();
+    expect(screen.getByText(/^Choose messaging service: /)).toBeInTheDocument();
+    expect(screen.getByText(/^the dealer's campaign \(in Twilio\): /)).toBeInTheDocument();
+    expect(screen.getByText("Texting stays live for now.")).toBeInTheDocument();
+    expect(await axe(document.body)).toHaveNoViolations();
+  });
+
+  it("A_connection_twilio_refused_shows_a_drift_while_the_step_is_clean", async () => {
+    await open({ connections: [connected({ status: "AuthFailed", lastError: "twilio-auth-failed" })], rows: adopted() }, { step: "carrier-optout" });
+    expect(screen.getByText(/^Keys: /)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Go to Keys" })).toBeInTheDocument();
+  });
+
+  it("Someone_else_saving_the_account_while_one_is_typed_is_said", async () => {
+    const { app, user } = await open();
+    await user.type(within(panel()).getByRole("textbox", { name: /Account SID/ }), "TestAccount0002");
+    await fetch(new URL(`/ops/tenants/${tenantId}/connections`, window.location.origin), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ provider: "Twilio", channel: "Sms", ownership: "Dealer", config: { accountSid: sid } }),
+    });
+    await act(async () => {
+      await app.queryClient.invalidateQueries({ queryKey: ["tenants"] });
+    });
+    expect(await within(panel()).findByText(/Someone else saved the dealer's Twilio account while you were typing/)).toBeInTheDocument();
+    expect(within(panel()).getByText(`Account SID: ${sid}`)).toBeInTheDocument();
+  });
+
+  it.each([
+    ["Active", "Send a test text"],
+    ["Suspended", undefined],
+  ] as const)("Test_text_and_go_live_in_this_mode_for_a_%s_dealer", async (status, button) => {
+    const rows: StepRowFixture[] = [
+      ...adopted(),
+      { track: "SmsBrand", step: "carrier-optout", status: "Done" },
+      { track: "SmsRooftop", rooftopId: north, step: "number", status: "Done", providerRef: "TestNumber0001" },
+    ];
+    const { fake, user } = await open({ connections: [connected()], rows, optedInNumbers: ["+15550100099"] }, { step: "test-send", store: north, dealer: { status } });
+    if (button === undefined) {
+      expect(within(panel()).queryByRole("button", { name: /Send/ })).not.toBeInTheDocument();
+      expect(within(panel()).getAllByText(/Suspended or Closed/).length).toBeGreaterThan(0);
+      return;
+    }
+    await user.type(within(panel()).getByRole("textbox", { name: /Phone number/ }), "+15550100099");
+    await user.click(within(panel()).getByRole("button", { name: button }));
+    await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Send the test text" }));
+    await waitFor(() => {
+      expect(railButton(/^6\. Test text, Waiting$/)).toBeInTheDocument();
+    });
+    fake.setStep({ track: "SmsRooftop", rooftopId: north, step: "test-send", status: "Done" });
+    await user.click(within(panel()).getByRole("button", { name: "Refresh now" }));
+    await waitFor(() => {
+      expect(railButton(/^6\. Test text, Done$/)).toBeInTheDocument();
+    });
+    await user.click(railButton(/^7\. Go live/));
+    await user.click(within(panel()).getByRole("button", { name: "Mark as done" }));
+    expect(await screen.findByRole("dialog", { name: /Put Example North Store live/ })).toBeInTheDocument();
+  });
+
+  // ---- fix round 2: the consent rule and the re-read after a refusal ----
+
+  it.each<[string, Partial<TwilioServiceFixture>, RegExp, RegExp]>([
+    [
+      "incoming texts elsewhere, delivery results at DealerDynamo",
+      { inboundHost: "crm.example.com", statusHost: fakeWebhookHost, statusOf: "another" },
+      /^Now incoming texts go to crm\.example\.com\./,
+      /^Now delivery results go to hooks\.dealerdynamo\.example, DealerDynamo's own address\. It may belong to another DealerDynamo connection/,
+    ],
+    [
+      "delivery results elsewhere, incoming texts at DealerDynamo",
+      { inboundHost: fakeWebhookHost, inboundOf: "another", statusHost: "status.example.com" },
+      /^Now delivery results go to status\.example\.com\./,
+      /^Now incoming texts go to hooks\.dealerdynamo\.example, DealerDynamo's own address\. It may belong to another DealerDynamo connection/,
+    ],
+  ])("The_recorded_service_with_mixed_hosts_names_both_addresses: %s", async (_case, hosts, foreign, ours) => {
+    const { fake, user } = await open(
+      { connections: [connected()], rows: adopted("webhooks-changed", "ActionRequired"), twilioAccounts: { [sid]: { authToken: goodToken, services: [service(hosts)] } } },
+      { step: "own-service" },
+    );
+    await user.click(within(panel()).getByRole("button", { name: "Load the dealer's messaging services" }));
+    await user.click(await within(panel()).findByRole("button", { name: "Connect again Cedar texting" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText(foreign)).toBeInTheDocument();
+    expect(within(dialog).getByText(ours)).toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "Replace the webhooks and connect" }));
+    expect(await within(panel()).findByText("The messaging service is connected. Choose a number for each store next.")).toBeInTheDocument();
+    expect(writes(fake, "sms/adopt-service").map((r) => (r.body as { replaceWebhooks: boolean }).replaceWebhooks)).toEqual([true]);
+  });
+
+  /** Loads the list (no addresses), then the dealer points the service at their own system, and the person connects: refused. */
+  async function refusedAfterTheDealerChangedAnAddress(beforeConfirm: (fake: Awaited<ReturnType<typeof open>>["fake"]) => void) {
+    const opened = await open({ connections: [active()] }, { step: "own-service" });
+    const { fake, user } = opened;
+    await user.click(within(panel()).getByRole("button", { name: "Load the dealer's messaging services" }));
+    await user.click(await within(panel()).findByRole("button", { name: "Connect Cedar texting" }));
+    const listed = fake.twilioAccount(sid)?.services?.[0];
+    if (listed !== undefined) listed.inboundHost = "crm.example.com";
+    beforeConfirm(fake);
+    await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Connect the service" }));
+    return opened;
+  }
+
+  it("A_re_read_that_fails_offers_no_replace: no answer", async () => {
+    const { fake } = await refusedAfterTheDealerChangedAnAddress((f) => {
+      f.answerWith("sms/adoption", () => HttpResponse.error());
+    });
+    const dialog = await screen.findByRole("dialog", { name: '"Cedar texting" was not connected' });
+    expect(within(dialog).getByText("The list could not be read again. Nothing was connected.")).toBeInTheDocument();
+    expect(within(dialog).getByText("The dealer's messaging services could not be read.")).toBeInTheDocument();
+    expect(within(dialog).queryByRole("button", { name: /Replace/ })).not.toBeInTheDocument();
+    expect(writes(fake, "sms/adopt-service").map((r) => (r.body as { replaceWebhooks: boolean }).replaceWebhooks)).toEqual([false]);
+  });
+
+  it("A_re_read_that_fails_offers_no_replace: keys refused", async () => {
+    const { fake } = await refusedAfterTheDealerChangedAnAddress((f) => {
+      f.answerWith("sms/adoption", () => problemResponse(502, "provisioning-failed", "The provider call did not complete.", { reasonCode: "twilio-auth-failed" }));
+    });
+    const dialog = await screen.findByRole("dialog", { name: '"Cedar texting" was not connected' });
+    expect(within(dialog).getByText("The list could not be read again. Nothing was connected.")).toBeInTheDocument();
+    expect(within(dialog).getByText("Twilio no longer accepts the dealer's keys, so the list could not be read.")).toBeInTheDocument();
+    expect(within(dialog).queryByRole("button", { name: /Replace/ })).not.toBeInTheDocument();
+    expect(writes(fake, "sms/adopt-service").map((r) => (r.body as { replaceWebhooks: boolean }).replaceWebhooks)).toEqual([false]);
+  });
+
+  it("A_service_gone_from_the_fresh_list_is_said_and_nothing_is_written", async () => {
+    const { fake } = await refusedAfterTheDealerChangedAnAddress((f) => {
+      f.answerWith("sms/adoption", () => HttpResponse.json({ services: [], truncated: false }));
+    });
+    const dialog = await screen.findByRole("dialog", { name: '"Cedar texting" was not connected' });
+    expect(within(dialog).getByText(/The service is no longer in the dealer's Twilio account/)).toBeInTheDocument();
+    expect(within(dialog).queryByText(/webhooks changed/)).not.toBeInTheDocument();
+    expect(writes(fake, "sms/adopt-service")).toHaveLength(1);
+  });
+
+  it("A_press_during_the_re_read_sends_nothing", async () => {
+    let release: () => void = () => undefined;
+    const { fake, user } = await refusedAfterTheDealerChangedAnAddress((f) => {
+      release = f.holdAdoptionList();
+    });
+    await waitFor(() => {
+      expect(fake.requests.filter((r) => r.path === "sms/adoption")).toHaveLength(2);
+    });
+    const button = within(screen.getByRole("dialog")).getByRole("button", { name: /Connect the service|Working/ });
+    expect(button).toHaveAttribute("aria-disabled", "true");
+    await user.click(button);
+    expect(writes(fake, "sms/adopt-service")).toHaveLength(1);
+    release();
+    expect(await screen.findByText(/^Now incoming texts go to crm\.example\.com\./)).toBeInTheDocument();
+    expect(writes(fake, "sms/adopt-service")).toHaveLength(1);
   });
 });

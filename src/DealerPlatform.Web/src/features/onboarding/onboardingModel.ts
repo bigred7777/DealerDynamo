@@ -76,11 +76,12 @@ export function wizardSteps(
   mode: AccountMode,
 ): WizardStepState[] {
   const unit = unitOf(tracks, track, rooftopId);
+  const channel = channelOf(track);
   return trackSteps(track, mode).map((definition) => {
     const view = definition.serverStep === null ? undefined : serverStep(unit, definition.serverStep);
     if (definition.source === "connection") return { rooftopId, definition, view, status: connectionStatus(connections, rooftopId) };
-    if (definition.source === "dealerAccount") return { rooftopId, definition, view, status: dealerAccountStatus(connections, rooftopId) };
-    if (definition.source === "dealerKeys") return { rooftopId, definition, view, status: dealerKeysStatus(connections, rooftopId) };
+    if (definition.source === "dealerAccount") return { rooftopId, definition, view, status: dealerAccountStatus(connections, rooftopId, channel) };
+    if (definition.source === "dealerKeys") return { rooftopId, definition, view, status: dealerKeysStatus(connections, rooftopId, channel) };
     if (definition.source === "profile") return { rooftopId, definition, view, status: profileStatus(view) };
     const empty: StepView = {
       step: definition.serverStep ?? definition.id,
@@ -96,13 +97,20 @@ export function wizardSteps(
       adopted: false,
     };
     const preparer = definition.preparedBy === undefined ? undefined : serverStep(unit, definition.preparedBy);
-    // Bring-your-own: a messaging service done without the adoption marker was set up in managed mode. It is not this mode's
-    // progress, and connecting the dealer's own service over it is refused: engineering switches modes.
-    if (definition.standsFor !== undefined && view?.status === "Done" && !view.adopted) {
+    // Bring-your-own: a messaging service (or, for email, the SendGrid account step) done without the adoption marker was set up
+    // in managed mode. It is not this mode's progress, and connecting the dealer's own account over it is refused: engineering
+    // switches modes.
+    const marked = definition.adoptedMarkerOn === undefined ? view : serverStep(unit, definition.adoptedMarkerOn);
+    if (definition.standsFor !== undefined && marked?.status === "Done" && !marked.adopted) {
       return { rooftopId, definition, view, status: { state: "needsAttention", words: "Needs attention", code: "mode-switch-not-supported", polls: false } };
     }
     return { rooftopId, definition, view, status: serverStepStatus(view ?? empty, { definition, preparer, now }) };
   });
+}
+
+/** The channel a track belongs to. */
+export function channelOf(track: OnboardingTrack): Channel {
+  return track === "SmsBrand" || track === "SmsRooftop" ? "Sms" : "Email";
 }
 
 /** The URL segment of a track for the step endpoint (`sms-brand`); the server accepts this form. */

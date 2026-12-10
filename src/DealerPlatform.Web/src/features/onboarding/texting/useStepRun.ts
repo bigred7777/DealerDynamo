@@ -11,7 +11,7 @@ export interface StepRunOptions<TValues, TData> {
   send: (api: ApiClient, values: TValues) => Promise<SendResult<TData>>;
   alsoRefresh?: readonly QueryKey[] | undefined;
   /** For a step that is not a server step: whether it is already done, read fresh just before a first run. */
-  alreadyDone?: (() => Promise<boolean>) | undefined;
+  alreadyDone?: (() => Promise<boolean | "unread">) | undefined;
 }
 
 /** Whether the step is already waiting or done in freshly read tracks (someone else got there first). */

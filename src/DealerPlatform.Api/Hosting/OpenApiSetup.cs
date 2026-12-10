@@ -443,6 +443,22 @@ public static class OpenApiSetup
                 ],
             },
             ["blockingStep"] = Text("Onboarding: the earlier step to finish first (onboarding-out-of-order)."),
+            // Staff console Task 15: the webhook refusals of the SendGrid connect action name the hosts as data.
+            ["webhookHosts"] = new OpenApiSchema
+            {
+                Type = JsonSchemaType.Array,
+                Description = "Onboarding (webhooks-would-be-replaced, webhook-limit-reached): the webhooks' host names, read in this request; "
+                              + "ours = DealerDynamo's own host.",
+                Items = new OpenApiSchema
+                {
+                    Type = JsonSchemaType.Object,
+                    Required = new HashSet<string> { "host", "ours" },
+                    Properties = new Dictionary<string, IOpenApiSchema>
+                    {
+                        ["host"] = Text("A host name, never a URL."), ["ours"] = Text("DealerDynamo's own webhook host.", JsonSchemaType.Boolean),
+                    },
+                },
+            },
         };
         if (document.Components?.Schemas?.ContainsKey("ProvisioningView") == true)
             properties["step"] = new OpenApiSchemaReference("ProvisioningView", document);

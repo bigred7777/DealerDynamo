@@ -35,16 +35,19 @@ export function OwnKeysStep({ tenantId, dealerName, step, ready, onRefresh, read
       clearTimeout(timer);
     };
   }, [focusAfter]);
-  const verified = keysVerified(connection);
-  const lastError = connection !== undefined && connection.status !== "AuthFailed" ? connection.lastError : null;
+  const refusedSince = connection?.status === "Draft" && connection.lastError === "twilio-auth-failed";
+  const verified = keysVerified(connection) && !refusedSince;
+  const lastError = connection !== undefined && connection.status !== "AuthFailed" && !refusedSince ? connection.lastError : null;
   const summary =
     connection === undefined
       ? undefined
-      : connection.status === "Active" && verified
-        ? `The connection is switched on: ${dealerName}'s texts go through its own Twilio account.`
-        : verified
-          ? "Twilio accepted the keys. Switch the connection on to use it for texts."
-          : undefined;
+      : refusedSince
+        ? "Twilio refused the dealer's keys the last time it was asked. Enter working keys before switching the connection on."
+        : connection.status === "Active" && verified
+          ? `The connection is switched on: ${dealerName}'s texts go through its own Twilio account.`
+          : verified
+            ? "Twilio accepted the keys. Switch the connection on to use it for texts."
+            : undefined;
   return (
     <StepPanel step={step} lastRefreshed={ready.readAt} onRefresh={onRefresh} readOnly={readOnly} runUnavailable={connection === undefined ? blockedWords(blockedBy ?? "Twilio account") : undefined}>
       {connection !== undefined && (
@@ -120,9 +123,16 @@ export function OwnKeysStep({ tenantId, dealerName, step, ready, onRefresh, read
             </>
           )}
           reasonHelp="For example, that the dealer's keys were accepted. It is kept in the dealer's history with your name."
+          allowed={(c) =>
+            keysVerified(c) && c.status === "Draft" && c.lastError !== "twilio-auth-failed"
+              ? undefined
+              : c.status === "Draft"
+                ? "Twilio's acceptance of the keys is not on record for this connection now, so it cannot be switched on here. Enter working keys first."
+                : "This connection is no longer waiting to be switched on: check the Keys step."
+          }
           send={(api, change) =>
             api.POST("/ops/tenants/{tenantId}/connections/{connectionId}/status", {
-              params: { path: { tenantId, connectionId: connection.id }, header: change.header },
+              params: { path: { tenantId, connectionId: change.connection.id }, header: change.header },
               body: { status: "Active", reason: change.reason },
             })
           }

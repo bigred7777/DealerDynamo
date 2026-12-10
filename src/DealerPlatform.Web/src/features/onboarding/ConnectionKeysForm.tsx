@@ -21,7 +21,7 @@ import {
   type TwilioKeysValues,
 } from "./connectionKeys";
 import styles from "./Onboarding.module.css";
-import { describeStepError } from "./onboardingReasons";
+import { useStepError } from "./reasonChannel";
 import { ReasonLines } from "./ReasonLines";
 import type { Connection } from "./types";
 import { connectionsKey } from "./useOnboarding";
@@ -60,7 +60,8 @@ const emptySendGrid: SendGridKeysValues = { apiKey: "" };
  *
  * A stored key shows only "Key ending 1234, set 9 Dec 2026 by you, verified": no key is ever returned or shown.
  *
- * The keys are never kept: the inputs are `type="password"` (the API key SID, not a secret, is plain text) with `autocomplete="off"`,
+ * The keys are never kept: the inputs are `type="password"` with `autocomplete="new-password"` (the API key SID, not a secret, is
+ * plain text with `autocomplete="off"`),
  * and the secret fields are emptied after every submit, accepted or not (the API key SID stays after a refusal, for the retry). They
  * are not the mutation's variables (only the `If-Match` value is): they sit in a ref for the one request and are taken out of it as it
  * is sent, so the query cache, the mutation cache, the address and storage never hold them, and nothing logs them.
@@ -70,6 +71,7 @@ const emptySendGrid: SendGridKeysValues = { apiKey: "" };
  * result that cannot be confirmed says so and reads the connections again.
  */
 export function ConnectionKeysForm({ provider, connection, onSaved, onCancel, expect }: ConnectionKeysFormProps) {
+  const describeStepError = useStepError();
   const tenantId = useDealerTenantId();
   const queryClient = useQueryClient();
   const toast = useToast();
@@ -198,7 +200,8 @@ export function ConnectionKeysForm({ provider, connection, onSaved, onCancel, ex
   const stored = storedKeyWords(connection, operator?.id);
   const secretField = (name: Path<FieldValues>, label: string, help: string, required: boolean) => (
     <Field label={label} help={help} required={required} error={errors[name as keyof typeof errors]?.message}>
-      <TextInput type="password" autoComplete="off" spellCheck={false} {...register(name as Path<TwilioKeysValues & SendGridKeysValues>)} />
+      {/* Browsers ignore "off" on password fields and may offer to save the key: "new-password" stops that and any autofill. */}
+      <TextInput type="password" autoComplete="new-password" spellCheck={false} {...register(name as Path<TwilioKeysValues & SendGridKeysValues>)} />
     </Field>
   );
   return (
@@ -259,7 +262,7 @@ export function ConnectionKeysForm({ provider, connection, onSaved, onCancel, ex
             {secretField("apiKeySecret", "API key secret", "Optional. Only with the API key SID.", false)}
           </>
         ) : (
-          secretField("apiKey", "API key", "A SendGrid API key with the permissions listed in the staff guide, section 6.1.", true)
+          secretField("apiKey", "API key", "A SendGrid API key with the eight permissions listed on this step.", true)
         )}
         {busy && (
           <p className={styles.line} role="status">

@@ -667,7 +667,8 @@ describe("DealerLayout", () => {
 
     await user.click(within(screen.getByRole("navigation", { name: "Dealer sections" })).getByRole("link", { name: "Email" }));
     await waitFor(() => {
-      expect(app.location()).toBe(paths.dealerEmail(lakesideId));
+      // The email wizard adds its selected step to the address (`?step=`).
+      expect(app.location().split("?")[0]).toBe(paths.dealerEmail(lakesideId));
     });
     expect(screen.getByText(/The dealer was created but the invitation email could not be sent/)).toBeInTheDocument();
 

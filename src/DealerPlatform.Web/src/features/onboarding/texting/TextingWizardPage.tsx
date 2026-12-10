@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { useCallback, useState, type ReactNode } from "react";
 import { systemNow } from "../../../app/clock";
 import { Link, useSearchParams } from "react-router";
 import { ApiError } from "../../../api/problem";
@@ -6,6 +7,8 @@ import { paths, wizardParams } from "../../../app/paths";
 import { Banner, ErrorState, Field, Select, Spinner } from "../../../ui";
 import shared from "../../../ui/shared.module.css";
 import { useDealer, useDealerTenantId } from "../../dealers/useDealer";
+import type { Entitlement } from "../../limits/limitRows";
+import { entitlementsKey } from "../../limits/useContractLimits";
 import styles from "../Onboarding.module.css";
 import { brandUnitOf, channelIncluded, isDealerOwned, stepKey, storeBrandUnits, unitKey, wizardSteps, type WizardStepState } from "../onboardingModel";
 import { firstIncomplete } from "../onboardingStatus";
@@ -131,20 +134,19 @@ export function TextingWizardPage({ now = systemNow }: TextingWizardPageProps) {
     },
     [brandIn, store],
   );
-  // The mode as last worked out (for the polling rule, which is handed the tracks and connections but not the contract limits).
-  const modeRef = useRef<AccountMode>("managed");
+  // The polling rule is handed the tracks and connections; the contract limits it needs for the mode come from their query's data,
+  // so the first polling decision already uses the right mode.
+  const queryClient = useQueryClient();
   const onboarding = useOnboarding(tenantId, {
     now,
     watch: (tracks, connections, when) => {
-      const both = allSteps(tracks, connections, when, modeRef.current);
+      const limits = queryClient.getQueryData<Entitlement[]>(entitlementsKey(tenantId)) ?? [];
+      const both = allSteps(tracks, connections, when, isDealerOwned("Sms", connections, limits, now()) ? "dealerOwned" : "managed");
       return [...both.brand, ...both.store].map((s) => s.status);
     },
   });
   const { ready } = onboarding;
   const mode: AccountMode = ready !== undefined && isDealerOwned("Sms", ready.connections, ready.entitlements, now()) ? "dealerOwned" : "managed";
-  useEffect(() => {
-    modeRef.current = mode;
-  });
   const brand = ready === undefined ? null : brandIn(ready.tracks, mode);
   const shown = ready === undefined ? { brand: [], store: [] } : allSteps(ready.tracks, ready.connections, ready.serverNow(), mode);
   const steps = [...shown.brand, ...shown.store];
@@ -300,6 +302,7 @@ export function TextingWizardPage({ now = systemNow }: TextingWizardPageProps) {
       {mode === "dealerOwned" && store !== undefined && storeBrandUnits(ready.tracks).includes(store) && (
         <p className={styles.line}>
           {storeName(store)} has its own texting registration. Setting that up in a dealer's own Twilio account is not done here: ask engineering.
+          Problems the regular check finds with a separately registered store's setup are not shown here either.
         </p>
       )}
       <WizardLayout

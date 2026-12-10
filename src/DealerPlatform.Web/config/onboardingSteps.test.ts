@@ -74,15 +74,24 @@ describe("onboarding step catalog", () => {
       "SmsBrand/subaccount:connection:managed",
       "SmsBrand/own-account:dealerAccount:dealerOwned",
       "SmsBrand/own-keys:dealerKeys:dealerOwned",
+      "EmailGroup/own-email-account:dealerAccount:dealerOwned",
+      "EmailGroup/own-email-keys:dealerKeys:dealerOwned",
     ]);
-    // Only the bring-your-own service stands for other server steps: the ones the server's adoption marks done with it.
+    // Only the bring-your-own service and the email connect step stand for other server steps: the ones the server's adoption marks
+    // done with them.
     const standing = onboardingTracks.flatMap((track) => allTrackSteps(track).filter((d) => d.standsFor !== undefined).map((d) => `${track}/${d.id}:${(d.standsFor ?? []).join("+")}`));
-    expect(standing).toEqual(["SmsBrand/own-service:business-profile+brand+campaign"]);
-    // And together with its own step, exactly the steps the server's adoption marks done (`OnboardingService.AdoptedSteps`).
+    expect(standing).toEqual(["SmsBrand/own-service:business-profile+brand+campaign", "EmailGroup/own-connect:subuser"]);
+    // And together with its own step, exactly the steps the server's adoption marks done (`OnboardingService.AdoptedSteps`,
+    // `AdoptedEmailSteps`).
     const service = readFileSync(new URL("../../DealerPlatform.Crm/Onboarding/OnboardingService.cs", import.meta.url), "utf8");
-    const adopted = /AdoptedSteps =\s*\[([^\]]*)\]/.exec(service)?.[1]?.split(",").map((name) => constants.get(name.trim().replace("OnboardingSteps.", "")) ?? name.trim());
+    const listed = (name: string) =>
+      new RegExp(`${name} =\\s*\\[([^\\]]*)\\]`).exec(service)?.[1]?.split(",").map((step) => constants.get(step.trim().replace("OnboardingSteps.", "")) ?? step.trim());
     const ownService = allTrackSteps("SmsBrand").find((d) => d.id === "own-service");
-    expect([...(ownService?.standsFor ?? []), ownService?.serverStep]).toEqual(adopted);
+    expect([...(ownService?.standsFor ?? []), ownService?.serverStep]).toEqual(listed("AdoptedSteps"));
+    const connect = allTrackSteps("EmailGroup").find((d) => d.id === "own-connect");
+    expect([...(connect?.standsFor ?? []), connect?.serverStep]).toEqual(listed("AdoptedEmailSteps"));
+    // The email connect step reads managed-era progress where the server does: on the SendGrid account step.
+    expect(connect?.adoptedMarkerOn).toBe("subuser");
   });
 
   it("Step_ids_are_unique_within_each_tab_and_every_track_is_in_one_tab", () => {

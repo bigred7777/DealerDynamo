@@ -1,15 +1,18 @@
 import { Banner } from "../../../../ui";
 import styles from "../../Onboarding.module.css";
-import { describeStepError } from "../../onboardingReasons";
+import { useStepError } from "../../reasonChannel";
 import { ReasonLines } from "../../ReasonLines";
+import type { OnboardingTrack } from "../../types";
 import type { Drift } from "./drift";
 import { useWizard } from "../../wizardContext";
 
 /**
  * The drift banners on a bring-your-own wizard (inside `WizardLayout`): each names the step it shows on, says the guide's words, and
- * offers the repair step. The button only opens that step (focus goes to its heading); it never runs anything by itself.
+ * offers the repair step (of the group's unit of `track`: texting's brand, or email's group). The button only opens that step
+ * (focus goes to its heading); it never runs anything by itself.
  */
-export function DriftBanners({ drifts }: { drifts: readonly Drift[] }) {
+export function DriftBanners({ drifts, track = "SmsBrand" }: { drifts: readonly Drift[]; track?: OnboardingTrack | undefined }) {
+  const describeStepError = useStepError();
   const wizard = useWizard();
   if (drifts.length === 0) return null;
   return (
@@ -24,18 +27,18 @@ export function DriftBanners({ drifts }: { drifts: readonly Drift[] }) {
             live={false}
             title={`${drift.stepTitle}: ${words.title}`}
             action={
-              repair !== undefined && wizard !== undefined && wizard.current !== repair.id
+              repair !== undefined && wizard !== undefined && wizard.current !== repair.id && wizard.canSelectStep(track, null, repair.id)
                 ? {
                     label: repair.label,
                     onClick: () => {
-                      wizard.select(repair.id);
+                      wizard.selectStep(track, null, repair.id);
                     },
                   }
                 : undefined
             }
           >
-            {drift.repair !== undefined && <p className={styles.line}>{drift.repair}</p>}
             <ReasonLines code={drift.code} />
+            {drift.repair !== undefined && <p className={styles.line}>{drift.repair}</p>}
           </Banner>
         );
       })}

@@ -1,9 +1,9 @@
 import styles from "./Onboarding.module.css";
-import { describeStepError } from "./onboardingReasons";
+import { useStepError } from "./reasonChannel";
 
 /** A code's remedy and the codes to give support, under a banner whose title is the code's title. */
 export function ReasonLines({ code }: { code: string }) {
-  const reason = describeStepError(code);
+  const reason = useStepError()(code);
   return (
     <div className={styles.reasonLines}>
       <p className={styles.line}>{reason.remedy}</p>
