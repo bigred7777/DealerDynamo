@@ -1,7 +1,9 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
-import { describe, expect, it } from "vitest";
+import { Profiler } from "react";
+import { act, fireEvent } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
 import { paths, routePatterns } from "../../app/paths";
 import { routes } from "../../app/routes";
@@ -519,7 +521,12 @@ describe("ContractLimitsPage", () => {
     const alert = await within(form()).findByRole("alert");
     fake.answerListWith(() => problemResponse(500, "server-error", "Server error"));
     await user.click(within(alert).getByRole("button", { name: "Reload" }));
-    expect(await screen.findByText("The contract limits could not be refreshed, so what is shown may be out of date.")).toBeInTheDocument();
+    const refreshWords = "The contract limits could not be refreshed, so what is shown may be out of date.";
+    await waitFor(() => {
+      expect(screen.getByTestId("limits-announcer")).toHaveTextContent(refreshWords);
+    });
+    // Shown once as a Banner that is not itself a live region (the announcer speaks it).
+    expect(screen.getAllByText(refreshWords).filter((el) => el.closest("[role=status],[role=alert]") !== null)).toEqual([]);
     expect(screen.getByRole("table", { name: "Texting" })).toBeInTheDocument();
     expect(within(form()).getByRole("textbox", { name: /New value/ })).toHaveValue("12000");
     expect(await within(form()).findByText("The latest values could not be loaded. What you typed is still here. Try Reload again.")).toBeInTheDocument();
@@ -707,6 +714,176 @@ describe("ContractLimitsPage", () => {
     const alert = await within(form()).findByRole("alert");
     expect(alert).toHaveTextContent("Something went wrong. Nothing was sent.");
     expect(fake.writes).toEqual([]);
+  });
+
+  it("Cancel_conflict_on_a_still_scheduled_change_keeps_the_panel", async () => {
+    const { fake, user } = await open();
+    await user.click(screen.getByRole("button", { name: "Cancel the change to monthly text allowance on 1 Jan 2027" }));
+    const panel = screen.getByRole("region", { name: "Cancel this scheduled change" });
+    await user.type(within(panel).getByRole("textbox", { name: /Reason/ }), "Renewal withdrawn");
+    // Someone else gives the renewal an end meanwhile: it is still scheduled.
+    fake.touch(ids.smsAllowanceRenewal, { effectiveTo: "2027-06-01T00:00:00Z" });
+    await user.click(within(panel).getByRole("button", { name: "Cancel the change" }));
+    const alert = await within(panel).findByRole("alert");
+    expect(alert).toHaveTextContent("Someone else changed this scheduled change while you were working.");
+    expect(within(alert).getByRole("button", { name: "Reload" })).toBeInTheDocument();
+    expect(within(panel).getByRole("textbox", { name: /Reason/ })).toHaveValue("Renewal withdrawn");
+    expect(
+      within(panel).getByText(
+        "It will not take effect. The current value of 10,000 texts for the whole group will continue after 1 Jan 2027, until 1 Jun 2027.",
+      ),
+    ).toBeInTheDocument();
+    const fresh = fake.entitlements().find((e) => e.id === ids.smsAllowanceRenewal);
+    await user.click(within(panel).getByRole("button", { name: "Cancel the change" }));
+    await (await toasts()).findByText(/The scheduled change to monthly text allowance was cancelled\./);
+    expect(fake.writes.map((w) => w.ifMatch)).toEqual([expect.stringMatching(/^"/), `"${fresh?.rowVersion ?? ""}"`]);
+  });
+
+  it("Cancel_refused_by_the_server_as_started_closes_with_the_section_banner", async () => {
+    const server_ = { now: new Date("2026-12-31T23:00:00Z") };
+    server.use(...fakeAccountServer({ kind: "staff", session: "full" }).handlers);
+    server.use(...fakeDealer(dealer()).handlers);
+    const fake = fakeLimits(tenantId, { entitlements: contract(), usage: usageRows(), now: () => server_.now });
+    server.use(...fake.handlers);
+    const pageNow = new Date("2026-12-31T23:00:00Z");
+    renderApp(paths.dealerLimits(tenantId), undefined, {
+      routes: withRouteElement(
+        withRouteElement(routes, routePatterns.dealer, <DealerLayout today={pageNow} />),
+        `${routePatterns.dealer}/limits`,
+        <ContractLimitsPage now={() => pageNow} />,
+      ),
+    });
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Cancel the change to monthly text allowance on 1 Jan 2027" }));
+    const panel = screen.getByRole("region", { name: "Cancel this scheduled change" });
+    await user.type(within(panel).getByRole("textbox", { name: /Reason/ }), "Too late");
+    // The server's clock has passed the start (the browser's has not): the server answers 400 on entitlementId.
+    server_.now = new Date("2027-01-01T00:05:00Z");
+    await user.click(within(panel).getByRole("button", { name: "Cancel the change" }));
+    const words = "That change has already started, so it can no longer be cancelled. Change the limit instead.";
+    await waitFor(() => {
+      expect(screen.getByTestId("scheduled-announcer")).toHaveTextContent(words);
+    });
+    expect(screen.queryByRole("region", { name: "Cancel this scheduled change" })).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 3, name: "Scheduled changes" })).toHaveFocus();
+    expect(fake.writes.map((w) => w.kind)).toEqual(["cancel"]);
+    // The section Banner is not a second live region.
+    expect(screen.getAllByText(words).filter((el) => el.closest("[role=status],[role=alert]") !== null)).toEqual([]);
+  });
+
+  it("Cancel_conflict_whose_re_read_fails_keeps_the_panel", async () => {
+    const { fake, user } = await open();
+    await user.click(screen.getByRole("button", { name: "Cancel the change to monthly text allowance on 1 Jan 2027" }));
+    const panel = screen.getByRole("region", { name: "Cancel this scheduled change" });
+    await user.type(within(panel).getByRole("textbox", { name: /Reason/ }), "Withdrawn");
+    fake.answerWritesWith(() => problemResponse(412, "precondition-failed", "The resource was changed by someone else."));
+    fake.answerListWith(() => problemResponse(500, "server-error", "Server error"));
+    await user.click(within(panel).getByRole("button", { name: "Cancel the change" }));
+    expect(await within(panel).findByRole("alert")).toHaveTextContent("We could not check what happened to that change. Reload the page.");
+    expect(within(panel).getByRole("textbox", { name: /Reason/ })).toHaveValue("Withdrawn");
+  });
+
+  it("Cancel_of_a_change_that_is_no_longer_there_says_so_neutrally", async () => {
+    const { fake, user } = await open();
+    await user.click(screen.getByRole("button", { name: "Cancel the change to monthly text allowance on 1 Jan 2027" }));
+    const panel = screen.getByRole("region", { name: "Cancel this scheduled change" });
+    await user.type(within(panel).getByRole("textbox", { name: /Reason/ }), "Withdrawn");
+    fake.answerWritesWith(() => problemResponse(404, "not-found", "The tenant or record was not found."));
+    fake.answerListWith(() => HttpResponse.json(fake.entitlements().filter((e) => e.id !== ids.smsAllowanceRenewal)));
+    await user.click(within(panel).getByRole("button", { name: "Cancel the change" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("scheduled-announcer")).toHaveTextContent("That change is no longer there.");
+    });
+  });
+
+  it("Summary_clock_refreshes_on_its_interval_and_on_focus_only_when_the_words_change", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      const clock = { now: new Date("2026-12-31T23:59:30Z") };
+      let commits = 0;
+      server.use(...fakeAccountServer({ kind: "staff", session: "full" }).handlers);
+      server.use(...fakeDealer(dealer()).handlers);
+      const fake = fakeLimits(tenantId, { entitlements: contract(), usage: usageRows(), now: () => clock.now });
+      server.use(...fake.handlers);
+      renderApp(paths.dealerLimits(tenantId), undefined, {
+        routes: withRouteElement(
+          withRouteElement(routes, routePatterns.dealer, <DealerLayout today={clock.now} />),
+          `${routePatterns.dealer}/limits`,
+          <Profiler id="limits" onRender={() => (commits += 1)}>
+            <ContractLimitsPage now={() => clock.now} />
+          </Profiler>,
+        ),
+      });
+      const user = userEvent.setup();
+      await screen.findByRole("table", { name: "Texting" });
+      await user.click(within(row("Texting", "Monthly text allowance")).getByRole("button"));
+      const box = form();
+      await user.type(within(box).getByRole("textbox", { name: /New value/ }), "12000");
+      const before = /from 10,000 texts to 12,000 texts, starting today, until 1 Jan 2027/;
+      expect(within(box).getByText(before)).toBeInTheDocument();
+
+      // Time passes, the words do not change: nothing is re-rendered.
+      clock.now = new Date("2026-12-31T23:59:45Z");
+      const settled = commits;
+      act(() => {
+        vi.advanceTimersByTime(15_000);
+      });
+      act(() => {
+        fireEvent.focus(window);
+      });
+      expect(commits).toBe(settled);
+
+      // A boundary passes: the next tick shows the new sentence.
+      clock.now = new Date("2027-01-01T00:00:05Z");
+      act(() => {
+        vi.advanceTimersByTime(15_000);
+      });
+      expect(within(box).getByText(/from 15,000 texts to 12,000 texts, starting today\.$/)).toBeInTheDocument();
+
+      // And on focus: back before the boundary (a clock correction), the sentence follows at once.
+      clock.now = new Date("2026-12-31T23:59:50Z");
+      act(() => {
+        fireEvent.focus(window);
+      });
+      expect(within(box).getByText(before)).toBeInTheDocument();
+      expect(fake.writes).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("A_clock_refresh_during_a_save_waits_until_the_save_settles", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    try {
+      const clock = { now: new Date("2026-12-31T23:59:30Z") };
+      const { fake, user } = await openAt(clock);
+      await user.click(within(row("Texting", "Monthly text allowance")).getByRole("button"));
+      const box = form();
+      let release: () => void = () => undefined;
+      fake.answerWritesWith(async () => {
+        await new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        return problemResponse(500, "server-error", "Server error");
+      });
+      await fillAndSave(user, { value: "12000" });
+      // (waitFor polls with setInterval, which is faked here: wait on real timeouts instead.)
+      for (let i = 0; i < 100 && fake.writes.length === 0; i += 1) await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(fake.writes).toHaveLength(1);
+      const before = /from 10,000 texts to 12,000 texts, starting today, until 1 Jan 2027/;
+      clock.now = new Date("2027-01-01T00:00:05Z");
+      act(() => {
+        vi.advanceTimersByTime(15_000);
+      });
+      expect(within(box).getByText(before)).toBeInTheDocument();
+      release();
+      expect(await within(box).findByText("We could not confirm whether the change was saved.")).toBeInTheDocument();
+      await waitFor(() => {
+        expect(within(box).getByText(/from 15,000 texts to 12,000 texts, starting today\.$/)).toBeInTheDocument();
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("Unknown_limit_key_is_shown_under_other", async () => {

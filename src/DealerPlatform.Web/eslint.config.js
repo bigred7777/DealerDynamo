@@ -171,6 +171,7 @@ export default tseslint.config(
         ...requestMembers,
         { selector: "NewExpression[callee.name='Date'][arguments.length=0]", message: "Read the time from the injected `now` clock." },
         { selector: "CallExpression[callee.object.name='Date'][callee.property.name='now']", message: "Read the time from the injected `now` clock." },
+        { selector: "CallExpression[callee.name='Date']", message: "Read the time from the injected `now` clock." },
       ],
     },
   },

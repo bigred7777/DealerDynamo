@@ -116,7 +116,7 @@ export interface FakeLimits {
   /** Answer reads of the list with this instead (for a failed re-read); undefined goes back to the list. */
   answerListWith: (respond: (() => Response) | undefined) => void;
   /** Answer the next writes with this instead of the fake's rules (for 5xx, network failures, refusals). */
-  answerWritesWith: (respond: (() => Response) | undefined) => void;
+  answerWritesWith: (respond: (() => Response | Promise<Response>) | undefined) => void;
 }
 
 const overlaps = (aFrom: number, aTo: number | null, bFrom: number, bTo: number | null) => {
@@ -139,7 +139,7 @@ export function fakeLimits(tenantId: string, options: FakeLimitsOptions = {}): F
   const now = options.now ?? (() => fakeServerNow);
   let rows = [...(options.entitlements ?? [])];
   let usageRows = options.usage ?? [];
-  let override: (() => Response) | undefined;
+  let override: (() => Response | Promise<Response>) | undefined;
   let listOverride: (() => Response) | undefined;
   let lists = 0;
   const writes: WriteRecord[] = [];
@@ -183,7 +183,7 @@ export function fakeLimits(tenantId: string, options: FakeLimitsOptions = {}): F
       if (!same(params["tenantId"])) return undefined;
       const body = (await request.json()) as GrantRequest;
       writes.push({ kind: "grant", ifMatch: request.headers.get("If-Match"), body });
-      if (override !== undefined) return override();
+      if (override !== undefined) return await override();
       if (body.effectiveFrom === undefined || body.effectiveFrom === null) return invalid("effectiveFrom", "Required.");
       const key = body.key ?? "";
       const refused = checkTerms(key, body.value, body.contractRef, body.reason);
@@ -212,7 +212,7 @@ export function fakeLimits(tenantId: string, options: FakeLimitsOptions = {}): F
       const body = (await request.json()) as ReplaceRequest;
       const ifMatch = request.headers.get("If-Match");
       writes.push({ kind: "replace", entitlementId: id, ifMatch, body });
-      if (override !== undefined) return override();
+      if (override !== undefined) return await override();
       const old = rows.find((e) => e.id === id);
       if (old === undefined) return problemResponse(404, "not-found", "The tenant or record was not found.");
       if (ifMatch === null) return problemResponse(428, "precondition-required", "Changing an entitlement needs an If-Match header.");
@@ -245,7 +245,7 @@ export function fakeLimits(tenantId: string, options: FakeLimitsOptions = {}): F
       const body = (await request.json()) as EndRequest;
       const ifMatch = request.headers.get("If-Match");
       writes.push({ kind: "end", entitlementId: id, ifMatch, body });
-      if (override !== undefined) return override();
+      if (override !== undefined) return await override();
       if (body.endAt === undefined || body.endAt === null) return invalid("endAt", "Required.");
       if ((body.reason ?? "").trim() === "") return invalid("reason", "Required to end an entitlement.");
       const old = rows.find((e) => e.id === id);
@@ -265,7 +265,7 @@ export function fakeLimits(tenantId: string, options: FakeLimitsOptions = {}): F
       const body = (await request.json()) as CancelRequest;
       const ifMatch = request.headers.get("If-Match");
       writes.push({ kind: "cancel", entitlementId: id, ifMatch, body });
-      if (override !== undefined) return override();
+      if (override !== undefined) return await override();
       if (ifMatch === null) return problemResponse(428, "precondition-required", "Changing an entitlement needs an If-Match header.");
       const scheduled = rows.find((e) => e.id === id);
       if (scheduled === undefined) return problemResponse(404, "not-found", "The tenant or record was not found.");

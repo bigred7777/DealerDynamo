@@ -173,6 +173,11 @@ export function ContractLimitsPage({ now = systemNow }: ContractLimitsPageProps)
   }
 
   const list = entitlements.data;
+  const refreshWarning = !entitlements.isError
+    ? undefined
+    : entitlements.error instanceof ApiError && entitlements.error.status === 403
+      ? "You no longer have access to this dealer's contract limits, so what is shown may be out of date."
+      : "The contract limits could not be refreshed, so what is shown may be out of date.";
   const tables: LimitTables = buildLimitTables(list, rooftops, usage.data ?? []);
   const warnings = usageWarnings(tables);
   const scheduled = scheduledChanges(list);
@@ -339,14 +344,15 @@ export function ContractLimitsPage({ now = systemNow }: ContractLimitsPageProps)
         What the contract allows. Only DealerDynamo staff can change these. The dealer's administrators see the same list, read-only.
       </p>
       {isClosed && <p className={styles.line}>This dealer is closed, so its contract limits cannot be changed.</p>}
-      {entitlements.isError && (
+      {/* Always present, so the refresh warning below is announced when it appears (and only here). */}
+      <span aria-live="polite" aria-atomic="true" className={shared.visuallyHidden} data-testid="limits-announcer">
+        {refreshWarning ?? ""}
+      </span>
+      {refreshWarning !== undefined && (
         <Banner
           tone="warn"
-          title={
-            entitlements.error instanceof ApiError && entitlements.error.status === 403
-              ? "You no longer have access to this dealer's contract limits, so what is shown may be out of date."
-              : "The contract limits could not be refreshed, so what is shown may be out of date."
-          }
+          live={false}
+          title={refreshWarning}
           action={
             retryable(entitlements.error)
               ? {
@@ -403,7 +409,8 @@ export function ContractLimitsPage({ now = systemNow }: ContractLimitsPageProps)
         <span aria-live="polite" aria-atomic="true" className={shared.visuallyHidden} data-testid="scheduled-announcer">
           {scheduledNotice?.text ?? ""}
         </span>
-        {scheduledNotice !== undefined && <Banner key={scheduledNotice.id} tone="warn" title={scheduledNotice.text} />}
+        {/* Said through the announcer above only, so it is not spoken twice. */}
+        {scheduledNotice !== undefined && <Banner key={scheduledNotice.id} tone="warn" title={scheduledNotice.text} live={false} />}
         {scheduled.length === 0 ? (
           <p className={styles.line}>No changes are scheduled.</p>
         ) : (

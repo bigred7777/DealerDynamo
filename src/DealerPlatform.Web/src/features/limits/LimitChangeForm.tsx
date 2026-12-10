@@ -1,6 +1,6 @@
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useQueryClient } from "@tanstack/react-query";
-import { useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useForm, useWatch } from "react-hook-form";
 import { ifMatchFromRowVersion } from "../../api/etag";
 import { toApiError } from "../../api/problem";
@@ -322,18 +322,33 @@ export function LimitChangeForm({
   useEffect(() => {
     wordsAt.current = (at) => `${describeAt(at)?.text ?? ""}|${nowLineAt(at)}`;
   });
+  // While a save is in flight the sentence must not move under it; the refresh waits until the save has settled.
+  const saving = useRef(false);
   useEffect(() => {
-    const refresh = () => {
-      const at = now();
-      setClockNow((previous) => (wordsAt.current(at) === wordsAt.current(previous) ? previous : at));
-    };
+    saving.current = busy;
+  }, [busy]);
+  const shownAt = useRef(clockNow);
+  useEffect(() => {
+    shownAt.current = clockNow;
+  }, [clockNow]);
+  const refreshClock = useCallback(() => {
+    if (saving.current) return;
+    const at = now();
+    // No state update at all when the words would not change, so nothing re-renders.
+    if (wordsAt.current(at) !== wordsAt.current(shownAt.current)) setClockNow(at);
+  }, [now]);
+  useEffect(() => {
+    if (!busy) refreshClock();
+  }, [busy, refreshClock]);
+  useEffect(() => {
+    const refresh = refreshClock;
     const timer = setInterval(refresh, 15_000);
     window.addEventListener("focus", refresh);
     return () => {
       clearInterval(timer);
       window.removeEventListener("focus", refresh);
     };
-  }, [now]);
+  }, [refreshClock]);
 
   const valueHelp = nowLineAt(clockNow);
   const unit = definition.allowance?.unit;

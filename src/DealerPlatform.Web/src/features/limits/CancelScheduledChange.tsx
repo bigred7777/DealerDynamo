@@ -91,9 +91,10 @@ export function CancelScheduledChange({
 
   const cancel = useAppMutation({
     gcTime: 0,
-    mutationFn: async (reason: string, { api }) => {
+    // The row version travels with the request: after a conflict and a re-read, the next confirm sends the version just read.
+    mutationFn: async ({ reason, rowVersion }: { reason: string; rowVersion: string }, { api }) => {
       const { data, error, response } = await api.POST("/ops/tenants/{tenantId}/entitlements/{entitlementId}/cancel", {
-        params: { path: { tenantId, entitlementId: period.id }, header: ifMatchFromRowVersion(period.rowVersion) },
+        params: { path: { tenantId, entitlementId: period.id }, header: ifMatchFromRowVersion(rowVersion) },
         body: { reason },
       });
       if (data === undefined || !response.ok) throw toApiError(response, error);
@@ -125,23 +126,56 @@ export function CancelScheduledChange({
         return;
       }
       try {
-        await cancel.mutateAsync(values.reason.trim());
+        await cancel.mutateAsync({ reason: values.reason.trim(), rowVersion: period.rowVersion });
       } catch (error) {
         if (isSessionEnded(error)) return;
         const gone =
           error instanceof ApiError &&
           (error.status === 412 || error.status === 404 || (error.status === 400 && error.fieldErrors?.["entitlementId"] !== undefined));
         if (gone) {
-          // Read again and say what happened to the change: the item (and this panel) may go with the new list.
+          // Read again and find out what happened to the change before saying anything.
           await queryClient.invalidateQueries({ queryKey: limitsKey(tenantId) });
+          if (queryClient.getQueryState(entitlementsKey(tenantId))?.status === "error") {
+            if (!mounted.current) return;
+            show(
+              {
+                lines: ["We could not check what happened to that change. Reload the page.", "Nothing was saved. What you typed is still here."],
+                reload: false,
+                unconfirmed: false,
+                fields: {},
+              },
+              true,
+            );
+            return;
+          }
           const latest = queryClient.getQueryData<Entitlement[]>(entitlementsKey(tenantId))?.find((e) => e.id === period.id);
-          const cancelled = latest === undefined || (latest.effectiveTo !== null && Date.parse(latest.effectiveTo) <= Date.parse(latest.effectiveFrom));
-          onRefused(
-            cancelled
-              ? "Someone else already cancelled that change."
-              : Date.parse(latest.effectiveFrom) <= now().getTime()
-                ? startedWords
-                : "Someone else changed that scheduled change while you were working, so it was not cancelled. Check it below and try again.",
+          if (latest === undefined) {
+            onRefused("That change is no longer there.");
+            return;
+          }
+          if (latest.effectiveTo !== null && Date.parse(latest.effectiveTo) <= Date.parse(latest.effectiveFrom)) {
+            onRefused("Someone else already cancelled that change.");
+            return;
+          }
+          // Started by the server's clock (the state it reports), or by ours.
+          if (latest.state !== "future" || Date.parse(latest.effectiveFrom) <= now().getTime()) {
+            onRefused(startedWords);
+            return;
+          }
+          // Still scheduled, but changed by someone else: keep the panel and what was typed; the preview above is from the re-read,
+          // and the next confirm sends the version just read.
+          if (!mounted.current) return;
+          show(
+            {
+              lines: [
+                "Someone else changed this scheduled change while you were working.",
+                "Nothing was saved. Check what cancelling it will do now (above), then confirm again. What you typed is still here.",
+              ],
+              reload: true,
+              unconfirmed: false,
+              fields: {},
+            },
+            true,
           );
           return;
         }
