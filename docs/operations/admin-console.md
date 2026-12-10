@@ -287,8 +287,8 @@ If something is missing, the dealer must do it in Twilio first.
 
 1. Set the contract limit `sms.dealerOwnedAccount` to true, along with texting itself and the allowances.
 2. Create the dealer's bring-your-own texting connection with their Account SID. If the dealer's account has Twilio's built-in STOP replies
-   switched on (it usually does), set the "provider handles STOP replies" setting (`providerHandlesStopReply`) on this connection now:
-   see "Duplicate STOP confirmations" below.
+   switched on (it usually does), set the "provider handles STOP replies" setting (`providerHandlesStopReply`) on this connection now
+   (it can also be changed later): see "Duplicate STOP confirmations" below.
 3. The dealer (or staff) enters the keys. Once they are accepted, switch the connection on.
 4. Look at the list of the dealer's messaging services. For each one it shows the campaign and whether it is approved, its numbers, and
    where its webhook addresses currently point (the host name only).
@@ -338,11 +338,14 @@ the check, texting stays live and the step shows `twilio-forbidden` until a late
 **Duplicate STOP confirmations.** A dealer's own Twilio account usually has Twilio's built-in STOP replies switched on. Twilio then answers
 a customer's STOP itself, and the platform would send its own confirmation too, so the customer gets two. To prevent this, set the
 "provider handles STOP replies" setting on the dealer's texting connection. The platform still records every opt-out; it just does not
-send its own confirmation. There is not yet a way to change this setting after the connection has been created, so set it when you create
-the connection. Check it before you mark the STOP handling step done.
+send its own confirmation. You can choose it when you create the connection, and change it later on the existing connection, for a
+managed or a bring-your-own texting connection alike (not while the connection is switched off). A change needs a reason, which is
+recorded with your name and the old and new setting. The next STOP confirmation follows the new setting. Check it before you mark the STOP
+handling step done, and again whenever the dealer switches Twilio's STOP replies on or off.
 
 Set it only if the dealer's account really has Twilio's STOP replies switched on. If you set it on an account without them, **the
-customer gets no confirmation at all**: Twilio sends none and the platform sends none.
+customer gets no confirmation at all**: Twilio sends none and the platform sends none. If you leave it off on an account with them, the
+customer gets two confirmations.
 
 ### 6.3 Bring-your-own SendGrid
 
@@ -404,6 +407,7 @@ These are the codes you may see for the features in this guide. Codes from manag
 | `account-changed` | The keys belong to a different provider account than the one already connected. Nothing was stored. | Ask the dealer for keys to the connected account. Moving a dealer to another account is not supported in this release. |
 | `dealer-owned-needs-verification` | Keys for a bring-your-own account were sent through the route for managed accounts, which does not check them with the provider. | Enter the keys through the bring-your-own route. If you see this in normal use, report it to engineering. |
 | `not-dealer-owned` | A bring-your-own action was tried on a channel or connection that is managed. | Check the contract limit and the connection. |
+| `connection-disabled` | A setting (such as "provider handles STOP replies") was changed on a connection that is switched off. Nothing was changed. | Switch the connection on first, or change the connection that replaced it. |
 | `dealer-connection-missing` | The dealer has no bring-your-own connection for this channel yet. | Create it (section 6.2 or 6.3, step 2). |
 | `dealer-keys-not-verified` | The dealer's keys have not been entered and accepted yet. | Have the dealer enter the keys. |
 | `twilio-auth-failed` | Twilio did not accept the keys: a wrong Account SID or Auth Token, a key pair of another account, or a Restricted API key without the permissions it needs. Seen on the connection or an onboarding step after connecting, it means the stored keys (or the Auth Token alone) stopped working, and texting at that dealer stops. | Ask the dealer for the current Auth Token, or a Standard API key. Texting resumes as soon as working keys are accepted. |

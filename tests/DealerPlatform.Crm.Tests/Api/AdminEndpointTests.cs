@@ -311,8 +311,10 @@ public sealed class AdminEndpointTests(PlatformFixture platform) : IAsyncLifetim
             "encryptionKeyId", "secretVersion");
 
         var mine = list.EnumerateArray().Single(c => c.GetProperty("id").GetGuid() == dealer);
-        Assert.Equal(["channel", "id", "lastErrorCode", "lastVerifiedAt", "ownership", "provider", "rooftopId", "rowVersion", "secretHint", "secretSetAt",
-            "secretSetBy", "status"], Names(mine));
+        // Plan 6 Task 2: providerHandlesStopReply joins the allow-list (a Twilio connection's STOP-reply setting; null for SendGrid).
+        Assert.Equal(["channel", "id", "lastErrorCode", "lastVerifiedAt", "ownership", "provider", "providerHandlesStopReply", "rooftopId", "rowVersion",
+            "secretHint", "secretSetAt", "secretSetBy", "status"], Names(mine));
+        Assert.Equal(JsonValueKind.Null, mine.GetProperty("providerHandlesStopReply").ValueKind);
         Assert.Equal(("Email", "SendGrid", "Dealer", "6161"), (mine.GetProperty("channel").GetString(), mine.GetProperty("provider").GetString(),
             mine.GetProperty("ownership").GetString(), mine.GetProperty("secretHint").GetString()));
         Assert.Equal(Staff, mine.GetProperty("secretSetBy").GetString());
@@ -321,6 +323,8 @@ public sealed class AdminEndpointTests(PlatformFixture platform) : IAsyncLifetim
         // A managed connection: that it exists, its channel and status, that it is managed; nothing about its secret.
         var theirs = list.EnumerateArray().Single(c => c.GetProperty("id").GetGuid() == managed);
         Assert.Equal(("Sms", "Managed"), (theirs.GetProperty("channel").GetString(), theirs.GetProperty("ownership").GetString()));
+        Assert.Equal(Names(mine), Names(theirs));
+        Assert.False(theirs.GetProperty("providerHandlesStopReply").GetBoolean()); // a setting, not a secret: shown for a managed connection too
         foreach (var field in new[] { "secretHint", "secretSetAt", "secretSetBy", "lastVerifiedAt", "lastErrorCode", "rowVersion" })
             Assert.Equal(JsonValueKind.Null, theirs.GetProperty(field).ValueKind);
     }

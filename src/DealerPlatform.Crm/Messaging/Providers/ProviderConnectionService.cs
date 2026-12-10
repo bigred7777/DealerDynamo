@@ -1,6 +1,8 @@
 using System.Text.Json;
 using DealerPlatform.Crm.Contacts;
 using DealerPlatform.Data;
+using DealerPlatform.Data.Auditing;
+using DealerPlatform.Data.Interceptors;
 using DealerPlatform.Data.Integration;
 using DealerPlatform.Data.Platform;
 using DealerPlatform.Security.Encryption;
@@ -72,6 +74,12 @@ public sealed class ProviderConnectionService(IFieldEncryptor encryptor, TimePro
     /// on a dealer-owned connection (409): its keys are stored only once verified, through <see cref="PutDealerSecretAsync(PlatformDbContext, Guid, ProviderCredentials, string, CancellationToken)"/>.
     /// </summary>
     public const string DealerOwnedNeedsVerification = "dealer-owned-needs-verification";
+
+    /// <summary>
+    /// Plan 6 Task 2: reason code of a <see cref="ConnectionWriteResult.Conflict"/> for a settings change on a
+    /// <see cref="ProviderConnectionStatus.Disabled"/> connection (re-activate it first, or change the connection that replaced it).
+    /// </summary>
+    public const string ConnectionDisabled = "connection-disabled";
 
     /// <summary>Plan 5 Task 7: the config member naming a dealer-owned Twilio connection's account (required; not a secret).</summary>
     public const string AccountSidKey = "accountSid";
@@ -657,6 +665,130 @@ public sealed class ProviderConnectionService(IFieldEncryptor encryptor, TimePro
             throw new InvalidOperationException("The provisioned connection config is not valid: " + error);
         row.ConfigJson = json;
         await db.SaveChangesAsync(ct);
+    }
+
+    /// <summary>The config member that says the provider answers STOP itself (<see cref="ProviderConnectionContext.ProviderHandlesStopReply"/>).</summary>
+    public const string ProviderHandlesStopReplyKey = "providerHandlesStopReply";
+
+    /// <summary>
+    /// Plan 6 Task 2: a connection's STOP-reply setting as the connection lists show it: for a Twilio connection whether its config's
+    /// <see cref="ProviderHandlesStopReplyKey"/> is JSON <c>true</c> (read exactly as the senders read it, so a missing member, a string or
+    /// unreadable config is false); null for any other provider (the setting does not exist there).
+    /// </summary>
+    public static bool? ProviderHandlesStopReplyOf(ProviderConnection connection)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        if (connection.Provider != ProviderKind.Twilio)
+            return null;
+        try
+        {
+            using var config = JsonDocument.Parse(string.IsNullOrWhiteSpace(connection.ConfigJson) ? "{}" : connection.ConfigJson);
+            return config.RootElement.ValueKind == JsonValueKind.Object
+                   && config.RootElement.TryGetProperty(ProviderHandlesStopReplyKey, out var value) && value.ValueKind == JsonValueKind.True;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Plan 6 Task 2: an operator changes a Twilio connection's "provider handles STOP replies" setting after creation. Sets the
+    /// <see cref="ProviderHandlesStopReplyKey"/> member of the config to the JSON boolean <paramref name="value"/> and changes nothing else (no
+    /// other config member, nor the secret, its version or hint, the status or the ownership). Platform-owned and dealer-owned connections
+    /// alike, in any status but <see cref="ProviderConnectionStatus.Disabled"/> (<see cref="ConnectionWriteResult.Conflict"/>
+    /// <see cref="ConnectionDisabled"/>); any other provider is <see cref="ConnectionWriteResult.Invalid"/> on <c>providerHandlesStopReply</c>; a
+    /// stored config that is not a readable JSON object is <see cref="ConnectionWriteResult.Invalid"/> on <c>config</c> (nothing written). On
+    /// success the Ok result's row version equals <paramref name="ifMatch"/> exactly when nothing changed.
+    /// <para>
+    /// In the caller's transaction (or one opened here) the row is read <c>WITH (UPDLOCK, ROWLOCK)</c> and must still be at
+    /// <paramref name="ifMatch"/> (else <see cref="ConnectionWriteResult.PreconditionFailed"/>); the save is guarded by the row version too.
+    /// When the value changes, an <c>Ops:SetProviderHandlesStopReply</c> audit row names <paramref name="actor"/> (the operator), the old and new
+    /// value and <paramref name="reason"/>; the entity row is audited by the interceptor with the caller's actor. When the setting already has
+    /// that value nothing is written or audited and the result carries the current row version. The connection row is detached on every
+    /// outcome other than a write the caller commits. Never reads, audits or returns a secret.
+    /// </para>
+    /// </summary>
+    public async Task<ConnectionWriteResult> SetProviderHandlesStopReplyAsync(
+        PlatformDbContext db, Guid connectionId, bool value, string reason, byte[] ifMatch, string actor, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        ArgumentNullException.ThrowIfNull(ifMatch);
+        ArgumentException.ThrowIfNullOrWhiteSpace(reason);
+        ArgumentException.ThrowIfNullOrWhiteSpace(actor);
+
+        await using var tx = db.Database.CurrentTransaction is null ? await db.Database.BeginTransactionAsync(ct) : null;
+        var row = await db.Set<ProviderConnection>()
+            .FromSql($"SELECT * FROM integration.ProviderConnection WITH (UPDLOCK, ROWLOCK) WHERE Id = {connectionId}")
+            .SingleOrDefaultAsync(ct);
+        if (row is null)
+            return new ConnectionWriteResult.NotFound();
+
+        ConnectionWriteResult? refused = null;
+        if (row.Provider != ProviderKind.Twilio)
+            refused = new ConnectionWriteResult.Invalid(ProviderHandlesStopReplyKey, "Only a Twilio connection has this setting.");
+        else if (!row.RowVersion.AsSpan().SequenceEqual(ifMatch))
+            refused = new ConnectionWriteResult.PreconditionFailed();
+        else if (row.Status == ProviderConnectionStatus.Disabled)
+            refused = new ConnectionWriteResult.Conflict(ConnectionDisabled);
+        if (refused is not null)
+        {
+            db.Entry(row).State = EntityState.Detached;
+            return refused;
+        }
+
+        var old = ProviderHandlesStopReplyOf(row) ?? false;
+        System.Text.Json.Nodes.JsonObject? config;
+        try
+        {
+            config = System.Text.Json.Nodes.JsonNode.Parse(string.IsNullOrWhiteSpace(row.ConfigJson) ? "{}" : row.ConfigJson) as System.Text.Json.Nodes.JsonObject;
+        }
+        catch (JsonException)
+        {
+            config = null;
+        }
+        if (config is null)
+        {
+            // Unreadable or not an object (the readers treat it as "off"): refused, nothing written; fix the config first.
+            db.Entry(row).State = EntityState.Detached;
+            return new ConnectionWriteResult.Invalid("config", "The connection's stored config is not a JSON object; it cannot be changed here.");
+        }
+        // Already a JSON boolean with that value: nothing to write (a string "true" or another kind is rewritten as a real boolean).
+        if (config[ProviderHandlesStopReplyKey] is System.Text.Json.Nodes.JsonValue current && current.GetValueKind() == (value ? JsonValueKind.True : JsonValueKind.False))
+        {
+            var unchanged = new ConnectionWriteResult.Ok(row.Id, row.RowVersion, row.SecretVersion, row.SecretHint);
+            db.Entry(row).State = EntityState.Detached;
+            if (tx is not null)
+                await tx.CommitAsync(ct);
+            return unchanged;
+        }
+
+        config[ProviderHandlesStopReplyKey] = value;
+        using (var document = JsonDocument.Parse(config.ToJsonString()))
+        {
+            if (ValidateConfig(document.RootElement, out var json) is { } error)
+            {
+                db.Entry(row).State = EntityState.Detached;
+                return new ConnectionWriteResult.Invalid("config", error);
+            }
+            row.ConfigJson = json;
+        }
+        db.Entry(row).Property(c => c.RowVersion).OriginalValue = ifMatch;
+        try
+        {
+            await db.SaveChangesAsync(ct);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            db.Entry(row).State = EntityState.Detached;
+            return new ConnectionWriteResult.PreconditionFailed();
+        }
+
+        await db.AuditActionAsync(nameof(ProviderConnection), row.Id, AuditSettings.OpsPrefix + "SetProviderHandlesStopReply",
+            JsonSerializer.Serialize(new { Operator = actor, OldValue = old, NewValue = value, Reason = reason.Trim() }, AuditSettings.Json), ct);
+        if (tx is not null)
+            await tx.CommitAsync(ct);
+        return new ConnectionWriteResult.Ok(row.Id, row.RowVersion, row.SecretVersion, row.SecretHint);
     }
 
     /// <summary>The row <c>integration.usp_PutProviderConnectionSecret</c> returns.</summary>

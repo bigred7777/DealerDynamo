@@ -14,11 +14,12 @@ namespace DealerPlatform.Api.Endpoints.Admin;
 /// The provider connections of the dealer administration API (Plan 5 Task 10).
 /// <list type="bullet">
 /// <item><c>GET /api/admin/connections</c>: <c>[{id, channel, provider, rooftopId, ownership, status, secretHint, secretSetAt, secretSetBy,
-/// lastVerifiedAt, lastErrorCode, rowVersion}]</c>. A dealer-owned connection (<c>ownership</c> <c>Dealer</c>) shows its secret's hint (last 4),
+/// lastVerifiedAt, lastErrorCode, rowVersion, providerHandlesStopReply}]</c>. <c>providerHandlesStopReply</c> (Plan 6 Task 2): for every Twilio
+/// connection, dealer-owned or managed, whether the provider answers STOP itself (a setting, not a secret: true or false); null for SendGrid. A dealer-owned connection (<c>ownership</c> <c>Dealer</c>) shows its secret's hint (last 4),
 /// when it was set and by whom (the user's display name, or <see cref="AdminEndpoints.StaffActor"/>), when its keys were last verified, its last
 /// error as a reason code only, and its <c>rowVersion</c> (the If-Match of the secret PUT). A platform-managed connection (<c>ownership</c>
-/// <c>Managed</c>) shows only that it exists, its channel, provider, rooftop and status: every other field is null (the dealer never set its
-/// secret). Never a secret, its ciphertext or data key, the secret's version, or the connection's config (account and subaccount SIDs,
+/// <c>Managed</c>) shows only that it exists, its channel, provider, rooftop, status and (Twilio) <c>providerHandlesStopReply</c>: every other
+/// field is null (the dealer never set its secret). Never a secret, its ciphertext or data key, the secret's version, or the connection's config (account and subaccount SIDs,
 /// messaging service SIDs, subuser names, the verified account) or webhook route key.</item>
 /// <item><c>PUT /api/admin/connections/{connectionId}/secret</c>, body <c>{credentials}</c> (Twilio: <c>twilioAuthToken</c> and an optional API key
 /// pair; SendGrid: <c>sendGridApiKey</c>): the dealer enters the keys of their own provider account. Only a dealer-owned connection of the
@@ -38,7 +39,7 @@ public static partial class AdminEndpoints
 
     public sealed record ConnectionView(
         Guid Id, string Channel, string Provider, Guid? RooftopId, string Ownership, string Status, string? SecretHint, DateTime? SecretSetAt,
-        string? SecretSetBy, DateTime? LastVerifiedAt, string? LastErrorCode, string? RowVersion);
+        string? SecretSetBy, DateTime? LastVerifiedAt, string? LastErrorCode, string? RowVersion, bool? ProviderHandlesStopReply);
 
     public sealed record PutSecretRequest(ProviderCredentials? Credentials);
 
@@ -61,13 +62,13 @@ public static partial class AdminEndpoints
     {
         if (c.Ownership != ConnectionOwnership.Dealer)
             return new ConnectionView(c.Id, c.Channel.ToString(), c.Provider.ToString(), c.RooftopId, ManagedOwnership, c.Status.ToString(),
-                null, null, null, null, null, null);
+                null, null, null, null, null, null, ProviderConnectionService.ProviderHandlesStopReplyOf(c));
         string? setBy = c.SecretSetBy is null ? null
             : Guid.TryParse(c.SecretSetBy, out var id) && names.TryGetValue(id, out var name) ? name
             : StaffActor;
         return new ConnectionView(c.Id, c.Channel.ToString(), c.Provider.ToString(), c.RooftopId, c.Ownership.ToString(), c.Status.ToString(),
             c.SecretVersion > 0 ? c.SecretHint : null, Utc(c.SecretSetAt), setBy, Utc(c.LastVerifiedAt), DealerReasonCodes.Describe(c.LastError).Code,
-            Convert.ToBase64String(c.RowVersion));
+            Convert.ToBase64String(c.RowVersion), ProviderConnectionService.ProviderHandlesStopReplyOf(c));
     }
 
     private static DateTime? Utc(DateTime? value) => value is { } v ? DateTime.SpecifyKind(v, DateTimeKind.Utc) : null;

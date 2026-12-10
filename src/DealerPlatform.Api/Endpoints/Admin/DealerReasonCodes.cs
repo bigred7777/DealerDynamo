@@ -45,7 +45,8 @@ public static class DealerReasonCodes
         [TwilioAdoption.NumberOfAnotherRooftop] = "That phone number is already assigned to another rooftop.",
         [TwilioAdoption.WebhooksChanged] = "The messaging service's webhook settings were changed outside DealerDynamo.",
         [TwilioAdoption.AdoptedServiceMissing] = "The messaging service can no longer be found in your Twilio account.",
-        [SendGridAdoption.ForbiddenCode] = "SendGrid refused a request with your API key. Check the key's permissions.",
+        [TwilioAdoption.ForbiddenCode] = "Twilio refused a request made with your API key. Check the key's permissions.",
+        [SendGridAdoption.ForbiddenCode] = "SendGrid refused a request made with your API key. Check the key's permissions.",
         [SendGridAdoption.NotConnected] = "Your SendGrid account is not connected yet.",
         [SendGridAdoption.WebhookLimitReached] = "Your SendGrid account has reached its limit of event webhooks.",
         // The dealer's own sending domain.
