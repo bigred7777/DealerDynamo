@@ -118,7 +118,7 @@ describe("DealerListPage", () => {
     const headers = within(table())
       .getAllByRole("columnheader")
       .map((cell) => cell.textContent);
-    expect(headers).toEqual(["Dealer", "Account", "Stores", "Texting", "Email", "Created"]);
+    expect(headers).toEqual(["Dealer", "Account", "Stores", "Texting", "Email", "Created", "Actions"]);
 
     // The name links to the dealer.
     const link = within(rowOf("Lakeside Example Autos")).getByRole("link", { name: "Lakeside Example Autos" });
@@ -161,7 +161,7 @@ describe("DealerListPage", () => {
     expect(screen.getByRole("status", { name: "Loading dealers" })).toBeInTheDocument();
     expect(busyRegion()).toHaveAttribute("aria-busy", "true");
     // The headers are there already, so the layout does not jump when the rows arrive.
-    expect(within(table()).getAllByRole("columnheader")).toHaveLength(6);
+    expect(within(table()).getAllByRole("columnheader")).toHaveLength(7);
     expect(await axe(document.body)).toHaveNoViolations();
     expect(await screen.findByRole("rowheader", { name: "Harbor Sample Motors" })).toBeInTheDocument();
     expect(screen.queryByRole("status", { name: "Loading dealers" })).not.toBeInTheDocument();

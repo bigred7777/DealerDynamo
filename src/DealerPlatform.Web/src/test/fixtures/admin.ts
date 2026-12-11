@@ -117,6 +117,17 @@ export interface FakeAdminServer {
   connections: () => readonly AdminConnection[];
   /** Ends a session as another staff member would (the next request with it is refused `impersonation-ended`). */
   endSession: (sessionId: string) => void;
+  /** The session's expiry changes, as when the staff member renews it in another tab. */
+  setSessionExpiry: (sessionId: string, expiresAt: string) => void;
+  /** Whose session it is: `false` makes it another staff member's (the next request with it is refused `impersonation-invalid`). */
+  setSessionMine: (sessionId: string, mine: boolean) => void;
+  /** The next start creates the session, then its answer is lost (a network error): the server did it, the browser never heard. */
+  loseNextStartResponse: () => void;
+  /**
+   * The next renew or end meets a change made at the same moment (the server's row version): renew answers 409
+   * `impersonation-expired` and end 409 `conflict`, changing nothing.
+   */
+  raceNext: (route: "renew" | "end") => void;
   setStatus: (status: TenantStatus) => void;
   /** The provider refuses the next key entry with this code (400 `errors.credentials`, with the connection's new ETag). */
   refuseNextKeys: (code: string) => void;
@@ -375,6 +386,13 @@ export function fakeAdminServer(options: FakeAdminOptions): FakeAdminServer {
   let keyRefusal: string | undefined;
   let anotherAccount = false;
   let collide = false;
+  let loseStart = false;
+  const races = new Set<"renew" | "end">();
+  /** Kestrel's `Date` header on every answer of the session routes: the server's clock, to the second. */
+  const dated = (response: Response): Response => {
+    response.headers.set("Date", now().toUTCString());
+    return response;
+  };
 
   const same = (id: string | null | undefined) => id !== null && id !== undefined && id.toLowerCase() === tenantId.toLowerCase();
   const isRooftop = (id: string) => rooftops.some((r) => r.rooftopId.toLowerCase() === id.toLowerCase());
@@ -922,11 +940,11 @@ export function fakeAdminServer(options: FakeAdminOptions): FakeAdminServer {
     http.get("/ops/tenants/:tenantId/impersonation", async ({ request, params }) => {
       const passed = await pipeline(request, "ops", false, String(params["tenantId"]));
       if (passed === undefined || passed instanceof Response) return passed;
-      if (status === "Closed") return HttpResponse.json([]);
+      if (status === "Closed") return dated(HttpResponse.json([]));
       const open = sessions
         .filter((s) => s.endedAt === null && Date.parse(s.startedAt) <= nowMs() && Date.parse(s.expiresAt) > nowMs())
         .sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt) || b.sessionId.localeCompare(a.sessionId));
-      return HttpResponse.json(open.map((s) => ({ sessionId: s.sessionId, startedAt: s.startedAt, expiresAt: s.expiresAt, mine: s.mine })));
+      return dated(HttpResponse.json(open.map((s) => ({ sessionId: s.sessionId, startedAt: s.startedAt, expiresAt: s.expiresAt, mine: s.mine }))));
     }),
 
     http.post("/ops/tenants/:tenantId/impersonation", async ({ request, params }) => {
@@ -950,9 +968,15 @@ export function fakeAdminServer(options: FakeAdminOptions): FakeAdminServer {
       };
       sessions = [...sessions, session];
       addHistory({ what: "StaffView", action: "Ops:ImpersonationStart" });
-      return HttpResponse.json(
-        { sessionId: session.sessionId, expiresAt: session.expiresAt },
-        { status: 201, headers: { Location: `/ops/tenants/${tenantId}/impersonation/${session.sessionId}` } },
+      if (loseStart) {
+        loseStart = false;
+        return HttpResponse.error();
+      }
+      return dated(
+        HttpResponse.json(
+          { sessionId: session.sessionId, expiresAt: session.expiresAt },
+          { status: 201, headers: { Location: `/ops/tenants/${tenantId}/impersonation/${session.sessionId}` } },
+        ),
       );
     }),
 
@@ -971,9 +995,15 @@ export function fakeAdminServer(options: FakeAdminOptions): FakeAdminServer {
       if (status === "Closed") {
         return problemResponse(409, "tenant-closed", "The tenant is closed.", { detail: "A closed dealership can only be viewed, never changed." });
       }
+      if (races.delete("renew")) {
+        // The row version check failed: a renew or end at the same moment.
+        return problemResponse(409, "impersonation-expired", "The impersonation session has ended or reached its maximum length.", {
+          detail: "Start a new session.",
+        });
+      }
       const expiresAt = new Date(Math.min(nowMs() + sessionLifetimeMs, max)).toISOString();
       sessions = sessions.map((s) => (s === session ? { ...s, expiresAt } : s));
-      return HttpResponse.json({ expiresAt });
+      return dated(HttpResponse.json({ expiresAt }));
     }),
 
     http.delete("/ops/tenants/:tenantId/impersonation/:sessionId", async ({ request, params }) => {
@@ -981,12 +1011,15 @@ export function fakeAdminServer(options: FakeAdminOptions): FakeAdminServer {
       if (passed === undefined || passed instanceof Response) return passed;
       const session = sessions.find((s) => s.sessionId.toLowerCase() === String(params["sessionId"]).toLowerCase());
       if (session === undefined) return notFound("The tenant or session was not found.");
+      if (session.endedAt === null && races.delete("end")) {
+        return problemResponse(409, "conflict", "The session changed meanwhile; end it again.");
+      }
       if (session.endedAt === null) {
         const endedAt = now().toISOString();
         sessions = sessions.map((s) => (s === session ? { ...s, endedAt } : s));
         addHistory({ what: "StaffView", action: "Ops:ImpersonationEnd" });
       }
-      return new HttpResponse(null, { status: 204 });
+      return dated(new HttpResponse(null, { status: 204 }));
     }),
   ];
 
@@ -1003,6 +1036,18 @@ export function fakeAdminServer(options: FakeAdminOptions): FakeAdminServer {
         history = [historyRow({ at: endedAt, what: "StaffView", action: "Ops:ImpersonationEnd" }), ...history];
       }
       sessions = sessions.map((s) => (s.sessionId === sessionId && s.endedAt === null ? { ...s, endedAt } : s));
+    },
+    setSessionExpiry: (sessionId, expiresAt) => {
+      sessions = sessions.map((s) => (s.sessionId === sessionId ? { ...s, expiresAt } : s));
+    },
+    setSessionMine: (sessionId, mine) => {
+      sessions = sessions.map((s) => (s.sessionId === sessionId ? { ...s, mine } : s));
+    },
+    loseNextStartResponse: () => {
+      loseStart = true;
+    },
+    raceNext: (route) => {
+      races.add(route);
     },
     setStatus: (next) => {
       status = next;

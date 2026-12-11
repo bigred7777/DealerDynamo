@@ -24,6 +24,7 @@ import { DealerUserPlaceholderPage } from "../features/placeholder/DealerUserPla
 import { TextingWizardPage } from "../features/onboarding/texting/TextingWizardPage";
 import { EmailWizardPage } from "../features/onboarding/email/EmailWizardPage";
 import { SettingsPage } from "../features/settings/SettingsPage";
+import { ViewAsRoute } from "../features/viewas/ViewAsRoute";
 import { HomeRedirect } from "./HomeRedirect";
 import { NotFoundRoute } from "./NotFoundPage";
 import { NotFoundPage } from "./NotFoundPage";
@@ -69,7 +70,7 @@ export const adminPageElements: Readonly<Record<AdminPage, ReactNode>> = {
 
 /**
  * The area's child routes, built from `adminPages` (the overview is the index), plus a not-found page inside the area for any other
- * address under it. Mounted under `/admin` here, and under `/view-as/:tenantId` by Task 10.
+ * address under it. Mounted under `/admin` and under `/view-as/:tenantId`.
  */
 export const adminAreaRoutes: RouteObject[] = [
   ...adminPages.map(({ page, segment }): RouteObject =>
@@ -110,6 +111,16 @@ export const routes: RouteObject[] = [
           <AdminShell />
         </DealerAdminProvider>
       </RequireDealerAdmin>
+    ),
+    children: adminAreaRoutes,
+  },
+  {
+    // Staff viewing a dealer's area as the dealer (Task 10): the same pages, outside the staff shell, under the view's banner.
+    path: routePatterns.viewAs,
+    element: (
+      <RequireStaff>
+        <ViewAsRoute />
+      </RequireStaff>
     ),
     children: adminAreaRoutes,
   },

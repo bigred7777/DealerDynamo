@@ -12,6 +12,9 @@ import { accountState } from "../../app/accountState";
 import styles from "./DealerLayout.module.css";
 import { InviteFailedBanner } from "./InviteFailedBanner";
 import { OnboardingActionsProvider } from "../onboarding/OnboardingActionsProvider";
+import type { ViewAsClock } from "../viewas/clock";
+import { ViewAsButton } from "../viewas/ViewAsButton";
+import { ViewAsEndedNotice } from "../viewas/ViewAsEndedNotice";
 import { StatusDialog } from "./StatusDialog";
 import { StatusMenu } from "./StatusMenu";
 import type { TenantStatus } from "./statusChanges";
@@ -20,6 +23,8 @@ import { useDealer, type DealerPageContext, type TenantDetail } from "./useDeale
 export interface DealerLayoutProps {
   /** The viewer's local today (trial pill, trial end rule, tab pages). Tests pass a fixed one; the app leaves it out (kept current). */
   today?: Date | undefined;
+  /** Tests: the clock of "View as dealer admin" (a view's time left). Default the real one. */
+  viewAsClock?: ViewAsClock | undefined;
 }
 
 const dealersCrumb = { label: "Dealers", to: paths.dealers };
@@ -66,7 +71,7 @@ function DealerFailed({ error, onRetry }: { error: unknown; onRetry: () => void 
 }
 
 /** The dealer's page once it has loaded: header, account state, tabs, the tab's page and the status dialog. */
-function DealerLoaded({ tenant, today: fixedToday }: { tenant: TenantDetail; today: Date | undefined }) {
+function DealerLoaded({ tenant, today: fixedToday, viewAsClock }: { tenant: TenantDetail; today: Date | undefined; viewAsClock: ViewAsClock | undefined }) {
   // Any route under a tab (a nested page too) belongs to that tab: the pattern ends in a splat.
   const tab = useMatch(`${routePatterns.dealer}/:tab/*`)?.params.tab;
   const tabLabel = dealerTabs.find((item) => item.tab === tab)?.label;
@@ -110,13 +115,16 @@ function DealerLoaded({ tenant, today: fixedToday }: { tenant: TenantDetail; tod
         breadcrumb={[dealersCrumb, { label: tenant.name }]}
         actions={
           isClosed ? undefined : (
-            <StatusMenu
-              status={tenant.status}
-              buttonRef={menuButtonRef}
-              onChoose={(target) => {
-                setDialog(target);
-              }}
-            />
+            <div className={styles.actions}>
+              <ViewAsButton tenant={tenant} clock={viewAsClock} />
+              <StatusMenu
+                status={tenant.status}
+                buttonRef={menuButtonRef}
+                onChoose={(target) => {
+                  setDialog(target);
+                }}
+              />
+            </div>
           )
         }
       />
@@ -124,6 +132,7 @@ function DealerLoaded({ tenant, today: fixedToday }: { tenant: TenantDetail; tod
         <Pill tone={account.tone}>{account.text}</Pill>
         <span>{storesText(tenant.rooftops.length)}</span>
       </div>
+      <ViewAsEndedNotice key={tenant.id} tenantName={tenant.name} />
       {isClosed && (
         <Banner tone="neutral" title="This dealer is closed">
           <p className={styles.line}>
@@ -166,13 +175,13 @@ function DealerLoaded({ tenant, today: fixedToday }: { tenant: TenantDetail; tod
 }
 
 /** One dealer's page, for a `tenantId` that is a tenant id. */
-function DealerPage({ tenantId, today }: { tenantId: string; today: Date | undefined }) {
+function DealerPage({ tenantId, today, viewAsClock }: { tenantId: string; today: Date | undefined; viewAsClock: ViewAsClock | undefined }) {
   const { tenant, result } = useDealer(tenantId);
   // `/dealers/:tenantId` itself (the index route) only redirects to the texting tab (passing router state on): render nothing of the
   // page there, so the invitation banner reads and clears its state once, on the tab. The dealer is already being fetched for it.
   const onIndex = useMatch(routePatterns.dealer) !== null;
   if (onIndex) return <Outlet />;
-  if (tenant !== undefined) return <DealerLoaded tenant={tenant} today={today} />;
+  if (tenant !== undefined) return <DealerLoaded tenant={tenant} today={today} viewAsClock={viewAsClock} />;
   const error = result.error;
   if (error instanceof ApiError && error.status === 404) return <NotFoundPage />;
   if (result.isPending || (error instanceof ApiError && error.status === 401)) return <DealerLoading />;
@@ -192,15 +201,16 @@ function DealerPage({ tenantId, today }: { tenantId: string; today: Date | undef
  * where it may help. While loading, a spinner.
  *
  * Once loaded: the breadcrumb "Dealers / {name}", the name as the page heading, the account pill (as in the dealer list) and the
- * number of stores, the "Change status" menu (none for a Closed dealer, which instead shows "This dealer is closed"), the
+ * number of stores, "View as dealer admin" and the "Change status" menu (neither for a Closed dealer, which instead shows "This
+ * dealer is closed"), the notice after a view as the dealer was stopped (`ViewAsEndedNotice`), the
  * invitation banner from the new-dealer page, the tabs as links (`nav` "Dealer sections", the current one `aria-current="page"`),
  * the tab's name as an h2, and the tab's own page (the child route, with `useDealerPage()` context `{ today }`). The tab pages render
  * only once the dealer has loaded; they read it with `useDealer`.
  * The document title is "{name} · {tab}". Everything is keyed by the dealer id, so nothing (banner, dialog) carries over to
  * another dealer.
  */
-export function DealerLayout({ today }: DealerLayoutProps) {
+export function DealerLayout({ today, viewAsClock }: DealerLayoutProps) {
   const { tenantId } = useParams();
   if (!isTenantId(tenantId)) return <NotFoundPage />;
-  return <DealerPage key={tenantId.toLowerCase()} tenantId={tenantId} today={today} />;
+  return <DealerPage key={tenantId.toLowerCase()} tenantId={tenantId} today={today} viewAsClock={viewAsClock} />;
 }

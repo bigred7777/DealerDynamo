@@ -5,6 +5,7 @@ import { api, resetAntiforgery } from "../api/client";
 import { problemType, toApiError } from "../api/problem";
 import { markSessionEnded, markSessionStarted, onUnauthorized } from "../api/queryClient";
 import { endSecondStep, hasSecondStep } from "../features/auth/signInFlow";
+import { forgetViewAsSessions } from "../features/viewas/sessionStore";
 import { ToastContext } from "../ui/Toast/toastContext";
 import { AuthContext, signedInAccount, type AuthContextValue, type MeResponse, type Operator, type SignedOutReason } from "./authContext";
 import { paths } from "./paths";
@@ -175,6 +176,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const leaveForSignIn = useCallback(
     (notice: SignInNotice) => {
       markSessionEnded();
+      // Views as a dealer belong to this sign-in: forgotten in memory (they end by themselves on the server).
+      forgetViewAsSessions();
       toastsRef.current?.dismissAll();
       apply({ state: "signedOut", ending: true });
       resetAntiforgery();
@@ -255,6 +258,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const sessionStarted = useCallback(
     (restricted?: "enrollmentRequired") => {
       markSessionStarted();
+      forgetViewAsSessions();
       resetAntiforgery();
       if (restricted !== undefined) {
         // A restricted session: known from the sign-in answer, without a role check. A check still on its way (from before the
@@ -296,6 +300,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         // Nobody was signed in here, and now someone is: a write still waiting here belongs to the signed-out visitor, the token
         // too, and the sign-in form is out of date. Check who is signed in.
         markSessionStarted();
+        forgetViewAsSessions();
         resetAntiforgery();
         void refresh();
       } else if (current.state === "loading") {
