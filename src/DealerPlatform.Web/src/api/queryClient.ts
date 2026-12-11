@@ -117,6 +117,31 @@ export function mutationRunSession(context: object): number | undefined {
   return runSessions.get(context);
 }
 
+/** The tag a `mutate()` call that is being made right now carries; set only for the length of that call. */
+let startingTag: object | undefined;
+/** Per mutation run (keyed by the context object TanStack Query makes for it): the tag its `mutate()` call carried. */
+const runTags = new WeakMap<object, object>();
+
+/**
+ * Runs `start` (a `mutate` or `mutateAsync` call, made directly or through `useAppMutation`) so that the run it starts carries
+ * `tag`, bound to the run in the mutation cache's `onMutate`, which TanStack Query calls inside that call before anything is
+ * awaited (as for `startMutationIn`). The dealer area uses it to keep the area a write was started in, whatever renders follow.
+ */
+export function startMutationWithTag<T>(tag: object, start: () => T): T {
+  const previous = startingTag;
+  startingTag = tag;
+  try {
+    return start();
+  } finally {
+    startingTag = previous;
+  }
+}
+
+/** The tag of a mutation run, by the context TanStack Query passes its callbacks; undefined when its `mutate()` call carried none. */
+export function mutationRunTag(context: object): object | undefined {
+  return runTags.get(context);
+}
+
 /** A mutation as the cache hooks see it: its options can be replaced. */
 interface GuardedMutation {
   options: object;
@@ -150,6 +175,9 @@ export function createQueryClient({ retryDelay }: QueryClientOptions = {}): Quer
         startedIn.set(mutation, startingSession ?? sessionGeneration);
         if (startingSession !== undefined) {
           runSessions.set(context, startingSession);
+        }
+        if (startingTag !== undefined) {
+          runTags.set(context, startingTag);
         }
       },
       onSuccess: (_data, _variables, _onMutateResult, mutation) => {

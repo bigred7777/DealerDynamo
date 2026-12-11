@@ -24,6 +24,11 @@ namespace DealerPlatform.Api.Endpoints.Settings;
 /// Unknown key, scope mismatch, a missing or invalid value: 400. An Operator or System key: 403. A rooftop outside scope: 404. A
 /// tenant-level value applies at every rooftop, so writing one needs <c>crm.configure</c> at every rooftop of the tenant (403), as for
 /// tenant-wide templates and sales processes.</item>
+/// <item><c>DELETE /api/settings/{key}?rooftopId=</c> (Plan 7 Task 1): a dealer clears a store's own value back to the group value (or the
+/// default). If-Match of the store row required (428 / 412); <c>crm.configure</c> at that store (404 otherwise); no <c>rooftopId</c> 400; an
+/// Operator or System key 403; no store value 404; the quiet-hours window the store would fall back to is checked as for the staff clear (400).
+/// 204. Never under impersonation (not marked for impersonated writes, and the handler refuses it too); staff clear a store's value in the
+/// staff console, with a reason.</item>
 /// </list>
 /// The rooftop is not a route value (see the WARNING on <c>RequirePermission</c>): the handlers check it against <see cref="IRooftopScope"/>.
 /// An impersonating operator writes here only with a live impersonation session (Plan 5 Task 6: the PUT is marked
@@ -48,6 +53,10 @@ public static class SettingsEndpoints
         // Plan 5 Task 6: the one endpoint an operator may write under an impersonation session (as the dealer's tier; audited as the operator).
         settings.MapPut("/{key}", PutAsync).RequirePermission(Permission).AllowImpersonatedWrite().WithName("putSetting").Produces(StatusCodes.Status204NoContent)
             .WithIfMatch(IfMatchUse.Optional).WithETag(StatusCodes.Status204NoContent);
+        // Plan 7 Task 1: a dealer's own clear of a store's value. Deliberately NOT AllowImpersonatedWrite (the impersonation write list stays
+        // exactly PUT /{key}): the middleware refuses it under impersonation, and the handler refuses it too.
+        settings.MapDelete("/{key}", ClearAsync).RequirePermission(Permission).WithName("clearSetting").Produces(StatusCodes.Status204NoContent)
+            .WithIfMatch(IfMatchUse.Required);
         return app;
     }
 
@@ -84,6 +93,41 @@ public static class SettingsEndpoints
             ? new AuditActor(AuditSettings.ImpersonationTier, request.ImpersonationReason)
             : null;
         var result = await settings.SetAsync(db, tenantId, body.RooftopId, key, body.Value, EditableBy.Dealer, null, new SettingPrecondition(ifMatch), ct, auditAs);
+        return Respond(result, response);
+    }
+
+    /// <summary>
+    /// <c>DELETE /api/settings/{key}?rooftopId=</c> (Plan 7 Task 1): the store's own value is removed, so it follows the group value (or the
+    /// default) again, through <see cref="SettingsService.ClearAsync"/> with the Dealer tier on the request's context (the app login; RLS).
+    /// Refused while impersonating, before anything is read (the endpoint is not marked for impersonated writes, so the middleware refuses it
+    /// first; this check stands on its own should the mark ever be added). Then, in order: unknown key 400 <c>key</c>; no <c>rooftopId</c> 400
+    /// <c>rooftopId</c> (a group value is never removed); a rooftop outside the caller's <c>crm.configure</c> rooftops 404; If-Match malformed 412,
+    /// absent 428; then the service's answers (an Operator or System key 403; a key set for the whole group only 400 <c>rooftopId</c>; no store
+    /// value 404; stale 412; the value the store would follow not valid with the store's other values, such as a quiet-hours window, 400
+    /// <c>value</c>). 204 without an ETag. Audited as a Delete of the row (tier Dealer, the user).
+    /// </summary>
+    internal static async Task<IResult> ClearAsync(
+        string key, Guid? rooftopId, HttpRequest httpRequest, HttpResponse response, RequestTenantContext request, PlatformDbContext db,
+        IRooftopScope scope, SettingsService settings, CancellationToken ct)
+    {
+        if (request.IsImpersonating)
+            return Problems.Result(StatusCodes.Status403Forbidden, ProblemTypes.Forbidden, "Staff cannot clear a store's value while viewing as the dealer.",
+                "Clear it in the staff console, with a reason.");
+        if (!SettingsCatalog.All.ContainsKey(key))
+            return UnknownKey();
+        if (rooftopId is not { } rooftop || rooftop == Guid.Empty)
+            return Invalid("rooftopId", "Required: only a store's own value can be cleared.");
+        if (!scope.AllowedRooftops(Permission).Contains(rooftop))
+            return RooftopNotFound();
+        if (!TryReadOptionalIfMatch(httpRequest, out var ifMatch, out var problem))
+            return problem!;
+        if (ifMatch is null)
+            return Respond(new SettingWriteResult.PreconditionRequired(), response);
+
+        var tenantId = request.TenantId ?? throw new InvalidOperationException("Settings need a tenant context.");
+        var result = await settings.ClearAsync(db, tenantId, rooftop, key, EditableBy.Dealer, null, new SettingPrecondition(ifMatch), ct);
+        if (result is SettingWriteResult.WrongScope)
+            return Invalid("rooftopId", "This setting is set for the whole group only, so a store has no value of its own to clear.");
         return Respond(result, response);
     }
 

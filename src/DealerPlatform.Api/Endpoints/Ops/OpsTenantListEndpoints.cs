@@ -250,24 +250,16 @@ public static partial class OpsTenantListEndpoints
         if (!await db.Set<Tenant>().AnyAsync(t => t.Id == tenantId, ct))
             return OpsSettingsEndpoints.TenantNotFound();
 
-        List<Guid?> units;
+        var now = EntitlementService.ToUtc(time.GetUtcNow().UtcDateTime);
         if (rooftopId is { } r)
         {
             if (!await db.Set<Rooftop>().AsNoTracking().AnyAsync(x => x.Id == r && x.TenantId == tenantId, ct))
                 return SettingsEndpoints.RooftopNotFound();
-            units = [r];
-        }
-        else
-        {
-            units = [null];
-            units.AddRange(await db.Set<Rooftop>().AsNoTracking().Where(x => x.TenantId == tenantId).OrderBy(x => x.Name).ThenBy(x => x.Id)
-                .Select(x => (Guid?)x.Id).ToListAsync(ct));
+            return TypedResults.Ok(new List<RooftopUsage> { new(r, await AdminEndpoints.UsageViewsAsync(db, meter, tenantId, r, now, ct)) });
         }
 
-        var now = EntitlementService.ToUtc(time.GetUtcNow().UtcDateTime);
-        var result = new List<RooftopUsage>(units.Count);
-        foreach (var unit in units)
-            result.Add(new RooftopUsage(unit, await AdminEndpoints.UsageViewsAsync(db, meter, tenantId, unit, now, ct)));
+        // Plan 7 Task 1: the same loop as the dealer's GET /api/admin/usage/stores (the tenant-level entry, then each rooftop by name).
+        var result = (await AdminEndpoints.UsageByUnitAsync(db, meter, tenantId, now, ct)).Select(u => new RooftopUsage(u.RooftopId, u.Usage)).ToList();
         return TypedResults.Ok(result);
     }
 

@@ -53,7 +53,9 @@ Every such grant today (checked against its source):
     `UPDATE ON platform.ImpersonationSession (ExpiresAt, EndedAt, UpdatedAt, UpdatedBy)`; that table's manifest row is `None`, so
     `dp_app` (tenant users) can neither read nor write a session, and `dp_platform` holds only these grants on it.
   * Migration `PlatformTenantSettingClear` (staff console Task 12): `DELETE ON platform.TenantSetting`, for clearing a store's own
-    setting value; the manifest row stays `ReadWrite`, so `dp_app` cannot delete a setting.
+    setting value. Since migration `PlatformTenantSettingDealerClear` (Plan 7 Task 1) the manifest row is `ReadWriteDelete`, so
+    `dp_app` (a dealer clearing a store's own value) holds DELETE through the manifest too, bound to its tenant by RLS; this inline
+    grant is then redundant (dp_platform is a member of dp_app) but stays, because an applied migration is never edited.
 * `dp_relay` (the outbox/inbox relay): frozen `004_db_roles.sql` grants `SELECT, UPDATE` on `platform.OutboxMessage` and
   `platform.InboxMessage` and denies `UPDATE (TenantId)` on both; migration `RelayColumnGrants` narrows the outbox update to
   `UPDATE (DispatchedAt, Attempts)` and revokes its inbox permissions, the inbox's `TenantId` DENY included; migration

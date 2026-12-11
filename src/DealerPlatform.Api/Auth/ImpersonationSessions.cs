@@ -31,6 +31,24 @@ public sealed class ImpersonationSessions(ApiConnectionStrings connections, Time
     /// <summary>A live session: its id and reason (the reason is audited, never logged).</summary>
     public sealed record Live(Guid SessionId, string Reason);
 
+    /// <summary>
+    /// The outcome of <see cref="ValidateAsync"/>: the live session, or why there is none (<see cref="RefusalCode"/>, one of
+    /// <see cref="Invalid"/>, <see cref="TenantClosed"/>, <see cref="Ended"/>, <see cref="Expired"/>).
+    /// </summary>
+    public sealed record Validation(Live? Session, string? RefusalCode);
+
+    /// <summary>Not the caller's own session of this dealer (absent, malformed, unknown, another dealer's or operator's, not started, no reason).</summary>
+    public const string Invalid = "impersonation-invalid";
+
+    /// <summary>The caller's own session, and the dealer is Closed.</summary>
+    public const string TenantClosed = "tenant-closed";
+
+    /// <summary>The caller's own session, ended.</summary>
+    public const string Ended = "impersonation-ended";
+
+    /// <summary>The caller's own session, expired.</summary>
+    public const string Expired = "impersonation-expired";
+
     /// <summary>The app clock's now (UTC), as stored (datetime2(3) has millisecond precision).</summary>
     public DateTime UtcNow
     {
@@ -57,12 +75,15 @@ public sealed class ImpersonationSessions(ApiConnectionStrings connections, Time
 
     /// <summary>
     /// The live session named by <paramref name="header"/> for <paramref name="operatorSubject"/> impersonating <paramref name="tenantId"/>,
-    /// or null when it is not valid (see the type remarks). Reads the database every time.
+    /// or why it is not valid (see the type remarks). Reads the database every time. Plan 7 Task 1: the reason says something about a session
+    /// only when it is the caller's own session of this dealer, so nothing about another operator's session (or another dealer's, which the
+    /// read does not even see: RLS on the header tenant) leaks: anything else is <see cref="Invalid"/>. For the caller's own session, in order:
+    /// the dealer is Closed (<see cref="TenantClosed"/>: staff cannot start another), ended (<see cref="Ended"/>), expired (<see cref="Expired"/>).
     /// </summary>
-    public async Task<Live?> ValidateAsync(Guid tenantId, string operatorSubject, Microsoft.Extensions.Primitives.StringValues header, CancellationToken ct)
+    public async Task<Validation> ValidateAsync(Guid tenantId, string operatorSubject, Microsoft.Extensions.Primitives.StringValues header, CancellationToken ct)
     {
         if (tenantId == Guid.Empty || string.IsNullOrEmpty(operatorSubject) || ParseHeader(header) is not { } sessionId)
-            return null;
+            return new Validation(null, Invalid);
 
         var options = new DbContextOptionsBuilder<PlatformDbContext>().UseSqlServer(connections.Platform).Options;
         await using var db = new PlatformDbContext(options, new TargetTenant(tenantId));
@@ -73,17 +94,21 @@ public sealed class ImpersonationSessions(ApiConnectionStrings connections, Time
                 select new { s.TenantId, s.OperatorSubject, s.Reason, s.StartedAt, s.ExpiresAt, s.EndedAt, t.Status })
             .SingleOrDefaultAsync(ct);
 
+        var now = UtcNow;
         if (row is null
             || row.TenantId != tenantId
             || !string.Equals(row.OperatorSubject, operatorSubject, StringComparison.Ordinal)
-            || row.EndedAt is not null
             // Final review A3: a session not started yet (StartedAt after now: clock skew or a bad row) is not live either.
-            || row.StartedAt > UtcNow
-            || row.ExpiresAt <= UtcNow
-            || row.Status == TenantStatus.Closed
+            || row.StartedAt > now
             || string.IsNullOrWhiteSpace(row.Reason))
-            return null;
-        return new Live(sessionId, row.Reason);
+            return new Validation(null, Invalid);
+        if (row.Status == TenantStatus.Closed)
+            return new Validation(null, TenantClosed);
+        if (row.EndedAt is not null)
+            return new Validation(null, Ended);
+        if (row.ExpiresAt <= now)
+            return new Validation(null, Expired);
+        return new Validation(new Live(sessionId, row.Reason), null);
     }
 
     private sealed record TargetTenant(Guid? TenantId) : ITenantContext

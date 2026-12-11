@@ -109,6 +109,60 @@ const authFilesUsingApi = [
   "TwoFactorPage",
 ].map((name) => `src/features/auth/${name}.tsx`);
 
+/** The dealer administration area's two request hooks: every other file under src/features/admin reads and writes through them. */
+const adminRequestHooks = ["src/features/admin/area/useAdminQuery.ts", "src/features/admin/area/useAdminMutation.ts"];
+const adminRequestMessage =
+  "The dealer administration area reads with useAdminQuery and writes with useAdminMutation (src/features/admin/area): they add the impersonation headers only where the server allows them, key the cache per dealer and session, and drop late results.";
+/** src/api/useAppMutation and src/api/impersonation, however the path to them is written (as `clientModule`). */
+const useAppMutationModule = "(^|/)api(/+\\.)*/+useAppMutation(\\.[cm]?[jt]sx?)?$";
+const impersonationModule = "(^|/)api(/+\\.)*/+impersonation(\\.[cm]?[jt]sx?)?$";
+const adminScreenImports = {
+  paths: [
+    {
+      name: "@tanstack/react-query",
+      importNames: ["useMutation", "useQuery", "useQueries", "useSuspenseQuery", "useSuspenseQueries", "useInfiniteQuery", "useSuspenseInfiniteQuery"],
+      message: adminRequestMessage,
+    },
+  ],
+  patterns: [
+    { regex: clientModule, message: adminRequestMessage },
+    { regex: useAppMutationModule, message: adminRequestMessage },
+    { regex: impersonationModule, message: adminRequestMessage },
+    testSupportImport,
+  ],
+};
+/** In the area: import() of the modules above, which a plain-string import() would otherwise reach. */
+const adminUnnamedImports = [useAppMutationModule, impersonationModule].map((source) => ({
+  selector: `ImportExpression[source.value=/${inSelector(source)}/]`,
+  message: adminRequestMessage,
+}));
+/**
+ * Another feature's modules, from a file `depth` folders below src/features: the area may not use the staff console's request hooks
+ * (`useDealer`, `useSettings`, ...). Allowed: the area itself, `src/features/shared/` (for pieces Tasks 7 and 8 extract to share),
+ * and the pure modules the area is meant to reuse.
+ */
+const sharedFeatureModules = ["limits/limitCatalog", "limits/limitRows", "settings/settingCatalog", "settings/settingRows"];
+const otherFeatureMessage =
+  "The dealer area does not use another feature's modules (they read and write as staff). Shared pieces live in src/features/shared/, or are one of the pure modules listed in eslint.config.js.";
+const otherFeature = (depth) => ({
+  regex: `^(\\.\\./){${String(depth)}}(?!admin(/|$)|shared(/|$)|(${sharedFeatureModules.join("|")})(\\.[cm]?[jt]sx?)?$)[^./]`,
+  message: otherFeatureMessage,
+});
+const adminScreenImportsAt = (depth) => ({ ...adminScreenImports, patterns: [...adminScreenImports.patterns, otherFeature(depth)] });
+/** Query and mutation defaults would reach the area's queries around the hooks: the area never sets them. */
+const queryDefaults = "/^(setQueryDefaults|setMutationDefaults|setDefaultOptions)$/";
+const noQueryDefaults = [
+  { selector: `MemberExpression[computed=false][property.name=${queryDefaults}]`, message: adminRequestMessage },
+  { selector: `MemberExpression[computed=true][property.value=${queryDefaults}]`, message: adminRequestMessage },
+];
+
+/** No real clock: the time comes from an injected `now`. */
+const realClock = [
+  { selector: "NewExpression[callee.name='Date'][arguments.length=0]", message: "Read the time from the injected `now` clock." },
+  { selector: "CallExpression[callee.object.name='Date'][callee.property.name='now']", message: "Read the time from the injected `now` clock." },
+  { selector: "CallExpression[callee.name='Date']", message: "Read the time from the injected `now` clock." },
+];
+
 export default tseslint.config(
   {
     // openapi/v1.json is a generated snapshot guarded by a server test, and src/api/schema.d.ts is generated from it: never lint either.
@@ -170,10 +224,34 @@ export default tseslint.config(
         "error",
         ...unnamedImports,
         ...requestMembers,
-        { selector: "NewExpression[callee.name='Date'][arguments.length=0]", message: "Read the time from the injected `now` clock." },
-        { selector: "CallExpression[callee.object.name='Date'][callee.property.name='now']", message: "Read the time from the injected `now` clock." },
-        { selector: "CallExpression[callee.name='Date']", message: "Read the time from the injected `now` clock." },
+        ...realClock,
       ],
+    },
+  },
+  {
+    // The dealer administration area (Plan 7): no real clock either, as above. And the two impersonation headers may reach the key
+    // write, the clear, /ops or the account endpoints only by mistake, so screens here cannot make a request any other way than
+    // through useAdminQuery and useAdminMutation: not readApi, the client, useAppMutation, TanStack's own query and mutation hooks
+    // or the header helpers. The two hooks are the exception, by name. config/adminAreaPaths.test.ts checks paths and header names.
+    files: ["src/features/admin/**/*.{ts,tsx}"],
+    rules: {
+      "no-restricted-syntax": ["error", ...unnamedImports, ...requestMembers, ...adminUnnamedImports, ...noQueryDefaults, ...realClock],
+    },
+  },
+  // One block per folder depth, because another feature is "../" from src/features/admin, "../../" from a folder in it, and so on.
+  // config/adminAreaPaths.test.ts keeps the area's files within these depths.
+  ...[1, 2, 3].map((depth) => ({
+    files: [`src/features/admin/${"*/".repeat(depth - 1)}*.{ts,tsx}`],
+    ignores: adminRequestHooks,
+    rules: {
+      "no-restricted-imports": ["error", adminScreenImportsAt(depth)],
+    },
+  })),
+  {
+    // The two hooks: the general screen rules (readApi allowed), and no other feature's modules either.
+    files: adminRequestHooks,
+    rules: {
+      "no-restricted-imports": ["error", { paths: [useMutationImport], patterns: [writeClientImport, testSupportImport, otherFeature(2)] }],
     },
   },
   {

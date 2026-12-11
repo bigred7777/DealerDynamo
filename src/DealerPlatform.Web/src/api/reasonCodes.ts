@@ -21,6 +21,14 @@ const reasons: Readonly<Record<string, ReasonDescription>> = {
     title: "The session has ended, expired or reached 8 hours, so it cannot be renewed.",
     remedy: "Start a new session and give a reason.",
   },
+  "impersonation-ended": {
+    title: "The session has been ended, by you or by another staff member, so this request was refused.",
+    remedy: "Start a new session and give a reason.",
+  },
+  "impersonation-invalid": {
+    title: "The session this request named is not one of your sessions for this dealer.",
+    remedy: "Use your own session for this dealer, or start one.",
+  },
   "account-mode-dealer-owned": {
     title: "This managed step was run for a channel that uses the dealer's own provider account.",
     remedy: "Use the bring-your-own steps instead.",

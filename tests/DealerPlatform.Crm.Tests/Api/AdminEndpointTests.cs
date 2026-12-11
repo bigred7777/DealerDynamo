@@ -4,6 +4,7 @@ using System.Text.Json;
 using DealerPlatform.Api.Auth;
 using DealerPlatform.Api.Endpoints.Admin;
 using DealerPlatform.Api.Hosting;
+using DealerPlatform.Crm.Messaging;
 using DealerPlatform.Crm.Messaging.Providers;
 using DealerPlatform.Crm.Messaging.Usage;
 using DealerPlatform.Crm.Tests.Infrastructure;
@@ -47,7 +48,7 @@ public sealed class AdminEndpointTests(PlatformFixture platform) : IAsyncLifetim
     private const string PlatformServiceSid = "MGfakeadmin0000000000000000000098";
 
     private static readonly string[] Gets = ["/api/admin/overview", "/api/admin/onboarding", "/api/admin/entitlements", "/api/admin/usage",
-        "/api/admin/lead-sources", "/api/admin/connections", "/api/admin/history"];
+        "/api/admin/lead-sources", "/api/admin/connections", "/api/admin/history", "/api/admin/usage/stores"];
 
     private readonly ApiFactory _api = new(platform);
     private readonly List<WebApplicationFactory<ApiEntryPoint>> _hosts = [];
@@ -98,13 +99,7 @@ public sealed class AdminEndpointTests(PlatformFixture platform) : IAsyncLifetim
         return user;
     }
 
-    private async Task GrantAsync(Guid tenantId, string key, string value = "true")
-    {
-        var entitlements = new EntitlementService(_ => throw new InvalidOperationException("unused"), TimeProvider.System);
-        await using var ops = TenantScope.Create(Sql, tenantId, connectionString: Sql.PlatformConnectionString);
-        Assert.IsType<EntitlementWriteResult.Ok>(
-            await entitlements.GrantAsync(ops, tenantId, null, key, value, CrmTestData.EntitledSince, null, "TEST-CONTRACT-ADMIN", "test grant reason", default));
-    }
+    private Task GrantAsync(Guid tenantId, string key, string value = "true") => ConnectionTestSetup.GrantEntitlementAsync(Sql, tenantId, key, value);
 
     private async Task<(HttpStatusCode Status, string Text, HttpResponseMessage Response)> SendAsync(
         HttpClient client, HttpMethod method, string path, object? body = null, string? ifMatch = null, Guid? impersonate = null, string? session = null)
@@ -142,29 +137,14 @@ public sealed class AdminEndpointTests(PlatformFixture platform) : IAsyncLifetim
     private Task<JsonElement> GetAsync(HttpClient client, string path, HttpStatusCode expected = HttpStatusCode.OK, Guid? impersonate = null, string? session = null) =>
         ExpectAsync(client, HttpMethod.Get, path, expected, impersonate: impersonate, session: session);
 
-    private static async Task<Guid> StartSessionAsync(Operator op, Guid tenantId)
-    {
-        var response = await op.Client.PostAsJsonAsync($"/ops/tenants/{tenantId}/impersonation", new { reason = SessionReason });
-        var text = await response.Content.ReadAsStringAsync();
-        Assert.True(response.StatusCode == HttpStatusCode.Created, text);
-        return JsonDocument.Parse(text).RootElement.GetProperty("sessionId").GetGuid();
-    }
+    private static async Task<Guid> StartSessionAsync(Operator op, Guid tenantId) =>
+        (await ImpersonationTestSessions.StartSessionAsync(op, tenantId, SessionReason)).SessionId;
 
-    private async Task<(Guid Id, string ETag)> CreateConnectionAsync(Host h, Guid tenantId, string provider, string ownership, object? config)
-    {
-        var (status, text, response) = await SendAsync(h.Op.Client, HttpMethod.Post, $"/ops/tenants/{tenantId}/connections",
-            new { provider, channel = provider == "Twilio" ? "Sms" : "Email", ownership, config });
-        Assert.True(status == HttpStatusCode.Created, text);
-        return (JsonDocument.Parse(text).RootElement.GetProperty("id").GetGuid(), response.Headers.ETag!.Tag);
-    }
+    private static Task<(Guid Id, string ETag)> CreateConnectionAsync(Host h, Guid tenantId, string provider, string ownership, object? config) =>
+        ConnectionTestSetup.CreateConnectionAsync(h.Op.Client, tenantId, provider, ownership, config);
 
-    private async Task<string> OpsPutSecretAsync(Host h, Guid tenantId, Guid connectionId, object credentials, string etag)
-    {
-        var (status, text, response) = await SendAsync(h.Op.Client, HttpMethod.Put, $"/ops/tenants/{tenantId}/connections/{connectionId}/secret",
-            new { credentials }, etag);
-        Assert.True(status == HttpStatusCode.NoContent, text);
-        return response.Headers.ETag!.Tag;
-    }
+    private static Task<string> OpsPutSecretAsync(Host h, Guid tenantId, Guid connectionId, object credentials, string etag) =>
+        ConnectionTestSetup.OpsPutSecretAsync(h.Op.Client, tenantId, connectionId, credentials, etag);
 
     /// <summary>A dealer-owned SendGrid connection (email.dealerOwnedAccount) whose first key staff set, and a managed Twilio connection with a secret.</summary>
     private async Task<(Guid Dealer, Guid Managed)> ConnectionsAsync(Host h, Guid tenantId)
@@ -218,7 +198,7 @@ public sealed class AdminEndpointTests(PlatformFixture platform) : IAsyncLifetim
         foreach (var path in Gets)
             await GetAsync(manager.Client, path, HttpStatusCode.Forbidden);
         var overview = await GetAsync(admin.Client, "/api/admin/overview");
-        Assert.Equal(["channels", "status", "trialEndsAt"], Names(overview));
+        Assert.Equal(["channels", "name", "rooftops", "status", "trialEndsAt"], Names(overview));
         Assert.Equal("Active", overview.GetProperty("status").GetString());
         var channels = overview.GetProperty("channels").EnumerateArray().ToList();
         Assert.Equal(["Sms", "Email"], channels.Select(c => c.GetProperty("channel").GetString()!).ToArray());
@@ -465,7 +445,7 @@ public sealed class AdminEndpointTests(PlatformFixture platform) : IAsyncLifetim
 
         var history = await GetAsync(admin.Client, "/api/admin/history");
         var rows = history.EnumerateArray().ToList();
-        Assert.All(rows, r => Assert.Equal(["action", "actor", "at", "entityType"], Names(r)));
+        Assert.All(rows, r => Assert.Equal(["action", "actor", "at", "entityType", "rooftopId", "settingKey", "what"], Names(r)));
         var settings = rows.Where(r => r.GetProperty("entityType").GetString() == nameof(TenantSetting)).ToList();
         Assert.Equal(2, settings.Count);
         // Newest first: the admin's change, then the staff change.
@@ -517,6 +497,277 @@ public sealed class AdminEndpointTests(PlatformFixture platform) : IAsyncLifetim
         var number = tracks["SmsRooftop"].GetProperty("units").EnumerateArray().Single(u => u.GetProperty("rooftopId").GetGuid() == a)
             .GetProperty("steps").EnumerateArray().Single(s => s.GetProperty("step").GetString() == "number");
         Assert.Equal("number-already-assigned", number.GetProperty("reasonCode").GetString());
+    }
+
+    // ---------------------------------------------------------------- Plan 7 Task 1: name and stores, usage by store, what changed
+
+    private async Task<string> TenantNameAsync(Guid tenantId)
+    {
+        await using var admin = await Db.OpenAsync(Sql.AdminConnectionString, tenantId);
+        return (string)(await Db.ScalarAsync(admin, "SELECT Name FROM platform.Tenant WHERE Id = @t", ("@t", tenantId)))!;
+    }
+
+    private async Task<int> ImpersonateRowsAsync(Guid tenantId)
+    {
+        await using var admin = await Db.OpenAsync(Sql.AdminConnectionString, tenantId);
+        return Convert.ToInt32(await Db.ScalarAsync(admin, "SELECT COUNT(*) FROM platform.AuditLog WHERE TenantId = @t AND Action = N'Impersonate'", ("@t", tenantId)));
+    }
+
+    [Fact]
+    public async Task Overview_names_the_dealer_and_every_store()
+    {
+        var h = await HostAsync();
+        var (tenantId, a, b) = await CrmTestData.TenantAsync(Sql, "AdminNamed");
+        var c = Guid.NewGuid();
+        await using (var db = TenantScope.Create(Sql, tenantId))
+        {
+            db.Add(new Rooftop { Id = c, TenantId = tenantId, Name = "Annex", DealerCode = "D-" + c.ToString("N")[..8] });
+            await db.SaveChangesAsync();
+        }
+        // An administrator of every store; the overview lists every store of the dealer, by name, ordered by name.
+        var admin = await UserAsync(h, tenantId, "GroupAdmin", "Nora Named", a, b, c);
+        var overview = await GetAsync(admin.Client, "/api/admin/overview");
+        Assert.Equal(await TenantNameAsync(tenantId), overview.GetProperty("name").GetString());
+        var stores = overview.GetProperty("rooftops").EnumerateArray().ToList();
+        Assert.All(stores, r => Assert.Equal(["name", "rooftopId"], Names(r)));
+        Assert.Equal(new HashSet<Guid> { a, b, c }, stores.Select(r => r.GetProperty("rooftopId").GetGuid()).ToHashSet());
+        var names = stores.Select(r => r.GetProperty("name").GetString()!).ToList();
+        Assert.Equal(names.Order(StringComparer.OrdinalIgnoreCase).ToList(), names);
+        Assert.Contains("Annex", names);
+        Assert.Contains("Second", names);
+    }
+
+    [Fact]
+    public async Task Overview_under_a_session_is_the_same()
+    {
+        var h = await HostAsync();
+        var (tenantId, a, b) = await CrmTestData.TenantAsync(Sql, "AdminSame");
+        var admin = await UserAsync(h, tenantId, "GroupAdmin", "Sam Same", a, b);
+        var session = (await StartSessionAsync(h.Op, tenantId)).ToString("D");
+
+        var mine = await GetAsync(admin.Client, "/api/admin/overview");
+        var staff = await GetAsync(h.Op.Client, "/api/admin/overview", impersonate: tenantId, session: session);
+        Assert.Equal(mine.GetRawText(), staff.GetRawText());
+    }
+
+    [Fact]
+    public async Task Usage_by_store_matches_the_single_store_reads()
+    {
+        var h = await HostAsync();
+        var (tenantId, a, b) = await CrmTestData.TenantAsync(Sql, "AdminStores");
+        var admin = await UserAsync(h, tenantId, "GroupAdmin", "Ursula Stores", a, b);
+        await GrantAsync(tenantId, EntitlementKeys.SmsIncluded);
+        await GrantAsync(tenantId, EntitlementKeys.SmsMonthlyAllowance, "100");
+        var meter = h.Services.GetRequiredService<UsageMeter>();
+        var now = _api.Time.GetUtcNow().UtcDateTime;
+        await using (var db = TenantScope.Create(Sql, tenantId))
+        {
+            db.Add(new MessageUsage { TenantId = tenantId, RooftopId = null, Channel = ProviderChannel.Sms, PeriodStart = await meter.PeriodStartAsync(tenantId, null, now, default), Units = 7 });
+            db.Add(new MessageUsage { TenantId = tenantId, RooftopId = a, Channel = ProviderChannel.Sms, PeriodStart = await meter.PeriodStartAsync(tenantId, a, now, default), Units = 85,
+                Alerted80At = new DateTime(2026, 1, 5, 10, 0, 0, DateTimeKind.Utc) });
+            db.Add(new MessageUsage { TenantId = tenantId, RooftopId = b, Channel = ProviderChannel.Email, PeriodStart = await meter.PeriodStartAsync(tenantId, b, now, default), Units = 3 });
+            await db.SaveChangesAsync();
+        }
+
+        var all = (await GetAsync(admin.Client, "/api/admin/usage/stores")).EnumerateArray().ToList();
+        Assert.All(all, e => Assert.Equal(["rooftopId", "usage"], Names(e)));
+        // The group entry first, then one per store, ordered by store name.
+        Assert.Equal(3, all.Count);
+        Assert.Equal(JsonValueKind.Null, all[0].GetProperty("rooftopId").ValueKind);
+        Assert.Equal(new HashSet<Guid> { a, b }, all.Skip(1).Select(e => e.GetProperty("rooftopId").GetGuid()).ToHashSet());
+        // The same figures as the single reads.
+        Assert.Equal((await GetAsync(admin.Client, "/api/admin/usage")).GetRawText(), all[0].GetProperty("usage").GetRawText());
+        foreach (var entry in all.Skip(1))
+        {
+            var rooftop = entry.GetProperty("rooftopId").GetGuid();
+            Assert.Equal((await GetAsync(admin.Client, $"/api/admin/usage?rooftopId={rooftop}")).GetRawText(), entry.GetProperty("usage").GetRawText());
+        }
+        Assert.Contains(all, e => e.GetProperty("usage").EnumerateArray().Any(u => u.GetProperty("units").GetInt32() == 85));
+
+        // Under a session: the same answer, and one request writes one audit row.
+        var session = (await StartSessionAsync(h.Op, tenantId)).ToString("D");
+        var before = await ImpersonateRowsAsync(tenantId);
+        var staff = await GetAsync(h.Op.Client, "/api/admin/usage/stores", impersonate: tenantId, session: session);
+        Assert.Equal(before + 1, await ImpersonateRowsAsync(tenantId));
+        Assert.Equal(JsonSerializer.Serialize(all), staff.GetRawText());
+    }
+
+    [Fact]
+    public async Task Usage_by_store_never_includes_another_dealers_store()
+    {
+        var h = await HostAsync();
+        var (tenantA, a1, a2) = await CrmTestData.TenantAsync(Sql, "AdminStoresA");
+        var (tenantB, b1, b2) = await CrmTestData.TenantAsync(Sql, "AdminStoresB");
+        var adminB = await UserAsync(h, tenantB, "GroupAdmin", "Bea Stores", b1, b2);
+        await using (var db = TenantScope.Create(Sql, tenantA))
+        {
+            db.Add(new MessageUsage { TenantId = tenantA, RooftopId = a1, Channel = ProviderChannel.Sms,
+                PeriodStart = await h.Services.GetRequiredService<UsageMeter>().PeriodStartAsync(tenantA, a1, _api.Time.GetUtcNow().UtcDateTime, default), Units = 9876 });
+            await db.SaveChangesAsync();
+        }
+
+        var all = await GetAsync(adminB.Client, "/api/admin/usage/stores");
+        var entries = all.EnumerateArray().ToList();
+        Assert.Equal(JsonValueKind.Null, entries[0].GetProperty("rooftopId").ValueKind);
+        Assert.Equal(new HashSet<Guid> { b1, b2 }, entries.Skip(1).Select(e => e.GetProperty("rooftopId").GetGuid()).ToHashSet());
+        AssertAbsent(all.GetRawText(), tenantA.ToString(), a1.ToString(), a2.ToString(), "\"units\":9876");
+    }
+
+    private static (string What, string Action, string? SettingKey, Guid? RooftopId, string Actor) Row(JsonElement r) =>
+        (r.GetProperty("what").GetString()!, r.GetProperty("action").GetString()!,
+            r.GetProperty("settingKey").ValueKind == JsonValueKind.Null ? null : r.GetProperty("settingKey").GetString(),
+            r.GetProperty("rooftopId").ValueKind == JsonValueKind.Null ? null : r.GetProperty("rooftopId").GetGuid(),
+            r.GetProperty("actor").GetString()!);
+
+    [Fact]
+    public async Task History_says_what_changed_once()
+    {
+        var h = await HostAsync();
+        var (tenantId, a, b) = await CrmTestData.TenantAsync(Sql, "AdminOnce");
+        var admin = await UserAsync(h, tenantId, "GroupAdmin", "Olive Once", a, b);
+        var path = $"/ops/tenants/{tenantId}/settings/{SettingKeys.SmsSenderName}";
+
+        // Staff change a store setting through /ops (an entity row plus an Ops: row each), then change it again.
+        var (_, _, created) = await SendAsync(h.Op.Client, HttpMethod.Put, path, new { rooftopId = a, value = "Staff First", reason = "ticket 1" });
+        Assert.Equal(HttpStatusCode.NoContent, created.StatusCode);
+        await ExpectAsync(h.Op.Client, HttpMethod.Put, path, HttpStatusCode.NoContent, new { rooftopId = a, value = "Staff Second", reason = "ticket 2" },
+            created.Headers.ETag!.Tag);
+        // The dealer changes another store's value, then clears it (the dealer's own clear).
+        var (_, _, dealerPut) = await SendAsync(admin.Client, HttpMethod.Put, $"/api/settings/{SettingKeys.SmsSenderName}", new { rooftopId = b, value = "Dealer Value" });
+        Assert.Equal(HttpStatusCode.NoContent, dealerPut.StatusCode);
+        await ExpectAsync(admin.Client, HttpMethod.Delete, $"/api/settings/{SettingKeys.SmsSenderName}?rooftopId={b}", HttpStatusCode.NoContent,
+            ifMatch: dealerPut.Headers.ETag!.Tag);
+        // A contract limit for store A, a status change, and a session started and ended.
+        await ExpectAsync(h.Op.Client, HttpMethod.Post, $"/ops/tenants/{tenantId}/entitlements", HttpStatusCode.Created, new
+        {
+            rooftopId = a, key = EntitlementKeys.SmsMonthlyAllowance, value = "500", effectiveFrom = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc),
+            contractRef = "C-ONCE-1", reason = "contract signed",
+        });
+        await ExpectAsync(h.Op.Client, HttpMethod.Post, $"/ops/tenants/{tenantId}/status", HttpStatusCode.NoContent,
+            new { status = "Trial", reason = "trial extended", trialEndsAt = new DateTime(2027, 6, 1, 0, 0, 0, DateTimeKind.Utc) });
+        var session = await StartSessionAsync(h.Op, tenantId);
+        await ExpectAsync(h.Op.Client, HttpMethod.Delete, $"/ops/tenants/{tenantId}/impersonation/{session}", HttpStatusCode.NoContent);
+
+        var rows = (await GetAsync(admin.Client, "/api/admin/history")).EnumerateArray().Select(Row).ToList();
+        // Oldest first for reading; one row per change, never an Ops: row paired with an entity row.
+        rows.Reverse();
+        Assert.Equal(
+        [
+            ("Setting", "Insert", SettingKeys.SmsSenderName, a, Staff),
+            ("Setting", "Update", SettingKeys.SmsSenderName, a, Staff),
+            ("Setting", "Insert", SettingKeys.SmsSenderName, b, "Olive Once"),
+            ("Setting", "Delete", SettingKeys.SmsSenderName, b, "Olive Once"),
+            ("ContractLimit", "Insert", null, a, Staff),
+            ("AccountStatus", "Ops:SetTenantStatus", null, null, Staff),
+            ("StaffView", "Ops:ImpersonationStart", null, null, Staff),
+            ("StaffView", "Ops:ImpersonationEnd", null, null, Staff),
+        ], rows);
+    }
+
+    [Fact]
+    public async Task History_never_carries_values_reasons_or_staff_names()
+    {
+        var h = await HostAsync();
+        var (tenantId, a, b) = await CrmTestData.TenantAsync(Sql, "AdminSecretless");
+        var admin = await UserAsync(h, tenantId, "GroupAdmin", "Rita Reader", a, b);
+        var operatorEmail = (await GetAsync(h.Op.Client, "/ops/me")).GetProperty("email").GetString()!;
+        await ConnectionsAsync(h, tenantId);
+        var session = (await StartSessionAsync(h.Op, tenantId)).ToString("D");
+
+        await ExpectAsync(h.Op.Client, HttpMethod.Put, $"/ops/tenants/{tenantId}/settings/{SettingKeys.PostalAddress}", HttpStatusCode.NoContent,
+            new { value = "11 Value-Only-Ops Street", reason = "Reason-Only-Ops-Text" });
+        await ExpectAsync(h.Op.Client, HttpMethod.Put, $"/api/settings/{SettingKeys.SmsSenderName}", HttpStatusCode.NoContent,
+            new { rooftopId = a, value = "Value-Only-Session" }, impersonate: tenantId, session: session);
+        await ExpectAsync(admin.Client, HttpMethod.Put, $"/api/settings/{SettingKeys.SmsSenderName}", HttpStatusCode.NoContent,
+            new { rooftopId = b, value = "Value-Only-Dealer" });
+        await ExpectAsync(h.Op.Client, HttpMethod.Post, $"/ops/tenants/{tenantId}/entitlements", HttpStatusCode.Created, new
+        {
+            key = EntitlementKeys.EmailMonthlyAllowance, value = "4242", effectiveFrom = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc),
+            contractRef = "Contract-Only-Ref", reason = "Reason-Only-Limit",
+        });
+        await ExpectAsync(h.Op.Client, HttpMethod.Post, $"/ops/tenants/{tenantId}/status", HttpStatusCode.NoContent,
+            new { status = "Trial", reason = "Reason-Only-Status", trialEndsAt = new DateTime(2027, 6, 1, 0, 0, 0, DateTimeKind.Utc) });
+
+        var history = await GetAsync(admin.Client, "/api/admin/history");
+        var text = history.GetRawText();
+        AssertAbsent(text, "Value-Only-Ops", "Value-Only-Session", "Value-Only-Dealer", "Reason-Only-Ops-Text", "Reason-Only-Limit",
+            "Reason-Only-Status", "Contract-Only-Ref", SessionReason, "Ticket 9921", operatorEmail, h.Op.AccountId.ToString(), session, SendGridKeyA,
+            PlatformToken, "before", "after", "@");
+        Assert.All(history.EnumerateArray(), r => Assert.Contains(r.GetProperty("actor").GetString(), new[] { Staff, "Rita Reader", "DealerDynamo" }));
+        // The rows are there (so the check above is not vacuous): settings by staff and by the dealer, with their keys.
+        var settings = history.EnumerateArray().Select(Row).Where(r => r.What == "Setting").ToList();
+        Assert.Contains(settings, r => r.SettingKey == SettingKeys.PostalAddress && r.Actor == Staff && r.RooftopId is null);
+        Assert.Contains(settings, r => r.SettingKey == SettingKeys.SmsSenderName && r.Actor == Staff && r.RooftopId == a);
+        Assert.Contains(settings, r => r.SettingKey == SettingKeys.SmsSenderName && r.Actor == "Rita Reader" && r.RooftopId == b);
+        Assert.Contains(history.EnumerateArray().Select(Row), r => r.What == "Connection");
+        Assert.DoesNotContain(history.EnumerateArray().Select(Row), r => r.Action.StartsWith("Ops:", StringComparison.Ordinal)
+            && r.What is "Setting" or "ContractLimit" or "Connection");
+    }
+
+    // ---------------------------------------------------------------- Plan 7 Task 1, fix round 1
+
+    /// <summary>An audit row written directly (as the platform's own writers could), bypassing the interceptor.</summary>
+    private async Task AuditRowAsync(Guid tenantId, string entityType, Guid entityId, string action, string? afterJson)
+    {
+        await using var admin = await Db.OpenAsync(Sql.AdminConnectionString, tenantId);
+        await Db.ExecAsync(admin, """
+            INSERT platform.AuditLog (Id, TenantId, EntityType, EntityId, Action, AfterJson, At, CreatedAt, UpdatedAt)
+            VALUES (NEWID(), @t, @e, @id, @a, @j, SYSUTCDATETIME(), SYSUTCDATETIME(), SYSUTCDATETIME())
+            """, ("@t", tenantId), ("@e", entityType), ("@id", entityId), ("@a", action), ("@j", (object?)afterJson ?? DBNull.Value));
+    }
+
+    [Fact]
+    public async Task History_tolerates_setting_audit_rows_it_cannot_read_a_key_from()
+    {
+        // Malformed JSON cannot be stored (CK_AuditLog_AfterJson: ISJSON), so the rows here are valid JSON of shapes the key read does not
+        // expect: each still gives a 200, with a null settingKey for that row (the SQL also guards JSON_VALUE with ISJSON).
+        var h = await HostAsync();
+        var (tenantId, a, b) = await CrmTestData.TenantAsync(Sql, "AdminBadJson");
+        var admin = await UserAsync(h, tenantId, "GroupAdmin", "Bea Badjson", a, b);
+        await ExpectAsync(admin.Client, HttpMethod.Put, $"/api/settings/{SettingKeys.SmsSenderName}", HttpStatusCode.NoContent, new { rooftopId = a, value = "Good Row" });
+        foreach (var json in new[] { "[1, 2, 3]", "{\"Key\": {\"nested\": true}, \"RooftopId\": \"not-a-guid\"}", "{\"Key\": \"NoSuchSetting\"}", "{}" })
+            await AuditRowAsync(tenantId, nameof(TenantSetting), Guid.NewGuid(), "Insert", json);
+
+        var rows = (await GetAsync(admin.Client, "/api/admin/history")).EnumerateArray().Select(Row).ToList();
+        Assert.Equal(5, rows.Count);
+        Assert.All(rows.Take(4), r => Assert.Equal(("Setting", "Insert", (string?)null, (Guid?)null, "DealerDynamo"), r));
+        Assert.Equal(("Setting", "Insert", SettingKeys.SmsSenderName, a, "Bea Badjson"), rows[4]);
+    }
+
+    [Fact]
+    public async Task History_leaves_out_the_kill_switch_alert_rows()
+    {
+        var h = await HostAsync();
+        var (tenantId, a, b) = await CrmTestData.TenantAsync(Sql, "AdminKill");
+        var admin = await UserAsync(h, tenantId, "GroupAdmin", "Kim Kill", a, b);
+        await GrantAsync(tenantId, EntitlementKeys.EmailMonthlyAllowance, "10");
+        var limit = Guid.NewGuid();
+        await AuditRowAsync(tenantId, nameof(TenantEntitlement), limit, ThirdPartyConsentKillSwitchJobHandler.AlertAuditAction, "{\"Rate\":0.5}");
+        await AuditRowAsync(tenantId, nameof(TenantEntitlement), limit, ThirdPartyConsentKillSwitchJobHandler.UnavailableAuditAction, "{}");
+
+        var rows = (await GetAsync(admin.Client, "/api/admin/history")).EnumerateArray().Select(Row).ToList();
+        // Only the grant's own entity row: a contract limit granted.
+        Assert.Equal([("ContractLimit", "Insert", (string?)null, (Guid?)null, Staff)], rows);
+    }
+
+    [Fact]
+    public async Task History_take_applies_after_the_filter()
+    {
+        var h = await HostAsync();
+        var (tenantId, a, b) = await CrmTestData.TenantAsync(Sql, "AdminTake");
+        var admin = await UserAsync(h, tenantId, "GroupAdmin", "Tia Take", a, b);
+        // Two staff changes through /ops: four audit rows (each an entity row and an Ops: row), two history rows.
+        await ExpectAsync(h.Op.Client, HttpMethod.Put, $"/ops/tenants/{tenantId}/settings/{SettingKeys.SmsSenderName}", HttpStatusCode.NoContent,
+            new { rooftopId = a, value = "Take A", reason = "ticket 1" });
+        await ExpectAsync(h.Op.Client, HttpMethod.Put, $"/ops/tenants/{tenantId}/settings/{SettingKeys.SmsSenderName}", HttpStatusCode.NoContent,
+            new { rooftopId = b, value = "Take B", reason = "ticket 2" });
+
+        var rows = (await GetAsync(admin.Client, "/api/admin/history?take=2")).EnumerateArray().Select(Row).ToList();
+        Assert.Equal(
+        [
+            ("Setting", "Insert", SettingKeys.SmsSenderName, b, Staff),
+            ("Setting", "Insert", SettingKeys.SmsSenderName, a, Staff),
+        ], rows);
     }
 
     // ---------------------------------------------------------------- tenant isolation

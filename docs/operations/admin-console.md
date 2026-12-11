@@ -144,6 +144,16 @@ expired or ended it cannot be renewed (`impersonation-expired`): start a new one
 
 **Ending.** Any staff member can end any session, at any time. Ending only takes access away.
 
+**Finding open sessions.** `GET /ops/tenants/{id}/impersonation` (`listImpersonationSessions`) lists the dealer's open sessions (started,
+not ended, not expired), newest first: when each started, when it expires, and whether it is yours. It never shows who started a session or
+why. A Closed dealer has none to show (its sessions no longer work), and an unknown dealer is not found. Use it to pick up your own session
+again, for example after reloading the page, or to find a session to end.
+
+**Why a session stopped.** A request made in a session that no longer works is refused (403) with a reason code:
+`impersonation-expired` or `impersonation-ended` when it is your session and it expired or was ended, `tenant-closed` when the dealer has
+been closed, and `impersonation-invalid` in every other case (an unknown session, or one that belongs to another staff member or another
+dealer). The code never tells you anything about another staff member's session.
+
 **What you can change in a session:** only the dealer's ordinary settings, the ones the dealer could change themselves, such as quiet
 hours, the postal address, appointment reminder timing and template, the lead response target, the email sender name, the texting sender
 name, the campaign sending rate, and whether texting and email are switched on.
@@ -151,6 +161,7 @@ name, the campaign sending rate, and whether texting and email are switched on.
 **What you cannot do in a session:**
 
 - change contract limits or staff-only settings (do those in the staff console, as yourself);
+- clear a store's own value so that it follows the group value again (do that in the staff console, with a reason);
 - enter, replace or read provider keys (the dealer enters them, or staff enter them in the staff console, never while viewing as the dealer);
 - manage users, roles or sign-in methods;
 - change templates, lead routing rules or sales processes.
@@ -173,6 +184,20 @@ The dealer administration area shows a dealer's administrators their own account
 managed or bring-your-own account and whether it is live at every store, onboarding progress (read only, with a plain message for any
 problem), contract limits (read only), this month's usage and warnings per store, approved lead sources (read only), their provider
 connections, and a history of changes.
+
+The overview names the dealer and lists every one of its stores by name. Usage can be read for all stores at once (the group's own usage
+first, then each store), with the same figures as reading each store on its own.
+
+The history has one entry per change, newest first. Each entry says what changed (a setting, a contract limit, a provider connection, the
+account status, or a staff session starting or ending), which setting and which store where that applies, when, and who: the user's name,
+"DealerDynamo staff" for anything staff did, or "DealerDynamo" for the platform itself. It never shows a setting's value, a reason, or a
+staff member's name. A change staff make in the staff console appears once, not twice. When staff replace a contract limit, the history
+shows two entries at the same moment: the old limit ended and the new one granted.
+
+A dealer's users who can change settings can also clear a store's own value, so that the store follows the group value again
+(`DELETE /api/settings/{key}?rooftopId=`, `clearSetting`). Only a store's value can be cleared, never the group value, and only for the
+dealer's own settings, at a store where the user may change settings. The quiet hours that the store would follow must still be a valid
+window, as when staff clear a value. Staff cannot do this while viewing as the dealer.
 
 In bring-your-own mode, this is where the dealer's administrator enters or replaces their provider keys. The keys are never shown back:
 only the last few characters, when they were set and by whom.
@@ -452,8 +477,10 @@ These are the codes you may see for the features in this guide. Codes from manag
 | Code | What it means | What to do |
 |---|---|---|
 | `tenant-inactive` | The dealer is Suspended or Closed, so the message was not sent. A Closed dealer's remaining campaign recipients are also recorded as skipped with this code. | Nothing, unless the dealer should be live: then check the status. Messages marked with this code are not sent later (campaign recipients of a Suspended dealer are). |
-| `tenant-closed` | The dealer is Closed. Its status cannot be changed and no session can be started or renewed for it. A lead that was being processed at the moment the dealer was closed is also set aside with this code. | None: closing is final. |
-| `impersonation-expired` | The session cannot be renewed: it has ended, it has expired, or it has reached 8 hours. | Start a new session, with a reason. |
+| `tenant-closed` | The dealer is Closed. Its status cannot be changed and no session can be started or renewed for it. A request made in an open session is refused with this code once the dealer is closed. A lead that was being processed at the moment the dealer was closed is also set aside with this code. | None: closing is final. |
+| `impersonation-expired` | The session cannot be renewed: it has ended, it has expired, or it has reached 8 hours. A request made in your session after it expired is also refused with this code. | Start a new session, with a reason. |
+| `impersonation-ended` | A request made in your session was refused because the session has been ended, by you or by another staff member. | Start a new session, with a reason. |
+| `impersonation-invalid` | A request was refused because the session it named is not one of your sessions for this dealer: it is unknown, it belongs to another staff member or another dealer, or it has not started yet. | Use your own session for this dealer, or start one. |
 | `account-mode-dealer-owned` | A managed step (creating a subaccount or subuser, registering a brand or campaign, creating a messaging service, buying a number, setting up the DealerDynamo email subdomain) was run for a channel in bring-your-own mode. | Use the bring-your-own steps (section 6). |
 | `account-mode-mismatch` | The connection's kind (managed or bring-your-own) does not match the dealer's contract limit for that channel, or a connection of the other kind is still in use. Also when switching a disabled connection back on while the channel now uses the other kind. | Check the contract limit and the channel's connections. Switching a live channel between modes needs engineering. |
 | `mode-switch-not-supported` | Connecting a bring-your-own account was refused because the channel already has managed onboarding progress, or was connected to a different provider account before. Nothing was changed in the dealer's account. | Report it to engineering: switching a live channel between modes, or to another provider account, needs engineering in this release. |

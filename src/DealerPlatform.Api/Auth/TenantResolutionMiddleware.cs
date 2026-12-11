@@ -201,9 +201,10 @@ public sealed partial class TenantResolutionMiddleware(RequestDelegate next, ILo
     /// is written in that tenant (before anything else, so a refused or failing request is still recorded). Then:
     /// <list type="bullet">
     /// <item>GET/HEAD without <see cref="ImpersonationSessions.SessionHeader"/>: proceeds read-only (bare impersonation, as before Task 6).</item>
-    /// <item>GET/HEAD with it: the session must be valid (<see cref="ImpersonationSessions.ValidateAsync"/>), else 403 <c>forbidden</c>; the
-    /// request is then marked with it.</item>
-    /// <item>Any other method: 403 <c>forbidden</c> unless the tenant is not Closed, the matched endpoint carries
+    /// <item>GET/HEAD with it: the session must be valid (<see cref="ImpersonationSessions.ValidateAsync"/>), else 403 <c>forbidden</c> with a
+    /// <c>reasonCode</c> (<c>impersonation-expired</c>, <c>impersonation-ended</c>, <c>tenant-closed</c> for the caller's own session, else
+    /// <c>impersonation-invalid</c>); the request is then marked with it.</item>
+    /// <item>Any other method: 403 <c>forbidden</c> (reason code <c>tenant-closed</c> for a Closed tenant; a session check's code as above) unless the tenant is not Closed, the matched endpoint carries
     /// <see cref="ImpersonatedWriteMetadata"/> (this middleware runs after <c>UseRouting</c>, so the endpoint is the one that will run)
     /// and the session is valid, read from the database on this request. <see cref="ImpersonationWriteGuard"/> re-checks the session
     /// and the marker on every write.</item>
@@ -259,7 +260,9 @@ public sealed partial class TenantResolutionMiddleware(RequestDelegate next, ILo
             if (status == TenantStatus.Closed)
             {
                 LogDenied(logger, "impersonated write to a closed tenant", tenantId);
-                await Problems.WriteAsync(context, StatusCodes.Status403Forbidden, ProblemTypes.Forbidden, "A closed dealership can only be viewed.");
+                // Plan 7 Task 1: the same reason code a session check gives for a Closed dealer, so a client sees one signal for "session over".
+                await Problems.Result(StatusCodes.Status403Forbidden, ProblemTypes.Forbidden, "A closed dealership can only be viewed.", null,
+                    ReasonCode(ImpersonationSessions.TenantClosed)).ExecuteAsync(context);
                 return;
             }
             if (context.GetEndpoint()?.Metadata.GetMetadata<ImpersonatedWriteMetadata>() is null)
@@ -278,12 +281,16 @@ public sealed partial class TenantResolutionMiddleware(RequestDelegate next, ILo
         }
         if (sessionHeader.Count > 0)
         {
-            session = await sessions.ValidateAsync(tenantId, subject, sessionHeader, ct);
+            var validation = await sessions.ValidateAsync(tenantId, subject, sessionHeader, ct);
+            session = validation.Session;
             if (session is null)
             {
                 LogDenied(logger, "impersonation session not valid", tenantId);
-                await Problems.WriteAsync(context, StatusCodes.Status403Forbidden, ProblemTypes.Forbidden, "The impersonation session is not valid.",
-                    "It may have expired or ended, or belong to another operator or dealership. Start or renew a session.");
+                // Plan 7 Task 1: reasonCode says why (impersonation-expired, impersonation-ended, tenant-closed) only for the caller's own session
+                // of this dealer; anything else is impersonation-invalid (ImpersonationSessions.ValidateAsync). Status, type, title and detail as before.
+                await Problems.Result(StatusCodes.Status403Forbidden, ProblemTypes.Forbidden, "The impersonation session is not valid.",
+                    "It may have expired or ended, or belong to another operator or dealership. Start or renew a session.",
+                    ReasonCode(validation.RefusalCode ?? ImpersonationSessions.Invalid)).ExecuteAsync(context);
                 return;
             }
         }
@@ -294,6 +301,8 @@ public sealed partial class TenantResolutionMiddleware(RequestDelegate next, ILo
         using (logger.BeginScope(new Dictionary<string, object> { ["TenantId"] = tenantId, ["ImpersonatedBy"] = subject }))
             await next(context);
     }
+
+    private static Dictionary<string, object?> ReasonCode(string code) => new() { ["reasonCode"] = code };
 
     internal static IResult Denied() =>
         Problems.Result(StatusCodes.Status403Forbidden, ProblemTypes.TenantAccessDenied, "Access to the dealership is not available for this account.");

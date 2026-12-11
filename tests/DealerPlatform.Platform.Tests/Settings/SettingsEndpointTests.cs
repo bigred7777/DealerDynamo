@@ -1,12 +1,19 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using DealerPlatform.Api.Auth;
+using DealerPlatform.Api.Authorization;
+using DealerPlatform.Api.Endpoints.Settings;
 using DealerPlatform.Data.Platform;
 using DealerPlatform.Platform.Tests.Api;
 using DealerPlatform.Settings;
 using DealerPlatform.Testing;
 using DealerPlatform.Data;
 using DealerPlatform.Data.Tenancy;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Routing;
+using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
@@ -15,7 +22,8 @@ namespace DealerPlatform.Platform.Tests.Settings;
 
 /// <summary>
 /// Plan 4 Task 3: <c>/api/settings</c> (Dealer tier) and <c>/ops/tenants/{id}/settings</c> (Operator tier); staff console Task 12: clearing a
-/// store's value (<c>DELETE /ops/tenants/{id}/settings/{key}?rooftopId=&amp;reason=</c>).
+/// store's value (<c>DELETE /ops/tenants/{id}/settings/{key}?rooftopId=&amp;reason=</c>); Plan 7 Task 1: a dealer's own clear of a store's value
+/// (<c>DELETE /api/settings/{key}?rooftopId=</c>), never under impersonation.
 /// </summary>
 [Collection("platform")]
 public sealed class SettingsEndpointTests(PlatformFixture platform) : IAsyncLifetime
@@ -474,6 +482,235 @@ public sealed class SettingsEndpointTests(PlatformFixture platform) : IAsyncLife
         Assert.True(refused.GetProperty("errors").TryGetProperty("value", out _), refused.GetRawText());
         var row = Item(await JsonAsync(await op.Client.GetAsync($"/ops/tenants/{tenantId}/settings?rooftopId={a}")), SettingKeys.PostalAddress);
         Assert.Equal("rooftop", row.GetProperty("source").GetString());
+    }
+
+    // ---------------------------------------------------------------- Plan 7 Task 1: a dealer clears a store's own value
+
+    private static Task<HttpResponseMessage> DealerClearAsync(HttpClient client, string key, Guid? rooftopId, string? ifMatch,
+        Guid? impersonate = null, string? session = null, string route = "/api/settings")
+    {
+        var path = $"{route}/{key}" + (rooftopId is { } r ? $"?rooftopId={r}" : "");
+        var request = new HttpRequestMessage(HttpMethod.Delete, path);
+        if (ifMatch is not null)
+            request.Headers.TryAddWithoutValidation("If-Match", ifMatch);
+        if (impersonate is { } t)
+            request.Headers.Add("X-Impersonate-Tenant", t.ToString());
+        if (session is not null)
+            request.Headers.TryAddWithoutValidation("X-Impersonation-Session", session);
+        return client.SendAsync(request);
+    }
+
+    /// <summary>The dealer writes <paramref name="value"/> for <paramref name="key"/> (at <paramref name="rooftopId"/>, or the group) and gets the ETag.</summary>
+    private static async Task<string> DealerPutAsync(HttpClient client, string key, Guid? rooftopId, string value, string? ifMatch = null)
+    {
+        var response = await PutAsync(client, $"/api/settings/{key}", new { rooftopId, value }, ifMatch);
+        await ExpectAsync(response, HttpStatusCode.NoContent);
+        return response.Headers.ETag!.Tag;
+    }
+
+    private async Task<(string Value, byte[] Version)?> StoreRowAsync(Guid tenantId, Guid rooftopId, string key)
+    {
+        await using var db = TenantScope.Create(Sql, tenantId);
+        var row = await db.Set<TenantSetting>().AsNoTracking().SingleOrDefaultAsync(s => s.RooftopId == rooftopId && s.Key == key);
+        return row is null ? null : (row.Value, row.RowVersion);
+    }
+
+    [Fact]
+    public async Task Dealer_clears_a_store_value_back_to_the_group_value()
+    {
+        var (tenantId, a, b) = await TenantAsync();
+        var dealer = await DealerAsync(tenantId, a, b);
+        await DealerPutAsync(dealer.Client, SettingKeys.SmsSenderName, null, "Group Motors");
+        var etag = await DealerPutAsync(dealer.Client, SettingKeys.SmsSenderName, a, "Store A Motors");
+        await DealerPutAsync(dealer.Client, SettingKeys.SmsSenderName, b, "Store B Motors");
+
+        var cleared = await DealerClearAsync(dealer.Client, SettingKeys.SmsSenderName, a, etag);
+        await ExpectAsync(cleared, HttpStatusCode.NoContent);
+        Assert.Null(cleared.Headers.ETag);
+
+        // Store A follows the group value again, with no row of its own; store B keeps its value; the group value is untouched.
+        var sender = Item(await JsonAsync(await dealer.Client.GetAsync($"/api/settings?rooftopId={a}")), SettingKeys.SmsSenderName);
+        Assert.Equal(("Group Motors", "tenant"), (sender.GetProperty("value").GetString(), sender.GetProperty("source").GetString()));
+        Assert.Equal(JsonValueKind.Null, sender.GetProperty("rowVersion").ValueKind);
+        Assert.Null(await StoreRowAsync(tenantId, a, SettingKeys.SmsSenderName));
+        Assert.Equal("Store B Motors", (await StoreRowAsync(tenantId, b, SettingKeys.SmsSenderName))!.Value.Value);
+        var group = Item(await JsonAsync(await dealer.Client.GetAsync("/api/settings")), SettingKeys.SmsSenderName);
+        Assert.Equal("Group Motors", group.GetProperty("value").GetString());
+
+        // A second clear finds nothing of the store's own: 404.
+        await ProblemAsync(await DealerClearAsync(dealer.Client, SettingKeys.SmsSenderName, a, etag), HttpStatusCode.NotFound, NotFound);
+
+        // Audited once, as the dealer: a Delete of the row with tier Dealer, the user, no reason, and no Ops: row.
+        await using var admin = await Db.OpenAsync(Sql.AdminConnectionString, tenantId);
+        var rows = await Db.QueryAsync(admin,
+            "SELECT Action, ActorTier, UserId, Reason, OperatorSubject FROM platform.AuditLog WHERE TenantId = @t AND EntityType = N'TenantSetting' AND (Action = N'Delete' OR Action LIKE N'Ops:%')",
+            ("@t", tenantId));
+        var delete = Assert.Single(rows);
+        Assert.Equal(("Delete", "Dealer", (Guid?)dealer.UserId, (string?)null, (string?)null),
+            ((string)delete[0]!, (string?)delete[1], (Guid?)delete[2], (string?)delete[3], (string?)delete[4]));
+    }
+
+    public static TheoryData<string> ClearRefusalKinds =>
+        ["no-if-match", "stale", "no-store-value", "missing-rooftop", "operator-tier-key", "outside-stores", "another-dealers-store", "quiet-hours-pair", "unknown-key"];
+
+    [Theory]
+    [MemberData(nameof(ClearRefusalKinds))]
+    public async Task Clear_refusals(string kind)
+    {
+        var (tenantId, a, b) = await TenantAsync();
+        var dealer = await DealerAsync(tenantId, a, b);
+        var etag = await DealerPutAsync(dealer.Client, SettingKeys.SmsSenderName, a, "Store A Motors");
+        var key = SettingKeys.SmsSenderName;
+        var watched = a;
+        HttpResponseMessage response;
+        switch (kind)
+        {
+            case "no-if-match":
+                response = await DealerClearAsync(dealer.Client, key, a, null);
+                await ProblemAsync(response, HttpStatusCode.PreconditionRequired);
+                break;
+            case "stale":
+                await DealerPutAsync(dealer.Client, key, a, "Store A Motors Two", etag);
+                await ProblemAsync(await DealerClearAsync(dealer.Client, key, a, etag), HttpStatusCode.PreconditionFailed);
+                break;
+            case "no-store-value":
+                await ProblemAsync(await DealerClearAsync(dealer.Client, key, b, etag), HttpStatusCode.NotFound, NotFound);
+                break;
+            case "missing-rooftop":
+                await DealerPutAsync(dealer.Client, key, null, "Group Motors");
+                var group = await ProblemAsync(await DealerClearAsync(dealer.Client, key, null, etag), HttpStatusCode.BadRequest, ValidationFailed);
+                Assert.True(group.GetProperty("errors").TryGetProperty("rooftopId", out _), group.GetRawText());
+                Assert.Equal("Group Motors", Item(await JsonAsync(await dealer.Client.GetAsync("/api/settings")), key).GetProperty("value").GetString());
+                break;
+            case "operator-tier-key":
+                // TimeZone is a staff setting (tier Operator): the service refuses it before anything is read or deleted.
+                await using (var db = TenantScope.Create(Sql, tenantId))
+                {
+                    db.Add(new TenantSetting { TenantId = tenantId, RooftopId = a, Key = SettingKeys.TimeZone, Value = "Central Standard Time" });
+                    await db.SaveChangesAsync();
+                }
+                key = SettingKeys.TimeZone;
+                var zone = await StoreRowAsync(tenantId, a, key);
+                await ProblemAsync(await DealerClearAsync(dealer.Client, key, a, "\"" + Convert.ToBase64String(zone!.Value.Version) + "\""),
+                    HttpStatusCode.Forbidden, Forbidden);
+                break;
+            case "outside-stores":
+                // A user configuring only store A cannot clear store B's value: B is not one of their stores (404, as for the PUT).
+                var bEtag = await DealerPutAsync(dealer.Client, key, b, "Store B Motors");
+                var onlyA = await DealerAsync(tenantId, a);
+                await ProblemAsync(await DealerClearAsync(onlyA.Client, key, b, bEtag), HttpStatusCode.NotFound, NotFound);
+                watched = b;
+                break;
+            case "another-dealers-store":
+                // A real store id of another dealer, with a value of its own: not found here, and that dealer's row is untouched.
+                var (otherTenant, otherA, _) = await TenantAsync();
+                var otherDealer = await DealerAsync(otherTenant, otherA);
+                var otherEtag = await DealerPutAsync(otherDealer.Client, key, otherA, "Other Dealer Motors");
+                await ProblemAsync(await DealerClearAsync(dealer.Client, key, otherA, otherEtag), HttpStatusCode.NotFound, NotFound);
+                Assert.Equal("Other Dealer Motors", (await StoreRowAsync(otherTenant, otherA, key))!.Value.Value);
+                break;
+            case "quiet-hours-pair":
+                // The store's window is 08:00-09:00 and the group starts at 10:00: clearing the store's start would leave 10:00-09:00.
+                var start = await DealerPutAsync(dealer.Client, SettingKeys.QuietHoursStart, a, "08:00");
+                await DealerPutAsync(dealer.Client, SettingKeys.QuietHoursEnd, a, "09:00");
+                await DealerPutAsync(dealer.Client, SettingKeys.QuietHoursStart, null, "10:00");
+                key = SettingKeys.QuietHoursStart;
+                var refused = await ProblemAsync(await DealerClearAsync(dealer.Client, key, a, start), HttpStatusCode.BadRequest, ValidationFailed);
+                Assert.True(refused.GetProperty("errors").TryGetProperty("value", out _), refused.GetRawText());
+                break;
+            case "unknown-key":
+                var unknown = await ProblemAsync(await DealerClearAsync(dealer.Client, "NoSuchKey", a, etag), HttpStatusCode.BadRequest, ValidationFailed);
+                Assert.True(unknown.GetProperty("errors").TryGetProperty("key", out _), unknown.GetRawText());
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(kind));
+        }
+
+        // Whatever the refusal, the watched store still has its own value, and nothing was deleted.
+        Assert.NotNull(await StoreRowAsync(tenantId, watched, key));
+        Assert.DoesNotContain(await AuditAsync(tenantId, nameof(TenantSetting)), r => r.Action == "Delete");
+    }
+
+    [Fact]
+    public async Task Clear_is_refused_under_an_impersonation_session()
+    {
+        var (tenantId, a, b) = await TenantAsync();
+        var dealer = await DealerAsync(tenantId, a, b);
+        var etag = await DealerPutAsync(dealer.Client, SettingKeys.SmsSenderName, a, "Store A Motors");
+        var before = (await StoreRowAsync(tenantId, a, SettingKeys.SmsSenderName))!.Value.Version;
+        var op = await OperatorAsync();
+        var session = (await ImpersonationTestSessions.StartSessionAsync(op, tenantId)).SessionId.ToString("D");
+
+        // The endpoint is not on the impersonation write list: the middleware refuses it, with or without a session.
+        var refused = await ProblemAsync(await DealerClearAsync(op.Client, SettingKeys.SmsSenderName, a, etag, tenantId, session), HttpStatusCode.Forbidden, Forbidden);
+        Assert.Equal("Impersonation is read-only.", refused.GetProperty("title").GetString());
+        await ProblemAsync(await DealerClearAsync(op.Client, SettingKeys.SmsSenderName, a, etag, tenantId), HttpStatusCode.Forbidden, Forbidden);
+
+        // Belt and braces: were the handler ever marked by mistake, it still refuses while impersonating. A test-only route maps the same
+        // handler WITH the marker, so the middleware and the write guard let the session through and only the handler's own check remains.
+        await using var marked = _api.WithWebHostBuilder(h => h.ConfigureTestServices(s => s.AddSingleton<IStartupFilter, MarkedClearProbe>()));
+        var markedOp = await OperatorSignIn.CreateAsync(marked.Services, () => marked.CreateClient(new Microsoft.AspNetCore.Mvc.Testing.WebApplicationFactoryClientOptions
+        {
+            BaseAddress = new Uri("https://localhost"), AllowAutoRedirect = false, HandleCookies = true,
+        }), _api.Time);
+        var markedSession = (await ImpersonationTestSessions.StartSessionAsync(markedOp, tenantId)).SessionId.ToString("D");
+        var probe = await ProblemAsync(await DealerClearAsync(markedOp.Client, SettingKeys.SmsSenderName, a, etag, tenantId, markedSession, MarkedClearProbe.Route),
+            HttpStatusCode.Forbidden, Forbidden);
+        Assert.Equal("Staff cannot clear a store's value while viewing as the dealer.", probe.GetProperty("title").GetString());
+
+        // Nothing deleted, the row version unchanged, no Delete audited.
+        var after = await StoreRowAsync(tenantId, a, SettingKeys.SmsSenderName);
+        Assert.Equal(("Store A Motors", Convert.ToBase64String(before)), (after!.Value.Value, Convert.ToBase64String(after.Value.Version)));
+        Assert.DoesNotContain(await AuditAsync(tenantId, nameof(TenantSetting)), r => r.Action == "Delete");
+        // The dealer can still clear it with the same version.
+        await ExpectAsync(await DealerClearAsync(dealer.Client, SettingKeys.SmsSenderName, a, etag), HttpStatusCode.NoContent);
+    }
+
+    /// <summary>Test-only: the dealer clear handler mapped WITH <c>AllowImpersonatedWrite</c> under <see cref="Route"/>, to prove the handler's own refusal.</summary>
+    private sealed class MarkedClearProbe : IStartupFilter
+    {
+        public const string Route = "/test/marked-settings-clear";
+
+        public Action<IApplicationBuilder> Configure(Action<IApplicationBuilder> next) => app =>
+        {
+            next(app);
+            var endpoints = app.Properties["__EndpointRouteBuilder"] as IEndpointRouteBuilder
+                ?? throw new InvalidOperationException("The host has no global endpoint route builder.");
+            endpoints.MapDelete(Route + "/{key}", SettingsEndpoints.ClearAsync).RequirePermission("crm.configure").AllowImpersonatedWrite();
+        };
+    }
+
+    [Fact]
+    public async Task Service_refuses_an_operator_tier_key_before_any_delete()
+    {
+        // Plan 7 Task 1: the app login may now delete settings rows (its own tenant's); the service still refuses a staff (Operator-tier)
+        // key for a dealer before it reads or deletes anything, so the new grant widens nothing a dealer can clear.
+        var (tenantId, a, _) = await TenantAsync();
+        byte[] version;
+        await using (var db = TenantScope.Create(Sql, tenantId))
+        {
+            var row = new TenantSetting { TenantId = tenantId, RooftopId = a, Key = SettingKeys.TimeZone, Value = "Central Standard Time" };
+            db.Add(row);
+            await db.SaveChangesAsync();
+            version = row.RowVersion;
+        }
+
+        var options = new DbContextOptionsBuilder<PlatformDbContext>().UseSqlServer(Sql.AppConnectionString).AddInterceptors(new NoSave()).Options;
+        await using (var app = new PlatformDbContext(options, new PinnedTenant(tenantId)))
+        {
+            var result = await _api.Services.GetRequiredService<SettingsService>()
+                .ClearAsync(app, tenantId, a, SettingKeys.TimeZone, EditableBy.Dealer, null, new SettingPrecondition(version), CancellationToken.None);
+            Assert.IsType<SettingWriteResult.NotEditable>(result);
+        }
+        Assert.Equal("Central Standard Time", (await StoreRowAsync(tenantId, a, SettingKeys.TimeZone))!.Value.Value);
+    }
+
+    /// <summary>Fails the test if the context tries to save anything.</summary>
+    private sealed class NoSave : SaveChangesInterceptor
+    {
+        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData, InterceptionResult<int> result, CancellationToken cancellationToken = default) =>
+            throw new InvalidOperationException("The service saved for a key the caller may not change.");
     }
 
     private sealed record PinnedTenant(Guid? TenantId) : ITenantContext

@@ -5912,6 +5912,83 @@
       }
     },
     "/ops/tenants/{tenantId}/impersonation": {
+      "get": {
+        "tags": [
+          "Ops"
+        ],
+        "operationId": "listImpersonationSessions",
+        "parameters": [
+          {
+            "name": "tenantId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/OpsImpersonationSessionView"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sign-in required.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed for this account (or a restricted session, or an impersonation it does not allow).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The resource was not found.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error, as RFC 9457 problem details.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "cookie": [ ]
+          }
+        ]
+      },
       "post": {
         "tags": [
           "Ops"
@@ -6635,6 +6712,129 @@
             "cookie": [ ]
           }
         ]
+      },
+      "delete": {
+        "tags": [
+          "Settings"
+        ],
+        "operationId": "clearSetting",
+        "parameters": [
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "rooftopId",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "X-CSRF-TOKEN",
+            "in": "header",
+            "description": "Antiforgery token from GET /api/account/antiforgery; required on every state-changing request.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "description": "The ETag of your last read of the resource (one strong ETag). Missing: 428; stale or malformed: 412.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "400": {
+            "description": "The request is not valid (problem type validation-failed, field messages in errors), or the antiforgery token is missing or invalid.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sign-in required.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed for this account (or a restricted session, or an impersonation it does not allow).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The resource was not found.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "If-Match names another version (or is malformed): read the resource again.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "428": {
+            "description": "If-Match is required.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error, as RFC 9457 problem details.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "cookie": [ ]
+          }
+        ]
       }
     },
     "/api/admin/overview": {
@@ -6919,6 +7119,84 @@
               "application/problem+json": {
                 "schema": {
                   "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sign-in required.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed for this account (or a restricted session, or an impersonation it does not allow).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error, as RFC 9457 problem details.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "cookie": [ ]
+          }
+        ]
+      }
+    },
+    "/api/admin/usage/stores": {
+      "get": {
+        "tags": [
+          "Admin"
+        ],
+        "operationId": "adminGetUsageByStore",
+        "parameters": [
+          {
+            "name": "X-Impersonate-Tenant",
+            "in": "header",
+            "description": "Platform operators only: the tenant to act as (read-only without a session). Anyone else sending it gets 403.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "X-Impersonation-Session",
+            "in": "header",
+            "description": "Platform operators only, with X-Impersonate-Tenant: a live impersonation session id (needed to write, and for the admin reads).",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AdminStoreUsageView"
+                  }
                 }
               }
             }
@@ -7450,7 +7728,7 @@
           },
           "ownership": {
             "enum": [
-              "Platform",
+              "Managed",
               "Dealer"
             ],
             "type": "string"
@@ -7551,7 +7829,10 @@
           "at",
           "action",
           "entityType",
-          "actor"
+          "actor",
+          "what",
+          "settingKey",
+          "rooftopId"
         ],
         "type": "object",
         "properties": {
@@ -7567,6 +7848,29 @@
           },
           "actor": {
             "type": "string"
+          },
+          "what": {
+            "enum": [
+              "Setting",
+              "ContractLimit",
+              "Connection",
+              "AccountStatus",
+              "StaffView"
+            ],
+            "type": "string"
+          },
+          "settingKey": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "rooftopId": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "uuid"
           }
         }
       },
@@ -7607,12 +7911,17 @@
       },
       "AdminOverviewView": {
         "required": [
+          "name",
           "status",
           "trialEndsAt",
-          "channels"
+          "channels",
+          "rooftops"
         ],
         "type": "object",
         "properties": {
+          "name": {
+            "type": "string"
+          },
           "status": {
             "enum": [
               "Trial",
@@ -7634,6 +7943,12 @@
             "items": {
               "$ref": "#/components/schemas/AdminChannelView"
             }
+          },
+          "rooftops": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminRooftopView"
+            }
           }
         }
       },
@@ -7652,6 +7967,22 @@
                 "$ref": "#/components/schemas/ProviderCredentials"
               }
             ]
+          }
+        }
+      },
+      "AdminRooftopView": {
+        "required": [
+          "rooftopId",
+          "name"
+        ],
+        "type": "object",
+        "properties": {
+          "rooftopId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
           }
         }
       },
@@ -7708,6 +8039,28 @@
               "null",
               "string"
             ]
+          }
+        }
+      },
+      "AdminStoreUsageView": {
+        "required": [
+          "rooftopId",
+          "usage"
+        ],
+        "type": "object",
+        "properties": {
+          "rooftopId": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "uuid"
+          },
+          "usage": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminUsageView"
+            }
           }
         }
       },
@@ -8783,6 +9136,32 @@
               "null",
               "string"
             ]
+          }
+        }
+      },
+      "OpsImpersonationSessionView": {
+        "required": [
+          "sessionId",
+          "startedAt",
+          "expiresAt",
+          "mine"
+        ],
+        "type": "object",
+        "properties": {
+          "sessionId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "startedAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "expiresAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "mine": {
+            "type": "boolean"
           }
         }
       },

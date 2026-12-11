@@ -235,18 +235,50 @@ public class GrantTests(SqlServerFixture sql)
     }
 
     [Fact]
-    public async Task Only_the_operator_login_may_delete_a_tenant_setting()
+    public async Task App_login_may_delete_a_tenant_setting_of_its_own_tenant_only()
     {
-        // Staff console Task 12 (migration PlatformTenantSettingClear): clearing a store's value deletes its row on the operator login; the
-        // manifest keeps TenantSetting ReadWrite, so dealers (dp_app) never delete one.
+        // Plan 7 Task 1 (migration PlatformTenantSettingDealerClear): a dealer clears a store's own value on the app login, so the manifest row
+        // is ReadWriteDelete; the operator login keeps its inline grant from staff console Task 12 (PlatformTenantSettingClear).
         var grants = (await Db.QueryAsync(sql.AdminConnectionString, """
                 SELECT USER_NAME(grantee_principal_id) + ' ' + state_desc COLLATE DATABASE_DEFAULT FROM sys.database_permissions
-                WHERE class = 1 AND major_id = OBJECT_ID(N'platform.TenantSetting') AND permission_name = 'DELETE';
+                WHERE class = 1 AND major_id = OBJECT_ID(N'platform.TenantSetting') AND permission_name = 'DELETE'
+                ORDER BY 1;
                 """))
             .Select(r => (string)r[0]!).ToArray();
-        Assert.Equal(["dp_platform GRANT"], grants);
-        Assert.Equal("ReadWrite", await Db.ScalarAsync(sql.AdminConnectionString,
+        Assert.Equal(["dp_app GRANT", "dp_platform GRANT"], grants);
+        Assert.Equal("ReadWriteDelete", await Db.ScalarAsync(sql.AdminConnectionString,
             "SELECT AppAccess FROM security.TableAccess WHERE SchemaName = N'platform' AND TableName = N'TenantSetting'"));
+
+        // Row-level security binds the app login's DELETE: pinned to tenant A, it cannot delete tenant B's row, even by id.
+        var (a, _) = await TestData.SeedTenantAsync(sql, "AppSetA " + Unique());
+        var (b, _) = await TestData.SeedTenantAsync(sql, "AppSetB " + Unique());
+        Guid aRow, bRow;
+        await using (var db = TenantScope.Create(sql, a))
+        {
+            var row = new TenantSetting { TenantId = a, Key = "sms.senderName", Value = "A Motors" };
+            db.Add(row);
+            await db.SaveChangesAsync();
+            aRow = row.Id;
+        }
+        await using (var db = TenantScope.Create(sql, b))
+        {
+            var row = new TenantSetting { TenantId = b, Key = "sms.senderName", Value = "B Motors" };
+            db.Add(row);
+            await db.SaveChangesAsync();
+            bRow = row.Id;
+        }
+
+        await using (var app = await Db.OpenAsync(sql.AppConnectionString, a))
+        {
+            Assert.Equal(0, (int)(await Db.ScalarAsync(app, "DELETE platform.TenantSetting WHERE Id = @id; SELECT @@ROWCOUNT;", ("@id", bRow)))!);
+            Assert.Equal(0, (int)(await Db.ScalarAsync(app, "DELETE platform.TenantSetting WHERE TenantId = @t; SELECT @@ROWCOUNT;", ("@t", b)))!);
+            Assert.Equal(1, (int)(await Db.ScalarAsync(app, "DELETE platform.TenantSetting WHERE Id = @id; SELECT @@ROWCOUNT;", ("@id", aRow)))!);
+        }
+        // Without a tenant in SESSION_CONTEXT the app login deletes nothing at all.
+        await using (var none = await Db.OpenAsync(sql.AppConnectionString))
+            Assert.Equal(0, (int)(await Db.ScalarAsync(none, "DELETE platform.TenantSetting WHERE Id = @id; SELECT @@ROWCOUNT;", ("@id", bRow)))!);
+        await using (var admin = await Db.OpenAsync(sql.AdminConnectionString, b))
+            Assert.Equal(1, (int)(await Db.ScalarAsync(admin, "SELECT COUNT(*) FROM platform.TenantSetting WHERE Id = @id", ("@id", bRow)))!);
     }
 
     [Fact]

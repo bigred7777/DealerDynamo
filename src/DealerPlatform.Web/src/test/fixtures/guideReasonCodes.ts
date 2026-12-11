@@ -1,6 +1,6 @@
 /**
  * Every code in the reason-code table of the staff guide, docs/operations/admin-console.md section 7 ("Reason codes"), in the
- * guide's order: 43 codes, copied from the table's first column. The browser-environment test of `describeReason` imports this list;
+ * guide's order: 45 codes, copied from the table's first column. The browser-environment test of `describeReason` imports this list;
  * config/guideReasonCodes.test.ts (Node environment) reads the guide and fails when this list and the table differ. When the guide's
  * table gains a row, add the code here and a message in src/api/reasonCodes.ts.
  */
@@ -8,6 +8,8 @@ export const guideReasonCodes: readonly string[] = [
   "tenant-inactive",
   "tenant-closed",
   "impersonation-expired",
+  "impersonation-ended",
+  "impersonation-invalid",
   "account-mode-dealer-owned",
   "account-mode-mismatch",
   "mode-switch-not-supported",
