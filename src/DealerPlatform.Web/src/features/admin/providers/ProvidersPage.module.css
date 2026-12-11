@@ -106,3 +106,14 @@
   outline: var(--focus-ring-width) solid var(--color-focus);
   outline-offset: var(--focus-ring-offset);
 }
+
+.heading:focus,
+.sectionHeading:focus {
+  outline: none;
+}
+
+.heading:focus-visible,
+.sectionHeading:focus-visible {
+  outline: var(--focus-ring-width) solid var(--color-focus);
+  outline-offset: var(--focus-ring-offset);
+}

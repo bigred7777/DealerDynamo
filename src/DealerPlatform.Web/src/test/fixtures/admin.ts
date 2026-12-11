@@ -784,10 +784,11 @@ export function fakeAdminServer(options: FakeAdminOptions): FakeAdminServer {
       if (target === undefined || target.ownership !== "Dealer") return notFound("The connection was not found.");
       const shape = credentialShapeProblem(target.provider, credentials);
       if (shape !== undefined) return invalid(shape.field, shape.message);
+      // `PutDealerSecretAsync`: the stale version is refused before the Twilio config is read.
+      if (target.rowVersion === null || ifMatch.value !== quoted(target.rowVersion)) return stale();
       if (target.provider === "Twilio" && (options.twilioWithoutAccountSid ?? []).some((id) => id.toLowerCase() === target.id.toLowerCase())) {
         return invalid("config.accountSid", "The connection's config does not name the dealer's Twilio account.");
       }
-      if (target.rowVersion === null || ifMatch.value !== quoted(target.rowVersion)) return stale();
       const replace = (changes: Partial<AdminConnection>): AdminConnection => {
         const changed = { ...target, ...changes, rowVersion: nextVersion() };
         connections = connections.map((c) => (c === target ? changed : c));

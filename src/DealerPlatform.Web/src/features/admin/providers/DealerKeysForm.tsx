@@ -262,9 +262,9 @@ function KeysForm({ connection, sectionName, onDone }: DealerKeysFormProps) {
         void handleSubmit(onSubmit, keys.onInvalid)(event);
       }}
     >
-      {/* Always present, so a change behind the form is announced once when it appears. */}
+      {/* Always present, so a change behind the form is announced once when it appears; not while a stale refusal (an alert) says it. */}
       <span aria-live="polite" aria-atomic="true" className={shared.visuallyHidden}>
-        {heldNotice}
+        {showHeld ? heldNotice : ""}
       </span>
       {showHeld && (
         <div ref={heldRef} tabIndex={-1} className={styles.bannerWrap}>

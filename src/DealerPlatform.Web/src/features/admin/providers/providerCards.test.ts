@@ -78,6 +78,22 @@ describe("provider cards", () => {
     expect(stopped?.sections[0]?.problem?.words.title).toBe("Twilio stopped accepting your saved keys, so texting through this connection is paused.");
   });
 
+  it("never say a Draft is paused: it was never sending", () => {
+    const [draft] = buildProviderCards(overview("DealerOwned", "Managed"), [adminConnection(1, { status: "Draft", lastErrorCode: "twilio-auth-failed" })], []);
+    expect(draft?.sections[0]?.pill.words).toBe("Keys not working");
+    expect(draft?.sections[0]?.problem?.words.title).toBe("Twilio did not accept the keys last checked.");
+    expect(JSON.stringify(draft?.sections[0]?.problem)).not.toMatch(/paused/);
+    const [, email] = buildProviderCards(overview("Managed", "DealerOwned"), [sendGrid(1, { status: "Draft", lastErrorCode: "sendgrid-auth-failed" })], []);
+    expect(email?.sections[0]?.problem?.words.title).toBe("SendGrid did not accept the key last checked.");
+  });
+
+  it("say keys stopped working only for an AuthFailed connection with the auth-failed code", () => {
+    const [other] = buildProviderCards(overview("DealerOwned", "Managed"), [adminConnection(1, { status: "AuthFailed", lastErrorCode: "twilio-key-scope-missing" })], []);
+    expect(other?.sections[0]?.pill.words).toBe("Keys not working");
+    expect(other?.sections[0]?.problem?.lead).toBe("Your last keys were not accepted.");
+    expect(other?.sections[0]?.problem?.words.title).toBe("Your Twilio API key is not allowed to read your phone numbers or messaging services.");
+  });
+
   it("name sections by unit, group first then stores by name, and a second connection in one unit", () => {
     const connections = [
       sendGrid(1, { rooftopId: south.rooftopId }),

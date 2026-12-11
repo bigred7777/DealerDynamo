@@ -17,6 +17,7 @@ import { renderWithProviders } from "../../../test/render";
 import { renderApp } from "../../../test/renderApp";
 import { withRouteElement } from "../../../test/routeTable";
 import { server } from "../../../test/server";
+import { appSettled } from "../../../test/settled";
 import { AdminShell } from "../area/AdminShell";
 import { DealerAdminProvider } from "../area/DealerAdminProvider";
 import { DealerKeysForm } from "./DealerKeysForm";
@@ -134,6 +135,9 @@ const group = (within0: HTMLElement, name: string) => within(within0).getByRole(
 const toasts = async () => within(await screen.findByRole("region", { name: "Notifications" }));
 const puts = (writes: Write[]) => writes.filter((w) => w.method === "PUT");
 const form = () => screen.getByRole("form", { name: /keys for/ });
+const connectionReads = (fake: ReturnType<typeof fakeAdminServer>) => fake.requests.filter((r) => r.path === "/api/admin/connections").length;
+/** Every "Code for support" line on the page. */
+const supportCodes = () => screen.queryAllByText(/^Code for support: /).map((e) => e.textContent);
 
 async function open(user: UserEvent, scope: HTMLElement = texting(), name: RegExp = /^(Enter|Replace) keys/) {
   await user.click(within(scope).getByRole("button", { name }));
@@ -274,9 +278,17 @@ describe("Messaging providers", () => {
     await loaded();
     await open(user);
     fake.refuseNextKeys("twilio-key-scope-missing");
+    const before = connectionReads(fake);
     await typeKeys(user, badToken, { sid: "SIDNOTREAL1", secret: keySecret });
     const banner = await within(form()).findByText("Your Twilio API key is not allowed to read your phone numbers or messaging services.");
     expect(banner).toBeInTheDocument();
+    // Once the connections are read again (the refusal is now the connection's lastErrorCode), the refusal is still said once.
+    await waitFor(() => {
+      expect(connectionReads(fake)).toBeGreaterThan(before);
+    });
+    await appSettled();
+    expect(fake.connections()[0]?.lastErrorCode).toBe("twilio-key-scope-missing");
+    expect(supportCodes()).toEqual(["Code for support: twilio-key-scope-missing"]);
     expect(within(form()).getByText(/Create a Standard API key in Twilio/)).toBeInTheDocument();
     expect(within(form()).getByText("Nothing was saved. Any keys saved before stay in use.")).toBeInTheDocument();
     expect(within(form()).getByText("Code for support: twilio-key-scope-missing")).toBeInTheDocument();
@@ -296,10 +308,21 @@ describe("Messaging providers", () => {
     await loaded();
     await open(user);
     fake.refuseNextKeys("twilio-http-400");
+    const before = connectionReads(fake);
     await typeKeys(user, badToken);
     expect(await within(form()).findByText("Twilio refused the check for a reason we did not expect.")).toBeInTheDocument();
     expect(within(form()).getByText("Code for support: twilio-http-400")).toBeInTheDocument();
     expect(form().textContent.match(/400/g)).toHaveLength(1);
+    // The list now says provider-error for it: while the form is open only the form's code is shown.
+    await waitFor(() => {
+      expect(connectionReads(fake)).toBeGreaterThan(before);
+    });
+    await appSettled();
+    expect(supportCodes()).toEqual(["Code for support: twilio-http-400"]);
+    // Closed, the section shows the stored problem again.
+    await user.click(within(form()).getByRole("button", { name: "Cancel" }));
+    expect(await within(group(texting(), "Your whole group")).findByText("Code for support: provider-error")).toBeInTheDocument();
+    expect(supportCodes()).toEqual(["Code for support: provider-error"]);
   });
 
   it("Account_changed_is_explained", async () => {
@@ -336,6 +359,31 @@ describe("Messaging providers", () => {
     await typeKeys(user, goodToken);
     expect(await (await toasts()).findByText("Your keys were accepted. DealerDynamo will switch this on.")).toBeInTheDocument();
     expect(puts(writes)).toHaveLength(2);
+  });
+
+  it("A_stale_refusal_is_announced_once_when_the_re_read_lands", async () => {
+    const connection = draft(1);
+    const { fake, user } = renderPage({ connections: [connection] });
+    await loaded();
+    await open(user);
+    // Someone else changes the connection; the page has not read it yet, so the next save is refused 412 and the re-read brings it.
+    fake.refuseNextKeys("provider-unreachable");
+    await fetch(new URL(secretPath(connection), window.location.origin), {
+      method: "PUT",
+      headers: { "Content-Type": "application/json", "If-Match": `"${connection.rowVersion ?? ""}"`, "X-CSRF-TOKEN": testAntiforgeryToken },
+      body: JSON.stringify({ credentials: { twilioAuthToken: "not-a-real-token-elsewhere" } }),
+    });
+    const before = connectionReads(fake);
+    await typeKeys(user, goodToken);
+    const alert = await within(form()).findByRole("alert");
+    expect(alert).toHaveTextContent("This connection changed since you opened the form, so nothing was saved.");
+    await waitFor(() => {
+      expect(connectionReads(fake)).toBeGreaterThan(before);
+    });
+    await appSettled();
+    const polite = [...document.querySelectorAll('[aria-live="polite"]')].map((e) => e.textContent).join(" | ");
+    expect(polite).not.toMatch(/changed since you opened/);
+    expect(within(form()).getAllByText(/changed since you opened the form/)).toHaveLength(1);
   });
 
   it("A_missing_if_match_answer_is_handled_as_a_changed_connection", async () => {
@@ -529,6 +577,45 @@ describe("Messaging providers", () => {
     await waitFor(() => {
       expect(screen.queryByRole("form")).not.toBeInTheDocument();
     });
+  });
+
+  it("Closing_a_form_whose_connection_was_switched_off_moves_focus_to_its_heading_and_nothing_takes_it_later", async () => {
+    const connection = draft(1);
+    const { queryClient, user } = renderPage({ connections: [connection] });
+    await loaded();
+    await open(user);
+    server.use(http.get("/api/admin/connections", () => HttpResponse.json([{ ...connection, status: "Disabled" }])));
+    await queryClient.invalidateQueries({ queryKey: ["admin"] });
+    expect(await within(form()).findAllByText("This connection can no longer take keys here.")).toHaveLength(2);
+    await user.click(within(form()).getByRole("button", { name: "Close" }));
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { level: 3, name: "Your whole group" })).toHaveFocus();
+    });
+    // Switched on again later: its button comes back, and does not take focus by itself.
+    server.use(http.get("/api/admin/connections", () => HttpResponse.json([connection])));
+    await queryClient.invalidateQueries({ queryKey: ["admin"] });
+    const button = await within(texting()).findByRole("button", { name: /^Enter keys/ });
+    await appSettled();
+    expect(button).not.toHaveFocus();
+  });
+
+  it("Closing_a_form_whose_connection_has_gone_moves_focus_to_the_card_heading", async () => {
+    const connection = draft(1);
+    const { queryClient, user } = renderPage({ connections: [connection] });
+    await loaded();
+    await open(user);
+    server.use(http.get("/api/admin/connections", () => HttpResponse.json([])));
+    await queryClient.invalidateQueries({ queryKey: ["admin"] });
+    expect(await within(form()).findAllByText("This connection can no longer take keys here.")).toHaveLength(2);
+    await user.click(within(form()).getByRole("button", { name: "Close" }));
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { level: 2, name: "Texting: your own Twilio account" })).toHaveFocus();
+    });
+    server.use(http.get("/api/admin/connections", () => HttpResponse.json([connection])));
+    await queryClient.invalidateQueries({ queryKey: ["admin"] });
+    const button = await within(texting()).findByRole("button", { name: /^Enter keys/ });
+    await appSettled();
+    expect(button).not.toHaveFocus();
   });
 
   it("Disabled_connection_has_no_key_entry", async () => {

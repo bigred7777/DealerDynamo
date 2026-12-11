@@ -471,10 +471,11 @@ describe("fakeAdminServer: the key write", () => {
     expect(fake.connections()[0]?.lastErrorCode).toBe("account-changed");
   });
 
-  it("refuses a Twilio connection without an Account SID after the shape check and before the version check", async () => {
+  it("refuses a Twilio connection without an Account SID after the shape and version checks (PutDealerSecretAsync's order)", async () => {
     withFake({ connections: [twilio], twilioWithoutAccountSid: [twilio.id] });
     expect((await put(twilio.id, { credentials: { twilioAuthToken: " " } }, at)).errors).toHaveProperty(["credentials.twilioAuthToken"]);
-    const answer = await put(twilio.id, token, '"AAAAAAAAAAA="');
+    expect((await put(twilio.id, token, '"AAAAAAAAAAA="')).status).toBe(412);
+    const answer = await put(twilio.id, token, at);
     expect([answer.status, answer.errors, answer.etag]).toEqual([400, { "config.accountSid": "The connection's config does not name the dealer's Twilio account." }, null]);
   });
 

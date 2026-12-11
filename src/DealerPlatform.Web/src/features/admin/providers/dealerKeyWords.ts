@@ -97,16 +97,20 @@ export function keyCodeWords(code: string, provider: KeyProviderName): KeyWords 
 /** What the channel is called in a sentence. */
 export const channelWord = (provider: KeyProviderName) => (provider === "Twilio" ? "texting" : "email");
 
-/** The provider stopped accepting the keys saved (an AuthFailed connection, or a Draft refused since). */
+const replaceTodo = (provider: KeyProviderName) =>
+  provider === "Twilio"
+    ? "In your Twilio console, copy the current Auth Token of your account (and, if you use one, a Standard API key and its secret), then replace the keys here."
+    : `In SendGrid, create an API key with ${permissionsLine}, then replace the key here.`;
+
+/** The provider stopped accepting the keys saved: an AuthFailed connection (it was sending) with the auth-failed code. */
 export function stoppedWorkingWords(provider: KeyProviderName): KeyWords {
   const keys = provider === "Twilio" ? "keys" : "key";
-  return {
-    title: `${provider} stopped accepting your saved ${keys}, so ${channelWord(provider)} through this connection is paused.`,
-    todo:
-      provider === "Twilio"
-        ? "In your Twilio console, copy the current Auth Token of your account (and, if you use one, a Standard API key and its secret), then replace the keys here."
-        : `In SendGrid, create an API key with ${permissionsLine}, then replace the key here.`,
-  };
+  return { title: `${provider} stopped accepting your saved ${keys}, so ${channelWord(provider)} through this connection is paused.`, todo: replaceTodo(provider) };
+}
+
+/** The provider refused the keys when they were last checked, on a Draft connection (never switched on, so nothing was paused). */
+export function notAcceptedWords(provider: KeyProviderName): KeyWords {
+  return { title: provider === "Twilio" ? "Twilio did not accept the keys last checked." : "SendGrid did not accept the key last checked.", todo: replaceTodo(provider) };
 }
 
 /** The refusals that carry no code. */
@@ -147,6 +151,7 @@ export function allDealerKeyWords(): string[] {
     ...providers.flatMap((p) => patterns.map((entry) => entry.words(p))),
     ...providers.map((p) => fallback(p)),
     ...providers.map((p) => stoppedWorkingWords(p)),
+    ...providers.map((p) => notAcceptedWords(p)),
     ...Object.values(noCodeWords),
   ];
   return [

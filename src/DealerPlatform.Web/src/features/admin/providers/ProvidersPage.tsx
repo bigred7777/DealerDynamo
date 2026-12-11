@@ -26,8 +26,12 @@ export function ProvidersPage() {
   const list = useAdminQuery("/api/admin/connections", {});
   /** The open forms, each with its connection as it was when opened. */
   const [open, setOpen] = useState<Readonly<Record<string, AdminConnectionView>>>({});
-  /** The section whose button takes focus once it is back (after a save or a close: the person's own action). */
-  const [focusId, setFocusId] = useState<string | undefined>(undefined);
+  /**
+   * Where focus goes once a form has closed (the person's own action): the section's button, or, when the section has no button (its
+   * connection is switched off), its heading, or, when the section has gone, the card's heading. Cleared as soon as it is used, so a
+   * button that appears later never takes focus by itself.
+   */
+  const [focusTarget, setFocusTarget] = useState<FocusTarget | undefined>(undefined);
 
   if (overview.data === undefined || list.data === undefined) {
     const failed = overview.data === undefined && overview.isError ? overview : list.data === undefined && list.isError ? list : undefined;
@@ -49,8 +53,19 @@ export function ProvidersPage() {
     setOpen((current) => ({ ...current, [connection.id]: connection }));
   };
   const closeForm = (id: string) => {
-    setOpen((current) => Object.fromEntries(Object.entries(current).filter(([key]) => key !== id)));
-    setFocusId(id);
+    const rest = Object.fromEntries(Object.entries(open).filter(([key]) => key !== id));
+    setOpen(rest);
+    // The page as it will be once the form has gone.
+    const next = buildProviderCards(overview.data, list.data, Object.values(rest));
+    const card = next.find((c) => c.sections.some((s) => s.connection.id === id));
+    const section = card?.sections.find((s) => s.connection.id === id);
+    const channel = open[id]?.channel ?? "Sms";
+    setFocusTarget(
+      section === undefined ? { kind: "card", channel } : section.takesKeys && area.canEnterKeys ? { kind: "button", id } : { kind: "heading", id },
+    );
+  };
+  const focused = () => {
+    setFocusTarget(undefined);
   };
 
   return (
@@ -79,10 +94,8 @@ export function ProvidersPage() {
           card={card}
           canEnterKeys={area.canEnterKeys}
           open={open}
-          focusId={focusId}
-          onFocused={() => {
-            setFocusId(undefined);
-          }}
+          focusTarget={focusTarget}
+          onFocused={focused}
           onOpen={openForm}
           onClose={closeForm}
         />
@@ -91,22 +104,32 @@ export function ProvidersPage() {
   );
 }
 
+type FocusTarget = { kind: "button" | "heading"; id: string } | { kind: "card"; channel: string };
+
 interface ChannelCardProps {
   card: ProviderCard;
   canEnterKeys: boolean;
   open: Readonly<Record<string, AdminConnectionView>>;
-  focusId: string | undefined;
+  focusTarget: FocusTarget | undefined;
   onFocused: () => void;
   onOpen: (connection: AdminConnectionView) => void;
   onClose: (id: string) => void;
 }
 
-function ChannelCard({ card, canEnterKeys, open, focusId, onFocused, onOpen, onClose }: ChannelCardProps) {
+function ChannelCard({ card, canEnterKeys, open, focusTarget, onFocused, onOpen, onClose }: ChannelCardProps) {
   const headingId = useId();
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const focusHere = focusTarget?.kind === "card" && focusTarget.channel === card.channel;
+  useEffect(() => {
+    if (!focusHere) return;
+    headingRef.current?.focus();
+    onFocused();
+  }, [focusHere, onFocused]);
+  const sectionFocus = (id: string) => (focusTarget !== undefined && focusTarget.kind !== "card" && focusTarget.id === id ? focusTarget.kind : undefined);
   return (
     <section aria-labelledby={headingId} className={styles.card}>
       <div className={styles.cardHeader}>
-        <h2 id={headingId} className={styles.heading}>
+        <h2 id={headingId} ref={headingRef} tabIndex={-1} className={styles.heading}>
           {card.heading}
         </h2>
         {card.pill !== undefined && <Pill tone={card.pill.tone}>{card.pill.words}</Pill>}
@@ -123,7 +146,7 @@ function ChannelCard({ card, canEnterKeys, open, focusId, onFocused, onOpen, onC
           channel={channelWord(card.provider)}
           canEnterKeys={canEnterKeys}
           opened={open[section.connection.id]}
-          focus={focusId === section.connection.id}
+          focus={sectionFocus(section.connection.id)}
           onFocused={onFocused}
           onOpen={onOpen}
           onClose={onClose}
@@ -138,7 +161,8 @@ interface ConnectionSectionProps {
   channel: string;
   canEnterKeys: boolean;
   opened: AdminConnectionView | undefined;
-  focus: boolean;
+  /** Take focus on the button or, when there is none, the heading; then report it used. */
+  focus: "button" | "heading" | undefined;
   onFocused: () => void;
   onOpen: (connection: AdminConnectionView) => void;
   onClose: (id: string) => void;
@@ -147,10 +171,12 @@ interface ConnectionSectionProps {
 function ConnectionSection({ section, channel, canEnterKeys, opened, focus, onFocused, onOpen, onClose }: ConnectionSectionProps) {
   const headingId = useId();
   const buttonRef = useRef<HTMLButtonElement>(null);
+  const headingRef = useRef<HTMLHeadingElement>(null);
   const { connection, problem } = section;
   useEffect(() => {
-    if (!focus || buttonRef.current === null) return;
-    buttonRef.current.focus();
+    if (focus === undefined) return;
+    (buttonRef.current ?? headingRef.current)?.focus();
+    // Used either way: nothing keeps waiting for a button to appear.
     onFocused();
   }, [focus, onFocused]);
   const action = connection.secretHint === null ? "Enter keys" : "Replace keys";
@@ -158,7 +184,7 @@ function ConnectionSection({ section, channel, canEnterKeys, opened, focus, onFo
     // Several sections can share a name across cards: a named group, not a landmark.
     <div role="group" aria-labelledby={headingId} className={styles.section}>
       <div className={styles.sectionHeader}>
-        <h3 id={headingId} className={styles.sectionHeading}>
+        <h3 id={headingId} ref={headingRef} tabIndex={-1} className={styles.sectionHeading}>
           {section.name}
         </h3>
         <Pill tone={section.pill.tone}>{section.pill.words}</Pill>
@@ -166,7 +192,8 @@ function ConnectionSection({ section, channel, canEnterKeys, opened, focus, onFo
       <p className={styles.line}>DealerDynamo set up this connection.</p>
       <p className={styles.line}>{section.keyLine}</p>
       {section.changedLine !== undefined && <p className={styles.muted}>{section.changedLine}</p>}
-      {problem !== undefined && (
+      {/* While its form is open, the form says the refusal: the stored problem (a re-read shows it) is not said twice. */}
+      {problem !== undefined && opened === undefined && (
         <div className={styles.problem}>
           {problem.lead !== undefined && <p className={styles.line}>{problem.lead}</p>}
           <p className={styles.line}>{`${problem.words.title} ${problem.words.todo}`}</p>

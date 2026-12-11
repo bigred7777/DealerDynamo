@@ -25,10 +25,27 @@ const handler = read("DealerPlatform.Api/Endpoints/Admin/AdminEndpoints.Connecti
 const twilioProvisioning = read("DealerPlatform.Crm/Messaging/Twilio/TwilioProvisioning.cs");
 const sendGridAdoption = read("DealerPlatform.Crm/Messaging/SendGrid/SendGridAdoption.cs");
 
-/** `public const string Name = "kebab-code";` in a source file. */
+/** `const string Name = "kebab-code";` in a source file, whatever its access modifier. */
 function constants(source: string): Map<string, string> {
-  return new Map([...source.matchAll(/public const string (\w+) = "([a-z0-9]+(?:-[a-z0-9]+)+)";/g)].map((m) => [m[1] ?? "", m[2] ?? ""]));
+  return new Map([...source.matchAll(/\bconst string (\w+) = "([a-z0-9]+(?:-[a-z0-9]+)+)";/g)].map((m) => [m[1] ?? "", m[2] ?? ""]));
 }
+
+/**
+ * Every kebab-case string literal in a source file, wherever it stands (a constant of any access modifier, `new("...")`,
+ * `Rejected("...")`, a ternary), and every literal prefix ending in a hyphen (`"twilio-http-" + status`), as `prefix` + "400".
+ */
+function kebabLiterals(source: string): string[] {
+  const whole = [...source.matchAll(/"([a-z0-9]+(?:-[a-z0-9]+)+)"/g)].map((m) => m[1] ?? "");
+  const prefixes = [...source.matchAll(/"([a-z0-9]+(?:-[a-z0-9]+)*-)"/g)].map((m) => `${m[1] ?? ""}400`);
+  return [...new Set([...whole, ...prefixes])];
+}
+
+/** Kebab-case literals in the key check and the SendGrid client that are not codes, each with its reason. */
+const notCodes: Readonly<Record<string, string>> = {
+  "on-behalf-of": "SendGrid's header naming a subuser",
+  "sendgrid-provisioning": "the name of the SendGrid HTTP client",
+  "utf-8": "a character set",
+};
 
 /** Codes of `ProviderConnectionService` that never reach the dealer's key write or its connection list. */
 const notOnThisRoute: Readonly<Record<string, string>> = {
@@ -40,9 +57,14 @@ const notOnThisRoute: Readonly<Record<string, string>> = {
 
 describe("dealer key words", () => {
   it("word every code the key check can answer", () => {
-    const codes = [...constants(verifier).values()];
-    expect(codes.length).toBe(7);
-    for (const code of codes) expect(isWordedKeyCode(code), code).toBe(true);
+    expect(constants(verifier).size).toBe(7);
+    for (const source of [verifier, sendGridClient]) {
+      for (const code of kebabLiterals(source)) {
+        if (code in notCodes) continue;
+        expect(isWordedKeyCode(code), `${code}: word it in dealerKeyWords.ts, or list it in notCodes with its reason`).toBe(true);
+      }
+    }
+    for (const literal of Object.keys(notCodes)) expect(kebabLiterals(verifier + sendGridClient), `${literal} is gone: remove it here`).toContain(literal);
   });
 
   it("word the two open families by pattern, and the server still builds them", () => {
@@ -53,7 +75,7 @@ describe("dealer key words", () => {
   });
 
   it("word every code of the connection service that reaches the dealer, and list the rest with a reason", () => {
-    const codes = [...constants(service).values()];
+    const codes = kebabLiterals(service);
     expect(codes.length).toBeGreaterThan(0);
     for (const code of codes) {
       if (code in notOnThisRoute) continue;

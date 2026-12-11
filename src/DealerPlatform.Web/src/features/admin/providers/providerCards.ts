@@ -7,6 +7,7 @@ import {
   firstKeysRefusedLine,
   keyCodeWords,
   lastKeysRefusedLine,
+  notAcceptedWords,
   stoppedWorkingWords,
   type KeyProviderName,
   type KeyWords,
@@ -74,19 +75,23 @@ function changedLine(c: AdminConnectionView): string | undefined {
 /** The pill and the problem line of a dealer-owned connection: the status decides the pill, never the last code alone. */
 function stateOf(c: AdminConnectionView, provider: KeyProviderName): { pill: Pill; problem: SectionProblem | undefined } {
   const code = c.lastErrorCode;
-  const stopped = (fallback: string): { pill: Pill; problem: SectionProblem } => ({
-    pill: { tone: "bad", words: "Keys not working" },
-    problem: { words: stoppedWorkingWords(provider), code: code ?? fallback },
-  });
-  const lastAttempt = (): SectionProblem | undefined =>
-    code === null ? undefined : { lead: c.secretHint === null ? firstKeysRefusedLine : lastKeysRefusedLine, words: keyCodeWords(code, provider), code };
+  const notWorking: Pill = { tone: "bad", words: "Keys not working" };
   const authFailed = provider === "Twilio" ? "twilio-auth-failed" : "sendgrid-auth-failed";
+  const lastAttempt = (keysInUse: boolean): SectionProblem | undefined =>
+    code === null ? undefined : { lead: keysInUse ? lastKeysRefusedLine : firstKeysRefusedLine, words: keyCodeWords(code, provider), code };
   if (c.status === "Disabled") return { pill: { tone: "neutral", words: "Switched off" }, problem: undefined };
-  if (c.status === "AuthFailed") return stopped(authFailed);
-  if (c.secretHint === null) return { pill: { tone: "warn", words: "Keys needed" }, problem: lastAttempt() };
-  if (c.status === "Draft" && code !== null && authFailedCodes.has(code)) return stopped(authFailed);
-  if (c.status === "Draft") return { pill: { tone: "info", words: "Waiting for DealerDynamo to switch this on" }, problem: lastAttempt() };
-  return { pill: { tone: "good", words: "Keys verified" }, problem: lastAttempt() };
+  if (c.status === "AuthFailed") {
+    // Only the auth-failed code says the saved keys stopped working (sending is paused); another code is the last attempt, and the
+    // saved keys are not said to be in use.
+    return code === null || code === authFailed
+      ? { pill: notWorking, problem: { words: stoppedWorkingWords(provider), code: authFailed } }
+      : { pill: notWorking, problem: lastAttempt(false) };
+  }
+  if (c.secretHint === null) return { pill: { tone: "warn", words: "Keys needed" }, problem: lastAttempt(false) };
+  // A Draft was never switched on, so nothing is paused: the provider refused the keys when last checked.
+  if (c.status === "Draft" && code !== null && authFailedCodes.has(code)) return { pill: notWorking, problem: { words: notAcceptedWords(provider), code } };
+  if (c.status === "Draft") return { pill: { tone: "info", words: "Waiting for DealerDynamo to switch this on" }, problem: lastAttempt(true) };
+  return { pill: { tone: "good", words: "Keys verified" }, problem: lastAttempt(true) };
 }
 
 /**
