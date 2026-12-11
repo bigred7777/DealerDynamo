@@ -215,9 +215,10 @@ already started cannot be cancelled; change the limit instead.
 reason, whether or not the dealer could have changed that setting themselves. Choose "Whole group" or a store at the top. A store's own
 value overrides the group's; **Clear back to the group value** removes the store's own value (with a reason), so the store follows the
 group value again, or the default when the group has none. Only a store's own value can be cleared: a group value can be changed but
-not removed. Texting and email on or off are set for each store only, with no group value: clearing a store's "off" goes back to the
-default, On (and the channel still sends only while the contract includes it); the panel says so before you confirm. Clearing is refused when the store would end up with an impossible combination of quiet hours, for example when the group's
-"Sending starts" would come after the store's own "Sending ends": change the other value first. If someone else changed the same setting
+not removed. Texting and email on or off are set for each store only, with no group value: for those the button reads **Clear back
+to the default**, and clearing a store's "off" goes back to the default, On (and the channel still sends only while the contract
+includes it); the panel says so before you confirm. Clearing is refused when the store would end up with an impossible combination of
+quiet hours, for example when the group's "Sending starts" would come after the store's own "Sending ends": change the other value first. If someone else changed the same setting
 while you were working, nothing is saved: reload and try again.
 
 **Approved lead sources** (the third-party consent allowlist, see the [CRM operations guide](crm-intake.md#third-party-lead-consent-override)).

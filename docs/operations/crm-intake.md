@@ -892,6 +892,11 @@ Per tenant, optionally overridden per rooftop (`platform.TenantSetting`, rooftop
 Environment variables use `__` for `:`. "Required" means required outside the Development and Test environments: the host refuses
 to start without it, with a message that names the setting and never its value.
 
+**The staff console in a deployment.** The API serves the console from its web root (`src/DealerPlatform.Api/wwwroot`), which only
+`npm run build` in `src/DealerPlatform.Web` fills: run it before `dotnet publish src/DealerPlatform.Api`, and the build ships in the publish
+output's `wwwroot`. Restart the API after replacing that folder: the web root is taken when the API starts, so an API that started without a
+build serves none until it is restarted.
+
 `Account:PasswordResetUrl` and `Account:InviteUrl` must point at the web app's `/account/reset-password` and `/account/accept-invite` pages on the public host (for example `https://app.dealer.example/account/reset-password`), because the emailed links open those pages.
 
 | Setting | Environment variable | Host | Required | Default | Notes |
