@@ -13,7 +13,9 @@ import { sessionEndReasonOf } from "../area/sessionEnd";
 import { ReadFailed } from "../ReadFailed";
 import { AdminClearStoreValue } from "./AdminClearStoreValue";
 import { AdminSettingChangeForm } from "./AdminSettingChangeForm";
-import { buildAdminRows, dealerLevelWords, type AdminSettingRow } from "./adminSettingRows";
+import { channelIncluded } from "../../shared/contract";
+import { useAdminQuery } from "../area/useAdminQuery";
+import { buildAdminRows, dealerLevelWords, type AdminSettingRow, type ClearKind, type ContractCheck } from "./adminSettingRows";
 import { viewAsClearLine } from "./adminSettingWords";
 import styles from "./AdminSettingsPage.module.css";
 import { useSettingsAt } from "./useSettingsAt";
@@ -68,6 +70,9 @@ export function AdminSettingsPage({ now = systemNow }: AdminSettingsPageProps) {
   const level = storeFromQuery(asked, stores);
   const unknownStore = asked !== null && overview.data !== undefined && level === null;
   const list = useSettingsAt(level, overview.data !== undefined);
+  // The contract decides the channel switches at a store (a store's own "off" never reads clamped). Per visit in dealer mode, as the other
+  // pages read it; view-as keeps the area's five minutes (each read is audited).
+  const entitlements = useAdminQuery("/api/admin/entitlements", {}, { enabled: level !== null, ...(area.mode === "dealer" ? { gcTime: 0 } : {}) });
   const idPrefix = useId();
   const [panel, setPanel] = useState<Panel | undefined>(undefined);
   const [panelBusy, setPanelBusy] = useState(false);
@@ -151,28 +156,55 @@ export function AdminSettingsPage({ now = systemNow }: AdminSettingsPageProps) {
     </Field>
   );
 
-  const rows = buildAdminRows(list.data ?? [], level);
+  const contract: ContractCheck =
+    entitlements.data !== undefined
+      ? { state: "known", included: (channel) => channelIncluded(channel, entitlements.data, level, now()) }
+      : entitlements.isError
+        ? { state: "failed" }
+        : { state: "loading" };
+  const contractFailed = level !== null && contract.state === "failed";
+  const rows = buildAdminRows(list.data ?? [], level, contract);
   const zone = rows.find((r) => r.key === "TimeZone")?.view.value ?? null;
   const buttonId = (kind: "change" | "clear", key: string) => `${idPrefix}-${kind}-${key}-${level ?? "group"}`;
+  const noteId = (key: string) => `${idPrefix}-note-${key}-${level ?? "group"}`;
   const what = (row: AdminSettingRow) => `${lowerFirst(row.definition.name)} for ${where}`;
+
+  const clearLabel = (kind: Exclude<ClearKind, null>) =>
+    kind === "remove" ? "Remove this store's own setting" : kind === "default" ? "Use the default again" : "Use the group's value again";
 
   const actionCell = (row: AdminSettingRow): ReactNode => {
     const offer = row.offer;
-    if (offer.kind === "note") {
-      return (
-        <span className={styles.muted}>
-          {offer.text}
-          {offer.limitsLink === true && (
-            <>
-              {" "}
-              <Link to={areaPaths.limits}>See your contract and limits</Link>
-            </>
-          )}
-        </span>
-      );
-    }
     const changeId = buttonId("change", row.key);
     const clearId = buttonId("clear", row.key);
+    const clearButton =
+      offer.clear !== null && area.canClearStoreValues ? (
+        <Button
+          id={clearId}
+          variant="secondary"
+          aria-disabled={panelBusy ? true : undefined}
+          onClick={() => {
+            open({ kind: "clear", key: row.key, level, openerId: clearId });
+          }}
+        >
+          {clearLabel(offer.clear)} <span className={shared.visuallyHidden}>{`for ${what(row)}`}</span>
+        </Button>
+      ) : undefined;
+    if (offer.kind === "note") {
+      return (
+        <div className={styles.actionsCell}>
+          <span id={noteId(row.key)} tabIndex={-1} className={styles.muted}>
+            {offer.text}
+            {offer.limitsLink === true && (
+              <>
+                {" "}
+                <Link to={areaPaths.limits}>See your contract and limits</Link>
+              </>
+            )}
+          </span>
+          {clearButton}
+        </div>
+      );
+    }
     return (
       <div className={styles.actionsCell}>
         <Button
@@ -185,19 +217,7 @@ export function AdminSettingsPage({ now = systemNow }: AdminSettingsPageProps) {
         >
           Change <span className={shared.visuallyHidden}>{what(row)}</span>
         </Button>
-        {offer.canClear && area.canClearStoreValues && (
-          <Button
-            id={clearId}
-            variant="secondary"
-            aria-disabled={panelBusy ? true : undefined}
-            onClick={() => {
-              open({ kind: "clear", key: row.key, level, openerId: clearId });
-            }}
-          >
-            {row.definition.scope === "Rooftop" ? "Use the default again" : "Use the group's value again"}{" "}
-            <span className={shared.visuallyHidden}>{`for ${what(row)}`}</span>
-          </Button>
-        )}
+        {clearButton}
       </div>
     );
   };
@@ -248,10 +268,11 @@ export function AdminSettingsPage({ now = systemNow }: AdminSettingsPageProps) {
         now={now}
         onClose={closePanel}
         onDone={() => {
-          // The clear button goes with the store's own value: focus the row's Change button instead.
+          // The clear button goes with the store's own value: focus the row's Change button instead (or, where the row offers none,
+          // the table's caption region is left alone and focus goes to the row's own note).
           setPanel(undefined);
           setPanelBusy(false);
-          returnFocus(buttonId("change", row.key));
+          returnFocus(row.offer.kind === "change" ? buttonId("change", row.key) : noteId(row.key));
         }}
         onGone={(message) => {
           setPanel(undefined);
@@ -313,7 +334,7 @@ export function AdminSettingsPage({ now = systemNow }: AdminSettingsPageProps) {
       {area.mode === "viewAs" && level !== null && <p className={styles.line}>{viewAsClearLine}</p>}
       {/* Always present, so the warning and notices below are announced when they appear (and only here). */}
       <span aria-live="polite" aria-atomic="true" className={shared.visuallyHidden}>
-        {refreshWarning ?? notice?.text ?? ""}
+        {refreshWarning ?? (contractFailed ? "We could not check your contract, so texting and email cannot be changed here right now." : undefined) ?? notice?.text ?? ""}
       </span>
       {refreshWarning !== undefined && (
         <Banner
@@ -330,6 +351,19 @@ export function AdminSettingsPage({ now = systemNow }: AdminSettingsPageProps) {
                 }
               : undefined
           }
+        />
+      )}
+      {contractFailed && (
+        <Banner
+          tone="warn"
+          live={false}
+          title="We could not check your contract, so texting and email cannot be changed here right now."
+          action={{
+            label: "Try again",
+            onClick: () => {
+              void entitlements.refetch();
+            },
+          }}
         />
       )}
       {notice !== undefined && (

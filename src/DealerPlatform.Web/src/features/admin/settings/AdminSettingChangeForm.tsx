@@ -78,7 +78,9 @@ export function AdminSettingChangeForm({ row, rooftopId, stores, zone, pairLine,
   const staleRef = useRef<HTMLDivElement>(null);
   const [problem, setProblem] = useState<Shown | undefined>(undefined);
   const [ended, setEnded] = useState(false);
-  const [staleFocus, setStaleFocus] = useState(0);
+  // Set when Save (or Confirm) found the row changed: the banner explaining it takes focus once it is on screen, which may be a render
+  // later than the press (after the re-check's answer reaches the page).
+  const [staleFocusPending, setStaleFocusPending] = useState(false);
   const [pinned, setPinned] = useState<Pick<SettingView, "value" | "source" | "rowVersion">>(() => ({
     value: row.view.value,
     source: row.view.source,
@@ -105,9 +107,12 @@ export function AdminSettingChangeForm({ row, rooftopId, stores, zone, pairLine,
   useEffect(() => {
     if (problem?.focus === true) bannerRef.current?.focus();
   }, [problem]);
+  const staleShown = unavailable || stale;
   useEffect(() => {
-    if (staleFocus > 0) staleRef.current?.focus();
-  }, [staleFocus]);
+    if (!staleFocusPending || !staleShown || staleRef.current === null) return;
+    staleRef.current.focus();
+    setStaleFocusPending(false);
+  }, [staleFocusPending, staleShown]);
 
   const initial = pinned.value ?? "";
   const {
@@ -181,7 +186,7 @@ export function AdminSettingChangeForm({ row, rooftopId, stores, zone, pairLine,
       }
       if (unavailable || stale) {
         // Nothing is sent until Reload (or Close): a separate, deliberate action.
-        setStaleFocus((n) => n + 1);
+        setStaleFocusPending(true);
         return;
       }
       if (isAlreadyOwnValue(pinnedRow, rooftopId, value)) {
@@ -202,7 +207,7 @@ export function AdminSettingChangeForm({ row, rooftopId, stores, zone, pairLine,
         }
         const latest = fresh.data?.find((v) => v.key === row.key);
         if (latest === undefined || !samePinned(latest, pinned)) {
-          setStaleFocus((n) => n + 1);
+          setStaleFocusPending(true);
           return;
         }
       }

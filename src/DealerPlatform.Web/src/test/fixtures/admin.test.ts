@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { testAntiforgeryToken, testProblemType } from "../handlers";
 import { server } from "../server";
-import { adminConnection, adminOnboarding, fakeAdminServer, fakeSessionId, liveSession, unknownDealerHandlers, type FakeAdminOptions } from "./admin";
+import { adminConnection, adminOnboarding, fakeAdminServer, fakeSessionId, historyRow, liveSession, unknownDealerHandlers, type AdminHistory, type FakeAdminOptions } from "./admin";
 import { settingRow } from "./settings";
 import { fakeRooftopId, fakeServerNow } from "./tenants";
 
@@ -411,6 +411,94 @@ describe("fakeAdminServer: the key write", () => {
     expect(answer.status).toBe(204);
     expect(fake.connections()[0]?.secretHint).toBe("7890");
   });
+
+  // Plan 7 Task 8: the fake matches the real key write.
+  const at = '"AAAAAAAAB9E="';
+
+  it("checks every given field's shape and the key pair rule with the server's sentences", async () => {
+    withFake({ connections: [twilio] });
+    expect((await put(twilio.id, { credentials: { twilioAuthToken: "x".repeat(513) } }, at)).errors).toEqual({ "credentials.twilioAuthToken": "At most 512 characters." });
+    expect((await put(twilio.id, { credentials: { twilioAuthToken: "test-token-not-real", twilioApiKeySid: " sid" } }, at)).errors).toEqual({
+      "credentials.twilioApiKeySid": "Must not contain control characters or start or end with whitespace.",
+    });
+    expect((await put(twilio.id, { credentials: { twilioAuthToken: "test-token-not-real", twilioApiKeySid: "SIDNOTREAL1" } }, at)).errors).toEqual({
+      "credentials.twilioApiKeySecret": "The API key SID and secret go together.",
+    });
+    expect((await put(twilio.id, { credentials: { twilioApiKeySid: "SIDNOTREAL1", twilioApiKeySecret: "not-a-real-secret" } }, at)).errors).toEqual({
+      "credentials.twilioAuthToken": "Required: Twilio signs webhooks with the auth token, even when sends use an API key.",
+    });
+  });
+
+  it("refuses a space inside a key as the provider would: 400 credentials with the new ETag, not a shape error", async () => {
+    const fake = withFake({ connections: [twilio] });
+    const answer = await put(twilio.id, { credentials: { twilioAuthToken: "not a real token" } }, at);
+    expect([answer.status, answer.errors]).toEqual([400, { credentials: "twilio-auth-failed" }]);
+    expect(answer.etag).toBe(`"${fake.connections()[0]?.rowVersion ?? ""}"`);
+  });
+
+  it("hides the ending of a key of 8 characters or fewer", async () => {
+    const fake = withFake({ connections: [twilio] });
+    expect((await put(twilio.id, { credentials: { twilioAuthToken: "notreal1" } }, at)).status).toBe(204);
+    expect(fake.connections()[0]?.secretHint).toBe("****");
+  });
+
+  it("records the caller's display name as who set the key", async () => {
+    const fake = withFake({ connections: [twilio], callerName: "Robin Sample" });
+    await put(twilio.id, token, at);
+    expect(fake.connections()[0]?.secretSetBy).toBe("Robin Sample");
+  });
+
+  it("shows a refusal code the dealer list does not pass through as provider-error, and answers the raw code", async () => {
+    const fake = withFake({ connections: [twilio] });
+    fake.refuseNextKeys("twilio-http-400");
+    const answer = await put(twilio.id, token, at);
+    expect(answer.errors).toEqual({ credentials: "twilio-http-400" });
+    expect(fake.connections()[0]?.lastErrorCode).toBe("provider-error");
+  });
+
+  it("accepts a first key for another account, and records account-changed with the server's title once a key is stored", async () => {
+    const first = adminConnection(4, { rowVersion: "AAAAAAAAB9E=", status: "Draft", secretHint: null, secretSetAt: null, secretSetBy: null, lastVerifiedAt: null });
+    const fake = withFake({ connections: [first] });
+    fake.nextKeysFromAnotherAccount();
+    expect((await put(first.id, token, at)).status).toBe(204);
+    fake.nextKeysFromAnotherAccount();
+    const answer = await put(first.id, token, `"${fake.connections()[0]?.rowVersion ?? ""}"`);
+    expect([answer.status, answer.reasonCode, answer.title]).toEqual([
+      409,
+      "account-changed",
+      "These keys belong to another provider account than the connected one. Contact DealerDynamo support to change accounts.",
+    ]);
+    expect(fake.connections()[0]?.lastErrorCode).toBe("account-changed");
+  });
+
+  it("refuses a Twilio connection without an Account SID after the shape and version checks (PutDealerSecretAsync's order)", async () => {
+    withFake({ connections: [twilio], twilioWithoutAccountSid: [twilio.id] });
+    expect((await put(twilio.id, { credentials: { twilioAuthToken: " " } }, at)).errors).toHaveProperty(["credentials.twilioAuthToken"]);
+    expect((await put(twilio.id, token, '"AAAAAAAAAAA="')).status).toBe(412);
+    const answer = await put(twilio.id, token, at);
+    expect([answer.status, answer.errors, answer.etag]).toEqual([400, { "config.accountSid": "The connection's config does not name the dealer's Twilio account." }, null]);
+  });
+
+  it("answers a collision back to Active with 409 without a reason code or an ETag, and stores nothing", async () => {
+    const failed = adminConnection(5, { rowVersion: "AAAAAAAAB9E=", status: "AuthFailed" });
+    const fake = withFake({ connections: [failed] });
+    fake.nextKeysCollide();
+    const answer = await put(failed.id, token, at);
+    expect([answer.status, answer.reasonCode, answer.etag]).toEqual([409, undefined, null]);
+    expect(fake.connections()[0]).toEqual(failed);
+  });
+
+  it("keeps a Draft as Draft and brings AuthFailed back to Active", async () => {
+    const draft = adminConnection(6, { rowVersion: "AAAAAAAAB9E=", status: "Draft" });
+    const failed = adminConnection(7, { rowVersion: "AAAAAAAAB9F=", status: "AuthFailed", lastErrorCode: "twilio-auth-failed" });
+    const fake = withFake({ connections: [draft, failed] });
+    await put(draft.id, token, at);
+    await put(failed.id, token, '"AAAAAAAAB9F="');
+    expect(fake.connections().map((c) => [c.status, c.lastErrorCode])).toEqual([
+      ["Draft", null],
+      ["Active", null],
+    ]);
+  });
 });
 
 describe("fakeAdminServer: /api/settings", () => {
@@ -747,6 +835,8 @@ describe("fakeAdminServer: settings as the server checks them (Task 7)", () => {
     ["a sender name over 50 characters", "sms.senderName", "x".repeat(51), "At most 50 characters."],
     ["a tab in a one-line value", "sms.senderName", "Example\tMotors", "Control characters are not allowed."],
     ["a number with decimals", "AppointmentReminderHours", "1.5", "Must be a whole number."],
+    ["a whole number beyond 32 bits", "AppointmentReminderHours", "3000000000", "Must be a whole number."],
+    ["a 32-bit whole number out of range", "AppointmentReminderHours", "2147483647", "Must be between 1 and 720."],
   ])("refuses %s with the server's sentence", async (_, key, value, sentence) => {
     withFake();
     expect((await put(key, { value })).errors).toEqual({ value: sentence });
@@ -823,5 +913,119 @@ describe("fakeAdminServer: settings as the server checks them (Task 7)", () => {
     expect(changed?.rowVersion).not.toBe(own.rowVersion);
     fake.changeSettingElsewhere("sms.senderName", store, null);
     expect((await list(store)).find((v) => v.key === "sms.senderName")?.source).toBe("default");
+  });
+});
+
+describe("fakeAdminServer: history (Task 9)", () => {
+  type Row = Pick<AdminHistory, "what" | "action" | "actor" | "settingKey" | "rooftopId">;
+  const history = async (headers: Record<string, string> = {}): Promise<Row[]> =>
+    ((await call("GET", "/api/admin/history", { headers })).body as AdminHistory[]).map(({ what, action, actor, settingKey, rooftopId }) => ({
+      what,
+      action,
+      actor,
+      settingKey,
+      rooftopId,
+    }));
+  const bodyOf = async () => (await call("GET", "/api/admin/history")).body as AdminHistory[];
+
+  it("builds a made-up row with defaults, overridable", () => {
+    expect(historyRow()).toEqual({
+      at: fakeServerNow.toISOString(),
+      action: "Update",
+      entityType: "TenantSetting",
+      actor: "Dana Example",
+      what: "Setting",
+      settingKey: "QuietHoursStart",
+      rooftopId: null,
+    });
+    expect(historyRow({ what: "StaffView", action: "Ops:ImpersonationStart" })).toMatchObject({
+      what: "StaffView",
+      action: "Ops:ImpersonationStart",
+      entityType: "ImpersonationSession",
+      actor: "DealerDynamo staff",
+      settingKey: null,
+    });
+  });
+
+  it("answers newest first whatever order the rows were given in, keeping the given order for the same moment", async () => {
+    const older = historyRow({ at: minutes(-60), actor: "Older" });
+    const newer = historyRow({ at: minutes(-1), actor: "Newer" });
+    const sameA = historyRow({ at: minutes(-30), actor: "Same A" });
+    const sameB = historyRow({ at: minutes(-30), actor: "Same B" });
+    withFake({ history: [older, sameA, sameB, newer] });
+    expect((await bodyOf()).map((r) => r.actor)).toEqual(["Newer", "Same A", "Same B", "Older"]);
+  });
+
+  it("setHistory replaces the rows the next read sees", async () => {
+    const fake = withFake({ history: [historyRow({ actor: "Before" })] });
+    expect((await bodyOf()).map((r) => r.actor)).toEqual(["Before"]);
+    fake.setHistory([historyRow({ actor: "After A" }), historyRow({ actor: "After B" })]);
+    expect((await bodyOf()).map((r) => r.actor)).toEqual(["After A", "After B"]);
+  });
+
+  it("a dealer's setting set, change and clear add one row each, by the dealer's name; a same-value write adds none", async () => {
+    withFake({ rooftops: [{ rooftopId: store, name: "Example Motors North" }], callerName: "Ada Example" });
+    const first = await call("PUT", "/api/settings/sms.senderName", { body: { rooftopId: store, value: "Example One" } });
+    const second = await call("PUT", "/api/settings/sms.senderName", { body: { rooftopId: store, value: "Example Two" }, headers: { "If-Match": first.etag ?? "" } });
+    const same = await call("PUT", "/api/settings/sms.senderName", { body: { rooftopId: store, value: "Example Two" }, headers: { "If-Match": second.etag ?? "" } });
+    expect(same.status).toBe(204);
+    expect((await call("DELETE", `/api/settings/sms.senderName?rooftopId=${store}`, { headers: { "If-Match": same.etag ?? "" } })).status).toBe(204);
+    const setting = { what: "Setting", settingKey: "sms.senderName", rooftopId: store, actor: "Ada Example" };
+    expect(await history()).toEqual([
+      { ...setting, action: "Delete" },
+      { ...setting, action: "Update" },
+      { ...setting, action: "Insert" },
+    ]);
+    // A refused write adds nothing.
+    await call("PUT", "/api/settings/sms.senderName", { body: { rooftopId: store, value: "" } });
+    expect(await history()).toHaveLength(3);
+  });
+
+  it("staff's setting change under a session adds a row by DealerDynamo staff", async () => {
+    asOperator();
+    expect((await call("PUT", "/api/settings/QuietHoursStart", { body: { value: "09:00" }, headers: viewing() })).status).toBe(204);
+    expect(await history(viewing())).toEqual([{ what: "Setting", action: "Insert", settingKey: "QuietHoursStart", rooftopId: null, actor: "DealerDynamo staff" }]);
+  });
+
+  it("a key entry adds a connection row, accepted or refused, unless nothing changed; a collision adds none", async () => {
+    const twilio = adminConnection(1, { rowVersion: "AAAAAAAAB9E=", rooftopId: store });
+    const fake = withFake({ connections: [twilio], callerName: "Ada Example" });
+    const put = (ifMatch: string) => call("PUT", `/api/admin/connections/${twilio.id}/secret`, { body: { credentials: { twilioAuthToken: "test-token-not-real-7890" } }, headers: { "If-Match": ifMatch } });
+    const row = { what: "Connection", action: "Update", settingKey: null, rooftopId: store, actor: "Ada Example" };
+    fake.refuseNextKeys("twilio-auth-failed");
+    const refused = await put('"AAAAAAAAB9E="');
+    expect(await history()).toEqual([row]);
+    // The same refusal again changes nothing on the connection, so no row (the server's audit skips an unchanged row).
+    fake.refuseNextKeys("twilio-auth-failed");
+    const again = await put(refused.etag ?? "");
+    expect(again.status).toBe(400);
+    expect(await history()).toHaveLength(1);
+    expect((await put(again.etag ?? "")).status).toBe(204);
+    expect(await history()).toEqual([row, row]);
+    const failed = adminConnection(2, { rowVersion: "AAAAAAAAB9G=", status: "AuthFailed" });
+    const collider = withFake({ connections: [failed] });
+    collider.nextKeysCollide();
+    const collided = await call("PUT", `/api/admin/connections/${failed.id}/secret`, { body: { credentials: { twilioAuthToken: "test-token-not-real-7890" } }, headers: { "If-Match": '"AAAAAAAAB9G="' } });
+    expect(collided.status).toBe(409);
+    expect(await history()).toEqual([]);
+  });
+
+  it("starting and ending a session add staff view rows, also when another staff member ends it", async () => {
+    const fake = asOperator();
+    const base = `/ops/tenants/${tenantId}/impersonation`;
+    const started = (await call("POST", base, { body: { reason: "Walk through the history page" } })).body as { sessionId: string };
+    expect((await call("DELETE", `${base}/${started.sessionId}`)).status).toBe(204);
+    // Ending an ended session again writes nothing.
+    expect((await call("DELETE", `${base}/${started.sessionId}`)).status).toBe(204);
+    fake.endSession(session);
+    fake.endSession(session);
+    const staffView = { what: "StaffView", settingKey: null, rooftopId: null, actor: "DealerDynamo staff" };
+    expect((await call("GET", "/api/admin/history", { headers: viewing(fakeSessionId(1)) })).status).toBe(403);
+    fake.setCaller("dealerAdmin");
+    expect(await history()).toEqual([
+      { ...staffView, action: "Ops:ImpersonationEnd" },
+      { ...staffView, action: "Ops:ImpersonationEnd" },
+      { ...staffView, action: "Ops:ImpersonationStart" },
+    ]);
   });
 });

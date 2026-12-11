@@ -63,14 +63,18 @@ export function AdminClearStoreValue({ row, rooftopId, storeName, now, onClose, 
   const storeOnly = row.definition.scope === "Rooftop";
   const channel = switchChannel(row.key);
   const name = lowerFirst(row.definition.name);
-  const followed = storeOnly ? "the default" : "your group's value";
   const group = useSettingsAt(null, !storeOnly);
   // Per visit in dealer mode (each opening reads the contract); view-as keeps the area's five minutes (each read is audited).
   const entitlements = useAdminQuery("/api/admin/entitlements", {}, { enabled: channel !== undefined, ...(area.mode === "dealer" ? { gcTime: 0 } : {}) });
   const [problem, setProblem] = useState<Shown | undefined>(undefined);
   const [ended, setEnded] = useState(false);
-  const [staleFocus, setStaleFocus] = useState(0);
+  // Set when Save (or Confirm) found the row changed: the banner explaining it takes focus once it is on screen, which may be a render
+  // later than the press (after the re-check's answer reaches the page).
+  const [staleFocusPending, setStaleFocusPending] = useState(false);
   const [pinned, setPinned] = useState(() => ({ value: row.view.value, rowVersion: row.view.rowVersion }));
+  // What giving up the value is, as the row offered it when the panel opened ("remove": a value hidden behind the contract).
+  const [kind] = useState(row.offer.clear);
+  const removing = kind === "remove";
   // What the store will follow: the catalog default for a store-only setting, else the group's row as read when the panel opened.
   const defaultView: SettingView = { ...row.view, value: row.definition.defaultValue, source: "default", rowVersion: null };
   const [pinnedFallback, setPinnedFallback] = useState<{ view: SettingView | undefined; checked: boolean } | undefined>(() =>
@@ -81,7 +85,7 @@ export function AdminClearStoreValue({ row, rooftopId, storeName, now, onClose, 
   const stale =
     row.view.value !== pinned.value ||
     row.view.rowVersion !== pinned.rowVersion ||
-    sourceKind(row.view.source) !== "store" ||
+    row.offer.clear !== kind ||
     (pinnedFallback !== undefined && liveFallback !== undefined && !sameView(liveFallback, pinnedFallback.view));
 
   useEffect(() => {
@@ -109,9 +113,12 @@ export function AdminClearStoreValue({ row, rooftopId, storeName, now, onClose, 
   useEffect(() => {
     if (problem?.focus === true) bannerRef.current?.focus();
   }, [problem]);
+  const staleShown = stale;
   useEffect(() => {
-    if (staleFocus > 0) staleRef.current?.focus();
-  }, [staleFocus]);
+    if (!staleFocusPending || !staleShown || staleRef.current === null) return;
+    staleRef.current.focus();
+    setStaleFocusPending(false);
+  }, [staleFocusPending, staleShown]);
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
@@ -130,7 +137,7 @@ export function AdminClearStoreValue({ row, rooftopId, storeName, now, onClose, 
     },
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: adminKey(area, "/api/settings") });
-      toast.show(`${storeName} now uses ${storeOnly ? "the default" : "your group's value"} for ${name}.`);
+      toast.show(removing ? `${storeName} no longer has its own setting for ${name}.` : `${storeName} now uses ${followed} for ${name}.`);
     },
   });
 
@@ -143,6 +150,9 @@ export function AdminClearStoreValue({ row, rooftopId, storeName, now, onClose, 
     };
   }, [busy, onBusyChange]);
   const checking = pinnedFallback === undefined || (channel !== undefined && entitlements.isPending);
+  // What the store follows afterwards, in words, from the value pinned at opening (the group's, or the default when the group has none).
+  const followsGroup = !storeOnly && pinnedFallback !== undefined && sourceKind(pinnedFallback.view?.source ?? "default") === "group";
+  const followed = followsGroup ? "your group's value" : "the default";
 
   const showProblem = (next: SettingProblem, focus: boolean, tone: "bad" | "info" = "bad") => {
     setProblem((previous) => ({ ...next, id: (previous?.id ?? 0) + 1, focus, tone }));
@@ -172,7 +182,7 @@ export function AdminClearStoreValue({ row, rooftopId, storeName, now, onClose, 
         return;
       }
       if (stale) {
-        setStaleFocus((n) => n + 1);
+        setStaleFocusPending(true);
         return;
       }
       setProblem(undefined);
@@ -208,7 +218,11 @@ export function AdminClearStoreValue({ row, rooftopId, storeName, now, onClose, 
 
   const pinnedRow = { ...row, view: { ...row.view, value: pinned.value, rowVersion: pinned.rowVersion } };
   const outcome = (): string => {
-    if (checking) return `Checking ${followed} this store will follow.`;
+    if (checking) return `Checking what ${storeName} will follow.`;
+    if (removing && channel !== undefined) {
+      const words = channel.words.charAt(0).toUpperCase() + channel.words.slice(1);
+      return `${storeName}'s own setting for ${channel.words} is removed. ${words} stays off at ${storeName}, because your contract does not include ${channel.words} there.`;
+    }
     if (channel !== undefined && entitlements.data !== undefined && !channelIncluded(channel.channel, entitlements.data, rooftopId, now())) {
       const own = formatValue(row.definition, pinned.value);
       const words = channel.words.charAt(0).toUpperCase() + channel.words.slice(1);
@@ -224,7 +238,7 @@ export function AdminClearStoreValue({ row, rooftopId, storeName, now, onClose, 
   return (
     <section aria-labelledby={headingId} className={styles.panel}>
       <h3 id={headingId} ref={headingRef} tabIndex={-1} className={styles.panelHeading}>
-        {`Use ${followed} again for ${name} at ${storeName}`}
+        {removing ? `Remove ${storeName}'s own setting for ${name}` : `Stop using ${storeName}'s own value for ${name}`}
       </h3>
       {/* Always present, so the notices below are announced when they appear. */}
       <span aria-live="polite" aria-atomic="true" className={shared.visuallyHidden}>
@@ -237,7 +251,7 @@ export function AdminClearStoreValue({ row, rooftopId, storeName, now, onClose, 
             live={false}
             title="Someone else changed this setting since you opened it."
             action={
-              sourceKind(row.view.source) === "store"
+              row.offer.clear !== null
                 ? {
                     label: "Reload",
                     onClick: () => {
@@ -250,7 +264,7 @@ export function AdminClearStoreValue({ row, rooftopId, storeName, now, onClose, 
             }
           >
             <p className={styles.line}>
-              {sourceKind(row.view.source) === "store"
+              {row.offer.clear !== null
                 ? `The store's own value is now ${formatValue(row.definition, row.view.value)}. Reload to see what this does now.`
                 : "The store has no value of its own any more."}
             </p>
@@ -295,10 +309,10 @@ export function AdminClearStoreValue({ row, rooftopId, storeName, now, onClose, 
             void confirm();
           }}
         >
-          {storeOnly ? "Use the default" : "Use the group's value"}
+          {removing ? "Remove this store's own setting" : followsGroup ? "Use the group's value" : "Use the default"}
         </Button>
         <Button variant="secondary" disabled={busy} onClick={onClose}>
-          Keep the store's own value
+          {removing ? "Keep it" : "Keep the store's own value"}
         </Button>
       </div>
     </section>

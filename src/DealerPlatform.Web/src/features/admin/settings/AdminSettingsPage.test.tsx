@@ -142,10 +142,15 @@ function row(tableName: string, name: string): HTMLElement {
   return rows[0] as HTMLElement;
 }
 const cells = (r: HTMLElement) => within(r).getAllByRole("cell").map((c) => c.textContent);
-const panel = () => screen.getByRole("region", { name: /^(Change|Use) / });
+const panel = () => screen.getByRole("region", { name: /^(Change|Stop using|Remove) / });
 const toasts = async () => within(await screen.findByRole("region", { name: "Notifications" }));
 const loaded = () => screen.findByRole("table", { name: "Sending hours" });
 const puts = (writes: Write[]) => writes.filter((w) => w.method === "PUT");
+/** The focusable wrapper of the panel's "changed since you opened it" banner. */
+const staleBanner = () => {
+  const title = within(panel()).getAllByText("Someone else changed this setting since you opened it.").find((e) => e.closest("[tabindex='-1']:not(h3)") !== null);
+  return title?.closest("[tabindex='-1']:not(h3)") ?? null;
+};
 
 describe("AdminSettingsPage", () => {
   it("Dealer_tier_settings_can_be_changed_and_operator_tier_cannot", async () => {
@@ -190,7 +195,9 @@ describe("AdminSettingsPage", () => {
       expect(cells(row("Texting", "Texting sender name")).slice(0, 2)).toEqual(["North Motors", "This store's own value"]);
     });
     expect(puts(writes)).toHaveLength(1);
-    expect(puts(writes)[0]).toMatchObject({ path: "/api/settings/sms.senderName", ifMatch: `"${own.rowVersion}"`, body: { rooftopId: north.rooftopId, value: "North Motors" } });
+    expect(puts(writes)[0]).toMatchObject({ path: "/api/settings/sms.senderName", ifMatch: `"${own.rowVersion}"` });
+    // Exactly these members: no reason, nothing else.
+    expect(puts(writes)[0]?.body).toStrictEqual({ rooftopId: north.rooftopId, value: "North Motors" });
     expect(fake.settingRows()[0]?.value).toBe("North Motors");
     expect((await toasts()).getByText(`Texting sender name for ${north.name} changed to North Motors.`)).toBeInTheDocument();
     // The panel closed and focus went back to its opener.
@@ -372,18 +379,99 @@ describe("AdminSettingsPage", () => {
   });
 
   it("Contract_limited_setting_says_so_and_cannot_be_turned_on", async () => {
-    renderPage({ entitlements: [period("sms.included", "true"), period("sms.included", "false", north.rooftopId), period("email.included", "true")] }, { route: atStore(north) });
+    const { user, writes } = renderPage(
+      {
+        // South holds its own "off" while texting is not in its contract: the server sends it as the store's own value, never clamped.
+        settings: [settingRow("sms.enabled", "false", south.rooftopId)],
+        entitlements: [period("sms.included", "true"), period("sms.included", "false", north.rooftopId), period("sms.included", "false", south.rooftopId), period("email.included", "true")],
+      },
+      { route: atStore(north) },
+    );
     await loaded();
-    const texting = row("Texting", "Texting");
+    const texting = await waitFor(() => {
+      const r = row("Texting", "Texting");
+      expect(r).toHaveTextContent("Your contract does not include texting at this store. DealerDynamo can add it.");
+      return r;
+    });
     expect(cells(texting).slice(0, 2)).toEqual(["Off", "Limited by your contract"]);
     expect(within(texting).queryByRole("button")).not.toBeInTheDocument();
-    expect(texting).toHaveTextContent("Your contract does not include texting at this store. DealerDynamo can add it.");
     expect(within(texting).getByRole("link", { name: "See your contract and limits" })).toHaveAttribute("href", "/admin/limits");
     // The dealer-voice description, not the staff one.
     expect(texting).toHaveTextContent("Your own switch for texting at the store.");
     // Email is in the contract: it can be changed.
     expect(within(row("Email", "Email")).getByRole("button", { name: /^Change/ })).toBeInTheDocument();
     expect(await axe(document.body)).toHaveNoViolations();
+
+    // The probe: the store's own "off" is not offered Change either, so it cannot be "turned on" behind the contract.
+    await user.selectOptions(screen.getByLabelText("Show settings for"), south.rooftopId);
+    const southTexting = await waitFor(() => {
+      const r = row("Texting", "Texting");
+      expect(cells(r).slice(0, 2)).toEqual(["Off", "This store's own value"]);
+      expect(r).toHaveTextContent("Your contract does not include texting at this store. DealerDynamo can add it.");
+      return r;
+    });
+    expect(within(southTexting).queryByRole("button", { name: /^Change/ })).not.toBeInTheDocument();
+    expect(within(southTexting).getByRole("link", { name: "See your contract and limits" })).toBeInTheDocument();
+    // The store's own value can still be given up (the confirmation says it stays off).
+    expect(within(southTexting).getByRole("button", { name: /^Use the default again/ })).toBeInTheDocument();
+    expect(writes).toHaveLength(0);
+  });
+
+  it("A_hidden_own_value_behind_the_contract_can_be_removed", async () => {
+    // The store holds its own "true" while texting is not in its contract: the server shows it clamped, with the store row's version.
+    const own = settingRow("sms.enabled", "true", north.rooftopId);
+    const { user, writes, fake } = renderPage(
+      { settings: [own], entitlements: [period("sms.included", "false"), period("email.included", "true")] },
+      { route: atStore(north) },
+    );
+    await loaded();
+    const texting = row("Texting", "Texting");
+    expect(cells(texting).slice(0, 2)).toEqual(["Off", "Limited by your contract"]);
+    await user.click(await within(texting).findByRole("button", { name: /^Remove this store's own setting/ }));
+    expect(
+      await within(panel()).findByText(`${north.name}'s own setting for texting is removed. Texting stays off at ${north.name}, because your contract does not include texting there.`),
+    ).toBeInTheDocument();
+    await user.click(within(panel()).getByRole("button", { name: "Remove this store's own setting" }));
+    await waitFor(() => {
+      expect(fake.settingRows()).toHaveLength(0);
+    });
+    expect(writes).toEqual([expect.objectContaining({ method: "DELETE", ifMatch: `"${own.rowVersion}"` })]);
+    expect((await toasts()).getByText(`${north.name} no longer has its own setting for texting.`)).toBeInTheDocument();
+  });
+
+  it("A_switch_cannot_be_changed_while_the_contract_is_being_checked", async () => {
+    const { fake } = renderPage({ settings: [settingRow("sms.enabled", "false", north.rooftopId)] }, { route: atStore(north) });
+    const held = fake.hold("GET", "/api/admin/entitlements");
+    await loaded();
+    await held.arrived;
+    const texting = row("Texting", "Texting");
+    expect(texting).toHaveTextContent("Checking your contract.");
+    expect(within(texting).queryByRole("button")).not.toBeInTheDocument();
+    // Other settings do not wait for the contract.
+    expect(within(row("Texting", "Texting sender name")).getByRole("button", { name: /^Change/ })).toBeInTheDocument();
+    held.release();
+    expect(await within(row("Texting", "Texting")).findByRole("button", { name: /^Change/ })).toBeInTheDocument();
+  });
+
+  it("A_switch_cannot_be_changed_when_the_contract_could_not_be_checked", async () => {
+    let fail = true;
+    const { user } = renderPage(
+      { settings: [settingRow("sms.enabled", "false", north.rooftopId)] },
+      {
+        route: atStore(north),
+        before: [http.get("/api/admin/entitlements", () => (fail ? problemResponse(503, "service-unavailable", "Unavailable") : undefined))],
+      },
+    );
+    await loaded();
+    expect(await screen.findAllByText("We could not check your contract, so texting and email cannot be changed here right now.")).not.toHaveLength(0);
+    const texting = row("Texting", "Texting");
+    expect(texting).toHaveTextContent("We could not check your contract just now.");
+    expect(within(texting).queryByRole("button")).not.toBeInTheDocument();
+    expect(await axe(document.body)).toHaveNoViolations();
+    fail = false;
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await within(row("Texting", "Texting")).findByRole("button", { name: /^Change/ })).toBeInTheDocument();
+    expect(screen.queryAllByText("We could not check your contract, so texting and email cannot be changed here right now.")).toHaveLength(0);
   });
 
   it("The_contract_link_stays_inside_the_view", async () => {
@@ -446,6 +534,10 @@ describe("AdminSettingsPage", () => {
     expect(await within(panel()).findAllByText("Someone else changed this setting since you opened it.")).not.toHaveLength(0);
     expect(writes).toHaveLength(0);
     expect(within(panel()).getByLabelText(/New value/)).toHaveValue("Mine");
+    // The person pressed Save: the banner that explains why nothing was sent takes focus.
+    await waitFor(() => {
+      expect(staleBanner()).toHaveFocus();
+    });
   });
 
   it("A_failed_recheck_sends_nothing_and_says_so", async () => {
@@ -517,7 +609,8 @@ describe("AdminSettingsPage", () => {
 
   it("Session_lost_mid_edit_holds_save_back", async () => {
     const losses = recordSessionLosses();
-    const { user, writes, fake } = renderPage({}, { mode: "viewAs", route: atStore(north), onSessionLost: losses.onSessionLost });
+    const locations: string[] = [];
+    const { user, writes, fake } = renderPage({}, { mode: "viewAs", route: atStore(north), onSessionLost: losses.onSessionLost, onLocation: (l) => locations.push(l) });
     await loaded();
     await user.click(within(row("Texting", "Texting sender name")).getByRole("button", { name: /^Change/ }));
     await user.type(within(panel()).getByLabelText(/New value/), "Mine");
@@ -531,11 +624,14 @@ describe("AdminSettingsPage", () => {
     expect(writes.length).toBe(sent);
     expect(within(panel()).getByLabelText(/New value/)).toHaveValue("Mine");
     expect(puts(writes)).toHaveLength(0);
+    // The page never navigates for it (Task 10's provider leaves the view).
+    expect(new Set(locations)).toEqual(new Set([atStore(north)]));
   });
 
   it("Session_lost_on_the_write_holds_save_back", async () => {
     const losses = recordSessionLosses();
-    const { user, writes, fake } = renderPage({ settings: [settingRow("sms.senderName", "North", north.rooftopId)] }, { mode: "viewAs", route: atStore(north), onSessionLost: losses.onSessionLost });
+    const locations: string[] = [];
+    const { user, writes, fake } = renderPage({ settings: [settingRow("sms.senderName", "North", north.rooftopId)] }, { mode: "viewAs", route: atStore(north), onSessionLost: losses.onSessionLost, onLocation: (l) => locations.push(l) });
     await loaded();
     await user.click(within(row("Texting", "Texting sender name")).getByRole("button", { name: /^Change/ }));
     await user.clear(within(panel()).getByLabelText(/New value/));
@@ -546,6 +642,8 @@ describe("AdminSettingsPage", () => {
     expect(losses.reasons).toEqual(["impersonation-ended"]);
     await user.click(within(panel()).getByRole("button", { name: "Save change" }));
     expect(puts(writes)).toHaveLength(1);
+    // The page never navigates for it (Task 10's provider leaves the view).
+    expect(new Set(locations)).toEqual(new Set([atStore(north)]));
   });
 
   it("Reminder_template_is_read_only_for_the_dealer", async () => {
@@ -606,6 +704,37 @@ describe("AdminSettingsPage", () => {
     expect(puts(writes)).toHaveLength(0);
     await user.click(within(panel()).getByRole("button", { name: "Close" }));
     expect(screen.queryByRole("region", { name: /^Change / })).not.toBeInTheDocument();
+  });
+
+  it("A_background_reread_while_saving_keeps_the_panel", async () => {
+    const { user, fake, queryClient } = renderPage({ settings: [settingRow("sms.senderName", "North", north.rooftopId)] }, { route: atStore(north) });
+    await loaded();
+    await user.click(within(row("Texting", "Texting sender name")).getByRole("button", { name: /^Change/ }));
+    await user.clear(within(panel()).getByLabelText(/New value/));
+    await user.type(within(panel()).getByLabelText(/New value/), "Busy");
+    const held = fake.hold("PUT", "/api/settings/sms.senderName");
+    await user.click(within(panel()).getByRole("button", { name: "Save change" }));
+    await held.arrived;
+    // A read in the background while the write is on its way: the panel and what was typed stay, still saving.
+    await queryClient.invalidateQueries({ queryKey: ["admin"] });
+    expect(panel()).toBeInTheDocument();
+    expect(within(panel()).getByLabelText(/New value/)).toHaveValue("Busy");
+    expect(within(panel()).getByRole("button", { name: "Save change" })).toHaveAttribute("aria-disabled", "true");
+    held.release();
+    await waitFor(() => {
+      expect(cells(row("Texting", "Texting sender name"))[0]).toBe("Busy");
+    });
+    expect(screen.queryByRole("region", { name: /^Change / })).not.toBeInTheDocument();
+  });
+
+  it("A_clear_with_no_group_value_says_the_default", async () => {
+    const { user } = renderPage({ settings: [settingRow("sms.senderName", "North", north.rooftopId)] }, { route: atStore(north) });
+    await loaded();
+    await user.click(within(row("Texting", "Texting sender name")).getByRole("button", { name: /^Use the group's value again/ }));
+    expect(await within(panel()).findByText(`${north.name}'s own value (North) is removed. The store then follows the default: Not set.`)).toBeInTheDocument();
+    expect(within(panel()).getByRole("heading", { name: `Stop using ${north.name}'s own value for texting sender name` })).toBeInTheDocument();
+    await user.click(within(panel()).getByRole("button", { name: "Use the default" }));
+    expect((await toasts()).getByText(`${north.name} now uses the default for texting sender name.`)).toBeInTheDocument();
   });
 
   it("A_panel_that_goes_away_while_saving_leaves_the_page_usable", async () => {

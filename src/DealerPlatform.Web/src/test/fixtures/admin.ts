@@ -74,7 +74,10 @@ export interface FakeAdminOptions {
   usage?: Partial<Record<string, AdminUsage[]>>;
   leadSources?: AdminLeadSource[];
   connections?: AdminConnection[];
-  /** History newest first, as the server orders it; the fake applies `take`. */
+  /**
+   * The stored history. The fake answers it newest first by `at` (the server's order; rows with the same `at` keep the order given) and applies
+   * `take`. Its own writes add rows as the server does (`historyRow` builds one).
+   */
   history?: AdminHistory[];
   settings?: SettingRowFixture[];
   sessions?: SessionFixture[];
@@ -91,6 +94,10 @@ export interface FakeAdminOptions {
   crmConfigure?: boolean | "firstStore";
   /** The server's clock. Default `fakeServerNow`. */
   now?: () => Date;
+  /** The calling dealership user's display name: what an accepted key entry records as `secretSetBy`. Default "Dana Example". */
+  callerName?: string;
+  /** Twilio connections (by id) whose config names no Account SID: a key entry is refused 400 `errors["config.accountSid"]`. */
+  twilioWithoutAccountSid?: string[];
 }
 
 /** A held request: `arrived` resolves when the fake has received it; it is answered after `release()`. */
@@ -113,8 +120,13 @@ export interface FakeAdminServer {
   setStatus: (status: TenantStatus) => void;
   /** The provider refuses the next key entry with this code (400 `errors.credentials`, with the connection's new ETag). */
   refuseNextKeys: (code: string) => void;
-  /** The next key entry is for another provider account (409 `account-changed`, with the new ETag). */
+  /**
+   * The next key entry is for another provider account. As on the server, this matters only once a key is stored (409 `account-changed`,
+   * with the new ETag, recorded as the connection's `lastErrorCode`); a first key entry is accepted.
+   */
   nextKeysFromAnotherAccount: () => void;
+  /** The next accepted key entry would bring an AuthFailed connection back to Active beside another Active one: 409 without a reason code. */
+  nextKeysCollide: () => void;
   /** Holds the next request to `method path` until released. */
   hold: (method: string, path: string) => HeldRequest;
   /** Changes who the requests come from (an administrator whose right is removed mid-visit becomes `dealerUser`). */
@@ -123,6 +135,12 @@ export interface FakeAdminServer {
   changeSettingElsewhere: (key: string, rooftopId: string | null, value: string | null) => void;
   /** Staff change the contract (the entitlement periods every read and the settings clamp see from now on). */
   setEntitlements: (next: AdminEntitlement[]) => void;
+  /**
+   * Replaces the stored history (as given; answered newest first by `at`). The fake's own writes add rows as the server does: a setting set,
+   * changed or cleared (not a same-value write), a key entry that changed the connection (accepted or refused), a session started or ended.
+   * `changeSettingElsewhere`, `setEntitlements` and `setStatus` add none.
+   */
+  setHistory: (rows: AdminHistory[]) => void;
 }
 
 const defaultReason = "Walk the dealer through the keys screen";
@@ -175,6 +193,36 @@ export function liveSession(n: number, now: Date = fakeServerNow, overrides: Par
   };
 }
 
+const historyEntityTypes: Readonly<Record<AdminHistory["what"], string>> = {
+  Setting: "TenantSetting",
+  ContractLimit: "TenantEntitlement",
+  Connection: "ProviderConnection",
+  AccountStatus: "Tenant",
+  StaffView: "ImpersonationSession",
+};
+
+/** The actor the server shows for anything DealerDynamo staff did. */
+export const staffActor = "DealerDynamo staff";
+
+/**
+ * A made-up history row, in the server's shape: by default a group setting changed by "Dana Example" at `fakeServerNow`. `entityType`
+ * follows `what`; `AccountStatus` and `StaffView` rows default to staff, as on the server.
+ */
+export function historyRow(overrides: Partial<AdminHistory> = {}): AdminHistory {
+  const what = overrides.what ?? "Setting";
+  const staffOnly = what === "AccountStatus" || what === "StaffView";
+  return {
+    at: fakeServerNow.toISOString(),
+    action: "Update",
+    entityType: historyEntityTypes[what],
+    actor: staffOnly ? staffActor : "Dana Example",
+    what,
+    settingKey: what === "Setting" ? "QuietHoursStart" : null,
+    rooftopId: null,
+    ...overrides,
+  };
+}
+
 /** A made-up dealer-owned connection (Twilio texting unless overridden), keys saved. */
 export function adminConnection(n: number, overrides: Partial<AdminConnection> = {}): AdminConnection {
   return {
@@ -193,6 +241,55 @@ export function adminConnection(n: number, overrides: Partial<AdminConnection> =
     providerHandlesStopReply: null,
     ...overrides,
   };
+}
+
+/** `DealerReasonCodes`' message for `account-changed`: the title of its 409. */
+const accountChangedTitle =
+  "These keys belong to another provider account than the connected one. Contact DealerDynamo support to change accounts.";
+
+/** The key codes `DealerReasonCodes` passes through to the dealer; any other stored code is shown as `provider-error`. */
+const listedKeyCodes = new Set([
+  "twilio-auth-failed",
+  "twilio-account-not-active",
+  "twilio-account-mismatch",
+  "twilio-key-scope-missing",
+  "sendgrid-auth-failed",
+  "sendgrid-scope-missing",
+  "provider-unreachable",
+  "account-changed",
+]);
+const describedKeyCode = (code: string) => (listedKeyCodes.has(code) ? code : "provider-error");
+
+/** `ProviderConnectionService.ValidateCredentials`: the first problem with the credentials' shape, as the server words it. */
+function credentialShapeProblem(provider: AdminConnection["provider"], credentials: Record<string, unknown>): { field: string; message: string } | undefined {
+  const fields: [string, boolean][] = [
+    ["twilioAuthToken", true],
+    ["twilioApiKeySid", true],
+    ["twilioApiKeySecret", true],
+    ["sendGridApiKey", false],
+  ];
+  const given = (name: string) => credentials[name] !== undefined && credentials[name] !== null;
+  for (const [name, twilio] of fields) {
+    if (!given(name)) continue;
+    const value = String(credentials[name]);
+    if (twilio !== (provider === "Twilio")) return { field: `credentials.${name}`, message: `Not used by a ${provider} connection.` };
+    if (value.trim() === "") return { field: `credentials.${name}`, message: "Must not be blank." };
+    if (value.length > 512) return { field: `credentials.${name}`, message: "At most 512 characters." };
+    // eslint-disable-next-line no-control-regex
+    if (/^\s|\s$|[\u0000-\u001f\u007f-\u009f]/.test(value)) {
+      return { field: `credentials.${name}`, message: "Must not contain control characters or start or end with whitespace." };
+    }
+  }
+  if (provider === "Twilio") {
+    if (!given("twilioAuthToken")) {
+      return { field: "credentials.twilioAuthToken", message: "Required: Twilio signs webhooks with the auth token, even when sends use an API key." };
+    }
+    if (given("twilioApiKeySid") !== given("twilioApiKeySecret")) {
+      return { field: given("twilioApiKeySid") ? "credentials.twilioApiKeySecret" : "credentials.twilioApiKeySid", message: "The API key SID and secret go together." };
+    }
+    return undefined;
+  }
+  return given("sendGridApiKey") ? undefined : { field: "credentials.sendGridApiKey", message: "Required." };
 }
 
 const forbidden = (title: string, extensions: Record<string, unknown> = {}) => problemResponse(403, "forbidden", title, extensions);
@@ -271,11 +368,13 @@ export function fakeAdminServer(options: FakeAdminOptions): FakeAdminServer {
   const rooftops: AdminRooftop[] = options.rooftops ?? [{ rooftopId: fakeRooftopId(1), name: "Example Motors North" }];
   let settingRows: SettingRowFixture[] = [...(options.settings ?? [])];
   let connections: AdminConnection[] = [...(options.connections ?? [])];
+  let history: AdminHistory[] = [...(options.history ?? [])];
   let sessions: Required<SessionFixture>[] = (options.sessions ?? []).map((s) => ({ endedAt: null, mine: true, reason: defaultReason, ...s }));
   const requests: AdminRequest[] = [];
   const holds = new Map<string, { arrive: () => void; released: Promise<void> }>();
   let keyRefusal: string | undefined;
   let anotherAccount = false;
+  let collide = false;
 
   const same = (id: string | null | undefined) => id !== null && id !== undefined && id.toLowerCase() === tenantId.toLowerCase();
   const isRooftop = (id: string) => rooftops.some((r) => r.rooftopId.toLowerCase() === id.toLowerCase());
@@ -290,6 +389,12 @@ export function fakeAdminServer(options: FakeAdminOptions): FakeAdminServer {
   const inScope = (id: string) =>
     isRooftop(id) && (caller === "operator" || configureEverywhere || id.toLowerCase() === (rooftops[0]?.rooftopId ?? "").toLowerCase());
   const nowMs = () => now().getTime();
+  /** The caller as the server's history names them: staff (always, in a session), else the dealership user's display name. */
+  const actorName = () => (caller === "operator" ? staffActor : (options.callerName ?? "Dana Example"));
+  /** A row the server's audit would write for this change, newest first (before the stored rows: the same `at` keeps it newer). */
+  const addHistory = (row: Partial<AdminHistory>) => {
+    history = [historyRow({ at: now().toISOString(), actor: actorName(), settingKey: null, ...row }), ...history];
+  };
 
   /** An entitlement's value at a unit now, as the server resolves it: the store's period, then the group's, then the default. */
   const entitlementAt = (key: string, rooftopId: string | null, fallback: string) => {
@@ -502,7 +607,9 @@ export function fakeAdminServer(options: FakeAdminOptions): FakeAdminServer {
     if (control.test(value)) return { error: "Control characters are not allowed." };
     switch (definition.serverType) {
       case "Int": {
-        if (!/^[+-]?\d+$/.test(value) || !Number.isSafeInteger(Number(value))) return { error: "Must be a whole number." };
+        // C#'s int.TryParse: a 32-bit whole number.
+        const n = Number(value);
+        if (!/^[+-]?\d+$/.test(value) || n < -2147483648 || n > 2147483647) return { error: "Must be a whole number." };
         value = String(Number(value));
         break;
       }
@@ -658,7 +765,9 @@ export function fakeAdminServer(options: FakeAdminOptions): FakeAdminServer {
         take = Number(raw);
         if (take < 1) return invalid("take", `From 1 to ${String(maxHistoryTake)}.`);
       }
-      return HttpResponse.json((options.history ?? []).slice(0, Math.min(take, maxHistoryTake)));
+      // Newest first by `at` (a stable sort: the same moment keeps the stored order, as the server's CreatedAt and Id would).
+      const ordered = [...history].sort((x, y) => Date.parse(y.at) - Date.parse(x.at));
+      return HttpResponse.json(ordered.slice(0, Math.min(take, maxHistoryTake)));
     }),
 
     http.put("/api/admin/connections/:connectionId/secret", async ({ request, params }) => {
@@ -673,46 +782,59 @@ export function fakeAdminServer(options: FakeAdminOptions): FakeAdminServer {
       if (ifMatch.kind === "malformed") return stale();
       const target = connections.find((c) => c.id.toLowerCase() === String(params["connectionId"]).toLowerCase());
       if (target === undefined || target.ownership !== "Dealer") return notFound("The connection was not found.");
-      const fields = target.provider === "Twilio" ? ["twilioAuthToken", "twilioApiKeySid", "twilioApiKeySecret"] : ["sendGridApiKey"];
-      const foreign = Object.keys(credentials).find((name) => credentials[name] !== undefined && credentials[name] !== null && !fields.includes(name));
-      if (foreign !== undefined) return invalid(`credentials.${foreign}`, "Not a field of this provider.");
-      const required = target.provider === "Twilio" ? "twilioAuthToken" : "sendGridApiKey";
-      const secret = credentials[required];
-      if (typeof secret !== "string" || secret.trim() === "" || /[\s\p{Cc}]/u.test(secret)) return invalid(`credentials.${required}`, "Required.");
+      const shape = credentialShapeProblem(target.provider, credentials);
+      if (shape !== undefined) return invalid(shape.field, shape.message);
+      // `PutDealerSecretAsync`: the stale version is refused before the Twilio config is read.
       if (target.rowVersion === null || ifMatch.value !== quoted(target.rowVersion)) return stale();
+      if (target.provider === "Twilio" && (options.twilioWithoutAccountSid ?? []).some((id) => id.toLowerCase() === target.id.toLowerCase())) {
+        return invalid("config.accountSid", "The connection's config does not name the dealer's Twilio account.");
+      }
       const replace = (changes: Partial<AdminConnection>): AdminConnection => {
         const changed = { ...target, ...changes, rowVersion: nextVersion() };
         connections = connections.map((c) => (c === target ? changed : c));
         return changed;
       };
-      if (keyRefusal !== undefined) {
-        const code = keyRefusal;
-        keyRefusal = undefined;
+      // `ProviderKeyVerifier`: anything but printable ASCII is refused as the provider would refuse it; then the provider's answer.
+      const values = Object.values(credentials).filter((v): v is string => typeof v === "string");
+      const printable = values.every((v) => /^[!-~]*$/.test(v));
+      const refusal = !printable ? (target.provider === "Twilio" ? "twilio-auth-failed" : "sendgrid-auth-failed") : keyRefusal;
+      keyRefusal = undefined;
+      if (refusal !== undefined) {
+        // The raw code in the answer; the list shows it through `DealerReasonCodes.Describe`.
+        const code = describedKeyCode(refusal);
+        // The refusal commits LastError as the user; an unchanged row writes no audit row (so no history row).
+        if (target.lastErrorCode !== code) addHistory({ what: "Connection", action: "Update", rooftopId: target.rooftopId });
         const changed = replace({ lastErrorCode: code });
         return problemResponse(
           400,
           "validation-failed",
           "The request is not valid.",
-          { detail: "One or more fields are invalid.", errors: { credentials: code } },
+          { detail: "One or more fields are invalid.", errors: { credentials: refusal } },
           { ETag: quoted(changed.rowVersion ?? "") },
         );
       }
-      if (anotherAccount) {
+      if (anotherAccount && target.secretHint !== null) {
         anotherAccount = false;
-        const changed = replace({});
-        return problemResponse(409, "conflict", "These keys are for a different account.", { reasonCode: "account-changed" }, {
-          ETag: quoted(changed.rowVersion ?? ""),
-        });
+        if (target.lastErrorCode !== "account-changed") addHistory({ what: "Connection", action: "Update", rooftopId: target.rooftopId });
+        const changed = replace({ lastErrorCode: "account-changed" });
+        return problemResponse(409, "conflict", accountChangedTitle, { reasonCode: "account-changed" }, { ETag: quoted(changed.rowVersion ?? "") });
       }
+      anotherAccount = false;
+      if (collide && target.status === "AuthFailed") {
+        collide = false;
+        return problemResponse(409, "conflict", "Another connection is already active for this rooftop (or the tenant) and channel; disable it first.");
+      }
+      const primary = String(target.provider === "Twilio" ? credentials["twilioAuthToken"] : credentials["sendGridApiKey"]);
       const at = now().toISOString();
       const changed = replace({
-        secretHint: secret.slice(-4),
+        secretHint: primary.length > 8 ? primary.slice(-4) : "****",
         secretSetAt: at,
-        secretSetBy: "Dana Example",
+        secretSetBy: options.callerName ?? "Dana Example",
         lastVerifiedAt: at,
         lastErrorCode: null,
         status: target.status === "AuthFailed" ? "Active" : target.status,
       });
+      addHistory({ what: "Connection", action: "Update", rooftopId: target.rooftopId });
       return new HttpResponse(null, { status: 204, headers: { ETag: quoted(changed.rowVersion ?? "") } });
     }),
 
@@ -753,6 +875,10 @@ export function fakeAdminServer(options: FakeAdminOptions): FakeAdminServer {
       if (target === undefined && ifMatch.kind === "value") return stale();
       if (target !== undefined && ifMatch.kind === "absent") return preconditionRequired();
       if (target !== undefined && ifMatch.kind === "value" && ifMatch.value !== quoted(target.rowVersion)) return stale();
+      // The same value saves nothing on the server, so it writes no audit row.
+      if (target?.value !== checked.value) {
+        addHistory({ what: "Setting", action: target === undefined ? "Insert" : "Update", settingKey: key, rooftopId });
+      }
       const saved: SettingRowFixture = { key, rooftopId, value: checked.value, rowVersion: nextVersion() };
       settingRows = target === undefined ? [...settingRows, saved] : settingRows.map((r) => (r === target ? saved : r));
       return new HttpResponse(null, { status: 204, headers: { ETag: quoted(saved.rowVersion) } });
@@ -789,6 +915,7 @@ export function fakeAdminServer(options: FakeAdminOptions): FakeAdminServer {
         }
       }
       settingRows = remaining;
+      addHistory({ what: "Setting", action: "Delete", settingKey: key, rooftopId: target.rooftopId });
       return new HttpResponse(null, { status: 204 });
     }),
 
@@ -822,6 +949,7 @@ export function fakeAdminServer(options: FakeAdminOptions): FakeAdminServer {
         reason,
       };
       sessions = [...sessions, session];
+      addHistory({ what: "StaffView", action: "Ops:ImpersonationStart" });
       return HttpResponse.json(
         { sessionId: session.sessionId, expiresAt: session.expiresAt },
         { status: 201, headers: { Location: `/ops/tenants/${tenantId}/impersonation/${session.sessionId}` } },
@@ -856,6 +984,7 @@ export function fakeAdminServer(options: FakeAdminOptions): FakeAdminServer {
       if (session.endedAt === null) {
         const endedAt = now().toISOString();
         sessions = sessions.map((s) => (s === session ? { ...s, endedAt } : s));
+        addHistory({ what: "StaffView", action: "Ops:ImpersonationEnd" });
       }
       return new HttpResponse(null, { status: 204 });
     }),
@@ -870,6 +999,9 @@ export function fakeAdminServer(options: FakeAdminOptions): FakeAdminServer {
     connections: () => connections,
     endSession: (sessionId) => {
       const endedAt = now().toISOString();
+      if (sessions.some((s) => s.sessionId === sessionId && s.endedAt === null)) {
+        history = [historyRow({ at: endedAt, what: "StaffView", action: "Ops:ImpersonationEnd" }), ...history];
+      }
       sessions = sessions.map((s) => (s.sessionId === sessionId && s.endedAt === null ? { ...s, endedAt } : s));
     },
     setStatus: (next) => {
@@ -880,6 +1012,9 @@ export function fakeAdminServer(options: FakeAdminOptions): FakeAdminServer {
     },
     nextKeysFromAnotherAccount: () => {
       anotherAccount = true;
+    },
+    nextKeysCollide: () => {
+      collide = true;
     },
     hold: (method, path) => {
       let arrive: () => void = () => undefined;
@@ -898,6 +1033,9 @@ export function fakeAdminServer(options: FakeAdminOptions): FakeAdminServer {
     },
     setEntitlements: (next) => {
       entitlements = [...next];
+    },
+    setHistory: (rows) => {
+      history = [...rows];
     },
     changeSettingElsewhere: (key, rooftopId, value) => {
       const kept = settingRows.filter((r) => !(r.key === key && (r.rooftopId ?? "").toLowerCase() === (rooftopId ?? "").toLowerCase()));
