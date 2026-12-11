@@ -1,4 +1,5 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, matchPath, Outlet, useLocation } from "react-router";
 import { adminAccessLostText, adminAccessLostTitle } from "../../../app/adminAccessNotice";
 import { ComingMenuItem, ConsoleFrame, MenuLink } from "../../../app/ConsoleFrame";
@@ -8,8 +9,9 @@ import shellStyles from "../../../app/Shell.module.css";
 import { useAuth } from "../../../app/useAuth";
 import { usePageTitle } from "../../../app/usePageTitle";
 import { useViewerToday } from "../../../app/useViewerToday";
-import { PageHeader } from "../../../ui";
+import { Button, PageHeader } from "../../../ui";
 import { useAdminArea } from "./AdminAreaContext";
+import { adminPrefix } from "./adminKeys";
 import type { AdminPageContext } from "./adminPage";
 import styles from "./AdminShell.module.css";
 import { useAdminOverview } from "./useAdminOverview";
@@ -32,23 +34,43 @@ function AreaPageHeader({ label }: { label: string }) {
   return <PageHeader title={label} />;
 }
 
+const notOpenedTitle = "We could not open the administration area";
+
 /**
- * The administrator right was removed while the person was in the area: said in place of the page, with a way home. Its heading takes
- * focus, because the page the person was on has gone from under them.
+ * The area's reads were refused as if the person were no longer an administrator: said in place of the page, with a way home. Its
+ * heading takes focus, because the page the person was on has gone from under them.
+ *
+ * `stillAdmin`: the re-check of who they are came back still an administrator (the server's permission cache can lag behind for a
+ * minute), so home would lead straight back here. Then it says so and offers "Try again" instead. Each variant is mounted on its
+ * own (keyed by the caller), so its heading takes focus and is read when the words change.
  */
-function AccessLost() {
-  usePageTitle(adminAccessLostTitle);
+function AccessLost({ stillAdmin, onRetry }: { stillAdmin: boolean; onRetry: () => void }) {
+  const title = stillAdmin ? notOpenedTitle : adminAccessLostTitle;
+  usePageTitle(title);
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     ref.current?.querySelector<HTMLElement>("h1")?.focus();
   }, []);
   return (
     <div ref={ref} className={styles.accessLost}>
-      <PageHeader title={adminAccessLostTitle} />
-      <p className={styles.text}>{adminAccessLostText}</p>
-      <p className={styles.text}>
-        <Link to={paths.home}>Go to your start page</Link>
-      </p>
+      <PageHeader title={title} />
+      {stillAdmin ? (
+        <>
+          <p className={styles.text}>Try again in a minute.</p>
+          <div>
+            <Button variant="primary" onClick={onRetry}>
+              Try again
+            </Button>
+          </div>
+        </>
+      ) : (
+        <>
+          <p className={styles.text}>{adminAccessLostText}</p>
+          <p className={styles.text}>
+            <Link to={paths.home}>Go to your start page</Link>
+          </p>
+        </>
+      )}
     </div>
   );
 }
@@ -64,11 +86,26 @@ function AccessLost() {
  *   route's own not-found page.
  * - The dealer's name comes from the overview (`useAdminOverview`); until it arrives, or if it fails, the line reads "Your
  *   dealership" (the overview page shows the failure and "Try again").
- * - In dealer mode, a read refused because the person is no longer an administrator replaces the menu and the page with a plain
- *   explanation and re-checks who they are (`auth.refresh()`, once); the guard then takes them to their start page, where it is said
- *   again. A read refused because the account may no longer use DealerDynamo re-checks too, which leads to the access-denied page.
+ * - In dealer mode, a read of the admin endpoints refused because the person is no longer an administrator replaces the menu and the
+ *   page with a plain explanation and re-checks who they are (`auth.refresh()`, once); the guard then takes them to their start page,
+ *   where it is said again. If the re-check still says administrator, it says the area could not be opened and offers "Try again",
+ *   which resets the area's queries and starts the shell afresh. A read refused because the account may no longer use DealerDynamo
+ *   re-checks too, which leads to the access-denied page.
  */
-export function AdminShell({ banner, today: fixedToday }: AdminShellProps) {
+export function AdminShell(props: AdminShellProps) {
+  const area = useAdminArea();
+  const queryClient = useQueryClient();
+  const [attempt, setAttempt] = useState(0);
+  const retry = () => {
+    // The refused reads are reset (their errors gone, active ones read again), then the shell starts afresh: its kept access state
+    // and its "re-checked" flag go with the old instance.
+    void queryClient.resetQueries({ queryKey: adminPrefix(area) });
+    setAttempt((count) => count + 1);
+  };
+  return <AdminShellAttempt key={attempt} {...props} onRetry={retry} />;
+}
+
+function AdminShellAttempt({ banner, today: fixedToday, onRetry }: AdminShellProps & { onRetry: () => void }) {
   const area = useAdminArea();
   const auth = useAuth();
   const { pathname } = useLocation();
@@ -77,15 +114,30 @@ export function AdminShell({ banner, today: fixedToday }: AdminShellProps) {
   const today = useViewerToday(fixedToday);
   const areaPaths = useAdminAreaPaths();
   const rechecked = useRef(false);
+  const [recheckDone, setRecheckDone] = useState(false);
+
+  // Whether this shell is still mounted when the re-check answers (not tied to the effect below, which re-runs as `auth` changes).
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (access === "ok" || rechecked.current) return;
     rechecked.current = true;
-    void auth.refresh();
+    // If the person is no longer an administrator, the guard leaves the area before this matters.
+    void auth.refresh().then(() => {
+      if (mounted.current) setRecheckDone(true);
+    });
   }, [access, auth]);
 
   const current = adminPages.find((entry) => matchPath({ path: areaPaths[entry.page], end: true }, pathname) !== null);
   const accessLost = access === "adminRemoved";
+  // Read at render time: once the re-check is done and this shell is still here, the role check still says administrator.
+  const stillAdmin = recheckDone && auth.user?.isTenantAdmin === true;
   const name = overview.data?.name ?? "Your dealership";
   const user = area.mode === "dealer" ? auth.user : undefined;
   const context: AdminPageContext = { today };
@@ -128,7 +180,7 @@ export function AdminShell({ banner, today: fixedToday }: AdminShellProps) {
       }
     >
       {accessLost ? (
-        <AccessLost />
+        <AccessLost key={stillAdmin ? "still" : "lost"} stillAdmin={stillAdmin} onRetry={onRetry} />
       ) : (
         <>
           {current !== undefined && <AreaPageHeader label={current.label} />}

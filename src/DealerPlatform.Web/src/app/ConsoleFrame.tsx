@@ -85,7 +85,6 @@ export function ConsoleFrame({ product, menu, account, banner, children }: Conso
     }
   }, [pathname, titles]);
 
-
   return (
     <div className={cx(styles.layout, banner !== undefined && styles.layoutWithBanner)}>
       <a
