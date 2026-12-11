@@ -1,0 +1,355 @@
+import { screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { http, type HttpHandler } from "msw";
+import { useState } from "react";
+import { describe, expect, it } from "vitest";
+import { axe } from "vitest-axe";
+import { paths } from "../../../app/paths";
+import { RequireDealerAdmin } from "../../../app/RequireStaff";
+import { routes } from "../../../app/routes";
+import { DealerTestArea, ViewAsTestArea } from "../../../test/adminArea";
+import { fakeAccountServer, fakeMe } from "../../../test/fakeAccount";
+import { fakeAdminServer, fakeSessionId, historyRow, liveSession, staffActor, type AdminHistory, type FakeAdminOptions } from "../../../test/fixtures/admin";
+import { fakeRooftopId, fakeServerNow } from "../../../test/fixtures/tenants";
+import { problemResponse } from "../../../test/handlers";
+import { renderWithProviders } from "../../../test/render";
+import { renderApp } from "../../../test/renderApp";
+import { withRouteElement } from "../../../test/routeTable";
+import { server } from "../../../test/server";
+import { AdminShell } from "../area/AdminShell";
+import { DealerAdminProvider } from "../area/DealerAdminProvider";
+import { HistoryPage } from "./HistoryPage";
+
+const tenantId = fakeMe.tenantId;
+const north = { rooftopId: fakeRooftopId(1), name: "Example North Store" };
+const south = { rooftopId: fakeRooftopId(2), name: "Example South Store" };
+const minutesAgo = (n: number) => new Date(fakeServerNow.getTime() - n * 60_000).toISOString();
+/** `count` made-up rows, newest first, one minute apart, each naming its position so a row can be found. */
+const manyRows = (count: number): AdminHistory[] =>
+  Array.from({ length: count }, (_, i) => historyRow({ at: minutesAgo(i), actor: `Person ${String(i + 1)}` }));
+const footnote = "Only what changed and who changed it is shown here, not the values. When a view by DealerDynamo staff runs out by itself, it has no entry.";
+
+type Options = Omit<FakeAdminOptions, "tenantId">;
+
+function renderPage(options: Options = {}, mode: "dealer" | "viewAs" = "dealer", harness = false, before: HttpHandler[] = []) {
+  const fake = fakeAdminServer({
+    tenantId,
+    caller: mode === "dealer" ? "dealerAdmin" : "operator",
+    rooftops: [north, south],
+    ...(mode === "viewAs" ? { sessions: [liveSession(1)] } : {}),
+    ...options,
+  });
+  server.use(...fake.handlers);
+  server.use(...before);
+  const page = harness ? <Harness /> : <HistoryPage />;
+  const ui =
+    mode === "dealer" ? (
+      <DealerTestArea tenantId={tenantId}>{page}</DealerTestArea>
+    ) : (
+      <ViewAsTestArea tenantId={tenantId} sessionId={fakeSessionId(1)}>
+        {page}
+      </ViewAsTestArea>
+    );
+  return { fake, ...renderWithProviders(ui) };
+}
+
+function Harness() {
+  const [shown, setShown] = useState(true);
+  return (
+    <>
+      <button type="button" onClick={() => { setShown((s) => !s); }}>
+        {shown ? "Leave the page" : "Open the page"}
+      </button>
+      {shown && <HistoryPage />}
+    </>
+  );
+}
+
+async function list(): Promise<HTMLElement> {
+  const region = await screen.findByRole("region", { name: "Changes to your account" });
+  return within(region).getByRole("list");
+}
+
+/** Each entry's sentence (the first line of the item), in order. */
+async function sentences(): Promise<string[]> {
+  return within(await list()).getAllByRole("listitem").map((item) => item.querySelector("p")?.textContent ?? "");
+}
+
+const historyReads = (fake: ReturnType<typeof fakeAdminServer>) => fake.requests.filter((r) => r.method === "GET" && r.path === "/api/admin/history");
+
+describe("HistoryPage", () => {
+  it("Each_kind_of_change_reads_as_a_sentence", async () => {
+    renderPage({
+      history: [
+        historyRow({ at: minutesAgo(1), what: "StaffView", action: "Ops:ImpersonationEnd" }),
+        historyRow({ at: minutesAgo(2), what: "StaffView", action: "Ops:ImpersonationStart" }),
+        historyRow({ at: minutesAgo(3), what: "AccountStatus", action: "Ops:SetTenantStatus" }),
+        historyRow({ at: minutesAgo(4), what: "Connection", action: "Update", rooftopId: north.rooftopId, actor: "Dana Example" }),
+        historyRow({ at: minutesAgo(5), what: "Connection", action: "Insert", actor: staffActor }),
+        historyRow({ at: minutesAgo(6), what: "ContractLimit", action: "Update", rooftopId: south.rooftopId, actor: staffActor }),
+        historyRow({ at: minutesAgo(7), what: "ContractLimit", action: "Insert", actor: staffActor }),
+        historyRow({ at: minutesAgo(8), action: "Delete", settingKey: "sms.senderName", rooftopId: south.rooftopId, actor: "Dana Example" }),
+        historyRow({ at: minutesAgo(9), action: "Update", settingKey: "QuietHoursStart", rooftopId: north.rooftopId, actor: staffActor }),
+        historyRow({ at: minutesAgo(10), action: "Insert", settingKey: "email.enabled", rooftopId: null, actor: "Dana Example" }),
+      ],
+    });
+    expect(await sentences()).toEqual([
+      "DealerDynamo staff stopped viewing your administration area.",
+      "DealerDynamo staff started viewing your administration area.",
+      "DealerDynamo staff changed your account status.",
+      "Dana Example updated a messaging connection for Example North Store.",
+      "DealerDynamo staff set up a messaging connection for your whole group.",
+      "DealerDynamo staff changed when a contract limit ends for Example South Store.",
+      "DealerDynamo staff added a contract limit for your whole group.",
+      'Dana Example cleared the setting "Texting sender name" for Example South Store, so that store uses your group\'s value again.',
+      'DealerDynamo staff changed the setting "Sending starts" for Example North Store.',
+      'Dana Example set the setting "Email" for your whole group.',
+    ]);
+    // An ordered list under the page's h2; the shell owns the h1.
+    expect((await list()).tagName).toBe("OL");
+    expect(screen.getByRole("heading", { level: 2, name: "Changes to your account" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { level: 1 })).not.toBeInTheDocument();
+    expect(screen.getByText(footnote)).toBeInTheDocument();
+    expect(await axe(document.body)).toHaveNoViolations();
+  });
+
+  it("Staff_changes_are_attributed_to_DealerDynamo_staff", async () => {
+    // The signed-in user's own name is shown as sent, never as "You"; staff only ever as "DealerDynamo staff".
+    renderPage({
+      history: [
+        historyRow({ at: minutesAgo(1), actor: staffActor, settingKey: "TimeZone", rooftopId: north.rooftopId }),
+        historyRow({ at: minutesAgo(2), actor: fakeMe.displayName, settingKey: "TimeZone", rooftopId: north.rooftopId }),
+      ],
+    });
+    expect(await sentences()).toEqual([
+      'DealerDynamo staff changed the setting "Time zone" for Example North Store.',
+      `${fakeMe.displayName} changed the setting "Time zone" for Example North Store.`,
+    ]);
+    expect(screen.queryByText(/\bYou\b/)).not.toBeInTheDocument();
+  });
+
+  it("Unknown_kinds_are_shown_by_code", async () => {
+    renderPage({
+      history: [
+        historyRow({ at: minutesAgo(1), what: "Widget" as AdminHistory["what"], action: "Insert" }),
+        historyRow({ at: minutesAgo(2), action: "SoftDelete", settingKey: "QuietHoursEnd" }),
+        historyRow({ at: minutesAgo(3), action: "Update", settingKey: "future.setting" }),
+        historyRow({ at: minutesAgo(4), action: "Update", settingKey: null }),
+        historyRow({ at: minutesAgo(5), what: "ContractLimit", action: "Insert", rooftopId: fakeRooftopId(7) }),
+      ],
+    });
+    expect(await sentences()).toEqual([
+      "Dana Example made a change (Widget, Insert).",
+      'Dana Example made a change to the setting "Sending ends" for your whole group (SoftDelete).',
+      'Dana Example changed the setting "future.setting" for your whole group.',
+      "Dana Example changed a setting for your whole group.",
+      "Dana Example added a contract limit for a store not on your list.",
+    ]);
+    // A store not on the list is never shown by its id.
+    expect(document.body).not.toHaveTextContent(fakeRooftopId(7));
+  });
+
+  it("Show_more_reads_up_to_two_hundred", async () => {
+    const user = userEvent.setup();
+    const { fake } = renderPage({ history: manyRows(250) });
+    expect(await sentences()).toHaveLength(50);
+    expect(historyReads(fake).map((r) => r.query)).toEqual(["?take=50"]);
+    const held = fake.hold("GET", "/api/admin/history");
+    const more = screen.getByRole("button", { name: "Show more" });
+    await user.click(more);
+    await held.arrived;
+    // The list stays on screen while the larger read runs; the button is busy and a second press sends nothing.
+    expect(await sentences()).toHaveLength(50);
+    expect(more).toHaveAttribute("aria-disabled", "true");
+    await user.click(more);
+    held.release();
+    await waitFor(async () => { expect(await sentences()).toHaveLength(200); });
+    expect(historyReads(fake).map((r) => r.query)).toEqual(["?take=50", "?take=200"]);
+    // Focus moves to the first new entry (the person's own action); no button past 200, and a line says so.
+    const items = within(await list()).getAllByRole("listitem");
+    expect(items[50]).toHaveFocus();
+    expect(items[50]).toHaveTextContent("Person 51 changed");
+    expect(screen.queryByRole("button", { name: "Show more" })).not.toBeInTheDocument();
+    expect(screen.getByText("Only the latest 200 changes are shown here.")).toBeInTheDocument();
+    expect(await axe(document.body)).toHaveNoViolations();
+  });
+
+  it("Show_more_is_offered_only_when_there_may_be_more", async () => {
+    renderPage({ history: manyRows(49) });
+    expect(await sentences()).toHaveLength(49);
+    expect(screen.queryByRole("button", { name: "Show more" })).not.toBeInTheDocument();
+    expect(screen.queryByText("Only the latest 200 changes are shown here.")).not.toBeInTheDocument();
+  });
+
+  it("Show_more_disappears_when_everything_is_shown", async () => {
+    const user = userEvent.setup();
+    renderPage({ history: manyRows(60) });
+    expect(await sentences()).toHaveLength(50);
+    await user.click(screen.getByRole("button", { name: "Show more" }));
+    await waitFor(async () => { expect(await sentences()).toHaveLength(60); });
+    expect(within(await list()).getAllByRole("listitem")[50]).toHaveFocus();
+    expect(screen.queryByRole("button", { name: "Show more" })).not.toBeInTheDocument();
+    expect(screen.queryByText("Only the latest 200 changes are shown here.")).not.toBeInTheDocument();
+  });
+
+  it("Show_more_with_nothing_older_says_so_where_focus_lands", async () => {
+    const user = userEvent.setup();
+    renderPage({ history: manyRows(50) });
+    expect(await sentences()).toHaveLength(50);
+    await user.click(screen.getByRole("button", { name: "Show more" }));
+    const status = await screen.findByText("There are no older changes.");
+    expect(status).toHaveFocus();
+    expect(screen.queryByRole("button", { name: "Show more" })).not.toBeInTheDocument();
+    expect(await sentences()).toHaveLength(50);
+    expect(await axe(document.body)).toHaveNoViolations();
+  });
+
+  it("A_failed_show_more_keeps_the_list_and_can_be_tried_again", async () => {
+    const user = userEvent.setup();
+    let fail = true;
+    const { fake } = renderPage({ history: manyRows(80) }, "dealer", false, [
+      http.get("/api/admin/history", ({ request }) =>
+        fail && new URL(request.url).searchParams.get("take") === "200" ? problemResponse(503, "unavailable", "Service unavailable") : undefined,
+      ),
+    ]);
+    expect(await sentences()).toHaveLength(50);
+    const more = screen.getByRole("button", { name: "Show more" });
+    await user.click(more);
+    expect(await screen.findByText("Older changes could not be loaded. Try Show more again.")).toBeInTheDocument();
+    expect(await sentences()).toHaveLength(50);
+    expect(more).toHaveFocus();
+    fail = false;
+    await user.click(more);
+    await waitFor(async () => { expect(await sentences()).toHaveLength(80); });
+    expect(screen.queryByText("Older changes could not be loaded. Try Show more again.")).not.toBeInTheDocument();
+    expect(historyReads(fake).filter((r) => r.query === "?take=200").length).toBeGreaterThanOrEqual(1);
+  });
+
+  it("Refresh_reads_only_the_list_on_screen_once_and_announces", async () => {
+    const user = userEvent.setup();
+    const { fake } = renderPage({ history: manyRows(70) });
+    expect(await sentences()).toHaveLength(50);
+    const held = fake.hold("GET", "/api/admin/history");
+    const refresh = screen.getByRole("button", { name: "Refresh" });
+    await user.click(refresh);
+    await held.arrived;
+    expect(refresh).toHaveAttribute("aria-disabled", "true");
+    await user.click(refresh);
+    // A new change arrives meanwhile.
+    fake.setHistory([historyRow({ at: fakeServerNow.toISOString(), actor: "Newest Person" }), ...manyRows(70)]);
+    held.release();
+    expect(await screen.findByText("Refreshed")).toBeInTheDocument();
+    expect((await sentences())[0]).toBe('Newest Person changed the setting "Sending starts" for your whole group.');
+    expect(historyReads(fake).map((r) => r.query)).toEqual(["?take=50", "?take=50"]);
+    expect(fake.requests.filter((r) => r.path === "/api/admin/overview")).toHaveLength(1);
+    // After "Show more", Refresh re-reads the larger list only.
+    await user.click(screen.getByRole("button", { name: "Show more" }));
+    await waitFor(async () => { expect(await sentences()).toHaveLength(71); });
+    await user.click(refresh);
+    await waitFor(() => { expect(historyReads(fake).map((r) => r.query)).toEqual(["?take=50", "?take=50", "?take=200", "?take=200"]); });
+    expect(await screen.findByText("Refreshed")).toBeInTheDocument();
+  });
+
+  it("A_failed_refresh_keeps_the_list_and_says_so", async () => {
+    const user = userEvent.setup();
+    let fail = false;
+    renderPage({ history: manyRows(3) }, "dealer", false, [
+      http.get("/api/admin/history", () => (fail ? problemResponse(503, "unavailable", "Service unavailable") : undefined)),
+    ]);
+    expect(await sentences()).toHaveLength(3);
+    fail = true;
+    await user.click(screen.getByRole("button", { name: "Refresh" }));
+    expect(await screen.findByText("Your history could not be refreshed. What you see is from the last read.")).toBeInTheDocument();
+    expect(screen.getByText("Your history could not be refreshed")).toBeInTheDocument();
+    expect(await sentences()).toHaveLength(3);
+  });
+
+  it("One_read_per_visit_and_never_polled", async () => {
+    const user = userEvent.setup();
+    const { fake, queryClient } = renderPage({ history: manyRows(3) }, "dealer", true);
+    expect(await sentences()).toHaveLength(3);
+    expect(historyReads(fake)).toHaveLength(1);
+    await user.click(screen.getByRole("button", { name: "Leave the page" }));
+    await waitFor(() => {
+      expect(queryClient.getQueryCache().findAll({ queryKey: ["admin"] }).filter((q) => JSON.stringify(q.queryKey).includes("history"))).toEqual([]);
+    });
+    await user.click(screen.getByRole("button", { name: "Open the page" }));
+    expect(await sentences()).toHaveLength(3);
+    await waitFor(() => { expect(historyReads(fake)).toHaveLength(2); });
+    const query = queryClient.getQueryCache().findAll({ queryKey: ["admin"] }).find((q) => JSON.stringify(q.queryKey).includes("history"));
+    expect((query?.options as { refetchInterval?: unknown } | undefined)?.refetchInterval).toBe(false);
+  });
+
+  it("Viewing_as_the_dealer_each_read_is_one_request_with_the_session", async () => {
+    const user = userEvent.setup();
+    const { fake } = renderPage({ history: manyRows(120) }, "viewAs", true);
+    expect(await sentences()).toHaveLength(50);
+    // A revisit within five minutes reads nothing (each read is audited).
+    await user.click(screen.getByRole("button", { name: "Leave the page" }));
+    await user.click(screen.getByRole("button", { name: "Open the page" }));
+    expect(await sentences()).toHaveLength(50);
+    expect(historyReads(fake)).toHaveLength(1);
+    await user.click(screen.getByRole("button", { name: "Show more" }));
+    await waitFor(async () => { expect(await sentences()).toHaveLength(120); });
+    await user.click(screen.getByRole("button", { name: "Refresh" }));
+    expect(await screen.findByText("Refreshed")).toBeInTheDocument();
+    const reads = historyReads(fake);
+    expect(reads.map((r) => r.query)).toEqual(["?take=50", "?take=200", "?take=200"]);
+    expect(reads.every((r) => r.tenantHeader === tenantId && r.sessionHeader === fakeSessionId(1))).toBe(true);
+    expect(await axe(document.body)).toHaveNoViolations();
+  });
+
+  it("Times_are_in_the_viewers_zone_with_the_zone_named", async () => {
+    // The tests run in America/New_York: 15:00 UTC on 10 Dec 2026 is 10:00 AM EST.
+    renderPage({ history: [historyRow({ at: "2026-12-10T15:00:00Z" })] });
+    const item = within(await list()).getByRole("listitem");
+    const time = item.querySelector("time");
+    expect(time).toHaveAttribute("dateTime", "2026-12-10T15:00:00Z");
+    expect(time).toHaveTextContent("10 Dec 2026, 10:00 AM EST");
+  });
+
+  it("No_history_says_so", async () => {
+    renderPage({ history: [] });
+    expect(await screen.findByText("Nothing has been recorded yet.")).toBeInTheDocument();
+    expect(screen.queryByRole("list")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Show more" })).not.toBeInTheDocument();
+    expect(await axe(document.body)).toHaveNoViolations();
+  });
+
+  it("A_failed_read_says_so_with_Try_again", async () => {
+    const user = userEvent.setup();
+    let fail = true;
+    renderPage({ history: manyRows(2) }, "dealer", false, [
+      http.get("/api/admin/history", () => (fail ? problemResponse(503, "unavailable", "Service unavailable") : undefined)),
+    ]);
+    expect(await screen.findByRole("heading", { level: 2, name: "Your history could not be loaded" })).toBeInTheDocument();
+    expect(await axe(document.body)).toHaveNoViolations();
+    fail = false;
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await sentences()).toHaveLength(2);
+  });
+
+  it("The_page_waits_for_the_stores_and_says_so_when_they_cannot_be_read", async () => {
+    renderPage({ history: manyRows(2) }, "dealer", false, [http.get("/api/admin/overview", () => problemResponse(503, "unavailable", "Service unavailable"))]);
+    expect(await screen.findByRole("heading", { level: 2, name: "Your history could not be loaded" }, { timeout: 5000 })).toBeInTheDocument();
+    expect(screen.queryByRole("list")).not.toBeInTheDocument();
+  });
+
+  it("Is_the_history_page_of_the_area", async () => {
+    server.use(...fakeAccountServer({ kind: "dealerUser", admin: true, session: "full" }).handlers);
+    server.use(...fakeAdminServer({ tenantId, caller: "dealerAdmin", rooftops: [north], history: [historyRow()] }).handlers);
+    const routeTable = withRouteElement(
+      routes,
+      paths.admin.overview,
+      <RequireDealerAdmin>
+        <DealerAdminProvider>
+          <AdminShell today={new Date(2026, 11, 10, 9, 30)} />
+        </DealerAdminProvider>
+      </RequireDealerAdmin>,
+    );
+    renderApp(paths.admin.history, undefined, { routes: routeTable });
+    expect(await screen.findByRole("heading", { level: 1, name: "History" })).toBeInTheDocument();
+    expect(await sentences()).toEqual(['Dana Example changed the setting "Sending starts" for your whole group.']);
+    expect(await axe(document.body)).toHaveNoViolations();
+  });
+});

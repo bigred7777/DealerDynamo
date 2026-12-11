@@ -2,11 +2,11 @@ import type { ReactNode } from "react";
 import type { RouteObject } from "react-router";
 import { AdminHomePage } from "../features/admin/AdminHomePage";
 import { AdminLimitsPage } from "../features/admin/limits/AdminLimitsPage";
+import { HistoryPage } from "../features/admin/history/HistoryPage";
 import { UsagePage } from "../features/admin/usage/UsagePage";
 import { OnboardingProgressPage } from "../features/admin/onboarding/OnboardingProgressPage";
 import { ProvidersPage } from "../features/admin/providers/ProvidersPage";
 import { AdminSettingsPage } from "../features/admin/settings/AdminSettingsPage";
-import { AdminPagePlaceholder } from "../features/admin/AdminPagePlaceholder";
 import { AdminShell } from "../features/admin/area/AdminShell";
 import { DealerAdminProvider } from "../features/admin/area/DealerAdminProvider";
 import { AcceptInvitePage } from "../features/auth/AcceptInvitePage";
@@ -54,8 +54,8 @@ export const staffRoutes: RouteObject[] = [
 ];
 
 /**
- * The dealer administration area's page elements, one per page of `adminPages` (the type requires every page). Tasks 4 to 9 replace a
- * placeholder here with their page; the route, the menu entry, the h1 and the title already exist.
+ * The dealer administration area's page elements, one per page of `adminPages` (the type requires every page). The route, the menu entry,
+ * the h1 and the title come from `adminPages`; each page starts at h2.
  */
 export const adminPageElements: Readonly<Record<AdminPage, ReactNode>> = {
   overview: <AdminHomePage />,
@@ -64,7 +64,7 @@ export const adminPageElements: Readonly<Record<AdminPage, ReactNode>> = {
   settings: <AdminSettingsPage />,
   limits: <AdminLimitsPage />,
   usage: <UsagePage />,
-  history: <AdminPagePlaceholder />,
+  history: <HistoryPage />,
 };
 
 /**

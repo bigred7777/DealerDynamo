@@ -74,7 +74,10 @@ export interface FakeAdminOptions {
   usage?: Partial<Record<string, AdminUsage[]>>;
   leadSources?: AdminLeadSource[];
   connections?: AdminConnection[];
-  /** History newest first, as the server orders it; the fake applies `take`. */
+  /**
+   * The stored history. The fake answers it newest first by `at` (the server's order; rows with the same `at` keep the order given) and applies
+   * `take`. Its own writes add rows as the server does (`historyRow` builds one).
+   */
   history?: AdminHistory[];
   settings?: SettingRowFixture[];
   sessions?: SessionFixture[];
@@ -132,6 +135,12 @@ export interface FakeAdminServer {
   changeSettingElsewhere: (key: string, rooftopId: string | null, value: string | null) => void;
   /** Staff change the contract (the entitlement periods every read and the settings clamp see from now on). */
   setEntitlements: (next: AdminEntitlement[]) => void;
+  /**
+   * Replaces the stored history (as given; answered newest first by `at`). The fake's own writes add rows as the server does: a setting set,
+   * changed or cleared (not a same-value write), a key entry that changed the connection (accepted or refused), a session started or ended.
+   * `changeSettingElsewhere`, `setEntitlements` and `setStatus` add none.
+   */
+  setHistory: (rows: AdminHistory[]) => void;
 }
 
 const defaultReason = "Walk the dealer through the keys screen";
@@ -180,6 +189,36 @@ export function liveSession(n: number, now: Date = fakeServerNow, overrides: Par
     sessionId: fakeSessionId(n),
     startedAt: new Date(now.getTime() - 10 * 60_000).toISOString(),
     expiresAt: new Date(now.getTime() + 20 * 60_000).toISOString(),
+    ...overrides,
+  };
+}
+
+const historyEntityTypes: Readonly<Record<AdminHistory["what"], string>> = {
+  Setting: "TenantSetting",
+  ContractLimit: "TenantEntitlement",
+  Connection: "ProviderConnection",
+  AccountStatus: "Tenant",
+  StaffView: "ImpersonationSession",
+};
+
+/** The actor the server shows for anything DealerDynamo staff did. */
+export const staffActor = "DealerDynamo staff";
+
+/**
+ * A made-up history row, in the server's shape: by default a group setting changed by "Dana Example" at `fakeServerNow`. `entityType`
+ * follows `what`; `AccountStatus` and `StaffView` rows default to staff, as on the server.
+ */
+export function historyRow(overrides: Partial<AdminHistory> = {}): AdminHistory {
+  const what = overrides.what ?? "Setting";
+  const staffOnly = what === "AccountStatus" || what === "StaffView";
+  return {
+    at: fakeServerNow.toISOString(),
+    action: "Update",
+    entityType: historyEntityTypes[what],
+    actor: staffOnly ? staffActor : "Dana Example",
+    what,
+    settingKey: what === "Setting" ? "QuietHoursStart" : null,
+    rooftopId: null,
     ...overrides,
   };
 }
@@ -329,6 +368,7 @@ export function fakeAdminServer(options: FakeAdminOptions): FakeAdminServer {
   const rooftops: AdminRooftop[] = options.rooftops ?? [{ rooftopId: fakeRooftopId(1), name: "Example Motors North" }];
   let settingRows: SettingRowFixture[] = [...(options.settings ?? [])];
   let connections: AdminConnection[] = [...(options.connections ?? [])];
+  let history: AdminHistory[] = [...(options.history ?? [])];
   let sessions: Required<SessionFixture>[] = (options.sessions ?? []).map((s) => ({ endedAt: null, mine: true, reason: defaultReason, ...s }));
   const requests: AdminRequest[] = [];
   const holds = new Map<string, { arrive: () => void; released: Promise<void> }>();
@@ -349,6 +389,12 @@ export function fakeAdminServer(options: FakeAdminOptions): FakeAdminServer {
   const inScope = (id: string) =>
     isRooftop(id) && (caller === "operator" || configureEverywhere || id.toLowerCase() === (rooftops[0]?.rooftopId ?? "").toLowerCase());
   const nowMs = () => now().getTime();
+  /** The caller as the server's history names them: staff (always, in a session), else the dealership user's display name. */
+  const actorName = () => (caller === "operator" ? staffActor : (options.callerName ?? "Dana Example"));
+  /** A row the server's audit would write for this change, newest first (before the stored rows: the same `at` keeps it newer). */
+  const addHistory = (row: Partial<AdminHistory>) => {
+    history = [historyRow({ at: now().toISOString(), actor: actorName(), settingKey: null, ...row }), ...history];
+  };
 
   /** An entitlement's value at a unit now, as the server resolves it: the store's period, then the group's, then the default. */
   const entitlementAt = (key: string, rooftopId: string | null, fallback: string) => {
@@ -719,7 +765,9 @@ export function fakeAdminServer(options: FakeAdminOptions): FakeAdminServer {
         take = Number(raw);
         if (take < 1) return invalid("take", `From 1 to ${String(maxHistoryTake)}.`);
       }
-      return HttpResponse.json((options.history ?? []).slice(0, Math.min(take, maxHistoryTake)));
+      // Newest first by `at` (a stable sort: the same moment keeps the stored order, as the server's CreatedAt and Id would).
+      const ordered = [...history].sort((x, y) => Date.parse(y.at) - Date.parse(x.at));
+      return HttpResponse.json(ordered.slice(0, Math.min(take, maxHistoryTake)));
     }),
 
     http.put("/api/admin/connections/:connectionId/secret", async ({ request, params }) => {
@@ -752,7 +800,10 @@ export function fakeAdminServer(options: FakeAdminOptions): FakeAdminServer {
       keyRefusal = undefined;
       if (refusal !== undefined) {
         // The raw code in the answer; the list shows it through `DealerReasonCodes.Describe`.
-        const changed = replace({ lastErrorCode: describedKeyCode(refusal) });
+        const code = describedKeyCode(refusal);
+        // The refusal commits LastError as the user; an unchanged row writes no audit row (so no history row).
+        if (target.lastErrorCode !== code) addHistory({ what: "Connection", action: "Update", rooftopId: target.rooftopId });
+        const changed = replace({ lastErrorCode: code });
         return problemResponse(
           400,
           "validation-failed",
@@ -763,6 +814,7 @@ export function fakeAdminServer(options: FakeAdminOptions): FakeAdminServer {
       }
       if (anotherAccount && target.secretHint !== null) {
         anotherAccount = false;
+        if (target.lastErrorCode !== "account-changed") addHistory({ what: "Connection", action: "Update", rooftopId: target.rooftopId });
         const changed = replace({ lastErrorCode: "account-changed" });
         return problemResponse(409, "conflict", accountChangedTitle, { reasonCode: "account-changed" }, { ETag: quoted(changed.rowVersion ?? "") });
       }
@@ -781,6 +833,7 @@ export function fakeAdminServer(options: FakeAdminOptions): FakeAdminServer {
         lastErrorCode: null,
         status: target.status === "AuthFailed" ? "Active" : target.status,
       });
+      addHistory({ what: "Connection", action: "Update", rooftopId: target.rooftopId });
       return new HttpResponse(null, { status: 204, headers: { ETag: quoted(changed.rowVersion ?? "") } });
     }),
 
@@ -821,6 +874,10 @@ export function fakeAdminServer(options: FakeAdminOptions): FakeAdminServer {
       if (target === undefined && ifMatch.kind === "value") return stale();
       if (target !== undefined && ifMatch.kind === "absent") return preconditionRequired();
       if (target !== undefined && ifMatch.kind === "value" && ifMatch.value !== quoted(target.rowVersion)) return stale();
+      // The same value saves nothing on the server, so it writes no audit row.
+      if (target?.value !== checked.value) {
+        addHistory({ what: "Setting", action: target === undefined ? "Insert" : "Update", settingKey: key, rooftopId });
+      }
       const saved: SettingRowFixture = { key, rooftopId, value: checked.value, rowVersion: nextVersion() };
       settingRows = target === undefined ? [...settingRows, saved] : settingRows.map((r) => (r === target ? saved : r));
       return new HttpResponse(null, { status: 204, headers: { ETag: quoted(saved.rowVersion) } });
@@ -857,6 +914,7 @@ export function fakeAdminServer(options: FakeAdminOptions): FakeAdminServer {
         }
       }
       settingRows = remaining;
+      addHistory({ what: "Setting", action: "Delete", settingKey: key, rooftopId: target.rooftopId });
       return new HttpResponse(null, { status: 204 });
     }),
 
@@ -890,6 +948,7 @@ export function fakeAdminServer(options: FakeAdminOptions): FakeAdminServer {
         reason,
       };
       sessions = [...sessions, session];
+      addHistory({ what: "StaffView", action: "Ops:ImpersonationStart" });
       return HttpResponse.json(
         { sessionId: session.sessionId, expiresAt: session.expiresAt },
         { status: 201, headers: { Location: `/ops/tenants/${tenantId}/impersonation/${session.sessionId}` } },
@@ -924,6 +983,7 @@ export function fakeAdminServer(options: FakeAdminOptions): FakeAdminServer {
       if (session.endedAt === null) {
         const endedAt = now().toISOString();
         sessions = sessions.map((s) => (s === session ? { ...s, endedAt } : s));
+        addHistory({ what: "StaffView", action: "Ops:ImpersonationEnd" });
       }
       return new HttpResponse(null, { status: 204 });
     }),
@@ -938,6 +998,9 @@ export function fakeAdminServer(options: FakeAdminOptions): FakeAdminServer {
     connections: () => connections,
     endSession: (sessionId) => {
       const endedAt = now().toISOString();
+      if (sessions.some((s) => s.sessionId === sessionId && s.endedAt === null)) {
+        history = [historyRow({ at: endedAt, what: "StaffView", action: "Ops:ImpersonationEnd" }), ...history];
+      }
       sessions = sessions.map((s) => (s.sessionId === sessionId && s.endedAt === null ? { ...s, endedAt } : s));
     },
     setStatus: (next) => {
@@ -969,6 +1032,9 @@ export function fakeAdminServer(options: FakeAdminOptions): FakeAdminServer {
     },
     setEntitlements: (next) => {
       entitlements = [...next];
+    },
+    setHistory: (rows) => {
+      history = [...rows];
     },
     changeSettingElsewhere: (key, rooftopId, value) => {
       const kept = settingRows.filter((r) => !(r.key === key && (r.rooftopId ?? "").toLowerCase() === (rooftopId ?? "").toLowerCase()));
