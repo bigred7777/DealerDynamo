@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { currentSessionGeneration } from "../../../../api/queryClient";
 import { useSingleFlight } from "../../../../app/useSingleFlight";
 import { Button, Dialog, Spinner, Table, type Column } from "../../../../ui";
 import shared from "../../../../ui/shared.module.css";
@@ -11,18 +12,26 @@ import { onboardingTabs } from "../../stepCatalog";
 import { StepPanel } from "../../StepPanel";
 import type { TrackView } from "../../types";
 import { connectionsKey } from "../../useOnboarding";
-import { useProvisioningAction } from "../../useProvisioningAction";
+import { boundedRead, useProvisioningAction } from "../../useProvisioningAction";
 import { blockedWords, type TextingStepProps } from "../stepProps";
 import { AdoptionListError } from "./AdoptionListError";
 import { campaignWords, hostWords, serviceIssues, serviceName, targetWords, useAdoptionList, webhookTargets, type AdoptionService, type WebhookTarget } from "./adoption";
 
-/** What the confirmation is about: the service, and which replacement (if any) it asks consent for, per address. */
+/**
+ * What the confirmation is about: the service, and the addresses it names. The first confirmation names the addresses of the list as
+ * loaded, as information only (it is always sent without consent). Only the second one, built from a row read again after the server's
+ * `webhooks-would-be-replaced`, asks consent for the addresses it names (`consent`).
+ */
 interface Pending {
   service: AdoptionService;
-  /** Addresses on other systems' hosts (they are replaced). */
+  /** Addresses on other systems' hosts (replaced, when `consent`). */
   foreign: WebhookTarget[];
-  /** Addresses on DealerDynamo's own host that may belong to another DealerDynamo connection (they are moved here). */
+  /** Addresses on DealerDynamo's own host that may belong to another DealerDynamo connection (moved here, when `consent`). */
   ours: WebhookTarget[];
+  /** Sent with `replaceWebhooks: true`: only from the second confirmation, built from the freshly read row. */
+  consent: boolean;
+  /** The session the person's first press of Connect was made in (nothing is sent once another session has begun). */
+  session?: number | undefined;
   /**
    * After the server's refusal the list was read again and nothing can be confirmed: `changed` (the fresh row names nothing to
    * replace), `gone` (the service is no longer in the dealer's account), `notListed` (not in a list that was cut short, so it may still
@@ -34,18 +43,17 @@ interface Pending {
 }
 
 /**
- * The consent a row asks for. `replaceWebhooks: true` is sent only from a confirmation that names every non-empty address of a row
- * read for it, except an address known to be this connection's own where the server asks no consent. The list cannot tell who owns
- * an address on DealerDynamo's host, so whenever `true` will be sent those are named too. It is sent when another system's address is
- * on the row, or a DealerDynamo address on a service this connection has not recorded (it may be another connection's). Only the
- * recorded service with nothing but DealerDynamo addresses is connected with `false`; the server then says if one is not its own.
+ * The addresses a row's confirmation names: another system's address, or a DealerDynamo address on a service this connection has not
+ * recorded (it may be another connection's). `all` (the fresh row after the server's refusal): every address, since the server says one
+ * is not this connection's. On the first confirmation they are information only; `replaceWebhooks: true` is sent only from the second
+ * one (`consent`), which names every non-empty address of the row read again for it.
  */
-function consentFor(service: AdoptionService, recorded: string | undefined, rerun: boolean, all = false): Pending {
+function namedFor(service: AdoptionService, recorded: string | undefined, rerun: boolean, all = false): Pending {
   const targets = webhookTargets(service);
   const foreign = targets.filter((t) => !t.ours);
   const ours = targets.filter((t) => t.ours);
-  const replace = all || foreign.length > 0 || (service.sid !== recorded && ours.length > 0);
-  return { service, foreign: replace ? foreign : [], ours: replace ? ours : [], rerun };
+  const named = all || foreign.length > 0 || (service.sid !== recorded && ours.length > 0);
+  return { service, foreign: named ? foreign : [], ours: named ? ours : [], consent: all && targets.length > 0, rerun };
 }
 
 /**
@@ -54,11 +62,12 @@ function consentFor(service: AdoptionService, recorded: string | undefined, reru
  * the two webhooks point by host and whether that is DealerDynamo, and what the server would refuse as far as the list shows (the list
  * can be out of date, so "Connect" stays available and the server decides).
  *
- * Connecting is always confirmed, under the consent rule of `consentFor`: `replaceWebhooks: true` only from a confirmation naming every
- * address of the row (per address, what it receives; DealerDynamo's own hedged as possibly another connection's). Otherwise `false`;
- * if the server answers `webhooks-would-be-replaced`, the list is read again and a second confirmation is built from the fresh row only
- * (a failed read, a service no longer listed or a row naming nothing: no consent, no write). One busy state covers the run and the
- * re-read. The server's text is never parsed.
+ * Connecting is always confirmed, and the first press always sends `replaceWebhooks: false` (the list may be out of date: what it
+ * shows is information only). If the server answers `webhooks-would-be-replaced`, the list is read again and a second confirmation is
+ * built from the fresh row only, naming every address of it (per address, what it receives; DealerDynamo's own hedged as possibly
+ * another connection's); only that one sends `true` (a failed read, a service no longer listed or a row naming nothing: no consent, no
+ * write). One busy state covers the run and the re-read. The server's text is never parsed. While the list cannot be read, Connect is
+ * not offered and the table is said to be from the last time it could be read.
  * A first run reads the onboarding again and sends nothing when the service is already connected. Refusals show their remedies and
  * change nothing. After `webhooks-changed`, the connected service is connected again from its row.
  */
@@ -91,32 +100,34 @@ export function OwnServiceStep({ tenantId, dealerName, step, ready, onRefresh, r
   const confirm = () =>
     runOnce(async () => {
       if (pending === undefined || pending.blocked !== undefined) return;
+      const session = pending.session ?? currentSessionGeneration();
       setWorking(true);
       try {
-        const replace = pending.foreign.length > 0 || pending.ours.length > 0;
+        const replace = pending.consent;
         const underWay = pending.rerun
           ? undefined
           : (tracks: readonly TrackView[]) => {
               const latest = tracks.find((t) => t.track === "SmsBrand")?.units.find((u) => u.rooftopId === rooftopId)?.steps.find((s) => s.step === "messaging-service");
               return latest?.status === "Done" || latest?.status === "WaitingOnProvider";
             };
-        const result = await action.run({ sid: pending.service.sid, replace }, { alreadyUnderWay: underWay });
+        const result = await action.run({ sid: pending.service.sid, replace }, { alreadyUnderWay: underWay, session });
         if (result?.kind === "refused" && result.code === "webhooks-would-be-replaced" && !replace) {
           // The list may be out of date: read it again and ask only from a row this read returned (every address on DealerDynamo's host
           // counts then, since the server says one is not this connection's). Nothing freshly read, or nothing to name: no consent.
           action.clear();
-          const fresh = await reload();
-          if (!fresh.ok) {
-            setPending({ service: pending.service, foreign: [], ours: [], blocked: "unread", error: fresh.error, rerun: true });
+          const fresh = await boundedRead(reload());
+          const nothing = { service: pending.service, foreign: [], ours: [], consent: false, rerun: true };
+          if (fresh === "timeout" || !fresh.ok) {
+            setPending({ ...nothing, blocked: "unread", error: fresh === "timeout" ? undefined : fresh.error });
             return;
           }
           const row = fresh.list.services.find((x) => x.sid === pending.service.sid);
           if (row === undefined) {
-            setPending({ service: pending.service, foreign: [], ours: [], blocked: fresh.list.truncated ? "notListed" : "gone", rerun: true });
+            setPending({ ...nothing, blocked: fresh.list.truncated ? "notListed" : "gone" });
             return;
           }
-          const next = consentFor(row, recorded, true, true);
-          setPending(next.foreign.length === 0 && next.ours.length === 0 ? { ...next, blocked: "changed" } : next);
+          const next = { ...namedFor(row, recorded, true, true), session };
+          setPending(next.consent ? next : { ...next, blocked: "changed" });
           return;
         }
         setPending(undefined);
@@ -126,6 +137,8 @@ export function OwnServiceStep({ tenantId, dealerName, step, ready, onRefresh, r
     });
 
   const error = query.error;
+  // The last read of the list failed (TanStack keeps the list before it): Connect is not offered from that list.
+  const listUnread = query.isError;
 
   const columns: Column<AdoptionService>[] = [
     {
@@ -176,12 +189,12 @@ export function OwnServiceStep({ tenantId, dealerName, step, ready, onRefresh, r
       header: "Action",
       hideHeader: true,
       cell: (s) =>
-        canConnect ? (
+        canConnect && !listUnread ? (
           <Button
             variant="secondary"
             busy={action.busy}
             onClick={() => {
-              setPending(consentFor(s, recorded, false));
+              setPending(namedFor(s, recorded, false));
             }}
           >
             {s.sid === recorded ? "Connect again" : "Connect"}{" "}
@@ -240,6 +253,7 @@ export function OwnServiceStep({ tenantId, dealerName, step, ready, onRefresh, r
               you need is missing, ask the dealer to remove services they no longer use.
             </p>
           )}
+          {listUnread && <p className={styles.line}>The table is from the last time the list could be read. Load the list again to connect a service.</p>}
           <Table columns={columns} rows={list.services} rowKey={(s) => s.sid} caption="The dealer's messaging services" empty="The dealer's Twilio account has no messaging services." />
         </>
       )}
@@ -286,8 +300,8 @@ export function OwnServiceStep({ tenantId, dealerName, step, ready, onRefresh, r
       {pending !== undefined && pending.blocked === undefined && (
         <ConfirmActionDialog
           title={`Connect "${serviceName(pending.service)}" for ${dealerName}?`}
-          confirmLabel={pending.foreign.length > 0 || pending.ours.length > 0 ? "Replace the webhooks and connect" : "Connect the service"}
-          tone={pending.foreign.length > 0 || pending.ours.length > 0 ? "danger" : "primary"}
+          confirmLabel={pending.consent ? "Replace the webhooks and connect" : "Connect the service"}
+          tone={pending.consent ? "danger" : "primary"}
           busy={action.busy || working}
           onClose={() => {
             setPending(undefined);
@@ -298,19 +312,37 @@ export function OwnServiceStep({ tenantId, dealerName, step, ready, onRefresh, r
             DealerDynamo checks the service, then changes only its two webhook addresses (incoming texts and delivery results) so they come to
             DealerDynamo. Nothing else in the dealer's Twilio account is changed. The texting registration steps are then marked done.
           </p>
-          {pending.foreign.length > 0 && (
-            <p className={styles.line}>
-              Now {targetWords(pending.foreign)}. Connecting replaces {pending.foreign.length === 1 ? "that address" : "those addresses"}: that system
-              stops receiving this service's {pending.foreign.map((t) => t.receives).join(" and ")}. Do this only once the dealer has agreed.
-            </p>
-          )}
-          {pending.ours.length > 0 && (
-            <p className={styles.line}>
-              Now {targetWords(pending.ours)}, DealerDynamo's own address. It may belong to another DealerDynamo connection, for example another dealer
-              with keys to this Twilio account; that connection will stop receiving this service's {pending.ours.map((t) => t.receives).join(" and ")}
-              {pending.ours.some((t) => t.receives === "incoming texts") ? ", including STOP messages" : ""}. Find out which connection uses it before you
-              confirm.
-            </p>
+          {pending.consent ? (
+            <>
+              {pending.foreign.length > 0 && (
+                <p className={styles.line}>
+                  Now {targetWords(pending.foreign)}. Connecting replaces {pending.foreign.length === 1 ? "that address" : "those addresses"}: that system
+                  stops receiving this service's {pending.foreign.map((t) => t.receives).join(" and ")}. Do this only once the dealer has agreed.
+                </p>
+              )}
+              {pending.ours.length > 0 && (
+                <p className={styles.line}>
+                  Now {targetWords(pending.ours)}, DealerDynamo's own address. It may belong to another DealerDynamo connection, for example another
+                  dealer with keys to this Twilio account; that connection will stop receiving this service's{" "}
+                  {pending.ours.map((t) => t.receives).join(" and ")}
+                  {pending.ours.some((t) => t.receives === "incoming texts") ? ", including STOP messages" : ""}. Find out which connection uses it
+                  before you confirm.
+                </p>
+              )}
+            </>
+          ) : (
+            <>
+              {pending.foreign.length + pending.ours.length > 0 && (
+                <p className={styles.line}>
+                  When the list was loaded, {targetWords([...pending.foreign, ...pending.ours])}
+                  {pending.ours.length > 0 ? " (an address on DealerDynamo's own host may belong to another DealerDynamo connection)" : ""}.
+                </p>
+              )}
+              <p className={styles.line}>
+                The service's webhooks are checked when you connect. If an address points somewhere else, nothing is changed: you are told what it is
+                and asked before it is replaced.
+              </p>
+            </>
           )}
         </ConfirmActionDialog>
       )}
