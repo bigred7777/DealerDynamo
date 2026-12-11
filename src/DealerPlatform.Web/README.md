@@ -41,7 +41,8 @@ never have a dot in their last path segment, because the server treats such path
 | `npm run lint` | ESLint (TypeScript, React hooks, `jsx-a11y` strict); any warning fails |
 | `npm run typecheck` | `tsc -b`: type-checks the browser code (`tsconfig.app.json`) and the Node tooling (`tsconfig.node.json`); emits nothing |
 | `npm test` / `npm run test:watch` | Vitest (jsdom, Testing Library, `vitest-axe`), once or watching |
-| `npm run e2e` | Playwright end-to-end tests in `e2e/` (install browsers first: `npx playwright install`) |
+| `npm run e2e` | Playwright end-to-end smoke tests in `e2e/` (Chromium) against the stack `aspire run` started; see the root README, "The staff console", for the environment variables (install the browser first: `npx playwright install chromium`) |
+| `npm run e2e:build` | The production build served by the API: loads under its Content-Security-Policy with no console error (`npm run build` first) |
 | `npm run gen:api` | Generates `src/api/schema.d.ts` from `openapi/v1.json` |
 | `npm run check:api` | Fails if `src/api/schema.d.ts` is out of date with `openapi/v1.json` |
 

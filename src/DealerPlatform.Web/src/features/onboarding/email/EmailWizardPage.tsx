@@ -10,6 +10,7 @@ import { useDealer, useDealerTenantId } from "../../dealers/useDealer";
 import type { Entitlement } from "../../limits/limitRows";
 import { entitlementsKey } from "../../limits/useContractLimits";
 import styles from "../Onboarding.module.css";
+import { useOptionalActionStore } from "../actionStore";
 import { channelIncluded, isDealerOwned, stepKey, unitKey, wizardSteps, type WizardStepState } from "../onboardingModel";
 import { firstIncomplete } from "../onboardingStatus";
 import { ReasonChannel } from "../reasonChannel";
@@ -22,7 +23,7 @@ import { WizardLayout, type WizardStep } from "../WizardLayout";
 import { DomainLiveStep } from "./DomainLiveStep";
 import { DomainRequestStep } from "./DomainRequestStep";
 import { DomainVerifyStep } from "./DomainVerifyStep";
-import { accountConnected, anyDomainInUse, checkOfRequestedDomain, domainInUse, domainTrackOf, requestedDomain } from "./emailState";
+import { accountConnected, anyDomainInUse, checkOfRequestedDomain, domainInUse, domainTrackOf, requestedDomain, verifyStepKey } from "./emailState";
 import { GoLiveStep } from "./GoLiveStep";
 import { SendingDomainStep } from "./managed/SendingDomainStep";
 import { SubuserStep } from "./managed/SubuserStep";
@@ -40,6 +41,8 @@ export interface EmailWizardPageProps {
 
 const retryable = (error: unknown) => !(error instanceof ApiError) || error.status >= 500;
 const accountIds = ["own-email-account", "own-email-keys", "own-connect"];
+/** Outside a dealer's page (no action store) nothing was checked here. */
+const noChecks = () => false;
 
 /** The step component for an email step. */
 function stepComponent(props: EmailStepProps): ReactNode {
@@ -94,6 +97,7 @@ const railStep = (s: WizardStepState): WizardStep => ({
 export function EmailWizardPage({ now = systemNow }: EmailWizardPageProps) {
   const tenantId = useDealerTenantId();
   const { tenant, isClosed, rooftops } = useDealer(tenantId);
+  const checkedDomain = useOptionalActionStore()?.checkedDomain ?? noChecks;
   const [searchParams, setSearchParams] = useSearchParams();
   const askedStore = searchParams.get(wizardParams.store);
   const domainUnit = rooftops.find((r) => r.id.toLowerCase() === askedStore?.toLowerCase())?.id ?? null;
@@ -113,9 +117,12 @@ export function EmailWizardPage({ now = systemNow }: EmailWizardPageProps) {
   const allSteps = useCallback(
     (tracks: readonly TrackView[], connections: readonly Connection[], when: Date, mode: AccountMode) => {
       const group = wizardSteps(tracks, connections, "EmailGroup", null, when, mode);
-      // The verify step of a domain requested after its last check is not that check's: it reads Not started until checked.
+      // The verify step of a domain requested after its last check is not that check's: it reads Not started until checked (here,
+      // in this session, or as the server's row shows).
+      const requestedNow = requestedDomain(tracks, domainUnit);
+      const checkedHere = requestedNow !== undefined && checkedDomain(verifyStepKey(domainUnit), requestedNow);
       const domain = wizardSteps(tracks, connections, domainTrackOf(domainUnit), domainUnit, when, mode).map((s) =>
-        s.definition.serverStep === "domain-verified" && s.status.state !== "notStarted" && checkOfRequestedDomain(tracks, domainUnit) === undefined
+        s.definition.serverStep === "domain-verified" && s.status.state !== "notStarted" && checkOfRequestedDomain(tracks, domainUnit, checkedHere) === undefined
           ? { ...s, status: { state: "notStarted" as const, words: "Not started", polls: false as const } }
           : s,
       );
@@ -125,7 +132,7 @@ export function EmailWizardPage({ now = systemNow }: EmailWizardPageProps) {
         live: mode === "dealerOwned" ? group.filter((s) => !accountIds.includes(s.definition.id)) : [],
       };
     },
-    [domainUnit],
+    [domainUnit, checkedDomain],
   );
   const queryClient = useQueryClient();
   const onboarding = useOnboarding(tenantId, {

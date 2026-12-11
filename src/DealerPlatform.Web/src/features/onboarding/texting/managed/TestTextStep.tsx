@@ -7,17 +7,20 @@ import { ActionOutcome } from "../../ActionOutcome";
 import { ConfirmActionDialog } from "../../ConfirmActionDialog";
 import styles from "../../Onboarding.module.css";
 import { serverStep, unitOf } from "../../onboardingModel";
+import { dealerConnectionOf } from "../../onboardingStatus";
 import { onboardingTabs } from "../../stepCatalog";
 import { StepPanel } from "../../StepPanel";
 import { formatPhone, testTextBody, testTextSchema, type TestTextValues } from "../forms";
 import { blockedWords, type TextingStepProps } from "../stepProps";
 import { useStepRun } from "../useStepRun";
+import { useWizard } from "../../wizardContext";
 
 /**
  * "Test text" (`sendSmsTest`, `{rooftopId, to}`): a real text from the store's number to the phone typed here, which must be a
  * customer of this dealer who agreed to texts; it is not sent during the store's quiet hours. Every press sends another text, so every
  * send is confirmed; the first checks that no test is already on its way, "Send another test text" does not. A Suspended dealer sends
- * nothing, so the action is not offered and `tenant-inactive` is explained. The number typed is held by the form only (never in the
+ * nothing, so the action is not offered and `tenant-inactive` is explained; nor is it offered, with the reason, while a bring-your-own
+ * dealer's Twilio connection is switched off (Draft) or refused by Twilio (AuthFailed). The number typed is held by the form only (never in the
  * address, the query cache or a log; the action keeps no variables once done) and the field is emptied after a send that went out.
  *
  * Another test text on a store that is not live yet takes the Done step back to waiting until the new text is delivered (and to
@@ -44,6 +47,14 @@ export function TestTextStep({ tenantId, step, ready, onRefresh, readOnly, suspe
   const toRefused = refusal?.fieldErrors?.["to"] !== undefined;
   const inactive = describeReason("tenant-inactive");
   const live = serverStep(unitOf(ready.tracks, "SmsRooftop", rooftopId), "live")?.status === "Done";
+  // Bring-your-own: the dealer's own connection sends nothing while it is switched off or Twilio refuses its keys (as for test emails).
+  const connection = useWizard()?.mode === "dealerOwned" ? dealerConnectionOf(ready.connections, null) : undefined;
+  const connectionProblem =
+    connection?.status === "AuthFailed"
+      ? "Twilio no longer accepts the dealer's keys, so a test text would not be sent. Enter working keys in the Keys step first."
+      : connection?.status === "Draft"
+        ? "The dealer's Twilio connection is not switched on, so a test text would not be sent. Switch it on in the Keys step first."
+        : undefined;
   // A send that went out: the number is not kept in the field.
   const sent = run.action.outcome?.outcome.kind === "done" ? run.action.outcome.serial : undefined;
   useEffect(() => {
@@ -68,8 +79,8 @@ export function TestTextStep({ tenantId, step, ready, onRefresh, readOnly, suspe
             <p className={styles.line}>{inactive.title}</p>
             <p className={styles.line}>{inactive.remedy}</p>
           </>
-        ) : again ? undefined : (
-          (unavailable ?? blockedWords(blockedBy))
+        ) : (
+          (connectionProblem ?? (again ? undefined : (unavailable ?? blockedWords(blockedBy))))
         )
       }
       outcome={

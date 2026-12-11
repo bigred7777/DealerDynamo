@@ -5,6 +5,7 @@ import { useForm } from "react-hook-form";
 import { z } from "zod";
 import { Button, Field, TextInput } from "../../../ui";
 import { ActionOutcome } from "../ActionOutcome";
+import { useActionStore } from "../actionStore";
 import { ConfirmActionDialog } from "../ConfirmActionDialog";
 import styles from "../Onboarding.module.css";
 import { onboardingTabs } from "../stepCatalog";
@@ -12,7 +13,7 @@ import { StepPanel } from "../StepPanel";
 import { useStepRun } from "../texting/useStepRun";
 import type { ProvisioningView } from "../types";
 import { DomainRecords } from "./DomainRecords";
-import { checkOfRequestedDomain, dmarcStateOf, domainTrackOf, requestedDomain } from "./emailState";
+import { checkOfRequestedDomain, dmarcStateOf, domainTrackOf, requestedDomain, verifyStepKey } from "./emailState";
 import { ownDomainKey, useOwnDomainRecords, type OwnDomainRecords } from "./ownDomain";
 import { blockedWords, type EmailStepProps } from "./stepProps";
 
@@ -47,6 +48,8 @@ export function DomainRequestStep({ tenantId, dealerName, step, ready, onRefresh
   const rooftopId = step.rooftopId;
   const isGroup = rooftopId === null;
   const domain = requestedDomain(ready.tracks, rooftopId);
+  const actions = useActionStore();
+  const checkedHere = actions.checkedDomain(verifyStepKey(rooftopId), domain ?? "");
   const verifiedStep = ready.tracks
     .find((t) => t.track === domainTrackOf(rooftopId))
     ?.units.find((u) => u.rooftopId === rooftopId)
@@ -68,20 +71,27 @@ export function DomainRequestStep({ tenantId, dealerName, step, ready, onRefresh
     step,
     send: (api, values: DomainValues) =>
       api.POST("/ops/tenants/{tenantId}/onboarding/email/own-domain", { params: { path: { tenantId } }, body: { rooftopId, domain: values.domain.trim() } }),
+    // The answer's records are the table's too (no second read). Kept as soon as the answer comes, before the onboarding is read
+    // again: the re-read shows the domain, and the records table must find them already there.
+    onAnswer: (answer) => {
+      // A domain requested now (even one checked before) starts unchecked: earlier checks were of an earlier request.
+      if (answer.kind === "done") actions.forgetCheckedDomains(verifyStepKey(rooftopId));
+      const view = answer.kind === "done" ? (answer.data as ProvisioningView | undefined) : undefined;
+      if (view?.providerRef == null || view.dnsRecords == null) return;
+      const cached = queryClient.getQueryData<OwnDomainRecords>(ownDomainKey(tenantId, rooftopId));
+      if (cached?.domain === view.providerRef) return;
+      const records: OwnDomainRecords = { rooftopId, domain: view.providerRef, dnsRecords: view.dnsRecords };
+      queryClient.setQueryData(ownDomainKey(tenantId, rooftopId), records);
+    },
   });
   const outcome = run.action.outcome?.outcome;
-  // The answer's records are the table's too (no second read); the field is emptied after a domain went through.
-  const answered = outcome?.kind === "done" ? (outcome.data as ProvisioningView | undefined) : undefined;
+  // The field is emptied after a domain went through.
   const serial = run.action.outcome?.serial;
+  const answeredDone = outcome?.kind === "done";
   useEffect(() => {
-    if (answered === undefined || serial === undefined) return;
-    const cached = queryClient.getQueryData<OwnDomainRecords>(ownDomainKey(tenantId, rooftopId));
-    if (answered.providerRef !== null && answered.dnsRecords != null && cached?.domain !== answered.providerRef) {
-      const answer: OwnDomainRecords = { rooftopId, domain: answered.providerRef, dnsRecords: answered.dnsRecords };
-      queryClient.setQueryData(ownDomainKey(tenantId, rooftopId), answer);
-    }
+    if (!answeredDone || serial === undefined) return;
     reset({ domain: "" });
-  }, [answered, serial, queryClient, tenantId, rooftopId, reset]);
+  }, [answeredDone, serial, reset]);
   const refusal = outcome?.kind === "refused" ? outcome : undefined;
   const fieldError = domainFieldError(refusal?.fieldErrors?.["domain"]?.[0]);
   const formShown = !readOnly && (domain === undefined || editing);
@@ -119,7 +129,7 @@ export function DomainRequestStep({ tenantId, dealerName, step, ready, onRefresh
           <p className={styles.line}>
             Domain for {isGroup ? `${unitName} (every store without a domain of its own)` : unitName}: {domain}
           </p>
-          <DomainRecords tenantId={tenantId} records={records} domain={domain} dmarc={dmarcStateOf(checkOfRequestedDomain(ready.tracks, rooftopId))} readOnly={readOnly} />
+          <DomainRecords tenantId={tenantId} records={records} domain={domain} dmarc={dmarcStateOf(checkOfRequestedDomain(ready.tracks, rooftopId, checkedHere))} readOnly={readOnly} />
           {!readOnly &&
             (verified ? (
               <p className={styles.muted}>The domain is verified. Changing a verified domain needs engineering.</p>

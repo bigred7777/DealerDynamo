@@ -1,5 +1,5 @@
 import { useQueryClient, type QueryKey } from "@tanstack/react-query";
-import { useCallback } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import type { ApiClient } from "../../api/client";
 import { ApiError, reasonCodeOf, toApiError, type WebhookHost } from "../../api/problem";
 import { isSessionEnded } from "../../api/queryClient";
@@ -65,6 +65,8 @@ export interface ProvisioningActionOptions<TVariables, TData> {
   alsoRefresh?: readonly QueryKey[] | undefined;
   /** How long to wait for the re-read after the action before releasing the step anyway (default 30 seconds). */
   rereadTimeoutMs?: number | undefined;
+  /** Called with the server's answer as soon as it is known, before the re-read (not for a run that was not sent). */
+  onAnswer?: ((outcome: ActionOutcome<TData>) => void) | undefined;
 }
 
 export const rereadTimeoutMs = 30_000;
@@ -127,9 +129,15 @@ export function useProvisioningAction<TVariables, TData>({
   send,
   alsoRefresh = noKeys,
   rereadTimeoutMs: timeoutMs = rereadTimeoutMs,
+  onAnswer,
 }: ProvisioningActionOptions<TVariables, TData>) {
   const queryClient = useQueryClient();
   const store = useActionStore();
+  // The latest callback, read when the answer comes (not a dependency of `run`).
+  const onAnswerRef = useRef(onAnswer);
+  useEffect(() => {
+    onAnswerRef.current = onAnswer;
+  });
   const mutation = useAppMutation({
     gcTime: 0,
     mutationFn: async (variables: TVariables, { api }) => {
@@ -177,6 +185,13 @@ export function useProvisioningAction<TVariables, TData>({
         // The variables can be personal data (a test email's address, a test text's number): the mutation cache keeps nothing of
         // the run once it settled (the outcome is the action store's).
         reset();
+      }
+      if (result !== undefined) {
+        try {
+          onAnswerRef.current?.(result);
+        } catch {
+          // The caller's extra work failed; the run still records its outcome and releases the step (never left busy).
+        }
       }
       if (result !== undefined) {
         // The person hears this result from its banner: the rail need not announce the status it leads to.

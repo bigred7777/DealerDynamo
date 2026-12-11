@@ -4,6 +4,9 @@ import { describeStepError } from "./onboardingReasons";
 import type { Channel } from "./types";
 import type { ActionOutcome } from "./useProvisioningAction";
 
+/** A domain check's entry: the verify step's key and the domain (domains are not case-sensitive). */
+const checkedKey = (key: string, domain: string) => `${key}|${domain.toLowerCase()}`;
+
 /** A step key's channel: its track is the key's start (`EmailGroup:group/test-send`). */
 const channelOfKey = (key: string): Channel => (key.startsWith("Email") ? "Email" : "Sms");
 
@@ -36,6 +39,7 @@ export function OnboardingActionsProvider({ children }: { children: ReactNode })
     busy: new Set(),
     outcomes: new Map(),
   });
+  const [checked, setChecked] = useState<ReadonlySet<string>>(() => new Set());
   const store = useMemo<ActionStore>(
     () => ({
       busy: (key) => entries.busy.has(key),
@@ -91,8 +95,18 @@ export function OnboardingActionsProvider({ children }: { children: ReactNode })
           if (host.current === next) host.current = undefined;
         };
       },
+      checkedDomain: (key, domain) => checked.has(checkedKey(key, domain)),
+      noteCheckedDomain: (key, domain) => {
+        setChecked((previous) => (previous.has(checkedKey(key, domain)) ? previous : new Set(previous).add(checkedKey(key, domain))));
+      },
+      forgetCheckedDomains: (key) => {
+        setChecked((previous) => {
+          const kept = [...previous].filter((entry) => !entry.startsWith(`${key}|`));
+          return kept.length === previous.size ? previous : new Set(kept);
+        });
+      },
     }),
-    [entries],
+    [entries, checked],
   );
   return <ActionStoreContext.Provider value={store}>{children}</ActionStoreContext.Provider>;
 }

@@ -1,3 +1,5 @@
+// First, as in main.tsx: Zod runs without compiling code, as it does in production under the CSP.
+import "../app/zodCsp";
 import "@testing-library/jest-dom/vitest";
 import { cleanup } from "@testing-library/react";
 import { afterAll, afterEach, beforeAll, expect, vi } from "vitest";

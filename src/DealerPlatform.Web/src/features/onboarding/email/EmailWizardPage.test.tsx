@@ -284,6 +284,87 @@ describe("Email onboarding, managed and own domain", () => {
     expect(await within(panel()).findByText(/The domain is verified and in use for Example North Store/)).toBeInTheDocument();
   });
 
+  it("Codes_for_support_are_given_by_the_outcome_when_the_step_shows_none", async () => {
+    // Fix round 1 (M1): the verify row's code is an earlier domain's, so the step reads Not started and shows no code. A refusal with
+    // that same code must still give its code for support in the outcome.
+    const rows: StepRowFixture[] = [
+      ...accountDone,
+      { track: "EmailRooftopDomain", rooftopId: north, step: "domain-verified", status: "ActionRequired", lastError: "sendgrid-auth-failed", updatedAt: "2026-12-10T14:00:00Z" },
+      { track: "EmailRooftopDomain", rooftopId: north, step: "domain-requested", status: "Done", providerRef: domain, updatedAt: "2026-12-10T14:05:00Z" },
+    ];
+    const { fake, user } = await open({ rows }, { store: north, step: "store-domain-verified" });
+    await within(panel()).findByRole("table", { name: `DNS records for ${domain}` });
+    expect(within(rail()).getByRole("button", { name: /Verify the store's domain/ })).toHaveTextContent("Not started");
+    fake.answerWith("email/own-domain/verify", () => problemResponse(409, "provisioning-failed", "Refused.", { reasonCode: "sendgrid-auth-failed" }));
+    await user.click(within(panel()).getByRole("button", { name: "Verify the domain" }));
+    await user.click(within(dialog()).getByRole("button", { name: "Verify the domain" }));
+    expect(await within(panel()).findByText("Code for support: sendgrid-auth-failed")).toBeInTheDocument();
+    expect(within(panel()).getAllByText("Code for support: sendgrid-auth-failed")).toHaveLength(1);
+  });
+
+  it("A_domain_requested_again_needs_a_new_first_check", async () => {
+    // Fix round 1 (I1): verify A, use B, then A again. The earlier check of A belongs to the earlier request: the re-requested A's
+    // first check is confirmed again and the old row is not shown as its result.
+    const { user } = await open({ rows: [...accountDone, ...requested()] }, { store: north, step: "store-domain-verified" });
+    await within(panel()).findByRole("table", { name: `DNS records for ${domain}` });
+    await user.click(within(panel()).getByRole("button", { name: "Verify the domain" }));
+    await user.click(within(dialog()).getByRole("button", { name: "Verify the domain" }));
+    await within(panel()).findByRole("button", { name: "Check now" });
+    const useInstead = async (name: string) => {
+      await user.click(within(rail()).getByRole("button", { name: /Request the store's domain/ }));
+      await user.click(await within(panel()).findByRole("button", { name: "Use a different domain" }));
+      await user.type(within(panel()).getByRole("textbox", { name: /Different domain/ }), name);
+      await user.click(within(panel()).getByRole("button", { name: "Request this domain instead" }));
+      await user.click(within(dialog()).getByRole("button", { name: "Use this domain instead" }));
+      await within(panel()).findByRole("table", { name: `DNS records for ${name}` });
+    };
+    await useInstead("cedar-motors.example.com");
+    await useInstead(domain);
+    await user.click(within(rail()).getByRole("button", { name: /Verify the store's domain/ }));
+    expect(await within(panel()).findByRole("button", { name: "Verify the domain" })).toBeInTheDocument();
+    expect(within(panel()).queryByRole("button", { name: "Check now" })).not.toBeInTheDocument();
+    expect(within(panel()).queryByText("SendGrid did not find all the DNS records yet.")).not.toBeInTheDocument();
+    expect(within(panel()).getByText(/This domain has not been checked yet/)).toBeInTheDocument();
+    expect(within(rail()).getByRole("button", { name: /Verify the store's domain/ })).toHaveTextContent("Not started");
+    await user.click(within(panel()).getByRole("button", { name: "Verify the domain" }));
+    expect(within(dialog()).getByRole("heading", { name: `Verify ${domain} for Example North Store?` })).toBeInTheDocument();
+  });
+
+  it("A_check_of_the_new_domain_that_ends_as_the_old_one_did_counts_as_checked", async () => {
+    // Task 16: the server does not stamp a check that leaves the row as it was, so a check of domain B ending exactly as A's last check
+    // looked older than B's request. A check made here of the domain requested now counts as checked, whatever the row's time says.
+    const { fake, user } = await open({ rows: [...accountDone, ...requested()] }, { store: north, step: "store-domain-verified" });
+    await within(panel()).findByRole("table", { name: `DNS records for ${domain}` });
+    await user.click(within(panel()).getByRole("button", { name: "Verify the domain" }));
+    await user.click(within(dialog()).getByRole("button", { name: "Verify the domain" }));
+    await within(panel()).findByRole("button", { name: "Check now" });
+    await user.click(within(rail()).getByRole("button", { name: /Request the store's domain/ }));
+    await user.click(await within(panel()).findByRole("button", { name: "Use a different domain" }));
+    await user.type(within(panel()).getByRole("textbox", { name: /Different domain/ }), "cedar-motors.example.com");
+    await user.click(within(panel()).getByRole("button", { name: "Request this domain instead" }));
+    await user.click(within(dialog()).getByRole("button", { name: "Use this domain instead" }));
+    await within(panel()).findByRole("table", { name: "DNS records for cedar-motors.example.com" });
+    await user.click(within(rail()).getByRole("button", { name: /Verify the store's domain/ }));
+
+    // B's first check is confirmed and ends as A's did (records not found yet).
+    await user.click(await within(panel()).findByRole("button", { name: "Verify the domain" }));
+    await user.click(within(dialog()).getByRole("button", { name: "Verify the domain" }));
+    expect((await within(panel()).findAllByText("SendGrid did not find all the DNS records yet.")).length).toBeGreaterThan(0);
+    expect(await within(panel()).findByRole("button", { name: "Check now" })).toBeInTheDocument();
+    expect(within(panel()).queryByText(/This domain has not been checked yet/)).not.toBeInTheDocument();
+    expect(within(rail()).getByRole("button", { name: /Verify the store's domain/ })).not.toHaveTextContent("Not started");
+
+    // The next check is not confirmed again, and it still counts after moving to another step and back.
+    await user.click(within(rail()).getByRole("button", { name: /Request the store's domain/ }));
+    await user.click(within(rail()).getByRole("button", { name: /Verify the store's domain/ }));
+    fake.publishRecords("cedar-motors.example.com");
+    fake.publishDmarc("cedar-motors.example.com");
+    await user.click(await within(panel()).findByRole("button", { name: "Check now" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(await within(panel()).findByText(/The domain is verified and in use for Example North Store/)).toBeInTheDocument();
+    expect(await axe(document.body)).toHaveNoViolations();
+  });
+
   it("After_a_reload_a_domain_requested_since_its_last_check_needs_the_confirmation", async () => {
     const rows: StepRowFixture[] = [
       ...accountDone,

@@ -20,7 +20,9 @@ Dealer Dynamo is under active development and is not yet ready for production us
 
 The CRM sends texts through Twilio and email through SendGrid. Each dealer group gets its own provider accounts, set up by staff through an onboarding process, with credentials stored encrypted. This has been tested against stand-ins for both providers and still needs checking against the live services before the first dealer goes live; the [CRM operations guide](docs/operations/crm-intake.md) lists those checks.
 
-The server side of the admin console is built: account statuses that really switch a dealer off, time-limited and audited "view as dealer" sessions, bring-your-own Twilio and SendGrid accounts with verified keys, the dealer administration API and the staff dealer list. The console screens come next. See the [staff guide to dealer accounts](docs/operations/admin-console.md).
+The server side of the admin console is built: account statuses that really switch a dealer off, time-limited and audited "view as dealer" sessions, bring-your-own Twilio and SendGrid accounts with verified keys, the dealer administration API and the staff dealer list. See the [staff guide to dealer accounts](docs/operations/admin-console.md).
+
+The staff console (December 2026 plan) is built: sign-in with two-factor, the dealer list, creating a dealer, status changes, contract limits, settings and approved lead sources, and the texting and email onboarding wizards for managed and bring-your-own accounts. It has unit and accessibility tests for every page and a small end-to-end suite against the local stack; it has not yet been used with real Twilio or SendGrid accounts. See the [staff console guide](docs/operations/staff-console.md). The dealer administration area's screens are not built yet.
 
 ## Stack
 
@@ -51,6 +53,31 @@ aspire secret get Parameters:operator-password
 ```
 
 `aspire secret list` shows every entry and `aspire secret path` shows where the file is (under `.aspire/secrets` in your home folder, one file per environment; the local host uses `Development`). Keep those secrets and the SQL volume together: the encryption key protects data in the database, so if you delete one, delete the other too (`docker volume ls` shows the volume, named after the AppHost).
+
+### The staff console
+
+The `web` resource is the staff console. Its address is assigned by Aspire on each run: open it from the dashboard (the `web` row's HTTPS link, `https://localhost:` and a port number), or read it with `aspire describe`. The browser warns about the self-signed certificate the first time.
+
+Sign in as the development operator: `operator@example.com`, with the password from `aspire secret get Parameters:operator-password`. Staff always use two-factor sign-in, so the first sign-in asks you to set up an authenticator app (scan the QR code or type the key) and shows recovery codes once. What each screen does is in the [staff console guide](docs/operations/staff-console.md).
+
+The web app's unit, accessibility and type tests need no running stack. From `src/DealerPlatform.Web`:
+
+```sh
+npm install
+npm run lint && npm run typecheck && npm test
+```
+
+The end-to-end suite (Playwright, Chromium) runs against the stack `aspire run` started, and creates test dealers named "E2E test" with a run id in it. Install the browser once with `npx playwright install chromium`, then, with the host running, from `src/DealerPlatform.Web`:
+
+```sh
+export DP_E2E_BASE_URL=https://localhost:<the web port>
+export DP_E2E_OPERATOR_PASSWORD="$(aspire secret get Parameters:operator-password)"
+npm run e2e
+```
+
+In PowerShell: `$env:DP_E2E_BASE_URL="https://localhost:<the web port>"`, `$env:DP_E2E_OPERATOR_PASSWORD = aspire secret get Parameters:operator-password`, then `npm run e2e`. If the operator has no authenticator yet, the suite sets one up and keeps its key in `src/DealerPlatform.Web/playwright/.auth/` (git-ignored, on this machine only). If you already set one up by hand, also set `DP_E2E_OPERATOR_TOTP_SECRET` to the key the setup page showed. To check the production build under the API's Content-Security-Policy: `npm run build`, restart the `api` resource (`aspire resource api restart`) so it serves the new build, then `npm run e2e:build` with `DP_E2E_PRODUCTION_URL` set to the API's HTTPS address (`https://localhost:52133` by default) and `DP_E2E_OPERATOR_PASSWORD` set as above. That project signs in at the API's address itself, so it does not need `DP_E2E_BASE_URL`. The server tests check the same build without a browser (`WebBuildTests` in the Platform suite: no inline script or style, every referenced file served). They are skipped when there is no build; set `DP_REQUIRE_WEB_BUILD=1` to make a missing build fail instead, for example right after `npm run build` in a gate. Delete `src/DealerPlatform.Api/wwwroot` afterwards if you do not want the API to keep serving that build.
+
+Playwright keeps a trace of a failed run under `src/DealerPlatform.Web/test-results/` (git-ignored). A trace records what was typed and shown, including the operator's password and the authenticator set-up link: never upload it anywhere, for example as a CI artifact, and delete it when you are done.
 
 ### Upgrading from the Aspire 13 host
 
