@@ -12,7 +12,9 @@ import { DealerTestArea, ViewAsTestArea } from "../../../test/adminArea";
 import { fakeAccountServer, fakeMe } from "../../../test/fakeAccount";
 import { adminConnection, fakeAdminServer, fakeSessionId, liveSession, recordSessionLosses, type FakeAdminServer } from "../../../test/fixtures/admin";
 import { fakeRooftopId } from "../../../test/fixtures/tenants";
+import { problemResponse } from "../../../test/handlers";
 import { server } from "../../../test/server";
+import { http } from "msw";
 import { appSettled } from "../../../test/settled";
 import { useAdminArea } from "./AdminAreaContext";
 import { AdminAreaLeftError, adminKey, removeAdminQueries } from "./adminKeys";
@@ -282,6 +284,43 @@ describe("view-as mode", () => {
     // Reported once per session, however many requests were refused.
     expect(losses.reasons).toEqual(["impersonation-ended"]);
     expect(fake.requests.map((r) => `${r.method} ${r.path}`)).toEqual(["GET /api/admin/overview", "PUT /api/settings/sms.enabled"]);
+  });
+});
+
+describe("retries", () => {
+  // Each impersonated request is audited on the server: in view-as mode a failed read is tried once, and "Try again" is the retry.
+  it.each([
+    ["viewAs", 1],
+    ["dealer", 3],
+  ] as const)("A_503_in_%s_mode_makes_%i_requests", async (mode, expected) => {
+    let calls = 0;
+    server.use(
+      http.get("/api/admin/overview", () => {
+        calls += 1;
+        return problemResponse(503, "unavailable", "Unavailable.");
+      }),
+    );
+    const { wrap } = setup();
+    function Probe() {
+      const overview = useAdminOverview();
+      return <p>{overview.isError ? "Failed" : "Loading"}</p>;
+    }
+    render(
+      wrap(
+        mode === "viewAs" ? (
+          <ViewAsTestArea tenantId={dealerA} sessionId={session}>
+            <Probe />
+          </ViewAsTestArea>
+        ) : (
+          <DealerTestArea tenantId={dealerA}>
+            <Probe />
+          </DealerTestArea>
+        ),
+      ),
+    );
+    expect(await screen.findByText("Failed")).toBeInTheDocument();
+    await appSettled();
+    expect(calls).toBe(expected);
   });
 });
 

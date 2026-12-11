@@ -59,6 +59,14 @@ export function adminQueryRetry(failureCount: number, error: unknown): boolean {
 }
 
 /**
+ * The retry policy for a mode. View-as mode never retries: every attempt is an audited request on the server, so one failed read
+ * would leave three audit rows; the page's own "Try again" is the retry there. Dealer mode: `adminQueryRetry`.
+ */
+export function adminRetryFor(mode: "dealer" | "viewAs"): false | typeof adminQueryRetry {
+  return mode === "viewAs" ? false : adminQueryRetry;
+}
+
+/**
  * Reads `path` for the area the screen is in, through `readApi`.
  * - Key `adminKey(area, path, params)`: each dealer, session and mode has its own.
  * - View-as mode adds the two impersonation headers (every read here is on the allow-list), and reads at most once per five
@@ -66,7 +74,8 @@ export function adminQueryRetry(failureCount: number, error: unknown): boolean {
  * - The hook owns every option but the permitted ones (`AdminQueryOptions`), and sets each owned one explicitly in both modes, so neither an options
  *   object with more keys (only literals get TypeScript's excess-property check) nor `queryClient.setQueryDefaults` can bring back
  *   placeholder data, another key hash, polling, a different freshness or retries.
- * - A refusal throws an `ApiError`; one carrying a session end reason calls the area's `onSessionLost` and is never retried.
+ * - A refusal throws an `ApiError`; one carrying a session end reason calls the area's `onSessionLost` and is never retried. In view-as
+ *   mode nothing is retried automatically (`adminRetryFor`).
  * - An answer for an area that is no longer the one on screen, or whose data was removed meanwhile, is dropped (`AdminAreaLeftError`).
  * - `params` carrying headers is refused (`ImpersonationHeaderError`): the headers are the hook's.
  */
@@ -118,7 +127,7 @@ export function useAdminQuery<P extends AdminReadPath, TSelected = AdminReadData
       return data;
     },
     staleTime: viewAs ? viewAsStaleTime : dealerStaleTime,
-    retry: adminQueryRetry,
+    retry: adminRetryFor(mode),
     ...(retryDelay === undefined ? {} : { retryDelay }),
     retryOnMount: true,
     networkMode: "online",
