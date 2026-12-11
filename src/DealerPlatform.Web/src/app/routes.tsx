@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import type { RouteObject } from "react-router";
 import { AdminHomePage } from "../features/admin/AdminHomePage";
+import { AdminLimitsPage } from "../features/admin/limits/AdminLimitsPage";
 import { OnboardingProgressPage } from "../features/admin/onboarding/OnboardingProgressPage";
 import { AdminPagePlaceholder } from "../features/admin/AdminPagePlaceholder";
 import { AdminShell } from "../features/admin/area/AdminShell";
@@ -58,7 +59,7 @@ export const adminPageElements: Readonly<Record<AdminPage, ReactNode>> = {
   onboarding: <OnboardingProgressPage />,
   providers: <AdminPagePlaceholder />,
   settings: <AdminPagePlaceholder />,
-  limits: <AdminPagePlaceholder />,
+  limits: <AdminLimitsPage />,
   usage: <AdminPagePlaceholder />,
   history: <AdminPagePlaceholder />,
 };

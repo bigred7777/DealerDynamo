@@ -211,6 +211,48 @@ describe("fakeAdminServer: /api/admin handlers", () => {
     expect([answer.status, answer.title]).toEqual([404, "The rooftop was not found."]);
   });
 
+  it("answers entitlements as the server does: current and future periods only, by key, start, group first", async () => {
+    const period = (key: string, value: string, rooftopId: string | null, effectiveFrom: string, effectiveTo: string | null) => ({
+      key,
+      value,
+      rooftopId,
+      effectiveFrom,
+      effectiveTo,
+    });
+    withFake({
+      entitlements: [
+        period("sms.monthlyAllowance", "15000", null, "2027-01-01T00:00:00Z", null),
+        period("sms.included", "true", store, "2026-01-01T00:00:00Z", null),
+        period("sms.monthlyAllowance", "10000", null, "2026-01-01T00:00:00Z", "2027-01-01T00:00:00Z"),
+        // Ended exactly now and before: left out.
+        period("email.included", "true", null, "2026-01-01T00:00:00Z", fakeServerNow.toISOString()),
+        period("email.included", "true", null, "2025-01-01T00:00:00Z", "2025-06-01T00:00:00Z"),
+        // A cancelled scheduled change (ended at its own future start): still sent.
+        period("email.monthlyAllowance", "500", null, "2027-02-01T00:00:00Z", "2027-02-01T00:00:00Z"),
+        period("sms.included", "true", null, "2026-01-01T00:00:00Z", null),
+      ],
+    });
+    const body = (await call("GET", "/api/admin/entitlements")).body as { key: string; rooftopId: string | null; effectiveFrom: string }[];
+    expect(body.map((e) => `${e.key}|${e.rooftopId ?? "group"}|${e.effectiveFrom.slice(0, 10)}`)).toEqual([
+      "email.monthlyAllowance|group|2027-02-01",
+      "sms.included|group|2026-01-01",
+      `sms.included|${store}|2026-01-01`,
+      "sms.monthlyAllowance|group|2026-01-01",
+      "sms.monthlyAllowance|group|2027-01-01",
+    ]);
+  });
+
+  it("answers approved lead sources by the day of approval", async () => {
+    withFake({
+      leadSources: [
+        { leadSourceId: "00000000-0000-4000-8000-0000000000b2", leadSourceName: "Example Leads B", approvedAt: "2026-11-02T10:00:00Z" },
+        { leadSourceId: "00000000-0000-4000-8000-0000000000b1", leadSourceName: "Example Leads A", approvedAt: "2026-10-01T10:00:00Z" },
+      ],
+    });
+    const body = (await call("GET", "/api/admin/lead-sources")).body as { leadSourceName: string }[];
+    expect(body.map((s) => s.leadSourceName)).toEqual(["Example Leads A", "Example Leads B"]);
+  });
+
   it("answers usage by store: the group first, then each store", async () => {
     withFake();
     expect((await call("GET", "/api/admin/usage/stores")).body).toEqual([

@@ -8,6 +8,12 @@ export type Entitlement = components["schemas"]["OpsEntitlementView"];
  * `AdminEntitlementView` both have them.
  */
 export type EntitlementPeriod = Pick<Entitlement, "key" | "value" | "rooftopId" | "effectiveFrom" | "effectiveTo">;
+/**
+ * A period with its state ("current", "future", "past"): the staff console's `Entitlement` (the server's state), or the dealer area's
+ * `AdminEntitlementView` with the state worked out by `periodState` from the injected clock.
+ */
+export type StatefulPeriod = EntitlementPeriod & Pick<Entitlement, "state">;
+export type PeriodState = "current" | "future" | "past";
 export type RooftopUsage = components["schemas"]["OpsRooftopUsage"];
 export type UsageView = components["schemas"]["AdminUsageView"];
 export type Connection = components["schemas"]["OpsConnectionView"];
@@ -40,7 +46,7 @@ export interface UsageLine {
 }
 
 /** A row of a limits table: the value in effect for one key at one level (the whole group or one store). */
-export interface LimitRow {
+export interface LimitRow<E extends StatefulPeriod = Entitlement> {
   /** Unique: the key and the level. */
   id: string;
   key: string;
@@ -52,16 +58,16 @@ export interface LimitRow {
   /** The value in effect, as the API writes it ("true", "10000"), or the default. */
   value: string;
   /** The period in effect at this level; undefined when the default (or nothing, for an unknown key) applies. */
-  period: Entitlement | undefined;
+  period: E | undefined;
   /** For a monthly allowance: one line per store this row governs, and the no-store line when it has usage. */
   usage: UsageLine[];
 }
 
-export interface LimitTables {
-  texting: LimitRow[];
-  email: LimitRow[];
-  allowance: LimitRow[];
-  other: LimitRow[];
+export interface LimitTables<E extends StatefulPeriod = Entitlement> {
+  texting: LimitRow<E>[];
+  email: LimitRow<E>[];
+  allowance: LimitRow<E>[];
+  other: LimitRow<E>[];
 }
 
 const numberFormat = new Intl.NumberFormat("en-US");
@@ -128,9 +134,21 @@ function isEmpty(period: EntitlementPeriod): boolean {
   return period.effectiveTo !== null && Date.parse(period.effectiveTo) <= Date.parse(period.effectiveFrom);
 }
 
+/**
+ * A period's state at `now`, by the server's rule for the staff list (`OpsSettingsEndpoints`): "future" before its start, "past" from
+ * its end, else "current". For the dealer area, whose periods come without a state. (An empty period is "future" or "past" here; the
+ * tables and the scheduled list leave empty periods out either way.)
+ */
+export function periodState(period: EntitlementPeriod, now: Date): PeriodState {
+  const at = now.getTime();
+  if (at < Date.parse(period.effectiveFrom)) return "future";
+  if (period.effectiveTo !== null && at >= Date.parse(period.effectiveTo)) return "past";
+  return "current";
+}
+
 const sameLevel = (a: string | null, b: string | null) => (a ?? "").toLowerCase() === (b ?? "").toLowerCase();
 
-function currentAt(entitlements: readonly Entitlement[], key: string, rooftopId: string | null): Entitlement | undefined {
+function currentAt<E extends StatefulPeriod>(entitlements: readonly E[], key: string, rooftopId: string | null): E | undefined {
   return entitlements.find((e) => e.key === key && e.state === "current" && sameLevel(e.rooftopId, rooftopId) && !isEmpty(e));
 }
 
@@ -152,16 +170,20 @@ function usageLine(usage: readonly RooftopUsage[], channel: Channel, rooftopId: 
  * monthly allowance carries usage lines: a store row its store's; the whole-group row every store without its own period, and the
  * usage not tied to a store when there is any.
  */
-export function buildLimitTables(entitlements: readonly Entitlement[], stores: readonly Store[], usage: readonly RooftopUsage[]): LimitTables {
-  const tables: LimitTables = { texting: [], email: [], allowance: [], other: [] };
+export function buildLimitTables<E extends StatefulPeriod>(
+  entitlements: readonly E[],
+  stores: readonly Store[],
+  usage: readonly RooftopUsage[],
+): LimitTables<E> {
+  const tables: LimitTables<E> = { texting: [], email: [], allowance: [], other: [] };
   const storeOrder = (id: string | null) => stores.findIndex((s) => sameLevel(s.id, id));
 
-  const rowsFor = (key: string, definition: LimitDefinition | undefined): LimitRow[] => {
+  const rowsFor = (key: string, definition: LimitDefinition | undefined): LimitRow<E>[] => {
     const group = currentAt(entitlements, key, null);
     const overrides = entitlements
       .filter((e) => e.key === key && e.rooftopId !== null && e.state === "current" && !isEmpty(e))
       .sort((a, b) => storeOrder(a.rooftopId) - storeOrder(b.rooftopId));
-    const rows: LimitRow[] = [];
+    const rows: LimitRow<E>[] = [];
     if (definition !== undefined || group !== undefined || overrides.length === 0) {
       rows.push({
         id: `${key}|group`,
@@ -235,14 +257,14 @@ export function usageWarnings(tables: LimitTables): UsageWarning[] {
 }
 
 /** The future periods (scheduled changes), soonest first. Cancelled ones (ended at their start) are not listed. */
-export function scheduledChanges(entitlements: readonly Entitlement[]): Entitlement[] {
+export function scheduledChanges<E extends StatefulPeriod>(entitlements: readonly E[]): E[] {
   return entitlements
     .filter((e) => e.state === "future" && !isEmpty(e))
     .sort((a, b) => Date.parse(a.effectiveFrom) - Date.parse(b.effectiveFrom) || a.key.localeCompare(b.key));
 }
 
 /** "Monthly text allowance changes to 15,000 texts for the whole group on 1 Jan 2027." */
-export function scheduledChangeText(period: Entitlement, stores: readonly Store[]): string {
+export function scheduledChangeText(period: EntitlementPeriod, stores: readonly Store[]): string {
   const definition = limitDefinition(period.key);
   const label = definition?.label ?? period.key;
   const level = period.rooftopId === null ? "the whole group" : appliesToLabel(period.rooftopId, stores);

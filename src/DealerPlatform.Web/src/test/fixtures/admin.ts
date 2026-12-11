@@ -238,6 +238,9 @@ export function unknownDealerHandlers(): HttpHandler[] {
  * then antiforgery on writes, then the permission filters, then each handler's own checks. It is never more permissive than the
  * server, and records which requests carried the impersonation headers.
  */
+/** Ordinal string order (the server's `StringComparer.Ordinal` for ASCII keys). */
+const ordinal = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+
 export function fakeAdminServer(options: FakeAdminOptions): FakeAdminServer {
   const { tenantId } = options;
   let caller: FakeAdminCaller = options.caller ?? "dealerAdmin";
@@ -441,7 +444,21 @@ export function fakeAdminServer(options: FakeAdminOptions): FakeAdminServer {
       } satisfies AdminOverview),
     ),
     read("/api/admin/onboarding", () => HttpResponse.json(options.onboarding ?? adminOnboarding(rooftops, options.onboardingRows))),
-    read("/api/admin/entitlements", () => HttpResponse.json(options.entitlements ?? [])),
+    // As the server: periods that ended at or before now are left out (a cancelled scheduled change, ended at its own future start,
+    // still comes back), ordered by key (ordinal), start, the group's period first, then the store.
+    read("/api/admin/entitlements", () =>
+      HttpResponse.json(
+        (options.entitlements ?? [])
+          .filter((e) => e.effectiveTo === null || Date.parse(e.effectiveTo) > nowMs())
+          .sort(
+            (x, y) =>
+              ordinal(x.key, y.key) ||
+              Date.parse(x.effectiveFrom) - Date.parse(y.effectiveFrom) ||
+              Number(x.rooftopId !== null) - Number(y.rooftopId !== null) ||
+              ordinal((x.rooftopId ?? "").toLowerCase(), (y.rooftopId ?? "").toLowerCase()),
+          ),
+      ),
+    ),
     read("/api/admin/usage", (request) => {
       const rooftop = guidQuery(request, "rooftopId");
       if (rooftop.kind === "malformed") return badQuery("rooftopId");
@@ -455,7 +472,14 @@ export function fakeAdminServer(options: FakeAdminOptions): FakeAdminServer {
         ...rooftops.map((r) => ({ rooftopId: r.rooftopId, usage: options.usage?.[r.rooftopId] ?? [] })),
       ]),
     ),
-    read("/api/admin/lead-sources", () => HttpResponse.json(options.leadSources ?? [])),
+    // As the server: by the day of approval, then the approval's id (the fake has none: the lead source's id stands in).
+    read("/api/admin/lead-sources", () =>
+      HttpResponse.json(
+        [...(options.leadSources ?? [])].sort(
+          (x, y) => Date.parse(x.approvedAt) - Date.parse(y.approvedAt) || ordinal(x.leadSourceId.toLowerCase(), y.leadSourceId.toLowerCase()),
+        ),
+      ),
+    ),
     read("/api/admin/connections", () => HttpResponse.json(connections)),
     read("/api/admin/history", (request) => {
       const raw = new URL(request.url).searchParams.get("take");
