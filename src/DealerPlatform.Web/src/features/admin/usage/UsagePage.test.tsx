@@ -47,10 +47,13 @@ const view = (overrides: Partial<AdminUsage>): AdminUsage => ({
   crossed100At: null,
   ...overrides,
 });
+// Email with no limit by default; each test sets an email allowance, and whether it blocks, explicitly.
 const email = (overrides: Partial<AdminUsage> = {}) => view({ channel: "Email", allowance: null, unlimited: true, blocksAtAllowance: false, ...overrides });
 const fixedNow = () => fakeServerNow;
 const stopsOff = "Automated and marketing texts stop when the allowance is reached. Other texts, and STOP and HELP replies, are still sent.";
 const stopsOn = "All texts stop when the allowance is reached, except STOP and HELP replies, which are still sent.";
+const emailStopsOff = "Automated and marketing emails stop when the allowance is reached. Other emails are still sent.";
+const emailStopsOn = "All emails stop when the allowance is reached.";
 
 type Options = Omit<FakeAdminOptions, "tenantId">;
 
@@ -132,16 +135,30 @@ describe("UsagePage", () => {
     renderPage({
       usage: {
         // 9 Dec 2026 at 2:30 UTC is 8 Dec in New York: the viewer's local date of the instant.
-        [north.rooftopId]: [view({ units: 8214, crossed80At: "2026-12-09T02:30:00Z" }), email()],
-        [south.rooftopId]: [view({ units: 10400, crossed80At: "2026-12-03T15:00:00Z", crossed100At: "2026-12-09T15:00:00Z" }), email()],
+        [north.rooftopId]: [
+          view({ units: 8214, crossed80At: "2026-12-09T02:30:00Z" }),
+          // Exactly 80%: at the mark.
+          email({ units: 400, allowance: 500, unlimited: false, blocksAtAllowance: true, crossed80At: "2026-12-05T15:00:00Z" }),
+        ],
+        [south.rooftopId]: [
+          view({ units: 10400, crossed80At: "2026-12-03T15:00:00Z", crossed100At: "2026-12-09T15:00:00Z" }),
+          // Exactly 100%: at the allowance.
+          email({ units: 500, allowance: 500, unlimited: false, blocksAtAllowance: true, crossed80At: "2026-12-02T15:00:00Z", crossed100At: "2026-12-06T15:00:00Z" }),
+        ],
       },
+      entitlements: [...contract.filter((e) => e.key !== "email.monthlyAllowance"), period("email.monthlyAllowance", "500")],
     });
-    const northTexting = channel(await store(north.name), "Texting");
-    expect(within(northTexting).getByText("Reached 80% on 8 Dec 2026")).toBeInTheDocument();
-    const southTexting = channel(await store(south.name), "Texting");
+    const northCard = await store(north.name);
+    expect(within(channel(northCard, "Texting")).getByText("Warned at 80% on 8 Dec 2026")).toBeInTheDocument();
+    expect(within(channel(northCard, "Email")).getByText("Warned at 80% on 5 Dec 2026")).toBeInTheDocument();
+    const southCard = await store(south.name);
+    const southTexting = channel(southCard, "Texting");
     expect(within(southTexting).getByText("Reached the allowance on 9 Dec 2026")).toBeInTheDocument();
     // The 100% mark replaces the 80% one.
-    expect(within(southTexting).queryByText(/Reached 80%/)).not.toBeInTheDocument();
+    expect(within(southTexting).queryByText(/Warned at 80%/)).not.toBeInTheDocument();
+    const southEmail = channel(southCard, "Email");
+    expect(within(southEmail).getByText("Reached the allowance on 6 Dec 2026")).toBeInTheDocument();
+    expect(within(southEmail).queryByText(/Warned at 80%/)).not.toBeInTheDocument();
     expect(await axe(document.body)).toHaveNoViolations();
   });
 
@@ -154,7 +171,7 @@ describe("UsagePage", () => {
         [south.rooftopId]: [view({ units: 8500 }), email()],
       },
     });
-    expect(within(channel(await store(north.name), "Texting")).queryByText(/Reached|At the allowance/)).not.toBeInTheDocument();
+    expect(within(channel(await store(north.name), "Texting")).queryByText(/Reached|Warned|At the allowance/)).not.toBeInTheDocument();
     expect(within(channel(await store(south.name), "Texting")).getByText("At 85% of the allowance")).toBeInTheDocument();
   });
 
@@ -176,9 +193,35 @@ describe("UsagePage", () => {
     expect(within(northEmail).getByText(guideOnly)).toBeInTheDocument();
     expect(within(northEmail).queryByText(/stop/)).not.toBeInTheDocument();
     // Dealer-owned channels are alerted too, so the mark shows.
-    expect(within(northEmail).getByText("Reached 80% on 4 Dec 2026")).toBeInTheDocument();
+    expect(within(northEmail).getByText("Warned at 80% on 4 Dec 2026")).toBeInTheDocument();
     // The store's own "block essential messages too".
     expect(within(channel(await store(south.name), "Texting")).getByText(stopsOn)).toBeInTheDocument();
+  });
+
+  it("Blocking_email_says_which_emails_stop", async () => {
+    renderPage({
+      entitlements: [...contract.filter((e) => e.key !== "email.monthlyAllowance"), period("email.monthlyAllowance", "500"), period("allowance.blockEssential", "true", south.rooftopId)],
+      usage: {
+        [north.rooftopId]: [view({}), email({ units: 10, allowance: 500, unlimited: false, blocksAtAllowance: true })],
+        [south.rooftopId]: [view({}), email({ units: 10, allowance: 500, unlimited: false, blocksAtAllowance: true })],
+      },
+    });
+    const northEmail = channel(await store(north.name), "Email");
+    expect(within(northEmail).getByText(emailStopsOff)).toBeInTheDocument();
+    expect(within(northEmail).queryByText(emailStopsOn)).not.toBeInTheDocument();
+    const southEmail = channel(await store(south.name), "Email");
+    expect(within(southEmail).getByText(emailStopsOn)).toBeInTheDocument();
+    expect(within(southEmail).queryByText(emailStopsOff)).not.toBeInTheDocument();
+    // Neither mentions STOP or HELP (those replies are texts).
+    expect(within(southEmail).queryByText(/STOP/)).not.toBeInTheDocument();
+  });
+
+  it("The_group_entry_outside_the_contract_says_so_for_messages_not_tied_to_a_store", async () => {
+    renderPage({
+      entitlements: [period("sms.included", "true", north.rooftopId), period("sms.included", "true", south.rooftopId)],
+      usage: { group: [view({ units: 4, allowance: null, unlimited: true, blocksAtAllowance: false }), email()] },
+    });
+    expect(channel(await store("Messages not tied to a store"), "Texting")).toHaveTextContent("Texting is not in your contract for messages not tied to a store.");
   });
 
   it("Unlimited_has_no_bar", async () => {
@@ -233,7 +276,10 @@ describe("UsagePage", () => {
         ]),
       ),
     ]);
-    expect(channel(await store(north.name), "Fax")).toHaveTextContent("2 messages sent this month");
+    const fax = channel(await store(north.name), "Fax");
+    expect(fax).toHaveTextContent("2 messages sent this month");
+    expect(fax).toHaveTextContent("Allowance: No limit");
+    expect(fax).not.toHaveTextContent("Allowance: 0");
     expect(channel(await store("A store not on your list yet"), "Texting")).toHaveTextContent("5 texts sent this month");
     expect(screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent)).toEqual([north.name, "A store not on your list yet"]);
   });
@@ -261,6 +307,8 @@ describe("UsagePage", () => {
     await user.click(screen.getByRole("button", { name: "Open the page" }));
     await store(north.name);
     await waitFor(() => { expect(reads(fake, "/api/admin/usage/stores")).toBe(3); });
+    // The contract is read again on the new visit too (and only once).
+    await waitFor(() => { expect(reads(fake, "/api/admin/entitlements")).toBe(2); });
     const query = queryClient.getQueryCache().findAll({ queryKey: ["admin"] }).find((q) => JSON.stringify(q.queryKey).includes("usage"));
     expect((query?.options as { refetchInterval?: unknown } | undefined)?.refetchInterval).toBe(false);
   });

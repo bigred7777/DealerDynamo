@@ -60,7 +60,7 @@ function Unit({ unit }: { unit: UnitUsage }) {
  * tied to a store, when there are any), per channel, the count, the allowance or "No limit", a bar with the figures also in words, the
  * 80% and 100% marks with their day while the figures are at or past them, and what happens at the allowance (what stops, or that it is
  * a guide only with the dealer's own provider). A channel outside the contract says so. One read of the usage per visit in dealer mode
- * (view-as keeps the area's five minutes) and on "Refresh"; the contract is shared, possibly cached data. Never polled. The shell
+ * (view-as keeps the area's five minutes) and on "Refresh" (the usage only); the contract is read once per visit too. Never polled. The shell
  * renders the h1; headings start at h2; focus never moves.
  */
 export function UsagePage({ now = systemNow }: UsagePageProps) {
@@ -69,7 +69,8 @@ export function UsagePage({ now = systemNow }: UsagePageProps) {
   const perVisit = area.mode === "dealer" ? { gcTime: 0 } : {};
   const overview = useAdminOverview();
   const usage = useAdminQuery("/api/admin/usage/stores", {}, perVisit);
-  const entitlements = useAdminQuery("/api/admin/entitlements", {});
+  // The contract is shared with the other pages; read per visit too, so a revisit in dealer mode reads it again.
+  const entitlements = useAdminQuery("/api/admin/entitlements", {}, perVisit);
   const [announcement, setAnnouncement] = useState("");
 
   const refresh = () => {

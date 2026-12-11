@@ -147,10 +147,23 @@ describe("AdminLimitsPage", () => {
       leadSources: [sourceA],
     });
     await table("Texting limits");
-    expect(screen.queryAllByRole("button")).toEqual([]);
-    expect(screen.queryAllByRole("link")).toEqual([]);
-    expect(screen.queryAllByRole("textbox")).toEqual([]);
-    expect(screen.queryAllByRole("combobox")).toEqual([]);
+    await table("Your approved lead sources");
+    // Everything that can take focus or be operated: only the tables' scroll regions (focusable so the keyboard can scroll them).
+    const focusable = [
+      ...document.body.querySelectorAll(
+        'button, a[href], input, select, textarea, summary, [contenteditable]:not([contenteditable="false"]), [tabindex]:not([tabindex="-1"])',
+      ),
+    ];
+    const scrollRegions = screen.getAllByRole("table").map((t) => t.parentElement);
+    expect(focusable.length).toBeGreaterThan(0);
+    for (const element of focusable) {
+      expect(scrollRegions).toContain(element);
+      expect(element).toHaveAttribute("role", "region");
+    }
+    // Nothing with an interactive role either, focusable or not.
+    for (const role of ["button", "link", "checkbox", "switch", "radio", "textbox", "combobox", "slider", "spinbutton", "menuitem", "tab"] as const) {
+      expect(screen.queryAllByRole(role)).toEqual([]);
+    }
     expect(screen.queryByText(/reason|contract reference/i)).not.toBeInTheDocument();
   });
 
@@ -194,7 +207,7 @@ describe("AdminLimitsPage", () => {
       entitlements: [period("sms.included", "true"), period("email.dealerOwnedAccount", "false")],
     });
     const texting = await table("Texting limits");
-    expect(texting).toContainEqual(["Account", "Your own account", "Whole group", "Decided by your provider connection"]);
+    expect(texting).toContainEqual(["Account", "Your own account", "Whole group", "Set by your provider connection, not your contract"]);
     expect(await table("Email limits")).toContainEqual(["Account", "Managed by DealerDynamo", "Whole group", "1 Jan 2026"]);
     expect(screen.queryByText(/Dealer's own account/)).not.toBeInTheDocument();
     // No staff help texts.
@@ -203,7 +216,80 @@ describe("AdminLimitsPage", () => {
 
   it("A_scheduled_account_change_is_in_the_dealers_words", async () => {
     renderPage({ entitlements: [period("sms.dealerOwnedAccount", "true", { effectiveFrom: "2027-01-01T00:00:00Z" })] });
-    expect(await screen.findByText("From 1 Jan 2027, texting uses your own account.")).toBeInTheDocument();
+    expect(await screen.findByText("Your contract changes texting to your own account on 1 Jan 2027.")).toBeInTheDocument();
+  });
+
+  it("Scheduled_changes_share_one_date_rule", async () => {
+    renderPage({
+      entitlements: [
+        period("sms.included", "true"),
+        // Not at midnight UTC: by the viewer's local date (2:30 UTC on 2 Feb is 1 Feb in New York), the end too.
+        period("sms.numbersPerRooftop", "3", { effectiveFrom: "2027-02-02T02:30:00Z", effectiveTo: "2027-03-02T02:30:00Z" }),
+        period("email.dealerOwnedAccount", "true", { effectiveFrom: "2027-04-02T02:30:00Z" }),
+        // At midnight UTC: by its UTC date.
+        period("sms.monthlyAllowance", "2000", { effectiveFrom: "2027-01-01T00:00:00Z" }),
+      ],
+    });
+    expect(within(await screen.findByRole("list", { name: "Scheduled changes" })).getAllByRole("listitem").map((li) => li.textContent)).toEqual([
+      "Monthly text allowance changes to 2,000 texts for the whole group on 1 Jan 2027.",
+      "Phone numbers per store changes to 3 for the whole group on 1 Feb 2027, until 1 Mar 2027.",
+      "Your contract changes email to your own account on 1 Apr 2027.",
+    ]);
+  });
+
+  it("The_clock_decides_what_is_in_effect_and_what_is_scheduled", async () => {
+    const entitlements = [
+      period("sms.included", "true"),
+      period("sms.monthlyAllowance", "10000", { effectiveTo: "2027-01-01T00:00:00Z" }),
+      period("sms.monthlyAllowance", "15000", { effectiveFrom: "2027-01-01T00:00:00Z" }),
+    ];
+    const at = (iso: string) => () => new Date(iso);
+    // The fake server's clock is set before both periods end, so it sends both; the page's clock decides.
+    const fake = fakeAdminServer({ tenantId, caller: "dealerAdmin", rooftops: [north, south], channels: managed, entitlements, now: at("2026-12-10T15:00:00Z") });
+    server.use(...fake.handlers);
+    const first = renderWithProviders(
+      <DealerTestArea tenantId={tenantId}>
+        <AdminLimitsPage now={at("2027-01-01T00:00:00Z")} />
+      </DealerTestArea>,
+    );
+    expect((await table("Texting limits")).find((r) => r[0] === "Monthly text allowance")).toEqual([
+      "Monthly text allowance",
+      "15,000 texts",
+      "Whole group",
+      "1 Jan 2027",
+    ]);
+    expect(screen.getByText("No changes are scheduled.")).toBeInTheDocument();
+    first.unmount();
+
+    renderWithProviders(
+      <DealerTestArea tenantId={tenantId}>
+        <AdminLimitsPage now={at("2026-12-31T23:59:59.999Z")} />
+      </DealerTestArea>,
+    );
+    expect((await table("Texting limits")).find((r) => r[0] === "Monthly text allowance")).toEqual([
+      "Monthly text allowance",
+      "10,000 texts",
+      "Whole group",
+      "1 Jan 2026 to 1 Jan 2027",
+    ]);
+    expect(screen.getByText("Monthly text allowance changes to 15,000 texts for the whole group on 1 Jan 2027.")).toBeInTheDocument();
+  });
+
+  it("A_store_not_on_the_list_is_named_so_and_shown_last", async () => {
+    const stranger = fakeRooftopId(7);
+    renderPage({
+      entitlements: [
+        period("sms.included", "true"),
+        period("sms.monthlyAllowance", "10000"),
+        period("sms.monthlyAllowance", "100", { rooftopId: stranger }),
+        period("sms.monthlyAllowance", "2000", { rooftopId: south.rooftopId }),
+        period("sms.numbersPerRooftop", "2", { rooftopId: stranger, effectiveFrom: "2027-01-01T00:00:00Z" }),
+      ],
+    });
+    const texting = await table("Texting limits");
+    expect(texting.filter((r) => r[0] === "Monthly text allowance").map((r) => r[2])).toEqual(["Whole group", south.name, "A store not on your list yet"]);
+    expect(screen.queryByText(/Store no longer listed/)).not.toBeInTheDocument();
+    expect(screen.getByText("Phone numbers per store changes to 2 for a store not on your list yet on 1 Jan 2027.")).toBeInTheDocument();
   });
 
   it("Unknown_key_is_shown_by_its_code_not_dropped", async () => {

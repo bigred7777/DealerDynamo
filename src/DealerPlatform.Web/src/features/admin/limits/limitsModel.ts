@@ -43,17 +43,47 @@ function accountMode(channel: "Sms" | "Email", contractValue: string, channels: 
   return channels.find((c) => c.channel === channel)?.accountMode ?? (contractValue === "true" ? "DealerOwned" : "Managed");
 }
 
+export const unlistedStoreName = "A store not on your list yet";
+
+/** A store's name, or the area's words for a store the overview does not list. */
+function storeName(rooftopId: string, stores: readonly Store[]): string {
+  return stores.find((s) => s.id.toLowerCase() === rooftopId.toLowerCase())?.name ?? unlistedStoreName;
+}
+
+/** The staff model's rows with the area's words for a store the overview does not list, those rows last among their key's. */
+function withUnlistedLast(rows: DealerLimitRow[], stores: readonly Store[]): DealerLimitRow[] {
+  const listed = (row: DealerLimitRow) => row.rooftopId === null || stores.some((s) => s.id.toLowerCase() === row.rooftopId?.toLowerCase());
+  const firstOfKey = new Map<string, number>();
+  rows.forEach((row, index) => {
+    if (!firstOfKey.has(row.key)) firstOfKey.set(row.key, index);
+  });
+  return rows
+    .map((row, index) => ({ row: listed(row) ? row : { ...row, appliesTo: unlistedStoreName }, index, unlisted: listed(row) ? 0 : 1 }))
+    .sort((a, b) => (firstOfKey.get(a.row.key) ?? 0) - (firstOfKey.get(b.row.key) ?? 0) || a.unlisted - b.unlisted || a.index - b.index)
+    .map((x) => x.row);
+}
+
 export function buildDealerLimits(entitlements: readonly AdminEntitlement[], stores: readonly Store[], now: Date): DealerLimits {
   const periods: DealerPeriod[] = entitlements.map((e) => ({ ...e, state: periodState(e, now) }));
-  const tables = buildLimitTables(periods, stores, []);
+  const staff = buildLimitTables(periods, stores, []);
+  const tables: LimitTables<DealerPeriod> = {
+    texting: withUnlistedLast(staff.texting, stores),
+    email: withUnlistedLast(staff.email, stores),
+    allowance: withUnlistedLast(staff.allowance, stores),
+    other: withUnlistedLast(staff.other, stores),
+  };
+  // One date rule for every line: a start at midnight UTC by its UTC date, any other instant by the viewer's local date.
   const scheduled = scheduledChanges(periods).map((period, index) => {
     const account = limitAccount(period.key);
     const id = `${period.key}|${period.rooftopId ?? "group"}|${period.effectiveFrom}|${String(index)}`;
-    if (account === undefined) return { id, text: scheduledChangeText(period, stores) };
-    const mode = period.value === "true" ? "DealerOwned" : "Managed";
-    const what = mode === "DealerOwned" ? "uses your own account" : "is managed by DealerDynamo";
+    if (account === undefined) return { id, text: scheduledChangeText(period, stores, formatPeriodDate, (id, list) => {
+      const name = storeName(id, list);
+      return name === unlistedStoreName ? "a store not on your list yet" : name;
+    }) };
+    // A contract change only: the provider connection, once there is one, decides whose account is used.
+    const to = period.value === "true" ? "your own account" : "an account managed by DealerDynamo";
     const until = period.effectiveTo === null ? "" : `, until ${formatPeriodDate(period.effectiveTo)}`;
-    return { id, text: `From ${formatPeriodDate(period.effectiveFrom)}${until}, ${channelName(account).toLowerCase()} ${what}.` };
+    return { id, text: `Your contract changes ${channelName(account).toLowerCase()} to ${to} on ${formatPeriodDate(period.effectiveFrom)}${until}.` };
   });
   return { tables, scheduled };
 }
@@ -74,7 +104,7 @@ export function rowInEffect(row: DealerLimitRow, channels: readonly Channel[]): 
   const account = row.definition?.account;
   if (account !== undefined) {
     const contract = row.value === "true" ? "DealerOwned" : "Managed";
-    if (accountMode(account, row.value, channels) !== contract) return "Decided by your provider connection";
+    if (accountMode(account, row.value, channels) !== contract) return "Set by your provider connection, not your contract";
   }
   if (row.period === undefined) return row.definition === undefined ? "Not set" : "Default";
   const from = formatPeriodDate(row.period.effectiveFrom);

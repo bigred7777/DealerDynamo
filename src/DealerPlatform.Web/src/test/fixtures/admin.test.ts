@@ -274,7 +274,11 @@ describe("fakeAdminServer: /api/admin handlers", () => {
 
   it("answers usage terms from the contract and the account mode, as the server does", async () => {
     const period = (key: string, value: string, rooftopId: string | null = null) => ({ key, value, rooftopId, effectiveFrom: "2026-01-01T00:00:00Z", effectiveTo: null });
-    const given = { channel: "Sms" as const, periodStart: "2026-12-01", units: 812, allowance: 1000, unlimited: false, blocksAtAllowance: true, crossed80At: minutes(-60), crossed100At: null };
+    // Given as the server could send it: managed texting blocks at its allowance; the dealer-owned email never does.
+    const given = [
+      { channel: "Sms" as const, periodStart: "2026-12-01", units: 812, allowance: 1000, unlimited: false, blocksAtAllowance: true, crossed80At: minutes(-60), crossed100At: null },
+      { channel: "Email" as const, periodStart: "2026-12-01", units: 30, allowance: 500, unlimited: false, blocksAtAllowance: false, crossed80At: null, crossed100At: null },
+    ];
     withFake({
       rooftops: [{ rooftopId: store, name: "Example Motors North" }, { rooftopId: fakeRooftopId(2), name: "Example Motors South" }],
       channels: [
@@ -288,7 +292,7 @@ describe("fakeAdminServer: /api/admin handlers", () => {
         period("email.included", "true"),
         period("email.monthlyAllowance", "500"),
       ],
-      usage: { [fakeRooftopId(2)]: [given] },
+      usage: { [fakeRooftopId(2)]: given },
     });
     const body = (await call("GET", "/api/admin/usage/stores")).body as { rooftopId: string | null; usage: { channel: string; allowance: number | null; unlimited: boolean; blocksAtAllowance: boolean }[] }[];
     const terms = body.map((u) => u.usage.map((v) => `${v.channel}:${String(v.allowance)}:${String(v.unlimited)}:${String(v.blocksAtAllowance)}`));
@@ -298,9 +302,38 @@ describe("fakeAdminServer: /api/admin handlers", () => {
       // A store with 0: no limit.
       ["Sms:null:true:false", "Email:500:false:false"],
       // A unit given in `usage`: as given.
-      ["Sms:1000:false:true"],
+      ["Sms:1000:false:true", "Email:500:false:false"],
     ]);
     expect((await call("GET", `/api/admin/usage?rooftopId=${store}`)).body).toEqual(body[1]?.usage);
+  });
+
+  it("answers an allowance it cannot read as the server does: no allowance, not unlimited, never blocking", async () => {
+    const period = (key: string, value: string) => ({ key, value, rooftopId: null, effectiveFrom: "2026-01-01T00:00:00Z", effectiveTo: null });
+    withFake({
+      channels: [
+        { channel: "Sms", accountMode: "Managed", live: false },
+        { channel: "Email", accountMode: "Managed", live: false },
+      ],
+      // Texting included with a malformed allowance; email outside the contract with one too large for an int.
+      entitlements: [period("sms.included", "true"), period("sms.monthlyAllowance", "12a"), period("email.monthlyAllowance", "2147483648")],
+    });
+    const body = (await call("GET", "/api/admin/usage/stores")).body as { usage: { channel: string; allowance: number | null; unlimited: boolean; blocksAtAllowance: boolean }[] }[];
+    expect(body[0]?.usage.map((v) => [v.channel, v.allowance, v.unlimited, v.blocksAtAllowance])).toEqual([
+      ["Sms", null, false, false],
+      ["Email", null, false, false],
+    ]);
+  });
+
+  it("answers usage by store with the stores by name, then id", async () => {
+    withFake({
+      rooftops: [
+        { rooftopId: fakeRooftopId(3), name: "Example Motors South" },
+        { rooftopId: fakeRooftopId(2), name: "Example Motors North" },
+        { rooftopId: fakeRooftopId(1), name: "Example Motors North" },
+      ],
+    });
+    const body = (await call("GET", "/api/admin/usage/stores")).body as { rooftopId: string | null }[];
+    expect(body.map((u) => u.rooftopId)).toEqual([null, fakeRooftopId(1), fakeRooftopId(2), fakeRooftopId(3)]);
   });
 
   it("refuses a history take below 1, cuts one above 200 to 200 and defaults to 50", async () => {

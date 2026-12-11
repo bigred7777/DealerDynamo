@@ -279,13 +279,21 @@ export function scheduledChanges<E extends StatefulPeriod>(entitlements: readonl
     .sort((a, b) => Date.parse(a.effectiveFrom) - Date.parse(b.effectiveFrom) || a.key.localeCompare(b.key));
 }
 
-/** "Monthly text allowance changes to 15,000 texts for the whole group on 1 Jan 2027." */
-export function scheduledChangeText(period: EntitlementPeriod, stores: readonly Store[]): string {
+/**
+ * "Monthly text allowance changes to 15,000 texts for the whole group on 1 Jan 2027." Dates by `formatDay` (default: the UTC date, the
+ * staff list's rule; the dealer area passes `formatPeriodDate`), and the store's name by `levelOf` (default: `appliesToLabel`).
+ */
+export function scheduledChangeText(
+  period: EntitlementPeriod,
+  stores: readonly Store[],
+  formatDay: (value: string) => string = formatUtcDate,
+  levelOf: (rooftopId: string, stores: readonly Store[]) => string = appliesToLabel,
+): string {
   const definition = limitDefinition(period.key);
   const label = definition?.label ?? period.key;
-  const level = period.rooftopId === null ? "the whole group" : appliesToLabel(period.rooftopId, stores);
-  const until = period.effectiveTo === null ? "" : `, until ${formatUtcDate(period.effectiveTo)}`;
-  return `${label} changes to ${formatValue(definition, period.value)} for ${level} on ${formatUtcDate(period.effectiveFrom)}${until}.`;
+  const level = period.rooftopId === null ? "the whole group" : levelOf(period.rooftopId, stores);
+  const until = period.effectiveTo === null ? "" : `, until ${formatDay(period.effectiveTo)}`;
+  return `${label} changes to ${formatValue(definition, period.value)} for ${level} on ${formatDay(period.effectiveFrom)}${until}.`;
 }
 
 /**

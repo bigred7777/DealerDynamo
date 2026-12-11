@@ -23,7 +23,7 @@ const sections = [
 
 export const closingLine = "These come from your contract. To change them, talk to DealerDynamo.";
 export const approvalMeaning =
-  "Leads from these sources can get automated and marketing texts on the consent the source collected, when the source sent proof of that consent and your contract allows third-party lead consent. Consent from any other source does not count.";
+  "Leads from these sources can get automated and marketing texts on the consent the source collected, when the source sent proof of that consent and your contract allows third-party lead consent. Third-party consent from a source not on this list does not count.";
 export const consentOffLine = "Your contract does not allow third-party lead consent at the moment, so this list has no effect.";
 
 type LeadSource = { leadSourceId: string; leadSourceName: string; approvedAt: string };

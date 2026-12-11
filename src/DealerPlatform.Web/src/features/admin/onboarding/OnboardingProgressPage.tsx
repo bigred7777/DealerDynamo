@@ -1,12 +1,12 @@
 import { useId, useState } from "react";
 import { systemNow } from "../../../app/clock";
 import { formatInstant } from "../../../app/dates";
-import { ApiError, NetworkError } from "../../../api/problem";
-import { Button, ErrorState, Pill, Spinner, type Tone } from "../../../ui";
+import { Button, Pill, Spinner, type Tone } from "../../../ui";
 import shared from "../../../ui/shared.module.css";
 import { useAdminArea } from "../area/AdminAreaContext";
 import { useAdminOverview } from "../area/useAdminOverview";
 import { useAdminQuery } from "../area/useAdminQuery";
+import { ReadFailed } from "../ReadFailed";
 import styles from "./OnboardingProgressPage.module.css";
 import { buildProgress, type ChannelProgress, type OtherUnit, type ProgressStep, type ProgressUnit } from "./progressModel";
 
@@ -25,16 +25,6 @@ const tones: Readonly<Record<string, Tone>> = {
   Failed: "bad",
   Done: "good",
 };
-
-/** A read failed: access wording for a refusal, else the error with "Try again" when trying again can help. */
-function ReadFailed({ error, onRetry }: { error: unknown; onRetry: () => void }) {
-  if (error instanceof ApiError && error.status === 403) {
-    return <ErrorState title="You do not have access to this right now" detail="If you think you should, ask the person who manages your account." />;
-  }
-  const detail = error instanceof ApiError || error instanceof NetworkError ? error.message : "Something went wrong. Try again.";
-  const retry = !(error instanceof ApiError && error.status < 500);
-  return <ErrorState title="Your onboarding progress could not be loaded" detail={detail} onRetry={retry ? onRetry : undefined} />;
-}
 
 function Step({ step }: { step: ProgressStep }) {
   return (
@@ -148,7 +138,7 @@ export function OnboardingProgressPage({ now = systemNow }: OnboardingProgressPa
 
   if (overview.data === undefined || onboarding.data === undefined) {
     const failed = overview.data === undefined && overview.isError ? overview : onboarding.data === undefined && onboarding.isError ? onboarding : undefined;
-    if (failed !== undefined) return <ReadFailed error={failed.error} onRetry={() => void failed.refetch()} />;
+    if (failed !== undefined) return <ReadFailed title="Your onboarding progress could not be loaded" error={failed.error} onRetry={() => void failed.refetch()} />;
     return <Spinner label="Loading your onboarding progress" showLabel />;
   }
   if (entitlements.data === undefined && !entitlements.isError) {

@@ -1,22 +1,11 @@
 import { Link } from "react-router";
-import { ApiError, NetworkError } from "../../api/problem";
-import { ErrorState, Pill, Spinner } from "../../ui";
+import { Pill, Spinner } from "../../ui";
 import { useAdminPage } from "./area/adminPage";
 import { useAdminAreaPaths } from "./area/useAdminAreaPaths";
 import { useAdminOverview } from "./area/useAdminOverview";
 import styles from "./AdminHomePage.module.css";
+import { ReadFailed } from "./ReadFailed";
 import { accountModeText, channelName, liveText, overviewStatus } from "./overviewWords";
-
-/** The overview could not be read: access wording for a refusal, else the error with "Try again". */
-function OverviewFailed({ error, onRetry }: { error: unknown; onRetry: () => void }) {
-  const refused = error instanceof ApiError && error.status === 403;
-  if (refused) {
-    return <ErrorState title="You do not have access to this right now" detail="If you think you should, ask the person who manages your account." />;
-  }
-  const detail = error instanceof ApiError || error instanceof NetworkError ? error.message : "Something went wrong. Try again.";
-  const retry = !(error instanceof ApiError && error.status < 500);
-  return <ErrorState title="Your overview could not be loaded" detail={detail} onRetry={retry ? onRetry : undefined} />;
-}
 
 /**
  * The area's overview (`/admin`, and `/view-as/:tenantId` for staff): the dealer's name, the account status in words with the trial
@@ -31,7 +20,7 @@ export function AdminHomePage() {
 
   if (data === undefined) {
     if (overview.isError) {
-      return <OverviewFailed error={overview.error} onRetry={() => void overview.refetch()} />;
+      return <ReadFailed title="Your overview could not be loaded" error={overview.error} onRetry={() => void overview.refetch()} />;
     }
     return <Spinner label="Loading your overview" showLabel />;
   }

@@ -36,7 +36,7 @@ export interface ChannelUsage {
   /** "Texts sent this month at Example Motors North". */
   barLabel: string;
   tone: "info" | "warn" | "bad";
-  /** Dated marks ("Reached 80% on 9 Dec 2026"), only while the figures are at or past them. */
+  /** Dated marks ("Warned at 80% on 9 Dec 2026"), only while the figures are at or past them. */
   marks: string[];
   /** What happens at the allowance, or why there is no bar. */
   lines: string[];
@@ -61,7 +61,7 @@ export const groupUnitName = "Messages not tied to a store";
 export const unlistedStoreName = "A store not on your list yet";
 export const guideOnly = "You are billed by your own provider; this is a guide only";
 export const unreadableLine = "Your allowance could not be read just now, so sending is not stopped.";
-export const neutralStops = ["Automated and marketing messages stop when the allowance is reached.", "Depending on your settings, other messages may stop too."];
+export const neutralStops = ["Automated and marketing messages stop when the allowance is reached.", "Depending on your contract, other messages may stop too."];
 
 const known = {
   Sms: { name: "Texting", unit: "texts", unitOne: "text", key: "sms.monthlyAllowance" },
@@ -121,7 +121,7 @@ function channelUsage(
   };
   const included = words === undefined || entitlements === undefined ? undefined : channelIncluded(view.channel, entitlements, rooftopId, now);
   if (included === false) {
-    const line = rooftopId === null ? `${name} is not in your contract.` : `${name} is not in your contract for this store.`;
+    const line = rooftopId === null ? `${name} is not in your contract for messages not tied to a store.` : `${name} is not in your contract for this store.`;
     return { ...base, kind: "notIncluded", lines: [line] };
   }
   if (view.allowance === null && !view.unlimited) return { ...base, kind: "unreadable", lines: [unreadableLine] };
@@ -129,15 +129,16 @@ function channelUsage(
     if (included === undefined && words !== undefined) {
       return { ...base, kind: "noLimitOrNotIncluded", allowanceText: "No limit or not in your contract", lines: [] };
     }
+    // The staff words for an allowance of 0; a channel the catalog does not know has no allowance definition, but the same words.
     const definition = words === undefined ? undefined : limitCatalog[words.key];
-    return { ...base, kind: "noLimit", allowanceText: formatValue(definition, "0"), lines: [] };
+    return { ...base, kind: "noLimit", allowanceText: definition === undefined ? "No limit" : formatValue(definition, "0"), lines: [] };
   }
 
   const marks: string[] = [];
   if (percent >= 100) {
     marks.push(view.crossed100At !== null && formatDate(view.crossed100At) !== "" ? `Reached the allowance on ${formatDate(view.crossed100At)}` : "At the allowance");
   } else if (percent >= 80) {
-    marks.push(view.crossed80At !== null && formatDate(view.crossed80At) !== "" ? `Reached 80% on ${formatDate(view.crossed80At)}` : `At ${String(percent)}% of the allowance`);
+    marks.push(view.crossed80At !== null && formatDate(view.crossed80At) !== "" ? `Warned at 80% on ${formatDate(view.crossed80At)}` : `At ${String(percent)}% of the allowance`);
   }
   let lines: string[];
   if (!view.blocksAtAllowance) lines = [guideOnly];

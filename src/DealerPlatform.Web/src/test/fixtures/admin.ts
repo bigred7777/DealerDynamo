@@ -292,7 +292,13 @@ export function fakeAdminServer(options: FakeAdminOptions): FakeAdminServer {
     return (["Sms", "Email"] as const).map((channel) => {
       const prefix = channel === "Sms" ? "sms" : "email";
       const included = entitlementAt(`${prefix}.included`, rooftopId, "false") === "true";
-      const units = Number(entitlementAt(`${prefix}.monthlyAllowance`, rooftopId, "0"));
+      const stored = entitlementAt(`${prefix}.monthlyAllowance`, rooftopId, "0");
+      // `int.Parse(..., NumberStyles.None)`: digits only, at most int.MaxValue. Anything else cannot be read (even for a channel outside
+      // the contract, since the server parses before it looks at "included"): no allowance, not unlimited, never blocks.
+      if (!/^\d+$/.test(stored) || Number(stored) > 2_147_483_647) {
+        return { channel, periodStart, units: 0, allowance: null, unlimited: false, blocksAtAllowance: false, crossed80At: null, crossed100At: null };
+      }
+      const units = Number(stored);
       const unlimited = !included || units === 0;
       const mode = options.channels?.find((c) => c.channel === channel)?.accountMode;
       const dealerOwned = mode === undefined ? entitlementAt(`${prefix}.dealerOwnedAccount`, null, "false") === "true" : mode === "DealerOwned";
@@ -513,7 +519,13 @@ export function fakeAdminServer(options: FakeAdminOptions): FakeAdminServer {
       return HttpResponse.json(usageOf(rooftop.value));
     }),
     read("/api/admin/usage/stores", () =>
-      HttpResponse.json([{ rooftopId: null, usage: usageOf(null) }, ...rooftops.map((r) => ({ rooftopId: r.rooftopId, usage: usageOf(r.rooftopId) }))]),
+      HttpResponse.json([
+        { rooftopId: null, usage: usageOf(null) },
+        // As the server: the stores by name, then id.
+        ...[...rooftops]
+          .sort((a, b) => ordinal(a.name, b.name) || ordinal(a.rooftopId.toLowerCase(), b.rooftopId.toLowerCase()))
+          .map((r) => ({ rooftopId: r.rooftopId, usage: usageOf(r.rooftopId) })),
+      ]),
     ),
     // As the server: by the day of approval, then the approval's id (the fake has none: the lead source's id stands in).
     read("/api/admin/lead-sources", () =>
