@@ -38,6 +38,10 @@ export interface SettingDefinition {
   /** What "not set" means for this setting, when it has no default. */
   unsetWords?: string;
   control: SettingControl;
+  /** The description in the dealer's own voice, where `description` is written for staff (the dealer area shows this instead). */
+  dealerDescription?: string;
+  /** For a setting the dealer area shows read-only although the dealer's tier may change it: why, in the dealer's voice. */
+  dealerNote?: string;
 }
 
 /** The longest value of any setting (SettingsCatalog.MaxValueLength), after trimming. */
@@ -129,6 +133,7 @@ export const settingCatalog: readonly SettingDefinition[] = [
     defaultValue: null,
     unsetWords: "Not chosen",
     control: { type: "readOnly", note: "Chosen in the dealer's own area.", shownAs: "chosen" },
+    dealerNote: "You will choose this with your message templates.",
   },
   {
     key: "LeadResponseSlaMinutes",
@@ -194,6 +199,7 @@ export const settingCatalog: readonly SettingDefinition[] = [
     area: "texting",
     name: "Texting",
     description: "The dealer's own switch for texting at the store. It only has an effect while texting is in the contract.",
+    dealerDescription: "Your own switch for texting at the store. It only has an effect while texting is in your contract.",
     serverType: "Bool",
     scope: "Rooftop",
     tier: "Dealer",
@@ -205,6 +211,7 @@ export const settingCatalog: readonly SettingDefinition[] = [
     area: "email",
     name: "Email",
     description: "The dealer's own switch for email at the store. It only has an effect while email is in the contract.",
+    dealerDescription: "Your own switch for email at the store. It only has an effect while email is in your contract.",
     serverType: "Bool",
     scope: "Rooftop",
     tier: "Dealer",

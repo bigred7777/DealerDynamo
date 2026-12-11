@@ -4,6 +4,7 @@ import { AdminHomePage } from "../features/admin/AdminHomePage";
 import { AdminLimitsPage } from "../features/admin/limits/AdminLimitsPage";
 import { UsagePage } from "../features/admin/usage/UsagePage";
 import { OnboardingProgressPage } from "../features/admin/onboarding/OnboardingProgressPage";
+import { AdminSettingsPage } from "../features/admin/settings/AdminSettingsPage";
 import { AdminPagePlaceholder } from "../features/admin/AdminPagePlaceholder";
 import { AdminShell } from "../features/admin/area/AdminShell";
 import { DealerAdminProvider } from "../features/admin/area/DealerAdminProvider";
@@ -59,7 +60,7 @@ export const adminPageElements: Readonly<Record<AdminPage, ReactNode>> = {
   overview: <AdminHomePage />,
   onboarding: <OnboardingProgressPage />,
   providers: <AdminPagePlaceholder />,
-  settings: <AdminPagePlaceholder />,
+  settings: <AdminSettingsPage />,
   limits: <AdminLimitsPage />,
   usage: <UsagePage />,
   history: <AdminPagePlaceholder />,

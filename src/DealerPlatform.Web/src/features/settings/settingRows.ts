@@ -155,7 +155,7 @@ function rowAction(definition: SettingDefinition, view: SettingView, source: Sou
 }
 
 /** The rows grouped by area, in the areas' order, leaving out empty areas. */
-export function rowsByArea(rows: readonly SettingRow[]): { area: SettingArea | "other"; title: string; rows: SettingRow[] }[] {
+export function rowsByArea<Row extends SettingRow>(rows: readonly Row[]): { area: SettingArea | "other"; title: string; rows: Row[] }[] {
   return areas
     .map(({ area, title }) => ({ area, title, rows: rows.filter((r) => r.area === area) }))
     .filter((group) => group.rows.length > 0);

@@ -693,3 +693,135 @@ describe("fakeAdminServer: the onboarding answer", () => {
     expect((await call("GET", "/api/admin/onboarding")).body).toEqual({ tracks: [] });
   });
 });
+
+describe("fakeAdminServer: settings as the server checks them (Task 7)", () => {
+  const southStore = fakeRooftopId(2);
+  const stores = [
+    { rooftopId: store, name: "Example Motors North" },
+    { rooftopId: southStore, name: "Example Motors South" },
+  ];
+  const period = (key: string, value: string, rooftopId: string | null = null) => ({
+    key,
+    value,
+    rooftopId,
+    effectiveFrom: "2026-01-01T00:00:00Z",
+    effectiveTo: null,
+  });
+  const list = async (rooftopId: string | null) =>
+    (await call("GET", `/api/settings${rooftopId === null ? "" : `?rooftopId=${rooftopId}`}`)).body as { key: string; value: string | null; source: string; editable: boolean; rowVersion: string | null }[];
+  const put = (key: string, body: unknown, ifMatch?: string) =>
+    call("PUT", `/api/settings/${key}`, { body, headers: ifMatch === undefined ? {} : { "If-Match": ifMatch } });
+  const clear = (key: string, rooftopId: string, ifMatch: string) => call("DELETE", `/api/settings/${key}?rooftopId=${rooftopId}`, { headers: { "If-Match": ifMatch } });
+
+  it("clamps a channel switch that is not in the contract, as EffectiveSettings does (default: not included)", async () => {
+    withFake({ rooftops: stores, settings: [settingRow("email.enabled", "false", southStore)], entitlements: [period("sms.included", "true"), period("sms.included", "false", southStore)] });
+    const north = await list(store);
+    expect(north.find((v) => v.key === "sms.enabled")).toMatchObject({ value: "true", source: "default", editable: true });
+    // No email period at all: the default is not included, so the switch reads off.
+    expect(north.find((v) => v.key === "email.enabled")).toMatchObject({ value: "false", source: "entitlement-clamped", editable: true });
+    const south = await list(southStore);
+    // The store's own period wins over the group's.
+    expect(south.find((v) => v.key === "sms.enabled")).toMatchObject({ value: "false", source: "entitlement-clamped" });
+    // A store's own "off" is never shown as clamped.
+    expect(south.find((v) => v.key === "email.enabled")).toMatchObject({ value: "false", source: "rooftop" });
+  });
+
+  it("stores the value as the server normalises it", async () => {
+    const fake = withFake();
+    expect((await put("QuietHoursStart", { rooftopId: store, value: " 9:30 " })).status).toBe(204);
+    expect((await put("LeadResponseSlaMinutes", { value: "+30" })).status).toBe(204);
+    expect((await put("sms.enabled", { rooftopId: store, value: "FALSE" })).status).toBe(204);
+    expect(fake.settingRows().map((r) => [r.key, r.value])).toEqual([
+      ["QuietHoursStart", "09:30"],
+      ["LeadResponseSlaMinutes", "30"],
+      ["sms.enabled", "false"],
+    ]);
+  });
+
+  it.each([
+    ["a start before 08:00", "QuietHoursStart", "07:59", "Quiet hours may only narrow the 08:00-21:00 window: the start must be from 08:00 and before 21:00."],
+    ["a start at 21:00", "QuietHoursStart", "21:00", "Quiet hours may only narrow the 08:00-21:00 window: the start must be from 08:00 and before 21:00."],
+    ["an end at 08:00", "QuietHoursEnd", "08:00", "Quiet hours may only narrow the 08:00-21:00 window: the end must be after 08:00 and at most 21:00."],
+    ["a time that is not one", "QuietHoursEnd", "9pm", "Must be a time of day, HH:mm."],
+    ["a template that is not an id", "AppointmentReminderTemplateId", "welcome", "Must be an id (a GUID)."],
+    ["a sender name over 50 characters", "sms.senderName", "x".repeat(51), "At most 50 characters."],
+    ["a tab in a one-line value", "sms.senderName", "Example\tMotors", "Control characters are not allowed."],
+    ["a number with decimals", "AppointmentReminderHours", "1.5", "Must be a whole number."],
+  ])("refuses %s with the server's sentence", async (_, key, value, sentence) => {
+    withFake();
+    expect((await put(key, { value })).errors).toEqual({ value: sentence });
+  });
+
+  it("checks each end of the sending window against the other end in use at that level", async () => {
+    withFake({ settings: [settingRow("QuietHoursEnd", "18:00"), settingRow("QuietHoursEnd", "12:00", store)] });
+    // The store's own end applies at the store, the group's at the group.
+    expect((await put("QuietHoursStart", { rooftopId: store, value: "12:00" })).errors).toEqual({
+      value: "The start must be before the effective QuietHoursEnd (12:00); change the end first.",
+    });
+    expect((await put("QuietHoursStart", { rooftopId: store, value: "11:00" })).status).toBe(204);
+    expect((await put("QuietHoursStart", { value: "18:30" })).errors).toEqual({
+      value: "The start must be before the effective QuietHoursEnd (18:00); change the end first.",
+    });
+  });
+
+  it("refuses a group value that leaves a store overriding only the other end without a window, naming the stores", async () => {
+    withFake({ rooftops: stores, settings: [settingRow("QuietHoursEnd", "10:00", southStore), settingRow("QuietHoursEnd", "09:00", store)] });
+    expect((await put("QuietHoursStart", { value: "10:00" })).errors).toEqual({
+      value:
+        "Rooftop Example Motors North, Example Motors South overrides only QuietHoursEnd; this tenant QuietHoursStart would leave its quiet-hours window empty or outside 08:00-21:00. Change that rooftop's QuietHoursEnd first.",
+    });
+  });
+
+  it("checks the value a cleared store would follow against the store's other values", async () => {
+    const start = settingRow("QuietHoursStart", "09:00", store);
+    const fake = withFake({ settings: [settingRow("QuietHoursStart", "11:00"), start, settingRow("QuietHoursEnd", "10:00", store)] });
+    const refused = await clear("QuietHoursStart", store, `"${start.rowVersion}"`);
+    expect([refused.status, refused.errors]).toEqual([400, { value: "The start must be before the effective QuietHoursEnd (10:00); change the end first." }]);
+    expect(fake.settingRows()).toHaveLength(3);
+  });
+
+  it("refuses a clear when the value the store would follow does not even have the right type", async () => {
+    const own = settingRow("AppointmentReminderHours", "12", store);
+    withFake({ settings: [settingRow("AppointmentReminderHours", "soon"), own] });
+    expect((await clear("AppointmentReminderHours", store, `"${own.rowVersion}"`)).errors).toEqual({
+      value: "The value this store would follow is not valid; change the group value first.",
+    });
+  });
+
+  it("refuses every settings request at the filter to an administrator without crm.configure", async () => {
+    const own = settingRow("sms.senderName", "North", store);
+    withFake({ crmConfigure: false, settings: [own] });
+    for (const answer of [await call("GET", "/api/settings"), await put("sms.senderName", { rooftopId: store, value: "N" }, `"${own.rowVersion}"`), await clear("sms.senderName", store, `"${own.rowVersion}"`)]) {
+      expect([answer.status, answer.type, answer.title]).toEqual([403, type("forbidden"), "You do not have permission to do this."]);
+    }
+  });
+
+  it("models an administrator with crm.configure at the first store only: another store 404, a group-wide value 403", async () => {
+    withFake({ rooftops: stores, crmConfigure: "firstStore" });
+    expect((await call("GET", "/api/admin/overview")).status).toBe(200);
+    expect((await call("GET", `/api/settings?rooftopId=${store}`)).status).toBe(200);
+    expect((await call("GET", `/api/settings?rooftopId=${southStore}`)).status).toBe(404);
+    const group = await put("LeadResponseSlaMinutes", { value: "30" });
+    expect([group.status, group.title]).toEqual([403, "Tenant-wide settings need crm.configure at every rooftop."]);
+    expect((await put("LeadResponseSlaMinutes", { rooftopId: store, value: "30" })).status).toBe(204);
+  });
+
+  it("lets a test change the contract: the entitlements read and the clamp follow it", async () => {
+    const fake = withFake({ entitlements: [period("sms.included", "true")] });
+    expect((await list(store)).find((v) => v.key === "sms.enabled")?.source).toBe("default");
+    fake.setEntitlements([period("sms.included", "false")]);
+    expect((await list(store)).find((v) => v.key === "sms.enabled")?.source).toBe("entitlement-clamped");
+    expect(((await call("GET", "/api/admin/entitlements")).body as { value: string }[]).map((e) => e.value)).toEqual(["false"]);
+  });
+
+  it("lets a test change, create or remove a stored value as someone else would, with a new version", async () => {
+    const own = settingRow("sms.senderName", "North", store);
+    const fake = withFake({ settings: [own] });
+    fake.changeSettingElsewhere("sms.senderName", store, "North Two");
+    const changed = (await list(store)).find((v) => v.key === "sms.senderName");
+    expect(changed?.value).toBe("North Two");
+    expect(changed?.rowVersion).not.toBe(own.rowVersion);
+    fake.changeSettingElsewhere("sms.senderName", store, null);
+    expect((await list(store)).find((v) => v.key === "sms.senderName")?.source).toBe("default");
+  });
+});

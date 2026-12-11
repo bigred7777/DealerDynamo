@@ -83,6 +83,12 @@ export interface FakeAdminOptions {
    * store only, so `/api/admin` is refused (403, "every rooftop"), another store is 404 and a group-wide setting is 403.
    */
   everyStore?: boolean;
+  /**
+   * Where a dealership caller holds `crm.configure` (default true: wherever `everyStore` says). False: nowhere, so every `/api/settings`
+   * request is 403 at the filter. "firstStore": the first store only (with `tenant.admin` still everywhere), so another store is 404
+   * and a group-wide setting is 403.
+   */
+  crmConfigure?: boolean | "firstStore";
   /** The server's clock. Default `fakeServerNow`. */
   now?: () => Date;
 }
@@ -113,6 +119,10 @@ export interface FakeAdminServer {
   hold: (method: string, path: string) => HeldRequest;
   /** Changes who the requests come from (an administrator whose right is removed mid-visit becomes `dealerUser`). */
   setCaller: (caller: FakeAdminCaller) => void;
+  /** Someone else changes a stored setting (a new row version), creates it, or (value null) removes it. */
+  changeSettingElsewhere: (key: string, rooftopId: string | null, value: string | null) => void;
+  /** Staff change the contract (the entitlement periods every read and the settings clamp see from now on). */
+  setEntitlements: (next: AdminEntitlement[]) => void;
 }
 
 const defaultReason = "Walk the dealer through the keys screen";
@@ -122,6 +132,15 @@ const maxHistoryTake = 200;
 const defaultHistoryTake = 50;
 const guid = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
 const emptyGuid = "00000000-0000-0000-0000-000000000000";
+/** `SettingsCatalog.MaxValueLength`. */
+const maxSettingLength = 500;
+
+/** `SettingsCatalog.ParseTime` ("HH:mm" or "H:mm"), as "HH:mm", or undefined. */
+function parseTime(value: string): string | undefined {
+  const match = /^(\d{1,2}):(\d{2})$/.exec(value.trim());
+  if (match === null || Number(match[1]) > 23 || Number(match[2]) > 59) return undefined;
+  return `${(match[1] ?? "").padStart(2, "0")}:${match[2] ?? ""}`;
+}
 
 let sequence = 0;
 function nextVersion(): string {
@@ -261,15 +280,21 @@ export function fakeAdminServer(options: FakeAdminOptions): FakeAdminServer {
   const same = (id: string | null | undefined) => id !== null && id !== undefined && id.toLowerCase() === tenantId.toLowerCase();
   const isRooftop = (id: string) => rooftops.some((r) => r.rooftopId.toLowerCase() === id.toLowerCase());
   const everyStore = options.everyStore ?? true;
+  const crmConfigure = options.crmConfigure ?? true;
+  /** `crm.configure` at every store of the dealer. */
+  const configureEverywhere = everyStore && crmConfigure === true;
+  let entitlements: AdminEntitlement[] = [...(options.entitlements ?? [])];
+  /** `EffectiveSettings.BoolClamps`. */
+  const clamps: Partial<Record<string, string>> = { "sms.enabled": "sms.included", "email.enabled": "email.included" };
   /** A store the caller's `crm.configure` covers (staff in a session: every store). */
   const inScope = (id: string) =>
-    isRooftop(id) && (caller === "operator" || everyStore || id.toLowerCase() === (rooftops[0]?.rooftopId ?? "").toLowerCase());
+    isRooftop(id) && (caller === "operator" || configureEverywhere || id.toLowerCase() === (rooftops[0]?.rooftopId ?? "").toLowerCase());
   const nowMs = () => now().getTime();
 
   /** An entitlement's value at a unit now, as the server resolves it: the store's period, then the group's, then the default. */
   const entitlementAt = (key: string, rooftopId: string | null, fallback: string) => {
     const covering = (level: string | null) =>
-      (options.entitlements ?? []).find(
+      entitlements.find(
         (e) =>
           e.key === key &&
           (e.rooftopId ?? "").toLowerCase() === (level ?? "").toLowerCase() &&
@@ -422,6 +447,9 @@ export function fakeAdminServer(options: FakeAdminOptions): FakeAdminServer {
     if (area === "admin" && !((caller === "dealerAdmin" && everyStore) || session)) {
       return forbidden("You do not have permission to do this.", { detail: "This needs the permission at every rooftop of the dealership." });
     }
+    if (area === "settings" && caller !== "operator" && crmConfigure === false) {
+      return forbidden("You do not have permission to do this.");
+    }
     if (area === "settings" && caller === "operator" && !session) {
       return forbidden("You do not have permission to do this.");
     }
@@ -437,10 +465,19 @@ export function fakeAdminServer(options: FakeAdminOptions): FakeAdminServer {
       const group = d.scope !== "Rooftop" ? find(d.key, null) : undefined;
       const fits = rooftopId === null ? d.scope !== "Rooftop" : d.scope !== "Tenant";
       const level = d.scope === "Tenant" ? null : rooftopId;
+      let value = own?.value ?? group?.value ?? d.defaultValue;
+      let source = own !== undefined ? "rooftop" : group !== undefined ? "tenant" : "default";
+      // The entitlement clamp (EffectiveSettings.BoolClamps): a channel switch not already off reads off while its channel is not in
+      // the contract at this level now (store period, group period, default false).
+      const clampedBy = clamps[d.key];
+      if (clampedBy !== undefined && value !== "false" && entitlementAt(clampedBy, rooftopId, "false") !== "true") {
+        value = "false";
+        source = "entitlement-clamped";
+      }
       return {
         key: d.key,
-        value: own?.value ?? group?.value ?? d.defaultValue,
-        source: own !== undefined ? "rooftop" : group !== undefined ? "tenant" : "default",
+        value,
+        source,
         editable: d.tier === "Dealer" && fits,
         type: d.serverType,
         scope: d.scope,
@@ -450,24 +487,101 @@ export function fakeAdminServer(options: FakeAdminOptions): FakeAdminServer {
       };
     });
 
-  /** The value check of the catalog (the server's validators are richer; the fake refuses at least what these refuse). */
-  function valueProblem(key: string, value: string): string | undefined {
+  /**
+   * The value as the server would store it, or its refusal (`SettingsCatalog.Normalize`, then the key's validator with the other values
+   * at the level as `rows` hold them, as `SettingsService` builds its context), with the server's own sentences.
+   */
+  function checkValue(key: string, raw: string, rooftopId: string | null, rows: readonly SettingRowFixture[]): { error: string } | { value: string } {
     const definition = settingCatalog.find((d) => d.key === key);
-    if (definition === undefined) return "Unknown setting.";
-    const trimmed = value.trim();
-    if (trimmed === "") return "A value is required.";
-    const control = definition.control;
-    if (control.type === "number") {
-      const n = Number(trimmed);
-      if (!Number.isInteger(n)) return "Must be a whole number.";
-      if (n < control.min || n > control.max) return `Must be between ${String(control.min)} and ${String(control.max)}.`;
+    if (definition === undefined) return { error: "Unknown setting." };
+    let value = raw.trim();
+    if (value.length === 0) return { error: "A value is required." };
+    if (value.length > maxSettingLength) return { error: `At most ${String(maxSettingLength)} characters.` };
+    // eslint-disable-next-line no-control-regex
+    const control = definition.serverType === "PostalAddress" ? /[\u0000-\u0009\u000b\u000c\u000e-\u001f\u007f-\u009f]/ : /[\u0000-\u001f\u007f-\u009f]/;
+    if (control.test(value)) return { error: "Control characters are not allowed." };
+    switch (definition.serverType) {
+      case "Int": {
+        if (!/^[+-]?\d+$/.test(value) || !Number.isSafeInteger(Number(value))) return { error: "Must be a whole number." };
+        value = String(Number(value));
+        break;
+      }
+      case "Bool": {
+        const lower = value.toLowerCase();
+        if (lower !== "true" && lower !== "false") return { error: "Must be true or false." };
+        value = lower;
+        break;
+      }
+      case "TimeOfDay": {
+        const t = parseTime(value);
+        if (t === undefined) return { error: "Must be a time of day, HH:mm." };
+        value = t;
+        break;
+      }
+      case "Enum": {
+        const values = definition.control.type === "choice" ? definition.control.options.map((o) => o.value) : [];
+        const match = values.find((v) => v.toLowerCase() === value.toLowerCase());
+        if (match === undefined) return { error: `Must be one of ${values.join(", ")}.` };
+        value = match;
+        break;
+      }
+      default:
+        break;
     }
-    if (control.type === "yesNo" && trimmed !== "true" && trimmed !== "false") return "Must be true or false.";
-    if (control.type === "time" && (!/^\d{2}:\d{2}$/.test(trimmed) || trimmed < control.earliest || trimmed > control.latest)) {
-      return `Must be a time from ${control.earliest} to ${control.latest}.`;
+    const effective = (other: string) => resolve(other, rooftopId, rows);
+    const c = definition.control;
+    if (key === "QuietHoursStart") {
+      if (value < "08:00" || value >= "21:00") {
+        return { error: "Quiet hours may only narrow the 08:00-21:00 window: the start must be from 08:00 and before 21:00." };
+      }
+      const end = parseTime(effective("QuietHoursEnd") ?? "") ?? "21:00";
+      if (!(value < end)) return { error: `The start must be before the effective QuietHoursEnd (${end}); change the end first.` };
+    } else if (key === "QuietHoursEnd") {
+      if (value > "21:00" || value <= "08:00") {
+        return { error: "Quiet hours may only narrow the 08:00-21:00 window: the end must be after 08:00 and at most 21:00." };
+      }
+      const start = parseTime(effective("QuietHoursStart") ?? "") ?? "08:00";
+      if (!(start < value)) return { error: `The end must be after the effective QuietHoursStart (${start}); change the start first.` };
+    } else if (key === "AppointmentReminderTemplateId") {
+      if (!guid.test(value) || value === emptyGuid) return { error: "Must be an id (a GUID)." };
+    } else if (c.type === "number") {
+      const n = Number(value);
+      if (n < c.min || n > c.max) return { error: `Must be between ${String(c.min)} and ${String(c.max)}.` };
+    } else if (c.type === "text" && definition.serverType === "String" && value.length > c.maxLength) {
+      return { error: `At most ${String(c.maxLength)} characters.` };
     }
-    if (control.type === "text" && trimmed.length > control.maxLength) return `At most ${String(control.maxLength)} characters.`;
-    return undefined;
+    return { value };
+  }
+
+  /** `SettingsService.Resolve`: the store row (scope permitting), the group row (scope permitting), then the default, over `rows`. */
+  function resolve(key: string, rooftopId: string | null, rows: readonly SettingRowFixture[]): string | null {
+    const d = settingCatalog.find((x) => x.key === key);
+    if (d === undefined) return null;
+    const at = (level: string | null) => rows.find((r) => r.key === key && (r.rooftopId ?? "").toLowerCase() === (level ?? "").toLowerCase());
+    const own = rooftopId !== null && d.scope !== "Tenant" ? at(rooftopId) : undefined;
+    if (own !== undefined) return own.value;
+    const group = d.scope !== "Rooftop" ? at(null) : undefined;
+    return group?.value ?? d.defaultValue;
+  }
+
+  /**
+   * `SettingsService.RooftopWindowConflictAsync`: a group quiet-hours value inherited by stores that override only the other key must
+   * leave each of them a window inside 08:00-21:00.
+   */
+  function windowConflict(key: "QuietHoursStart" | "QuietHoursEnd", value: string): string | undefined {
+    const otherKey = key === "QuietHoursStart" ? "QuietHoursEnd" : "QuietHoursStart";
+    const conflicting = rooftops.filter((r) => {
+      const own = settingRows.filter((s) => (s.rooftopId ?? "").toLowerCase() === r.rooftopId.toLowerCase() && (s.key === "QuietHoursStart" || s.key === "QuietHoursEnd"));
+      const only = own.length === 1 ? own[0] : undefined;
+      if (only?.key !== otherKey) return false;
+      const theirs = parseTime(only.value);
+      if (theirs === undefined) return false;
+      const [start, end] = key === "QuietHoursStart" ? [value, theirs] : [theirs, value];
+      return !(start >= "08:00" && end <= "21:00" && start < end);
+    });
+    if (conflicting.length === 0) return undefined;
+    const names = conflicting.map((r) => r.name).sort(ordinal);
+    return `Rooftop ${names.join(", ")} overrides only ${otherKey}; this tenant ${key} would leave its quiet-hours window empty or outside 08:00-21:00. Change that rooftop's ${otherKey} first.`;
   }
 
   /** A GUID query value: absent, valid, or malformed (the framework's binding refuses it with 400 before the filters). */
@@ -500,7 +614,7 @@ export function fakeAdminServer(options: FakeAdminOptions): FakeAdminServer {
     // still comes back), ordered by key (ordinal), start, the group's period first, then the store.
     read("/api/admin/entitlements", () =>
       HttpResponse.json(
-        (options.entitlements ?? [])
+        entitlements
           .filter((e) => e.effectiveTo === null || Date.parse(e.effectiveTo) > nowMs())
           .sort(
             (x, y) =>
@@ -621,7 +735,7 @@ export function fakeAdminServer(options: FakeAdminOptions): FakeAdminServer {
       if (body.value === undefined || body.value === null) return invalid("value", "Required.");
       const rooftopId = body.rooftopId ?? null;
       if (rooftopId !== null && !inScope(rooftopId)) return rooftopNotFound();
-      if (rooftopId === null && !(caller === "operator" || everyStore)) return forbidden("Tenant-wide settings need crm.configure at every rooftop.");
+      if (rooftopId === null && !(caller === "operator" || configureEverywhere)) return forbidden("Tenant-wide settings need crm.configure at every rooftop.");
       const ifMatch = readIfMatch(request);
       if (ifMatch.kind === "malformed") return stale();
       // Under a session the operator acts with the Dealer tier, as the dealer does.
@@ -629,13 +743,17 @@ export function fakeAdminServer(options: FakeAdminOptions): FakeAdminServer {
       if ((rooftopId === null && definition.scope === "Rooftop") || (rooftopId !== null && definition.scope === "Tenant")) {
         return invalid("rooftopId", "This setting is not set at this level: send a rooftopId for a rooftop setting, none for a tenant setting.");
       }
-      const problem = valueProblem(key, body.value);
-      if (problem !== undefined) return invalid("value", problem);
+      const checked = checkValue(key, body.value, rooftopId, settingRows);
+      if ("error" in checked) return invalid("value", checked.error);
+      if (rooftopId === null && (key === "QuietHoursStart" || key === "QuietHoursEnd")) {
+        const conflict = windowConflict(key, checked.value);
+        if (conflict !== undefined) return invalid("value", conflict);
+      }
       const target = find(key, rooftopId);
       if (target === undefined && ifMatch.kind === "value") return stale();
       if (target !== undefined && ifMatch.kind === "absent") return preconditionRequired();
       if (target !== undefined && ifMatch.kind === "value" && ifMatch.value !== quoted(target.rowVersion)) return stale();
-      const saved: SettingRowFixture = { key, rooftopId, value: body.value.trim(), rowVersion: nextVersion() };
+      const saved: SettingRowFixture = { key, rooftopId, value: checked.value, rowVersion: nextVersion() };
       settingRows = target === undefined ? [...settingRows, saved] : settingRows.map((r) => (r === target ? saved : r));
       return new HttpResponse(null, { status: 204, headers: { ETag: quoted(saved.rowVersion) } });
     }),
@@ -660,7 +778,17 @@ export function fakeAdminServer(options: FakeAdminOptions): FakeAdminServer {
       const target = find(key, rooftop.value);
       if (target === undefined) return notFound("The store has no value of its own for this setting.");
       if (ifMatch.value !== quoted(target.rowVersion)) return stale();
-      settingRows = settingRows.filter((r) => r !== target);
+      // The value the store will follow, checked as a write of it at the store would be, against the store's other values.
+      const remaining = settingRows.filter((r) => r !== target);
+      const fallback = resolve(key, rooftop.value, remaining);
+      if (fallback !== null) {
+        const checked = checkValue(key, fallback, rooftop.value, remaining);
+        if ("error" in checked) {
+          const typeOnly = /^(A value is required|At most 500|Control characters|Must be a whole number|Must be true or false|Must be a time of day|Must be one of)/;
+          return invalid("value", typeOnly.test(checked.error) ? "The value this store would follow is not valid; change the group value first." : checked.error);
+        }
+      }
+      settingRows = remaining;
       return new HttpResponse(null, { status: 204 });
     }),
 
@@ -767,6 +895,13 @@ export function fakeAdminServer(options: FakeAdminOptions): FakeAdminServer {
     },
     setCaller: (next) => {
       caller = next;
+    },
+    setEntitlements: (next) => {
+      entitlements = [...next];
+    },
+    changeSettingElsewhere: (key, rooftopId, value) => {
+      const kept = settingRows.filter((r) => !(r.key === key && (r.rooftopId ?? "").toLowerCase() === (rooftopId ?? "").toLowerCase()));
+      settingRows = value === null ? kept : [...kept, { key, rooftopId, value, rowVersion: nextVersion() }];
     },
   };
 }
