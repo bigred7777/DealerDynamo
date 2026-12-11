@@ -5,10 +5,13 @@
   min-height: 100vh;
 }
 
-/* With a banner (staff viewing as a dealer): the banner runs full width above the menu and the page. The menu then scrolls with the
-   page rather than sticking, so it never sits under the banner. */
+/* With a banner (staff viewing as a dealer): the banner runs full width above the menu and the page, and the layout is exactly the
+   window's height, so the banner and the menu stay in view and only the page (and the menu, if it is taller than the window)
+   scrolls. <main> is focusable (tabIndex -1), as a scrolling region must be. Without a banner nothing here applies. */
 .layoutWithBanner {
-  grid-template-rows: auto 1fr;
+  height: 100vh;
+  min-height: 0;
+  grid-template-rows: auto minmax(0, 1fr);
 }
 
 .banner {
@@ -18,7 +21,11 @@
 .layoutWithBanner .sidebar {
   position: static;
   height: auto;
-  min-height: 100%;
+  overflow-y: auto;
+}
+
+.layoutWithBanner .main {
+  overflow-y: auto;
 }
 
 /* Off screen until it has keyboard focus, then shown at the top left above everything. */

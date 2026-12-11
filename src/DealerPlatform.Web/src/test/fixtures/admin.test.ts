@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { testAntiforgeryToken, testProblemType } from "../handlers";
 import { server } from "../server";
-import { adminConnection, fakeAdminServer, fakeSessionId, liveSession, unknownDealerHandlers, type FakeAdminOptions } from "./admin";
+import { adminConnection, adminOnboarding, fakeAdminServer, fakeSessionId, liveSession, unknownDealerHandlers, type FakeAdminOptions } from "./admin";
 import { settingRow } from "./settings";
 import { fakeRooftopId, fakeServerNow } from "./tenants";
 
@@ -211,12 +211,129 @@ describe("fakeAdminServer: /api/admin handlers", () => {
     expect([answer.status, answer.title]).toEqual([404, "The rooftop was not found."]);
   });
 
-  it("answers usage by store: the group first, then each store", async () => {
-    withFake();
-    expect((await call("GET", "/api/admin/usage/stores")).body).toEqual([
-      { rooftopId: null, usage: [] },
-      { rooftopId: store, usage: [] },
+  it("answers entitlements as the server does: current and future periods only, by key, start, group first", async () => {
+    const period = (key: string, value: string, rooftopId: string | null, effectiveFrom: string, effectiveTo: string | null) => ({
+      key,
+      value,
+      rooftopId,
+      effectiveFrom,
+      effectiveTo,
+    });
+    withFake({
+      entitlements: [
+        period("sms.monthlyAllowance", "15000", null, "2027-01-01T00:00:00Z", null),
+        period("sms.included", "true", store, "2026-01-01T00:00:00Z", null),
+        period("sms.monthlyAllowance", "10000", null, "2026-01-01T00:00:00Z", "2027-01-01T00:00:00Z"),
+        // Ended exactly now and before: left out.
+        period("email.included", "true", null, "2026-01-01T00:00:00Z", fakeServerNow.toISOString()),
+        period("email.included", "true", null, "2025-01-01T00:00:00Z", "2025-06-01T00:00:00Z"),
+        // A cancelled scheduled change (ended at its own future start): still sent.
+        period("email.monthlyAllowance", "500", null, "2027-02-01T00:00:00Z", "2027-02-01T00:00:00Z"),
+        period("sms.included", "true", null, "2026-01-01T00:00:00Z", null),
+      ],
+    });
+    const body = (await call("GET", "/api/admin/entitlements")).body as { key: string; rooftopId: string | null; effectiveFrom: string }[];
+    expect(body.map((e) => `${e.key}|${e.rooftopId ?? "group"}|${e.effectiveFrom.slice(0, 10)}`)).toEqual([
+      "email.monthlyAllowance|group|2027-02-01",
+      "sms.included|group|2026-01-01",
+      `sms.included|${store}|2026-01-01`,
+      "sms.monthlyAllowance|group|2026-01-01",
+      "sms.monthlyAllowance|group|2027-01-01",
     ]);
+  });
+
+  it("answers approved lead sources by the day of approval", async () => {
+    withFake({
+      leadSources: [
+        { leadSourceId: "00000000-0000-4000-8000-0000000000b2", leadSourceName: "Example Leads B", approvedAt: "2026-11-02T10:00:00Z" },
+        { leadSourceId: "00000000-0000-4000-8000-0000000000b1", leadSourceName: "Example Leads A", approvedAt: "2026-10-01T10:00:00Z" },
+      ],
+    });
+    const body = (await call("GET", "/api/admin/lead-sources")).body as { leadSourceName: string }[];
+    expect(body.map((s) => s.leadSourceName)).toEqual(["Example Leads A", "Example Leads B"]);
+  });
+
+  it("answers usage by store: the group first, then each store, each with both channels", async () => {
+    withFake();
+    const none = (channel: string) => ({
+      channel,
+      periodStart: "2026-12-01",
+      units: 0,
+      allowance: null,
+      unlimited: true,
+      blocksAtAllowance: false,
+      crossed80At: null,
+      crossed100At: null,
+    });
+    // Nothing in the contract: both channels come back, "unlimited" (the server's AllowanceTerms.Unlimited for a channel not included).
+    expect((await call("GET", "/api/admin/usage/stores")).body).toEqual([
+      { rooftopId: null, usage: [none("Sms"), none("Email")] },
+      { rooftopId: store, usage: [none("Sms"), none("Email")] },
+    ]);
+  });
+
+  it("answers usage terms from the contract and the account mode, as the server does", async () => {
+    const period = (key: string, value: string, rooftopId: string | null = null) => ({ key, value, rooftopId, effectiveFrom: "2026-01-01T00:00:00Z", effectiveTo: null });
+    // Given as the server could send it: managed texting blocks at its allowance; the dealer-owned email never does.
+    const given = [
+      { channel: "Sms" as const, periodStart: "2026-12-01", units: 812, allowance: 1000, unlimited: false, blocksAtAllowance: true, crossed80At: minutes(-60), crossed100At: null },
+      { channel: "Email" as const, periodStart: "2026-12-01", units: 30, allowance: 500, unlimited: false, blocksAtAllowance: false, crossed80At: null, crossed100At: null },
+    ];
+    withFake({
+      rooftops: [{ rooftopId: store, name: "Example Motors North" }, { rooftopId: fakeRooftopId(2), name: "Example Motors South" }],
+      channels: [
+        { channel: "Sms", accountMode: "Managed", live: false },
+        { channel: "Email", accountMode: "DealerOwned", live: false },
+      ],
+      entitlements: [
+        period("sms.included", "true"),
+        period("sms.monthlyAllowance", "10000"),
+        period("sms.monthlyAllowance", "0", store),
+        period("email.included", "true"),
+        period("email.monthlyAllowance", "500"),
+      ],
+      usage: { [fakeRooftopId(2)]: given },
+    });
+    const body = (await call("GET", "/api/admin/usage/stores")).body as { rooftopId: string | null; usage: { channel: string; allowance: number | null; unlimited: boolean; blocksAtAllowance: boolean }[] }[];
+    const terms = body.map((u) => u.usage.map((v) => `${v.channel}:${String(v.allowance)}:${String(v.unlimited)}:${String(v.blocksAtAllowance)}`));
+    expect(terms).toEqual([
+      // Group: managed texting blocks at its allowance; dealer-owned email never blocks.
+      ["Sms:10000:false:true", "Email:500:false:false"],
+      // A store with 0: no limit.
+      ["Sms:null:true:false", "Email:500:false:false"],
+      // A unit given in `usage`: as given.
+      ["Sms:1000:false:true", "Email:500:false:false"],
+    ]);
+    expect((await call("GET", `/api/admin/usage?rooftopId=${store}`)).body).toEqual(body[1]?.usage);
+  });
+
+  it("answers an allowance it cannot read as the server does: no allowance, not unlimited, never blocking", async () => {
+    const period = (key: string, value: string) => ({ key, value, rooftopId: null, effectiveFrom: "2026-01-01T00:00:00Z", effectiveTo: null });
+    withFake({
+      channels: [
+        { channel: "Sms", accountMode: "Managed", live: false },
+        { channel: "Email", accountMode: "Managed", live: false },
+      ],
+      // Texting included with a malformed allowance; email outside the contract with one too large for an int.
+      entitlements: [period("sms.included", "true"), period("sms.monthlyAllowance", "12a"), period("email.monthlyAllowance", "2147483648")],
+    });
+    const body = (await call("GET", "/api/admin/usage/stores")).body as { usage: { channel: string; allowance: number | null; unlimited: boolean; blocksAtAllowance: boolean }[] }[];
+    expect(body[0]?.usage.map((v) => [v.channel, v.allowance, v.unlimited, v.blocksAtAllowance])).toEqual([
+      ["Sms", null, false, false],
+      ["Email", null, false, false],
+    ]);
+  });
+
+  it("answers usage by store with the stores by name, then id", async () => {
+    withFake({
+      rooftops: [
+        { rooftopId: fakeRooftopId(3), name: "Example Motors South" },
+        { rooftopId: fakeRooftopId(2), name: "Example Motors North" },
+        { rooftopId: fakeRooftopId(1), name: "Example Motors North" },
+      ],
+    });
+    const body = (await call("GET", "/api/admin/usage/stores")).body as { rooftopId: string | null }[];
+    expect(body.map((u) => u.rooftopId)).toEqual([null, fakeRooftopId(1), fakeRooftopId(2), fakeRooftopId(3)]);
   });
 
   it("refuses a history take below 1, cuts one above 200 to 200 and defaults to 50", async () => {
@@ -550,5 +667,161 @@ describe("fakeAdminServer: fix round 2", () => {
     expect((await call("POST", `${other}/${session}/renew`, { headers: header, csrf: false })).type).toBe(type("antiforgery-invalid"));
     expect((await call("DELETE", `${other}/${session}`, { csrf: false })).type).toBe(type("antiforgery-invalid"));
     expect((await call("DELETE", `${other}/${session}`)).status).toBe(404);
+  });
+});
+
+describe("fakeAdminServer: the onboarding answer", () => {
+  const stores = [
+    { rooftopId: store, name: "Example Motors North" },
+    { rooftopId: fakeRooftopId(2), name: "Example Motors South" },
+  ];
+
+  it("answers the server's shape by default, built from its stores", async () => {
+    server.use(...fakeAdminServer({ tenantId, rooftops: stores }).handlers);
+    const answer = await call("GET", "/api/admin/onboarding");
+    expect(answer.status).toBe(200);
+    expect(answer.body).toEqual(adminOnboarding(stores));
+    // Never the empty answer the real server cannot send.
+    expect((answer.body as { tracks: unknown[] }).tracks).toHaveLength(5);
+  });
+
+  it("builds the answer from the stored rows, and an answer given as is wins", async () => {
+    const rows = [{ track: "SmsRooftop" as const, rooftopId: store, step: "number", status: "Done" as const, lastError: "number-already-assigned" }];
+    server.use(...fakeAdminServer({ tenantId, rooftops: stores, onboardingRows: rows }).handlers);
+    expect((await call("GET", "/api/admin/onboarding")).body).toEqual(adminOnboarding(stores, rows));
+    server.use(...fakeAdminServer({ tenantId, rooftops: stores, onboarding: { tracks: [] }, onboardingRows: rows }).handlers);
+    expect((await call("GET", "/api/admin/onboarding")).body).toEqual({ tracks: [] });
+  });
+});
+
+describe("fakeAdminServer: settings as the server checks them (Task 7)", () => {
+  const southStore = fakeRooftopId(2);
+  const stores = [
+    { rooftopId: store, name: "Example Motors North" },
+    { rooftopId: southStore, name: "Example Motors South" },
+  ];
+  const period = (key: string, value: string, rooftopId: string | null = null) => ({
+    key,
+    value,
+    rooftopId,
+    effectiveFrom: "2026-01-01T00:00:00Z",
+    effectiveTo: null,
+  });
+  const list = async (rooftopId: string | null) =>
+    (await call("GET", `/api/settings${rooftopId === null ? "" : `?rooftopId=${rooftopId}`}`)).body as { key: string; value: string | null; source: string; editable: boolean; rowVersion: string | null }[];
+  const put = (key: string, body: unknown, ifMatch?: string) =>
+    call("PUT", `/api/settings/${key}`, { body, headers: ifMatch === undefined ? {} : { "If-Match": ifMatch } });
+  const clear = (key: string, rooftopId: string, ifMatch: string) => call("DELETE", `/api/settings/${key}?rooftopId=${rooftopId}`, { headers: { "If-Match": ifMatch } });
+
+  it("clamps a channel switch that is not in the contract, as EffectiveSettings does (default: not included)", async () => {
+    withFake({ rooftops: stores, settings: [settingRow("email.enabled", "false", southStore)], entitlements: [period("sms.included", "true"), period("sms.included", "false", southStore)] });
+    const north = await list(store);
+    expect(north.find((v) => v.key === "sms.enabled")).toMatchObject({ value: "true", source: "default", editable: true });
+    // No email period at all: the default is not included, so the switch reads off.
+    expect(north.find((v) => v.key === "email.enabled")).toMatchObject({ value: "false", source: "entitlement-clamped", editable: true });
+    const south = await list(southStore);
+    // The store's own period wins over the group's.
+    expect(south.find((v) => v.key === "sms.enabled")).toMatchObject({ value: "false", source: "entitlement-clamped" });
+    // A store's own "off" is never shown as clamped.
+    expect(south.find((v) => v.key === "email.enabled")).toMatchObject({ value: "false", source: "rooftop" });
+  });
+
+  it("stores the value as the server normalises it", async () => {
+    const fake = withFake();
+    expect((await put("QuietHoursStart", { rooftopId: store, value: " 9:30 " })).status).toBe(204);
+    expect((await put("LeadResponseSlaMinutes", { value: "+30" })).status).toBe(204);
+    expect((await put("sms.enabled", { rooftopId: store, value: "FALSE" })).status).toBe(204);
+    expect(fake.settingRows().map((r) => [r.key, r.value])).toEqual([
+      ["QuietHoursStart", "09:30"],
+      ["LeadResponseSlaMinutes", "30"],
+      ["sms.enabled", "false"],
+    ]);
+  });
+
+  it.each([
+    ["a start before 08:00", "QuietHoursStart", "07:59", "Quiet hours may only narrow the 08:00-21:00 window: the start must be from 08:00 and before 21:00."],
+    ["a start at 21:00", "QuietHoursStart", "21:00", "Quiet hours may only narrow the 08:00-21:00 window: the start must be from 08:00 and before 21:00."],
+    ["an end at 08:00", "QuietHoursEnd", "08:00", "Quiet hours may only narrow the 08:00-21:00 window: the end must be after 08:00 and at most 21:00."],
+    ["a time that is not one", "QuietHoursEnd", "9pm", "Must be a time of day, HH:mm."],
+    ["a template that is not an id", "AppointmentReminderTemplateId", "welcome", "Must be an id (a GUID)."],
+    ["a sender name over 50 characters", "sms.senderName", "x".repeat(51), "At most 50 characters."],
+    ["a tab in a one-line value", "sms.senderName", "Example\tMotors", "Control characters are not allowed."],
+    ["a number with decimals", "AppointmentReminderHours", "1.5", "Must be a whole number."],
+  ])("refuses %s with the server's sentence", async (_, key, value, sentence) => {
+    withFake();
+    expect((await put(key, { value })).errors).toEqual({ value: sentence });
+  });
+
+  it("checks each end of the sending window against the other end in use at that level", async () => {
+    withFake({ settings: [settingRow("QuietHoursEnd", "18:00"), settingRow("QuietHoursEnd", "12:00", store)] });
+    // The store's own end applies at the store, the group's at the group.
+    expect((await put("QuietHoursStart", { rooftopId: store, value: "12:00" })).errors).toEqual({
+      value: "The start must be before the effective QuietHoursEnd (12:00); change the end first.",
+    });
+    expect((await put("QuietHoursStart", { rooftopId: store, value: "11:00" })).status).toBe(204);
+    expect((await put("QuietHoursStart", { value: "18:30" })).errors).toEqual({
+      value: "The start must be before the effective QuietHoursEnd (18:00); change the end first.",
+    });
+  });
+
+  it("refuses a group value that leaves a store overriding only the other end without a window, naming the stores", async () => {
+    withFake({ rooftops: stores, settings: [settingRow("QuietHoursEnd", "10:00", southStore), settingRow("QuietHoursEnd", "09:00", store)] });
+    expect((await put("QuietHoursStart", { value: "10:00" })).errors).toEqual({
+      value:
+        "Rooftop Example Motors North, Example Motors South overrides only QuietHoursEnd; this tenant QuietHoursStart would leave its quiet-hours window empty or outside 08:00-21:00. Change that rooftop's QuietHoursEnd first.",
+    });
+  });
+
+  it("checks the value a cleared store would follow against the store's other values", async () => {
+    const start = settingRow("QuietHoursStart", "09:00", store);
+    const fake = withFake({ settings: [settingRow("QuietHoursStart", "11:00"), start, settingRow("QuietHoursEnd", "10:00", store)] });
+    const refused = await clear("QuietHoursStart", store, `"${start.rowVersion}"`);
+    expect([refused.status, refused.errors]).toEqual([400, { value: "The start must be before the effective QuietHoursEnd (10:00); change the end first." }]);
+    expect(fake.settingRows()).toHaveLength(3);
+  });
+
+  it("refuses a clear when the value the store would follow does not even have the right type", async () => {
+    const own = settingRow("AppointmentReminderHours", "12", store);
+    withFake({ settings: [settingRow("AppointmentReminderHours", "soon"), own] });
+    expect((await clear("AppointmentReminderHours", store, `"${own.rowVersion}"`)).errors).toEqual({
+      value: "The value this store would follow is not valid; change the group value first.",
+    });
+  });
+
+  it("refuses every settings request at the filter to an administrator without crm.configure", async () => {
+    const own = settingRow("sms.senderName", "North", store);
+    withFake({ crmConfigure: false, settings: [own] });
+    for (const answer of [await call("GET", "/api/settings"), await put("sms.senderName", { rooftopId: store, value: "N" }, `"${own.rowVersion}"`), await clear("sms.senderName", store, `"${own.rowVersion}"`)]) {
+      expect([answer.status, answer.type, answer.title]).toEqual([403, type("forbidden"), "You do not have permission to do this."]);
+    }
+  });
+
+  it("models an administrator with crm.configure at the first store only: another store 404, a group-wide value 403", async () => {
+    withFake({ rooftops: stores, crmConfigure: "firstStore" });
+    expect((await call("GET", "/api/admin/overview")).status).toBe(200);
+    expect((await call("GET", `/api/settings?rooftopId=${store}`)).status).toBe(200);
+    expect((await call("GET", `/api/settings?rooftopId=${southStore}`)).status).toBe(404);
+    const group = await put("LeadResponseSlaMinutes", { value: "30" });
+    expect([group.status, group.title]).toEqual([403, "Tenant-wide settings need crm.configure at every rooftop."]);
+    expect((await put("LeadResponseSlaMinutes", { rooftopId: store, value: "30" })).status).toBe(204);
+  });
+
+  it("lets a test change the contract: the entitlements read and the clamp follow it", async () => {
+    const fake = withFake({ entitlements: [period("sms.included", "true")] });
+    expect((await list(store)).find((v) => v.key === "sms.enabled")?.source).toBe("default");
+    fake.setEntitlements([period("sms.included", "false")]);
+    expect((await list(store)).find((v) => v.key === "sms.enabled")?.source).toBe("entitlement-clamped");
+    expect(((await call("GET", "/api/admin/entitlements")).body as { value: string }[]).map((e) => e.value)).toEqual(["false"]);
+  });
+
+  it("lets a test change, create or remove a stored value as someone else would, with a new version", async () => {
+    const own = settingRow("sms.senderName", "North", store);
+    const fake = withFake({ settings: [own] });
+    fake.changeSettingElsewhere("sms.senderName", store, "North Two");
+    const changed = (await list(store)).find((v) => v.key === "sms.senderName");
+    expect(changed?.value).toBe("North Two");
+    expect(changed?.rowVersion).not.toBe(own.rowVersion);
+    fake.changeSettingElsewhere("sms.senderName", store, null);
+    expect((await list(store)).find((v) => v.key === "sms.senderName")?.source).toBe("default");
   });
 });

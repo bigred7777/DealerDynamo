@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { axe } from "vitest-axe";
 import { paths, routePatterns } from "../../../app/paths";
+import shellStyles from "../../../app/Shell.module.css";
 import { adminAreaRoutes, routes } from "../../../app/routes";
 import { ViewAsTestArea } from "../../../test/adminArea";
 import { fakeAccountServer, fakeEmail, fakeMe } from "../../../test/fakeAccount";
@@ -57,6 +58,9 @@ describe("AdminShell", () => {
     expect(screen.getByRole("button", { name: "Sign out" })).toBeInTheDocument();
     const frame = screen.getByRole("main").parentElement;
     expect([...(frame?.children ?? [])].map((child) => child.tagName)).toEqual(["A", "HEADER", "MAIN"]);
+    // Only a frame with a banner gets the banner layout (fixed height, only the page scrolls).
+    expect(frame).toHaveClass(shellStyles.layout ?? "");
+    expect(frame).not.toHaveClass(shellStyles.layoutWithBanner ?? "");
     expect(screen.getAllByRole("main")).toHaveLength(1);
     expect(await axe(document.body)).toHaveNoViolations();
   });
@@ -141,6 +145,7 @@ describe("AdminShell", () => {
     const frame = screen.getByRole("main").parentElement;
     expect([...(frame?.children ?? [])].map((child) => child.tagName)).toEqual(["A", "SECTION", "HEADER", "MAIN"]);
     expect(frame?.children[1]).toHaveTextContent("Test banner: viewing as the dealer");
+    expect(frame).toHaveClass(shellStyles.layoutWithBanner ?? "");
     expect(screen.getByRole("region", { name: "Viewing as the dealer" })).toBe(frame?.children[1]);
     // The overview was read once, as the dealer, with both headers.
     await appSettled();

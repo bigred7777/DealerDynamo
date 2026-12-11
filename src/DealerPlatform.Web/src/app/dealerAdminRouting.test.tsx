@@ -4,6 +4,7 @@ import { http } from "msw";
 import { describe, expect, it } from "vitest";
 import { axe } from "vitest-axe";
 import { fakeAccountServer, fakeEmail, fakeMe, fakePassword, fakeTotp } from "../test/fakeAccount";
+import { adminAccessLostTitle } from "./adminAccessNotice";
 import { fakeAdminServer } from "../test/fixtures/admin";
 import { renderApp } from "../test/renderApp";
 import { server } from "../test/server";
@@ -34,8 +35,14 @@ function dealer({ admin, session = "full" }: { admin: boolean; session?: "none" 
 /** Records whether the area's menu was ever in the page, however briefly. */
 function watchForAreaMenu() {
   const seen = { menu: false };
-  const observer = new MutationObserver(() => {
-    if (document.querySelector('nav[aria-label="Main menu"]') !== null) seen.menu = true;
+  const menu = 'nav[aria-label="Main menu"]';
+  // Every added node is inspected, so a menu inserted and removed again before the observer runs is still seen.
+  const observer = new MutationObserver((mutations) => {
+    for (const mutation of mutations) {
+      for (const node of mutation.addedNodes) {
+        if (node instanceof Element && (node.matches(menu) || node.querySelector(menu) !== null)) seen.menu = true;
+      }
+    }
   });
   observer.observe(document.body, { childList: true, subtree: true });
   return {
@@ -204,6 +211,60 @@ describe("dealer administrators' routing", () => {
     await appSettled();
     expect(app.queryClient.getQueryCache().findAll({ queryKey: ["admin"] })).toHaveLength(0);
     expect(account.requests.filter((r) => r.path === "/api/me")).toHaveLength(2);
+  });
+
+  it("Another_user_signing_in_after_a_lost_access_redirect_gets_no_notice", async () => {
+    const { account, area } = dealer({ admin: true });
+    const app = renderApp(paths.admin.overview);
+    expect(await screen.findByRole("heading", { level: 2, name: dealerName })).toBeInTheDocument();
+    account.state.admin = false;
+    area.setCaller("dealerUser");
+    void app.queryClient.invalidateQueries({ queryKey: ["admin"] });
+    expect(await screen.findByRole("heading", { level: 1, name: "Your DealerDynamo workspace is being set up" })).toBeInTheDocument();
+    expect(screen.getByText(adminAccessLostTitle)).toBeInTheDocument();
+
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Sign out" }));
+    expect(await screen.findByRole("heading", { level: 1, name: "Sign in" })).toBeInTheDocument();
+    // Someone else signs in on the same browser.
+    server.use(...fakeAccountServer({ kind: "dealerUser", accountId: "00000000-0000-4000-8000-0000000000b2" }).handlers);
+    await signIn(fakeEmail.dealerUser);
+    expect(await screen.findByRole("heading", { level: 1, name: "Your DealerDynamo workspace is being set up" })).toBeInTheDocument();
+    expect(app.location()).toBe("/welcome");
+    expect(screen.queryByText(adminAccessLostTitle)).not.toBeInTheDocument();
+    expect(app.locationState()).toBeNull();
+  });
+
+  it("Still_an_administrator_after_the_recheck_offers_try_again", async () => {
+    const { account, area } = dealer({ admin: true });
+    const app = renderApp(paths.admin.usage);
+    expect(await screen.findByRole("heading", { level: 1, name: "Usage" })).toBeInTheDocument();
+    await screen.findByText(dealerName);
+
+    // The area refuses (the server's permission cache lags) while /api/me still says administrator.
+    area.setCaller("dealerUser");
+    void app.queryClient.invalidateQueries({ queryKey: ["admin"] });
+    const heading = await screen.findByRole("heading", { level: 1, name: "We could not open the administration area" });
+    await waitFor(() => {
+      expect(heading).toHaveFocus();
+    });
+    expect(screen.getByText("Try again in a minute.")).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: "Go to your start page" })).not.toBeInTheDocument();
+    expect(app.location()).toBe("/admin/usage");
+    expect(account.requests.filter((r) => r.path === "/api/me")).toHaveLength(2);
+    expect(await axe(document.body)).toHaveNoViolations();
+
+    // The server allows again: Try again shows the area.
+    area.setCaller("dealerAdmin");
+    await userEvent.setup().click(screen.getByRole("button", { name: "Try again" }));
+    const usage = await screen.findByRole("heading", { level: 1, name: "Usage" });
+    await waitFor(() => {
+      expect(usage).toHaveFocus();
+    });
+    expect(screen.getByRole("navigation", { name: "Main menu" })).toBeInTheDocument();
+    expect(await screen.findByText(dealerName)).toBeInTheDocument();
+    await appSettled();
+    expect(screen.queryByText("We could not open the administration area")).not.toBeInTheDocument();
   });
 
   it("A_refused_account_mid_visit_gets_the_access_denied_page", async () => {

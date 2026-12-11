@@ -7,10 +7,12 @@ import { toApiError } from "../../api/problem";
 import { isSessionEnded } from "../../api/queryClient";
 import { useAppMutation } from "../../api/useAppMutation";
 import { useSingleFlight } from "../../app/useSingleFlight";
-import { Banner, Button, CharacterCount, Field, maxReasonLength, Select, TextArea, TextInput, useToast } from "../../ui";
-import { timeZoneLabel, timeZoneOptions, timeZoneShortName } from "../dealers/timeZones";
+import { Banner, Button, CharacterCount, Field, maxReasonLength, TextArea, useToast } from "../../ui";
+import { timeZoneShortName } from "../dealers/timeZones";
+import { SettingValueField } from "../shared/SettingValueField";
+import { controlHelp, zoneHelp as zoneHelpText } from "../shared/settingValues";
 import { describeSettingFailure, type SettingProblem } from "./settingErrors";
-import { normalizeValue, settingChangeSchema, timeBoundsMessage, type SettingChangeValues } from "./settingForm";
+import { normalizeValue, settingChangeSchema, type SettingChangeValues } from "./settingForm";
 import { changeSentence, currentWords, formatValue, isAlreadyOwnValue, levelWords, lowerFirst, sourceKind, type SettingRow, type SettingView, type Store } from "./settingRows";
 import shared from "../../ui/shared.module.css";
 import styles from "./SettingsPage.module.css";
@@ -213,74 +215,12 @@ export function SettingChangeForm({ tenantId, row, rooftopId, stores, groupTimeZ
     control.type !== "time"
       ? undefined
       : rooftopId === null
-        ? `Each store applies it in its own time zone.${groupTimeZone === null ? "" : ` The group's time zone is ${timeZoneLabel(groupTimeZone)}.`}`
-        : (() => {
-            const zone = stores.find((s) => s.id === rooftopId)?.timeZone;
-            return zone === undefined || zone === null || zone === "" ? "In the store's time zone, which is not set." : `In the store's time zone: ${timeZoneLabel(zone)}.`;
-          })();
+        ? zoneHelpText("group", groupTimeZone)
+        : zoneHelpText("store", stores.find((s) => s.id === rooftopId)?.timeZone);
 
   const staleWords = `Someone else changed this setting since you opened it. It is now ${currentWords(row, rooftopId)}.`;
 
-  const valueField = () => {
-    switch (control.type) {
-      case "yesNo":
-        return (
-          <Select {...register("value")}>
-            <option value="">Choose a value</option>
-            <option value="true">{control.yes}</option>
-            <option value="false">{control.no}</option>
-          </Select>
-        );
-      case "choice":
-        return (
-          <Select {...register("value")}>
-            <option value="">Choose a value</option>
-            {control.options.map((option) => (
-              <option key={option.value} value={option.value}>
-                {option.label}
-              </option>
-            ))}
-          </Select>
-        );
-      case "timeZone": {
-        const listed = timeZoneOptions.some((o) => o.windowsId === initial);
-        return (
-          <Select {...register("value")}>
-            <option value="">Choose a time zone</option>
-            {!listed && initial !== "" && <option value={initial}>{initial}</option>}
-            {timeZoneOptions.map((option) => (
-              <option key={option.windowsId} value={option.windowsId}>
-                {option.label}
-              </option>
-            ))}
-          </Select>
-        );
-      }
-      case "number":
-        return <TextInput inputMode="numeric" autoComplete="off" className={styles.number} {...register("value")} />;
-      case "time":
-        return <TextInput type="time" className={styles.time} {...register("value")} />;
-      case "text":
-        return control.multiline ? (
-          <TextArea {...register("value")} />
-        ) : (
-          <TextInput autoComplete="off" className={styles.text} {...register("value")} />
-        );
-      default:
-        // A read-only setting never opens this panel.
-        return <TextInput readOnly {...register("value")} />;
-    }
-  };
-
-  const valueHelp = [
-    now,
-    control.type === "number" ? `A whole number from ${control.min.toLocaleString("en-US")} to ${control.max.toLocaleString("en-US")}${control.unit === "" ? "" : ` (${control.unit})`}.` : undefined,
-    control.type === "text" ? `Up to ${control.maxLength.toLocaleString("en-US")} characters.` : undefined,
-    control.type === "time" && control.role !== "any" ? timeBoundsMessage(control).replace(/^Choose a time /, "A time ") : undefined,
-    zoneHelp,
-  ]
-    .filter((line) => line !== undefined)
-    .join(" ");
+  const valueHelp = [now, ...controlHelp(control), zoneHelp].filter((line) => line !== undefined).join(" ");
 
   return (
     <section aria-labelledby={headingId} className={styles.panel}>
@@ -344,7 +284,7 @@ export function SettingChangeForm({ tenantId, row, rooftopId, stores, groupTimeZ
         }}
       >
         <Field label="New value" required help={valueHelp} error={errors.value?.message}>
-          {valueField()}
+          <SettingValueField control={control} field={register("value")} initial={initial} classNames={styles} />
         </Field>
         {control.type === "text" && <CharacterCount value={typed} max={control.maxLength} />}
         <Field label="Reason" required help="Why you are making this change. It is kept in the record with your name." error={errors.reason?.message}>

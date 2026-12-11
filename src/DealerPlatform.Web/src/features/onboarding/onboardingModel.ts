@@ -38,10 +38,8 @@ export function isDealerOwned(channel: Channel, connections: readonly Connection
   return valueAt(entitlements, key, null, now.toISOString()) === "true";
 }
 
-/** Whether `channel` is in the dealer's contract at `rooftopId` (null: the whole group) at `now`: `sms.included` / `email.included`. */
-export function channelIncluded(channel: Channel, entitlements: readonly Entitlement[], rooftopId: string | null, now: Date): boolean {
-  return valueAt(entitlements, channel === "Sms" ? "sms.included" : "email.included", rooftopId, now.toISOString()) === "true";
-}
+/** Moved to `features/shared/contract.ts` (the dealer area uses it too); re-exported so staff imports stay as they were. */
+export { channelIncluded } from "../shared/contract";
 
 /** A wizard step with the server's data behind it and its status. */
 export interface WizardStepState {

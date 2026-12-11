@@ -114,6 +114,7 @@ describe("ESLint keeps requests in the area's two hooks", () => {
     ["the staff settings read", 'import { useSettings } from "../../settings/useSettings";\nvoid useSettings;\n'],
     ["the onboarding wizard", 'import * as wizard from "../../onboarding/useOnboarding";\nvoid wizard;\n'],
     ["a staff form module", 'import * as form from "../../settings/settingForm";\nvoid form;\n'],
+    ["the onboarding status model", 'import * as status from "../../onboarding/onboardingStatus";\nvoid status;\n'],
   ])("Admin_area_cannot_import_another_feature: %s", async (_, source) => {
     expect(await restrictions(screen, source)).toHaveLength(1);
     expect(await restrictions(hook, source)).toHaveLength(1);
@@ -124,6 +125,7 @@ describe("ESLint keeps requests in the area's two hooks", () => {
     ["the setting rows", 'import * as rows from "../../settings/settingRows";\nvoid rows;\n'],
     ["the limit catalog", 'import * as limits from "../../limits/limitCatalog";\nvoid limits;\n'],
     ["the limit rows", 'import * as rows from "../../limits/limitRows.ts";\nvoid rows;\n'],
+    ["the onboarding step catalog", 'import { serverStepsInMode } from "../../onboarding/stepCatalog";\nvoid serverStepsInMode;\n'],
     ["a shared piece", 'import * as shared from "../../shared/keysForm";\nvoid shared;\n'],
     ["another page of the area", 'import * as page from "../settings/DealerSettingsPage";\nvoid page;\n'],
     ["the ui primitives", 'import * as ui from "../../../ui";\nvoid ui;\n'],

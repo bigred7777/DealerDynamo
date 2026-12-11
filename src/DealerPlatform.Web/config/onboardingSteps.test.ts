@@ -1,7 +1,8 @@
 // @vitest-environment node
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { allTrackSteps, onboardingTabs, onboardingTracks, trackSteps } from "../src/features/onboarding/stepCatalog";
+import { dealerStepNames } from "../src/features/admin/onboarding/progressModel";
+import { allTrackSteps, onboardingTabs, onboardingTracks, serverStepsInMode, trackSteps } from "../src/features/onboarding/stepCatalog";
 
 /**
  * The wizard's step catalog must describe exactly the server's onboarding steps (`OnboardingSteps.cs`): every track, its steps in
@@ -105,5 +106,38 @@ describe("onboarding step catalog", () => {
   it("Only_the_messaging_service_is_prepared_by_another_step", () => {
     const prepared = onboardingTracks.flatMap((track) => allTrackSteps(track).filter((d) => d.preparedBy !== undefined).map((d) => `${track}/${d.id}<${d.preparedBy ?? ""}`));
     expect(prepared).toEqual(["SmsBrand/messaging-service<campaign"]);
+  });
+
+  it("Server_steps_in_each_mode_are_the_servers_steps_less_those_stood_for", () => {
+    for (const track of onboardingTracks) {
+      const fromServer = server.get(track) ?? [];
+      // Managed: every server step, in order, standing for nothing.
+      expect(serverStepsInMode(track, "managed"), `${track} managed`).toEqual(fromServer.map((step) => ({ step, standsFor: [] })));
+      // Bring-your-own: the server's order, leaving out exactly the steps another step stands for.
+      const own = serverStepsInMode(track, "dealerOwned");
+      const stoodFor = own.flatMap((s) => s.standsFor);
+      expect(own.map((s) => s.step), `${track} dealerOwned`).toEqual(fromServer.filter((step) => !stoodFor.includes(step)));
+    }
+    expect(serverStepsInMode("SmsBrand", "dealerOwned")).toEqual([
+      { step: "messaging-service", standsFor: ["business-profile", "brand", "campaign"] },
+      { step: "carrier-optout", standsFor: [] },
+    ]);
+    expect(serverStepsInMode("EmailGroup", "dealerOwned").map((s) => s.step)).toEqual(["subdomain", "test-send", "live"]);
+  });
+
+  it("Dealer_step_names_match_the_server_steps_shown_in_each_mode", () => {
+    for (const mode of ["managed", "dealerOwned"] as const) {
+      const shown = onboardingTracks.flatMap((track) => serverStepsInMode(track, mode).map((s) => `${track}/${s.step}`));
+      expect(Object.keys(dealerStepNames[mode]).sort(), mode).toEqual([...shown].sort());
+      for (const name of Object.values(dealerStepNames[mode])) {
+        expect(name, mode).not.toBe("");
+        expect(name, "no em dashes").not.toMatch(/\u2014/);
+      }
+    }
+    // Every one of the server's 18 pairs has a dealer name in at least one mode.
+    const named = new Set([...Object.keys(dealerStepNames.managed), ...Object.keys(dealerStepNames.dealerOwned)]);
+    const pairs = onboardingTracks.flatMap((track) => (server.get(track) ?? []).map((step) => `${track}/${step}`));
+    expect(pairs).toHaveLength(18);
+    for (const pair of pairs) expect(named.has(pair), pair).toBe(true);
   });
 });
