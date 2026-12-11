@@ -6,7 +6,7 @@ import { defineConfig, devices } from "@playwright/test";
 //   Defaults to https://localhost:5173, the dev server's address when it runs on its own (`npm run dev`).
 // - DP_E2E_OPERATOR_PASSWORD (required), DP_E2E_OPERATOR_EMAIL, DP_E2E_OPERATOR_TOTP_SECRET: the development operator.
 // - DP_E2E_PRODUCTION_URL: for `npm run e2e:build` only, the API's own address serving the production build (`npm run build` first),
-//   for example https://localhost:52133.
+//   for example https://localhost:52133. That project signs in at this address itself, so it does not need DP_E2E_BASE_URL.
 // - DP_E2E_CHROMIUM_PATH: a Chrome or Chromium to use instead of Playwright's own (`npx playwright install chromium`), on a machine
 //   where that download is not possible.
 const executablePath = process.env["DP_E2E_CHROMIUM_PATH"];
@@ -17,6 +17,8 @@ const chromium = {
   ...(executablePath === undefined || executablePath === "" ? {} : { launchOptions: { executablePath } }),
 };
 const storageState = "playwright/.auth/operator.json";
+const productionStorageState = "playwright/.auth/operator-production.json";
+const productionURL = process.env["DP_E2E_PRODUCTION_URL"] ?? "https://localhost:52133";
 
 export default defineConfig({
   testDir: "./e2e",
@@ -35,6 +37,8 @@ export default defineConfig({
   },
   projects: [
     { name: "setup", testMatch: /auth\.setup\.ts$/, use: chromium },
+    // The same sign-in at the production address (under the API's Content-Security-Policy), for the production project.
+    { name: "setup-production", testMatch: /auth\.setup\.ts$/, use: { ...chromium, baseURL: productionURL } },
     {
       name: "chromium",
       testIgnore: /production-build\.spec\.ts$/,
@@ -45,8 +49,8 @@ export default defineConfig({
       // The production build served by the API under its Content-Security-Policy (`npm run e2e:build`).
       name: "production",
       testMatch: /production-build\.spec\.ts$/,
-      dependencies: ["setup"],
-      use: { ...chromium, storageState, baseURL: process.env["DP_E2E_PRODUCTION_URL"] ?? "https://localhost:52133" },
+      dependencies: ["setup-production"],
+      use: { ...chromium, storageState: productionStorageState, baseURL: productionURL },
     },
   ],
 });

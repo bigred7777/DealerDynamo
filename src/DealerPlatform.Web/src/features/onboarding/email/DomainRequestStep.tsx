@@ -48,7 +48,8 @@ export function DomainRequestStep({ tenantId, dealerName, step, ready, onRefresh
   const rooftopId = step.rooftopId;
   const isGroup = rooftopId === null;
   const domain = requestedDomain(ready.tracks, rooftopId);
-  const checkedHere = useActionStore().checkedDomain(verifyStepKey(rooftopId), domain ?? "");
+  const actions = useActionStore();
+  const checkedHere = actions.checkedDomain(verifyStepKey(rooftopId), domain ?? "");
   const verifiedStep = ready.tracks
     .find((t) => t.track === domainTrackOf(rooftopId))
     ?.units.find((u) => u.rooftopId === rooftopId)
@@ -73,6 +74,8 @@ export function DomainRequestStep({ tenantId, dealerName, step, ready, onRefresh
     // The answer's records are the table's too (no second read). Kept as soon as the answer comes, before the onboarding is read
     // again: the re-read shows the domain, and the records table must find them already there.
     onAnswer: (answer) => {
+      // A domain requested now (even one checked before) starts unchecked: earlier checks were of an earlier request.
+      if (answer.kind === "done") actions.forgetCheckedDomains(verifyStepKey(rooftopId));
       const view = answer.kind === "done" ? (answer.data as ProvisioningView | undefined) : undefined;
       if (view?.providerRef == null || view.dnsRecords == null) return;
       const cached = queryClient.getQueryData<OwnDomainRecords>(ownDomainKey(tenantId, rooftopId));

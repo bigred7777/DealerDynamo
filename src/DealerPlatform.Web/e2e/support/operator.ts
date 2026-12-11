@@ -20,6 +20,9 @@ const authFolder = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "pl
 /** The signed-in operator's cookies, written by the setup project and used by every spec that starts signed in. */
 export const operatorStorageState = join(authFolder, "operator.json");
 
+/** The same, signed in at the production address (the `setup-production` project, for `npm run e2e:build`). */
+export const productionStorageState = join(authFolder, "operator-production.json");
+
 /** The authenticator key this suite enrolled with, on this machine only (git-ignored, like the Aspire secrets file). */
 const keyFile = join(authFolder, "operator-authenticator-key.txt");
 

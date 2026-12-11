@@ -54,6 +54,9 @@ const actions: Partial<Record<string, ActionPath>> = {
   number: "sms/number",
 };
 
+/** What the test steps' `onAnswer` does (a test may make it throw); reset after each test. */
+let answerHook: ((outcome: unknown) => void) | undefined;
+
 /** One step's panel with its own action helper (the rule: one per step component). It passes every control on purpose. */
 function TestStep({ step, ready, onRefresh, readOnly }: { step: WizardStepState; ready: OnboardingReady; onRefresh: () => unknown; readOnly: boolean }) {
   const id = useDealerTenantId();
@@ -84,6 +87,9 @@ function TestStep({ step, ready, onRefresh, readOnly }: { step: WizardStepState;
       }
     },
     alsoRefresh: [connectionsKey(id)],
+    onAnswer: (outcome) => {
+      answerHook?.(outcome);
+    },
   });
   const start = () => {
     if (path === undefined) return;
@@ -266,6 +272,7 @@ async function tick(ms: number) {
 }
 
 afterEach(() => {
+  answerHook = undefined;
   vi.useRealTimers();
   focusManager.setFocused(undefined);
 });
@@ -620,6 +627,25 @@ describe("onboarding wizard framework", () => {
     expect(await within(dialog).findByText("An earlier step is not done yet.")).toBeInTheDocument();
     expect(within(dialog).getByText('Finish "Register brand" first.')).toBeInTheDocument();
     expect(fake.requests.filter((r) => r.method === "POST").at(-1)?.ifMatch).toBeNull();
+  });
+
+  it("A_failing_answer_callback_never_leaves_the_step_busy", async () => {
+    // Fix round 1 (M2): the run records its outcome and releases the step even when the caller's onAnswer throws.
+    answerHook = () => {
+      throw new Error("callback failed");
+    };
+    const { fake, user } = await open({ profiles: [null] }, { path: paths.dealerTexting(tenantId, { step: "subaccount" }) });
+    await user.click(within(panel()).getByRole("button", { name: "Run twilio account" }));
+    expect(await within(panel()).findByText("Twilio account ran.")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(railButton(/^2\. Twilio account, Done$/)).toBeInTheDocument();
+    });
+    expect(fake.requests.filter((r) => r.path === "sms/subaccount")).toHaveLength(1);
+    // Released: the next step's action can run.
+    await user.click(railButton(/^3\. Register business/));
+    expect(within(await screen.findByRole("region", { name: "Step 3: Register business" })).getByRole("button", { name: "Run register business" })).not.toHaveAttribute(
+      "aria-disabled",
+    );
   });
 
   it("Actions_are_sent_once_and_their_outcomes_explained", async () => {

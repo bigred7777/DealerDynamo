@@ -8,6 +8,7 @@ import { formatInstant } from "./onboardingStatus";
 import { ReasonLines } from "./ReasonLines";
 import { SetStepDialog } from "./SetStepDialog";
 import { StatusLabel } from "./StatusLabel";
+import { StepCodeContext } from "./stepCodeContext";
 import type { OnboardingTrack } from "./types";
 import { StepReadOnlyContext } from "./stepReadOnly";
 import { useWizard } from "./wizardContext";
@@ -130,6 +131,10 @@ export function StepPanel({ step, lastRefreshed, onRefresh, onRun, runLabel, run
     );
   }
 
+  // The code for support shown above, if any: the unfinished, needs-attention, failed and done-with-a-note banners give it.
+  const shownCode =
+    status.code !== undefined && (status.state === "needsAttention" || status.state === "failed" || done) ? status.code : undefined;
+
   // After "Mark as done", the button that opened the dialog goes once the re-read shows the step done: the heading takes focus then.
   const focusAfterMark = useRef(false);
   const markShown = definition.manual && manual !== undefined && !readOnly && !done;
@@ -144,101 +149,103 @@ export function StepPanel({ step, lastRefreshed, onRefresh, onRun, runLabel, run
   const canMark = markShown;
 
   return (
-    <section aria-labelledby={headingId} className={styles.panel}>
-      <div className={styles.panelHeader}>
-        <h3 id={headingId} ref={headingRef} tabIndex={-1} className={styles.heading} data-wizard-heading="">
-          {number === undefined ? definition.title : `Step ${String(number)}: ${definition.title}`}
-        </h3>
-        <StatusLabel status={status} />
-      </div>
-      <p className={styles.line}>{definition.description}</p>
-      {statusDetail}
-      {showRefresh && (
-        <div className={styles.refresh}>
-          <p className={styles.muted}>This page last refreshed at {lastRefreshed > 0 ? formatInstant(lastRefreshed) : "(not yet)"}.</p>
-          <Button
-            variant="secondary"
-            onClick={() => {
-              void onRefresh();
-            }}
-          >
-            Refresh now
-          </Button>
+    <StepCodeContext.Provider value={shownCode}>
+      <section aria-labelledby={headingId} className={styles.panel}>
+        <div className={styles.panelHeader}>
+          <h3 id={headingId} ref={headingRef} tabIndex={-1} className={styles.heading} data-wizard-heading="">
+            {number === undefined ? definition.title : `Step ${String(number)}: ${definition.title}`}
+          </h3>
+          <StatusLabel status={status} />
         </div>
-      )}
-      <p className={styles.muted}>{definition.completedBy}</p>
-      {children !== undefined && children !== null && (
-        <StepReadOnlyContext.Provider value={readOnly}>
-          <fieldset disabled={readOnly} className={styles.fieldset}>
-            <legend className={shared.visuallyHidden}>{definition.title}</legend>
-            <div className={styles.inputs}>{children}</div>
-          </fieldset>
-        </StepReadOnlyContext.Provider>
-      )}
-      {outcome}
-      <div className={styles.actions}>
-        {runShown && (
-          <Button variant="primary" busy={runBusy} onClick={onRun}>
-            {runLabel}
-          </Button>
-        )}
-        {!readOnly && runUnavailable !== undefined && runUnavailable !== null && <div className={styles.muted}>{runUnavailable}</div>}
-        {canMark && manual.unavailable !== undefined && manual.unavailable !== null && <div className={styles.muted}>{manual.unavailable}</div>}
-        {canMark && (manual.unavailable === undefined || manual.unavailable === null) && (
-          <Button
-            variant="primary"
-            onClick={() => {
-              setMarking(true);
-            }}
-          >
-            Mark as done
-          </Button>
-        )}
-        {next !== undefined && (
-          <>
+        <p className={styles.line}>{definition.description}</p>
+        {statusDetail}
+        {showRefresh && (
+          <div className={styles.refresh}>
+            <p className={styles.muted}>This page last refreshed at {lastRefreshed > 0 ? formatInstant(lastRefreshed) : "(not yet)"}.</p>
             <Button
               variant="secondary"
-              className={styles.next}
-              disabled={!done}
-              aria-describedby={done ? undefined : nextHelpId}
               onClick={() => {
-                wizard?.select(next.id);
+                void onRefresh();
               }}
             >
-              Next: {next.title}
+              Refresh now
             </Button>
-            {!done && (
-              <p id={nextHelpId} className={styles.muted}>
-                Next is available once this step is done.
-              </p>
-            )}
-          </>
+          </div>
         )}
-      </div>
-      {marking && manual !== undefined && definition.serverStep !== null && (
-        <SetStepDialog
-          tenantId={manual.tenantId}
-          track={definition.track}
-          rooftopId={step.rooftopId}
-          step={definition.serverStep}
-          openedWith={view}
-          target="Done"
-          title={manual.confirmTitle ?? `Mark ${lowerFirst(definition.title)} as done?`}
-          confirmLabel={manual.confirmLabel ?? "Mark as done"}
-          reasonHelp={manual.reasonHelp}
-          doneMessage={`${definition.title} marked as done.`}
-          onClose={() => {
-            setMarking(false);
-          }}
-          onDone={() => {
-            focusAfterMark.current = true;
-            setMarking(false);
-          }}
-        >
-          {manual.confirmation}
-        </SetStepDialog>
-      )}
-    </section>
+        <p className={styles.muted}>{definition.completedBy}</p>
+        {children !== undefined && children !== null && (
+          <StepReadOnlyContext.Provider value={readOnly}>
+            <fieldset disabled={readOnly} className={styles.fieldset}>
+              <legend className={shared.visuallyHidden}>{definition.title}</legend>
+              <div className={styles.inputs}>{children}</div>
+            </fieldset>
+          </StepReadOnlyContext.Provider>
+        )}
+        {outcome}
+        <div className={styles.actions}>
+          {runShown && (
+            <Button variant="primary" busy={runBusy} onClick={onRun}>
+              {runLabel}
+            </Button>
+          )}
+          {!readOnly && runUnavailable !== undefined && runUnavailable !== null && <div className={styles.muted}>{runUnavailable}</div>}
+          {canMark && manual.unavailable !== undefined && manual.unavailable !== null && <div className={styles.muted}>{manual.unavailable}</div>}
+          {canMark && (manual.unavailable === undefined || manual.unavailable === null) && (
+            <Button
+              variant="primary"
+              onClick={() => {
+                setMarking(true);
+              }}
+            >
+              Mark as done
+            </Button>
+          )}
+          {next !== undefined && (
+            <>
+              <Button
+                variant="secondary"
+                className={styles.next}
+                disabled={!done}
+                aria-describedby={done ? undefined : nextHelpId}
+                onClick={() => {
+                  wizard?.select(next.id);
+                }}
+              >
+                Next: {next.title}
+              </Button>
+              {!done && (
+                <p id={nextHelpId} className={styles.muted}>
+                  Next is available once this step is done.
+                </p>
+              )}
+            </>
+          )}
+        </div>
+        {marking && manual !== undefined && definition.serverStep !== null && (
+          <SetStepDialog
+            tenantId={manual.tenantId}
+            track={definition.track}
+            rooftopId={step.rooftopId}
+            step={definition.serverStep}
+            openedWith={view}
+            target="Done"
+            title={manual.confirmTitle ?? `Mark ${lowerFirst(definition.title)} as done?`}
+            confirmLabel={manual.confirmLabel ?? "Mark as done"}
+            reasonHelp={manual.reasonHelp}
+            doneMessage={`${definition.title} marked as done.`}
+            onClose={() => {
+              setMarking(false);
+            }}
+            onDone={() => {
+              focusAfterMark.current = true;
+              setMarking(false);
+            }}
+          >
+            {manual.confirmation}
+          </SetStepDialog>
+        )}
+      </section>
+    </StepCodeContext.Provider>
   );
 }
 

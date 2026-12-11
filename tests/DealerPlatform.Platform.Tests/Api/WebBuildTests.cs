@@ -11,7 +11,8 @@ namespace DealerPlatform.Platform.Tests.Api;
 /// Plan 6 Task 16: the real production build of the staff console (<c>npm run build</c> in <c>src/DealerPlatform.Web</c>, written to
 /// <c>src/DealerPlatform.Api/wwwroot</c>), served by the test host as the API serves it. The built <c>index.html</c> has no inline script or
 /// style (the Content-Security-Policy refuses both), every file it and its style sheets refer to exists and is served, and the page carries
-/// the policy. Runs only when a build exists (or <see cref="WebBuildFactAttribute.Variable"/> names one); the build is read, never changed.
+/// the policy. Runs only when a build exists (or <see cref="WebBuildFactAttribute.Variable"/> names one), or always with
+/// <see cref="WebBuildFactAttribute.RequireVariable"/><c>=1</c>, when a missing build fails; the build is read, never changed.
 /// The browser half of this check (no CSP violation while the app runs) is the Playwright project <c>production</c> (<c>npm run e2e:build</c>).
 /// </summary>
 [Collection("platform")]
@@ -28,11 +29,19 @@ public sealed partial class WebBuildTests(PlatformFixture platform) : IAsyncLife
 
     public async Task DisposeAsync() => await _api.DisposeAsync();
 
+    private static string Build()
+    {
+        var directory = WebBuildFactAttribute.BuildDirectory();
+        Assert.True(directory is not null && File.Exists(Path.Combine(directory, "index.html")),
+            $"No staff console build in {directory ?? "(no DealerPlatform.sln found)"}: run `npm run build` in src/DealerPlatform.Web ({WebBuildFactAttribute.RequireVariable} is set, so a missing build fails).");
+        return directory!;
+    }
+
     private HttpClient Client() =>
-        _api.WithWebHostBuilder(b => b.UseWebRoot(WebBuildFactAttribute.BuildDirectory()))
+        _api.WithWebHostBuilder(b => b.UseWebRoot(Build()))
             .CreateClient(new WebApplicationFactoryClientOptions { BaseAddress = Base, AllowAutoRedirect = false, HandleCookies = false });
 
-    private static string Index() => File.ReadAllText(Path.Combine(WebBuildFactAttribute.BuildDirectory(), "index.html"));
+    private static string Index() => File.ReadAllText(Path.Combine(Build(), "index.html"));
 
     [GeneratedRegex(@"<script\b(?<attributes>[^>]*)>(?<body>.*?)</script\s*>", RegexOptions.IgnoreCase | RegexOptions.Singleline)]
     private static partial Regex ScriptElement();
@@ -79,7 +88,7 @@ public sealed partial class WebBuildTests(PlatformFixture platform) : IAsyncLife
             // Same origin only: the policy allows nothing else.
             Assert.StartsWith("/", reference, StringComparison.Ordinal);
             Assert.False(reference.StartsWith("//", StringComparison.Ordinal), $"{reference} is on another origin");
-            Assert.True(File.Exists(Path.Combine(WebBuildFactAttribute.BuildDirectory(), reference.TrimStart('/'))), $"{reference} is not in the build");
+            Assert.True(File.Exists(Path.Combine(Build(), reference.TrimStart('/'))), $"{reference} is not in the build");
 
             using var response = await client.GetAsync(reference);
             Assert.True(response.StatusCode == HttpStatusCode.OK, $"{reference}: {(int)response.StatusCode}");
@@ -116,20 +125,30 @@ public sealed partial class WebBuildTests(PlatformFixture platform) : IAsyncLife
 
 /// <summary>
 /// Runs a test only when the staff console has been built: <c>index.html</c> in <see cref="BuildDirectory"/>. Skipped otherwise, with the
-/// command that builds it, so <c>dotnet test</c> works on a machine that has not built the web app.
+/// command that builds it, so <c>dotnet test</c> works on a machine that has not built the web app. With <see cref="RequireVariable"/>
+/// set to <c>1</c> (a gate that has just built the app) it is never skipped, so a missing build fails.
 /// </summary>
 public sealed class WebBuildFactAttribute : FactAttribute
 {
     /// <summary>Optional: the build to check, instead of <c>src/DealerPlatform.Api/wwwroot</c>.</summary>
     public const string Variable = "DP_WEB_BUILD_DIR";
 
+    /// <summary>Optional: <c>1</c> makes a missing build a failure instead of a skip.</summary>
+    public const string RequireVariable = "DP_REQUIRE_WEB_BUILD";
+
     public WebBuildFactAttribute()
     {
-        if (!File.Exists(Path.Combine(BuildDirectory(), "index.html")))
-            Skip = $"No staff console build in {BuildDirectory()}: run `npm run build` in src/DealerPlatform.Web (or set {Variable}) to run it.";
+        if (Environment.GetEnvironmentVariable(RequireVariable) == "1")
+            return;
+        var directory = BuildDirectory();
+        if (directory is null)
+            Skip = $"No DealerPlatform.sln above {AppContext.BaseDirectory}, so the staff console build cannot be found (set {Variable} to run it).";
+        else if (!File.Exists(Path.Combine(directory, "index.html")))
+            Skip = $"No staff console build in {directory}: run `npm run build` in src/DealerPlatform.Web (or set {Variable}) to run it.";
     }
 
-    public static string BuildDirectory()
+    /// <summary>The build to check, or null when no variable names one and no <c>DealerPlatform.sln</c> is above the test assembly.</summary>
+    public static string? BuildDirectory()
     {
         var configured = Environment.GetEnvironmentVariable(Variable);
         if (!string.IsNullOrWhiteSpace(configured))
@@ -139,6 +158,6 @@ public sealed class WebBuildFactAttribute : FactAttribute
             if (File.Exists(Path.Combine(dir.FullName, "DealerPlatform.sln")))
                 return Path.Combine(dir.FullName, "src", "DealerPlatform.Api", "wwwroot");
         }
-        throw new InvalidOperationException($"No DealerPlatform.sln above {AppContext.BaseDirectory}.");
+        return null;
     }
 }

@@ -49,9 +49,12 @@ export interface ActionStore {
    * Own-domain checks this person made in this session. `noteCheckedDomain(key, domain)` once the server has run a check of `domain` on
    * the verify step `key`, whatever it found; `checkedDomain(key, domain)` asks. The server does not stamp a check that leaves the step's
    * row as it was, so the row alone cannot tell a check of the domain requested now from an earlier domain's check that ended the same way.
+   * A note belongs to one request of the domain: `forgetCheckedDomains(key)` drops every note of the verify step `key` once a domain is
+   * requested again for its unit (the same domain requested again needs a new first check).
    */
   checkedDomain: (key: string, domain: string) => boolean;
   noteCheckedDomain: (key: string, domain: string) => void;
+  forgetCheckedDomains: (key: string) => void;
 }
 
 export const ActionStoreContext = createContext<ActionStore | undefined>(undefined);

@@ -245,8 +245,7 @@ Verify only when the dealer is ready for those stores to send email.
    supported in this release: if the answer is yes, nothing is saved; tell the dealer and stop. If you do not know yet, find out first.
    Then save the dealer's own SendGrid account. Nothing is created in it.
 2. **Keys**: enter an API key with the eight permissions the step lists (at least those, and preferably only those). SendGrid checks it
-   before it is stored. Then switch the
-   connection on, with a reason.
+   before it is stored. Then switch the connection on, with a reason.
 3. **Connect account**: adds DealerDynamo's signed event webhook. The dealer's other webhooks are not touched. If the dealer's plan has
    no free webhook, nothing is changed: the console names what is in the way and asks before anything is replaced.
 4. **The dealer's own domain**, as above, for the group or a store. Email is sent only from the dealer's own domains in this mode.

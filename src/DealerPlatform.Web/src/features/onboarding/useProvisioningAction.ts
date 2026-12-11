@@ -186,7 +186,13 @@ export function useProvisioningAction<TVariables, TData>({
         // the run once it settled (the outcome is the action store's).
         reset();
       }
-      if (result !== undefined) onAnswerRef.current?.(result);
+      if (result !== undefined) {
+        try {
+          onAnswerRef.current?.(result);
+        } catch {
+          // The caller's extra work failed; the run still records its outcome and releases the step (never left busy).
+        }
+      }
       if (result !== undefined) {
         // The person hears this result from its banner: the rail need not announce the status it leads to.
         const words =

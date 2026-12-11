@@ -99,6 +99,12 @@ export function OnboardingActionsProvider({ children }: { children: ReactNode })
       noteCheckedDomain: (key, domain) => {
         setChecked((previous) => (previous.has(checkedKey(key, domain)) ? previous : new Set(previous).add(checkedKey(key, domain))));
       },
+      forgetCheckedDomains: (key) => {
+        setChecked((previous) => {
+          const kept = [...previous].filter((entry) => !entry.startsWith(`${key}|`));
+          return kept.length === previous.size ? previous : new Set(kept);
+        });
+      },
     }),
     [entries, checked],
   );

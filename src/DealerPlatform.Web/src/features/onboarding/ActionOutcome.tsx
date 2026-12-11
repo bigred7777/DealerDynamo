@@ -1,9 +1,10 @@
-import { useEffect, useRef } from "react";
+import { useContext, useEffect, useRef } from "react";
 import { Banner, Button } from "../../ui";
 import type { TaggedOutcome } from "./actionStore";
 import styles from "./Onboarding.module.css";
 import { useStepError } from "./reasonChannel";
 import { ReasonLines } from "./ReasonLines";
+import { StepCodeContext } from "./stepCodeContext";
 import { findStep } from "./stepCatalog";
 import { brandUnitOf } from "./onboardingModel";
 import type { OnboardingTrack, StepView } from "./types";
@@ -40,6 +41,7 @@ export interface ActionOutcomeProps {
 export function ActionOutcome({ outcome, owner, onShown, tracks, doneText, unconfirmedText, onReload, hasFieldErrors = false }: ActionOutcomeProps) {
   const describeStepError = useStepError();
   const wizard = useWizard();
+  const codeShownAbove = useContext(StepCodeContext);
   const ref = useRef<HTMLDivElement>(null);
   const serial = outcome?.serial;
   const focus = outcome?.focus === true;
@@ -132,8 +134,8 @@ export function ActionOutcome({ outcome, owner, onShown, tracks, doneText, uncon
       break;
     case "refused":
       if (result.code !== undefined) {
-        // The server recorded this code on the step, whose status above shows it with the codes for support: not repeated here.
-        const codesAbove = owner.view !== undefined && owner.view.lastError === result.code && owner.view.status !== "WaitingOnProvider";
+        // The step's status above shows this very code with its codes for support: not repeated here (only then).
+        const codesAbove = codeShownAbove === result.code;
         banner = (
           <Banner live={focus} tone="bad" title={describeStepError(result.code).title}>
             {blockingLine(result.blockingStep)}
