@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { accountState } from "./accountState";
 import {
   earliestScheduledStartDay,
+  formatInstant,
   firstUtcDayStartingFrom,
   formatDate,
   formatPeriodDate,
@@ -198,5 +199,12 @@ describe("scheduled period starts (contract limits)", () => {
     expect(isSchedulableStartDay("2026-12-11", new Date(2026, 11, 10, 9))).toBe(false);
     expect(isSchedulableStartDay("2026-02-30", new Date(2026, 0, 10, 9))).toBe(false);
     expect(isSchedulableStartDay("", new Date(2026, 11, 10, 9))).toBe(false);
+  });
+});
+
+describe("formatInstant", () => {
+  it("shows an instant in the viewer's zone with the zone named (tests run in New York)", () => {
+    expect(formatInstant("2026-12-09T15:04:00Z")).toBe("9 Dec 2026, 10:04 AM EST");
+    expect(formatInstant("not a date")).toBe("");
   });
 });

@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import type { RouteObject } from "react-router";
 import { AdminHomePage } from "../features/admin/AdminHomePage";
+import { OnboardingProgressPage } from "../features/admin/onboarding/OnboardingProgressPage";
 import { AdminPagePlaceholder } from "../features/admin/AdminPagePlaceholder";
 import { AdminShell } from "../features/admin/area/AdminShell";
 import { DealerAdminProvider } from "../features/admin/area/DealerAdminProvider";
@@ -54,7 +55,7 @@ export const staffRoutes: RouteObject[] = [
  */
 export const adminPageElements: Readonly<Record<AdminPage, ReactNode>> = {
   overview: <AdminHomePage />,
-  onboarding: <AdminPagePlaceholder />,
+  onboarding: <OnboardingProgressPage />,
   providers: <AdminPagePlaceholder />,
   settings: <AdminPagePlaceholder />,
   limits: <AdminPagePlaceholder />,

@@ -3,6 +3,11 @@ import { formatUtcDate } from "../../app/dates";
 import { limitDefinition, limitKeys, type Channel, type LimitDefinition } from "./limitCatalog";
 
 export type Entitlement = components["schemas"]["OpsEntitlementView"];
+/**
+ * The fields of a contract period that resolving a value reads (`valueAt`): the staff console's `Entitlement` and the dealer area's
+ * `AdminEntitlementView` both have them.
+ */
+export type EntitlementPeriod = Pick<Entitlement, "key" | "value" | "rooftopId" | "effectiveFrom" | "effectiveTo">;
 export type RooftopUsage = components["schemas"]["OpsRooftopUsage"];
 export type UsageView = components["schemas"]["AdminUsageView"];
 export type Connection = components["schemas"]["OpsConnectionView"];
@@ -119,7 +124,7 @@ export function formatValue(definition: LimitDefinition | undefined, value: stri
 }
 
 /** Whether a period is empty (ended at its own start: a cancelled scheduled change). Empty periods apply to no instant. */
-function isEmpty(period: Entitlement): boolean {
+function isEmpty(period: EntitlementPeriod): boolean {
   return period.effectiveTo !== null && Date.parse(period.effectiveTo) <= Date.parse(period.effectiveFrom);
 }
 
@@ -278,11 +283,11 @@ export function channelHasConnection(connections: readonly Connection[], channel
 }
 
 /** The periods of `key` at one level (null: the whole group) that apply to some instant (not cancelled). */
-function periodsAt(entitlements: readonly Entitlement[], key: string, rooftopId: string | null): Entitlement[] {
+function periodsAt<E extends EntitlementPeriod>(entitlements: readonly E[], key: string, rooftopId: string | null): E[] {
   return entitlements.filter((e) => e.key === key && sameLevel(e.rooftopId, rooftopId) && !isEmpty(e));
 }
 
-function covering(periods: readonly Entitlement[], at: number): Entitlement | undefined {
+function covering<E extends EntitlementPeriod>(periods: readonly E[], at: number): E | undefined {
   return periods.find((e) => Date.parse(e.effectiveFrom) <= at && (e.effectiveTo === null || at < Date.parse(e.effectiveTo)));
 }
 
@@ -290,7 +295,7 @@ function covering(periods: readonly Entitlement[], at: number): Entitlement | un
  * The value of `key` in effect at `rooftopId` (null: the whole group) at the instant `at`, as the server resolves it: the store's own
  * period, then the whole group's, then the catalog default ("" for a key the console does not know).
  */
-export function valueAt(entitlements: readonly Entitlement[], key: string, rooftopId: string | null, at: string): string {
+export function valueAt(entitlements: readonly EntitlementPeriod[], key: string, rooftopId: string | null, at: string): string {
   const instant = Date.parse(at);
   const own = rooftopId === null ? undefined : covering(periodsAt(entitlements, key, rooftopId), instant);
   const group = covering(periodsAt(entitlements, key, null), instant);

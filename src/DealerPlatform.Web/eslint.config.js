@@ -141,7 +141,7 @@ const adminUnnamedImports = [useAppMutationModule, impersonationModule].map((sou
  * (`useDealer`, `useSettings`, ...). Allowed: the area itself, `src/features/shared/` (for pieces Tasks 7 and 8 extract to share),
  * and the pure modules the area is meant to reuse.
  */
-const sharedFeatureModules = ["limits/limitCatalog", "limits/limitRows", "settings/settingCatalog", "settings/settingRows"];
+const sharedFeatureModules = ["limits/limitCatalog", "limits/limitRows", "onboarding/stepCatalog", "settings/settingCatalog", "settings/settingRows"];
 const otherFeatureMessage =
   "The dealer area does not use another feature's modules (they read and write as staff). Shared pieces live in src/features/shared/, or are one of the pure modules listed in eslint.config.js.";
 const otherFeature = (depth) => ({

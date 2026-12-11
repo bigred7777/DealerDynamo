@@ -3,6 +3,7 @@ import type { components } from "../../api/schema";
 import type { SessionEndReason } from "../../features/admin/area/sessionEnd";
 import { settingCatalog } from "../../features/settings/settingCatalog";
 import { problemResponse, testAntiforgeryToken } from "../handlers";
+import { adminOnboarding, type OnboardingRowFixture } from "./adminOnboarding";
 import type { SettingRowFixture, SettingView } from "./settings";
 import { fakeRooftopId, fakeServerNow } from "./tenants";
 
@@ -10,6 +11,7 @@ export type AdminOverview = components["schemas"]["AdminOverviewView"];
 export type AdminChannel = components["schemas"]["AdminChannelView"];
 export type AdminRooftop = components["schemas"]["AdminRooftopView"];
 export type AdminOnboarding = components["schemas"]["AdminOnboardingView"];
+export { adminOnboarding, type OnboardingRowFixture } from "./adminOnboarding";
 export type AdminEntitlement = components["schemas"]["AdminEntitlementView"];
 export type AdminUsage = components["schemas"]["AdminUsageView"];
 export type AdminLeadSource = components["schemas"]["AdminLeadSourceView"];
@@ -60,7 +62,10 @@ export interface FakeAdminOptions {
   rooftops?: AdminRooftop[];
   trialEndsAt?: string | null;
   channels?: AdminChannel[];
+  /** The onboarding answer as given (for shapes the server's builder never makes, such as an unknown step). Wins over `onboardingRows`. */
   onboarding?: AdminOnboarding;
+  /** The stored onboarding rows; the fake builds the answer from them and `rooftops` as the server does (`adminOnboarding`). */
+  onboardingRows?: OnboardingRowFixture[];
   entitlements?: AdminEntitlement[];
   /** Usage per unit: `group` for the dealer-level entry, else the store's id. */
   usage?: Partial<Record<string, AdminUsage[]>>;
@@ -435,7 +440,7 @@ export function fakeAdminServer(options: FakeAdminOptions): FakeAdminServer {
         rooftops,
       } satisfies AdminOverview),
     ),
-    read("/api/admin/onboarding", () => HttpResponse.json(options.onboarding ?? { tracks: [] })),
+    read("/api/admin/onboarding", () => HttpResponse.json(options.onboarding ?? adminOnboarding(rooftops, options.onboardingRows))),
     read("/api/admin/entitlements", () => HttpResponse.json(options.entitlements ?? [])),
     read("/api/admin/usage", (request) => {
       const rooftop = guidQuery(request, "rooftopId");

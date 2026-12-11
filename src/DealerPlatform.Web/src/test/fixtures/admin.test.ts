@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { testAntiforgeryToken, testProblemType } from "../handlers";
 import { server } from "../server";
-import { adminConnection, fakeAdminServer, fakeSessionId, liveSession, unknownDealerHandlers, type FakeAdminOptions } from "./admin";
+import { adminConnection, adminOnboarding, fakeAdminServer, fakeSessionId, liveSession, unknownDealerHandlers, type FakeAdminOptions } from "./admin";
 import { settingRow } from "./settings";
 import { fakeRooftopId, fakeServerNow } from "./tenants";
 
@@ -550,5 +550,29 @@ describe("fakeAdminServer: fix round 2", () => {
     expect((await call("POST", `${other}/${session}/renew`, { headers: header, csrf: false })).type).toBe(type("antiforgery-invalid"));
     expect((await call("DELETE", `${other}/${session}`, { csrf: false })).type).toBe(type("antiforgery-invalid"));
     expect((await call("DELETE", `${other}/${session}`)).status).toBe(404);
+  });
+});
+
+describe("fakeAdminServer: the onboarding answer", () => {
+  const stores = [
+    { rooftopId: store, name: "Example Motors North" },
+    { rooftopId: fakeRooftopId(2), name: "Example Motors South" },
+  ];
+
+  it("answers the server's shape by default, built from its stores", async () => {
+    server.use(...fakeAdminServer({ tenantId, rooftops: stores }).handlers);
+    const answer = await call("GET", "/api/admin/onboarding");
+    expect(answer.status).toBe(200);
+    expect(answer.body).toEqual(adminOnboarding(stores));
+    // Never the empty answer the real server cannot send.
+    expect((answer.body as { tracks: unknown[] }).tracks).toHaveLength(5);
+  });
+
+  it("builds the answer from the stored rows, and an answer given as is wins", async () => {
+    const rows = [{ track: "SmsRooftop" as const, rooftopId: store, step: "number", status: "Done" as const, lastError: "number-already-assigned" }];
+    server.use(...fakeAdminServer({ tenantId, rooftops: stores, onboardingRows: rows }).handlers);
+    expect((await call("GET", "/api/admin/onboarding")).body).toEqual(adminOnboarding(stores, rows));
+    server.use(...fakeAdminServer({ tenantId, rooftops: stores, onboarding: { tracks: [] }, onboardingRows: rows }).handlers);
+    expect((await call("GET", "/api/admin/onboarding")).body).toEqual({ tracks: [] });
   });
 });

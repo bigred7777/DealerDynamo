@@ -155,3 +155,14 @@ export function formatTimeOfDay(value: string): string {
 export function timeOfDayIn(value: string, zoneName: string | undefined): string {
   return zoneName === undefined || zoneName === "" ? formatTimeOfDay(value) : `${formatTimeOfDay(value)} (${zoneName})`;
 }
+
+/**
+ * An instant in the viewer's own time zone, with the zone named: "10 Dec 2026, 10:00 AM EST". "" for a value that is not a date.
+ */
+export function formatInstant(value: string | Date | number): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  const parts = new Intl.DateTimeFormat("en-US", { hour: "numeric", minute: "2-digit", hour12: true, timeZoneName: "short" }).formatToParts(date);
+  const part = (type: Intl.DateTimeFormatPartTypes) => parts.find((p) => p.type === type)?.value ?? "";
+  return `${formatDate(date)}, ${part("hour")}:${part("minute")} ${part("dayPeriod").toUpperCase()} ${part("timeZoneName")}`;
+}

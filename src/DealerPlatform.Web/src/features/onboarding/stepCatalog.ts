@@ -1,5 +1,7 @@
 import type { OnboardingTrack } from "./types";
 
+export type { OnboardingTrack };
+
 /**
  * Where a wizard step's status comes from:
  * - `step`: the server's onboarding step of the same track and name (`serverStep`), as `GET .../onboarding` returns it.
@@ -439,4 +441,19 @@ export function findStep(tracks: readonly OnboardingTrack[], name: string, mode:
     if (found !== undefined) return found;
   }
   return undefined;
+}
+
+/** A server step that has its own entry in a mode, with the server steps it completes together with it (`standsFor`). */
+export interface ModeServerStep {
+  step: string;
+  standsFor: readonly string[];
+}
+
+/**
+ * The server's steps of `track` that have their own entry in `mode`, in order, each with the steps it stands for: every server step
+ * when managed; in bring-your-own mode `business-profile`, `brand`, `campaign` (texting) and `subuser` (email) are left out, because
+ * the step that stands for them completes them. The wizard's own steps (no server step) are not listed. The dealer area shows these.
+ */
+export function serverStepsInMode(track: OnboardingTrack, mode: AccountMode): readonly ModeServerStep[] {
+  return trackSteps(track, mode).flatMap((d) => (d.source === "step" && d.serverStep !== null ? [{ step: d.serverStep, standsFor: d.standsFor ?? [] }] : []));
 }
