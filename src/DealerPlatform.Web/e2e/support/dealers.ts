@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { expect, type Locator, type Page } from "@playwright/test";
+import { localTarget } from "../../config/e2eTarget";
 
 /**
  * Test dealers. Every dealer a spec creates has a made-up name that says it is a test dealer and carries a run id, so it is easy to
@@ -22,6 +23,8 @@ export async function createTestDealer(page: Page, purpose: string): Promise<Tes
   const id = uniqueId();
   const name = `E2E test ${purpose} ${id}`;
   await page.goto("/dealers");
+  // A dealer cannot be deleted: never created anywhere but this machine (the config checks the addresses too).
+  localTarget(page.url(), "The page's address", process.env);
   await page.getByRole("link", { name: "New dealer" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "New dealer" })).toBeVisible();
   await page.getByLabel("Dealer group name").fill(name);

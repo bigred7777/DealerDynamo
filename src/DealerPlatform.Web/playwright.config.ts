@@ -1,4 +1,5 @@
 import { defineConfig, devices } from "@playwright/test";
+import { localTarget } from "./config/e2eTarget";
 
 // End-to-end tests (e2e/) run in Chromium against a running stack: the AppHost (`aspire run` from the repository root), never mocks.
 // Environment (nothing secret is committed; see e2e/support/operator.ts and the root README, "Run it locally"):
@@ -7,6 +8,8 @@ import { defineConfig, devices } from "@playwright/test";
 // - DP_E2E_OPERATOR_PASSWORD (required), DP_E2E_OPERATOR_EMAIL, DP_E2E_OPERATOR_TOTP_SECRET: the development operator.
 // - DP_E2E_PRODUCTION_URL: for `npm run e2e:build` only, the API's own address serving the production build (`npm run build` first),
 //   for example https://localhost:52133. That project signs in at this address itself, so it does not need DP_E2E_BASE_URL.
+// - DP_E2E_ALLOW_REMOTE=1: run against an address that is not this machine. Without it, both addresses must be localhost, 127.0.0.1
+//   or ::1 (config/e2eTarget.ts), because the suite creates test dealers that cannot be deleted.
 // - DP_E2E_CHROMIUM_PATH: a Chrome or Chromium to use instead of Playwright's own (`npx playwright install chromium`), on a machine
 //   where that download is not possible.
 const executablePath = process.env["DP_E2E_CHROMIUM_PATH"];
@@ -18,7 +21,8 @@ const chromium = {
 };
 const storageState = "playwright/.auth/operator.json";
 const productionStorageState = "playwright/.auth/operator-production.json";
-const productionURL = process.env["DP_E2E_PRODUCTION_URL"] ?? "https://localhost:52133";
+const productionURL = localTarget(process.env["DP_E2E_PRODUCTION_URL"] ?? "https://localhost:52133", "DP_E2E_PRODUCTION_URL", process.env);
+const baseURL = localTarget(process.env["DP_E2E_BASE_URL"] ?? "https://localhost:5173", "DP_E2E_BASE_URL", process.env);
 
 export default defineConfig({
   testDir: "./e2e",
@@ -30,10 +34,12 @@ export default defineConfig({
   retries: 0,
   reporter: process.env["CI"] ? [["list"], ["html", { open: "never" }]] : "list",
   use: {
-    baseURL: process.env["DP_E2E_BASE_URL"] ?? "https://localhost:5173",
+    baseURL,
     // The dev server's and the API's development certificates are self-signed.
     ignoreHTTPSErrors: true,
-    trace: "retain-on-failure",
+    // A trace records what was typed and shown, the operator's password and the authenticator set-up link included. Under CI the HTML
+    // report would embed it (and reports get uploaded), so no trace is kept there.
+    trace: process.env["CI"] ? "off" : "retain-on-failure",
   },
   projects: [
     { name: "setup", testMatch: /auth\.setup\.ts$/, use: chromium },
