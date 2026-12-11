@@ -16,8 +16,8 @@ import type { SessionEndReason } from "../admin/area/sessionEnd";
 import { useAdminOverview } from "../admin/area/useAdminOverview";
 import { dealerKey, useDealer } from "../dealers/useDealer";
 import { systemClock, type ViewAsClock } from "./clock";
-import { mineOf, readSessionList, sessionFromList, sessionListKey } from "./sessionApi";
-import { forgetSession, isRemembered, rememberSession, sessionFor, type ViewAsSession } from "./sessionStore";
+import { mineOf, readSessionList, sessionFromList, sessionListKey, stillLive } from "./sessionApi";
+import { forgetSession, isRemembered, noteViewMounted, rememberSession, sessionFor, type ViewAsSession } from "./sessionStore";
 import { StartViewAs } from "./StartViewAs";
 import { useTimeLeft } from "./useTimeLeft";
 import { ViewAsBanner } from "./ViewAsBanner";
@@ -64,9 +64,17 @@ export function ViewAsProvider({ tenantId, clock }: ViewAsProviderProps) {
   const auth = useAuth();
   const operatorId = auth.operator?.id;
   const [session, setSession] = useState<ViewAsSession | undefined>(() => sessionFor(tenantId, operatorId));
+  // A session arriving after this view has gone (a late start or renewal) is not kept: memory would hold a session nobody shows.
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
   const keep = useCallback(
     (next: ViewAsSession) => {
-      if (operatorId === undefined) return;
+      if (operatorId === undefined || !mounted.current) return;
       rememberSession(next, operatorId);
       setSession(next);
     },
@@ -79,7 +87,7 @@ export function ViewAsProvider({ tenantId, clock }: ViewAsProviderProps) {
 }
 
 function GateLoading() {
-  usePageTitle("View as the dealer");
+  usePageTitle("View as dealer admin");
   return (
     <Shell>
       <div className={styles.loading}>
@@ -90,10 +98,10 @@ function GateLoading() {
 }
 
 function GateFailed({ onRetry }: { onRetry: () => void }) {
-  usePageTitle("View as the dealer");
+  usePageTitle("View as dealer admin");
   return (
     <Shell>
-      <PageHeader title="View as the dealer" breadcrumb={[{ label: "Dealers", to: paths.dealers }, { label: "View as the dealer" }]} />
+      <PageHeader title="View as dealer admin" breadcrumb={[{ label: "Dealers", to: paths.dealers }, { label: "View as dealer admin" }]} />
       <ErrorState title="The view could not be opened" detail="Something went wrong. Try again." onRetry={onRetry} />
     </Shell>
   );
@@ -104,7 +112,7 @@ function GateClosed({ tenantId, name }: { tenantId: string; name: string }) {
   usePageTitle(title);
   return (
     <Shell>
-      <PageHeader title={title} breadcrumb={[{ label: "Dealers", to: paths.dealers }, { label: name, to: paths.dealer(tenantId) }, { label: "View as the dealer" }]} />
+      <PageHeader title={title} breadcrumb={[{ label: "Dealers", to: paths.dealers }, { label: name, to: paths.dealer(tenantId) }, { label: "View as dealer admin" }]} />
       <Banner tone="neutral" title="This dealer is closed">
         <p className={styles.line}>Closing cannot be undone, so no one can view it as the dealer.</p>
       </Banner>
@@ -199,9 +207,6 @@ function writesSettled(queryClient: QueryClient): Promise<void> {
   });
 }
 
-/** Views mounted per dealer: a remount in the same commit (StrictMode) is not a departure. */
-const mountedViews = new Map<string, number>();
-
 interface SessionViewProps {
   tenantId: string;
   clock: ViewAsClock;
@@ -225,6 +230,8 @@ function ViewAsSessionView({ tenantId, clock, session, onChange }: SessionViewPr
   const queryClient = useQueryClient();
   const toast = useToast();
   const stopping = useRef(false);
+  // "Stop and return to staff console" was pressed: its answer leaves the view (`leave`); nothing else may stop or change it meanwhile.
+  const stopPressed = useRef(false);
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
@@ -235,7 +242,8 @@ function ViewAsSessionView({ tenantId, clock, session, onChange }: SessionViewPr
 
   const stop = useCallback(
     (reason: SessionEndReason) => {
-      if (stopping.current || !mounted.current) return;
+      // While a Stop is on its way, a refusal (`impersonation-ended`, the Stop's own doing) is the stop completing: its answer leaves.
+      if (stopping.current || stopPressed.current || !mounted.current) return;
       stopping.current = true;
       forgetSession(tenantId);
       if (reason === "tenant-closed") void queryClient.invalidateQueries({ queryKey: dealerKey(tenantId) });
@@ -255,17 +263,43 @@ function ViewAsSessionView({ tenantId, clock, session, onChange }: SessionViewPr
     [tenantId, navigate, toast],
   );
 
+  /** Stop was pressed: forgotten at once, so leaving before its answer says nothing about the view staying open. */
+  const pressStop = useCallback(() => {
+    stopPressed.current = true;
+    forgetSession(tenantId);
+  }, [tenantId]);
+
+  const isStopped = useCallback(() => stopping.current || stopPressed.current || !mounted.current, []);
+
+  /** A renewal (or a later end found by the list): ignored once the view is stopping or has gone. */
+  const change = useCallback(
+    (next: ViewAsSession) => {
+      if (isStopped()) return;
+      onChange(next);
+    },
+    [isStopped, onChange],
+  );
+
   const viewerName = auth.operator?.email ?? null;
-  // The area's rights in view-as mode (`areaRights.viewAs`): no keys, settings, no clearing.
+  // The area's rights in view-as mode (`areaRights.viewAs`): no keys, settings, no clearing. Built here rather than with
+  // `viewAsArea()`: the React compiler's lint refuses passing `stop` (which reads refs) to a function called during render.
   const value = useMemo<ViewAsArea>(
     () => ({ mode: "viewAs", tenantId, sessionId: session.sessionId, viewerName, onSessionLost: stop, ...areaRights.viewAs }),
     [tenantId, session.sessionId, viewerName, stop],
   );
-  const isStopped = useCallback(() => stopping.current || !mounted.current, []);
 
   return (
     <AdminAreaProvider value={value}>
-      <ViewAsFrame tenantId={tenantId} clock={clock} session={session} onChange={onChange} stop={stop} leave={leave} isStopped={isStopped} />
+      <ViewAsFrame
+        tenantId={tenantId}
+        clock={clock}
+        session={session}
+        onChange={change}
+        stop={stop}
+        leave={leave}
+        pressStop={pressStop}
+        isStopped={isStopped}
+      />
     </AdminAreaProvider>
   );
 }
@@ -273,11 +307,12 @@ function ViewAsSessionView({ tenantId, clock, session, onChange }: SessionViewPr
 interface FrameProps extends SessionViewProps {
   stop: (reason: SessionEndReason) => void;
   leave: (message: string, tone?: Tone) => void;
-  /** The view is stopping, or has gone. */
+  pressStop: () => void;
+  /** The view is stopping (or Stop was pressed), or has gone. */
   isStopped: () => boolean;
 }
 
-function ViewAsFrame({ tenantId, clock, session, onChange, stop, leave, isStopped }: FrameProps) {
+function ViewAsFrame({ tenantId, clock, session, onChange, stop, leave, pressStop, isStopped }: FrameProps) {
   const queryClient = useQueryClient();
   const toast = useToast();
   const overview = useAdminOverview();
@@ -291,13 +326,12 @@ function ViewAsFrame({ tenantId, clock, session, onChange, stop, leave, isStoppe
   });
 
   useEffect(() => {
-    mountedViews.set(tenantId, (mountedViews.get(tenantId) ?? 0) + 1);
+    const release = noteViewMounted(tenantId);
     const sessionId = latest.current.session.sessionId;
     return () => {
-      mountedViews.set(tenantId, (mountedViews.get(tenantId) ?? 1) - 1);
+      release();
       queueMicrotask(() => {
-        if ((mountedViews.get(tenantId) ?? 0) > 0) return;
-        mountedViews.delete(tenantId);
+        if (!release()) return;
         // Stopped, lost or signed out: already forgotten, and said (or not) by whoever ended it.
         if (!isRemembered(tenantId, sessionId)) return;
         forgetSession(tenantId, sessionId);
@@ -319,11 +353,11 @@ function ViewAsFrame({ tenantId, clock, session, onChange, stop, leave, isStoppe
       if (isStopped()) return;
       const fresh = await readSessionList(tenantId, clock).catch(() => undefined);
       if (isStopped()) return;
-      const current = latest.current.session;
-      const listed = fresh?.sessions.find((s) => s.mine && s.sessionId === current.sessionId);
-      if (fresh !== undefined && listed !== undefined && Date.parse(listed.expiresAt) > current.expiresAt) {
+      // The server lists it as live (renewed in another tab, or this browser's clock is off): carry on with its time.
+      const live = stillLive(tenantId, latest.current.session.sessionId, fresh, clock);
+      if (live !== undefined) {
         expiring.current = false;
-        onChange(sessionFromList(tenantId, listed, fresh.offsetMs));
+        onChange(live);
         return;
       }
       stop("impersonation-expired");
@@ -343,6 +377,8 @@ function ViewAsFrame({ tenantId, clock, session, onChange, stop, leave, isStoppe
             onRenewed={onChange}
             onLost={stop}
             onLeave={leave}
+            onStopPressed={pressStop}
+            isStopped={isStopped}
           />
         }
       />

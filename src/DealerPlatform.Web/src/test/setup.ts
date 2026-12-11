@@ -8,7 +8,7 @@ import type { AxeMatchers } from "vitest-axe/matchers";
 import { queryClient, resetUnauthorized } from "../api/queryClient";
 import { clearReturnPath, resumeGuardedPaths } from "../app/returnPath";
 import { endSecondStep } from "../features/auth/signInFlow";
-import { forgetViewAsSessions } from "../features/viewas/sessionStore";
+import { resetViewAsState } from "../features/viewas/sessionStore";
 import { FakeBroadcastChannel, resetFakeBroadcastChannels } from "./fakeBroadcastChannel";
 import { server, unhandledRequests } from "./server";
 import { resetSettled } from "./settled";
@@ -59,7 +59,7 @@ afterEach(() => {
   clearReturnPath();
   resumeGuardedPaths();
   endSecondStep();
-  forgetViewAsSessions();
+  resetViewAsState();
   if (unhandledRequests.length > 0) {
     const requests = unhandledRequests.splice(0).join(", ");
     throw new Error(`The test made requests no mock handler answered: ${requests}`);

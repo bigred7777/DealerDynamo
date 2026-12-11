@@ -16,7 +16,7 @@ export interface ViewAsButtonProps {
 }
 
 /**
- * "View as dealer admin" (named "View {dealer} as dealer admin"), for a dealer row and the dealer's page: opens `StartViewAs` in a
+ * "View as dealer admin" (named "View as dealer admin, {dealer}"), for a dealer row and the dealer's page: opens `StartViewAs` in a
  * dialog; with a session (started or carried on) it is kept in memory and the dealer's area opens at `/view-as/{id}`. Nothing for a
  * Closed dealer (decision 5).
  */
@@ -33,7 +33,8 @@ export function ViewAsButton({ tenant, variant = "secondary", clock = systemCloc
           setOpen(true);
         }}
       >
-        View <span className={shared.visuallyHidden}>{tenant.name}</span> as dealer admin
+        {/* The visible words lead the accessible name (WCAG 2.5.3): "View as dealer admin, {dealer}". */}
+        View as dealer admin<span className={shared.visuallyHidden}>, {tenant.name}</span>
       </Button>
       {open && (
         <StartViewAs

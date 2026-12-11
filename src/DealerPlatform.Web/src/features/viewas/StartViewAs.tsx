@@ -110,6 +110,16 @@ export function StartViewAs({ tenant, frame, clock, onCancel, onReady }: StartVi
     if (problem !== undefined) problemRef.current?.focus();
   }, [problem]);
 
+  // A start that answers after this form has gone (the staff member left the page) opens nothing and is not kept: the session the
+  // server opened is found by the list the next time (R9: never taken on by itself).
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+
   // After "End it" the buttons pressed are gone: the reason field takes focus.
   const [focusReason, setFocusReason] = useState(0);
   useEffect(() => {
@@ -184,9 +194,10 @@ export function StartViewAs({ tenant, frame, clock, onCancel, onReady }: StartVi
         if (mineOf(fresh) !== undefined) return;
       }
       try {
-        onReady(await start.mutateAsync(reason));
+        const session = await start.mutateAsync(reason);
+        if (mounted.current) onReady(session);
       } catch (error) {
-        if (isSessionEnded(error)) return;
+        if (isSessionEnded(error) || !mounted.current) return;
         await failed(error);
       }
     });
@@ -314,7 +325,7 @@ function StartPage({ title, tenant, children }: { title: string; tenant: ViewAsT
   usePageTitle(title);
   return (
     <div className={styles.page}>
-      <PageHeader title={title} breadcrumb={[{ label: "Dealers", to: paths.dealers }, { label: tenant.name, to: paths.dealer(tenant.id) }, { label: "View as the dealer" }]} />
+      <PageHeader title={title} breadcrumb={[{ label: "Dealers", to: paths.dealers }, { label: tenant.name, to: paths.dealer(tenant.id) }, { label: "View as dealer admin" }]} />
       {children}
     </div>
   );

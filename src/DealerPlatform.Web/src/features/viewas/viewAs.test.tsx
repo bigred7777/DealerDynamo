@@ -1,4 +1,4 @@
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { StrictMode } from "react";
@@ -25,7 +25,7 @@ import { appSettled } from "../../test/settled";
 import { manualClock, type ManualClock } from "../../test/viewAsClock";
 import { DealerLayout } from "../dealers/DealerLayout";
 import { DealerListPage } from "../dealers/DealerListPage";
-import { isRemembered } from "./sessionStore";
+import { forgetViewAsSessions, isRemembered } from "./sessionStore";
 import { ViewAsRoute } from "./ViewAsRoute";
 
 const tenantId = "00000000-0000-4000-8000-00000000d001";
@@ -43,6 +43,11 @@ const notices = {
   "tenant-closed": `Viewing as ${name} has ended because the dealer was closed.`,
   "impersonation-invalid": `Viewing as ${name} has ended because the view is no longer valid.`,
 } as const;
+
+/** The staff dealer list answering with this one dealer. */
+function fakeTenantListHandler() {
+  return [fakeTenantList([tenantSummary({ id: tenantId, name, status: "Active" })]).handler];
+}
 
 /** Test-only navigation from outside the pages (an address typed, a link elsewhere). */
 function GoTo({ to }: { to: string }) {
@@ -98,6 +103,9 @@ function table(clock: ManualClock) {
   );
   next = withRouteElement(next, routePatterns.dealer, <DealerLayout today={fakeServerNow} viewAsClock={clock} />);
   next = withRouteElement(next, routePatterns.dealers, <DealerListPage today={fakeServerNow} viewAsClock={clock} />);
+  // The texting tab's own page (the onboarding wizard) is not under test: it replaces the address with its step, which would hide
+  // whether the notice clears its own router state.
+  next = withRouteElement(next, `${routePatterns.dealer}/texting`, <p>Texting tab</p>);
   return next;
 }
 
@@ -151,22 +159,34 @@ const banner = () => screen.getByRole("region", { name: "Viewing as the dealer" 
 const findBanner = () => screen.findByRole("region", { name: "Viewing as the dealer" });
 const toasts = () => within(screen.getByRole("region", { name: "Notifications" }));
 const announcer = () => screen.getByTestId("view-as-announcer");
-const viewButton = () => screen.findByRole("button", { name: `View ${name} as dealer admin` });
+const viewButton = () => screen.findByRole("button", { name: `View as dealer admin, ${name}` });
 const listReads = (rig: Rig) => rig.sent.filter((r) => r.method === "GET" && r.path.endsWith("/impersonation")).length;
 const starts = (rig: Rig) => rig.sent.filter((r) => r.method === "POST" && r.path.endsWith("/impersonation")).length;
 const areaRequests = (rig: Rig) => rig.sent.filter((r) => r.path.startsWith("/api/admin") || r.path.startsWith("/api/settings"));
 const adminQueries = (rig: Rig) => rig.app.queryClient.getQueryCache().findAll({ queryKey: ["admin"] });
-const advance = async (clock: ManualClock, ms: number) => {
+/** Lets the view settle (every request answered), then moves the clock. `settle: false` while a request is held on purpose. */
+const advance = async (clock: ManualClock, ms: number, { settle = true }: { settle?: boolean } = {}) => {
+  if (settle) {
+    await act(async () => {
+      await appSettled();
+    });
+  }
   await act(async () => {
     clock.advance(ms);
     await Promise.resolve();
   });
 };
-const tick = async (rig: Rig) => {
+const tick = async () => {
   await act(async () => {
     await appSettled();
   });
-  expect(rig.app.location()).toBeDefined();
+};
+/** The banner names the dealer once the area's overview has arrived. */
+const nameShown = async () => {
+  await findBanner();
+  await waitFor(() => {
+    expect(banner()).toHaveTextContent(`You are viewing as ${name}' administrator.`);
+  });
 };
 const settingsAt = paths.viewAs(tenantId).settings + `?store=${north.rooftopId}`;
 const panel = () => screen.getByRole("region", { name: /^(Change|Stop using|Remove) / });
@@ -179,7 +199,7 @@ const senderRow = () => {
 
 async function openDialog(rig: Rig) {
   await rig.user.click(await viewButton());
-  return within(await screen.findByRole("dialog", { name: `View ${name} as the dealer` }));
+  return within(await screen.findByRole("dialog", { name: `View ${name} as dealer admin` }));
 }
 
 describe("starting a view", () => {
@@ -214,12 +234,12 @@ describe("starting a view", () => {
     server.use(list.handler);
     const rig = setup({ route: `${paths.dealers}?closed=1`, status: "Closed", extra: [paths.dealer(tenantId)] });
     // R1: the dealer list's Actions column offers it for open dealers only.
-    expect(await screen.findByRole("button", { name: `View ${name} as dealer admin` })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "View Closed Example Cars as dealer admin" })).not.toBeInTheDocument();
+    expect(await screen.findByRole("button", { name: `View as dealer admin, ${name}` })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "View as dealer admin, Closed Example Cars" })).not.toBeInTheDocument();
     // The dealer page of a Closed dealer: no entry, and a line saying why.
     await rig.user.click(screen.getByRole("button", { name: `Test go to ${paths.dealer(tenantId)}` }));
     expect(await screen.findByText(/no one can view it as the dealer/)).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /as dealer admin$/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^View as dealer admin/ })).not.toBeInTheDocument();
   });
 
   it("Closed_dealer_address_says_why_and_starts_nothing", async () => {
@@ -316,7 +336,7 @@ describe("starting a view", () => {
 
   it("No_session_shows_the_start_form_in_place_inside_the_staff_console", async () => {
     const rig = setup({ route: settingsAt });
-    expect(await screen.findByRole("heading", { level: 1, name: `View ${name} as the dealer` })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { level: 1, name: `View ${name} as dealer admin` })).toBeInTheDocument();
     expect(within(screen.getByRole("navigation", { name: "Main menu" })).getByRole("link", { name: "Dealers" })).toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "Viewing as the dealer" })).not.toBeInTheDocument();
     expect(areaRequests(rig)).toEqual([]);
@@ -425,7 +445,7 @@ describe("the banner", () => {
 describe("ending a view", () => {
   it("Stop_ends_the_session_and_returns_to_the_dealer_page", async () => {
     const rig = setup({ route: paths.viewAs(tenantId).overview, sessions: [liveSession(1)] });
-    await findBanner();
+    await nameShown();
     await rig.user.click(screen.getByRole("button", { name: "Stop and return to staff console" }));
     await waitFor(() => {
       expect(rig.app.location().startsWith(paths.dealerTexting(tenantId))).toBe(true);
@@ -437,11 +457,19 @@ describe("ending a view", () => {
       expect(adminQueries(rig)).toEqual([]);
     });
     expect(screen.queryByText(/You left the view/)).not.toBeInTheDocument();
+    // `gcTime: 0`: no run of the renew or end (whose variables are the session id) is kept once the banner has gone.
+    await waitFor(() => {
+      expect(rig.app.queryClient.getMutationCache().getAll().filter((m) => m.state.variables === mine)).toEqual([]);
+    });
+    // The person's own action: the dealer page's heading takes focus.
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { level: 1, name })).toHaveFocus();
+    });
   });
 
   it("A_stop_that_fails_leaves_and_says_when_the_view_ends", async () => {
     const rig = setup({ route: paths.viewAs(tenantId).overview, sessions: [liveSession(1)] });
-    await findBanner();
+    await nameShown();
     rig.fake.raceNext("end");
     await rig.user.click(screen.getByRole("button", { name: "Stop and return to staff console" }));
     await waitFor(() => {
@@ -471,8 +499,13 @@ describe("ending a view", () => {
     if (code === "impersonation-invalid") rig.fake.setSessionMine(mine, false);
     await rig.user.click(within(panel()).getByRole("button", { name: "Save change" }));
     const notice = await screen.findByText(notices[code]);
-    expect(rig.app.location().startsWith(paths.dealerTexting(tenantId))).toBe(true);
-    expect(screen.getByText("Anything you had not saved was not sent.")).toBeInTheDocument();
+    expect(rig.app.location()).toBe(paths.dealerTexting(tenantId));
+    // The notice clears its router state once read, and stays on screen.
+    await waitFor(() => {
+      expect(rig.app.locationState()).toBeNull();
+    });
+    expect(screen.getByText(notices[code])).toBeInTheDocument();
+    expect(screen.getByText("Anything you had not saved has not been saved.")).toBeInTheDocument();
     await waitFor(() => {
       expect(notice.closest("[tabindex='-1']")).toHaveFocus();
     });
@@ -494,7 +527,7 @@ describe("ending a view", () => {
   it("Expiry_by_the_clock_stops_the_view", async () => {
     const rig = setup({ route: paths.viewAs(tenantId).overview, sessions: [liveSession(1)] });
     await findBanner();
-    await tick(rig);
+    await tick();
     const before = areaRequests(rig).length;
     const reads = listReads(rig);
     await advance(rig.clock, 20 * 60_000);
@@ -527,7 +560,9 @@ describe("ending a view", () => {
     await held.arrived;
     const reads = listReads(rig);
     rig.shift.minutes = -1; // the server still holds the session as live when the save arrives
-    await advance(rig.clock, 60_000);
+    // After the save, the list no longer shows the session (the server's time has come).
+    server.use(http.get(`/ops/tenants/${tenantId}/impersonation`, () => HttpResponse.json([]), { once: true }));
+    await advance(rig.clock, 60_000, { settle: false });
     for (let i = 0; i < 20; i += 1) await act(() => Promise.resolve());
     // Waiting for the save's answer: nothing read, still in the view.
     expect(listReads(rig)).toBe(reads);
@@ -542,12 +577,15 @@ describe("ending a view", () => {
     await findBanner();
     await rig.user.click(screen.getByRole("button", { name: `Test go to ${paths.dealer(tenantId)}` }));
     expect(
-      await toasts().findByText(`You left the view of ${name}. It stays open for 20 minutes more: choose View as dealer admin on the dealer's page to carry on.`),
+      await toasts().findByText(`You left the view of ${name}. It stays open for 20 more minutes: choose View as dealer admin on the dealer's page to carry on.`),
     ).toBeInTheDocument();
     expect(rig.fake.sessions()[0]?.endedAt).toBeNull();
     expect(isRemembered(tenantId, mine)).toBe(false);
     await waitFor(() => {
       expect(adminQueries(rig)).toEqual([]);
+    });
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { level: 1, name })).toHaveFocus();
     });
     const dialog = await openDialog(rig);
     expect(await dialog.findByRole("button", { name: "Carry on viewing" })).toBeInTheDocument();
@@ -616,7 +654,6 @@ describe("isolation and requests", () => {
     expect(areaRequests(first).every((r) => r.session === mine)).toBe(true);
     // A reload: the page and its memory are gone; the server's session is not.
     first.app.unmount();
-    const { forgetViewAsSessions } = await import("./sessionStore");
     forgetViewAsSessions();
     const second = setup({ route: settingsAt, sessions: [liveSession(1)] });
     await findBanner();
@@ -635,7 +672,7 @@ describe("isolation and requests", () => {
       expect(banner()).toHaveTextContent(name);
     });
     await rig.user.click(screen.getByRole("button", { name: `Test go to ${paths.viewAs(otherId).overview}` }));
-    expect(await screen.findByRole("heading", { level: 1, name: "View Second Example Cars as the dealer" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { level: 1, name: "View Second Example Cars as dealer admin" })).toBeInTheDocument();
     // Nothing of A on the page; only the staff toast says that A's view was left (and stays open on the server).
     const page = document.body.cloneNode(true) as HTMLElement;
     for (const region of page.querySelectorAll("[aria-label='Notifications'], [aria-live]")) region.remove();
@@ -685,17 +722,19 @@ describe("isolation and requests", () => {
     const setItem = vi.spyOn(Storage.prototype, "setItem");
     const cookie = vi.spyOn(Document.prototype, "cookie", "set");
     const logs = (["log", "info", "warn", "error", "debug"] as const).map((level) => vi.spyOn(console, level));
-    const rig = setup({ route: paths.dealer(tenantId), extra: [paths.viewAs(tenantId).settings] });
-    const seenText: string[] = [];
+    const rig = setup({ route: paths.dealer(tenantId), extra: [paths.viewAs(tenantId).settings, paths.dealer(tenantId)] });
+    // Every DOM snapshot, attributes included (live regions, toasts, data attributes, links).
+    const snapshots: string[] = [];
     const observer = new MutationObserver(() => {
-      seenText.push(document.body.textContent);
+      snapshots.push(document.body.innerHTML);
     });
-    observer.observe(document.body, { subtree: true, childList: true, characterData: true });
+    observer.observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true });
+    const goTo = (to: string) => rig.user.click(screen.getByRole("button", { name: `Test go to ${to}` }));
     // Start.
     const dialog = await openDialog(rig);
     await rig.user.type(await dialog.findByLabelText(/Reason/), "Help");
     await rig.user.click(dialog.getByRole("button", { name: "Start viewing" }));
-    await findBanner();
+    await nameShown();
     const id = rig.fake.sessions()[0]?.sessionId ?? "";
     expect(id).not.toBe("");
     // Renew.
@@ -704,32 +743,234 @@ describe("isolation and requests", () => {
     await waitFor(() => {
       expect(announcer()).toHaveTextContent(/You can carry on viewing/);
     });
-    // Resume after leaving by navigation, through the list.
-    await rig.user.click(screen.getByRole("button", { name: `Test go to ${paths.viewAs(tenantId).settings}` }));
-    await rig.user.click(within(screen.getByRole("navigation", { name: "Main menu" })).getByRole("link", { name: "History" }));
-    // Stop.
+    // Leave by navigation, then come back: nothing in memory, so the list resumes it.
+    await goTo(paths.dealer(tenantId));
+    await toasts().findByText(/You left the view/);
+    const reads = listReads(rig);
+    await goTo(paths.viewAs(tenantId).settings);
+    await nameShown();
+    expect(listReads(rig)).toBe(reads + 1);
+    // An error path: a stop that is not confirmed (its toast), the session still open on the server.
+    rig.fake.raceNext("end");
     await rig.user.click(screen.getByRole("button", { name: "Stop and return to staff console" }));
-    await waitFor(() => {
-      expect(rig.app.location().startsWith(paths.dealerTexting(tenantId))).toBe(true);
-    });
-    // A forced stop on a new view.
-    await rig.user.click(screen.getByRole("button", { name: `Test go to ${paths.viewAs(tenantId).settings}` }));
-    await rig.user.type(await screen.findByLabelText(/Reason/), "Again");
-    await rig.user.click(screen.getByRole("button", { name: "Start viewing" }));
-    await findBanner();
-    const second = rig.fake.sessions()[1]?.sessionId ?? "";
-    rig.fake.endSession(second);
+    await toasts().findByText(/We could not confirm that viewing/);
+    // Back again (resumed through the list), then a forced stop.
+    await goTo(paths.viewAs(tenantId).settings);
+    await nameShown();
+    rig.fake.endSession(id);
     await rig.user.click(within(screen.getByRole("navigation", { name: "Main menu" })).getByRole("link", { name: "History" }));
     expect(await screen.findByText(notices["impersonation-ended"])).toBeInTheDocument();
     observer.disconnect();
-    for (const secret of [id, second]) {
-      expect(setItem.mock.calls.flat().join(" ")).not.toContain(secret);
-      expect(cookie.mock.calls.flat().join(" ")).not.toContain(secret);
-      for (const log of logs) expect(JSON.stringify(log.mock.calls)).not.toContain(secret);
-      expect(rig.app.locations.join(" ")).not.toContain(secret);
-      expect(JSON.stringify(rig.app.states)).not.toContain(secret);
-      expect(seenText.some((text) => text.includes(secret))).toBe(false);
-    }
+    snapshots.push(document.body.innerHTML);
+    expect(setItem.mock.calls.flat().join(" ")).not.toContain(id);
+    expect(cookie.mock.calls.flat().join(" ")).not.toContain(id);
+    for (const log of logs) expect(JSON.stringify(log.mock.calls)).not.toContain(id);
+    expect(rig.app.locations.join(" ")).not.toContain(id);
+    expect(JSON.stringify(rig.app.states)).not.toContain(id);
+    expect(snapshots.some((html) => html.includes(id))).toBe(false);
     expect(localStorage.length + sessionStorage.length).toBe(0);
+  });
+});
+
+describe("late answers (fix round 1)", () => {
+  it("A_renew_answering_after_leaving_is_not_kept", async () => {
+    const rig = setup({ route: paths.viewAs(tenantId).overview, sessions: [liveSession(1)], extra: [paths.dealer(tenantId)] });
+    await nameShown();
+    await advance(rig.clock, 16 * 60_000);
+    const held = rig.fake.hold("POST", `/ops/tenants/${tenantId}/impersonation/${mine}/renew`);
+    await rig.user.click(screen.getByRole("button", { name: "Stay 30 more minutes" }));
+    await held.arrived;
+    await rig.user.click(screen.getByRole("button", { name: `Test go to ${paths.dealer(tenantId)}` }));
+    await toasts().findByText(/You left the view/);
+    held.release();
+    await tick();
+    expect(isRemembered(tenantId, mine)).toBe(false);
+    expect(rig.app.location()).toBe(paths.dealerTexting(tenantId));
+  });
+
+  it("A_renew_answering_after_a_forced_stop_is_not_kept", async () => {
+    const rig = setup({ route: paths.viewAs(tenantId).overview, sessions: [liveSession(1)] });
+    await nameShown();
+    await advance(rig.clock, 16 * 60_000);
+    const held = rig.fake.hold("POST", `/ops/tenants/${tenantId}/impersonation/${mine}/renew`);
+    await rig.user.click(screen.getByRole("button", { name: "Stay 30 more minutes" }));
+    await held.arrived;
+    // While the renew waits, an area read is refused with a session end reason: the view stops.
+    server.use(
+      http.get("/api/admin/history", () =>
+        problemResponse(403, "forbidden", "The impersonation session is not valid.", { reasonCode: "impersonation-ended" }),
+      ),
+    );
+    await rig.user.click(within(screen.getByRole("navigation", { name: "Main menu" })).getByRole("link", { name: "History" }));
+    expect(await screen.findByText(notices["impersonation-ended"])).toBeInTheDocument();
+    // The renew then succeeds on the server: its answer must not bring the session back into memory.
+    held.release();
+    await tick();
+    expect(rig.fake.sessions()[0]?.expiresAt).toBe(minutes(46));
+    expect(isRemembered(tenantId, mine)).toBe(false);
+    expect(rig.app.location()).toBe(paths.dealerTexting(tenantId));
+  });
+
+  it("A_start_answering_after_leaving_the_dealer_page_opens_nothing", async () => {
+    const rig = setup({ route: paths.dealer(tenantId), extra: [paths.dealers] });
+    server.use(...fakeTenantListHandler());
+    const dialog = await openDialog(rig);
+    await rig.user.type(await dialog.findByLabelText(/Reason/), "Help");
+    const held = rig.fake.hold("POST", `/ops/tenants/${tenantId}/impersonation`);
+    await rig.user.click(dialog.getByRole("button", { name: "Start viewing" }));
+    await held.arrived;
+    // The dialog is modal: leave as the browser's Back or an address would, past its focus trap.
+    act(() => {
+      // Outside the modal dialog the page is inert, so the button is found by its text rather than its role.
+      const leave = [...document.querySelectorAll("button")].find((b) => b.textContent === `Test go to ${paths.dealers}`);
+      if (leave !== undefined) fireEvent.click(leave);
+    });
+    await waitFor(() => {
+      expect(rig.app.location()).toBe(paths.dealers);
+    });
+    held.release();
+    await tick();
+    expect(rig.app.location()).toBe(paths.dealers);
+    const opened = rig.fake.sessions()[0]?.sessionId ?? "";
+    expect(isRemembered(tenantId, opened)).toBe(false);
+    // The session the server opened is offered the next time, never taken on by itself.
+    await rig.user.click(await viewButton());
+    expect(await screen.findByRole("button", { name: "Carry on viewing" })).toBeInTheDocument();
+  });
+});
+
+describe("fix round 1", () => {
+  it("A_browser_clock_more_than_an_hour_fast_still_views", async () => {
+    // The server's clock is 61 minutes behind: beyond the bounded offset, so the view first thinks the time ran out.
+    const serverNow = new Date(fakeServerNow.getTime() - 61 * 60_000);
+    const rig = setup({ route: paths.viewAs(tenantId).overview, sessions: [liveSession(1, serverNow)], skew: -61 });
+    await nameShown();
+    await tick();
+    expect(banner()).toHaveTextContent("20 minutes left");
+    expect(rig.app.location()).toBe(paths.viewAs(tenantId).overview);
+    await advance(rig.clock, 19 * 60_000);
+    expect(banner()).toHaveTextContent("1 minute left");
+  });
+
+  it("Stop_then_leaving_quickly_says_nothing_about_the_view_staying_open", async () => {
+    const rig = setup({ route: paths.viewAs(tenantId).overview, sessions: [liveSession(1)], extra: [paths.dealers] });
+    server.use(...fakeTenantListHandler());
+    await nameShown();
+    const held = rig.fake.hold("DELETE", `/ops/tenants/${tenantId}/impersonation/${mine}`);
+    await rig.user.click(screen.getByRole("button", { name: "Stop and return to staff console" }));
+    await held.arrived;
+    await rig.user.click(screen.getByRole("button", { name: `Test go to ${paths.dealers}` }));
+    held.release();
+    await tick();
+    expect(screen.queryByText(/stays open/)).not.toBeInTheDocument();
+    expect(rig.fake.sessions()[0]?.endedAt).not.toBeNull();
+  });
+
+  it("A_refusal_while_stop_is_on_its_way_completes_the_stop", async () => {
+    const rig = setup({ route: settingsAt, sessions: [liveSession(1)] });
+    await nameShown();
+    await screen.findByRole("table", { name: "Texting" });
+    await rig.user.click(within(senderRow()).getByRole("button", { name: /^Change/ }));
+    await rig.user.type(within(panel()).getByLabelText(/New value/), "Typed by staff");
+    const held = rig.fake.hold("DELETE", `/ops/tenants/${tenantId}/impersonation/${mine}`);
+    await rig.user.click(screen.getByRole("button", { name: "Stop and return to staff console" }));
+    await held.arrived;
+    // The session is already ended in the fake's eyes? Not yet: end it as the Stop will, then a save is refused.
+    rig.fake.endSession(mine);
+    await rig.user.click(within(panel()).getByRole("button", { name: "Save change" }));
+    await waitFor(() => {
+      expect(within(panel()).getByText("Viewing as the dealer has ended. Nothing was saved.")).toBeInTheDocument();
+    });
+    held.release();
+    expect((await screen.findAllByText(`You stopped viewing as ${name}.`)).length).toBeGreaterThan(0);
+    expect(screen.queryByText(notices["impersonation-ended"])).not.toBeInTheDocument();
+  });
+
+  it("A_start_refused_because_the_dealer_was_closed_says_so", async () => {
+    const rig = setup({ route: paths.dealer(tenantId) });
+    const dialog = await openDialog(rig);
+    await rig.user.type(await dialog.findByLabelText(/Reason/), "Help");
+    rig.fake.setStatus("Closed");
+    await rig.user.click(dialog.getByRole("button", { name: "Start viewing" }));
+    expect(await dialog.findByText(`${name} is Closed, so no one can view it as the dealer.`)).toBeInTheDocument();
+    expect(dialog.queryByRole("button", { name: "Start viewing" })).not.toBeInTheDocument();
+    expect(rig.fake.sessions()).toEqual([]);
+  });
+
+  it("A_start_refused_for_its_reason_marks_the_field", async () => {
+    const rig = setup({ route: paths.dealer(tenantId) });
+    const dialog = await openDialog(rig);
+    await rig.user.type(await dialog.findByLabelText(/Reason/), "Help");
+    server.use(
+      http.post(`/ops/tenants/${tenantId}/impersonation`, () =>
+        problemResponse(400, "validation-failed", "The request is not valid.", { errors: { reason: ["Required, 1 to 500 characters."] } }),
+      ),
+    );
+    await rig.user.click(dialog.getByRole("button", { name: "Start viewing" }));
+    expect(await dialog.findByText("Enter a reason of 1 to 500 characters.")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(dialog.getByLabelText(/Reason/)).toHaveFocus();
+    });
+  });
+
+  it.each([
+    ["no answer", () => HttpResponse.error()],
+    ["a server error", () => problemResponse(503, "unavailable", "Unavailable.")],
+  ])("A_renew_that_fails_with_%s_says_so_and_keeps_the_view", async (_, answer) => {
+    const rig = setup({ route: paths.viewAs(tenantId).overview, sessions: [liveSession(1)] });
+    await nameShown();
+    await advance(rig.clock, 16 * 60_000);
+    server.use(http.post(`/ops/tenants/${tenantId}/impersonation/${mine}/renew`, answer));
+    await rig.user.click(screen.getByRole("button", { name: "Stay 30 more minutes" }));
+    expect(await within(banner()).findAllByText("We could not extend the view. Try again.")).toHaveLength(2);
+    expect(announcer()).toHaveTextContent("We could not extend the view. Try again.");
+    expect(rig.app.location()).toBe(paths.viewAs(tenantId).overview);
+  });
+
+  it.each([
+    ["403 (not the starter)", "impersonation-invalid", (rig: Rig) => { rig.fake.setSessionMine(mine, false); }],
+    [
+      "404",
+      "impersonation-invalid",
+      () => { server.use(http.post(`/ops/tenants/${tenantId}/impersonation/${mine}/renew`, () => problemResponse(404, "not-found", "Not found."))); },
+    ],
+    ["tenant-closed", "tenant-closed", (rig: Rig) => { rig.fake.setStatus("Closed"); }],
+  ] as const)("A_renew_refused_with_%s_stops_the_view", async (_, code, arrange) => {
+    const rig = setup({ route: paths.viewAs(tenantId).overview, sessions: [liveSession(1)] });
+    await nameShown();
+    await advance(rig.clock, 16 * 60_000);
+    arrange(rig);
+    await rig.user.click(screen.getByRole("button", { name: "Stay 30 more minutes" }));
+    expect(await screen.findByText(notices[code])).toBeInTheDocument();
+    expect(isRemembered(tenantId, mine)).toBe(false);
+  });
+
+  it.each(["focus", "visibilitychange"] as const)("The_time_left_is_worked_out_again_on_%s", async (event) => {
+    const rig = setup({ route: paths.viewAs(tenantId).overview, sessions: [liveSession(1)] });
+    await nameShown();
+    await tick();
+    // The computer slept: the time moved, no timer ran.
+    rig.clock.jump(7 * 60_000);
+    expect(banner()).toHaveTextContent("20 minutes left");
+    act(() => {
+      if (event === "focus") window.dispatchEvent(new Event("focus"));
+      else document.dispatchEvent(new Event("visibilitychange"));
+    });
+    expect(banner()).toHaveTextContent("13 minutes left");
+  });
+
+  it("The_warning_is_announced_once", async () => {
+    const rig = setup({ route: paths.viewAs(tenantId).overview, sessions: [liveSession(1)] });
+    await nameShown();
+    const said: string[] = [];
+    const observer = new MutationObserver(() => {
+      said.push(announcer().textContent);
+    });
+    observer.observe(announcer(), { subtree: true, childList: true, characterData: true });
+    await advance(rig.clock, 15 * 60_000);
+    await advance(rig.clock, 60_000);
+    await advance(rig.clock, 60_000);
+    observer.disconnect();
+    expect(said.filter((text) => text !== "")).toEqual(["5 minutes left. Choose Stay 30 more minutes to carry on viewing."]);
   });
 });

@@ -38,6 +38,10 @@ export interface ViewAsBannerProps {
   onLost: (reason: SessionEndReason) => void;
   /** Leave the view for the dealer's page, with this toast. */
   onLeave: (toast: string, tone?: Tone) => void;
+  /** Stop was pressed (before its answer). */
+  onStopPressed: () => void;
+  /** The view is stopping or has gone: a late renewal's answer is then ignored. */
+  isStopped: () => boolean;
 }
 
 /**
@@ -51,7 +55,7 @@ export interface ViewAsBannerProps {
  * - Stop (`endImpersonation`): 204 or 404 leave with "You stopped viewing". Any other outcome leaves too, saying the end was not
  *   confirmed and when the view ends by itself.
  */
-export function ViewAsBanner({ name, suspended, session, msLeft, clock, onRenewed, onLost, onLeave }: ViewAsBannerProps) {
+export function ViewAsBanner({ name, suspended, session, msLeft, clock, onRenewed, onLost, onLeave, onStopPressed, isStopped }: ViewAsBannerProps) {
   const runOnce = useSingleFlight();
   const timeRef = useRef<HTMLParagraphElement>(null);
   const [announcement, setAnnouncement] = useState("");
@@ -76,6 +80,8 @@ export function ViewAsBanner({ name, suspended, session, msLeft, clock, onRenewe
   }, [focusTime]);
 
   const renew = useAppMutation({
+    // Nothing of a finished run (the session id) is kept in the mutation cache.
+    gcTime: 0,
     mutationFn: async (id: string, { api }) => {
       const { data, error, response } = await api.POST("/ops/tenants/{tenantId}/impersonation/{sessionId}/renew", {
         params: { path: { tenantId, sessionId: id } },
@@ -85,6 +91,7 @@ export function ViewAsBanner({ name, suspended, session, msLeft, clock, onRenewe
     },
   });
   const end = useAppMutation({
+    gcTime: 0,
     mutationFn: async (id: string, { api }) => {
       const { error, response } = await api.DELETE("/ops/tenants/{tenantId}/impersonation/{sessionId}", { params: { path: { tenantId, sessionId: id } } });
       if (!response.ok && response.status !== 404) throw toApiError(response, error);
@@ -102,9 +109,11 @@ export function ViewAsBanner({ name, suspended, session, msLeft, clock, onRenewe
       setRenewFailed(false);
       try {
         const answer = await renew.mutateAsync(sessionId);
+        if (isStopped()) return;
         renewed({ ...session, ...answer });
       } catch (error) {
-        if (isSessionEnded(error)) return;
+        // A late answer, after the view stopped or was left: nothing more to do or say.
+        if (isSessionEnded(error) || isStopped()) return;
         if (error instanceof ApiError && error.status < 500) {
           if (error.status === 401) return; // the sign-in layer takes over
           const code = reasonCodeOf(error);
@@ -116,6 +125,7 @@ export function ViewAsBanner({ name, suspended, session, msLeft, clock, onRenewe
           if (error.status === 409 && error.type === problemType("impersonation-expired")) {
             // Ended, expired, past 8 hours, or renewed at the same moment in another tab: the list tells.
             const fresh = await readSessionList(tenantId, clock).catch(() => undefined);
+            if (isStopped()) return;
             const listed = fresh?.sessions.find((s) => s.mine && s.sessionId === sessionId);
             if (fresh !== undefined && listed !== undefined) {
               renewed(sessionFromList(tenantId, listed, fresh.offsetMs));
@@ -135,6 +145,7 @@ export function ViewAsBanner({ name, suspended, session, msLeft, clock, onRenewe
 
   const stop = () => {
     void runOnce(async () => {
+      onStopPressed();
       try {
         await end.mutateAsync(sessionId);
       } catch (error) {

@@ -65,3 +65,28 @@ export function forgetSession(tenantId: string, sessionId?: string): void {
 export function forgetViewAsSessions(): void {
   sessions.clear();
 }
+
+/** Views mounted per dealer: a remount in the same commit (StrictMode) is not a departure (see `ViewAsRoute`). */
+const mountedViews = new Map<string, number>();
+
+/** A view of `tenantId` mounted; returns the release, which tells whether no view of that dealer is mounted any more. */
+export function noteViewMounted(tenantId: string): () => boolean {
+  const key = keyOf(tenantId);
+  mountedViews.set(key, (mountedViews.get(key) ?? 0) + 1);
+  let released = false;
+  return () => {
+    if (!released) {
+      released = true;
+      mountedViews.set(key, Math.max((mountedViews.get(key) ?? 1) - 1, 0));
+    }
+    const left = (mountedViews.get(key) ?? 0) === 0;
+    if (left) mountedViews.delete(key);
+    return left;
+  };
+}
+
+/** For tests: everything this module holds, sessions and mounted views. */
+export function resetViewAsState(): void {
+  sessions.clear();
+  mountedViews.clear();
+}

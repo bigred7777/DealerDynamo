@@ -1,7 +1,7 @@
 import { readApi } from "../../api/client";
 import { toApiError } from "../../api/problem";
 import type { components } from "../../api/schema";
-import { clockOffset } from "../../app/serverClock";
+import { clockOffset, rawClockOffset } from "../../app/serverClock";
 import { dealerKey } from "../dealers/useDealer";
 import type { ViewAsClock } from "./clock";
 import type { ViewAsSession } from "./sessionStore";
@@ -13,6 +13,8 @@ export type OpenSession = components["schemas"]["OpsImpersonationSessionView"];
 export interface SessionList {
   sessions: OpenSession[];
   offsetMs: number;
+  /** The offset however large (`offsetMs` ignores one beyond an hour); undefined without a `Date` header. */
+  rawOffsetMs: number | undefined;
 }
 
 /** The dealer's open sessions (`GET /ops/tenants/{id}/impersonation`), under the dealer's key: a status change refreshes it too. */
@@ -30,7 +32,9 @@ export async function readSessionList(tenantId: string, clock: ViewAsClock, sign
     ...(signal === undefined ? {} : { signal }),
   });
   if (data === undefined || !response.ok) throw toApiError(response, error);
-  return { sessions: data, offsetMs: offsetOf(response, clock) };
+  const readAt = clock.now().getTime();
+  const date = response.headers.get("Date");
+  return { sessions: data, offsetMs: clockOffset(date, readAt), rawOffsetMs: rawClockOffset(date, readAt) };
 }
 
 /** The newest open session the calling staff member started (the list is newest first). */
@@ -58,4 +62,20 @@ export function sessionFromList(tenantId: string, open: OpenSession, offsetMs: n
 export function sessionFromStart(tenantId: string, started: { sessionId: string; expiresAt: string }, offsetMs: number): ViewAsSession {
   const expiresAt = Date.parse(started.expiresAt);
   return { tenantId: tenantId.toLowerCase(), sessionId: started.sessionId, expiresAt, capAt: expiresAt - sessionLifetimeMs + sessionMaximumMs, offsetMs };
+}
+
+/**
+ * The staff member's session `sessionId` as a list answer shows it, when the view's own clock said it had ended. The list shows only
+ * live sessions, so the server says it is not over: it is taken with the offset of that answer, however large (a browser clock more
+ * than an hour off is ignored by `offsetMs`), so its time left is the server's. Without a `Date` header nothing tells the time left:
+ * it is given one minute, and checked again then. Undefined when the list does not show it (it is over).
+ */
+export function stillLive(tenantId: string, sessionId: string, list: SessionList | undefined, clock: ViewAsClock): ViewAsSession | undefined {
+  const listed = list?.sessions.find((s) => s.mine && s.sessionId === sessionId);
+  if (list === undefined || listed === undefined) return undefined;
+  const now = clock.now().getTime();
+  const expiresAt = Date.parse(listed.expiresAt);
+  const offsetMs = list.rawOffsetMs ?? expiresAt - now - 60_000;
+  const session = sessionFromList(tenantId, listed, offsetMs);
+  return session.expiresAt - (now + session.offsetMs) > 0 ? session : undefined;
 }

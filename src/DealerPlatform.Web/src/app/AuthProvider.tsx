@@ -258,6 +258,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const sessionStarted = useCallback(
     (restricted?: "enrollmentRequired") => {
       markSessionStarted();
+      // Also covered by the generation tag (`sessionFor`); kept so `isRemembered`, which has no tag, agrees after a sign-in.
       forgetViewAsSessions();
       resetAntiforgery();
       if (restricted !== undefined) {
@@ -300,6 +301,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         // Nobody was signed in here, and now someone is: a write still waiting here belongs to the signed-out visitor, the token
         // too, and the sign-in form is out of date. Check who is signed in.
         markSessionStarted();
+        // As in `sessionStarted`: the generation tag covers `sessionFor`; this keeps `isRemembered` in agreement.
         forgetViewAsSessions();
         resetAntiforgery();
         void refresh();

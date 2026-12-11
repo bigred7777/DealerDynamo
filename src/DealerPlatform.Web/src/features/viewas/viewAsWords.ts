@@ -3,7 +3,7 @@ import type { SessionEndReason } from "../admin/area/sessionEnd";
 
 /** "Harbor Motors'" or "Example Dealer's". */
 export function possessive(name: string): string {
-  return name.endsWith("s") ? `${name}'` : `${name}'s`;
+  return /s$/i.test(name) ? `${name}'` : `${name}'s`;
 }
 
 /** What viewing means, in the start dialog. */
@@ -44,7 +44,7 @@ export function renewedAnnouncement(localEnd: number): string {
 export const renewFailedLine = "We could not extend the view. Try again.";
 
 /** After every forced stop. */
-export const notSentLine = "Anything you had not saved was not sent.";
+export const notSentLine = "Anything you had not saved has not been saved.";
 
 /** The notice on the dealer's page after the view was stopped for `reason`. */
 export function endedNotice(reason: SessionEndReason, name: string): string {
@@ -69,11 +69,13 @@ export function stopUnconfirmedToast(name: string, localEnd: number): string {
 }
 
 export function leftToast(name: string, msLeft: number): string {
-  const left = msLeft < 60_000 ? "less than a minute" : minutesWord(Math.ceil(msLeft / 60_000));
-  return `You left the view of ${name}. It stays open for ${left} more: choose View as dealer admin on the dealer's page to carry on.`;
+  if (msLeft <= 0) return `You left the view of ${name}. Its time has run out.`;
+  const minutes = Math.ceil(msLeft / 60_000);
+  const left = msLeft < 60_000 ? "less than a minute" : minutes === 1 ? "1 more minute" : `${String(minutes)} more minutes`;
+  return `You left the view of ${name}. It stays open for ${left}: choose View as dealer admin on the dealer's page to carry on.`;
 }
 
 /** The start dialog's title. */
 export function startTitle(name: string): string {
-  return `View ${name} as the dealer`;
+  return `View ${name} as dealer admin`;
 }
