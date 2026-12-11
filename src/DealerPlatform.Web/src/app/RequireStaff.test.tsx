@@ -11,6 +11,7 @@ import { fakeSettings } from "../test/fixtures/settings";
 import { problemResponse } from "../test/handlers";
 import { renderApp } from "../test/renderApp";
 import { server } from "../test/server";
+import { appSettled } from "../test/settled";
 import { withRouteElement } from "../test/routeTable";
 import { rememberReturnPath, returnPathFor } from "./returnPath";
 import { routes } from "./routes";
@@ -87,7 +88,7 @@ describe("RequireStaff", () => {
     });
     expect(await screen.findByRole("heading", { level: 1, name: "Your DealerDynamo workspace is being set up" })).toBeInTheDocument();
     expect(app.location()).toBe("/welcome");
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await appSettled();
     expect(calls).toEqual([]);
   });
 

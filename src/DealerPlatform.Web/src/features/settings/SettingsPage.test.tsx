@@ -380,6 +380,19 @@ describe("SettingsPage", () => {
     expect(fake.writes[0]).toMatchObject({ key: "TimeZone", value: "Central Standard Time" });
   });
 
+  it("A_store_only_setting_clears_back_to_the_default", async () => {
+    // Final review D-m6: a store-only setting has no group value.
+    await open({ rows: [...baseRows(), settingRow("email.senderDisplayName", "Maple North Email", north)] }, { path: paths.dealerSettings(tenantId, north) });
+    const button = within(row("Email", "Email sender name")).getByRole("button", { name: /^Clear back/ });
+    expect(button).toHaveAccessibleName("Clear back to the default for email sender name for Example North Store");
+    const user = userEvent.setup();
+    await user.click(button);
+    const clear = panel();
+    expect(within(clear).getByRole("button", { name: "Clear back to the default" })).toBeInTheDocument();
+    expect(within(clear).getByText("Why the store should follow the default. It is kept in the record with your name.")).toBeInTheDocument();
+    expect(within(clear).queryByText(/group value/)).not.toBeInTheDocument();
+  });
+
   it("Lead_source_add_and_remove_need_reasons", async () => {
     const { app, fake, user } = await open();
     const invalidate = vi.spyOn(app.queryClient, "invalidateQueries");
@@ -497,6 +510,17 @@ describe("SettingsPage", () => {
     await screen.findByRole("heading", { level: 2, name: "Contract limits" });
     release();
     expect((await toasts()).getByText("Example Web Leads was removed from the approved lead sources.")).toBeInTheDocument();
+  });
+
+  it("Lead_source_reasons_show_the_shared_character_count", async () => {
+    // Final review D-m7: every reason field counts toward the same limit.
+    const { user } = await open();
+    await user.click(within(table("Approved lead sources")).getByRole("button", { name: "Remove Example Web Leads" }));
+    const dialog = await screen.findByRole("dialog");
+    await user.click(within(dialog).getByRole("textbox", { name: /Reason/ }));
+    await user.paste("x".repeat(460));
+    expect(within(dialog).getByText("460 of 500 characters")).toBeInTheDocument();
+    expect(within(dialog).getByTestId("character-count-announcer")).toHaveTextContent("40 characters left");
   });
 
   it("Lead_sources_without_the_contract_limit_or_without_sources", async () => {

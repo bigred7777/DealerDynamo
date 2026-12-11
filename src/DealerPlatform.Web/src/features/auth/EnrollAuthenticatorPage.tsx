@@ -117,8 +117,10 @@ function Setup({ onVerified }: { onVerified: (codes: string[]) => void }) {
           : result.message;
       setProblem({ id: (problem?.id ?? 0) + 1, title });
       if (isProblem(result.error, "mfa-already-enrolled")) {
-        // Set up elsewhere in the meantime: the session's standing may have changed with it.
+        // Set up elsewhere in the meantime: the session's standing may have changed with it. Reading the setup again gives its
+        // "already set up" answer, so the page shows that state and its way on (not a form that can never succeed).
         void auth.refresh();
+        void setup.refetch();
       }
       return;
     }
@@ -249,7 +251,9 @@ function RecoveryCodes({ codes }: { codes: string[] }) {
       return;
     }
     setBusy(true);
-    await auth.refresh();
+    // Already brought up to date after the code was accepted: a refresh now could only fail (a passing server error would read as
+    // signed out and send a signed-in person to sign-in).
+    if (signedInAccount(auth) === undefined) await auth.refresh();
     setDone(true);
   };
 

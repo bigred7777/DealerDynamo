@@ -4,8 +4,8 @@ import {
   earliestScheduledStartDay,
   firstUtcDayStartingFrom,
   formatDate,
+  formatPeriodDate,
   formatUtcDate,
-  isBeforeLocalDay,
   isBeforeUtcDay,
   isFutureUtcDay,
   isSchedulableStartDay,
@@ -31,15 +31,13 @@ describe("formatDate", () => {
   });
 });
 
-describe("isBeforeLocalDay", () => {
-  const today = new Date(2026, 11, 10, 9, 0);
-
-  it("compares local calendar days, not times", () => {
-    expect(isBeforeLocalDay(new Date(2026, 11, 9, 23, 59), today)).toBe(true);
-    expect(isBeforeLocalDay(new Date(2026, 11, 10, 0, 0), today)).toBe(false);
-    expect(isBeforeLocalDay(new Date(2026, 11, 10, 23, 59), today)).toBe(false);
-    expect(isBeforeLocalDay(new Date(2025, 11, 31), today)).toBe(true);
-    expect(isBeforeLocalDay(new Date(2027, 0, 1), today)).toBe(false);
+describe("formatPeriodDate", () => {
+  it("reads a start at 00:00 UTC by its UTC date and any other instant by the viewer's local date", () => {
+    expect(formatPeriodDate("2026-12-10T00:00:00Z")).toBe("10 Dec 2026");
+    // 9:30 pm on 9 Dec in New York.
+    expect(formatPeriodDate("2026-12-10T02:30:00Z")).toBe("9 Dec 2026");
+    expect(formatPeriodDate("2026-12-10T15:00:00Z")).toBe("10 Dec 2026");
+    expect(formatPeriodDate("not a date")).toBe("");
   });
 });
 

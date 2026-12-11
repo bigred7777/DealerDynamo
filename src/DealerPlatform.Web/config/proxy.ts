@@ -13,7 +13,8 @@ const anyCase = (segment: string) => segment.replace(/[a-z]/g, (c) => `[${c}${c.
  */
 export const serverPathPattern = `^[/\\\\]*(?:${serverSegments.map(anyCase).join("|")})(?:[/\\\\?#%]|$)`;
 
-const loopbackHosts = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
+// `URL.hostname` keeps the brackets of an IPv6 address: the loopback address is "[::1]".
+const loopbackHosts = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
 export interface ApiProxyOptions {
   target: string;

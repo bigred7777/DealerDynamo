@@ -270,6 +270,12 @@ describe("Bring-your-own texting", () => {
     expect(within(panel()).getByRole("button", { name: "Change the STOP setting" })).toBeInTheDocument();
   });
 
+  it("No_different_account_sid_for_a_connection_that_is_not_draft", async () => {
+    // Final review O-m10: as on the email tab, only a Draft with no keys can be swapped.
+    await open({ connections: [draft({ status: "AuthFailed" })] }, { step: "own-account" });
+    expect(within(panel()).queryByRole("button", { name: "Use a different Account SID" })).not.toBeInTheDocument();
+  });
+
   it("Key_fields_are_cleared_and_never_persisted", async () => {
     const logs = (["log", "info", "warn", "error", "debug"] as const).map((level) => vi.spyOn(console, level));
     const { app, fake, user } = await open({ connections: [draft()] }, { step: "own-keys" });
@@ -371,6 +377,24 @@ describe("Bring-your-own texting", () => {
     await typeKeys(user, goodToken);
     expect(await toast("The keys were checked with Twilio and saved.")).toBeInTheDocument();
     expect(writes(fake, "secret")[1]?.ifMatch).toBe(pinned);
+  });
+
+  it("A_reload_that_fails_says_so_and_keeps_the_reload_offer", async () => {
+    // Final review O-m3: never "Reloaded" after a failed read.
+    const { fake, user } = await open({ connections: [draft()] }, { step: "own-keys" });
+    const current = fake.connections()[0];
+    await fetch(new URL(`/ops/tenants/${tenantId}/connections/${current?.id ?? ""}/stop-reply`, window.location.origin), {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "If-Match": `"${current?.rowVersion ?? ""}"` },
+      body: JSON.stringify({ providerHandlesStopReply: true, reason: "Changed meanwhile" }),
+    });
+    await typeKeys(user, goodToken);
+    await within(panel()).findByText("Someone changed this connection after you opened the form, so nothing was stored.");
+    fake.answerWith("connections-list", () => problemResponse(503, "unavailable", "The service is unavailable."));
+    await user.click(within(panel()).getByRole("button", { name: "Reload" }));
+    expect(await within(panel()).findByText("The connection could not be read again. Try Reload again in a moment.")).toBeInTheDocument();
+    expect(within(panel()).getByRole("button", { name: "Reload" })).toBeInTheDocument();
+    expect(screen.queryByText("Reloaded. Enter the keys again.")).not.toBeInTheDocument();
   });
 
   it("Stored_key_shows_hint_only", async () => {
@@ -899,7 +923,7 @@ describe("Bring-your-own texting", () => {
     const { fake, user } = await open({ connections: [connected()], rows, optedInNumbers: ["+15550100099"] }, { step: "test-send", store: north, dealer: { status } });
     if (button === undefined) {
       expect(within(panel()).queryByRole("button", { name: /Send/ })).not.toBeInTheDocument();
-      expect(within(panel()).getAllByText(/Suspended or Closed/).length).toBeGreaterThan(0);
+      expect(within(panel()).getAllByText(/Suspended/).length).toBeGreaterThan(0);
       return;
     }
     await user.type(within(panel()).getByRole("textbox", { name: /Phone number/ }), "+15550100099");

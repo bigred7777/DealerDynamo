@@ -1,6 +1,6 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { delay, http, HttpResponse } from "msw";
+import { http, HttpResponse } from "msw";
 import { describe, expect, it } from "vitest";
 import { axe } from "vitest-axe";
 import type { components } from "../../api/schema";
@@ -24,22 +24,27 @@ interface FakeCreateOptions {
   inviteSent?: boolean;
   /** Answer with this instead of 201. */
   respond?: () => Response | Promise<Response>;
-  /** Milliseconds to wait before answering. */
-  wait?: number;
+  /** Hold every answer until `release()` is called (the save stays under way meanwhile). */
+  hold?: boolean;
 }
 
-/** A fake of POST /ops/tenants that records each body it was sent. */
-function fakeCreate({ inviteSent = true, respond, wait = 0 }: FakeCreateOptions = {}) {
+/** A fake of POST /ops/tenants that records each body it was sent (`release()` lets held answers go). */
+function fakeCreate({ inviteSent = true, respond, hold = false }: FakeCreateOptions = {}) {
   const bodies: CreateTenantRequest[] = [];
+  let release: () => void = () => undefined;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
   server.use(
     http.post("/ops/tenants", async ({ request }) => {
       bodies.push((await request.json()) as CreateTenantRequest);
-      if (wait > 0) await delay(wait);
+      if (hold) await gate;
       if (respond !== undefined) return respond();
       return HttpResponse.json({ tenantId: createdId, adminUserId, inviteSent }, { status: 201 });
     }),
   );
-  return bodies;
+  // Not enumerable, so `expect(bodies).toEqual([...])` compares the bodies only.
+  return Object.defineProperty(bodies, "release", { value: release, enumerable: false }) as CreateTenantRequest[] & { release: () => void };
 }
 
 /** A fake of POST /ops/tenants/{tenantId}/users/{userId}/invite answering each call with the next response. */
@@ -360,6 +365,25 @@ describe("CreateDealerPage", () => {
     });
   });
 
+  it("Send_again_pressed_twice_sends_one_invitation", async () => {
+    // Final review D-m10.
+    fakeCreate({ inviteSent: false });
+    const calls = fakeResend(() => new HttpResponse(null, { status: 204 }));
+    await openForm();
+    const user = userEvent.setup();
+    await fill(user);
+    await user.click(createButton());
+    await screen.findByText(/The dealer was created but the invitation email could not be sent/);
+    // Two presses before the busy state has rendered.
+    const send = screen.getByRole("button", { name: "Send again" });
+    act(() => {
+      send.click();
+      send.click();
+    });
+    expect(await within(await screen.findByRole("region", { name: "Notifications" })).findByText("Invitation sent.")).toBeInTheDocument();
+    expect(calls).toEqual([`${createdId}/${adminUserId}`]);
+  });
+
   it("an invitation that fails again keeps the banner and Send again", async () => {
     fakeCreate({ inviteSent: false });
     const calls = fakeResend(
@@ -398,7 +422,7 @@ describe("CreateDealerPage", () => {
   });
 
   it("Double_submit_sends_one_request", async () => {
-    const bodies = fakeCreate({ wait: 300 });
+    const bodies = fakeCreate({ hold: true });
     const app = await openForm();
     const user = userEvent.setup();
     await fill(user);
@@ -408,6 +432,7 @@ describe("CreateDealerPage", () => {
     // Enter in a field while saving does not send it again either.
     await user.type(adminName(), "{Enter}");
     await user.click(createButton());
+    bodies.release();
 
     await waitFor(() => {
       expect(app.location()).toBe(paths.dealerTexting(createdId));
@@ -416,12 +441,13 @@ describe("CreateDealerPage", () => {
   });
 
   it("two quick Enter presses send one request", async () => {
-    const bodies = fakeCreate({ wait: 300 });
+    const bodies = fakeCreate({ hold: true });
     const app = await openForm();
     const user = userEvent.setup();
     await fill(user);
     // Both presses land before the busy state can render.
     await user.type(adminEmail(), "{Enter}{Enter}");
+    bodies.release();
     await waitFor(() => {
       expect(app.location()).toBe(paths.dealerTexting(createdId));
     });
@@ -431,7 +457,7 @@ describe("CreateDealerPage", () => {
   it("the busy button does not submit at all while saving", async () => {
     // The ref guard would stop a second save only after the form's checks ran; the busy button stops the attempt itself, so an
     // emptied field shows no error.
-    const bodies = fakeCreate({ wait: 400 });
+    const bodies = fakeCreate({ hold: true });
     await openForm();
     const user = userEvent.setup();
     await fill(user);
@@ -442,13 +468,14 @@ describe("CreateDealerPage", () => {
     await user.clear(groupName());
     await user.click(createButton());
     expect(screen.queryByText("Enter the dealer group name.")).not.toBeInTheDocument();
+    bodies.release();
     await waitFor(() => {
       expect(bodies).toHaveLength(1);
     });
   });
 
   it("Back to the dealer list is inert while saving, and says why", async () => {
-    fakeCreate({ wait: 400 });
+    const create = fakeCreate({ hold: true });
     const app = await openForm();
     const user = userEvent.setup();
     await fill(user);
@@ -464,19 +491,21 @@ describe("CreateDealerPage", () => {
     await user.click(screen.getByRole("link", { name: "Back to the dealer list" }));
     expect(app.location()).toBe(paths.newDealer);
     expect(back).toBeDefined();
+    create.release();
     await waitFor(() => {
       expect(app.location()).toBe(paths.dealerTexting(createdId));
     });
   });
 
   it("leaving during a save: success is a toast and does not pull the person back", async () => {
-    fakeCreate({ wait: 300 });
+    const create = fakeCreate({ hold: true });
     const app = await openForm();
     const user = userEvent.setup();
     await fill(user);
     await user.click(createButton());
     await user.click(within(screen.getByRole("navigation", { name: "Main menu" })).getByRole("link", { name: "Dealers" }));
     await screen.findByRole("heading", { level: 1, name: "Dealers" });
+    create.release();
 
     const toasts = within(await screen.findByRole("region", { name: "Notifications" }));
     expect(await toasts.findByText("The dealer “Lakeside Example Group” was created.")).toBeInTheDocument();
@@ -485,13 +514,14 @@ describe("CreateDealerPage", () => {
   });
 
   it("leaving during a save: a failed invitation is a warning that names the dealer group for engineering", async () => {
-    fakeCreate({ wait: 300, inviteSent: false });
+    const create = fakeCreate({ hold: true, inviteSent: false });
     await openForm();
     const user = userEvent.setup();
     await fill(user);
     await user.click(createButton());
     await user.click(within(screen.getByRole("navigation", { name: "Main menu" })).getByRole("link", { name: "Dealers" }));
     await screen.findByRole("heading", { level: 1, name: "Dealers" });
+    create.release();
 
     const toasts = within(await screen.findByRole("region", { name: "Notifications" }));
     expect(
@@ -503,13 +533,14 @@ describe("CreateDealerPage", () => {
   });
 
   it("leaving during a save: an unconfirmed failure is a toast telling the person to check the list", async () => {
-    fakeCreate({ wait: 300, respond: () => HttpResponse.error() });
+    const create = fakeCreate({ hold: true, respond: () => HttpResponse.error() });
     const app = await openForm();
     const user = userEvent.setup();
     await fill(user);
     await user.click(createButton());
     await user.click(within(screen.getByRole("navigation", { name: "Main menu" })).getByRole("link", { name: "Dealers" }));
     await screen.findByRole("heading", { level: 1, name: "Dealers" });
+    create.release();
 
     const toasts = within(await screen.findByRole("region", { name: "Notifications" }));
     expect(

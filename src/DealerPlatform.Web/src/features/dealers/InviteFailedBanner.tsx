@@ -3,6 +3,7 @@ import { useLocation, useNavigate } from "react-router";
 import { ApiError, problemType, toApiError } from "../../api/problem";
 import { describeReason } from "../../api/reasonCodes";
 import { useAppMutation } from "../../api/useAppMutation";
+import { useSingleFlight } from "../../app/useSingleFlight";
 import { Banner, Button, useToast } from "../../ui";
 import styles from "./InviteFailedBanner.module.css";
 import { readInviteFailed } from "./inviteState";
@@ -46,6 +47,8 @@ export function InviteFailedBanner({ tenantId }: { tenantId: string }) {
   const [sent, setSent] = useState(false);
   const [outcome, setOutcome] = useState<Outcome>({ kind: "none" });
   const wrapperRef = useRef<HTMLDivElement>(null);
+  // One send at a time: a second press before the busy state has rendered sends nothing.
+  const runOnce = useSingleFlight();
 
   // Clear only this banner's own state: other state on a dealer page belongs to whoever put it there.
   const ownStatePresent = readInviteFailed(location.state, tenantId) !== undefined;
@@ -101,7 +104,10 @@ export function InviteFailedBanner({ tenantId }: { tenantId: string }) {
               variant="secondary"
               busy={resend.isPending}
               onClick={() => {
-                resend.mutate(adminUserId);
+                void runOnce(async () => {
+                  // The outcome is shown by the mutation's own callbacks; nothing more to do with a refusal here.
+                  await resend.mutateAsync(adminUserId).catch(() => undefined);
+                });
               }}
             >
               Send again

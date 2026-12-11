@@ -3,7 +3,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import type { ReactNode } from "react";
 import { useNavigate } from "react-router";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
 import { describeReason } from "../../api/reasonCodes";
 import { paths, routePatterns } from "../../app/paths";
@@ -17,6 +17,7 @@ import { problemResponse } from "../../test/handlers";
 import { renderApp } from "../../test/renderApp";
 import { withRouteElement } from "../../test/routeTable";
 import { server } from "../../test/server";
+import { appSettled } from "../../test/settled";
 import { DealerLayout } from "./DealerLayout";
 import { inviteFailedState } from "./inviteState";
 
@@ -193,7 +194,7 @@ describe("DealerLayout", () => {
     const user = userEvent.setup();
     const box = within(await choose(user, "Suspend"));
     const reason = box.getByRole("textbox", { name: /Reason/ });
-    const announcer = box.getByTestId("reason-count-announcer");
+    const announcer = box.getByTestId("character-count-announcer");
     await user.click(reason);
     await user.paste("x".repeat(440));
     expect(announcer).toHaveTextContent("");
@@ -337,7 +338,8 @@ describe("DealerLayout", () => {
   });
 
   it("a failure without an answer says nothing was confirmed and is not retried", async () => {
-    const { fake } = await openDealer();
+    const { app, fake } = await openDealer();
+    const invalidate = vi.spyOn(app.queryClient, "invalidateQueries");
     fake.answerStatusWith(() => HttpResponse.error());
     const user = userEvent.setup();
     const box = within(await choose(user, "Suspend"));
@@ -347,10 +349,13 @@ describe("DealerLayout", () => {
     expect(alert).toHaveTextContent("We could not confirm whether the status changed.");
     expect(fake.statusBodies).toHaveLength(1);
     expect(box.getByRole("textbox", { name: /Reason/ })).toHaveValue("Unpaid invoices");
-    // The dealer is read again, so the page shows its real status (page, dialog's check, after the failure).
+    // The dealer is read again, so the page shows its real status (page, dialog's check, after the failure); the lists too (D-m5).
     await waitFor(() => {
       expect(fake.detailRequests()).toBe(3);
     });
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["tenants"] });
+    // The dialog's own check read only the dealer (D-m1).
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ["tenants", "detail", lakesideId], exact: true });
   });
 
   it("a failure that ends after the page was left is reported in a toast", async () => {
@@ -484,6 +489,9 @@ describe("DealerLayout", () => {
     );
     const tick = box.getByRole("checkbox", { name: "I have checked that this change is still right" });
     expect(tick).not.toBeChecked();
+    expect(tick).toHaveAttribute("aria-required", "true");
+    // Final review D-m2: the notice is said once, by the announcer (the banner is not a live region too).
+    expect(box.queryByRole("status")).not.toBeInTheDocument();
     expect(await axe(document.body)).toHaveNoViolations();
     await user.type(box.getByRole("textbox", { name: /Reason/ }), "Extended pilot");
 
@@ -496,7 +504,7 @@ describe("DealerLayout", () => {
     expect(tick).toHaveAccessibleDescription("Tick the box to confirm this change is still right.");
     await user.dblClick(box.getByRole("button", { name: "Set to Trial" }));
     await user.type(box.getByLabelText(/Trial end date/), "{Enter}{Enter}");
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await appSettled();
     expect(fake.statusBodies).toHaveLength(0);
     expect(await axe(document.body)).toHaveNoViolations();
 
@@ -556,7 +564,12 @@ describe("DealerLayout", () => {
     fake.setTenant(lakeside({ status: "Closed" }));
     const user = userEvent.setup();
     const box = within(await choose(user, "Suspend"));
-    expect(await box.findByText("Lakeside Fictional Motors is now Closed, so its status can no longer change.")).toBeInTheDocument();
+    // Said once by the dialog's announcer; the banner shows it without being a live region of its own.
+    await waitFor(() => {
+      expect(box.getByTestId("status-dialog-announcer")).toHaveTextContent("Lakeside Fictional Motors is now Closed, so its status can no longer change.");
+    });
+    expect(box.getAllByText("Lakeside Fictional Motors is now Closed, so its status can no longer change.")).toHaveLength(2);
+    expect(box.queryByRole("status")).not.toBeInTheDocument();
     expect(box.queryByRole("button", { name: "Suspend dealer" })).not.toBeInTheDocument();
     expect(box.getByRole("button", { name: "Cancel" })).toBeInTheDocument();
     expect(box.getByRole("textbox", { name: /Reason/ })).toHaveAttribute("readonly");
@@ -573,11 +586,13 @@ describe("DealerLayout", () => {
     fake.setTenant(lakeside({ status: "Closed" }));
     const user = userEvent.setup();
     const box = within(await choose(user, item));
-    await box.findByText("Lakeside Fictional Motors is now Closed, so its status can no longer change.");
+    await waitFor(() => {
+      expect(box.getByTestId("status-dialog-announcer")).toHaveTextContent("Lakeside Fictional Motors is now Closed, so its status can no longer change.");
+    });
     const input = box.getByLabelText(label);
     expect(input).toHaveAttribute("readonly");
     await user.type(input, "{Enter}{Enter}");
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await appSettled();
     expect(fake.statusBodies).toHaveLength(0);
   });
 
@@ -598,7 +613,7 @@ describe("DealerLayout", () => {
       expect(box.queryByRole("button", { name: confirm })).not.toBeInTheDocument();
     });
     await user.type(box.getByLabelText(label), "{Enter}{Enter}");
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await appSettled();
     expect(fake.statusBodies).toHaveLength(1);
   });
 

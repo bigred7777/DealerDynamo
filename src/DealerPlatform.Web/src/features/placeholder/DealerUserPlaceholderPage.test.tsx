@@ -10,6 +10,7 @@ import { renderApp } from "../../test/renderApp";
 import { routes } from "../../app/routes";
 import { withRouteElement } from "../../test/routeTable";
 import { server } from "../../test/server";
+import { appSettled } from "../../test/settled";
 
 /** Stands in for a staff page: asks for the dealer list the moment it mounts. */
 function StaffFetchingPage() {
@@ -60,7 +61,7 @@ describe("DealerUserPlaceholderPage", () => {
       expect(screen.queryByRole("navigation", { name: "Main menu" })).not.toBeInTheDocument();
       expect(screen.queryByText("Staff dealer list")).not.toBeInTheDocument();
       expect(await axe(document.body)).toHaveNoViolations();
-      await new Promise((resolve) => setTimeout(resolve, 50));
+      await appSettled();
       // Nothing cached for a dealership user.
       expect(app.queryClient.getQueryCache().getAll()).toHaveLength(0);
       app.unmount();

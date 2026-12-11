@@ -9,7 +9,7 @@ import type { components } from "../../api/schema";
 import { useAppMutation } from "../../api/useAppMutation";
 import { earliestScheduledStartDay, formatUtcDate, isSchedulableStartDay, utcDayStartInstant } from "../../app/dates";
 import { useSingleFlight } from "../../app/useSingleFlight";
-import { Banner, Button, Field, Select, TextArea, TextInput, useToast } from "../../ui";
+import { Banner, Button, CharacterCount, Field, maxReasonLength, Select, TextArea, TextInput, useToast } from "../../ui";
 import { maxCount, type LimitDefinition } from "./limitCatalog";
 import { fieldOrder, limitChangeSchema, normalizeCount, type LimitChangeValues } from "./limitChangeForm";
 import { describeWriteFailure, type WriteProblem } from "./limitErrors";
@@ -113,7 +113,7 @@ export function LimitChangeForm({
     defaultValues: { value: "", appliesTo: rooftopId ?? "", starts: "today", startDate: "", contractRef: "", reason: "" },
     shouldFocusError: true,
   });
-  const [starts, typedValue, appliesTo, startDate] = useWatch({ control, name: ["starts", "value", "appliesTo", "startDate"] });
+  const [starts, typedValue, appliesTo, startDate, reasonTyped] = useWatch({ control, name: ["starts", "value", "appliesTo", "startDate", "reason"] });
   const level = definition.groupOnly === true || appliesTo === "" ? null : appliesTo;
 
   const change = useAppMutation({
@@ -161,7 +161,7 @@ export function LimitChangeForm({
     value: definition.kind === "count" ? "The server did not accept this number. Enter a whole number, 0 or more." : "Choose a value.",
     effectiveFrom: "The server did not accept this start. Choose today or a later date.",
     contractRef: "Enter the contract reference, up to 100 characters.",
-    reason: "Enter a reason, up to 500 characters.",
+    reason: `Enter a reason, up to ${String(maxReasonLength)} characters.`,
   };
 
   const onReload = async () => {
@@ -445,6 +445,7 @@ export function LimitChangeForm({
         <Field label="Reason" required help="Why you are making this change. It is kept in the record with your name." error={errors.reason?.message}>
           <TextArea {...register("reason")} />
         </Field>
+        <CharacterCount value={reasonTyped} max={maxReasonLength} />
         {unit !== undefined && starts === "today" && (
           <p className={styles.note}>
             {`Raising the allowance takes effect at once. Paused automated ${unit} resume, and the dealer gets a fresh warning at 80% of the new figure.`}

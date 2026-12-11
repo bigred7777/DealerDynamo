@@ -170,7 +170,8 @@ export function SettingsPage() {
               open({ kind: "clear", key: row.key, level, openerId: clearId });
             }}
           >
-            Clear back to the group value <span className={shared.visuallyHidden}>{`for ${what(row)}`}</span>
+            {row.definition.scope === "Rooftop" ? "Clear back to the default" : "Clear back to the group value"}{" "}
+            <span className={shared.visuallyHidden}>{`for ${what(row)}`}</span>
           </Button>
         )}
       </div>

@@ -68,15 +68,18 @@
   color: var(--color-link-hover);
 }
 
-/* Disabled controls are exempt from contrast rules; these colours still pass 4.5:1. */
-.button:disabled {
+/* Disabled controls are exempt from contrast rules; these colours still pass 4.5:1. A button that keeps focus while unavailable
+   (aria-disabled, not busy) looks the same. */
+.button:disabled,
+.button[aria-disabled="true"]:not(.busy) {
   background: var(--color-disabled-bg);
   border-color: transparent;
   color: var(--color-disabled-text);
   cursor: not-allowed;
 }
 
-.link:disabled {
+.link:disabled,
+.link[aria-disabled="true"]:not(.busy) {
   background: transparent;
   text-decoration: none;
 }

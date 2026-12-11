@@ -64,6 +64,23 @@ describe("fakeOnboarding", () => {
     expect((await stepOf("SmsBrand", null, "brand"))?.status).toBe("WaitingOnProvider");
   });
 
+  it("Locks_texting_and_email_actions_separately_as_the_server_does", async () => {
+    // Final review O-m11: the server's locks are per channel (dd-sms-provisioning, dd-email-provisioning).
+    const platformEmail = connection("Email", { config: { subuser: "dd-example", region: "Global" } });
+    const fake = setUp({ profiles: [null], connections: [managed, platformEmail], rows: brandDone("business-profile") });
+    const release = fake.holdActions();
+    const first = post("/sms/brand", { rooftopId: null });
+    await vi.waitFor(async () => {
+      expect((await stepOf("SmsBrand", null, "brand"))?.status).toBe("InProgress");
+    });
+    // An email action is not held up by the texting one.
+    expect(await post("/email/subuser", {})).toMatchObject({ status: 200, body: { step: "subuser", status: "Done" } });
+    // Another texting action is.
+    expect(await post("/sms/subaccount", { rooftopId: null })).toMatchObject({ status: 409, body: { reasonCode: "provisioning-busy" } });
+    release();
+    expect((await first).status).toBe(200);
+  });
+
   it("Reuses_a_stores_subaccount_only_with_its_id_and_secret", async () => {
     const fake = setUp({ connections: [connection("Sms", { config: {}, secretVersion: 0 })] });
     const answer = await post("/sms/subaccount", { rooftopId: null });

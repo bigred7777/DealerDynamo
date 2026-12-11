@@ -574,9 +574,13 @@ describe("Email onboarding, managed and own domain", () => {
     await user.click(within(dialog()).getByRole("button", { name: "Send the test email" }));
     expect(await within(panel()).findByText("The test email was queued to be sent. The result shows on this step once SendGrid reports it.")).toBeInTheDocument();
     expect(writes(fake, "email/test-send")[0]?.body).toEqual({ rooftopId: south, to: customer });
-    await waitFor(() => {
-      expect(within(panel()).getByRole("textbox", { name: /Email address to send to/ })).toHaveValue("");
-    });
+    // While it is being delivered the form is not shown, and that is said (final review O-m7).
+    expect(await within(panel()).findByText(/The last test email is still being delivered/)).toBeInTheDocument();
+    expect(within(panel()).queryByRole("textbox", { name: /Email address to send to/ })).not.toBeInTheDocument();
+    // Delivered: the form is back, with the address cleared.
+    fake.setStep({ track: "EmailGroup", step: "test-send", status: "Done" });
+    await user.click(within(panel()).getByRole("button", { name: "Refresh now" }));
+    expect(await within(panel()).findByRole("textbox", { name: /Email address to send to/ })).toHaveValue("");
     // The address is personal data: kept nowhere.
     expect(JSON.stringify(app.queryClient.getQueryCache().getAll().map((q) => q.state))).not.toContain(customer);
     expect(JSON.stringify(app.queryClient.getMutationCache().getAll().map((m) => m.state))).not.toContain(customer);

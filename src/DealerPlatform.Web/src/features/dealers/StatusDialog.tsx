@@ -9,10 +9,9 @@ import { useAppMutation } from "../../api/useAppMutation";
 import type { components } from "../../api/schema";
 import { formatUtcDate, localTomorrowInput, utcDayOf, utcDayToInstant } from "../../app/dates";
 import { useSingleFlight } from "../../app/useSingleFlight";
-import { Banner, Button, Checkbox, Dialog, Field, TextArea, TextInput, useToast } from "../../ui";
+import { Banner, Button, CharacterCount, Checkbox, Dialog, Field, maxReasonLength, TextArea, TextInput, useToast } from "../../ui";
 import shared from "../../ui/shared.module.css";
 import {
-  maxReasonLength,
   statusChangedMessage,
   statusChangeText,
   statusFormSchema,
@@ -44,16 +43,6 @@ interface Problem {
   focus: boolean;
 }
 
-/** Characters left at which the count is announced (politely, once per step, not on every keystroke). */
-function countStep(left: number): number | undefined {
-  if (left < 0) return -1;
-  if (left === 0) return 0;
-  if (left <= 10) return 10;
-  if (left <= 25) return 25;
-  if (left <= 50) return 50;
-  return undefined;
-}
-
 const reasonHelp =
   "Why you are making this change. It is kept in the dealer's history with your name. The dealer's own history shows the change " +
   "as made by “DealerDynamo staff”.";
@@ -65,11 +54,6 @@ function statusWords(status: TenantStatus): string {
 
 function emptyingRemoves(trialEnd: string): string {
   return `Emptying it removes the current end date, ${formatUtcDate(trialEnd)}.`;
-}
-
-function countAnnouncement(left: number): string {
-  if (left < 0) return `${String(-left)} characters too many`;
-  return left === 1 ? "1 character left" : `${String(left)} characters left`;
 }
 
 /**
@@ -114,7 +98,8 @@ export function StatusDialog({ tenant, target, today, onClose, onChanged }: Stat
   const [checkFailed, setCheckFailed] = useState(false);
   useEffect(() => {
     const key = dealerKey(tenant.id);
-    void queryClient.invalidateQueries({ queryKey: key }).finally(() => {
+    // Only the dealer itself (not its tabs' queries under the same key), so the confirm button waits for this one read.
+    void queryClient.invalidateQueries({ queryKey: key, exact: true }).finally(() => {
       setChecking(false);
       setCheckFailed(queryClient.getQueryState(key)?.status === "error");
     });
@@ -175,7 +160,8 @@ export function StatusDialog({ tenant, target, today, onClose, onChanged }: Stat
 
   const showFailure = (error: unknown) => {
     const unconfirmed = !(error instanceof ApiError) || error.status >= 500;
-    if (unconfirmed) void queryClient.invalidateQueries({ queryKey: dealerKey(tenant.id) });
+    // It may have changed: the dealer, its tabs and the lists are read again, as after a success.
+    if (unconfirmed) void queryClient.invalidateQueries({ queryKey: ["tenants"] });
     if (!mounted.current) {
       if (error instanceof ApiError && error.status === 401) return;
       toast.show(
@@ -256,21 +242,16 @@ export function StatusDialog({ tenant, target, today, onClose, onChanged }: Stat
     });
   };
 
-  // The count, measured as the server measures: after trimming.
-  const reasonLength = useWatch({ control, name: "reason" }).trim().length;
-  const left = maxReasonLength - reasonLength;
-  const step = countStep(left);
-  const [announced, setAnnounced] = useState<{ step: number | undefined; words: string }>({ step: undefined, words: "" });
-  if (announced.step !== step) {
-    setAnnounced({ step, words: step === undefined ? "" : countAnnouncement(left) });
-  }
+  const reasonTyped = useWatch({ control, name: "reason" });
 
   const typedName = useWatch({ control, name: "confirmName" });
   const nameMatches = target !== "Closed" || typedName.trim() === tenant.name.trim();
   const busy = isSubmitting || change.isPending;
   const changedSinceOpen = !final && tenant.status !== openedFor;
   const acknowledged = ackFor === tenant.status;
-  const announcement = changedSinceOpen
+  const announcement = tenant.status === "Closed" && !refusedClosed
+    ? `${tenant.name} is now Closed, so its status can no longer change.`
+    : changedSinceOpen
     ? `${tenant.name} is now ${statusWords(tenant.status)}. Check that this change is still right.`
     : checkFailed && !final
       ? "We could not check the dealer's latest status."
@@ -313,25 +294,26 @@ export function StatusDialog({ tenant, target, today, onClose, onChanged }: Stat
         </div>
       )}
       {tenant.status === "Closed" && !refusedClosed && (
-        <Banner tone="warn" title={`${tenant.name} is now Closed, so its status can no longer change.`}>
+        <Banner tone="warn" live={false} title={`${tenant.name} is now Closed, so its status can no longer change.`}>
           <p className={styles.line}>It was closed after you opened this window. Closing cannot be undone.</p>
         </Banner>
       )}
-      {/* Always present, so the notices below are announced when they appear (a status Banner mounted with its words often is not). */}
+      {/* Always present, so the notices around it are announced once, here (their Banners are not live regions themselves). */}
       <span aria-live="polite" aria-atomic="true" className={shared.visuallyHidden} data-testid="status-dialog-announcer">
         {announcement}
       </span>
       {checkFailed && !final && (
-        <Banner tone="warn" title="We could not check the dealer's latest status.">
+        <Banner tone="warn" live={false} title="We could not check the dealer's latest status.">
           <p className={styles.line}>You can still continue. The dealer's status shown here may be out of date.</p>
         </Banner>
       )}
       {changedSinceOpen && (
-        <Banner tone="warn" title={`${tenant.name} is now ${statusWords(tenant.status)}.`}>
+        <Banner tone="warn" live={false} title={`${tenant.name} is now ${statusWords(tenant.status)}.`}>
           <p className={styles.line}>Its status changed after you opened this window. Check that this change is still right.</p>
           <Checkbox
             ref={ackRef}
             label="I have checked that this change is still right"
+            aria-required="true"
             checked={acknowledged}
             aria-invalid={ackError && !acknowledged ? true : undefined}
             aria-describedby={ackError && !acknowledged ? ackErrorId : undefined}
@@ -386,12 +368,7 @@ export function StatusDialog({ tenant, target, today, onClose, onChanged }: Stat
         >
           <TextArea aria-describedby={countId} readOnly={final} {...register("reason")} />
         </Field>
-        <p id={countId} className={left < 0 ? styles.countOver : styles.count}>
-          {`${String(reasonLength)} of ${String(maxReasonLength)} characters`}
-        </p>
-        <span aria-live="polite" className={shared.visuallyHidden} data-testid="reason-count-announcer">
-          {announced.words}
-        </span>
+        <CharacterCount value={reasonTyped} max={maxReasonLength} id={countId} always />
         {target === "Closed" && (
           <Field
             label="Type the dealer's name to confirm"

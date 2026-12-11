@@ -1,7 +1,7 @@
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { useForm } from "react-hook-form";
+import { useForm, useWatch } from "react-hook-form";
 import { Link } from "react-router";
 import { ifMatchFromRowVersion } from "../../api/etag";
 import { ApiError, NetworkError, reasonCodeOf, toApiError } from "../../api/problem";
@@ -13,7 +13,7 @@ import { formatDate } from "../../app/dates";
 import { paths } from "../../app/paths";
 import { useAuth } from "../../app/useAuth";
 import { useSingleFlight } from "../../app/useSingleFlight";
-import { Banner, Button, Dialog, ErrorState, Field, Select, Spinner, Table, TextArea, useToast, type Column } from "../../ui";
+import { Banner, Button, CharacterCount, Dialog, ErrorState, Field, maxReasonLength, Select, Spinner, Table, TextArea, useToast, type Column } from "../../ui";
 import shared from "../../ui/shared.module.css";
 import { z } from "zod";
 import { reasonSchema } from "./settingForm";
@@ -56,7 +56,7 @@ function describeFailure(error: unknown, operation: "add" | "remove"): { lines: 
   }
   if (error.status === 404) return { lines: ["Nothing was saved.", "This dealer no longer exists."], refresh: true, gone: false };
   if (error.status === 400 && error.fieldErrors !== undefined) {
-    if (error.fieldErrors["reason"] !== undefined) return { lines: ["Nothing was saved."], refresh: false, gone: false, reasonField: "Enter a reason, up to 500 characters." };
+    if (error.fieldErrors["reason"] !== undefined) return { lines: ["Nothing was saved."], refresh: false, gone: false, reasonField: `Enter a reason, up to ${String(maxReasonLength)} characters.` };
     if (error.fieldErrors["leadSourceId"] !== undefined) {
       return { lines: ["Nothing was saved.", "That lead source no longer exists. The list has been read again: choose another."], refresh: true, gone: false };
     }
@@ -325,8 +325,10 @@ function AddLeadSource({ tenantId, choices, cutShort, showTwilioNote, onClose, o
     handleSubmit,
     setError,
     setFocus,
+    control,
     formState: { errors, isSubmitting },
   } = useForm<AddValues>({ resolver: zodResolver(addSchema), defaultValues: { leadSourceId: "", reason: "" }, shouldFocusError: true });
+  const reasonTyped = useWatch({ control, name: "reason" });
   useEffect(() => {
     headingRef.current?.focus();
   }, []);
@@ -443,6 +445,7 @@ function AddLeadSource({ tenantId, choices, cutShort, showTwilioNote, onClose, o
         >
           <TextArea {...register("reason")} />
         </Field>
+        <CharacterCount value={reasonTyped} max={maxReasonLength} />
         {showTwilioNote && <p className={styles.note}>{twilioNote}</p>}
         <div className={styles.actions}>
           <Button type="submit" variant="primary" busy={busy}>
@@ -478,8 +481,10 @@ function RemoveLeadSource({ tenantId, source, showTwilioNote, onClose, onRemoved
     handleSubmit,
     setError,
     setFocus,
+    control,
     formState: { errors, isSubmitting },
   } = useForm<RemoveValues>({ resolver: zodResolver(removeSchema), defaultValues: { reason: "" }, shouldFocusError: true });
+  const reasonTyped = useWatch({ control, name: "reason" });
   useEffect(() => {
     if (problem !== undefined) bannerRef.current?.focus();
   }, [problem]);
@@ -588,6 +593,7 @@ function RemoveLeadSource({ tenantId, source, showTwilioNote, onClose, onRemoved
         <Field label="Reason" required help="Why the source is removed. It is kept in the record with your name." error={errors.reason?.message}>
           <TextArea {...register("reason")} />
         </Field>
+        <CharacterCount value={reasonTyped} max={maxReasonLength} />
       </form>
     </Dialog>
   );

@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { useEffect, useLayoutEffect, type ReactNode } from "react";
 import { useLocation, useNavigate, type RouteObject } from "react-router";
 import { api } from "../api/client";
@@ -15,7 +15,9 @@ import { renderApp } from "../test/renderApp";
 import { withRouteElement } from "../test/routeTable";
 import { BackButton } from "../test/BackButton";
 import { server } from "../test/server";
+import { appSettled } from "../test/settled";
 import { useToast } from "../ui";
+import { signOutTimeoutMs } from "./AuthProvider";
 import { rememberReturnPath } from "./returnPath";
 import { routes } from "./routes";
 import type { AuthContextValue } from "./authContext";
@@ -322,6 +324,31 @@ describe("AuthProvider", () => {
     expect(screen.queryByText(/Your session has ended/)).not.toBeInTheDocument();
   });
 
+  it("a sign-out that does not answer in 10 seconds is given up and says the server may not have finished", async () => {
+    // Final review F-m5.
+    server.use(
+      http.post("/api/account/logout", () => new Promise<Response>(() => undefined)),
+      ...fakeAccountServer({ kind: "staff", session: "full" }).handlers,
+    );
+    const app = renderApp("/dealers", <AuthReadout />);
+    await waitFor(() => {
+      expect(screen.getByTestId("auth-state")).toHaveTextContent("staff");
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+    try {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime.bind(vi) });
+      await user.click(screen.getByRole("button", { name: "Test sign out" }));
+      expect(app.location()).toBe("/dealers");
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(signOutTimeoutMs);
+      });
+      expect(await screen.findByRole("alert")).toHaveTextContent("Sign-out may not have finished on the server.");
+      expect(app.location()).toBe("/sign-in");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("a failed sign-out still clears local state and says the server may not have finished", async () => {
     server.use(
       http.post("/api/account/logout", () => HttpResponse.error()),
@@ -400,10 +427,9 @@ function tenantsHandler(fake: { state: { session: string } }, account: () => str
   });
 }
 
+/** Lets every answer arrive and what it sets off settle (no request in flight, none new). */
 async function settle() {
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 150));
-  });
+  await appSettled();
 }
 
 describe("AuthProvider: the cache when a session ends", () => {

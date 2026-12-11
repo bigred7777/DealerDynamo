@@ -424,11 +424,6 @@ export function trackSteps(track: OnboardingTrack, mode: AccountMode): readonly 
   return catalog[track].filter((d) => d.modes.includes(mode));
 }
 
-/** The definition of step `id` of `track`, or undefined for one the catalog does not know. */
-export function stepDefinition(track: OnboardingTrack, id: string): StepDefinition | undefined {
-  return catalog[track].find((d) => d.id === id);
-}
-
 /**
  * The wizard step a server step name (or a wizard step id, such as `subaccount`) stands for in `mode`, looked up in `tracks` in order:
  * the server names brand steps when it refuses a store's action (a phone number needs the brand's messaging service). In bring-your-own

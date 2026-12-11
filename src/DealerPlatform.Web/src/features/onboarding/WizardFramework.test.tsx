@@ -440,7 +440,7 @@ describe("onboarding wizard framework", () => {
     }
   });
 
-  it("Waiting_step_polls_and_offers_check_now", async () => {
+  it("Waiting_step_polls_and_offers_refresh_now", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     const { fake, user } = await open(withRow(doneUpTo("business-profile"), { track: "SmsBrand", step: "brand", status: "WaitingOnProvider", updatedAt: "2026-12-08T17:30:00Z" }), {
       path: paths.dealerTexting(tenantId, { step: "brand" }),

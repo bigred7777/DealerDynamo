@@ -11,6 +11,7 @@ import { problemResponse } from "../test/handlers";
 import { renderApp } from "../test/renderApp";
 import { withRouteElement } from "../test/routeTable";
 import { server } from "../test/server";
+import { appSettled } from "../test/settled";
 import { useToast } from "../ui";
 import { routes } from "./routes";
 
@@ -72,10 +73,9 @@ function useTenants() {
   });
 }
 
+/** Lets every answer arrive and what it sets off settle (no request in flight, none new). */
 async function flush() {
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  });
+  await appSettled();
 }
 
 describe("late mutation results", () => {
@@ -210,10 +210,10 @@ describe("late mutation results", () => {
     await userEvent.setup().click(screen.getByRole("button", { name: "Test save" }));
     await accounts.signOutAndSignInAsB();
 
-    await act(async () => {
+    act(() => {
       answer.resolve(undefined);
-      await new Promise((resolve) => setTimeout(resolve, 100));
     });
+    await appSettled();
     expect(onError).not.toHaveBeenCalled();
     expect(onSettled).not.toHaveBeenCalled();
     expect(screen.queryByRole("region", { name: "Notifications" })).not.toBeInTheDocument();

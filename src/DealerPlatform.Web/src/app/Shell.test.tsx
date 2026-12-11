@@ -15,6 +15,7 @@ import { renderApp } from "../test/renderApp";
 import { BackButton } from "../test/BackButton";
 import { withRouteElement } from "../test/routeTable";
 import { server } from "../test/server";
+import { appSettled } from "../test/settled";
 import { paths } from "./paths";
 import { routes } from "./routes";
 import { usePageTitle } from "./usePageTitle";
@@ -81,7 +82,7 @@ describe("Shell", () => {
     signedInStaff();
     renderApp("/dealers");
     await screen.findByRole("heading", { level: 1, name: "Dealers" });
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await appSettled();
     const user = userEvent.setup();
     // On a fresh load focus stays at the top of the document, so the skip link is the first thing Tab reaches.
     expect(document.body).toHaveFocus();
@@ -120,7 +121,7 @@ describe("Shell", () => {
     const app = renderApp("/", <TestNavigation />);
     await screen.findByRole("heading", { level: 1, name: "Dealers" });
     expect(app.location()).toBe("/dealers");
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await appSettled();
     // A fresh load still leaves focus alone.
     expect(document.body).toHaveFocus();
     const user = userEvent.setup();

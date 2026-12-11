@@ -1,10 +1,10 @@
 import { z } from "zod";
 import { earliestScheduledStartDay, formatUtcDate, isSchedulableStartDay } from "../../app/dates";
+import { maxReasonLength } from "../../ui/CharacterCount/maxReasonLength";
 import { maxCount, type LimitKind } from "./limitCatalog";
 
 /** The server's limits (EntitlementService, TenantEntitlement): measured after trimming. */
 export const maxContractRefLength = 100;
-export const maxReasonLength = 500;
 
 export const messages = {
   count: "Enter a whole number, 0 or more, with no decimals.",

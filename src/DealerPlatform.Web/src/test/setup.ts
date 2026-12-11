@@ -10,6 +10,7 @@ import { clearReturnPath, resumeGuardedPaths } from "../app/returnPath";
 import { endSecondStep } from "../features/auth/signInFlow";
 import { FakeBroadcastChannel, resetFakeBroadcastChannels } from "./fakeBroadcastChannel";
 import { server, unhandledRequests } from "./server";
+import { resetSettled } from "./settled";
 
 expect.extend(axeMatchers);
 
@@ -48,6 +49,7 @@ beforeAll(async () => {
 afterEach(() => {
   cleanup();
   server.resetHandlers();
+  resetSettled();
   // Module-level state must not carry from one test to the next, even when a test fails before its own clean-up.
   resetAntiforgery?.();
   resetUnauthorized();

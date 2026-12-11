@@ -12,7 +12,6 @@ describe("ui index", () => {
       "Checkbox",
       "Table",
       "Pill",
-      "Tabs",
       "Dialog",
       "ToastProvider",
       "useToast",
@@ -22,6 +21,7 @@ describe("ui index", () => {
       "EmptyState",
       "ErrorState",
       "PageHeader",
+      "CharacterCount",
     ];
     for (const name of names) {
       expect(ui, name).toHaveProperty(name);

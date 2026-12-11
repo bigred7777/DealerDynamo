@@ -155,7 +155,7 @@ export function OwnAccountStep({ tenantId, dealerName, step, ready, onRefresh, r
               >
                 Change the STOP setting
               </Button>
-              {connection.secretVersion === 0 && (
+              {connection.secretVersion === 0 && connection.status === "Draft" && (
                 <Button
                   variant="secondary"
                   onClick={() => {

@@ -1,5 +1,6 @@
 import { z } from "zod";
-import { maxReasonLength, type SettingControl } from "./settingCatalog";
+import { maxReasonLength } from "../../ui/CharacterCount/maxReasonLength";
+import type { SettingControl } from "./settingCatalog";
 import { formatTimeOfDay } from "../../app/dates";
 
 export const reasonMessage = `Enter a reason, up to ${String(maxReasonLength)} characters.`;

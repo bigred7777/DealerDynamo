@@ -470,7 +470,7 @@ describe("TextingWizardPage", () => {
     expect(within(panel()).getByRole("button", { name: "Mark as done" })).toBeInTheDocument();
   });
 
-  it("Waiting_step_polls_and_offers_check_now", async () => {
+  it("Waiting_step_polls_and_offers_refresh_now", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     const { fake, user } = await open(withRow(doneUpTo("business-profile"), { track: "SmsBrand", step: "brand", status: "WaitingOnProvider", updatedAt: at(90) }), {
       step: "brand",
