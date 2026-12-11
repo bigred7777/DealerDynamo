@@ -42,8 +42,6 @@ export interface SettingDefinition {
 
 /** The longest value of any setting (SettingsCatalog.MaxValueLength), after trimming. */
 export const maxValueLength = 500;
-/** The longest reason (AuditActor.MaxReasonLength), after trimming. */
-export const maxReasonLength = 500;
 
 export const areas: readonly { area: SettingArea | "other"; title: string }[] = [
   { area: "hours", title: "Sending hours" },

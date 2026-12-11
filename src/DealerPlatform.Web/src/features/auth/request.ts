@@ -3,7 +3,7 @@ import { ApiError, NetworkError, problemType, toApiError } from "../../api/probl
 /** What an account request came to: its data, or the refusal (undefined when no response came back). */
 export type Outcome<T> = { ok: true; data: T } | { ok: false; error: ApiError | undefined; message: string };
 
-export const rateLimitedMessage = "There have been too many attempts. Wait a few minutes, then try again.";
+const rateLimitedMessage = "There have been too many attempts. Wait a few minutes, then try again.";
 const fallbackMessage = "Something went wrong. Try again.";
 
 /**

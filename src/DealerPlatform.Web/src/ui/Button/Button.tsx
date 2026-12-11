@@ -13,6 +13,10 @@ export interface ButtonProps extends ComponentPropsWithRef<"button"> {
    * submit its form), but keeps focus, and "Working" is announced. Its accessible name does not change.
    */
   busy?: boolean;
+  /**
+   * `aria-disabled` (without `busy`): the button stays focusable, is announced as unavailable, looks like a disabled button and
+   * ignores clicks (and does not submit its form), for a control that must keep focus while something else is under way.
+   */
 }
 
 /** A button. `type` defaults to "button": pass type="submit" for a form's submit button. */
@@ -28,7 +32,7 @@ export function Button({
   ...rest
 }: ButtonProps) {
   function handleClick(event: MouseEvent<HTMLButtonElement>) {
-    if (busy) {
+    if (busy || ariaDisabled === true || ariaDisabled === "true") {
       // Also stops a submit button from submitting its form.
       event.preventDefault();
       return;

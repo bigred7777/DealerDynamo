@@ -1,5 +1,5 @@
 import { focusManager } from "@tanstack/react-query";
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse } from "msw";
 import { useState } from "react";
@@ -14,11 +14,13 @@ import { connection, fakeLimits } from "../../test/fixtures/limits";
 import { fakeSettings } from "../../test/fixtures/settings";
 import { fakeOnboarding, type FakeOnboardingOptions, type StepRowFixture } from "../../test/fixtures/onboarding";
 import { fakeDealer, fakeRooftopId, fakeServerNow, fakeTenantId, tenantDetail } from "../../test/fixtures/tenants";
+import { markSessionEnded, markSessionStarted } from "../../api/queryClient";
 import { problemResponse } from "../../test/handlers";
 import { renderApp } from "../../test/renderApp";
 import { renderWithProviders } from "../../test/render";
 import { withRouteElement } from "../../test/routeTable";
 import { server } from "../../test/server";
+import { appSettled } from "../../test/settled";
 import { DealerLayout } from "../dealers/DealerLayout";
 import { useDealer, useDealerTenantId } from "../dealers/useDealer";
 import { ActionOutcome } from "./ActionOutcome";
@@ -439,7 +441,7 @@ describe("onboarding wizard framework", () => {
     }
   });
 
-  it("Waiting_step_polls_and_offers_check_now", async () => {
+  it("Waiting_step_polls_and_offers_refresh_now", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     const { fake, user } = await open(withRow(doneUpTo("business-profile"), { track: "SmsBrand", step: "brand", status: "WaitingOnProvider", updatedAt: "2026-12-08T17:30:00Z" }), {
       path: paths.dealerTexting(tenantId, { step: "brand" }),
@@ -706,6 +708,92 @@ describe("onboarding wizard framework", () => {
     expect(await within(panel()).findByText("This was already under way, so nothing new was started.")).toBeInTheDocument();
     expect(fake.requests.filter((r) => r.path === "sms/brand")).toEqual([]);
     expect(railButton(/^4\. Register brand, Waiting$/)).toBeInTheDocument();
+  });
+
+  it("A_failed_read_before_sending_sends_nothing", async () => {
+    // Final review O-I1: the read just before sending fails (retries included), so whether someone else got there first cannot be
+    // told: the action is not sent, and the outcome says the status could not be read.
+    const { fake, user } = await open(doneUpTo("business-profile"), { path: paths.dealerTexting(tenantId, { step: "brand" }) });
+    fake.answerWith("", () => problemResponse(503, "unavailable", "The service is unavailable."));
+    await user.click(within(panel()).getByRole("button", { name: "Run register brand" }));
+    await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Register the brand" }));
+    expect(await within(panel()).findByText(describeStepError("onboarding-unread").title)).toBeInTheDocument();
+    expect(fake.requests.filter((r) => r.path === "sms/brand")).toEqual([]);
+    expect(within(panel()).getByRole("button", { name: "Run register brand" })).not.toHaveAttribute("aria-disabled", "true");
+  });
+
+  it("A_read_before_sending_that_does_not_land_in_30_seconds_sends_nothing", async () => {
+    // Final review O-m6: the read just before sending is bounded like the re-read after it.
+    const { fake } = await open(doneUpTo("business-profile"), { path: paths.dealerTexting(tenantId, { step: "brand" }) });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime.bind(vi) });
+    fake.answerWith("", () => new Promise<Response>(() => undefined));
+    await user.click(within(panel()).getByRole("button", { name: "Run register brand" }));
+    await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Register the brand" }));
+    await waitFor(() => {
+      expect(fake.requests.filter((r) => r.path === "" && r.method === "GET").length).toBeGreaterThan(0);
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(rereadTimeoutMs);
+    });
+    expect(await within(panel()).findByText(describeStepError("onboarding-unread").title)).toBeInTheDocument();
+    expect(fake.requests.filter((r) => r.path === "sms/brand")).toEqual([]);
+  });
+
+  it("An_action_is_not_sent_under_a_session_that_began_while_reading_before_it", async () => {
+    // Final review F-I1: the session is read at the press; when it ended and another began while the read before sending was held,
+    // the action is not sent (it would go out under the new session).
+    const { fake, user } = await open(doneUpTo("business-profile"), { path: paths.dealerTexting(tenantId, { step: "brand" }) });
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    fake.answerWith("", async () => {
+      await held;
+      return HttpResponse.json(fake.overview());
+    });
+    await user.click(within(panel()).getByRole("button", { name: "Run register brand" }));
+    await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Register the brand" }));
+    await waitFor(() => {
+      expect(fake.requests.filter((r) => r.path === "" && r.method === "GET").length).toBeGreaterThan(0);
+    });
+    act(() => {
+      markSessionEnded();
+      markSessionStarted();
+    });
+    fake.answerWith("", undefined);
+    release();
+    await waitFor(() => {
+      expect(within(panel()).getByRole("button", { name: "Run register brand" })).not.toHaveAttribute("aria-disabled", "true");
+    });
+    expect(fake.requests.filter((r) => r.path === "sms/brand")).toEqual([]);
+  });
+
+  it("An_action_whose_read_is_cancelled_by_leaving_the_wizard_is_not_sent", async () => {
+    // Narrow patch: the wizard unmounts while the read before sending is held; TanStack Query cancels it and puts the old state back.
+    const { fake, user } = await open(doneUpTo("business-profile"), { path: paths.dealerTexting(tenantId, { step: "brand" }) });
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let held = false;
+    fake.answerWith("", async () => {
+      held = true;
+      await gate;
+      return HttpResponse.json(fake.overview());
+    });
+    await user.click(within(panel()).getByRole("button", { name: "Run register brand" }));
+    await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Register the brand" }));
+    await vi.waitFor(() => {
+      expect(held).toBe(true);
+    });
+    // The dialog is modal: the link behind it is followed as Back or a keyboard shortcut would leave the page.
+    fireEvent.click(screen.getByText("Test limits link"));
+    await screen.findByRole("heading", { level: 2, name: "Contract limits" });
+    fake.answerWith("", undefined);
+    release();
+    await appSettled();
+    expect(fake.requests.filter((r) => r.path === "sms/brand")).toEqual([]);
   });
 
   it("A_closed_dealers_wizard_is_never_polled", async () => {

@@ -242,6 +242,35 @@ describe("ContractLimitsPage", () => {
     expect(within(texting).queryByRole("button")).not.toBeInTheDocument();
     // Email has no connection yet: changeable like any other limit.
     expect(within(row("Email", "Account")).getByRole("button", { name: "Change account for the whole group" })).toBeInTheDocument();
+    // Final review D-m4: the contract value stays as it is, and a line says what the connection decides.
+    expect(within(texting).getByText("Managed by DealerDynamo")).toBeInTheDocument();
+    expect(within(texting).getByText("The connection decides: currently managed by DealerDynamo.")).toBeInTheDocument();
+    expect(within(row("Email", "Account")).queryByText(/The connection decides/)).not.toBeInTheDocument();
+  });
+
+  it("A_dealer_connection_is_named_as_what_decides_the_account", async () => {
+    await open({ connections: [connection("Sms", { ownership: "Dealer" })] });
+    const texting = row("Texting", "Account");
+    expect(within(texting).getByText("Managed by DealerDynamo")).toBeInTheDocument();
+    expect(within(texting).getByText("The connection decides: currently the dealer's own account.")).toBeInTheDocument();
+  });
+
+  it("A_change_that_started_today_shows_the_viewers_own_date", async () => {
+    // Final review D-m3: a change saved "today" starts at that instant. At 9:30 pm in New York on 9 Dec it is already 10 Dec in UTC:
+    // the row says 9 Dec (the viewer's date), while a start at 00:00 UTC keeps its UTC date.
+    const entitlements = contract().map((e) => (e.id === ids.numbers ? { ...e, effectiveFrom: "2026-12-10T02:30:00Z" } : e));
+    await open({ entitlements });
+    expect(within(row("Texting", "Phone numbers per store")).getByRole("cell", { name: "9 Dec 2026" })).toBeInTheDocument();
+    expect(within(row("Texting", "Texting included")).getByRole("cell", { name: "1 Nov 2026" })).toBeInTheDocument();
+  });
+
+  it("Limit_change_reason_shows_the_shared_character_count", async () => {
+    // Final review D-m7.
+    const { user } = await open();
+    await user.click(within(row("Texting", "Separate sub-account per store")).getByRole("button"));
+    await user.click(within(form()).getByRole("textbox", { name: /Reason/ }));
+    await user.paste("x".repeat(501));
+    expect(within(form()).getByText("501 of 500 characters")).toBeInTheDocument();
   });
 
   it("Change_grants_a_new_period_with_reason", async () => {

@@ -4,13 +4,14 @@ import { useEffect, useId, useRef, useState } from "react";
 import { useForm } from "react-hook-form";
 import { Link, useNavigate } from "react-router";
 import { ApiError, toApiError } from "../../api/problem";
+import { readApi } from "../../api/client";
 import { isSessionEnded } from "../../api/queryClient";
 import { describeReason } from "../../api/reasonCodes";
 import { useAppMutation } from "../../api/useAppMutation";
 import { paths } from "../../app/paths";
 import { usePageTitle } from "../../app/usePageTitle";
 import { useSingleFlight } from "../../app/useSingleFlight";
-import { Banner, Button, Field, PageHeader, Select, TextInput, useToast } from "../../ui";
+import { Banner, Button, Checkbox, Field, PageHeader, Select, TextInput, useToast } from "../../ui";
 import {
   createDealerFields,
   createDealerSchema,
@@ -41,6 +42,27 @@ interface SaveProblem {
   focus: boolean;
   /** After an unconfirmed save: the dealer group name to look for in the dealer list (a business name, never personal data). */
   checkListFor?: string | undefined;
+  /** The check before sending again found a dealer of this name: a link to it, and the tick that allows another one. */
+  existing?: { id: string; name: string } | undefined;
+}
+
+/** How dealer names are compared before sending again: trimmed, case ignored. */
+const sameName = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+
+/**
+ * After a save that was not confirmed, whether a dealer of this name exists: "exists" (with the first such dealer), "absent", or
+ * "unchecked" (the read failed or was cut short, so it cannot be told). Includes closed dealers.
+ */
+async function findDealerNamed(name: string): Promise<{ kind: "exists"; id: string; name: string } | { kind: "absent" } | { kind: "unchecked" }> {
+  try {
+    const { data, response } = await readApi.GET("/ops/tenants", { params: { query: { search: name.trim(), includeClosed: true, take: 100 } } });
+    if (data === undefined || !response.ok) return { kind: "unchecked" };
+    const match = data.items.find((t) => sameName(t.name, name));
+    if (match !== undefined) return { kind: "exists", id: match.id, name: match.name };
+    return data.total > data.items.length ? { kind: "unchecked" } : { kind: "absent" };
+  } catch {
+    return { kind: "unchecked" };
+  }
 }
 
 const timeZoneHelpDefaulted =
@@ -70,7 +92,9 @@ function leftPageFailure(error: unknown, name: string): string {
  * On success the dealer list queries are invalidated and the dealer's page opens; when the invitation email failed, the dealer page
  * is told so through router state (a flag and the administrator's user id) and offers to send it again. A refusal keeps everything
  * typed: field errors go on their fields (focus to the first), anything else to a banner (focus to the banner). A network failure or
- * server error may or may not have created the dealer, so the banner says nothing was confirmed and nothing is retried. The save
+ * server error may or may not have created the dealer, so the banner says nothing was confirmed and nothing is retried; the next
+ * press in this visit first looks for a dealer of that name (trimmed, case ignored, closed ones included) and sends nothing when one
+ * exists (until "Create another dealer with this name" is ticked) or when the check fails or is cut short. The save
  * is sent once: the button is busy while it is under way, and a second submit (Enter in a field) is ignored. While it is under way
  * "Back to the dealer list" is inert; if the person leaves anyway (the menu), the result comes as a toast and nothing navigates.
  * The mutation keeps nothing in its cache once finished (`gcTime: 0`): its variables hold the administrator's name and email.
@@ -93,6 +117,10 @@ export function CreateDealerPage({ browserTimeZone }: CreateDealerPageProps) {
   const [initialZone] = useState(() => defaultTimeZone(browserTimeZone ?? readBrowserTimeZone()) ?? "");
   const [problem, setProblem] = useState<SaveProblem | undefined>(undefined);
   const bannerRef = useRef<HTMLDivElement>(null);
+  // The previous attempt in this visit was not confirmed (it may have created the dealer): the next one checks first.
+  const unconfirmed = useRef(false);
+  // The name the person ticked "Create another dealer with this name" for, after a check found one.
+  const [anotherFor, setAnotherFor] = useState<string | undefined>(undefined);
 
   const {
     register,
@@ -130,12 +158,14 @@ export function CreateDealerPage({ browserTimeZone }: CreateDealerPageProps) {
     if (problem?.focus === true) bannerRef.current?.focus();
   }, [problem]);
 
-  const showProblem = (title: string, lines: string[], focus: boolean, checkListFor?: string) => {
-    setProblem((previous) => ({ id: (previous?.id ?? 0) + 1, title, lines, focus, checkListFor }));
+  const showProblem = (title: string, lines: string[], focus: boolean, checkListFor?: string, existing?: { id: string; name: string }) => {
+    setProblem((previous) => ({ id: (previous?.id ?? 0) + 1, title, lines, focus, checkListFor, existing }));
   };
 
   const showFailure = (error: unknown, values: CreateDealerValues) => {
     if (!(error instanceof ApiError) || error.status >= 500) {
+      unconfirmed.current = true;
+      void queryClient.invalidateQueries({ queryKey: ["tenants", "list"] });
       // No answer, or the server failed part way: the dealer may or may not exist now.
       showProblem(
         "We could not confirm whether the dealer was created.",
@@ -172,8 +202,43 @@ export function CreateDealerPage({ browserTimeZone }: CreateDealerPageProps) {
     showProblem(title, lines, true);
   };
 
+  /** After an unconfirmed attempt: whether to send now (nothing is sent when a dealer of the name exists, or that cannot be told). */
+  const clearToSend = async (values: CreateDealerValues): Promise<boolean> => {
+    if (!unconfirmed.current) return true;
+    // Ticked for this name after a check found it: sent.
+    if (anotherFor !== undefined && problem?.existing !== undefined && sameName(anotherFor, values.name) && sameName(problem.existing.name, values.name)) {
+      return true;
+    }
+    const found = await findDealerNamed(values.name);
+    if (!mounted.current) return false;
+    if (found.kind === "absent") return true;
+    setAnotherFor(undefined);
+    if (found.kind === "exists") {
+      showProblem(
+        `A dealer named “${found.name}” already exists.`,
+        [
+          "Your earlier attempt may have created it. Nothing was sent this time.",
+          "Open it to check. If you really need another dealer with this name, tick the box below and press Create dealer again.",
+        ],
+        true,
+        undefined,
+        { id: found.id, name: found.name },
+      );
+      return false;
+    }
+    showProblem(
+      `We could not check whether a dealer named “${values.name.trim()}” already exists.`,
+      ["Nothing was sent. Check the dealer list, or press Create dealer again to check again."],
+      true,
+      values.name,
+    );
+    return false;
+  };
+
   const onSubmit = async (values: CreateDealerValues) => {
     await runOnce(async () => {
+      if (!(await clearToSend(values))) return;
+      setAnotherFor(undefined);
       try {
         const created = await create.mutateAsync(values);
         if (!mounted.current) {
@@ -220,7 +285,26 @@ export function CreateDealerPage({ browserTimeZone }: CreateDealerPageProps) {
                 </Link>
               </p>
             )}
+            {problem.existing !== undefined && (
+              <p className={styles.line}>
+                <Link to={paths.dealer(problem.existing.id)} target="_blank" rel="noopener">
+                  Open {problem.existing.name} (opens in a new tab)
+                </Link>
+              </p>
+            )}
           </Banner>
+          {/* Outside the alert, so ticking it is not read out with it. */}
+          {problem.existing !== undefined && (
+            <div className={styles.another}>
+              <Checkbox
+                label="Create another dealer with this name"
+                checked={anotherFor !== undefined && sameName(anotherFor, problem.existing.name)}
+                onChange={(event) => {
+                  setAnotherFor(event.target.checked && problem.existing !== undefined ? problem.existing.name : undefined);
+                }}
+              />
+            </div>
+          )}
         </div>
       )}
       <p className={styles.intro}>
@@ -230,8 +314,9 @@ export function CreateDealerPage({ browserTimeZone }: CreateDealerPageProps) {
         className={styles.form}
         noValidate
         onSubmit={(event) => {
-          // Every attempt starts clean, including one that then fails the form's own checks.
-          setProblem(undefined);
+          // Every attempt starts clean, including one that then fails the form's own checks. A found dealer and its tick stay until
+          // the attempt has decided (the tick is what lets it through).
+          if (problem?.existing === undefined) setProblem(undefined);
           void handleSubmit(onSubmit)(event);
         }}
       >

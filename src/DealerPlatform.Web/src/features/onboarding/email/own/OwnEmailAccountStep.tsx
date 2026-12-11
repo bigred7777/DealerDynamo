@@ -13,6 +13,7 @@ import { onboardingTabs } from "../../stepCatalog";
 import { StepPanel } from "../../StepPanel";
 import { ConnectionChangeDialog } from "../../texting/own/ConnectionChangeDialog";
 import { useStepRun } from "../../texting/useStepRun";
+import { freshRead } from "../../useProvisioningAction";
 import type { Connection } from "../../types";
 import { connectionsKey } from "../../useOnboarding";
 import { dealerEmailConnection } from "../emailState";
@@ -59,9 +60,9 @@ export function OwnEmailAccountStep({ tenantId, dealerName, step, ready, onRefre
     },
     alsoRefresh: [connectionsKey(tenantId)],
     alreadyDone: async () => {
-      await queryClient.refetchQueries({ queryKey: connectionsKey(tenantId) });
-      // A failed read cannot tell whether the account was saved meanwhile: nothing is created then.
-      if (queryClient.getQueryState(connectionsKey(tenantId))?.status === "error") return "unread";
+      // Only a fresh, successful read tells whether it was made meanwhile (a failed or cancelled one leaves old data): else nothing is
+      // created.
+      if (!(await freshRead(queryClient, connectionsKey(tenantId)))) return "unread";
       return dealerEmailConnection(queryClient.getQueryData<Connection[]>(connectionsKey(tenantId)) ?? []) !== undefined;
     },
   });

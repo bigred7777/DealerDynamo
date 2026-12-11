@@ -5,8 +5,10 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 // The built app runs under a Content-Security-Policy with no 'unsafe-inline' for styles and nothing from other origins. These checks
-// keep the UI primitives inside it: colours come from tokens.css only, no inline style props, no runtime style injection.
+// keep the app inside it: colours come from tokens.css only (in the UI primitives' modules), and no source anywhere in the app sets an
+// inline style prop or injects a style at run time.
 const uiRoot = fileURLToPath(new URL("../src/ui", import.meta.url));
+const srcRoot = fileURLToPath(new URL("../src", import.meta.url));
 
 function filesUnder(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
@@ -17,12 +19,15 @@ function filesUnder(dir: string): string[] {
 
 const files = filesUnder(uiRoot);
 const modules = files.filter((file) => file.endsWith(".module.css"));
-const sources = files.filter((file) => /\.tsx?$/.test(file) && !/\.test\.tsx?$/.test(file));
+// Every non-test source of the app (the test helpers under src/test are not shipped).
+const sources = filesUnder(srcRoot).filter(
+  (file) => /\.tsx?$/.test(file) && !/\.test\.tsx?$/.test(file) && !file.includes(join("src", "test")) && !file.endsWith(".d.ts"),
+);
 
 describe("UI primitives and the Content-Security-Policy", () => {
   it("has CSS modules and sources to check", () => {
     expect(modules.length).toBeGreaterThan(10);
-    expect(sources.length).toBeGreaterThan(10);
+    expect(sources.length).toBeGreaterThan(100);
   });
 
   it.each(modules)("%s uses token variables, not colour literals, and loads nothing", (file) => {

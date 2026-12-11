@@ -56,8 +56,10 @@ Every such grant today (checked against its source):
     setting value; the manifest row stays `ReadWrite`, so `dp_app` cannot delete a setting.
 * `dp_relay` (the outbox/inbox relay): frozen `004_db_roles.sql` grants `SELECT, UPDATE` on `platform.OutboxMessage` and
   `platform.InboxMessage` and denies `UPDATE (TenantId)` on both; migration `RelayColumnGrants` narrows the outbox update to
-  `UPDATE (DispatchedAt, Attempts)` and revokes its inbox permissions; migration `OutboxPoison` adds `UPDATE (PoisonedAt)` on
-  `platform.OutboxMessage`.
+  `UPDATE (DispatchedAt, Attempts)` and revokes its inbox permissions, the inbox's `TenantId` DENY included; migration
+  `OutboxPoison` adds `UPDATE (PoisonedAt)` on `platform.OutboxMessage`. `RelayColumnGrants` does not name the outbox's
+  `DENY UPDATE (TenantId)`; whether its table-level `REVOKE UPDATE` clears that column entry or not, the relay cannot change an
+  outbox message's `TenantId`, because its only `UPDATE` grants on the table are the three columns above.
 * `dp_identity` (the account store, frozen `006_identity_role.sql`; not a member of `dp_app`): `SELECT, INSERT, UPDATE, DELETE ON
   SCHEMA::identity` with `DENY INSERT, UPDATE, DELETE` on `identity.__AccountsMigrationsHistory` and `identity.Invite` (the
   `AccountStore` migration of `DealerPlatform.Identity`), and `EXECUTE ON platform.usp_AcceptInviteLink` (`Repeatable/109`).

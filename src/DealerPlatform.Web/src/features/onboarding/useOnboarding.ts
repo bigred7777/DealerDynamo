@@ -5,22 +5,21 @@ import { ApiError, toApiError } from "../../api/problem";
 import { dealerKey, useDealer } from "../dealers/useDealer";
 import type { Entitlement } from "../limits/limitRows";
 import { entitlementsKey, fetchEntitlements, limitsKey } from "../limits/useContractLimits";
-import { isDealerOwned as dealerOwned } from "./onboardingModel";
 import { pollInterval, type StepStatus } from "./onboardingStatus";
-import type { Channel, Connection, TrackView } from "./types";
+import type { Connection, TrackView } from "./types";
 
 /** The onboarding query (`GET /ops/tenants/{tenantId}/onboarding`), under the dealer's key so a status change refreshes it too. */
 export const onboardingKey = (tenantId: string) => [...dealerKey(tenantId), "onboarding"] as const;
 /** The dealer's connections, shared with the Contract limits tab (same request, same key). */
 export const connectionsKey = (tenantId: string) => [...limitsKey(tenantId), "connections"] as const;
 
+/** The reads of any dealer's onboarding so far in this page load (see `OnboardingData.serial`); only ever goes up. */
+let readCount = 0;
+
 /**
  * What the onboarding query holds: the tracks, when they were read by the injected clock (`readAt`, milliseconds), and how far the
  * server's clock is ahead of the injected one (`offsetMs`, from the response's `Date` header; 0 without one).
  */
-/** The reads of any dealer's onboarding so far in this page load (see `OnboardingData.serial`); only ever goes up. */
-let readCount = 0;
-
 export interface OnboardingData {
   tracks: TrackView[];
   readAt: number;
@@ -52,7 +51,7 @@ export interface OnboardingReady {
 export type WatchSteps = (tracks: readonly TrackView[], connections: readonly Connection[], serverNow: Date) => readonly StepStatus[];
 
 export interface UseOnboardingOptions {
-  /** The clock (tests fix it). The only source of time for the polling rule, `readAt` and `isDealerOwned`. */
+  /** The clock (tests fix it). The only source of time for the polling rule and `readAt`. */
   now: () => Date;
   /** The steps on screen, for the polling rule. Read from a ref, so a new function each render is fine. */
   watch: WatchSteps;
@@ -81,8 +80,7 @@ export function clockOffset(dateHeader: string | null, readAt: number): number {
  * - the connections (`connectionsKey`): the "Twilio account" step and the mode. Not polled; refreshed by the actions that change them.
  * - the contract limits (`entitlementsKey`, shared with the Contract limits tab): the mode before any connection, and the contract.
  *
- * `ready` is all three, loaded (undefined until then); `isDealerOwned(channel)` is the server's rule (undefined until loaded);
- * `refetch()` re-reads the onboarding only ("Refresh now"); `lastRefreshed` is `readAt` by the injected clock (0 before).
+ * `ready` is all three, loaded (undefined until then); `refetch()` re-reads the onboarding only ("Refresh now").
  */
 export function useOnboarding(tenantId: string, { now, watch }: UseOnboardingOptions) {
   const { isClosed } = useDealer(tenantId);
@@ -133,11 +131,6 @@ export function useOnboarding(tenantId: string, { now, watch }: UseOnboardingOpt
   const connectionList = connections.data;
   const entitlementList = entitlements.data;
   const data = overview.data;
-  const isDealerOwned = useCallback(
-    (channel: Channel): boolean | undefined =>
-      connectionList === undefined || entitlementList === undefined ? undefined : dealerOwned(channel, connectionList, entitlementList, nowRef.current()),
-    [connectionList, entitlementList],
-  );
   const ready = useMemo<OnboardingReady | undefined>(
     () =>
       data === undefined || connectionList === undefined || entitlementList === undefined
@@ -162,14 +155,10 @@ export function useOnboarding(tenantId: string, { now, watch }: UseOnboardingOpt
 
   return {
     ready,
-    /** The tracks as last read; undefined until the first read succeeds. */
-    tracks: data?.tracks,
     overview,
     connections,
     entitlements,
-    isDealerOwned,
     refetch: refetchOverview,
-    lastRefreshed: data?.readAt ?? 0,
     refreshProblem,
   };
 }

@@ -1,0 +1,12 @@
+.count,
+.countOver {
+  margin: 0;
+  font-size: var(--font-size-sm);
+  color: var(--color-text-muted);
+}
+
+/* Over the limit: in words ("511 of 500") and bold, not by colour alone. */
+.countOver {
+  color: var(--color-danger);
+  font-weight: var(--font-weight-semibold);
+}

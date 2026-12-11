@@ -7,11 +7,9 @@ import { toApiError } from "../../api/problem";
 import { isSessionEnded } from "../../api/queryClient";
 import { useAppMutation } from "../../api/useAppMutation";
 import { useSingleFlight } from "../../app/useSingleFlight";
-import { Banner, Button, Field, TextArea, useToast } from "../../ui";
+import { Banner, Button, CharacterCount, Field, maxReasonLength, TextArea, useToast } from "../../ui";
 import { describeSettingFailure, type SettingProblem } from "./settingErrors";
 import { reasonOnlySchema, type ReasonOnlyValues } from "./settingForm";
-import { CharacterCount } from "./CharacterCount";
-import { maxReasonLength } from "./settingCatalog";
 import { clearSentence, formatValue, lowerFirst, sourceKind, type SettingRow, type SettingView } from "./settingRows";
 import shared from "../../ui/shared.module.css";
 import styles from "./SettingsPage.module.css";
@@ -59,6 +57,8 @@ export function ClearStoreValue({ tenantId, row, rooftopId, storeName, fallback,
   const bannerRef = useRef<HTMLDivElement>(null);
   const [problem, setProblem] = useState<(SettingProblem & { id: number; focus: boolean; tone: "bad" | "info" }) | undefined>(undefined);
   const name = row.known ? lowerFirst(row.definition.name) : row.definition.name;
+  // A store-only setting has no group value: the store follows the default.
+  const followed = row.definition.scope === "Rooftop" ? "the default" : "the group value";
   const [pinned, setPinned] = useState(() => ({ value: row.view.value, rowVersion: row.view.rowVersion }));
   // The group value the store will follow: read again when the panel opens (undefined until that read has answered or failed).
   const [pinnedFallback, setPinnedFallback] = useState<{ view: SettingView | undefined; checked: boolean } | undefined>(undefined);
@@ -241,7 +241,7 @@ export function ClearStoreValue({ tenantId, row, rooftopId, storeName, fallback,
       )}
       {/* Always present, so the notices below are announced when they appear. */}
       <span aria-live="polite" aria-atomic="true" className={shared.visuallyHidden}>
-        {stale ? "Someone else changed this setting since you opened it." : checkFailed ? "We could not check the latest group value." : ""}
+        {stale ? "Someone else changed this setting since you opened it." : checkFailed ? `We could not check ${followed === "the default" ? "the default" : "the latest group value"}.` : ""}
       </span>
       {stale && (
         <div ref={staleRef} tabIndex={-1} className={styles.bannerWrap}>
@@ -266,9 +266,15 @@ export function ClearStoreValue({ tenantId, row, rooftopId, storeName, fallback,
           </Banner>
         </div>
       )}
-      {checkFailed && <Banner tone="warn" live={false} title="We could not check the latest group value, so the value below may be out of date." />}
+      {checkFailed && (
+        <Banner
+          tone="warn"
+          live={false}
+          title={`We could not check ${followed === "the default" ? "the default" : "the latest group value"}, so the value below may be out of date.`}
+        />
+      )}
       <p id={outcomeId} className={styles.summary}>
-        {checking ? "Checking the group value this store will follow." : clearSentence(pinnedRow, storeName, pinnedFallback.view)}
+        {checking ? `Checking ${followed} this store will follow.` : clearSentence(pinnedRow, storeName, pinnedFallback.view)}
       </p>
       <form
         noValidate
@@ -278,13 +284,13 @@ export function ClearStoreValue({ tenantId, row, rooftopId, storeName, fallback,
           void handleSubmit(onSubmit)(event);
         }}
       >
-        <Field label="Reason" required help="Why the store should follow the group value. It is kept in the record with your name." error={errors.reason?.message}>
+        <Field label="Reason" required help={`Why the store should follow ${followed}. It is kept in the record with your name.`} error={errors.reason?.message}>
           <TextArea {...register("reason")} />
         </Field>
         <CharacterCount value={reasonTyped} max={maxReasonLength} />
         <div className={styles.actions}>
           <Button type="submit" variant="primary" busy={busy || checking} aria-describedby={outcomeId}>
-            Clear back to the group value
+            Clear back to {followed}
           </Button>
           <Button variant="secondary" disabled={busy} onClick={onClose}>
             Keep the store's value

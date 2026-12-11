@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
+import { maxReasonLength } from "../../ui";
 import {
-  maxReasonLength,
   statusChangedMessage,
   statusChangesFrom,
   statusChangeText,

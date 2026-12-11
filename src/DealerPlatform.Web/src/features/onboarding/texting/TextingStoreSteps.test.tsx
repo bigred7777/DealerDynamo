@@ -2,7 +2,6 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { axe } from "vitest-axe";
-import { describeReason } from "../../../api/reasonCodes";
 import { describeStepError } from "../onboardingReasons";
 import { paths, routePatterns } from "../../../app/paths";
 import { routes } from "../../../app/routes";
@@ -176,8 +175,31 @@ describe("Texting wizard: store steps and store brands", () => {
     await waitFor(() => {
       expect(railButton(/^9\. Test text, Waiting$/)).toBeInTheDocument();
     });
-    // The number typed is cleared once the text went out.
-    expect(within(panel()).getByRole("textbox", { name: /Phone number to text/ })).toHaveValue("");
+    // While it is being delivered the form is not shown, and that is said (final review O-m7).
+    expect(within(panel()).getByText(/The last test text is still being delivered/)).toBeInTheDocument();
+    expect(within(panel()).queryByRole("textbox", { name: /Phone number to text/ })).not.toBeInTheDocument();
+    // Delivered: the form is back, and the number typed was cleared once the text went out.
+    fake.setStep({ track: "SmsRooftop", rooftopId: north, step: "test-send", status: "Done" });
+    await user.click(within(panel()).getByRole("button", { name: "Refresh now" }));
+    expect(await within(panel()).findByRole("textbox", { name: /Phone number to text/ })).toHaveValue("");
+  });
+
+  it("A_test_text_already_under_way_keeps_the_number_typed", async () => {
+    // Final review O-m4: nothing was sent, so the number stays in the field.
+    const { fake, user } = await open(
+      { rows: [...brandDone(), { track: "SmsRooftop", rooftopId: north, step: "number", status: "Done" }], optedInNumbers: ["+15550100002"] },
+      { store: north, step: "test-send" },
+    );
+    await user.type(within(panel()).getByRole("textbox", { name: /Phone number to text/ }), "+15550100002");
+    await user.click(within(panel()).getByRole("button", { name: "Send a test text" }));
+    // Someone else sent one meanwhile.
+    fake.setStep({ track: "SmsRooftop", rooftopId: north, step: "test-send", status: "WaitingOnProvider" });
+    await confirm(user, /Send a test text/, "Send the test text");
+    expect(await within(panel()).findByText("This was already under way, so nothing new was started.")).toBeInTheDocument();
+    expect(posts(fake, "sms/test-send")).toEqual([]);
+    fake.setStep({ track: "SmsRooftop", rooftopId: north, step: "test-send", status: "Done" });
+    await user.click(within(panel()).getByRole("button", { name: "Refresh now" }));
+    expect(await within(panel()).findByRole("textbox", { name: /Phone number to text/ })).toHaveValue("+15550100002");
   });
 
   it("Another_test_text_on_a_live_store_says_it_stays_live", async () => {
@@ -230,8 +252,8 @@ describe("Texting wizard: store steps and store brands", () => {
       { status: "Suspended" },
     );
     const box = panel();
-    expect(within(box).getByText(describeReason("tenant-inactive").title)).toBeInTheDocument();
-    expect(within(box).getByText(describeReason("tenant-inactive").remedy)).toBeInTheDocument();
+    // Final review O-m5: nothing was attempted, so "would not be sent".
+    expect(within(box).getByText("The dealer is Suspended, so a test text would not be sent. It can be sent once the dealer is reactivated.")).toBeInTheDocument();
     expect(within(box).queryByRole("button", { name: /test text/ })).not.toBeInTheDocument();
     expect(within(box).queryByRole("textbox")).not.toBeInTheDocument();
     expect(posts(fake, "sms/test-send")).toEqual([]);

@@ -186,7 +186,13 @@ export function ConnectionKeysForm({ provider, connection, onSaved, onCancel, ex
     });
 
   const reload = async () => {
-    await queryClient.refetchQueries({ queryKey: connectionsKey(tenantId) });
+    try {
+      await queryClient.refetchQueries({ queryKey: connectionsKey(tenantId) }, { throwOnError: true });
+    } catch {
+      // Nothing was read: the version stays as it was, so the keys could not be stored yet.
+      show({ title: "The connection could not be read again. Try Reload again in a moment.", stale: true });
+      return;
+    }
     const latest = queryClient.getQueryData<Connection[]>(connectionsKey(tenantId))?.find((c) => c.id === connection.id);
     if (latest === undefined) {
       show({ title: "This connection is no longer there. Refresh the page." });

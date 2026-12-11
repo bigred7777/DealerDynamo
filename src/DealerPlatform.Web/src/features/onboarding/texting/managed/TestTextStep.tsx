@@ -1,7 +1,6 @@
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useEffect } from "react";
 import { useForm } from "react-hook-form";
-import { describeReason } from "../../../../api/reasonCodes";
 import { Field, TextInput } from "../../../../ui";
 import { ActionOutcome } from "../../ActionOutcome";
 import { ConfirmActionDialog } from "../../ConfirmActionDialog";
@@ -19,7 +18,7 @@ import { useWizard } from "../../wizardContext";
  * "Test text" (`sendSmsTest`, `{rooftopId, to}`): a real text from the store's number to the phone typed here, which must be a
  * customer of this dealer who agreed to texts; it is not sent during the store's quiet hours. Every press sends another text, so every
  * send is confirmed; the first checks that no test is already on its way, "Send another test text" does not. A Suspended dealer sends
- * nothing, so the action is not offered and `tenant-inactive` is explained; nor is it offered, with the reason, while a bring-your-own
+ * nothing, so the action is not offered and that is said (a test text would not be sent); nor is it offered, with the reason, while a bring-your-own
  * dealer's Twilio connection is switched off (Draft) or refused by Twilio (AuthFailed). The number typed is held by the form only (never in the
  * address, the query cache or a log; the action keeps no variables once done) and the field is emptied after a send that went out.
  *
@@ -42,10 +41,11 @@ export function TestTextStep({ tenantId, step, ready, onRefresh, readOnly, suspe
       api.POST("/ops/tenants/{tenantId}/onboarding/sms/test-send", { params: { path: { tenantId } }, body: { rooftopId, to: values.to.trim() } }),
   });
   const state = step.status.state;
-  const again = state === "done" || state === "waiting";
+  // While waiting, the action is not offered (StepPanel): the last test is still being delivered.
+  const again = state === "done";
+  const waiting = state === "waiting";
   const refusal = run.action.outcome?.outcome.kind === "refused" ? run.action.outcome.outcome : undefined;
   const toRefused = refusal?.fieldErrors?.["to"] !== undefined;
-  const inactive = describeReason("tenant-inactive");
   const live = serverStep(unitOf(ready.tracks, "SmsRooftop", rooftopId), "live")?.status === "Done";
   // Bring-your-own: the dealer's own connection sends nothing while it is switched off or Twilio refuses its keys (as for test emails).
   const connection = useWizard()?.mode === "dealerOwned" ? dealerConnectionOf(ready.connections, null) : undefined;
@@ -55,8 +55,8 @@ export function TestTextStep({ tenantId, step, ready, onRefresh, readOnly, suspe
       : connection?.status === "Draft"
         ? "The dealer's Twilio connection is not switched on, so a test text would not be sent. Switch it on in the Keys step first."
         : undefined;
-  // A send that went out: the number is not kept in the field.
-  const sent = run.action.outcome?.outcome.kind === "done" ? run.action.outcome.serial : undefined;
+  // A send that went out: the number is not kept in the field (an "already under way" outcome sent nothing: it is kept).
+  const sent = run.action.outcome?.outcome.kind === "done" && !run.action.outcome.outcome.already ? run.action.outcome.serial : undefined;
   useEffect(() => {
     if (sent !== undefined) reset({ to: "" });
   }, [sent, reset]);
@@ -76,8 +76,7 @@ export function TestTextStep({ tenantId, step, ready, onRefresh, readOnly, suspe
       runUnavailable={
         suspended ? (
           <>
-            <p className={styles.line}>{inactive.title}</p>
-            <p className={styles.line}>{inactive.remedy}</p>
+            <p className={styles.line}>The dealer is Suspended, so a test text would not be sent. It can be sent once the dealer is reactivated.</p>
           </>
         ) : (
           (connectionProblem ?? (again ? undefined : (unavailable ?? blockedWords(blockedBy))))
@@ -94,7 +93,10 @@ export function TestTextStep({ tenantId, step, ready, onRefresh, readOnly, suspe
         />
       }
     >
-      {!readOnly && !suspended && (
+      {!readOnly && !suspended && waiting && (
+        <p className={styles.line}>The last test text is still being delivered. Its result shows here, and another can be sent once it is reported.</p>
+      )}
+      {!readOnly && !suspended && !waiting && (
         <form
           noValidate
           className={styles.inputs}

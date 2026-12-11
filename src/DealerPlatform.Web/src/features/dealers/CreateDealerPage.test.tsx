@@ -1,13 +1,13 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { delay, http, HttpResponse } from "msw";
+import { http, HttpResponse } from "msw";
 import { describe, expect, it } from "vitest";
 import { axe } from "vitest-axe";
 import type { components } from "../../api/schema";
 import { paths } from "../../app/paths";
 import { routes } from "../../app/routes";
 import { fakeAccountServer } from "../../test/fakeAccount";
-import { fakeDealer, fakeTenantId, tenantDetail } from "../../test/fixtures/tenants";
+import { fakeDealer, fakeTenantId, fakeTenantList, tenantDetail, tenantSummary } from "../../test/fixtures/tenants";
 import { problemResponse } from "../../test/handlers";
 import { renderApp } from "../../test/renderApp";
 import { withRouteElement } from "../../test/routeTable";
@@ -24,22 +24,27 @@ interface FakeCreateOptions {
   inviteSent?: boolean;
   /** Answer with this instead of 201. */
   respond?: () => Response | Promise<Response>;
-  /** Milliseconds to wait before answering. */
-  wait?: number;
+  /** Hold every answer until `release()` is called (the save stays under way meanwhile). */
+  hold?: boolean;
 }
 
-/** A fake of POST /ops/tenants that records each body it was sent. */
-function fakeCreate({ inviteSent = true, respond, wait = 0 }: FakeCreateOptions = {}) {
+/** A fake of POST /ops/tenants that records each body it was sent (`release()` lets held answers go). */
+function fakeCreate({ inviteSent = true, respond, hold = false }: FakeCreateOptions = {}) {
   const bodies: CreateTenantRequest[] = [];
+  let release: () => void = () => undefined;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
   server.use(
     http.post("/ops/tenants", async ({ request }) => {
       bodies.push((await request.json()) as CreateTenantRequest);
-      if (wait > 0) await delay(wait);
+      if (hold) await gate;
       if (respond !== undefined) return respond();
       return HttpResponse.json({ tenantId: createdId, adminUserId, inviteSent }, { status: 201 });
     }),
   );
-  return bodies;
+  // Not enumerable, so `expect(bodies).toEqual([...])` compares the bodies only.
+  return Object.defineProperty(bodies, "release", { value: release, enumerable: false }) as CreateTenantRequest[] & { release: () => void };
 }
 
 /** A fake of POST /ops/tenants/{tenantId}/users/{userId}/invite answering each call with the next response. */
@@ -254,6 +259,79 @@ describe("CreateDealerPage", () => {
     expect(bodies).toHaveLength(1);
   });
 
+  // ---- final review D-I2: pressing again after a lost response ----
+
+  /** A first press whose answer is lost, then the dealer list as the server has it now (`existing` names in it). */
+  async function lostThenList(existing: string[]) {
+    let answer: () => Response = () => HttpResponse.error();
+    const bodies = fakeCreate({ respond: () => answer() });
+    const list = fakeTenantList(existing.map((name, index) => tenantSummary({ id: fakeTenantId(70 + index), name })));
+    await openForm();
+    server.use(list.handler);
+    const user = userEvent.setup();
+    await fill(user);
+    await user.click(createButton());
+    expect(await screen.findByRole("alert")).toHaveTextContent("We could not confirm whether the dealer was created.");
+    answer = () => HttpResponse.json({ tenantId: createdId, adminUserId, inviteSent: true }, { status: 201 });
+    return { bodies, list, user };
+  }
+
+  it("After_a_lost_response_pressing_again_sends_nothing_when_the_dealer_exists", async () => {
+    const { bodies, list, user } = await lostThenList(["lakeside example group", "Lakeside Example Group Two"]);
+    await user.click(createButton());
+    const banner = await screen.findByRole("alert");
+    expect(banner).toHaveTextContent("A dealer named \u201clakeside example group\u201d already exists.");
+    expect(banner).toHaveTextContent("Nothing was sent this time.");
+    expect(within(banner).getByRole("link", { name: "Open lakeside example group (opens in a new tab)" })).toHaveAttribute("href", paths.dealer(fakeTenantId(70)));
+    expect(bodies).toHaveLength(1);
+    const query = list.requests.at(-1);
+    expect(query?.get("search")).toBe("Lakeside Example Group");
+    expect(query?.get("includeClosed")).toBe("true");
+    expect(query?.get("take")).toBe("100");
+    await waitFor(() => {
+      expect(banner.closest("[tabindex='-1']")).toHaveFocus();
+    });
+    expect(await axe(document.body)).toHaveNoViolations();
+    // Pressing again without the tick still sends nothing.
+    await user.click(createButton());
+    await waitFor(() => {
+      expect(list.requests.length).toBeGreaterThanOrEqual(2);
+    });
+    expect(await screen.findByRole("alert")).toHaveTextContent("already exists");
+    expect(bodies).toHaveLength(1);
+  });
+
+  it("After_a_lost_response_the_tick_lets_one_more_dealer_with_the_name_through", async () => {
+    const { bodies, user } = await lostThenList(["Lakeside Example Group"]);
+    await user.click(createButton());
+    await screen.findByText("A dealer named \u201cLakeside Example Group\u201d already exists.");
+    await user.click(screen.getByRole("checkbox", { name: "Create another dealer with this name" }));
+    await user.click(createButton());
+    expect(await screen.findByRole("heading", { level: 1, name: "Lakeside Example Group" })).toBeInTheDocument();
+    expect(bodies).toHaveLength(2);
+  });
+
+  it("After_a_lost_response_a_name_not_in_the_list_is_sent", async () => {
+    const { bodies, user } = await lostThenList(["Another Example Group"]);
+    await user.click(createButton());
+    expect(await screen.findByRole("heading", { level: 1, name: "Lakeside Example Group" })).toBeInTheDocument();
+    expect(bodies).toHaveLength(2);
+  });
+
+  it.each<[string, () => Response]>([
+    ["a failed read", () => HttpResponse.error()],
+    ["a list cut short", () => HttpResponse.json({ total: 150, items: [] })],
+  ])("After_a_lost_response_a_check_that_cannot_tell_sends_nothing: %s", async (_case, answer) => {
+    const { bodies, user } = await lostThenList([]);
+    server.use(http.get("/ops/tenants", answer));
+    await user.click(createButton());
+    const banner = await screen.findByRole("alert");
+    expect(banner).toHaveTextContent("We could not check whether a dealer named \u201cLakeside Example Group\u201d already exists.");
+    expect(banner).toHaveTextContent("Nothing was sent.");
+    expect(screen.queryByRole("checkbox", { name: "Create another dealer with this name" })).not.toBeInTheDocument();
+    expect(bodies).toHaveLength(1);
+  });
+
   it("Invite_failure_offers_resend", async () => {
     fakeCreate({ inviteSent: false });
     const calls = fakeResend(() => new HttpResponse(null, { status: 204 }));
@@ -285,6 +363,25 @@ describe("CreateDealerPage", () => {
     await waitFor(() => {
       expect(screen.getByRole("heading", { level: 1 })).toHaveFocus();
     });
+  });
+
+  it("Send_again_pressed_twice_sends_one_invitation", async () => {
+    // Final review D-m10.
+    fakeCreate({ inviteSent: false });
+    const calls = fakeResend(() => new HttpResponse(null, { status: 204 }));
+    await openForm();
+    const user = userEvent.setup();
+    await fill(user);
+    await user.click(createButton());
+    await screen.findByText(/The dealer was created but the invitation email could not be sent/);
+    // Two presses before the busy state has rendered.
+    const send = screen.getByRole("button", { name: "Send again" });
+    act(() => {
+      send.click();
+      send.click();
+    });
+    expect(await within(await screen.findByRole("region", { name: "Notifications" })).findByText("Invitation sent.")).toBeInTheDocument();
+    expect(calls).toEqual([`${createdId}/${adminUserId}`]);
   });
 
   it("an invitation that fails again keeps the banner and Send again", async () => {
@@ -325,7 +422,7 @@ describe("CreateDealerPage", () => {
   });
 
   it("Double_submit_sends_one_request", async () => {
-    const bodies = fakeCreate({ wait: 300 });
+    const bodies = fakeCreate({ hold: true });
     const app = await openForm();
     const user = userEvent.setup();
     await fill(user);
@@ -335,6 +432,7 @@ describe("CreateDealerPage", () => {
     // Enter in a field while saving does not send it again either.
     await user.type(adminName(), "{Enter}");
     await user.click(createButton());
+    bodies.release();
 
     await waitFor(() => {
       expect(app.location()).toBe(paths.dealerTexting(createdId));
@@ -343,12 +441,13 @@ describe("CreateDealerPage", () => {
   });
 
   it("two quick Enter presses send one request", async () => {
-    const bodies = fakeCreate({ wait: 300 });
+    const bodies = fakeCreate({ hold: true });
     const app = await openForm();
     const user = userEvent.setup();
     await fill(user);
     // Both presses land before the busy state can render.
     await user.type(adminEmail(), "{Enter}{Enter}");
+    bodies.release();
     await waitFor(() => {
       expect(app.location()).toBe(paths.dealerTexting(createdId));
     });
@@ -358,7 +457,7 @@ describe("CreateDealerPage", () => {
   it("the busy button does not submit at all while saving", async () => {
     // The ref guard would stop a second save only after the form's checks ran; the busy button stops the attempt itself, so an
     // emptied field shows no error.
-    const bodies = fakeCreate({ wait: 400 });
+    const bodies = fakeCreate({ hold: true });
     await openForm();
     const user = userEvent.setup();
     await fill(user);
@@ -369,13 +468,14 @@ describe("CreateDealerPage", () => {
     await user.clear(groupName());
     await user.click(createButton());
     expect(screen.queryByText("Enter the dealer group name.")).not.toBeInTheDocument();
+    bodies.release();
     await waitFor(() => {
       expect(bodies).toHaveLength(1);
     });
   });
 
   it("Back to the dealer list is inert while saving, and says why", async () => {
-    fakeCreate({ wait: 400 });
+    const create = fakeCreate({ hold: true });
     const app = await openForm();
     const user = userEvent.setup();
     await fill(user);
@@ -391,19 +491,21 @@ describe("CreateDealerPage", () => {
     await user.click(screen.getByRole("link", { name: "Back to the dealer list" }));
     expect(app.location()).toBe(paths.newDealer);
     expect(back).toBeDefined();
+    create.release();
     await waitFor(() => {
       expect(app.location()).toBe(paths.dealerTexting(createdId));
     });
   });
 
   it("leaving during a save: success is a toast and does not pull the person back", async () => {
-    fakeCreate({ wait: 300 });
+    const create = fakeCreate({ hold: true });
     const app = await openForm();
     const user = userEvent.setup();
     await fill(user);
     await user.click(createButton());
     await user.click(within(screen.getByRole("navigation", { name: "Main menu" })).getByRole("link", { name: "Dealers" }));
     await screen.findByRole("heading", { level: 1, name: "Dealers" });
+    create.release();
 
     const toasts = within(await screen.findByRole("region", { name: "Notifications" }));
     expect(await toasts.findByText("The dealer “Lakeside Example Group” was created.")).toBeInTheDocument();
@@ -412,13 +514,14 @@ describe("CreateDealerPage", () => {
   });
 
   it("leaving during a save: a failed invitation is a warning that names the dealer group for engineering", async () => {
-    fakeCreate({ wait: 300, inviteSent: false });
+    const create = fakeCreate({ hold: true, inviteSent: false });
     await openForm();
     const user = userEvent.setup();
     await fill(user);
     await user.click(createButton());
     await user.click(within(screen.getByRole("navigation", { name: "Main menu" })).getByRole("link", { name: "Dealers" }));
     await screen.findByRole("heading", { level: 1, name: "Dealers" });
+    create.release();
 
     const toasts = within(await screen.findByRole("region", { name: "Notifications" }));
     expect(
@@ -430,13 +533,14 @@ describe("CreateDealerPage", () => {
   });
 
   it("leaving during a save: an unconfirmed failure is a toast telling the person to check the list", async () => {
-    fakeCreate({ wait: 300, respond: () => HttpResponse.error() });
+    const create = fakeCreate({ hold: true, respond: () => HttpResponse.error() });
     const app = await openForm();
     const user = userEvent.setup();
     await fill(user);
     await user.click(createButton());
     await user.click(within(screen.getByRole("navigation", { name: "Main menu" })).getByRole("link", { name: "Dealers" }));
     await screen.findByRole("heading", { level: 1, name: "Dealers" });
+    create.release();
 
     const toasts = within(await screen.findByRole("region", { name: "Notifications" }));
     expect(

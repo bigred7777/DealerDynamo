@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import { describe, expect, it, vi } from "vitest";
@@ -6,7 +6,7 @@ import { axe } from "vitest-axe";
 import { paths, routePatterns } from "../../app/paths";
 import { routes } from "../../app/routes";
 import { fakeAccountServer } from "../../test/fakeAccount";
-import { entitlement, fakeEntitlementId } from "../../test/fixtures/limits";
+import { entitlement, fakeEntitlementId, fakeLimits } from "../../test/fixtures/limits";
 import { BackButton } from "../../test/BackButton";
 import { approvedSource, fakeSettings, leadSource, settingRow, type FakeSettingsOptions } from "../../test/fixtures/settings";
 import { fakeDealer, fakeRooftopId, fakeServerNow, fakeTenantId, tenantDetail, type TenantDetail } from "../../test/fixtures/tenants";
@@ -17,7 +17,7 @@ import { server } from "../../test/server";
 import { useNavigate } from "react-router";
 import { DealerLayout } from "../dealers/DealerLayout";
 import { dealerKey } from "../dealers/useDealer";
-import { settingsKey } from "./useSettings";
+import { leadSourcesKey, settingsKey } from "./useSettings";
 
 /** Test helper: the browser's Forward button. */
 function ForwardButton() {
@@ -380,6 +380,19 @@ describe("SettingsPage", () => {
     expect(fake.writes[0]).toMatchObject({ key: "TimeZone", value: "Central Standard Time" });
   });
 
+  it("A_store_only_setting_clears_back_to_the_default", async () => {
+    // Final review D-m6: a store-only setting has no group value.
+    await open({ rows: [...baseRows(), settingRow("email.senderDisplayName", "Maple North Email", north)] }, { path: paths.dealerSettings(tenantId, north) });
+    const button = within(row("Email", "Email sender name")).getByRole("button", { name: /^Clear back/ });
+    expect(button).toHaveAccessibleName("Clear back to the default for email sender name for Example North Store");
+    const user = userEvent.setup();
+    await user.click(button);
+    const clear = panel();
+    expect(within(clear).getByRole("button", { name: "Clear back to the default" })).toBeInTheDocument();
+    expect(within(clear).getByText("Why the store should follow the default. It is kept in the record with your name.")).toBeInTheDocument();
+    expect(within(clear).queryByText(/group value/)).not.toBeInTheDocument();
+  });
+
   it("Lead_source_add_and_remove_need_reasons", async () => {
     const { app, fake, user } = await open();
     const invalidate = vi.spyOn(app.queryClient, "invalidateQueries");
@@ -442,6 +455,72 @@ describe("SettingsPage", () => {
     await user.type(within(add).getByRole("textbox", { name: /Reason/ }), "Contract C-EXAMPLE-3");
     await user.click(within(add).getByRole("button", { name: "Add lead source" }));
     expect(await screen.findByTestId("lead-sources-announcer")).toHaveTextContent("That lead source is already approved.");
+  });
+
+  it("Removing_a_lead_source_sends_the_version_pinned_when_remove_was_pressed", async () => {
+    // Final review D-I1: someone else removes and approves the source again while the dialog is open, and the list is read again
+    // behind it. Confirming must not delete their fresh approval: the pinned version is sent and refused.
+    const { app, fake, user } = await open();
+    const pinned = fake.approved().find((a) => a.leadSourceId === sources.web.id)?.rowVersion ?? "";
+    await user.click(within(table("Approved lead sources")).getByRole("button", { name: "Remove Example Web Leads" }));
+    const dialog = await screen.findByRole("dialog", { name: "Remove Example Web Leads?" });
+    fake.reapprove(sources.web.id);
+    const fresh = fake.approved().find((a) => a.leadSourceId === sources.web.id)?.rowVersion ?? "";
+    expect(fresh).not.toBe(pinned);
+    await act(async () => {
+      await app.queryClient.invalidateQueries({ queryKey: leadSourcesKey(tenantId) });
+    });
+    await user.type(within(dialog).getByRole("textbox", { name: /Reason/ }), "Contract ended");
+    await user.click(within(dialog).getByRole("button", { name: "Remove lead source" }));
+    expect(await screen.findByTestId("lead-sources-announcer")).toHaveTextContent(
+      "Someone else changed this approved lead source. Check the list, then remove it again if that is still right.",
+    );
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(fake.leadSourceWrites.map((w) => w.ifMatch)).toEqual([`"${pinned}"`]);
+    expect(fake.approved().map((a) => a.leadSourceId)).toEqual([sources.web.id]);
+    expect(within(table("Approved lead sources")).getByRole("rowheader", { name: "Example Web Leads" })).toBeInTheDocument();
+  });
+
+  it("Lead_source_results_that_arrive_after_leaving_the_tab_are_said_by_a_toast", async () => {
+    // Final review D-m9: as the other panels do. The person goes to Contract limits and back first, so the browser's Forward button
+    // can leave the tab while the dialog is open.
+    const { fake, user } = await open({}, { back: true });
+    server.use(...fakeLimits(tenantId).handlers);
+    await user.click(within(screen.getByRole("navigation", { name: "Dealer sections" })).getByRole("link", { name: "Contract limits" }));
+    await screen.findByRole("heading", { level: 2, name: "Contract limits" });
+    await user.click(screen.getByRole("button", { name: "Test back" }));
+    await screen.findByRole("table", { name: "Approved lead sources" });
+    let release: () => void = () => undefined;
+    fake.answerLeadSourceWritesWith(
+      () =>
+        new Promise<Response>((resolve) => {
+          release = () => {
+            resolve(new Response(null, { status: 204 }));
+          };
+        }),
+    );
+    await user.click(within(table("Approved lead sources")).getByRole("button", { name: "Remove Example Web Leads" }));
+    const dialog = await screen.findByRole("dialog");
+    await user.type(within(dialog).getByRole("textbox", { name: /Reason/ }), "Contract ended");
+    await user.click(within(dialog).getByRole("button", { name: "Remove lead source" }));
+    await waitFor(() => {
+      expect(fake.leadSourceWrites).toHaveLength(1);
+    });
+    fireEvent.click(screen.getByText("Test forward"));
+    await screen.findByRole("heading", { level: 2, name: "Contract limits" });
+    release();
+    expect((await toasts()).getByText("Example Web Leads was removed from the approved lead sources.")).toBeInTheDocument();
+  });
+
+  it("Lead_source_reasons_show_the_shared_character_count", async () => {
+    // Final review D-m7: every reason field counts toward the same limit.
+    const { user } = await open();
+    await user.click(within(table("Approved lead sources")).getByRole("button", { name: "Remove Example Web Leads" }));
+    const dialog = await screen.findByRole("dialog");
+    await user.click(within(dialog).getByRole("textbox", { name: /Reason/ }));
+    await user.paste("x".repeat(460));
+    expect(within(dialog).getByText("460 of 500 characters")).toBeInTheDocument();
+    expect(within(dialog).getByTestId("character-count-announcer")).toHaveTextContent("40 characters left");
   });
 
   it("Lead_sources_without_the_contract_limit_or_without_sources", async () => {

@@ -240,7 +240,8 @@ const states = /^[A-Z]{2}$/;
  *   released.
  * - The campaign text, the throughput (If-Match on the campaign step, required), the store unit revert, the connections and the
  *   contract limits.
- * - One action per dealer at a time (409 `provisioning-busy` while another runs, as the server's lock); managed actions refused
+ * - One action per dealer and channel at a time (409 `provisioning-busy` while another of the same channel runs, as the server's
+ *   per-channel lock: a texting action does not wait for an email one); managed actions refused
  *   (409 `account-mode-dealer-owned`) when texting is the dealer's own account (a dealer's connection, or the contract limit with no
  *   connection). An `answerWith` override's provider failure is recorded on the step as the server would (502
  *   `provider-outcome-unknown` / 503 `provider-unavailable`: InProgress with the code; 422 or `twilio-auth-failed`: ActionRequired).
@@ -422,7 +423,8 @@ export function fakeOnboarding(tenantId: string, options: FakeOnboardingOptions)
     }
   };
   const managedActions = new Set(["sms/subaccount", "sms/business-profile", "sms/brand", "sms/campaign", "sms/messaging-service", "sms/number"]);
-  let running = false;
+  /** The channels with an action running: the server's lock is per channel (`dd-sms-provisioning:` and `dd-email-provisioning:`). */
+  const running = new Set<"sms" | "email">();
   /** The refusals the server makes before taking the dealer's lock (the store not being a brand unit). */
   const beforeLock = (path: string, body: Body): Response | undefined => {
     const rooftopId = rooftopOf(body);
@@ -501,14 +503,15 @@ export function fakeOnboarding(tenantId: string, options: FakeOnboardingOptions)
       if (adoptionEarly !== undefined) return adoptionEarly;
       const early = beforeLock(path, body);
       if (early !== undefined) return early;
-      // One action per dealer at a time (the server's application lock).
-      if (running) return refused("provisioning-busy");
-      running = true;
+      // One action per dealer and channel at a time (the server's application lock, one per channel).
+      const channel = path.startsWith("email/") ? "email" : "sms";
+      if (running.has(channel)) return refused("provisioning-busy");
+      running.add(channel);
       currentRequest = request;
       try {
         return await handle(body);
       } finally {
-        running = false;
+        running.delete(channel);
         currentRequest = undefined;
       }
     });

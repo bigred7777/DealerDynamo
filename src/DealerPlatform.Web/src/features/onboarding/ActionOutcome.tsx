@@ -71,7 +71,9 @@ export function ActionOutcome({ outcome, owner, onShown, tracks, doneText, uncon
       step.track === owner.track ? owner.rooftopId : owner.track === "SmsRooftop" && step.track === "SmsBrand" && owner.rooftopId !== null && wizard !== undefined
         ? brandUnitOf(wizard.tracks, owner.rooftopId)
         : null;
-    const reachable = wizard !== undefined && wizard.canSelectStep(step.track, rooftopId, step.id);
+    // A store's step needs its store: one this outcome cannot name is not offered (the page could not show it).
+    const storeTrack = step.track === "SmsRooftop" || step.track === "EmailRooftopDomain";
+    const reachable = wizard !== undefined && !(storeTrack && rooftopId === null) && wizard.canSelectStep(step.track, rooftopId, step.id);
     const ofStore = step.track !== owner.track && rooftopId !== null;
     return (
       <div className={styles.refresh}>

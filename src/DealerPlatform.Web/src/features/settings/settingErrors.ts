@@ -1,6 +1,7 @@
 import { ApiError, NetworkError, reasonCodeOf } from "../../api/problem";
 import { describeReason } from "../../api/reasonCodes";
 import { settingDefinition } from "./settingCatalog";
+import { reasonMessage } from "./settingForm";
 import { formatTimeOfDay } from "../../app/dates";
 
 /** A refusal or failure of a settings write, in plain words, for a Banner inside the panel. */
@@ -141,7 +142,7 @@ export function describeSettingFailure(error: unknown, operation: "change" | "cl
         if (operation === "change") fields.value = words;
         else lines.push(words);
       } else if (name === "reason") {
-        fields.reason = "Enter a reason, up to 500 characters.";
+        fields.reason = reasonMessage;
       } else if (name === "rooftopId") {
         lines.push("This setting cannot be set at this level. Reload to see the latest values.");
       } else {

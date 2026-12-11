@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { isFutureUtcDay } from "../../app/dates";
 import type { components } from "../../api/schema";
+import { maxReasonLength } from "../../ui/CharacterCount/maxReasonLength";
 
 /**
  * Changing a dealer's account status: which changes are offered, what each one says, and the dialog's rules. Pure; "now" is passed
@@ -13,8 +14,6 @@ import type { components } from "../../api/schema";
 
 export type TenantStatus = components["schemas"]["OpsTenantDetail"]["status"];
 
-/** The longest reason the server takes, after trimming (OpsEndpoints.MaxReasonLength). */
-export const maxReasonLength = 500;
 
 export interface StatusChange {
   /** The status the dealer is given. */

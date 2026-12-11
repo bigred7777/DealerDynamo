@@ -9,8 +9,7 @@ import { ApiError, reasonCodeOf, toApiError } from "../../../../api/problem";
 import { isSessionEnded } from "../../../../api/queryClient";
 import { useAppMutation } from "../../../../api/useAppMutation";
 import { useSingleFlight } from "../../../../app/useSingleFlight";
-import { Banner, Button, Dialog, Field, TextArea, useToast } from "../../../../ui";
-import { CharacterCount } from "../../../settings/CharacterCount";
+import { Banner, Button, CharacterCount, Dialog, Field, maxReasonLength, TextArea, useToast } from "../../../../ui";
 import { useOptionalActionStore } from "../../actionStore";
 import styles from "../../Onboarding.module.css";
 import { useStepError } from "../../reasonChannel";
@@ -115,7 +114,13 @@ export function ConnectionChangeDialog({
     setProblem((previous) => ({ id: (previous?.id ?? 0) + 1, ...next }));
   };
   const reload = async () => {
-    await queryClient.refetchQueries({ queryKey: connectionsKey(tenantId) });
+    try {
+      await queryClient.refetchQueries({ queryKey: connectionsKey(tenantId) }, { throwOnError: true });
+    } catch {
+      // Nothing was read: the pinned version stays, and so does the Reload offer.
+      show({ title: "The connection could not be read again. Try Reload again in a moment.", stale: true });
+      return;
+    }
     const latest = queryClient.getQueryData<Connection[]>(connectionsKey(tenantId))?.find((c) => c.id === pinned.id);
     if (latest === undefined) {
       show({ title: "This connection is no longer there. Close this window and check the step." });
@@ -226,7 +231,7 @@ export function ConnectionChangeDialog({
           <Field label="Reason" required help={reasonHelp} error={errors.reason?.message}>
             <TextArea {...register("reason")} />
           </Field>
-          <CharacterCount value={reason} max={500} />
+          <CharacterCount value={reason} max={maxReasonLength} />
         </form>
         )}
       </div>

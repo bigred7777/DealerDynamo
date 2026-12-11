@@ -59,6 +59,16 @@ export const palette = {
   "--color-banner-info-title": "#0f4a8a",
   "--color-banner-info-bg": "#eef4fb",
   "--color-banner-info-border": "#b6cde9",
+  // The side menu (dark, as in the mockups), with its own focus ring colour
+  "--color-menu-bg": "#12202e",
+  "--color-menu-text": "#c3d0db",
+  "--color-menu-text-strong": "#e6edf3",
+  "--color-menu-text-muted": "#9fb1c1",
+  "--color-menu-hover-bg": "#1c3043",
+  "--color-menu-current-bg": "#24384c",
+  "--color-menu-current-text": "#ffffff",
+  "--color-menu-current-marker": "#7db8f5",
+  "--color-menu-focus": "#8cc8ff",
 } as const;
 
 export type ColorToken = keyof typeof palette;
@@ -121,4 +131,20 @@ export const basePairs: readonly ContrastPair[] = [
   { name: "progress track boundary on surface", foreground: "--color-border-control", background: "--color-surface", kind: "boundary", minimum: 3 },
 ];
 
-export const contrastPairs: readonly ContrastPair[] = [...basePairs, ...pillPairs, ...bannerPairs];
+/** The dark side menu: every text, the current item's bar and the focus ring on each background they appear on. */
+export const menuPairs: readonly ContrastPair[] = [
+  { name: "menu link on menu", foreground: "--color-menu-text", background: "--color-menu-bg", kind: "text", minimum: 4.5 },
+  { name: "menu product name on menu", foreground: "--color-menu-text-strong", background: "--color-menu-bg", kind: "text", minimum: 4.5 },
+  { name: "menu signed-in email on menu", foreground: "--color-menu-text-strong", background: "--color-menu-bg", kind: "text", minimum: 4.5 },
+  { name: "menu muted text on menu", foreground: "--color-menu-text-muted", background: "--color-menu-bg", kind: "text", minimum: 4.5 },
+  { name: "menu link on hover", foreground: "--color-menu-current-text", background: "--color-menu-hover-bg", kind: "text", minimum: 4.5 },
+  { name: "menu current item text", foreground: "--color-menu-current-text", background: "--color-menu-current-bg", kind: "text", minimum: 4.5 },
+  { name: "menu current item bar", foreground: "--color-menu-current-marker", background: "--color-menu-current-bg", kind: "graphic", minimum: 3 },
+  { name: "menu current item bar on menu", foreground: "--color-menu-current-marker", background: "--color-menu-bg", kind: "graphic", minimum: 3 },
+  { name: "menu focus ring on menu", foreground: "--color-menu-focus", background: "--color-menu-bg", kind: "boundary", minimum: 3 },
+  { name: "menu focus ring on current item", foreground: "--color-menu-focus", background: "--color-menu-current-bg", kind: "boundary", minimum: 3 },
+  { name: "menu focus ring on hover", foreground: "--color-menu-focus", background: "--color-menu-hover-bg", kind: "boundary", minimum: 3 },
+  { name: "sign-out button edge on menu", foreground: "--color-surface", background: "--color-menu-bg", kind: "boundary", minimum: 3 },
+];
+
+export const contrastPairs: readonly ContrastPair[] = [...basePairs, ...pillPairs, ...bannerPairs, ...menuPairs];

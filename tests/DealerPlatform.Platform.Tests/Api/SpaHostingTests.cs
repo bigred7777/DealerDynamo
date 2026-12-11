@@ -209,7 +209,7 @@ public sealed class SpaHostingTests(PlatformFixture platform) : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Missing_build_answers_404_and_startup_succeeds()
+    public async Task Without_a_build_anonymous_requests_get_401_and_signed_in_app_paths_get_404_problem_details()
     {
         var missing = Path.Combine(_temp.FullName, "no-such-wwwroot");
         var host = _api.WithWebHostBuilder(b => b.UseWebRoot(missing));

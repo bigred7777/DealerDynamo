@@ -15,6 +15,8 @@ export interface TaggedOutcome {
   unread?: boolean | undefined;
   /** With `unread`: the serial of the last read when the outcome was recorded; a later read (a higher serial) hides the unread line. */
   unreadAfter?: number | undefined;
+  /** What the run was about, as its caller said (`RunOptions.about`: an own-domain check's request), for the step to tell whose it is. */
+  about?: string | undefined;
 }
 
 /** What a mounted `WizardLayout` lends the store: which step is on screen, its announcer, and the rail's "expected change" list. */
@@ -40,21 +42,25 @@ export interface ActionStore {
   busy: (key: string) => boolean;
   outcome: (key: string) => TaggedOutcome | undefined;
   begin: (key: string) => boolean;
-  finish: (key: string, title: string, outcome: ActionOutcome<unknown> | undefined, extra?: { signature?: string | undefined; unread?: boolean; unreadAfter?: number | undefined }) => void;
+  finish: (
+    key: string,
+    title: string,
+    outcome: ActionOutcome<unknown> | undefined,
+    extra?: { signature?: string | undefined; unread?: boolean; unreadAfter?: number | undefined; about?: string | undefined },
+  ) => void;
   shown: (key: string, serial: number) => void;
   clear: (key: string) => void;
   expectChange: (key: string, words: string) => void;
   attach: (host: WizardHost) => () => void;
   /**
-   * Own-domain checks this person made in this session. `noteCheckedDomain(key, domain)` once the server has run a check of `domain` on
-   * the verify step `key`, whatever it found; `checkedDomain(key, domain)` asks. The server does not stamp a check that leaves the step's
-   * row as it was, so the row alone cannot tell a check of the domain requested now from an earlier domain's check that ended the same way.
-   * A note belongs to one request of the domain: `forgetCheckedDomains(key)` drops every note of the verify step `key` once a domain is
-   * requested again for its unit (the same domain requested again needs a new first check).
+   * Own-domain checks this person made in this session, per request of the domain (`domainRequestOf`: the `domain-requested` row's
+   * domain and last change, so the same domain requested again, here or by anyone else, is a new request). `noteCheckedRequest(key,
+   * request)` once the server has run a check of that request on the verify step `key`, whatever it found; `checkedRequest(key, request)`
+   * asks (false for an unknown request). The server does not stamp a check that leaves the step's row as it was, so the row alone cannot
+   * tell a check of the domain requested now from an earlier request's check that ended the same way.
    */
-  checkedDomain: (key: string, domain: string) => boolean;
-  noteCheckedDomain: (key: string, domain: string) => void;
-  forgetCheckedDomains: (key: string) => void;
+  checkedRequest: (key: string, request: string | undefined) => boolean;
+  noteCheckedRequest: (key: string, request: string) => void;
 }
 
 export const ActionStoreContext = createContext<ActionStore | undefined>(undefined);

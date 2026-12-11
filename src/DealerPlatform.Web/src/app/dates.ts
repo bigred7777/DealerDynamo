@@ -2,7 +2,8 @@
  * Dates as the console shows them: "9 Dec 2026".
  *
  * Two kinds of date, never mixed:
- * - An instant (such as a dealer's created date) is shown as the viewer's local calendar day: `formatDate`, `isBeforeLocalDay`.
+ * - An instant (such as a dealer's created date) is shown as the viewer's local calendar day: `formatDate` (a contract period's
+ *   start or end: `formatPeriodDate`).
  * - A calendar day (such as a trial end) is carried by the API as the last second of that day in UTC (`YYYY-MM-DDT23:59:59Z`) and
  *   read back by its UTC calendar date, shown the same to every viewer wherever they are: `formatUtcDate`, `isBeforeUtcDay`.
  *   Build one from a date input with `utcDayToInstant`, fill a date input with `utcDayOf`, and check a chosen day with
@@ -31,9 +32,16 @@ export function formatDate(value: string | Date): string {
 const localDay = (d: Date) => d.getFullYear() * 10_000 + d.getMonth() * 100 + d.getDate();
 const utcDay = (d: Date) => d.getUTCFullYear() * 10_000 + d.getUTCMonth() * 100 + d.getUTCDate();
 
-/** Whether the local calendar day of `value` is before the local calendar day of `today` (times of day are ignored). */
-export function isBeforeLocalDay(value: string | Date, today: Date): boolean {
-  return localDay(toDate(value)) < localDay(today);
+/**
+ * A contract period's start or end (an instant): "10 Dec 2026". A start at 00:00 UTC (a later day chosen as a date) reads by its UTC
+ * date for every viewer; any other instant (a change that started "today", at the moment it was saved) reads as the viewer's local
+ * date, so a change saved in the evening in New York does not show tomorrow's date.
+ */
+export function formatPeriodDate(value: string | Date): string {
+  const date = toDate(value);
+  if (Number.isNaN(date.getTime())) return "";
+  const midnightUtc = date.getUTCHours() === 0 && date.getUTCMinutes() === 0 && date.getUTCSeconds() === 0 && date.getUTCMilliseconds() === 0;
+  return midnightUtc ? formatUtcDate(date) : formatDate(date);
 }
 
 /** "10 Dec 2026" for the UTC calendar day of `value` (a calendar day, carried as `YYYY-MM-DDT23:59:59Z`); "" if it is not a date. */

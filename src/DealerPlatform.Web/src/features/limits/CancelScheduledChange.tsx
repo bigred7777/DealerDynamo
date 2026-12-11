@@ -1,13 +1,13 @@
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState } from "react";
-import { useForm } from "react-hook-form";
+import { useForm, useWatch } from "react-hook-form";
 import { ifMatchFromRowVersion } from "../../api/etag";
 import { ApiError, toApiError } from "../../api/problem";
 import { isSessionEnded } from "../../api/queryClient";
 import { useAppMutation } from "../../api/useAppMutation";
 import { useSingleFlight } from "../../app/useSingleFlight";
-import { Banner, Button, Field, TextArea, useToast } from "../../ui";
+import { Banner, Button, CharacterCount, Field, maxReasonLength, TextArea, useToast } from "../../ui";
 import { limitDefinition } from "./limitCatalog";
 import { cancelSchema, type CancelValues } from "./limitChangeForm";
 import { describeWriteFailure, type WriteProblem } from "./limitErrors";
@@ -96,8 +96,10 @@ export function CancelScheduledChange({
     handleSubmit,
     setError,
     setFocus,
+    control,
     formState: { errors, isSubmitting },
   } = useForm<CancelValues>({ resolver: zodResolver(cancelSchema), defaultValues: { reason: "" } });
+  const reasonTyped = useWatch({ control, name: "reason" });
 
   const cancel = useAppMutation({
     gcTime: 0,
@@ -202,7 +204,7 @@ export function CancelScheduledChange({
         const failure = describeWriteFailure(
           error,
           "this scheduled change",
-          { reason: "Enter a reason, up to 500 characters." },
+          { reason: `Enter a reason, up to ${String(maxReasonLength)} characters.` },
           "This change has already started or was already cancelled. Reload to see the latest values.",
         );
         if (failure === undefined) return;
@@ -303,6 +305,7 @@ export function CancelScheduledChange({
         <Field label="Reason" required help="Why the change is cancelled. It is kept in the record with your name." error={errors.reason?.message}>
           <TextArea {...register("reason")} />
         </Field>
+        <CharacterCount value={reasonTyped} max={maxReasonLength} />
         <div className={styles.actions}>
           <Button type="submit" variant="danger" busy={busy} aria-describedby={outcomeId}>
             Cancel the change

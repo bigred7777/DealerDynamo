@@ -237,6 +237,10 @@ const reasons: Readonly<Record<string, ReasonDescription>> = {
     title: "The dealer's connections could not be read, so nothing was created.",
     remedy: "Try again. If it keeps happening, reload the page.",
   },
+  "onboarding-unread": {
+    title: "The setup status could not be read just before sending, so nothing was sent.",
+    remedy: "Try again. If it keeps happening, reload the page.",
+  },
   "sendgrid-http-404": {
     title: "SendGrid did not find what it was asked for with this key. Nothing was stored.",
     remedy: "Check the key with the dealer and enter it again. Report it to engineering if it keeps happening.",
@@ -300,6 +304,10 @@ const reasons: Readonly<Record<string, ReasonDescription>> = {
   "dmarc-lookup-unavailable": {
     title: "The DMARC record could not be looked up just now.",
     remedy: "Check again in a few minutes.",
+  },
+  "own-domain-changed": {
+    title: "The domain request changed since this page showed it, so nothing was checked.",
+    remedy: "Someone requested another domain, or the same one again. The step now shows the domain requested now: verify that one if it is right.",
   },
   // Test email
   "email-undeliverable": {

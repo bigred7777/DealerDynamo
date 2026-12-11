@@ -134,7 +134,13 @@ function ThroughputForm({
                     label: "Reload",
                     onClick: () => {
                       void (async () => {
-                        await queryClient.refetchQueries({ queryKey: onboardingKey(tenantId) });
+                        try {
+                          await queryClient.refetchQueries({ queryKey: onboardingKey(tenantId) }, { throwOnError: true });
+                        } catch {
+                          // Nothing was read: the version and the Reload offer stay.
+                          setProblem("The campaign could not be read again. Try Reload again in a moment.");
+                          return;
+                        }
                         const data = queryClient.getQueryData<OnboardingData>(onboardingKey(tenantId));
                         const latest = serverStep(unitOf(data?.tracks ?? [], "SmsBrand", rooftopId), "campaign");
                         setPinned(latest?.rowVersion ?? null);

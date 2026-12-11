@@ -49,6 +49,10 @@ never have a dot in their last path segment, because the server treats such path
 `src/DealerPlatform.Api/wwwroot` is only this app's build output: git-ignored, emptied and rewritten by every `npm run build`, and served by the
 API. Building the web app before running the server tests is safe: their test host uses its own temporary web root and ignores that folder.
 
+For a deployment, run `npm run build` before `dotnet publish src/DealerPlatform.Api`: the build then ships in the publish output's `wwwroot`.
+Restart the API after replacing that folder, since the API takes its web root when it starts (one started without a build serves none until it
+is restarted).
+
 ## Regenerating API types
 
 `openapi/v1.json` is a snapshot of the API's OpenAPI document. A server test compares it with the live document, so never edit or reformat it

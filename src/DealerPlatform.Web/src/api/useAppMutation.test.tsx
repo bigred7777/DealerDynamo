@@ -196,6 +196,7 @@ describe("useAppMutation: writes belong to the session mutate() was called in", 
 
   it("an onMutate that waits does not stop a write in the same session", async () => {
     const sent = recordWrites();
+    const pause = deferred();
     const { client, wrapper } = providers();
     const hook = renderHook(
       () =>
@@ -205,14 +206,17 @@ describe("useAppMutation: writes belong to the session mutate() was called in", 
           },
           onMutate: async () => {
             await client.cancelQueries();
-            await new Promise((resolve) => setTimeout(resolve, 5));
+            await pause.promise;
           },
         }),
       { wrapper },
     );
 
     await act(async () => {
-      await hook.result.current.mutateAsync(undefined);
+      const run = hook.result.current.mutateAsync(undefined);
+      // onMutate is waiting now; it goes on only after this.
+      pause.resolve();
+      await run;
     });
 
     expect(sent).toEqual([statusPath]);
@@ -474,11 +478,10 @@ describe("useAppMutation: writes belong to the session mutate() was called in", 
         gate.resolve();
         await Promise.resolve();
       });
+      // TanStack Query runs the hook's callbacks before it records the run's end, so once the status is "error" every callback that
+      // was going to run has run.
       await waitFor(() => {
         expect(mutation?.state.status).toBe("error");
-      });
-      await act(async () => {
-        await new Promise((resolve) => setTimeout(resolve, 20));
       });
 
       for (const callback of Object.values(callbacks)) {

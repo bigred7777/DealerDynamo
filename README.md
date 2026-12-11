@@ -14,7 +14,7 @@ Dealer Dynamo is under active development and is not yet ready for production us
 
 | Product | Database model | Business logic and API | User interface |
 |---|---|---|---|
-| CRM | Done | Done | Not started |
+| CRM | Done | Done | Not started (the staff console below is separate from the CRM's own screens) |
 | Dealer Websites | Done | Not started | Not started |
 | DMS | Done | Not started | Not started |
 
@@ -64,8 +64,12 @@ The web app's unit, accessibility and type tests need no running stack. From `sr
 
 ```sh
 npm install
-npm run lint && npm run typecheck && npm test
+npm run lint
+npm run typecheck
+npm test
 ```
+
+(One command per line, so it works the same in Windows PowerShell 5.1, which has no `&&`.)
 
 The end-to-end suite (Playwright, Chromium) runs against the stack `aspire run` started, and creates test dealers named "E2E test" with a run id in it. Install the browser once with `npx playwright install chromium`, then, with the host running, from `src/DealerPlatform.Web`:
 
@@ -75,9 +79,9 @@ export DP_E2E_OPERATOR_PASSWORD="$(aspire secret get Parameters:operator-passwor
 npm run e2e
 ```
 
-In PowerShell: `$env:DP_E2E_BASE_URL="https://localhost:<the web port>"`, `$env:DP_E2E_OPERATOR_PASSWORD = aspire secret get Parameters:operator-password`, then `npm run e2e`. If the operator has no authenticator yet, the suite sets one up and keeps its key in `src/DealerPlatform.Web/playwright/.auth/` (git-ignored, on this machine only). If you already set one up by hand, also set `DP_E2E_OPERATOR_TOTP_SECRET` to the key the setup page showed. To check the production build under the API's Content-Security-Policy: `npm run build`, restart the `api` resource (`aspire resource api restart`) so it serves the new build, then `npm run e2e:build` with `DP_E2E_PRODUCTION_URL` set to the API's HTTPS address (`https://localhost:52133` by default) and `DP_E2E_OPERATOR_PASSWORD` set as above. That project signs in at the API's address itself, so it does not need `DP_E2E_BASE_URL`. The server tests check the same build without a browser (`WebBuildTests` in the Platform suite: no inline script or style, every referenced file served). They are skipped when there is no build; set `DP_REQUIRE_WEB_BUILD=1` to make a missing build fail instead, for example right after `npm run build` in a gate. Delete `src/DealerPlatform.Api/wwwroot` afterwards if you do not want the API to keep serving that build.
+In PowerShell: `$env:DP_E2E_BASE_URL="https://localhost:<the web port>"`, `$env:DP_E2E_OPERATOR_PASSWORD = aspire secret get Parameters:operator-password`, then `npm run e2e`. If the operator has no authenticator yet, the suite sets one up and keeps its key in `src/DealerPlatform.Web/playwright/.auth/` (git-ignored, on this machine only). If you already set one up by hand, also set `DP_E2E_OPERATOR_TOTP_SECRET` to the key the setup page showed. The suite runs only against this machine: `DP_E2E_BASE_URL` and `DP_E2E_PRODUCTION_URL` must name `localhost`, `127.0.0.1` or `::1`, or it stops before running anything. **Warning:** it creates dealers that cannot be deleted, so set `DP_E2E_ALLOW_REMOTE=1` to run it against another host only when that host is a disposable test stack. To check the production build under the API's Content-Security-Policy: `npm run build`, restart the `api` resource (`aspire resource api restart`) so it serves the new build, then `npm run e2e:build` with `DP_E2E_PRODUCTION_URL` set to the API's HTTPS address (`https://localhost:52133` by default) and `DP_E2E_OPERATOR_PASSWORD` set as above. That project signs in at the API's address itself, so it does not need `DP_E2E_BASE_URL`. The server tests check the same build without a browser (`WebBuildTests` in the Platform suite: no inline script or style, every referenced file served). They are skipped when there is no build; set `DP_REQUIRE_WEB_BUILD=1` to make a missing build fail instead, for example right after `npm run build` in a gate. They check `src/DealerPlatform.Api/wwwroot` unless `DP_WEB_BUILD_DIR` names another build folder (one with `index.html` in it). Delete `src/DealerPlatform.Api/wwwroot` afterwards if you do not want the API to keep serving that build.
 
-Playwright keeps a trace of a failed run under `src/DealerPlatform.Web/test-results/` (git-ignored). A trace records what was typed and shown, including the operator's password and the authenticator set-up link: never upload it anywhere, for example as a CI artifact, and delete it when you are done.
+Playwright keeps a trace of a failed run under `src/DealerPlatform.Web/test-results/` (git-ignored). A trace records what was typed and shown, including the operator's password and the authenticator set-up link: never upload it anywhere, for example as a CI artifact, and delete it when you are done. When the `CI` variable is set, no trace is kept at all, since the HTML report made there would embed it.
 
 ### Upgrading from the Aspire 13 host
 
@@ -109,6 +113,8 @@ To write the API's OpenAPI document (the console and dealer administration route
 dotnet msbuild src/DealerPlatform.Api -t:GenerateOpenApiDocument
 ```
 
+The target writes nothing when the API project is already built and unchanged, so touch one of its source files first (for example
+`src/DealerPlatform.Api/Program.cs`); the [web app's README](src/DealerPlatform.Web/README.md#regenerating-api-types) shows how, in PowerShell too.
 It is written to `src/DealerPlatform.Api/obj/DealerPlatform.Api.json`. In the Development environment the running API also serves it at `/openapi/v1.json`.
 
 ## Documentation

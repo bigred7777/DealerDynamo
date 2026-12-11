@@ -62,9 +62,10 @@ const labelOf = (step: WizardStep) => (step.status.state === "done" && step.stat
  * own announcer ("Register brand: Done."), keyed by unit and step. Changing which units the rail shows (another brand or store)
  * says nothing; neither does a change the person made themselves (their banner or toast says it).
  *
- * The layout also keeps the wizard's action store (`actionStore.ts`): an action's busy state and outcome belong to its own step and
- * unit, survive the person moving between steps, and an outcome that arrives while another step is shown is announced here once and
- * shown on its step, without focus, when the person returns.
+ * The action store (`actionStore.ts`) is kept by `OnboardingActionsProvider` in the dealer's page; the layout lends it the step on
+ * screen, its announcer and the rail. An action's busy state and outcome belong to its own step and unit, survive the person moving
+ * between steps and tabs, and an outcome that arrives while another step is shown is announced here once and shown on its step,
+ * without focus, when the person returns.
  */
 export function WizardLayout({ ready, label, groups, current, onSelect, onSelectUnit, mode = "managed", children }: WizardLayoutProps) {
   const groupIdBase = useId();

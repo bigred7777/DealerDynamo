@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { contrastRatio, relativeLuminance } from "./contrast";
-import { basePairs, bannerPairs, contrastPairs, palette } from "./palette";
+import { basePairs, bannerPairs, contrastPairs, menuPairs, palette } from "./palette";
 
 describe("relativeLuminance", () => {
   it("is 0 for black and 1 for white", () => {
@@ -51,7 +51,7 @@ describe("palette contrast table", () => {
     expect(contrastPairs.filter((pair) => pair.kind === "text").length).toBeGreaterThan(30);
   });
 
-  it.each([...basePairs, ...bannerPairs])("$name meets $minimum:1", ({ foreground, background, minimum }) => {
+  it.each([...basePairs, ...bannerPairs, ...menuPairs])("$name meets $minimum:1", ({ foreground, background, minimum }) => {
     expect(contrastRatio(palette[foreground], palette[background])).toBeGreaterThanOrEqual(minimum);
   });
 });

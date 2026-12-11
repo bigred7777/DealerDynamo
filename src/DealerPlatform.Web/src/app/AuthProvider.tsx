@@ -8,6 +8,9 @@ import { endSecondStep, hasSecondStep } from "../features/auth/signInFlow";
 import { ToastContext } from "../ui/Toast/toastContext";
 import { AuthContext, signedInAccount, type AuthContextValue, type MeResponse, type Operator, type SignedOutReason } from "./authContext";
 import { paths } from "./paths";
+
+/** How long a sign-out request may take before it is given up (the person leaves either way). */
+export const signOutTimeoutMs = 10_000;
 import { clearReturnPath, isAuthPath, pauseGuardedPaths, rememberReturnPath, resumeGuardedPaths } from "./returnPath";
 
 /** Router state the sign-in page reads to explain why the person is there. Holds no secret. */
@@ -324,11 +327,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const signOut = useCallback(async () => {
     signingOutRef.current = true;
     let finished = false;
+    // A sign-out that hangs is given up after 10 seconds: the person still leaves, told it may not have finished.
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      controller.abort();
+    }, signOutTimeoutMs);
     try {
-      const { response } = await api.POST("/api/account/logout");
+      const { response } = await api.POST("/api/account/logout", { signal: controller.signal });
       finished = response.ok;
     } catch {
       finished = false;
+    } finally {
+      clearTimeout(timer);
     }
     // Cleared here whether or not the server answered. The query cache is cleared on arrival at the sign-in page, as after an expiry.
     probeRunRef.current += 1;

@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { describe, expect, it } from "vitest";
 import { axe } from "vitest-axe";
+import { paths } from "../../app/paths";
 import { fakeAccountServer } from "../../test/fakeAccount";
 import { problemResponse } from "../../test/handlers";
 import { BackButton } from "../../test/BackButton";
@@ -75,6 +76,24 @@ describe("AcceptInvitePage", () => {
     await user.click(screen.getByRole("button", { name: "Set password" }));
     expect(await screen.findByRole("heading", { level: 1, name: "This invitation link does not work" })).toHaveFocus();
     expect(screen.getByText(/expired or was already used/)).toBeInTheDocument();
+  });
+
+  it("an email address that already has an account says so and moves focus to its heading", async () => {
+    // Final review F-m9.
+    server.use(
+      ...fakeAccountServer({ kind: "dealerUser" }).handlers,
+      http.post("/api/account/invites/accept", () => problemResponse(409, "email-in-use", "The email address is already in use.")),
+    );
+    renderApp(`/account/accept-invite?token=${inviteToken}`);
+    const user = userEvent.setup();
+    await user.type(await screen.findByLabelText(/^New password/), newPassword);
+    await user.type(screen.getByLabelText(/^Type the new password again/), newPassword);
+    await user.click(screen.getByRole("button", { name: "Set password" }));
+    expect(await screen.findByRole("heading", { level: 1, name: "You already have an account" })).toHaveFocus();
+    expect(screen.getByRole("link", { name: "Go to sign in" })).toHaveAttribute("href", "/sign-in");
+    expect(screen.getByRole("link", { name: "Reset your password" })).toHaveAttribute("href", paths.forgotPassword);
+    expect(screen.queryByLabelText(/^New password/)).not.toBeInTheDocument();
+    expect(await axe(document.body)).toHaveNoViolations();
   });
 
   it("a rejected password lists the rules it missed, and the passwords must match", async () => {

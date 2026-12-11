@@ -8,8 +8,7 @@ import { ApiError, reasonCodeOf, toApiError } from "../../../api/problem";
 import { isSessionEnded } from "../../../api/queryClient";
 import { useAppMutation } from "../../../api/useAppMutation";
 import { useSingleFlight } from "../../../app/useSingleFlight";
-import { Banner, Button, Dialog, Field, Select, TextArea, useToast } from "../../../ui";
-import { CharacterCount } from "../../settings/CharacterCount";
+import { Banner, Button, CharacterCount, Dialog, Field, maxReasonLength, Select, TextArea, useToast } from "../../../ui";
 import styles from "../Onboarding.module.css";
 import { brandUnitOf, unitOf } from "../onboardingModel";
 import { describeStepError } from "../onboardingReasons";
@@ -121,7 +120,7 @@ function RevertDialog({ tenantId, store, unit, onClose, onDone }: { tenantId: st
           <Field label="Reason" required help="Why the store is not registered separately. It is kept in the dealer's history with your name." error={errors.reason?.message}>
             <TextArea {...register("reason")} />
           </Field>
-          <CharacterCount value={reason} max={500} />
+          <CharacterCount value={reason} max={maxReasonLength} />
         </form>
       </div>
     </Dialog>

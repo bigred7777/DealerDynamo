@@ -29,7 +29,11 @@
   border: 0;
 }
 
+/* Dark, as in the mockups. Every focus ring inside it (menu links, Sign out) uses the menu's own focus colour, which shows on the dark
+   background where the page's does not. */
 .sidebar {
+  --color-focus: var(--color-menu-focus);
+
   position: sticky;
   top: 0;
   display: flex;
@@ -38,8 +42,10 @@
   height: 100vh;
   overflow-y: auto;
   padding: var(--space-5) var(--space-3);
-  background: var(--color-surface);
-  border-right: 1px solid var(--color-border);
+  background: var(--color-menu-bg);
+  color: var(--color-menu-text-strong);
+  /* Seen only where backgrounds are not drawn (forced colours): the edge between the menu and the page. */
+  border-right: 1px solid transparent;
 }
 
 .product {
@@ -50,7 +56,7 @@
 }
 
 .productArea {
-  color: var(--color-text-muted);
+  color: var(--color-menu-text-muted);
   font-weight: var(--font-weight-regular);
 }
 
@@ -74,25 +80,31 @@
 }
 
 .menuLink {
-  color: var(--color-text);
+  color: var(--color-menu-text);
   text-decoration: none;
 }
 
 .menuLink:hover {
-  color: var(--color-link-hover);
+  background: var(--color-menu-hover-bg);
+  color: var(--color-menu-current-text);
   text-decoration: underline;
+}
+
+.menuLink:focus-visible {
+  outline: var(--focus-ring-width) solid var(--color-focus);
+  outline-offset: var(--focus-ring-offset);
 }
 
 /* The current item: filled, bold and marked with a bar, so it does not rest on colour alone. */
 .menuLink[aria-current] {
-  background: var(--color-pill-info-bg);
-  border-left-color: var(--color-pill-info-text);
-  color: var(--color-pill-info-text);
+  background: var(--color-menu-current-bg);
+  border-left-color: var(--color-menu-current-marker);
+  color: var(--color-menu-current-text);
   font-weight: var(--font-weight-semibold);
 }
 
 .menuDisabled {
-  color: var(--color-text-muted);
+  color: var(--color-menu-text-muted);
   cursor: default;
 }
 
@@ -107,13 +119,13 @@
 
 .signedInAs {
   margin: 0;
-  color: var(--color-text-muted);
+  color: var(--color-menu-text-muted);
   font-size: var(--font-size-sm);
 }
 
 .email {
   display: block;
-  color: var(--color-text);
+  color: var(--color-menu-text-strong);
   overflow-wrap: anywhere;
 }
 
@@ -138,4 +150,16 @@
 
 .main:focus:not(:focus-visible) {
   outline: none;
+}
+
+/* Windows high contrast: backgrounds are not drawn, so the current item keeps its bar in the system highlight colour (and its weight),
+   and the menu keeps a visible edge. */
+@media (forced-colors: active) {
+  .sidebar {
+    border-right-color: CanvasText;
+  }
+
+  .menuLink[aria-current] {
+    border-left-color: Highlight;
+  }
 }

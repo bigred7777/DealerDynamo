@@ -59,10 +59,13 @@ export function TestEmailStep({ tenantId, step, ready, onRefresh, readOnly, susp
       api.POST("/ops/tenants/{tenantId}/onboarding/email/test-send", { params: { path: { tenantId } }, body: { rooftopId: values.rooftopId, to: values.to.trim() } }),
   });
   const state = step.status.state;
-  const again = state === "done" || state === "waiting";
+  // While waiting, the action is not offered (StepPanel): the last test is still being delivered.
+  const again = state === "done";
+  const waiting = state === "waiting";
   const refusal = run.action.outcome?.outcome.kind === "refused" ? run.action.outcome.outcome : undefined;
   const toRefused = refusal?.fieldErrors?.["to"] !== undefined;
-  const sent = run.action.outcome?.outcome.kind === "done" ? run.action.outcome.serial : undefined;
+  // A send that went out: the address is not kept (an "already under way" outcome sent nothing: it is kept).
+  const sent = run.action.outcome?.outcome.kind === "done" && !run.action.outcome.outcome.already ? run.action.outcome.serial : undefined;
   useEffect(() => {
     if (sent !== undefined) resetField("to", { defaultValue: "" });
   }, [sent, resetField]);
@@ -112,7 +115,10 @@ export function TestEmailStep({ tenantId, step, ready, onRefresh, readOnly, susp
         />
       }
     >
-      {!readOnly && !suspended && (
+      {!readOnly && !suspended && waiting && (
+        <p className={styles.line}>The last test email is still being delivered. Its result shows here, and another can be sent once it is reported.</p>
+      )}
+      {!readOnly && !suspended && !waiting && (
         <form
           noValidate
           autoComplete="off"

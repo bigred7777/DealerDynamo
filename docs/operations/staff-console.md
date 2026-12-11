@@ -62,7 +62,9 @@ filters are part of the page's address, so you can send someone a link to the sa
 email could not be sent, the dealer's page says so and offers to send it again.
 
 If the console gets no answer while saving, it says that nothing was confirmed and links to the dealer list searched for the name (in a
-new tab), so you can check whether the dealer exists before you try again. The form keeps what you typed.
+new tab), so you can check whether the dealer exists before you try again. The form keeps what you typed. Pressing "Create dealer" again
+first looks for a dealer with that name: if one exists (or the list cannot be read), nothing is sent. Once a dealer with the name was
+found, tick "Create another dealer with this name" only if you really need a second one.
 
 ---
 
@@ -99,7 +101,7 @@ change is still right" before you go on. What each status does is in section 1 o
 
 The Contract limits tab lists what the dealer's contract allows, in three tables: **Texting**, **Email** and **At the allowance**. Each row
 shows the limit, its value, whether it applies to the whole group or one store, and since when (or "Default" when nothing was set). The
-dealer's administrators see the same list, read-only. Under each monthly allowance, a bar per store shows this month's use; at 80% and
+dealer's administrators will see the same list, read-only, once the dealer administration area is built. Under each monthly allowance, a bar per store shows this month's use; at 80% and
 at 100% of an allowance a warning appears at the top of the tab with a button to raise it.
 
 **Changing a limit.** "Change" on a row opens a form under its table:
@@ -132,8 +134,8 @@ store's own value, the group's, or the default) and who can change it.
 
 - **Change** opens a form with the new value and a **reason**. You change settings as yourself, never as the dealer, and every change
   needs a reason.
-- **Clear back to the group value** (a store's own value only) removes it, with a reason, so the store follows the group value again,
-  or the default when the group has none. The panel says what the value will be before you confirm. Texting and email on or off have no
+- **Clear back to the group value** (**Clear back to the default** for a store-only setting; a store's own value only) removes it,
+  with a reason, so the store follows the group value again, or the default when the group has none. The panel says what the value will be before you confirm. Texting and email on or off have no
   group value: clearing a store's "off" goes back to On.
 - If someone else changed the same setting while your form was open, nothing is saved: the form says so and offers "Reload".
 
@@ -203,9 +205,10 @@ in that service. Nothing is registered or bought in the dealer's account.
 2. **Keys**: enter the Auth Token (and, optionally, an API key pair). Twilio checks them before they are stored; they are never shown
    back. Once accepted, **switch the connection on**, with a reason. The step is done only then.
 3. **Choose messaging service**: "Load the dealer's messaging services" lists each service with its campaign status, its numbers and
-   where its webhooks point now. Connecting changes only the service's two webhook addresses (incoming texts and delivery results). If
-   they point to another system, the console names every address that would be replaced and asks you to confirm, which you should do
-   only once the dealer has agreed. The registration steps are then done.
+   where its webhooks pointed when the list was read. Connecting changes only the service's two webhook addresses (incoming texts and
+   delivery results), and the first confirmation never replaces anything. If DealerDynamo finds an address pointing elsewhere, nothing
+   is changed: the console reads the list again and names every address that would be replaced, then asks you to confirm, which you
+   should do only once the dealer has agreed. While the list cannot be read, Connect is not offered. The registration steps are then done.
 4. **Carrier opt-out**: mark it done once the store will not answer STOP twice.
 5. **Choose number** (per store): pick one of the service's numbers. A number another store uses cannot be picked. Nothing is bought.
 6. **Test text** and **Go live**, as for a managed account. The test text is not offered while the dealer's connection is not switched on,
@@ -232,7 +235,9 @@ at the top):
 1. **Request the domain**: type the domain. The step shows the DNS records the dealer must publish, each with whether SendGrid has found
    it. "Show the records again" reads them again. "Use a different domain" replaces it, until it is verified.
 2. **Verify the domain**: SendGrid checks the records, then DealerDynamo checks the DMARC record (below). The first check is confirmed;
-   after that "Check now" checks again. Nothing checks by itself.
+   after that "Check now" checks again. Nothing checks by itself. Every check first reads the setup again: if the domain was changed or
+   requested again meanwhile (by someone else, or in another tab), nothing is checked, and the step shows the domain requested now,
+   whose first check is confirmed.
 3. **Domain in use**: done by itself once the domain is verified.
 
 **In managed mode a verified domain starts sending at once.** As soon as the check succeeds, the store (or every store of the dealer

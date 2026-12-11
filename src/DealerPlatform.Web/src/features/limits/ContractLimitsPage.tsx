@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useId, useState, type ReactNode } from "react";
 import { ApiError } from "../../api/problem";
-import { formatDate, formatUtcDate } from "../../app/dates";
+import { systemNow } from "../../app/clock";
+import { formatDate, formatPeriodDate, formatUtcDate } from "../../app/dates";
 import { Banner, Button, ErrorState, ProgressBar, Spinner, Table, type Column } from "../../ui";
 import shared from "../../ui/shared.module.css";
 import { useDealer, useDealerPage, useDealerTenantId } from "../dealers/useDealer";
@@ -33,9 +34,6 @@ export interface ContractLimitsPageProps {
 type PanelRequest = { kind: "change"; key: string; rooftopId: string | null; openerId: string } | { kind: "cancel"; periodId: string; openerId: string };
 type Panel = PanelRequest & { serial: number };
 
-// The one place in this folder that reads the real clock: the default for the injected `now`.
-// eslint-disable-next-line no-restricted-syntax
-const systemNow = () => new Date();
 
 const sections: { group: LimitGroup | "other"; title: string }[] = [
   { group: "texting", title: "Texting" },
@@ -200,6 +198,21 @@ export function ContractLimitsPage({ now = systemNow }: ContractLimitsPageProps)
     return channelHasConnection(connections.data, channel) ? "Set during onboarding. Changing it needs engineering." : undefined;
   };
 
+  /**
+   * The Account row once its channel has a connection: the connection, not the contract value, decides whose account is used. Its
+   * value is shown as it is; this line says what the connections are.
+   */
+  const connectionDecides = (row: LimitRow): string | undefined => {
+    const definition = row.definition;
+    if (definition?.account === undefined || connections.data === undefined) return undefined;
+    const ofChannel = connections.data.filter((c) => c.channel === definition.account);
+    if (ofChannel.length === 0) return undefined;
+    const dealer = ofChannel.some((c) => c.ownership === "Dealer");
+    const platform = ofChannel.some((c) => c.ownership === "Platform");
+    const words = dealer && platform ? "the dealer's own account for some stores, managed by DealerDynamo for others" : dealer ? "the dealer's own account" : "managed by DealerDynamo";
+    return `The connection decides: currently ${words}.`;
+  };
+
   /** Why a scheduled change cannot be cancelled here, or undefined when it can. */
   const cancelBlocked = (period: { key: string }): string | undefined => {
     const definition = limitDefinition(period.key);
@@ -240,6 +253,7 @@ export function ContractLimitsPage({ now = systemNow }: ContractLimitsPageProps)
     return (
       <div className={styles.value}>
         <span>{formatValue(row.definition, row.value)}</span>
+        {connectionDecides(row) !== undefined && <span className={styles.muted}>{connectionDecides(row)}</span>}
         {consentCount !== undefined && (
           <span className={styles.muted}>{consentCount === 1 ? "1 approved lead source" : `${formatNumber(consentCount)} approved lead sources`}</span>
         )}
@@ -277,8 +291,8 @@ export function ContractLimitsPage({ now = systemNow }: ContractLimitsPageProps)
             ? "Not set"
             : "Default"
           : row.period.effectiveTo === null
-            ? formatUtcDate(row.period.effectiveFrom)
-            : `${formatUtcDate(row.period.effectiveFrom)} to ${formatUtcDate(row.period.effectiveTo)}`,
+            ? formatPeriodDate(row.period.effectiveFrom)
+            : `${formatPeriodDate(row.period.effectiveFrom)} to ${formatPeriodDate(row.period.effectiveTo)}`,
     },
     { key: "change", header: "Change", hideHeader: true, cell: changeCell },
   ];

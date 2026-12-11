@@ -13,6 +13,7 @@ import { StepPanel } from "../../StepPanel";
 import type { Connection } from "../../types";
 import { connectionsKey } from "../../useOnboarding";
 import type { TextingStepProps } from "../stepProps";
+import { freshRead } from "../../useProvisioningAction";
 import { useStepRun } from "../useStepRun";
 import { ConnectionChangeDialog } from "./ConnectionChangeDialog";
 import { accountSchema, stopReplyLabel, stopReplyOff, stopReplyOn, stopReplyWords, tickedWrongly, untickedWrongly, type AccountValues } from "./stopReply";
@@ -55,9 +56,9 @@ export function OwnAccountStep({ tenantId, dealerName, step, ready, onRefresh, r
     },
     alsoRefresh: [connectionsKey(tenantId)],
     alreadyDone: async () => {
-      await queryClient.refetchQueries({ queryKey: connectionsKey(tenantId) });
-      // A failed read cannot tell whether the account was saved meanwhile: nothing is created then.
-      if (queryClient.getQueryState(connectionsKey(tenantId))?.status === "error") return "unread";
+      // Only a fresh, successful read tells whether it was made meanwhile (a failed or cancelled one leaves old data): else nothing is
+      // created.
+      if (!(await freshRead(queryClient, connectionsKey(tenantId)))) return "unread";
       return dealerConnectionOf(queryClient.getQueryData<Connection[]>(connectionsKey(tenantId)) ?? [], step.rooftopId) !== undefined;
     },
   });
@@ -155,7 +156,7 @@ export function OwnAccountStep({ tenantId, dealerName, step, ready, onRefresh, r
               >
                 Change the STOP setting
               </Button>
-              {connection.secretVersion === 0 && (
+              {connection.secretVersion === 0 && connection.status === "Draft" && (
                 <Button
                   variant="secondary"
                   onClick={() => {

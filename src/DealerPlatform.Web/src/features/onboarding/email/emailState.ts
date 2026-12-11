@@ -31,6 +31,18 @@ export function requestedDomain(tracks: readonly TrackView[], rooftopId: string 
   return requested?.status === "Done" && requested.providerRef !== null && requested.providerRef !== "" ? requested.providerRef : undefined;
 }
 
+/**
+ * One request of the unit's domain: the `domain-requested` row's domain and last change (`domain|updatedAt`), or undefined when either
+ * is missing. Another domain, or the same domain requested again (here, in another tab or by someone else), is another request: a check
+ * or a confirmation made for one request is not taken for the next.
+ */
+export function domainRequestOf(tracks: readonly TrackView[], rooftopId: string | null): string | undefined {
+  const requested = serverStep(unitOf(tracks, domainTrackOf(rooftopId), rooftopId), "domain-requested");
+  const domain = requestedDomain(tracks, rooftopId);
+  if (domain === undefined || requested?.updatedAt == null || requested.updatedAt === "") return undefined;
+  return `${domain}|${requested.updatedAt}`;
+}
+
 /** The domain a store sends from in its own right: its own domain in use, else the dealer's (the group's) domain in use. */
 export function usableDomain(tracks: readonly TrackView[], storeId: string): { domain: string | undefined; whose: "store" | "group" } | undefined {
   if (domainInUse(tracks, storeId)) return { domain: requestedDomain(tracks, storeId), whose: "store" };
@@ -149,8 +161,8 @@ export function dmarcStateOf(verify: StepView | undefined): DmarcState {
  * requested before verification leaves the row of the earlier domain's check (the server rewrites only `domain-requested`), so a row
  * older than the request (or as old) is not this domain's: its result is not shown as the new domain's, and the new domain's first
  * check is confirmed. The server does not stamp a check that leaves the row as it was, so a check of the new domain that ends exactly
- * as the earlier one did still looks older than the request: `checkedHere` (this person checked the domain requested now, in this
- * session: `ActionStore.checkedDomain`) makes such a row this domain's. After a reload it reads as "not checked yet": the cautious side.
+ * as the earlier one did still looks older than the request: `checkedHere` (this person checked this very request, in this
+ * session: `ActionStore.checkedRequest`) makes such a row this domain's. After a reload it reads as "not checked yet": the cautious side.
  */
 export function checkOfRequestedDomain(tracks: readonly TrackView[], rooftopId: string | null, checkedHere = false): StepView | undefined {
   const unit = unitOf(tracks, domainTrackOf(rooftopId), rooftopId);

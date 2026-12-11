@@ -8,6 +8,7 @@ import { onboardingTabs } from "../../stepCatalog";
 import { StepPanel } from "../../StepPanel";
 import { connectionsKey } from "../../useOnboarding";
 import { blockedWords, type TextingStepProps } from "../stepProps";
+import { freshRead } from "../../useProvisioningAction";
 import { useStepRun } from "../useStepRun";
 
 /**
@@ -26,7 +27,9 @@ export function TwilioAccountStep({ tenantId, dealerName, step, ready, onRefresh
     alsoRefresh: [connectionsKey(tenantId)],
     // Someone else may have created it meanwhile: the connections are read again just before sending.
     alreadyDone: async () => {
-      await queryClient.refetchQueries({ queryKey: connectionsKey(tenantId) });
+      // Only a fresh, successful read tells whether it was made meanwhile (a failed or cancelled one leaves old data): else nothing is
+      // created.
+      if (!(await freshRead(queryClient, connectionsKey(tenantId)))) return "unread";
       const connections = queryClient.getQueryData<Connection[]>(connectionsKey(tenantId)) ?? [];
       return connectionStatus(connections, rooftopId).state !== "notStarted";
     },

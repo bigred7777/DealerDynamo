@@ -2,7 +2,7 @@ import { focusManager } from "@tanstack/react-query";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
 import { paths } from "../../app/paths";
 import { routes } from "../../app/routes";
@@ -22,6 +22,7 @@ import { problemResponse } from "../../test/handlers";
 import { renderApp } from "../../test/renderApp";
 import { withRouteElement } from "../../test/routeTable";
 import { server } from "../../test/server";
+import { appSettled } from "../../test/settled";
 import { DealerListPage } from "./DealerListPage";
 import { searchDebounceMs } from "./dealerListParams";
 
@@ -176,19 +177,31 @@ describe("DealerListPage", () => {
     expect(list.requests).toHaveLength(1);
     const before = app.locations.length;
 
-    const user = userEvent.setup();
-    await user.type(search(), "  harbor ");
-    const typedAt = performance.now();
-    // Nothing yet: neither the address nor a request.
-    expect(app.location()).toBe("/dealers");
-    expect(list.requests).toHaveLength(1);
-
-    // The search is trimmed and goes into the address once, as a replace, and one request is made with it.
-    await waitFor(() => {
-      expect(app.location()).toBe("/dealers?q=harbor");
-    });
-    // Not before the pause after the last keystroke (less a margin for the time between that keystroke and `typedAt`).
-    expect(performance.now() - typedAt).toBeGreaterThanOrEqual(searchDebounceMs - 50);
+    // The pause runs on a faked clock: moved on to just before its end, then past it.
+    // (The faked clock also moves with real time, so the check before the end of the pause keeps a margin for the typing itself.)
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime.bind(vi), delay: null });
+    try {
+      await user.type(search(), "  harbor ");
+      // Nothing yet: neither the address nor a request.
+      expect(app.location()).toBe("/dealers");
+      expect(list.requests).toHaveLength(1);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(searchDebounceMs - 100);
+      });
+      // Not before the pause after the last keystroke.
+      expect(app.location()).toBe("/dealers");
+      expect(list.requests).toHaveLength(1);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(100);
+      });
+      // The search is trimmed and goes into the address once, as a replace, and one request is made with it.
+      await waitFor(() => {
+        expect(app.location()).toBe("/dealers?q=harbor");
+      });
+    } finally {
+      vi.useRealTimers();
+    }
     await waitFor(() => {
       expect(names()).toEqual(["Harbor Sample Motors"]);
     });
@@ -390,10 +403,18 @@ describe("DealerListPage", () => {
   it("shows the loading state, never an empty state or impossible figures, while a past-the-end page is corrected", async () => {
     const list = fakeTenantList(manyTenants(132));
     signedInStaff();
+    // The correcting request (page 3) is held, so the moment between the two answers can be watched.
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let correcting = false;
     server.use(
-      // The correcting request (page 3) is slow, so the moment between the two answers can be watched.
       http.get("/ops/tenants", async ({ request }) => {
-        if (new URL(request.url).searchParams.get("skip") === "100") await new Promise((resolve) => setTimeout(resolve, 300));
+        if (new URL(request.url).searchParams.get("skip") === "100") {
+          correcting = true;
+          await gate;
+        }
         return undefined;
       }),
       list.handler,
@@ -406,7 +427,14 @@ describe("DealerListPage", () => {
     const app = renderApp("/dealers?page=9", undefined, {
       routes: withRouteElement(routes, paths.dealers, <DealerListPage today={today} />),
     });
-    await screen.findByRole("rowheader", { name: "Example Motors 101" }, { timeout: 3000 });
+    await vi.waitFor(() => {
+      expect(correcting).toBe(true);
+    });
+    await waitFor(() => {
+      expect(document.body).toHaveTextContent("Loading dealers");
+    });
+    release();
+    await screen.findByRole("rowheader", { name: "Example Motors 101" });
     observer.disconnect();
     expect(app.location()).toBe("/dealers?page=3");
     const before = seen.slice(0, seen.findIndex((text) => text.includes("Example Motors 101")));
@@ -436,14 +464,23 @@ describe("DealerListPage", () => {
     await waitFor(() => {
       expect(app.location()).toBe("/dealers?status=Active");
     });
-    await user.type(search(), "har");
-    await user.click(screen.getByRole("button", { name: "Test back" }));
-    await waitFor(() => {
-      expect(app.location()).toBe("/dealers");
-    });
-    expect(search()).toHaveValue("");
-    // Well past the pause: the search was not applied to the entry Back landed on.
-    await new Promise((resolve) => setTimeout(resolve, searchDebounceMs + 150));
+    // The search's pause runs on a faked clock, moved on past it below.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+    try {
+      const typing = userEvent.setup({ advanceTimers: vi.advanceTimersByTime.bind(vi) });
+      await typing.type(search(), "har");
+      await typing.click(screen.getByRole("button", { name: "Test back" }));
+      await waitFor(() => {
+        expect(app.location()).toBe("/dealers");
+      });
+      expect(search()).toHaveValue("");
+      // Well past the pause: the search was not applied to the entry Back landed on.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(searchDebounceMs + 150);
+      });
+    } finally {
+      vi.useRealTimers();
+    }
     expect(app.location()).toBe("/dealers");
     expect(app.locations.filter((location) => location.includes("q="))).toEqual([]);
     expect(names()).toHaveLength(4);
@@ -585,7 +622,7 @@ describe("DealerListPage", () => {
       focusManager.setFocused(true);
     });
     focusManager.setFocused(undefined);
-    await new Promise((resolve) => setTimeout(resolve, 150));
+    await appSettled();
     expect(list.requests).toHaveLength(1);
 
     // A refresh in the background (here forced): no "Updating", not busy.
@@ -699,9 +736,7 @@ describe("DealerListPage", () => {
     await user.click(screen.getByRole("button", { name: "Sign out" }));
     expect(await screen.findByLabelText(/^Email address/)).toBeInTheDocument();
     expect(app.queryClient.getQueryCache().getAll()).toHaveLength(0);
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 150));
-    });
+    await appSettled();
     expect(app.queryClient.getQueryCache().getAll()).toHaveLength(0);
     expect(requests).toBe(before);
 

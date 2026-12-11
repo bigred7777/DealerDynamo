@@ -127,6 +127,26 @@ describe("Button", () => {
     expect(onSubmit).toHaveBeenCalledTimes(1);
   });
 
+  it("aria-disabled_without_busy_keeps_focus_and_ignores_clicks", async () => {
+    // Final review F-m3.
+    const user = userEvent.setup();
+    const onClick = vi.fn();
+    render(
+      <Button variant="secondary" aria-disabled onClick={onClick}>
+        Change limit
+      </Button>,
+    );
+    const button = screen.getByRole("button", { name: "Change limit" });
+    expect(button).toHaveAttribute("aria-disabled", "true");
+    expect(button).not.toBeDisabled();
+    await user.click(button);
+    expect(onClick).not.toHaveBeenCalled();
+    button.focus();
+    expect(button).toHaveFocus();
+    await user.keyboard("{Enter}");
+    expect(onClick).not.toHaveBeenCalled();
+  });
+
   it("is natively disabled when disabled and not busy", () => {
     render(
       <Button variant="primary" disabled>

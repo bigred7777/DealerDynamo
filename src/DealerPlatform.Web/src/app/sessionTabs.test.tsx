@@ -10,6 +10,7 @@ import { problemResponse } from "../test/handlers";
 import { renderApp, type RenderAppResult } from "../test/renderApp";
 import { withRouteElement } from "../test/routeTable";
 import { server } from "../test/server";
+import { appSettled } from "../test/settled";
 import { sessionChannelName } from "./AuthProvider";
 import { routes } from "./routes";
 import { useAuth } from "./useAuth";
@@ -46,9 +47,7 @@ async function shows(tab: { view: View }, state: string) {
 
 /** Lets every message posted so far arrive, and what it sets off settle. */
 async function settle() {
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  });
+  await appSettled();
 }
 
 /** Another tab, as far as the channel can tell: something that only posts. */
