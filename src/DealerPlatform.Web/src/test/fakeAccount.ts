@@ -18,6 +18,8 @@ export interface FakeAccountOptions {
   session?: FakeSession;
   /** The account's id as the probes report it (operator account id or dealership user id). Defaults to the fixed fake ids. */
   accountId?: string;
+  /** A dealership user who is their dealer's administrator (`isTenantAdmin`). Default false. Change it later through `state.admin`. */
+  admin?: boolean;
 }
 
 export const fakeEmail = { staff: "staff.person@example.com", dealerUser: "dealer.person@example.com" } as const;
@@ -46,8 +48,11 @@ export interface RecordedRequest {
 
 export interface FakeAccountServer {
   handlers: HttpHandler[];
-  /** `locked`: the password step answers 423. `codeLocked`: the code and recovery steps answer 423. */
-  state: { session: FakeSession; enrolled: boolean; locked: boolean; codeLocked: boolean };
+  /**
+   * `locked`: the password step answers 423. `codeLocked`: the code and recovery steps answer 423. `admin`: what `/api/me` says of
+   * `isTenantAdmin`. `refused`: `/api/me` answers 403 `tenant-access-denied` (a dealer suspended or a user deactivated meanwhile).
+   */
+  state: { session: FakeSession; enrolled: boolean; locked: boolean; codeLocked: boolean; admin: boolean; refused: boolean };
   /** Every request these handlers answered, in order, with its JSON body (test data only). */
   requests: RecordedRequest[];
 }
@@ -65,8 +70,8 @@ function field(body: unknown, name: string): unknown {
   return typeof body === "object" && body !== null ? (body as Record<string, unknown>)[name] : undefined;
 }
 
-export function fakeAccountServer({ kind, enrolled = true, session = "none", accountId }: FakeAccountOptions): FakeAccountServer {
-  const state = { session, enrolled, locked: false, codeLocked: false };
+export function fakeAccountServer({ kind, enrolled = true, session = "none", accountId, admin = false }: FakeAccountOptions): FakeAccountServer {
+  const state = { session, enrolled, locked: false, codeLocked: false, admin, refused: false };
   const operatorId = accountId ?? fakeOperatorId;
   const me: MeResponse = accountId === undefined ? fakeMe : { ...fakeMe, userId: accountId };
   const requests: RecordedRequest[] = [];
@@ -89,8 +94,8 @@ export function fakeAccountServer({ kind, enrolled = true, session = "none", acc
       await record(request);
       if (state.session === "restricted") return mfaRequired();
       if (state.session !== "full") return unauthenticated();
-      return kind === "dealerUser"
-        ? HttpResponse.json(me)
+      return kind === "dealerUser" && !state.refused
+        ? HttpResponse.json({ ...me, isTenantAdmin: state.admin } satisfies MeResponse)
         : problemResponse(403, "tenant-access-denied", "Access denied.");
     }),
     http.post("/api/account/login", async ({ request }) => {

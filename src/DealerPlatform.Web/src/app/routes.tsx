@@ -1,4 +1,9 @@
+import type { ReactNode } from "react";
 import type { RouteObject } from "react-router";
+import { AdminHomePage } from "../features/admin/AdminHomePage";
+import { AdminPagePlaceholder } from "../features/admin/AdminPagePlaceholder";
+import { AdminShell } from "../features/admin/area/AdminShell";
+import { DealerAdminProvider } from "../features/admin/area/DealerAdminProvider";
 import { AcceptInvitePage } from "../features/auth/AcceptInvitePage";
 import { EnrollAuthenticatorPage } from "../features/auth/EnrollAuthenticatorPage";
 import { ForgotPasswordPage } from "../features/auth/ForgotPasswordPage";
@@ -16,8 +21,9 @@ import { EmailWizardPage } from "../features/onboarding/email/EmailWizardPage";
 import { SettingsPage } from "../features/settings/SettingsPage";
 import { HomeRedirect } from "./HomeRedirect";
 import { NotFoundRoute } from "./NotFoundPage";
-import { routePatterns } from "./paths";
-import { RequireDealerUser, RequireStaff } from "./RequireStaff";
+import { NotFoundPage } from "./NotFoundPage";
+import { adminPages, routePatterns, type AdminPage } from "./paths";
+import { RequireDealerAdmin, RequireDealerUser, RequireStaff } from "./RequireStaff";
 import { DealerHomeRedirect } from "./RequireTenantId";
 import { Shell } from "./Shell";
 
@@ -43,6 +49,31 @@ export const staffRoutes: RouteObject[] = [
 ];
 
 /**
+ * The dealer administration area's page elements, one per page of `adminPages` (the type requires every page). Tasks 4 to 9 replace a
+ * placeholder here with their page; the route, the menu entry, the h1 and the title already exist.
+ */
+export const adminPageElements: Readonly<Record<AdminPage, ReactNode>> = {
+  overview: <AdminHomePage />,
+  onboarding: <AdminPagePlaceholder />,
+  providers: <AdminPagePlaceholder />,
+  settings: <AdminPagePlaceholder />,
+  limits: <AdminPagePlaceholder />,
+  usage: <AdminPagePlaceholder />,
+  history: <AdminPagePlaceholder />,
+};
+
+/**
+ * The area's child routes, built from `adminPages` (the overview is the index), plus a not-found page inside the area for any other
+ * address under it. Mounted under `/admin` here, and under `/view-as/:tenantId` by Task 10.
+ */
+export const adminAreaRoutes: RouteObject[] = [
+  ...adminPages.map(({ page, segment }): RouteObject =>
+    segment === "" ? { index: true, element: adminPageElements[page] } : { path: segment, element: adminPageElements[page] },
+  ),
+  { path: "*", element: <NotFoundPage /> },
+];
+
+/**
  * The app's route table, rendered by `AppRoutes` (App.tsx) with `useRoutes` inside `AuthProvider`. A plain array. No path may end
  * in a segment with a dot (the server treats those as files), and none may start with a server-owned segment (`/api`, `/ops`, ...).
  * The sign-in and account pages are listed in `isAuthPath` (returnPath.ts), which keeps them out of return paths.
@@ -65,6 +96,17 @@ export const routes: RouteObject[] = [
         <DealerUserPlaceholderPage />
       </RequireDealerUser>
     ),
+  },
+  {
+    path: routePatterns.admin,
+    element: (
+      <RequireDealerAdmin>
+        <DealerAdminProvider>
+          <AdminShell />
+        </DealerAdminProvider>
+      </RequireDealerAdmin>
+    ),
+    children: adminAreaRoutes,
   },
   {
     element: (

@@ -31,7 +31,8 @@ import {
   type DealerListView,
   type StatusFilter,
 } from "./dealerListParams";
-import { accountState, channelText, resultsAnnouncement, showingText, type ChannelSummary, type TenantSummary } from "./dealerRows";
+import { accountState } from "../../app/accountState";
+import { channelText, resultsAnnouncement, showingText, type ChannelSummary, type TenantSummary } from "./dealerRows";
 import styles from "./DealerListPage.module.css";
 import { useDealerList } from "./useDealerList";
 

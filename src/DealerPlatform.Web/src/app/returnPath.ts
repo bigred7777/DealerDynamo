@@ -7,10 +7,25 @@ import { paths } from "./paths";
 
 export type SignedInRole = "staff" | "dealerUser";
 
-/** A signed-in account: its kind and its id (the operator's account id, or the dealership user's user id). */
+/**
+ * A signed-in account: its kind, its id (the operator's account id, or the dealership user's user id) and, for a dealership user,
+ * whether they are their dealer's administrator (`isTenantAdmin` from `/api/me`; left out means no).
+ */
 export interface SignedInAccount {
   role: SignedInRole;
   id: string;
+  admin?: boolean | undefined;
+}
+
+/**
+ * Which part of the app an account belongs in: the staff console, the dealer administration area (a dealership user who is their
+ * dealer's administrator) or the dealership user's placeholder page (every other dealership user).
+ */
+export type AppRole = "staff" | "dealerAdmin" | "dealerUser";
+
+export function roleOf(account: SignedInAccount): AppRole {
+  if (account.role === "staff") return "staff";
+  return account.admin === true ? "dealerAdmin" : "dealerUser";
 }
 
 export interface InAppLocation {
@@ -19,8 +34,16 @@ export interface InAppLocation {
   hash: string;
 }
 
-/** The start page for each kind of account. */
+/** The start page for each kind of account (a dealership administrator's is `/admin`: see `homeFor`). */
 export const homePath: Readonly<Record<SignedInRole, string>> = { staff: paths.dealers, dealerUser: paths.welcome };
+
+/** The start page of each part of the app. */
+export const roleHome: Readonly<Record<AppRole, string>> = { ...homePath, dealerAdmin: paths.admin.overview };
+
+/** An account's start page: `/dealers` for staff, `/admin` for a dealership administrator, `/welcome` for any other dealership user. */
+export function homeFor(account: SignedInAccount): string {
+  return roleHome[roleOf(account)];
+}
 
 /** First path segments the server owns (the dev proxy and the API's reserved prefixes): never app pages. */
 const serverSegments: ReadonlySet<string> = new Set(["api", "ops", "openapi", "intake", "webhooks", "u", "health", "hubs"]);
@@ -131,7 +154,18 @@ export function rememberGuardedPath(location: InAppLocation, role: SignedInRole)
   rememberReturnPath(location, role);
 }
 
-/** The remembered path, if there is one for this account and it is still safe. Does not forget it: see `clearReturnPath`. */
+/** Whether `path` is in the dealer administration area (`/admin`, `/admin/...`; decoded and any case, as the router matches). */
+export function isAdminAreaPath(path: string): boolean {
+  const pathname = path.split(/[?#]/, 1)[0] ?? "";
+  const first = decodedSegments(pathname)?.find((segment) => segment !== "");
+  return first?.toLowerCase() === "admin";
+}
+
+/**
+ * The remembered path, if there is one for this account and it is still safe. A path into the dealer administration area is offered
+ * only to an account that is an administrator now (a session's own path only to that same user, as every bound path). Does not forget
+ * it: see `clearReturnPath`.
+ */
 export function returnPathFor(account: SignedInAccount): string | undefined {
   if (remembered === undefined || remembered.role !== account.role) {
     return undefined;
@@ -139,12 +173,15 @@ export function returnPathFor(account: SignedInAccount): string | undefined {
   if (remembered.accountId !== undefined && remembered.accountId !== account.id) {
     return undefined;
   }
+  if (isAdminAreaPath(remembered.path) && roleOf(account) !== "dealerAdmin") {
+    return undefined;
+  }
   return safeReturnPath(remembered.path);
 }
 
 /** Where a person who has just signed in goes: the remembered path for their account, else their start page. */
 export function destinationFor(account: SignedInAccount): string {
-  return returnPathFor(account) ?? homePath[account.role];
+  return returnPathFor(account) ?? homeFor(account);
 }
 
 /** Forgets the remembered path (once used, on sign-out, and between tests). */

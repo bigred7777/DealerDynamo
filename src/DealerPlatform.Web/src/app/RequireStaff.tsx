@@ -1,7 +1,9 @@
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Navigate, useLocation, useNavigate } from "react-router";
+import { adminAccessLostState } from "./adminAccessNotice";
+import { signedInAccount } from "./authContext";
 import { AccessDeniedPage, LoadingPage, UnavailablePage } from "./guardViews";
-import { homePath, rememberGuardedPath, type SignedInRole } from "./returnPath";
+import { rememberGuardedPath, roleHome, roleOf, type AppRole, type SignedInRole } from "./returnPath";
 import { useAuth } from "./useAuth";
 import { paths } from "./paths";
 
@@ -20,28 +22,47 @@ function SendOn({ to, needs }: { to: string; needs: SignedInRole }) {
   return <LoadingPage />;
 }
 
-/** Shows `children` only to an account of the kind it `needs`; see `RequireStaff`. */
-function RequireRole({ needs, children }: { needs: SignedInRole; children: ReactNode }) {
+/** The kind of account a page for `needs` remembers itself for (an administrator is a dealership user). */
+const rememberedAs: Readonly<Record<AppRole, SignedInRole>> = { staff: "staff", dealerAdmin: "dealerUser", dealerUser: "dealerUser" };
+
+/**
+ * Shows `children` only to an account of the part of the app it `needs` (`AppRole`); see `RequireStaff`. Anyone else signed in goes
+ * to their own start page. The decision uses only what the role check already returned, so nothing of the page renders or asks for
+ * anything first.
+ *
+ * For the dealer area (`needs` "dealerAdmin") it also remembers whom it let in: if that same user is later no longer an
+ * administrator (the area found out and re-read `/api/me`), they go to `/welcome` with `adminAccessLostState`, which says so there.
+ * Someone who never had the right gets no such notice.
+ */
+function RequireRole({ needs, children }: { needs: AppRole; children: ReactNode }) {
   const auth = useAuth();
+  const account = signedInAccount(auth);
+  const [admittedUser, setAdmittedUser] = useState<string | undefined>(undefined);
   if (auth.state === "loading" || auth.endingSession === true) {
     // While a session ends the provider is taking the person to sign-in itself (and decides what to remember).
     return <LoadingPage />;
   }
-  if (auth.state === needs) {
-    return children;
-  }
-  if (auth.state === "staff" || auth.state === "dealerUser") {
-    return <Navigate to={homePath[auth.state]} replace />;
+  if (account !== undefined) {
+    const role = roleOf(account);
+    if (role === needs) {
+      if (needs === "dealerAdmin" && admittedUser !== account.id) {
+        // Following the auth state during render (the accepted pattern): this guard has now let this user in.
+        setAdmittedUser(account.id);
+      }
+      return children;
+    }
+    const lostRight = needs === "dealerAdmin" && role === "dealerUser" && admittedUser === account.id;
+    return <Navigate to={roleHome[role]} replace state={lostRight ? adminAccessLostState : undefined} />;
   }
   switch (auth.signedOutReason) {
     case "enrollmentRequired":
-      return <SendOn to={paths.authenticator} needs={needs} />;
+      return <SendOn to={paths.authenticator} needs={rememberedAs[needs]} />;
     case "accessDenied":
       return <AccessDeniedPage />;
     case "unavailable":
       return <UnavailablePage />;
     default:
-      return <SendOn to={paths.signIn} needs={needs} />;
+      return <SendOn to={paths.signIn} needs={rememberedAs[needs]} />;
   }
 }
 
@@ -55,7 +76,19 @@ export function RequireStaff({ children }: { children: ReactNode }) {
   return <RequireRole needs="staff">{children}</RequireRole>;
 }
 
-/** The same guard for the dealership user's pages: staff go to `/dealers`. */
+/**
+ * The same guard for the dealership user's placeholder page (`/welcome`): dealership users who are not their dealer's administrator.
+ * An administrator goes to `/admin`, staff to `/dealers`.
+ */
 export function RequireDealerUser({ children }: { children: ReactNode }) {
   return <RequireRole needs="dealerUser">{children}</RequireRole>;
+}
+
+/**
+ * The guard for the dealer administration area (`/admin/...`): a dealership user who is their dealer's administrator
+ * (`isTenantAdmin`). Any other dealership user goes to `/welcome` (nothing of the area renders and no area request is made), staff
+ * to `/dealers`.
+ */
+export function RequireDealerAdmin({ children }: { children: ReactNode }) {
+  return <RequireRole needs="dealerAdmin">{children}</RequireRole>;
 }

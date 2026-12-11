@@ -103,6 +103,8 @@ export interface FakeAdminServer {
   nextKeysFromAnotherAccount: () => void;
   /** Holds the next request to `method path` until released. */
   hold: (method: string, path: string) => HeldRequest;
+  /** Changes who the requests come from (an administrator whose right is removed mid-visit becomes `dealerUser`). */
+  setCaller: (caller: FakeAdminCaller) => void;
 }
 
 const defaultReason = "Walk the dealer through the keys screen";
@@ -233,7 +235,7 @@ export function unknownDealerHandlers(): HttpHandler[] {
  */
 export function fakeAdminServer(options: FakeAdminOptions): FakeAdminServer {
   const { tenantId } = options;
-  const caller = options.caller ?? "dealerAdmin";
+  let caller: FakeAdminCaller = options.caller ?? "dealerAdmin";
   const now = options.now ?? (() => fakeServerNow);
   let status: TenantStatus = options.status ?? "Active";
   const rooftops: AdminRooftop[] = options.rooftops ?? [{ rooftopId: fakeRooftopId(1), name: "Example Motors North" }];
@@ -678,6 +680,9 @@ export function fakeAdminServer(options: FakeAdminOptions): FakeAdminServer {
       });
       holds.set(`${method} ${path}`, { arrive, released });
       return { arrived, release };
+    },
+    setCaller: (next) => {
+      caller = next;
     },
   };
 }

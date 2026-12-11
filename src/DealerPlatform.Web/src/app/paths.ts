@@ -15,6 +15,40 @@ export const dealerTabs: readonly { tab: DealerTab; label: string }[] = [
   { tab: "settings", label: "Settings" },
 ];
 
+/**
+ * The dealer administration area's pages (Plan 7), in menu order: the overview at the area's root, then six pages, each with its
+ * path segment and its name (the menu entry, the page's h1 and its document title). The area is reached two ways, written once:
+ * a dealership administrator at `/admin/...` (`paths.admin`), staff viewing as the dealer at `/view-as/:tenantId/...`
+ * (`paths.viewAs(tenantId)`). Both trees, and the area's routes, are built from this one table, so they cannot drift.
+ */
+export type AdminPage = "overview" | "onboarding" | "providers" | "settings" | "limits" | "usage" | "history";
+
+export const adminPages: readonly { page: AdminPage; segment: string; label: string }[] = [
+  { page: "overview", segment: "", label: "Overview" },
+  { page: "onboarding", segment: "onboarding", label: "Onboarding progress" },
+  { page: "providers", segment: "providers", label: "Messaging providers" },
+  { page: "settings", segment: "settings", label: "Messaging settings" },
+  { page: "limits", segment: "limits", label: "Contract and limits" },
+  { page: "usage", segment: "usage", label: "Usage" },
+  { page: "history", segment: "history", label: "History" },
+];
+
+/** The name of an area page. */
+export function adminPageLabel(page: AdminPage): string {
+  return adminPages.find((entry) => entry.page === page)?.label ?? "";
+}
+
+/** The concrete addresses of the area's pages under `base` (no trailing slash). */
+export type AdminAreaPaths = Readonly<Record<AdminPage, string>>;
+
+function adminAreaPaths(base: string): AdminAreaPaths {
+  const entries = adminPages.map(({ page, segment }) => [page, segment === "" ? base : `${base}/${segment}`] as const);
+  return Object.fromEntries(entries) as Record<AdminPage, string>;
+}
+
+/** The dealership administrator's own area. */
+const adminPaths = adminAreaPaths("/admin");
+
 /** Route patterns, as written in the route table. */
 export const routePatterns = {
   home: "/",
@@ -29,6 +63,10 @@ export const routePatterns = {
   dealers: "/dealers",
   newDealer: "/dealers/new",
   dealer: "/dealers/:tenantId",
+  /** The dealer administration area (its pages are the children, from `adminPages`). */
+  admin: "/admin",
+  /** The same area while staff view as the dealer (Plan 7 Task 10). */
+  viewAs: "/view-as/:tenantId",
 } as const;
 
 const dealerPath = (tenantId: string) => `/dealers/${encodeURIComponent(tenantId)}`;
@@ -87,6 +125,10 @@ export const paths = {
   /** The settings tab; with `rooftopId`, opened on that store's settings (`?store=`; the tab ignores a store not of this dealer). */
   dealerSettings: (tenantId: string, rooftopId?: string) =>
     `${dealerPath(tenantId)}/settings${rooftopId === undefined ? "" : `?${new URLSearchParams({ store: rooftopId }).toString()}`}`,
+  /** The dealer administration area, as a dealership administrator opens it: `paths.admin.overview` is `/admin`. */
+  admin: adminPaths,
+  /** The same area while staff view as the dealer `tenantId`: `/view-as/{tenantId}`, `/view-as/{tenantId}/providers`, ... */
+  viewAs: (tenantId: string): AdminAreaPaths => adminAreaPaths(`/view-as/${encodeURIComponent(tenantId)}`),
 } as const;
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
