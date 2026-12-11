@@ -103,6 +103,7 @@ const expectedCounts: Readonly<Record<string, number>> = {
 const wordedElsewhere: Readonly<Record<string, string>> = {
   "connection-draft": "the console's own code for a managed connection left in Draft",
   "connections-unread": "the console's own code: the connections could not be read before creating one, so nothing was sent",
+  "onboarding-unread": "the console's own code: the onboarding could not be read before an action, so nothing was sent",
   "onboarding-out-of-order": "a problem type without a reason code (the step endpoint)",
   "onboarding-brand-registered": "a problem type without a reason code (the store unit revert)",
   "onboarding-brand-submitted": "a problem type (the store unit revert; its reason code is worded too)",
@@ -150,6 +151,7 @@ describe("onboarding reason codes", () => {
         "email-undeliverable",
         "connection-draft",
         "connections-unread",
+        "onboarding-unread",
         "onboarding-out-of-order",
         "test-send-pending",
         "test-send-failed",

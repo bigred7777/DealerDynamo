@@ -237,6 +237,10 @@ const reasons: Readonly<Record<string, ReasonDescription>> = {
     title: "The dealer's connections could not be read, so nothing was created.",
     remedy: "Try again. If it keeps happening, reload the page.",
   },
+  "onboarding-unread": {
+    title: "The setup status could not be read just before sending, so nothing was sent.",
+    remedy: "Try again. If it keeps happening, reload the page.",
+  },
   "sendgrid-http-404": {
     title: "SendGrid did not find what it was asked for with this key. Nothing was stored.",
     remedy: "Check the key with the dealer and enter it again. Report it to engineering if it keeps happening.",

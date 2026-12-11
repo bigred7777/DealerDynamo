@@ -27,6 +27,8 @@ export function TwilioAccountStep({ tenantId, dealerName, step, ready, onRefresh
     // Someone else may have created it meanwhile: the connections are read again just before sending.
     alreadyDone: async () => {
       await queryClient.refetchQueries({ queryKey: connectionsKey(tenantId) });
+      // A failed read cannot tell whether the account was created meanwhile: nothing is created then.
+      if (queryClient.getQueryState(connectionsKey(tenantId))?.status === "error") return "unread";
       const connections = queryClient.getQueryData<Connection[]>(connectionsKey(tenantId)) ?? [];
       return connectionStatus(connections, rooftopId).state !== "notStarted";
     },

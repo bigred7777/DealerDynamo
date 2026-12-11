@@ -2,7 +2,7 @@ import { useQueryClient, type QueryKey } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef } from "react";
 import type { ApiClient } from "../../api/client";
 import { ApiError, reasonCodeOf, toApiError, type WebhookHost } from "../../api/problem";
-import { isSessionEnded } from "../../api/queryClient";
+import { currentSessionGeneration, isSessionEnded } from "../../api/queryClient";
 import { useAppMutation } from "../../api/useAppMutation";
 import { useActionStore, type TaggedOutcome } from "./actionStore";
 import { stateWords, wordsForServerStatus } from "./onboardingStatus";
@@ -63,13 +63,33 @@ export interface ProvisioningActionOptions<TVariables, TData> {
   send: (api: ApiClient, variables: TVariables) => Promise<SendResult<TData>>;
   /** More queries to re-read after the action (for example the connections after the Twilio account step). */
   alsoRefresh?: readonly QueryKey[] | undefined;
-  /** How long to wait for the re-read after the action before releasing the step anyway (default 30 seconds). */
+  /**
+   * How long to wait for a read before giving up (default 30 seconds): the read just before sending (nothing is sent then) and the
+   * re-read after the action (the step is released anyway).
+   */
   rereadTimeoutMs?: number | undefined;
   /** Called with the server's answer as soon as it is known, before the re-read (not for a run that was not sent). */
   onAnswer?: ((outcome: ActionOutcome<TData>) => void) | undefined;
 }
 
 export const rereadTimeoutMs = 30_000;
+
+/** A read raced against a timeout (default 30 seconds): "timeout" when it did not finish in time (it goes on, unawaited). */
+export async function boundedRead<T>(read: Promise<T>, timeoutMs = rereadTimeoutMs): Promise<T | "timeout"> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      read,
+      new Promise<"timeout">((resolve) => {
+        timer = setTimeout(() => {
+          resolve("timeout");
+        }, timeoutMs);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 export interface RunOptions {
   /**
@@ -80,9 +100,15 @@ export interface RunOptions {
   alreadyUnderWay?: ((tracks: readonly TrackView[]) => boolean) | undefined;
   /**
    * The same for a step that is not a server step (the Twilio account: its connection): reads what it needs itself. "unread": the
-   * read failed, so whether it is done cannot be told: nothing is sent, and the outcome says so (`connections-unread`).
+   * read failed or did not finish in time, so whether it is done cannot be told: nothing is sent, and the outcome says so
+   * (`connections-unread`).
    */
   alreadyDone?: (() => Promise<boolean | "unread">) | undefined;
+  /**
+   * The session the person's press was made in (`currentSessionGeneration()` read at the press), when the caller read something
+   * before calling `run`. Default: the session when `run` is called. Nothing is sent once another session has begun.
+   */
+  session?: number | undefined;
 }
 
 const noKeys: readonly QueryKey[] = [];
@@ -113,9 +139,12 @@ function statusOf(data: unknown): string | undefined {
 }
 
 /**
- * A provisioning action of the onboarding (`POST .../onboarding/sms/...`): no version check, so it is guarded instead.
+ * A provisioning action of the onboarding (texting and email actions, and the connection writes of the bring-your-own account steps):
+ * no version check, so it is guarded instead.
  * - One run per step at a time, across remounts (the wizard's action store): `run` while one is going does nothing and resolves
- *   undefined. Sent once, never retried. The variables are kept by nothing once the run is over (the mutation is reset as it
+ *   undefined. Sent once, never retried.
+ * - A read before sending (`alreadyUnderWay`, `alreadyDone`) that fails or does not finish in time sends nothing. The session is read
+ *   at the press: when another session began meanwhile, nothing is sent and nothing is recorded. The variables are kept by nothing once the run is over (the mutation is reset as it
  *   settles, and `gcTime: 0`).
  * - `busy` covers the request and the re-read after it: the onboarding (and `alsoRefresh`) are read again and awaited before the
  *   outcome is recorded and the step released, so the button never comes back on data from before the run.
@@ -150,12 +179,14 @@ export function useProvisioningAction<TVariables, TData>({
   const { key, title, track, rooftopId, serverStep } = owner;
 
   const run = useCallback(
-    async (variables: TVariables, { alreadyUnderWay, alreadyDone }: RunOptions = {}): Promise<ActionOutcome<TData> | undefined> => {
+    async (variables: TVariables, { alreadyUnderWay, alreadyDone, session = currentSessionGeneration() }: RunOptions = {}): Promise<ActionOutcome<TData> | undefined> => {
       if (!store.begin(key)) return undefined;
+      const refusal = (code: string): ActionOutcome<TData> => ({ kind: "refused", status: 0, code, blockingStep: undefined, fieldErrors: undefined, message: "" });
+      const bounded = <T>(read: Promise<T>) => boundedRead(read, timeoutMs);
       if (alreadyDone !== undefined) {
-        const done = await alreadyDone().catch(() => "unread" as const);
-        if (done === "unread") {
-          const unread: ActionOutcome<TData> = { kind: "refused", status: 0, code: "connections-unread", blockingStep: undefined, fieldErrors: undefined, message: "" };
+        const done = await bounded(alreadyDone().catch(() => "unread" as const));
+        if (done === "unread" || done === "timeout") {
+          const unread = refusal("connections-unread");
           store.finish(key, title, unread);
           return unread;
         }
@@ -166,14 +197,26 @@ export function useProvisioningAction<TVariables, TData>({
         }
       }
       if (alreadyUnderWay !== undefined) {
-        // A failed read does not stop the action: the server's actions answer a step already under way with its stored state.
-        await queryClient.refetchQueries({ queryKey: onboardingKey(tenantId) });
+        // Not every action answers a step already under way with its stored state (a test text sends another message, the number step
+        // buys another number, the own-domain step re-points the domain, a webhook key is rotated): when the read fails or does not
+        // finish in time, whether someone else got there first cannot be told, so nothing is sent.
+        const read = await bounded(queryClient.refetchQueries({ queryKey: onboardingKey(tenantId) }).then(() => "read" as const));
+        if (read === "timeout" || queryClient.getQueryState(onboardingKey(tenantId))?.status === "error") {
+          const unread = refusal("onboarding-unread");
+          store.finish(key, title, unread);
+          return unread;
+        }
         const tracks = queryClient.getQueryData<OnboardingData>(onboardingKey(tenantId))?.tracks;
         if (tracks !== undefined && alreadyUnderWay(tracks)) {
           const already: ActionOutcome<TData> = { kind: "done", data: undefined, already: true };
           store.finish(key, title, already);
           return already;
         }
+      }
+      if (session !== currentSessionGeneration()) {
+        // The session the press was made in ended (and perhaps another began) while reading: the action is not sent under another one.
+        store.finish(key, title, undefined);
+        return undefined;
       }
       let result: ActionOutcome<TData> | undefined;
       try {

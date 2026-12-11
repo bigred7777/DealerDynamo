@@ -262,6 +262,17 @@ describe("TextingWizardPage", () => {
     expect(posts(fake, "sms/subaccount")).toEqual([]);
   });
 
+  it("Twilio_account_is_not_made_when_the_connections_cannot_be_read_first", async () => {
+    // Final review O-I1: the read just before creating fails, so whether someone else made it meanwhile cannot be told.
+    const { fake, user } = await open({ profiles: [null] }, { step: "subaccount" });
+    await rail();
+    fake.answerWith("connections-list", () => problemResponse(503, "unavailable", "The service is unavailable."));
+    await user.click(within(panel()).getByRole("button", { name: "Create the Twilio account" }));
+    await confirmIn(user, "Create a Twilio account for Cedar Fictional Motors?", "Create the account");
+    expect(await within(panel()).findByText("The dealer's connections could not be read, so nothing was created.")).toBeInTheDocument();
+    expect(posts(fake, "sms/subaccount")).toEqual([]);
+  });
+
   it("Register_business_sends_the_type_and_no_new_details", async () => {
     const { fake, user } = await open({ profiles: [null], connections: [managed()] }, { step: "business-profile" });
     await rail();
