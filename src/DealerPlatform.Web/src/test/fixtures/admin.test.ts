@@ -541,3 +541,14 @@ describe("fakeAdminServer: fix round 1", () => {
     expect((await call("PUT", "/api/settings/sms.enabled", { body: { rooftopId: store, value: "false" } })).status).toBe(204);
   });
 });
+
+describe("fakeAdminServer: fix round 2", () => {
+  it("unknownDealerHandlers check the antiforgery token first on renew and end", async () => {
+    server.use(...unknownDealerHandlers());
+    const other = `/ops/tenants/${otherTenant}/impersonation`;
+    const header = { "X-Impersonate-Tenant": otherTenant };
+    expect((await call("POST", `${other}/${session}/renew`, { headers: header, csrf: false })).type).toBe(type("antiforgery-invalid"));
+    expect((await call("DELETE", `${other}/${session}`, { csrf: false })).type).toBe(type("antiforgery-invalid"));
+    expect((await call("DELETE", `${other}/${session}`)).status).toBe(404);
+  });
+});

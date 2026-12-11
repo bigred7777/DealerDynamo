@@ -9,10 +9,11 @@ import {
   isImpersonationHeaderName,
 } from "../../../api/impersonation";
 import { toApiError } from "../../../api/problem";
-import { useAppMutation, type AppMutationOptions } from "../../../api/useAppMutation";
-import { useAdminArea, type AdminAreaContextValue } from "./AdminAreaContext";
-import { adminPrefix, AdminAreaLeftError, isAdminPrefixMounted, isRunCurrent, noteRun, type AdminPrefix, type RunNote } from "./adminKeys";
-import { sessionEndReasonOf } from "./sessionEnd";
+import { mutationRunTag, startMutationWithTag } from "../../../api/queryClient";
+import { appMutationRunContext, useAppMutation, type AppMutationOptions } from "../../../api/useAppMutation";
+import { useAdminArea } from "./AdminAreaContext";
+import { adminPrefix, AdminAreaLeftError, isRunCurrent, noteRun, samePrefix, type AdminPrefix, type RunNote } from "./adminKeys";
+import { sessionEndReasonOf, type SessionEndReason } from "./sessionEnd";
 
 /** The area's writes: a setting change, the dealer's clear of a store's value, and the dealer's provider keys. */
 export type AdminPutPath = "/api/settings/{key}" | "/api/admin/connections/{connectionId}/secret";
@@ -77,7 +78,9 @@ type LooseWrite = (url: string, init: LooseInit) => Promise<LooseResult>;
  * session's client is used here as `LooseWrite` (same function, path as a string), and the checked wrapper is handed to screens
  * as `AdminApi`, whose types are openapi-fetch's own for the three paths.
  */
-function adminApi(api: ApiClient, area: AdminAreaContextValue, live: () => boolean): AdminApi {
+function adminApi(api: ApiClient, note: RunNote, report: (reason: SessionEndReason) => void, live: () => boolean): AdminApi {
+  // The area the write was started in, from its note: never the area of a later render.
+  const [, mode, tenantId, session] = note.prefix;
   const write =
     (method: "PUT" | "DELETE", inner: LooseWrite): LooseWrite =>
     async (url, init) => {
@@ -89,17 +92,17 @@ function adminApi(api: ApiClient, area: AdminAreaContextValue, live: () => boole
         throw new ImpersonationHeaderError();
       }
       let sent = init;
-      if (area.mode === "viewAs") {
+      if (mode === "viewAs") {
         if (!impersonationHeaderAllowList.some((entry) => entry.method === method && entry.path === url)) {
           throw new NotWhileViewingError();
         }
-        sent = { ...init, params: { ...init.params, header: { ...header, ...impersonationHeaders(area.tenantId, area.sessionId) } } };
+        sent = { ...init, params: { ...init.params, header: { ...header, ...impersonationHeaders(tenantId, session) } } };
       }
       const result = await inner(url, sent);
       if (!result.response.ok && live()) {
         const reason = sessionEndReasonOf(toApiError(result.response, result.error));
         if (reason !== undefined) {
-          area.onSessionLost(reason);
+          report(reason);
         }
       }
       return result;
@@ -114,8 +117,15 @@ function adminApi(api: ApiClient, area: AdminAreaContextValue, live: () => boole
 /** Per hook instance: the area its page shows now. */
 const shownPrefixes = new WeakMap<object, AdminPrefix>();
 
-/** Per mutation run (TanStack Query's context object): the area it started in and that area's removal count. */
-const runNotes = new WeakMap<object, RunNote>();
+/** The notes `mutate`/`mutateAsync` made, so a run's tag is known to be one (`mutationRunTag` holds any object). */
+const startedNotes = new WeakSet<RunNote>();
+
+/** The note a run carries: the area it was started in, bound when `mutate()` was called. Undefined for a run started otherwise. */
+function noteOf(context: unknown): RunNote | undefined {
+  if (typeof context !== "object" || context === null) return undefined;
+  const tag = mutationRunTag(appMutationRunContext(context) ?? context);
+  return tag !== undefined && startedNotes.has(tag as RunNote) ? (tag as RunNote) : undefined;
+}
 
 function whileRunIsCurrent<Arguments extends unknown[], Result>(
   callback: (...rest: Arguments) => Result,
@@ -169,45 +179,56 @@ export function useAdminMutation<TData = unknown, TError = DefaultError, TVariab
   }, [instance, prefix]);
   const shown = useCallback(() => shownPrefixes.get(instance) ?? prefix, [instance, prefix]);
   const { mutationFn, onMutate, onSuccess, onError, onSettled, meta } = options;
-  const current = (note: RunNote) => isRunCurrent(queryClient, note, shown());
+  // A run counts only through the note its `mutate()` call carried; a run without one (a path not foreseen) fails closed.
   const runIsCurrent = (context: unknown) => {
-    const note = typeof context === "object" && context !== null ? runNotes.get(context) : undefined;
-    return note === undefined ? isAdminPrefixMounted(queryClient, shown()) : current(note);
+    const note = noteOf(context);
+    return note !== undefined && isRunCurrent(queryClient, note, shown());
   };
   const result = useAppMutation<TData, TError, TVariables, TOnMutateResult>({
     gcTime: 0,
     ...(meta === undefined ? {} : { meta }),
-    onMutate: (variables, context) => {
-      runNotes.set(context, noteRun(queryClient, prefix));
-      return onMutate === undefined ? (undefined as TOnMutateResult) : onMutate(variables, context);
-    },
+    ...(onMutate === undefined ? {} : { onMutate: whileRunIsCurrent(onMutate, runIsCurrent) as typeof onMutate }),
     ...(onSuccess === undefined ? {} : { onSuccess: whileRunIsCurrent(onSuccess, runIsCurrent) }),
     ...(onError === undefined ? {} : { onError: whileRunIsCurrent(onError, runIsCurrent) }),
     ...(onSettled === undefined ? {} : { onSettled: whileRunIsCurrent(onSettled, runIsCurrent) }),
     mutationFn: async (variables, context) => {
-      const note = noteRun(queryClient, prefix);
-      if (!current(note)) {
+      const note = noteOf(context);
+      if (note === undefined || !isRunCurrent(queryClient, note, shown())) {
+        // Nothing is sent: the run was not started through this hook's mutate, or its area is no longer the one shown.
         throw new AdminAreaLeftError();
       }
-      return mutationFn(variables, { ...context, api: adminApi(context.api, area, () => current(note)) });
+      const live = () => isRunCurrent(queryClient, note, shown());
+      // Reported through the area on screen, which `live` has just shown to be the note's own.
+      const report = (reason: SessionEndReason) => {
+        if (samePrefix(adminPrefix(area), note.prefix)) area.onSessionLost(reason);
+      };
+      return mutationFn(variables, { ...context, api: adminApi(context.api, note, report, live) });
     },
   });
   const { mutate: appMutate, mutateAsync: appMutateAsync } = result;
   type Rest = Parameters<typeof appMutate>;
 
+  /** A note of the area shown at the call, carried into the run synchronously (the cache's onMutate binds it before any await). */
+  const start = useCallback(() => {
+    const note = noteRun(queryClient, prefix);
+    startedNotes.add(note);
+    return { note, isCurrent: () => isRunCurrent(queryClient, note, shown()) };
+  }, [prefix, queryClient, shown]);
+
   const mutate = useCallback(
     (...args: Rest) => {
-      const note = noteRun(queryClient, prefix);
-      appMutate(...guardArguments(args, () => isRunCurrent(queryClient, note, shown())));
+      const { note, isCurrent } = start();
+      startMutationWithTag(note, () => {
+        appMutate(...guardArguments(args, isCurrent));
+      });
     },
-    [appMutate, prefix, queryClient, shown],
+    [appMutate, start],
   );
   const mutateAsync = useCallback(
     async (...args: Rest) => {
-      const note = noteRun(queryClient, prefix);
-      const isCurrent = () => isRunCurrent(queryClient, note, shown());
+      const { note, isCurrent } = start();
       try {
-        const data = await appMutateAsync(...guardArguments(args, isCurrent));
+        const data = await startMutationWithTag(note, () => appMutateAsync(...guardArguments(args, isCurrent)));
         if (!isCurrent()) throw new AdminAreaLeftError();
         return data;
       } catch (error) {
@@ -215,7 +236,7 @@ export function useAdminMutation<TData = unknown, TError = DefaultError, TVariab
         throw error;
       }
     },
-    [appMutateAsync, prefix, queryClient, shown],
+    [appMutateAsync, start],
   );
   return { ...result, mutate, mutateAsync };
 }

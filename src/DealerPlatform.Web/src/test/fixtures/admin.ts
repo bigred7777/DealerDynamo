@@ -200,17 +200,20 @@ export function unknownDealerHandlers(): HttpHandler[] {
   const header = (request: Request) =>
     request.headers.get("X-Impersonate-Tenant") === null ? undefined : forbidden("Impersonation sessions cannot be changed or read while impersonating.");
   const unknownTenant = ({ request }: { request: Request }) => header(request) ?? notFound("The tenant was not found.");
-  const unknownSession = ({ request }: { request: Request }) => header(request) ?? notFound("The tenant or session was not found.");
+  const antiforgery = (request: Request) =>
+    request.headers.get("X-CSRF-TOKEN") === testAntiforgeryToken
+      ? undefined
+      : problemResponse(400, "antiforgery-invalid", "The antiforgery token is missing or invalid.");
+  // Renew and end are writes: antiforgery first, then the operator group's header refusal, as on the server.
+  const unknownSession = ({ request }: { request: Request }) =>
+    antiforgery(request) ?? header(request) ?? notFound("The tenant or session was not found.");
   return [
     http.all(/\/api\/(admin|settings)(\/|$|\?)/, ({ request }) =>
       request.headers.get("X-Impersonate-Tenant") === null ? undefined : notFound("The tenant was not found."),
     ),
     http.get("/ops/tenants/:tenantId/impersonation", unknownTenant),
     http.post("/ops/tenants/:tenantId/impersonation", async ({ request }) => {
-      if (request.headers.get("X-CSRF-TOKEN") !== testAntiforgeryToken) {
-        return problemResponse(400, "antiforgery-invalid", "The antiforgery token is missing or invalid.");
-      }
-      const refused = header(request);
+      const refused = antiforgery(request) ?? header(request);
       if (refused !== undefined) return refused;
       const body = (await request.json()) as { reason?: string | null };
       const reason = (body.reason ?? "").trim();

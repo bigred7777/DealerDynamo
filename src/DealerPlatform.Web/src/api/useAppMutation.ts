@@ -63,6 +63,17 @@ function guardArguments<Rest extends unknown[]>(rest: Rest, started: number): Re
   return (guarded === undefined ? [variables] : [variables, guarded]) as unknown as Rest;
 }
 
+/** Per context handed to a mutation function: TanStack Query's own context object for that run. */
+const runContexts = new WeakMap<object, MutationFunctionContext>();
+
+/**
+ * The run a mutation function's context belongs to: TanStack Query's own context object, the one its callbacks receive (the
+ * mutation function gets a copy carrying `api`). For `mutationRunTag` and `mutationRunSession` from inside a mutation function.
+ */
+export function appMutationRunContext(handed: object): MutationFunctionContext | undefined {
+  return runContexts.get(handed);
+}
+
 /** What a mutation function is called with besides its variables: TanStack Query's own context, and the client to write with. */
 export interface AppMutationContext extends MutationFunctionContext {
   /**
@@ -125,7 +136,9 @@ export function useAppMutation<TData = unknown, TError = DefaultError, TVariable
         throw new SessionEndedError();
       }
       try {
-        return await mutationFn(variables, { ...context, api: apiForSession(session) });
+        const handed = { ...context, api: apiForSession(session) };
+        runContexts.set(handed, context);
+        return await mutationFn(variables, handed);
       } catch (error) {
         // Whatever a run fails with after its session ended, it is a late result: the mutation's error is `SessionEndedError`.
         if (session !== currentSessionGeneration()) {

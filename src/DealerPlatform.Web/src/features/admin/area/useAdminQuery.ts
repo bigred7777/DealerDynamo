@@ -37,6 +37,9 @@ const clearedOptions: object = {
   meta: undefined,
   notifyOnChangeProps: undefined,
   retryDelay: undefined,
+  behavior: undefined,
+  // Not cleared but fixed: a default of true would start fetches during render.
+  experimental_prefetchInRender: false,
 };
 
 /** Dealer mode: as the staff console's reads. */
