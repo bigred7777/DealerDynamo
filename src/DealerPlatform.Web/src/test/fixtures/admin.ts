@@ -502,7 +502,9 @@ export function fakeAdminServer(options: FakeAdminOptions): FakeAdminServer {
     if (control.test(value)) return { error: "Control characters are not allowed." };
     switch (definition.serverType) {
       case "Int": {
-        if (!/^[+-]?\d+$/.test(value) || !Number.isSafeInteger(Number(value))) return { error: "Must be a whole number." };
+        // C#'s int.TryParse: a 32-bit whole number.
+        const n = Number(value);
+        if (!/^[+-]?\d+$/.test(value) || n < -2147483648 || n > 2147483647) return { error: "Must be a whole number." };
         value = String(Number(value));
         break;
       }

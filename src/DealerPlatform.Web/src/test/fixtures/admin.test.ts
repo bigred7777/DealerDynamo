@@ -747,6 +747,8 @@ describe("fakeAdminServer: settings as the server checks them (Task 7)", () => {
     ["a sender name over 50 characters", "sms.senderName", "x".repeat(51), "At most 50 characters."],
     ["a tab in a one-line value", "sms.senderName", "Example\tMotors", "Control characters are not allowed."],
     ["a number with decimals", "AppointmentReminderHours", "1.5", "Must be a whole number."],
+    ["a whole number beyond 32 bits", "AppointmentReminderHours", "3000000000", "Must be a whole number."],
+    ["a 32-bit whole number out of range", "AppointmentReminderHours", "2147483647", "Must be between 1 and 720."],
   ])("refuses %s with the server's sentence", async (_, key, value, sentence) => {
     withFake();
     expect((await put(key, { value })).errors).toEqual({ value: sentence });
