@@ -25,15 +25,19 @@ namespace DealerPlatform.Api.Endpoints.Admin;
 /// webhook route keys, raw provider error text (only a reason code and a fixed message: <see cref="DealerReasonCodes"/>), Before/After audit
 /// JSON, a staff member's identity (always <see cref="StaffActor"/>) or an impersonation reason.
 /// <list type="bullet">
-/// <item><c>GET /overview</c>: <c>{status, trialEndsAt, channels: [{channel, accountMode, live}]}</c>.</item>
+/// <item><c>GET /overview</c>: <c>{name, status, trialEndsAt, channels: [{channel, accountMode, live}], rooftops: [{rooftopId, name}]}</c>
+/// (Plan 7 Task 1: the dealer's name and every store of the dealer, by name; staff in a session cannot call <c>/api/me</c>).</item>
 /// <item><c>GET /onboarding</c>: the ops onboarding tracks, units and steps, each step <c>{step, status, updatedAt, hasProfile, adopted, reasonCode, message}</c>.</item>
 /// <item><c>GET /entitlements</c>: current and future periods, <c>[{key, value, rooftopId, effectiveFrom, effectiveTo}]</c>.</item>
 /// <item><c>GET /usage?rooftopId=</c> (none: the tenant-level row; a rooftop not of the tenant: 404): per channel
 /// <c>{channel, periodStart, units, allowance, unlimited, blocksAtAllowance, crossed80At, crossed100At}</c>.</item>
+/// <item><c>GET /usage/stores</c> (Plan 7 Task 1): every unit in one request, <c>[{rooftopId, usage}]</c>: the tenant-level entry first, then
+/// each store by name; the same figures as <c>GET /usage</c> (the staff usage view's loop, <see cref="UsageByUnitAsync"/>).</item>
 /// <item><c>GET /lead-sources</c>: the approved third-party consent sources, <c>[{leadSourceId, leadSourceName, approvedAt}]</c>.</item>
 /// <item><c>GET /connections</c>, <c>PUT /connections/{connectionId}/secret</c>: see <c>AdminEndpoints.Connections.cs</c>.</item>
 /// <item><c>GET /history?take=</c> (default 50, at most 200; below 1: 400): settings, entitlement, connection, tenant status and impersonation
-/// start/end audit rows, newest first, <c>[{at, action, entityType, actor}]</c>.</item>
+/// start/end audit rows, newest first, <c>[{at, action, entityType, actor, what, settingKey, rooftopId}]</c>, one row per change (Plan 7
+/// Task 1: see <see cref="HistoryAsync"/>).</item>
 /// </list>
 /// </summary>
 public static partial class AdminEndpoints
@@ -52,7 +56,10 @@ public static partial class AdminEndpoints
     public const string DealerOwnedMode = "DealerOwned";
     public const string ManagedMode = "Managed";
 
-    public sealed record OverviewView(string Status, DateTime? TrialEndsAt, IReadOnlyList<ChannelView> Channels);
+    public sealed record OverviewView(string Name, string Status, DateTime? TrialEndsAt, IReadOnlyList<ChannelView> Channels, IReadOnlyList<RooftopView> Rooftops);
+
+    /// <summary>A store of the dealer: its id and name (business data).</summary>
+    public sealed record RooftopView(Guid RooftopId, string Name);
 
     public sealed record ChannelView(string Channel, string AccountMode, bool Live);
 
@@ -71,7 +78,22 @@ public static partial class AdminEndpoints
 
     public sealed record LeadSourceView(Guid LeadSourceId, string LeadSourceName, DateTime ApprovedAt);
 
-    public sealed record HistoryView(DateTime At, string Action, string EntityType, string Actor);
+    public sealed record HistoryView(DateTime At, string Action, string EntityType, string Actor, string What, string? SettingKey, Guid? RooftopId);
+
+    /// <summary>A unit's usage this period (Plan 7 Task 1): <c>rooftopId</c> null for the tenant-level entry.</summary>
+    public sealed record StoreUsageView(Guid? RooftopId, IReadOnlyList<UsageView> Usage);
+
+    /// <summary>What a history row is about (<see cref="HistoryView.What"/>).</summary>
+    public static class HistoryWhat
+    {
+        public const string Setting = "Setting";
+        public const string ContractLimit = "ContractLimit";
+        public const string Connection = "Connection";
+        public const string AccountStatus = "AccountStatus";
+        public const string StaffView = "StaffView";
+
+        public static readonly string[] All = [Setting, ContractLimit, Connection, AccountStatus, StaffView];
+    }
 
     public static IEndpointRouteBuilder MapAdminEndpoints(this IEndpointRouteBuilder app)
     {
@@ -81,6 +103,7 @@ public static partial class AdminEndpoints
         admin.MapGet("/onboarding", OnboardingAsync).WithName("adminGetOnboarding").Produces<OnboardingView>();
         admin.MapGet("/entitlements", EntitlementsAsync).WithName("adminListEntitlements").Produces<List<EntitlementView>>();
         admin.MapGet("/usage", UsageAsync).WithName("adminGetUsage").Produces<List<UsageView>>();
+        admin.MapGet("/usage/stores", UsageByStoreAsync).WithName("adminGetUsageByStore").Produces<List<StoreUsageView>>();
         admin.MapGet("/lead-sources", LeadSourcesAsync).WithName("adminListLeadSources").Produces<List<LeadSourceView>>();
         admin.MapGet("/connections", ConnectionsAsync).WithName("adminListConnections").Produces<List<ConnectionView>>();
         // Never under impersonation: no AllowImpersonatedWrite (the middleware refuses it), and the handler refuses it too. A refused key answers
@@ -102,8 +125,11 @@ public static partial class AdminEndpoints
         RequestTenantContext request, PlatformDbContext db, IChannelLiveStatus live, TimeProvider time, CancellationToken ct)
     {
         var tenantId = TenantOf(request);
-        var tenant = await db.Set<Tenant>().AsNoTracking().Where(t => t.Id == tenantId).Select(t => new { t.Status, t.TrialEndsAt }).SingleAsync(ct);
-        var rooftops = await db.Set<Rooftop>().AsNoTracking().Where(r => r.TenantId == tenantId).Select(r => r.Id).ToListAsync(ct);
+        var tenant = await db.Set<Tenant>().AsNoTracking().Where(t => t.Id == tenantId).Select(t => new { t.Name, t.Status, t.TrialEndsAt }).SingleAsync(ct);
+        // Every store of the tenant (RLS: its rows only; the id is named too), by name.
+        var stores = await db.Set<Rooftop>().AsNoTracking().Where(r => r.TenantId == tenantId).OrderBy(r => r.Name).ThenBy(r => r.Id)
+            .Select(r => new RooftopView(r.Id, r.Name)).ToListAsync(ct);
+        var rooftops = stores.Select(r => r.RooftopId).ToList();
         var now = Now(time);
 
         // Plan 5 Task 11: every rooftop's liveness, both channels, from one load of the onboarding rows (the sending gate's rules).
@@ -116,7 +142,7 @@ public static partial class AdminEndpoints
             var liveEverywhere = rooftops.Count > 0 && rooftops.All(liveSet.Contains);
             channels.Add(ProjectChannel(channel, dealerOwned, liveEverywhere));
         }
-        return TypedResults.Ok(ProjectOverview(tenant.Status, tenant.TrialEndsAt, channels));
+        return TypedResults.Ok(ProjectOverview(tenant.Name, tenant.Status, tenant.TrialEndsAt, channels, stores));
     }
 
     /// <summary>
@@ -126,9 +152,12 @@ public static partial class AdminEndpoints
     internal static Task<bool> DealerOwnedAsync(PlatformDbContext db, Guid tenantId, ProviderChannel channel, DateTime nowUtc, CancellationToken ct) =>
         ProviderConnectionService.IsDealerOwnedAsync(db, tenantId, channel, nowUtc, ct);
 
-    /// <summary>The tenant's status and trial end, and per channel its account mode and whether it is live at every rooftop.</summary>
-    private static OverviewView ProjectOverview(TenantStatus status, DateTime? trialEndsAt, IReadOnlyList<ChannelView> channels) =>
-        new(status.ToString(), trialEndsAt is { } end ? DateTime.SpecifyKind(end, DateTimeKind.Utc) : null, channels);
+    /// <summary>
+    /// The tenant's name, status and trial end, per channel its account mode and whether it is live at every rooftop, and its stores by name.
+    /// </summary>
+    private static OverviewView ProjectOverview(
+        string name, TenantStatus status, DateTime? trialEndsAt, IReadOnlyList<ChannelView> channels, IReadOnlyList<RooftopView> rooftops) =>
+        new(name, status.ToString(), trialEndsAt is { } end ? DateTime.SpecifyKind(end, DateTimeKind.Utc) : null, channels, rooftops);
 
     private static ChannelView ProjectChannel(ProviderChannel channel, bool dealerOwned, bool live) =>
         new(channel.ToString(), dealerOwned ? DealerOwnedMode : ManagedMode, live);
@@ -178,6 +207,30 @@ public static partial class AdminEndpoints
         if (rooftopId is { } r && !await db.Set<Rooftop>().AsNoTracking().AnyAsync(x => x.Id == r && x.TenantId == tenantId, ct))
             return SettingsEndpoints.RooftopNotFound();
         return TypedResults.Ok(await UsageViewsAsync(db, meter, tenantId, rooftopId, Now(time), ct));
+    }
+
+    private static async Task<IResult> UsageByStoreAsync(
+        RequestTenantContext request, PlatformDbContext db, UsageMeter meter, TimeProvider time, CancellationToken ct)
+    {
+        var tenantId = TenantOf(request);
+        return TypedResults.Ok(await UsageByUnitAsync(db, meter, tenantId, Now(time), ct));
+    }
+
+    /// <summary>
+    /// Every unit's usage this period on <paramref name="db"/> (bound to <paramref name="tenantId"/>): the tenant-level entry first, then each
+    /// rooftop of the tenant (RLS) by name, each as <see cref="UsageViewsAsync"/> gives it. Shared by <c>GET /api/admin/usage/stores</c> and the
+    /// staff usage view without a rooftop (<c>GET /ops/tenants/{id}/usage</c>), so both show the same figures. About five to nine small queries
+    /// per unit (the period, the usage rows, and per channel the allowance and the account mode).
+    /// </summary>
+    internal static async Task<List<StoreUsageView>> UsageByUnitAsync(PlatformDbContext db, UsageMeter meter, Guid tenantId, DateTime now, CancellationToken ct)
+    {
+        List<Guid?> units = [null];
+        units.AddRange(await db.Set<Rooftop>().AsNoTracking().Where(x => x.TenantId == tenantId).OrderBy(x => x.Name).ThenBy(x => x.Id)
+            .Select(x => (Guid?)x.Id).ToListAsync(ct));
+        var result = new List<StoreUsageView>(units.Count);
+        foreach (var unit in units)
+            result.Add(new StoreUsageView(unit, await UsageViewsAsync(db, meter, tenantId, unit, now, ct)));
+        return result;
     }
 
     /// <summary>
@@ -246,6 +299,15 @@ public static partial class AdminEndpoints
     private const string ImpersonationStartAction = "Ops:ImpersonationStart";
     private const string ImpersonationEndAction = "Ops:ImpersonationEnd";
 
+    /// <summary>
+    /// <c>GET /history</c>. One row per change (Plan 7 Task 1): a staff change through <c>/ops</c> writes the entity row (tier Operator) and an
+    /// <c>Ops:</c> row in the same transaction; only the entity row is returned, so the filter drops every <c>Ops:</c> row of a setting,
+    /// entitlement or connection in SQL, before <c>take</c>. Rows: the entity rows (not <c>Read:</c>, not <c>Ops:</c>) of TenantSetting,
+    /// TenantEntitlement and ProviderConnection, <c>Ops:SetTenantStatus</c> of the tenant, and <c>Ops:ImpersonationStart</c>/<c>End</c>.
+    /// <c>what</c> names the kind (<see cref="HistoryWhat"/>). <c>settingKey</c> and <c>rooftopId</c> of a setting row come from SQL only
+    /// (<see cref="SettingKeysAsync"/>): the key and store never change for a row, and no value leaves the database. <c>rooftopId</c> of a
+    /// contract limit or connection row is that row's own (rows that are never deleted). No values, reasons, staff identities or session ids.
+    /// </summary>
     private static async Task<IResult> HistoryAsync(int? take, RequestTenantContext request, PlatformDbContext db, CancellationToken ct)
     {
         if (take is < 1)
@@ -254,34 +316,98 @@ public static partial class AdminEndpoints
         var tenantId = TenantOf(request);
         var rows = await db.Set<AuditLog>().AsNoTracking()
             .Where(a => a.TenantId == tenantId
-                        && ((HistoryEntityTypes.Contains(a.EntityType) && !a.Action.StartsWith("Read:"))
+                        && ((HistoryEntityTypes.Contains(a.EntityType) && !a.Action.StartsWith("Read:") && !a.Action.StartsWith("Ops:"))
                             || (a.EntityType == nameof(Tenant) && a.Action == TenantStatusAction)
                             || (a.EntityType == nameof(ImpersonationSession) && (a.Action == ImpersonationStartAction || a.Action == ImpersonationEndAction))))
             .OrderByDescending(a => a.At).ThenByDescending(a => a.CreatedAt).ThenByDescending(a => a.Id)
             .Take(count)
-            // Never BeforeJson, AfterJson, Reason, OperatorSubject or the session id: only what the projection needs to name the actor.
-            .Select(a => new HistoryRow(a.At, a.Action, a.EntityType, a.UserId, a.ActorTier, a.OperatorSubject != null))
+            // Never BeforeJson, AfterJson, Reason, OperatorSubject or the session id: only what the projection needs to name the actor and the thing.
+            .Select(a => new HistoryRow(a.At, a.Action, a.EntityType, a.EntityId, a.UserId, a.ActorTier, a.OperatorSubject != null))
             .ToListAsync(ct);
         var userIds = rows.Where(r => r.UserId is not null).Select(r => r.UserId!.Value).Distinct().ToList();
         var names = await db.Set<User>().AsNoTracking()
             .Where(u => u.TenantId == tenantId && userIds.Contains(u.Id))
             .ToDictionaryAsync(u => u.Id, u => u.DisplayName, ct);
-        return TypedResults.Ok(rows.Select(r => ProjectHistory(r, names)).ToList());
+
+        var settingIds = rows.Where(r => r.EntityType == nameof(TenantSetting)).Select(r => r.EntityId).Distinct().ToList();
+        var settings = await SettingKeysAsync(db, tenantId, settingIds, ct);
+        var limitIds = rows.Where(r => r.EntityType == nameof(TenantEntitlement)).Select(r => r.EntityId).Distinct().ToList();
+        var limits = limitIds.Count == 0 ? new Dictionary<Guid, Guid?>()
+            : await db.Set<TenantEntitlement>().AsNoTracking().Where(e => e.TenantId == tenantId && limitIds.Contains(e.Id))
+                .ToDictionaryAsync(e => e.Id, e => e.RooftopId, ct);
+        var connectionIds = rows.Where(r => r.EntityType == nameof(ProviderConnection)).Select(r => r.EntityId).Distinct().ToList();
+        var connections = connectionIds.Count == 0 ? new Dictionary<Guid, Guid?>()
+            : await db.Set<ProviderConnection>().AsNoTracking().Where(c => c.TenantId == tenantId && connectionIds.Contains(c.Id))
+                .ToDictionaryAsync(c => c.Id, c => c.RooftopId, ct);
+
+        return TypedResults.Ok(rows.Select(r =>
+        {
+            (string? key, Guid? rooftop) = r.EntityType switch
+            {
+                nameof(TenantSetting) => settings.TryGetValue(r.EntityId, out var k) ? (k.Key, k.RooftopId) : (null, null),
+                nameof(TenantEntitlement) => (null, limits.GetValueOrDefault(r.EntityId)),
+                nameof(ProviderConnection) => (null, connections.GetValueOrDefault(r.EntityId)),
+                _ => ((string?)null, (Guid?)null),
+            };
+            return ProjectHistory(r, names, key, rooftop);
+        }).ToList());
     }
 
-    private sealed record HistoryRow(DateTime At, string Action, string EntityType, Guid? UserId, string? ActorTier, bool HasOperator);
+    private sealed record SettingKeyRow(Guid EntityId, string? Key, Guid? RooftopId);
+
+    /// <summary>
+    /// The key and store of each setting row in <paramref name="settingIds"/>, read in SQL so that no value (or any other audit JSON) reaches this
+    /// process: <c>JSON_VALUE</c> of <c>$.Key</c> and <c>$.RooftopId</c> from the row's Insert (<c>AfterJson</c>), Delete (<c>BeforeJson</c>) and
+    /// <c>Ops:</c> setting rows (<c>AfterJson</c> names the key and store), and the live row. A row's key and store never change, so any source is
+    /// right; an Update carries only the value, so it is never a source. A row with no source (none expected) has no key.
+    /// </summary>
+    private static async Task<Dictionary<Guid, (string Key, Guid? RooftopId)>> SettingKeysAsync(
+        PlatformDbContext db, Guid tenantId, IReadOnlyList<Guid> settingIds, CancellationToken ct)
+    {
+        if (settingIds.Count == 0)
+            return new Dictionary<Guid, (string Key, Guid? RooftopId)>();
+        var ids = System.Text.Json.JsonSerializer.Serialize(settingIds);
+        var found = await db.Database.SqlQuery<SettingKeyRow>($"""
+            SELECT a.EntityId AS EntityId,
+                   JSON_VALUE(COALESCE(a.AfterJson, a.BeforeJson), '$.Key') AS [Key],
+                   TRY_CONVERT(uniqueidentifier, JSON_VALUE(COALESCE(a.AfterJson, a.BeforeJson), '$.RooftopId')) AS RooftopId
+            FROM platform.AuditLog a
+            WHERE a.TenantId = {tenantId} AND a.EntityType = N'TenantSetting'
+              AND a.EntityId IN (SELECT TRY_CONVERT(uniqueidentifier, j.[value]) FROM OPENJSON({ids}) j)
+              AND (a.Action IN (N'Insert', N'Delete') OR a.Action LIKE N'Ops:%')
+            UNION ALL
+            SELECT s.Id, s.[Key], s.RooftopId
+            FROM platform.TenantSetting s
+            WHERE s.TenantId = {tenantId} AND s.Id IN (SELECT TRY_CONVERT(uniqueidentifier, j.[value]) FROM OPENJSON({ids}) j)
+            """).ToListAsync(ct);
+        var result = new Dictionary<Guid, (string Key, Guid? RooftopId)>();
+        foreach (var row in found.Where(r => !string.IsNullOrEmpty(r.Key) && SettingsCatalog.All.ContainsKey(r.Key)))
+            result.TryAdd(row.EntityId, (row.Key!, row.RooftopId));
+        return result;
+    }
+
+    private sealed record HistoryRow(DateTime At, string Action, string EntityType, Guid EntityId, Guid? UserId, string? ActorTier, bool HasOperator);
 
     /// <summary>
     /// When, what and by whom. The actor is <see cref="StaffActor"/> for anything staff did (tier Operator, an impersonated request, an
-    /// <c>Ops:</c> action), else the display name of a user of this tenant, else <see cref="SystemActor"/>.
+    /// <c>Ops:</c> action), else the display name of a user of this tenant, else <see cref="SystemActor"/>. <c>what</c> by the row's entity type.
     /// </summary>
-    private static HistoryView ProjectHistory(HistoryRow row, IReadOnlyDictionary<Guid, string> names)
+    private static HistoryView ProjectHistory(HistoryRow row, IReadOnlyDictionary<Guid, string> names, string? settingKey, Guid? rooftopId)
     {
         var staff = row.HasOperator || row.ActorTier == Data.Auditing.AuditSettings.ImpersonationTier
                     || row.Action.StartsWith(Data.Auditing.AuditSettings.OpsPrefix, StringComparison.Ordinal);
         var actor = staff ? StaffActor
             : row.UserId is { } id && names.TryGetValue(id, out var name) ? name
             : SystemActor;
-        return new HistoryView(DateTime.SpecifyKind(row.At, DateTimeKind.Utc), row.Action, row.EntityType, actor);
+        var what = row.EntityType switch
+        {
+            nameof(TenantSetting) => HistoryWhat.Setting,
+            nameof(TenantEntitlement) => HistoryWhat.ContractLimit,
+            nameof(ProviderConnection) => HistoryWhat.Connection,
+            nameof(Tenant) => HistoryWhat.AccountStatus,
+            nameof(ImpersonationSession) => HistoryWhat.StaffView,
+            _ => throw new InvalidOperationException($"History row of an unexpected entity type {row.EntityType}."),
+        };
+        return new HistoryView(DateTime.SpecifyKind(row.At, DateTimeKind.Utc), row.Action, row.EntityType, actor, what, settingKey, rooftopId);
     }
 }

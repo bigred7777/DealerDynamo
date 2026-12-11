@@ -80,11 +80,8 @@ public sealed class ImpersonationSessionTests(PlatformFixture platform) : IAsync
         Assert.True(status == response.StatusCode, $"expected {(int)status}, got {(int)response.StatusCode}: {body}");
     }
 
-    private static async Task<(Guid SessionId, DateTime ExpiresAt)> StartAsync(Operator op, Guid tenantId, string reason = Reason)
-    {
-        var started = await JsonAsync(await op.Client.PostAsJsonAsync($"/ops/tenants/{tenantId}/impersonation", new { reason }), HttpStatusCode.Created);
-        return (started.GetProperty("sessionId").GetGuid(), started.GetProperty("expiresAt").GetDateTime().ToUniversalTime());
-    }
+    private static Task<(Guid SessionId, DateTime ExpiresAt)> StartAsync(Operator op, Guid tenantId, string reason = Reason) =>
+        ImpersonationTestSessions.StartSessionAsync(op, tenantId, reason);
 
     private DateTime Now => _api.Time.GetUtcNow().UtcDateTime;
 
@@ -287,9 +284,10 @@ public sealed class ImpersonationSessionTests(PlatformFixture platform) : IAsync
     }
 
     [Fact]
-    public void Only_put_setting_is_marked_for_impersonated_writes()
+    public void Impersonated_write_list_is_exactly_one_endpoint()
     {
-        // Final review A2: the set of endpoints an impersonation session may write through is exactly one; a new mark fails here on purpose.
+        // Final review A2 (Plan 7 Task 1: renamed; the list stays exactly one): the set of endpoints an impersonation session may write through
+        // is exactly one; a new mark fails here on purpose (DELETE /api/settings/{key}, the dealer's own clear, is deliberately not marked).
         var marked = _api.Services.GetRequiredService<Microsoft.AspNetCore.Routing.EndpointDataSource>().Endpoints
             .OfType<Microsoft.AspNetCore.Routing.RouteEndpoint>()
             .Where(e => e.Metadata.GetMetadata<ImpersonatedWriteMetadata>() is not null)
@@ -597,6 +595,185 @@ public sealed class ImpersonationSessionTests(PlatformFixture platform) : IAsync
         Save(new RequestTenantContext(), true); // a request that is not impersonating
         Save(null, true);                       // no request context registered
         Save(null, false);                      // outside a request (hosted services)
+    }
+
+    // ---------------------------------------------------------------- Plan 7 Task 1: why a session stopped, and finding open sessions
+
+    private const string SessionNotValidTitle = "The impersonation session is not valid.";
+
+    public static TheoryData<string, string> InvalidSessionReasons => new()
+    {
+        { "expired", "impersonation-expired" },
+        { "ended", "impersonation-ended" },
+        { "closed", "tenant-closed" },
+        { "other-operator", "impersonation-invalid" },
+        { "other-operator-ended", "impersonation-invalid" },
+        { "unknown", "impersonation-invalid" },
+        { "wrong-dealer", "impersonation-invalid" },
+        { "not-started", "impersonation-invalid" },
+    };
+
+    [Theory]
+    [MemberData(nameof(InvalidSessionReasons))]
+    public async Task Invalid_session_says_why(string kind, string reasonCode)
+    {
+        var (t, rooftop) = await TenantAsync();
+        var op = await OperatorAsync();
+        string session;
+        switch (kind)
+        {
+            case "expired":
+                session = (await StartAsync(op, t)).SessionId.ToString("D");
+                _api.Time.Advance(ImpersonationSessions.DefaultLifetime + TimeSpan.FromSeconds(1));
+                break;
+            case "ended":
+                var ended = (await StartAsync(op, t)).SessionId;
+                await ExpectAsync(await op.Client.DeleteAsync($"/ops/tenants/{t}/impersonation/{ended}"), HttpStatusCode.NoContent);
+                session = ended.ToString("D");
+                break;
+            case "closed":
+                session = (await StartAsync(op, t)).SessionId.ToString("D");
+                await ExpectAsync(await op.Client.PostAsJsonAsync($"/ops/tenants/{t}/status", new { status = "Closed", reason = "Dealer left" }), HttpStatusCode.NoContent);
+                break;
+            case "other-operator":
+                session = (await StartAsync(await OperatorAsync(), t)).SessionId.ToString("D");
+                break;
+            case "other-operator-ended":
+                // Another operator's session that has ended says nothing about how it ended.
+                var other = await OperatorAsync();
+                var theirs = (await StartAsync(other, t)).SessionId;
+                await ExpectAsync(await other.Client.DeleteAsync($"/ops/tenants/{t}/impersonation/{theirs}"), HttpStatusCode.NoContent);
+                session = theirs.ToString("D");
+                break;
+            case "unknown":
+                await StartAsync(op, t);
+                session = Guid.NewGuid().ToString("D");
+                break;
+            case "wrong-dealer":
+                var (otherDealer, _) = await TenantAsync();
+                session = (await StartAsync(op, otherDealer)).SessionId.ToString("D");
+                break;
+            case "not-started":
+                var future = (await StartAsync(op, t)).SessionId;
+                await using (var admin = await Db.OpenAsync(Sql.AdminConnectionString, t))
+                    await Db.ExecAsync(admin, "UPDATE platform.ImpersonationSession SET StartedAt = @at WHERE TenantId = @t AND Id = @s",
+                        ("@at", _api.Time.GetUtcNow().UtcDateTime.AddMinutes(5)), ("@t", t), ("@s", future));
+                session = future.ToString("D");
+                break;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(kind));
+        }
+
+        // A read and a write: same status, type and reason code; the read keeps the title and detail it always had.
+        var read = await ProblemAsync(await op.Client.SendAsync(Request(HttpMethod.Get, "/api/settings", t, session)), HttpStatusCode.Forbidden, Forbidden);
+        Assert.Equal(reasonCode, read.GetProperty("reasonCode").GetString());
+        Assert.Equal(SessionNotValidTitle, read.GetProperty("title").GetString());
+        Assert.Equal("It may have expired or ended, or belong to another operator or dealership. Start or renew a session.",
+            read.GetProperty("detail").GetString());
+        var write = await ProblemAsync(await PutSenderNameAsync(op.Client, t, rooftop, "Main Street", session), HttpStatusCode.Forbidden, Forbidden);
+        Assert.Equal(reasonCode, write.GetProperty("reasonCode").GetString());
+        Assert.Equal(0, await SenderNameRowsAsync(t));
+        // Nothing about the session itself (its operator, reason or times) is in the answer.
+        foreach (var body in new[] { read.GetRawText(), write.GetRawText() })
+        {
+            Assert.DoesNotContain(Reason, body, StringComparison.Ordinal);
+            Assert.DoesNotContain(op.AccountId.ToString(), body, StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    private static async Task<List<JsonElement>> SessionsAsync(Operator op, Guid tenantId)
+    {
+        var list = await JsonAsync(await op.Client.GetAsync($"/ops/tenants/{tenantId}/impersonation"));
+        return list.EnumerateArray().ToList();
+    }
+
+    [Fact]
+    public async Task Open_sessions_are_listed_with_mine_marked()
+    {
+        var (t, _) = await TenantAsync();
+        var me = await OperatorAsync();
+        var other = await OperatorAsync();
+        var (mine, mineExpires) = await StartAsync(me, t);
+        _api.Time.Advance(TimeSpan.FromSeconds(5));
+        var (theirs, _) = await StartAsync(other, t);
+
+        var rows = await SessionsAsync(me, t);
+        Assert.Equal(2, rows.Count);
+        Assert.All(rows, r => Assert.Equal(["expiresAt", "mine", "sessionId", "startedAt"],
+            r.EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal).ToArray()));
+        // Newest first.
+        Assert.Equal([theirs, mine], rows.Select(r => r.GetProperty("sessionId").GetGuid()).ToArray());
+        Assert.False(rows[0].GetProperty("mine").GetBoolean());
+        Assert.True(rows[1].GetProperty("mine").GetBoolean());
+        Assert.Equal(mineExpires, rows[1].GetProperty("expiresAt").GetDateTime().ToUniversalTime());
+
+        // The other operator sees the same sessions with "mine" the other way round.
+        var theirView = await SessionsAsync(other, t);
+        Assert.True(theirView.Single(r => r.GetProperty("sessionId").GetGuid() == theirs).GetProperty("mine").GetBoolean());
+        Assert.False(theirView.Single(r => r.GetProperty("sessionId").GetGuid() == mine).GetProperty("mine").GetBoolean());
+
+        // No reason, no operator ids or emails; and a GET changes nothing (no audit row).
+        var raw = await RawAsync(me, t);
+        Assert.DoesNotContain(Reason, raw, StringComparison.Ordinal);
+        Assert.DoesNotContain(me.AccountId.ToString(), raw, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(other.AccountId.ToString(), raw, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("@", raw, StringComparison.Ordinal);
+        Assert.Equal(2, (await AuditAsync(t, entityType: nameof(ImpersonationSession))).Count);
+
+        static async Task<string> RawAsync(Operator who, Guid tenant) => await (await who.Client.GetAsync($"/ops/tenants/{tenant}/impersonation")).Content.ReadAsStringAsync();
+    }
+
+    [Fact]
+    public async Task Ended_and_expired_sessions_are_not_listed()
+    {
+        var (t, _) = await TenantAsync();
+        var op = await OperatorAsync();
+        var (ended, _) = await StartAsync(op, t);
+        await ExpectAsync(await op.Client.DeleteAsync($"/ops/tenants/{t}/impersonation/{ended}"), HttpStatusCode.NoContent);
+        await StartAsync(op, t);
+        _api.Time.Advance(ImpersonationSessions.DefaultLifetime + TimeSpan.FromSeconds(1)); // that one expires
+        var (live, _) = await StartAsync(op, t);
+
+        var rows = await SessionsAsync(op, t);
+        Assert.Equal(live, Assert.Single(rows).GetProperty("sessionId").GetGuid());
+
+        // An unknown dealer is 404, as on every /ops/tenants/{id} route; a Closed dealer lists none (its sessions can no longer be used).
+        await ProblemAsync(await op.Client.GetAsync($"/ops/tenants/{Guid.NewGuid()}/impersonation"), HttpStatusCode.NotFound,
+            "https://dealer-platform/errors/not-found");
+        await ExpectAsync(await op.Client.PostAsJsonAsync($"/ops/tenants/{t}/status", new { status = "Closed", reason = "Dealer left" }), HttpStatusCode.NoContent);
+        Assert.Empty(await SessionsAsync(op, t));
+    }
+
+    [Fact]
+    public async Task Listing_refuses_the_impersonation_header()
+    {
+        var (t, _) = await TenantAsync();
+        var op = await OperatorAsync();
+        var (sessionId, _) = await StartAsync(op, t);
+        await ProblemAsync(await op.Client.SendAsync(Request(HttpMethod.Get, $"/ops/tenants/{t}/impersonation", t)), HttpStatusCode.Forbidden, Forbidden);
+        await ProblemAsync(await op.Client.SendAsync(Request(HttpMethod.Get, $"/ops/tenants/{t}/impersonation", t, sessionId.ToString("D"))),
+            HttpStatusCode.Forbidden, Forbidden);
+        // The session header alone is refused on any path.
+        await ProblemAsync(await op.Client.SendAsync(Request(HttpMethod.Get, $"/ops/tenants/{t}/impersonation", null, sessionId.ToString("D"))),
+            HttpStatusCode.Forbidden, Forbidden);
+        // A dealer's own user is not an operator.
+        var user = await TestSignIn.CreateAsync(Sql, _api.NewClient, t, _api.Time);
+        Assert.Equal(HttpStatusCode.Forbidden, (await user.Client.GetAsync($"/ops/tenants/{t}/impersonation")).StatusCode);
+    }
+
+    [Fact]
+    public async Task Listing_another_dealers_sessions_shows_none_of_this_dealers()
+    {
+        var (a, _) = await TenantAsync();
+        var (b, _) = await TenantAsync();
+        var op = await OperatorAsync();
+        var (inA, _) = await StartAsync(op, a);
+        var (inB, _) = await StartAsync(op, b);
+
+        Assert.Equal(inB, Assert.Single(await SessionsAsync(op, b)).GetProperty("sessionId").GetGuid());
+        Assert.Equal(inA, Assert.Single(await SessionsAsync(op, a)).GetProperty("sessionId").GetGuid());
+        var (empty, _) = await TenantAsync();
+        Assert.Empty(await SessionsAsync(op, empty));
     }
 
     private async Task GrantAsync(Guid tenantId, Guid userId, Guid rooftopId, string permission)

@@ -859,7 +859,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        get: operations["listImpersonationSessions"];
         put?: never;
         post: operations["startImpersonation"];
         delete?: never;
@@ -958,7 +958,7 @@ export interface paths {
         get?: never;
         put: operations["putSetting"];
         post?: never;
-        delete?: never;
+        delete: operations["clearSetting"];
         options?: never;
         head?: never;
         patch?: never;
@@ -1020,6 +1020,22 @@ export interface paths {
             cookie?: never;
         };
         get: operations["adminGetUsage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/usage/stores": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["adminGetUsageByStore"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1117,7 +1133,7 @@ export interface components {
             /** Format: uuid */
             rooftopId: null | string;
             /** @enum {string} */
-            ownership: "Platform" | "Dealer";
+            ownership: "Managed" | "Dealer";
             /** @enum {string} */
             status: "Draft" | "Active" | "Disabled" | "AuthFailed";
             secretHint: null | string;
@@ -1146,6 +1162,11 @@ export interface components {
             action: string;
             entityType: string;
             actor: string;
+            /** @enum {string} */
+            what: "Setting" | "ContractLimit" | "Connection" | "AccountStatus" | "StaffView";
+            settingKey: null | string;
+            /** Format: uuid */
+            rooftopId: null | string;
         };
         AdminLeadSourceView: {
             /** Format: uuid */
@@ -1158,14 +1179,21 @@ export interface components {
             tracks: components["schemas"]["AdminTrackView"][];
         };
         AdminOverviewView: {
+            name: string;
             /** @enum {string} */
             status: "Trial" | "Active" | "Suspended" | "Closed";
             /** Format: date-time */
             trialEndsAt: null | string;
             channels: components["schemas"]["AdminChannelView"][];
+            rooftops: components["schemas"]["AdminRooftopView"][];
         };
         AdminPutSecretRequest: {
             credentials: null | components["schemas"]["ProviderCredentials"];
+        };
+        AdminRooftopView: {
+            /** Format: uuid */
+            rooftopId: string;
+            name: string;
         };
         AdminStepView: {
             step: string;
@@ -1177,6 +1205,11 @@ export interface components {
             adopted: boolean;
             reasonCode: null | string;
             message: null | string;
+        };
+        AdminStoreUsageView: {
+            /** Format: uuid */
+            rooftopId: null | string;
+            usage: components["schemas"]["AdminUsageView"][];
         };
         AdminTrackView: {
             track: string;
@@ -1442,6 +1475,15 @@ export interface components {
             effectiveTo?: null | string;
             contractRef?: null | string;
             reason?: null | string;
+        };
+        OpsImpersonationSessionView: {
+            /** Format: uuid */
+            sessionId: string;
+            /** Format: date-time */
+            startedAt: string;
+            /** Format: date-time */
+            expiresAt: string;
+            mine: boolean;
         };
         OpsInboundAddressRequest: {
             /** Format: uuid */
@@ -5959,6 +6001,64 @@ export interface operations {
             };
         };
     };
+    listImpersonationSessions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                tenantId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OpsImpersonationSessionView"][];
+                };
+            };
+            /** @description Sign-in required. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not allowed for this account (or a restricted session, or an impersonation it does not allow). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The resource was not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description An error, as RFC 9457 problem details. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     startImpersonation: {
         parameters: {
             query?: never;
@@ -6461,6 +6561,96 @@ export interface operations {
             };
         };
     };
+    clearSetting: {
+        parameters: {
+            query: {
+                rooftopId: string;
+            };
+            header: {
+                /** @description Antiforgery token from GET /api/account/antiforgery; required on every state-changing request. */
+                "X-CSRF-TOKEN": string;
+                /** @description The ETag of your last read of the resource (one strong ETag). Missing: 428; stale or malformed: 412. */
+                "If-Match": string;
+            };
+            path: {
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The request is not valid (problem type validation-failed, field messages in errors), or the antiforgery token is missing or invalid. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Sign-in required. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not allowed for this account (or a restricted session, or an impersonation it does not allow). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The resource was not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description If-Match names another version (or is malformed): read the resource again. */
+            412: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description If-Match is required. */
+            428: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description An error, as RFC 9457 problem details. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     adminGetOverview: {
         parameters: {
             query?: never;
@@ -6649,6 +6839,58 @@ export interface operations {
                 };
                 content: {
                     "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Sign-in required. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not allowed for this account (or a restricted session, or an impersonation it does not allow). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description An error, as RFC 9457 problem details. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    adminGetUsageByStore: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Platform operators only: the tenant to act as (read-only without a session). Anyone else sending it gets 403. */
+                "X-Impersonate-Tenant"?: string;
+                /** @description Platform operators only, with X-Impersonate-Tenant: a live impersonation session id (needed to write, and for the admin reads). */
+                "X-Impersonation-Session"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminStoreUsageView"][];
                 };
             };
             /** @description Sign-in required. */

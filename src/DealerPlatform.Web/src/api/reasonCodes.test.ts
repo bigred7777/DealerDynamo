@@ -4,7 +4,7 @@ import { describeReason } from "./reasonCodes";
 
 describe("describeReason", () => {
   it("Every_guide_reason_code_has_a_message", () => {
-    expect(guideReasonCodes).toHaveLength(43);
+    expect(guideReasonCodes).toHaveLength(45);
     const generic = describeReason("not-a-real-code");
     const fallingBack = guideReasonCodes.filter((code) => {
       const reason = describeReason(code);

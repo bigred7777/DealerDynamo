@@ -29,6 +29,10 @@ namespace DealerPlatform.Api.Endpoints.Ops;
 /// <c>Ops:ImpersonationRenew</c>.</item>
 /// <item><c>DELETE /{sessionId}</c>: 204, sets <c>EndedAt</c> (any operator may end a session: ending only takes access away). Already
 /// ended: 204, nothing changes. Unknown: 404. Audited <c>Ops:ImpersonationEnd</c>.</item>
+/// <item><c>GET</c> (Plan 7 Task 1): the dealer's open sessions (started, not ended, not expired by the app clock), newest first,
+/// <c>[{sessionId, startedAt, expiresAt, mine}]</c>; <c>mine</c> is whether the calling operator started it (exact account id). Never the
+/// operator's id or name, nor the reason. Read under RLS as that dealer, so another dealer's sessions never appear. Unknown tenant: 404. A
+/// Closed dealer: none (its sessions can no longer be used). Not audited (a read that changes nothing).</item>
 /// </list>
 /// </summary>
 public static partial class OpsImpersonationEndpoints
@@ -39,13 +43,41 @@ public static partial class OpsImpersonationEndpoints
 
     public sealed record RenewImpersonationResponse(DateTime ExpiresAt);
 
+    /// <summary>An open session as staff find it (Plan 7 Task 1): no operator id, name or reason.</summary>
+    public sealed record ImpersonationSessionView(Guid SessionId, DateTime StartedAt, DateTime ExpiresAt, bool Mine);
+
     public static IEndpointRouteBuilder MapOpsImpersonationEndpoints(this IEndpointRouteBuilder app)
     {
         var group = OpsSettingsEndpoints.OperatorGroup(app, "/ops/tenants/{tenantId:guid}/impersonation", "Impersonation sessions");
+        group.MapGet("", ListAsync).WithName("listImpersonationSessions").Produces<List<ImpersonationSessionView>>();
         group.MapPost("", StartAsync).WithName("startImpersonation").Produces<StartImpersonationResponse>(StatusCodes.Status201Created);
         group.MapPost("/{sessionId:guid}/renew", RenewAsync).WithName("renewImpersonation").Produces<RenewImpersonationResponse>();
         group.MapDelete("/{sessionId:guid}", EndAsync).WithName("endImpersonation").Produces(StatusCodes.Status204NoContent);
         return app;
+    }
+
+    private static async Task<IResult> ListAsync(
+        Guid tenantId, HttpContext context, ApiConnectionStrings connections, RequestTenantContext request, ImpersonationSessions sessions,
+        CancellationToken ct)
+    {
+        var subject = OpsEndpoints.Subject(context);
+        await using var connection = await OpsEndpoints.OpenAsync(connections, tenantId, subject, request, ct);
+        await using var db = OpsSettingsEndpoints.Context(connection, tenantId, request);
+        var status = await db.Set<Tenant>().Where(t => t.Id == tenantId).Select(t => (TenantStatus?)t.Status).SingleOrDefaultAsync(ct);
+        if (status is null)
+            return OpsSettingsEndpoints.TenantNotFound();
+        if (status == TenantStatus.Closed)
+            return TypedResults.Ok(new List<ImpersonationSessionView>());
+
+        var now = sessions.UtcNow;
+        var rows = await db.Set<ImpersonationSession>().AsNoTracking()
+            .Where(s => s.TenantId == tenantId && s.EndedAt == null && s.StartedAt <= now && s.ExpiresAt > now)
+            .OrderByDescending(s => s.StartedAt).ThenByDescending(s => s.Id)
+            // Never the reason; the operator id only to compare with the caller's.
+            .Select(s => new { s.Id, s.StartedAt, s.ExpiresAt, s.OperatorSubject })
+            .ToListAsync(ct);
+        return TypedResults.Ok(rows.Select(s => new ImpersonationSessionView(s.Id, Utc(s.StartedAt), Utc(s.ExpiresAt),
+            string.Equals(s.OperatorSubject, subject, StringComparison.Ordinal))).ToList());
     }
 
     private static async Task<IResult> StartAsync(

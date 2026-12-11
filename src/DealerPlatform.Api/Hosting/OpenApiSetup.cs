@@ -106,10 +106,13 @@ public static class OpenApiSetup
         [typeof(AdminEndpoints.ChannelView)] = new() { ["channel"] = Channels, ["accountMode"] = [AdminEndpoints.ManagedMode, AdminEndpoints.DealerOwnedMode] },
         [typeof(AdminEndpoints.StepView)] = new() { ["status"] = StepStatuses },
         [typeof(AdminEndpoints.UsageView)] = new() { ["channel"] = Channels },
+        // Plan 7 Task 1: the dealer view sends "Managed" for a platform connection (AdminEndpoints.ProjectConnection), not the enum name.
         [typeof(AdminEndpoints.ConnectionView)] = new()
         {
-            ["channel"] = Channels, ["provider"] = ConnectionProviders, ["ownership"] = Ownerships, ["status"] = ConnectionStatuses,
+            ["channel"] = Channels, ["provider"] = ConnectionProviders, ["ownership"] = [AdminEndpoints.ManagedOwnership, nameof(ConnectionOwnership.Dealer)],
+            ["status"] = ConnectionStatuses,
         },
+        [typeof(AdminEndpoints.HistoryView)] = new() { ["what"] = AdminEndpoints.HistoryWhat.All },
         [typeof(OpsConnectionEndpoints.ConnectionView)] = new()
         {
             ["channel"] = Channels, ["provider"] = ConnectionProviders, ["ownership"] = Ownerships, ["status"] = ConnectionStatuses,
@@ -133,6 +136,7 @@ public static class OpenApiSetup
     {
         ["removeThirdPartyConsentSource"] = ["reason"],
         ["opsClearSetting"] = ["rooftopId", "reason"],
+        ["clearSetting"] = ["rooftopId"],
     };
 
     /// <summary>Which type claimed each schema id (ids must be unique: <see cref="SchemaId"/>).</summary>

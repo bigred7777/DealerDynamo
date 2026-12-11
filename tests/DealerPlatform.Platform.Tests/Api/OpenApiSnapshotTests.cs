@@ -1,5 +1,7 @@
 using System.Net;
 using System.Text.Json.Nodes;
+using DealerPlatform.Api.Endpoints.Admin;
+using DealerPlatform.Data.Integration;
 using DealerPlatform.Testing;
 
 namespace DealerPlatform.Platform.Tests.Api;
@@ -50,6 +52,23 @@ public sealed class OpenApiSnapshotTests(PlatformFixture platform) : IAsyncLifet
 
         Assert.True(JsonNode.DeepEquals(committed, served),
             $"The committed OpenAPI snapshot {SnapshotPath} differs from the served document (first difference at {FirstDifference(committed, served, "$")}). {Regenerate}");
+    }
+
+    [Fact]
+    public async Task OpenApi_ownership_enum_matches_what_is_sent()
+    {
+        // Plan 7 Task 1: the dealer view sends "Managed" for a platform connection and the enum name "Dealer" for a dealer-owned one
+        // (AdminEndpoints.ProjectConnection); the document, served and committed, says exactly that (it said "Platform" before).
+        string?[] sent = [AdminEndpoints.ManagedOwnership, nameof(ConnectionOwnership.Dealer)];
+        using var client = _api.NewClient();
+        var served = JsonNode.Parse(await client.GetStringAsync("/openapi/v1.json"))!;
+        var committed = JsonNode.Parse(await File.ReadAllTextAsync(Path.Combine(RepositoryRoot(), SnapshotPath)))!;
+        foreach (var document in new[] { served, committed })
+        {
+            var values = document["components"]!["schemas"]!["AdminConnectionView"]!["properties"]!["ownership"]!["enum"]!.AsArray()
+                .Select(v => v?.GetValue<string>()).ToArray();
+            Assert.Equal(sent, values);
+        }
     }
 
     /// <summary>The JSON path of the first difference between two nodes (for the failure message), or null when they are equal.</summary>

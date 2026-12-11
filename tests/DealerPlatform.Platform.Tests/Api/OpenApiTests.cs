@@ -82,7 +82,7 @@ public sealed partial class OpenApiTests(PlatformFixture platform) : IAsyncLifet
                      "/ops/tenants/{tenantId}/settings/{key}", "/ops/tenants/{tenantId}/connections/{connectionId}/secret",
                      "/ops/tenants/{tenantId}/onboarding/sms/adoption", "/ops/tenants/{tenantId}/third-party-consent-sources",
                      "/api/admin/overview", "/api/admin/connections/{connectionId}/secret", "/api/admin/history",
-                     "/api/settings", "/api/settings/{key}", "/api/me", "/api/account/login", "/api/account/antiforgery",
+                     "/api/admin/usage/stores", "/api/settings", "/api/settings/{key}", "/api/me", "/api/account/login", "/api/account/antiforgery",
                  })
             Assert.Contains(expected, paths);
     }
@@ -344,7 +344,9 @@ public sealed partial class OpenApiTests(PlatformFixture platform) : IAsyncLifet
         Assert.Equal(["NotStarted", "InProgress", "WaitingOnProvider", "ActionRequired", "Done", "Failed"], Values("AdminStepView", "status"));
         Assert.Equal(["Draft", "Active", "Disabled", "AuthFailed"], Values("OpsConnectionView", "status"));
         Assert.Equal(["Twilio", "SendGrid"], Values("OpsConnectionView", "provider"));
-        Assert.Equal(["Platform", "Dealer"], Values("AdminConnectionView", "ownership"));
+        Assert.Equal(["Managed", "Dealer"], Values("AdminConnectionView", "ownership")); // Plan 7 Task 1: what the dealer view sends
+        Assert.Equal(["Platform", "Dealer"], Values("OpsConnectionView", "ownership"));
+        Assert.Equal(["Setting", "ContractLimit", "Connection", "AccountStatus", "StaffView"], Values("AdminHistoryView", "what"));
         Assert.Equal(["Trial", "Active", "Suspended", "Closed"], Values("OpsTenantSummary", "status"));
         Assert.Contains("Active", Values("OpsSetConnectionStatusRequest", "status"));
         Assert.DoesNotContain("NotStarted", Values("OpsSetStepRequest", "status"));
@@ -358,6 +360,12 @@ public sealed partial class OpenApiTests(PlatformFixture platform) : IAsyncLifet
         // adminPutConnectionSecret refuses impersonation: no impersonation headers (putSetting, the one marked write, has them).
         Assert.Null(Op(root, "adminPutConnectionSecret").Parameter("X-Impersonate-Tenant", "header"));
         Assert.NotNull(Op(root, "putSetting").Parameter("X-Impersonate-Tenant", "header"));
+        // Plan 7 Task 1: the dealer's clear needs its rooftopId and is never written under impersonation (no impersonation headers).
+        Assert.True(Op(root, "clearSetting").Parameter("rooftopId", "query") is { } dealerClearRooftop && dealerClearRooftop.GetProperty("required").GetBoolean());
+        Assert.Null(Op(root, "clearSetting").Parameter("X-Impersonate-Tenant", "header"));
+        Assert.Null(Op(root, "clearSetting").Parameter("X-Impersonation-Session", "header"));
+        Assert.NotNull(Op(root, "adminGetUsageByStore").Parameter("X-Impersonation-Session", "header"));
+        Assert.Null(Op(root, "listImpersonationSessions").Parameter("X-Impersonate-Tenant", "header"));
     }
 
     [Fact]
