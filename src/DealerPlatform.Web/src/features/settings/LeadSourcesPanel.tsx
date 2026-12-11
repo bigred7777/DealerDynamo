@@ -51,7 +51,8 @@ function describeFailure(error: unknown, operation: "add" | "remove"): { lines: 
   if (operation === "remove" && error.status === 404) return { lines: ["That lead source was already removed from the approved list."], refresh: true, gone: true };
   if (operation === "add" && error.status === 409) return { lines: ["That lead source is already approved."], refresh: true, gone: true };
   if (error.status === 412 || error.status === 428) {
-    return { lines: ["Someone else changed this approved lead source while you were working. Nothing was saved.", "The list has been read again. Try again."], refresh: true, gone: false };
+    // The version pinned when Remove was pressed is no longer the server's: the dialog closes and the list is read again.
+    return { lines: ["Someone else changed this approved lead source. Check the list, then remove it again if that is still right."], refresh: true, gone: true };
   }
   if (error.status === 404) return { lines: ["Nothing was saved.", "This dealer no longer exists."], refresh: true, gone: false };
   if (error.status === 400 && error.fieldErrors !== undefined) {
@@ -273,8 +274,9 @@ export function LeadSourcesPanel({ tenantId, readOnly }: LeadSourcesPanelProps) 
       {removing !== undefined && !readOnly && (
         <RemoveLeadSource
           tenantId={tenantId}
-          // The latest read of this source (its version changes if someone else touched it and the list was read again).
-          source={approved.data?.find((s) => s.leadSourceId === removing.leadSourceId) ?? removing}
+          // The source as it was when Remove was pressed: its version is pinned, never taken from a later read (that would delete
+          // someone else's newer approval without a 412).
+          source={removing}
           showTwilioNote={limit === "group" || limit === "someStores"}
           onClose={() => {
             const id = removeId(removing);
@@ -313,6 +315,7 @@ interface AddLeadSourceProps {
 
 function AddLeadSource({ tenantId, choices, cutShort, showTwilioNote, onClose, onAdded, onRefused, refresh }: AddLeadSourceProps) {
   const runOnce = useSingleFlight();
+  const toast = useToast();
   const headingId = useId();
   const headingRef = useRef<HTMLHeadingElement>(null);
   const bannerRef = useRef<HTMLDivElement>(null);
@@ -359,11 +362,26 @@ function AddLeadSource({ tenantId, choices, cutShort, showTwilioNote, onClose, o
     await runOnce(async () => {
       try {
         const saved = await add.mutateAsync({ leadSourceId: values.leadSourceId, reason: values.reason.trim() });
+        // The person left the tab meanwhile: the result is said by a toast.
         if (isMounted()) onAdded(saved.leadSourceName);
+        else toast.show(`${saved.leadSourceName} was added to the approved lead sources.`);
       } catch (error) {
         if (isSessionEnded(error)) return;
         const failure = describeFailure(error, "add");
-        if (failure === undefined || !isMounted()) return;
+        if (failure === undefined) return;
+        if (!isMounted()) {
+          if (failure.refresh) void refresh();
+          const name = choices.find((c) => c.id === values.leadSourceId)?.name ?? "The lead source";
+          toast.show(
+            error instanceof NetworkError || (error instanceof ApiError && error.status >= 500)
+              ? `We could not confirm whether ${name} was added to the approved lead sources.`
+              : failure.gone
+                ? (failure.lines[0] ?? "")
+                : `${name} was not added to the approved lead sources.`,
+            { tone: "bad" },
+          );
+          return;
+        }
         if (failure.refresh) void refresh();
         if (failure.gone) {
           onRefused(failure.lines[0] ?? "");
@@ -451,6 +469,7 @@ interface RemoveLeadSourceProps {
 
 function RemoveLeadSource({ tenantId, source, showTwilioNote, onClose, onRemoved, onRefused, refresh }: RemoveLeadSourceProps) {
   const runOnce = useSingleFlight();
+  const toast = useToast();
   const formId = useId();
   const bannerRef = useRef<HTMLDivElement>(null);
   const [problem, setProblem] = useState<Problem | undefined>(undefined);
@@ -495,11 +514,25 @@ function RemoveLeadSource({ tenantId, source, showTwilioNote, onClose, onRemoved
     await runOnce(async () => {
       try {
         await remove.mutateAsync({ leadSourceId: source.leadSourceId, reason: values.reason.trim(), rowVersion: source.rowVersion });
+        // The person left the tab meanwhile: the result is said by a toast.
         if (isMounted()) onRemoved();
+        else toast.show(`${source.leadSourceName} was removed from the approved lead sources.`);
       } catch (error) {
         if (isSessionEnded(error)) return;
         const failure = describeFailure(error, "remove");
-        if (failure === undefined || !isMounted()) return;
+        if (failure === undefined) return;
+        if (!isMounted()) {
+          if (failure.refresh) void refresh();
+          toast.show(
+            error instanceof NetworkError || (error instanceof ApiError && error.status >= 500)
+              ? `We could not confirm whether ${source.leadSourceName} was removed from the approved lead sources.`
+              : failure.gone
+                ? (failure.lines[0] ?? "")
+                : `${source.leadSourceName} was not removed from the approved lead sources.`,
+            { tone: "bad" },
+          );
+          return;
+        }
         if (failure.refresh) void refresh();
         if (failure.gone) {
           onRefused(failure.lines[0] ?? "");

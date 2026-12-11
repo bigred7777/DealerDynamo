@@ -7,7 +7,7 @@ import type { components } from "../../api/schema";
 import { paths } from "../../app/paths";
 import { routes } from "../../app/routes";
 import { fakeAccountServer } from "../../test/fakeAccount";
-import { fakeDealer, fakeTenantId, tenantDetail } from "../../test/fixtures/tenants";
+import { fakeDealer, fakeTenantId, fakeTenantList, tenantDetail, tenantSummary } from "../../test/fixtures/tenants";
 import { problemResponse } from "../../test/handlers";
 import { renderApp } from "../../test/renderApp";
 import { withRouteElement } from "../../test/routeTable";
@@ -251,6 +251,79 @@ describe("CreateDealerPage", () => {
     await fill(user);
     await user.click(createButton());
     expect(await screen.findByRole("alert")).toHaveTextContent("We could not confirm whether the dealer was created.");
+    expect(bodies).toHaveLength(1);
+  });
+
+  // ---- final review D-I2: pressing again after a lost response ----
+
+  /** A first press whose answer is lost, then the dealer list as the server has it now (`existing` names in it). */
+  async function lostThenList(existing: string[]) {
+    let answer: () => Response = () => HttpResponse.error();
+    const bodies = fakeCreate({ respond: () => answer() });
+    const list = fakeTenantList(existing.map((name, index) => tenantSummary({ id: fakeTenantId(70 + index), name })));
+    await openForm();
+    server.use(list.handler);
+    const user = userEvent.setup();
+    await fill(user);
+    await user.click(createButton());
+    expect(await screen.findByRole("alert")).toHaveTextContent("We could not confirm whether the dealer was created.");
+    answer = () => HttpResponse.json({ tenantId: createdId, adminUserId, inviteSent: true }, { status: 201 });
+    return { bodies, list, user };
+  }
+
+  it("After_a_lost_response_pressing_again_sends_nothing_when_the_dealer_exists", async () => {
+    const { bodies, list, user } = await lostThenList(["lakeside example group", "Lakeside Example Group Two"]);
+    await user.click(createButton());
+    const banner = await screen.findByRole("alert");
+    expect(banner).toHaveTextContent("A dealer named \u201clakeside example group\u201d already exists.");
+    expect(banner).toHaveTextContent("Nothing was sent this time.");
+    expect(within(banner).getByRole("link", { name: "Open lakeside example group (opens in a new tab)" })).toHaveAttribute("href", paths.dealer(fakeTenantId(70)));
+    expect(bodies).toHaveLength(1);
+    const query = list.requests.at(-1);
+    expect(query?.get("search")).toBe("Lakeside Example Group");
+    expect(query?.get("includeClosed")).toBe("true");
+    expect(query?.get("take")).toBe("100");
+    await waitFor(() => {
+      expect(banner.closest("[tabindex='-1']")).toHaveFocus();
+    });
+    expect(await axe(document.body)).toHaveNoViolations();
+    // Pressing again without the tick still sends nothing.
+    await user.click(createButton());
+    await waitFor(() => {
+      expect(list.requests.length).toBeGreaterThanOrEqual(2);
+    });
+    expect(await screen.findByRole("alert")).toHaveTextContent("already exists");
+    expect(bodies).toHaveLength(1);
+  });
+
+  it("After_a_lost_response_the_tick_lets_one_more_dealer_with_the_name_through", async () => {
+    const { bodies, user } = await lostThenList(["Lakeside Example Group"]);
+    await user.click(createButton());
+    await screen.findByText("A dealer named \u201cLakeside Example Group\u201d already exists.");
+    await user.click(screen.getByRole("checkbox", { name: "Create another dealer with this name" }));
+    await user.click(createButton());
+    expect(await screen.findByRole("heading", { level: 1, name: "Lakeside Example Group" })).toBeInTheDocument();
+    expect(bodies).toHaveLength(2);
+  });
+
+  it("After_a_lost_response_a_name_not_in_the_list_is_sent", async () => {
+    const { bodies, user } = await lostThenList(["Another Example Group"]);
+    await user.click(createButton());
+    expect(await screen.findByRole("heading", { level: 1, name: "Lakeside Example Group" })).toBeInTheDocument();
+    expect(bodies).toHaveLength(2);
+  });
+
+  it.each<[string, () => Response]>([
+    ["a failed read", () => HttpResponse.error()],
+    ["a list cut short", () => HttpResponse.json({ total: 150, items: [] })],
+  ])("After_a_lost_response_a_check_that_cannot_tell_sends_nothing: %s", async (_case, answer) => {
+    const { bodies, user } = await lostThenList([]);
+    server.use(http.get("/ops/tenants", answer));
+    await user.click(createButton());
+    const banner = await screen.findByRole("alert");
+    expect(banner).toHaveTextContent("We could not check whether a dealer named \u201cLakeside Example Group\u201d already exists.");
+    expect(banner).toHaveTextContent("Nothing was sent.");
+    expect(screen.queryByRole("checkbox", { name: "Create another dealer with this name" })).not.toBeInTheDocument();
     expect(bodies).toHaveLength(1);
   });
 

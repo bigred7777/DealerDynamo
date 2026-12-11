@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import { describe, expect, it, vi } from "vitest";
@@ -6,7 +6,7 @@ import { axe } from "vitest-axe";
 import { paths, routePatterns } from "../../app/paths";
 import { routes } from "../../app/routes";
 import { fakeAccountServer } from "../../test/fakeAccount";
-import { entitlement, fakeEntitlementId } from "../../test/fixtures/limits";
+import { entitlement, fakeEntitlementId, fakeLimits } from "../../test/fixtures/limits";
 import { BackButton } from "../../test/BackButton";
 import { approvedSource, fakeSettings, leadSource, settingRow, type FakeSettingsOptions } from "../../test/fixtures/settings";
 import { fakeDealer, fakeRooftopId, fakeServerNow, fakeTenantId, tenantDetail, type TenantDetail } from "../../test/fixtures/tenants";
@@ -17,7 +17,7 @@ import { server } from "../../test/server";
 import { useNavigate } from "react-router";
 import { DealerLayout } from "../dealers/DealerLayout";
 import { dealerKey } from "../dealers/useDealer";
-import { settingsKey } from "./useSettings";
+import { leadSourcesKey, settingsKey } from "./useSettings";
 
 /** Test helper: the browser's Forward button. */
 function ForwardButton() {
@@ -442,6 +442,61 @@ describe("SettingsPage", () => {
     await user.type(within(add).getByRole("textbox", { name: /Reason/ }), "Contract C-EXAMPLE-3");
     await user.click(within(add).getByRole("button", { name: "Add lead source" }));
     expect(await screen.findByTestId("lead-sources-announcer")).toHaveTextContent("That lead source is already approved.");
+  });
+
+  it("Removing_a_lead_source_sends_the_version_pinned_when_remove_was_pressed", async () => {
+    // Final review D-I1: someone else removes and approves the source again while the dialog is open, and the list is read again
+    // behind it. Confirming must not delete their fresh approval: the pinned version is sent and refused.
+    const { app, fake, user } = await open();
+    const pinned = fake.approved().find((a) => a.leadSourceId === sources.web.id)?.rowVersion ?? "";
+    await user.click(within(table("Approved lead sources")).getByRole("button", { name: "Remove Example Web Leads" }));
+    const dialog = await screen.findByRole("dialog", { name: "Remove Example Web Leads?" });
+    fake.reapprove(sources.web.id);
+    const fresh = fake.approved().find((a) => a.leadSourceId === sources.web.id)?.rowVersion ?? "";
+    expect(fresh).not.toBe(pinned);
+    await act(async () => {
+      await app.queryClient.invalidateQueries({ queryKey: leadSourcesKey(tenantId) });
+    });
+    await user.type(within(dialog).getByRole("textbox", { name: /Reason/ }), "Contract ended");
+    await user.click(within(dialog).getByRole("button", { name: "Remove lead source" }));
+    expect(await screen.findByTestId("lead-sources-announcer")).toHaveTextContent(
+      "Someone else changed this approved lead source. Check the list, then remove it again if that is still right.",
+    );
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(fake.leadSourceWrites.map((w) => w.ifMatch)).toEqual([`"${pinned}"`]);
+    expect(fake.approved().map((a) => a.leadSourceId)).toEqual([sources.web.id]);
+    expect(within(table("Approved lead sources")).getByRole("rowheader", { name: "Example Web Leads" })).toBeInTheDocument();
+  });
+
+  it("Lead_source_results_that_arrive_after_leaving_the_tab_are_said_by_a_toast", async () => {
+    // Final review D-m9: as the other panels do. The person goes to Contract limits and back first, so the browser's Forward button
+    // can leave the tab while the dialog is open.
+    const { fake, user } = await open({}, { back: true });
+    server.use(...fakeLimits(tenantId).handlers);
+    await user.click(within(screen.getByRole("navigation", { name: "Dealer sections" })).getByRole("link", { name: "Contract limits" }));
+    await screen.findByRole("heading", { level: 2, name: "Contract limits" });
+    await user.click(screen.getByRole("button", { name: "Test back" }));
+    await screen.findByRole("table", { name: "Approved lead sources" });
+    let release: () => void = () => undefined;
+    fake.answerLeadSourceWritesWith(
+      () =>
+        new Promise<Response>((resolve) => {
+          release = () => {
+            resolve(new Response(null, { status: 204 }));
+          };
+        }),
+    );
+    await user.click(within(table("Approved lead sources")).getByRole("button", { name: "Remove Example Web Leads" }));
+    const dialog = await screen.findByRole("dialog");
+    await user.type(within(dialog).getByRole("textbox", { name: /Reason/ }), "Contract ended");
+    await user.click(within(dialog).getByRole("button", { name: "Remove lead source" }));
+    await waitFor(() => {
+      expect(fake.leadSourceWrites).toHaveLength(1);
+    });
+    fireEvent.click(screen.getByText("Test forward"));
+    await screen.findByRole("heading", { level: 2, name: "Contract limits" });
+    release();
+    expect((await toasts()).getByText("Example Web Leads was removed from the approved lead sources.")).toBeInTheDocument();
   });
 
   it("Lead_sources_without_the_contract_limit_or_without_sources", async () => {

@@ -97,6 +97,8 @@ export interface FakeSettings {
   remove: (key: string, rooftopId: string | null) => void;
   /** Someone else removes an approved source behind the page's back. */
   removeApproved: (leadSourceId: string) => void;
+  /** Someone else removes an approved source and approves it again behind the page's back (a new row with a new version). */
+  reapprove: (leadSourceId: string) => void;
   /** Answer the next settings writes with this instead of the fake's rules. */
   answerWritesWith: (respond: (() => Response | Promise<Response>) | undefined) => void;
   /** Answer the next lead source writes with this instead of the fake's rules. */
@@ -280,6 +282,11 @@ export function fakeSettings(tenantId: string, options: FakeSettingsOptions = {}
     },
     removeApproved: (leadSourceId) => {
       approved = approved.filter((a) => a.leadSourceId !== leadSourceId);
+    },
+    reapprove: (leadSourceId) => {
+      approved = approved.map((a) =>
+        a.leadSourceId === leadSourceId ? { ...a, approvedAt: "2026-12-10T15:00:00Z", rowVersion: nextVersion() } : a,
+      );
     },
     answerWritesWith: (respond) => {
       override = respond;
