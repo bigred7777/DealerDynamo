@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { accountState } from "../features/dealers/dealerRows";
+import { accountState } from "./accountState";
 import {
   earliestScheduledStartDay,
   firstUtcDayStartingFrom,

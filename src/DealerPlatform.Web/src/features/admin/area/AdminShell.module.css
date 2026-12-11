@@ -1,0 +1,12 @@
+/* The area's own pieces inside the shared console frame (app/Shell.module.css). */
+.accessLost {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.text {
+  margin: 0;
+  max-width: 40rem;
+  line-height: var(--line-height-body);
+}

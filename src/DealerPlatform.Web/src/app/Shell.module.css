@@ -1,8 +1,24 @@
-/* The staff console: a side menu and the page. Laid out for 1024 to 1280 px wide and more, without sideways scrolling. */
+/* The staff console and the dealer administration area (ConsoleFrame): a side menu and the page. Laid out for 1024 to 1280 px wide and more, without sideways scrolling. */
 .layout {
   display: grid;
   grid-template-columns: 15rem minmax(0, 1fr);
   min-height: 100vh;
+}
+
+/* With a banner (staff viewing as a dealer): the banner runs full width above the menu and the page. The menu then scrolls with the
+   page rather than sticking, so it never sits under the banner. */
+.layoutWithBanner {
+  grid-template-rows: auto 1fr;
+}
+
+.banner {
+  grid-column: 1 / -1;
+}
+
+.layoutWithBanner .sidebar {
+  position: static;
+  height: auto;
+  min-height: 100%;
 }
 
 /* Off screen until it has keyboard focus, then shown at the top left above everything. */
