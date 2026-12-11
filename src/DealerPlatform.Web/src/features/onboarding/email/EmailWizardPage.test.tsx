@@ -13,6 +13,7 @@ import { problemResponse } from "../../../test/handlers";
 import { renderApp } from "../../../test/renderApp";
 import { withRouteElement } from "../../../test/routeTable";
 import { server } from "../../../test/server";
+import { appSettled } from "../../../test/settled";
 import { DealerLayout } from "../../dealers/DealerLayout";
 import { onboardingKey } from "../useOnboarding";
 import { EmailWizardPage } from "./EmailWizardPage";
@@ -450,6 +451,31 @@ describe("Email onboarding, managed and own domain", () => {
     fake.answerWith("", () => problemResponse(503, "unavailable", "The service is unavailable."));
     await user.click(within(panel()).getByRole("button", { name: "Check now" }));
     expect(await within(panel()).findByText(/The setup status could not be read just before sending/)).toBeInTheDocument();
+    expect(writes(fake, "email/own-domain/verify")).toHaveLength(1);
+  });
+
+  it("Check_now_sends_nothing_when_its_read_is_cancelled_by_leaving_the_tab", async () => {
+    // Narrow patch: leaving the tab cancels the read before sending; a cancelled read is not a read.
+    const { fake, user } = await checkedOnce();
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let held = false;
+    fake.answerWith("", async () => {
+      held = true;
+      await gate;
+      return HttpResponse.json(fake.overview());
+    });
+    await user.click(within(panel()).getByRole("button", { name: "Check now" }));
+    await vi.waitFor(() => {
+      expect(held).toBe(true);
+    });
+    await user.click(within(screen.getByRole("navigation", { name: "Dealer sections" })).getByRole("link", { name: "Contract limits" }));
+    await screen.findByRole("heading", { level: 2, name: "Contract limits" });
+    fake.answerWith("", undefined);
+    release();
+    await appSettled();
     expect(writes(fake, "email/own-domain/verify")).toHaveLength(1);
   });
 

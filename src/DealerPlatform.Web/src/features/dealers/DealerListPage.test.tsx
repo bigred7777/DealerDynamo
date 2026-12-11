@@ -177,19 +177,31 @@ describe("DealerListPage", () => {
     expect(list.requests).toHaveLength(1);
     const before = app.locations.length;
 
-    const user = userEvent.setup();
-    await user.type(search(), "  harbor ");
-    const typedAt = performance.now();
-    // Nothing yet: neither the address nor a request.
-    expect(app.location()).toBe("/dealers");
-    expect(list.requests).toHaveLength(1);
-
-    // The search is trimmed and goes into the address once, as a replace, and one request is made with it.
-    await waitFor(() => {
-      expect(app.location()).toBe("/dealers?q=harbor");
-    });
-    // Not before the pause after the last keystroke (less a margin for the time between that keystroke and `typedAt`).
-    expect(performance.now() - typedAt).toBeGreaterThanOrEqual(searchDebounceMs - 50);
+    // The pause runs on a faked clock: moved on to just before its end, then past it.
+    // (The faked clock also moves with real time, so the check before the end of the pause keeps a margin for the typing itself.)
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime.bind(vi), delay: null });
+    try {
+      await user.type(search(), "  harbor ");
+      // Nothing yet: neither the address nor a request.
+      expect(app.location()).toBe("/dealers");
+      expect(list.requests).toHaveLength(1);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(searchDebounceMs - 100);
+      });
+      // Not before the pause after the last keystroke.
+      expect(app.location()).toBe("/dealers");
+      expect(list.requests).toHaveLength(1);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(100);
+      });
+      // The search is trimmed and goes into the address once, as a replace, and one request is made with it.
+      await waitFor(() => {
+        expect(app.location()).toBe("/dealers?q=harbor");
+      });
+    } finally {
+      vi.useRealTimers();
+    }
     await waitFor(() => {
       expect(names()).toEqual(["Harbor Sample Motors"]);
     });

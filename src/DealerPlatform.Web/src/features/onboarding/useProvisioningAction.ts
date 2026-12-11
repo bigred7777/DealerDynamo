@@ -1,4 +1,4 @@
-import { useQueryClient, type QueryKey } from "@tanstack/react-query";
+import { useQueryClient, type QueryClient, type QueryKey } from "@tanstack/react-query";
 import { useCallback, useEffect, useRef } from "react";
 import type { ApiClient } from "../../api/client";
 import { ApiError, reasonCodeOf, toApiError, type WebhookHost } from "../../api/problem";
@@ -73,6 +73,19 @@ export interface ProvisioningActionOptions<TVariables, TData> {
 }
 
 export const rereadTimeoutMs = 30_000;
+
+/**
+ * Reads `queryKey` again and says whether that gave fresh data: true only when the query's data was replaced by a successful read after
+ * this call began (`dataUpdateCount` went up). A failed read, a read that was cancelled (the page that watched the query was left, so
+ * TanStack Query cancelled the fetch and put the old state back) and a query nobody watches (`refetchQueries` then fetches nothing) all
+ * leave the old data in place, which must never be taken for a fresh read before sending.
+ */
+export async function freshRead(queryClient: QueryClient, queryKey: QueryKey): Promise<boolean> {
+  const before = queryClient.getQueryState(queryKey)?.dataUpdateCount ?? 0;
+  await queryClient.refetchQueries({ queryKey });
+  const after = queryClient.getQueryState(queryKey);
+  return after !== undefined && after.status !== "error" && after.dataUpdateCount > before;
+}
 
 /** A read raced against a timeout (default 30 seconds): "timeout" when it did not finish in time (it goes on, unawaited). */
 export async function boundedRead<T>(read: Promise<T>, timeoutMs = rereadTimeoutMs): Promise<T | "timeout"> {
@@ -197,40 +210,47 @@ export function useProvisioningAction<TVariables, TData>({
       };
       const refusal = (code: string): ActionOutcome<TData> => ({ kind: "refused", status: 0, code, blockingStep: undefined, fieldErrors: undefined, message: "" });
       const bounded = <T>(read: Promise<T>) => boundedRead(read, timeoutMs);
-      if (alreadyDone !== undefined) {
-        const done = await bounded(alreadyDone().catch(() => "unread" as const));
-        if (done === "unread" || done === "timeout") {
-          const unread = refusal("connections-unread");
-          finishWith(unread);
-          return unread;
+      // Any failure while reading before sending (a read that throws, a check that throws) sends nothing and releases the step.
+      try {
+        if (alreadyDone !== undefined) {
+          const done = await bounded(alreadyDone().catch(() => "unread" as const));
+          if (done === "unread" || done === "timeout") {
+            const unread = refusal("connections-unread");
+            finishWith(unread);
+            return unread;
+          }
+          if (done) {
+            const already: ActionOutcome<TData> = { kind: "done", data: undefined, already: true };
+            finishWith(already);
+            return already;
+          }
         }
-        if (done) {
-          const already: ActionOutcome<TData> = { kind: "done", data: undefined, already: true };
-          finishWith(already);
-          return already;
+        if (alreadyUnderWay !== undefined || stillShown !== undefined) {
+          // Not every action answers a step already under way with its stored state (a test text sends another message, the number
+          // step buys another number, the own-domain step re-points the domain, a webhook key is rotated): when the read fails, is
+          // cancelled or does not finish in time, whether someone else got there first cannot be told, so nothing is sent.
+          const fresh = await bounded(freshRead(queryClient, onboardingKey(tenantId)));
+          if (fresh !== true) {
+            const unread = refusal("onboarding-unread");
+            finishWith(unread);
+            return unread;
+          }
+          const tracks = queryClient.getQueryData<OnboardingData>(onboardingKey(tenantId))?.tracks;
+          if (stillShown !== undefined && (tracks === undefined || !stillShown(tracks))) {
+            const changed = refusal("own-domain-changed");
+            finishWith(changed);
+            return changed;
+          }
+          if (tracks !== undefined && alreadyUnderWay?.(tracks) === true) {
+            const already: ActionOutcome<TData> = { kind: "done", data: undefined, already: true };
+            finishWith(already);
+            return already;
+          }
         }
-      }
-      if (alreadyUnderWay !== undefined || stillShown !== undefined) {
-        // Not every action answers a step already under way with its stored state (a test text sends another message, the number step
-        // buys another number, the own-domain step re-points the domain, a webhook key is rotated): when the read fails or does not
-        // finish in time, whether someone else got there first cannot be told, so nothing is sent.
-        const read = await bounded(queryClient.refetchQueries({ queryKey: onboardingKey(tenantId) }).then(() => "read" as const));
-        if (read === "timeout" || queryClient.getQueryState(onboardingKey(tenantId))?.status === "error") {
-          const unread = refusal("onboarding-unread");
-          finishWith(unread);
-          return unread;
-        }
-        const tracks = queryClient.getQueryData<OnboardingData>(onboardingKey(tenantId))?.tracks;
-        if (stillShown !== undefined && (tracks === undefined || !stillShown(tracks))) {
-          const changed = refusal("own-domain-changed");
-          finishWith(changed);
-          return changed;
-        }
-        if (tracks !== undefined && alreadyUnderWay?.(tracks) === true) {
-          const already: ActionOutcome<TData> = { kind: "done", data: undefined, already: true };
-          finishWith(already);
-          return already;
-        }
+      } catch {
+        const unread = refusal("onboarding-unread");
+        finishWith(unread);
+        return unread;
       }
       if (session !== currentSessionGeneration()) {
         // The session the press was made in ended (and perhaps another began) while reading: the action is not sent under another one.

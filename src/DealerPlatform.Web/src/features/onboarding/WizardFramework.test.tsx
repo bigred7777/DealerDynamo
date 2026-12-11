@@ -1,5 +1,5 @@
 import { focusManager } from "@tanstack/react-query";
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { HttpResponse } from "msw";
 import { useState } from "react";
@@ -20,6 +20,7 @@ import { renderApp } from "../../test/renderApp";
 import { renderWithProviders } from "../../test/render";
 import { withRouteElement } from "../../test/routeTable";
 import { server } from "../../test/server";
+import { appSettled } from "../../test/settled";
 import { DealerLayout } from "../dealers/DealerLayout";
 import { useDealer, useDealerTenantId } from "../dealers/useDealer";
 import { ActionOutcome } from "./ActionOutcome";
@@ -765,6 +766,33 @@ describe("onboarding wizard framework", () => {
     await waitFor(() => {
       expect(within(panel()).getByRole("button", { name: "Run register brand" })).not.toHaveAttribute("aria-disabled", "true");
     });
+    expect(fake.requests.filter((r) => r.path === "sms/brand")).toEqual([]);
+  });
+
+  it("An_action_whose_read_is_cancelled_by_leaving_the_wizard_is_not_sent", async () => {
+    // Narrow patch: the wizard unmounts while the read before sending is held; TanStack Query cancels it and puts the old state back.
+    const { fake, user } = await open(doneUpTo("business-profile"), { path: paths.dealerTexting(tenantId, { step: "brand" }) });
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let held = false;
+    fake.answerWith("", async () => {
+      held = true;
+      await gate;
+      return HttpResponse.json(fake.overview());
+    });
+    await user.click(within(panel()).getByRole("button", { name: "Run register brand" }));
+    await user.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Register the brand" }));
+    await vi.waitFor(() => {
+      expect(held).toBe(true);
+    });
+    // The dialog is modal: the link behind it is followed as Back or a keyboard shortcut would leave the page.
+    fireEvent.click(screen.getByText("Test limits link"));
+    await screen.findByRole("heading", { level: 2, name: "Contract limits" });
+    fake.answerWith("", undefined);
+    release();
+    await appSettled();
     expect(fake.requests.filter((r) => r.path === "sms/brand")).toEqual([]);
   });
 

@@ -1,6 +1,7 @@
 import { focusManager } from "@tanstack/react-query";
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
+import { HttpResponse } from "msw";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
 import { paths, routePatterns } from "../../../app/paths";
@@ -13,6 +14,7 @@ import { problemResponse } from "../../../test/handlers";
 import { renderApp } from "../../../test/renderApp";
 import { withRouteElement } from "../../../test/routeTable";
 import { server } from "../../../test/server";
+import { appSettled } from "../../../test/settled";
 import { DealerLayout } from "../../dealers/DealerLayout";
 import { slowPollMs } from "../onboardingStatus";
 import { TextingWizardPage } from "./TextingWizardPage";
@@ -270,6 +272,36 @@ describe("TextingWizardPage", () => {
     await user.click(within(panel()).getByRole("button", { name: "Create the Twilio account" }));
     await confirmIn(user, "Create a Twilio account for Cedar Fictional Motors?", "Create the account");
     expect(await within(panel()).findByText("The dealer's connections could not be read, so nothing was created.")).toBeInTheDocument();
+    expect(posts(fake, "sms/subaccount")).toEqual([]);
+  });
+
+  it("Twilio_account_is_not_made_when_its_connections_read_is_cancelled_by_leaving", async () => {
+    // Narrow patch: the dealer's page is left while the connections are read before creating; a cancelled read is not a read.
+    const { fake, user } = await open({ profiles: [null] }, { step: "subaccount" });
+    await rail();
+    let release: () => void = () => undefined;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let held = false;
+    fake.answerWith("connections-list", async () => {
+      held = true;
+      await gate;
+      return HttpResponse.json(fake.connections());
+    });
+    await user.click(within(panel()).getByRole("button", { name: "Create the Twilio account" }));
+    await user.click(within(await screen.findByRole("dialog", { name: "Create a Twilio account for Cedar Fictional Motors?" })).getByRole("button", { name: "Create the account" }));
+    await vi.waitFor(() => {
+      expect(held).toBe(true);
+    });
+    // Away to the dealer list (nothing there watches the connections). The dialog is modal: followed as Back would.
+    const toList = document.querySelector<HTMLAnchorElement>(`a[href="${paths.dealers}"]`);
+    if (toList === null) throw new Error("No link to the dealer list");
+    fireEvent.click(toList);
+    await screen.findByRole("heading", { level: 1, name: "Dealers" });
+    fake.answerWith("connections-list", undefined);
+    release();
+    await appSettled();
     expect(posts(fake, "sms/subaccount")).toEqual([]);
   });
 
