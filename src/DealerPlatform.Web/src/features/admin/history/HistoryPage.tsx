@@ -7,7 +7,7 @@ import { useAdminOverview } from "../area/useAdminOverview";
 import { useAdminQuery } from "../area/useAdminQuery";
 import { ReadFailed } from "../ReadFailed";
 import styles from "./HistoryPage.module.css";
-import { historySentence } from "./historyWords";
+import { historySentence, type HistoryEntry } from "./historyWords";
 
 /** The first read: the server's default page. */
 export const firstTake = 50;
@@ -28,37 +28,44 @@ export function HistoryPage() {
   const perVisit = area.mode === "dealer" ? { gcTime: 0 } : {};
   const overview = useAdminOverview();
   const first = useAdminQuery("/api/admin/history", { query: { take: firstTake } }, perVisit);
-  const [showMore, setShowMore] = useState(false);
+  /** The last entry on screen when "Show more" was pressed; undefined until it is pressed on this visit. */
+  const [anchor, setAnchor] = useState<HistoryEntry | undefined>(undefined);
+  const showMore = anchor !== undefined;
   const more = useAdminQuery("/api/admin/history", { query: { take: moreTake } }, { ...perVisit, enabled: showMore });
   const [announcement, setAnnouncement] = useState("");
   const headingId = useId();
   const listRef = useRef<HTMLOListElement>(null);
   const statusRef = useRef<HTMLParagraphElement>(null);
-  /** How many entries were on screen when "Show more" was pressed, until its answer has been given focus. */
-  const awaiting = useRef<number | undefined>(undefined);
+  /** Set when "Show more" is pressed, until its answer has been given focus. */
+  const awaiting = useRef(false);
 
-  const shown = showMore && more.data !== undefined ? more : first;
+  // Only after the click on this visit: in view-as mode the 200 answer stays cached for five minutes (a disabled query still returns it),
+  // so a revisit starts again at 50 and a second click is served from the cache without a new (audited) read.
+  const moreData = showMore ? more.data : undefined;
   const firstCount = first.data?.length ?? 0;
-  const moreCount = more.data?.length;
+  const shown = moreData !== undefined ? more : first;
+  // Where the entries not yet seen start in the larger answer: after the last entry shown at the click, found by its fields (a change made
+  // meanwhile pushes it down; it is never earlier than where it was). Not found: by count.
+  const newStart = moreData === undefined ? undefined : startOfNew(moreData, anchor, firstCount);
+  const nothingOlder = moreData !== undefined && newStart !== undefined && newStart >= moreData.length;
 
   useEffect(() => {
-    const before = awaiting.current;
-    if (before === undefined || more.isFetching) return;
-    if (moreCount === undefined) {
+    if (!awaiting.current || more.isFetching) return;
+    if (moreData === undefined) {
       // The read failed: the button stays where it was, with the person's focus on it.
-      if (more.isError) awaiting.current = undefined;
+      if (more.isError) awaiting.current = false;
       return;
     }
-    awaiting.current = undefined;
-    const target = moreCount > before ? listRef.current?.children.item(before) : statusRef.current;
+    awaiting.current = false;
+    const target = nothingOlder || newStart === undefined ? statusRef.current : listRef.current?.children.item(newStart);
     if (target instanceof HTMLElement) target.focus();
-  }, [moreCount, more.isFetching, more.isError]);
+  }, [moreData, newStart, nothingOlder, more.isFetching, more.isError]);
 
   const onShowMore = () => {
     if (more.isFetching) return;
-    awaiting.current = firstCount;
+    awaiting.current = true;
     if (showMore) void more.refetch();
-    else setShowMore(true);
+    else setAnchor(first.data?.at(-1));
   };
 
   const refresh = () => {
@@ -78,10 +85,9 @@ export function HistoryPage() {
   const rows = shown.data ?? first.data;
   const stores = overview.data.rooftops;
   const refreshFailed = shown.isError && !shown.isFetching && shown.data !== undefined;
-  const moreFailed = showMore && more.data === undefined && more.isError && !more.isFetching;
-  const mayHaveMore = more.data === undefined && firstCount >= firstTake;
-  const nothingOlder = moreCount !== undefined && moreCount <= firstCount;
-  const capped = moreCount !== undefined && moreCount >= moreTake;
+  const moreFailed = showMore && moreData === undefined && more.isError && !more.isFetching;
+  const mayHaveMore = moreData === undefined && firstCount >= firstTake;
+  const capped = moreData !== undefined && moreData.length >= moreTake;
 
   return (
     <div className={styles.page}>
@@ -104,7 +110,8 @@ export function HistoryPage() {
           <ol ref={listRef} className={styles.list}>
             {rows.map((row, index) => (
               // Rows carry no id; the position and time are stable for one answer.
-              <li key={`${String(index)}-${row.at}`} tabIndex={-1} className={styles.entry}>
+              // Only the first new entry can take focus (by script, after "Show more"); none is in the Tab order.
+              <li key={`${String(index)}-${row.at}`} tabIndex={index === newStart ? -1 : undefined} className={styles.entry}>
                 <p className={styles.sentence}>{historySentence(row, stores)}</p>
                 <time dateTime={row.at} className={styles.time}>
                   {formatInstant(row.at) || row.at}
@@ -134,4 +141,15 @@ export function HistoryPage() {
       </section>
     </div>
   );
+}
+
+const sameEntry = (a: HistoryEntry, b: HistoryEntry) =>
+  a.at === b.at && a.action === b.action && a.actor === b.actor && a.what === b.what && a.settingKey === b.settingKey && a.rooftopId === b.rooftopId;
+
+/** The index of the first entry of `rows` after `anchor`, searched from where it was (`count - 1`) onward; by count if it is not found. */
+function startOfNew(rows: readonly HistoryEntry[], anchor: HistoryEntry | undefined, count: number): number {
+  if (anchor === undefined) return count;
+  const from = Math.max(count - 1, 0);
+  const found = rows.findIndex((row, index) => index >= from && sameEntry(row, anchor));
+  return found === -1 ? count : found + 1;
 }

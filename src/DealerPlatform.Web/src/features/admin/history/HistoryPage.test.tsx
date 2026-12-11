@@ -90,7 +90,7 @@ describe("HistoryPage", () => {
         historyRow({ at: minutesAgo(7), what: "ContractLimit", action: "Insert", actor: staffActor }),
         historyRow({ at: minutesAgo(8), action: "Delete", settingKey: "sms.senderName", rooftopId: south.rooftopId, actor: "Dana Example" }),
         historyRow({ at: minutesAgo(9), action: "Update", settingKey: "QuietHoursStart", rooftopId: north.rooftopId, actor: staffActor }),
-        historyRow({ at: minutesAgo(10), action: "Insert", settingKey: "email.enabled", rooftopId: null, actor: "Dana Example" }),
+        historyRow({ at: minutesAgo(10), action: "Insert", settingKey: "sms.senderName", rooftopId: null, actor: "Dana Example" }),
       ],
     });
     expect(await sentences()).toEqual([
@@ -101,9 +101,9 @@ describe("HistoryPage", () => {
       "DealerDynamo staff set up a messaging connection for your whole group.",
       "DealerDynamo staff changed when a contract limit ends for Example South Store.",
       "DealerDynamo staff added a contract limit for your whole group.",
-      'Dana Example cleared the setting "Texting sender name" for Example South Store, so that store uses your group\'s value again.',
+      'Dana Example cleared Example South Store\'s own value for the setting "Texting sender name".',
       'DealerDynamo staff changed the setting "Sending starts" for Example North Store.',
-      'Dana Example set the setting "Email" for your whole group.',
+      'Dana Example set the setting "Texting sender name" for your whole group.',
     ]);
     // An ordered list under the page's h2; the shell owns the h1.
     expect((await list()).tagName).toBe("OL");
@@ -204,13 +204,72 @@ describe("HistoryPage", () => {
     expect(await axe(document.body)).toHaveNoViolations();
   });
 
+  it("Viewing_as_the_dealer_a_revisit_starts_again_at_fifty_and_show_more_uses_the_kept_answer", async () => {
+    // Fix round 1, I1: the 200 answer stays cached for five minutes in view-as mode; a revisit must not show it until Show more is pressed.
+    for (const count of [120, 250, 50]) {
+      const user = userEvent.setup();
+      const { fake, unmount } = renderPage({ history: manyRows(count) }, "viewAs", true);
+      expect(await sentences()).toHaveLength(50);
+      await user.click(screen.getByRole("button", { name: "Show more" }));
+      await waitFor(async () => { expect(await sentences()).toHaveLength(Math.min(count, 200)); });
+      await user.click(screen.getByRole("button", { name: "Leave the page" }));
+      await user.click(screen.getByRole("button", { name: "Open the page" }));
+      expect(await sentences()).toHaveLength(50);
+      expect(screen.getByRole("button", { name: "Show more" })).toBeInTheDocument();
+      expect(screen.queryByText("Only the latest 200 changes are shown here.")).not.toBeInTheDocument();
+      expect(screen.queryByText("There are no older changes.")).not.toBeInTheDocument();
+      // Pressed again within five minutes: the kept answer, no further (audited) read, and focus still moves.
+      await user.click(screen.getByRole("button", { name: "Show more" }));
+      if (count > 50) {
+        await waitFor(async () => { expect(await sentences()).toHaveLength(Math.min(count, 200)); });
+        expect(within(await list()).getAllByRole("listitem")[50]).toHaveFocus();
+      } else {
+        expect(await screen.findByText("There are no older changes.")).toHaveFocus();
+      }
+      expect(historyReads(fake).map((r) => r.query)).toEqual(["?take=50", "?take=200"]);
+      unmount();
+      server.resetHandlers();
+    }
+  });
+
+  it("A_change_made_meanwhile_does_not_move_focus_to_an_entry_already_seen", async () => {
+    // Fix round 1, M1: one new entry arrives between the 50 read and the 200 read.
+    const user = userEvent.setup();
+    const newest = historyRow({ at: fakeServerNow.toISOString(), actor: "Newest Person" });
+    const { fake } = renderPage({ history: manyRows(60) });
+    expect(await sentences()).toHaveLength(50);
+    fake.setHistory([newest, ...manyRows(60)]);
+    await user.click(screen.getByRole("button", { name: "Show more" }));
+    await waitFor(async () => { expect(await sentences()).toHaveLength(61); });
+    const items = within(await list()).getAllByRole("listitem");
+    // Person 50 was the last entry shown; the first new one is Person 51, at position 52 now.
+    expect(items[51]).toHaveTextContent("Person 51 changed");
+    expect(items[51]).toHaveFocus();
+    // Only the entry that takes focus can be focused by script; none is in the Tab order.
+    expect(items.filter((item) => item.hasAttribute("tabindex"))).toEqual([items[51]]);
+  });
+
+  it("A_change_made_meanwhile_with_nothing_older_still_says_so", async () => {
+    const user = userEvent.setup();
+    const { fake } = renderPage({ history: manyRows(50) });
+    expect(await sentences()).toHaveLength(50);
+    fake.setHistory([historyRow({ at: fakeServerNow.toISOString(), actor: "Newest Person" }), ...manyRows(50)]);
+    await user.click(screen.getByRole("button", { name: "Show more" }));
+    expect(await screen.findByText("There are no older changes.")).toHaveFocus();
+    expect(await sentences()).toHaveLength(51);
+  });
+
   it("A_failed_show_more_keeps_the_list_and_can_be_tried_again", async () => {
     const user = userEvent.setup();
     let fail = true;
-    const { fake } = renderPage({ history: manyRows(80) }, "dealer", false, [
-      http.get("/api/admin/history", ({ request }) =>
-        fail && new URL(request.url).searchParams.get("take") === "200" ? problemResponse(503, "unavailable", "Service unavailable") : undefined,
-      ),
+    /** Every take=200 request that reached the network, failed or passed on to the fake. */
+    const larger: string[] = [];
+    renderPage({ history: manyRows(80) }, "dealer", false, [
+      http.get("/api/admin/history", ({ request }) => {
+        if (new URL(request.url).searchParams.get("take") !== "200") return undefined;
+        larger.push(fail ? "failed" : "answered");
+        return fail ? problemResponse(503, "unavailable", "Service unavailable") : undefined;
+      }),
     ]);
     expect(await sentences()).toHaveLength(50);
     const more = screen.getByRole("button", { name: "Show more" });
@@ -222,7 +281,8 @@ describe("HistoryPage", () => {
     await user.click(more);
     await waitFor(async () => { expect(await sentences()).toHaveLength(80); });
     expect(screen.queryByText("Older changes could not be loaded. Try Show more again.")).not.toBeInTheDocument();
-    expect(historyReads(fake).filter((r) => r.query === "?take=200").length).toBeGreaterThanOrEqual(1);
+    // Dealer mode, so the count follows the area's dealer policy: a 503 is retried twice (three requests), then the one that worked.
+    expect(larger).toEqual(["failed", "failed", "failed", "answered"]);
   });
 
   it("Refresh_reads_only_the_list_on_screen_once_and_announces", async () => {
@@ -248,6 +308,7 @@ describe("HistoryPage", () => {
     await user.click(refresh);
     await waitFor(() => { expect(historyReads(fake).map((r) => r.query)).toEqual(["?take=50", "?take=50", "?take=200", "?take=200"]); });
     expect(await screen.findByText("Refreshed")).toBeInTheDocument();
+    expect(await sentences()).toHaveLength(71);
   });
 
   it("A_failed_refresh_keeps_the_list_and_says_so", async () => {

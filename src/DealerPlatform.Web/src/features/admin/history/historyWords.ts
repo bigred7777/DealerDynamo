@@ -25,7 +25,10 @@ export function historySentence(entry: HistoryEntry, stores: readonly Store[]): 
       if (action === "Insert") return `${actor} set ${setting} ${place}.`;
       if (action === "Update") return `${actor} changed ${setting} ${place}.`;
       if (action === "Delete") {
-        return entry.rooftopId === null ? `${actor} cleared ${setting}.` : `${actor} cleared ${setting} ${place}, so that store uses your group's value again.`;
+        // What the store follows afterwards (the group's value or the default) is not in the row, so it is not said.
+        if (entry.rooftopId === null) return `${actor} cleared ${setting}.`;
+        const known = stores.some((s) => s.rooftopId.toLowerCase() === entry.rooftopId?.toLowerCase());
+        return `${actor} cleared ${storeValueOf(entry.rooftopId, stores)} for ${setting}${known ? "" : " (a store not on your list)"}.`;
       }
       return `${actor} made a change to ${setting} ${place} (${action}).`;
     }
@@ -52,6 +55,12 @@ export function historySentence(entry: HistoryEntry, stores: readonly Store[]): 
 function settingOf(key: string | null): string {
   if (key === null) return "a setting";
   return `the setting "${settingDefinition(key)?.name ?? key}"`;
+}
+
+/** "Example North Store's own value", or "a store's own value" for a store not in the overview (the caller says which). */
+function storeValueOf(rooftopId: string, stores: readonly Store[]): string {
+  const store = stores.find((s) => s.rooftopId.toLowerCase() === rooftopId.toLowerCase());
+  return store === undefined ? "a store's own value" : `${store.name}'s own value`;
 }
 
 function placeOf(rooftopId: string | null, stores: readonly Store[]): string {

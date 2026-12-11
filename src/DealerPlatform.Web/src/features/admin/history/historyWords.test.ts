@@ -13,9 +13,10 @@ describe("historySentence", () => {
     const cases: [Partial<AdminHistory>, string][] = [
       [{ action: "Insert", settingKey: "QuietHoursStart", rooftopId: north.rooftopId, actor: staffActor }, 'DealerDynamo staff set the setting "Sending starts" for Example North Store.'],
       [{ action: "Update", settingKey: "QuietHoursStart", rooftopId: north.rooftopId, actor: staffActor }, 'DealerDynamo staff changed the setting "Sending starts" for Example North Store.'],
-      [{ action: "Update", settingKey: "sms.enabled", rooftopId: null, actor: "Dana Example" }, 'Dana Example changed the setting "Texting" for your whole group.'],
-      [{ action: "Delete", settingKey: "sms.senderName", rooftopId: north.rooftopId, actor: "Dana Example" }, 'Dana Example cleared the setting "Texting sender name" for Example North Store, so that store uses your group\'s value again.'],
-      [{ action: "Delete", settingKey: "sms.senderName", rooftopId: unlisted, actor: "Dana Example" }, 'Dana Example cleared the setting "Texting sender name" for a store not on your list, so that store uses your group\'s value again.'],
+      [{ action: "Update", settingKey: "QuietHoursEnd", rooftopId: null, actor: "Dana Example" }, 'Dana Example changed the setting "Sending ends" for your whole group.'],
+      [{ action: "Delete", settingKey: "sms.senderName", rooftopId: north.rooftopId, actor: "Dana Example" }, 'Dana Example cleared Example North Store\'s own value for the setting "Texting sender name".'],
+      [{ action: "Delete", settingKey: "sms.senderName", rooftopId: unlisted, actor: "Dana Example" }, 'Dana Example cleared a store\'s own value for the setting "Texting sender name" (a store not on your list).'],
+      [{ action: "Delete", settingKey: null, rooftopId: north.rooftopId, actor: "DealerDynamo" }, "DealerDynamo cleared Example North Store's own value for a setting."],
       [{ action: "Delete", settingKey: null, rooftopId: null, actor: "DealerDynamo" }, "DealerDynamo cleared a setting."],
       [{ what: "ContractLimit", action: "Insert", rooftopId: north.rooftopId, actor: staffActor }, "DealerDynamo staff added a contract limit for Example North Store."],
       [{ what: "ContractLimit", action: "Update", rooftopId: null, actor: "DealerDynamo" }, "DealerDynamo changed when a contract limit ends for your whole group."],
