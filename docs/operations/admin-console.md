@@ -6,7 +6,8 @@ show, and how to connect a dealer who brings their own Twilio or SendGrid accoun
 means and what to do, and a list of what still has to be checked against real provider accounts before the first dealer goes live.
 
 This guide describes the rules: what you can do and what happens. Where to click in the staff console is in the
-[staff console guide](staff-console.md). The dealer administration area's screens are not built yet. The technical setup (settings,
+[staff console guide](staff-console.md), including "Viewing as a dealer". What the dealer's administrators see and do is in the
+[dealer administration guide](dealer-admin.md). The technical setup (settings,
 lead intake, provider webhooks, the managed onboarding steps) is in the [CRM operations guide](crm-intake.md).
 
 > The repository is public. Never paste a dealer's keys, tokens, phone numbers, real domains or account ids into a ticket, a chat or this
@@ -26,7 +27,7 @@ lead intake, provider webhooks, the managed onboarding steps) is in the [CRM ope
 | Contract limits | What the dealer's contract includes, for example texting, email and monthly allowances (called entitlements in the system). |
 | Managed account | DealerDynamo runs the Twilio or SendGrid account for the dealer. This is how dealers were set up before this release. |
 | Bring-your-own account | The dealer uses their own Twilio or SendGrid account, and gives us keys to it (called dealer-owned in the system). |
-| Keys | The credentials that let the platform use a provider account: for Twilio an Account SID and Auth Token, for SendGrid an API key. |
+| Keys | The credentials that let the platform use a provider account: for Twilio an Auth Token (and optionally an API key pair), checked against the Account SID staff saved on the connection; for SendGrid an API key. |
 | Webhook address | A web address a provider calls to tell us about something: an incoming text, a delivery result, an email bounce. |
 | Messaging service | A Twilio object that groups a dealer's texting numbers and holds the webhook addresses for incoming texts and delivery results. |
 | Texting registration | The brand and campaign a dealer registers with US carriers (10DLC) before they may send business texts. Not the same as a marketing campaign. |
@@ -140,7 +141,10 @@ is called impersonation.
 
 **Renewing.** Only the staff member who started a session can renew it, and only while it is still running. Each renewal gives another
 30 minutes from that moment. No session can last more than **8 hours** from its start, however often it is renewed. Once a session has
-expired or ended it cannot be renewed (`impersonation-expired`): start a new one, with a reason.
+expired or ended it cannot be renewed: the renewal is refused with **409**, problem type `impersonation-expired` and no `reasonCode`
+(unlike the session refusals below, which are 403 with a `reasonCode`). Start a new one, with a reason. The staff console warns at 5
+minutes left and offers "Stay 30 more minutes"; it shows the time left from the server's clock, so a session the server still lists as
+open is treated as open even when the browser's clock says it is over.
 
 **Ending.** Any staff member can end any session, at any time. Ending only takes access away.
 
@@ -185,11 +189,13 @@ managed or bring-your-own account and whether it is live at every store, onboard
 problem), contract limits (read only), this month's usage and warnings per store, approved lead sources (read only), their provider
 connections, and a history of changes.
 
-The overview names the dealer and lists every one of its stores by name. Usage can be read for all stores at once (the group's own usage
-first, then each store), with the same figures as reading each store on its own.
+The overview names the dealer and lists every one of its stores by name. Usage can be read for all stores at once
+(`GET /api/admin/usage/stores`: the group's own usage first, then each store), with the same figures as reading each store on its own.
+Approved lead sources are shown on the "Contract and limits" page.
 
 The history has one entry per change, newest first. Each entry says what changed (a setting, a contract limit, a provider connection, the
-account status, or a staff session starting or ending), which setting and which store where that applies, when, and who: the user's name,
+account status, or a staff session starting or ending; the field `what`), which setting and which store where that applies (`settingKey`
+and `rooftopId`), when, and who: the user's name,
 "DealerDynamo staff" for anything staff did, or "DealerDynamo" for the platform itself. It never shows a setting's value, a reason, or a
 staff member's name. A change staff make in the staff console appears once, not twice. When staff replace a contract limit, the history
 shows two entries at the same moment: the old limit ended and the new one granted.
@@ -199,8 +205,10 @@ A dealer's users who can change settings can also clear a store's own value, so 
 dealer's own settings, at a store where the user may change settings. The quiet hours that the store would follow must still be a valid
 window, as when staff clear a value. Staff cannot do this while viewing as the dealer.
 
-In bring-your-own mode, this is where the dealer's administrator enters or replaces their provider keys. The keys are never shown back:
-only the last few characters, when they were set and by whom.
+In bring-your-own mode, this is where the dealer's administrator enters or replaces their provider keys: for Twilio the Auth Token
+(and optionally an API key pair), never the Account SID, which staff save when they create the connection and against which the
+dealer's keys are checked; for SendGrid the API key. The dealer's keys never switch a new connection on: staff do that in the Keys step.
+The keys are never shown back: only the last few characters, when they were set and by whom.
 
 **Who can open it.** Only a user who is an administrator (the Group Admin role) at **every** store of the dealer. A General Manager
 cannot open it, and neither can an administrator of only some of the stores.
@@ -290,7 +298,8 @@ allowance is set. But sending is never blocked at the allowance, because the dea
 
 ### 6.1 Keys for a bring-your-own account
 
-The dealer's administrator enters the keys in the dealer administration area, or staff enter them in the staff console. Either way:
+Staff create the connection with the dealer's Account SID (Twilio) in the staff console. Then the dealer's administrator enters the
+keys in the dealer administration area, or staff enter them in the staff console. The dealer never enters the Account SID. Either way:
 
 - **The keys are checked with the provider before they are stored.** If the provider rejects them, nothing is stored, the previous keys
   (if any) stay in force, and the reason code says why.
@@ -300,8 +309,10 @@ The dealer's administrator enters the keys in the dealer administration area, or
 
 **Twilio keys:**
 
-- The **Account SID** and **Auth Token** are always required. Twilio signs the messages it sends us with the Auth Token, so the platform
-  needs it even when an API key is given.
+- The **Auth Token** is always required. Twilio signs the messages it sends us with the Auth Token, so the platform needs it even when an
+  API key is given. The keys are checked against the Account SID saved on the connection (`twilio-account-mismatch` otherwise).
+- After a new Auth Token is accepted, the previous one is still used for 24 hours, but only to check the signatures of webhooks Twilio sent
+  with it (incoming texts and delivery reports). Sending uses the new keys at once.
 - An **API key pair** (key SID and secret) is optional. If given, the platform uses it for everything it does in the dealer's account.
   Use a Standard API key, or leave the key pair out and give only the Auth Token. When keys are entered, the platform checks that they can
   read the account's phone numbers and its messaging services, using the same keys it will use later (the key pair if given, otherwise the
@@ -478,7 +489,7 @@ These are the codes you may see for the features in this guide. Codes from manag
 |---|---|---|
 | `tenant-inactive` | The dealer is Suspended or Closed, so the message was not sent. A Closed dealer's remaining campaign recipients are also recorded as skipped with this code. | Nothing, unless the dealer should be live: then check the status. Messages marked with this code are not sent later (campaign recipients of a Suspended dealer are). |
 | `tenant-closed` | The dealer is Closed. Its status cannot be changed and no session can be started or renewed for it. A request made in an open session is refused with this code once the dealer is closed. A lead that was being processed at the moment the dealer was closed is also set aside with this code. | None: closing is final. |
-| `impersonation-expired` | The session cannot be renewed: it has ended, it has expired, or it has reached 8 hours. A request made in your session after it expired is also refused with this code. | Start a new session, with a reason. |
+| `impersonation-expired` | Two different refusals. Renewing a session that has ended, has expired or has reached 8 hours answers **409** with problem type `impersonation-expired` and no `reasonCode`. A request made in your own session after it expired answers **403** `forbidden` with `reasonCode` `impersonation-expired`. | Start a new session, with a reason. |
 | `impersonation-ended` | A request made in your session was refused because the session has been ended, by you or by another staff member. | Start a new session, with a reason. |
 | `impersonation-invalid` | A request was refused because the session it named is not one of your sessions for this dealer: it is unknown, it belongs to another staff member or another dealer, or it has not started yet. | Use your own session for this dealer, or start one. |
 | `account-mode-dealer-owned` | A managed step (creating a subaccount or subuser, registering a brand or campaign, creating a messaging service, buying a number, setting up the DealerDynamo email subdomain) was run for a channel in bring-your-own mode. | Use the bring-your-own steps (section 6). |
@@ -493,7 +504,7 @@ These are the codes you may see for the features in this guide. Codes from manag
 | `twilio-auth-failed` | Twilio did not accept the keys: a wrong Account SID or Auth Token, a key pair of another account, or a Restricted API key without the permissions it needs. Seen on the connection or an onboarding step after connecting, it means the stored keys (or the Auth Token alone) stopped working, and texting at that dealer stops. | Ask the dealer for the current Auth Token, or a Standard API key. Texting resumes as soon as working keys are accepted. |
 | `twilio-forbidden` | Twilio refused the key permission to read the connected messaging service during the regular check. Texting stays live. | Ask the dealer to check the key's permissions. It clears by itself on the next good check. |
 | `twilio-account-not-active` | The dealer's Twilio account is suspended or closed at Twilio. | The dealer must reactivate it with Twilio, then enter the keys again. |
-| `twilio-account-mismatch` | Twilio answered for a different account than the Account SID on the connection. | Check the Account SID the dealer gave. |
+| `twilio-account-mismatch` | Twilio answered for a different account than the Account SID on the connection. | Check the Account SID saved on the connection against the dealer's Twilio console, and that the dealer copied the Auth Token of that same account. |
 | `twilio-key-scope-missing` | Twilio refused the keys permission to read the account's phone numbers or its messaging services. Nothing was stored. | Ask for a Standard API key. |
 | `sendgrid-auth-failed` | SendGrid did not accept the API key. Seen after connecting, it means the stored key stopped working and email at that dealer stops. | Ask the dealer for a working key with the permissions in section 6.1. |
 | `sendgrid-scope-missing` | The SendGrid key is missing one of the required permissions. | Ask for a key with at least the permissions in section 6.1, and preferably only those. |

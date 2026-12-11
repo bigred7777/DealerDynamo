@@ -40,7 +40,8 @@ you to sign in again.
 - how many stores it has;
 - for texting and for email, how many stores are live out of the total ("2 of 3 live", "Not started" when none is, "No stores"), and
   "Own account" when the dealer uses its own Twilio or SendGrid account;
-- the date it was created.
+- the date it was created;
+- "View as dealer admin" (not for a closed dealer): see [Viewing as a dealer](#viewing-as-a-dealer).
 
 Search by any part of the name, filter by account status, and tick "Show closed" to see closed dealers, which are hidden otherwise.
 If one dealer's figures cannot be read, its row says "Figures unavailable" and the rest of the list is unaffected. The search and the
@@ -307,6 +308,56 @@ happened; most have a button that opens the step to repair:
 | SendGrid refused permission to read the webhook | The key lost permission to read the webhook. Email stays live. | Ask the dealer to restore the key's permissions, or enter a working key. |
 
 The codes behind each banner are in section 7 of the [staff guide to dealer accounts](admin-console.md).
+
+---
+
+## Viewing as a dealer
+
+You can open a dealer's own administration area as the dealer's administrator sees it, for example to walk the dealer through their
+settings or to change a setting for them. The rules behind it are in section 3 of the
+[staff guide to dealer accounts](admin-console.md); what the dealer sees is in the [dealer administration guide](dealer-admin.md).
+
+**Starting.** Choose "View as dealer admin" on the dealer's row in the dealer list or on the dealer's page. A window explains that you
+will see exactly what the dealer's administrator sees and that your changes are recorded as staff acting for the dealer. Give a
+**reason** (required, up to 500 characters), for example "The dealer asked for help with quiet hours", and choose "Start viewing". The
+reason is recorded with the view. If you already have an open view of this dealer, the window offers "Carry on viewing" or "End it"
+instead. If another member of staff is also viewing as this dealer, the window says so, without saying who. "View as dealer admin" is
+not offered for a closed dealer.
+
+**The banner.** While you view as the dealer, a banner stays at the top of every page: "You are viewing as {dealer}'s administrator.
+Changes are recorded as staff acting for the dealer.", the time left and when the view ends, and "Stop and return to staff console".
+For a suspended dealer it adds that settings can still be changed. The time shown is worked out from the server's clock, so it stays
+right even when your computer's clock is wrong: if the server still counts the view as open, the view carries on, whatever your
+computer's clock says.
+
+**Time.** A view lasts 30 minutes. With 5 minutes left the banner says so and offers "Stay 30 more minutes", which extends the view
+from that moment. A view can last at most 8 hours from its start; near that point the banner says when it must end. A view that has
+already run out cannot be extended: start a new one, with a reason.
+
+**What you can do.** Look at every page of the dealer's area, and change the dealer's messaging settings (the ones the dealer could
+change themselves).
+
+**What you cannot do.** The pages hide what you cannot do, and the server refuses it anyway:
+
+- see, enter or replace the dealer's provider keys (the Messaging providers page shows a note instead; enter keys in the Keys step of
+  the texting or email wizard, as yourself);
+- clear a store's own value (do that on the dealer's Settings tab, with a reason);
+- change contract limits, the account status or anything else outside the dealer's settings (use the staff console, as yourself).
+
+**How it ends.**
+
+- "Stop and return to staff console" ends the view and takes you back to the dealer's page, with "You stopped viewing as {dealer}." If
+  ending it could not be confirmed, you are still taken back, and the message says when the view ends by itself; you can also end it
+  from "View as dealer admin" on the dealer's page.
+- When the time runs out, another member of staff ends it (or you end it in another tab), or the dealer is closed, the next page you open
+  or the next change you save is refused. You are taken back to the dealer's page with a notice that says why. Anything you had not saved
+  has not been saved. You are never signed out for this.
+- If you simply go elsewhere in the console, the view stays open until its time runs out, and a message says how long; "View as dealer
+  admin" on the dealer's page offers to carry on with it. Reloading the page carries on with the same view.
+
+**Everything is recorded.** Every page you open while viewing as the dealer is recorded against you with the view's reason, not only the
+changes you make, so open only the pages you need. The dealer's own History shows "DealerDynamo staff" for your changes and for each
+view's start and end, never your name.
 
 ---
 

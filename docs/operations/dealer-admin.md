@@ -1,0 +1,143 @@
+# Your dealership's administration area: a guide for administrators
+
+This guide is for the administrators of a dealership that uses DealerDynamo. It explains how to sign in, what each page of your
+administration area shows, what you can change there, how to enter your Twilio or SendGrid keys if you use your own account, and what
+to do when something is not yours to change.
+
+Your administration area is where you see your own account: its status, how far your texting and email setup has got, what your
+contract includes, how much you have used this month, the settings you can change yourself, your messaging providers and a history of
+changes.
+
+---
+
+## Signing in
+
+**Your invitation.** When DealerDynamo sets up your dealership, the first administrator gets an invitation email. Open the link in it
+and choose a password: at least 12 characters, with upper and lower case letters, a digit and a symbol. The link works once and for
+7 days. If it has expired or does not work, ask DealerDynamo to send a new one; only the newest link works.
+
+**Signing in.** Sign in with the email address the invitation was sent to and your password.
+
+**Two-factor sign-in.** Every account uses an authenticator app (for example Microsoft Authenticator or Google Authenticator) as a
+second step. The first time you sign in:
+
+1. Scan the QR code with the app, or type the key shown under it.
+2. Enter the 6-digit code the app shows, and choose "Check code".
+3. You are shown recovery codes once. Keep them somewhere safe (a password manager, or printed and locked away). Each one can be used
+   once instead of a code from the app, for example if you lose your phone. Tick "I have saved these" to carry on.
+
+After that, each sign-in asks for the current code from the app. A code can be used only once, so if a code was just used, wait for the
+next one.
+
+**If you forget your password**, choose "Forgot your password?" on the sign-in page. **If you lose your authenticator app and your
+recovery codes**, contact DealerDynamo.
+
+Once you are signed in you land on your administration area. The menu on the left shows your dealership's name and the seven pages.
+"Sign out" is at the bottom of the menu.
+
+Only an administrator of every one of your stores can open the area. Other users of your dealership (for example general managers and
+sales managers) see a short welcome page instead. If DealerDynamo adds a store, you need the administrator role at the new store too
+before the area opens for you again; ask DealerDynamo.
+
+---
+
+## The seven pages
+
+### Overview
+
+Your account's status (Trial, Active, Suspended or Closed) and, during a trial, when it ends. For texting and for email: whether
+DealerDynamo runs the account for you or you use your own, and whether it is live at each of your stores. A list of your stores.
+
+### Onboarding progress
+
+Every step of setting up texting and email, for your dealership and for each store, with its state in words: Not started, In
+progress, Waiting, Needs attention, Failed or Done. When a step has a problem, it says what is wrong in plain words and, where there is
+something for you to do, what. You cannot run the steps from here: DealerDynamo does, and the page shows where things stand.
+
+### Messaging providers
+
+Your texting and email accounts. If DealerDynamo runs an account for you, there are no keys to enter. If you use your own Twilio or
+SendGrid account, this is where you enter and replace its keys. See "Entering and replacing your keys" below.
+
+### Messaging settings
+
+The settings you can change yourself, such as sending hours, quiet hours, your postal address, appointment reminder timing, the lead
+response target, the email sender name, the texting sender name and the campaign sending rate. Choose "Whole group" or a store at the
+top. A store's own value replaces your group's value at that store; you can clear a store's own value so it follows the group again.
+
+Each change shows exactly what will change before you save it. Settings that DealerDynamo sets, and texting or email switches your
+contract does not include, are shown with a note instead of a "Change" button.
+
+### Contract and limits
+
+What your contract includes (texting, email, monthly allowances and similar), for the whole group and each store, with any change that
+is already scheduled, and the lead sources DealerDynamo has approved for you, with the day each was approved. Read only: to change your
+contract or your lead sources, contact DealerDynamo.
+
+### Usage
+
+This month's texts and emails, for the group and each store, against your allowance where you have one. A warning shows at 80% and
+again at 100% of an allowance, with what happens at the limit. If you use your own provider account, sending is never stopped at the
+allowance, because you pay the provider yourself.
+
+### History
+
+Every change to your account, newest first: settings, contract limits, provider connections and keys, your account status, and staff
+viewing your area. Each entry says what changed, where, when and who. The page shows the latest 50 entries; "Show more" shows up to 200.
+It never shows a setting's value or a key.
+
+**"DealerDynamo staff" in History.** DealerDynamo staff can open your administration area as you, for example to walk you through your
+settings or to change one for you. Every time they do, History shows when the visit started and, if they ended it, when it ended. Any
+change they make shows "DealerDynamo staff" as who made it. It does not show the staff member's name; if you want to know more about a
+change, contact DealerDynamo. "DealerDynamo" on its own (without "staff") means a change the platform made by itself.
+
+While viewing as you, staff can change your messaging settings and nothing else. They cannot see, enter or replace your keys, and
+they cannot clear a store's own value from your area.
+
+---
+
+## Entering and replacing your keys
+
+This applies only if you use your own Twilio or SendGrid account.
+
+**DealerDynamo sets up the connection first.** For Twilio, DealerDynamo records which Twilio account is yours, so you do not enter
+your Account SID here. The page says "DealerDynamo set up this connection". Until then it says DealerDynamo is setting it up.
+
+**Twilio.** Choose "Enter keys" and give:
+
+- the **Auth Token** of your Twilio account, always: Twilio signs the messages it sends us with it;
+- optionally a **Standard API key** and its secret. If you give one, DealerDynamo uses it for everything it does in your Twilio account.
+  Otherwise leave both API key fields empty.
+
+**SendGrid.** Give an API key with the eight permissions listed on the page.
+
+**What happens when you save.** Your keys are checked with the provider before anything is stored. If the provider refuses them, nothing
+is stored, the keys you had before stay in use, and the page says why in plain words, with a short code you can quote to DealerDynamo.
+Keys for a different Twilio or SendGrid account than the one DealerDynamo connected are refused; to change accounts, contact
+DealerDynamo.
+
+**What is stored and what is never shown.** The keys are encrypted when they are saved and are never shown again, to you or to
+DealerDynamo staff. The page shows only the last few characters ("Key ending 91c7"), when the keys were last changed and by whom. The
+key fields are emptied after every attempt.
+
+**The first keys do not switch the connection on.** DealerDynamo switches a new connection on once your keys are accepted; the page says
+so. After that, replacing the keys takes effect straight away: messages are sent with the new keys at once.
+
+**Replacing a Twilio Auth Token.** For 24 hours after you replace it, DealerDynamo still accepts incoming texts and delivery reports that
+Twilio signed with the previous Auth Token, so nothing in flight is lost. That is the only use of the previous token: whether it still
+works at Twilio is up to Twilio and you. This does not apply to SendGrid keys.
+
+---
+
+## What you cannot change here, and whom to ask
+
+Contact DealerDynamo to:
+
+- change your contract, an allowance, or whether you use your own Twilio or SendGrid account;
+- change which Twilio or SendGrid account is connected, or switch a connection on or off;
+- run or repeat an onboarding step, or take a store or a channel out of live;
+- add or remove a user, change someone's role, or give an administrator access to a new store;
+- reactivate a suspended account, or send a new invitation;
+- reset your authenticator if you have lost it and your recovery codes.
+
+Settings that show "DealerDynamo sets this." are not yours to change; ask DealerDynamo if one needs a different value.
