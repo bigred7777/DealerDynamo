@@ -5,9 +5,9 @@ reactivate and close a dealer, how to view and change things as a dealer, what t
 show, and how to connect a dealer who brings their own Twilio or SendGrid account. It ends with every reason code you may see, what it
 means and what to do, and a list of what still has to be checked against real provider accounts before the first dealer goes live.
 
-The staff console and dealer administration screens are being built next. This guide describes what you can do and what happens, not
-where to click. The technical setup (settings, lead intake, provider webhooks, the managed onboarding steps) is in the
-[CRM operations guide](crm-intake.md).
+This guide describes the rules: what you can do and what happens. Where to click in the staff console is in the
+[staff console guide](staff-console.md). The dealer administration area's screens are not built yet. The technical setup (settings,
+lead intake, provider webhooks, the managed onboarding steps) is in the [CRM operations guide](crm-intake.md).
 
 > The repository is public. Never paste a dealer's keys, tokens, phone numbers, real domains or account ids into a ticket, a chat or this
 > guide. The examples use placeholders such as `dealer.example.com`.
@@ -378,7 +378,9 @@ handling step done, and again whenever the dealer switches Twilio's STOP replies
 
 Set it only if the dealer's account really has Twilio's STOP replies switched on. If you set it on an account without them, **the
 customer gets no confirmation at all**: Twilio sends none and the platform sends none. If you leave it off on an account with them, the
-customer gets two confirmations.
+platform still sends its own confirmation to Twilio. What happens next is Twilio's choice and has not been checked yet (section 8): either
+Twilio delivers it and the customer gets two confirmations, or Twilio refuses it because the customer has just opted out at Twilio
+(Twilio error 21610), and the platform records our confirmation as not sent, without trying again. The opt-out is recorded either way.
 
 ### 6.3 Bring-your-own SendGrid
 
@@ -405,10 +407,23 @@ customer gets two confirmations.
    publish for that domain. The records can be shown again at any time; each says whether SendGrid found it the last time it checked
    the domain. Showing them changes nothing in onboarding and records no provisioning action; for a bring-your-own account, reading the
    dealer's key to ask SendGrid is recorded as any key read is. Verify it once the dealer has published them and a DMARC record (a DNS
-   record that tells mail servers how to treat mail that fails authentication), as in the managed own-domain steps.
+   record that tells mail servers how to treat mail that fails authentication), as in the managed own-domain steps. See "The DMARC
+   record" below.
 6. Send the test email, then sign off email for the group.
 
 **Email is sent only from the dealer's own domain.** There is no DealerDynamo subdomain in bring-your-own mode.
+
+**The DMARC record.** A domain is verified only when SendGrid finds its records **and** the domain has a DMARC record. The dealer
+publishes a TXT record at `_dmarc.` followed by the domain (for example `_dmarc.dealer.example.com`). The minimum accepted is:
+
+```
+v=DMARC1; p=none
+```
+
+There must be exactly one DMARC record at that name (two or more count as none), on that exact domain (a record on a parent domain does
+not count). A stricter policy the dealer already has (`p=quarantine` or `p=reject`) is fine. The same applies to an own domain of a
+managed dealer. In managed mode a verified own domain starts sending at once: the store (or every store without a domain of its own)
+sends from it as soon as the check succeeds, even before the test email and sign-off.
 
 **When a store is live for email.** A store sends email only when **all** of these are true:
 
@@ -500,9 +515,10 @@ live, check these with real provider accounts (some items need only a test deale
       reading and changing messaging services, sending texts), so the guide can name them.
 - [ ] **EU SendGrid keys.** How an EU-region SendGrid key is answered by the key check (most likely as `sendgrid-auth-failed`).
 - [ ] **Twilio's STOP handling and our confirmation.** Whether Twilio blocks the platform's STOP confirmation (Twilio error 21610) when the
-      dealer's account has its own STOP replies switched on, rather than delivering a second text. If it blocks it, the "Duplicate STOP
-      confirmations" warning in section 6.2 should say "our confirmation is blocked" instead of "the customer gets two". Either way,
-      setting "provider handles STOP replies" on an account without Twilio's STOP replies means the customer gets no confirmation.
+      dealer's account has its own STOP replies switched on, rather than delivering a second text. Section 6.2, the
+      [CRM operations guide](crm-intake.md#twilio-disabling-the-default-stop-handling-support-request) and the console all say "two
+      confirmations, or ours is refused"; once this is checked, say which. Either way, setting "provider handles STOP replies" on an
+      account without Twilio's STOP replies means the customer gets no confirmation.
 - [ ] **SendGrid sender identity.** Whether SendGrid refuses a message whose From address is not an authenticated identity (a verified
       domain or sender) of the sending account.
 - [ ] **Suspension and follow-ups.** Follow-up sequence steps and appointment reminders during a suspension now have automated tests

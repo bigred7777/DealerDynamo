@@ -478,9 +478,11 @@ subaccount by API is a spec 12 item; until confirmed, ask **Twilio Support** for
 
 Mark `sms-brand/carrier-optout` Done (with the ticket number as the reason) once Support confirms, **or**, if Twilio keeps its handling,
 once the unit's connection has `providerHandlesStopReply: true` (so the CRM does not answer STOP twice). If Twilio keeps its handling on, STOP
-still reaches the CRM (Twilio forwards the inbound text), the CRM still records the opt-out, and Twilio blocks the CRM's own confirmation
-with 21610 (recorded, harmless). A connection whose `ConfigJson` has `providerHandlesStopReply: true` suppresses the CRM's confirmation
-instead. Set it at creation, or later on any non-Disabled Twilio connection (platform- or dealer-owned) with
+still reaches the CRM (Twilio forwards the inbound text) and the CRM still records the opt-out. With `providerHandlesStopReply` false or
+missing, the CRM always sends its own confirmation (`SystemSmsSender`); what Twilio then does is not confirmed yet (a spec 12 item, and
+"Before go-live" in the [staff guide](admin-console.md)): either it delivers it (the customer gets two confirmations) or it refuses it with
+21610, which is recorded on the system text as failed (`provider-optout (21610)`), never retried, and harmless. A connection whose
+`ConfigJson` has `providerHandlesStopReply: true` suppresses the CRM's confirmation instead (recorded as `provider-handles-stop-reply`). Set it at creation, or later on any non-Disabled Twilio connection (platform- or dealer-owned) with
 `POST /ops/tenants/{tenantId}/connections/{connectionId}/stop-reply` `{providerHandlesStopReply: true|false, reason}` (If-Match required; 204 with
 the new ETag; audited `Ops:SetProviderHandlesStopReply` with the old and new value when it changes). The next STOP confirmation follows it.
 
