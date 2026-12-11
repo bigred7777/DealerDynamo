@@ -152,13 +152,29 @@ function currentAt<E extends StatefulPeriod>(entitlements: readonly E[], key: st
   return entitlements.find((e) => e.key === key && e.state === "current" && sameLevel(e.rooftopId, rooftopId) && !isEmpty(e));
 }
 
+/** A usage view's figures, as both consoles read them. */
+export interface UsageFigures {
+  /** The units sent this month (0 for a value that is not a number, never below 0). */
+  units: number;
+  /** The allowance, or null when there is none to measure against (unlimited, not set, 0, or unreadable). */
+  allowance: number | null;
+  /** Of the allowance, rounded down; undefined without an allowance. */
+  percent: number | undefined;
+}
+
+/** The figures of one usage view: the units, the allowance (if there is one to measure against) and the percentage, rounded down. */
+export function usageFigures(view: Pick<UsageView, "units" | "allowance" | "unlimited">): UsageFigures {
+  const units = Number.isFinite(view.units) ? Math.max(view.units, 0) : 0;
+  const allowance = view.unlimited || view.allowance === null || view.allowance <= 0 ? null : view.allowance;
+  const percent = allowance === null ? undefined : Math.floor((units * 100) / allowance);
+  return { units, allowance, percent };
+}
+
 function usageLine(usage: readonly RooftopUsage[], channel: Channel, rooftopId: string | null, label: string): UsageLine | undefined {
   const view = usage.find((u) => sameLevel(u.rooftopId, rooftopId))?.usage.find((v) => v.channel === channel);
   if (view === undefined) return undefined;
-  const units = Number.isFinite(view.units) ? Math.max(view.units, 0) : 0;
-  const allowance = view.unlimited || view.allowance === null || view.allowance <= 0 ? null : view.allowance;
+  const { units, allowance, percent } = usageFigures(view);
   const dealerOwned = allowance !== null && !view.blocksAtAllowance;
-  const percent = allowance === null ? undefined : Math.floor((units * 100) / allowance);
   const level: UsageLevel = dealerOwned || percent === undefined ? "ok" : percent >= 100 ? "bad" : percent >= 80 ? "warn" : "ok";
   const warnedAt = level === "bad" ? (view.crossed100At ?? view.crossed80At) : level === "warn" ? view.crossed80At : null;
   return { rooftopId, label, units, allowance, percent, level, dealerOwned, periodStart: view.periodStart, warnedAt };

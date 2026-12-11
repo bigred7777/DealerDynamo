@@ -253,12 +253,54 @@ describe("fakeAdminServer: /api/admin handlers", () => {
     expect(body.map((s) => s.leadSourceName)).toEqual(["Example Leads A", "Example Leads B"]);
   });
 
-  it("answers usage by store: the group first, then each store", async () => {
+  it("answers usage by store: the group first, then each store, each with both channels", async () => {
     withFake();
+    const none = (channel: string) => ({
+      channel,
+      periodStart: "2026-12-01",
+      units: 0,
+      allowance: null,
+      unlimited: true,
+      blocksAtAllowance: false,
+      crossed80At: null,
+      crossed100At: null,
+    });
+    // Nothing in the contract: both channels come back, "unlimited" (the server's AllowanceTerms.Unlimited for a channel not included).
     expect((await call("GET", "/api/admin/usage/stores")).body).toEqual([
-      { rooftopId: null, usage: [] },
-      { rooftopId: store, usage: [] },
+      { rooftopId: null, usage: [none("Sms"), none("Email")] },
+      { rooftopId: store, usage: [none("Sms"), none("Email")] },
     ]);
+  });
+
+  it("answers usage terms from the contract and the account mode, as the server does", async () => {
+    const period = (key: string, value: string, rooftopId: string | null = null) => ({ key, value, rooftopId, effectiveFrom: "2026-01-01T00:00:00Z", effectiveTo: null });
+    const given = { channel: "Sms" as const, periodStart: "2026-12-01", units: 812, allowance: 1000, unlimited: false, blocksAtAllowance: true, crossed80At: minutes(-60), crossed100At: null };
+    withFake({
+      rooftops: [{ rooftopId: store, name: "Example Motors North" }, { rooftopId: fakeRooftopId(2), name: "Example Motors South" }],
+      channels: [
+        { channel: "Sms", accountMode: "Managed", live: false },
+        { channel: "Email", accountMode: "DealerOwned", live: false },
+      ],
+      entitlements: [
+        period("sms.included", "true"),
+        period("sms.monthlyAllowance", "10000"),
+        period("sms.monthlyAllowance", "0", store),
+        period("email.included", "true"),
+        period("email.monthlyAllowance", "500"),
+      ],
+      usage: { [fakeRooftopId(2)]: [given] },
+    });
+    const body = (await call("GET", "/api/admin/usage/stores")).body as { rooftopId: string | null; usage: { channel: string; allowance: number | null; unlimited: boolean; blocksAtAllowance: boolean }[] }[];
+    const terms = body.map((u) => u.usage.map((v) => `${v.channel}:${String(v.allowance)}:${String(v.unlimited)}:${String(v.blocksAtAllowance)}`));
+    expect(terms).toEqual([
+      // Group: managed texting blocks at its allowance; dealer-owned email never blocks.
+      ["Sms:10000:false:true", "Email:500:false:false"],
+      // A store with 0: no limit.
+      ["Sms:null:true:false", "Email:500:false:false"],
+      // A unit given in `usage`: as given.
+      ["Sms:1000:false:true"],
+    ]);
+    expect((await call("GET", `/api/admin/usage?rooftopId=${store}`)).body).toEqual(body[1]?.usage);
   });
 
   it("refuses a history take below 1, cuts one above 200 to 200 and defaults to 50", async () => {

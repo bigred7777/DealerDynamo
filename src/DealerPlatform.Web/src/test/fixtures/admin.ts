@@ -67,7 +67,10 @@ export interface FakeAdminOptions {
   /** The stored onboarding rows; the fake builds the answer from them and `rooftops` as the server does (`adminOnboarding`). */
   onboardingRows?: OnboardingRowFixture[];
   entitlements?: AdminEntitlement[];
-  /** Usage per unit: `group` for the dealer-level entry, else the store's id. */
+  /**
+   * Usage per unit as given (`group` for the dealer-level entry, else the store's id). A unit not given gets the server's shape: Sms and
+   * Email, no units, the terms from `entitlements` and `channels`.
+   */
   usage?: Partial<Record<string, AdminUsage[]>>;
   leadSources?: AdminLeadSource[];
   connections?: AdminConnection[];
@@ -262,6 +265,49 @@ export function fakeAdminServer(options: FakeAdminOptions): FakeAdminServer {
   const inScope = (id: string) =>
     isRooftop(id) && (caller === "operator" || everyStore || id.toLowerCase() === (rooftops[0]?.rooftopId ?? "").toLowerCase());
   const nowMs = () => now().getTime();
+
+  /** An entitlement's value at a unit now, as the server resolves it: the store's period, then the group's, then the default. */
+  const entitlementAt = (key: string, rooftopId: string | null, fallback: string) => {
+    const covering = (level: string | null) =>
+      (options.entitlements ?? []).find(
+        (e) =>
+          e.key === key &&
+          (e.rooftopId ?? "").toLowerCase() === (level ?? "").toLowerCase() &&
+          Date.parse(e.effectiveFrom) <= nowMs() &&
+          (e.effectiveTo === null || Date.parse(e.effectiveTo) > nowMs()),
+      )?.value;
+    return (rooftopId === null ? undefined : covering(rooftopId)) ?? covering(null) ?? fallback;
+  };
+  /**
+   * A unit's usage as the server shapes it (`AdminEndpoints.UsageViewsAsync`): always Sms then Email, the month of now (the UTC month:
+   * the server's rule when no zone is set; the fake models no zones), no units, no marks. Terms from the fake's entitlements: not included
+   * or an allowance of 0 is unlimited (`AllowanceTerms.Unlimited`); a dealer-owned channel (the overview's mode, else the contract) never
+   * blocks. `usage` given for a unit wins, as given.
+   */
+  const usageOf = (rooftopId: string | null): AdminUsage[] => {
+    const given = options.usage?.[rooftopId ?? "group"];
+    if (given !== undefined) return given;
+    const at = now();
+    const periodStart = `${String(at.getUTCFullYear())}-${String(at.getUTCMonth() + 1).padStart(2, "0")}-01`;
+    return (["Sms", "Email"] as const).map((channel) => {
+      const prefix = channel === "Sms" ? "sms" : "email";
+      const included = entitlementAt(`${prefix}.included`, rooftopId, "false") === "true";
+      const units = Number(entitlementAt(`${prefix}.monthlyAllowance`, rooftopId, "0"));
+      const unlimited = !included || units === 0;
+      const mode = options.channels?.find((c) => c.channel === channel)?.accountMode;
+      const dealerOwned = mode === undefined ? entitlementAt(`${prefix}.dealerOwnedAccount`, null, "false") === "true" : mode === "DealerOwned";
+      return {
+        channel,
+        periodStart,
+        units: 0,
+        allowance: unlimited ? null : units,
+        unlimited,
+        blocksAtAllowance: !dealerOwned && !unlimited,
+        crossed80At: null,
+        crossed100At: null,
+      };
+    });
+  };
 
   function record(request: Request): void {
     const url = new URL(request.url);
@@ -462,15 +508,12 @@ export function fakeAdminServer(options: FakeAdminOptions): FakeAdminServer {
     read("/api/admin/usage", (request) => {
       const rooftop = guidQuery(request, "rooftopId");
       if (rooftop.kind === "malformed") return badQuery("rooftopId");
-      if (rooftop.kind === "absent") return HttpResponse.json(options.usage?.["group"] ?? []);
+      if (rooftop.kind === "absent") return HttpResponse.json(usageOf(null));
       if (!isRooftop(rooftop.value)) return rooftopNotFound();
-      return HttpResponse.json(options.usage?.[rooftop.value] ?? []);
+      return HttpResponse.json(usageOf(rooftop.value));
     }),
     read("/api/admin/usage/stores", () =>
-      HttpResponse.json([
-        { rooftopId: null, usage: options.usage?.["group"] ?? [] },
-        ...rooftops.map((r) => ({ rooftopId: r.rooftopId, usage: options.usage?.[r.rooftopId] ?? [] })),
-      ]),
+      HttpResponse.json([{ rooftopId: null, usage: usageOf(null) }, ...rooftops.map((r) => ({ rooftopId: r.rooftopId, usage: usageOf(r.rooftopId) }))]),
     ),
     // As the server: by the day of approval, then the approval's id (the fake has none: the lead source's id stands in).
     read("/api/admin/lead-sources", () =>

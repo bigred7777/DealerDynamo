@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildLimitTables, periodState, scheduledChanges, scheduledChangeText, type EntitlementPeriod } from "./limitRows";
+import { buildLimitTables, periodState, scheduledChanges, scheduledChangeText, usageFigures, type EntitlementPeriod } from "./limitRows";
 
 // The dealer area's use of the staff limits model (Plan 7 Task 5): periods without a state get one from the clock, by the server's rule.
 
@@ -48,5 +48,16 @@ describe("the staff model with periods in the dealer area's shape", () => {
     expect(scheduledChanges(list).map((p) => scheduledChangeText(p, [store]))).toEqual([
       "Monthly text allowance changes to 15,000 texts for the whole group on 1 Jan 2027.",
     ]);
+  });
+});
+
+describe("usageFigures", () => {
+  it("measures against an allowance only when there is one, rounding the percentage down", () => {
+    expect(usageFigures({ units: 8214, allowance: 10000, unlimited: false })).toEqual({ units: 8214, allowance: 10000, percent: 82 });
+    expect(usageFigures({ units: 799, allowance: 1000, unlimited: false })).toEqual({ units: 799, allowance: 1000, percent: 79 });
+    expect(usageFigures({ units: 12, allowance: null, unlimited: true })).toEqual({ units: 12, allowance: null, percent: undefined });
+    // Unreadable terms (no allowance, not unlimited) and nonsense counts.
+    expect(usageFigures({ units: -3, allowance: null, unlimited: false })).toEqual({ units: 0, allowance: null, percent: undefined });
+    expect(usageFigures({ units: 5, allowance: 0, unlimited: false })).toEqual({ units: 5, allowance: null, percent: undefined });
   });
 });
