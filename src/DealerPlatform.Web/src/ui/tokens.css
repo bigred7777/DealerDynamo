@@ -68,6 +68,17 @@
   --color-banner-info-bg: #eef4fb;
   --color-banner-info-border: #b6cde9;
 
+  /* The side menu: dark, as in the mockups. Its own focus colour, since --color-focus does not show on the dark background. */
+  --color-menu-bg: #12202e;
+  --color-menu-text: #c3d0db;
+  --color-menu-text-strong: #e6edf3;
+  --color-menu-text-muted: #9fb1c1;
+  --color-menu-hover-bg: #1c3043;
+  --color-menu-current-bg: #24384c;
+  --color-menu-current-text: #ffffff;
+  --color-menu-current-marker: #7db8f5;
+  --color-menu-focus: #8cc8ff;
+
   /* Spacing (4px steps as used in the mockups) */
   --space-1: 0.25rem;
   --space-2: 0.5rem;
