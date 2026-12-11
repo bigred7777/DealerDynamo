@@ -74,6 +74,10 @@ dotnet msbuild src/DealerPlatform.Api -t:GenerateOpenApiDocument -p:OpenApiDocum
 Copy-Item $env:TEMP/dp-openapi/DealerPlatform.Api.json src/DealerPlatform.Web/openapi/v1.json
 ```
 
+On a checkout where the web app has never been built, `src/DealerPlatform.Api/wwwroot` does not exist and the target fails while starting the
+API (`System.IO.DirectoryNotFoundException: .../src/DealerPlatform.Api/wwwroot/`, from the static web assets loader): create the folder first
+(`mkdir src/DealerPlatform.Api/wwwroot`; an empty folder is enough), or run `npm run build` once.
+
 Copy the file as it is (no added trailing newline). Then, from this folder:
 
 ```sh

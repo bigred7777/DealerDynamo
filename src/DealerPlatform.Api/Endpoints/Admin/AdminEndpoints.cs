@@ -295,15 +295,24 @@ public static partial class AdminEndpoints
 
     private static readonly string[] HistoryEntityTypes = [nameof(TenantSetting), nameof(TenantEntitlement), nameof(ProviderConnection)];
 
+    /// <summary>
+    /// Fix round 1: the only actions of <see cref="HistoryEntityTypes"/> rows the history shows: the audit interceptor's entity changes. Everything
+    /// else on those types is left out: <c>Read:</c> rows, the <c>Ops:</c> rows written beside an entity row, and the third-party consent kill
+    /// switch's <c>ThirdPartyConsent:KillSwitch</c> (its entity Update already says the limit ended) and <c>ThirdPartyConsent:KillSwitchDown</c>
+    /// (an operator alert, not a change to the dealer's account).
+    /// </summary>
+    private static readonly string[] HistoryEntityActions =
+        [Data.Auditing.AuditSettings.Insert, Data.Auditing.AuditSettings.Update, Data.Auditing.AuditSettings.Delete];
+
     private const string TenantStatusAction = "Ops:SetTenantStatus";
     private const string ImpersonationStartAction = "Ops:ImpersonationStart";
     private const string ImpersonationEndAction = "Ops:ImpersonationEnd";
 
     /// <summary>
     /// <c>GET /history</c>. One row per change (Plan 7 Task 1): a staff change through <c>/ops</c> writes the entity row (tier Operator) and an
-    /// <c>Ops:</c> row in the same transaction; only the entity row is returned, so the filter drops every <c>Ops:</c> row of a setting,
-    /// entitlement or connection in SQL, before <c>take</c>. Rows: the entity rows (not <c>Read:</c>, not <c>Ops:</c>) of TenantSetting,
-    /// TenantEntitlement and ProviderConnection, <c>Ops:SetTenantStatus</c> of the tenant, and <c>Ops:ImpersonationStart</c>/<c>End</c>.
+    /// <c>Ops:</c> row in the same transaction; only the entity row is returned, so the filter keeps only the entity changes (Insert, Update,
+    /// Delete: <see cref="HistoryEntityActions"/>) of a setting, entitlement or connection, in SQL, before <c>take</c>. Rows: those entity rows of
+    /// TenantSetting, TenantEntitlement and ProviderConnection, <c>Ops:SetTenantStatus</c> of the tenant, and <c>Ops:ImpersonationStart</c>/<c>End</c>.
     /// <c>what</c> names the kind (<see cref="HistoryWhat"/>). <c>settingKey</c> and <c>rooftopId</c> of a setting row come from SQL only
     /// (<see cref="SettingKeysAsync"/>): the key and store never change for a row, and no value leaves the database. <c>rooftopId</c> of a
     /// contract limit or connection row is that row's own (rows that are never deleted). No values, reasons, staff identities or session ids.
@@ -316,7 +325,7 @@ public static partial class AdminEndpoints
         var tenantId = TenantOf(request);
         var rows = await db.Set<AuditLog>().AsNoTracking()
             .Where(a => a.TenantId == tenantId
-                        && ((HistoryEntityTypes.Contains(a.EntityType) && !a.Action.StartsWith("Read:") && !a.Action.StartsWith("Ops:"))
+                        && ((HistoryEntityTypes.Contains(a.EntityType) && HistoryEntityActions.Contains(a.Action))
                             || (a.EntityType == nameof(Tenant) && a.Action == TenantStatusAction)
                             || (a.EntityType == nameof(ImpersonationSession) && (a.Action == ImpersonationStartAction || a.Action == ImpersonationEndAction))))
             .OrderByDescending(a => a.At).ThenByDescending(a => a.CreatedAt).ThenByDescending(a => a.Id)
@@ -355,6 +364,26 @@ public static partial class AdminEndpoints
 
     private sealed record SettingKeyRow(Guid EntityId, string? Key, Guid? RooftopId);
 
+    private const string SettingKeysSqlHead = """
+        SELECT a.EntityId AS EntityId,
+               CASE WHEN ISJSON(COALESCE(a.AfterJson, a.BeforeJson)) = 1
+                    THEN JSON_VALUE(COALESCE(a.AfterJson, a.BeforeJson), '$.Key') END AS [Key],
+               CASE WHEN ISJSON(COALESCE(a.AfterJson, a.BeforeJson)) = 1
+                    THEN TRY_CONVERT(uniqueidentifier, JSON_VALUE(COALESCE(a.AfterJson, a.BeforeJson), '$.RooftopId')) END AS RooftopId
+        FROM platform.AuditLog a
+        WHERE a.TenantId = @tenant AND a.EntityType = N'TenantSetting'
+          AND (a.Action IN (N'Insert', N'Delete') OR a.Action LIKE N'Ops:%')
+          AND a.EntityId IN (
+        """;
+
+    private const string SettingKeysSqlMiddle = """
+        )
+        UNION ALL
+        SELECT s.Id, s.[Key], s.RooftopId
+        FROM platform.TenantSetting s
+        WHERE s.TenantId = @tenant AND s.Id IN (
+        """;
+
     /// <summary>
     /// The key and store of each setting row in <paramref name="settingIds"/>, read in SQL so that no value (or any other audit JSON) reaches this
     /// process: <c>JSON_VALUE</c> of <c>$.Key</c> and <c>$.RooftopId</c> from the row's Insert (<c>AfterJson</c>), Delete (<c>BeforeJson</c>) and
@@ -366,20 +395,18 @@ public static partial class AdminEndpoints
     {
         if (settingIds.Count == 0)
             return new Dictionary<Guid, (string Key, Guid? RooftopId)>();
-        var ids = System.Text.Json.JsonSerializer.Serialize(settingIds);
-        var found = await db.Database.SqlQuery<SettingKeyRow>($"""
-            SELECT a.EntityId AS EntityId,
-                   JSON_VALUE(COALESCE(a.AfterJson, a.BeforeJson), '$.Key') AS [Key],
-                   TRY_CONVERT(uniqueidentifier, JSON_VALUE(COALESCE(a.AfterJson, a.BeforeJson), '$.RooftopId')) AS RooftopId
-            FROM platform.AuditLog a
-            WHERE a.TenantId = {tenantId} AND a.EntityType = N'TenantSetting'
-              AND a.EntityId IN (SELECT TRY_CONVERT(uniqueidentifier, j.[value]) FROM OPENJSON({ids}) j)
-              AND (a.Action IN (N'Insert', N'Delete') OR a.Action LIKE N'Ops:%')
-            UNION ALL
-            SELECT s.Id, s.[Key], s.RooftopId
-            FROM platform.TenantSetting s
-            WHERE s.TenantId = {tenantId} AND s.Id IN (SELECT TRY_CONVERT(uniqueidentifier, j.[value]) FROM OPENJSON({ids}) j)
-            """).ToListAsync(ct);
+        // One parameter per id (at most MaxHistoryTake), each used in both IN lists: no OPENJSON (fix round 1: no compatibility-level 130 need).
+        var parameters = settingIds.Select((id, i) => new Microsoft.Data.SqlClient.SqlParameter($"@id{i}", System.Data.SqlDbType.UniqueIdentifier) { Value = id })
+            .ToList<object>();
+        var tenant = new Microsoft.Data.SqlClient.SqlParameter("@tenant", System.Data.SqlDbType.UniqueIdentifier) { Value = tenantId };
+        parameters.Add(tenant);
+        var idList = string.Join(", ", settingIds.Select((_, i) => $"@id{i}"));
+        // Fix round 1: JSON_VALUE raises an error on malformed JSON. Today the CK_AuditLog_BeforeJson/AfterJson constraints (ISJSON) keep
+        // malformed JSON out, so the ISJSON guard in the text is defence in depth: should a bad row ever get in, it gives no key instead of
+        // failing the whole history. JSON of an unexpected shape (no Key, a Key that is not text or not in the catalog) gives no key either.
+        // Only the generated parameter names (@id0, @id1, ...) are spliced into the text; every value travels as a parameter.
+        var sql = string.Concat(SettingKeysSqlHead, idList, SettingKeysSqlMiddle, idList, ")");
+        var found = await db.Database.SqlQueryRaw<SettingKeyRow>(sql, parameters.ToArray()).ToListAsync(ct);
         var result = new Dictionary<Guid, (string Key, Guid? RooftopId)>();
         foreach (var row in found.Where(r => !string.IsNullOrEmpty(r.Key) && SettingsCatalog.All.ContainsKey(r.Key)))
             result.TryAdd(row.EntityId, (row.Key!, row.RooftopId));

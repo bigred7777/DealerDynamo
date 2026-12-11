@@ -4,6 +4,7 @@ using System.Text.Json;
 using DealerPlatform.Api.Auth;
 using DealerPlatform.Api.Endpoints.Admin;
 using DealerPlatform.Api.Hosting;
+using DealerPlatform.Crm.Messaging;
 using DealerPlatform.Crm.Messaging.Providers;
 using DealerPlatform.Crm.Messaging.Usage;
 using DealerPlatform.Crm.Tests.Infrastructure;
@@ -701,6 +702,72 @@ public sealed class AdminEndpointTests(PlatformFixture platform) : IAsyncLifetim
         Assert.Contains(history.EnumerateArray().Select(Row), r => r.What == "Connection");
         Assert.DoesNotContain(history.EnumerateArray().Select(Row), r => r.Action.StartsWith("Ops:", StringComparison.Ordinal)
             && r.What is "Setting" or "ContractLimit" or "Connection");
+    }
+
+    // ---------------------------------------------------------------- Plan 7 Task 1, fix round 1
+
+    /// <summary>An audit row written directly (as the platform's own writers could), bypassing the interceptor.</summary>
+    private async Task AuditRowAsync(Guid tenantId, string entityType, Guid entityId, string action, string? afterJson)
+    {
+        await using var admin = await Db.OpenAsync(Sql.AdminConnectionString, tenantId);
+        await Db.ExecAsync(admin, """
+            INSERT platform.AuditLog (Id, TenantId, EntityType, EntityId, Action, AfterJson, At, CreatedAt, UpdatedAt)
+            VALUES (NEWID(), @t, @e, @id, @a, @j, SYSUTCDATETIME(), SYSUTCDATETIME(), SYSUTCDATETIME())
+            """, ("@t", tenantId), ("@e", entityType), ("@id", entityId), ("@a", action), ("@j", (object?)afterJson ?? DBNull.Value));
+    }
+
+    [Fact]
+    public async Task History_tolerates_setting_audit_rows_it_cannot_read_a_key_from()
+    {
+        // Malformed JSON cannot be stored (CK_AuditLog_AfterJson: ISJSON), so the rows here are valid JSON of shapes the key read does not
+        // expect: each still gives a 200, with a null settingKey for that row (the SQL also guards JSON_VALUE with ISJSON).
+        var h = await HostAsync();
+        var (tenantId, a, b) = await CrmTestData.TenantAsync(Sql, "AdminBadJson");
+        var admin = await UserAsync(h, tenantId, "GroupAdmin", "Bea Badjson", a, b);
+        await ExpectAsync(admin.Client, HttpMethod.Put, $"/api/settings/{SettingKeys.SmsSenderName}", HttpStatusCode.NoContent, new { rooftopId = a, value = "Good Row" });
+        foreach (var json in new[] { "[1, 2, 3]", "{\"Key\": {\"nested\": true}, \"RooftopId\": \"not-a-guid\"}", "{\"Key\": \"NoSuchSetting\"}", "{}" })
+            await AuditRowAsync(tenantId, nameof(TenantSetting), Guid.NewGuid(), "Insert", json);
+
+        var rows = (await GetAsync(admin.Client, "/api/admin/history")).EnumerateArray().Select(Row).ToList();
+        Assert.Equal(5, rows.Count);
+        Assert.All(rows.Take(4), r => Assert.Equal(("Setting", "Insert", (string?)null, (Guid?)null, "DealerDynamo"), r));
+        Assert.Equal(("Setting", "Insert", SettingKeys.SmsSenderName, a, "Bea Badjson"), rows[4]);
+    }
+
+    [Fact]
+    public async Task History_leaves_out_the_kill_switch_alert_rows()
+    {
+        var h = await HostAsync();
+        var (tenantId, a, b) = await CrmTestData.TenantAsync(Sql, "AdminKill");
+        var admin = await UserAsync(h, tenantId, "GroupAdmin", "Kim Kill", a, b);
+        await GrantAsync(tenantId, EntitlementKeys.EmailMonthlyAllowance, "10");
+        var limit = Guid.NewGuid();
+        await AuditRowAsync(tenantId, nameof(TenantEntitlement), limit, ThirdPartyConsentKillSwitchJobHandler.AlertAuditAction, "{\"Rate\":0.5}");
+        await AuditRowAsync(tenantId, nameof(TenantEntitlement), limit, ThirdPartyConsentKillSwitchJobHandler.UnavailableAuditAction, "{}");
+
+        var rows = (await GetAsync(admin.Client, "/api/admin/history")).EnumerateArray().Select(Row).ToList();
+        // Only the grant's own entity row: a contract limit granted.
+        Assert.Equal([("ContractLimit", "Insert", (string?)null, (Guid?)null, Staff)], rows);
+    }
+
+    [Fact]
+    public async Task History_take_applies_after_the_filter()
+    {
+        var h = await HostAsync();
+        var (tenantId, a, b) = await CrmTestData.TenantAsync(Sql, "AdminTake");
+        var admin = await UserAsync(h, tenantId, "GroupAdmin", "Tia Take", a, b);
+        // Two staff changes through /ops: four audit rows (each an entity row and an Ops: row), two history rows.
+        await ExpectAsync(h.Op.Client, HttpMethod.Put, $"/ops/tenants/{tenantId}/settings/{SettingKeys.SmsSenderName}", HttpStatusCode.NoContent,
+            new { rooftopId = a, value = "Take A", reason = "ticket 1" });
+        await ExpectAsync(h.Op.Client, HttpMethod.Put, $"/ops/tenants/{tenantId}/settings/{SettingKeys.SmsSenderName}", HttpStatusCode.NoContent,
+            new { rooftopId = b, value = "Take B", reason = "ticket 2" });
+
+        var rows = (await GetAsync(admin.Client, "/api/admin/history?take=2")).EnumerateArray().Select(Row).ToList();
+        Assert.Equal(
+        [
+            ("Setting", "Insert", SettingKeys.SmsSenderName, b, Staff),
+            ("Setting", "Insert", SettingKeys.SmsSenderName, a, Staff),
+        ], rows);
     }
 
     // ---------------------------------------------------------------- tenant isolation
