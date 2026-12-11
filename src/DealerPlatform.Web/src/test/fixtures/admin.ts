@@ -91,6 +91,10 @@ export interface FakeAdminOptions {
   crmConfigure?: boolean | "firstStore";
   /** The server's clock. Default `fakeServerNow`. */
   now?: () => Date;
+  /** The calling dealership user's display name: what an accepted key entry records as `secretSetBy`. Default "Dana Example". */
+  callerName?: string;
+  /** Twilio connections (by id) whose config names no Account SID: a key entry is refused 400 `errors["config.accountSid"]`. */
+  twilioWithoutAccountSid?: string[];
 }
 
 /** A held request: `arrived` resolves when the fake has received it; it is answered after `release()`. */
@@ -113,8 +117,13 @@ export interface FakeAdminServer {
   setStatus: (status: TenantStatus) => void;
   /** The provider refuses the next key entry with this code (400 `errors.credentials`, with the connection's new ETag). */
   refuseNextKeys: (code: string) => void;
-  /** The next key entry is for another provider account (409 `account-changed`, with the new ETag). */
+  /**
+   * The next key entry is for another provider account. As on the server, this matters only once a key is stored (409 `account-changed`,
+   * with the new ETag, recorded as the connection's `lastErrorCode`); a first key entry is accepted.
+   */
   nextKeysFromAnotherAccount: () => void;
+  /** The next accepted key entry would bring an AuthFailed connection back to Active beside another Active one: 409 without a reason code. */
+  nextKeysCollide: () => void;
   /** Holds the next request to `method path` until released. */
   hold: (method: string, path: string) => HeldRequest;
   /** Changes who the requests come from (an administrator whose right is removed mid-visit becomes `dealerUser`). */
@@ -193,6 +202,55 @@ export function adminConnection(n: number, overrides: Partial<AdminConnection> =
     providerHandlesStopReply: null,
     ...overrides,
   };
+}
+
+/** `DealerReasonCodes`' message for `account-changed`: the title of its 409. */
+const accountChangedTitle =
+  "These keys belong to another provider account than the connected one. Contact DealerDynamo support to change accounts.";
+
+/** The key codes `DealerReasonCodes` passes through to the dealer; any other stored code is shown as `provider-error`. */
+const listedKeyCodes = new Set([
+  "twilio-auth-failed",
+  "twilio-account-not-active",
+  "twilio-account-mismatch",
+  "twilio-key-scope-missing",
+  "sendgrid-auth-failed",
+  "sendgrid-scope-missing",
+  "provider-unreachable",
+  "account-changed",
+]);
+const describedKeyCode = (code: string) => (listedKeyCodes.has(code) ? code : "provider-error");
+
+/** `ProviderConnectionService.ValidateCredentials`: the first problem with the credentials' shape, as the server words it. */
+function credentialShapeProblem(provider: AdminConnection["provider"], credentials: Record<string, unknown>): { field: string; message: string } | undefined {
+  const fields: [string, boolean][] = [
+    ["twilioAuthToken", true],
+    ["twilioApiKeySid", true],
+    ["twilioApiKeySecret", true],
+    ["sendGridApiKey", false],
+  ];
+  const given = (name: string) => credentials[name] !== undefined && credentials[name] !== null;
+  for (const [name, twilio] of fields) {
+    if (!given(name)) continue;
+    const value = String(credentials[name]);
+    if (twilio !== (provider === "Twilio")) return { field: `credentials.${name}`, message: `Not used by a ${provider} connection.` };
+    if (value.trim() === "") return { field: `credentials.${name}`, message: "Must not be blank." };
+    if (value.length > 512) return { field: `credentials.${name}`, message: "At most 512 characters." };
+    // eslint-disable-next-line no-control-regex
+    if (/^\s|\s$|[\u0000-\u001f\u007f-\u009f]/.test(value)) {
+      return { field: `credentials.${name}`, message: "Must not contain control characters or start or end with whitespace." };
+    }
+  }
+  if (provider === "Twilio") {
+    if (!given("twilioAuthToken")) {
+      return { field: "credentials.twilioAuthToken", message: "Required: Twilio signs webhooks with the auth token, even when sends use an API key." };
+    }
+    if (given("twilioApiKeySid") !== given("twilioApiKeySecret")) {
+      return { field: given("twilioApiKeySid") ? "credentials.twilioApiKeySecret" : "credentials.twilioApiKeySid", message: "The API key SID and secret go together." };
+    }
+    return undefined;
+  }
+  return given("sendGridApiKey") ? undefined : { field: "credentials.sendGridApiKey", message: "Required." };
 }
 
 const forbidden = (title: string, extensions: Record<string, unknown> = {}) => problemResponse(403, "forbidden", title, extensions);
@@ -276,6 +334,7 @@ export function fakeAdminServer(options: FakeAdminOptions): FakeAdminServer {
   const holds = new Map<string, { arrive: () => void; released: Promise<void> }>();
   let keyRefusal: string | undefined;
   let anotherAccount = false;
+  let collide = false;
 
   const same = (id: string | null | undefined) => id !== null && id !== undefined && id.toLowerCase() === tenantId.toLowerCase();
   const isRooftop = (id: string) => rooftops.some((r) => r.rooftopId.toLowerCase() === id.toLowerCase());
@@ -675,42 +734,49 @@ export function fakeAdminServer(options: FakeAdminOptions): FakeAdminServer {
       if (ifMatch.kind === "malformed") return stale();
       const target = connections.find((c) => c.id.toLowerCase() === String(params["connectionId"]).toLowerCase());
       if (target === undefined || target.ownership !== "Dealer") return notFound("The connection was not found.");
-      const fields = target.provider === "Twilio" ? ["twilioAuthToken", "twilioApiKeySid", "twilioApiKeySecret"] : ["sendGridApiKey"];
-      const foreign = Object.keys(credentials).find((name) => credentials[name] !== undefined && credentials[name] !== null && !fields.includes(name));
-      if (foreign !== undefined) return invalid(`credentials.${foreign}`, "Not a field of this provider.");
-      const required = target.provider === "Twilio" ? "twilioAuthToken" : "sendGridApiKey";
-      const secret = credentials[required];
-      if (typeof secret !== "string" || secret.trim() === "" || /[\s\p{Cc}]/u.test(secret)) return invalid(`credentials.${required}`, "Required.");
+      const shape = credentialShapeProblem(target.provider, credentials);
+      if (shape !== undefined) return invalid(shape.field, shape.message);
+      if (target.provider === "Twilio" && (options.twilioWithoutAccountSid ?? []).some((id) => id.toLowerCase() === target.id.toLowerCase())) {
+        return invalid("config.accountSid", "The connection's config does not name the dealer's Twilio account.");
+      }
       if (target.rowVersion === null || ifMatch.value !== quoted(target.rowVersion)) return stale();
       const replace = (changes: Partial<AdminConnection>): AdminConnection => {
         const changed = { ...target, ...changes, rowVersion: nextVersion() };
         connections = connections.map((c) => (c === target ? changed : c));
         return changed;
       };
-      if (keyRefusal !== undefined) {
-        const code = keyRefusal;
-        keyRefusal = undefined;
-        const changed = replace({ lastErrorCode: code });
+      // `ProviderKeyVerifier`: anything but printable ASCII is refused as the provider would refuse it; then the provider's answer.
+      const values = Object.values(credentials).filter((v): v is string => typeof v === "string");
+      const printable = values.every((v) => /^[!-~]*$/.test(v));
+      const refusal = !printable ? (target.provider === "Twilio" ? "twilio-auth-failed" : "sendgrid-auth-failed") : keyRefusal;
+      keyRefusal = undefined;
+      if (refusal !== undefined) {
+        // The raw code in the answer; the list shows it through `DealerReasonCodes.Describe`.
+        const changed = replace({ lastErrorCode: describedKeyCode(refusal) });
         return problemResponse(
           400,
           "validation-failed",
           "The request is not valid.",
-          { detail: "One or more fields are invalid.", errors: { credentials: code } },
+          { detail: "One or more fields are invalid.", errors: { credentials: refusal } },
           { ETag: quoted(changed.rowVersion ?? "") },
         );
       }
-      if (anotherAccount) {
+      if (anotherAccount && target.secretHint !== null) {
         anotherAccount = false;
-        const changed = replace({});
-        return problemResponse(409, "conflict", "These keys are for a different account.", { reasonCode: "account-changed" }, {
-          ETag: quoted(changed.rowVersion ?? ""),
-        });
+        const changed = replace({ lastErrorCode: "account-changed" });
+        return problemResponse(409, "conflict", accountChangedTitle, { reasonCode: "account-changed" }, { ETag: quoted(changed.rowVersion ?? "") });
       }
+      anotherAccount = false;
+      if (collide && target.status === "AuthFailed") {
+        collide = false;
+        return problemResponse(409, "conflict", "Another connection is already active for this rooftop (or the tenant) and channel; disable it first.");
+      }
+      const primary = String(target.provider === "Twilio" ? credentials["twilioAuthToken"] : credentials["sendGridApiKey"]);
       const at = now().toISOString();
       const changed = replace({
-        secretHint: secret.slice(-4),
+        secretHint: primary.length > 8 ? primary.slice(-4) : "****",
         secretSetAt: at,
-        secretSetBy: "Dana Example",
+        secretSetBy: options.callerName ?? "Dana Example",
         lastVerifiedAt: at,
         lastErrorCode: null,
         status: target.status === "AuthFailed" ? "Active" : target.status,
@@ -882,6 +948,9 @@ export function fakeAdminServer(options: FakeAdminOptions): FakeAdminServer {
     },
     nextKeysFromAnotherAccount: () => {
       anotherAccount = true;
+    },
+    nextKeysCollide: () => {
+      collide = true;
     },
     hold: (method, path) => {
       let arrive: () => void = () => undefined;

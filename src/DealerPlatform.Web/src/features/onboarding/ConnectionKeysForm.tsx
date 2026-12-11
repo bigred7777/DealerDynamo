@@ -1,25 +1,19 @@
-import { zodResolver } from "@hookform/resolvers/zod";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useId, useRef, useState } from "react";
-import { useForm, type FieldValues, type Path, type Resolver } from "react-hook-form";
+import type { Path } from "react-hook-form";
 import { ifMatch, ifMatchFromRowVersion, readEtag } from "../../api/etag";
 import { ApiError, reasonCodeOf, toApiError } from "../../api/problem";
 import { isSessionEnded } from "../../api/queryClient";
 import { useAppMutation } from "../../api/useAppMutation";
 import { useAuth } from "../../app/useAuth";
 import { useSingleFlight } from "../../app/useSingleFlight";
-import { Banner, Button, Field, TextInput, useToast } from "../../ui";
+import { Banner, Button, useToast } from "../../ui";
+import { ProviderKeyFields, type ProviderKeyFieldWords } from "../shared/ProviderKeyFields";
+import type { ProviderKeyValues } from "../shared/providerKeys";
+import { useProviderKeyForm } from "../shared/useProviderKeyForm";
 import { useDealerTenantId } from "../dealers/useDealer";
 import { useOptionalActionStore } from "./actionStore";
-import {
-  credentialFields,
-  sendGridKeysSchema,
-  storedKeyWords,
-  twilioCredentials,
-  twilioKeysSchema,
-  type SendGridKeysValues,
-  type TwilioKeysValues,
-} from "./connectionKeys";
+import { credentialFields, storedKeyWords } from "./connectionKeys";
 import styles from "./Onboarding.module.css";
 import { useStepError } from "./reasonChannel";
 import { ReasonLines } from "./ReasonLines";
@@ -38,8 +32,6 @@ export interface ConnectionKeysFormProps {
   expect?: { key: string; words: string } | undefined;
 }
 
-type Credentials = { twilioAuthToken: string; twilioApiKeySid?: string; twilioApiKeySecret?: string } | { sendGridApiKey: string };
-
 /** What the write answers: never a key; the connection's new version (also on a refusal that recorded it), or the refusal. */
 type SecretAnswer = { ok: true; etag: string | undefined } | { ok: false; etag: string | undefined; error: ApiError };
 
@@ -51,8 +43,14 @@ interface Problem {
   stale?: boolean | undefined;
 }
 
-const emptyTwilio: TwilioKeysValues = { authToken: "", apiKeySid: "", apiKeySecret: "" };
-const emptySendGrid: SendGridKeysValues = { apiKey: "" };
+/** The staff console's words for the shared key fields. */
+const staffFieldWords: ProviderKeyFieldWords = {
+  authToken: { label: "Auth Token", help: "From the dealer's Twilio console. Always needed: Twilio signs the messages it sends us with it." },
+  apiKeyAdvice: "An API key is optional. Use a Standard API key, or leave both API key fields empty and give only the Auth Token.",
+  apiKeySid: { label: "API key SID", help: "Optional. Not a secret." },
+  apiKeySecret: { label: "API key secret", help: "Optional. Only with the API key SID." },
+  apiKey: { label: "API key", help: "A SendGrid API key with the eight permissions listed on this step." },
+};
 
 /**
  * The keys of a dealer's own provider account (`opsPutConnectionSecret`, `If-Match`). Twilio: the Auth Token (required) and an optional
@@ -85,29 +83,18 @@ export function ConnectionKeysForm({ provider, connection, onSaved, onCancel, ex
   useEffect(() => {
     if (problem !== undefined) problemRef.current?.focus();
   }, [problem]);
-  // The keys for the one request in flight, taken out as it is sent.
-  const outgoing = useRef<Credentials | undefined>(undefined);
-  const twilio = provider === "Twilio";
-  const form = useForm<TwilioKeysValues & SendGridKeysValues>({
-    resolver: (twilio ? zodResolver(twilioKeysSchema) : zodResolver(sendGridKeysSchema)) as unknown as Resolver<TwilioKeysValues & SendGridKeysValues>,
-    defaultValues: { ...emptyTwilio, ...emptySendGrid },
-  });
+  // The keys for the one request in flight: put aside just before it, taken out as it is sent (`useProviderKeyForm`).
+  const keys = useProviderKeyForm(provider);
   const {
     register,
     handleSubmit,
-    reset,
-    getValues,
     setError,
-    setFocus,
-    setValue,
     formState: { errors, isSubmitting },
-  } = form;
+  } = keys.form;
   const mutation = useAppMutation({
     gcTime: 0,
     mutationFn: async (ifMatchValue: string, { api }): Promise<SecretAnswer> => {
-      const credentials = outgoing.current;
-      outgoing.current = undefined;
-      if (credentials === undefined) throw new Error("There are no keys to send.");
+      const credentials = keys.take();
       const { error, response } = await api.PUT("/ops/tenants/{tenantId}/connections/{connectionId}/secret", {
         params: { path: { tenantId, connectionId: connection.id }, header: ifMatch(ifMatchValue) },
         body: { credentials },
@@ -122,10 +109,10 @@ export function ConnectionKeysForm({ provider, connection, onSaved, onCancel, ex
   };
   const refreshConnections = () => queryClient.invalidateQueries({ queryKey: connectionsKey(tenantId) });
 
-  const onSubmit = (values: TwilioKeysValues & SendGridKeysValues) =>
+  const onSubmit = (values: ProviderKeyValues) =>
     runOnce(async () => {
       setProblem(undefined);
-      outgoing.current = twilio ? twilioCredentials(values) : { sendGridApiKey: values.apiKey };
+      keys.prepare(values);
       let answer: SecretAnswer | undefined;
       let failure: unknown;
       try {
@@ -134,9 +121,7 @@ export function ConnectionKeysForm({ provider, connection, onSaved, onCancel, ex
         failure = error;
       } finally {
         // Whatever happened: the keys leave the form and the mutation (the API key SID, not a secret, stays for a retry).
-        outgoing.current = undefined;
-        resetMutation();
-        reset({ ...emptyTwilio, ...emptySendGrid, apiKeySid: answer?.ok === true ? "" : getValues("apiKeySid") });
+        keys.clearAfterSubmit(answer?.ok === true, resetMutation);
       }
       if (failure !== undefined) {
         if (isSessionEnded(failure)) return;
@@ -176,7 +161,7 @@ export function ConnectionKeysForm({ provider, connection, onSaved, onCancel, ex
         show({ title: describeStepError(keyCode).title, code: keyCode, lines: ["Nothing was stored. Keys stored before stay in use."] });
       } else if (fieldKeys.length > 0) {
         for (const k of fieldKeys) {
-          setError(credentialFields[k.toLowerCase()] as Path<TwilioKeysValues & SendGridKeysValues>, { type: "server", message: "Check this value and enter it again." });
+          setError(credentialFields[k.toLowerCase()] as Path<ProviderKeyValues>, { type: "server", message: "Check this value and enter it again." });
         }
         show({ title: "Correct the fields marked with a problem, then enter the keys again." });
       } else {
@@ -204,12 +189,6 @@ export function ConnectionKeysForm({ provider, connection, onSaved, onCancel, ex
   };
 
   const stored = storedKeyWords(connection, operator?.id);
-  const secretField = (name: Path<FieldValues>, label: string, help: string, required: boolean) => (
-    <Field label={label} help={help} required={required} error={errors[name as keyof typeof errors]?.message}>
-      {/* Browsers ignore "off" on password fields and may offer to save the key: "new-password" stops that and any autofill. */}
-      <TextInput type="password" autoComplete="new-password" spellCheck={false} {...register(name as Path<TwilioKeysValues & SendGridKeysValues>)} />
-    </Field>
-  );
   return (
     <div className={styles.inputs}>
       <p className={styles.line}>{stored ?? "No keys are stored yet."}</p>
@@ -246,30 +225,11 @@ export function ConnectionKeysForm({ provider, connection, onSaved, onCancel, ex
         aria-label={`${provider} keys`}
         className={styles.inputs}
         onSubmit={(event) => {
-          void handleSubmit(onSubmit, (invalid) => {
-            // A submit refused here empties the secret fields too: nothing typed stays behind.
-            setValue("authToken", "");
-            setValue("apiKeySecret", "");
-            setValue("apiKey", "");
-            const first = Object.keys(invalid)[0];
-            if (first !== undefined) setFocus(first as Path<TwilioKeysValues & SendGridKeysValues>);
-          })(event);
+          // A submit refused here empties the secret fields too: nothing typed stays behind.
+          void handleSubmit(onSubmit, keys.onInvalid)(event);
         }}
       >
-        {twilio ? (
-          <>
-            {secretField("authToken", "Auth Token", "From the dealer's Twilio console. Always needed: Twilio signs the messages it sends us with it.", true)}
-            <p className={styles.muted}>
-              An API key is optional. Use a Standard API key, or leave both API key fields empty and give only the Auth Token.
-            </p>
-            <Field label="API key SID" help="Optional. Not a secret." error={errors.apiKeySid?.message}>
-              <TextInput autoComplete="off" spellCheck={false} {...register("apiKeySid")} />
-            </Field>
-            {secretField("apiKeySecret", "API key secret", "Optional. Only with the API key SID.", false)}
-          </>
-        ) : (
-          secretField("apiKey", "API key", "A SendGrid API key with the eight permissions listed on this step.", true)
-        )}
+        <ProviderKeyFields provider={provider} register={register} errors={errors} words={staffFieldWords} adviceClassName={styles.muted} />
         {busy && (
           <p className={styles.line} role="status">
             Checking the keys with {provider}. This can take a minute or two. Keep this page open.

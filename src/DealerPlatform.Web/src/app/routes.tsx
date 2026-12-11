@@ -4,6 +4,7 @@ import { AdminHomePage } from "../features/admin/AdminHomePage";
 import { AdminLimitsPage } from "../features/admin/limits/AdminLimitsPage";
 import { UsagePage } from "../features/admin/usage/UsagePage";
 import { OnboardingProgressPage } from "../features/admin/onboarding/OnboardingProgressPage";
+import { ProvidersPage } from "../features/admin/providers/ProvidersPage";
 import { AdminSettingsPage } from "../features/admin/settings/AdminSettingsPage";
 import { AdminPagePlaceholder } from "../features/admin/AdminPagePlaceholder";
 import { AdminShell } from "../features/admin/area/AdminShell";
@@ -59,7 +60,7 @@ export const staffRoutes: RouteObject[] = [
 export const adminPageElements: Readonly<Record<AdminPage, ReactNode>> = {
   overview: <AdminHomePage />,
   onboarding: <OnboardingProgressPage />,
-  providers: <AdminPagePlaceholder />,
+  providers: <ProvidersPage />,
   settings: <AdminSettingsPage />,
   limits: <AdminLimitsPage />,
   usage: <UsagePage />,

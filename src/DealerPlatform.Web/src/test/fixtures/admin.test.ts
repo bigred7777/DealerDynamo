@@ -411,6 +411,93 @@ describe("fakeAdminServer: the key write", () => {
     expect(answer.status).toBe(204);
     expect(fake.connections()[0]?.secretHint).toBe("7890");
   });
+
+  // Plan 7 Task 8: the fake matches the real key write.
+  const at = '"AAAAAAAAB9E="';
+
+  it("checks every given field's shape and the key pair rule with the server's sentences", async () => {
+    withFake({ connections: [twilio] });
+    expect((await put(twilio.id, { credentials: { twilioAuthToken: "x".repeat(513) } }, at)).errors).toEqual({ "credentials.twilioAuthToken": "At most 512 characters." });
+    expect((await put(twilio.id, { credentials: { twilioAuthToken: "test-token-not-real", twilioApiKeySid: " sid" } }, at)).errors).toEqual({
+      "credentials.twilioApiKeySid": "Must not contain control characters or start or end with whitespace.",
+    });
+    expect((await put(twilio.id, { credentials: { twilioAuthToken: "test-token-not-real", twilioApiKeySid: "SIDNOTREAL1" } }, at)).errors).toEqual({
+      "credentials.twilioApiKeySecret": "The API key SID and secret go together.",
+    });
+    expect((await put(twilio.id, { credentials: { twilioApiKeySid: "SIDNOTREAL1", twilioApiKeySecret: "not-a-real-secret" } }, at)).errors).toEqual({
+      "credentials.twilioAuthToken": "Required: Twilio signs webhooks with the auth token, even when sends use an API key.",
+    });
+  });
+
+  it("refuses a space inside a key as the provider would: 400 credentials with the new ETag, not a shape error", async () => {
+    const fake = withFake({ connections: [twilio] });
+    const answer = await put(twilio.id, { credentials: { twilioAuthToken: "not a real token" } }, at);
+    expect([answer.status, answer.errors]).toEqual([400, { credentials: "twilio-auth-failed" }]);
+    expect(answer.etag).toBe(`"${fake.connections()[0]?.rowVersion ?? ""}"`);
+  });
+
+  it("hides the ending of a key of 8 characters or fewer", async () => {
+    const fake = withFake({ connections: [twilio] });
+    expect((await put(twilio.id, { credentials: { twilioAuthToken: "notreal1" } }, at)).status).toBe(204);
+    expect(fake.connections()[0]?.secretHint).toBe("****");
+  });
+
+  it("records the caller's display name as who set the key", async () => {
+    const fake = withFake({ connections: [twilio], callerName: "Robin Sample" });
+    await put(twilio.id, token, at);
+    expect(fake.connections()[0]?.secretSetBy).toBe("Robin Sample");
+  });
+
+  it("shows a refusal code the dealer list does not pass through as provider-error, and answers the raw code", async () => {
+    const fake = withFake({ connections: [twilio] });
+    fake.refuseNextKeys("twilio-http-400");
+    const answer = await put(twilio.id, token, at);
+    expect(answer.errors).toEqual({ credentials: "twilio-http-400" });
+    expect(fake.connections()[0]?.lastErrorCode).toBe("provider-error");
+  });
+
+  it("accepts a first key for another account, and records account-changed with the server's title once a key is stored", async () => {
+    const first = adminConnection(4, { rowVersion: "AAAAAAAAB9E=", status: "Draft", secretHint: null, secretSetAt: null, secretSetBy: null, lastVerifiedAt: null });
+    const fake = withFake({ connections: [first] });
+    fake.nextKeysFromAnotherAccount();
+    expect((await put(first.id, token, at)).status).toBe(204);
+    fake.nextKeysFromAnotherAccount();
+    const answer = await put(first.id, token, `"${fake.connections()[0]?.rowVersion ?? ""}"`);
+    expect([answer.status, answer.reasonCode, answer.title]).toEqual([
+      409,
+      "account-changed",
+      "These keys belong to another provider account than the connected one. Contact DealerDynamo support to change accounts.",
+    ]);
+    expect(fake.connections()[0]?.lastErrorCode).toBe("account-changed");
+  });
+
+  it("refuses a Twilio connection without an Account SID after the shape check and before the version check", async () => {
+    withFake({ connections: [twilio], twilioWithoutAccountSid: [twilio.id] });
+    expect((await put(twilio.id, { credentials: { twilioAuthToken: " " } }, at)).errors).toHaveProperty(["credentials.twilioAuthToken"]);
+    const answer = await put(twilio.id, token, '"AAAAAAAAAAA="');
+    expect([answer.status, answer.errors, answer.etag]).toEqual([400, { "config.accountSid": "The connection's config does not name the dealer's Twilio account." }, null]);
+  });
+
+  it("answers a collision back to Active with 409 without a reason code or an ETag, and stores nothing", async () => {
+    const failed = adminConnection(5, { rowVersion: "AAAAAAAAB9E=", status: "AuthFailed" });
+    const fake = withFake({ connections: [failed] });
+    fake.nextKeysCollide();
+    const answer = await put(failed.id, token, at);
+    expect([answer.status, answer.reasonCode, answer.etag]).toEqual([409, undefined, null]);
+    expect(fake.connections()[0]).toEqual(failed);
+  });
+
+  it("keeps a Draft as Draft and brings AuthFailed back to Active", async () => {
+    const draft = adminConnection(6, { rowVersion: "AAAAAAAAB9E=", status: "Draft" });
+    const failed = adminConnection(7, { rowVersion: "AAAAAAAAB9F=", status: "AuthFailed", lastErrorCode: "twilio-auth-failed" });
+    const fake = withFake({ connections: [draft, failed] });
+    await put(draft.id, token, at);
+    await put(failed.id, token, '"AAAAAAAAB9F="');
+    expect(fake.connections().map((c) => [c.status, c.lastErrorCode])).toEqual([
+      ["Draft", null],
+      ["Active", null],
+    ]);
+  });
 });
 
 describe("fakeAdminServer: /api/settings", () => {
