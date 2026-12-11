@@ -1,5 +1,5 @@
 import type { components } from "../../../api/schema";
-import { serverStepsInMode, type AccountMode, type OnboardingTrack } from "../../onboarding/stepCatalog";
+import { onboardingTracks, serverStepsInMode, type AccountMode, type OnboardingTrack } from "../../onboarding/stepCatalog";
 import { channelIncluded, channelIncludedAnywhere, type ContractChannel } from "../../shared/contract";
 
 export type AdminOnboarding = components["schemas"]["AdminOnboardingView"];
@@ -97,6 +97,9 @@ export interface ProgressUnit {
   groups: ProgressGroup[];
 }
 
+/** A unit of a track the page does not know. */
+export type OtherUnit = ProgressUnit & { notIncluded: false };
+
 export interface ChannelProgress {
   channel: ContractChannel;
   name: "Texting" | "Email";
@@ -107,8 +110,8 @@ export interface ChannelProgress {
 
 export interface Progress {
   channels: ChannelProgress[];
-  /** Tracks the page does not know, shown by their codes. */
-  other: ProgressUnit[];
+  /** Tracks the page does not know, shown by their codes: no channel, so never "not in your contract". */
+  other: OtherUnit[];
 }
 
 export interface ProgressInput {
@@ -123,8 +126,20 @@ export interface ProgressInput {
 export const groupName = "Your dealership";
 export const unlistedStoreName = "A store not on your list yet";
 
-const knownTracks: readonly OnboardingTrack[] = ["SmsBrand", "SmsRooftop", "EmailGroup", "EmailRooftopDomain", "EmailGroupDomain"];
-const isKnownTrack = (track: string): track is OnboardingTrack => (knownTracks as readonly string[]).includes(track);
+/**
+ * Where each track's units go on the page, in one place (a new server track fails typing here until it is placed): its channel, and
+ * whether it has a unit for the whole dealership (`group`) or for stores (`store`). The order within a unit is `onboardingTracks`'.
+ */
+const trackLayout: Readonly<Record<OnboardingTrack, { channel: ContractChannel; group: boolean; store: boolean }>> = {
+  SmsBrand: { channel: "Sms", group: true, store: true },
+  SmsRooftop: { channel: "Sms", group: false, store: true },
+  EmailGroup: { channel: "Email", group: true, store: false },
+  EmailRooftopDomain: { channel: "Email", group: false, store: true },
+  EmailGroupDomain: { channel: "Email", group: true, store: false },
+};
+const isKnownTrack = (track: string): track is OnboardingTrack => (onboardingTracks as readonly string[]).includes(track);
+const tracksOf = (channel: ContractChannel, level: "group" | "store") =>
+  onboardingTracks.filter((track) => trackLayout[track].channel === channel && trackLayout[track][level]);
 const sameId = (a: string | null, b: string | null) => (a ?? "").toLowerCase() === (b ?? "").toLowerCase();
 
 function modeOf(channels: readonly AdminChannel[], channel: ContractChannel): AccountMode {
@@ -191,14 +206,15 @@ export function buildProgress({ onboarding, rooftops, channels, entitlements, no
       return steps.length === 0 ? [] : [{ key: `${track}:${key}`, ...(heading === undefined ? {} : { heading }), steps }];
     };
 
-    const groupTracks: OnboardingTrack[] = channel === "Sms" ? ["SmsBrand"] : ["EmailGroup", "EmailGroupDomain"];
-    const storeTracks: OnboardingTrack[] = channel === "Sms" ? ["SmsBrand", "SmsRooftop"] : ["EmailRooftopDomain"];
+    const groupTracks = tracksOf(channel, "group");
+    const storeTracks = tracksOf(channel, "store");
 
     const groupGroups = groupTracks.flatMap((track) => {
       const unit = groupOf(track);
       if (track === "EmailGroupDomain") {
-        // The dealer's own domain: optional when managed (shown once started), needed with the dealer's own account (always shown).
-        const started = unit?.steps.some((s) => s.status !== "NotStarted") ?? false;
+        // The dealer's own domain: optional when managed (shown once started: a step past Not started, or one carrying a message, such
+        // as a refusal recorded on a step that is still Not started), needed with the dealer's own account (always shown).
+        const started = unit?.steps.some((s) => s.status !== "NotStarted" || s.message !== null) ?? false;
         return mode === "dealerOwned" || started ? runOf(track, unit, "group", "Your own domain") : [];
       }
       return runOf(track, unit, "group");
@@ -218,6 +234,7 @@ export function buildProgress({ onboarding, rooftops, channels, entitlements, no
         const texting = runOf("SmsRooftop", storeUnitOf("SmsRooftop", id), id, registration.length > 0 ? "Texting at this store" : undefined);
         groups = [...registration, ...texting];
       } else {
+        // A store's own domain: the server returns a store's unit only once it has a row (someone started it), so it always shows.
         groups = runOf("EmailRooftopDomain", storeUnitOf("EmailRooftopDomain", id), id);
       }
       units.push({ key, name: storeName(id), notIncluded: false, groups });
@@ -225,13 +242,14 @@ export function buildProgress({ onboarding, rooftops, channels, entitlements, no
     return { channel, name, included, units };
   }
 
-  const other: ProgressUnit[] = onboarding.tracks
+  const other: OtherUnit[] = onboarding.tracks
     .filter((t) => !isKnownTrack(t.track))
     .flatMap((t) =>
       t.units.map((unit) => {
         const key = `${t.track}:${unit.rooftopId ?? "group"}`;
         const steps = unit.steps.map((view) => step(`${key}/${view.step}`, view.step, view, view.message === null ? [] : [view.message]));
-        return { key, name: unit.rooftopId === null ? t.track : `${t.track}, ${storeName(unit.rooftopId)}`, notIncluded: false, groups: [{ key, steps }] };
+        const name = unit.rooftopId === null ? t.track : `${t.track}, ${storeName(unit.rooftopId)}`;
+        return { key, name, notIncluded: false as const, groups: [{ key, steps }] };
       }),
     );
 

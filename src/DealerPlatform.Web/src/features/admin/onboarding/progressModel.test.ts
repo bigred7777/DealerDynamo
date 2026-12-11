@@ -99,6 +99,35 @@ describe("progressModel", () => {
     expect(after.channels[1]?.units[0]?.groups.map((g) => g.heading)).toEqual([undefined, "Your own domain"]);
   });
 
+  it("Counts_the_dealers_own_domain_as_started_when_a_step_carries_a_message", () => {
+    const progress = buildProgress(
+      input({ rows: [{ track: "EmailGroupDomain", rooftopId: null, step: "domain-requested", status: "NotStarted", lastError: "own-domain-required" }] }),
+    );
+    const own = progress.channels[1]?.units[0]?.groups[1];
+    expect(own?.heading).toBe("Your own domain");
+    expect(own?.steps[0]?.messages).toEqual(["Your own email account sends only from your own domain: verify a domain first."]);
+  });
+
+  it("Shows_a_repeated_message_once_under_the_standing_step", () => {
+    const progress = buildProgress(
+      input({
+        channels: [
+          { channel: "Sms", accountMode: "DealerOwned", live: false },
+          { channel: "Email", accountMode: "Managed", live: false },
+        ],
+        rows: [
+          { track: "SmsBrand", rooftopId: null, step: "business-profile", status: "ActionRequired", lastError: "dealer-keys-not-verified" },
+          { track: "SmsBrand", rooftopId: null, step: "brand", status: "ActionRequired", lastError: "dealer-keys-not-verified" },
+          { track: "SmsBrand", rooftopId: null, step: "campaign", status: "ActionRequired", lastError: "dealer-keys-not-verified" },
+          { track: "SmsBrand", rooftopId: null, step: "messaging-service", status: "ActionRequired", lastError: "dealer-keys-not-verified" },
+        ],
+      }),
+    );
+    expect(progress.channels[0]?.units[0]?.groups[0]?.steps[0]?.messages).toEqual([
+      "Your provider keys have not been verified yet. Enter them under Connections first.",
+    ]);
+  });
+
   it("Shows_a_stores_own_domain_under_the_store_in_email", () => {
     const progress = buildProgress(input({ rows: [{ track: "EmailRooftopDomain", rooftopId: north.rooftopId, step: "domain-requested", status: "Done" }] }));
     expect(progress.channels[1]?.units.map((u) => u.name)).toEqual(["Your dealership", "Example Motors North"]);

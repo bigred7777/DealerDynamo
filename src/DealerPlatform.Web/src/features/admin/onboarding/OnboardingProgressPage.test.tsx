@@ -1,7 +1,7 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, type HttpHandler } from "msw";
-import { useState } from "react";
+import { StrictMode, useState } from "react";
 import { describe, expect, it } from "vitest";
 import { axe } from "vitest-axe";
 import { paths } from "../../../app/paths";
@@ -27,11 +27,11 @@ const managed = [
   { channel: "Sms", accountMode: "Managed", live: false },
   { channel: "Email", accountMode: "Managed", live: false },
 ] satisfies FakeAdminOptions["channels"];
-const period = (key: string, value: string, rooftopId: string | null = null) => ({
+const period = (key: string, value: string, rooftopId: string | null = null, effectiveFrom = "2026-01-01T00:00:00Z") => ({
   key,
   value,
   rooftopId,
-  effectiveFrom: "2026-01-01T00:00:00Z",
+  effectiveFrom,
   effectiveTo: null,
 });
 const bothIncluded = [period("sms.included", "true"), period("email.included", "true")];
@@ -53,7 +53,8 @@ function renderPage(options: Options = {}, mode: "dealer" | "viewAs" = "dealer",
   server.use(...fake.handlers);
   // Handlers that answer before the fake (they may fall through to it).
   server.use(...before);
-  const page = harness ? <Harness /> : <OnboardingProgressPage now={fixedNow} />;
+  // In the app the shell puts every page inside its <main>; here too, so axe judges the page as it is shown.
+  const page = <main>{harness ? <Harness /> : <OnboardingProgressPage now={fixedNow} />}</main>;
   const ui =
     mode === "dealer" ? (
       <DealerTestArea tenantId={tenantId}>{page}</DealerTestArea>
@@ -162,17 +163,14 @@ describe("OnboardingProgressPage", () => {
   });
 
   it("No_step_has_a_control", async () => {
-    renderPage({ onboardingRows: [{ track: "SmsBrand", rooftopId: null, step: "campaign", status: "ActionRequired", lastError: "no-numbers" }] });
-    for (const name of ["Texting", "Email"] as const) {
-      const section = await channel(name);
-      expect(within(section).queryAllByRole("button")).toEqual([]);
-      expect(within(section).queryAllByRole("link")).toEqual([]);
-      expect(within(section).queryAllByRole("textbox")).toEqual([]);
-      expect(within(section).queryAllByRole("checkbox")).toEqual([]);
-      expect(within(section).queryAllByRole("combobox")).toEqual([]);
-    }
-    // The page's one control reads again; it changes nothing.
-    expect(screen.getAllByRole("button").map((b) => b.textContent)).toEqual(["Refresh"]);
+    const { container } = renderPage({
+      onboardingRows: [{ track: "SmsBrand", rooftopId: null, step: "campaign", status: "ActionRequired", lastError: "no-numbers" }],
+    });
+    await channel("Texting");
+    await channel("Email");
+    // Anything that can be pressed, followed, typed in or focused: only the page's one control, which reads again and changes nothing.
+    const controls = [...container.querySelectorAll("a[href],button,input,select,textarea,summary,[tabindex]")];
+    expect(controls.map((c) => c.textContent)).toEqual(["Refresh"]);
   });
 
   it("Steps_of_the_other_account_mode_are_left_out", async () => {
@@ -215,6 +213,7 @@ describe("OnboardingProgressPage", () => {
     expect(stepItem(unit(await channel("Email"), "Your dealership"), "Your SendGrid account connected")).toHaveTextContent(
       "Your SendGrid account is not connected yet.",
     );
+    expect(await axe(document.body)).toHaveNoViolations();
   });
 
   it("Unknown_step_from_the_server_is_shown_by_its_code_not_dropped", async () => {
@@ -256,6 +255,20 @@ describe("OnboardingProgressPage", () => {
     expect(await axe(document.body)).toHaveNoViolations();
   });
 
+  it("A_contract_period_counts_only_from_its_start", async () => {
+    // Texting is in the contract from the day after "now" (the injected clock decides): not yet.
+    renderPage({ entitlements: [period("sms.included", "true", null, "2026-12-11T00:00:00Z"), period("email.included", "true")] });
+    const texting = await channel("Texting");
+    expect(within(texting).getByText("Texting is not in your contract, so there is nothing to set up.")).toBeInTheDocument();
+  });
+
+  it("A_store_period_wins_over_the_groups", async () => {
+    renderPage({ entitlements: [period("sms.included", "true"), period("sms.included", "false", south.rooftopId), period("email.included", "true")] });
+    const texting = await channel("Texting");
+    expect(within(unit(texting, south.name)).getByText("Texting is not in your contract for this store.")).toBeInTheDocument();
+    expect(within(unit(texting, north.name)).getAllByRole("listitem")).toHaveLength(3);
+  });
+
   it("A_store_without_the_channel_says_so", async () => {
     renderPage({ entitlements: [period("sms.included", "true", north.rooftopId), period("email.included", "true")] });
     const texting = await channel("Texting");
@@ -263,6 +276,7 @@ describe("OnboardingProgressPage", () => {
     expect(within(unit(texting, south.name)).queryAllByRole("listitem")).toEqual([]);
     expect(within(unit(texting, north.name)).getAllByRole("listitem")).toHaveLength(3);
     expect(within(unit(texting, "Your dealership")).getAllByRole("listitem")).toHaveLength(5);
+    expect(await axe(document.body)).toHaveNoViolations();
   });
 
   it("Contract_that_cannot_be_read_still_shows_the_steps", async () => {
@@ -270,6 +284,7 @@ describe("OnboardingProgressPage", () => {
     expect(await screen.findByText("We could not check your contract just now, so every step is shown.")).toBeInTheDocument();
     expect(within(await channel("Texting")).getAllByRole("listitem")).toHaveLength(11);
     expect(screen.queryByText(/not in your contract/)).not.toBeInTheDocument();
+    expect(await axe(document.body)).toHaveNoViolations();
   });
 
   it("Own_domain_steps_show_in_managed_mode_only_once_started", async () => {
@@ -314,6 +329,45 @@ describe("OnboardingProgressPage", () => {
     expect(screen.getAllByText("Refreshed")).toHaveLength(1);
   });
 
+  it("Each_press_announces_Refreshed_once", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await channel("Texting");
+    const refresh = screen.getByRole("button", { name: "Refresh" });
+    await user.click(refresh);
+    const region = await screen.findByText("Refreshed");
+    expect(region).toHaveAttribute("aria-live", "polite");
+    // The second press: the region is emptied, then filled once, so it is announced once more (and only once).
+    const texts: string[] = [];
+    const observer = new MutationObserver(() => texts.push(region.textContent));
+    observer.observe(region, { childList: true, characterData: true, subtree: true });
+    await user.click(refresh);
+    await waitFor(() => {
+      expect(texts.filter((t) => t !== "")).toEqual(["Refreshed"]);
+    });
+    await waitFor(() => {
+      expect(refresh).not.toHaveAttribute("aria-disabled");
+    });
+    observer.disconnect();
+    expect(texts[0]).toBe("");
+    expect(texts.filter((t) => t !== "")).toEqual(["Refreshed"]);
+  });
+
+  it("Opening_the_page_reads_once_under_StrictMode", async () => {
+    const fake = fakeAdminServer({ tenantId, caller: "dealerAdmin", rooftops: [north, south], channels: managed, entitlements: bothIncluded });
+    server.use(...fake.handlers);
+    renderWithProviders(
+      <StrictMode>
+        <DealerTestArea tenantId={tenantId}>
+          <OnboardingProgressPage now={fixedNow} />
+        </DealerTestArea>
+      </StrictMode>,
+    );
+    await channel("Texting");
+    expect(reads(fake, "/api/admin/onboarding")).toBe(1);
+    expect(reads(fake, "/api/admin/entitlements")).toBe(1);
+  });
+
   it("A_failed_refresh_keeps_the_last_read_and_says_so", async () => {
     const user = userEvent.setup();
     let fail = false;
@@ -324,6 +378,7 @@ describe("OnboardingProgressPage", () => {
     expect(await screen.findByText("Your progress could not be refreshed. What you see is from the last read.")).toBeInTheDocument();
     expect(screen.getByText("Your progress could not be refreshed")).toBeInTheDocument();
     expect(await channel("Texting")).toBeInTheDocument();
+    expect(await axe(document.body)).toHaveNoViolations();
   });
 
   it("Each_visit_reads_again_in_dealer_mode", async () => {

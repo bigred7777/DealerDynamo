@@ -8,7 +8,7 @@ import { useAdminArea } from "../area/AdminAreaContext";
 import { useAdminOverview } from "../area/useAdminOverview";
 import { useAdminQuery } from "../area/useAdminQuery";
 import styles from "./OnboardingProgressPage.module.css";
-import { buildProgress, type ChannelProgress, type ProgressStep, type ProgressUnit } from "./progressModel";
+import { buildProgress, type ChannelProgress, type OtherUnit, type ProgressStep, type ProgressUnit } from "./progressModel";
 
 export interface OnboardingProgressPageProps {
   /** The clock for which contract periods are in effect (tests pass a fixed one). */
@@ -55,7 +55,13 @@ function Step({ step }: { step: ProgressStep }) {
   );
 }
 
-function Unit({ unit, channelName }: { unit: ProgressUnit; channelName: string }) {
+/**
+ * A unit of a channel (`channelName` names it in the not-in-contract line) or of "Other steps": no channel, and by type never not
+ * in the contract, so that line cannot be reached for it.
+ */
+type UnitProps = { unit: ProgressUnit; channelName: string } | { unit: OtherUnit; channelName?: undefined };
+
+function Unit({ unit, channelName }: UnitProps) {
   const headingId = useId();
   return (
     // A group, not a landmark: "Your dealership" is a unit of both channels.
@@ -63,7 +69,7 @@ function Unit({ unit, channelName }: { unit: ProgressUnit; channelName: string }
       <h3 id={headingId} className={styles.unitName}>
         {unit.name}
       </h3>
-      {unit.notIncluded ? (
+      {unit.notIncluded && channelName !== undefined ? (
         <p className={styles.line}>{channelName} is not in your contract for this store.</p>
       ) : (
         unit.groups.map((group) => (
@@ -98,7 +104,7 @@ function Channel({ channel }: { channel: ChannelProgress }) {
   );
 }
 
-function OtherSteps({ units }: { units: readonly ProgressUnit[] }) {
+function OtherSteps({ units }: { units: readonly OtherUnit[] }) {
   const headingId = useId();
   return (
     <section className={styles.card} aria-labelledby={headingId}>
@@ -106,7 +112,7 @@ function OtherSteps({ units }: { units: readonly ProgressUnit[] }) {
         Other steps
       </h2>
       {units.map((unit) => (
-        <Unit key={unit.key} unit={unit} channelName="This" />
+        <Unit key={unit.key} unit={unit} />
       ))}
     </section>
   );
