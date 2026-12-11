@@ -379,6 +379,117 @@ describe("Email onboarding, managed and own domain", () => {
     expect(within(dialog()).getByRole("heading", { name: "Verify cedar-motors.example.com for Example North Store?" })).toBeInTheDocument();
   });
 
+  // ---- final review O-I3: every check reads the domain request again first ----
+
+  /** The page shows A, already checked once here (so it offers "Check now"). */
+  async function checkedOnce() {
+    const opened = await open({ rows: [...accountDone, ...requested()] }, { store: north, step: "store-domain-verified" });
+    await within(panel()).findByRole("table", { name: `DNS records for ${domain}` });
+    await opened.user.click(within(panel()).getByRole("button", { name: "Verify the domain" }));
+    await opened.user.click(within(dialog()).getByRole("button", { name: "Verify the domain" }));
+    await within(panel()).findByRole("button", { name: "Check now" });
+    return opened;
+  }
+  const other = "cedar-motors.example.com";
+  /** Another staff member (or tab) requests `name` for the store behind this page's back. */
+  const requestedElsewhere = (fake: Awaited<ReturnType<typeof open>>["fake"], name: string) => {
+    fake.setStep({ track: "EmailRooftopDomain", rooftopId: north, step: "domain-requested", status: "Done", providerRef: name });
+  };
+  const changedWords = "The domain request changed since this page showed it, so nothing was checked.";
+
+  it("Check_now_on_a_stale_page_sends_nothing_after_another_staff_member_switched_the_domain", async () => {
+    const { fake, user } = await checkedOnce();
+    requestedElsewhere(fake, other);
+    fake.publishRecords(other);
+    fake.publishDmarc(other);
+    await user.click(within(panel()).getByRole("button", { name: "Check now" }));
+    expect(await within(panel()).findByText(changedWords)).toBeInTheDocument();
+    expect(writes(fake, "email/own-domain/verify")).toHaveLength(1);
+    // The step shows the domain requested now, whose first check is confirmed.
+    expect(within(panel()).getByText(`Domain: ${other}`)).toBeInTheDocument();
+    expect(within(panel()).getByRole("button", { name: "Verify the domain" })).toBeInTheDocument();
+    expect(within(panel()).queryByRole("button", { name: "Check now" })).not.toBeInTheDocument();
+    expect(await axe(document.body)).toHaveNoViolations();
+    await user.click(within(panel()).getByRole("button", { name: "Verify the domain" }));
+    expect(within(dialog()).getByRole("heading", { name: `Verify ${other} for Example North Store?` })).toBeInTheDocument();
+    await user.click(within(dialog()).getByRole("button", { name: "Verify the domain" }));
+    expect(await within(panel()).findByText(/The domain is verified and in use for Example North Store/)).toBeInTheDocument();
+    expect(writes(fake, "email/own-domain/verify")).toHaveLength(2);
+  });
+
+  it("A_confirmed_verify_sends_nothing_when_the_domain_was_switched_while_the_dialog_was_open", async () => {
+    const { fake, user } = await open({ rows: [...accountDone, ...requested()] }, { store: north, step: "store-domain-verified" });
+    await within(panel()).findByRole("table", { name: `DNS records for ${domain}` });
+    await user.click(within(panel()).getByRole("button", { name: "Verify the domain" }));
+    expect(within(dialog()).getByRole("heading", { name: `Verify ${domain} for Example North Store?` })).toBeInTheDocument();
+    requestedElsewhere(fake, other);
+    fake.publishRecords(other);
+    fake.publishDmarc(other);
+    await user.click(within(dialog()).getByRole("button", { name: "Verify the domain" }));
+    expect(await within(panel()).findByText(changedWords)).toBeInTheDocument();
+    expect(writes(fake, "email/own-domain/verify")).toEqual([]);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(within(panel()).getByText(`Domain: ${other}`)).toBeInTheDocument();
+    expect(within(panel()).getByRole("button", { name: "Verify the domain" })).toBeInTheDocument();
+  });
+
+  it("The_same_domain_requested_again_by_another_tab_needs_the_confirmation", async () => {
+    const { fake, user } = await checkedOnce();
+    requestedElsewhere(fake, other);
+    requestedElsewhere(fake, domain);
+    await user.click(within(panel()).getByRole("button", { name: "Check now" }));
+    expect(await within(panel()).findByText(changedWords)).toBeInTheDocument();
+    expect(writes(fake, "email/own-domain/verify")).toHaveLength(1);
+    expect(within(panel()).getByText(`Domain: ${domain}`)).toBeInTheDocument();
+    expect(within(panel()).getByRole("button", { name: "Verify the domain" })).toBeInTheDocument();
+    expect(within(panel()).getByText(/This domain has not been checked yet/)).toBeInTheDocument();
+  });
+
+  it("A_failed_read_before_a_check_sends_nothing", async () => {
+    const { fake, user } = await checkedOnce();
+    fake.answerWith("", () => problemResponse(503, "unavailable", "The service is unavailable."));
+    await user.click(within(panel()).getByRole("button", { name: "Check now" }));
+    expect(await within(panel()).findByText(/The setup status could not be read just before sending/)).toBeInTheDocument();
+    expect(writes(fake, "email/own-domain/verify")).toHaveLength(1);
+  });
+
+  it("A_check_that_ends_while_the_person_is_elsewhere_shows_its_result_on_return", async () => {
+    // Final review O-m2: the request a check was of is kept with its outcome, not by the step's panel.
+    const { fake, user } = await checkedOnce();
+    fake.publishRecords(domain);
+    const release = fake.holdActions();
+    await user.click(within(panel()).getByRole("button", { name: "Check now" }));
+    await waitFor(() => {
+      expect(writes(fake, "email/own-domain/verify")).toHaveLength(2);
+    });
+    await user.click(within(rail()).getByRole("button", { name: /Request the store's domain/ }));
+    await within(panel()).findByText(/Domain for Example North Store/);
+    release();
+    // The check ends while the person is on the other step: announced there.
+    expect(await within(screen.getByTestId("wizard-announcer")).findByText(/no usable DMARC record/)).toBeInTheDocument();
+    await user.click(within(rail()).getByRole("button", { name: /Verify the store's domain/ }));
+    // Said twice: by the step's status (its reason) and by the outcome of this person's check, shown on return.
+    await waitFor(() => {
+      expect(within(panel()).getAllByText("The DNS records were found, but the domain has no usable DMARC record.")).toHaveLength(2);
+    });
+  });
+
+  it("A_refusal_of_the_dealers_domain_names_the_dealers_step_with_a_way_there", async () => {
+    // Final review O-m1: a dealer-domain step's blocking step is looked up in its own track first.
+    const { fake, user } = await open({ rows: [...accountDone, ...requested(null)] }, { step: "group-domain-verified" });
+    await within(panel()).findByRole("table", { name: `DNS records for ${domain}` });
+    fake.answerWith("email/own-domain/verify", () =>
+      problemResponse(409, "onboarding-out-of-order", "An earlier onboarding step is not done.", { blockingStep: "domain-requested", reasonCode: "out-of-order" }),
+    );
+    await user.click(within(panel()).getByRole("button", { name: "Verify the domain" }));
+    await user.click(within(dialog()).getByRole("button", { name: "Verify the domain" }));
+    expect(await within(panel()).findByText('Finish "Request the dealer\'s domain" first.')).toBeInTheDocument();
+    await user.click(within(panel()).getByRole("button", { name: "Go to Request the dealer's domain" }));
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { level: 3, name: /Request the dealer's domain/ })).toHaveFocus();
+    });
+  });
+
   it("First_verify_says_what_happens_at_once", async () => {
     const { user } = await open({ rows: [...accountDone, ...requested(null, "cedar.example.com")] }, { step: "group-domain-verified" });
     await user.click(await within(panel()).findByRole("button", { name: "Verify the domain" }));

@@ -13,7 +13,7 @@ import { StepPanel } from "../StepPanel";
 import { useStepRun } from "../texting/useStepRun";
 import type { ProvisioningView } from "../types";
 import { DomainRecords } from "./DomainRecords";
-import { checkOfRequestedDomain, dmarcStateOf, domainTrackOf, requestedDomain, verifyStepKey } from "./emailState";
+import { checkOfRequestedDomain, dmarcStateOf, domainRequestOf, domainTrackOf, requestedDomain, verifyStepKey } from "./emailState";
 import { ownDomainKey, useOwnDomainRecords, type OwnDomainRecords } from "./ownDomain";
 import { blockedWords, type EmailStepProps } from "./stepProps";
 
@@ -49,7 +49,7 @@ export function DomainRequestStep({ tenantId, dealerName, step, ready, onRefresh
   const isGroup = rooftopId === null;
   const domain = requestedDomain(ready.tracks, rooftopId);
   const actions = useActionStore();
-  const checkedHere = actions.checkedDomain(verifyStepKey(rooftopId), domain ?? "");
+  const checkedHere = actions.checkedRequest(verifyStepKey(rooftopId), domainRequestOf(ready.tracks, rooftopId));
   const verifiedStep = ready.tracks
     .find((t) => t.track === domainTrackOf(rooftopId))
     ?.units.find((u) => u.rooftopId === rooftopId)
@@ -74,8 +74,6 @@ export function DomainRequestStep({ tenantId, dealerName, step, ready, onRefresh
     // The answer's records are the table's too (no second read). Kept as soon as the answer comes, before the onboarding is read
     // again: the re-read shows the domain, and the records table must find them already there.
     onAnswer: (answer) => {
-      // A domain requested now (even one checked before) starts unchecked: earlier checks were of an earlier request.
-      if (answer.kind === "done") actions.forgetCheckedDomains(verifyStepKey(rooftopId));
       const view = answer.kind === "done" ? (answer.data as ProvisioningView | undefined) : undefined;
       if (view?.providerRef == null || view.dnsRecords == null) return;
       const cached = queryClient.getQueryData<OwnDomainRecords>(ownDomainKey(tenantId, rooftopId));
@@ -118,7 +116,7 @@ export function DomainRequestStep({ tenantId, dealerName, step, ready, onRefresh
           owner={{ track: step.definition.track, rooftopId, view: step.view }}
           outcome={run.action.outcome}
           onShown={run.action.shown}
-          tracks={onboardingTabs.email}
+          tracks={[step.definition.track, ...onboardingTabs.email]}
           hasFieldErrors={fieldError !== undefined}
           doneText="The domain is set up in SendGrid. Give the dealer the DNS records below to publish, then verify the domain."
         />

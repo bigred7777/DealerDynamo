@@ -23,7 +23,7 @@ import { WizardLayout, type WizardStep } from "../WizardLayout";
 import { DomainLiveStep } from "./DomainLiveStep";
 import { DomainRequestStep } from "./DomainRequestStep";
 import { DomainVerifyStep } from "./DomainVerifyStep";
-import { accountConnected, anyDomainInUse, checkOfRequestedDomain, domainInUse, domainTrackOf, requestedDomain, verifyStepKey } from "./emailState";
+import { accountConnected, anyDomainInUse, checkOfRequestedDomain, domainInUse, domainRequestOf, domainTrackOf, requestedDomain, verifyStepKey } from "./emailState";
 import { GoLiveStep } from "./GoLiveStep";
 import { SendingDomainStep } from "./managed/SendingDomainStep";
 import { SubuserStep } from "./managed/SubuserStep";
@@ -97,7 +97,7 @@ const railStep = (s: WizardStepState): WizardStep => ({
 export function EmailWizardPage({ now = systemNow }: EmailWizardPageProps) {
   const tenantId = useDealerTenantId();
   const { tenant, isClosed, rooftops } = useDealer(tenantId);
-  const checkedDomain = useOptionalActionStore()?.checkedDomain ?? noChecks;
+  const checkedRequest = useOptionalActionStore()?.checkedRequest ?? noChecks;
   const [searchParams, setSearchParams] = useSearchParams();
   const askedStore = searchParams.get(wizardParams.store);
   const domainUnit = rooftops.find((r) => r.id.toLowerCase() === askedStore?.toLowerCase())?.id ?? null;
@@ -119,8 +119,7 @@ export function EmailWizardPage({ now = systemNow }: EmailWizardPageProps) {
       const group = wizardSteps(tracks, connections, "EmailGroup", null, when, mode);
       // The verify step of a domain requested after its last check is not that check's: it reads Not started until checked (here,
       // in this session, or as the server's row shows).
-      const requestedNow = requestedDomain(tracks, domainUnit);
-      const checkedHere = requestedNow !== undefined && checkedDomain(verifyStepKey(domainUnit), requestedNow);
+      const checkedHere = checkedRequest(verifyStepKey(domainUnit), domainRequestOf(tracks, domainUnit));
       const domain = wizardSteps(tracks, connections, domainTrackOf(domainUnit), domainUnit, when, mode).map((s) =>
         s.definition.serverStep === "domain-verified" && s.status.state !== "notStarted" && checkOfRequestedDomain(tracks, domainUnit, checkedHere) === undefined
           ? { ...s, status: { state: "notStarted" as const, words: "Not started", polls: false as const } }
@@ -132,7 +131,7 @@ export function EmailWizardPage({ now = systemNow }: EmailWizardPageProps) {
         live: mode === "dealerOwned" ? group.filter((s) => !accountIds.includes(s.definition.id)) : [],
       };
     },
-    [domainUnit, checkedDomain],
+    [domainUnit, checkedRequest],
   );
   const queryClient = useQueryClient();
   const onboarding = useOnboarding(tenantId, {

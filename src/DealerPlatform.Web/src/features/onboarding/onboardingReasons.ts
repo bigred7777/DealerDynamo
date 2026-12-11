@@ -305,6 +305,10 @@ const reasons: Readonly<Record<string, ReasonDescription>> = {
     title: "The DMARC record could not be looked up just now.",
     remedy: "Check again in a few minutes.",
   },
+  "own-domain-changed": {
+    title: "The domain request changed since this page showed it, so nothing was checked.",
+    remedy: "Someone requested another domain, or the same one again. The step now shows the domain requested now: verify that one if it is right.",
+  },
   // Test email
   "email-undeliverable": {
     title: "Email to this address has bounced before, so it is not sent.",

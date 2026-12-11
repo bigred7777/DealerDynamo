@@ -105,6 +105,14 @@ export interface RunOptions {
    */
   alreadyDone?: (() => Promise<boolean | "unread">) | undefined;
   /**
+   * Whether what the person pressed on is still what the server has (an own-domain check: the domain requested then is still the one
+   * requested), in freshly read tracks: the onboarding is read again before sending (a failed read sends nothing), and when this says
+   * no, nothing is sent and the outcome says so (`own-domain-changed`).
+   */
+  stillShown?: ((tracks: readonly TrackView[]) => boolean) | undefined;
+  /** What the run is about (kept with its outcome as `TaggedOutcome.about`), for a step whose subject can change under it. */
+  about?: string | undefined;
+  /**
    * The session the person's press was made in (`currentSessionGeneration()` read at the press), when the caller read something
    * before calling `run`. Default: the session when `run` is called. Nothing is sent once another session has begun.
    */
@@ -179,43 +187,54 @@ export function useProvisioningAction<TVariables, TData>({
   const { key, title, track, rooftopId, serverStep } = owner;
 
   const run = useCallback(
-    async (variables: TVariables, { alreadyUnderWay, alreadyDone, session = currentSessionGeneration() }: RunOptions = {}): Promise<ActionOutcome<TData> | undefined> => {
+    async (
+      variables: TVariables,
+      { alreadyUnderWay, alreadyDone, stillShown, about, session = currentSessionGeneration() }: RunOptions = {},
+    ): Promise<ActionOutcome<TData> | undefined> => {
       if (!store.begin(key)) return undefined;
+      const finishWith = (outcome: ActionOutcome<TData> | undefined, extra: { signature?: string | undefined; unread?: boolean; unreadAfter?: number | undefined } = {}) => {
+        store.finish(key, title, outcome, { ...extra, about });
+      };
       const refusal = (code: string): ActionOutcome<TData> => ({ kind: "refused", status: 0, code, blockingStep: undefined, fieldErrors: undefined, message: "" });
       const bounded = <T>(read: Promise<T>) => boundedRead(read, timeoutMs);
       if (alreadyDone !== undefined) {
         const done = await bounded(alreadyDone().catch(() => "unread" as const));
         if (done === "unread" || done === "timeout") {
           const unread = refusal("connections-unread");
-          store.finish(key, title, unread);
+          finishWith(unread);
           return unread;
         }
         if (done) {
           const already: ActionOutcome<TData> = { kind: "done", data: undefined, already: true };
-          store.finish(key, title, already);
+          finishWith(already);
           return already;
         }
       }
-      if (alreadyUnderWay !== undefined) {
+      if (alreadyUnderWay !== undefined || stillShown !== undefined) {
         // Not every action answers a step already under way with its stored state (a test text sends another message, the number step
         // buys another number, the own-domain step re-points the domain, a webhook key is rotated): when the read fails or does not
         // finish in time, whether someone else got there first cannot be told, so nothing is sent.
         const read = await bounded(queryClient.refetchQueries({ queryKey: onboardingKey(tenantId) }).then(() => "read" as const));
         if (read === "timeout" || queryClient.getQueryState(onboardingKey(tenantId))?.status === "error") {
           const unread = refusal("onboarding-unread");
-          store.finish(key, title, unread);
+          finishWith(unread);
           return unread;
         }
         const tracks = queryClient.getQueryData<OnboardingData>(onboardingKey(tenantId))?.tracks;
-        if (tracks !== undefined && alreadyUnderWay(tracks)) {
+        if (stillShown !== undefined && (tracks === undefined || !stillShown(tracks))) {
+          const changed = refusal("own-domain-changed");
+          finishWith(changed);
+          return changed;
+        }
+        if (tracks !== undefined && alreadyUnderWay?.(tracks) === true) {
           const already: ActionOutcome<TData> = { kind: "done", data: undefined, already: true };
-          store.finish(key, title, already);
+          finishWith(already);
           return already;
         }
       }
       if (session !== currentSessionGeneration()) {
         // The session the press was made in ended (and perhaps another began) while reading: the action is not sent under another one.
-        store.finish(key, title, undefined);
+        finishWith(undefined);
         return undefined;
       }
       let result: ActionOutcome<TData> | undefined;
@@ -247,7 +266,7 @@ export function useProvisioningAction<TVariables, TData>({
         if (words !== undefined) store.expectChange(key, words);
       }
       if (result === undefined) {
-        store.finish(key, title, undefined);
+        finishWith(undefined);
         return undefined;
       }
       // The re-read, bounded: past the timeout the step is released and the outcome says the status could not be read again yet.
@@ -268,7 +287,7 @@ export function useProvisioningAction<TVariables, TData>({
         const latest = tracks.find((t) => t.track === track)?.units.find((u) => u.rooftopId === rooftopId)?.steps.find((s) => s.step === serverStep);
         signature = latest === undefined ? undefined : `${latest.status}|${latest.updatedAt ?? ""}`;
       }
-      store.finish(key, title, result, {
+      finishWith(result, {
         signature,
         unread: !landed,
         unreadAfter: landed ? undefined : queryClient.getQueryData<OnboardingData>(onboardingKey(tenantId))?.serial,
