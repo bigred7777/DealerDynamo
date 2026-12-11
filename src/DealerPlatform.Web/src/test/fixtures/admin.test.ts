@@ -472,3 +472,72 @@ describe("fakeAdminServer: holding a request", () => {
     expect((await pending).status).toBe(200);
   });
 });
+
+describe("fakeAdminServer: fix round 1", () => {
+  const base = `/ops/tenants/${tenantId}/impersonation`;
+
+  it.each([
+    ["starting a session", "POST", base, { reason: "Help" }],
+    ["renewing", "POST", `${base}/${session}/renew`, undefined],
+    ["ending", "DELETE", `${base}/${session}`, undefined],
+  ])("refuses %s without the antiforgery token: 400, before anything else", async (_, method, path, body) => {
+    const fake = asOperator();
+    const answer = await call(method, path, { body, csrf: false });
+    expect([answer.status, answer.type]).toEqual([400, type("antiforgery-invalid")]);
+    expect(fake.sessions()).toEqual([expect.objectContaining({ sessionId: session, endedAt: null, expiresAt: minutes(20) })]);
+  });
+
+  it("refuses an /ops write carrying the header and no token with 400 antiforgery first, then 403 for the header", async () => {
+    asOperator();
+    const header = { "X-Impersonate-Tenant": tenantId };
+    expect((await call("POST", base, { headers: header, body: { reason: "Help" }, csrf: false })).type).toBe(type("antiforgery-invalid"));
+    expect((await call("POST", base, { headers: header, body: { reason: "Help" } })).type).toBe(type("forbidden"));
+  });
+
+  it("refuses a dealership user naming another dealer with 403, never falling through", async () => {
+    server.use(...unknownDealerHandlers());
+    const fake = withFake({ caller: "dealerAdmin" });
+    const answer = await call("GET", "/api/admin/overview", { headers: viewing(session, otherTenant) });
+    expect([answer.status, answer.title]).toEqual([403, "Impersonation is only available to platform operators."]);
+    expect(fake.requests).toHaveLength(1);
+  });
+
+  it("unknownDealerHandlers refuse the session routes carrying the header with 403", async () => {
+    server.use(...unknownDealerHandlers());
+    const header = { "X-Impersonate-Tenant": otherTenant };
+    const other = `/ops/tenants/${otherTenant}/impersonation`;
+    expect((await call("GET", other, { headers: header })).status).toBe(403);
+    expect((await call("POST", other, { headers: header, body: { reason: "Help" } })).status).toBe(403);
+    expect((await call("POST", `${other}/${session}/renew`, { headers: header })).status).toBe(403);
+    expect((await call("DELETE", `${other}/${session}`, { headers: header })).status).toBe(403);
+    expect((await call("GET", other)).status).toBe(404);
+  });
+
+  it("answers a user of a Suspended dealer on /ops with tenant-access-denied, an Active one with forbidden", async () => {
+    const fake = withFake({ caller: "dealerAdmin", status: "Suspended" });
+    expect((await call("GET", base)).type).toBe(type("tenant-access-denied"));
+    fake.setStatus("Active");
+    expect((await call("GET", base)).type).toBe(type("forbidden"));
+  });
+
+  it("compares session ids ignoring case on renew and end", async () => {
+    const fake = asOperator();
+    expect((await call("POST", `${base}/${session.toUpperCase()}/renew`)).status).toBe(200);
+    expect((await call("DELETE", `${base}/${session.toUpperCase()}`)).status).toBe(204);
+    expect(fake.sessions()[0]?.endedAt).not.toBeNull();
+  });
+
+  it("refuses a dealership user whose roles do not cover every store", async () => {
+    const second = fakeRooftopId(2);
+    withFake({ caller: "dealerAdmin", everyStore: false, rooftops: [{ rooftopId: store, name: "North" }, { rooftopId: second, name: "South" }] });
+    const admin = await call("GET", "/api/admin/overview");
+    expect([admin.status, admin.type]).toEqual([403, type("forbidden")]);
+    expect((await call("GET", `/api/settings?rooftopId=${store}`)).status).toBe(200);
+    expect((await call("GET", `/api/settings?rooftopId=${second}`)).status).toBe(404);
+    const group = await call("PUT", "/api/settings/QuietHoursStart", { body: { value: "09:00" } });
+    expect([group.status, group.title]).toEqual([403, "Tenant-wide settings need crm.configure at every rooftop."]);
+    expect((await call("PUT", "/api/settings/sms.enabled", { body: { rooftopId: second, value: "false" } })).status).toBe(404);
+    expect((await call("DELETE", `/api/settings/sms.enabled?rooftopId=${second}`, { headers: { "If-Match": '"AAAA"' } })).status).toBe(404);
+    expect((await call("PUT", "/api/settings/sms.enabled", { body: { rooftopId: store, value: "false" } })).status).toBe(204);
+  });
+});

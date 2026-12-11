@@ -70,6 +70,11 @@ export interface FakeAdminOptions {
   history?: AdminHistory[];
   settings?: SettingRowFixture[];
   sessions?: SessionFixture[];
+  /**
+   * Whether a dealership caller's roles cover every store (default true). False: `tenant.admin` and `crm.configure` at the first
+   * store only, so `/api/admin` is refused (403, "every rooftop"), another store is 404 and a group-wide setting is 403.
+   */
+  everyStore?: boolean;
   /** The server's clock. Default `fakeServerNow`. */
   now?: () => Date;
 }
@@ -192,17 +197,24 @@ interface Passed {
  * The start of a session checks the reason before the dealer, as the server does.
  */
 export function unknownDealerHandlers(): HttpHandler[] {
-  const unknownTenant = () => notFound("The tenant was not found.");
-  const unknownSession = () => notFound("The tenant or session was not found.");
+  const header = (request: Request) =>
+    request.headers.get("X-Impersonate-Tenant") === null ? undefined : forbidden("Impersonation sessions cannot be changed or read while impersonating.");
+  const unknownTenant = ({ request }: { request: Request }) => header(request) ?? notFound("The tenant was not found.");
+  const unknownSession = ({ request }: { request: Request }) => header(request) ?? notFound("The tenant or session was not found.");
   return [
     http.all(/\/api\/(admin|settings)(\/|$|\?)/, ({ request }) =>
-      request.headers.get("X-Impersonate-Tenant") === null ? undefined : unknownTenant(),
+      request.headers.get("X-Impersonate-Tenant") === null ? undefined : notFound("The tenant was not found."),
     ),
     http.get("/ops/tenants/:tenantId/impersonation", unknownTenant),
     http.post("/ops/tenants/:tenantId/impersonation", async ({ request }) => {
+      if (request.headers.get("X-CSRF-TOKEN") !== testAntiforgeryToken) {
+        return problemResponse(400, "antiforgery-invalid", "The antiforgery token is missing or invalid.");
+      }
+      const refused = header(request);
+      if (refused !== undefined) return refused;
       const body = (await request.json()) as { reason?: string | null };
       const reason = (body.reason ?? "").trim();
-      return reason === "" || reason.length > 500 ? invalid("reason", "Required, 1 to 500 characters.") : unknownTenant();
+      return reason === "" || reason.length > 500 ? invalid("reason", "Required, 1 to 500 characters.") : notFound("The tenant was not found.");
     }),
     http.post("/ops/tenants/:tenantId/impersonation/:sessionId/renew", unknownSession),
     http.delete("/ops/tenants/:tenantId/impersonation/:sessionId", unknownSession),
@@ -232,6 +244,10 @@ export function fakeAdminServer(options: FakeAdminOptions): FakeAdminServer {
 
   const same = (id: string | null | undefined) => id !== null && id !== undefined && id.toLowerCase() === tenantId.toLowerCase();
   const isRooftop = (id: string) => rooftops.some((r) => r.rooftopId.toLowerCase() === id.toLowerCase());
+  const everyStore = options.everyStore ?? true;
+  /** A store the caller's `crm.configure` covers (staff in a session: every store). */
+  const inScope = (id: string) =>
+    isRooftop(id) && (caller === "operator" || everyStore || id.toLowerCase() === (rooftops[0]?.rooftopId ?? "").toLowerCase());
   const nowMs = () => now().getTime();
 
   function record(request: Request): void {
@@ -273,10 +289,13 @@ export function fakeAdminServer(options: FakeAdminOptions): FakeAdminServer {
    * Returns the refusal, or what the handler needs to know.
    */
   async function pipeline(request: Request, area: Area, marked = false, pathTenant?: string): Promise<Response | Passed | undefined> {
-    // Another dealer's request is not this fake's: it falls through to the next handler (another fake, or `unknownDealerHandlers`).
-    const named = request.headers.get("X-Impersonate-Tenant")?.trim();
-    if (named !== undefined && guid.test(named) && named !== emptyGuid && !same(named)) return undefined;
-    if (pathTenant !== undefined && !same(pathTenant)) return undefined;
+    // Another dealer's request from staff is not this fake's: it falls through to the next handler (another fake, or
+    // `unknownDealerHandlers`). A dealership user's is answered here: the server refuses them before looking at any dealer.
+    if (caller === "operator") {
+      const named = request.headers.get("X-Impersonate-Tenant")?.trim();
+      if (named !== undefined && guid.test(named) && named !== emptyGuid && !same(named)) return undefined;
+      if (pathTenant !== undefined && !same(pathTenant)) return undefined;
+    }
     record(request);
     await heldIfAsked(request);
     const tenantHeader = request.headers.get("X-Impersonate-Tenant");
@@ -294,10 +313,14 @@ export function fakeAdminServer(options: FakeAdminOptions): FakeAdminServer {
       return problemResponse(401, "unauthenticated", "Sign-in required.");
     }
     if (caller !== "operator") {
-      if (area === "ops") return forbidden("You do not have permission to do this.");
+      // The dealer's status is checked for every request of a dealership user, before the operator policy of /ops.
       if (status !== "Active" && status !== "Trial") return tenantAccessDenied();
+      if (area === "ops") return forbidden("You do not have permission to do this.");
     } else if (area === "ops") {
-      // The header is ignored by the middleware on /ops; the operator group refuses it.
+      // The header is ignored by the middleware on /ops. Antiforgery runs before the operator group's filter refuses the header.
+      if (write && request.headers.get("X-CSRF-TOKEN") !== testAntiforgeryToken) {
+        return problemResponse(400, "antiforgery-invalid", "The antiforgery token is missing or invalid.");
+      }
       if (tenantHeader !== null) return forbidden("Impersonation sessions cannot be changed or read while impersonating.");
       return { session: false };
     } else {
@@ -331,7 +354,7 @@ export function fakeAdminServer(options: FakeAdminOptions): FakeAdminServer {
 
     // The permission filters.
     const session = caller === "operator" && sessionHeader !== null;
-    if (area === "admin" && !(caller === "dealerAdmin" || session)) {
+    if (area === "admin" && !((caller === "dealerAdmin" && everyStore) || session)) {
       return forbidden("You do not have permission to do this.", { detail: "This needs the permission at every rooftop of the dealership." });
     }
     if (area === "settings" && caller === "operator" && !session) {
@@ -495,7 +518,7 @@ export function fakeAdminServer(options: FakeAdminOptions): FakeAdminServer {
       if (passed === undefined || passed instanceof Response) return passed;
       const rooftop = guidQuery(request, "rooftopId");
       if (rooftop.kind === "malformed") return badQuery("rooftopId");
-      if (rooftop.kind === "value" && !isRooftop(rooftop.value)) return rooftopNotFound();
+      if (rooftop.kind === "value" && !inScope(rooftop.value)) return rooftopNotFound();
       return HttpResponse.json(views(rooftop.kind === "value" ? rooftop.value : null));
     }),
 
@@ -508,7 +531,8 @@ export function fakeAdminServer(options: FakeAdminOptions): FakeAdminServer {
       if (definition === undefined) return invalid("key", "Unknown setting.");
       if (body.value === undefined || body.value === null) return invalid("value", "Required.");
       const rooftopId = body.rooftopId ?? null;
-      if (rooftopId !== null && !isRooftop(rooftopId)) return rooftopNotFound();
+      if (rooftopId !== null && !inScope(rooftopId)) return rooftopNotFound();
+      if (rooftopId === null && !(caller === "operator" || everyStore)) return forbidden("Tenant-wide settings need crm.configure at every rooftop.");
       const ifMatch = readIfMatch(request);
       if (ifMatch.kind === "malformed") return stale();
       // Under a session the operator acts with the Dealer tier, as the dealer does.
@@ -537,7 +561,7 @@ export function fakeAdminServer(options: FakeAdminOptions): FakeAdminServer {
       const rooftop = guidQuery(request, "rooftopId");
       if (rooftop.kind === "malformed") return badQuery("rooftopId");
       if (rooftop.kind === "absent" || rooftop.value === emptyGuid) return invalid("rooftopId", "Required: only a store's own value can be cleared.");
-      if (!isRooftop(rooftop.value)) return rooftopNotFound();
+      if (!inScope(rooftop.value)) return rooftopNotFound();
       const ifMatch = readIfMatch(request);
       if (ifMatch.kind === "malformed") return stale();
       // 428 comes before the tier, scope and row checks (the handler asks for If-Match before the service runs).
@@ -590,7 +614,7 @@ export function fakeAdminServer(options: FakeAdminOptions): FakeAdminServer {
     http.post("/ops/tenants/:tenantId/impersonation/:sessionId/renew", async ({ request, params }) => {
       const passed = await pipeline(request, "ops", false, String(params["tenantId"]));
       if (passed === undefined || passed instanceof Response) return passed;
-      const session = sessions.find((s) => s.sessionId === String(params["sessionId"]));
+      const session = sessions.find((s) => s.sessionId.toLowerCase() === String(params["sessionId"]).toLowerCase());
       if (session === undefined) return notFound("The tenant or session was not found.");
       if (!session.mine) return forbidden("Only the operator who started the session can renew it.");
       const max = Date.parse(session.startedAt) + sessionMaximumMs;
@@ -610,7 +634,7 @@ export function fakeAdminServer(options: FakeAdminOptions): FakeAdminServer {
     http.delete("/ops/tenants/:tenantId/impersonation/:sessionId", async ({ request, params }) => {
       const passed = await pipeline(request, "ops", false, String(params["tenantId"]));
       if (passed === undefined || passed instanceof Response) return passed;
-      const session = sessions.find((s) => s.sessionId === String(params["sessionId"]));
+      const session = sessions.find((s) => s.sessionId.toLowerCase() === String(params["sessionId"]).toLowerCase());
       if (session === undefined) return notFound("The tenant or session was not found.");
       if (session.endedAt === null) {
         const endedAt = now().toISOString();

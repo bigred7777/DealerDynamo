@@ -31,49 +31,102 @@ export function isAdminAreaLeft(error: unknown): error is AdminAreaLeftError {
 
 const hashOf = (prefix: readonly unknown[]) => JSON.stringify(prefix.slice(0, 4));
 
-/** Raised by `removeAdminQueries` (everything), and per prefix each time that prefix's queries are removed. */
-let allRemovals = 0;
-const prefixRemovals = new Map<string, number>();
-
-/**
- * The removal count of `prefix`: it changes whenever that prefix's queries are removed. A read or write notes it when it starts and
- * drops its result (and its callbacks) when it has changed by the time the answer arrives.
- */
-export function adminFence(prefix: AdminPrefix): number {
-  return allRemovals + (prefixRemovals.get(hashOf(prefix)) ?? 0);
+/** Whether two prefixes name the same area (mode, dealer and session). */
+export function samePrefix(a: AdminPrefix, b: AdminPrefix): boolean {
+  return hashOf(a) === hashOf(b);
 }
 
-function noteRemoved(hash: string): void {
-  prefixRemovals.set(hash, (prefixRemovals.get(hash) ?? 0) + 1);
+/**
+ * The area's bookkeeping, per query client: how many mounted providers use each prefix, and the removal counts. Per client rather
+ * than per module so that each test's own client starts from nothing, whatever earlier tests did, and so that two clients (there
+ * is one in the app) can never see each other's counts.
+ */
+interface AreaState {
+  prefixRemovals: Map<string, number>;
+  mounted: Map<string, number>;
+}
+const states = new WeakMap<QueryClient, AreaState>();
+
+function stateOf(queryClient: QueryClient): AreaState {
+  let state = states.get(queryClient);
+  if (state === undefined) {
+    state = { prefixRemovals: new Map(), mounted: new Map() };
+    states.set(queryClient, state);
+  }
+  return state;
+}
+
+/**
+ * The removal count of `prefix` in `queryClient`: it changes whenever that prefix's queries are removed. A read or write notes the
+ * prefix and this count when it starts; its result (and its callbacks) count only while the area still shows that same prefix and
+ * the count has not changed (see `isRunCurrent`).
+ */
+export function adminFence(queryClient: QueryClient, prefix: AdminPrefix): number {
+  return stateOf(queryClient).prefixRemovals.get(hashOf(prefix)) ?? 0;
+}
+
+/** What a read or write notes when it starts: the area it belongs to and that area's removal count. */
+export interface RunNote {
+  prefix: AdminPrefix;
+  fence: number;
+}
+
+export function noteRun(queryClient: QueryClient, prefix: AdminPrefix): RunNote {
+  return { prefix, fence: adminFence(queryClient, prefix) };
+}
+
+/**
+ * Whether a run noted as `note` still belongs to the area on screen: the area shows the same prefix now (`current`; a page kept
+ * mounted while only the dealer or session changed shows another), that prefix's provider is mounted, and its data has not been
+ * removed since.
+ */
+export function isRunCurrent(queryClient: QueryClient, note: RunNote, current: AdminPrefix): boolean {
+  return samePrefix(note.prefix, current) && isAdminPrefixMounted(queryClient, note.prefix) && adminFence(queryClient, note.prefix) === note.fence;
+}
+
+function noteRemoved(state: AreaState, hash: string): void {
+  state.prefixRemovals.set(hash, (state.prefixRemovals.get(hash) ?? 0) + 1);
 }
 
 const isAdminKey = (key: QueryKey) => key[0] === "admin";
 
-/** Per query client: how many mounted `AdminAreaProvider`s use each prefix. */
-const mounted = new WeakMap<QueryClient, Map<string, number>>();
-
-function mountedIn(queryClient: QueryClient): Map<string, number> {
-  let counts = mounted.get(queryClient);
-  if (counts === undefined) {
-    counts = new Map();
-    mounted.set(queryClient, counts);
-  }
-  return counts;
-}
-
 /** Whether an `AdminAreaProvider` for `prefix` is mounted with `queryClient`. */
 export function isAdminPrefixMounted(queryClient: QueryClient, prefix: AdminPrefix): boolean {
-  return (mountedIn(queryClient).get(hashOf(prefix)) ?? 0) > 0;
+  return (stateOf(queryClient).mounted.get(hashOf(prefix)) ?? 0) > 0;
+}
+
+/** Thrown by `removeAdminQueries` in development and tests when an area provider is still mounted. */
+export class AdminAreaStillMountedError extends Error {
+  override readonly name = "AdminAreaStillMountedError";
+
+  constructor() {
+    super("removeAdminQueries was called while the area is still shown. Call it once the area's pages have gone.");
+  }
 }
 
 /**
- * Removes every area query (`["admin"]`), whoever's: for code outside the area once the area's tree has gone (stopping a view,
- * after navigating away). Sign-out needs no call: the whole cache is cleared on arrival at sign-in. In-flight reads are cancelled
- * (their answers are dropped) and late write callbacks of any area are silenced.
+ * Removes every area query (`["admin"]`) of areas that are no longer shown: for code outside the area once the area's tree has
+ * gone (stopping a view, after navigating away). Sign-out needs no call: the whole cache is cleared on arrival at sign-in. In-flight
+ * reads are cancelled (their answers are dropped) and late write callbacks are silenced. The queries of a provider that is still
+ * mounted are never removed (its pages would hang or fetch again); in development and tests that misuse throws
+ * `AdminAreaStillMountedError` so it is noticed, after removing the rest.
  */
 export function removeAdminQueries(queryClient: QueryClient): void {
-  allRemovals += 1;
-  queryClient.removeQueries({ queryKey: ["admin"] });
+  const state = stateOf(queryClient);
+  const cache = queryClient.getQueryCache();
+  let skipped = false;
+  for (const query of cache.findAll({ queryKey: ["admin"] })) {
+    const hash = hashOf(query.queryKey);
+    if ((state.mounted.get(hash) ?? 0) > 0) {
+      skipped = true;
+      continue;
+    }
+    noteRemoved(state, hash);
+    cache.remove(query);
+  }
+  if (skipped && import.meta.env.DEV) {
+    throw new AdminAreaStillMountedError();
+  }
 }
 
 /**
@@ -82,12 +135,13 @@ export function removeAdminQueries(queryClient: QueryClient): void {
  * microtask, so a remount in the same commit, as StrictMode does, keeps the data), its queries are removed too.
  */
 export function retainAdminPrefix(queryClient: QueryClient, prefix: AdminPrefix): () => void {
-  const counts = mountedIn(queryClient);
+  const state = stateOf(queryClient);
+  const counts = state.mounted;
   const hash = hashOf(prefix);
   counts.set(hash, (counts.get(hash) ?? 0) + 1);
   const cache = queryClient.getQueryCache();
   for (const query of cache.findAll({ predicate: (q) => isAdminKey(q.queryKey) && (counts.get(hashOf(q.queryKey)) ?? 0) === 0 })) {
-    noteRemoved(hashOf(query.queryKey));
+    noteRemoved(state, hashOf(query.queryKey));
     cache.remove(query);
   }
   let released = false;
@@ -98,7 +152,7 @@ export function retainAdminPrefix(queryClient: QueryClient, prefix: AdminPrefix)
     queueMicrotask(() => {
       if ((counts.get(hash) ?? 0) > 0) return;
       counts.delete(hash);
-      noteRemoved(hash);
+      noteRemoved(state, hash);
       queryClient.removeQueries({ queryKey: [...prefix] });
     });
   };

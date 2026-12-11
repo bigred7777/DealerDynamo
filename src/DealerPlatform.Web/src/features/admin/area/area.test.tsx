@@ -15,7 +15,7 @@ import { fakeRooftopId } from "../../../test/fixtures/tenants";
 import { server } from "../../../test/server";
 import { appSettled } from "../../../test/settled";
 import { useAdminArea } from "./AdminAreaContext";
-import { adminKey, removeAdminQueries } from "./adminKeys";
+import { AdminAreaLeftError, adminKey, removeAdminQueries } from "./adminKeys";
 import { DealerAdminProvider } from "./DealerAdminProvider";
 import { useAdminMutation, NotWhileViewingError } from "./useAdminMutation";
 import { useAdminOverview } from "./useAdminOverview";
@@ -278,10 +278,9 @@ describe("view-as mode", () => {
       expect(losses.reasons).toEqual(["impersonation-ended"]);
     });
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
-    await vi.waitFor(() => {
-      expect(losses.reasons).toEqual(["impersonation-ended", "impersonation-ended"]);
-    });
     await appSettled();
+    // Reported once per session, however many requests were refused.
+    expect(losses.reasons).toEqual(["impersonation-ended"]);
     expect(fake.requests.map((r) => `${r.method} ${r.path}`)).toEqual(["GET /api/admin/overview", "PUT /api/settings/sms.enabled"]);
   });
 });
@@ -348,6 +347,32 @@ describe("the area's cached data", () => {
     held.release();
     await appSettled();
     expect(adminQueries(queryClient)).toEqual([]);
+  });
+
+  it("Leaving_the_area_removes_its_cached_data: a read answering after removal is refused by the area's own check", async () => {
+    // Removal cancels a query and aborts its request, so in the app nothing can land. This drives the query function itself with
+    // a signal nobody aborts, as if TanStack Query had not cancelled it: the answer, here a session end refusal, lands after the
+    // area was left and must be refused, without reporting the session as lost.
+    const fake = withFake({ tenantId: dealerA, caller: "operator", sessions: [liveSession(1)] });
+    const losses = recordSessionLosses();
+    const { wrap, queryClient } = setup();
+    const view = render(
+      wrap(<ViewAsTestArea tenantId={dealerA} sessionId={session} onSessionLost={losses.onSessionLost}><Overview /></ViewAsTestArea>),
+    );
+    expect(await screen.findByText(/^Dealer: /)).toBeInTheDocument();
+    const queryFn = adminQueries(queryClient)[0]?.options.queryFn;
+    if (typeof queryFn !== "function") throw new Error("No query function.");
+    fake.endSession(session);
+    const held = fake.hold("GET", "/api/admin/overview");
+    const late = Promise.resolve(queryFn({ signal: new AbortController().signal, queryKey: [], meta: undefined, client: queryClient }));
+    await held.arrived;
+    view.rerender(wrap(<p>Staff console</p>));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    held.release();
+    await expect(late).rejects.toBeInstanceOf(AdminAreaLeftError);
+    expect(losses.reasons).toEqual([]);
   });
 
   it("Leaving_the_area_removes_its_cached_data: a write answering after removal writes nothing back", async () => {

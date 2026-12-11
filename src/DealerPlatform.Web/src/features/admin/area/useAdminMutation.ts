@@ -1,6 +1,6 @@
 import { useQueryClient, type DefaultError, type MutationFunctionContext, type UseMutationResult } from "@tanstack/react-query";
 import type { FetchResponse, MaybeOptionalInit } from "openapi-fetch";
-import { useCallback, useMemo } from "react";
+import { useCallback, useLayoutEffect, useMemo, useState } from "react";
 import type { ApiClient, ClientPaths } from "../../../api/client";
 import {
   impersonationHeaderAllowList,
@@ -11,7 +11,7 @@ import {
 import { toApiError } from "../../../api/problem";
 import { useAppMutation, type AppMutationOptions } from "../../../api/useAppMutation";
 import { useAdminArea, type AdminAreaContextValue } from "./AdminAreaContext";
-import { adminFence, adminPrefix, AdminAreaLeftError, isAdminPrefixMounted, type AdminPrefix } from "./adminKeys";
+import { adminPrefix, AdminAreaLeftError, isAdminPrefixMounted, isRunCurrent, noteRun, type AdminPrefix, type RunNote } from "./adminKeys";
 import { sessionEndReasonOf } from "./sessionEnd";
 
 /** The area's writes: a setting change, the dealer's clear of a store's value, and the dealer's provider keys. */
@@ -55,13 +55,15 @@ export interface AdminMutationContext extends MutationFunctionContext {
   api: AdminApi;
 }
 
-/** `useAppMutation`'s options with a mutation function that writes through `AdminApi`. */
-export type AdminMutationOptions<TData = unknown, TError = DefaultError, TVariables = void, TOnMutateResult = unknown> = Omit<
-  AppMutationOptions<TData, TError, TVariables, TOnMutateResult>,
-  "mutationFn"
-> & {
+/**
+ * The only options a screen may give: the mutation function and the four callbacks, and `meta`. Everything else is the hook's:
+ * `gcTime` 0 (variables, such as setting values and provider keys, do not stay in the mutation cache), no `mutationKey` (so no
+ * `setMutationDefaults` applies), and `useAppMutation`'s own rules (no retry, network mode "always").
+ */
+export interface AdminMutationOptions<TData = unknown, TError = DefaultError, TVariables = void, TOnMutateResult = unknown>
+  extends Pick<AppMutationOptions<TData, TError, TVariables, TOnMutateResult>, "onMutate" | "onSuccess" | "onError" | "onSettled" | "meta"> {
   mutationFn: (variables: TVariables, context: AdminMutationContext) => Promise<TData>;
-};
+}
 
 interface LooseInit {
   params?: { header?: Record<string, unknown> } & Record<string, unknown>;
@@ -109,24 +111,20 @@ function adminApi(api: ApiClient, area: AdminAreaContextValue, live: () => boole
   return checked as unknown as AdminApi;
 }
 
-/** Per mutation run (TanStack Query's context object): the area's removal count when it started. */
-const runFences = new WeakMap<object, number>();
+/** Per hook instance: the area its page shows now. */
+const shownPrefixes = new WeakMap<object, AdminPrefix>();
 
-/** Whether a callback of a run (identified by its context, the last argument) still belongs to a live area. */
-function runIsCurrent(context: unknown, prefix: AdminPrefix, mounted: () => boolean): boolean {
-  const fence = typeof context === "object" && context !== null ? runFences.get(context) : undefined;
-  return mounted() && (fence === undefined || fence === adminFence(prefix));
-}
+/** Per mutation run (TanStack Query's context object): the area it started in and that area's removal count. */
+const runNotes = new WeakMap<object, RunNote>();
 
 function whileRunIsCurrent<Arguments extends unknown[], Result>(
   callback: (...rest: Arguments) => Result,
-  prefix: AdminPrefix,
-  mounted: () => boolean,
+  isCurrent: (context: unknown) => boolean,
 ): (...rest: Arguments) => Result | undefined {
-  return (...rest) => (runIsCurrent(rest.at(-1), prefix, mounted) ? callback(...rest) : undefined);
+  return (...rest) => (isCurrent(rest.at(-1)) ? callback(...rest) : undefined);
 }
 
-/** Per-call callbacks (`mutate(variables, { onSuccess })`): kept only while the area's removal count is the one noted at the call. */
+/** Per-call callbacks (`mutate(variables, { onSuccess })`): kept only while `isCurrent`. */
 function guardCallOptions(options: unknown, isCurrent: () => boolean): unknown {
   if (typeof options !== "object" || options === null) return options;
   const guarded: Record<string, unknown> = {};
@@ -147,11 +145,12 @@ function guardArguments<Rest extends unknown[]>(rest: Rest, isCurrent: () => boo
 }
 
 /**
- * `useAppMutation` for the area: the same options and result, with the mutation function handed an `AdminApi` (see there) in place
- * of the full client. Everything `useAppMutation` does for a session that ends still holds. In addition, once this area's data has
- * been removed (the area was left, the dealer or session changed, or a view was stopped):
+ * `useAppMutation` for the area: the mutation function is handed an `AdminApi` (see there) in place of the full client, and only
+ * `AdminMutationOptions` are taken. Everything `useAppMutation` does for a session that ends still holds. In addition, a run
+ * belongs to the area it was started in (its prefix: mode, dealer, session). Once the area on screen is another one (the page
+ * stayed mounted while only the dealer, session or mode changed) or that area's data was removed (left, stopped):
  * - a run that has not started yet sends nothing (`AdminAreaLeftError`);
- * - none of the hook's or the per-call callbacks runs for a run that started before, so nothing can write the removed data back;
+ * - none of the hook's or the per-call callbacks of an earlier run runs, so nothing can write its data into another area's cache;
  * - `mutateAsync` rejects with `AdminAreaLeftError` (`isAdminAreaLeft`): show nothing for it.
  * A refusal carrying a session end reason calls the area's `onSessionLost`; writes are never retried.
  */
@@ -162,23 +161,35 @@ export function useAdminMutation<TData = unknown, TError = DefaultError, TVariab
   const queryClient = useQueryClient();
   const { mode, tenantId, sessionId } = area;
   const prefix = useMemo(() => adminPrefix({ mode, tenantId, sessionId }), [mode, tenantId, sessionId]);
-  const mounted = () => isAdminPrefixMounted(queryClient, prefix);
-  const { mutationFn, onMutate, onSuccess, onError, onSettled, ...rest } = options;
+  // The area this hook's page shows now, for callbacks that run after later renders (kept outside React state: callbacks read it
+  // when they run, never during render).
+  const [instance] = useState(() => ({}));
+  useLayoutEffect(() => {
+    shownPrefixes.set(instance, prefix);
+  }, [instance, prefix]);
+  const shown = useCallback(() => shownPrefixes.get(instance) ?? prefix, [instance, prefix]);
+  const { mutationFn, onMutate, onSuccess, onError, onSettled, meta } = options;
+  const current = (note: RunNote) => isRunCurrent(queryClient, note, shown());
+  const runIsCurrent = (context: unknown) => {
+    const note = typeof context === "object" && context !== null ? runNotes.get(context) : undefined;
+    return note === undefined ? isAdminPrefixMounted(queryClient, shown()) : current(note);
+  };
   const result = useAppMutation<TData, TError, TVariables, TOnMutateResult>({
-    ...rest,
+    gcTime: 0,
+    ...(meta === undefined ? {} : { meta }),
     onMutate: (variables, context) => {
-      runFences.set(context, adminFence(prefix));
+      runNotes.set(context, noteRun(queryClient, prefix));
       return onMutate === undefined ? (undefined as TOnMutateResult) : onMutate(variables, context);
     },
-    ...(onSuccess === undefined ? {} : { onSuccess: whileRunIsCurrent(onSuccess, prefix, mounted) }),
-    ...(onError === undefined ? {} : { onError: whileRunIsCurrent(onError, prefix, mounted) }),
-    ...(onSettled === undefined ? {} : { onSettled: whileRunIsCurrent(onSettled, prefix, mounted) }),
+    ...(onSuccess === undefined ? {} : { onSuccess: whileRunIsCurrent(onSuccess, runIsCurrent) }),
+    ...(onError === undefined ? {} : { onError: whileRunIsCurrent(onError, runIsCurrent) }),
+    ...(onSettled === undefined ? {} : { onSettled: whileRunIsCurrent(onSettled, runIsCurrent) }),
     mutationFn: async (variables, context) => {
-      if (!mounted()) {
+      const note = noteRun(queryClient, prefix);
+      if (!current(note)) {
         throw new AdminAreaLeftError();
       }
-      const fence = adminFence(prefix);
-      return mutationFn(variables, { ...context, api: adminApi(context.api, area, () => fence === adminFence(prefix)) });
+      return mutationFn(variables, { ...context, api: adminApi(context.api, area, () => current(note)) });
     },
   });
   const { mutate: appMutate, mutateAsync: appMutateAsync } = result;
@@ -186,15 +197,15 @@ export function useAdminMutation<TData = unknown, TError = DefaultError, TVariab
 
   const mutate = useCallback(
     (...args: Rest) => {
-      const fence = adminFence(prefix);
-      appMutate(...guardArguments(args, () => fence === adminFence(prefix)));
+      const note = noteRun(queryClient, prefix);
+      appMutate(...guardArguments(args, () => isRunCurrent(queryClient, note, shown())));
     },
-    [appMutate, prefix],
+    [appMutate, prefix, queryClient, shown],
   );
   const mutateAsync = useCallback(
     async (...args: Rest) => {
-      const fence = adminFence(prefix);
-      const isCurrent = () => fence === adminFence(prefix);
+      const note = noteRun(queryClient, prefix);
+      const isCurrent = () => isRunCurrent(queryClient, note, shown());
       try {
         const data = await appMutateAsync(...guardArguments(args, isCurrent));
         if (!isCurrent()) throw new AdminAreaLeftError();
@@ -204,7 +215,7 @@ export function useAdminMutation<TData = unknown, TError = DefaultError, TVariab
         throw error;
       }
     },
-    [appMutateAsync, prefix],
+    [appMutateAsync, prefix, queryClient, shown],
   );
   return { ...result, mutate, mutateAsync };
 }

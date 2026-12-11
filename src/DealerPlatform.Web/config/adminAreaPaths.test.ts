@@ -29,6 +29,10 @@ describe("the dealer administration area's paths", () => {
     expect(files.length).toBeGreaterThan(5);
   });
 
+  it("Admin_area_files_are_at_most_three_folders_deep (the lint rule on other features covers those depths)", () => {
+    for (const file of files) expect(relative("src/features/admin", file).split(/[\\/]/).length, file).toBeLessThanOrEqual(3);
+  });
+
   it.each(files)("Admin_area_calls_only_its_own_endpoints: %s", (file) => {
     const source = readFileSync(join(root, file), "utf8");
     const paths = [...source.matchAll(/["'`](\/(?:api|ops)(?:\/[^"'`]*)?)["'`]/g)].map((m) => m[1] ?? "");
@@ -94,5 +98,36 @@ describe("ESLint keeps requests in the area's two hooks", () => {
       'import { readApi } from "../../../api/client";\nimport { useAppMutation } from "../../../api/useAppMutation";\nimport { impersonationHeaders } from "../../../api/impersonation";\nvoid readApi;\nvoid useAppMutation;\nvoid impersonationHeaders;\n';
     expect(await restrictions(hook, source)).toEqual([]);
     expect(await restrictions("src/features/admin/area/useAdminMutation.ts", source)).toEqual([]);
+  }, slow);
+
+  it.each([
+    ["setQueryDefaults", "export const f = (c: { setQueryDefaults: () => void }) => { c.setQueryDefaults(); };\n"],
+    ["setMutationDefaults", "export const f = (c: { setMutationDefaults: () => void }) => { c.setMutationDefaults(); };\n"],
+    ["setDefaultOptions", 'export const f = (c: { setDefaultOptions: () => void }) => { c["setDefaultOptions"](); };\n'],
+  ])("Admin_area_never_sets_query_defaults: %s", async (_, source) => {
+    expect(await restrictions(screen, source)).toHaveLength(1);
+    expect(await restrictions(hook, source)).toHaveLength(1);
+  }, slow);
+
+  it.each([
+    ["the staff console's dealer read", 'import { useDealer } from "../../dealers/useDealer";\nvoid useDealer;\n'],
+    ["the staff settings read", 'import { useSettings } from "../../settings/useSettings";\nvoid useSettings;\n'],
+    ["the onboarding wizard", 'import * as wizard from "../../onboarding/useOnboarding";\nvoid wizard;\n'],
+    ["a staff form module", 'import * as form from "../../settings/settingForm";\nvoid form;\n'],
+  ])("Admin_area_cannot_import_another_feature: %s", async (_, source) => {
+    expect(await restrictions(screen, source)).toHaveLength(1);
+    expect(await restrictions(hook, source)).toHaveLength(1);
+  }, slow);
+
+  it.each([
+    ["the setting catalog", 'import { settingCatalog } from "../../settings/settingCatalog";\nvoid settingCatalog;\n'],
+    ["the setting rows", 'import * as rows from "../../settings/settingRows";\nvoid rows;\n'],
+    ["the limit catalog", 'import * as limits from "../../limits/limitCatalog";\nvoid limits;\n'],
+    ["the limit rows", 'import * as rows from "../../limits/limitRows.ts";\nvoid rows;\n'],
+    ["a shared piece", 'import * as shared from "../../shared/keysForm";\nvoid shared;\n'],
+    ["another page of the area", 'import * as page from "../settings/DealerSettingsPage";\nvoid page;\n'],
+    ["the ui primitives", 'import * as ui from "../../../ui";\nvoid ui;\n'],
+  ])("Admin_area_may_import %s", async (_, source) => {
+    expect(await restrictions(screen, source)).toEqual([]);
   }, slow);
 });

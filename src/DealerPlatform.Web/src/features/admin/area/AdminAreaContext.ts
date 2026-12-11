@@ -18,7 +18,9 @@ interface AreaBase extends AreaRights {
   viewerName: string | null;
   /**
    * Called when an area request is refused with a session end reason (`sessionEndReasonOf`). The area's hooks call it and never
-   * retry the refusal; the provider decides what to do (Task 10: stop the view and say why).
+   * retry the refusal; the provider decides what to do (Task 10: stop the view and say why). `AdminAreaProvider` passes on only the
+   * first call per session. It may still be called after the provider has started stopping the view (a refusal already on its
+   * way), so it must be safe to call then.
    */
   onSessionLost: (reason: SessionEndReason) => void;
 }
