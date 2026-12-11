@@ -43,7 +43,13 @@ public sealed class FolderAccountEmailSender(string folder, TimeProvider time) :
         if (OperatingSystem.IsWindows())
             Directory.CreateDirectory(Folder);
         else
-            Directory.CreateDirectory(Folder, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        {
+            const UnixFileMode OwnerOnly = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+            Directory.CreateDirectory(Folder, OwnerOnly);
+            // An existing folder is tightened too (CreateDirectory leaves its mode alone).
+            if (File.GetUnixFileMode(Folder) != OwnerOnly)
+                File.SetUnixFileMode(Folder, OwnerOnly);
+        }
 
         var now = time.GetUtcNow();
         var path = Path.Combine(Folder, $"{now:yyyyMMddTHHmmssfff}-{Guid.NewGuid():N}.json");

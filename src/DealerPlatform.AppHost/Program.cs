@@ -49,10 +49,12 @@ var api = builder.AddDotnetProject("api", "../DealerPlatform.Api/DealerPlatform.
     .WithEnvironment("Redis__ConnectionString", redis)
     .WithEnvironment("Security__Kek__Provider", "Local")
     .WithEnvironment("Encryption__LocalKek", kek)
-    .WithEnvironment("Crm__Unsubscribe__SigningKey", unsubscribeKey)
-    // Plan 7 Task 11: account emails (invitations, password resets) are written to this git-ignored folder, one JSON file each, for the
-    // end-to-end tests and for opening an invitation by hand. The API accepts the setting in Development only.
-    .WithEnvironment("Account__DevelopmentMailFolder", devMailFolder);
+    .WithEnvironment("Crm__Unsubscribe__SigningKey", unsubscribeKey);
+// Plan 7 Task 11: account emails (invitations, password resets) are written to this git-ignored folder, one JSON file each, for the
+// end-to-end tests and for opening an invitation by hand. The API accepts the setting in Development only. Only when running locally
+// (`aspire run`), never in a published manifest: the path is this machine's.
+if (builder.ExecutionContext.IsRunMode)
+    api.WithEnvironment("Account__DevelopmentMailFolder", devMailFolder);
 
 // The staff console's Vite dev server (Plan 6). `npm install` runs first (a separate installer resource), then `npm run dev`. The reference
 // injects the API's address (API_HTTPS), which vite.config.ts proxies the server's paths to. Vite serves HTTPS with its own self-signed

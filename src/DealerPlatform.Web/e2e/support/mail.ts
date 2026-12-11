@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { expect } from "@playwright/test";
@@ -23,14 +23,28 @@ interface MailFile {
   createdAt: string;
 }
 
-function invitesTo(email: string): MailFile[] {
+/** One mail file, or undefined when it cannot be read as one (half written, or not ours): such files are skipped. */
+function readMail(path: string): MailFile | undefined {
+  try {
+    const mail = JSON.parse(readFileSync(path, "utf8")) as Partial<MailFile>;
+    return typeof mail.kind === "string" && typeof mail.to === "string" && typeof mail.link === "string" ? (mail as MailFile) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The invitations to `email`, oldest first, with their files. */
+function invitesTo(email: string): { path: string; mail: MailFile }[] {
   const folder = mailFolder();
   if (!existsSync(folder)) return [];
   return readdirSync(folder)
     .filter((name) => name.endsWith(".json"))
     .sort()
-    .map((name) => JSON.parse(readFileSync(join(folder, name), "utf8")) as MailFile)
-    .filter((mail) => mail.kind === "Invite" && mail.to.toLowerCase() === email.toLowerCase());
+    .flatMap((name) => {
+      const path = join(folder, name);
+      const mail = readMail(path);
+      return mail !== undefined && mail.kind === "Invite" && mail.to.toLowerCase() === email.toLowerCase() ? [{ path, mail }] : [];
+    });
 }
 
 /**
@@ -45,7 +59,9 @@ export async function invitationToken(email: string): Promise<string> {
     })
     .toBeGreaterThan(0);
   const latest = invitesTo(email).at(-1);
-  const token = latest === undefined ? null : new URL(latest.link).searchParams.get("token");
+  const token = latest === undefined ? null : new URL(latest.mail.link).searchParams.get("token");
+  // The token is read once: the file is removed so an invitation does not stay on disk longer than the test needs it.
+  if (latest !== undefined) rmSync(latest.path, { force: true });
   if (token === null || token === "") throw new Error("The invitation link carries no token.");
   return token;
 }

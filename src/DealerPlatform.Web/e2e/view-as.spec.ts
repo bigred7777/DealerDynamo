@@ -9,6 +9,8 @@ import { startViewAs, stopViewAs, viewAsBanner, viewAsButton } from "./support/v
 
 // A sign-in may wait up to 30 seconds for a fresh authenticator code, so each test gets more time than the default.
 test.describe.configure({ timeout: 120_000 });
+// No trace: a failure would keep the view's session id, an invitation token and a throwaway password in test-results/.
+test.use({ trace: "off" });
 
 const reason = "End-to-end test: walking the test dealer through their settings";
 

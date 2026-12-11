@@ -61,7 +61,7 @@ SendGrid account, this is where you enter and replace its keys. See "Entering an
 
 ### Messaging settings
 
-The settings you can change yourself, such as sending hours, quiet hours, your postal address, appointment reminder timing, the lead
+The settings you can change yourself, such as sending hours (when texts may go out), your postal address, appointment reminder timing, the lead
 response target, the email sender name, the texting sender name and the campaign sending rate. Choose "Whole group" or a store at the
 top. A store's own value replaces your group's value at that store; you can clear a store's own value so it follows the group again.
 
@@ -118,7 +118,7 @@ DealerDynamo.
 
 **What is stored and what is never shown.** The keys are encrypted when they are saved and are never shown again, to you or to
 DealerDynamo staff. The page shows only the last few characters ("Key ending 91c7"), when the keys were last changed and by whom. The
-key fields are emptied after every attempt.
+secret fields (the Auth Token, the API key secret, the SendGrid key) are emptied after every attempt.
 
 **The first keys do not switch the connection on.** DealerDynamo switches a new connection on once your keys are accepted; the page says
 so. After that, replacing the keys takes effect straight away: messages are sent with the new keys at once.

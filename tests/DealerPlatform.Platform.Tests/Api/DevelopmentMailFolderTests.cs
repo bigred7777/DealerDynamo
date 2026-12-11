@@ -64,6 +64,20 @@ public sealed class DevelopmentMailFolderTests : IDisposable
             Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, File.GetUnixFileMode(file));
     }
 
+    [Fact]
+    public async Task An_existing_folder_is_tightened_to_the_owner_only()
+    {
+        if (OperatingSystem.IsWindows())
+            return;
+        Directory.CreateDirectory(_folder, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute | UnixFileMode.GroupRead
+            | UnixFileMode.GroupExecute | UnixFileMode.OtherRead | UnixFileMode.OtherExecute);
+
+        await Sender(Config(withFolder: true), "Development")
+            .SendAsync(new AccountEmail(AccountEmailKind.Invite, "admin@example.com", "https://localhost/account/accept-invite?token=abc"), CancellationToken.None);
+
+        Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute, File.GetUnixFileMode(_folder));
+    }
+
     [Theory]
     [InlineData("Production")]
     [InlineData("Staging")]

@@ -56,6 +56,8 @@ aspire secret get Parameters:operator-password
 
 `aspire secret list` shows every entry and `aspire secret path` shows where the file is (under `.aspire/secrets` in your home folder, one file per environment; the local host uses `Development`). Keep those secrets and the SQL volume together: the encryption key protects data in the database, so if you delete one, delete the other too (`docker volume ls` shows the volume, named after the AppHost).
 
+If the API stops at startup with a missing `src/DealerPlatform.Api/wwwroot/` folder (after a web build's `wwwroot` was deleted), rebuild it once with `dotnet build src/DealerPlatform.Api --no-incremental`.
+
 In local development no email is sent. The API writes each account email (invitations, password resets) as a JSON file to `src/DealerPlatform.Web/playwright/.mail/` (git-ignored; the AppHost sets `Account:DevelopmentMailFolder`, which the API refuses outside Development). To accept an invitation by hand, open the file's `link` with the web app's own address in place of `https://localhost`. The end-to-end tests read the same folder.
 
 ### The staff console

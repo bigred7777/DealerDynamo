@@ -7,6 +7,8 @@ import { createTestDealer, type TestDealer } from "./support/dealers";
 // used by the next ones (each sign-in needs its own authenticator code, so the account is made once).
 // A sign-in may wait up to 30 seconds for a fresh authenticator code, so each test gets more time than the default.
 test.describe.configure({ mode: "serial", timeout: 120_000 });
+// No trace: a failure would keep the invitation token and the administrator's throwaway password in test-results/.
+test.use({ trace: "off" });
 
 let dealer: TestDealer;
 let adminContext: BrowserContext | undefined;
@@ -49,8 +51,9 @@ test("a new dealer's administrator accepts the invitation and lands on their are
 
   await expect(adminPage).toHaveURL(/\/admin$/);
   await expect(adminPage.getByRole("heading", { level: 1, name: "Overview" })).toBeVisible();
-  // The menu's header names the dealer (the area's name line, "{dealer} Admin").
-  await expect(adminPage.getByText(dealer.name, { exact: true }).first()).toBeVisible();
+  // The side menu's name line says "{dealer} Admin" (inside the header that holds the main menu, not the page's own headings).
+  const sidebar = adminPage.getByRole("banner").filter({ has: adminPage.getByRole("navigation", { name: "Main menu" }) });
+  await expect(sidebar.getByText(`${dealer.name} Admin`, { exact: true })).toBeVisible();
   await expect(adminPage.getByRole("button", { name: "Sign out" })).toBeVisible();
 });
 

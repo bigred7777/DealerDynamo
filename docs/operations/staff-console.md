@@ -355,8 +355,8 @@ change themselves).
 - If you simply go elsewhere in the console, the view stays open until its time runs out, and a message says how long; "View as dealer
   admin" on the dealer's page offers to carry on with it. Reloading the page carries on with the same view.
 
-**Everything is recorded.** Every page you open while viewing as the dealer is recorded against you with the view's reason, not only the
-changes you make, so open only the pages you need. The dealer's own History shows "DealerDynamo staff" for your changes and for each
+**Everything is recorded.** Every request made while viewing (every page you open) is recorded against you; the reason is recorded when
+the view starts, and each change you save carries it too. So open only the pages you need. The dealer's own History shows "DealerDynamo staff" for your changes and for each
 view's start and end, never your name.
 
 ---
