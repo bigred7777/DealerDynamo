@@ -1,4 +1,5 @@
 import createClient, { type Client, type ClientPathsWithMethod, type FetchResponse, type MaybeOptionalInit, type Middleware } from "openapi-fetch";
+import { checkImpersonationHeaders } from "./impersonation";
 import { NetworkError, problemType } from "./problem";
 import { currentSessionGeneration, notifyUnauthorized, SessionEndedError } from "./queryClient";
 import type { paths } from "./schema";
@@ -42,6 +43,9 @@ function origin(): string {
  * global fetch is looked up per request, so a test's mock network (installed after this module loads) sees every request.
  */
 async function send(request: Request): Promise<Response> {
+  // The impersonation headers travel only on the allow-list's operations, both or neither, judged on the request as it will be
+  // sent: final method, normalized address and headers (after every middleware). Refused before anything reaches the network.
+  checkImpersonationHeaders(request, origin());
   // The last check, in the same synchronous run as the fetch call: nothing can end the session between it and the bytes leaving.
   const session = boundSessions.get(request);
   if (session === undefined) {
@@ -148,6 +152,9 @@ function antiforgery(boundTo: number | undefined): Middleware {
       if (options.fetch !== send) {
         throw new Error("A request cannot bring its own fetch.");
       }
+      // Checked here too, before a write asks for its token: a refused request sends nothing at all. `send` checks again on what is
+      // really sent (after any later middleware, and on the retry).
+      checkImpersonationHeaders(request, origin());
       // The session this request belongs to: given, or read before anything is awaited.
       const session = boundTo ?? currentSessionGeneration();
       if (session !== currentSessionGeneration()) {

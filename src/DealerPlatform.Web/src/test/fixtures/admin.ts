@@ -1,0 +1,656 @@
+import { http, HttpResponse, type HttpHandler } from "msw";
+import type { components } from "../../api/schema";
+import type { SessionEndReason } from "../../features/admin/area/sessionEnd";
+import { settingCatalog } from "../../features/settings/settingCatalog";
+import { problemResponse, testAntiforgeryToken } from "../handlers";
+import type { SettingRowFixture, SettingView } from "./settings";
+import { fakeRooftopId, fakeServerNow } from "./tenants";
+
+export type AdminOverview = components["schemas"]["AdminOverviewView"];
+export type AdminChannel = components["schemas"]["AdminChannelView"];
+export type AdminRooftop = components["schemas"]["AdminRooftopView"];
+export type AdminOnboarding = components["schemas"]["AdminOnboardingView"];
+export type AdminEntitlement = components["schemas"]["AdminEntitlementView"];
+export type AdminUsage = components["schemas"]["AdminUsageView"];
+export type AdminLeadSource = components["schemas"]["AdminLeadSourceView"];
+export type AdminConnection = components["schemas"]["AdminConnectionView"];
+export type AdminHistory = components["schemas"]["AdminHistoryView"];
+export type TenantStatus = AdminOverview["status"];
+
+/**
+ * Who the fake's requests come from (the sign-in cookie it cannot see):
+ * - `dealerAdmin`: a dealership user holding `tenant.admin` (and `crm.configure`) at every store;
+ * - `dealerUser`: a dealership user with `crm.configure` but not `tenant.admin` (a general or sales manager);
+ * - `operator`: a DealerDynamo staff member (with or without the impersonation headers);
+ * - `signedOut`: nobody.
+ */
+export type FakeAdminCaller = "dealerAdmin" | "dealerUser" | "operator" | "signedOut";
+
+/** One stored impersonation session of the fake's dealer. */
+export interface SessionFixture {
+  sessionId: string;
+  startedAt: string;
+  expiresAt: string;
+  endedAt?: string | null;
+  /** Started by the calling staff member (default true). */
+  mine?: boolean;
+  /** Default "Walk the dealer through the keys screen". A blank reason makes the session invalid, as on the server. */
+  reason?: string;
+}
+
+/** One request the fake received, with the impersonation headers it carried. Never a body or another header. */
+export interface AdminRequest {
+  method: string;
+  /** The path, without the query string. */
+  path: string;
+  query: string;
+  tenantHeader: string | null;
+  sessionHeader: string | null;
+  /** Either impersonation header was present. */
+  impersonated: boolean;
+}
+
+export interface FakeAdminOptions {
+  /** The fake's one dealer. Requests naming another dealer are answered as for an unknown dealer. */
+  tenantId: string;
+  caller?: FakeAdminCaller;
+  status?: TenantStatus;
+  name?: string;
+  /** The dealer's stores, in name order (the server's). Default one store. */
+  rooftops?: AdminRooftop[];
+  trialEndsAt?: string | null;
+  channels?: AdminChannel[];
+  onboarding?: AdminOnboarding;
+  entitlements?: AdminEntitlement[];
+  /** Usage per unit: `group` for the dealer-level entry, else the store's id. */
+  usage?: Partial<Record<string, AdminUsage[]>>;
+  leadSources?: AdminLeadSource[];
+  connections?: AdminConnection[];
+  /** History newest first, as the server orders it; the fake applies `take`. */
+  history?: AdminHistory[];
+  settings?: SettingRowFixture[];
+  sessions?: SessionFixture[];
+  /** The server's clock. Default `fakeServerNow`. */
+  now?: () => Date;
+}
+
+/** A held request: `arrived` resolves when the fake has received it; it is answered after `release()`. */
+export interface HeldRequest {
+  arrived: Promise<void>;
+  release: () => void;
+}
+
+export interface FakeAdminServer {
+  handlers: HttpHandler[];
+  /** Every request received, in order. */
+  requests: AdminRequest[];
+  /** The requests that carried either impersonation header. */
+  impersonatedRequests: () => AdminRequest[];
+  sessions: () => readonly Readonly<Required<SessionFixture>>[];
+  settingRows: () => readonly SettingRowFixture[];
+  connections: () => readonly AdminConnection[];
+  /** Ends a session as another staff member would (the next request with it is refused `impersonation-ended`). */
+  endSession: (sessionId: string) => void;
+  setStatus: (status: TenantStatus) => void;
+  /** The provider refuses the next key entry with this code (400 `errors.credentials`, with the connection's new ETag). */
+  refuseNextKeys: (code: string) => void;
+  /** The next key entry is for another provider account (409 `account-changed`, with the new ETag). */
+  nextKeysFromAnotherAccount: () => void;
+  /** Holds the next request to `method path` until released. */
+  hold: (method: string, path: string) => HeldRequest;
+}
+
+const defaultReason = "Walk the dealer through the keys screen";
+const sessionLifetimeMs = 30 * 60_000;
+const sessionMaximumMs = 8 * 60 * 60_000;
+const maxHistoryTake = 200;
+const defaultHistoryTake = 50;
+const guid = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+const emptyGuid = "00000000-0000-0000-0000-000000000000";
+
+let sequence = 0;
+function nextVersion(): string {
+  sequence += 1;
+  return btoa(`a${String(sequence).padStart(7, "0")}`);
+}
+const quoted = (rowVersion: string) => `"${rowVersion}"`;
+
+/** Records the session end reasons the area reported, in order. */
+export interface SessionLossRecorder {
+  reasons: SessionEndReason[];
+  onSessionLost: (reason: SessionEndReason) => void;
+}
+
+export function recordSessionLosses(): SessionLossRecorder {
+  const reasons: SessionEndReason[] = [];
+  return { reasons, onSessionLost: (reason) => reasons.push(reason) };
+}
+
+/** A made-up session id. */
+export function fakeSessionId(n: number): string {
+  return `00000000-0000-4000-8000-0000000e${String(n).padStart(4, "0")}`;
+}
+
+/** A live session of the calling staff member, started 10 minutes before `now`, expiring 20 minutes after it. */
+export function liveSession(n: number, now: Date = fakeServerNow, overrides: Partial<SessionFixture> = {}): SessionFixture {
+  return {
+    sessionId: fakeSessionId(n),
+    startedAt: new Date(now.getTime() - 10 * 60_000).toISOString(),
+    expiresAt: new Date(now.getTime() + 20 * 60_000).toISOString(),
+    ...overrides,
+  };
+}
+
+/** A made-up dealer-owned connection (Twilio texting unless overridden), keys saved. */
+export function adminConnection(n: number, overrides: Partial<AdminConnection> = {}): AdminConnection {
+  return {
+    id: `00000000-0000-4000-8000-0000000cc${String(n).padStart(3, "0")}`,
+    channel: "Sms",
+    provider: "Twilio",
+    rooftopId: null,
+    ownership: "Dealer",
+    status: "Active",
+    secretHint: "1234",
+    secretSetAt: "2026-12-01T12:00:00Z",
+    secretSetBy: "Dana Example",
+    lastVerifiedAt: "2026-12-01T12:00:00Z",
+    lastErrorCode: null,
+    rowVersion: nextVersion(),
+    providerHandlesStopReply: null,
+    ...overrides,
+  };
+}
+
+const forbidden = (title: string, extensions: Record<string, unknown> = {}) => problemResponse(403, "forbidden", title, extensions);
+const invalid = (field: string, message: string) =>
+  problemResponse(400, "validation-failed", "The request is not valid.", { detail: "One or more fields are invalid.", errors: { [field]: message } });
+const notFound = (title: string) => problemResponse(404, "not-found", title);
+const stale = () => problemResponse(412, "precondition-failed", "The resource was changed by someone else.");
+const preconditionRequired = () => problemResponse(428, "precondition-required", "This update needs an If-Match header.");
+const tenantAccessDenied = () => problemResponse(403, "tenant-access-denied", "Access to the dealership is not available for this account.");
+const rooftopNotFound = () => notFound("The rooftop was not found.");
+
+/** The If-Match header as the server reads it: absent (or blank), one strong quoted value, or malformed. */
+function readIfMatch(request: Request): { kind: "absent" } | { kind: "malformed" } | { kind: "value"; value: string } {
+  const raw = request.headers.get("If-Match");
+  if (raw === null || raw.trim() === "") return { kind: "absent" };
+  const value = raw.trim();
+  return /^"[^",]+"$/.test(value) ? { kind: "value", value } : { kind: "malformed" };
+}
+
+type Area = "admin" | "settings" | "ops";
+
+/** What the pipeline worked out for a request that got through it. */
+interface Passed {
+  /** Under a valid impersonation session (staff viewing as the dealer). */
+  session: boolean;
+}
+
+/**
+ * For a test about a dealer the server does not know: what the server answers when the impersonation header (or the session route)
+ * names an unknown dealer. Add them before (`server.use(...unknownDealerHandlers(), ...fake.handlers)`) so a fake's own dealer wins.
+ * The start of a session checks the reason before the dealer, as the server does.
+ */
+export function unknownDealerHandlers(): HttpHandler[] {
+  const unknownTenant = () => notFound("The tenant was not found.");
+  const unknownSession = () => notFound("The tenant or session was not found.");
+  return [
+    http.all(/\/api\/(admin|settings)(\/|$|\?)/, ({ request }) =>
+      request.headers.get("X-Impersonate-Tenant") === null ? undefined : unknownTenant(),
+    ),
+    http.get("/ops/tenants/:tenantId/impersonation", unknownTenant),
+    http.post("/ops/tenants/:tenantId/impersonation", async ({ request }) => {
+      const body = (await request.json()) as { reason?: string | null };
+      const reason = (body.reason ?? "").trim();
+      return reason === "" || reason.length > 500 ? invalid("reason", "Required, 1 to 500 characters.") : unknownTenant();
+    }),
+    http.post("/ops/tenants/:tenantId/impersonation/:sessionId/renew", unknownSession),
+    http.delete("/ops/tenants/:tenantId/impersonation/:sessionId", unknownSession),
+  ];
+}
+
+/**
+ * MSW handlers for the dealer administration API (`/api/admin`), the dealer settings API (`/api/settings`) and the impersonation
+ * sessions (`/ops/tenants/{id}/impersonation`), with the real server's status codes, reason codes and order of checks (see Task 2
+ * report, Phase 1, section 6): the tenant resolution middleware first (impersonation headers, sign-in, dealer status, sessions),
+ * then antiforgery on writes, then the permission filters, then each handler's own checks. It is never more permissive than the
+ * server, and records which requests carried the impersonation headers.
+ */
+export function fakeAdminServer(options: FakeAdminOptions): FakeAdminServer {
+  const { tenantId } = options;
+  const caller = options.caller ?? "dealerAdmin";
+  const now = options.now ?? (() => fakeServerNow);
+  let status: TenantStatus = options.status ?? "Active";
+  const rooftops: AdminRooftop[] = options.rooftops ?? [{ rooftopId: fakeRooftopId(1), name: "Example Motors North" }];
+  let settingRows: SettingRowFixture[] = [...(options.settings ?? [])];
+  let connections: AdminConnection[] = [...(options.connections ?? [])];
+  let sessions: Required<SessionFixture>[] = (options.sessions ?? []).map((s) => ({ endedAt: null, mine: true, reason: defaultReason, ...s }));
+  const requests: AdminRequest[] = [];
+  const holds = new Map<string, { arrive: () => void; released: Promise<void> }>();
+  let keyRefusal: string | undefined;
+  let anotherAccount = false;
+
+  const same = (id: string | null | undefined) => id !== null && id !== undefined && id.toLowerCase() === tenantId.toLowerCase();
+  const isRooftop = (id: string) => rooftops.some((r) => r.rooftopId.toLowerCase() === id.toLowerCase());
+  const nowMs = () => now().getTime();
+
+  function record(request: Request): void {
+    const url = new URL(request.url);
+    const tenantHeader = request.headers.get("X-Impersonate-Tenant");
+    const sessionHeader = request.headers.get("X-Impersonation-Session");
+    requests.push({
+      method: request.method,
+      path: url.pathname,
+      query: url.search,
+      tenantHeader,
+      sessionHeader,
+      impersonated: tenantHeader !== null || sessionHeader !== null,
+    });
+  }
+
+  async function heldIfAsked(request: Request): Promise<void> {
+    const key = `${request.method} ${new URL(request.url).pathname}`;
+    const hold = holds.get(key);
+    if (hold === undefined) return;
+    holds.delete(key);
+    hold.arrive();
+    await hold.released;
+  }
+
+  /** `ImpersonationSessions.ValidateAsync`: the refusal code, or undefined for the caller's own live session. */
+  function sessionRefusal(header: string): string | undefined {
+    if (!guid.test(header) || header === emptyGuid) return "impersonation-invalid";
+    const row = sessions.find((s) => s.sessionId.toLowerCase() === header.toLowerCase());
+    if (row === undefined || !row.mine || Date.parse(row.startedAt) > nowMs() || row.reason.trim() === "") return "impersonation-invalid";
+    if (status === "Closed") return "tenant-closed";
+    if (row.endedAt !== null) return "impersonation-ended";
+    if (Date.parse(row.expiresAt) <= nowMs()) return "impersonation-expired";
+    return undefined;
+  }
+
+  /**
+   * The request pipeline up to the handler. `marked`: the endpoint allows impersonated writes (only `PUT /api/settings/{key}`).
+   * Returns the refusal, or what the handler needs to know.
+   */
+  async function pipeline(request: Request, area: Area, marked = false, pathTenant?: string): Promise<Response | Passed | undefined> {
+    // Another dealer's request is not this fake's: it falls through to the next handler (another fake, or `unknownDealerHandlers`).
+    const named = request.headers.get("X-Impersonate-Tenant")?.trim();
+    if (named !== undefined && guid.test(named) && named !== emptyGuid && !same(named)) return undefined;
+    if (pathTenant !== undefined && !same(pathTenant)) return undefined;
+    record(request);
+    await heldIfAsked(request);
+    const tenantHeader = request.headers.get("X-Impersonate-Tenant");
+    const sessionHeader = request.headers.get("X-Impersonation-Session");
+    const write = !["GET", "HEAD"].includes(request.method);
+
+    // TenantResolutionMiddleware, in its order.
+    if (tenantHeader === null && sessionHeader !== null) {
+      return forbidden("X-Impersonation-Session is only valid with X-Impersonate-Tenant.");
+    }
+    if (tenantHeader !== null && caller !== "operator") {
+      return forbidden("Impersonation is only available to platform operators.");
+    }
+    if (caller === "signedOut") {
+      return problemResponse(401, "unauthenticated", "Sign-in required.");
+    }
+    if (caller !== "operator") {
+      if (area === "ops") return forbidden("You do not have permission to do this.");
+      if (status !== "Active" && status !== "Trial") return tenantAccessDenied();
+    } else if (area === "ops") {
+      // The header is ignored by the middleware on /ops; the operator group refuses it.
+      if (tenantHeader !== null) return forbidden("Impersonation sessions cannot be changed or read while impersonating.");
+      return { session: false };
+    } else {
+      if (tenantHeader === null) return tenantAccessDenied();
+      const value = tenantHeader.trim();
+      if (value.includes(",") || !guid.test(value) || value === emptyGuid) {
+        return invalid("X-Impersonate-Tenant", "X-Impersonate-Tenant must be one tenant id.");
+      }
+      if (write) {
+        if (status === "Closed") return forbidden("A closed dealership can only be viewed.", { reasonCode: "tenant-closed" });
+        if (!marked) return forbidden("Impersonation is read-only.");
+        if (sessionHeader === null) {
+          return forbidden("Impersonation is read-only.", { detail: "Start an impersonation session and send its id in X-Impersonation-Session." });
+        }
+      }
+      if (sessionHeader !== null) {
+        const refusal = sessionRefusal(sessionHeader);
+        if (refusal !== undefined) {
+          return forbidden("The impersonation session is not valid.", {
+            detail: "It may have expired or ended, or belong to another operator or dealership. Start or renew a session.",
+            reasonCode: refusal,
+          });
+        }
+      }
+    }
+
+    // Antiforgery, on every write.
+    if (write && request.headers.get("X-CSRF-TOKEN") !== testAntiforgeryToken) {
+      return problemResponse(400, "antiforgery-invalid", "The antiforgery token is missing or invalid.");
+    }
+
+    // The permission filters.
+    const session = caller === "operator" && sessionHeader !== null;
+    if (area === "admin" && !(caller === "dealerAdmin" || session)) {
+      return forbidden("You do not have permission to do this.", { detail: "This needs the permission at every rooftop of the dealership." });
+    }
+    if (area === "settings" && caller === "operator" && !session) {
+      return forbidden("You do not have permission to do this.");
+    }
+    return { session };
+  }
+
+  const find = (key: string, rooftopId: string | null) =>
+    settingRows.find((r) => r.key === key && (r.rooftopId ?? "").toLowerCase() === (rooftopId ?? "").toLowerCase());
+
+  const views = (rooftopId: string | null): SettingView[] =>
+    settingCatalog.map((d) => {
+      const own = d.scope !== "Tenant" && rooftopId !== null ? find(d.key, rooftopId) : undefined;
+      const group = d.scope !== "Rooftop" ? find(d.key, null) : undefined;
+      const fits = rooftopId === null ? d.scope !== "Rooftop" : d.scope !== "Tenant";
+      const level = d.scope === "Tenant" ? null : rooftopId;
+      return {
+        key: d.key,
+        value: own?.value ?? group?.value ?? d.defaultValue,
+        source: own !== undefined ? "rooftop" : group !== undefined ? "tenant" : "default",
+        editable: d.tier === "Dealer" && fits,
+        type: d.serverType,
+        scope: d.scope,
+        editableBy: d.tier,
+        enumValues: d.control.type === "choice" ? d.control.options.map((o) => o.value) : null,
+        rowVersion: find(d.key, level)?.rowVersion ?? null,
+      };
+    });
+
+  /** The value check of the catalog (the server's validators are richer; the fake refuses at least what these refuse). */
+  function valueProblem(key: string, value: string): string | undefined {
+    const definition = settingCatalog.find((d) => d.key === key);
+    if (definition === undefined) return "Unknown setting.";
+    const trimmed = value.trim();
+    if (trimmed === "") return "A value is required.";
+    const control = definition.control;
+    if (control.type === "number") {
+      const n = Number(trimmed);
+      if (!Number.isInteger(n)) return "Must be a whole number.";
+      if (n < control.min || n > control.max) return `Must be between ${String(control.min)} and ${String(control.max)}.`;
+    }
+    if (control.type === "yesNo" && trimmed !== "true" && trimmed !== "false") return "Must be true or false.";
+    if (control.type === "time" && (!/^\d{2}:\d{2}$/.test(trimmed) || trimmed < control.earliest || trimmed > control.latest)) {
+      return `Must be a time from ${control.earliest} to ${control.latest}.`;
+    }
+    if (control.type === "text" && trimmed.length > control.maxLength) return `At most ${String(control.maxLength)} characters.`;
+    return undefined;
+  }
+
+  /** A GUID query value: absent, valid, or malformed (the framework's binding refuses it with 400 before the filters). */
+  function guidQuery(request: Request, name: string): { kind: "absent" } | { kind: "malformed" } | { kind: "value"; value: string } {
+    const raw = new URL(request.url).searchParams.get(name);
+    if (raw === null || raw === "") return { kind: "absent" };
+    return guid.test(raw) ? { kind: "value", value: raw } : { kind: "malformed" };
+  }
+  const badQuery = (name: string) => invalid(name, `The value is not valid for ${name}.`);
+
+  const read = (path: string, answer: (request: Request) => Response | Promise<Response>, area: Area = "admin") =>
+    http.get(path, async ({ request }) => {
+      const passed = await pipeline(request, area);
+      if (passed === undefined) return undefined;
+      return passed instanceof Response ? passed : answer(request);
+    });
+
+  const handlers: HttpHandler[] = [
+    read("/api/admin/overview", () =>
+      HttpResponse.json({
+        name: options.name ?? "Example Motors Group",
+        status,
+        trialEndsAt: options.trialEndsAt ?? null,
+        channels: options.channels ?? [],
+        rooftops,
+      } satisfies AdminOverview),
+    ),
+    read("/api/admin/onboarding", () => HttpResponse.json(options.onboarding ?? { tracks: [] })),
+    read("/api/admin/entitlements", () => HttpResponse.json(options.entitlements ?? [])),
+    read("/api/admin/usage", (request) => {
+      const rooftop = guidQuery(request, "rooftopId");
+      if (rooftop.kind === "malformed") return badQuery("rooftopId");
+      if (rooftop.kind === "absent") return HttpResponse.json(options.usage?.["group"] ?? []);
+      if (!isRooftop(rooftop.value)) return rooftopNotFound();
+      return HttpResponse.json(options.usage?.[rooftop.value] ?? []);
+    }),
+    read("/api/admin/usage/stores", () =>
+      HttpResponse.json([
+        { rooftopId: null, usage: options.usage?.["group"] ?? [] },
+        ...rooftops.map((r) => ({ rooftopId: r.rooftopId, usage: options.usage?.[r.rooftopId] ?? [] })),
+      ]),
+    ),
+    read("/api/admin/lead-sources", () => HttpResponse.json(options.leadSources ?? [])),
+    read("/api/admin/connections", () => HttpResponse.json(connections)),
+    read("/api/admin/history", (request) => {
+      const raw = new URL(request.url).searchParams.get("take");
+      let take = defaultHistoryTake;
+      if (raw !== null && raw !== "") {
+        if (!/^-?\d+$/.test(raw)) return badQuery("take");
+        take = Number(raw);
+        if (take < 1) return invalid("take", `From 1 to ${String(maxHistoryTake)}.`);
+      }
+      return HttpResponse.json((options.history ?? []).slice(0, Math.min(take, maxHistoryTake)));
+    }),
+
+    http.put("/api/admin/connections/:connectionId/secret", async ({ request, params }) => {
+      const passed = await pipeline(request, "admin");
+      if (passed === undefined || passed instanceof Response) return passed;
+      // The handler's own refusal of impersonation is unreachable: the middleware refused it first (not marked).
+      const body = (await request.json()) as { credentials?: Record<string, unknown> | null };
+      const credentials = body.credentials;
+      if (credentials === undefined || credentials === null) return invalid("credentials", "Required.");
+      const ifMatch = readIfMatch(request);
+      if (ifMatch.kind === "absent") return preconditionRequired();
+      if (ifMatch.kind === "malformed") return stale();
+      const target = connections.find((c) => c.id.toLowerCase() === String(params["connectionId"]).toLowerCase());
+      if (target === undefined || target.ownership !== "Dealer") return notFound("The connection was not found.");
+      const fields = target.provider === "Twilio" ? ["twilioAuthToken", "twilioApiKeySid", "twilioApiKeySecret"] : ["sendGridApiKey"];
+      const foreign = Object.keys(credentials).find((name) => credentials[name] !== undefined && credentials[name] !== null && !fields.includes(name));
+      if (foreign !== undefined) return invalid(`credentials.${foreign}`, "Not a field of this provider.");
+      const required = target.provider === "Twilio" ? "twilioAuthToken" : "sendGridApiKey";
+      const secret = credentials[required];
+      if (typeof secret !== "string" || secret.trim() === "" || /[\s\p{Cc}]/u.test(secret)) return invalid(`credentials.${required}`, "Required.");
+      if (target.rowVersion === null || ifMatch.value !== quoted(target.rowVersion)) return stale();
+      const replace = (changes: Partial<AdminConnection>): AdminConnection => {
+        const changed = { ...target, ...changes, rowVersion: nextVersion() };
+        connections = connections.map((c) => (c === target ? changed : c));
+        return changed;
+      };
+      if (keyRefusal !== undefined) {
+        const code = keyRefusal;
+        keyRefusal = undefined;
+        const changed = replace({ lastErrorCode: code });
+        return problemResponse(
+          400,
+          "validation-failed",
+          "The request is not valid.",
+          { detail: "One or more fields are invalid.", errors: { credentials: code } },
+          { ETag: quoted(changed.rowVersion ?? "") },
+        );
+      }
+      if (anotherAccount) {
+        anotherAccount = false;
+        const changed = replace({});
+        return problemResponse(409, "conflict", "These keys are for a different account.", { reasonCode: "account-changed" }, {
+          ETag: quoted(changed.rowVersion ?? ""),
+        });
+      }
+      const at = now().toISOString();
+      const changed = replace({
+        secretHint: secret.slice(-4),
+        secretSetAt: at,
+        secretSetBy: "Dana Example",
+        lastVerifiedAt: at,
+        lastErrorCode: null,
+        status: target.status === "AuthFailed" ? "Active" : target.status,
+      });
+      return new HttpResponse(null, { status: 204, headers: { ETag: quoted(changed.rowVersion ?? "") } });
+    }),
+
+    http.get("/api/settings", async ({ request }) => {
+      const passed = await pipeline(request, "settings");
+      if (passed === undefined || passed instanceof Response) return passed;
+      const rooftop = guidQuery(request, "rooftopId");
+      if (rooftop.kind === "malformed") return badQuery("rooftopId");
+      if (rooftop.kind === "value" && !isRooftop(rooftop.value)) return rooftopNotFound();
+      return HttpResponse.json(views(rooftop.kind === "value" ? rooftop.value : null));
+    }),
+
+    http.put("/api/settings/:key", async ({ request, params }) => {
+      const passed = await pipeline(request, "settings", true);
+      if (passed === undefined || passed instanceof Response) return passed;
+      const key = String(params["key"]);
+      const body = (await request.json()) as { rooftopId?: string | null; value?: string | null };
+      const definition = settingCatalog.find((d) => d.key === key);
+      if (definition === undefined) return invalid("key", "Unknown setting.");
+      if (body.value === undefined || body.value === null) return invalid("value", "Required.");
+      const rooftopId = body.rooftopId ?? null;
+      if (rooftopId !== null && !isRooftop(rooftopId)) return rooftopNotFound();
+      const ifMatch = readIfMatch(request);
+      if (ifMatch.kind === "malformed") return stale();
+      // Under a session the operator acts with the Dealer tier, as the dealer does.
+      if (definition.tier !== "Dealer") return forbidden("This setting cannot be changed at your level.");
+      if ((rooftopId === null && definition.scope === "Rooftop") || (rooftopId !== null && definition.scope === "Tenant")) {
+        return invalid("rooftopId", "This setting is not set at this level: send a rooftopId for a rooftop setting, none for a tenant setting.");
+      }
+      const problem = valueProblem(key, body.value);
+      if (problem !== undefined) return invalid("value", problem);
+      const target = find(key, rooftopId);
+      if (target === undefined && ifMatch.kind === "value") return stale();
+      if (target !== undefined && ifMatch.kind === "absent") return preconditionRequired();
+      if (target !== undefined && ifMatch.kind === "value" && ifMatch.value !== quoted(target.rowVersion)) return stale();
+      const saved: SettingRowFixture = { key, rooftopId, value: body.value.trim(), rowVersion: nextVersion() };
+      settingRows = target === undefined ? [...settingRows, saved] : settingRows.map((r) => (r === target ? saved : r));
+      return new HttpResponse(null, { status: 204, headers: { ETag: quoted(saved.rowVersion) } });
+    }),
+
+    http.delete("/api/settings/:key", async ({ request, params }) => {
+      const passed = await pipeline(request, "settings");
+      if (passed === undefined || passed instanceof Response) return passed;
+      // The handler's own refusal of impersonation is unreachable: the middleware refused it first (not marked).
+      const key = String(params["key"]);
+      const definition = settingCatalog.find((d) => d.key === key);
+      if (definition === undefined) return invalid("key", "Unknown setting.");
+      const rooftop = guidQuery(request, "rooftopId");
+      if (rooftop.kind === "malformed") return badQuery("rooftopId");
+      if (rooftop.kind === "absent" || rooftop.value === emptyGuid) return invalid("rooftopId", "Required: only a store's own value can be cleared.");
+      if (!isRooftop(rooftop.value)) return rooftopNotFound();
+      const ifMatch = readIfMatch(request);
+      if (ifMatch.kind === "malformed") return stale();
+      // 428 comes before the tier, scope and row checks (the handler asks for If-Match before the service runs).
+      if (ifMatch.kind === "absent") return preconditionRequired();
+      if (definition.tier !== "Dealer") return forbidden("This setting cannot be changed at your level.");
+      if (definition.scope === "Tenant") return invalid("rooftopId", "This setting is set for the whole group only, so a store has no value of its own to clear.");
+      const target = find(key, rooftop.value);
+      if (target === undefined) return notFound("The store has no value of its own for this setting.");
+      if (ifMatch.value !== quoted(target.rowVersion)) return stale();
+      settingRows = settingRows.filter((r) => r !== target);
+      return new HttpResponse(null, { status: 204 });
+    }),
+
+    http.get("/ops/tenants/:tenantId/impersonation", async ({ request, params }) => {
+      const passed = await pipeline(request, "ops", false, String(params["tenantId"]));
+      if (passed === undefined || passed instanceof Response) return passed;
+      if (status === "Closed") return HttpResponse.json([]);
+      const open = sessions
+        .filter((s) => s.endedAt === null && Date.parse(s.startedAt) <= nowMs() && Date.parse(s.expiresAt) > nowMs())
+        .sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt) || b.sessionId.localeCompare(a.sessionId));
+      return HttpResponse.json(open.map((s) => ({ sessionId: s.sessionId, startedAt: s.startedAt, expiresAt: s.expiresAt, mine: s.mine })));
+    }),
+
+    http.post("/ops/tenants/:tenantId/impersonation", async ({ request, params }) => {
+      const passed = await pipeline(request, "ops", false, String(params["tenantId"]));
+      if (passed === undefined || passed instanceof Response) return passed;
+      const body = (await request.json()) as { reason?: string | null };
+      const reason = (body.reason ?? "").trim();
+      // The reason is checked before the dealer is looked up.
+      if (reason === "" || reason.length > 500) return invalid("reason", "Required, 1 to 500 characters.");
+      if (status === "Closed") {
+        return problemResponse(409, "tenant-closed", "The tenant is closed.", { detail: "A closed dealership can only be viewed, never changed." });
+      }
+      const started = now();
+      const session: Required<SessionFixture> = {
+        sessionId: fakeSessionId(100 + sessions.length),
+        startedAt: started.toISOString(),
+        expiresAt: new Date(started.getTime() + sessionLifetimeMs).toISOString(),
+        endedAt: null,
+        mine: true,
+        reason,
+      };
+      sessions = [...sessions, session];
+      return HttpResponse.json(
+        { sessionId: session.sessionId, expiresAt: session.expiresAt },
+        { status: 201, headers: { Location: `/ops/tenants/${tenantId}/impersonation/${session.sessionId}` } },
+      );
+    }),
+
+    http.post("/ops/tenants/:tenantId/impersonation/:sessionId/renew", async ({ request, params }) => {
+      const passed = await pipeline(request, "ops", false, String(params["tenantId"]));
+      if (passed === undefined || passed instanceof Response) return passed;
+      const session = sessions.find((s) => s.sessionId === String(params["sessionId"]));
+      if (session === undefined) return notFound("The tenant or session was not found.");
+      if (!session.mine) return forbidden("Only the operator who started the session can renew it.");
+      const max = Date.parse(session.startedAt) + sessionMaximumMs;
+      if (session.endedAt !== null || Date.parse(session.expiresAt) <= nowMs() || nowMs() >= max) {
+        return problemResponse(409, "impersonation-expired", "The impersonation session has ended or reached its maximum length.", {
+          detail: "Start a new session.",
+        });
+      }
+      if (status === "Closed") {
+        return problemResponse(409, "tenant-closed", "The tenant is closed.", { detail: "A closed dealership can only be viewed, never changed." });
+      }
+      const expiresAt = new Date(Math.min(nowMs() + sessionLifetimeMs, max)).toISOString();
+      sessions = sessions.map((s) => (s === session ? { ...s, expiresAt } : s));
+      return HttpResponse.json({ expiresAt });
+    }),
+
+    http.delete("/ops/tenants/:tenantId/impersonation/:sessionId", async ({ request, params }) => {
+      const passed = await pipeline(request, "ops", false, String(params["tenantId"]));
+      if (passed === undefined || passed instanceof Response) return passed;
+      const session = sessions.find((s) => s.sessionId === String(params["sessionId"]));
+      if (session === undefined) return notFound("The tenant or session was not found.");
+      if (session.endedAt === null) {
+        const endedAt = now().toISOString();
+        sessions = sessions.map((s) => (s === session ? { ...s, endedAt } : s));
+      }
+      return new HttpResponse(null, { status: 204 });
+    }),
+  ];
+
+  return {
+    handlers,
+    requests,
+    impersonatedRequests: () => requests.filter((r) => r.impersonated),
+    sessions: () => sessions,
+    settingRows: () => settingRows,
+    connections: () => connections,
+    endSession: (sessionId) => {
+      const endedAt = now().toISOString();
+      sessions = sessions.map((s) => (s.sessionId === sessionId && s.endedAt === null ? { ...s, endedAt } : s));
+    },
+    setStatus: (next) => {
+      status = next;
+    },
+    refuseNextKeys: (code) => {
+      keyRefusal = code;
+    },
+    nextKeysFromAnotherAccount: () => {
+      anotherAccount = true;
+    },
+    hold: (method, path) => {
+      let arrive: () => void = () => undefined;
+      let release: () => void = () => undefined;
+      const arrived = new Promise<void>((resolve) => {
+        arrive = resolve;
+      });
+      const released = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      holds.set(`${method} ${path}`, { arrive, released });
+      return { arrived, release };
+    },
+  };
+}

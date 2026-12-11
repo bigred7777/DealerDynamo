@@ -1,0 +1,474 @@
+import { describe, expect, it } from "vitest";
+import { testAntiforgeryToken, testProblemType } from "../handlers";
+import { server } from "../server";
+import { adminConnection, fakeAdminServer, fakeSessionId, liveSession, unknownDealerHandlers, type FakeAdminOptions } from "./admin";
+import { settingRow } from "./settings";
+import { fakeRooftopId, fakeServerNow } from "./tenants";
+
+// Fixture-level tests of the fake dealer administration server: each refusal it models, in the real server's order (Task 2 report,
+// Phase 1, section 6). Requests are made with fetch directly, so refusals the app's client would never let through are reached too.
+
+const tenantId = "00000000-0000-4000-8000-00000000d001";
+const otherTenant = "00000000-0000-4000-8000-00000000d002";
+const store = fakeRooftopId(1);
+const otherStore = fakeRooftopId(9);
+const session = fakeSessionId(1);
+const minutes = (n: number) => new Date(fakeServerNow.getTime() + n * 60_000).toISOString();
+
+interface CallOptions {
+  headers?: Record<string, string>;
+  body?: unknown;
+  /** Send the antiforgery token on a write (default true). */
+  csrf?: boolean;
+}
+
+interface Answer {
+  status: number;
+  type: string | undefined;
+  reasonCode: string | undefined;
+  errors: Record<string, unknown> | undefined;
+  title: string | undefined;
+  body: unknown;
+  etag: string | null;
+}
+
+async function call(method: string, path: string, { headers = {}, body, csrf = true }: CallOptions = {}): Promise<Answer> {
+  const sent = new Headers(headers);
+  if (method !== "GET" && csrf) sent.set("X-CSRF-TOKEN", testAntiforgeryToken);
+  const init: RequestInit = { method, headers: sent };
+  if (body !== undefined) {
+    sent.set("Content-Type", "application/json");
+    init.body = JSON.stringify(body);
+  }
+  const response = await fetch(new URL(path, globalThis.location.origin), init);
+  const text = await response.text();
+  const parsed: unknown = text === "" ? undefined : JSON.parse(text);
+  const problem = typeof parsed === "object" && parsed !== null && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {};
+  return {
+    status: response.status,
+    type: typeof problem["type"] === "string" ? problem["type"] : undefined,
+    reasonCode: typeof problem["reasonCode"] === "string" ? problem["reasonCode"] : undefined,
+    errors: typeof problem["errors"] === "object" ? (problem["errors"] as Record<string, unknown>) : undefined,
+    title: typeof problem["title"] === "string" ? problem["title"] : undefined,
+    body: parsed,
+    etag: response.headers.get("ETag"),
+  };
+}
+
+function withFake(options: Partial<FakeAdminOptions> = {}) {
+  const fake = fakeAdminServer({ tenantId, ...options });
+  server.use(...fake.handlers);
+  return fake;
+}
+
+const viewing = (sessionId: string = session, tenant: string = tenantId) => ({ "X-Impersonate-Tenant": tenant, "X-Impersonation-Session": sessionId });
+const asOperator = (extra: Partial<FakeAdminOptions> = {}) => withFake({ caller: "operator", sessions: [liveSession(1)], ...extra });
+const type = (slug: string) => testProblemType(slug);
+
+describe("fakeAdminServer: the middleware", () => {
+  it("refuses a session header without the impersonation header, from anyone", async () => {
+    withFake({ caller: "signedOut" });
+    const answer = await call("GET", "/api/admin/overview", { headers: { "X-Impersonation-Session": session } });
+    expect([answer.status, answer.type]).toEqual([403, type("forbidden")]);
+  });
+
+  it("refuses the impersonation header from a dealership user", async () => {
+    withFake({ caller: "dealerAdmin" });
+    const answer = await call("GET", "/api/admin/overview", { headers: viewing() });
+    expect([answer.status, answer.title]).toEqual([403, "Impersonation is only available to platform operators."]);
+  });
+
+  it("answers 401 when nobody is signed in", async () => {
+    withFake({ caller: "signedOut" });
+    expect((await call("GET", "/api/settings")).status).toBe(401);
+  });
+
+  it.each(["Suspended", "Closed"] as const)("refuses a dealership user of a %s dealer: tenant-access-denied", async (status) => {
+    withFake({ caller: "dealerAdmin", status });
+    const answer = await call("GET", "/api/admin/overview");
+    expect([answer.status, answer.type]).toEqual([403, type("tenant-access-denied")]);
+  });
+
+  it("refuses staff without the header outside /ops: tenant-access-denied (also /api/settings)", async () => {
+    asOperator();
+    expect((await call("GET", "/api/admin/overview")).type).toBe(type("tenant-access-denied"));
+    expect((await call("GET", "/api/settings")).type).toBe(type("tenant-access-denied"));
+  });
+
+  it.each([
+    ["not a GUID", "not-a-guid"],
+    ["two values", `${tenantId}, ${tenantId}`],
+    ["the empty GUID", "00000000-0000-0000-0000-000000000000"],
+  ])("refuses a tenant header that is %s: 400", async (_, value) => {
+    asOperator();
+    const answer = await call("GET", "/api/admin/overview", { headers: { "X-Impersonate-Tenant": value, "X-Impersonation-Session": session } });
+    expect([answer.status, answer.type]).toEqual([400, type("validation-failed")]);
+  });
+
+  it("lets another dealer's request fall through; unknownDealerHandlers answer it 404", async () => {
+    server.use(...unknownDealerHandlers());
+    const fake = asOperator();
+    const answer = await call("GET", "/api/admin/overview", { headers: viewing(session, otherTenant) });
+    expect([answer.status, answer.type]).toEqual([404, type("not-found")]);
+    expect(fake.requests).toEqual([]);
+    expect((await call("GET", "/api/admin/overview", { headers: viewing() })).status).toBe(200);
+  });
+
+  it("refuses an impersonated write to a Closed dealer with tenant-closed, before the session is checked", async () => {
+    asOperator({ status: "Closed" });
+    const answer = await call("PUT", "/api/settings/sms.enabled", { headers: viewing(fakeSessionId(99)), body: { rooftopId: store, value: "false" } });
+    expect([answer.status, answer.reasonCode]).toEqual([403, "tenant-closed"]);
+  });
+
+  it.each([
+    ["the key write", "PUT", `/api/admin/connections/${adminConnection(1).id}/secret`, { credentials: { twilioAuthToken: "test-token-not-real" } }],
+    ["the clear", "DELETE", `/api/settings/sms.enabled?rooftopId=${store}`, undefined],
+  ])("refuses %s with the headers: 403 Impersonation is read-only (before antiforgery)", async (_, method, path, body) => {
+    const fake = asOperator({ connections: [adminConnection(1)] });
+    const answer = await call(method, path, { headers: { ...viewing(), "If-Match": '"AAAA"' }, body, csrf: false });
+    expect([answer.status, answer.type, answer.title, answer.reasonCode]).toEqual([403, type("forbidden"), "Impersonation is read-only.", undefined]);
+    expect(fake.impersonatedRequests().map((r) => r.method)).toEqual([method]);
+  });
+
+  it("refuses the marked write with the tenant header alone", async () => {
+    asOperator();
+    const answer = await call("PUT", "/api/settings/sms.enabled", { headers: { "X-Impersonate-Tenant": tenantId }, body: { rooftopId: store, value: "false" } });
+    expect([answer.status, answer.title]).toEqual([403, "Impersonation is read-only."]);
+  });
+
+  it.each([
+    ["impersonation-invalid (malformed)", [liveSession(1)], "not-a-session", "impersonation-invalid"],
+    ["impersonation-invalid (unknown)", [liveSession(1)], fakeSessionId(42), "impersonation-invalid"],
+    ["impersonation-invalid (another staff member's)", [liveSession(1, fakeServerNow, { mine: false })], session, "impersonation-invalid"],
+    ["impersonation-invalid (not started)", [liveSession(1, fakeServerNow, { startedAt: minutes(5) })], session, "impersonation-invalid"],
+    ["impersonation-ended", [liveSession(1, fakeServerNow, { endedAt: minutes(-1) })], session, "impersonation-ended"],
+    ["impersonation-expired", [liveSession(1, fakeServerNow, { expiresAt: minutes(0) })], session, "impersonation-expired"],
+  ])("refuses a session that is not valid: %s", async (_, sessions, header, code) => {
+    asOperator({ sessions });
+    const answer = await call("GET", "/api/admin/overview", { headers: viewing(header) });
+    expect([answer.status, answer.type, answer.reasonCode]).toEqual([403, type("forbidden"), code]);
+  });
+
+  it("refuses the caller's own session of a Closed dealer with tenant-closed (reads too)", async () => {
+    asOperator({ status: "Closed" });
+    expect((await call("GET", "/api/settings", { headers: viewing() })).reasonCode).toBe("tenant-closed");
+  });
+
+  it("checks an ended session before its expiry", async () => {
+    asOperator({ sessions: [liveSession(1, fakeServerNow, { endedAt: minutes(-30), expiresAt: minutes(-20) })] });
+    expect((await call("GET", "/api/admin/overview", { headers: viewing() })).reasonCode).toBe("impersonation-ended");
+  });
+
+  it("sees a session ended elsewhere on the next request", async () => {
+    const fake = asOperator();
+    expect((await call("GET", "/api/admin/overview", { headers: viewing() })).status).toBe(200);
+    fake.endSession(session);
+    expect((await call("GET", "/api/admin/overview", { headers: viewing() })).reasonCode).toBe("impersonation-ended");
+  });
+});
+
+describe("fakeAdminServer: antiforgery and the permission filters", () => {
+  it("refuses a write without the antiforgery token: 400, after the middleware", async () => {
+    withFake();
+    const answer = await call("PUT", "/api/settings/sms.enabled", { body: { rooftopId: store, value: "false" }, csrf: false });
+    expect([answer.status, answer.type]).toEqual([400, type("antiforgery-invalid")]);
+  });
+
+  it("refuses /api/admin to a dealership user who is not an administrator", async () => {
+    withFake({ caller: "dealerUser" });
+    const answer = await call("GET", "/api/admin/overview");
+    expect([answer.status, answer.type]).toEqual([403, type("forbidden")]);
+    expect((await call("GET", "/api/settings")).status).toBe(200);
+  });
+
+  it("refuses bare impersonation (no session) on /api/admin and /api/settings", async () => {
+    asOperator();
+    const header = { "X-Impersonate-Tenant": tenantId };
+    expect((await call("GET", "/api/admin/overview", { headers: header })).type).toBe(type("forbidden"));
+    expect((await call("GET", "/api/settings", { headers: header })).type).toBe(type("forbidden"));
+  });
+
+  it("lets a valid session read the area and records the headers", async () => {
+    const fake = asOperator();
+    const answer = await call("GET", "/api/admin/overview", { headers: viewing() });
+    expect(answer.status).toBe(200);
+    expect(fake.requests).toEqual([
+      { method: "GET", path: "/api/admin/overview", query: "", tenantHeader: tenantId, sessionHeader: session, impersonated: true },
+    ]);
+  });
+});
+
+describe("fakeAdminServer: /api/admin handlers", () => {
+  it("answers the overview with the name and stores", async () => {
+    withFake({ name: "Example Motors Group", rooftops: [{ rooftopId: store, name: "Example Motors North" }] });
+    const answer = await call("GET", "/api/admin/overview");
+    expect(answer.body).toMatchObject({ name: "Example Motors Group", status: "Active", rooftops: [{ rooftopId: store, name: "Example Motors North" }] });
+  });
+
+  it("refuses usage for a store of another dealer: 404", async () => {
+    withFake();
+    const answer = await call("GET", `/api/admin/usage?rooftopId=${otherStore}`);
+    expect([answer.status, answer.title]).toEqual([404, "The rooftop was not found."]);
+  });
+
+  it("answers usage by store: the group first, then each store", async () => {
+    withFake();
+    expect((await call("GET", "/api/admin/usage/stores")).body).toEqual([
+      { rooftopId: null, usage: [] },
+      { rooftopId: store, usage: [] },
+    ]);
+  });
+
+  it("refuses a history take below 1, cuts one above 200 to 200 and defaults to 50", async () => {
+    const history = Array.from({ length: 250 }, (_, i) => ({
+      at: minutes(-i),
+      action: "Update",
+      entityType: "TenantSetting",
+      actor: "Dana Example",
+      what: "Setting" as const,
+      settingKey: "sms.enabled",
+      rooftopId: store,
+    }));
+    withFake({ history });
+    const refused = await call("GET", "/api/admin/history?take=0");
+    expect([refused.status, refused.errors]).toEqual([400, { take: "From 1 to 200." }]);
+    expect((await call("GET", "/api/admin/history?take=500")).body).toHaveLength(200);
+    expect((await call("GET", "/api/admin/history")).body).toHaveLength(50);
+  });
+});
+
+describe("fakeAdminServer: the key write", () => {
+  const twilio = adminConnection(1, { rowVersion: "AAAAAAAAB9E=" });
+  const managed = adminConnection(2, { ownership: "Managed", rowVersion: "AAAAAAAAB9F=" });
+  const put = (id: string, body: unknown, ifMatch?: string) =>
+    call("PUT", `/api/admin/connections/${id}/secret`, { body, headers: ifMatch === undefined ? {} : { "If-Match": ifMatch } });
+  const token = { credentials: { twilioAuthToken: "test-token-not-real-7890" } };
+
+  it("refuses missing credentials first: 400 credentials", async () => {
+    withFake({ connections: [twilio] });
+    expect((await put(twilio.id, { credentials: null })).errors).toEqual({ credentials: "Required." });
+  });
+
+  it("refuses a missing If-Match with 428 and a malformed one with 412", async () => {
+    withFake({ connections: [twilio] });
+    expect((await put(twilio.id, token)).status).toBe(428);
+    expect((await put(twilio.id, token, "AAAAAAAAB9E=")).status).toBe(412);
+  });
+
+  it("answers 404 for a managed or unknown connection", async () => {
+    withFake({ connections: [twilio, managed] });
+    expect((await put(managed.id, token, '"AAAAAAAAB9F="')).status).toBe(404);
+    expect((await put(adminConnection(3).id, token, '"AAAA"')).status).toBe(404);
+  });
+
+  it("refuses another provider's field and a blank token: 400 on the field", async () => {
+    withFake({ connections: [twilio] });
+    expect((await put(twilio.id, { credentials: { sendGridApiKey: "test-key-not-real" } }, '"AAAAAAAAB9E="')).errors).toHaveProperty(["credentials.sendGridApiKey"]);
+    expect((await put(twilio.id, { credentials: { twilioAuthToken: " " } }, '"AAAAAAAAB9E="')).errors).toHaveProperty(["credentials.twilioAuthToken"]);
+  });
+
+  it("refuses a stale version: 412", async () => {
+    withFake({ connections: [twilio] });
+    expect((await put(twilio.id, token, '"AAAAAAAAAAA="')).status).toBe(412);
+  });
+
+  it("passes on a provider refusal as 400 credentials with the new ETag", async () => {
+    const fake = withFake({ connections: [twilio] });
+    fake.refuseNextKeys("twilio-auth-failed");
+    const answer = await put(twilio.id, token, '"AAAAAAAAB9E="');
+    expect([answer.status, answer.errors]).toEqual([400, { credentials: "twilio-auth-failed" }]);
+    expect(answer.etag).toBe(`"${fake.connections()[0]?.rowVersion ?? ""}"`);
+  });
+
+  it("answers keys of another account with 409 account-changed and the new ETag", async () => {
+    const fake = withFake({ connections: [twilio] });
+    fake.nextKeysFromAnotherAccount();
+    const answer = await put(twilio.id, token, '"AAAAAAAAB9E="');
+    expect([answer.status, answer.reasonCode]).toEqual([409, "account-changed"]);
+    expect(answer.etag).not.toBeNull();
+  });
+
+  it("saves keys: 204 with an ETag; the hint is the last four characters", async () => {
+    const fake = withFake({ connections: [twilio] });
+    const answer = await put(twilio.id, token, '"AAAAAAAAB9E="');
+    expect(answer.status).toBe(204);
+    expect(fake.connections()[0]?.secretHint).toBe("7890");
+  });
+});
+
+describe("fakeAdminServer: /api/settings", () => {
+  it("refuses a list for a store outside the dealer: 404", async () => {
+    withFake();
+    expect((await call("GET", `/api/settings?rooftopId=${otherStore}`)).status).toBe(404);
+  });
+
+  it("lists every key with Dealer-tier editability", async () => {
+    withFake();
+    const views = (await call("GET", `/api/settings?rooftopId=${store}`)).body as { key: string; editable: boolean }[];
+    expect(views.find((v) => v.key === "sms.enabled")?.editable).toBe(true);
+    expect(views.find((v) => v.key === "TimeZone")?.editable).toBe(false);
+  });
+
+  const put = (key: string, body: unknown, ifMatch?: string) =>
+    call("PUT", `/api/settings/${key}`, { body, headers: ifMatch === undefined ? {} : { "If-Match": ifMatch } });
+
+  it.each([
+    ["an unknown key: 400 key", "no.such.key", { value: "1" }, undefined, 400, { key: "Unknown setting." }],
+    ["no value: 400 value", "sms.enabled", { rooftopId: store }, undefined, 400, { value: "Required." }],
+    ["a store of another dealer: 404", "sms.enabled", { rooftopId: otherStore, value: "false" }, undefined, 404, undefined],
+    ["a malformed If-Match: 412", "sms.enabled", { rooftopId: store, value: "false" }, "nope", 412, undefined],
+    ["an Operator-tier key: 403", "TimeZone", { value: "Eastern Standard Time" }, undefined, 403, undefined],
+    ["a store key at group level: 400 rooftopId", "sms.enabled", { value: "false" }, undefined, 400, { rooftopId: expect.any(String) as unknown }],
+    ["a value out of range: 400 value", "LeadResponseSlaMinutes", { value: "0" }, undefined, 400, { value: expect.any(String) as unknown }],
+    ["If-Match on a create: 412", "sms.enabled", { rooftopId: store, value: "false" }, '"AAAA"', 412, undefined],
+  ])("refuses %s", async (_, key, body, ifMatch, status, errors) => {
+    withFake();
+    const answer = await put(key, body, ifMatch);
+    expect(answer.status).toBe(status);
+    if (errors !== undefined) expect(answer.errors).toEqual(errors);
+  });
+
+  it("asks for If-Match once the row exists (428) and refuses a stale one (412)", async () => {
+    const row = settingRow("sms.enabled", "true", store);
+    withFake({ settings: [row] });
+    expect((await put("sms.enabled", { rooftopId: store, value: "false" })).status).toBe(428);
+    expect((await put("sms.enabled", { rooftopId: store, value: "false" }, '"AAAA"')).status).toBe(412);
+    const saved = await put("sms.enabled", { rooftopId: store, value: "false" }, `"${row.rowVersion}"`);
+    expect(saved.status).toBe(204);
+    expect(saved.etag).not.toBeNull();
+  });
+
+  it("lets a valid session change a setting, as the dealer's tier", async () => {
+    const fake = asOperator();
+    expect((await put("sms.enabled", { rooftopId: store, value: "false" }, undefined).then((a) => a.status))).toBe(403);
+    const answer = await call("PUT", "/api/settings/sms.enabled", { headers: viewing(), body: { rooftopId: store, value: "false" } });
+    expect(answer.status).toBe(204);
+    const refused = await call("PUT", "/api/settings/TimeZone", { headers: viewing(), body: { value: "Eastern Standard Time" } });
+    expect(refused.status).toBe(403);
+    expect(fake.settingRows()).toHaveLength(1);
+  });
+
+  const clear = (key: string, rooftopId: string | null, ifMatch?: string) =>
+    call("DELETE", `/api/settings/${key}${rooftopId === null ? "" : `?rooftopId=${rooftopId}`}`, {
+      headers: ifMatch === undefined ? {} : { "If-Match": ifMatch },
+    });
+
+  it.each([
+    ["an unknown key: 400 key", "no.such.key", store, '"AAAA"', 400],
+    ["no rooftopId: 400 rooftopId", "sms.enabled", null, '"AAAA"', 400],
+    ["the empty GUID: 400 rooftopId", "sms.enabled", "00000000-0000-0000-0000-000000000000", '"AAAA"', 400],
+    ["a store of another dealer: 404", "sms.enabled", otherStore, '"AAAA"', 404],
+    ["a malformed If-Match: 412", "sms.enabled", store, "nope", 412],
+    ["no If-Match, before the tier check (an Operator key): 428", "TimeZone", store, undefined, 428],
+    ["no If-Match, before the row check (no store value): 428", "sms.enabled", store, undefined, 428],
+    ["an Operator-tier key: 403", "TimeZone", store, '"AAAA"', 403],
+    ["no store value: 404", "sms.enabled", store, '"AAAA"', 404],
+  ])("refuses a clear with %s", async (_, key, rooftopId, ifMatch, status) => {
+    withFake();
+    expect((await clear(key, rooftopId, ifMatch)).status).toBe(status);
+  });
+
+  it("refuses a stale clear (412) and clears with the right version: 204 without an ETag", async () => {
+    const row = settingRow("sms.enabled", "false", store);
+    const fake = withFake({ settings: [row] });
+    expect((await clear("sms.enabled", store, '"AAAA"')).status).toBe(412);
+    const answer = await clear("sms.enabled", store, `"${row.rowVersion}"`);
+    expect([answer.status, answer.etag]).toEqual([204, null]);
+    expect(fake.settingRows()).toEqual([]);
+  });
+});
+
+describe("fakeAdminServer: impersonation sessions", () => {
+  const base = `/ops/tenants/${tenantId}/impersonation`;
+
+  it("refuses the session routes with the impersonation header, and to dealership users", async () => {
+    asOperator();
+    expect((await call("GET", base, { headers: { "X-Impersonate-Tenant": tenantId } })).status).toBe(403);
+    server.resetHandlers();
+    withFake({ caller: "dealerAdmin" });
+    expect((await call("GET", base)).status).toBe(403);
+  });
+
+  it("lists open sessions newest first, without the reason; none for a Closed dealer; 404 for an unknown dealer", async () => {
+    const fake = asOperator({
+      sessions: [
+        liveSession(1, fakeServerNow, { startedAt: minutes(-20) }),
+        liveSession(2, fakeServerNow, { startedAt: minutes(-5), mine: false }),
+        liveSession(3, fakeServerNow, { endedAt: minutes(-1) }),
+        liveSession(4, fakeServerNow, { expiresAt: minutes(-1) }),
+      ],
+    });
+    expect((await call("GET", base)).body).toEqual([
+      { sessionId: fakeSessionId(2), startedAt: minutes(-5), expiresAt: minutes(20), mine: false },
+      { sessionId: fakeSessionId(1), startedAt: minutes(-20), expiresAt: minutes(20), mine: true },
+    ]);
+    server.use(...unknownDealerHandlers());
+    expect((await call("GET", `/ops/tenants/${otherTenant}/impersonation`)).status).toBe(404);
+    server.use(...fake.handlers);
+    fake.setStatus("Closed");
+    expect((await call("GET", base)).body).toEqual([]);
+  });
+
+  it("checks the reason before the dealer when starting", async () => {
+    server.use(...unknownDealerHandlers());
+    asOperator();
+    const answer = await call("POST", `/ops/tenants/${otherTenant}/impersonation`, { body: { reason: "  " } });
+    expect([answer.status, answer.errors]).toEqual([400, { reason: "Required, 1 to 500 characters." }]);
+    expect((await call("POST", `/ops/tenants/${otherTenant}/impersonation`, { body: { reason: "Help" } })).status).toBe(404);
+    expect((await call("POST", base, { body: { reason: "x".repeat(501) } })).status).toBe(400);
+  });
+
+  it("refuses to start for a Closed dealer: 409 tenant-closed; starts otherwise: 201, 30 minutes", async () => {
+    const fake = asOperator({ status: "Closed" });
+    expect((await call("POST", base, { body: { reason: "Help" } })).type).toBe(type("tenant-closed"));
+    fake.setStatus("Active");
+    const started = await call("POST", base, { body: { reason: "Help" } });
+    expect(started.status).toBe(201);
+    expect(started.body).toMatchObject({ expiresAt: minutes(30) });
+  });
+
+  it.each([
+    ["an unknown session: 404", [liveSession(1)], fakeSessionId(9), "Active", 404, undefined],
+    ["another staff member's: 403", [liveSession(1, fakeServerNow, { mine: false })], session, "Active", 403, undefined],
+    ["an ended one: 409", [liveSession(1, fakeServerNow, { endedAt: minutes(-1) })], session, "Active", 409, "impersonation-expired"],
+    ["an expired one: 409", [liveSession(1, fakeServerNow, { expiresAt: minutes(0) })], session, "Active", 409, "impersonation-expired"],
+    ["one 8 hours old: 409", [liveSession(1, fakeServerNow, { startedAt: minutes(-480), expiresAt: minutes(10) })], session, "Active", 409, "impersonation-expired"],
+    ["one of a Closed dealer: 409 tenant-closed", [liveSession(1)], session, "Closed", 409, "tenant-closed"],
+  ] as const)("refuses to renew %s", async (_, sessions, id, status, code, slug) => {
+    asOperator({ sessions: [...sessions], status });
+    const answer = await call("POST", `${base}/${id}/renew`);
+    expect(answer.status).toBe(code);
+    if (slug !== undefined) expect(answer.type).toBe(type(slug));
+  });
+
+  it("renews to 30 minutes from now, never past 8 hours from the start", async () => {
+    const fake = asOperator({ sessions: [liveSession(1), liveSession(2, fakeServerNow, { startedAt: minutes(-470) })] });
+    expect((await call("POST", `${base}/${session}/renew`)).body).toEqual({ expiresAt: minutes(30) });
+    expect((await call("POST", `${base}/${fakeSessionId(2)}/renew`)).body).toEqual({ expiresAt: minutes(10) });
+    expect(fake.sessions().map((s) => s.expiresAt)).toEqual([minutes(30), minutes(10)]);
+  });
+
+  it("ends a session: 204, also when already ended; 404 when unknown", async () => {
+    const fake = asOperator({ sessions: [liveSession(1, fakeServerNow, { mine: false })] });
+    expect((await call("DELETE", `${base}/${session}`)).status).toBe(204);
+    expect((await call("DELETE", `${base}/${session}`)).status).toBe(204);
+    expect((await call("DELETE", `${base}/${fakeSessionId(9)}`)).status).toBe(404);
+    expect(fake.sessions()[0]?.endedAt).toBe(fakeServerNow.toISOString());
+  });
+});
+
+describe("fakeAdminServer: holding a request", () => {
+  it("answers a held request only after release", async () => {
+    const fake = withFake();
+    const held = fake.hold("GET", "/api/admin/overview");
+    let answered = false;
+    const pending = call("GET", "/api/admin/overview").then((a) => {
+      answered = true;
+      return a;
+    });
+    await held.arrived;
+    expect(answered).toBe(false);
+    held.release();
+    expect((await pending).status).toBe(200);
+  });
+});
