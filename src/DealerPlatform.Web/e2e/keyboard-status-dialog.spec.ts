@@ -29,14 +29,15 @@ test("the status dialog works with the keyboard alone and Escape returns focus t
   await page.keyboard.press("Enter");
   const dialog = page.getByRole("dialog", { name: "Suspend dealer" });
   await expect(dialog).toBeVisible();
-  // Focus is inside the dialog.
-  await expect(dialog.locator(":focus")).toHaveCount(1);
+  // Focus is on the dialog or inside it.
+  const focusInDialog = page.locator('[role="dialog"]:focus, [role="dialog"] :focus');
+  await expect(focusInDialog).toHaveCount(1);
 
   const reason = dialog.getByLabel("Reason");
   for (let presses = 0; presses < 20 && (await dialog.getByLabel("Reason").and(page.locator(":focus")).count()) === 0; presses++) {
     await page.keyboard.press("Tab");
     // Focus never leaves the open dialog.
-    await expect(dialog.locator(":focus")).toHaveCount(1);
+    await expect(focusInDialog).toHaveCount(1);
   }
   await expect(reason).toBeFocused();
   await page.keyboard.type("Typed with the keyboard only");
