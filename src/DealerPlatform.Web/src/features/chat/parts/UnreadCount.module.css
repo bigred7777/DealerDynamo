@@ -10,3 +10,10 @@
   line-height: 1.25rem;
   text-align: center;
 }
+
+/* Windows high contrast: backgrounds are not drawn, so the count keeps an edge of its own instead of running into the link's words. */
+@media (forced-colors: active) {
+  .count {
+    border: 1px solid CanvasText;
+  }
+}

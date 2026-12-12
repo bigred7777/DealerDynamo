@@ -285,6 +285,24 @@ describe("ConversationView: the stored copy", () => {
 });
 
 describe("ConversationView: the list", () => {
+  it("Opening_a_conversation_shows_its_newest_messages", async () => {
+    // jsdom lays nothing out: the log is given a height and a taller content, as a browser would (found in a real browser, where a
+    // conversation opened at its oldest loaded message).
+    const heights = vi.spyOn(HTMLElement.prototype, "scrollHeight", "get").mockImplementation(function (this: HTMLElement) {
+      return this.getAttribute("role") === "log" ? 5000 : 0;
+    });
+    const client = vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(function (this: HTMLElement) {
+      return this.getAttribute("role") === "log" ? 400 : 0;
+    });
+    const fake = dealer();
+    const thread = fake.seedDirect(dana, many(60));
+    show(dealerThreadSource(thread));
+    expect(await screen.findByText("Note 60")).toBeInTheDocument();
+    expect(log().scrollTop).toBe(5000);
+    heights.mockRestore();
+    client.mockRestore();
+  });
+
   it("Earlier_messages_load_on_request_and_focus_stays_put", async () => {
     const fake = dealer();
     const thread = fake.seedDirect(dana, many(120));

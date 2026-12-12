@@ -679,6 +679,25 @@ describe("the dealership's chat area: support", () => {
     expect(menuLinks()).toEqual(["Colleagues"]);
   });
 
+  it("Leaving_while_the_read_marker_is_on_its_way_still_clears_the_count", async () => {
+    const rig = dealerChat({ admin: true });
+    const thread = rig.chat.seedSupport(fakeMe.tenantId, [{ from: { staff: staffSubject }, body: "One" }, { from: { staff: staffSubject }, body: "Two" }]);
+    server.use(...fakeAdminServer({ tenantId: fakeMe.tenantId, caller: "dealerAdmin", name: "Example Motors" }).handlers);
+    // The read marker's request is held: the person leaves the conversation before it is answered (found in a real browser).
+    const marking = rig.chat.hold("PUT", `/api/chat/threads/${thread}/read`);
+    renderDealerChat(paths.chat.support, rig);
+    expect(await screen.findByText("Two")).toBeInTheDocument();
+    await marking.arrived;
+    const user = userEvent.setup();
+    await user.click(within(menu()).getByRole("link", { name: "Administration" }));
+    expect(await screen.findByRole("heading", { level: 1, name: "Overview" })).toBeInTheDocument();
+    expect(within(menu()).getByRole("link", { name: "Chat 2 unread" })).toBeInTheDocument();
+    marking.release();
+    // Marked read on the server: the menu's count is read again and clears, although the conversation has gone.
+    expect(await within(menu()).findByRole("link", { name: "Chat" })).toBeInTheDocument();
+    expect(rig.chat.lastRead(thread)).toBe(2);
+  });
+
   it("Support_shows_the_conversation_with_DealerDynamo", async () => {
     const rig = dealerChat();
     const thread = rig.chat.seedSupport(fakeMe.tenantId, [{ from: { staff: "11111111-1111-4111-8111-111111111111" }, body: "How can we help?" }]);

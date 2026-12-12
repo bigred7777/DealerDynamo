@@ -174,6 +174,14 @@ export function useConversation(source: ConversationSource, { newestOnScreen, ra
   const visible = useDocumentVisible();
   const markMutation = useAppMutation({
     mutationFn: (seq: number, { api }) => (source.markRead === undefined ? Promise.resolve() : source.markRead(api, seq)),
+    // On the mutation, not on `mutate`: a marker answered after the conversation was left (the person moved on at once) must still
+    // move the cached marker and re-read the counts, or the menu keeps counting messages already read.
+    onSuccess: (_answer, seq) => {
+      queryClient.setQueryData<ConversationPage>(key, (current) =>
+        current === undefined ? current : { ...current, lastReadSeq: Math.max(current.lastReadSeq ?? 0, seq) },
+      );
+      for (const after of source.afterWrite) void queryClient.invalidateQueries({ queryKey: after });
+    },
   });
   /** The newest sequence asked for: never asked for again or below, unless that request failed. */
   const asked = useRef(0);
@@ -184,7 +192,6 @@ export function useConversation(source: ConversationSource, { newestOnScreen, ra
   const read = data?.lastReadSeq ?? 0;
   const { mutate: markNow, isPending: marking } = markMutation;
   const canMark = source.markRead !== undefined && data !== undefined;
-  const { afterWrite } = source;
   useEffect(() => {
     if (!visible) {
       failed.current = false;
@@ -194,18 +201,12 @@ export function useConversation(source: ConversationSource, { newestOnScreen, ra
     const previous = asked.current;
     asked.current = newest;
     markNow(newest, {
-      onSuccess: () => {
-        queryClient.setQueryData<ConversationPage>(key, (current) =>
-          current === undefined ? current : { ...current, lastReadSeq: Math.max(current.lastReadSeq ?? 0, newest) },
-        );
-        for (const after of afterWrite) void queryClient.invalidateQueries({ queryKey: after });
-      },
       onError: () => {
         asked.current = previous;
         failed.current = true;
       },
     });
-  }, [afterWrite, canMark, key, markNow, marking, newest, newestOnScreen, queryClient, read, visible]);
+  }, [canMark, markNow, marking, newest, newestOnScreen, read, visible]);
 
   const pending = attempt?.state === "sending" && !(data !== undefined && claimedBy(data.items, attempt)) ? attempt : undefined;
 
