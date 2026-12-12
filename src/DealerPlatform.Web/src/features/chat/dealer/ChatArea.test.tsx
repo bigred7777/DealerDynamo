@@ -5,6 +5,7 @@ import { useNavigate } from "react-router";
 import { describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
 import { paths } from "../../../app/paths";
+import shellStyles from "../../../app/Shell.module.css";
 import { casey, dealerChat, drew, me, morgan, people, renderDealerChat, riley } from "../../../test/dealerChat";
 import { expectNoChatRequests } from "../../../test/chatSilence";
 import { fakeAccountServer, fakeEmail, fakeMe } from "../../../test/fakeAccount";
@@ -65,7 +66,8 @@ describe("the dealership's chat area: arriving", () => {
       expect(within(menu()).getByRole("link", { name: "Colleagues" })).toHaveAttribute("aria-current", "page");
       expect(screen.getByText(fakeEmail.dealerUser).closest("p")).toHaveTextContent(`Signed in as ${fakeEmail.dealerUser}`);
       expect(screen.getByRole("button", { name: "Sign out" })).toBeInTheDocument();
-      expect(within(screen.getByRole("region", { name: "Connection" })).getByRole("status")).toBeEmptyDOMElement();
+      expect(screen.queryByRole("region", { name: "Connection" })).not.toBeInTheDocument();
+      expect(screen.getByTestId("reconnecting-announcer")).toBeEmptyDOMElement();
       expect(await axe(document.body)).toHaveNoViolations();
       app.unmount();
     }
@@ -572,7 +574,7 @@ describe("the dealership's chat area: counts and arrivals", () => {
     expect(within(menu()).getByRole("link", { name: "Colleagues" })).toBeInTheDocument();
   });
 
-  it("The_reconnecting_line_is_said_in_a_region_that_is_always_there", async () => {
+  it("The_reconnecting_line_is_shown_only_while_reconnecting_and_said_once", async () => {
     const rig = dealerChat();
     renderDealerChat("/chat", rig);
     await screen.findByRole("list", { name: "Your colleagues" });
@@ -582,25 +584,41 @@ describe("the dealership's chat area: counts and arrivals", () => {
     act(() => {
       fakeRealtime().steady();
     });
-    const region = screen.getByRole("region", { name: "Connection" });
-    const live = within(region).getByRole("status");
-    expect(live).toBeEmptyDOMElement();
+    const frame = () => screen.getByRole("main").parentElement;
+    const announcer = screen.getByTestId("reconnecting-announcer");
+    const spoken = () =>
+      [...document.querySelectorAll('[aria-live="polite"], [aria-live="assertive"], [role="status"], [role="alert"]')].filter((node) =>
+        node.textContent.includes(reconnectLine),
+      ).length;
+    // Connected: no region, the plain layout, the hidden node empty (but there).
+    expect(screen.queryByRole("region", { name: "Connection" })).not.toBeInTheDocument();
+    expect(frame()).toHaveClass(shellStyles.layout ?? "");
+    expect(frame()).not.toHaveClass(shellStyles.layoutWithBanner ?? "");
+    expect(announcer).toBeEmptyDOMElement();
+    expect(announcer).not.toHaveAttribute("role");
+    expect(await axe(document.body)).toHaveNoViolations();
+
     act(() => {
       fakeRealtime().drop();
     });
-    await waitFor(() => {
-      expect(live).toHaveTextContent(reconnectLine);
-    });
-    // The same node: mounted before, filled now, so it is announced.
-    expect(within(screen.getByRole("region", { name: "Connection" })).getByRole("status")).toBe(live);
+    const region = await screen.findByRole("region", { name: "Connection" });
+    expect(region).toHaveTextContent(reconnectLine);
+    expect(frame()).toHaveClass(shellStyles.layoutWithBanner ?? "");
+    // The same hidden node says it, once; the visible line is not a live region.
+    expect(screen.getByTestId("reconnecting-announcer")).toBe(announcer);
+    expect(announcer).toHaveTextContent(reconnectLine);
+    expect(spoken()).toBe(1);
     expect(await axe(document.body)).toHaveNoViolations();
+
     act(() => {
       fakeRealtime().restore();
       fakeRealtime().retryNow();
     });
     await waitFor(() => {
-      expect(live).toBeEmptyDOMElement();
+      expect(screen.queryByRole("region", { name: "Connection" })).not.toBeInTheDocument();
     });
+    expect(announcer).toBeEmptyDOMElement();
+    expect(frame()).not.toHaveClass(shellStyles.layoutWithBanner ?? "");
   });
 
   it("A_missed_nudge_is_caught_up_on_reconnect", async () => {
@@ -636,8 +654,9 @@ describe("the dealership's chat area: counts and arrivals", () => {
     expect(await screen.findByText("While you were away")).toBeInTheDocument();
     expect(await within(menu()).findByRole("link", { name: "Colleagues 1 unread" })).toBeInTheDocument();
     await waitFor(() => {
-      expect(screen.queryByText(reconnectLine)).not.toBeInTheDocument();
+      expect(screen.queryByRole("region", { name: "Connection" })).not.toBeInTheDocument();
     });
+    expect(screen.getByTestId("reconnecting-announcer")).toBeEmptyDOMElement();
   });
 });
 

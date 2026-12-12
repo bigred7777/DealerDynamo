@@ -10,8 +10,8 @@ import { Banner } from "../../../ui";
 import shared from "../../../ui/shared.module.css";
 import { useChatSummary, useColleagues } from "../chatQueries";
 import { chatWords } from "../chatWords";
-import { reconnectingRegionLabel } from "../parts/reconnecting";
-import { ReconnectingBanner } from "../parts/ReconnectingBanner";
+import { reconnectingRegionLabel, useReconnecting } from "../parts/reconnecting";
+import { ReconnectingAnnouncer, ReconnectingBanner } from "../parts/ReconnectingBanner";
 import { UnreadCount } from "../parts/UnreadCount";
 import { ChatShellContext, type ChatShellContextValue, type OpenConversation } from "./chatShellContext";
 import { useChatTiming } from "./chatTiming";
@@ -83,8 +83,8 @@ function useArrivals(
  *   lands): Colleagues is the colleague list's counts without it, support's is hidden on the support page. No count in the title.
  * - The colleague list is read here for the whole area, again every 60 seconds and on a status nudge (`useChatCountsLive`, mounted by
  *   the layout), so pages read it with no timer of their own.
- * - While the live connection is lost, one line says so in the banner region "Connection" (`ReconnectingBanner`, always mounted, empty
- *   while connected).
+ * - While the live connection is lost, one line says so in the banner region "Connection" (`ReconnectingBanner`, mounted only then),
+ *   and a hidden polite node that is always there says it to screen readers (`ReconnectingAnnouncer`).
  * - A read refused because the account may no longer use DealerDynamo leads to the access-denied page (`useChatAccess`).
  * - An administrator sent here because their right was removed meanwhile is told so once, above the page, whose h1 it describes.
  */
@@ -93,6 +93,7 @@ export function ChatShell() {
   const { every } = useChatTiming();
   const summary = useChatSummary();
   const colleagues = useColleagues({ every });
+  const reconnecting = useReconnecting();
   const [open, setOpen] = useState<OpenConversation>(undefined);
   useChatAccess();
 
@@ -123,8 +124,7 @@ export function ChatShell() {
 
   return (
     <ConsoleFrame
-      // Always mounted (empty while connected), so the line is announced when it appears.
-      banner={{ label: reconnectingRegionLabel, content: <ReconnectingBanner /> }}
+      banner={reconnecting ? { label: reconnectingRegionLabel, content: <ReconnectingBanner /> } : undefined}
       product={
         <>
           {name} <span className={shellStyles.productArea}>{dealerWords.area}</span>
@@ -172,6 +172,7 @@ export function ChatShell() {
           </div>
         )}
         <Outlet />
+        <ReconnectingAnnouncer />
         <div aria-live="polite" className={shared.visuallyHidden} data-testid="chat-area-arrivals">
           {lines.map((line) => (
             <p key={line.id}>{line.text}</p>
