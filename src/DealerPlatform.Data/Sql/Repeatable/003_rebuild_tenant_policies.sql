@@ -13,7 +13,7 @@ BEGIN
     DECLARE @Schemas TABLE (SchemaName sysname COLLATE DATABASE_DEFAULT NOT NULL PRIMARY KEY);
     INSERT @Schemas (SchemaName) VALUES
         (N'platform'), (N'crm'), (N'inventory'), (N'sales'), (N'fi'), (N'service'),
-        (N'parts'), (N'accounting'), (N'web'), (N'integration'), (N'conversion');
+        (N'parts'), (N'accounting'), (N'web'), (N'integration'), (N'conversion'), (N'chat');
 
     DECLARE @Tables TABLE (
         ObjectId     int NOT NULL PRIMARY KEY,

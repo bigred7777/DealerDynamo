@@ -7,5 +7,8 @@
   "007_scheduled_jobs.sql": "978b688e844fe356e438fa94ca36ffeb372390a2591516bedeb1ea8227a495fa",
   "008_crm_permissions_backfill.sql": "b15afec4c4e91dd4f430f08dabcdf600c1b3a77728cca596234a776f1ec0263f",
   "008_crm_permissions_backfill_down.sql": "d6150d69936ee23b5b8b8378d0592332b15d1fdd2eff1a0cc8a11fedbb6a1b48",
+  "009_chat_support_inbox.sql": "9a12550907fb7d971ce3a9f2170242140118ce21b423182444b530bdbe5f49db",
+  "010_chat_support_backfill.sql": "a9d0cd79042bd100049b1b229e99d2e1a26594f9750dcfd09d1b89007637b705",
+  "010_chat_support_backfill_down.sql": "6a531a7a6528964c2c5fe64531252eb3db1a4a129ec52cfc97d8600e08617910",
   "700_journal_line_tvp.sql": "fc01127cab9338ffbab698b533910e7fc40afcad65e8914f97196a645a900290"
 }
