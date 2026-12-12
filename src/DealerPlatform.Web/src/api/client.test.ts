@@ -4,6 +4,7 @@ import { describe, expect, expectTypeOf, it, vi } from "vitest";
 import { problemResponse, testAntiforgeryToken } from "../test/handlers";
 import { server } from "../test/server";
 import { api, apiForSession, clientForTests, readApi, resetAntiforgery, type ClientPaths } from "./client";
+import { impersonationHeaders } from "./impersonation";
 import { ApiError, NetworkError, toApiError } from "./problem";
 import { createQueryClient, currentSessionGeneration, markSessionEnded, onUnauthorized, queryClient, SessionEndedError } from "./queryClient";
 
@@ -64,6 +65,21 @@ describe("api client", () => {
     );
     await api.POST("/api/account/logout");
     expect(credentials).toBe("same-origin");
+  });
+
+  it("Requests_with_the_impersonation_headers_never_follow_a_redirect_and_others_are_unchanged", async () => {
+    const fetchSpy = vi.spyOn(globalThis, "fetch");
+    server.use(http.get("/api/admin/overview", () => HttpResponse.json({})));
+    try {
+      await readApi.GET("/api/admin/overview", { params: { header: impersonationHeaders(tenantId, "00000000-0000-4000-8000-000000000002") } });
+      await readApi.GET("/api/admin/overview");
+      expect(fetchSpy.mock.calls.map((call) => [call[0] instanceof Request ? call[0].headers.has("X-Impersonate-Tenant") : undefined, call[1]])).toEqual([
+        [true, { redirect: "error" }],
+        [false, undefined],
+      ]);
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 
   it("Token_is_fetched_once_and_reused", async () => {

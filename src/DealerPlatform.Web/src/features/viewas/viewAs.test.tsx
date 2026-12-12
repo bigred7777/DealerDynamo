@@ -279,6 +279,62 @@ describe("starting a view", () => {
     expect(areaRequests(rig).every((r) => r.session === mine)).toBe(true);
   });
 
+  it("Carry_on_reads_the_list_again_and_carries_on_with_the_same_view", async () => {
+    const rig = setup({ route: paths.dealer(tenantId), sessions: [liveSession(1)] });
+    const dialog = await openDialog(rig);
+    await rig.user.click(await dialog.findByRole("button", { name: "Carry on viewing" }));
+    await findBanner();
+    // Read on opening and again on the press.
+    expect(listReads(rig)).toBe(2);
+    expect(starts(rig)).toBe(0);
+  });
+
+  it("Carry_on_after_the_views_time_ran_out_asks_for_a_reason_and_enters_nothing", async () => {
+    const rig = setup({ route: paths.dealer(tenantId), sessions: [liveSession(1)] });
+    const dialog = await openDialog(rig);
+    expect(await dialog.findByRole("button", { name: "Carry on viewing" })).toBeInTheDocument();
+    // The view's thirty minutes run out while the form is open (the injected clock moves the fake server's clock too).
+    await advance(rig.clock, 31 * 60_000);
+    await rig.user.click(dialog.getByRole("button", { name: "Carry on viewing" }));
+    expect(await dialog.findByText("Your earlier view has ended. Give a reason to start a new one.")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(dialog.getByLabelText(/Reason/)).toHaveFocus();
+    });
+    expect(dialog.queryByRole("button", { name: "Carry on viewing" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Viewing as the dealer" })).not.toBeInTheDocument();
+    expect(areaRequests(rig)).toEqual([]);
+    expect(isRemembered(tenantId, mine)).toBe(false);
+    expect(rig.app.location().startsWith(paths.dealerTexting(tenantId))).toBe(true);
+    expect(await axe(document.body)).toHaveNoViolations();
+  });
+
+  it("Carry_on_after_the_view_was_ended_elsewhere_adopts_no_other_view", async () => {
+    // Another of the staff member's own views, newer, appears meanwhile: it is not taken on by itself either.
+    const rig = setup({ route: paths.dealer(tenantId), sessions: [liveSession(1)] });
+    const dialog = await openDialog(rig);
+    expect(await dialog.findByRole("button", { name: "Carry on viewing" })).toBeInTheDocument();
+    rig.fake.endSession(mine);
+    await rig.user.click(dialog.getByRole("button", { name: "Carry on viewing" }));
+    expect(await dialog.findByText("Your earlier view has ended. Give a reason to start a new one.")).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Viewing as the dealer" })).not.toBeInTheDocument();
+    expect(areaRequests(rig)).toEqual([]);
+  });
+
+  it("Carry_on_is_one_read_while_it_checks_and_the_button_is_busy", async () => {
+    const rig = setup({ route: paths.dealer(tenantId), sessions: [liveSession(1)] });
+    const dialog = await openDialog(rig);
+    const carry = await dialog.findByRole("button", { name: "Carry on viewing" });
+    await tick();
+    const held = rig.fake.hold("GET", `/ops/tenants/${tenantId}/impersonation`);
+    await rig.user.click(carry);
+    await held.arrived;
+    expect(carry).toHaveAttribute("aria-disabled", "true");
+    await rig.user.click(carry);
+    held.release();
+    await findBanner();
+    expect(listReads(rig)).toBe(2);
+  });
+
   it("End_it_ends_my_open_session_and_asks_for_a_reason", async () => {
     const rig = setup({ route: paths.dealer(tenantId), sessions: [liveSession(1)] });
     const dialog = await openDialog(rig);
@@ -389,8 +445,8 @@ describe("the banner", () => {
     expect(screen.getByRole("button", { name: "Stay 30 more minutes" })).toBeInTheDocument();
     await advance(rig.clock, 4 * 60_000 + 30_000);
     expect(banner()).toHaveTextContent("Less than a minute left");
-    // No request is made for the clock.
-    expect(areaRequests(rig).filter((r) => r.path !== "/api/admin/overview")).toEqual([]);
+    // No request is made for the clock: only the overview page's own reads, once (its overview and the contract).
+    expect(areaRequests(rig).map((r) => r.path).sort()).toEqual(["/api/admin/entitlements", "/api/admin/overview"]);
   });
 
   it("The_time_left_follows_the_servers_clock", async () => {

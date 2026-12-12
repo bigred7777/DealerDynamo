@@ -105,11 +105,12 @@ export class AdminAreaStillMountedError extends Error {
 }
 
 /**
- * Removes every area query (`["admin"]`) of areas that are no longer shown: for code outside the area once the area's tree has
- * gone (stopping a view, after navigating away). Sign-out needs no call: the whole cache is cleared on arrival at sign-in. In-flight
- * reads are cancelled (their answers are dropped) and late write callbacks are silenced. The queries of a provider that is still
- * mounted are never removed (its pages would hang or fetch again); in development and tests that misuse throws
- * `AdminAreaStillMountedError` so it is noticed, after removing the rest.
+ * For tests: removes every area query (`["admin"]`) of areas that are no longer shown. Nothing in the app calls it: stopping a view
+ * or navigating away unmounts the area's provider, whose release (`retainAdminPrefix`) removes that area's queries, and sign-out
+ * clears the whole cache on arrival at sign-in. It keeps this module's per-QueryClient counters as the release does: in-flight reads
+ * are cancelled (their answers are dropped) and late write callbacks are silenced. The queries of a provider that is still mounted
+ * are never removed (its pages would hang or fetch again); in development and tests that misuse throws `AdminAreaStillMountedError`
+ * so it is noticed, after removing the rest.
  */
 export function removeAdminQueries(queryClient: QueryClient): void {
   const state = stateOf(queryClient);

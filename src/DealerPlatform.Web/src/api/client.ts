@@ -1,5 +1,5 @@
 import createClient, { type Client, type ClientPathsWithMethod, type FetchResponse, type MaybeOptionalInit, type Middleware } from "openapi-fetch";
-import { checkImpersonationHeaders } from "./impersonation";
+import { checkImpersonationHeaders, impersonateTenantHeader } from "./impersonation";
 import { NetworkError, problemType } from "./problem";
 import { currentSessionGeneration, notifyUnauthorized, SessionEndedError } from "./queryClient";
 import type { paths } from "./schema";
@@ -56,8 +56,11 @@ async function send(request: Request): Promise<Response> {
   } else if (session !== currentSessionGeneration()) {
     throw new SessionEndedError();
   }
+  // A request with the impersonation headers (checked above: both or neither) never follows a redirect, so they cannot be carried
+  // to another address. Every other request is sent as it is.
+  const impersonated = request.headers.has(impersonateTenantHeader);
   try {
-    return await globalThis.fetch(request);
+    return await (impersonated ? globalThis.fetch(request, { redirect: "error" }) : globalThis.fetch(request));
   } catch (error) {
     // By name: the DOMException class can differ between the page and the fetch implementation (as in tests).
     if (typeof error === "object" && error !== null && "name" in error && error.name === "AbortError") {

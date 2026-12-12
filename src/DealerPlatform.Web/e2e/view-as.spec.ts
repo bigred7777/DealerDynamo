@@ -1,6 +1,7 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import { expectNoAxeViolations, scrollsSideways } from "./support/axe";
 import { dealerAdminSession } from "./support/dealerAdmin";
+import { operatorEmail } from "./support/operator";
 import { createTestDealer, dealerOwnedTextingWithoutKeys, findInDealerList } from "./support/dealers";
 import { startViewAs, stopViewAs, viewAsBanner, viewAsButton } from "./support/viewAs";
 
@@ -69,7 +70,7 @@ test("staff view as the dealer, change a setting, stop, and the dealer's History
     await dealerSide.page.goto("/admin/history");
     await expect(dealerSide.page.getByRole("heading", { level: 1, name: "History" })).toBeVisible();
     await expect(dealerSide.page.getByText(/^DealerDynamo staff (set|changed) the setting "Texting sender name"/).first()).toBeVisible();
-    await expect(dealerSide.page.getByText(/operator@example\.com/)).toHaveCount(0);
+    await expect(dealerSide.page.getByText(operatorEmail())).toHaveCount(0);
   } finally {
     await dealerSide.context.close();
   }

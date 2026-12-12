@@ -349,9 +349,10 @@ change themselves).
 - "Stop and return to staff console" ends the view and takes you back to the dealer's page, with "You stopped viewing as {dealer}." If
   ending it could not be confirmed, you are still taken back, and the message says when the view ends by itself; you can also end it
   from "View as dealer admin" on the dealer's page.
-- When the time runs out, another member of staff ends it (or you end it in another tab), or the dealer is closed, the next page you open
-  or the next change you save is refused. You are taken back to the dealer's page with a notice that says why. Anything you had not saved
-  has not been saved. You are never signed out for this.
+- When the time runs out, the tab stops the view by itself: it waits for a change you already sent, checks once with the server (a
+  view you renewed in another tab carries on), then takes you back to the dealer's page with a notice that says why. When another member
+  of staff ends it (or you end it in another tab), or the dealer is closed, the next page you open or the next change you save is
+  refused, and you are taken back the same way. Anything you had not saved has not been saved. You are never signed out for this.
 - If you simply go elsewhere in the console, the view stays open until its time runs out, and a message says how long; "View as dealer
   admin" on the dealer's page offers to carry on with it. Reloading the page carries on with the same view.
 

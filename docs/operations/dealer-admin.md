@@ -45,8 +45,9 @@ before the area opens for you again; ask DealerDynamo.
 
 ### Overview
 
-Your account's status (Trial, Active, Suspended or Closed) and, during a trial, when it ends. For texting and for email: whether
-DealerDynamo runs the account for you or you use your own, and whether it is live at each of your stores. A list of your stores.
+Your account's status (Trial or Active) and, during a trial, when it ends. If your dealership is suspended or closed, the area does not
+open at all: you are told that your account cannot use DealerDynamo right now. For texting and for email: whether DealerDynamo runs the
+account for you or you use your own, and whether it is live at each of your stores. A list of your stores.
 
 ### Onboarding progress
 

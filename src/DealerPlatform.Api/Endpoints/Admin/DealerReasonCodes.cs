@@ -34,7 +34,7 @@ public static class DealerReasonCodes
         [TwilioProvisioning.ProviderUnavailableCode] = "The provider is temporarily unavailable. This step will be retried.",
         [OnboardingReconcilerJobHandler.TestSendPending] = "The test message has been sent; we are waiting for its delivery result.",
         [WebhookPromotion.PendingCode] = "Your account's message notifications are being switched over. No action is needed.",
-        ["number-already-assigned"] = "That phone number is already used by another of your stores.",
+        ["number-already-assigned"] = "That phone number is already in use. Contact DealerDynamo support.",
         // Adopting the dealer's own account (Tasks 8 and 9).
         [TwilioAdoption.KeysNotVerified] = "Your provider keys have not been verified yet. Enter them on the Messaging providers page first.",
         [TwilioAdoption.ConnectionMissing] = "Your provider account is not connected yet.",

@@ -108,6 +108,11 @@ export function stoppedWorkingWords(provider: KeyProviderName): KeyWords {
   return { title: `${provider} stopped accepting your saved ${keys}, so ${channelWord(provider)} through this connection is paused.`, todo: replaceTodo(provider) };
 }
 
+/** Said first on an AuthFailed connection whose last code is not the auth-failed one: sending is paused either way. */
+export function pausedLine(provider: KeyProviderName): string {
+  return `${provider === "Twilio" ? "Texting" : "Email"} through this connection is paused.`;
+}
+
 /** The provider refused the keys when they were last checked, on a Draft connection (never switched on, so nothing was paused). */
 export function notAcceptedWords(provider: KeyProviderName): KeyWords {
   return { title: provider === "Twilio" ? "Twilio did not accept the keys last checked." : "SendGrid did not accept the key last checked.", todo: replaceTodo(provider) };
@@ -159,6 +164,7 @@ export function allDealerKeyWords(): string[] {
     nothingSavedLine,
     lastKeysRefusedLine,
     firstKeysRefusedLine,
+    ...providers.map((p) => pausedLine(p)),
     ...providers.flatMap((p) => ["Draft", "Active", "AuthFailed", "Disabled"].map((s) => acceptedWords(p, s))),
   ];
 }

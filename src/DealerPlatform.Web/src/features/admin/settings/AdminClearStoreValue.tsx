@@ -17,7 +17,7 @@ import { sessionEndReasonOf } from "../area/sessionEnd";
 import { switchChannel, type AdminSettingRow } from "./adminSettingRows";
 import { describeDealerSettingFailure, sessionEndedWords } from "./adminSettingWords";
 import styles from "./AdminSettingsPage.module.css";
-import { levelParams, useSettingsAt } from "./useSettingsAt";
+import { useSettingsAt } from "./useSettingsAt";
 
 interface ClearVariables {
   key: string;
@@ -63,6 +63,8 @@ export function AdminClearStoreValue({ row, rooftopId, storeName, now, onClose, 
   const storeOnly = row.definition.scope === "Rooftop";
   const channel = switchChannel(row.key);
   const name = lowerFirst(row.definition.name);
+  // The store's list is the page's (same key, so no read of its own); the group's is read when the panel opens.
+  const level = useSettingsAt(rooftopId);
   const group = useSettingsAt(null, !storeOnly);
   // Per visit in dealer mode (each opening reads the contract); view-as keeps the area's five minutes (each read is audited).
   const entitlements = useAdminQuery("/api/admin/entitlements", {}, { enabled: channel !== undefined, ...(area.mode === "dealer" ? { gcTime: 0 } : {}) });
@@ -163,11 +165,20 @@ export function AdminClearStoreValue({ row, rooftopId, storeName, now, onClose, 
   };
 
   const onReload = async () => {
-    const [, fallback] = await Promise.all([
-      queryClient.refetchQueries({ queryKey: adminKey(area, "/api/settings", levelParams(rooftopId)) }),
-      storeOnly ? Promise.resolve(undefined) : group.refetch(),
-    ]);
+    const [fresh, fallback] = await Promise.all([level.refetch(), storeOnly ? Promise.resolve(undefined) : group.refetch()]);
     if (!isMounted()) return;
+    if (fresh.status === "error" && sessionEndReasonOf(fresh.error) !== undefined) {
+      setEnded(true);
+      showProblem(plain([sessionEndedWords(area.mode)]), true);
+      return;
+    }
+    // Re-pinned from the fresh read, as the change form does: one Reload is enough, and the outcome names the value now stored.
+    const latest = fresh.status === "error" ? undefined : fresh.data?.find((v) => v.key === row.key);
+    if (latest === undefined) {
+      showProblem({ ...plain(["The latest value could not be loaded. Try Reload again."]), reload: true }, true);
+      return;
+    }
+    setPinned({ value: latest.value, rowVersion: latest.rowVersion });
     if (fallback?.status === "success") setPinnedFallback({ view: fallback.data.find((v) => v.key === row.key), checked: true });
     showProblem(plain(["Reloaded. Check the values now shown, then try again."]), true, "info");
   };

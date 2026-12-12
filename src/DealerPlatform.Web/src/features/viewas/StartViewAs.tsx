@@ -47,7 +47,8 @@ const reasonHelp = "Why you are viewing as this dealer, for example the dealer a
  * Starting a view as the dealer (`startImpersonation`), or carrying on with the staff member's own open view of that dealer.
  *
  * - On opening it reads the dealer's open sessions (a staff read, not audited). One of the staff member's own: "Carry on viewing"
- *   (no new reason) and "End it" (`endImpersonation`, then the reason form). Another staff member's: one neutral line, no names.
+ *   (no new reason; the list is read again on the press, and a view that has ended since gives the reason form with a line saying
+ *   so) and "End it" (`endImpersonation`, then the reason form). Another staff member's: one neutral line, no names.
  * - Start: a reason of 1 to 500 characters with its count. One request per press (`useSingleFlight` and the busy button).
  * - No answer, or a 5xx: nothing is sent again. The list is read: a session of the staff member's own is offered with a line that the
  *   start may have gone through (never taken on by itself); none: it says nothing started. If that read fails, the next Start reads
@@ -72,6 +73,10 @@ export function StartViewAs({ tenant, frame, clock, onCancel, onReady }: StartVi
   const [needsCheck, setNeedsCheck] = useState(false);
   const [mayHaveStarted, setMayHaveStarted] = useState(false);
   const [endedMine, setEndedMine] = useState(false);
+  /** "Carry on viewing" is checking that the view is still open. */
+  const [checkingMine, setCheckingMine] = useState(false);
+  /** "Carry on viewing" found the view it offered no longer open. */
+  const [mineGone, setMineGone] = useState(false);
   const [closed, setClosed] = useState(tenant.status === "Closed");
   const [problem, setProblem] = useState<Problem | undefined>(undefined);
   const mine = mineOf(list.data);
@@ -203,9 +208,30 @@ export function StartViewAs({ tenant, frame, clock, onCancel, onReady }: StartVi
     });
   };
 
+  // The list was read when the form opened: the view may have ended since (its time ran out, or it was ended elsewhere). Read it
+  // again on the press and carry on only with that same view, never another one.
   const carryOn = () => {
-    if (mine === undefined || list.data === undefined) return;
-    onReady(sessionFromList(tenant.id, mine, list.data.offsetMs));
+    if (mine === undefined) return;
+    const sessionId = mine.sessionId;
+    void runOnce(async () => {
+      setProblem(undefined);
+      setCheckingMine(true);
+      const fresh = await check();
+      if (!mounted.current) return;
+      setCheckingMine(false);
+      if (fresh === undefined) {
+        show(["We could not check that your open view is still open.", "Try again."]);
+        return;
+      }
+      const same = mineOf(fresh);
+      if (same?.sessionId === sessionId) {
+        onReady(sessionFromList(tenant.id, same, fresh.offsetMs));
+        return;
+      }
+      setMayHaveStarted(false);
+      setMineGone(true);
+      setFocusReason((count) => count + 1);
+    });
   };
 
   const endMine = () => {
@@ -265,6 +291,7 @@ export function StartViewAs({ tenant, frame, clock, onCancel, onReady }: StartVi
             <p className={styles.line}>We could not check whether you already have an open view of this dealer. Starting will check again first.</p>
           )}
           {endedMine && <p className={styles.line}>Your open view was ended. Give a reason to start a new one.</p>}
+          {mineGone && !endedMine && <p className={styles.line}>Your earlier view has ended. Give a reason to start a new one.</p>}
           <form
             id={formId}
             noValidate
@@ -291,10 +318,10 @@ export function StartViewAs({ tenant, frame, clock, onCancel, onReady }: StartVi
       </Button>
       {closed ? null : choosing ? (
         <>
-          <Button variant="secondary" busy={end.isPending} disabled={start.isPending} onClick={endMine}>
+          <Button variant="secondary" busy={end.isPending} disabled={start.isPending || checkingMine} onClick={endMine}>
             End it
           </Button>
-          <Button variant="primary" disabled={busy} onClick={carryOn}>
+          <Button variant="primary" busy={checkingMine} disabled={busy} onClick={carryOn}>
             Carry on viewing
           </Button>
         </>

@@ -26,7 +26,14 @@ function newPassword(): string {
 export async function acceptInvitation(page: Page, dealer: TestDealer): Promise<DealerAdmin> {
   const token = await invitationToken(dealer.adminEmail);
   const password = newPassword();
-  await page.goto(`/account/accept-invite?token=${encodeURIComponent(token)}`);
+  // The token is a credential, and the HTML report (kept under CI) records each call's title: `page.goto` puts its whole address there
+  // ("Navigate to ...?token=..."), and a boxed `test.step` still lists the calls inside it. So the page is opened without the token,
+  // and the token is added by the page itself: an evaluate step is reported as "Evaluate", without its argument.
+  await page.goto("/account/accept-invite");
+  await page.evaluate((search: string) => {
+    // Runs in the page (this project's types have no DOM).
+    (globalThis as unknown as { location: { search: string } }).location.search = search;
+  }, `?token=${encodeURIComponent(token)}`);
   await expect(page.getByRole("heading", { level: 1, name: "Set your password" })).toBeVisible();
   await page.getByLabel(/^New password/).fill(password);
   await page.getByLabel("Type the new password again").fill(password);

@@ -3,11 +3,13 @@ import type { Tone } from "../../../ui";
 import { channelName, liveText } from "../overviewWords";
 import type { AdminReadData } from "../area/useAdminQuery";
 import type { AdminOverview } from "../area/useAdminOverview";
+import type { ContractCheck } from "../settings/adminSettingRows";
 import {
   firstKeysRefusedLine,
   keyCodeWords,
   lastKeysRefusedLine,
   notAcceptedWords,
+  pausedLine,
   stoppedWorkingWords,
   type KeyProviderName,
   type KeyWords,
@@ -82,10 +84,10 @@ function stateOf(c: AdminConnectionView, provider: KeyProviderName): { pill: Pil
   if (c.status === "Disabled") return { pill: { tone: "neutral", words: "Switched off" }, problem: undefined };
   if (c.status === "AuthFailed") {
     // Only the auth-failed code says the saved keys stopped working (sending is paused); another code is the last attempt, and the
-    // saved keys are not said to be in use.
+    // saved keys are not said to be in use. Sending is paused either way, so that is said first.
     return code === null || code === authFailed
       ? { pill: notWorking, problem: { words: stoppedWorkingWords(provider), code: authFailed } }
-      : { pill: notWorking, problem: lastAttempt(false) };
+      : { pill: notWorking, problem: { lead: `${pausedLine(provider)} ${firstKeysRefusedLine}`, words: keyCodeWords(code, provider), code } };
   }
   if (c.secretHint === null) return { pill: { tone: "warn", words: "Keys needed" }, problem: lastAttempt(false) };
   // A Draft was never switched on, so nothing is paused: the provider refused the keys when last checked.
@@ -98,8 +100,17 @@ function stateOf(c: AdminConnectionView, provider: KeyProviderName): { pill: Pil
  * The page's cards, texting then email. An own-account channel lists one section per dealer-owned connection, group first, then
  * stores in the overview's (name) order; a switched-off connection only when its unit has no other. `kept` are the connections of
  * open forms as they were when opened: one the list no longer has stays on the page (its form is never closed by a read).
+ *
+ * `contract` says whether each managed channel is in the contract anywhere (for the group or at least one store): one that is not says
+ * so and nothing else (no "goes live" line, no offer of an own provider). While the contract is being read or could not be read, a
+ * managed channel that is not live says that instead of either answer.
  */
-export function buildProviderCards(overview: AdminOverview, connections: readonly AdminConnectionView[], kept: readonly AdminConnectionView[]): ProviderCard[] {
+export function buildProviderCards(
+  overview: AdminOverview,
+  connections: readonly AdminConnectionView[],
+  kept: readonly AdminConnectionView[],
+  contract: ContractCheck,
+): ProviderCard[] {
   const stores = overview.rooftops;
   const storeIndex = (id: string | null) => (id === null ? -1 : stores.findIndex((s) => s.rooftopId.toLowerCase() === id.toLowerCase()));
   const unitName = (id: string | null) => {
@@ -140,6 +151,31 @@ export function buildProviderCards(overview: AdminOverview, connections: readonl
       });
     });
     const own = channel.accountMode === "DealerOwned" || missing.length > 0;
+    if (!own && contract.state === "known" && !contract.included(channel.channel)) {
+      return {
+        channel: channel.channel,
+        provider,
+        heading: name,
+        mode: "managed",
+        pill: { tone: "neutral", words: "Not in your contract" },
+        lines: [`${name} is not in your contract, so there is nothing to set up.`],
+        sections: [],
+      };
+    }
+    if (!own && contract.state !== "known" && !channel.live) {
+      return {
+        channel: channel.channel,
+        provider,
+        heading: `${name}: managed by DealerDynamo`,
+        mode: "managed",
+        pill: undefined,
+        lines: [
+          "DealerDynamo runs this account for you, so there are no keys to enter.",
+          contract.state === "loading" ? "Checking your contract." : "We could not check your contract just now.",
+        ],
+        sections: [],
+      };
+    }
     if (!own) {
       const live = liveText(channel.live, stores.length);
       const liveLine =

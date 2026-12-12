@@ -23,10 +23,13 @@ const twoStores = [
   { rooftopId: fakeRooftopId(2), name: "Example Motors South" },
 ];
 
+const period = (key: string, value: string, rooftopId: string | null = null) => ({ key, value, rooftopId, effectiveFrom: "2026-01-01T00:00:00Z", effectiveTo: null });
+const bothIncluded = [period("sms.included", "true"), period("email.included", "true")];
+
 /** The overview as a signed-in administrator sees it, with "today" fixed (local time; tests run in New York). */
 function openOverview(today: Date, data: Omit<FakeAdminOptions, "tenantId">, before: HttpHandler[] = []) {
   server.use(...fakeAccountServer({ kind: "dealerUser", admin: true, session: "full" }).handlers);
-  server.use(...fakeAdminServer({ tenantId, caller: "dealerAdmin", name: dealerName, ...data }).handlers);
+  server.use(...fakeAdminServer({ tenantId, caller: "dealerAdmin", name: dealerName, entitlements: bothIncluded, ...data }).handlers);
   // Handlers that answer before the fake (they may fall through to it).
   server.use(...before);
   const table = withRouteElement(
@@ -116,5 +119,65 @@ describe("AdminHomePage", () => {
     await waitFor(() => {
       expect(screen.queryByRole("alert")).not.toBeInTheDocument();
     });
+  });
+
+  it("A_channel_not_in_the_contract_says_so_with_no_link_to_onboarding", async () => {
+    // Only email is in the contract: texting is not, at the group or at any store.
+    openOverview(new Date(2026, 11, 10, 9, 30), {
+      rooftops: twoStores,
+      entitlements: [period("email.included", "true")],
+      channels: [
+        { channel: "Sms", accountMode: "Managed", live: false },
+        { channel: "Email", accountMode: "Managed", live: false },
+      ],
+    });
+    await screen.findByRole("heading", { level: 3, name: "Texting" });
+    const item = channelItem("Texting");
+    expect(await within(item).findByText("Not in your contract")).toBeInTheDocument();
+    expect(within(item).queryByRole("link", { name: /live/i })).not.toBeInTheDocument();
+    expect(within(item).queryByRole("link", { name: "Not in your contract" })).not.toBeInTheDocument();
+    expect(within(channelItem("Email")).getByRole("link", { name: "Not live at every store yet" })).toHaveAttribute("href", paths.admin.onboarding);
+    expect(await axe(document.body)).toHaveNoViolations();
+  });
+
+  it("A_channel_in_the_contract_at_one_store_only_is_not_said_to_be_outside_it", async () => {
+    openOverview(new Date(2026, 11, 10, 9, 30), {
+      rooftops: twoStores,
+      entitlements: [period("sms.included", "true", fakeRooftopId(2)), period("email.included", "true")],
+      channels: [{ channel: "Sms", accountMode: "Managed", live: false }],
+    });
+    await screen.findByRole("heading", { level: 3, name: "Texting" });
+    const texting = channelItem("Texting");
+    expect(await within(texting).findByRole("link", { name: "Not live at every store yet" })).toBeInTheDocument();
+    expect(within(texting).queryByText("Not in your contract")).not.toBeInTheDocument();
+  });
+
+  it("While_the_contract_is_read_or_cannot_be_read_a_channel_that_is_not_live_claims_neither", async () => {
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const app = openOverview(new Date(2026, 11, 10, 9, 30), { channels: [{ channel: "Sms", accountMode: "Managed", live: false }, { channel: "Email", accountMode: "Managed", live: true }] }, [
+      http.get("/api/admin/entitlements", async () => {
+        await held;
+        return undefined;
+      }),
+    ]);
+    await screen.findByRole("heading", { level: 3, name: "Texting" });
+    expect(within(channelItem("Texting")).getByText("Checking your contract.")).toBeInTheDocument();
+    expect(within(channelItem("Texting")).queryByRole("link", { name: /live/i })).not.toBeInTheDocument();
+    // Live is the server's fact: said while the contract is read.
+    expect(within(channelItem("Email")).getByRole("link", { name: "Live" })).toBeInTheDocument();
+    release();
+    expect(await within(channelItem("Texting")).findByRole("link", { name: "Not live yet" })).toBeInTheDocument();
+    app.unmount();
+
+    openOverview(new Date(2026, 11, 10, 9, 30), { channels: [{ channel: "Sms", accountMode: "Managed", live: false }] }, [
+      http.get("/api/admin/entitlements", () => problemResponse(503, "service-unavailable", "Unavailable")),
+    ]);
+    await screen.findByRole("heading", { level: 3, name: "Texting" });
+    expect(await within(channelItem("Texting")).findByText("We could not check your contract just now.")).toBeInTheDocument();
+    expect(within(channelItem("Texting")).queryByRole("link", { name: /live|contract/i })).not.toBeInTheDocument();
+    expect(await axe(document.body)).toHaveNoViolations();
   });
 });

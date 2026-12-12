@@ -132,7 +132,8 @@ function DealerLoaded({ tenant, today: fixedToday, viewAsClock }: { tenant: Tena
         <Pill tone={account.tone}>{account.text}</Pill>
         <span>{storesText(tenant.rooftops.length)}</span>
       </div>
-      <ViewAsEndedNotice key={tenant.id} tenantName={tenant.name} />
+      {/* Not keyed: the whole page is keyed by the dealer (DealerLayout), so the notice starts again for another dealer. */}
+      <ViewAsEndedNotice tenantName={tenant.name} />
       {isClosed && (
         <Banner tone="neutral" title="This dealer is closed">
           <p className={styles.line}>
