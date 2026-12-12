@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using DealerPlatform.Api.Chat;
+using DealerPlatform.Caching;
 using DealerPlatform.Identity;
 using DealerPlatform.Testing;
 using Microsoft.AspNetCore.Identity;
@@ -548,26 +549,40 @@ public sealed class OpsChatTests : IAsyncLifetime
         await OpsSentAsync(await OperatorAsync(), d.TenantId, "From a colleague");
     }
 
+    /// <summary>The host's rate limiter with every window stretched to an hour: a test's count cannot expire however slow the runner.</summary>
+    private sealed class HourWindows(IRateLimiter inner) : IRateLimiter
+    {
+        public Task<RateLimitResult> HitAsync(string key, int limit, TimeSpan window, CancellationToken ct) => inner.HitAsync(key, limit, TimeSpan.FromHours(1), ct);
+
+        public Task<RateLimitResult> PeekAsync(string key, int limit, CancellationToken ct) => inner.PeekAsync(key, limit, ct);
+    }
+
     [Fact]
     public async Task A_staff_replay_is_not_counted_against_the_limit()
     {
-        var d = await DealershipAsync(1, 0);
-        var op = await OperatorAsync();
-        const int sent = 3;
+        await using var api = new ApiFactory(_platform)
+        {
+            ConfigureServices = services =>
+            {
+                services.AddSingleton<IChatNudges>(_nudges);
+                services.AddSingleton<IRateLimiter>(sp => new HourWindows(ActivatorUtilities.CreateInstance<RedisRateLimiter>(sp)));
+            },
+        };
+        var d = await ChatTestUsers.CreateDealershipAsync(api, Sql, 1, 0);
+        var op = await OperatorSignIn.CreateAsync(api.Services, api.NewClient, api.Time);
+
+        // All but two of the allowance, the first of them under an id that is then replayed.
         var replayed = Guid.NewGuid();
         await OpsSentAsync(op, d.TenantId, "Message 0", replayed);
-        for (var i = 1; i < sent; i++)
+        for (var i = 1; i < ChatRateLimit.Limit - 2; i++)
             await OpsSentAsync(op, d.TenantId, $"Message {i}");
 
-        // A replay answers the stored message (200) and never spends the allowance, however often it comes.
-        for (var i = 0; i < 2 * ChatRateLimit.Limit; i++)
-        {
-            var replay = await JsonAsync(await OpsSendAsync(op, d.TenantId, replayed, "Message 0"));
-            Assert.Equal(1, replay.GetProperty("seq").GetInt64());
-        }
+        // More replays than the allowance left: each answers the stored message (200) and spends nothing.
+        for (var i = 0; i < 3; i++)
+            Assert.Equal(1, (await JsonAsync(await OpsSendAsync(op, d.TenantId, replayed, "Message 0"))).GetProperty("seq").GetInt64());
 
-        // The rest of the allowance is intact: exactly Limit - sent more new messages, then refused.
-        for (var i = sent; i < ChatRateLimit.Limit; i++)
+        // The two left are intact: both are sent, then the next is refused.
+        for (var i = ChatRateLimit.Limit - 2; i < ChatRateLimit.Limit; i++)
             await OpsSentAsync(op, d.TenantId, $"Message {i}");
         await ProblemAsync(await OpsSendAsync(op, d.TenantId, Guid.NewGuid(), "One too many"), HttpStatusCode.TooManyRequests, RateLimitedType);
         Assert.Equal(ChatRateLimit.Limit, await MessageCountAsync(d.TenantId));

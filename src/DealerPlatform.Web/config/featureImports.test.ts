@@ -85,6 +85,23 @@ describe("feature imports", () => {
     expect(requestImporters(read("shared"))).toEqual(sharedRequestFiles);
   });
 
+  it("Shared_chat_pieces_import_neither_area", () => {
+    // The shared pieces (src/features/chat and its parts/) serve the dealership area (chat/dealer) and the staff pages (chat/staff):
+    // they never import either, so nothing of one audience reaches the other through them.
+    const shared = read("chat").filter(({ file }) => {
+      const path = featurePath(file);
+      return !within("chat/dealer")(path) && !within("chat/staff")(path);
+    });
+    expect(shared.length).toBeGreaterThan(5);
+    const stray = shared.flatMap(({ file, source }) =>
+      importsIn(file, source)
+        .map(featurePath)
+        .filter((target) => within("chat/dealer")(target) || within("chat/staff")(target))
+        .map((target) => `${featurePath(file)} -> ${target}`),
+    );
+    expect(stray).toEqual([]);
+  });
+
   it("Dot_segment_spellings_are_resolved_before_they_are_judged", () => {
     // Scratch sources (never written to disk) with each spelling the lint rule lets through.
     const scratch = (folder: string, imports: string[]) => [

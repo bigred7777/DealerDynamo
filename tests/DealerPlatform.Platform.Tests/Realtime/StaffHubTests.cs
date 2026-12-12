@@ -2,12 +2,17 @@ using System.Net;
 using System.Net.WebSockets;
 using DealerPlatform.Api.Hosting;
 using DealerPlatform.Api.Realtime;
+using System.Collections.Concurrent;
 using DealerPlatform.Identity;
 using DealerPlatform.Testing;
 using DealerPlatform.Testing.Api;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace DealerPlatform.Platform.Tests.Realtime;
 
@@ -198,10 +203,161 @@ public sealed class StaffHubTests(PlatformFixture platform) : IAsyncLifetime
                                                    && e.Message.Contains(op.AccountId.ToString("D"), StringComparison.Ordinal));
         }
 
-        // The control survived those checks (they ran at least once after the changes) and was never closed.
+        // The control was not closed by the checks that closed the others: still connected, and no close logged for its account.
         Assert.Equal(Microsoft.AspNetCore.SignalR.Client.HubConnectionState.Connected, controlListener.Connection.State);
         Assert.False(controlListener.Closed.IsCompleted);
         Assert.DoesNotContain(api.Logs.Entries, e => e.Message.Contains("connection closed", StringComparison.Ordinal)
                                                      && e.Message.Contains(control.AccountId.ToString("D"), StringComparison.Ordinal));
+    }
+
+    // ---------------------------------------------------------------- each refusal layer alone (fix round 1)
+    // The test host maps the staff hub twice more outside /hubs (TestHubs), where tenant resolution's hub rules do not apply: once exactly as
+    // production does (same function: options and operator policy), once under the default policy. So the middleware is out of the way and
+    // the layer under test is the only one left.
+
+    private const string AbortedLog = "Staff hub connection without a full staff session aborted";
+
+    [Fact]
+    public async Task The_operator_policy_alone_refuses_a_dealership_user()
+    {
+        var user = await RealtimeClients.SignInAsync(_api, Sql, await TenantAsync());
+
+        await RefusedAsync(() => Handshake(_api, user.Cookies, TestHubs.StaffPolicyPath), HttpStatusCode.Forbidden);
+        Assert.Equal(HttpStatusCode.Forbidden, await NegotiateAsync(user.User.Client, TestHubs.StaffPolicyPath));
+        // Refused by the policy: the middleware let it through (it is not on the staff path) and the hub was never reached.
+        Assert.DoesNotContain(_api.Logs.Entries, e => e.Message.Contains("non-operator on the staff hub", StringComparison.Ordinal));
+        Assert.DoesNotContain(_api.Logs.Entries, e => e.Message.Contains(AbortedLog, StringComparison.Ordinal));
+        // (No staff control on this path: tenant resolution lets staff through on /hubs/staff only. Staff opening the production mapping is
+        // covered above.)
+    }
+
+    /// <summary>A legitimate staff connection hears a sentinel to the staff group; <paramref name="bad"/>, closed, heard nothing.</summary>
+    private async Task NeverInStaffGroupAsync(Listener bad, Listener staff)
+    {
+        await bad.Closed.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.Contains(_api.Logs.Entries, e => e.Message.Contains(AbortedLog, StringComparison.Ordinal));
+        var marker = await RealtimeClients.SentinelAsync<StaffHub>(_api, StaffHub.StaffGroup);
+        await staff.WaitForSentinelsAsync([marker], TimeSpan.FromSeconds(10));
+        Assert.Empty(bad.Chat);
+    }
+
+    [Fact]
+    public async Task The_hub_check_alone_aborts_a_dealership_user()
+    {
+        var user = await RealtimeClients.SignInAsync(_api, Sql, await TenantAsync());
+        var op = await RealtimeClients.SignInOperatorAsync(_api);
+        await using var staff = await RealtimeClients.ConnectAsync(_api, op.Cookies, path: RealtimeSetup.StaffPath);
+        await RealtimeClients.WaitForGroupsAsync(platform, _api, StaffHub.StaffGroup);
+
+        // Past the middleware (not the staff path) and the default policy (a full session): the handshake completes, then the hub aborts.
+        await using var bad = await RealtimeClients.ConnectAsync(_api, user.Cookies, path: TestHubs.StaffOpenPath);
+        await NeverInStaffGroupAsync(bad, staff);
+    }
+
+    [Fact]
+    public async Task The_hub_check_alone_aborts_view_as()
+    {
+        var t = await TenantAsync();
+        var op = await RealtimeClients.SignInOperatorAsync(_api);
+        await using var staff = await RealtimeClients.ConnectAsync(_api, op.Cookies, path: RealtimeSetup.StaffPath);
+        await RealtimeClients.WaitForGroupsAsync(platform, _api, StaffHub.StaffGroup);
+
+        // Off the hub paths, tenant resolution admits staff with the header (read-only impersonation of the GET handshake); the hub aborts.
+        var view = new Dictionary<string, string> { [ImpersonationHeader] = t.ToString() };
+        await using var bad = await RealtimeClients.ConnectAsync(_api, op.Cookies, path: TestHubs.StaffOpenPath, headers: view);
+        await NeverInStaffGroupAsync(bad, staff);
+    }
+
+    // ---------------------------------------------------------------- a staff re-check that cannot complete (fix round 1)
+
+    /// <summary>Per account, which stamp checks fail (by call number, from 1), and a signal when a given call starts.</summary>
+    public sealed class StampCheckScript
+    {
+        private readonly ConcurrentDictionary<Guid, Account> _accounts = new();
+
+        public void Script(Guid accountId, Func<int, bool> fails) => _accounts[accountId] = new Account(fails);
+
+        internal Account? For(Guid accountId) => _accounts.GetValueOrDefault(accountId);
+
+        public Task CallStartedAsync(Guid accountId, int call) => _accounts[accountId].Started(call);
+
+        internal sealed class Account(Func<int, bool> fails)
+        {
+            private readonly ConcurrentDictionary<int, TaskCompletionSource> _started = new();
+            private int _calls;
+
+            public Task Started(int call) => _started.GetOrAdd(call, _ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+
+            /// <summary>Counts a call and says whether it fails.</summary>
+            public bool Next()
+            {
+                var call = Interlocked.Increment(ref _calls);
+                var fail = fails(call);
+                _started.GetOrAdd(call, _ => new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).TrySetResult();
+                return fail;
+            }
+        }
+    }
+
+    /// <summary>The real sign-in manager, except that the stamp check of a scripted account throws on its scripted calls (an identity outage).</summary>
+    public sealed class ScriptedSignInManager(
+        UserManager<IdentityAccount> users, IHttpContextAccessor accessor, IUserClaimsPrincipalFactory<IdentityAccount> claims,
+        IOptions<IdentityOptions> options, ILogger<SignInManager<IdentityAccount>> logger, IAuthenticationSchemeProvider schemes,
+        IUserConfirmation<IdentityAccount> confirmation, StampCheckScript script)
+        : SignInManager<IdentityAccount>(users, accessor, claims, options, logger, schemes, confirmation)
+    {
+        public override Task<bool> ValidateSecurityStampAsync(IdentityAccount? user, string? securityStamp) =>
+            user is not null && script.For(user.Id) is { } account && account.Next()
+                ? throw new InvalidOperationException("The identity database is unreachable.")
+                : base.ValidateSecurityStampAsync(user, securityStamp);
+    }
+
+    [Fact]
+    public async Task Three_failed_staff_rechecks_in_a_row_close_the_connection()
+    {
+        var script = new StampCheckScript();
+        await using var api = new ApiFactory(platform)
+        {
+            ConfigureServices = services =>
+            {
+                services.AddSingleton(script);
+                services.AddScoped<SignInManager<IdentityAccount>, ScriptedSignInManager>();
+            },
+        };
+        var factory = api.WithWebHostBuilder(b => b.UseSetting("Realtime:RevalidationInterval", "00:00:01"));
+        var t = await TenantAsync();
+
+        var staffCookies = new CookieContainer();
+        var op = await OperatorSignIn.CreateAsync(factory.Services, () => RealtimeClients.NewClient(factory, staffCookies), api.Time);
+        var userCookies = new CookieContainer();
+        var user = await TestSignIn.CreateAsync(Sql, () => RealtimeClients.NewClient(factory, userCookies), t, api.Time);
+        Guid userAccount;
+        await using (var scope = factory.Services.CreateAsyncScope())
+            userAccount = (await scope.ServiceProvider.GetRequiredService<UserManager<IdentityAccount>>().FindByEmailAsync(user.Email))!.Id;
+
+        // Staff: fail, fail, succeed (the count starts again), then fail from there on. A dealership connection: every check fails.
+        script.Script(op.AccountId, call => call != 3);
+        script.Script(userAccount, _ => true);
+        await using var staff = await RealtimeClients.ConnectAsync(factory, staffCookies, path: RealtimeSetup.StaffPath);
+        await using var dealer = await RealtimeClients.ConnectAsync(factory, userCookies);
+        var window = TimeSpan.FromSeconds(15);
+
+        // Two failures: still open (the third check has started, so the loop went on after the second).
+        await script.CallStartedAsync(op.AccountId, 3).WaitAsync(window);
+        Assert.False(staff.Closed.IsCompleted);
+        // The success reset the count: two more failures still keep it open...
+        await script.CallStartedAsync(op.AccountId, 6).WaitAsync(window);
+        Assert.False(staff.Closed.IsCompleted);
+        Assert.Equal(Microsoft.AspNetCore.SignalR.Client.HubConnectionState.Connected, staff.Connection.State);
+        // ...and the third in a row closes it.
+        await staff.Closed.WaitAsync(window);
+        Assert.Contains(api.Logs.Entries, e => e.Message.Contains($"Staff hub connection closed (re-check failed {ConnectionRevalidator.StaffFailureLimit} times in a row): account {op.AccountId:D}", StringComparison.Ordinal));
+        Assert.Equal(5, api.Logs.Entries.Count(e => e.Message.Contains("Staff hub connection check failed", StringComparison.Ordinal)
+                                                    && e.Message.Contains(op.AccountId.ToString("D"), StringComparison.Ordinal)));
+
+        // A dealership connection keeps the outage-tolerant behaviour: open after more failed checks than that.
+        await script.CallStartedAsync(userAccount, ConnectionRevalidator.StaffFailureLimit + 2).WaitAsync(window);
+        Assert.False(dealer.Closed.IsCompleted);
+        Assert.Equal(Microsoft.AspNetCore.SignalR.Client.HubConnectionState.Connected, dealer.Connection.State);
     }
 }

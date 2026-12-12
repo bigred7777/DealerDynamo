@@ -2,6 +2,7 @@ using DealerPlatform.Api.Auth;
 using DealerPlatform.Api.Authorization;
 using DealerPlatform.Api.Chat;
 using Microsoft.AspNetCore.SignalR;
+using Microsoft.Extensions.Options;
 
 namespace DealerPlatform.Api.Realtime;
 
@@ -32,13 +33,11 @@ namespace DealerPlatform.Api.Realtime;
 /// After a close, reconnect with the current cookie (a refused handshake means: sign in again).
 /// </para>
 /// </summary>
-public sealed partial class NotificationsHub(ConnectionRevalidator revalidator, TimeProvider time, ILogger<NotificationsHub> logger) : Hub
+public sealed partial class NotificationsHub(
+    ConnectionRevalidator revalidator, IOptions<RealtimeOptions> options, TimeProvider time, ILogger<NotificationsHub> logger) : Hub
 {
     /// <summary>The client method for chat nudges: <c>chat(type, payload)</c>.</summary>
     public const string ChatMethod = "chat";
-
-    /// <summary>The longest the connect waits for the user's permissions before going on without the support group.</summary>
-    public static readonly TimeSpan PermissionReadBound = TimeSpan.FromSeconds(5);
 
     /// <summary>The client method the server invokes: <c>notify(type, payload)</c>.</summary>
     public const string NotifyMethod = "notify";
@@ -74,17 +73,19 @@ public sealed partial class NotificationsHub(ConnectionRevalidator revalidator, 
 
     /// <summary>
     /// Whether the user holds <c>chat.support</c> (anywhere, the endpoints' rule), read through the handshake request's
-    /// <see cref="IPermissionService"/> (Redis cached, else SQL) within <see cref="PermissionReadBound"/>. Any failure, a timeout included,
+    /// <see cref="IPermissionService"/> (Redis cached, else SQL) within <see cref="RealtimeOptions.PermissionReadTimeout"/> (5 s). Any
+    /// failure, a timeout included,
     /// answers false: the connection goes on without the support group (logged with the tenant and the error type only).
     /// </summary>
     private async Task<bool> HoldsSupportAsync(IServiceProvider requestServices, Guid tenantId, Guid userId)
     {
         try
         {
-            using var timeout = new CancellationTokenSource(PermissionReadBound, time);
+            var bound = options.Value.PermissionReadTimeout;
+            using var timeout = new CancellationTokenSource(bound, time);
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token, Context.ConnectionAborted);
             var permissions = await requestServices.GetRequiredService<IPermissionService>().GetAsync(userId, linked.Token)
-                .WaitAsync(PermissionReadBound, time, Context.ConnectionAborted);
+                .WaitAsync(bound, time, Context.ConnectionAborted);
             return permissions.HasAnywhere(ChatService.SupportPermission);
         }
 #pragma warning disable CA1031 // A failed permission read must not abort the connection: it only leaves out the support group.

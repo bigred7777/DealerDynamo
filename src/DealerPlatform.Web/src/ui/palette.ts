@@ -129,6 +129,10 @@ export const basePairs: readonly ContrastPair[] = [
   { name: "progress warn on track", foreground: "--color-progress-warn", background: "--color-track", kind: "graphic", minimum: 3 },
   { name: "progress bad on track", foreground: "--color-progress-bad", background: "--color-track", kind: "graphic", minimum: 3 },
   { name: "progress track boundary on surface", foreground: "--color-border-control", background: "--color-surface", kind: "boundary", minimum: 3 },
+  // Chat status dots (src/features/chat/parts/StatusDot): the word is always beside them; each also differs in shape.
+  { name: "status online dot on surface", foreground: "--color-pill-good-text", background: "--color-surface", kind: "graphic", minimum: 3 },
+  { name: "status away dot on surface", foreground: "--color-progress-warn", background: "--color-surface", kind: "graphic", minimum: 3 },
+  { name: "status offline ring on surface", foreground: "--color-border-control", background: "--color-surface", kind: "graphic", minimum: 3 },
 ];
 
 /** The dark side menu: every text, the current item's bar and the focus ring on each background they appear on. */

@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using DealerPlatform.Api.Authorization;
 using DealerPlatform.Api.Realtime;
 using DealerPlatform.Testing;
 using DealerPlatform.Testing.Api;
@@ -287,5 +288,57 @@ public sealed class ChatNudgeTests(PlatformFixture platform) : IAsyncLifetime
                 Assert.DoesNotContain(secret, entry.AllText, StringComparison.OrdinalIgnoreCase);
         // The callers' own catch never fired: the nudges swallowed their failures.
         Assert.DoesNotContain(api.Logs.Entries, e => e.Message.Contains("; dropped", StringComparison.Ordinal) && e.Category.EndsWith("ChatService", StringComparison.Ordinal));
+    }
+
+    // ---------------------------------------------------------------- the permission read at connect (fix round 1)
+
+    /// <summary>Permissions that cannot be read: every call throws, or never completes.</summary>
+    private sealed class BrokenPermissions(bool hang) : IPermissionService
+    {
+        public Task<UserPermissions> GetAsync(Guid userId, CancellationToken ct) =>
+            hang ? new TaskCompletionSource<UserPermissions>().Task : Task.FromException<UserPermissions>(new InvalidOperationException("The database is unreachable."));
+
+        public Task InvalidateAsync(Guid userId) => Task.CompletedTask;
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task A_failed_permission_read_at_connect_keeps_the_connection_without_the_support_group(bool hang)
+    {
+        // The bound comes from the options: 200 ms here, so the never-completing read costs no real 5 s.
+        await using var api = new ApiFactory(platform)
+        {
+            ConfigureServices = services =>
+            {
+                services.AddScoped<IPermissionService>(_ => new BrokenPermissions(hang));
+                services.Configure<RealtimeOptions>(o => o.PermissionReadTimeout = TimeSpan.FromMilliseconds(200));
+            },
+        };
+        // The user holds chat.support: only the failed read keeps them out of the support group.
+        var d = await ChatTestUsers.CreateRealtimeDealershipAsync(api, Sql, 1, 0);
+        await using var listener = await RealtimeClients.ConnectAsync(api, d[0].Cookies);
+        await RealtimeClients.ConnectedAsync(listener);
+
+        var warning = Assert.Single(api.Logs.Entries, e => e.Message.Contains("permission read failed", StringComparison.Ordinal));
+        Assert.Contains(d.TenantId.ToString("D"), warning.Message, StringComparison.Ordinal);
+        Assert.Contains(hang ? nameof(TimeoutException) : nameof(InvalidOperationException), warning.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain(d[0].UserId.ToString("D"), warning.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(d[0].User.Email, warning.AllText, StringComparison.OrdinalIgnoreCase);
+
+        // Never joined: no subscription for the support group, and a support nudge sent now does not arrive. The connection is open and
+        // hears its tenant and user groups.
+        Assert.False(await RealtimeClients.HasGroupSubscriptionAsync(platform, api, NotificationsHub.SupportGroup(d.TenantId)));
+        await api.Services.GetRequiredService<IHubContext<NotificationsHub>>().Clients.Group(NotificationsHub.SupportGroup(d.TenantId))
+            .SendAsync(NotificationsHub.ChatMethod, "message", new { threadId = Guid.NewGuid(), seq = 1L });
+        var markers = new[]
+        {
+            await RealtimeClients.SentinelAsync<NotificationsHub>(api, NotificationsHub.TenantGroup(d.TenantId)),
+            await RealtimeClients.SentinelAsync<NotificationsHub>(api, NotificationsHub.UserGroup(d[0].UserId)),
+        };
+        await listener.WaitForSentinelsAsync(markers, Window);
+        Assert.Empty(listener.Nudges);
+        Assert.Equal(Microsoft.AspNetCore.SignalR.Client.HubConnectionState.Connected, listener.Connection.State);
+        Assert.False(listener.Closed.IsCompleted);
     }
 }

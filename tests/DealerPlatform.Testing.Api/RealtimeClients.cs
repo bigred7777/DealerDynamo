@@ -8,9 +8,11 @@ using DealerPlatform.Testing;
 using Microsoft.AspNetCore.Http.Connections;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.Mvc.Testing.Handlers;
+using Microsoft.AspNetCore.SignalR;
 using Microsoft.AspNetCore.SignalR.Client;
 using Microsoft.Extensions.DependencyInjection;
 using StackExchange.Redis;
+using Xunit;
 
 namespace DealerPlatform.Testing.Api;
 
@@ -88,14 +90,15 @@ public static class RealtimeClients
     }
 
     /// <summary>A started hub connection (<paramref name="path"/>, default the notifications hub) that records every message.</summary>
-    public static async Task<Listener> ConnectAsync(WebApplicationFactory<ApiEntryPoint> api, CookieContainer cookies, string origin = SameOrigin, string? path = null)
+    public static async Task<Listener> ConnectAsync(
+        WebApplicationFactory<ApiEntryPoint> api, CookieContainer cookies, string origin = SameOrigin, string? path = null, IReadOnlyDictionary<string, string>? headers = null)
     {
         var hubPath = path ?? RealtimeSetup.NotificationsPath;
         var connection = new HubConnectionBuilder()
             .WithUrl($"https://localhost{hubPath}", HttpTransportType.WebSockets, o =>
             {
                 o.SkipNegotiation = true;
-                o.WebSocketFactory = async (_, ct) => await HandshakeAsync(api, cookies, origin, ct: ct, path: hubPath);
+                o.WebSocketFactory = async (_, ct) => await HandshakeAsync(api, cookies, origin, headers, ct, hubPath);
             })
             .Build();
         var listener = new Listener(connection);
@@ -118,6 +121,26 @@ public static class RealtimeClients
     {
         ArgumentNullException.ThrowIfNull(api);
         return WaitForPrefixedGroupsAsync(platform, RealtimeSetup.ChannelPrefix(api.RedisEnvironment), groups);
+    }
+
+    /// <summary>Whether this test host's backplane is subscribed to <paramref name="group"/> (some connection of the host is in it).</summary>
+    public static async Task<bool> HasGroupSubscriptionAsync(PlatformFixture platform, ApiFactory api, string group)
+    {
+        ArgumentNullException.ThrowIfNull(platform);
+        ArgumentNullException.ThrowIfNull(api);
+        await using var redis = await ConnectionMultiplexer.ConnectAsync(platform.Redis.ConnectionString);
+        var pattern = RedisChannel.Pattern(RealtimeSetup.ChannelPrefix(api.RedisEnvironment) + "*:group:" + group);
+        return (await redis.GetServers()[0].SubscriptionChannelsAsync(pattern)).Length > 0;
+    }
+
+    /// <summary>
+    /// Returns once the server has finished the connection's <c>OnConnectedAsync</c>: it reads a client's invocations only after that, so
+    /// the answer to a call of a method no hub has (an error) comes after every group the connect joined.
+    /// </summary>
+    public static async Task ConnectedAsync(Listener listener)
+    {
+        ArgumentNullException.ThrowIfNull(listener);
+        await Assert.ThrowsAsync<HubException>(() => listener.Connection.InvokeAsync("TestBarrier"));
     }
 
     private static async Task WaitForPrefixedGroupsAsync(PlatformFixture platform, string channelPrefix, string[] groups)

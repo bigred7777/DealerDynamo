@@ -1,5 +1,6 @@
 using DealerPlatform.Api.Auth;
 using DealerPlatform.Api.Authorization;
+using DealerPlatform.Api.Realtime;
 using DealerPlatform.Data;
 using DealerPlatform.Data.Service;
 using Microsoft.AspNetCore.Builder;
@@ -75,7 +76,23 @@ internal sealed class TestEndpointsStartupFilter : IStartupFilter
             await db.SaveChangesAsync(ct);
             return Results.Ok();
         }).RequirePermission("crm.configure").AllowImpersonatedWrite();
+
+        // Chat plan Task 5 fix round 1: the staff hub mapped again outside /hubs, where tenant resolution's hub rules do not apply, so each of
+        // its refusal layers can be checked on its own. The production mapping (path aside: same hub, options and operator policy)...
+        RealtimeSetup.MapStaffHub(endpoints, TestHubs.StaffPolicyPath);
+        // ...and the same hub under the default policy only (any full session), so the hub's own connect check is the only layer left.
+        endpoints.MapHub<StaffHub>(TestHubs.StaffOpenPath, RealtimeSetup.ConnectionOptions).RequireAuthorization();
     };
+}
+
+/// <summary>Test-only mappings of <see cref="StaffHub"/> (see <see cref="TestEndpointsStartupFilter"/>).</summary>
+public static class TestHubs
+{
+    /// <summary>The staff hub with its production options and operator policy, at a path tenant resolution treats like any other.</summary>
+    public const string StaffPolicyPath = "/test/hubs/staff-policy";
+
+    /// <summary>The staff hub under the default policy, at a path tenant resolution treats like any other: only the hub's own check refuses.</summary>
+    public const string StaffOpenPath = "/test/hubs/staff-open";
 }
 
 /// <summary>
