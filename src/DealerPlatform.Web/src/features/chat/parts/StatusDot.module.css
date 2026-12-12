@@ -1,0 +1,40 @@
+.status {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.dot {
+  display: inline-block;
+  box-sizing: border-box;
+  width: 0.625rem;
+  height: 0.625rem;
+  border-radius: var(--radius-pill);
+  border: 2px solid currentcolor;
+}
+
+/* Online: a filled dot. */
+.dotOnline {
+  composes: dot;
+  color: var(--color-pill-good-text);
+  background: currentcolor;
+}
+
+/* Away: half filled. */
+.dotAway {
+  composes: dot;
+  color: var(--color-progress-warn);
+  background: linear-gradient(to right, currentcolor 50%, transparent 50%);
+}
+
+/* Offline: an empty ring. */
+.dotOffline {
+  composes: dot;
+  color: var(--color-border-control);
+  background: transparent;
+}
+
+.word {
+  font-size: var(--font-size-sm);
+  color: var(--color-text-muted);
+}
