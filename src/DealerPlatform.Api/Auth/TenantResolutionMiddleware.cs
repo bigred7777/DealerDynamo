@@ -58,7 +58,10 @@ public static class TenantResolutionExtensions
 /// <para>
 /// Operators (default deny): an operator gets no tenant data implicitly. Without impersonation an operator reaches only the console
 /// (<c>/ops</c>), their own account endpoints (<c>/api/account</c>: sign-out, authenticator enrollment) and anonymous endpoints;
-/// anything else is 403 <c>tenant-access-denied</c>. The notifications hub (<c>/hubs/*</c>) refuses operators outright. With <c>X-Impersonate-Tenant: {tenantId}</c> on any other path the request runs
+/// anything else is 403 <c>tenant-access-denied</c>. On <c>/hubs/*</c> an operator reaches exactly the staff hub (<c>/hubs/staff</c> and its
+/// negotiate route) and only without <c>X-Impersonate-Tenant</c>; every other hub path, the notifications hub included, refuses operators outright
+/// (chat plan Task 5). A signed-in non-operator on any path of the staff hub's segment is 403 <c>forbidden</c>, before anything about their
+/// dealership is read. With <c>X-Impersonate-Tenant: {tenantId}</c> on any other path the request runs
 /// as that tenant (see <see cref="ImpersonateAsync"/>). The header from anyone who is not an operator is 403 <c>forbidden</c>, and so is
 /// <see cref="ImpersonationSessions.SessionHeader"/> without it (Plan 5 Task 6), from anyone.
 /// </para>
@@ -117,6 +120,15 @@ public sealed partial class TenantResolutionMiddleware(RequestDelegate next, ILo
             return;
         }
 
+        // Chat plan Task 5: the staff hub is for staff only. Refused here, before the account's dealership is resolved; the hub's operator
+        // policy would refuse it too, with the same answer.
+        if (Realtime.RealtimeSetup.IsStaffHubPath(context.Request.Path))
+        {
+            LogDenied(logger, "non-operator on the staff hub", null);
+            await Problems.WriteAsync(context, StatusCodes.Status403Forbidden, ProblemTypes.Forbidden, "The staff hub is for DealerDynamo staff only.");
+            return;
+        }
+
         var ct = context.RequestAborted;
         if (!Guid.TryParse(principal.FindFirstValue(ClaimTypes.NameIdentifier), out var accountId)
             || await resolver.ResolveAsync(accountId.ToString("D"), ct) is not { } route)
@@ -159,7 +171,7 @@ public sealed partial class TenantResolutionMiddleware(RequestDelegate next, ILo
 
     /// <summary>
     /// The operator's own surface: the console and their account endpoints. Everything else needs impersonation, except
-    /// <c>/hubs/*</c>, which operators never reach (see <see cref="OperatorAsync"/>). Public ingress (<c>/intake</c>,
+    /// <c>/hubs/*</c>, where operators reach the staff hub only and never impersonate (see <see cref="OperatorAsync"/>). Public ingress (<c>/intake</c>,
     /// <c>/webhooks</c>) never gets here: it is made anonymous before any operator handling.
     /// </summary>
     private static bool IsOperatorPath(PathString path) =>
@@ -169,11 +181,19 @@ public sealed partial class TenantResolutionMiddleware(RequestDelegate next, ILo
         HttpContext context, RequestTenantContext request, ITenantSettingsCache tenants, ImpersonationAudit audit, ImpersonationSessions sessions,
         Microsoft.Extensions.Primitives.StringValues impersonate)
     {
-        // The notifications hub is for tenant users only: operators are refused there outright, impersonating or not (no
-        // impersonation, so no Impersonate audit row; a browser cannot send the header on a WebSocket anyway).
+        // Hubs: an operator reaches exactly the staff hub (its connection and negotiate routes), without the impersonation header, as
+        // nobody's tenant (an MFA-pending session goes on to be refused by the hub's operator policy and the MFA gate). Every other hub
+        // path, the tenant users' notifications hub included, refuses operators outright, impersonating or not. Either way this returns
+        // before ImpersonateAsync: no hub request ever impersonates or writes an Impersonate audit row.
         if (Realtime.RealtimeSetup.IsHubPath(context.Request.Path))
         {
-            LogDenied(logger, "operator on the notifications hub", null);
+            if (impersonate.Count == 0 && Realtime.RealtimeSetup.IsStaffHubEndpoint(context.Request.Path))
+            {
+                request.MarkResolved();
+                await next(context);
+                return;
+            }
+            LogDenied(logger, "operator on a hub other than the staff hub, or impersonating", null);
             await Denied().ExecuteAsync(context);
             return;
         }
