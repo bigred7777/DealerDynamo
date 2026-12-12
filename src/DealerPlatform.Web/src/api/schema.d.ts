@@ -1495,6 +1495,7 @@ export interface components {
         MeResponse: {
             /** Format: uuid */
             tenantId: string;
+            tenantName: string;
             /** Format: uuid */
             userId: string;
             email: string;
