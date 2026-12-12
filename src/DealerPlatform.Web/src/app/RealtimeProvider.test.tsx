@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { act, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ChatNudges } from "../api/realtime";
 import { fakeAccountServer, fakeEmail, fakePassword, fakeTotp } from "../test/fakeAccount";
 import { fakeRealtime } from "../test/fakeRealtime";
@@ -33,14 +33,17 @@ function Probe({ heard }: { heard: unknown[] }) {
       <button type="button" onClick={() => void auth.signOut()}>
         Test sign out
       </button>
+      <button type="button" onClick={() => void auth.refresh()}>
+        Test refresh
+      </button>
     </div>
   );
 }
 
-/** A chat query beside the app, counting its reads. */
-function ChatQuery({ onRead }: { onRead: () => number }) {
+/** A query beside the app (a chat query by default), counting its reads. */
+function ChatQuery({ onRead, queryKey = ["chat", "test-thread"] }: { onRead: () => number; queryKey?: string[] }) {
   useQuery({
-    queryKey: ["chat", "test-thread"],
+    queryKey,
     queryFn: onRead,
     staleTime: Infinity,
   });
@@ -64,6 +67,10 @@ async function signInWithCode(email: string) {
 }
 
 describe("RealtimeProvider", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   it("Starts_for_a_signed_in_user_and_stops_on_sign_out", async () => {
     const account = fakeAccountServer({ kind: "dealerUser", session: "full" });
     const openAtLogout: string[][] = [];
@@ -169,17 +176,20 @@ describe("RealtimeProvider", () => {
   it("Reconnect_makes_chat_queries_re_read", async () => {
     server.use(...fakeAccountServer({ kind: "dealerUser", session: "full" }).handlers);
     const reads = { count: 0 };
+    const otherReads = { count: 0 };
     renderApp(
       "/welcome",
       <>
         <Probe heard={[]} />
         <ChatQuery onRead={() => (reads.count += 1)} />
+        <ChatQuery queryKey={["chatter", "not-chat"]} onRead={() => (otherReads.count += 1)} />
       </>,
     );
     await connected();
     await waitFor(() => {
       expect(reads.count).toBe(2);
     });
+    expect(otherReads.count).toBe(1);
 
     act(() => {
       fakeRealtime().drop();
@@ -207,6 +217,11 @@ describe("RealtimeProvider", () => {
     await waitFor(() => {
       expect(reads.count).toBe(4);
     });
+    // Only the chat queries: nothing else is read again.
+    await act(async () => {
+      await appSettled();
+    });
+    expect(otherReads.count).toBe(1);
   });
 
   it("First_connect_also_makes_chat_queries_re_read", async () => {
@@ -312,5 +327,107 @@ describe("RealtimeProvider", () => {
       fakeRealtime().emit("support", { tenantId, seq: 10 });
     });
     expect(heard).toEqual([{ type: "support", tenantId, seq: 10 }]);
+  });
+
+  it("A_connection_closed_at_once_backs_off_like_a_failed_attempt", async () => {
+    const account = fakeAccountServer({ kind: "dealerUser", session: "full" });
+    server.use(...account.handlers);
+    const reads = { count: 0 };
+    renderApp(
+      "/welcome",
+      <>
+        <Probe heard={[]} />
+        <ChatQuery onRead={() => (reads.count += 1)} />
+      </>,
+    );
+    const checks = () => account.requests.filter((r) => r.path === "/api/me").length - 1;
+    // The server accepts each handshake and closes the connection at once (a re-check that fails after the handshake reply).
+    for (let cycle = 1; cycle <= 6; cycle += 1) {
+      await connected();
+      act(() => {
+        fakeRealtime().close();
+      });
+      await waitFor(() => {
+        expect(checks()).toBe(cycle);
+      });
+      await act(async () => {
+        await appSettled();
+      });
+      expect(fakeRealtime().starts).toHaveLength(cycle);
+      act(() => {
+        fakeRealtime().retryNow();
+      });
+    }
+    expect(fakeRealtime().delays).toEqual([0, 2000, 5000, 10000, 30000, 30000]);
+    await connected();
+    // The chat queries were re-read on each connect, at the back-off's pace and no faster.
+    await waitFor(() => {
+      expect(reads.count).toBe(8);
+    });
+  });
+
+  it("after sign-out a connect still on its way opens nothing", async () => {
+    server.use(...fakeAccountServer({ kind: "dealerUser", session: "full" }).handlers);
+    fakeRealtime().hold();
+    const app = renderApp("/welcome", <Probe heard={[]} />);
+    await waitFor(() => {
+      expect(fakeRealtime().starts).toHaveLength(1);
+    });
+    await userEvent.setup().click(screen.getByRole("button", { name: "Test sign out" }));
+    await waitFor(() => {
+      expect(app.location()).toBe("/sign-in");
+    });
+    act(() => {
+      fakeRealtime().release();
+    });
+    await act(async () => {
+      await appSettled();
+    });
+    expect(fakeRealtime().connections).toEqual([]);
+    expect(fakeRealtime().pendingRetries()).toBe(0);
+  });
+
+  it("offline: no session check and no faster attempts; back online, the waiting retry runs at once", async () => {
+    const account = fakeAccountServer({ kind: "dealerUser", session: "full" });
+    server.use(...account.handlers);
+    const online = vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+    fakeRealtime().refuse();
+    renderApp("/welcome", <Probe heard={[]} />);
+    await waitFor(() => {
+      expect(realtimeState()).toHaveTextContent(/^reconnecting$/);
+    });
+    for (let attempt = 2; attempt <= 4; attempt += 1) {
+      act(() => {
+        fakeRealtime().retryNow();
+      });
+      await act(async () => {
+        await appSettled();
+      });
+      expect(fakeRealtime().starts).toHaveLength(attempt);
+    }
+    expect(fakeRealtime().delays).toEqual([0, 2000, 5000, 10000]);
+    expect(account.requests.filter((r) => r.path === "/api/me")).toHaveLength(1);
+
+    online.mockReturnValue(true);
+    fakeRealtime().restore();
+    act(() => {
+      window.dispatchEvent(new Event("online"));
+    });
+    await connected();
+    expect(fakeRealtime().starts).toHaveLength(5);
+    expect(fakeRealtime().pendingRetries()).toBe(0);
+  });
+
+  it("a check that finds the same person signed in keeps the same connection", async () => {
+    server.use(...fakeAccountServer({ kind: "staff", session: "full" }).handlers);
+    renderApp("/dealers", <Probe heard={[]} />);
+    await connected();
+    await userEvent.setup().click(screen.getByRole("button", { name: "Test refresh" }));
+    await act(async () => {
+      await appSettled();
+    });
+    expect(fakeRealtime().starts).toHaveLength(1);
+    expect(fakeRealtime().stopCount()).toBe(0);
+    expect(fakeRealtime().openUrls()).toEqual(["/hubs/staff"]);
   });
 });

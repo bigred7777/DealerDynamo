@@ -21,7 +21,7 @@ export interface FakeRealtime {
   readonly stopCount: () => number;
   /** Every connection that was opened, in order (stopped and dropped ones included). */
   readonly connections: FakeHubConnection[];
-  /** The delays of every retry the client scheduled, in milliseconds, in order. */
+  /** The delays of every retry the client scheduled, in milliseconds, in order (not its other timers). */
   readonly delays: number[];
   /** The addresses of the live connections. */
   openUrls(): string[];
@@ -31,6 +31,8 @@ export interface FakeRealtime {
   emit(type: string, payload: unknown): void;
   /** The server invokes `method(...args)` on every live connection (for malformed input). */
   emitRaw(method: string, ...args: unknown[]): void;
+  /** The server closes every live connection; the next connects succeed (unless refused). */
+  close(): void;
   /** The connection is lost: every live connection closes, and connects fail until `restore()`. */
   drop(): void;
   /** Connects succeed again. */
@@ -43,6 +45,10 @@ export interface FakeRealtime {
   release(): void;
   /** Runs every waiting retry now. */
   retryNow(): void;
+  /** Runs every waiting attempt timeout now (as if 20 seconds passed with a connect unanswered). */
+  timeOutAttempts(): void;
+  /** Runs every waiting "connected long enough" timer now (as if 30 seconds passed connected). */
+  steady(): void;
 }
 
 /** The fake with what `setup.ts` needs: the connect and schedule it installs, and whether a connection is still live. */
@@ -58,7 +64,8 @@ function createFake(): InstalledFake {
   const starts: { url: string }[] = [];
   const connections: FakeHubConnection[] = [];
   const delays: number[] = [];
-  const retries = new Set<() => void>();
+  const timers = { retry: new Set<() => void>(), "attempt-timeout": new Set<() => void>(), steady: new Set<() => void>() };
+  const retries = timers.retry;
   const held: (() => void)[] = [];
   const closers = new Map<FakeHubConnection, () => void>();
   let stops = 0;
@@ -86,9 +93,11 @@ function createFake(): InstalledFake {
     };
   };
 
-  const connect: ConnectFn = (url, receive, closed) => {
+  const connect: ConnectFn = (url, receive, closed, signal) => {
     starts.push({ url });
-    const settle = (): Promise<HubLink> => (refusing ? Promise.reject(new Error("The connection failed.")) : Promise.resolve(open(url, receive, closed)));
+    // As the real connect: a connect the client has given up (stopped, or timed out) opens nothing.
+    const settle = (): Promise<HubLink> =>
+      refusing || signal.aborted ? Promise.reject(new Error("The connection failed.")) : Promise.resolve(open(url, receive, closed));
     if (!holding) return settle();
     return new Promise<HubLink>((resolve, reject) => {
       held.push(() => {
@@ -97,15 +106,21 @@ function createFake(): InstalledFake {
     });
   };
 
-  const schedule: Schedule = (ms, run) => {
-    delays.push(ms);
+  const schedule: Schedule = (ms, run, purpose) => {
+    if (purpose === "retry") delays.push(ms);
+    const set = timers[purpose];
     const entry = () => {
       run();
     };
-    retries.add(entry);
+    set.add(entry);
     return () => {
-      retries.delete(entry);
+      set.delete(entry);
     };
+  };
+  const runAll = (set: Set<() => void>) => {
+    const due = [...set];
+    set.clear();
+    for (const run of due) run();
   };
 
   const live = () => connections.filter((c) => c.live);
@@ -122,6 +137,12 @@ function createFake(): InstalledFake {
     },
     emitRaw: (method, ...args) => {
       for (const c of live()) c.send(method, ...args);
+    },
+    close: () => {
+      for (const c of live()) {
+        c.live = false;
+        closers.get(c)?.();
+      }
     },
     drop: () => {
       refusing = true;
@@ -144,9 +165,13 @@ function createFake(): InstalledFake {
       for (const finish of held.splice(0)) finish();
     },
     retryNow: () => {
-      const due = [...retries];
-      retries.clear();
-      for (const run of due) run();
+      runAll(retries);
+    },
+    timeOutAttempts: () => {
+      runAll(timers["attempt-timeout"]);
+    },
+    steady: () => {
+      runAll(timers.steady);
     },
     connect,
     schedule,

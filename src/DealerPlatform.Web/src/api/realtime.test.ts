@@ -18,6 +18,7 @@ interface Attempt {
   url: string;
   receive: (method: string, args: readonly unknown[]) => void;
   closed: () => void;
+  signal: AbortSignal;
   resolve: () => void;
   reject: () => void;
   stopped: boolean;
@@ -28,13 +29,16 @@ function rig() {
   const attempts: Attempt[] = [];
   const delays: number[] = [];
   const retries = new Set<() => void>();
+  const timeouts: { ms: number; run: () => void }[] = [];
+  const steadies: { ms: number; run: () => void }[] = [];
   const failed: number[] = [];
-  const connect: ConnectFn = (url, receive, closed) =>
+  const connect: ConnectFn = (url, receive, closed, signal) =>
     new Promise<HubLink>((resolve, reject) => {
       const attempt: Attempt = {
         url,
         receive,
         closed,
+        signal,
         stopped: false,
         resolve: () => {
           resolve({
@@ -50,12 +54,24 @@ function rig() {
       };
       attempts.push(attempt);
     });
-  const schedule: Schedule = (ms, run) => {
+  const schedule: Schedule = (ms, run, purpose) => {
+    if (purpose !== "retry") {
+      const list = purpose === "steady" ? steadies : timeouts;
+      const entry = { ms, run };
+      list.push(entry);
+      return () => {
+        const index = list.indexOf(entry);
+        if (index >= 0) list.splice(index, 1);
+      };
+    }
     delays.push(ms);
     retries.add(run);
     return () => {
       retries.delete(run);
     };
+  };
+  const runAll = (list: { run: () => void }[]) => {
+    for (const entry of list.splice(0)) entry.run();
   };
   const runRetries = () => {
     const due = [...retries];
@@ -71,8 +87,16 @@ function rig() {
     attempts,
     delays,
     retries,
+    timeouts,
+    steadies,
     failed,
     runRetries,
+    runTimeouts: () => {
+      runAll(timeouts);
+    },
+    runSteady: () => {
+      runAll(steadies);
+    },
     last,
     deps: {
       connect,
@@ -133,7 +157,8 @@ describe("createRealtime", () => {
     await flush();
     expect(realtime.state()).toBe("connected");
 
-    // A drop is not a failed attempt; the steps start again from 0.
+    // Connected long enough: a drop is not a failed attempt, and the steps start again from 0.
+    r.runSteady();
     r.last().closed();
     expect(realtime.state()).toBe("reconnecting");
     r.runRetries();
@@ -332,6 +357,133 @@ describe("createRealtime", () => {
     document.dispatchEvent(new Event("visibilitychange"));
     window.dispatchEvent(new Event("online"));
     expect(r.attempts).toHaveLength(4);
+  });
+
+  it("The_back_off_resets_only_after_thirty_seconds_connected", async () => {
+    const r = rig();
+    const realtime = createRealtime("dealer", r.deps);
+    await realtime.start();
+    r.last().reject();
+    await flush();
+    r.runRetries();
+    r.last().reject();
+    await flush();
+    r.runRetries();
+    // Connected, then closed before 30 seconds: a failed attempt, the step goes on, the session is checked.
+    r.last().resolve();
+    await flush();
+    expect(realtime.state()).toBe("connected");
+    expect(r.steadies.map((t) => t.ms)).toEqual([30_000]);
+    r.last().closed();
+    expect(r.steadies).toEqual([]);
+    expect(realtime.state()).toBe("reconnecting");
+    expect(r.delays).toEqual([0, 2000, 5000]);
+    expect(r.failed).toHaveLength(3);
+    r.runRetries();
+    // Connected for 30 seconds, then closed: a drop, the steps start again from 0, no session check.
+    r.last().resolve();
+    await flush();
+    r.runSteady();
+    r.last().closed();
+    expect(r.delays).toEqual([0, 2000, 5000, 0]);
+    expect(r.failed).toHaveLength(3);
+    // And the next quick close goes on from there.
+    r.runRetries();
+    r.last().resolve();
+    await flush();
+    r.last().closed();
+    expect(r.delays).toEqual([0, 2000, 5000, 0, 2000]);
+    expect(r.failed).toHaveLength(4);
+    await realtime.stop();
+    expect(r.steadies).toEqual([]);
+  });
+
+  it("gives up an attempt unanswered after 20 seconds, and stops what it brings later", async () => {
+    const r = rig();
+    const realtime = createRealtime("dealer", r.deps);
+    await realtime.start();
+    const hung = r.last();
+    expect(r.timeouts.map((t) => t.ms)).toEqual([20_000]);
+    r.runTimeouts();
+    expect(hung.signal.aborted).toBe(true);
+    expect(realtime.state()).toBe("reconnecting");
+    expect(r.failed).toEqual([1]);
+    expect(r.delays).toEqual([0]);
+    r.runRetries();
+    expect(r.attempts).toHaveLength(2);
+    hung.resolve();
+    await flush();
+    expect(hung.stopped).toBe(true);
+    expect(realtime.state()).toBe("reconnecting");
+    r.last().resolve();
+    await flush();
+    expect(realtime.state()).toBe("connected");
+    // An answered attempt's timeout is cancelled.
+    expect(r.timeouts).toEqual([]);
+    await realtime.stop();
+  });
+
+  it("works with a schedule that runs at once", async () => {
+    let failuresLeft = 3;
+    const attempts: string[] = [];
+    const connect: ConnectFn = (url) => {
+      attempts.push(url);
+      if (failuresLeft > 0) {
+        failuresLeft -= 1;
+        return Promise.reject(new Error("The connection failed."));
+      }
+      return Promise.resolve({ stop: () => Promise.resolve() });
+    };
+    const schedule: Schedule = (_ms, run, purpose) => {
+      if (purpose === "retry") run();
+      return () => undefined;
+    };
+    const realtime = createRealtime("dealer", { connect, schedule });
+    await realtime.start();
+    for (let i = 0; i < 10; i += 1) await flush();
+    expect(attempts).toHaveLength(4);
+    expect(realtime.state()).toBe("connected");
+    // Nothing is waiting, so a page shown again starts nothing.
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(attempts).toHaveLength(4);
+    await realtime.stop();
+  });
+
+  it("a close before the connect is answered counts as a failed attempt, never connected", async () => {
+    const r = rig();
+    const realtime = createRealtime("dealer", r.deps);
+    const states: RealtimeState[] = [];
+    realtime.onState((s) => states.push(s));
+    await realtime.start();
+    const early = r.last();
+    early.closed();
+    early.resolve();
+    await flush();
+    expect(early.stopped).toBe(true);
+    expect(states).toEqual(["connecting", "reconnecting"]);
+    expect(r.failed).toEqual([1]);
+    expect(r.delays).toEqual([0]);
+    await realtime.stop();
+  });
+
+  it("stop tells a connect in flight to give up", async () => {
+    const r = rig();
+    const realtime = createRealtime("dealer", r.deps);
+    await realtime.start();
+    expect(r.last().signal.aborted).toBe(false);
+    await realtime.stop();
+    expect(r.last().signal.aborted).toBe(true);
+  });
+
+  it("a connect answered after the session ended is stopped, and so is the instance", async () => {
+    const r = rig();
+    const realtime = createRealtime("dealer", r.deps);
+    await realtime.start();
+    markSessionEnded();
+    r.last().resolve();
+    await flush();
+    expect(r.last().stopped).toBe(true);
+    expect(realtime.state()).toBe("stopped");
   });
 
   it("the test seam refuses outside test mode", () => {

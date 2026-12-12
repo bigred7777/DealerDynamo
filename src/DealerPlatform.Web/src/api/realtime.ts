@@ -11,7 +11,8 @@ import { currentSessionGeneration } from "./queryClient";
  * The connection: WebSockets only, negotiation skipped (the negotiate endpoint is a POST and the hubs allow WebSockets only), the
  * sign-in cookie authenticates the handshake. Reconnecting is this module's own loop, for the first start as for a lost connection
  * (the client's automatic reconnect does not cover a failed first start): retries after 0, 2, 5 and 10 seconds, then every 30 seconds
- * for as long as the instance runs, from the first step again after each successful connect. A refused handshake looks to the browser
+ * for as long as the instance runs. An attempt unanswered for 20 seconds is given up as failed; a connection that closes within 30
+ * seconds of opening counts as a failed attempt too; only one that stayed up that long resets the back-off to its first step. A refused handshake looks to the browser
  * like any failure, so after a failed attempt `onAttemptFailed` lets the caller ask the API whether the session still exists.
  */
 
@@ -22,6 +23,15 @@ export const hubUrls = { dealer: "/hubs/notifications", staff: "/hubs/staff" } a
 
 /** Milliseconds before each retry, by consecutive failure; the last one repeats without limit. */
 export const retryDelaysMs = [0, 2000, 5000, 10_000, 30_000] as const;
+
+/** How long one attempt may wait for its connect to be answered before it is given up as failed. */
+export const attemptTimeoutMs = 20_000;
+
+/**
+ * How long a connection must stay up before the back-off starts again from its first step. One that closes sooner counts as a failed
+ * attempt, so a server that accepts the handshake and then closes at once is retried at the back-off's pace, not in a tight loop.
+ */
+export const steadyAfterMs = 30_000;
 
 /** What the server's `chat(type, payload)` says, by type. */
 export interface ChatNudges {
@@ -49,10 +59,18 @@ export interface HubLink {
  * Opens a connection to the hub at `url`. `receive` gets every server-to-client invocation by method name; `closed` is called once
  * if an open connection is lost (not when it is stopped, and not when the attempt itself fails: the promise rejects then).
  */
-export type ConnectFn = (url: string, receive: (method: string, args: readonly unknown[]) => void, closed: () => void) => Promise<HubLink>;
+export type ConnectFn = (
+  url: string,
+  receive: (method: string, args: readonly unknown[]) => void,
+  closed: () => void,
+  signal: AbortSignal,
+) => Promise<HubLink>;
+
+/** What a timer is for: the wait before a retry, the limit on one attempt, or the time connected after which the back-off resets. */
+export type TimerPurpose = "retry" | "attempt-timeout" | "steady";
 
 /** Runs `run` after `ms` milliseconds; returns a function that cancels it. */
-export type Schedule = (ms: number, run: () => void) => () => void;
+export type Schedule = (ms: number, run: () => void, purpose: TimerPurpose) => () => void;
 
 export interface RealtimeDeps {
   connect?: ConnectFn | undefined;
@@ -77,8 +95,12 @@ export interface Realtime {
 const hubMethods = ["chat", "notify", "assigned"] as const;
 
 /** The default connection: the SignalR client, loaded on first use so signed-out pages (and tests) never load it. */
-const signalRConnect: ConnectFn = async (url, receive, closed) => {
+const signalRConnect: ConnectFn = async (url, receive, closed, signal) => {
   const signalR = await import("@microsoft/signalr");
+  // Stopped (signed out) or given up while the client loaded: no handshake goes out.
+  if (signal.aborted) {
+    throw new Error("The connection was stopped.");
+  }
   const connection = new signalR.HubConnectionBuilder()
     .withUrl(url, { transport: signalR.HttpTransportType.WebSockets, skipNegotiation: true })
     .configureLogging(signalR.LogLevel.None)
@@ -91,6 +113,14 @@ const signalRConnect: ConnectFn = async (url, receive, closed) => {
   connection.onclose(() => {
     closed();
   });
+  // Stopped or given up during the handshake: stop it there (start() then fails); the loop also stops a link that arrives late.
+  signal.addEventListener(
+    "abort",
+    () => {
+      void connection.stop();
+    },
+    { once: true },
+  );
   await connection.start();
   return { stop: () => connection.stop() };
 };
@@ -162,8 +192,14 @@ export function createRealtime(kind: RealtimeKind, deps: RealtimeDeps = {}): Rea
   /** Numbers each attempt; a result or a frame from any attempt but the latest is ignored. */
   let attempt = 0;
   let link: HubLink | undefined;
-  let cancelRetry: (() => void) | undefined;
+  /** Set once the live link has stayed up for `steadyAfterMs`: only then is its loss a drop rather than a failed attempt. */
+  let linkSteady = false;
   let failures = 0;
+  // The timers that may be waiting, each cancelled on stop; and the attempt in flight's abort controller.
+  let cancelRetry: (() => void) | undefined;
+  let cancelAttemptTimeout: (() => void) | undefined;
+  let cancelSteady: (() => void) | undefined;
+  let inFlight: AbortController | undefined;
   const handlers = new Map<ChatNudgeType, Set<(payload: never) => void>>();
   const stateHandlers = new Set<(state: RealtimeState) => void>();
 
@@ -183,6 +219,28 @@ export function createRealtime(kind: RealtimeKind, deps: RealtimeDeps = {}): Rea
 
   const quietly = (stopping: Promise<void>) => stopping.catch(() => undefined);
 
+  /**
+   * `schedule`, made safe: `run` runs at most once, never after the returned cancel, and a schedule that runs it at once (inside the
+   * call) is fine.
+   */
+  const later = (ms: number, purpose: TimerPurpose, run: () => void): (() => void) => {
+    let done = false;
+    const cancel = schedule(
+      ms,
+      () => {
+        if (done) return;
+        done = true;
+        run();
+      },
+      purpose,
+    );
+    return () => {
+      if (done) return;
+      done = true;
+      cancel();
+    };
+  };
+
   const dispatch = (type: unknown, payload: unknown) => {
     if (!isNudgeType(type) || nudges[type].hub !== kind) return;
     const nudge = nudges[type].read(payload);
@@ -199,12 +257,45 @@ export function createRealtime(kind: RealtimeKind, deps: RealtimeDeps = {}): Rea
   const scheduleRetry = () => {
     const delay = retryDelaysMs[Math.min(failures, retryDelaysMs.length - 1)] ?? 30_000;
     failures += 1;
-    const cancel = schedule(delay, () => {
-      if (cancelRetry !== cancel) return;
+    // An object, not a plain flag: the compiler cannot see that `later` may set it inside the call.
+    const retry = { ran: false };
+    const cancel = later(delay, "retry", () => {
+      retry.ran = true;
       cancelRetry = undefined;
       attemptNow();
     });
-    cancelRetry = cancel;
+    // A schedule that ran it at once has already started the next attempt: nothing is waiting.
+    if (!retry.ran) cancelRetry = cancel;
+  };
+
+  /** An attempt failed (refused, unanswered, or closed before it had been up long enough): back off, and let the caller check. */
+  const attemptFailed = () => {
+    setState("reconnecting");
+    scheduleRetry();
+    try {
+      onAttemptFailed?.();
+    } catch {
+      // The check is the caller's; the loop goes on.
+    }
+  };
+
+  /** The live link closed. */
+  const linkLost = () => {
+    link = undefined;
+    cancelSteady?.();
+    cancelSteady = undefined;
+    if (sessionEnded()) {
+      void stop();
+      return;
+    }
+    if (linkSteady) {
+      // A drop after a steady connection: reconnect from the first step, no check needed.
+      setState("reconnecting");
+      scheduleRetry();
+    } else {
+      // Closed soon after it opened (for example a re-check that failed after the handshake): as a failed attempt.
+      attemptFailed();
+    }
   };
 
   const attemptNow = () => {
@@ -216,8 +307,13 @@ export function createRealtime(kind: RealtimeKind, deps: RealtimeDeps = {}): Rea
     attempt += 1;
     const mine = attempt;
     const current = () => !stopped && mine === attempt;
+    const controller = new AbortController();
+    inFlight = controller;
+    /** This attempt's link once its connect has been answered and the link taken. */
+    let taken: HubLink | undefined;
+    let closedEarly = false;
     const receive = (method: string, args: readonly unknown[]) => {
-      if (!current() || link === undefined || method !== "chat") return;
+      if (!current() || taken === undefined || link !== taken || method !== "chat") return;
       if (sessionEnded()) {
         void stop();
         return;
@@ -225,45 +321,70 @@ export function createRealtime(kind: RealtimeKind, deps: RealtimeDeps = {}): Rea
       dispatch(args[0], args[1]);
     };
     const closed = () => {
-      if (!current() || link === undefined) return;
-      link = undefined;
-      if (sessionEnded()) {
-        void stop();
+      if (!current()) return;
+      if (taken === undefined) {
+        // Closed before the connect was answered: the link it brings is dead.
+        closedEarly = true;
         return;
       }
-      setState("reconnecting");
-      scheduleRetry();
+      if (link !== taken) return;
+      linkLost();
     };
+    const settle = () => {
+      cancelAttemptTimeout?.();
+      cancelAttemptTimeout = undefined;
+      if (inFlight === controller) inFlight = undefined;
+    };
+    cancelAttemptTimeout = later(attemptTimeoutMs, "attempt-timeout", () => {
+      cancelAttemptTimeout = undefined;
+      if (!current()) return;
+      // Unanswered too long: given up (what it brings later is stopped) and counted as failed.
+      attempt += 1;
+      if (inFlight === controller) inFlight = undefined;
+      controller.abort();
+      attemptFailed();
+    });
     let opening: Promise<HubLink>;
     try {
-      opening = connect(url, receive, closed);
+      opening = connect(url, receive, closed, controller.signal);
     } catch {
       opening = Promise.reject(new Error("The connection failed."));
     }
     opening.then(
       (opened) => {
-        if (!current() || sessionEnded()) {
+        if (!current()) {
           void quietly(opened.stop());
-          if (!stopped) void stop();
+          return;
+        }
+        settle();
+        if (sessionEnded()) {
+          void quietly(opened.stop());
+          void stop();
+          return;
+        }
+        taken = opened;
+        if (closedEarly) {
+          void quietly(opened.stop());
+          attemptFailed();
           return;
         }
         link = opened;
-        failures = 0;
+        linkSteady = false;
+        cancelSteady = later(steadyAfterMs, "steady", () => {
+          cancelSteady = undefined;
+          linkSteady = true;
+          failures = 0;
+        });
         setState("connected");
       },
       () => {
         if (!current()) return;
+        settle();
         if (sessionEnded()) {
           void stop();
           return;
         }
-        setState("reconnecting");
-        scheduleRetry();
-        try {
-          onAttemptFailed?.();
-        } catch {
-          // The check is the caller's; the loop goes on.
-        }
+        attemptFailed();
       },
     );
   };
@@ -282,8 +403,13 @@ export function createRealtime(kind: RealtimeKind, deps: RealtimeDeps = {}): Rea
     if (stopped) return Promise.resolve();
     stopped = true;
     attempt += 1;
-    cancelRetry?.();
+    for (const cancel of [cancelRetry, cancelAttemptTimeout, cancelSteady]) cancel?.();
     cancelRetry = undefined;
+    cancelAttemptTimeout = undefined;
+    cancelSteady = undefined;
+    // A connect in flight gives up before its handshake if it can; if not, its link is stopped when it arrives.
+    inFlight?.abort();
+    inFlight = undefined;
     document.removeEventListener("visibilitychange", wake);
     window.removeEventListener("online", wake);
     const open = link;
