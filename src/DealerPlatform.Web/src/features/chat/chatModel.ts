@@ -77,10 +77,49 @@ export function mergePage(current: ConversationPage | undefined, next: Conversat
   };
 }
 
-/** The cached conversation with one more stored message (a send's answer). */
-export function withItem(current: ConversationPage | undefined, added: ChatItem): ConversationPage {
+/**
+ * The highest sequence held with no gap below it, counted from the lowest message held: where a catch-up reads `after`, and the newest a
+ * read marker may claim. 0 when nothing is held. A message stored past a gap (an own send whose earlier neighbour was never delivered)
+ * does not raise it, so the next catch-up fills the gap.
+ */
+export function contiguousTop(items: readonly ChatItem[]): number {
+  let top = items[0]?.seq ?? 0;
+  for (const i of items) {
+    if (i.seq > top + 1) break;
+    top = Math.max(top, i.seq);
+  }
+  return top;
+}
+
+/**
+ * The cached conversation with one more stored message (a send's answer). When it is the next sequence it is appended and, the viewer's
+ * own, moves the cached read marker to it (the server moved it when storing). Past a gap it is kept all the same (never hidden), the
+ * marker stays, and `gap` says a catch-up is needed to fill what lies between.
+ */
+export function withItem(current: ConversationPage | undefined, added: ChatItem): { page: ConversationPage; gap: boolean } {
   const base: ConversationPage = current ?? { items: [], hasEarlier: false, lastSeq: 0, closed: false };
-  return mergePage(base, { items: [added], hasEarlier: false, lastSeq: added.seq, closed: base.closed }, "after");
+  const top = contiguousTop(base.items);
+  const gap = base.items.length > 0 && added.seq > top + 1;
+  const merged = mergePage(base, { items: [added], hasEarlier: false, lastSeq: added.seq, closed: base.closed }, "after");
+  if (gap || !added.mine) return { page: merged, gap };
+  return { page: { ...merged, lastReadSeq: Math.max(merged.lastReadSeq ?? 0, contiguousTop(merged.items)) }, gap };
+}
+
+/**
+ * A finished read merged with the cache as it is now, so nothing written to the cache while the read was under way is lost (a send's
+ * answer, earlier messages): items unite by sequence; `hasEarlier` comes from whichever holds the lower first message. A fresh start
+ * (`restart`: the newest page after a long absence) keeps nothing below its own first message, so the list never has a silent hole:
+ * what lies between is reached with "Show earlier messages".
+ */
+export function mergeFetched(now: ConversationPage | undefined, fetched: ConversationPage, restart: boolean): ConversationPage {
+  if (now === undefined) return mergePage(undefined, fetched, "newest");
+  const fetchedFirst = fetched.items[0]?.seq;
+  const kept = restart && fetchedFirst !== undefined ? { ...now, items: now.items.filter((i) => i.seq >= fetchedFirst) } : now;
+  const keptFirst = kept.items[0]?.seq;
+  const united = mergePage(kept, fetched, "after");
+  const fetchedHoldsLowest = fetchedFirst !== undefined && (keptFirst === undefined || fetchedFirst <= keptFirst);
+  const hasEarlier = restart || fetchedHoldsLowest || keptFirst === undefined ? fetched.hasEarlier : kept.hasEarlier;
+  return { ...united, hasEarlier };
 }
 
 /**

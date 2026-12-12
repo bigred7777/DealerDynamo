@@ -4,8 +4,10 @@ import {
   bodyProblem,
   claimedBy,
   colleagueLastMessage,
+  contiguousTop,
   groupByDay,
   isAtBottom,
+  mergeFetched,
   mergePage,
   newClientMessageId,
   nextScrollTop,
@@ -15,6 +17,7 @@ import {
   type ChatColleague,
   type ChatItem,
   type ConversationPage,
+  withItem,
 } from "./chatModel";
 
 const item = (seq: number, overrides: Partial<ChatItem> = {}): ChatItem => ({
@@ -54,6 +57,56 @@ describe("mergePage", () => {
   it("the read marker never moves backwards and the newest closed flag wins", () => {
     const merged = mergePage(page([4], { lastReadSeq: 4 }), page([], { lastSeq: 4, lastReadSeq: 2, closed: true }), "after");
     expect(merged).toMatchObject({ lastReadSeq: 4, closed: true });
+  });
+});
+
+describe("contiguousTop", () => {
+  it("is the highest sequence with no gap below it in what is held", () => {
+    expect(contiguousTop(page([]).items)).toBe(0);
+    expect(contiguousTop(page([1, 2, 3]).items)).toBe(3);
+    expect(contiguousTop(page([1, 2, 3, 5]).items)).toBe(3);
+    expect(contiguousTop(page([41, 42, 44, 45]).items)).toBe(42);
+  });
+});
+
+describe("withItem", () => {
+  it("appends the next sequence and moves an own message's read marker", () => {
+    const result = withItem(page([1, 2, 3], { lastReadSeq: 1 }), item(4, { mine: true }));
+    expect(result.gap).toBe(false);
+    expect(result.page.items.map((i) => i.seq)).toEqual([1, 2, 3, 4]);
+    expect(result.page.lastReadSeq).toBe(4);
+  });
+
+  it("keeps a stored copy past a gap, says so, and does not mark past the gap", () => {
+    const result = withItem(page([1, 2, 3], { lastReadSeq: 3 }), item(5, { mine: true }));
+    expect(result.gap).toBe(true);
+    expect(result.page.items.map((i) => i.seq)).toEqual([1, 2, 3, 5]);
+    expect(result.page.lastReadSeq).toBe(3);
+  });
+
+  it("someone else's message never moves the read marker", () => {
+    expect(withItem(page([1], { lastReadSeq: 1 }), item(2)).page.lastReadSeq).toBe(1);
+  });
+});
+
+describe("mergeFetched", () => {
+  it("keeps what was written to the cache while the read was under way", () => {
+    const now = page([1, 2, 3, 5]);
+    const fetched = page([1, 2, 3, 4], { lastReadSeq: 3 });
+    expect(mergeFetched(now, fetched, false).items.map((i) => i.seq)).toEqual([1, 2, 3, 4, 5]);
+  });
+
+  it("takes hasEarlier from whichever holds the lower first message", () => {
+    const now = page([11, 12, 13], { hasEarlier: true });
+    const earlierLoaded = page([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13], { hasEarlier: false });
+    expect(mergeFetched(earlierLoaded, page([13, 14], { hasEarlier: true }), false).hasEarlier).toBe(false);
+    expect(mergeFetched(now, page([13, 14], { hasEarlier: true }), false).hasEarlier).toBe(true);
+  });
+
+  it("a fresh start keeps nothing below its first message, so no silent hole is left", () => {
+    const merged = mergeFetched(page([1, 2, 3]), page([354, 355], { hasEarlier: true }), true);
+    expect(merged.items.map((i) => i.seq)).toEqual([354, 355]);
+    expect(merged.hasEarlier).toBe(true);
   });
 });
 

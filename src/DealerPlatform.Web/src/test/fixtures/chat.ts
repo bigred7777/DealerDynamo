@@ -77,6 +77,11 @@ export interface FakeChatOptions {
   now?: () => Date;
   /** The `Retry-After` a refused send carries, in seconds. Default 42. */
   retryAfterSeconds?: number;
+  /**
+   * The caller's own sends are nudged on the fake hub as the real server does: once stored, before the answer is released (default
+   * true). False: silence, for tests about a lost nudge or about the answer arriving first.
+   */
+  nudgeOwnSends?: boolean;
 }
 
 /** One request the fake received: never a body or a header. */
@@ -103,6 +108,8 @@ export interface FakeChatServer {
   seedSupport: (tenantId?: string, messages?: SeedMessage[]) => string;
   /** Stores a message as someone else would (no rules checked): its sequence, and the nudge the caller's hub would get (if any). */
   postAs: (from: ChatAuthor, threadId: string, body: string) => { seq: number; nudge: ChatNudge | undefined };
+  /** Every nudge the fake sent by itself for the caller's own sends, in order. */
+  nudged: ChatNudge[];
   /** Sends a nudge on the fake hub, inside `act`. */
   deliver: (nudge: ChatNudge | undefined) => void;
   /** The thread's stored messages, oldest first. */
@@ -174,6 +181,52 @@ const hasVisibleText = (text: string) => /[^\s\p{Cc}\p{Cf}]/u.test(text);
 const notFound = (title: string) => problemResponse(404, "not-found", title);
 const invalid = (errors: Record<string, string>) => problemResponse(400, "validation-failed", "The request is not valid.", { detail: "One or more fields are invalid.", errors });
 
+/** What a field binds as: a GUID, a string or a 64-bit integer, each nullable (`Guid?`, `string?`, `long?`). */
+type FieldKind = "guid" | "string" | "long";
+
+/** ASP.NET's answer to a body that does not bind: a bare 400 problem, before the endpoint runs (so before any 404). */
+const badRequest = () =>
+  new HttpResponse(JSON.stringify({ type: "https://tools.ietf.org/html/rfc9110#section-15.5.1", title: "Bad Request", status: 400 }), {
+    status: 400,
+    headers: { "Content-Type": "application/problem+json" },
+  });
+
+/**
+ * Binds a JSON body to a record as minimal APIs do (System.Text.Json web defaults): the body must be a JSON object; property names
+ * match case-insensitively; a missing property or null is null; a number may also come as a numeric string; anything else that does not
+ * fit (a GUID that does not parse, a fraction, a string for a GUID that is not one) fails binding.
+ */
+async function bindBody(request: Request, fields: Record<string, FieldKind>): Promise<Record<string, unknown> | Response> {
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return badRequest();
+  }
+  if (typeof body !== "object" || body === null || Array.isArray(body)) return badRequest();
+  const given = new Map(Object.entries(body).map(([name, value]) => [name.toLowerCase(), value as unknown]));
+  const bound: Record<string, unknown> = {};
+  for (const [name, kind] of Object.entries(fields)) {
+    const value = given.get(name.toLowerCase());
+    if (value === undefined || value === null) {
+      bound[name] = null;
+      continue;
+    }
+    if (kind === "string") {
+      if (typeof value !== "string") return badRequest();
+      bound[name] = value;
+    } else if (kind === "guid") {
+      if (typeof value !== "string" || !guid.test(value)) return badRequest();
+      bound[name] = value;
+    } else {
+      const number = typeof value === "string" && /^-?\d+$/.test(value.trim()) ? Number(value.trim()) : value;
+      if (typeof number !== "number" || !Number.isSafeInteger(number)) return badRequest();
+      bound[name] = number;
+    }
+  }
+  return bound;
+}
+
 /** A query integer as ASP.NET binds it: absent, a number, or a binding failure (400). */
 function queryInt(params: URLSearchParams, name: string): number | undefined | "bad" {
   const raw = params.get(name);
@@ -194,7 +247,10 @@ function queryInt(params: URLSearchParams, name: string): number | undefined | "
  * - dealers see staff as exactly "DealerDynamo support", null `senderUserId`, `mine` false; staff see the address, or
  *   "DealerDynamo staff" for a removed account, `mine` for their own;
  * - read markers never move backwards; null means the newest; sending moves the sender's own.
- * The caller's own sends are never nudged by the fake: tests deliver nudges with `deliver`.
+ * - a JSON body binds as minimal APIs bind it (case-insensitive names, null or absent is null, numbers also from numeric strings); one
+ *   that does not bind is a bare 400 before the endpoint runs, so before any 404.
+ * The caller's own sends are nudged as the real server nudges them, once stored and before the answer (`nudgeOwnSends: false` for
+ * silence); messages others write (`postAs`) are nudged only when a test calls `deliver`.
  */
 export function fakeChatServer(options: FakeChatOptions): FakeChatServer {
   const ownTenant = (options.tenantId ?? fakeTenantId(1)).toLowerCase();
@@ -221,6 +277,15 @@ export function fakeChatServer(options: FakeChatOptions): FakeChatServer {
   const threads = new Map<string, ThreadState>();
   const requests: ChatRequest[] = [];
   const presenceCalls: string[] = [];
+  const nudged: ChatNudge[] = [];
+  const nudgeOwnSends = options.nudgeOwnSends ?? true;
+  /** After a store by the caller: the nudge the real server sends to the caller's own connections, before answering. */
+  const nudgeOwn = (thread: ThreadState, seq: number) => {
+    const nudge = nudgeFor(thread, seq);
+    if (!nudgeOwnSends || nudge === undefined) return;
+    nudged.push(nudge);
+    fakeRealtime().emit(nudge.type, nudge.payload);
+  };
   let sends = 0;
   let presenceHits = 0;
   let threadCount = 0;
@@ -335,19 +400,12 @@ export function fakeChatServer(options: FakeChatOptions): FakeChatServer {
     return { before, after, take: size };
   }
 
-  /** The send body's two fields, or the 400 the server gives. */
-  async function sendBody(request: Request): Promise<{ clientMessageId: string; text: string } | Response> {
-    let body: unknown;
-    try {
-      body = await request.json();
-    } catch {
-      body = {};
-    }
-    const fields = typeof body === "object" && body !== null ? (body as Record<string, unknown>) : {};
+  /** The send body's two fields after binding, or the 400 the server gives (field errors on `clientMessageId` and `body`). */
+  function sendFields(bound: Record<string, unknown>): { clientMessageId: string; text: string } | Response {
     const errors: Record<string, string> = {};
-    const id = fields["clientMessageId"];
-    if (typeof id !== "string" || !guid.test(id) || id === emptyGuid) errors["clientMessageId"] = "Required: a new id for each message, the same id when sending it again.";
-    const text = typeof fields["body"] === "string" ? fields["body"].trim() : "";
+    const id = bound["clientMessageId"];
+    if (typeof id !== "string" || id === emptyGuid) errors["clientMessageId"] = "Required: a new id for each message, the same id when sending it again.";
+    const text = typeof bound["body"] === "string" ? bound["body"].trim() : "";
     if (!hasVisibleText(text)) errors["body"] = "Required.";
     else if (text.length > maxBody) errors["body"] = "At most 4,000 characters.";
     if (Object.keys(errors).length > 0) return invalid(errors);
@@ -471,9 +529,11 @@ export function fakeChatServer(options: FakeChatOptions): FakeChatServer {
     http.post(
       "/api/chat/threads/:threadId/messages",
       route("dealer", async (request, _url, params) => {
+        const bound = await bindBody(request, { clientMessageId: "guid", body: "string" });
+        if (bound instanceof Response) return bound;
         const thread = readable(params["threadId"] ?? "");
         if (thread === undefined) return notFound("The conversation was not found.");
-        const body = await sendBody(request);
+        const body = sendFields(bound);
         if (body instanceof Response) return body;
         const stored = thread.messages.find((m) => m.senderUserId === me && m.clientMessageId === body.clientMessageId);
         if (stored !== undefined) return HttpResponse.json(dealerView(stored), { status: 200 });
@@ -483,16 +543,18 @@ export function fakeChatServer(options: FakeChatOptions): FakeChatServer {
         sends += 1;
         if (sends > sendLimit) return rateLimited();
         const message = store(thread, { user: me ?? "" }, body.text, body.clientMessageId);
+        nudgeOwn(thread, message.seq);
         return HttpResponse.json(dealerView(message), { status: 201, headers: { Location: `/api/chat/threads/${thread.id}/messages` } });
       }),
     ),
     http.put(
       "/api/chat/threads/:threadId/read",
       route("dealer", async (request, _url, params) => {
+        const bound = await bindBody(request, { seq: "long" });
+        if (bound instanceof Response) return bound;
         const thread = readable(params["threadId"] ?? "");
         if (thread === undefined) return notFound("The conversation was not found.");
-        const body = (await request.json().catch(() => ({}))) as { seq?: unknown };
-        const seq = typeof body.seq === "number" ? body.seq : null;
+        const seq = bound["seq"] as number | null;
         if (seq !== null && seq < 0) return invalid({ seq: "Must be a sequence of 0 or more, or empty for the newest." });
         const target = Math.min(seq ?? lastSeq(thread), lastSeq(thread));
         if (target > readOf(thread, me ?? "")) thread.lastRead.set(me ?? "", target);
@@ -503,8 +565,9 @@ export function fakeChatServer(options: FakeChatOptions): FakeChatServer {
     http.put(
       "/api/chat/presence",
       route("dealer", async (request) => {
-        const body = (await request.json().catch(() => ({}))) as { state?: unknown };
-        const state = typeof body.state === "string" ? body.state.trim().toLowerCase() : "";
+        const bound = await bindBody(request, { state: "string" });
+        if (bound instanceof Response) return bound;
+        const state = typeof bound["state"] === "string" ? bound["state"].trim().toLowerCase() : "";
         if (state !== "active" && state !== "away") return invalid({ state: "Must be active or away." });
         presenceHits += 1;
         if (presenceHits > presenceLimit) return problemResponse(429, "rate-limited", "Too many status updates. Try again in a moment.", {}, { "Retry-After": String(retryAfter) });
@@ -559,9 +622,11 @@ export function fakeChatServer(options: FakeChatOptions): FakeChatServer {
     http.post(
       "/ops/tenants/:tenantId/chat/messages",
       route("staff", async (request, _url, params) => {
+        const bound = await bindBody(request, { clientMessageId: "guid", body: "string" });
+        if (bound instanceof Response) return bound;
         const tenant = tenants.get((params["tenantId"] ?? "").toLowerCase());
         if (tenant === undefined) return notFound("The tenant or record was not found.");
-        const body = await sendBody(request);
+        const body = sendFields(bound);
         if (body instanceof Response) return body;
         if (tenant.status === "Closed") return problemResponse(409, "tenant-closed", "The tenant is closed.", { detail: "A closed dealership can only be viewed, never changed." });
         const subject = caller.kind === "staff" ? caller.subject : "";
@@ -572,6 +637,7 @@ export function fakeChatServer(options: FakeChatOptions): FakeChatServer {
         if (sends > sendLimit) return rateLimited();
         const thread = existing ?? openSupport(tenant.tenantId);
         const message = store(thread, { staff: subject }, body.text, body.clientMessageId);
+        nudgeOwn(thread, message.seq);
         return HttpResponse.json(staffView(message), { status: 201, headers: { Location: `/ops/tenants/${tenant.tenantId}/chat/messages` } });
       }),
     ),
@@ -585,6 +651,7 @@ export function fakeChatServer(options: FakeChatOptions): FakeChatServer {
     handlers,
     requests,
     presenceCalls,
+    nudged,
     seedDirect: (otherUserId, messages = [], between) => {
       const [a, b] = between ?? [me ?? "", otherUserId];
       const thread = openDirect(a.toLowerCase(), b.toLowerCase());

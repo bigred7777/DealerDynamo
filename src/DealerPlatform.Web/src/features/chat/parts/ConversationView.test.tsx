@@ -1,8 +1,12 @@
 import { act, fireEvent, screen, within } from "@testing-library/react";
+import { focusManager } from "@tanstack/react-query";
+import { http, HttpResponse } from "msw";
+import { useState } from "react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
 import { renderChat, fakeOnScreen } from "../../../test/chatArea";
+import { fakeRealtime } from "../../../test/fakeRealtime";
 import { fakeChatServer, fakeUserId, type FakeChatOptions, type SeedMessage } from "../../../test/fixtures/chat";
 import { fakeTenantId } from "../../../test/fixtures/tenants";
 import { server } from "../../../test/server";
@@ -13,6 +17,7 @@ import { ConversationView } from "./ConversationView";
 
 const me = fakeUserId(1);
 const dana = fakeUserId(2);
+const lee = fakeUserId(3);
 const tenant = fakeTenantId(1);
 const staff = "11111111-1111-4111-8111-111111111111";
 const otherStaff = "22222222-2222-4222-8222-222222222222";
@@ -37,6 +42,7 @@ function dealer(options: Partial<FakeChatOptions> = {}) {
     users: [
       { userId: me, displayName: "Morgan Example" },
       { userId: dana, displayName: "Dana Example", status: "Online" },
+      { userId: lee, displayName: "Lee Example" },
     ],
     staffAddresses: { [staff]: "agent@example.com" },
     now,
@@ -230,7 +236,8 @@ describe("ConversationView: the stored copy", () => {
     fireEvent.change(input, { target: { value: "On my way" } });
     fireEvent.keyDown(input, { key: "Enter" });
     await held.arrived;
-    fake.deliver({ type: "message", payload: { threadId: thread, seq: 2 } });
+    // The fake nudged the send once it was stored, before answering, as the server does.
+    expect(fake.nudged).toEqual([{ type: "message", payload: { threadId: thread, seq: 2 } }]);
     await vi.waitFor(() => {
       expect(within(log()).queryByText("Sending")).not.toBeInTheDocument();
     });
@@ -244,7 +251,7 @@ describe("ConversationView: the stored copy", () => {
   });
 
   it("Own_message_appears_once_after_the_stored_copy_arrives (the answer wins the race)", async () => {
-    const fake = dealer();
+    const fake = dealer({ nudgeOwnSends: false });
     const thread = fake.seedDirect(dana, [fromDana("Hi")]);
     show(dealerThreadSource(thread));
     const input = await box();
@@ -474,15 +481,6 @@ describe("ConversationView: accessibility of every state", () => {
     await appSettled();
   });
 
-  it("failed", async () => {
-    const fake = dealer();
-    const thread = fake.seedDirect(dana);
-    fake.failNext("GET", sendPath(thread), 404);
-    show(dealerThreadSource(thread));
-    expect(await screen.findByRole("alert")).toHaveTextContent("The conversation could not be loaded");
-    expect(await axe(document.body)).toHaveNoViolations();
-  });
-
   it("empty", async () => {
     const fake = dealer();
     show(dealerThreadSource(fake.seedDirect(dana)));
@@ -518,6 +516,288 @@ describe("ConversationView: accessibility of every state", () => {
     show(dealerThreadSource(thread, { canWrite: false, closedLine: "Dana Example is no longer active at your dealership. You can read your conversation but not send new messages." }));
     expect(await screen.findByText(/is no longer active at your dealership/)).toBeInTheDocument();
     expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+    expect(await axe(document.body)).toHaveNoViolations();
+  });
+});
+
+/** The texts of the messages in the list, in order (the pending one included). */
+const shownBodies = () =>
+  within(log())
+    .getAllByRole("listitem")
+    .map((li) => li.querySelectorAll("p")[1]?.textContent ?? "");
+
+describe("ConversationView: never loses or drops a message around a send", () => {
+  it("A_message_missed_before_my_send_is_still_shown", async () => {
+    const fake = dealer({ nudgeOwnSends: false });
+    const thread = fake.seedDirect(dana, [fromDana("One"), fromDana("Two"), fromDana("Three")]);
+    show(dealerThreadSource(thread));
+    const input = await box();
+    await screen.findByText("Three");
+    await appSettled();
+    fake.postAs({ user: dana }, thread, "Missed one"); // its nudge is lost
+    fireEvent.change(input, { target: { value: "Mine" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await vi.waitFor(() => {
+      expect(input).toHaveValue("");
+    });
+    await vi.waitFor(() => {
+      expect(shownBodies()).toEqual(["One", "Two", "Three", "Missed one", "Mine"]);
+    });
+    await appSettled();
+    expect(fake.lastRead(thread)).toBe(5);
+  });
+
+  it("A_send_answered_during_a_refetch_stays", async () => {
+    // A re-read on focus is under way (its answer, nothing new, is held) when the send is answered: the re-read must not undo it.
+    const fake = dealer({ nudgeOwnSends: false });
+    const thread = fake.seedDirect(dana, [fromDana("One"), fromDana("Two"), fromDana("Three")]);
+    show(dealerThreadSource(thread));
+    const input = await box();
+    await screen.findByText("Three");
+    await appSettled();
+    const held = fake.holdAnswer("GET", sendPath(thread));
+    act(() => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+    });
+    await held.arrived;
+    fireEvent.change(input, { target: { value: "Mine" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await vi.waitFor(() => {
+      expect(input).toHaveValue("");
+    });
+    held.release();
+    await appSettled();
+    focusManager.setFocused(undefined);
+    expect(shownBodies()).toEqual(["One", "Two", "Three", "Mine"]);
+  });
+
+  it("A_send_past_a_message_still_being_read_stays", async () => {
+    const fake = dealer({ nudgeOwnSends: false });
+    const thread = fake.seedDirect(dana, [fromDana("One"), fromDana("Two"), fromDana("Three")]);
+    show(dealerThreadSource(thread));
+    const input = await box();
+    await screen.findByText("Three");
+    await appSettled();
+    const held = fake.holdAnswer("GET", sendPath(thread));
+    fake.deliver(fake.postAs({ user: dana }, thread, "Four").nudge);
+    await held.arrived;
+    fireEvent.change(input, { target: { value: "Mine" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await vi.waitFor(() => {
+      expect(input).toHaveValue("");
+    });
+    held.release();
+    await appSettled();
+    expect(shownBodies()).toEqual(["One", "Two", "Three", "Four", "Mine"]);
+  });
+
+  it("Earlier_messages_loaded_during_a_refetch_stay", async () => {
+    const fake = dealer({ nudgeOwnSends: false });
+    const thread = fake.seedDirect(dana, many(120));
+    show(dealerThreadSource(thread));
+    await screen.findByText("Note 120");
+    await appSettled();
+    const held = fake.holdAnswer("GET", sendPath(thread));
+    fake.deliver(fake.postAs({ user: dana }, thread, "Note 121").nudge);
+    await held.arrived;
+    fireEvent.click(screen.getByRole("button", { name: "Show earlier messages" }));
+    expect(await screen.findByText("Note 21")).toBeInTheDocument();
+    held.release();
+    await appSettled();
+    expect(shownBodies()).toEqual(Array.from({ length: 101 }, (_, i) => `Note ${String(21 + i)}`));
+  });
+
+  it("An_own_send_asks_for_no_read_marker (the server moved it)", async () => {
+    const fake = dealer();
+    const thread = fake.seedDirect(dana, [fromDana("One"), fromDana("Two")]);
+    show(dealerThreadSource(thread));
+    const input = await box();
+    await vi.waitFor(() => {
+      expect(fake.lastRead(thread)).toBe(2);
+    });
+    await appSettled();
+    const puts = () => fake.requests.filter((r) => r.method === "PUT").length;
+    expect(puts()).toBe(1);
+    fireEvent.change(input, { target: { value: "Mine" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await vi.waitFor(() => {
+      expect(input).toHaveValue("");
+    });
+    await appSettled();
+    expect(puts()).toBe(1);
+  });
+});
+
+describe("ConversationView: catching up", () => {
+  it("Catch_up_reads_every_page_without_a_gap", async () => {
+    const fake = dealer();
+    const thread = fake.seedDirect(dana, many(3));
+    show(dealerThreadSource(thread));
+    await screen.findByText("Note 3");
+    await appSettled();
+    let last;
+    for (let n = 4; n <= 253; n += 1) last = fake.postAs({ user: dana }, thread, `Note ${String(n)}`);
+    fake.deliver(last?.nudge);
+    await screen.findByText("Note 253");
+    await appSettled();
+    expect(fake.requests.filter((r) => r.method === "GET").slice(-3).map((r) => r.query)).toEqual(["?take=100&after=3", "?take=100&after=103", "?take=100&after=203"]);
+    expect(shownBodies()).toEqual(Array.from({ length: 253 }, (_, i) => `Note ${String(i + 1)}`));
+  });
+
+  it("After_a_long_absence_the_newest_page_is_shown", async () => {
+    // Three full catch-up reads and more still to come: the newest page is shown, the old messages are dropped from the list (no silent
+    // hole between them and the new ones), and "Show earlier messages" reaches the skipped middle, page by page.
+    const fake = dealer();
+    const thread = fake.seedDirect(dana, many(3));
+    show(dealerThreadSource(thread));
+    await screen.findByText("Note 3");
+    await appSettled();
+    let last;
+    for (let n = 4; n <= 403; n += 1) last = fake.postAs({ user: dana }, thread, `Note ${String(n)}`);
+    fake.deliver(last?.nudge);
+    await screen.findByText("Note 403");
+    await appSettled();
+    expect(fake.requests.filter((r) => r.method === "GET").slice(-4).map((r) => r.query)).toEqual([
+      "?take=100&after=3",
+      "?take=100&after=103",
+      "?take=100&after=203",
+      "?take=50",
+    ]);
+    expect(shownBodies()).toEqual(Array.from({ length: 50 }, (_, i) => `Note ${String(354 + i)}`));
+    fireEvent.click(screen.getByRole("button", { name: "Show earlier messages" }));
+    expect(await screen.findByText("Note 304")).toBeInTheDocument();
+    expect(shownBodies()).toEqual(Array.from({ length: 100 }, (_, i) => `Note ${String(304 + i)}`));
+  });
+});
+
+describe("ConversationView: switching conversation", () => {
+  function Switcher({ first, second }: { first: ConversationSource; second: ConversationSource }) {
+    const [source, setSource] = useState(first);
+    return (
+      <>
+        <button
+          type="button"
+          onClick={() => {
+            setSource(second);
+          }}
+        >
+          Open the other conversation
+        </button>
+        <ConversationView source={source} now={now} random={ids.random} />
+      </>
+    );
+  }
+  let ids = counter();
+
+  it("Switching_conversation_starts_clean", async () => {
+    ids = counter();
+    const fake = dealer();
+    const withDana = fake.seedDirect(dana, many(5));
+    const withLee = fake.seedDirect(lee, [{ from: { user: lee }, body: "Hello from Lee" }]);
+    renderChat(<Switcher first={dealerThreadSource(withDana)} second={dealerThreadSource(withLee)} />);
+    const input = await box();
+    await vi.waitFor(() => {
+      expect(fake.lastRead(withDana)).toBe(5);
+    });
+    // In the first conversation: a refused send leaves its line, its text and a failed attempt (client id 1).
+    fake.setActive(dana, false);
+    fireEvent.change(input, { target: { value: "Same words" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(await screen.findByText("This colleague can no longer receive messages. You can still read your conversation.")).toBeInTheDocument();
+    await appSettled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Open the other conversation" }));
+    await screen.findByText("Hello from Lee");
+    // The read marker: the second conversation's newest (1) is marked although the first's was 5.
+    await vi.waitFor(() => {
+      expect(fake.lastRead(withLee)).toBe(1);
+    });
+    // The refusal line and the text typed for the first conversation are gone.
+    expect(screen.queryByText(/can no longer receive messages/)).not.toBeInTheDocument();
+    const second = await box();
+    expect(second).toHaveValue("");
+    expect(second).not.toHaveAttribute("readonly");
+    // Arrivals are announced although their sequence is below the first conversation's.
+    fake.deliver(fake.postAs({ user: lee }, withLee, "Lee again").nudge);
+    await vi.waitFor(() => {
+      expect(arrivals()).toHaveTextContent("New message from Lee Example");
+    });
+    // The failed attempt's client id is not reused for the same words here.
+    fireEvent.change(second, { target: { value: "Same words" } });
+    fireEvent.keyDown(second, { key: "Enter" });
+    await vi.waitFor(() => {
+      expect(second).toHaveValue("");
+    });
+    expect(fake.messages(withLee).at(-1)).toMatchObject({ body: "Same words", clientMessageId: idNumber(2) });
+  });
+});
+
+describe("ConversationView: when writing ends", () => {
+  it("A_refused_send_keeps_the_text_beside_a_plain_line_and_Discard_clears_it", async () => {
+    const fake = dealer();
+    const thread = fake.seedDirect(dana, [fromDana("Bye")]);
+    show(dealerThreadSource(thread));
+    const input = await box();
+    fake.setActive(dana, false);
+    fireEvent.change(input, { target: { value: "Unsent words" } });
+    input.focus();
+    fireEvent.keyDown(input, { key: "Enter" });
+    const line = await screen.findByText("This colleague can no longer receive messages. You can still read your conversation.");
+    expect(line.tagName).toBe("P");
+    expect(input).toHaveValue("Unsent words");
+    expect(input).toHaveAttribute("readonly");
+    expect(input).not.toHaveAttribute("aria-invalid");
+    expect(input.getAttribute("aria-describedby")?.split(" ")).toContain(line.id);
+    expect(screen.queryByText("Error:")).not.toBeInTheDocument();
+    expect(await axe(document.body)).toHaveNoViolations();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Discard" }));
+    expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+    const alone = screen.getByText("This colleague can no longer receive messages. You can still read your conversation.");
+    expect(alone).toHaveFocus();
+    expect(await axe(document.body)).toHaveNoViolations();
+  });
+
+  it("Writing_ending_with_an_empty_box_moves_focus_to_the_line", async () => {
+    const fake = fakeChatServer({ caller: { kind: "staff", subject: staff }, tenants: [{ tenantId: tenant, name: "Example Motors" }], now });
+    server.use(...fake.handlers);
+    show(staffSupportSource(tenant), { kind: "staff" });
+    const input = await box();
+    await appSettled();
+    input.focus();
+    fake.setTenantStatus(tenant, "Closed");
+    await vi.waitFor(() => {
+      expect(fakeRealtime().openUrls()).toEqual(["/hubs/staff"]);
+    });
+    act(() => {
+      fakeRealtime().emit("support", { tenantId: tenant, seq: 1 });
+    });
+    const line = await screen.findByText("This dealer is closed. You can read the conversation but not reply.");
+    await vi.waitFor(() => {
+      expect(line).toHaveFocus();
+    });
+    expect(await axe(document.body)).toHaveNoViolations();
+  });
+
+  it("A_conversation_that_is_gone_on_load_says_so_without_a_retry", async () => {
+    const fake = dealer();
+    const thread = fake.seedDirect(dana);
+    fake.failNext("GET", sendPath(thread), 404);
+    show(dealerThreadSource(thread));
+    expect(await screen.findByRole("alert")).toHaveTextContent("This conversation is no longer available");
+    expect(screen.queryByText(/Check your connection/)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Try again" })).not.toBeInTheDocument();
+    expect(await axe(document.body)).toHaveNoViolations();
+  });
+
+  it("A_conversation_that_failed_to_load_offers_to_try_again", async () => {
+    const fake = dealer();
+    const thread = fake.seedDirect(dana);
+    server.use(http.get(sendPath(thread), () => HttpResponse.json({ title: "x" }, { status: 503 })));
+    show(dealerThreadSource(thread));
+    expect(await screen.findByRole("alert")).toHaveTextContent("The conversation could not be loadedCheck your connection and try again.");
+    expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
     expect(await axe(document.body)).toHaveNoViolations();
   });
 });
