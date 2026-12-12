@@ -17,7 +17,7 @@ namespace DealerPlatform.Data.Migrations
         {
 #pragma warning disable 612, 618
             modelBuilder
-                .HasAnnotation("ProductVersion", "10.0.15")
+                .HasAnnotation("ProductVersion", "10.0.16")
                 .HasAnnotation("Relational:MaxIdentifierLength", 128);
 
             SqlServerModelBuilderExtensions.UseIdentityColumns(modelBuilder);
@@ -577,6 +577,215 @@ namespace DealerPlatform.Data.Migrations
                         .IsUnique();
 
                     b.ToTable("JournalSource", "accounting");
+                });
+
+            modelBuilder.Entity("DealerPlatform.Data.Chat.ChatMessage", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("Body")
+                        .IsRequired()
+                        .HasMaxLength(4000)
+                        .HasColumnType("nvarchar(4000)");
+
+                    b.Property<Guid>("ClientMessageId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime2(3)");
+
+                    b.Property<Guid?>("CreatedBy")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<byte[]>("RowVersion")
+                        .IsConcurrencyToken()
+                        .IsRequired()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("rowversion");
+
+                    b.Property<string>("SenderKind")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("nvarchar(32)");
+
+                    b.Property<Guid?>("SenderUserId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime>("SentAt")
+                        .HasColumnType("datetime2(3)");
+
+                    b.Property<long>("Seq")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("StaffSubject")
+                        .HasMaxLength(200)
+                        .HasColumnType("nvarchar(200)");
+
+                    b.Property<Guid>("TenantId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("ThreadId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("datetime2(3)");
+
+                    b.Property<Guid?>("UpdatedBy")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.HasKey("Id");
+
+                    SqlServerKeyBuilderExtensions.IsClustered(b.HasKey("Id"), false);
+
+                    b.HasAlternateKey("TenantId", "Id")
+                        .HasName("UX_Message_Tenant_Id");
+
+                    SqlServerKeyBuilderExtensions.IsClustered(b.HasAlternateKey("TenantId", "Id"));
+
+                    b.HasIndex("TenantId", "SenderUserId");
+
+                    b.HasIndex("TenantId", "ThreadId");
+
+                    b.HasIndex(new[] { "TenantId", "ThreadId", "SenderKind", "SenderUserId", "StaffSubject", "ClientMessageId" }, "UX_Message_ClientMessage")
+                        .IsUnique();
+
+                    b.HasIndex(new[] { "TenantId", "ThreadId", "Seq" }, "UX_Message_Thread_Seq")
+                        .IsUnique();
+
+                    b.ToTable("Message", "chat", t =>
+                        {
+                            t.HasCheckConstraint("CK_Message_Body", "LEN([Body]) >= 1");
+
+                            t.HasCheckConstraint("CK_Message_Sender", "([SenderKind] = N'User' AND [SenderUserId] IS NOT NULL AND [StaffSubject] IS NULL) OR ([SenderKind] = N'Staff' AND [SenderUserId] IS NULL AND [StaffSubject] IS NOT NULL)");
+                        });
+                });
+
+            modelBuilder.Entity("DealerPlatform.Data.Chat.ChatThread", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime2(3)");
+
+                    b.Property<Guid?>("CreatedBy")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<string>("DirectKey")
+                        .HasMaxLength(73)
+                        .HasColumnType("nvarchar(73)");
+
+                    b.Property<string>("Kind")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("nvarchar(32)");
+
+                    b.Property<long>("LastDealerSeq")
+                        .HasColumnType("bigint");
+
+                    b.Property<DateTime?>("LastMessageAt")
+                        .HasColumnType("datetime2(3)");
+
+                    b.Property<long>("LastSeq")
+                        .HasColumnType("bigint");
+
+                    b.Property<long>("LastStaffSeq")
+                        .HasColumnType("bigint");
+
+                    b.Property<byte[]>("RowVersion")
+                        .IsConcurrencyToken()
+                        .IsRequired()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("rowversion");
+
+                    b.Property<Guid>("TenantId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("datetime2(3)");
+
+                    b.Property<Guid?>("UpdatedBy")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.HasKey("Id");
+
+                    SqlServerKeyBuilderExtensions.IsClustered(b.HasKey("Id"), false);
+
+                    b.HasAlternateKey("TenantId", "Id")
+                        .HasName("UX_Thread_Tenant_Id");
+
+                    SqlServerKeyBuilderExtensions.IsClustered(b.HasAlternateKey("TenantId", "Id"));
+
+                    b.HasIndex(new[] { "TenantId", "DirectKey" }, "UX_Thread_DirectKey")
+                        .IsUnique()
+                        .HasFilter("[DirectKey] IS NOT NULL");
+
+                    b.HasIndex(new[] { "TenantId" }, "UX_Thread_Support")
+                        .IsUnique()
+                        .HasFilter("[Kind] = N'Support'");
+
+                    b.ToTable("Thread", "chat", t =>
+                        {
+                            t.HasCheckConstraint("CK_Thread_Kind", "([Kind] = N'Support' AND [DirectKey] IS NULL) OR ([Kind] = N'Direct' AND [DirectKey] IS NOT NULL AND DATALENGTH([DirectKey]) = 146 AND SUBSTRING([DirectKey], 37, 1) = N':' AND TRY_CONVERT(uniqueidentifier, LEFT([DirectKey], 36)) IS NOT NULL AND TRY_CONVERT(uniqueidentifier, RIGHT([DirectKey], 36)) IS NOT NULL AND [DirectKey] COLLATE Latin1_General_BIN2 = LOWER([DirectKey]) COLLATE Latin1_General_BIN2 AND LEFT([DirectKey], 36) COLLATE Latin1_General_BIN2 < RIGHT([DirectKey], 36) COLLATE Latin1_General_BIN2)");
+                        });
+                });
+
+            modelBuilder.Entity("DealerPlatform.Data.Chat.ChatThreadMember", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("datetime2(3)");
+
+                    b.Property<Guid?>("CreatedBy")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<long>("LastReadSeq")
+                        .HasColumnType("bigint");
+
+                    b.Property<byte[]>("RowVersion")
+                        .IsConcurrencyToken()
+                        .IsRequired()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("rowversion");
+
+                    b.Property<Guid>("TenantId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("ThreadId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("datetime2(3)");
+
+                    b.Property<Guid?>("UpdatedBy")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.Property<Guid>("UserId")
+                        .HasColumnType("uniqueidentifier");
+
+                    b.HasKey("Id");
+
+                    SqlServerKeyBuilderExtensions.IsClustered(b.HasKey("Id"), false);
+
+                    b.HasAlternateKey("TenantId", "Id")
+                        .HasName("UX_ThreadMember_Tenant_Id");
+
+                    SqlServerKeyBuilderExtensions.IsClustered(b.HasAlternateKey("TenantId", "Id"));
+
+                    b.HasIndex("TenantId", "ThreadId");
+
+                    b.HasIndex("TenantId", "UserId");
+
+                    b.HasIndex(new[] { "TenantId", "ThreadId", "UserId" }, "UX_ThreadMember_Thread_User")
+                        .IsUnique();
+
+                    b.ToTable("ThreadMember", "chat");
                 });
 
             modelBuilder.Entity("DealerPlatform.Data.Conversion.ImportBatch", b =>
@@ -8618,6 +8827,15 @@ namespace DealerPlatform.Data.Migrations
                             Description = "Create and send marketing campaigns",
                             RowVersion = new byte[0],
                             UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000001-5eed-4000-8000-000000000022"),
+                            Code = "chat.support",
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            Description = "Chat with DealerDynamo support",
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
                         });
                 });
 
@@ -9855,6 +10073,15 @@ namespace DealerPlatform.Data.Migrations
                         },
                         new
                         {
+                            Id = new Guid("00000003-5eed-4000-8000-00000000234a"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000022"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-000000000009"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
                             Id = new Guid("00000003-5eed-4000-8000-000000002711"),
                             CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
                             PermissionId = new Guid("00000001-5eed-4000-8000-000000000001"),
@@ -10146,6 +10373,15 @@ namespace DealerPlatform.Data.Migrations
                             Id = new Guid("00000003-5eed-4000-8000-000000002731"),
                             CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
                             PermissionId = new Guid("00000001-5eed-4000-8000-000000000021"),
+                            RoleTemplateId = new Guid("00000002-5eed-4000-8000-00000000000a"),
+                            RowVersion = new byte[0],
+                            UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
+                        },
+                        new
+                        {
+                            Id = new Guid("00000003-5eed-4000-8000-000000002732"),
+                            CreatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc),
+                            PermissionId = new Guid("00000001-5eed-4000-8000-000000000022"),
                             RoleTemplateId = new Guid("00000002-5eed-4000-8000-00000000000a"),
                             RowVersion = new byte[0],
                             UpdatedAt = new DateTime(2026, 12, 5, 0, 0, 0, 0, DateTimeKind.Utc)
@@ -15010,6 +15246,39 @@ namespace DealerPlatform.Data.Migrations
                         .WithMany("Lines")
                         .HasForeignKey("TenantId", "AccountingCompanyId", "EntryId")
                         .HasPrincipalKey("TenantId", "AccountingCompanyId", "Id")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("DealerPlatform.Data.Chat.ChatMessage", b =>
+                {
+                    b.HasOne("DealerPlatform.Data.Platform.User", null)
+                        .WithMany()
+                        .HasForeignKey("TenantId", "SenderUserId")
+                        .HasPrincipalKey("TenantId", "Id")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("DealerPlatform.Data.Chat.ChatThread", null)
+                        .WithMany()
+                        .HasForeignKey("TenantId", "ThreadId")
+                        .HasPrincipalKey("TenantId", "Id")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("DealerPlatform.Data.Chat.ChatThreadMember", b =>
+                {
+                    b.HasOne("DealerPlatform.Data.Chat.ChatThread", null)
+                        .WithMany()
+                        .HasForeignKey("TenantId", "ThreadId")
+                        .HasPrincipalKey("TenantId", "Id")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("DealerPlatform.Data.Platform.User", null)
+                        .WithMany()
+                        .HasForeignKey("TenantId", "UserId")
+                        .HasPrincipalKey("TenantId", "Id")
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
                 });

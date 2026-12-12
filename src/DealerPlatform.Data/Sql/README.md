@@ -43,7 +43,11 @@ Every such grant today (checked against its source):
   plus:
   * `GRANT EXECUTE` beside its procedure (repeatables): `platform.usp_CreateTenant`, `usp_SetTenantStatus`, `usp_SetFeatureFlag`,
     `usp_LinkIdentity`, `identity.usp_CreateInvite`, `integration.usp_AssignInboundAddress`, `usp_RetireInboundAddress`,
-    `usp_PutProviderConnectionSecret`, `web.usp_VerifySiteDomain`.
+    `usp_PutProviderConnectionSecret`, `web.usp_VerifySiteDomain`, `chat.usp_ListSupportInbox` (chat plan Task 1, `Repeatable/830`:
+    every dealership's row of the RLS-excluded, ProcOnly `chat.SupportInbox`, for the staff inbox; never in `security.ProcAccess`, so
+    `dp_app` cannot run it). `chat.usp_TouchSupportInbox` is not an inline grant: it is in `security.ProcAccess`, so `dp_app` holds
+    EXECUTE and `dp_platform` reaches it through its `dp_app` membership (a staff reply touches the inbox on an operator connection
+    with the tenant pinned).
   * Migration `PlatformEntitlements`: `INSERT ON platform.TenantEntitlement` and `UPDATE ON platform.TenantEntitlement (EffectiveTo,
     UpdatedAt, UpdatedBy)`; no DELETE.
   * Migration `IntegrationProviderConnections`: `DENY EXECUTE ON integration.usp_GetProviderConnectionSecret` (it inherits the

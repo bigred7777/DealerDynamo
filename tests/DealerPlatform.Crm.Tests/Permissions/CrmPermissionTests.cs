@@ -17,9 +17,10 @@ public sealed class CrmPermissionTests(PlatformFixture platform)
     [Fact]
     public async Task New_permissions_seeded_and_backfilled_to_existing_roles()
     {
-        // Seeded at the END of the list (existing ids never move), with the descriptions from the global constraints.
+        // Appended right after tenant.admin (existing ids never move; later plans append after them), with the descriptions from the
+        // global constraints.
         var codes = ReferenceData.Permissions.Select(p => p.Code).ToList();
-        Assert.Equal(NewCodes, codes.TakeLast(2));
+        Assert.Equal(NewCodes, codes.Skip(31).Take(2));
         Assert.Equal("customer.read", codes[0]);
         Assert.Equal("tenant.admin", codes[30]);
 

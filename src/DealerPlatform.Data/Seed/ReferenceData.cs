@@ -52,6 +52,9 @@ public static class ReferenceData
         // migration got them through its backfill (Sql/008_crm_permissions_backfill.sql).
         ("crm.configure", "Configure lead sources, routing rules, sales processes and message templates"),
         ("campaign.manage", "Create and send marketing campaigns"),
+        // Chat plan Task 1. Appended: GeneralManager and GroupAdmin get it through their templates below. Tenants onboarded before the
+        // ChatThreads migration got it through its backfill (Sql/010_chat_support_backfill.sql).
+        ("chat.support", "Chat with DealerDynamo support"),
     ];
 
     private static readonly string[] SalesFloor =

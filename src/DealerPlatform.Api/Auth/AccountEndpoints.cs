@@ -1,5 +1,6 @@
 using System.Security.Claims;
 using System.Text;
+using DealerPlatform.Api.Chat;
 using DealerPlatform.Api.Hosting;
 using DealerPlatform.Identity;
 using Microsoft.AspNetCore.Antiforgery;
@@ -211,8 +212,10 @@ public static partial class AccountEndpoints
         return await FailedAsync(limits, context, "recovery", await users.IsLockedOutAsync(user) ? Locked() : InvalidCode(StatusCodes.Status401Unauthorized));
     }
 
-    private static async Task<IResult> LogoutAsync(SignInManager<IdentityAccount> signIn)
+    private static async Task<IResult> LogoutAsync(HttpContext context, SignInManager<IdentityAccount> signIn, ChatSignOut chat)
     {
+        // Chat plan Task 3: the user's chat status goes at once (bounded and never failing: see ChatSignOut).
+        await chat.ClearAsync(context.User, context.RequestAborted);
         await signIn.SignOutAsync();
         return TypedResults.NoContent();
     }

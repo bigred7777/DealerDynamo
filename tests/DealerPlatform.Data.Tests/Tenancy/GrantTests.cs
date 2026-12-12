@@ -1,3 +1,4 @@
+using DealerPlatform.Data.Chat;
 using DealerPlatform.Data.Platform;
 using DealerPlatform.Data.Tests.Infrastructure;
 using DealerPlatform.Testing;
@@ -359,6 +360,70 @@ public class GrantTests(SqlServerFixture sql)
         await AssertDeniedAsync(() => Db.ExecAsync(conn, "UPDATE platform.AuditLog SET Action = N'Tamper' WHERE Id = @id", ("@id", log.Id)));
         await AssertDeniedAsync(() => Db.ExecAsync(conn, "DELETE FROM platform.AuditLog WHERE Id = @id", ("@id", log.Id)));
         Assert.Equal(1, (int)(await Db.ScalarAsync(conn, "SELECT COUNT(*) FROM platform.AuditLog WHERE Id = @id", ("@id", log.Id)))!);
+    }
+
+    /// <summary>Chat plan Task 1: chat.Message is ReadInsert, so a stored message can be neither edited nor deleted by the app login.</summary>
+    [Fact]
+    public async Task App_login_cannot_update_or_delete_a_chat_message()
+    {
+        var (t, _) = await TestData.SeedTenantAsync(sql, "ChatGrant " + Unique());
+        var user = new User { TenantId = t, Email = Unique() + "@example.com", DisplayName = "U", Status = UserStatus.Active };
+        var thread = new ChatThread { TenantId = t, Kind = ChatThreadKind.Support };
+        await using (var db = TenantScope.Create(sql, t))
+        {
+            db.AddRange(user, thread);
+            await db.SaveChangesAsync();
+        }
+
+        var message = new ChatMessage
+        {
+            TenantId = t, ThreadId = thread.Id, Seq = 1, SenderKind = ChatSenderKind.User, SenderUserId = user.Id, Body = "Hello",
+            SentAt = DateTime.UtcNow, ClientMessageId = Guid.NewGuid(),
+        };
+        await using (var db = TenantScope.Create(sql, t))
+        {
+            db.Add(message);
+            await db.SaveChangesAsync(); // sending is allowed
+        }
+
+        await using var conn = await Db.OpenAsync(sql.AppConnectionString, t);
+        await AssertDeniedAsync(() => Db.ExecAsync(conn, "UPDATE chat.Message SET Body = N'Edited' WHERE Id = @id", ("@id", message.Id)));
+        await AssertDeniedAsync(() => Db.ExecAsync(conn, "DELETE FROM chat.Message WHERE Id = @id", ("@id", message.Id)));
+        Assert.Equal("Hello", await Db.ScalarAsync(conn, "SELECT Body FROM chat.Message WHERE Id = @id", ("@id", message.Id)));
+
+        // Threads and memberships are written (counters, read positions) but never deleted.
+        await AssertDeniedAsync(() => Db.ExecAsync(conn, "DELETE FROM chat.Thread WHERE Id = @id", ("@id", thread.Id)));
+        await AssertDeniedAsync(() => Db.ExecAsync(conn, "DELETE FROM chat.ThreadMember"));
+        Assert.Equal(["Message|ReadInsert", "Thread|ReadWrite", "ThreadMember|ReadWrite"], (await Db.QueryAsync(sql.AdminConnectionString,
+                "SELECT TableName + N'|' + AppAccess FROM security.TableAccess WHERE SchemaName = N'chat' AND TableName <> N'SupportInbox' ORDER BY TableName"))
+            .Select(r => (string)r[0]!));
+    }
+
+    /// <summary>
+    /// Chat plan Task 1: chat.SupportInbox is outside RLS, so the app login (and the staff login, its member) may not touch it directly:
+    /// ProcOnly denies SELECT and every write. The app reaches it only through chat.usp_TouchSupportInbox (ownership chaining).
+    /// </summary>
+    [Fact]
+    public async Task App_login_cannot_read_the_support_inbox_table()
+    {
+        var (t, _) = await TestData.SeedTenantAsync(sql, "ChatInbox " + Unique());
+        Assert.Equal("ProcOnly", await Db.ScalarAsync(sql.AdminConnectionString,
+            "SELECT AppAccess FROM security.TableAccess WHERE SchemaName = N'chat' AND TableName = N'SupportInbox'"));
+
+        foreach (var cs in new[] { sql.AppConnectionString, sql.PlatformConnectionString })
+        {
+            await using var conn = await Db.OpenAsync(cs, t);
+            await AssertDeniedAsync(() => Db.ScalarAsync(conn, "SELECT COUNT(*) FROM chat.SupportInbox"));
+            await AssertDeniedAsync(() => Db.ExecAsync(conn,
+                "INSERT chat.SupportInbox (TenantId, LastMessageAt) VALUES (@t, SYSUTCDATETIME())", ("@t", t)));
+            await AssertDeniedAsync(() => Db.ExecAsync(conn, "UPDATE chat.SupportInbox SET WaitingSince = NULL WHERE TenantId = @t", ("@t", t)));
+            await AssertDeniedAsync(() => Db.ExecAsync(conn, "DELETE FROM chat.SupportInbox WHERE TenantId = @t", ("@t", t)));
+        }
+
+        // The procedure path works for the same login.
+        await using (var app = await Db.OpenAsync(sql.AppConnectionString, t))
+            await Db.ExecAsync(app, "EXEC chat.usp_TouchSupportInbox @LastMessageAt = @at, @FromDealer = 1", ("@at", DateTime.UtcNow));
+        Assert.Equal(1, await Db.ScalarAsync(sql.AdminConnectionString, "SELECT COUNT(*) FROM chat.SupportInbox WHERE TenantId = @t", ("@t", t)));
     }
 
     private sealed class RouteRow { public Guid TenantId { get; set; } public Guid UserId { get; set; } }

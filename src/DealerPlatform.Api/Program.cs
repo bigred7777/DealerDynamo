@@ -1,6 +1,8 @@
 using DealerPlatform.Api.Auth;
+using DealerPlatform.Api.Chat;
 using DealerPlatform.Api.Endpoints;
 using DealerPlatform.Api.Endpoints.Admin;
+using DealerPlatform.Api.Endpoints.Chat;
 using DealerPlatform.Api.Endpoints.Crm;
 using DealerPlatform.Api.Endpoints.Ops;
 using DealerPlatform.Api.Endpoints.Settings;
@@ -37,6 +39,8 @@ builder.Services.AddPlatformHealthChecks();
 builder.Services.AddPlatformForwardedHeaders(builder.Configuration);
 builder.Services.AddPlatformRealtime(builder.Configuration);
 builder.Services.AddCrm(builder.Configuration);
+// Chat plan Task 2: conversations for dealership users (/api/chat).
+builder.Services.AddChat();
 builder.Services.AddPublicIntake(builder.Configuration);
 // Plan 5 Task 12: the OpenAPI document of the console and admin API, in Development and Test only (not registered elsewhere).
 builder.Services.AddPlatformOpenApi(builder.Environment);
@@ -66,9 +70,11 @@ app.MapOpsOnboardingEndpoints();
 app.MapOpsAdoptionEndpoints();
 app.MapOpsImpersonationEndpoints();
 app.MapOpsTenantListEndpoints();
+app.MapOpsChatEndpoints();
 app.MapCrmEndpoints();
 app.MapSettingsEndpoints();
 app.MapAdminEndpoints();
+app.MapChatEndpoints();
 app.MapPlatformRealtime();
 app.MapPlatformOpenApi(); // GET /openapi/v1.json: Development and Test only; anonymous, no tenant resolution
 

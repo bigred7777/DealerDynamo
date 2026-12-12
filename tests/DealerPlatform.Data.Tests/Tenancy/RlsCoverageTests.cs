@@ -1,3 +1,4 @@
+using DealerPlatform.Data.Chat;
 using DealerPlatform.Data.Common;
 using DealerPlatform.Data.Platform;
 using DealerPlatform.Data.Integration;
@@ -113,9 +114,10 @@ public class RlsCoverageTests(SqlServerFixture sql)
         var seeded = (await Db.QueryAsync(sql.AdminConnectionString,
                 "SELECT SchemaName + '.' + TableName FROM security.RlsExclusion"))
             .Select(r => (string)r[0]!).Order().ToArray();
-        // The pre-tenant routing tables, the account store's invites (read by dp_identity before any tenant is known) and the
-        // cross-tenant job queue (claimed by dp_scheduler; dp_app schedules through procedures that take the tenant from SESSION_CONTEXT).
-        Assert.Equal(["identity.Invite", "integration.InboundRoute", "integration.ProviderWebhookRoute", "platform.IdentityRoute", "platform.ScheduledJob",
+        // The pre-tenant routing tables, the account store's invites (read by dp_identity before any tenant is known), the
+        // cross-tenant job queue (claimed by dp_scheduler; dp_app schedules through procedures that take the tenant from SESSION_CONTEXT)
+        // and the staff support inbox (chat plan Task 1: listed by dp_platform, touched by dp_app, each only through a procedure).
+        Assert.Equal(["chat.SupportInbox", "identity.Invite", "integration.InboundRoute", "integration.ProviderWebhookRoute", "platform.IdentityRoute", "platform.ScheduledJob",
             "web.HostnameRoute"], seeded);
     }
 
@@ -365,6 +367,129 @@ public class RlsCoverageTests(SqlServerFixture sql)
         var platformSelect = await Assert.ThrowsAsync<SqlException>(() => Db.ScalarAsync(platformLogin, "SELECT COUNT(*) FROM integration.ProviderConnectionSecret"));
         Assert.True(Db.IsPermissionDenied(platformSelect), $"dp_platform SELECT: expected permission denied, got {platformSelect.Number}");
         Assert.Equal(0, await Db.ScalarAsync(platformLogin, "SELECT HAS_PERMS_BY_NAME(N'integration.usp_GetProviderConnectionSecret', 'OBJECT', 'EXECUTE')"));
+    }
+
+    /// <summary>The tenant tables the chat plan (Plan 8) added. Its fourth table, chat.SupportInbox, is a deliberate RLS exclusion.</summary>
+    private static readonly (string Schema, string Table)[] Plan8TenantTables =
+    [
+        ("chat", "Thread"), ("chat", "ThreadMember"), ("chat", "Message"),
+    ];
+
+    /// <summary>Chat plan Task 1: each chat tenant table carries the four tenant predicates in TenantPolicy_chat.</summary>
+    [Fact]
+    public async Task Chat_tables_are_covered_by_tenant_policies()
+    {
+        await using var conn = await Db.OpenAsync(sql.AdminConnectionString);
+        foreach (var (schema, table) in Plan8TenantTables)
+        {
+            var rows = await Db.QueryAsync(conn, """
+                SELECT p.predicate_type, p.operation, p.predicate_definition, pol.name, pol.is_enabled, pol.is_schema_bound
+                FROM sys.security_predicates p JOIN sys.security_policies pol ON pol.object_id = p.object_id
+                WHERE p.target_object_id = OBJECT_ID(@t)
+                """, ("@t", $"{schema}.{table}"));
+            var actual = rows.Select(r => new Pred(Convert.ToInt32(r[0]), r[1] is null ? null : Convert.ToInt32(r[1]), (string)r[2]!)).ToHashSet();
+            Assert.True(actual.SetEquals(FourOf(Tenant, "TenantId")) && rows.Count == 4, $"{schema}.{table}: [{string.Join("; ", actual)}]");
+            Assert.All(rows, r =>
+            {
+                Assert.Equal("TenantPolicy_chat", (string)r[3]!);
+                Assert.True((bool)r[4]!);
+                Assert.True((bool)r[5]!);
+            });
+        }
+
+        // Row-level security in action: another dealership's thread is invisible and cannot be written into.
+        var (a, _) = await TestData.SeedTenantAsync(sql, "ChatRls " + Guid.NewGuid().ToString("N")[..10]);
+        var (b, _) = await TestData.SeedTenantAsync(sql, "ChatRls " + Guid.NewGuid().ToString("N")[..10]);
+        var thread = new ChatThread { TenantId = a, Kind = ChatThreadKind.Support };
+        await using (var db = TenantScope.Create(sql, a))
+        {
+            db.Add(thread);
+            await db.SaveChangesAsync();
+        }
+
+        await using var other = await Db.OpenAsync(sql.AppConnectionString, b);
+        Assert.Equal(0, await Db.ScalarAsync(other, "SELECT COUNT(*) FROM chat.Thread WHERE Id = @id", ("@id", thread.Id)));
+        Assert.Equal(0, await Db.ExecAsync(other, "UPDATE chat.Thread SET LastSeq = 9 WHERE Id = @id", ("@id", thread.Id)));
+        var e = await Assert.ThrowsAsync<SqlException>(() => Db.ExecAsync(other,
+            "INSERT chat.Thread (Id, TenantId, Kind, DirectKey, LastSeq, LastDealerSeq, LastStaffSeq, CreatedAt, UpdatedAt) VALUES (NEWID(), @a, N'Direct', @k, 0, 0, 0, SYSUTCDATETIME(), SYSUTCDATETIME())",
+            ("@a", a), ("@k", ChatThread.DirectKeyFor(Guid.NewGuid(), Guid.NewGuid()))));
+        Assert.True(Db.IsBlockPredicate(e), $"expected the block predicate, got {e.Number}: {e.Message}");
+    }
+
+    /// <summary>
+    /// Chat plan Task 1: the isolation suite covers every table the chat plan added. The three tenant tables are in the EF model and in the
+    /// database enumeration with the four tenant predicates; no other chat table carries a TenantId but chat.SupportInbox, which is
+    /// outside RLS on purpose (staff list every dealership's row) and so closed to dp_app instead: outside the EF model, ProcOnly (SELECT and
+    /// every write denied), and read or written only by its two procedures.
+    /// </summary>
+    [Fact]
+    public async Task Isolation_suite_covers_plan8_tables()
+    {
+        await using var conn = await Db.OpenAsync(sql.AdminConnectionString);
+        var enumerated = (await Db.QueryAsync(conn, TablesSql)).ToDictionary(r => ((string)r[0]!, (string)r[1]!), r => (int)r[3]!);
+        await using var db = TenantScope.Create(sql, null, connectionString: sql.AdminConnectionString);
+        var model = db.Model.GetEntityTypes().Where(e => e.GetTableName() is not null)
+            .Select(e => (Schema: e.GetSchema() ?? "dbo", Table: e.GetTableName()!)).ToHashSet();
+
+        var problems = new List<string>();
+        foreach (var t in Plan8TenantTables)
+        {
+            if (!model.Contains(t))
+                problems.Add($"{t.Schema}.{t.Table}: not in the EF model");
+            if (!enumerated.TryGetValue(t, out var objectId))
+            {
+                problems.Add($"{t.Schema}.{t.Table}: not enumerated by the isolation suite (no TenantId column, or excluded from RLS)");
+                continue;
+            }
+
+            var actual = (await Db.QueryAsync(conn,
+                    "SELECT predicate_type, operation, predicate_definition FROM sys.security_predicates WHERE target_object_id = @id", ("@id", objectId)))
+                .Select(r => new Pred(Convert.ToInt32(r[0]), r[1] is null ? null : Convert.ToInt32(r[1]), (string)r[2]!)).ToHashSet();
+            if (!actual.SetEquals(Expected(t.Schema, t.Table, temporalType: 0)))
+                problems.Add($"{t.Schema}.{t.Table}: predicates [{string.Join("; ", actual)}]");
+        }
+
+        // Every chat table with a TenantId column is classified: listed above, or the inbox.
+        var chatTenantTables = (await Db.QueryAsync(conn, """
+                SELECT t.name FROM sys.tables t
+                WHERE t.schema_id = SCHEMA_ID(N'chat') AND EXISTS (SELECT 1 FROM sys.columns c WHERE c.object_id = t.object_id AND c.name = N'TenantId')
+                """))
+            .Select(r => ("chat", (string)r[0]!));
+        foreach (var t in chatTenantTables)
+            if (!Plan8TenantTables.Contains(t) && t != ("chat", "SupportInbox"))
+                problems.Add($"{t.Item1}.{t.Item2}: a chat table this test does not classify (add it to Plan8TenantTables)");
+        Assert.True(problems.Count == 0, "Plan 8 isolation gaps:\n" + string.Join("\n", problems));
+
+        Assert.DoesNotContain(("chat", "SupportInbox"), model);
+        Assert.False(enumerated.ContainsKey(("chat", "SupportInbox")));
+        Assert.Equal("ProcOnly", await Db.ScalarAsync(conn,
+            "SELECT AppAccess FROM security.TableAccess WHERE SchemaName = N'chat' AND TableName = N'SupportInbox'"));
+
+        var (tenant, _) = await TestData.SeedTenantAsync(sql, "Iso8 " + Guid.NewGuid().ToString("N")[..10]);
+        await using var app = await Db.OpenAsync(sql.AppConnectionString, tenant);
+        foreach (var statement in new[]
+                 {
+                     "SELECT COUNT(*) FROM chat.SupportInbox",
+                     "SELECT TOP (1) WaitingSince FROM chat.SupportInbox WHERE TenantId = @t",
+                     "INSERT chat.SupportInbox (TenantId, LastMessageAt) VALUES (@t, SYSUTCDATETIME())",
+                     "UPDATE chat.SupportInbox SET WaitingSince = NULL WHERE TenantId = @t",
+                     "DELETE FROM chat.SupportInbox WHERE TenantId = @t",
+                 })
+        {
+            var e = await Assert.ThrowsAsync<SqlException>(() => Db.ScalarAsync(app, statement, ("@t", tenant)));
+            Assert.True(Db.IsPermissionDenied(e), $"dp_app {statement}: expected permission denied, got {e.Number}: {e.Message}");
+        }
+
+        // The procedures are the only database code that reads or writes it; dp_app may run the touch procedure only.
+        var touching = (await Db.QueryAsync(conn, """
+                SELECT DISTINCT OBJECT_SCHEMA_NAME(d.referencing_id) + N'.' + OBJECT_NAME(d.referencing_id)
+                FROM sys.sql_expression_dependencies d
+                WHERE d.referenced_id = OBJECT_ID(N'chat.SupportInbox')
+                """))
+            .Select(r => (string)r[0]!).Order(StringComparer.Ordinal).ToArray();
+        Assert.Equal(["chat.usp_ListSupportInbox", "chat.usp_TouchSupportInbox"], touching);
+        Assert.Equal(1, await Db.ScalarAsync(app, "SELECT HAS_PERMS_BY_NAME(N'chat.usp_TouchSupportInbox', 'OBJECT', 'EXECUTE')"));
+        Assert.Equal(0, await Db.ScalarAsync(app, "SELECT HAS_PERMS_BY_NAME(N'chat.usp_ListSupportInbox', 'OBJECT', 'EXECUTE')"));
     }
 
     private const string SnapshotSql = """

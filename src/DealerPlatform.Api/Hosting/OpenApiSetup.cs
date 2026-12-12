@@ -2,10 +2,13 @@ using System.Collections.Concurrent;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization.Metadata;
 using DealerPlatform.Api.Auth;
+using DealerPlatform.Api.Chat;
 using DealerPlatform.Api.Endpoints;
 using DealerPlatform.Api.Endpoints.Admin;
+using DealerPlatform.Api.Endpoints.Chat;
 using DealerPlatform.Api.Endpoints.Ops;
 using DealerPlatform.Crm.Messaging.Providers;
+using DealerPlatform.Data.Chat;
 using DealerPlatform.Data.Crm;
 using DealerPlatform.Data.Integration;
 using DealerPlatform.Data.Platform;
@@ -73,7 +76,7 @@ public static class OpenApiSetup
     public const string ProblemJson = "application/problem+json";
 
     /// <summary>The allow-list: the route prefixes (whole segments) the document describes. Everything else is excluded.</summary>
-    public static readonly IReadOnlyList<string> DocumentedPrefixes = ["/ops", "/api/admin", "/api/settings", "/api/me", "/api/account"];
+    public static readonly IReadOnlyList<string> DocumentedPrefixes = ["/ops", "/api/admin", "/api/settings", "/api/me", "/api/account", "/api/chat"];
 
     /// <summary>The prefixes on which an operator may send the impersonation headers (the tenant routes; <c>/api/me</c> refuses impersonation).</summary>
     private static readonly string[] ImpersonablePrefixes = ["/api/admin", "/api/settings"];
@@ -113,6 +116,11 @@ public static class OpenApiSetup
             ["status"] = ConnectionStatuses,
         },
         [typeof(AdminEndpoints.HistoryView)] = new() { ["what"] = AdminEndpoints.HistoryWhat.All },
+        // Chat plan Task 2: a conversation is the support one or a direct one.
+        [typeof(ChatEndpoints.ChatThreadView)] = new() { ["kind"] = Enum.GetNames<ChatThreadKind>() },
+        // Chat plan Task 3: what colleagues see, and what a heartbeat says.
+        [typeof(ChatEndpoints.ChatColleagueView)] = new() { ["status"] = Enum.GetNames<ChatStatus>() },
+        [typeof(ChatEndpoints.SetChatPresence)] = new() { ["state"] = ["active", "away"] },
         [typeof(OpsConnectionEndpoints.ConnectionView)] = new()
         {
             ["channel"] = Channels, ["provider"] = ConnectionProviders, ["ownership"] = Ownerships, ["status"] = ConnectionStatuses,
@@ -128,6 +136,9 @@ public static class OpenApiSetup
         [typeof(OpsEndpoints.TenantSummary)] = new() { ["status"] = TenantStatuses },
         [typeof(OpsLeadSourceEndpoints.LeadSourceView)] = new() { ["category"] = Enum.GetNames<LeadSourceCategory>() },
         [typeof(OpsTenantListEndpoints.TenantDetail)] = new() { ["status"] = TenantStatuses },
+        // Chat plan Task 4: the staff inbox shows each dealer's status; a message is a dealership user's or a staff member's.
+        [typeof(OpsChatEndpoints.OpsChatInboxRow)] = new() { ["status"] = TenantStatuses },
+        [typeof(OpsChatEndpoints.OpsChatMessageView)] = new() { ["senderKind"] = Enum.GetNames<ChatSenderKind>() },
         [typeof(OpsEndpoints.StatusRequest)] = new() { ["status"] = TenantStatuses },
     };
 
