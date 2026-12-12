@@ -136,6 +136,9 @@ public static class OpenApiSetup
         [typeof(OpsEndpoints.TenantSummary)] = new() { ["status"] = TenantStatuses },
         [typeof(OpsLeadSourceEndpoints.LeadSourceView)] = new() { ["category"] = Enum.GetNames<LeadSourceCategory>() },
         [typeof(OpsTenantListEndpoints.TenantDetail)] = new() { ["status"] = TenantStatuses },
+        // Chat plan Task 4: the staff inbox shows each dealer's status; a message is a dealership user's or a staff member's.
+        [typeof(OpsChatEndpoints.OpsChatInboxRow)] = new() { ["status"] = TenantStatuses },
+        [typeof(OpsChatEndpoints.OpsChatMessageView)] = new() { ["senderKind"] = Enum.GetNames<ChatSenderKind>() },
         [typeof(OpsEndpoints.StatusRequest)] = new() { ["status"] = TenantStatuses },
     };
 

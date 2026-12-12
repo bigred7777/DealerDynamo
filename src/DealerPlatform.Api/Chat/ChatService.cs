@@ -173,6 +173,16 @@ public sealed partial class ChatService(TimeProvider time, IChatNudges nudges, I
         return thread;
     }
 
+    /// <summary>
+    /// Task 4: the dealership's support thread, or null when there is none; never creates one and never returns a direct thread. The staff
+    /// console finds a dealership's conversation only through this (untracked).
+    /// </summary>
+    public Task<ChatThread?> FindSupportAsync(PlatformDbContext db, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        return db.Set<ChatThread>().AsNoTracking().SingleOrDefaultAsync(t => t.Kind == ChatThreadKind.Support, ct);
+    }
+
     /// <summary>The newest sequence <paramref name="userId"/> has read in the thread; 0 when they have no member row.</summary>
     public Task<long> LastReadSeqAsync(PlatformDbContext db, Guid threadId, Guid userId, CancellationToken ct)
     {
@@ -341,8 +351,9 @@ public sealed partial class ChatService(TimeProvider time, IChatNudges nudges, I
     /// A page of the thread for <paramref name="userId"/>: by default the newest <paramref name="take"/> messages; with
     /// <paramref name="before"/> the newest ones below that sequence; with <paramref name="after"/> the oldest ones above it (catching up).
     /// Items ascend by sequence. Sequences are gap-free from 1, so there is an earlier message exactly when the lowest item is above 1.
+    /// A null <paramref name="userId"/> (staff, Task 4) reads no read marker: <see cref="ChatPage.LastReadSeq"/> is then 0 and means nothing.
     /// </summary>
-    public async Task<ChatPage> ListAsync(PlatformDbContext db, Guid threadId, Guid userId, long? before, long? after, int take, CancellationToken ct)
+    public async Task<ChatPage> ListAsync(PlatformDbContext db, Guid threadId, Guid? userId, long? before, long? after, int take, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(db);
         if (before is not null && after is not null)
@@ -350,7 +361,7 @@ public sealed partial class ChatService(TimeProvider time, IChatNudges nudges, I
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(take);
 
         var lastSeq = await db.Set<ChatThread>().AsNoTracking().Where(t => t.Id == threadId).Select(t => t.LastSeq).SingleAsync(ct);
-        var lastRead = await LastReadSeqAsync(db, threadId, userId, ct);
+        var lastRead = userId is { } reader ? await LastReadSeqAsync(db, threadId, reader, ct) : 0;
         var messages = db.Set<ChatMessage>().AsNoTracking().Where(m => m.ThreadId == threadId);
         var page = after is { } a
             ? messages.Where(m => m.Seq > a).OrderBy(m => m.Seq).Take(take)
@@ -433,9 +444,6 @@ public sealed partial class ChatService(TimeProvider time, IChatNudges nudges, I
 
     private static Task<ChatThread?> FindDirectAsync(PlatformDbContext db, string key, CancellationToken ct) =>
         db.Set<ChatThread>().AsNoTracking().SingleOrDefaultAsync(t => t.DirectKey == key, ct);
-
-    private static Task<ChatThread?> FindSupportAsync(PlatformDbContext db, CancellationToken ct) =>
-        db.Set<ChatThread>().AsNoTracking().SingleOrDefaultAsync(t => t.Kind == ChatThreadKind.Support, ct);
 
     /// <summary>
     /// Inserts the member row unless it exists, as one statement batch on the context's connection (and transaction, when one is open). A

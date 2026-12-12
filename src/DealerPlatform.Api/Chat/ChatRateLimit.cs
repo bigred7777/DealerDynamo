@@ -25,6 +25,16 @@ public sealed class ChatRateLimit(IRateLimiter limiter, RedisKeys keys)
     public Task<RateLimitResult> HitAsync(Guid tenantId, Guid userId, CancellationToken ct) =>
         limiter.HitAsync(keys.Tenant(tenantId, $"chat:send:{userId:N}"), Limit, Window, ct);
 
+    /// <summary>
+    /// Task 4: counts one send by the staff member with sign-in subject <paramref name="staffSubject"/>, across every dealership (a global
+    /// key: staff belong to no dealership). Same limit and window as a dealership user's sends.
+    /// </summary>
+    public Task<RateLimitResult> HitStaffAsync(string staffSubject, CancellationToken ct)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(staffSubject);
+        return limiter.HitAsync(keys.Global($"chat:staff-send:{staffSubject}"), Limit, Window, ct);
+    }
+
     /// <summary>Counts one status heartbeat by <paramref name="userId"/> of <paramref name="tenantId"/>.</summary>
     public Task<RateLimitResult> HitPresenceAsync(Guid tenantId, Guid userId, CancellationToken ct) =>
         limiter.HitAsync(keys.Tenant(tenantId, $"chat:presence-hits:{userId:N}"), PresenceLimit, Window, ct);
