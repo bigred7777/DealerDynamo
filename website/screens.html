@@ -1,0 +1,566 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Screens | Dealer Dynamo</title>
+  <meta name="description" content="Designs of the Dealer Dynamo screens: signing in, the staff console, viewing as a dealer, the dealership administration area and chat, shown with made-up demo data.">
+  <meta name="author" content="Dealer Dynamo">
+  <meta name="robots" content="index, follow, max-image-preview:large">
+  <meta name="theme-color" content="#FAFAF7">
+  <link rel="canonical" href="https://dealerdynamo.com/screens.html">
+
+  <!-- Open Graph (Facebook, LinkedIn, Slack, iMessage) -->
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Dealer Dynamo">
+  <meta property="og:locale" content="en_US">
+  <meta property="og:url" content="https://dealerdynamo.com/screens.html">
+  <meta property="og:title" content="Screens | Dealer Dynamo">
+  <meta property="og:description" content="Designs of the Dealer Dynamo screens, shown with made-up demo data.">
+  <meta property="og:image" content="https://dealerdynamo.com/images/og-image.png">
+  <meta property="og:image:type" content="image/png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="Dealer Dynamo: CRM, Websites, DMS">
+
+  <!-- X / Twitter -->
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Screens | Dealer Dynamo">
+  <meta name="twitter:description" content="Designs of the Dealer Dynamo screens, shown with made-up demo data.">
+  <meta name="twitter:image" content="https://dealerdynamo.com/images/og-image.png">
+  <meta name="twitter:image:alt" content="Dealer Dynamo: CRM, Websites, DMS">
+
+  <link rel="icon" type="image/svg+xml" href="images/favicon.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Racing+Sans+One&family=JetBrains+Mono:wght@500;600&family=Inter:wght@400;500;600&display=swap">
+  <link rel="stylesheet" href="css/styles.css">
+</head>
+<body>
+  <div class="page" id="top">
+    <header class="site-header">
+      <div class="site-header-inner">
+        <a class="brand" href="index.html">
+          <img src="images/logo.svg" alt="" width="32" height="32">
+          <span>Dealer Dynamo</span>
+        </a>
+        <nav class="site-nav" aria-label="Main">
+          <a href="index.html">Home</a>
+          <a href="screens.html" aria-current="page">Screens</a>
+          <a href="https://github.com/bigred7777/DealerDynamo">GitHub</a>
+          <a class="nav-button" href="mailto:jeffrey.grizzle@dealerdynamo.com">Licensing</a>
+        </nav>
+      </div>
+    </header>
+
+    <main class="screens">
+      <div class="screens-intro">
+        <p class="eyebrow">Product screens</p>
+        <h1>Screens</h1>
+        <p>These are designs of Dealer Dynamo's screens, from signing in to the staff console, each dealership's own administration area and chat. The dealers, people, addresses and figures in them are made-up demo data. Select a picture to open it at full size.</p>
+      </div>
+
+      <nav class="screens-toc" aria-label="Screen groups">
+        <h2>On this page</h2>
+        <ol>
+          <li><a href="#signing-in">Signing in</a></li>
+          <li><a href="#staff-dealers">Staff console: dealers</a></li>
+          <li><a href="#staff-texting">Staff console: setting up texting</a></li>
+          <li><a href="#staff-email">Staff console: setting up email</a></li>
+          <li><a href="#staff-limits-settings">Staff console: contract limits and settings</a></li>
+          <li><a href="#viewing-as-a-dealer">Viewing as a dealer</a></li>
+          <li><a href="#dealer-administration">Dealership administration</a></li>
+          <li><a href="#chat">Chat (in progress)</a></li>
+        </ol>
+      </nav>
+
+      <section class="screen-group" id="signing-in" aria-labelledby="signing-in-title">
+        <h2 id="signing-in-title">Signing in</h2>
+        <p class="screen-group-intro">The pages everyone passes through on the way in, staff and dealership users alike: the password, a code from an authenticator app, and setting or resetting a password.</p>
+        <article class="screen" id="sign-in">
+          <div class="screen-text">
+            <h3>Sign in</h3>
+            <p>The first page. A person enters the email address and password they sign in with, or follows the link if they have forgotten the password.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/sign-in.png">
+            <img src="images/mockups/thumbs/sign-in.jpg" alt="The sign-in page, with fields for email address and password, a Sign in button and a link for a forgotten password." width="640" height="427" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="two-factor-code">
+          <div class="screen-text">
+            <h3>Sign-in code</h3>
+            <p>After the password, the person enters the 6-digit code their authenticator app shows. Without their phone they can use a recovery code instead, or start again.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/two-factor-code.png">
+            <img src="images/mockups/thumbs/two-factor-code.jpg" alt="The sign-in code page, asking for the 6-digit code from the authenticator app, with links to use a recovery code or start again." width="640" height="444" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="recovery-code">
+          <div class="screen-text">
+            <h3>Recovery code</h3>
+            <p>Signs a person in with one of the recovery codes they saved when they set up their authenticator app. Each code works once.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/recovery-code.png">
+            <img src="images/mockups/thumbs/recovery-code.jpg" alt="The recovery code page, with a single field for a recovery code, a Sign in button and a link back to the authenticator app." width="640" height="462" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="authenticator-setup">
+          <div class="screen-text">
+            <h3>Authenticator set-up</h3>
+            <p>Shown the first time an account signs in. The person scans the QR code with an authenticator app on their phone, or types in the key, then enters the code the app shows to check that it works.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/authenticator-setup.png">
+            <img src="images/mockups/thumbs/authenticator-setup.jpg" alt="The authenticator set-up page, with installation advice, a space for the QR code, a placeholder key to type in instead, and a field for the 6-digit code." width="640" height="1013" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="recovery-codes">
+          <div class="screen-text">
+            <h3>Recovery codes</h3>
+            <p>Right after the authenticator app is set up, the page shows ten recovery codes, once. The person copies them somewhere safe, ticks “I have saved these” and continues.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/recovery-codes.png">
+            <img src="images/mockups/thumbs/recovery-codes.jpg" alt="The recovery codes page, showing ten placeholder codes with a Copy codes button, an “I have saved these” tick box and a Continue button." width="640" height="658" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="forgot-password">
+          <div class="screen-text">
+            <h3>Forgot password</h3>
+            <p>The person enters the email address they sign in with and is sent a link to choose a new password.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/forgot-password.png">
+            <img src="images/mockups/thumbs/forgot-password.jpg" alt="The reset your password page, with an email address field, a Send reset link button and a link back to sign in." width="640" height="409" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="reset-password">
+          <div class="screen-text">
+            <h3>Choose a new password</h3>
+            <p>Reached from the reset link. The person chooses a new password that follows the rules shown under the field, and types it again.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/reset-password.png">
+            <img src="images/mockups/thumbs/reset-password.jpg" alt="The choose a new password page for a demo account, with two password fields and the password rules under the first." width="640" height="462" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="accept-invitation">
+          <div class="screen-text">
+            <h3>Accept an invitation</h3>
+            <p>Someone who has been invited to Dealer Dynamo opens the link in their invitation and chooses a password to finish making their account.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/accept-invitation.png">
+            <img src="images/mockups/thumbs/accept-invitation.jpg" alt="The set your password page for an invited user, with two password fields and a Set password button." width="640" height="480" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="workspace-being-set-up">
+          <div class="screen-text">
+            <h3>Workspace being set up</h3>
+            <p>What a dealership user who is not an administrator sees for now: a short page saying their dealership&#x27;s workspace is not ready yet, and a way to sign out.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/workspace-being-set-up.png">
+            <img src="images/mockups/thumbs/workspace-being-set-up.jpg" alt="A short page saying the dealership&#x27;s workspace is being set up, with the signed-in demo address and a Sign out button." width="640" height="356" loading="lazy" decoding="async">
+          </a>
+        </article>
+      </section>
+      <section class="screen-group" id="staff-dealers" aria-labelledby="staff-dealers-title">
+        <h2 id="staff-dealers-title">Staff console: dealers</h2>
+        <p class="screen-group-intro">The staff console is where the Dealer Dynamo team creates dealers and looks after them.</p>
+        <article class="screen" id="staff-dealer-list">
+          <div class="screen-text">
+            <h3>Dealer list</h3>
+            <p>Every dealer with its account status, number of stores, texting and email progress and this month&#x27;s usage. Staff search and filter the list and, from each row, open onboarding, view as the dealer&#x27;s administrator, or suspend or reactivate the dealer. This picture comes from an earlier round of designs.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/staff-dealer-list.png">
+            <img src="images/mockups/thumbs/staff-dealer-list.jpg" alt="The staff dealer list, a table of four demo dealer groups with their status, texting, email and usage, and actions on each row." width="640" height="380" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="staff-new-dealer">
+          <div class="screen-text">
+            <h3>New dealer</h3>
+            <p>Staff create a dealer here: the group&#x27;s name, its first store and dealer code, its time zone and plan, and the dealer&#x27;s first administrator, who gets an email inviting them to set up their sign-in.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/staff-new-dealer.png">
+            <img src="images/mockups/thumbs/staff-new-dealer.jpg" alt="The new dealer form filled in for a demo dealer group, with time zone and plan menus and the first administrator&#x27;s name and email address." width="640" height="600" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="staff-dealer-page">
+          <div class="screen-text">
+            <h3>A dealer&#x27;s page</h3>
+            <p>The top of a dealer&#x27;s page shows its name, account status and number of stores, with tabs for Texting, Email, Contract limits and Settings. Here the Change status menu is open.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/staff-dealer-page.png">
+            <img src="images/mockups/thumbs/staff-dealer-page.jpg" alt="The top of a demo dealer&#x27;s page with its trial status and two stores, and the Change status menu open with Make Active, Change trial end date, Suspend and Close." width="640" height="230" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="staff-suspend-dealer">
+          <div class="screen-text">
+            <h3>Suspend a dealer</h3>
+            <p>Changing a dealer&#x27;s status opens a window that says in plain words what will happen and asks for a reason, which is kept in the dealer&#x27;s history. Here the status changed while the window was open, so it asks staff to check that the change is still right.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/staff-suspend-dealer.png">
+            <img src="images/mockups/thumbs/staff-suspend-dealer.jpg" alt="The suspend dealer window, with a warning that the status changed after it was opened, a list of what suspending does, a reason box and a Suspend dealer button." width="640" height="550" loading="lazy" decoding="async">
+          </a>
+        </article>
+      </section>
+      <section class="screen-group" id="staff-texting" aria-labelledby="staff-texting-title">
+        <h2 id="staff-texting-title">Staff console: setting up texting</h2>
+        <p class="screen-group-intro">Texting is set up for each dealer in numbered steps, and each step says what it does and what completes it. These pictures follow a dealer that uses its own Twilio account.</p>
+        <article class="screen" id="texting-twilio-account">
+          <div class="screen-text">
+            <h3>Twilio account</h3>
+            <p>Staff enter the dealer&#x27;s Twilio Account SID and say whether Twilio already answers STOP messages for that account. The page explains what each choice means for the dealer&#x27;s customers.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/texting-twilio-account.png">
+            <img src="images/mockups/thumbs/texting-twilio-account.jpg" alt="Step 1 of the texting set-up, with the list of seven steps on the left and a form for the dealer&#x27;s Twilio account and its STOP replies." width="640" height="650" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="texting-keys">
+          <div class="screen-text">
+            <h3>Twilio keys</h3>
+            <p>Staff enter the keys Dealer Dynamo uses in the dealer&#x27;s Twilio account. Twilio checks them before they are stored, and staff then switch the connection on.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/texting-keys.png">
+            <img src="images/mockups/thumbs/texting-keys.jpg" alt="Step 2 of the texting set-up, an empty form for the Auth Token and an optional API key." width="640" height="670" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="texting-messaging-service">
+          <div class="screen-text">
+            <h3>Messaging service</h3>
+            <p>Staff load the dealer&#x27;s Twilio messaging services and connect one that has an approved campaign and phone numbers. A confirmation window says exactly which two webhook addresses will be replaced before anything changes.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/texting-messaging-service.png">
+            <img src="images/mockups/thumbs/texting-messaging-service.jpg" alt="Step 3 of the texting set-up, a table of three demo messaging services under a confirmation window about replacing two webhook addresses." width="640" height="780" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="texting-choose-number">
+          <div class="screen-text">
+            <h3>Choose a number</h3>
+            <p>Staff choose which of the messaging service&#x27;s numbers a store texts from. Here the number is already used by another store, so the step needs attention and says what to do.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/texting-choose-number.png">
+            <img src="images/mockups/thumbs/texting-choose-number.jpg" alt="Step 5 of the texting set-up marked as needing attention, with a warning and a table of three fictional 555 numbers to choose from." width="640" height="650" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="texting-test-text">
+          <div class="screen-text">
+            <h3>Test text</h3>
+            <p>A test text goes from the store&#x27;s number to a real phone, and the step waits until the phone company reports it delivered. Staff can refresh to check.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/texting-test-text.png">
+            <img src="images/mockups/thumbs/texting-test-text.jpg" alt="Step 6 of the texting set-up, waiting for the test text to be delivered, with when it last changed and a Refresh now button." width="640" height="620" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="texting-go-live">
+          <div class="screen-text">
+            <h3>Go live</h3>
+            <p>Staff sign a store off for texting, and from then on it sends texts. The same step can take the store out of live again.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/texting-go-live.png">
+            <img src="images/mockups/thumbs/texting-go-live.jpg" alt="Step 7 of the texting set-up, done, saying the store is live for texting, with a button to take it out of live." width="640" height="600" loading="lazy" decoding="async">
+          </a>
+        </article>
+      </section>
+      <section class="screen-group" id="staff-email" aria-labelledby="staff-email-title">
+        <h2 id="staff-email-title">Staff console: setting up email</h2>
+        <p class="screen-group-intro">Email follows the same pattern, either in Dealer Dynamo&#x27;s own SendGrid account or in the dealer&#x27;s own, and a dealer can send from its own domain.</p>
+        <article class="screen" id="email-sending-domain">
+          <div class="screen-text">
+            <h3>Sending domain</h3>
+            <p>With email run by Dealer Dynamo, this step sets up the dealer&#x27;s sending address so its email is trusted and delivery results come back. It is done here, and staff can run it again.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/email-sending-domain.png">
+            <img src="images/mockups/thumbs/email-sending-domain.jpg" alt="Step 2 of the email set-up, marked done, with the list of email and own-domain steps on the left and a Run again button." width="640" height="560" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="email-verify-domain">
+          <div class="screen-text">
+            <h3>Verify the dealer&#x27;s domain</h3>
+            <p>When a dealer sends from its own domain, staff see the DNS records the dealer must publish, each with a copy button and whether it was found. Here the DMARC record is missing, and the page says what to ask the dealer for.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/email-verify-domain.png">
+            <img src="images/mockups/thumbs/email-verify-domain.jpg" alt="The verify domain step needing attention, with a warning about a missing DMARC record and a table of four DNS records for a demo domain." width="640" height="950" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="email-sendgrid-account">
+          <div class="screen-text">
+            <h3>Dealer&#x27;s SendGrid account</h3>
+            <p>For a dealer with its own SendGrid account, the first step asks whether that account is in the EU region, which is not supported yet. Nothing is saved until staff have the answer.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/email-sendgrid-account.png">
+            <img src="images/mockups/thumbs/email-sendgrid-account.jpg" alt="Step 1 of the email set-up for a demo dealer with seven stores, with a question about the EU region and a warning that nothing was saved." width="640" height="650" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="email-sendgrid-keys">
+          <div class="screen-text">
+            <h3>SendGrid key</h3>
+            <p>Lists the eight permissions the dealer&#x27;s SendGrid API key needs, and why each is needed. Here SendGrid has accepted the key and staff can switch the connection on.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/email-sendgrid-keys.png">
+            <img src="images/mockups/thumbs/email-sendgrid-keys.jpg" alt="Step 2 of the email set-up, a table of eight SendGrid permissions with the reason for each, and a Switch the connection on button." width="640" height="800" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="email-connect-account">
+          <div class="screen-text">
+            <h3>Connect the account</h3>
+            <p>Before Dealer Dynamo adds its event webhook to the dealer&#x27;s SendGrid account, a confirmation window explains what will change and that the dealer&#x27;s other webhooks are not touched.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/email-connect-account.png">
+            <img src="images/mockups/thumbs/email-connect-account.jpg" alt="Step 3 of the email set-up, with a confirmation window asking whether to connect the dealer&#x27;s SendGrid account." width="640" height="600" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="email-go-live">
+          <div class="screen-text">
+            <h3>Go live for email</h3>
+            <p>A checklist of what each store needs before it sends email, and where every store stands. Staff mark the step done to sign the group off.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/email-go-live.png">
+            <img src="images/mockups/thumbs/email-go-live.jpg" alt="Step 8 of the email set-up, a go-live checklist with three items done and seven stores waiting for staff sign-off." width="640" height="620" loading="lazy" decoding="async">
+          </a>
+        </article>
+      </section>
+      <section class="screen-group" id="staff-limits-settings" aria-labelledby="staff-limits-settings-title">
+        <h2 id="staff-limits-settings-title">Staff console: contract limits and settings</h2>
+        <p class="screen-group-intro">What a dealer&#x27;s contract allows, and how its messaging is set up. Every change is recorded with a reason.</p>
+        <article class="screen" id="staff-contract-limits">
+          <div class="screen-text">
+            <h3>Contract limits</h3>
+            <p>What the dealer&#x27;s contract allows for texting and email, with this month&#x27;s usage against each allowance. Staff change a limit with a contract reference and a reason, and the form sums up in one sentence what the change will do.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/staff-contract-limits.png">
+            <img src="images/mockups/thumbs/staff-contract-limits.jpg" alt="The contract limits tab, with a usage warning, tables of texting and email limits, and the form to change the monthly text allowance open." width="640" height="1594" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="staff-cancel-scheduled-change">
+          <div class="screen-text">
+            <h3>Cancel a scheduled change</h3>
+            <p>A limit change can start on a later date, such as a contract renewal. Staff can cancel a scheduled change before it starts, giving a reason.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/staff-cancel-scheduled-change.png">
+            <img src="images/mockups/thumbs/staff-cancel-scheduled-change.jpg" alt="The contract limits tab with the window to cancel a scheduled rise in the text allowance open at the bottom." width="640" height="1350" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="staff-settings">
+          <div class="screen-text">
+            <h3>Settings</h3>
+            <p>The dealer&#x27;s settings for the whole group or one store: sending hours, sender names, campaigns, leads and appointments, and business details. Staff change a setting with a reason and manage the approved lead sources.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/staff-settings.png">
+            <img src="images/mockups/thumbs/staff-settings.jpg" alt="The settings tab, with tables of settings, the form to change the lead response target open, and the list of approved lead sources with a form to add one." width="640" height="1924" loading="lazy" decoding="async">
+          </a>
+        </article>
+      </section>
+      <section class="screen-group" id="viewing-as-a-dealer" aria-labelledby="viewing-as-a-dealer-title">
+        <h2 id="viewing-as-a-dealer-title">Viewing as a dealer</h2>
+        <p class="screen-group-intro">Staff can open a dealer&#x27;s administration area exactly as the dealer&#x27;s administrator sees it, for example to help with a setting. Every view has a reason and a time limit, and is recorded.</p>
+        <article class="screen" id="view-as-start">
+          <div class="screen-text">
+            <h3>Start viewing</h3>
+            <p>Staff give a reason before they start viewing as the dealer. The reason is recorded with the view.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/view-as-start.png">
+            <img src="images/mockups/thumbs/view-as-start.jpg" alt="The view as dealer admin window over a demo dealer&#x27;s page, with a reason filled in and a Start viewing button." width="640" height="380" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="view-as-open-view">
+          <div class="screen-text">
+            <h3>An open view already</h3>
+            <p>If staff already have an open view of this dealer, the window offers to carry on with it or end it. It also says when another staff member is viewing too.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/view-as-open-view.png">
+            <img src="images/mockups/thumbs/view-as-open-view.jpg" alt="The view as dealer admin window saying another staff member is also viewing and offering to carry on with an open view or end it." width="640" height="380" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="view-as-overview">
+          <div class="screen-text">
+            <h3>The banner</h3>
+            <p>While viewing, a banner across every page says whose administration area this is, that changes are recorded as staff acting for the dealer, and how much time is left.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/view-as-overview.png">
+            <img src="images/mockups/thumbs/view-as-overview.jpg" alt="The dealer&#x27;s overview page under a yellow banner saying staff are viewing as the dealer&#x27;s administrator, with 24 minutes left." width="640" height="430" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="view-as-time-running-out">
+          <div class="screen-text">
+            <h3>Time running out</h3>
+            <p>With five minutes left, the banner offers to stay 30 more minutes.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/view-as-time-running-out.png">
+            <img src="images/mockups/thumbs/view-as-time-running-out.jpg" alt="The same banner with 4 minutes left and a Stay 30 more minutes button." width="640" height="450" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="view-as-messaging-providers">
+          <div class="screen-text">
+            <h3>Messaging providers while viewing</h3>
+            <p>While viewing as the dealer, keys cannot be entered or replaced. The page says so and points staff to the staff console.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/view-as-messaging-providers.png">
+            <img src="images/mockups/thumbs/view-as-messaging-providers.jpg" alt="The dealer&#x27;s messaging providers page under the viewing banner, showing the texting key as verified and a note that keys cannot be entered while viewing." width="640" height="480" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="view-as-ended">
+          <div class="screen-text">
+            <h3>View ended elsewhere</h3>
+            <p>If the view was ended in another tab or by another staff member, staff are taken back to the dealer&#x27;s page with a notice that anything unsaved was not saved.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/view-as-ended.png">
+            <img src="images/mockups/thumbs/view-as-ended.jpg" alt="A demo dealer&#x27;s page with a warning that viewing as the dealer was ended in another tab or by another staff member." width="640" height="280" loading="lazy" decoding="async">
+          </a>
+        </article>
+      </section>
+      <section class="screen-group" id="dealer-administration" aria-labelledby="dealer-administration-title">
+        <h2 id="dealer-administration-title">Dealership administration</h2>
+        <p class="screen-group-intro">Each dealership&#x27;s administrators have their own area, where they follow their set-up, look after their messaging, and see their contract, usage and history.</p>
+        <article class="screen" id="admin-overview">
+          <div class="screen-text">
+            <h3>Overview</h3>
+            <p>The dealership&#x27;s account at a glance: its trial or contract status, who runs its texting and email accounts, and whether they are live at every store.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/admin-overview.png">
+            <img src="images/mockups/thumbs/admin-overview.jpg" alt="The dealership&#x27;s overview page, showing a trial end date and the texting and email accounts with their status." width="640" height="380" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="admin-onboarding-progress">
+          <div class="screen-text">
+            <h3>Onboarding progress</h3>
+            <p>Every texting and email set-up step for the dealership and each store, with its state and when it last changed. If a step needs something from the dealership, it says so.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/admin-onboarding-progress.png">
+            <img src="images/mockups/thumbs/admin-onboarding-progress.jpg" alt="The onboarding progress page, listing texting and email steps for the dealership and two stores, one waiting and one needing attention." width="640" height="850" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="admin-messaging-providers">
+          <div class="screen-text">
+            <h3>Messaging providers</h3>
+            <p>Where an administrator of a dealership with its own Twilio account enters or replaces the keys. Twilio checks them, and they are encrypted when saved and never shown again.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/admin-messaging-providers.png">
+            <img src="images/mockups/thumbs/admin-messaging-providers.jpg" alt="The messaging providers page with the form to replace the Twilio keys open, and a note that email is run by Dealer Dynamo." width="640" height="630" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="admin-messaging-settings">
+          <div class="screen-text">
+            <h3>Messaging settings</h3>
+            <p>Administrators change settings for the whole group or for one store, such as sending hours, sender names and appointment reminders. Here the form to change one store&#x27;s sending start time is open, with a summary of the change.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/admin-messaging-settings.png">
+            <img src="images/mockups/thumbs/admin-messaging-settings.jpg" alt="The messaging settings page for one store, with tables of settings and the form to change when sending starts open." width="640" height="1350" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="admin-contract-and-limits">
+          <div class="screen-text">
+            <h3>Contract and limits</h3>
+            <p>A read-only view of the dealership&#x27;s contract limits, any scheduled changes and its approved lead sources. To change them, the dealership talks to Dealer Dynamo.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/admin-contract-and-limits.png">
+            <img src="images/mockups/thumbs/admin-contract-and-limits.jpg" alt="The contract and limits page, with read-only tables of texting and email limits, a scheduled change and two approved lead sources." width="640" height="880" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="admin-usage">
+          <div class="screen-text">
+            <h3>Usage</h3>
+            <p>Texts and emails sent this month at each store, against the allowance, with a note when a warning was sent.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/admin-usage.png">
+            <img src="images/mockups/thumbs/admin-usage.jpg" alt="The usage page, with bars for texts and emails sent this month at two stores against their allowances." width="640" height="550" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="admin-history">
+          <div class="screen-text">
+            <h3>History</h3>
+            <p>A list of changes to the dealership&#x27;s account and who made them. Changes made by Dealer Dynamo staff show as “DealerDynamo staff”.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/admin-history.png">
+            <img src="images/mockups/thumbs/admin-history.jpg" alt="The history page, a dated list of ten changes made by a demo administrator and by Dealer Dynamo staff." width="640" height="572" loading="lazy" decoding="async">
+          </a>
+        </article>
+      </section>
+      <section class="screen-group" id="chat" aria-labelledby="chat-title">
+        <h2 id="chat-title">Chat (in progress)</h2>
+        <p class="screen-group-intro">These are designs for screens that are still being built: chat between colleagues at a dealership, and between a dealership and Dealer Dynamo support.</p>
+        <article class="screen" id="chat-colleagues">
+          <div class="screen-text">
+            <h3>Colleagues</h3>
+            <p>A dealership user&#x27;s list of colleagues, showing who is online and how many messages are unread. People who are no longer active stay listed so past conversations can be read.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/chat-colleagues.png">
+            <img src="images/mockups/thumbs/chat-colleagues.jpg" alt="The colleagues list for a demo dealership, a table of names with status, unread counts and the time of the last message." width="640" height="360" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="chat-colleagues-empty">
+          <div class="screen-text">
+            <h3>No colleagues yet</h3>
+            <p>What the list says when nobody else at the dealership has an account yet.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/chat-colleagues-empty.png">
+            <img src="images/mockups/thumbs/chat-colleagues-empty.jpg" alt="The colleagues page saying nobody else at the dealership has an account yet." width="640" height="240" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="chat-conversation">
+          <div class="screen-text">
+            <h3>Conversation with a colleague</h3>
+            <p>A conversation between two people at the same dealership, grouped by day, with a box for the next message.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/chat-conversation.png">
+            <img src="images/mockups/thumbs/chat-conversation.jpg" alt="A chat between two demo colleagues over two days, with a message being typed at the bottom." width="640" height="540" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="chat-support">
+          <div class="screen-text">
+            <h3>Dealer Dynamo support</h3>
+            <p>The dealership&#x27;s conversation with Dealer Dynamo. Everyone at the dealership who can use support sees it, and replies from the team show as “DealerDynamo support”.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/chat-support.png">
+            <img src="images/mockups/thumbs/chat-support.jpg" alt="The dealership&#x27;s support conversation, with messages from two demo dealership users and replies signed DealerDynamo support." width="640" height="500" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="chat-reconnecting">
+          <div class="screen-text">
+            <h3>Reconnecting</h3>
+            <p>The same conversation when the connection drops. A notice at the top says new messages may be delayed.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/chat-reconnecting.png">
+            <img src="images/mockups/thumbs/chat-reconnecting.jpg" alt="The support conversation with a notice across the top saying it is reconnecting and new messages may be delayed." width="640" height="525" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="staff-chat-inbox">
+          <div class="screen-text">
+            <h3>Staff: dealer chat inbox</h3>
+            <p>The staff list of dealerships that have written in, with those still waiting for a reply first.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/staff-chat-inbox.png">
+            <img src="images/mockups/thumbs/staff-chat-inbox.jpg" alt="The staff dealer chat list, a table of five demo dealerships with their account status and whether they are waiting or answered." width="640" height="300" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="staff-chat-dealer">
+          <div class="screen-text">
+            <h3>Staff: a dealership&#x27;s conversation</h3>
+            <p>Staff read and reply to one dealership&#x27;s conversation. A note reminds them that the dealership sees every staff reply as from Dealer Dynamo support.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/staff-chat-dealer.png">
+            <img src="images/mockups/thumbs/staff-chat-dealer.jpg" alt="A demo dealership&#x27;s support conversation as staff see it, with a note that the dealership sees replies as from DealerDynamo support and a reply box." width="640" height="530" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="staff-chat-closed">
+          <div class="screen-text">
+            <h3>Staff: a closed dealer&#x27;s conversation</h3>
+            <p>A closed dealer&#x27;s conversation can still be read, but there is no box to reply.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/staff-chat-closed.png">
+            <img src="images/mockups/thumbs/staff-chat-closed.jpg" alt="A closed demo dealer&#x27;s conversation as staff see it, ending with a note that it can be read but not replied to." width="640" height="360" loading="lazy" decoding="async">
+          </a>
+        </article>
+      </section>
+
+      <p class="screens-back"><a href="#top">Back to the top</a> <span aria-hidden="true">/</span> <a href="index.html">Home</a></p>
+    </main>
+
+    <footer class="site-footer">
+      <div class="site-footer-inner">
+        <span>Free under AGPL-3.0. Commercial licenses and full acquisition available.</span>
+        <div class="footer-contact">
+          <a class="footer-label" href="mailto:jeffrey.grizzle@dealerdynamo.com?subject=Feature%20request">Feature requests</a>
+          <img src="images/icon-arrow.svg" alt="" width="18" height="18">
+          <a href="mailto:jeffrey.grizzle@dealerdynamo.com">jeffrey.grizzle@dealerdynamo.com</a>
+        </div>
+      </div>
+    </footer>
+  </div>
+</body>
+</html>
