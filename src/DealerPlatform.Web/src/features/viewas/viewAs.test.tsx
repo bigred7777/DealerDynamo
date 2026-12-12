@@ -6,13 +6,14 @@ import { useNavigate } from "react-router";
 import { AppRoutes } from "../../app/App";
 import { AuthProvider } from "../../app/AuthProvider";
 import { renderWithProviders } from "../../test/render";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
 import { sessionChannelName } from "../../app/AuthProvider";
 import { paths, routePatterns } from "../../app/paths";
 import { RequireStaff } from "../../app/RequireStaff";
 import { routes } from "../../app/routes";
 import { useAuth } from "../../app/useAuth";
+import { declareNoChat, expectNoChatRequests } from "../../test/chatSilence";
 import { fakeAccountServer } from "../../test/fakeAccount";
 import { fakeRealtime } from "../../test/fakeRealtime";
 import { adminConnection, fakeAdminServer, fakeSessionId, liveSession, type AdminEntitlement, type SessionFixture } from "../../test/fixtures/admin";
@@ -89,6 +90,10 @@ interface Rig {
 }
 
 const recorders: (() => void)[] = [];
+// Staff viewing as a dealer never reach chat: every test here fails on any request to /api/chat.
+beforeEach(() => {
+  declareNoChat();
+});
 afterEach(() => {
   for (const stop of recorders.splice(0)) stop();
   vi.restoreAllMocks();
@@ -204,6 +209,40 @@ async function openDialog(rig: Rig) {
 }
 
 describe("starting a view", () => {
+  it("The_app_s_own_view_as_route_never_reaches_chat", async () => {
+    // The app's real route table (not this file's `table()`), so the view-as element routes.tsx mounts is the one under test.
+    server.use(
+      ...fakeAccountServer({ kind: "staff", session: "full" }).handlers,
+      ...fakeAdminServer({
+        tenantId,
+        caller: "operator",
+        name,
+        sessions: [liveSession(1)],
+        rooftops: [north],
+        entitlements: contract,
+        connections: [adminConnection(1)],
+        channels: [{ channel: "Sms", accountMode: "DealerOwned", live: false }],
+      }).handlers,
+      ...fakeDealer(tenantDetail({ id: tenantId, name, status: "Active" })).handlers,
+      ...anyDealerOnboarding(),
+    );
+    const app = renderApp(paths.viewAs(tenantId).overview);
+    expect(await screen.findByRole("region", { name: "Viewing as the dealer" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { level: 1, name: "Overview" })).toBeInTheDocument();
+    const user = userEvent.setup();
+    for (const label of ["Usage", "History", "Overview"]) {
+      await user.click(within(screen.getByRole("navigation", { name: "Main menu" })).getByRole("link", { name: label }));
+      expect(await screen.findByRole("heading", { level: 1, name: label })).toBeInTheDocument();
+      expect(within(screen.getByRole("navigation", { name: "Main menu" })).queryByRole("link", { name: /Chat/ })).not.toBeInTheDocument();
+    }
+    await act(async () => {
+      await appSettled();
+    });
+    expectNoChatRequests();
+    expect(app.queryClient.getQueryCache().findAll({ queryKey: ["chat"] })).toHaveLength(0);
+    expect(screen.queryByText(/Chat/)).not.toBeInTheDocument();
+  });
+
   it("No_chat_entry_while_viewing_as_the_dealer", async () => {
     const rig = setup({ route: paths.viewAs(tenantId).overview, sessions: [liveSession(1)] });
     await nameShown();

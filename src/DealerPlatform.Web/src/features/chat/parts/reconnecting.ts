@@ -1,6 +1,6 @@
 import { useRealtimeState } from "../../../app/useRealtime";
 
-/** The name of the region a shell puts the reconnecting line in (`ConsoleFrame`'s banner). */
+/** The name of the region a shell keeps the reconnecting line in (`ConsoleFrame`'s banner, mounted at all times). */
 export const reconnectingRegionLabel = "Connection";
 export const reconnectingLine = "Reconnecting. New messages may be delayed.";
 

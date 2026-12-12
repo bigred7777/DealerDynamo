@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useParams } from "react-router";
 import { ApiError, reasonCodeOf, toApiError } from "../../../api/problem";
 import { useAppMutation } from "../../../api/useAppMutation";
@@ -78,64 +78,71 @@ function Direct({ userId }: { userId: string }) {
     });
   }, [active, openNow, refetch, userId]);
 
-  const threadId = colleague === undefined ? undefined : colleague.active ? open.data?.id.toLowerCase() : colleague.threadId?.toLowerCase();
+  const listedThread = colleague?.threadId?.toLowerCase();
+  const threadId = colleague === undefined ? undefined : colleague.active ? open.data?.id.toLowerCase() : listedThread;
   const name = colleague?.displayName;
-  const canWrite = colleague?.active ?? false;
-  const source = useMemo(
-    () =>
-      threadId === undefined
-        ? undefined
-        : dealerThreadSource(threadId, canWrite || name === undefined ? {} : { canWrite: false, closedLine: chatWords.inactiveColleague(name) }),
-    [threadId, canWrite, name],
-  );
-  useOpenConversation(threadId);
+  // Known as open as early as possible (from the list when a conversation exists), so the shell never counts or announces its messages.
+  useOpenConversation(listedThread ?? threadId);
 
   const notFoundError = open.error instanceof ApiError && open.error.status === 404;
-  if ((missing && rechecked) || (colleague !== undefined && !colleague.active && colleague.threadId === null) || notFoundError) {
-    return (
-      <>
-        <ChatPageHeader title={dealerWords.colleagueNotFound} breadcrumb={breadcrumbFor(dealerWords.colleagueNotFound)} />
+  const notFound = (missing && rechecked) || (colleague !== undefined && !colleague.active && colleague.threadId === null) || notFoundError;
+  const shown = notFound || colleague === undefined || name === undefined ? undefined : { colleague, name };
+  const title = notFound ? dealerWords.colleagueNotFound : (shown?.name ?? dealerWords.conversation);
+
+  let body: ReactNode;
+  if (notFound) {
+    body = (
+      <div>
         <p>{dealerWords.colleagueNotFoundDetail}</p>
         {backLink}
-      </>
+      </div>
     );
+  } else if (shown === undefined) {
+    body =
+      colleagues.isError && !listed ? (
+        <ErrorState title={chatWords.colleaguesFailed} detail={dealerWords.tryAgainDetail} onRetry={() => void refetch()} />
+      ) : (
+        <Spinner label={dealerWords.loadingColleagues} showLabel />
+      );
+  } else if (threadId !== undefined) {
+    body = <Conversation threadId={threadId} canWrite={shown.colleague.active} name={shown.name} now={now} />;
+  } else if (open.isError && shown.colleague.active) {
+    body = (
+      <ErrorState
+        title={dealerWords.openFailed}
+        detail={dealerWords.tryAgainDetail}
+        onRetry={() => {
+          reset();
+          openNow(userId);
+        }}
+      />
+    );
+  } else {
+    body = <Spinner label={dealerWords.opening} showLabel />;
   }
 
-  if (colleague === undefined || name === undefined) {
-    return (
-      <>
-        <ChatPageHeader title={dealerWords.conversation} breadcrumb={breadcrumbFor(dealerWords.conversation)} />
-        {colleagues.isError && !listed ? (
-          <ErrorState title={chatWords.colleaguesFailed} detail={dealerWords.tryAgainDetail} onRetry={() => void refetch()} />
-        ) : (
-          <Spinner label={dealerWords.loadingColleagues} showLabel />
-        )}
-      </>
-    );
-  }
-
-  const failed = open.isError && colleague.active;
+  // One heading element in every state (loading, not found, the conversation), so focus given to it on arrival stays on it.
   return (
     <div className={styles.page}>
       <div>
-        <ChatPageHeader title={name} breadcrumb={breadcrumbFor(name)} />
-        <p className={styles.status}>{colleague.active ? <StatusDot status={colleague.status} /> : <span className={styles.inactive}>{dealerWords.noLongerActive}</span>}</p>
+        <ChatPageHeader title={title} breadcrumb={breadcrumbFor(title)} />
+        {shown !== undefined && (
+          <p className={styles.status}>
+            {shown.colleague.active ? <StatusDot status={shown.colleague.status} /> : <span className={styles.inactive}>{dealerWords.noLongerActive}</span>}
+          </p>
+        )}
       </div>
-      {source !== undefined ? (
-        <ConversationView source={source} now={now} />
-      ) : failed ? (
-        <ErrorState
-          title={dealerWords.openFailed}
-          detail={dealerWords.tryAgainDetail}
-          onRetry={() => {
-            reset();
-            openNow(userId);
-          }}
-        />
-      ) : (
-        <Spinner label={dealerWords.opening} showLabel />
-      )}
+      {body}
     </div>
   );
 }
 
+
+/** The conversation itself, over a source made once per thread (an inactive colleague's read only, with its line). */
+function Conversation({ threadId, canWrite, name, now }: { threadId: string; canWrite: boolean; name: string; now: () => Date }) {
+  const source = useMemo(
+    () => dealerThreadSource(threadId, canWrite ? {} : { canWrite: false, closedLine: chatWords.inactiveColleague(name) }),
+    [threadId, canWrite, name],
+  );
+  return <ConversationView source={source} now={now} />;
+}

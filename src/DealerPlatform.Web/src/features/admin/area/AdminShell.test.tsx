@@ -6,6 +6,7 @@ import { paths, routePatterns } from "../../../app/paths";
 import shellStyles from "../../../app/Shell.module.css";
 import { adminAreaRoutes, routes } from "../../../app/routes";
 import { ViewAsTestArea } from "../../../test/adminArea";
+import { declareNoChat } from "../../../test/chatSilence";
 import { fakeAccountServer, fakeEmail, fakeMe } from "../../../test/fakeAccount";
 import { fakeAdminServer, fakeSessionId, liveSession } from "../../../test/fixtures/admin";
 import { renderApp } from "../../../test/renderApp";
@@ -113,6 +114,7 @@ describe("AdminShell", () => {
   });
 
   it("Renders_for_staff_viewing_as_the_dealer", async () => {
+    declareNoChat();
     server.use(...fakeAccountServer({ kind: "staff", session: "full" }).handlers);
     const area = fakeAdminServer({ tenantId, caller: "operator", name: dealerName, sessions: [liveSession(1)] });
     server.use(...area.handlers);

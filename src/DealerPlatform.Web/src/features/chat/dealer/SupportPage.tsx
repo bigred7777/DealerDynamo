@@ -43,9 +43,9 @@ export function SupportPage() {
 
   const threadId = thread.data?.id.toLowerCase();
   const source = useMemo(() => (threadId === undefined ? undefined : dealerThreadSource(threadId)), [threadId]);
-  useOpenConversation(threadId === undefined ? undefined : "support");
-
   const unavailable = refused || (summary.data !== undefined && summary.data.supportUnread === null);
+  // Open from the start (unless not available), so a message arriving while the conversation is read is not counted by the shell too.
+  useOpenConversation(unavailable ? undefined : "support");
   return (
     <div className={styles.page}>
       <ChatPageHeader title={dealerWords.support} />

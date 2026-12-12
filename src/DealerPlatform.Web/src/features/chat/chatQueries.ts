@@ -1,5 +1,5 @@
 import { useQuery, useQueryClient, type QueryKey } from "@tanstack/react-query";
-import { useEffect } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import { readApi, type ApiClient } from "../../api/client";
 import { toApiError } from "../../api/problem";
 import { chatQueryRoot } from "../../app/realtimeContext";
@@ -196,20 +196,56 @@ export function useColleagues({ every = systemEvery }: { every?: Every } = {}) {
 }
 
 /**
+ * Reads `key` again for a nudge without wasting reads on a burst: when no read of it is under way, one starts (stale data shown
+ * meanwhile); when one is, it is left to finish (never cancelled and restarted) and exactly one more read follows it, so the last change is
+ * not missed. A follow-up still waiting when the caller unmounts is dropped.
+ */
+function useReadAgain(): (key: QueryKey) => void {
+  const queryClient = useQueryClient();
+  const waiting = useRef(new Map<string, () => void>());
+  useEffect(() => {
+    const pending = waiting.current;
+    return () => {
+      for (const stop of pending.values()) stop();
+      pending.clear();
+    };
+  }, []);
+  return useCallback(
+    (key: QueryKey) => {
+      const query = queryClient.getQueryCache().find({ queryKey: key, exact: true });
+      if (query?.state.fetchStatus !== "fetching") {
+        void queryClient.invalidateQueries({ queryKey: key, exact: true }, { cancelRefetch: false });
+        return;
+      }
+      const hash = query.queryHash;
+      if (waiting.current.has(hash)) return;
+      const stop = queryClient.getQueryCache().subscribe((event) => {
+        if (event.query.queryHash !== hash || event.query.state.fetchStatus === "fetching") return;
+        stop();
+        waiting.current.delete(hash);
+        void queryClient.invalidateQueries({ queryKey: key, exact: true }, { cancelRefetch: false });
+      });
+      waiting.current.set(hash, stop);
+    },
+    [queryClient],
+  );
+}
+
+/**
  * Keeps counts and lists current from the nudges, for the shells: dealership side, any `message` re-reads the unread summary and the
- * colleague list (a `presence` the colleague list); staff side, any `support` re-reads the inbox. The conversation on screen follows
- * its own nudges (`useConversation`).
+ * colleague list (a `presence` the colleague list); staff side, any `support` re-reads the inbox. A burst of nudges costs at most one read
+ * more than the one under way (`useReadAgain`). The conversation on screen follows its own nudges (`useConversation`).
  */
 export function useChatCountsLive(): void {
-  const queryClient = useQueryClient();
+  const readAgain = useReadAgain();
   useRealtimeEvent("message", () => {
-    void queryClient.invalidateQueries({ queryKey: chatKeys.summary });
-    void queryClient.invalidateQueries({ queryKey: chatKeys.colleagues });
+    readAgain(chatKeys.summary);
+    readAgain(chatKeys.colleagues);
   });
   useRealtimeEvent("presence", () => {
-    void queryClient.invalidateQueries({ queryKey: chatKeys.colleagues });
+    readAgain(chatKeys.colleagues);
   });
   useRealtimeEvent("support", () => {
-    void queryClient.invalidateQueries({ queryKey: chatKeys.staffInbox });
+    readAgain(chatKeys.staffInbox);
   });
 }

@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
 import { paths } from "../../../app/paths";
 import { casey, dealerChat, drew, me, morgan, people, renderDealerChat, riley } from "../../../test/dealerChat";
+import { expectNoChatRequests } from "../../../test/chatSilence";
 import { fakeAccountServer, fakeEmail, fakeMe } from "../../../test/fakeAccount";
 import { fakeRealtime } from "../../../test/fakeRealtime";
 import { fakeAdminServer } from "../../../test/fixtures/admin";
@@ -28,6 +29,23 @@ const colleagueRows = () =>
     .map((link) => link.textContent);
 const colleagueReads = (requests: { method: string; path: string }[]) => requests.filter((r) => r.method === "GET" && r.path === "/api/chat/colleagues").length;
 const reconnectLine = "Reconnecting. New messages may be delayed.";
+const staffSubject = "11111111-1111-4111-8111-111111111111";
+
+/** Test-only navigation that leaves focus where it is (as Back, Forward or an address typed would). */
+function navigator() {
+  const to: { go: (path: string) => void } = { go: () => undefined };
+  function Navigator() {
+    const navigate = useNavigate();
+    to.go = (path) => void navigate(path);
+    return null;
+  }
+  return {
+    element: <Navigator />,
+    go: (path: string) => {
+      to.go(path);
+    },
+  };
+}
 
 describe("the dealership's chat area: arriving", () => {
   it("A_non_administrator_lands_on_chat", async () => {
@@ -47,7 +65,7 @@ describe("the dealership's chat area: arriving", () => {
       expect(within(menu()).getByRole("link", { name: "Colleagues" })).toHaveAttribute("aria-current", "page");
       expect(screen.getByText(fakeEmail.dealerUser).closest("p")).toHaveTextContent(`Signed in as ${fakeEmail.dealerUser}`);
       expect(screen.getByRole("button", { name: "Sign out" })).toBeInTheDocument();
-      expect(screen.queryByRole("region", { name: "Connection" })).not.toBeInTheDocument();
+      expect(within(screen.getByRole("region", { name: "Connection" })).getByRole("status")).toBeEmptyDOMElement();
       expect(await axe(document.body)).toHaveNoViolations();
       app.unmount();
     }
@@ -115,13 +133,6 @@ describe("the dealership's chat area: arriving", () => {
   it("Staff_typing_chat_are_sent_to_the_staff_console", async () => {
     // No chat handler: any chat request would fail the test.
     server.use(...fakeAccountServer({ kind: "staff", session: "full" }).handlers);
-    const recorded: string[] = [];
-    server.use(
-      http.all("/api/chat/*", ({ request }) => {
-        recorded.push(`${request.method} ${new URL(request.url).pathname}`);
-        return undefined;
-      }),
-    );
     for (const start of [paths.chat.home, paths.chat.support, paths.chat.colleague(morgan)]) {
       const app = renderApp(start);
       expect(await screen.findByRole("heading", { level: 1, name: "Dealers" })).toBeInTheDocument();
@@ -129,7 +140,7 @@ describe("the dealership's chat area: arriving", () => {
       await appSettled();
       app.unmount();
     }
-    expect(recorded).toEqual([]);
+    expectNoChatRequests();
   });
 
   it("A_suspended_dealership_sees_the_access_denied_page", async () => {
@@ -343,6 +354,38 @@ describe("the dealership's chat area: conversations", () => {
     expect(await screen.findByRole("textbox", { name: "Message" })).toHaveValue("");
   });
 
+  it("An_unknown_colleague_found_after_the_re_read_keeps_focus_on_the_heading", async () => {
+    const rig = dealerChat();
+    const nav = navigator();
+    renderDealerChat("/chat", rig, { extra: nav.element });
+    await screen.findByRole("list", { name: "Your colleagues" });
+    await appSettled();
+    const reread = rig.chat.hold("GET", "/api/chat/colleagues");
+    act(() => {
+      nav.go(paths.chat.colleague(fakeUserId(99)));
+    });
+    await reread.arrived;
+    const heading = await screen.findByRole("heading", { level: 1, name: "Conversation" });
+    await waitFor(() => {
+      expect(heading).toHaveFocus();
+    });
+    reread.release();
+    const notFound = await screen.findByRole("heading", { level: 1, name: "This colleague was not found" });
+    expect(notFound).toHaveFocus();
+  });
+
+  it("A_conversation_answered_not_found_keeps_focus_on_the_heading", async () => {
+    const rig = dealerChat();
+    rig.chat.failNext("PUT", `/api/chat/direct/${morgan}`, 404);
+    renderDealerChat("/chat", rig);
+    await userEvent.setup().click(await screen.findByRole("link", { name: /^Morgan Lee/ }));
+    const notFound = await screen.findByRole("heading", { level: 1, name: "This colleague was not found" });
+    await waitFor(() => {
+      expect(notFound).toHaveFocus();
+    });
+    expect(document.body).not.toHaveFocus();
+  });
+
   it("Moving_straight_between_two_conversations_focuses_the_new_heading", async () => {
     const rig = dealerChat();
     let go: (to: string) => void = () => undefined;
@@ -400,6 +443,106 @@ describe("the dealership's chat area: counts and arrivals", () => {
     expect(shellArrivals()).not.toHaveTextContent("We replied");
   });
 
+  it("The_support_entry_waits_for_the_summary", async () => {
+    const rig = dealerChat();
+    const held = rig.chat.hold("GET", "/api/chat/summary");
+    renderDealerChat("/chat", rig);
+    await held.arrived;
+    expect(await screen.findByRole("heading", { level: 1, name: "Colleagues" })).toBeInTheDocument();
+    // Not known yet whether the user may use support: no entry until the summary says so.
+    expect(menuLinks()).toEqual(["Colleagues"]);
+    held.release();
+    await waitFor(() => {
+      expect(menuLinks()).toEqual(["Colleagues", "DealerDynamo support"]);
+    });
+  });
+
+  it("The_administration_menu_counts_support_as_well", async () => {
+    const rig = dealerChat({ admin: true });
+    rig.chat.seedDirect(morgan, [from(morgan, "Hello")]);
+    rig.chat.seedSupport(fakeMe.tenantId, [{ from: { staff: staffSubject }, body: "One" }, { from: { staff: staffSubject }, body: "Two" }]);
+    server.use(...fakeAdminServer({ tenantId: fakeMe.tenantId, caller: "dealerAdmin", name: "Example Motors" }).handlers);
+    renderDealerChat(paths.admin.overview, rig);
+    expect(await within(await screen.findByRole("navigation", { name: "Main menu" })).findByRole("link", { name: "Chat 3 unread" })).toBeInTheDocument();
+  });
+
+  it("A_burst_of_nudges_costs_at_most_one_more_read", async () => {
+    const rig = dealerChat();
+    const app = renderDealerChat("/chat", rig);
+    expect(await screen.findByRole("list", { name: "Your colleagues" })).toBeInTheDocument();
+    await appSettled();
+    const before = colleagueReads(rig.chat.requests);
+    // Every read the app starts (a read started and then cancelled costs the server all the same), seen in the query cache.
+    let started = 0;
+    const stop = app.queryClient.getQueryCache().subscribe((event) => {
+      if (event.type === "updated" && event.action.type === "fetch" && JSON.stringify(event.query.queryKey) === '["chat","colleagues"]') started += 1;
+    });
+    const held = rig.chat.hold("GET", "/api/chat/colleagues");
+    act(() => {
+      fakeRealtime().emit("presence", { userId: riley });
+    });
+    await held.arrived;
+    // While that read is under way: five more nudges, and the last change happens.
+    rig.chat.setPresence(riley, "Offline");
+    for (let i = 0; i < 5; i += 1) {
+      act(() => {
+        fakeRealtime().emit(i % 2 === 0 ? "presence" : "message", i % 2 === 0 ? { userId: riley } : { threadId: fakeUserId(50), seq: i });
+      });
+    }
+    expect(started).toBe(1);
+    held.release();
+    await appSettled();
+    stop();
+    expect(started).toBe(2);
+    expect(colleagueReads(rig.chat.requests)).toBe(before + 2);
+    // The last read saw the last change.
+    expect(colleagueRows().find((row) => row.startsWith("Riley Patel"))).toContain("Offline");
+  });
+
+  it("A_message_in_a_conversation_being_opened_is_neither_counted_nor_announced_by_the_shell", async () => {
+    const rig = dealerChat();
+    const thread = rig.chat.seedDirect(morgan, [{ from: { user: me }, body: "Earlier" }]);
+    renderDealerChat("/chat", rig);
+    await screen.findByRole("list", { name: "Your colleagues" });
+    await appSettled();
+    const opening = rig.chat.hold("PUT", `/api/chat/direct/${morgan}`);
+    await userEvent.setup().click(screen.getByRole("link", { name: /^Morgan Lee/ }));
+    await opening.arrived;
+    const before = colleagueReads(rig.chat.requests);
+    rig.chat.deliver(rig.chat.postAs({ user: morgan }, thread, "Quick question").nudge);
+    await waitFor(() => {
+      expect(colleagueReads(rig.chat.requests)).toBeGreaterThan(before);
+    });
+    await vi.waitFor(() => {
+      expect(screen.queryByRole("status", { name: "Loading your colleagues" })).not.toBeInTheDocument();
+    });
+    expect(within(menu()).getByRole("link", { name: "Colleagues" })).toBeInTheDocument();
+    expect(shellArrivals()).toBeEmptyDOMElement();
+    opening.release();
+    expect(await screen.findByText("Quick question")).toBeInTheDocument();
+    expect(shellArrivals()).toBeEmptyDOMElement();
+  });
+
+  it("A_message_while_support_is_being_read_is_neither_counted_nor_announced_by_the_shell", async () => {
+    const rig = dealerChat();
+    const thread = rig.chat.seedSupport(fakeMe.tenantId);
+    const reading = rig.chat.hold("GET", "/api/chat/support");
+    renderDealerChat(paths.chat.support, rig);
+    await reading.arrived;
+    await vi.waitFor(() => {
+      expect(fakeRealtime().openUrls()).toEqual(["/hubs/notifications"]);
+    });
+    const posted = rig.chat.postAs({ staff: staffSubject }, thread, "Hello from us");
+    rig.chat.deliver(posted.nudge);
+    await vi.waitFor(() => {
+      expect(rig.chat.requests.filter((r) => r.path === "/api/chat/summary").length).toBeGreaterThan(1);
+    });
+    expect(within(menu()).getByRole("link", { name: "DealerDynamo support" })).toBeInTheDocument();
+    expect(shellArrivals()).toBeEmptyDOMElement();
+    reading.release();
+    expect(await screen.findByText("Hello from us")).toBeInTheDocument();
+  });
+
   it("The_open_conversation_is_not_counted_as_unread", async () => {
     const rig = dealerChat();
     const thread = rig.chat.seedDirect(morgan, [from(morgan, "Hi")]);
@@ -427,6 +570,37 @@ describe("the dealership's chat area: counts and arrivals", () => {
     marker.release();
     await appSettled();
     expect(within(menu()).getByRole("link", { name: "Colleagues" })).toBeInTheDocument();
+  });
+
+  it("The_reconnecting_line_is_said_in_a_region_that_is_always_there", async () => {
+    const rig = dealerChat();
+    renderDealerChat("/chat", rig);
+    await screen.findByRole("list", { name: "Your colleagues" });
+    await vi.waitFor(() => {
+      expect(fakeRealtime().openUrls()).toEqual(["/hubs/notifications"]);
+    });
+    act(() => {
+      fakeRealtime().steady();
+    });
+    const region = screen.getByRole("region", { name: "Connection" });
+    const live = within(region).getByRole("status");
+    expect(live).toBeEmptyDOMElement();
+    act(() => {
+      fakeRealtime().drop();
+    });
+    await waitFor(() => {
+      expect(live).toHaveTextContent(reconnectLine);
+    });
+    // The same node: mounted before, filled now, so it is announced.
+    expect(within(screen.getByRole("region", { name: "Connection" })).getByRole("status")).toBe(live);
+    expect(await axe(document.body)).toHaveNoViolations();
+    act(() => {
+      fakeRealtime().restore();
+      fakeRealtime().retryNow();
+    });
+    await waitFor(() => {
+      expect(live).toBeEmptyDOMElement();
+    });
   });
 
   it("A_missed_nudge_is_caught_up_on_reconnect", async () => {
@@ -462,9 +636,8 @@ describe("the dealership's chat area: counts and arrivals", () => {
     expect(await screen.findByText("While you were away")).toBeInTheDocument();
     expect(await within(menu()).findByRole("link", { name: "Colleagues 1 unread" })).toBeInTheDocument();
     await waitFor(() => {
-      expect(screen.queryByRole("region", { name: "Connection" })).not.toBeInTheDocument();
+      expect(screen.queryByText(reconnectLine)).not.toBeInTheDocument();
     });
-    expect(screen.queryByText(reconnectLine)).not.toBeInTheDocument();
   });
 });
 

@@ -2,8 +2,9 @@ import { act, fireEvent, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { chatRequests } from "../../../test/chatSilence";
 import { fakeRealtime } from "../../../test/fakeRealtime";
-import { dealerChat, renderDealerChat } from "../../../test/dealerChat";
+import { dealerChat, me, renderDealerChat } from "../../../test/dealerChat";
 import { problemResponse } from "../../../test/handlers";
 import { server } from "../../../test/server";
 import { appSettled } from "../../../test/settled";
@@ -109,6 +110,35 @@ describe("usePresenceHeartbeat", () => {
       expect(sends.filter((s) => s.at >= start && s.at < start + 60_000).length).toBeLessThanOrEqual(7);
     }
     expect(rig.chat.presenceCalls.length).toBeLessThanOrEqual(70);
+  });
+
+  it("The_heartbeat_stops_when_the_areas_are_left", async () => {
+    const rig = dealerChat();
+    renderDealerChat("/chat", rig);
+    await screen.findByRole("heading", { level: 1, name: "Colleagues" });
+    await appSettled();
+    expect(rig.chat.presenceCalls).toEqual(["active"]);
+    expect(rig.clock.everyCount(60_000)).toBeGreaterThan(0);
+
+    // The dealership is suspended meanwhile: the access-denied page replaces both areas.
+    rig.account.state.refused = true;
+    server.use(http.all("/api/chat/*", () => problemResponse(403, "tenant-access-denied", "Access denied.")));
+    act(() => {
+      fakeRealtime().emit("presence", { userId: me });
+    });
+    expect(await screen.findByRole("heading", { level: 1, name: "You cannot use this page" })).toBeInTheDocument();
+    await appSettled();
+    const puts = () => chatRequests().filter((r) => r === "PUT /api/chat/presence").length;
+    const sent = puts();
+    // No timer is left, and neither time, input nor the tab changing sends anything.
+    expect(rig.clock.everyCount(60_000)).toBe(0);
+    rig.clock.advance(600_000);
+    fireEvent.keyDown(window, { key: "a" });
+    setHidden(true);
+    setHidden(false);
+    rig.clock.advance(60_000);
+    await appSettled();
+    expect(puts()).toBe(sent);
   });
 
   it("A_429_pauses_status_sends_until_Retry_After", async () => {
