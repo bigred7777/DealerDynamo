@@ -729,7 +729,7 @@ namespace DealerPlatform.Data.Migrations
 
                     b.ToTable("Thread", "chat", t =>
                         {
-                            t.HasCheckConstraint("CK_Thread_Kind", "([Kind] = N'Support' AND [DirectKey] IS NULL) OR ([Kind] = N'Direct' AND [DirectKey] IS NOT NULL AND LEN([DirectKey]) = 73)");
+                            t.HasCheckConstraint("CK_Thread_Kind", "([Kind] = N'Support' AND [DirectKey] IS NULL) OR ([Kind] = N'Direct' AND [DirectKey] IS NOT NULL AND DATALENGTH([DirectKey]) = 146 AND SUBSTRING([DirectKey], 37, 1) = N':' AND TRY_CONVERT(uniqueidentifier, LEFT([DirectKey], 36)) IS NOT NULL AND TRY_CONVERT(uniqueidentifier, RIGHT([DirectKey], 36)) IS NOT NULL AND [DirectKey] COLLATE Latin1_General_BIN2 = LOWER([DirectKey]) COLLATE Latin1_General_BIN2 AND LEFT([DirectKey], 36) COLLATE Latin1_General_BIN2 < RIGHT([DirectKey], 36) COLLATE Latin1_General_BIN2)");
                         });
                 });
 

@@ -42,9 +42,19 @@ public class ChatThreadConfiguration : IEntityTypeConfiguration<ChatThread>
 {
     public void Configure(EntityTypeBuilder<ChatThread> b)
     {
+        // A support thread has no key. A direct thread's key is exactly what DirectKeyFor builds (migration ChatDirectKeyCheck), so one
+        // pair can never get two threads through a hand-built key: two lowercase "D" format ids joined by a colon at position 37, the
+        // first strictly lower under a binary collation (Latin1_General_BIN2 compares these ASCII characters as ordinal string
+        // comparison does; strictly, so a user cannot be paired with themselves). DATALENGTH, not LEN, so trailing spaces count.
+        // IS NOT NULL is needed: every other test is unknown for a null key, and a CHECK refuses only false.
         b.ToTable("Thread", "chat", t => t.HasCheckConstraint("CK_Thread_Kind",
-            // IS NOT NULL is needed: LEN(NULL) = 73 is unknown, and a CHECK refuses only false.
-            $"([Kind] = N'Support' AND [DirectKey] IS NULL) OR ([Kind] = N'Direct' AND [DirectKey] IS NOT NULL AND LEN([DirectKey]) = {ChatThread.DirectKeyLength})"));
+            "([Kind] = N'Support' AND [DirectKey] IS NULL) OR ([Kind] = N'Direct' AND [DirectKey] IS NOT NULL"
+            + $" AND DATALENGTH([DirectKey]) = {ChatThread.DirectKeyLength * 2}"
+            + " AND SUBSTRING([DirectKey], 37, 1) = N':'"
+            + " AND TRY_CONVERT(uniqueidentifier, LEFT([DirectKey], 36)) IS NOT NULL"
+            + " AND TRY_CONVERT(uniqueidentifier, RIGHT([DirectKey], 36)) IS NOT NULL"
+            + " AND [DirectKey] COLLATE Latin1_General_BIN2 = LOWER([DirectKey]) COLLATE Latin1_General_BIN2"
+            + " AND LEFT([DirectKey], 36) COLLATE Latin1_General_BIN2 < RIGHT([DirectKey], 36) COLLATE Latin1_General_BIN2)"));
         b.Property(x => x.Kind).AsStringEnum();
         b.Property(x => x.DirectKey).HasMaxLength(ChatThread.DirectKeyLength);
         b.Property(x => x.LastMessageAt).HasColumnType("datetime2(3)");

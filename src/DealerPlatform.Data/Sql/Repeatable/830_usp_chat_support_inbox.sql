@@ -4,8 +4,11 @@
 -- chat.usp_TouchSupportInbox: called in the transaction that stores a support message. dp_app may EXECUTE it (security.ProcAccess,
 -- granted by usp_ApplyGrants); dp_platform reaches it through its dp_app membership (a staff reply runs on an operator connection with
 -- the tenant pinned). It acts only on the tenant in SESSION_CONTEXT and takes no tenant parameter. Upsert: one row per tenant.
--- LastMessageAt never moves backwards. @FromDealer = 1 (a dealership user wrote) starts the wait at @LastMessageAt unless one is
--- already running; @FromDealer = 0 (staff replied) ends it.
+-- Every touch sets LastMessageAt to @LastMessageAt (the latest touch wins, so a wrong timestamp is corrected by the next one).
+-- @FromDealer = 1 (a dealership user wrote) starts the wait at @LastMessageAt unless one is already running; @FromDealer = 0 (staff
+-- replied) ends it.
+-- Contract: the caller touches inside the transaction that holds the lock on the support thread row (the one that allocates the
+-- message's sequence), so touches arrive in message sequence order. The procedure relies on that order and does not reorder.
 -- Errors: 50130 no TenantId in SESSION_CONTEXT; 50131 @LastMessageAt or @FromDealer NULL.
 CREATE OR ALTER PROCEDURE chat.usp_TouchSupportInbox
     @LastMessageAt DATETIME2(3),
@@ -25,7 +28,7 @@ BEGIN
 
     -- UPDLOCK + HOLDLOCK (key-range lock on the primary key) so two concurrent first touches of one tenant cannot both insert.
     UPDATE chat.SupportInbox WITH (UPDLOCK, HOLDLOCK)
-    SET LastMessageAt = CASE WHEN LastMessageAt > @LastMessageAt THEN LastMessageAt ELSE @LastMessageAt END,
+    SET LastMessageAt = @LastMessageAt,
         WaitingSince  = CASE WHEN @FromDealer = 1 THEN ISNULL(WaitingSince, @LastMessageAt) ELSE NULL END
     WHERE TenantId = @TenantId;
 

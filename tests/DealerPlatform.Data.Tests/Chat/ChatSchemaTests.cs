@@ -90,6 +90,52 @@ public class ChatSchemaTests(SqlServerFixture sql)
     }
 
     [Fact]
+    public async Task Direct_keys_built_by_DirectKeyFor_are_accepted_by_the_database()
+    {
+        // The CHECK's binary-collation order must agree with DirectKeyFor's ordinal order: 1,000 random pairs, plus a pair that SQL Server's
+        // uniqueidentifier order sorts the other way round.
+        var (t, _) = await TestData.SeedTenantAsync(sql, "Chat " + Unique());
+        var pairs = Enumerable.Range(0, 1000).Select(_ => (Guid.NewGuid(), Guid.NewGuid()))
+            .Append((new Guid("ffffffff-0000-0000-0000-000000000000"), new Guid("00000000-0000-0000-0000-ffffffffffff")))
+            .ToList();
+        await using (var db = As(t))
+        {
+            db.AddRange(pairs.Select(p => new ChatThread { TenantId = t, Kind = ChatThreadKind.Direct, DirectKey = ChatThread.DirectKeyFor(p.Item1, p.Item2) }));
+            await db.SaveChangesAsync();
+        }
+
+        await using var check = As(t);
+        Assert.Equal(pairs.Count, await check.Set<ChatThread>().CountAsync(x => x.Kind == ChatThreadKind.Direct));
+    }
+
+    [Fact]
+    public async Task A_direct_key_not_built_by_DirectKeyFor_is_refused()
+    {
+        var (t, _) = await TestData.SeedTenantAsync(sql, "Chat " + Unique());
+        var a = Guid.NewGuid();
+        var b = Guid.NewGuid();
+        var key = ChatThread.DirectKeyFor(a, b);
+        var halves = key.Split(':');
+
+        foreach (var (label, bad) in new[]
+                 {
+                     ("reversed", $"{halves[1]}:{halves[0]}"),
+                     ("self-pair", $"{halves[0]}:{halves[0]}"),
+                     ("upper case", key.ToUpperInvariant()),
+                     ("not ids", new string('z', 36) + ":" + new string('z', 36)),
+                     ("other separator", halves[0] + ";" + halves[1]),
+                 })
+        {
+            Assert.Equal(ChatThread.DirectKeyLength, bad.Length);
+            var e = await Assert.ThrowsAsync<DbUpdateException>(() => AddThreadAsync(t, ChatThreadKind.Direct, bad));
+            Assert.True(SqlError(e).Number == 547, $"{label}: expected the CHECK, got {SqlError(e).Number}: {SqlError(e).Message}");
+        }
+
+        // The canonical key is accepted.
+        await AddThreadAsync(t, ChatThreadKind.Direct, key);
+    }
+
+    [Fact]
     public async Task A_client_message_id_is_stored_once_per_sender_and_thread()
     {
         var (t, _) = await TestData.SeedTenantAsync(sql, "Chat " + Unique());
@@ -172,24 +218,32 @@ public class ChatSchemaTests(SqlServerFixture sql)
         }
     }
 
+    /// <summary>Touches the support inbox as the app login with <paramref name="tenant"/> in the session.</summary>
+    private async Task TouchAsync(Guid tenant, DateTime at, bool fromDealer)
+    {
+        await using var app = await Db.OpenAsync(sql.AppConnectionString, tenant);
+        await Db.ExecAsync(app, "EXEC chat.usp_TouchSupportInbox @LastMessageAt = @at, @FromDealer = @d", ("@at", at), ("@d", fromDealer));
+    }
+
     [Fact]
     public async Task Touch_inbox_writes_only_the_session_dealership()
     {
         var (a, _) = await TestData.SeedTenantAsync(sql, "Inbox " + Unique());
         var (b, _) = await TestData.SeedTenantAsync(sql, "Inbox " + Unique());
-        var at = new DateTime(2026, 12, 9, 15, 0, 0, DateTimeKind.Utc);
+        var atB = new DateTime(2026, 12, 9, 9, 30, 0, DateTimeKind.Utc);
+        var atA = new DateTime(2026, 12, 9, 15, 0, 0, DateTimeKind.Utc);
 
-        await using (var app = await Db.OpenAsync(sql.AppConnectionString, a))
-            await Db.ExecAsync(app, "EXEC chat.usp_TouchSupportInbox @LastMessageAt = @at, @FromDealer = 1", ("@at", at));
-
-        var rows = await InboxAsync(a, b);
-        Assert.Equal([(a, at, (DateTime?)at)], rows);
+        // B has a row first (staff reply: nothing waiting); then A is touched with other values. B's row must be untouched.
+        await TouchAsync(b, atB, fromDealer: false);
+        await TouchAsync(a, atA, fromDealer: true);
+        var expected = new[] { (a, atA, (DateTime?)atA), (b, atB, (DateTime?)null) }.OrderBy(r => r.Item1).ToList();
+        Assert.Equal(expected, await InboxAsync(a, b));
 
         // No tenant in the session: refused, nothing written.
         await using (var anon = await Db.OpenAsync(sql.AppConnectionString))
         {
             var e = await Assert.ThrowsAsync<SqlException>(() =>
-                Db.ExecAsync(anon, "EXEC chat.usp_TouchSupportInbox @LastMessageAt = @at, @FromDealer = 1", ("@at", at)));
+                Db.ExecAsync(anon, "EXEC chat.usp_TouchSupportInbox @LastMessageAt = @at, @FromDealer = 1", ("@at", atA)));
             Assert.Equal(50130, e.Number);
         }
 
@@ -205,7 +259,7 @@ public class ChatSchemaTests(SqlServerFixture sql)
         var parameters = await Db.QueryAsync(sql.AdminConnectionString,
             "SELECT name FROM sys.parameters WHERE object_id = OBJECT_ID(N'chat.usp_TouchSupportInbox') ORDER BY parameter_id");
         Assert.Equal(["@LastMessageAt", "@FromDealer"], parameters.Select(r => (string)r[0]!));
-        Assert.Equal([(a, at, (DateTime?)at)], await InboxAsync(a, b));
+        Assert.Equal(expected, await InboxAsync(a, b));
     }
 
     [Fact]
@@ -214,29 +268,49 @@ public class ChatSchemaTests(SqlServerFixture sql)
         var (t, _) = await TestData.SeedTenantAsync(sql, "Inbox " + Unique());
         var t0 = new DateTime(2026, 12, 9, 8, 0, 0, DateTimeKind.Utc);
 
-        async Task TouchAsync(DateTime at, bool fromDealer)
-        {
-            await using var app = await Db.OpenAsync(sql.AppConnectionString, t);
-            await Db.ExecAsync(app, "EXEC chat.usp_TouchSupportInbox @LastMessageAt = @at, @FromDealer = @d", ("@at", at), ("@d", fromDealer));
-        }
-
         // A staff reply first: a row, nothing waiting.
-        await TouchAsync(t0, fromDealer: false);
+        await TouchAsync(t, t0, fromDealer: false);
         Assert.Equal([(t, t0, (DateTime?)null)], await InboxAsync(t));
 
-        // The dealer writes: waiting starts; a second dealer message keeps the first wait time.
-        await TouchAsync(t0.AddMinutes(1), fromDealer: true);
+        // The dealer writes: waiting starts.
+        await TouchAsync(t, t0.AddMinutes(1), fromDealer: true);
         Assert.Equal([(t, t0.AddMinutes(1), (DateTime?)t0.AddMinutes(1))], await InboxAsync(t));
-        await TouchAsync(t0.AddMinutes(5), fromDealer: true);
-        Assert.Equal([(t, t0.AddMinutes(5), (DateTime?)t0.AddMinutes(1))], await InboxAsync(t));
-
-        // A late, older touch never moves the last message time back.
-        await TouchAsync(t0.AddMinutes(2), fromDealer: true);
-        Assert.Equal([(t, t0.AddMinutes(5), (DateTime?)t0.AddMinutes(1))], await InboxAsync(t));
 
         // Staff reply: waiting ends.
-        await TouchAsync(t0.AddMinutes(9), fromDealer: false);
+        await TouchAsync(t, t0.AddMinutes(9), fromDealer: false);
         Assert.Equal([(t, t0.AddMinutes(9), (DateTime?)null)], await InboxAsync(t));
+    }
+
+    [Fact]
+    public async Task A_later_touch_corrects_an_earlier_timestamp()
+    {
+        // Touches arrive in message order (the caller holds the support thread's lock), so the latest touch is the truth: a wrong,
+        // future time from one touch does not stick.
+        var (t, _) = await TestData.SeedTenantAsync(sql, "Inbox " + Unique());
+        var now = new DateTime(2026, 12, 9, 8, 0, 0, DateTimeKind.Utc);
+
+        await TouchAsync(t, now.AddYears(1), fromDealer: false);
+        await TouchAsync(t, now, fromDealer: false);
+        Assert.Equal([(t, now, (DateTime?)null)], await InboxAsync(t));
+    }
+
+    [Fact]
+    public async Task Waiting_follows_the_order_of_touches()
+    {
+        var t0 = new DateTime(2026, 12, 9, 8, 0, 0, DateTimeKind.Utc);
+
+        // Dealer, staff, dealer: the wait started by the first message ended with the reply; it runs from the third message.
+        var (a, _) = await TestData.SeedTenantAsync(sql, "Inbox " + Unique());
+        await TouchAsync(a, t0, fromDealer: true);
+        await TouchAsync(a, t0.AddMinutes(1), fromDealer: false);
+        await TouchAsync(a, t0.AddMinutes(2), fromDealer: true);
+        Assert.Equal([(a, t0.AddMinutes(2), (DateTime?)t0.AddMinutes(2))], await InboxAsync(a));
+
+        // Dealer, dealer: the dealership has been waiting since its first unanswered message.
+        var (b, _) = await TestData.SeedTenantAsync(sql, "Inbox " + Unique());
+        await TouchAsync(b, t0, fromDealer: true);
+        await TouchAsync(b, t0.AddMinutes(5), fromDealer: true);
+        Assert.Equal([(b, t0.AddMinutes(5), (DateTime?)t0)], await InboxAsync(b));
     }
 
     [Fact]
