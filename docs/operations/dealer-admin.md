@@ -1,8 +1,8 @@
 # Your dealership's administration area: a guide for administrators
 
 This guide is for the administrators of a dealership that uses DealerDynamo. It explains how to sign in, what each page of your
-administration area shows, what you can change there, how to enter your Twilio or SendGrid keys if you use your own account, and what
-to do when something is not yours to change.
+administration area shows, what you can change there, how to enter your Twilio or SendGrid keys if you use your own account, how to
+chat with DealerDynamo and your colleagues, and what to do when something is not yours to change.
 
 Your administration area is where you see your own account: its status, how far your texting and email setup has got, what your
 contract includes, how much you have used this month, the settings you can change yourself, your messaging providers and a history of
@@ -32,12 +32,12 @@ next one.
 **If you forget your password**, choose "Forgot your password?" on the sign-in page. **If you lose your authenticator app and your
 recovery codes**, contact DealerDynamo.
 
-Once you are signed in you land on your administration area. The menu on the left shows your dealership's name and the seven pages.
-"Sign out" is at the bottom of the menu.
+Once you are signed in you land on your administration area. The menu on the left shows your dealership's name, the seven pages and
+"Chat" (see "Chat" below). "Sign out" is at the bottom of the menu.
 
 Only an administrator of every one of your stores can open the area. Other users of your dealership (for example general managers and
-sales managers) see a short welcome page instead. If DealerDynamo adds a store, you need the administrator role at the new store too
-before the area opens for you again; ask DealerDynamo.
+sales managers) land on Chat instead. If DealerDynamo adds a store, you need the administrator role at the new store too before the
+area opens for you again; ask DealerDynamo. Until then you land on Chat, which says your administrator rights were changed.
 
 ---
 
@@ -94,6 +94,35 @@ change, contact DealerDynamo. "DealerDynamo" on its own (without "staff") means 
 
 While viewing as you, staff can change your messaging settings and nothing else. They cannot see, enter or replace your keys, and
 they cannot clear a store's own value from your area.
+
+---
+
+## Chat
+
+"Chat" in your menu opens your dealership's chat. Beside it, a number shows how many messages you have not read yet. In chat, the menu
+has **Colleagues**, **DealerDynamo support** and **Administration**, which takes you back to your administration area.
+
+**Colleagues.** Everyone else at your dealership, with whether they are Online, Away or Offline, and a count of messages from them you
+have not read. Choose a person to chat with them, one to one; only the two of you see that conversation, and DealerDynamo cannot.
+Nobody sets a status: it is Online while someone is using DealerDynamo, Away when they have stepped away (no use for 5 minutes, or the
+DealerDynamo tab is in the background), and Offline a few minutes after they close it or sign out. Today you are the only person at
+your dealership with an account, so the page says "Nobody else at your dealership can chat yet". Your colleagues appear here, with
+their status, once they have accounts.
+
+**DealerDynamo support.** One conversation between your whole dealership and DealerDynamo. Everyone at your dealership who may use
+support sees all of it, and each of your colleagues' messages shows their name. DealerDynamo's messages are always signed
+"DealerDynamo support", whoever wrote them. Who may use it: administrators and general managers; today, that is you. There is no set
+reply time: DealerDynamo answers as soon as it can, and the answer appears by itself.
+
+**Writing.** Type in the "Message" box. Enter sends; Shift+Enter starts a new line. A message can be up to 4,000 characters, and you can
+send up to 30 a minute. A message cannot be changed or removed once it is sent. Older messages load with "Show earlier messages" at the
+top of a conversation.
+
+**New messages** appear by themselves and raise the counts in the menu. If the connection is lost, a line at the top says
+"Reconnecting. New messages may be delayed."; chat keeps working and catches up when the connection is back.
+
+**While DealerDynamo staff view your area as you,** there is no chat: they cannot read your conversations, and they talk to you only
+in DealerDynamo support, as themselves.
 
 ---
 
