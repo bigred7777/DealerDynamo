@@ -59,10 +59,15 @@ export const routePatterns = {
   forgotPassword: "/account/forgot-password",
   resetPassword: "/account/reset-password",
   acceptInvite: "/account/accept-invite",
+  /** The old start page of dealership users: now sends each person to their own start page. */
   welcome: "/welcome",
   dealers: "/dealers",
   newDealer: "/dealers/new",
   dealer: "/dealers/:tenantId",
+  /** The dealership's chat area (chat plan Task 8); its pages are the children below. */
+  chat: "/chat",
+  chatColleague: "colleagues/:userId",
+  chatSupport: "support",
   /** The dealer administration area (its pages are the children, from `adminPages`). */
   admin: "/admin",
   /** The same area while staff view as the dealer (Plan 7 Task 10). */
@@ -111,7 +116,6 @@ export const paths = {
   resetPassword: "/account/reset-password",
   /** The page the invitation email links to (the API's `Account:InviteUrl`). */
   acceptInvite: "/account/accept-invite",
-  welcome: "/welcome",
   dealers: "/dealers",
   newDealer: "/dealers/new",
   /** A dealer's page; it opens on the texting tab. */
@@ -129,11 +133,25 @@ export const paths = {
   admin: adminPaths,
   /** The same area while staff view as the dealer `tenantId`: `/view-as/{tenantId}`, `/view-as/{tenantId}/providers`, ... */
   viewAs: (tenantId: string): AdminAreaPaths => adminAreaPaths(`/view-as/${encodeURIComponent(tenantId)}`),
+  /**
+   * The dealership's chat area (chat plan Task 8): the colleague list, the conversation with one colleague (by their user id only, also
+   * for a colleague who is no longer active) and the DealerDynamo support conversation.
+   */
+  chat: {
+    home: "/chat",
+    colleague: (userId: string) => `/chat/colleagues/${encodeURIComponent(userId)}`,
+    support: "/chat/support",
+  },
 } as const;
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 /** Whether a route's `:tenantId` is a tenant id (a UUID). Anything else gets the not-found page, without asking the API. */
 export function isTenantId(value: string | undefined): value is string {
+  return value !== undefined && uuid.test(value);
+}
+
+/** Whether a route's `:userId` is a user id (a UUID), as `isTenantId`. */
+export function isUserId(value: string | undefined): value is string {
   return value !== undefined && uuid.test(value);
 }

@@ -10,6 +10,12 @@ import { AdminSettingsPage } from "../features/admin/settings/AdminSettingsPage"
 import { AdminShell } from "../features/admin/area/AdminShell";
 import { DealerAdminProvider } from "../features/admin/area/DealerAdminProvider";
 import { AcceptInvitePage } from "../features/auth/AcceptInvitePage";
+import { AdminChatEntry } from "../features/chat/dealer/AdminChatEntry";
+import { ChatShell } from "../features/chat/dealer/ChatShell";
+import { ColleaguesPage } from "../features/chat/dealer/ColleaguesPage";
+import { DealershipLayout } from "../features/chat/dealer/DealershipLayout";
+import { DirectPage } from "../features/chat/dealer/DirectPage";
+import { SupportPage } from "../features/chat/dealer/SupportPage";
 import { EnrollAuthenticatorPage } from "../features/auth/EnrollAuthenticatorPage";
 import { ForgotPasswordPage } from "../features/auth/ForgotPasswordPage";
 import { RecoveryPage } from "../features/auth/RecoveryPage";
@@ -20,7 +26,6 @@ import { CreateDealerPage } from "../features/dealers/CreateDealerPage";
 import { DealerLayout } from "../features/dealers/DealerLayout";
 import { DealerListPage } from "../features/dealers/DealerListPage";
 import { ContractLimitsPage } from "../features/limits/ContractLimitsPage";
-import { DealerUserPlaceholderPage } from "../features/placeholder/DealerUserPlaceholderPage";
 import { TextingWizardPage } from "../features/onboarding/texting/TextingWizardPage";
 import { EmailWizardPage } from "../features/onboarding/email/EmailWizardPage";
 import { SettingsPage } from "../features/settings/SettingsPage";
@@ -29,7 +34,7 @@ import { HomeRedirect } from "./HomeRedirect";
 import { NotFoundRoute } from "./NotFoundPage";
 import { NotFoundPage } from "./NotFoundPage";
 import { adminPages, routePatterns, type AdminPage } from "./paths";
-import { RequireDealerAdmin, RequireDealerUser, RequireStaff } from "./RequireStaff";
+import { RequireDealerAdmin, RequireDealershipUser, RequireStaff } from "./RequireStaff";
 import { DealerHomeRedirect } from "./RequireTenantId";
 import { Shell } from "./Shell";
 
@@ -79,6 +84,14 @@ export const adminAreaRoutes: RouteObject[] = [
   { path: "*", element: <NotFoundPage /> },
 ];
 
+/** The dealership's chat area (`/chat`): colleagues, one colleague's conversation, support, and a not-found page inside the area. */
+export const chatAreaRoutes: RouteObject[] = [
+  { index: true, element: <ColleaguesPage /> },
+  { path: routePatterns.chatColleague, element: <DirectPage /> },
+  { path: routePatterns.chatSupport, element: <SupportPage /> },
+  { path: "*", element: <NotFoundPage /> },
+];
+
 /**
  * The app's route table, rendered by `AppRoutes` (App.tsx) with `useRoutes` inside `AuthProvider`. A plain array. No path may end
  * in a segment with a dot (the server treats those as files), and none may start with a server-owned segment (`/api`, `/ops`, ...).
@@ -95,24 +108,29 @@ export const routes: RouteObject[] = [
   { path: routePatterns.forgotPassword, element: <ForgotPasswordPage /> },
   { path: routePatterns.resetPassword, element: <ResetPasswordPage /> },
   { path: routePatterns.acceptInvite, element: <AcceptInvitePage /> },
+  // The old start page of dealership users: each person to their own start page now.
+  { path: routePatterns.welcome, element: <HomeRedirect /> },
   {
-    path: routePatterns.welcome,
+    // Both dealership areas (chat plan Task 8), under one layout that keeps the user's status and the unread counts live across them.
     element: (
-      <RequireDealerUser>
-        <DealerUserPlaceholderPage />
-      </RequireDealerUser>
+      <RequireDealershipUser>
+        <DealershipLayout />
+      </RequireDealershipUser>
     ),
-  },
-  {
-    path: routePatterns.admin,
-    element: (
-      <RequireDealerAdmin>
-        <DealerAdminProvider>
-          <AdminShell />
-        </DealerAdminProvider>
-      </RequireDealerAdmin>
-    ),
-    children: adminAreaRoutes,
+    children: [
+      { path: routePatterns.chat, element: <ChatShell />, children: chatAreaRoutes },
+      {
+        path: routePatterns.admin,
+        element: (
+          <RequireDealerAdmin>
+            <DealerAdminProvider>
+              <AdminShell chatEntry={<AdminChatEntry />} />
+            </DealerAdminProvider>
+          </RequireDealerAdmin>
+        ),
+        children: adminAreaRoutes,
+      },
+    ],
   },
   {
     // Staff viewing a dealer's area as the dealer (Task 10): the same pages, outside the staff shell, under the view's banner.

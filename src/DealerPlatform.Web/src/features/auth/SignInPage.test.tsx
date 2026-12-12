@@ -45,7 +45,7 @@ describe("SignInPage", () => {
     expect(fake.requests.find((r) => r.path === "/api/account/login/2fa")?.body).toEqual({ code: fakeTotp, rememberMachine: false });
   });
 
-  it("Dealer_user_sign_in_lands_on_the_placeholder", async () => {
+  it("Dealer_user_sign_in_lands_on_chat", async () => {
     const fake = fakeAccountServer({ kind: "dealerUser" });
     server.use(...fake.handlers);
     const app = renderApp("/sign-in");
@@ -54,8 +54,8 @@ describe("SignInPage", () => {
     await user.type(await screen.findByLabelText(/^Code/), fakeTotp);
     await user.click(screen.getByRole("button", { name: "Continue" }));
 
-    expect(await screen.findByRole("heading", { level: 1, name: "Your DealerDynamo workspace is being set up" })).toBeInTheDocument();
-    expect(app.location()).toBe("/welcome");
+    expect(await screen.findByRole("heading", { level: 1, name: "Colleagues" })).toBeInTheDocument();
+    expect(app.location()).toBe("/chat");
   });
 
   it("Wrong_password_shows_the_generic_message", async () => {

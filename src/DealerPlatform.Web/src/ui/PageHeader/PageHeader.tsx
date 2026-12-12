@@ -15,11 +15,13 @@ export interface PageHeaderProps {
   breadcrumb?: BreadcrumbItem[] | undefined;
   /** Buttons or links for the page, for example "Add dealer group". */
   actions?: ReactNode;
+  /** The id of an element that describes the page (a notice shown on arrival): read with the h1 when it takes focus. */
+  describedBy?: string | undefined;
 }
 
 /** The top of a page: breadcrumb, h1 and actions. Must be rendered inside the router, and inside <main> (its <header> is then a plain
  * section header, not a second banner landmark). */
-export function PageHeader({ title, breadcrumb, actions }: PageHeaderProps) {
+export function PageHeader({ title, breadcrumb, actions, describedBy }: PageHeaderProps) {
   return (
     <header className={styles.header}>
       <div className={styles.titles}>
@@ -42,7 +44,7 @@ export function PageHeader({ title, breadcrumb, actions }: PageHeaderProps) {
           </nav>
         )}
         {/* Focusable by script only: the console moves focus here when a page opens (see Shell). */}
-        <h1 tabIndex={-1} className={styles.title}>
+        <h1 tabIndex={-1} className={styles.title} aria-describedby={describedBy}>
           {title}
         </h1>
       </div>

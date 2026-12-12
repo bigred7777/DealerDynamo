@@ -19,7 +19,7 @@ export interface SignedInAccount {
 
 /**
  * Which part of the app an account belongs in: the staff console, the dealer administration area (a dealership user who is their
- * dealer's administrator) or the dealership user's placeholder page (every other dealership user).
+ * dealer's administrator) or the dealership's chat area (every other dealership user; administrators reach it from their menu).
  */
 export type AppRole = "staff" | "dealerAdmin" | "dealerUser";
 
@@ -35,12 +35,12 @@ export interface InAppLocation {
 }
 
 /** The start page for each kind of account (a dealership administrator's is `/admin`: see `homeFor`). */
-export const homePath: Readonly<Record<SignedInRole, string>> = { staff: paths.dealers, dealerUser: paths.welcome };
+export const homePath: Readonly<Record<SignedInRole, string>> = { staff: paths.dealers, dealerUser: paths.chat.home };
 
 /** The start page of each part of the app. */
 export const roleHome: Readonly<Record<AppRole, string>> = { ...homePath, dealerAdmin: paths.admin.overview };
 
-/** An account's start page: `/dealers` for staff, `/admin` for a dealership administrator, `/welcome` for any other dealership user. */
+/** An account's start page: `/dealers` for staff, `/admin` for a dealership administrator, `/chat` for any other dealership user. */
 export function homeFor(account: SignedInAccount): string {
   return roleHome[roleOf(account)];
 }

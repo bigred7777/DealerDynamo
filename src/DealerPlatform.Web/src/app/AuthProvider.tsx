@@ -13,6 +13,9 @@ import { RealtimeProvider, type RealtimeHandle, type RealtimeSession } from "./R
 
 /** How long a sign-out request may take before it is given up (the person leaves either way). */
 export const signOutTimeoutMs = 10_000;
+
+/** The longest a sign-out waits for the tasks registered with `beforeSignOut`, together. */
+export const beforeSignOutTimeoutMs = 2_000;
 import { clearReturnPath, isAuthPath, pauseGuardedPaths, rememberReturnPath, resumeGuardedPaths } from "./returnPath";
 
 /** Router state the sign-in page reads to explain why the person is there. Holds no secret. */
@@ -192,6 +195,15 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   // The session's realtime connection (see RealtimeProvider), stopped first thing on sign-out.
   const realtimeRef = useRef<RealtimeHandle>(null);
+  // Work to do on sign-out while the session still exists (see `beforeSignOut`).
+  const signOutTasksRef = useRef(new Set<() => Promise<void>>());
+  const beforeSignOut = useCallback((task: () => Promise<void>) => {
+    const tasks = signOutTasksRef.current;
+    tasks.add(task);
+    return () => {
+      tasks.delete(task);
+    };
+  }, []);
 
   // One channel per provider (per tab). A BroadcastChannel never delivers a message to the object that posted it, so a tab does
   // not hear itself. Browsers without it simply do not tell their other tabs.
@@ -340,6 +352,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     // Signing out does not reach an open WebSocket (the server reads the cookie on the handshake only): the connection is stopped
     // here, before the logout request, and the state change below would stop it again.
     realtimeRef.current?.stopNow();
+    // Then the registered tasks (chat clears the user's status), waited for at most two seconds together: the logout must not wait on them.
+    const tasks = [...signOutTasksRef.current];
+    if (tasks.length > 0) {
+      let giveUp: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        Promise.allSettled(tasks.map((task) => task())),
+        new Promise<void>((resolve) => {
+          giveUp = setTimeout(resolve, beforeSignOutTimeoutMs);
+        }),
+      ]);
+      clearTimeout(giveUp);
+    }
     let finished = false;
     // A sign-out that hangs is given up after 10 seconds: the person still leaves, told it may not have finished.
     const controller = new AbortController();
@@ -379,8 +403,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       sessionStarted,
       refresh,
       signOut,
+      beforeSignOut,
     }),
-    [snapshot, sessionStarted, refresh, signOut],
+    [snapshot, sessionStarted, refresh, signOut, beforeSignOut],
   );
 
   // One connection per signed-in account: staff to the staff hub (viewing as a dealer included), a dealership user to theirs.

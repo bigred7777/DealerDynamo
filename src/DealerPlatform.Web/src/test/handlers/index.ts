@@ -26,9 +26,15 @@ export function problemResponse(
  * The default handlers every test starts with; a test adds its own with `server.use(...)`, which win over these.
  *
  * `GET /ops/tenants` answers an empty list because `/dealers` (the staff start page) loads it, and many tests that are not about
- * the dealer list end up there. A test about the list uses `fakeTenantList` from `src/test/fixtures/tenants`.
+ * the dealer list end up there. The chat reads and status answer likewise for the dealership areas. A test about the list uses `fakeTenantList` from `src/test/fixtures/tenants`.
  */
 export const handlers = [
   http.get("/api/account/antiforgery", () => HttpResponse.json({ token: testAntiforgeryToken })),
   http.get("/ops/tenants", () => HttpResponse.json({ total: 0, items: [] })),
+  // The dealership areas (/chat, and /admin with its chat entry) read the unread summary and the colleague list and send the user's
+  // status: nothing to chat about, by default. A test about chat uses `fakeChatServer` from `src/test/fixtures/chat`.
+  http.get("/api/chat/summary", () => HttpResponse.json({ colleaguesUnread: 0, supportUnread: null })),
+  http.get("/api/chat/colleagues", () => HttpResponse.json([])),
+  http.put("/api/chat/presence", () => new HttpResponse(null, { status: 204 })),
+  http.delete("/api/chat/presence", () => new HttpResponse(null, { status: 204 })),
 ];

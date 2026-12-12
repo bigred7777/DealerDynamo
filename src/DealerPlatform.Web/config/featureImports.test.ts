@@ -77,6 +77,23 @@ describe("feature imports", () => {
     expect(strayImports("admin", adminAllowed, read("admin"))).toEqual([]);
   });
 
+  it("The_dealer_area_imports_nothing_from_chat_and_asks_chat_for_nothing", () => {
+    // Chat plan Task 8: the administration menu's chat entry is a slot the route table fills; the area itself knows nothing of chat.
+    const fromChat = (files: { file: string; source: string }[]) =>
+      files.flatMap(({ file, source }) =>
+        importsIn(file, source)
+          .map(featurePath)
+          .filter(within("chat"))
+          .map((target) => `${featurePath(file)} -> ${target}`),
+      );
+    const admin = read("admin");
+    expect(fromChat(admin)).toEqual([]);
+    expect(admin.filter(({ source }) => /\/api\/chat\b/.test(source)).map(({ file }) => featurePath(file))).toEqual([]);
+    // The check sees an import of chat however it is spelled.
+    const scratch = [{ file: join(features, "admin", "area", "Scratch.tsx"), source: 'import { x } from "../../dealers/../chat/dealer/AdminChatEntry";' }];
+    expect(fromChat(scratch)).toEqual(["admin/area/Scratch.tsx -> chat/dealer/AdminChatEntry"]);
+  });
+
   it("View_as_imports_only_what_it_uses_today_from_other_features", () => {
     expect(strayImports("viewas", viewAsAllowed, read("viewas"))).toEqual([]);
   });

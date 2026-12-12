@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { ReactElement, ReactNode } from "react";
 import type { RouteObject } from "react-router";
 import { AppRoutes } from "../app/App";
 import { AuthProvider } from "../app/AuthProvider";
@@ -19,12 +19,14 @@ export interface RenderAppResult extends RenderWithProvidersResult {
 export interface RenderAppOptions {
   /** A route table to render in place of the app's (see `withRouteElement`); default the app's own. */
   routes?: RouteObject[];
+  /** Providers to put around the app (above the auth provider), such as the chat area's test clock. */
+  wrap?: (app: ReactElement) => ReactElement;
 }
 
 /**
  * Renders the app's routes inside the auth provider, as the app does, starting at `route`. `extra` is rendered beside the routes.
  */
-export function renderApp(route: string, extra?: ReactNode, { routes }: RenderAppOptions = {}): RenderAppResult {
+export function renderApp(route: string, extra?: ReactNode, { routes, wrap = (app) => app }: RenderAppOptions = {}): RenderAppResult {
   const locations: string[] = [];
   const states: unknown[] = [];
   let state: unknown = null;
@@ -34,11 +36,13 @@ export function renderApp(route: string, extra?: ReactNode, { routes }: RenderAp
     state = locationState;
   };
   const result = renderWithProviders(
-    <AuthProvider>
-      <AppRoutes {...(routes === undefined ? {} : { table: routes })} />
-      <LocationProbe onLocation={onLocation} />
-      {extra}
-    </AuthProvider>,
+    wrap(
+      <AuthProvider>
+        <AppRoutes {...(routes === undefined ? {} : { table: routes })} />
+        <LocationProbe onLocation={onLocation} />
+        {extra}
+      </AuthProvider>,
+    ),
     { route },
   );
   return { ...result, locations, states, location: () => locations.at(-1) ?? "", locationState: () => state };

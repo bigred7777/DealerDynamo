@@ -2,7 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, matchPath, Outlet, useLocation } from "react-router";
 import { adminAccessLostText, adminAccessLostTitle } from "../../../app/adminAccessNotice";
-import { ComingMenuItem, ConsoleFrame, MenuLink } from "../../../app/ConsoleFrame";
+import { ConsoleFrame, MenuLink } from "../../../app/ConsoleFrame";
 import { SignOutButton } from "../../../app/guardViews";
 import { adminPages, paths } from "../../../app/paths";
 import shellStyles from "../../../app/Shell.module.css";
@@ -24,6 +24,11 @@ export interface AdminShellProps {
    * (Task 10). Leave it out in dealer mode: nothing is rendered for it.
    */
   banner?: ReactNode;
+  /**
+   * The menu's last entry, the way into the dealership's chat ("Chat" with its unread count), given by the route table in dealer mode.
+   * Leave it out for none (view-as mode: staff never see chat). The area itself knows nothing of chat and asks it for nothing.
+   */
+  chatEntry?: ReactNode;
   /** Tests: a fixed "today" for the pages (`useAdminPage().today`). Left out, the viewer's real today, kept current past midnight. */
   today?: Date | undefined;
 }
@@ -77,7 +82,7 @@ function AccessLost({ stillAdmin, onRetry }: { stillAdmin: boolean; onRetry: () 
 
 /**
  * The dealer administration area's frame (`ConsoleFrame`, shared with the staff console): the dark side menu with the dealer's name
- * and "Admin", the area's pages (Overview, then the six pages of `adminPages`) and the disabled "Chat with DealerDynamo (coming)";
+ * and "Admin", the area's pages (Overview, then the six pages of `adminPages`) and, in dealer mode, the chat entry (`chatEntry`);
  * in dealer mode the signed-in person and "Sign out" (in view-as mode neither: the banner says who is looking); and the page.
  *
  * - Links go to `paths.admin` in dealer mode and `paths.viewAs(tenantId)` in view-as mode.
@@ -105,7 +110,7 @@ export function AdminShell(props: AdminShellProps) {
   return <AdminShellAttempt key={attempt} {...props} onRetry={retry} />;
 }
 
-function AdminShellAttempt({ banner, today: fixedToday, onRetry }: AdminShellProps & { onRetry: () => void }) {
+function AdminShellAttempt({ banner, chatEntry, today: fixedToday, onRetry }: AdminShellProps & { onRetry: () => void }) {
   const area = useAdminArea();
   const auth = useAuth();
   const { pathname } = useLocation();
@@ -160,9 +165,7 @@ function AdminShellAttempt({ banner, today: fixedToday, onRetry }: AdminShellPro
                 </MenuLink>
               </li>
             ))}
-            <li>
-              <ComingMenuItem>Chat with DealerDynamo (coming)</ComingMenuItem>
-            </li>
+            {chatEntry !== undefined && chatEntry !== null && <li>{chatEntry}</li>}
           </>
         )
       }

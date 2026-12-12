@@ -204,6 +204,30 @@ async function openDialog(rig: Rig) {
 }
 
 describe("starting a view", () => {
+  it("No_chat_entry_while_viewing_as_the_dealer", async () => {
+    const rig = setup({ route: paths.viewAs(tenantId).overview, sessions: [liveSession(1)] });
+    await nameShown();
+    const menu = screen.getByRole("navigation", { name: "Main menu" });
+    expect(within(menu).getAllByRole("listitem")).toHaveLength(7);
+    expect(within(menu).queryByRole("link", { name: /Chat/ })).not.toBeInTheDocument();
+    expect(screen.queryByText(/Chat/)).not.toBeInTheDocument();
+    expect(rig.app.queryClient.getQueryCache().findAll({ queryKey: ["chat"] })).toHaveLength(0);
+  });
+
+  it("No_heartbeat_and_no_chat_request_while_viewing_as_the_dealer", async () => {
+    const rig = setup({ route: paths.viewAs(tenantId).overview, sessions: [liveSession(1)] });
+    await nameShown();
+    for (const label of ["Usage", "History", "Overview"]) {
+      await rig.user.click(within(screen.getByRole("navigation", { name: "Main menu" })).getByRole("link", { name: label }));
+      expect(await screen.findByRole("heading", { level: 1, name: label })).toBeInTheDocument();
+    }
+    await act(async () => {
+      await appSettled();
+    });
+    expect(rig.sent.filter((r) => r.path.startsWith("/api/chat"))).toEqual([]);
+    expect(rig.app.queryClient.getQueryCache().findAll({ queryKey: ["chat"] })).toHaveLength(0);
+  });
+
   it("Viewing_as_a_dealer_keeps_only_the_staff_connection", async () => {
     const rig = setup({ route: paths.viewAs(tenantId).overview, sessions: [liveSession(1)] });
     await nameShown();
@@ -439,7 +463,9 @@ describe("the banner", () => {
         expect(document.title).toBe(`Viewing as ${name} · ${label} · DealerDynamo`);
       });
     }
-    expect(within(screen.getByRole("navigation", { name: "Main menu" })).getAllByRole("listitem")).toHaveLength(8);
+    // The area's seven pages and no chat entry: staff never see chat while viewing as the dealer.
+    expect(within(screen.getByRole("navigation", { name: "Main menu" })).getAllByRole("listitem")).toHaveLength(7);
+    expect(within(screen.getByRole("navigation", { name: "Main menu" })).queryByRole("link", { name: /Chat/ })).not.toBeInTheDocument();
     expect(await axe(document.body)).toHaveNoViolations();
   });
 

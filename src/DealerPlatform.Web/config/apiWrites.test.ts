@@ -25,7 +25,7 @@ async function restrictions(filePath: string, source: string): Promise<string[]>
 }
 
 const screen = "src/app/Shell.tsx";
-const featureScreen = "src/features/placeholder/DealerUserPlaceholderPage.tsx";
+const featureScreen = "src/features/dealers/DealerListPage.tsx";
 const signInPage = "src/features/auth/SignInPage.tsx";
 const useApi = (path: string) => `import { api } from "${path}";\nvoid api;\n`;
 const slow = 120_000;

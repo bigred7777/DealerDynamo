@@ -16,15 +16,18 @@ export const navigationFocusAttribute = "data-navigation-focus";
 
 /**
  * A menu link. The current page is `aria-current="page"`; a page inside its section (a dealer's page) is `aria-current="true"`.
- * `end`: only the exact page counts (an area's overview at its root, which every other page of the area is "inside").
+ * `end`: only the exact page counts (an area's overview at its root, which every other page of the area is "inside"). `after`: shown
+ * inside the link after its name, such as an unread count (part of the link's name, so give it words for screen readers). Leave it
+ * out when there is nothing to show: a space goes before it.
  */
-export function MenuLink({ to, end = false, children }: { to: string; end?: boolean; children: string }) {
+export function MenuLink({ to, end = false, after, children }: { to: string; end?: boolean; after?: ReactNode; children: string }) {
   const exact = useMatch({ path: to, end: true });
   const within = useMatch({ path: to, end: false });
   const current = exact !== null ? "page" : !end && within !== null ? "true" : undefined;
   return (
     <Link to={to} aria-current={current} className={styles.menuLink}>
       {children}
+      {after !== undefined && after !== null && <> {after}</>}
     </Link>
   );
 }
