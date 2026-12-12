@@ -51,7 +51,8 @@ public static class RealtimeSetup
     {
         services.AddPlatformSignalR();
         services.AddOptions<RealtimeOptions>().Bind(configuration.GetSection(RealtimeOptions.SectionName))
-            .Validate(o => o.RevalidationInterval > TimeSpan.Zero, "Realtime:RevalidationInterval must be positive.");
+            .Validate(o => o.RevalidationInterval > TimeSpan.Zero, "Realtime:RevalidationInterval must be positive.")
+            .Validate(o => o.PermissionReadTimeout > TimeSpan.Zero, "Realtime:PermissionReadTimeout must be positive.");
         services.AddSingleton<ConnectionRevalidator>();
         return services;
     }
@@ -71,16 +72,24 @@ public static class RealtimeSetup
     public static IEndpointRouteBuilder MapPlatformRealtime(this IEndpointRouteBuilder app)
     {
         app.MapHub<NotificationsHub>(NotificationsPath, ConnectionOptions).RequireAuthorization();
-        app.MapHub<StaffHub>(StaffPath, ConnectionOptions).RequireAuthorization(Auth.AuthSetup.OperatorPolicy);
+        app.MapStaffHub();
         return app;
     }
+
+    /// <summary>
+    /// Maps <see cref="StaffHub"/> at <paramref name="path"/> (production: <see cref="StaffPath"/>, the only path tenant resolution lets staff
+    /// through on) with <see cref="ConnectionOptions"/> and the operator policy. One function, so a test host can map the same hub, options
+    /// and policy a second time at a path outside <c>/hubs</c> and check the policy on its own.
+    /// </summary>
+    public static HubEndpointConventionBuilder MapStaffHub(this IEndpointRouteBuilder app, string path = StaffPath) =>
+        app.MapHub<StaffHub>(path, ConnectionOptions).RequireAuthorization(Auth.AuthSetup.OperatorPolicy);
 
     /// <summary>
     /// Every hub's connection settings: WebSockets only. <c>CloseOnAuthenticationExpiration</c>: SignalR closes the connection when the
     /// sign-in cookie it was opened with expires (I4); a sliding renewal of the cookie does not extend a live connection, so the client
     /// reconnects with its current cookie.
     /// </summary>
-    private static void ConnectionOptions(HttpConnectionDispatcherOptions o)
+    public static void ConnectionOptions(HttpConnectionDispatcherOptions o)
     {
         o.Transports = HttpTransportType.WebSockets;
         o.CloseOnAuthenticationExpiration = true;

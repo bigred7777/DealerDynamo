@@ -27,13 +27,18 @@ namespace DealerPlatform.Api.Realtime;
 /// SignalR itself (<c>CloseOnAuthenticationExpiration</c>, see <see cref="RealtimeSetup.MapPlatformRealtime"/>) and by the client,
 /// which must stop its connection when the user signs out.
 /// A connection whose principal carries no account id or stamp claim is aborted at once. A failed check (a database unreachable)
-/// keeps the connection and logs the error type: an outage is not a revocation (the cookie validator lets such an error fail the
-/// request rather than revoke the session, so neither path signs anyone out over an outage).
+/// keeps a dealership connection and logs the error type: an outage is not a revocation (the cookie validator lets such an error fail the
+/// request rather than revoke the session, so neither path signs anyone out over an outage). A staff connection fails closed instead:
+/// after <see cref="StaffFailureLimit"/> failed checks in a row it is closed (a completed check resets the count); the reconnect then
+/// goes through the full handshake checks.
 /// </summary>
 public sealed partial class ConnectionRevalidator(
     Func<Guid, PlatformDbContext> contexts, IServiceScopeFactory scopes, IOptions<IdentityOptions> identity,
     IOptions<RealtimeOptions> options, TimeProvider time, ILogger<ConnectionRevalidator> logger)
 {
+    /// <summary>Consecutive checks of a staff connection that could not be completed before it is closed (chat plan Task 5 fix round 1).</summary>
+    public const int StaffFailureLimit = 3;
+
     /// <summary>
     /// A dealership user's connection: captures its account id and security stamp and starts its check loop; it ends when the connection
     /// does.
@@ -88,10 +93,25 @@ public sealed partial class ConnectionRevalidator(
         try
         {
             using var timer = new PeriodicTimer(options.Value.RevalidationInterval, time);
+            var failures = 0;
             while (await timer.WaitForNextTickAsync(ct))
             {
-                if (await InvalidReasonAsync(subject, ct) is not { } reason)
-                    continue;
+                var (invalid, failed) = await CheckAsync(subject, ct);
+                string reason;
+                if (failed)
+                {
+                    // A dealership connection stays over an outage; a staff connection only until the limit.
+                    if (subject.User is not null || ++failures < StaffFailureLimit)
+                        continue;
+                    reason = $"re-check failed {StaffFailureLimit} times in a row";
+                }
+                else
+                {
+                    failures = 0;
+                    if (invalid is null)
+                        continue;
+                    reason = invalid;
+                }
                 if (subject.User is { } user)
                     LogClosed(logger, reason, user.TenantId, user.UserId);
                 else
@@ -106,23 +126,26 @@ public sealed partial class ConnectionRevalidator(
         }
     }
 
-    /// <summary>Null when the connection may stay; otherwise why it must close.</summary>
-    private async Task<string?> InvalidReasonAsync(Subject subject, CancellationToken ct)
+    /// <summary>
+    /// One check: <c>Invalid</c> is why the connection must close, null when it may stay; <c>Failed</c> when the check could not be
+    /// completed (logged with the error type).
+    /// </summary>
+    private async Task<(string? Invalid, bool Failed)> CheckAsync(Subject subject, CancellationToken ct)
     {
         try
         {
             if (await AccountReasonAsync(subject) is { } accountReason)
-                return accountReason;
+                return (accountReason, false);
             if (subject.User is not { } member)
-                return null;
+                return (null, false);
             await using var db = contexts(member.TenantId);
             var tenant = await db.Set<Tenant>().AsNoTracking().Where(t => t.Id == member.TenantId).Select(t => (TenantStatus?)t.Status).SingleOrDefaultAsync(ct);
             if (tenant is null)
-                return "tenant not found";
+                return ("tenant not found", false);
             if (tenant is not (TenantStatus.Active or TenantStatus.Trial))
-                return "tenant not active";
+                return ("tenant not active", false);
             var user = await db.Set<User>().AsNoTracking().Where(u => u.Id == member.UserId).Select(u => (UserStatus?)u.Status).SingleOrDefaultAsync(ct);
-            return user is UserStatus.Active ? null : "user not active";
+            return (user is UserStatus.Active ? null : "user not active", false);
         }
         catch (Exception e) when (e is not OperationCanceledException)
         {
@@ -130,7 +153,7 @@ public sealed partial class ConnectionRevalidator(
                 LogCheckFailed(logger, e.GetType().Name, user.TenantId, user.UserId);
             else
                 LogStaffCheckFailed(logger, e.GetType().Name, Guid.Parse(subject.AccountId));
-            return null;
+            return (null, true);
         }
     }
 
@@ -164,6 +187,6 @@ public sealed partial class ConnectionRevalidator(
     [LoggerMessage(Level = LogLevel.Information, Message = "Staff hub connection closed ({Reason}): account {AccountId}")]
     private static partial void LogStaffClosed(ILogger logger, string reason, Guid accountId);
 
-    [LoggerMessage(Level = LogLevel.Warning, Message = "Staff hub connection check failed ({ErrorType}) for account {AccountId}; kept open")]
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Staff hub connection check failed ({ErrorType}) for account {AccountId}")]
     private static partial void LogStaffCheckFailed(ILogger logger, string errorType, Guid accountId);
 }

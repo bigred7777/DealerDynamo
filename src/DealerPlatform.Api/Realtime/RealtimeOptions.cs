@@ -16,4 +16,10 @@ public sealed class RealtimeOptions
     /// a connection whose user was disabled or whose tenant was suspended is closed at the next check.
     /// </summary>
     public TimeSpan RevalidationInterval { get; set; } = TimeSpan.FromSeconds(60);
+
+    /// <summary>
+    /// The longest a dealership connection waits at connect for its user's permissions (chat plan Task 5: whether it joins the support
+    /// group). On timeout or failure it goes on without the support group.
+    /// </summary>
+    public TimeSpan PermissionReadTimeout { get; set; } = TimeSpan.FromSeconds(5);
 }
