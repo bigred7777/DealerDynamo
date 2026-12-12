@@ -2,7 +2,7 @@
 import "../app/zodCsp";
 import "@testing-library/jest-dom/vitest";
 import { cleanup } from "@testing-library/react";
-import { afterAll, afterEach, beforeAll, expect, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, expect, vi } from "vitest";
 import * as axeMatchers from "vitest-axe/matchers";
 import type { AxeMatchers } from "vitest-axe/matchers";
 import { queryClient, resetUnauthorized } from "../api/queryClient";
@@ -10,10 +10,21 @@ import { clearReturnPath, resumeGuardedPaths } from "../app/returnPath";
 import { endSecondStep } from "../features/auth/signInFlow";
 import { resetViewAsState } from "../features/viewas/sessionStore";
 import { FakeBroadcastChannel, resetFakeBroadcastChannels } from "./fakeBroadcastChannel";
+import { installFakeRealtime, uninstallFakeRealtime } from "./fakeRealtime";
 import { server, unhandledRequests } from "./server";
 import { resetSettled } from "./settled";
 
 expect.extend(axeMatchers);
+
+// No test loads the SignalR client: the realtime connection is the fake installed below. Under Vitest the client would think it runs
+// in Node and open a real socket that the mock API cannot see, so loading it fails instead.
+vi.mock("@microsoft/signalr", () => {
+  throw new Error("Tests use the fake realtime connection (src/test/fakeRealtime.ts), never the SignalR client.");
+});
+
+beforeEach(() => {
+  installFakeRealtime();
+});
 
 // The API client needs a browser environment (it calls the page's own origin); the Node-environment tests under config/ never load it.
 let resetAntiforgery: (() => void) | undefined;
@@ -47,8 +58,19 @@ beforeAll(async () => {
   });
 });
 
-afterEach(() => {
+afterEach(async () => {
   cleanup();
+  // After cleanup, which unmounts the app and so stops its connection: one still live fails the test, after the resets below. A
+  // connect that was answered just before the unmount is stopped when its answer is taken, a few microtasks later: let those run.
+  for (let i = 0; i < 5; i += 1) {
+    await Promise.resolve();
+  }
+  let realtimeLeftOpen: Error | undefined;
+  try {
+    uninstallFakeRealtime();
+  } catch (error) {
+    realtimeLeftOpen = error instanceof Error ? error : new Error(String(error));
+  }
   server.resetHandlers();
   resetSettled();
   // Module-level state must not carry from one test to the next, even when a test fails before its own clean-up.
@@ -63,6 +85,9 @@ afterEach(() => {
   if (unhandledRequests.length > 0) {
     const requests = unhandledRequests.splice(0).join(", ");
     throw new Error(`The test made requests no mock handler answered: ${requests}`);
+  }
+  if (realtimeLeftOpen !== undefined) {
+    throw realtimeLeftOpen;
   }
 });
 

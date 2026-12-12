@@ -230,3 +230,77 @@ describe("ESLint keeps every other way of sending a request out of the app", () 
     expect(await restrictions("src/api/client.test.ts", source)).toEqual([]);
   }, slow);
 });
+
+describe("ESLint keeps the realtime connection in src/api/realtime.ts", () => {
+  // The name is the plan's; since the review the realtime module has no exemption from the WebSocket ban either (it never names
+  // WebSocket: the SignalR client it loads does), so of the two API modules only src/api/client.ts may name it.
+  it("WebSocket_is_still_banned_outside_the_two_api_modules", async () => {
+    const webSockets = [
+      'export const open = () => new WebSocket("wss://other.example.test");\n',
+      'export const open = () => new window.WebSocket("wss://other.example.test");\n',
+      'export const open = () => new globalThis.WebSocket("wss://other.example.test");\n',
+      'export const open = () => new self.WebSocket("wss://other.example.test");\n',
+      'export const open = () => new window["WebSocket"]("wss://other.example.test");\n',
+      "export const { WebSocket: Socket } = window;\n",
+    ];
+    const refusing = [screen, featureScreen, signInPage, "src/api/queryClient.ts", "src/api/useAppMutation.ts", "src/api/realtime.ts", "src/app/AuthProvider.tsx"];
+    for (const source of webSockets) {
+      for (const filePath of refusing) {
+        const messages = await restrictions(filePath, source);
+        expect(messages.length, `${filePath}: ${source}`).toBeGreaterThanOrEqual(1);
+        expect(messages.length, `${filePath}: ${source}`).toBeLessThanOrEqual(2);
+      }
+      expect(await restrictions("src/api/client.ts", source), source).toEqual([]);
+    }
+
+    const signalR = [
+      'import { HubConnectionBuilder } from "@microsoft/signalr";\nvoid HubConnectionBuilder;\n',
+      'import * as signalR from "@microsoft/signalr";\nvoid signalR;\n',
+      'import { HttpConnection } from "@microsoft/signalr/dist/esm/HttpConnection";\nvoid HttpConnection;\n',
+      'export { HubConnectionBuilder } from "@microsoft/signalr";\n',
+      'export const load = () => import("@microsoft/signalr");\n',
+    ];
+    const everywhereElse = [
+      screen,
+      featureScreen,
+      signInPage,
+      "src/features/admin/area/AdminShell.tsx",
+      "src/features/admin/area/useAdminQuery.ts",
+      "src/api/etag.ts",
+      "src/api/client.ts",
+      "src/api/useAppMutation.ts",
+      "src/app/AuthProvider.tsx",
+      "src/test/render.tsx",
+    ];
+    for (const source of signalR) {
+      for (const filePath of everywhereElse) {
+        const messages = await restrictions(filePath, source);
+        expect(messages, `${filePath}: ${source}`).toHaveLength(1);
+        expect(messages[0]).toMatch(/no-restricted-(imports|syntax).*src\/api\/realtime\.ts/);
+      }
+      expect(await restrictions("src/api/realtime.ts", source), source).toEqual([]);
+    }
+    // Static imports in tests too (the configuration test also checks every file); tests may write import() as they like.
+    expect(await restrictions("src/app/Shell.test.tsx", signalR[0] ?? "")).toHaveLength(1);
+  }, slow);
+
+  it("the realtime test seam is for tests and test support only", async () => {
+    const source = (path: string) => `import { setRealtimeDepsForTests } from "${path}";\nvoid setRealtimeDepsForTests;\n`;
+    for (const [filePath, path] of [
+      [screen, "../api/realtime"],
+      [featureScreen, "../../api/realtime"],
+      ["src/app/AuthProvider.tsx", "../api/realtime"],
+      ["src/api/etag.ts", "./realtime"],
+      ["src/api/etag.ts", "././realtime.ts"],
+      ["src/features/admin/area/useAdminQuery.ts", "../../../api/realtime"],
+    ] as const) {
+      const messages = await restrictions(filePath, source(path));
+      expect(messages, filePath).toHaveLength(1);
+      expect(messages[0]).toContain("for tests only");
+    }
+    expect(await restrictions("src/test/fakeRealtime.ts", source("../api/realtime"))).toEqual([]);
+    expect(await restrictions("src/app/Shell.test.tsx", source("../api/realtime"))).toEqual([]);
+    // The rest of the module is for the app.
+    expect(await restrictions(screen, 'import { createRealtime } from "../api/realtime";\nvoid createRealtime;\n')).toEqual([]);
+  }, slow);
+});

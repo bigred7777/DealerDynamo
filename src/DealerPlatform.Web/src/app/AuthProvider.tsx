@@ -9,6 +9,7 @@ import { forgetViewAsSessions } from "../features/viewas/sessionStore";
 import { ToastContext } from "../ui/Toast/toastContext";
 import { AuthContext, signedInAccount, type AuthContextValue, type MeResponse, type Operator, type SignedOutReason } from "./authContext";
 import { paths } from "./paths";
+import { RealtimeProvider, type RealtimeHandle, type RealtimeSession } from "./RealtimeProvider";
 
 /** How long a sign-out request may take before it is given up (the person leaves either way). */
 export const signOutTimeoutMs = 10_000;
@@ -189,6 +190,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [apply, expectArrival],
   );
 
+  // The session's realtime connection (see RealtimeProvider), stopped first thing on sign-out.
+  const realtimeRef = useRef<RealtimeHandle>(null);
+
   // One channel per provider (per tab). A BroadcastChannel never delivers a message to the object that posted it, so a tab does
   // not hear itself. Browsers without it simply do not tell their other tabs.
   const channelRef = useRef<BroadcastChannel | undefined>(undefined);
@@ -333,6 +337,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const signOut = useCallback(async () => {
     signingOutRef.current = true;
+    // Signing out does not reach an open WebSocket (the server reads the cookie on the handshake only): the connection is stopped
+    // here, before the logout request, and the state change below would stop it again.
+    realtimeRef.current?.stopNow();
     let finished = false;
     // A sign-out that hangs is given up after 10 seconds: the person still leaves, told it may not have finished.
     const controller = new AbortController();
@@ -376,5 +383,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [snapshot, sessionStarted, refresh, signOut],
   );
 
-  return <AuthContext value={value}>{children}</AuthContext>;
+  // One connection per signed-in account: staff to the staff hub (viewing as a dealer included), a dealership user to theirs.
+  const realtimeSession = useMemo<RealtimeSession | undefined>(() => {
+    if (snapshot.state === "staff") return { kind: "staff", accountId: snapshot.operator.id };
+    if (snapshot.state === "dealerUser") return { kind: "dealer", accountId: snapshot.user.userId };
+    return undefined;
+  }, [snapshot]);
+
+  return (
+    <AuthContext value={value}>
+      <RealtimeProvider session={realtimeSession} ref={realtimeRef}>
+        {children}
+      </RealtimeProvider>
+    </AuthContext>
+  );
 }

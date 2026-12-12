@@ -37,6 +37,24 @@ const testClientImports = [
   { regex: siblingClientModule, importNames: ["clientForTests"], message: testClientMessage },
 ];
 
+/**
+ * The SignalR client opens the app's one realtime connection, in src/api/realtime.ts only (config/realtimeImports.test.ts checks the
+ * same on the sources). Banned in every `no-restricted-imports` set below, tests included: they use the fake in src/test.
+ */
+const signalRMessage =
+  "The realtime connection is made in src/api/realtime.ts only: screens use the hooks in src/app/useRealtime.ts, tests the fake in src/test/fakeRealtime.ts.";
+const signalRImport = { regex: "^@microsoft/signalr(/|$)", message: signalRMessage };
+
+/** src/api/realtime, however the path to it is written (as `clientModule`), and from its own folder. */
+const realtimeModule = "(^|/)api(/+\\.)*/+realtime(\\.[cm]?[jt]sx?)?$";
+const siblingRealtimeModule = "^\\.(/+\\.)*/+realtime(\\.[cm]?[jt]sx?)?$";
+/** The realtime module's test seam is for tests and test support. */
+const realtimeTestImports = [realtimeModule, siblingRealtimeModule].map((regex) => ({
+  regex,
+  importNames: ["setRealtimeDepsForTests"],
+  message: "setRealtimeDepsForTests is for tests only: test set-up installs the fake realtime connection.",
+}));
+
 /** Test support (src/test) is not for the app's own files. */
 const testSupportImport = {
   regex: "^\\.{1,2}/(.*/)?test(/|$)",
@@ -49,6 +67,7 @@ const testSupportImport = {
  */
 const unnamedImports = [
   { selector: `ImportExpression[source.value=/${eitherClientModule}/]`, message: writeClientMessage },
+  { selector: "ImportExpression[source.value=/^@microsoft\\/signalr(\\/|$)/]", message: signalRMessage },
   {
     selector: "ImportExpression:not([source.type='Literal'])",
     message: "import() takes a plain string here, so the rules on what a file may import can be checked.",
@@ -129,6 +148,8 @@ const adminScreenImports = {
     { regex: useAppMutationModule, message: adminRequestMessage },
     { regex: impersonationModule, message: adminRequestMessage },
     testSupportImport,
+    signalRImport,
+    ...realtimeTestImports,
   ],
 };
 /** In the area: import() of the modules above, which a plain-string import() would otherwise reach. */
@@ -208,7 +229,7 @@ export default tseslint.config(
     // the checks in src/api/client.ts are the guard.
     files: ["src/**/*.{ts,tsx}"],
     rules: {
-      "no-restricted-imports": ["error", { paths: [useMutationImport], patterns: [writeClientImport, testSupportImport] }],
+      "no-restricted-imports": ["error", { paths: [useMutationImport], patterns: [writeClientImport, testSupportImport, signalRImport, ...realtimeTestImports] }],
       "no-restricted-syntax": ["error", ...unnamedImports, ...requestMembers],
       "no-restricted-globals": ["error", ...requestGlobals],
       "no-restricted-properties": ["error", ...requestProperties],
@@ -252,14 +273,30 @@ export default tseslint.config(
     // The two hooks: the general screen rules (readApi allowed), and no other feature's modules either.
     files: adminRequestHooks,
     rules: {
-      "no-restricted-imports": ["error", { paths: [useMutationImport], patterns: [writeClientImport, testSupportImport, otherFeature(2)] }],
+      "no-restricted-imports": ["error", { paths: [useMutationImport], patterns: [writeClientImport, testSupportImport, otherFeature(2), signalRImport, ...realtimeTestImports] }],
     },
   },
   {
     // The client's own folder is no exception, apart from useAppMutation.ts below; there the module is "./client".
     files: ["src/api/**/*.{ts,tsx}"],
     rules: {
+      "no-restricted-imports": [
+        "error",
+        { paths: [useMutationImport], patterns: [writeClientImport, siblingClientImport, testSupportImport, signalRImport, ...realtimeTestImports] },
+      ],
+    },
+  },
+  {
+    // The realtime module: the one file that loads the SignalR client (with import(), so signed-out pages and tests never load it). It
+    // has no exemption from the request rules: it never names WebSocket itself.
+    files: ["src/api/realtime.ts"],
+    rules: {
       "no-restricted-imports": ["error", { paths: [useMutationImport], patterns: [writeClientImport, siblingClientImport, testSupportImport] }],
+      "no-restricted-syntax": [
+        "error",
+        ...unnamedImports.filter((rule) => rule.message !== signalRMessage),
+        ...requestMembers,
+      ],
     },
   },
   {
@@ -267,7 +304,7 @@ export default tseslint.config(
     // make their writes at once, outside any mutation; useAppMutation makes the session's client. They may not pass it on.
     files: [...authFilesUsingApi, "src/app/AuthProvider.tsx", "src/api/useAppMutation.ts"],
     rules: {
-      "no-restricted-imports": ["error", { paths: [useMutationImport], patterns: [testSupportImport, ...testClientImports] }],
+      "no-restricted-imports": ["error", { paths: [useMutationImport], patterns: [testSupportImport, ...testClientImports, signalRImport, ...realtimeTestImports] }],
       "no-restricted-syntax": ["error", ...unnamedImports, ...requestMembers, ...clientPassedOn],
     },
   },
@@ -284,7 +321,7 @@ export default tseslint.config(
     // Test support: it may not hold or pass on the write-capable client either (a screen could not import it from here anyway).
     files: ["src/test/**/*.{ts,tsx}"],
     rules: {
-      "no-restricted-imports": ["error", { paths: [useMutationImport], patterns: [writeClientImport] }],
+      "no-restricted-imports": ["error", { paths: [useMutationImport], patterns: [writeClientImport, signalRImport] }],
       "no-restricted-syntax": ["error", ...unnamedImports],
       "no-restricted-globals": "off",
       "no-restricted-properties": "off",
@@ -294,7 +331,7 @@ export default tseslint.config(
     // Tests may load the client any way they like and call fetch.
     files: ["src/**/*.test.{ts,tsx}"],
     rules: {
-      "no-restricted-imports": ["error", { paths: [useMutationImport] }],
+      "no-restricted-imports": ["error", { paths: [useMutationImport], patterns: [signalRImport] }],
       "no-restricted-syntax": "off",
       "no-restricted-globals": "off",
       "no-restricted-properties": "off",

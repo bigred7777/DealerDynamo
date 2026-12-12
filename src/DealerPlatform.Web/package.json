@@ -21,6 +21,7 @@
   },
   "dependencies": {
     "@hookform/resolvers": "^7.0.13",
+    "@microsoft/signalr": "10.0.11",
     "@tanstack/react-query": "^5.108.7",
     "openapi-fetch": "^0.17.0",
     "radix-ui": "^1.8.4",
