@@ -39,6 +39,8 @@ public static class ChatEndpoints
     /// <summary>A message as a dealer sees it: <c>Sender</c> is the user's display name, or exactly "DealerDynamo support".</summary>
     public sealed record ChatMessageView(long Seq, string Sender, Guid? SenderUserId, bool Mine, string Body, DateTime SentAt);
 
+    /// <summary>A page ascending by sequence. <c>HasEarlier</c>: a message exists below the lowest item; false on an empty page (an empty
+    /// <c>after</c> page included).</summary>
     public sealed record ChatMessagePage(IReadOnlyList<ChatMessageView> Items, bool HasEarlier, long LastSeq, long LastReadSeq);
 
     public sealed record SendChatMessage(Guid? ClientMessageId, string? Body);
@@ -116,7 +118,7 @@ public static class ChatEndpoints
         if (body.ClientMessageId is not { } clientMessageId || clientMessageId == Guid.Empty)
             errors["clientMessageId"] = "Required: a new id for each message, the same id when sending it again.";
         var text = body.Body?.Trim() ?? "";
-        if (text.Length == 0)
+        if (!ChatService.HasVisibleText(text))
             errors["body"] = "Required.";
         else if (text.Length > ChatService.MaxBodyLength)
             errors["body"] = $"At most {ChatService.MaxBodyLength:N0} characters.";

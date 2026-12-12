@@ -70,6 +70,16 @@ public sealed partial class ChatService(TimeProvider time, IChatNudges nudges, I
     public const int MaxBodyLength = ChatMessage.MaxBodyLength;
 
     /// <summary>
+    /// Whether <paramref name="text"/> has a visible character: one that is not whitespace, a control character or a Unicode format character
+    /// (category Cf: zero-width space, BOM, joiners). Only the emptiness test uses this; such characters inside a real message are kept.
+    /// </summary>
+    public static bool HasVisibleText(string text)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        return text.Any(c => !char.IsWhiteSpace(c) && !char.IsControl(c) && char.GetUnicodeCategory(c) != System.Globalization.UnicodeCategory.Format);
+    }
+
+    /// <summary>
     /// The thread if <paramref name="userId"/> may read it: a direct thread they are a member of, or the support thread when
     /// <paramref name="hasSupportPermission"/>. Null otherwise, and for an id that does not exist or belongs to another dealership (RLS).
     /// </summary>
@@ -202,13 +212,12 @@ public sealed partial class ChatService(TimeProvider time, IChatNudges nudges, I
         if (clientMessageId == Guid.Empty)
             throw new ArgumentException("A client message id is required.", nameof(clientMessageId));
         var text = body.Trim();
-        if (text.Length is 0 or > MaxBodyLength)
-            throw new ArgumentException($"The message text must be 1 to {MaxBodyLength} characters after trimming.", nameof(body));
+        if (text.Length > MaxBodyLength || !HasVisibleText(text))
+            throw new ArgumentException($"The message text must have a visible character and at most {MaxBodyLength} characters after trimming.", nameof(body));
         if (db.Database.CurrentTransaction is not null)
             throw new InvalidOperationException("PostAsync runs its own transaction; pass work that must share it as beforeCommit.");
 
         var tenantId = TenantOf(db);
-        var sentAt = Milliseconds(time.GetUtcNow().UtcDateTime);
         // A thread this context already tracks (it opened it) would shadow the locked read below with stale counters.
         Detach(db, [.. db.ChangeTracker.Entries<ChatThread>().Where(e => e.Entity.Id == threadId).Select(e => e.Entity)]);
 
@@ -220,6 +229,10 @@ public sealed partial class ChatService(TimeProvider time, IChatNudges nudges, I
                 .FromSql($"SELECT * FROM chat.Thread WITH (UPDLOCK, ROWLOCK) WHERE TenantId = {tenantId} AND Id = {threadId}")
                 .SingleOrDefaultAsync(ct)
                 ?? throw new InvalidOperationException("The chat thread does not exist in this context's dealership.");
+            // The time is taken under the lock, and never before the thread's last message: within a thread SentAt never decreases as Seq
+            // increases, even when hosts' clocks disagree, so LastMessageAt and the inbox touch (which trusts sequence order) never go back.
+            var now = Milliseconds(time.GetUtcNow().UtcDateTime);
+            var sentAt = thread.LastMessageAt is { } last && last > now ? DateTime.SpecifyKind(last, DateTimeKind.Utc) : now;
             try
             {
                 if (sender.IsStaff && thread.Kind != ChatThreadKind.Support)
@@ -340,6 +353,8 @@ public sealed partial class ChatService(TimeProvider time, IChatNudges nudges, I
                 select new ChatMessageRow(m.Seq, m.SenderKind, m.SenderUserId, m.StaffSubject, u == null ? null : u.DisplayName, m.Body, m.SentAt))
             .ToListAsync(ct);
         rows.Sort((x, y) => x.Seq.CompareTo(y.Seq));
+        // HasEarlier: a message exists below the lowest item. An empty page (for example "after" the newest message) says false, whatever
+        // lies before its cursor: a client catching up already holds the earlier messages.
         return new ChatPage(rows, rows.Count > 0 && rows[0].Seq > 1, Math.Max(lastSeq, rows.Count > 0 ? rows[^1].Seq : 0), lastRead);
     }
 

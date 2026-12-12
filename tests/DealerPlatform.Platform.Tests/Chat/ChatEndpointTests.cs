@@ -258,6 +258,37 @@ public sealed class ChatEndpointTests : IAsyncLifetime
         Assert.All(_nudges.Messages(thread), n => Assert.True(n.Committed));
     }
 
+    [Fact]
+    public async Task Message_times_never_run_against_sequence_order()
+    {
+        var d = await DealershipAsync(3, 0, 1, 2);
+        var thread = await OpenSupportAsync(d[0]);
+        async Task<List<(long Seq, DateTime SentAt)>> StoredAsync() =>
+            [.. (await QueryAsync(d.TenantId, "SELECT Seq, SentAt FROM chat.Message WHERE TenantId = @t AND ThreadId = @th ORDER BY Seq",
+                ("@t", d.TenantId), ("@th", thread))).Select(r => ((long)r[0]!, (DateTime)r[1]!))];
+        async Task<(DateTime Thread, DateTime Inbox)> LastAtAsync()
+        {
+            var threadAt = (await QueryAsync(d.TenantId, "SELECT LastMessageAt FROM chat.Thread WHERE TenantId = @t AND Id = @th", ("@t", d.TenantId), ("@th", thread)))[0][0];
+            var inboxAt = (await QueryAsync(d.TenantId, "SELECT LastMessageAt FROM chat.SupportInbox WHERE TenantId = @t", ("@t", d.TenantId)))[0][0];
+            return ((DateTime)threadAt!, (DateTime)inboxAt!);
+        }
+
+        // The host's clock moves back between two sends (another host with a slower clock): the later message is not dated earlier.
+        var first = await SentAsync(d[0], thread, "Before the clock moved");
+        _api.Time.Advance(TimeSpan.FromMinutes(-5));
+        var second = await SentAsync(d[1], thread, "After the clock moved");
+        Assert.True(second.GetProperty("sentAt").GetDateTime() >= first.GetProperty("sentAt").GetDateTime(),
+            $"{second.GetProperty("sentAt")} is earlier than {first.GetProperty("sentAt")}");
+
+        // Many senders at once: times follow the sequence, and the thread and the inbox hold the last message's time.
+        await Task.WhenAll(Enumerable.Range(0, 5).SelectMany(i => new[] { d[0], d[1], d[2] }.Select(u => SentAsync(u, thread, $"Burst {i}"))));
+        var stored = await StoredAsync();
+        Assert.Equal(17, stored.Count);
+        for (var i = 1; i < stored.Count; i++)
+            Assert.True(stored[i].SentAt >= stored[i - 1].SentAt, $"seq {stored[i].Seq} at {stored[i].SentAt:O} is earlier than seq {stored[i - 1].Seq} at {stored[i - 1].SentAt:O}");
+        Assert.Equal((stored[^1].SentAt, stored[^1].SentAt), await LastAtAsync());
+    }
+
     // ---------------------------------------------------------------- conversations
 
     [Fact]
@@ -401,6 +432,7 @@ public sealed class ChatEndpointTests : IAsyncLifetime
         foreach (var (clientMessageId, body, field) in new (Guid?, string?, string)[]
                  {
                      (Guid.NewGuid(), tooLong, "body"), (Guid.NewGuid(), "   \t ", "body"), (Guid.NewGuid(), null, "body"), (Guid.NewGuid(), "", "body"),
+                     (Guid.NewGuid(), "\u200B", "body"), (Guid.NewGuid(), "\uFEFF", "body"), (Guid.NewGuid(), " \u200B\uFEFF\u200D\u0007 \u2060 ", "body"),
                      (null, "No id", "clientMessageId"), (Guid.Empty, "Empty id", "clientMessageId"),
                  })
         {
@@ -411,7 +443,12 @@ public sealed class ChatEndpointTests : IAsyncLifetime
             Assert.DoesNotContain("secret-", text, StringComparison.Ordinal);
             Assert.DoesNotContain("Empty id", text, StringComparison.Ordinal);
         }
-        Assert.Equal(2, await MessageCountAsync(d.TenantId, thread));
+        // Invisible characters inside a real message are kept as they are (a zero-width joiner in an emoji sequence).
+        var family = "Family \U0001F468\u200D\U0001F469\u200D\U0001F467";
+        Assert.Equal(family, (await SentAsync(d[0], thread, family)).GetProperty("body").GetString());
+        Assert.Equal(family, (string)(await QueryAsync(d.TenantId, "SELECT Body FROM chat.Message WHERE TenantId = @t AND ThreadId = @th AND Seq = 3",
+            ("@t", d.TenantId), ("@th", thread)))[0][0]!);
+        Assert.Equal(3, await MessageCountAsync(d.TenantId, thread));
         Assert.Equal(4000, await ScalarAsync(d.TenantId, "SELECT LEN(Body) FROM chat.Message WHERE TenantId = @t AND ThreadId = @th AND Seq = 2",
             ("@t", d.TenantId), ("@th", thread)));
     }
