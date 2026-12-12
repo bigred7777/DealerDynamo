@@ -9610,6 +9610,7 @@
       "MeResponse": {
         "required": [
           "tenantId",
+          "tenantName",
           "userId",
           "email",
           "displayName",
@@ -9621,6 +9622,9 @@
           "tenantId": {
             "type": "string",
             "format": "uuid"
+          },
+          "tenantName": {
+            "type": "string"
           },
           "userId": {
             "type": "string",

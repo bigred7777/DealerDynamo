@@ -79,15 +79,15 @@ describe("RequireStaff", () => {
     expect(await screen.findByRole("heading", { level: 1, name: "Dealers" })).toBeInTheDocument();
   });
 
-  it("sends a dealership user from a staff page to the placeholder, with no other /ops request", async () => {
+  it("sends a dealership user from a staff page to the chat area, with no other /ops request", async () => {
     server.use(...fakeAccountServer({ kind: "dealerUser", session: "full" }).handlers);
     const calls = forbidOtherOpsRequests();
     // A live trap: the staff page fetches /ops/tenants as soon as it mounts.
     const app = renderApp(`/dealers/${tenantId}/limits`, undefined, {
       routes: withRouteElement(routes, "/dealers/:tenantId/limits", <StaffFetchingPage />),
     });
-    expect(await screen.findByRole("heading", { level: 1, name: "Your DealerDynamo workspace is being set up" })).toBeInTheDocument();
-    expect(app.location()).toBe("/welcome");
+    expect(await screen.findByRole("heading", { level: 1, name: "Colleagues" })).toBeInTheDocument();
+    expect(app.location()).toBe("/chat");
     await appSettled();
     expect(calls).toEqual([]);
   });

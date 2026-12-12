@@ -92,17 +92,13 @@
   list-style: none;
 }
 
-.menuLink,
-.menuDisabled {
+.menuLink {
   display: block;
   padding: var(--space-2) var(--space-3);
   border-left: 4px solid transparent;
   border-radius: var(--radius-control);
   font-size: var(--font-size-md);
   line-height: var(--line-height-body);
-}
-
-.menuLink {
   color: var(--color-menu-text);
   text-decoration: none;
 }
@@ -124,11 +120,6 @@
   border-left-color: var(--color-menu-current-marker);
   color: var(--color-menu-current-text);
   font-weight: var(--font-weight-semibold);
-}
-
-.menuDisabled {
-  color: var(--color-menu-text-muted);
-  cursor: default;
 }
 
 .account {

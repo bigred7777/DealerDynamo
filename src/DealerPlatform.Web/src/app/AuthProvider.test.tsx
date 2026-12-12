@@ -8,7 +8,6 @@ import { useLocation, useNavigate, type RouteObject } from "react-router";
 import { api } from "../api/client";
 import { toApiError } from "../api/problem";
 import { startSecondStep } from "../features/auth/signInFlow";
-import { StaffPlaceholderPage } from "../features/placeholder/StaffPlaceholderPage";
 import { fakeAccountServer, fakeEmail, fakeMe, fakeOperatorId, fakePassword, fakeTotp } from "../test/fakeAccount";
 import { problemResponse } from "../test/handlers";
 import { renderApp } from "../test/renderApp";
@@ -16,18 +15,25 @@ import { withRouteElement } from "../test/routeTable";
 import { BackButton } from "../test/BackButton";
 import { server } from "../test/server";
 import { appSettled } from "../test/settled";
-import { useToast } from "../ui";
+import { PageHeader, useToast } from "../ui";
 import { signOutTimeoutMs } from "./AuthProvider";
 import { rememberReturnPath } from "./returnPath";
 import { routes } from "./routes";
 import type { AuthContextValue } from "./authContext";
 import { useAuth } from "./useAuth";
+import { usePageTitle } from "./usePageTitle";
 
 /**
  * The app's routes with a plain page at /dealers in place of the dealer list, for tests whose own stand-in query reads
  * /ops/tenants beside the routes: the real list would read it too, and its rows are not the stand-in's.
  */
-const routesWithoutDealerList = withRouteElement(routes, "/dealers", <StaffPlaceholderPage title="Dealers" />);
+/** Stands in for the dealer list: its title only. */
+function StandInDealersPage() {
+  usePageTitle("Dealers");
+  return <PageHeader title="Dealers" />;
+}
+
+const routesWithoutDealerList = withRouteElement(routes, "/dealers", <StandInDealersPage />);
 
 function AuthReadout() {
   const auth = useAuth();
@@ -67,7 +73,7 @@ describe("AuthProvider", () => {
 
   it("decides a dealership user from /api/me when /ops/me refuses", async () => {
     server.use(...fakeAccountServer({ kind: "dealerUser", session: "full" }).handlers);
-    renderApp("/welcome", <AuthReadout />);
+    renderApp("/chat", <AuthReadout />);
     await waitFor(() => {
       expect(screen.getByTestId("auth-state")).toHaveTextContent("dealerUser");
     });
@@ -176,7 +182,7 @@ describe("AuthProvider", () => {
       ...first.handlers,
       http.get("/ops/tenants", () => problemResponse(401, "unauthenticated", "Sign-in required.")),
     );
-    const app = renderApp("/welcome?view=test-a", <AuthReadout />);
+    const app = renderApp("/chat?view=test-a", <AuthReadout />);
     await waitFor(() => {
       expect(screen.getByTestId("auth-state")).toHaveTextContent("dealerUser");
     });
@@ -190,7 +196,7 @@ describe("AuthProvider", () => {
     server.use(...fakeAccountServer({ kind: "dealerUser", accountId: "test-user-b" }).handlers);
     await signInWithCode(fakeEmail.dealerUser);
     await waitFor(() => {
-      expect(app.location()).toBe("/welcome");
+      expect(app.location()).toBe("/chat");
     });
   });
 
@@ -298,7 +304,7 @@ describe("AuthProvider", () => {
     const app = renderApp("/sign-in");
     await signInWithCode(fakeEmail.dealerUser);
     await waitFor(() => {
-      expect(app.location()).toBe("/welcome");
+      expect(app.location()).toBe("/chat");
     });
   });
 

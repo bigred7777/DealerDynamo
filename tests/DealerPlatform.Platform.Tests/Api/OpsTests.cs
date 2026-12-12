@@ -245,6 +245,36 @@ public sealed class OpsTests(PlatformFixture platform) : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Me_names_the_users_own_dealership_and_staff_get_no_name()
+    {
+        // Chat plan Task 8: the dealership areas show the dealership's name from /api/me.
+        var nameA = "Ops Name A " + Guid.NewGuid().ToString("N")[..8];
+        var nameB = "Ops Name B " + Guid.NewGuid().ToString("N")[..8];
+        var (a, _) = await TestData.SeedTenantAsync(Sql, nameA);
+        var (b, _) = await TestData.SeedTenantAsync(Sql, nameB);
+        var userA = await TestSignIn.CreateAsync(Sql, _api.NewClient, a, _api.Time);
+        var userB = await TestSignIn.CreateAsync(Sql, _api.NewClient, b, _api.Time);
+
+        var meA = await JsonAsync(await userA.Client.GetAsync("/api/me"));
+        Assert.Equal(nameA, meA.GetProperty("tenantName").GetString());
+        Assert.DoesNotContain(nameB, meA.GetRawText(), StringComparison.Ordinal);
+        var meB = await JsonAsync(await userB.Client.GetAsync("/api/me"));
+        Assert.Equal(nameB, meB.GetProperty("tenantName").GetString());
+        Assert.DoesNotContain(nameA, meB.GetRawText(), StringComparison.Ordinal);
+
+        // Staff get no dealership name: /api/me refuses an operator, viewing as the dealer or not.
+        var op = await OperatorAsync();
+        var plain = await op.Client.GetAsync("/api/me");
+        Assert.Equal(HttpStatusCode.Forbidden, plain.StatusCode);
+        Assert.DoesNotContain("tenantName", await plain.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+        using var viewing = new HttpRequestMessage(HttpMethod.Get, "/api/me");
+        viewing.Headers.Add(ImpersonateHeader, a.ToString("D"));
+        var impersonated = await op.Client.SendAsync(viewing);
+        Assert.NotEqual(HttpStatusCode.OK, impersonated.StatusCode);
+        Assert.DoesNotContain(nameA, await impersonated.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task Suspend_tenant_blocks_its_users()
     {
         var (t, _) = await TenantAsync();

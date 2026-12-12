@@ -52,6 +52,12 @@ export interface AuthContextValue {
    * the previous page has gone. Local state is cleared whether or not the server answered.
    */
   signOut(): Promise<void>;
+  /**
+   * Registers `task` to run when this tab signs out: after the realtime connection is stopped and before the logout request, while
+   * the session still exists (chat clears the user's status this way). Tasks run together and are waited for at most
+   * `beforeSignOutTimeoutMs`; a failure is ignored. Returns a function that unregisters it.
+   */
+  beforeSignOut: (task: () => Promise<void>) => () => void;
 }
 
 export const AuthContext = createContext<AuthContextValue | undefined>(undefined);

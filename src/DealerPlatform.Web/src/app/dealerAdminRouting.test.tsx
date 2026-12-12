@@ -32,10 +32,10 @@ function dealer({ admin, session = "full" }: { admin: boolean; session?: "none" 
   return { account, area };
 }
 
-/** Records whether the area's menu was ever in the page, however briefly. */
+/** Records whether the area's menu (not the chat area's) was ever in the page, however briefly. */
 function watchForAreaMenu() {
   const seen = { menu: false };
-  const menu = 'nav[aria-label="Main menu"]';
+  const menu = 'nav[aria-label="Main menu"] a[href="/admin/onboarding"]';
   // Every added node is inspected, so a menu inserted and removed again before the observer runs is still seen.
   const observer = new MutationObserver((mutations) => {
     for (const mutation of mutations) {
@@ -85,13 +85,13 @@ describe("dealer administrators' routing", () => {
     expect(await axe(document.body)).toHaveNoViolations();
   });
 
-  it("Non_admin_sees_the_placeholder", async () => {
+  it("Non_admin_lands_on_chat", async () => {
     for (const start of ["/", paths.admin.overview, paths.admin.usage, "/admin/not-a-page"]) {
       const { area } = dealer({ admin: false });
       const watch = watchForAreaMenu();
       const app = renderApp(start);
-      expect(await screen.findByRole("heading", { level: 1, name: "Your DealerDynamo workspace is being set up" })).toBeInTheDocument();
-      expect(app.location()).toBe("/welcome");
+      expect(await screen.findByRole("heading", { level: 1, name: "Colleagues" })).toBeInTheDocument();
+      expect(app.location()).toBe("/chat");
       // Never had the right: no "no longer" notice.
       expect(screen.queryByText(/no longer have access/)).not.toBeInTheDocument();
       await appSettled();
@@ -105,12 +105,12 @@ describe("dealer administrators' routing", () => {
   });
 
   it("Admin_opening_welcome_is_sent_to_the_area", async () => {
-    for (const start of [paths.welcome, paths.home]) {
+    for (const start of ["/welcome", paths.home]) {
       dealer({ admin: true });
       const app = renderApp(start);
       expect(await screen.findByRole("heading", { level: 1, name: "Overview" })).toBeInTheDocument();
       expect(app.location()).toBe("/admin");
-      expect(screen.queryByText("Your DealerDynamo workspace is being set up")).not.toBeInTheDocument();
+      expect(screen.queryByRole("link", { name: "Administration" })).not.toBeInTheDocument();
       app.unmount();
     }
   });
@@ -148,8 +148,8 @@ describe("dealer administrators' routing", () => {
       const app = renderApp(paths.admin.limits);
       await screen.findByRole("heading", { level: 1, name: "Sign in" });
       await signIn(fakeEmail.dealerUser);
-      expect(await screen.findByRole("heading", { level: 1, name: "Your DealerDynamo workspace is being set up" })).toBeInTheDocument();
-      expect(app.location()).toBe("/welcome");
+      expect(await screen.findByRole("heading", { level: 1, name: "Colleagues" })).toBeInTheDocument();
+      expect(app.location()).toBe("/chat");
       expect(app.locations.filter((l) => l.startsWith("/admin"))).toEqual(["/admin/limits"]);
       expect(area.requests).toEqual([]);
     });
@@ -163,8 +163,8 @@ describe("dealer administrators' routing", () => {
       rememberReturnPath({ pathname: "/ADMIN/usage", search: "", hash: "" }, "dealerUser");
       expect(returnPathFor({ role: "dealerUser", id: "test-user-a", admin: false })).toBeUndefined();
       // Other pages are unaffected.
-      rememberReturnPath({ pathname: "/welcome", search: "", hash: "" }, "dealerUser");
-      expect(returnPathFor({ role: "dealerUser", id: "test-user-a", admin: false })).toBe("/welcome");
+      rememberReturnPath({ pathname: "/chat", search: "", hash: "" }, "dealerUser");
+      expect(returnPathFor({ role: "dealerUser", id: "test-user-a", admin: false })).toBe("/chat");
     });
   });
 
@@ -195,14 +195,14 @@ describe("dealer administrators' routing", () => {
     });
 
     me.release();
-    const placeholder = await screen.findByRole("heading", { level: 1, name: "Your DealerDynamo workspace is being set up" });
-    expect(app.location()).toBe("/welcome");
+    const colleagues = await screen.findByRole("heading", { level: 1, name: "Colleagues" });
+    expect(app.location()).toBe("/chat");
     const notice = screen.getByText("You no longer have access to the administration area");
     expect(notice).toBeInTheDocument();
     await waitFor(() => {
-      expect(placeholder).toHaveFocus();
+      expect(colleagues).toHaveFocus();
     });
-    expect(placeholder).toHaveAccessibleDescription(/You no longer have access to the administration area/);
+    expect(colleagues).toHaveAccessibleDescription(/You no longer have access to the administration area/);
     expect(await axe(document.body)).toHaveNoViolations();
     // The notice is said once: its router state is cleared, so a reload or Back does not repeat it.
     await waitFor(() => {
@@ -220,7 +220,7 @@ describe("dealer administrators' routing", () => {
     account.state.admin = false;
     area.setCaller("dealerUser");
     void app.queryClient.invalidateQueries({ queryKey: ["admin"] });
-    expect(await screen.findByRole("heading", { level: 1, name: "Your DealerDynamo workspace is being set up" })).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { level: 1, name: "Colleagues" })).toBeInTheDocument();
     expect(screen.getByText(adminAccessLostTitle)).toBeInTheDocument();
 
     const user = userEvent.setup();
@@ -229,8 +229,8 @@ describe("dealer administrators' routing", () => {
     // Someone else signs in on the same browser.
     server.use(...fakeAccountServer({ kind: "dealerUser", accountId: "00000000-0000-4000-8000-0000000000b2" }).handlers);
     await signIn(fakeEmail.dealerUser);
-    expect(await screen.findByRole("heading", { level: 1, name: "Your DealerDynamo workspace is being set up" })).toBeInTheDocument();
-    expect(app.location()).toBe("/welcome");
+    expect(await screen.findByRole("heading", { level: 1, name: "Colleagues" })).toBeInTheDocument();
+    expect(app.location()).toBe("/chat");
     expect(screen.queryByText(adminAccessLostTitle)).not.toBeInTheDocument();
     expect(app.locationState()).toBeNull();
   });

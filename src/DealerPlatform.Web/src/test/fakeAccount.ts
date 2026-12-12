@@ -33,6 +33,7 @@ export const fakeOperatorId = "00000000-0000-4000-8000-000000000001";
 
 export const fakeMe: MeResponse = {
   tenantId: "00000000-0000-4000-8000-0000000000a1",
+  tenantName: "Example Motors",
   userId: "00000000-0000-4000-8000-0000000000b1",
   email: fakeEmail.dealerUser,
   displayName: "Dana Example",

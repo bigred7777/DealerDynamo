@@ -9,6 +9,7 @@ import { queryClient, resetUnauthorized } from "../api/queryClient";
 import { clearReturnPath, resumeGuardedPaths } from "../app/returnPath";
 import { endSecondStep } from "../features/auth/signInFlow";
 import { resetViewAsState } from "../features/viewas/sessionStore";
+import { resetChatRequests } from "./chatSilence";
 import { FakeBroadcastChannel, resetFakeBroadcastChannels } from "./fakeBroadcastChannel";
 import { installFakeRealtime, uninstallFakeRealtime } from "./fakeRealtime";
 import { server, unhandledRequests } from "./server";
@@ -24,6 +25,7 @@ vi.mock("@microsoft/signalr", () => {
 
 beforeEach(() => {
   installFakeRealtime();
+  resetChatRequests();
 });
 
 // The API client needs a browser environment (it calls the page's own origin); the Node-environment tests under config/ never load it.

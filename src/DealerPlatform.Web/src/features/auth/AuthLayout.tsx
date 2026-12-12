@@ -17,7 +17,7 @@ export interface AuthLayoutProps {
 }
 
 /**
- * The frame of the sign-in and account pages (and the other pages outside the staff console: the dealership user's placeholder,
+ * The frame of the sign-in and account pages (and the other pages outside the consoles:
  * not found, access denied): the product name, a card with the page heading, and the content. Focus moves to the heading when the
  * page arrives (on mount) and when its `step` changes; that focus is how screen readers hear where the person now is. A change of
  * title alone never moves focus, so a title can change while someone is typing. On a fresh load (the app's first page) focus is

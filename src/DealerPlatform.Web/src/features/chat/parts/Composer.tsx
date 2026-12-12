@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type FocusEvent, type KeyboardEvent } from "react";
 import { Button, CharacterCount, Field, TextArea } from "../../../ui";
+import shared from "../../../ui/shared.module.css";
 import { bodyProblem, countFrom, maxBodyLength, retryable } from "../chatModel";
 import { chatWords, sendFailureWords, type ChatVoice } from "../chatWords";
 import styles from "./Composer.module.css";
@@ -27,8 +28,11 @@ export interface ComposerProps {
  * keeps its text on any failure; "Send again" (or Send) sends the same message under the same client id until the text is changed.
  * The count shows from 3,500 characters. The server's two body rules are checked first, so they are said here, not by a refusal.
  * When writing ends while focus is in the composer and the control holding it goes, focus moves to the line, not to the page.
+ * Writing that ends during the visit (a refused send, a dealer closed meanwhile) is said once in a polite region that is always present,
+ * so a screen-reader user who pressed Enter hears why; a refusal is a plain line from the moment it is known, never a field error, and
+ * neither a re-read nor "Discard" says it again. Writing not allowed from the start says nothing.
  */
-export function Composer({ voice, attempt, onSend, onEdited, blocked }: ComposerProps) {
+export function Composer({ voice, attempt, onSend, onEdited, blocked: given }: ComposerProps) {
   const [text, setText] = useState("");
   const [problem, setProblem] = useState<string | undefined>(undefined);
   const composing = useRef(false);
@@ -42,6 +46,16 @@ export function Composer({ voice, attempt, onSend, onEdited, blocked }: Composer
   const lineId = useId();
   const sending = attempt?.state === "sending";
   const failure = attempt?.state === "failed" ? attempt.failure : undefined;
+  // A refusal ends writing from the moment it is known (the conversation's own line may follow after a re-read, in the same words).
+  const refusal = failure !== undefined && refusals.has(failure.kind) ? sendFailureWords(failure.kind, voice) : undefined;
+  const blocked = given ?? refusal;
+  // What the polite region says: set once when writing ends after the composer was shown, never for a line there from the start.
+  const [said, setSaid] = useState<string | undefined>(undefined);
+  const [blockedAtStart] = useState(blocked !== undefined);
+  if (blocked !== undefined && !blockedAtStart && said === undefined) {
+    // Following the props during render (the accepted pattern): said once, and kept.
+    setSaid(blocked);
+  }
   const lineOnly = blocked !== undefined && text.trim() === "";
 
   useEffect(() => {
@@ -63,11 +77,21 @@ export function Composer({ voice, attempt, onSend, onEdited, blocked }: Composer
     },
   };
 
+  // Always the first child, whichever branch renders, so it is never remounted (a remount could say it again).
+  const announcer = (
+    <p className={shared.visuallyHidden} aria-live="polite">
+      {said}
+    </p>
+  );
+
   if (lineOnly) {
     return (
-      <p ref={lineRef} tabIndex={-1} className={styles.blocked}>
-        {blocked}
-      </p>
+      <>
+        {announcer}
+        <p ref={lineRef} tabIndex={-1} className={styles.blocked}>
+          {blocked}
+        </p>
+      </>
     );
   }
 
@@ -98,71 +122,77 @@ export function Composer({ voice, attempt, onSend, onEdited, blocked }: Composer
   const error = blocked === undefined ? (problem ?? failed) : undefined;
 
   return (
-    <form
-      ref={formRef}
-      className={styles.composer}
-      onSubmit={(event) => {
-        event.preventDefault();
-        submit();
-      }}
-    >
-      <Field label={chatWords.label} help={blocked === undefined ? chatWords.help : undefined} error={error}>
-        <TextArea
-          value={text}
-          readOnly={sending || blocked !== undefined}
-          aria-describedby={blocked !== undefined ? lineId : showCount ? countId : undefined}
-          {...focusEvents}
-          onChange={(event) => {
-            const next = event.target.value;
-            setText(next);
-            setProblem(undefined);
-            if (failure !== undefined && attempt !== undefined && next.trim() !== attempt.body) onEdited();
-          }}
-          onKeyDown={onKeyDown}
-          onKeyUp={() => {
-            justComposed.current = false;
-          }}
-          onCompositionStart={() => {
-            composing.current = true;
-          }}
-          onCompositionEnd={() => {
-            composing.current = false;
-            justComposed.current = true;
-          }}
-        />
-      </Field>
-      {blocked !== undefined ? (
-        // The same box, kept read only with its unsent text: the line says why.
-        <p id={lineId} className={styles.line}>
-          {blocked}
-        </p>
-      ) : (
-        <CharacterCount id={countId} value={text} max={maxBodyLength} always={showCount} />
-      )}
-      <div className={styles.actions}>
-        {blocked !== undefined ? (
-          <Button
-            variant="secondary"
+    <>
+      {announcer}
+      <form
+        ref={formRef}
+        className={styles.composer}
+        onSubmit={(event) => {
+          event.preventDefault();
+          submit();
+        }}
+      >
+        <Field label={chatWords.label} help={blocked === undefined ? chatWords.help : undefined} error={error}>
+          <TextArea
+            value={text}
+            readOnly={sending || blocked !== undefined}
+            aria-describedby={blocked !== undefined ? lineId : showCount ? countId : undefined}
             {...focusEvents}
-            onClick={() => {
-              setText("");
+            onChange={(event) => {
+              const next = event.target.value;
+              setText(next);
+              setProblem(undefined);
+              if (failure !== undefined && attempt !== undefined && next.trim() !== attempt.body) onEdited();
             }}
-          >
-            {chatWords.discard}
-          </Button>
+            onKeyDown={onKeyDown}
+            onKeyUp={() => {
+              justComposed.current = false;
+            }}
+            onCompositionStart={() => {
+              composing.current = true;
+            }}
+            onCompositionEnd={() => {
+              composing.current = false;
+              justComposed.current = true;
+            }}
+          />
+        </Field>
+        {blocked !== undefined ? (
+          // The same box, kept read only with its unsent text: the line says why.
+          <p id={lineId} className={styles.line}>
+            {blocked}
+          </p>
         ) : (
-          <>
-            {failure !== undefined && retryable.has(failure.kind) && (
-              <Button variant="secondary" {...focusEvents} onClick={submit}>
-                {chatWords.sendAgain}
-              </Button>
-            )}
-            <Button type="submit" variant="primary" busy={sending} {...focusEvents}>
-              {chatWords.send}
-            </Button>
-          </>
+          <CharacterCount id={countId} value={text} max={maxBodyLength} always={showCount} />
         )}
-      </div>
-    </form>
+        <div className={styles.actions}>
+          {blocked !== undefined ? (
+            <Button
+              variant="secondary"
+              {...focusEvents}
+              onClick={() => {
+                setText("");
+              }}
+            >
+              {chatWords.discard}
+            </Button>
+          ) : (
+            <>
+              {failure !== undefined && retryable.has(failure.kind) && (
+                <Button variant="secondary" {...focusEvents} onClick={submit}>
+                  {chatWords.sendAgain}
+                </Button>
+              )}
+              <Button type="submit" variant="primary" busy={sending} {...focusEvents}>
+                {chatWords.send}
+              </Button>
+            </>
+          )}
+        </div>
+      </form>
+    </>
   );
 }
+
+/** Refusals that end writing (said as a plain line, not a field error). */
+const refusals: ReadonlySet<string> = new Set(["cannotReceive", "closed"]);

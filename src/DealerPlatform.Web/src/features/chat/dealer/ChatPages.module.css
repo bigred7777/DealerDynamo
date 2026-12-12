@@ -1,0 +1,19 @@
+.page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+}
+
+.status {
+  margin: 0;
+  color: var(--color-text-muted);
+}
+
+.intro {
+  margin: 0;
+  max-width: 48rem;
+}
+
+.inactive {
+  color: var(--color-text-muted);
+}
