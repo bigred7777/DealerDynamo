@@ -70,7 +70,7 @@
           <li><a href="#staff-limits-settings">Staff console: contract limits and settings</a></li>
           <li><a href="#viewing-as-a-dealer">Viewing as a dealer</a></li>
           <li><a href="#dealer-administration">Dealership administration</a></li>
-          <li><a href="#chat">Chat (in progress)</a></li>
+          <li><a href="#chat">Chat</a></li>
         </ol>
       </nav>
 
@@ -147,15 +147,6 @@
           </div>
           <a class="screen-shot" href="images/mockups/accept-invitation.png">
             <img src="images/mockups/thumbs/accept-invitation.jpg" alt="The set your password page for an invited user, with two password fields and a Set password button." width="640" height="480" loading="lazy" decoding="async">
-          </a>
-        </article>
-        <article class="screen" id="workspace-being-set-up">
-          <div class="screen-text">
-            <h3>Workspace being set up</h3>
-            <p>What a dealership user who is not an administrator sees for now: a short page saying their dealership&#x27;s workspace is not ready yet, and a way to sign out.</p>
-          </div>
-          <a class="screen-shot" href="images/mockups/workspace-being-set-up.png">
-            <img src="images/mockups/thumbs/workspace-being-set-up.jpg" alt="A short page saying the dealership&#x27;s workspace is being set up, with the signed-in demo address and a Sign out button." width="640" height="356" loading="lazy" decoding="async">
           </a>
         </article>
       </section>
@@ -472,78 +463,141 @@
         </article>
       </section>
       <section class="screen-group" id="chat" aria-labelledby="chat-title">
-        <h2 id="chat-title">Chat (in progress)</h2>
-        <p class="screen-group-intro">These are designs for screens that are still being built: chat between colleagues at a dealership, and between a dealership and Dealer Dynamo support.</p>
+        <h2 id="chat-title">Chat</h2>
+        <p class="screen-group-intro">Chat between colleagues at a dealership, and between a dealership and Dealer Dynamo support, with the staff side of support. These screens are built and not yet released.</p>
         <article class="screen" id="chat-colleagues">
           <div class="screen-text">
             <h3>Colleagues</h3>
-            <p>A dealership user&#x27;s list of colleagues, showing who is online and how many messages are unread. People who are no longer active stay listed so past conversations can be read.</p>
+            <p>The start of a dealership user&#x27;s chat: everyone else at the dealership, with whether they are online, away or offline, how many messages are unread and when the last one was sent. Select a name to open the conversation. People who are no longer active stay at the end of the list, so past conversations can still be read.</p>
           </div>
           <a class="screen-shot" href="images/mockups/chat-colleagues.png">
-            <img src="images/mockups/thumbs/chat-colleagues.jpg" alt="The colleagues list for a demo dealership, a table of names with status, unread counts and the time of the last message." width="640" height="360" loading="lazy" decoding="async">
+            <img src="images/mockups/thumbs/chat-colleagues.jpg" alt="The colleagues list for a demo dealership: names with a status dot and word, unread counts and the time of the last message, and one person marked No longer active." width="640" height="260" loading="lazy" decoding="async">
           </a>
         </article>
         <article class="screen" id="chat-colleagues-empty">
           <div class="screen-text">
             <h3>No colleagues yet</h3>
-            <p>What the list says when nobody else at the dealership has an account yet.</p>
+            <p>What the colleagues page says when nobody else at the dealership can chat yet. People appear here, with their status, as the dealership adds them.</p>
           </div>
           <a class="screen-shot" href="images/mockups/chat-colleagues-empty.png">
-            <img src="images/mockups/thumbs/chat-colleagues-empty.jpg" alt="The colleagues page saying nobody else at the dealership has an account yet." width="640" height="240" loading="lazy" decoding="async">
+            <img src="images/mockups/thumbs/chat-colleagues-empty.jpg" alt="The colleagues page saying nobody else at your dealership can chat yet." width="640" height="240" loading="lazy" decoding="async">
           </a>
         </article>
         <article class="screen" id="chat-conversation">
           <div class="screen-text">
             <h3>Conversation with a colleague</h3>
-            <p>A conversation between two people at the same dealership, grouped by day, with a box for the next message.</p>
+            <p>A conversation between two people at the same dealership, grouped under Yesterday and Today, with the colleague&#x27;s status under their name. Type in the box and press Enter or Send, or Shift+Enter for a new line. Earlier messages load when asked for.</p>
           </div>
           <a class="screen-shot" href="images/mockups/chat-conversation.png">
-            <img src="images/mockups/thumbs/chat-conversation.jpg" alt="A chat between two demo colleagues over two days, with a message being typed at the bottom." width="640" height="540" loading="lazy" decoding="async">
+            <img src="images/mockups/thumbs/chat-conversation.jpg" alt="A chat between two demo colleagues over two days, the viewer&#x27;s own messages on the right, with a reply typed in the message box." width="640" height="470" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="chat-conversation-inactive">
+          <div class="screen-text">
+            <h3>Colleague no longer active</h3>
+            <p>A conversation with someone who is no longer active at the dealership. It can still be read, and a line in place of the message box says new messages cannot be sent.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/chat-conversation-inactive.png">
+            <img src="images/mockups/thumbs/chat-conversation-inactive.jpg" alt="A short conversation with a demo colleague marked No longer active, ending with a line saying it can be read but new messages cannot be sent." width="640" height="280" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="chat-send-refused">
+          <div class="screen-text">
+            <h3>Message not delivered</h3>
+            <p>If a colleague can no longer receive messages when you send one, the message is not sent and its text stays in the box, so nothing is lost. A line says why, and Discard clears the box.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/chat-send-refused.png">
+            <img src="images/mockups/thumbs/chat-send-refused.jpg" alt="A conversation where the message box still holds unsent text, with a line saying the colleague can no longer receive messages and a Discard button." width="640" height="320" loading="lazy" decoding="async">
           </a>
         </article>
         <article class="screen" id="chat-support">
           <div class="screen-text">
             <h3>Dealer Dynamo support</h3>
-            <p>The dealership&#x27;s conversation with Dealer Dynamo. Everyone at the dealership who can use support sees it, and replies from the team show as “DealerDynamo support”.</p>
+            <p>The dealership&#x27;s conversation with Dealer Dynamo. Everyone at the dealership who can use support sees it, and every reply from the team shows as “DealerDynamo support”.</p>
           </div>
           <a class="screen-shot" href="images/mockups/chat-support.png">
-            <img src="images/mockups/thumbs/chat-support.jpg" alt="The dealership&#x27;s support conversation, with messages from two demo dealership users and replies signed DealerDynamo support." width="640" height="500" loading="lazy" decoding="async">
+            <img src="images/mockups/thumbs/chat-support.jpg" alt="The dealership&#x27;s support conversation, with messages from two demo dealership users and replies shown as from DealerDynamo support." width="640" height="460" loading="lazy" decoding="async">
           </a>
         </article>
         <article class="screen" id="chat-reconnecting">
           <div class="screen-text">
             <h3>Reconnecting</h3>
-            <p>The same conversation when the connection drops. A notice at the top says new messages may be delayed.</p>
+            <p>When the live connection drops, a line across the top says new messages may be delayed. The page keeps working meanwhile and catches up once the connection is back.</p>
           </div>
           <a class="screen-shot" href="images/mockups/chat-reconnecting.png">
-            <img src="images/mockups/thumbs/chat-reconnecting.jpg" alt="The support conversation with a notice across the top saying it is reconnecting and new messages may be delayed." width="640" height="525" loading="lazy" decoding="async">
+            <img src="images/mockups/thumbs/chat-reconnecting.jpg" alt="The support conversation with a line across the top saying it is reconnecting and new messages may be delayed." width="640" height="480" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="chat-support-not-available">
+          <div class="screen-text">
+            <h3>Support not available</h3>
+            <p>What a dealership user sees if they are not allowed to write to Dealer Dynamo support. It tells them to ask their administrator, and support is not in their menu.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/chat-support-not-available.png">
+            <img src="images/mockups/thumbs/chat-support-not-available.jpg" alt="The support page saying DealerDynamo support is not available to you, with a link back to the colleagues list." width="640" height="240" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="admin-chat-menu">
+          <div class="screen-text">
+            <h3>Chat in the administration menu</h3>
+            <p>Dealership administrators reach chat from the last entry of the administration menu. Its number counts every unread message, from colleagues and from support together.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/admin-chat-menu.png">
+            <img src="images/mockups/thumbs/admin-chat-menu.jpg" alt="The administration overview for a demo dealership, with a Chat entry at the end of the menu showing 4 unread messages." width="640" height="320" loading="lazy" decoding="async">
           </a>
         </article>
         <article class="screen" id="staff-chat-inbox">
           <div class="screen-text">
             <h3>Staff: dealer chat inbox</h3>
-            <p>The staff list of dealerships that have written in, with those still waiting for a reply first.</p>
+            <p>Every dealership that has written to support, with those waiting longest for a reply first, and how many are waiting. The Dealer chat entry in the staff menu shows the same number on every page.</p>
           </div>
           <a class="screen-shot" href="images/mockups/staff-chat-inbox.png">
-            <img src="images/mockups/thumbs/staff-chat-inbox.jpg" alt="The staff dealer chat list, a table of five demo dealerships with their account status and whether they are waiting or answered." width="640" height="300" loading="lazy" decoding="async">
+            <img src="images/mockups/thumbs/staff-chat-inbox.jpg" alt="The staff dealer chat list, a table of five demo dealerships with their account status and whether they are waiting, answered or closed, and the number 3 beside Dealer chat in the menu." width="640" height="310" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="staff-chat-inbox-empty">
+          <div class="screen-text">
+            <h3>Staff: no conversations yet</h3>
+            <p>What the inbox says before any dealership has written. It explains how to start a conversation from a dealer&#x27;s page.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/staff-chat-inbox-empty.png">
+            <img src="images/mockups/thumbs/staff-chat-inbox-empty.jpg" alt="The staff dealer chat page with an empty table saying no dealer has written yet, and a link to Dealers." width="640" height="260" loading="lazy" decoding="async">
           </a>
         </article>
         <article class="screen" id="staff-chat-dealer">
           <div class="screen-text">
             <h3>Staff: a dealership&#x27;s conversation</h3>
-            <p>Staff read and reply to one dealership&#x27;s conversation. A note reminds them that the dealership sees every staff reply as from Dealer Dynamo support.</p>
+            <p>Staff read and reply to one dealership&#x27;s conversation, with its account status and how long it has been waiting. Dealership users show by name and other staff by their email address, and a note reminds staff that the dealership sees every reply as from Dealer Dynamo support.</p>
           </div>
           <a class="screen-shot" href="images/mockups/staff-chat-dealer.png">
-            <img src="images/mockups/thumbs/staff-chat-dealer.jpg" alt="A demo dealership&#x27;s support conversation as staff see it, with a note that the dealership sees replies as from DealerDynamo support and a reply box." width="640" height="530" loading="lazy" decoding="async">
+            <img src="images/mockups/thumbs/staff-chat-dealer.jpg" alt="A demo dealership&#x27;s support conversation as staff see it, with the account status, how long it has been waiting, a reply box and a link to the dealer&#x27;s page." width="640" height="480" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="staff-chat-suspended">
+          <div class="screen-text">
+            <h3>Staff: a suspended dealer&#x27;s conversation</h3>
+            <p>Staff can still reply to a suspended dealer. A banner explains that its users cannot sign in, so they will see the reply only once the dealer is reactivated.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/staff-chat-suspended.png">
+            <img src="images/mockups/thumbs/staff-chat-suspended.jpg" alt="A suspended demo dealer&#x27;s conversation as staff see it, with a banner saying the dealer is suspended above the messages and the reply box." width="640" height="380" loading="lazy" decoding="async">
           </a>
         </article>
         <article class="screen" id="staff-chat-closed">
           <div class="screen-text">
             <h3>Staff: a closed dealer&#x27;s conversation</h3>
-            <p>A closed dealer&#x27;s conversation can still be read, but there is no box to reply.</p>
+            <p>A closed dealer&#x27;s conversation can still be read, but a line takes the place of the reply box.</p>
           </div>
           <a class="screen-shot" href="images/mockups/staff-chat-closed.png">
-            <img src="images/mockups/thumbs/staff-chat-closed.jpg" alt="A closed demo dealer&#x27;s conversation as staff see it, ending with a note that it can be read but not replied to." width="640" height="360" loading="lazy" decoding="async">
+            <img src="images/mockups/thumbs/staff-chat-closed.jpg" alt="A closed demo dealer&#x27;s conversation as staff see it, ending with a line saying it can be read but not replied to." width="640" height="360" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="staff-dealer-open-chat">
+          <div class="screen-text">
+            <h3>Staff: Open chat on a dealer&#x27;s page</h3>
+            <p>Every dealer&#x27;s page has an Open chat button that goes straight to that dealership&#x27;s conversation, whatever the dealer&#x27;s status. Staff can start a conversation this way before the dealership has written.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/staff-dealer-open-chat.png">
+            <img src="images/mockups/thumbs/staff-dealer-open-chat.jpg" alt="A demo dealer&#x27;s page in the staff console with the Open chat, View as dealer admin and Change status buttons." width="640" height="230" loading="lazy" decoding="async">
           </a>
         </article>
       </section>

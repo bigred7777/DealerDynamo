@@ -16,7 +16,7 @@ The public website for Dealer Dynamo: a landing page and a page of product scree
 ## The screens page
 
 `screens.html` shows one picture per screen design, under headings that follow the product's areas: signing in, the staff console,
-viewing as a dealer, the dealership administration area and chat (in progress, designs for screens still being built). Each screen has
+viewing as a dealer, the dealership administration area and chat (built, not yet released). Each screen has
 a heading, one to three sentences on what it is for, and a thumbnail that links to the full-size picture. All data in the pictures is
 made-up demo data (Harbor Motors and other invented dealers, `example.com` addresses and fictional 555 phone numbers).
 
