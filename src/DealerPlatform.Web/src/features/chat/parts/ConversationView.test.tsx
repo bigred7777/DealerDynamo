@@ -66,6 +66,8 @@ const box = () => screen.findByRole("textbox", { name: "Message" });
 const log = () => screen.getByRole("log", { name: "Messages" });
 const arrivals = () => screen.getByTestId("chat-arrivals");
 const sendPath = (thread: string) => `/api/chat/threads/${thread}/messages`;
+/** Text queries for what is shown, not the composer's hidden announcement of the same words. */
+const visibleOnly = { ignore: "script, style, [aria-live]" };
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -174,7 +176,7 @@ describe("ConversationView: sending", () => {
     fake.resetRateLimit();
     fake.setActive(dana, false);
     fireEvent.keyDown(input, { key: "Enter" });
-    expect(await screen.findByText("This colleague can no longer receive messages. You can still read your conversation.")).toBeInTheDocument();
+    expect(await screen.findByText("This colleague can no longer receive messages. You can still read your conversation.", visibleOnly)).toBeInTheDocument();
     expect(input).toHaveValue("Busy?");
     expect(input).toHaveAttribute("readonly");
     expect(screen.queryByRole("button", { name: "Send" })).not.toBeInTheDocument();
@@ -413,7 +415,7 @@ describe("ConversationView: who wrote it", () => {
     await vi.waitFor(() => {
       expect(screen.queryByRole("button", { name: "Send" })).not.toBeInTheDocument();
     });
-    expect(screen.getByText("This dealer is closed. You can read the conversation but not reply.")).toBeInTheDocument();
+    expect(screen.getByText("This dealer is closed. You can read the conversation but not reply.", visibleOnly)).toBeInTheDocument();
     expect(input).toHaveValue("Too late");
   });
 });
@@ -704,7 +706,7 @@ describe("ConversationView: switching conversation", () => {
     fake.setActive(dana, false);
     fireEvent.change(input, { target: { value: "Same words" } });
     fireEvent.keyDown(input, { key: "Enter" });
-    expect(await screen.findByText("This colleague can no longer receive messages. You can still read your conversation.")).toBeInTheDocument();
+    expect(await screen.findByText("This colleague can no longer receive messages. You can still read your conversation.", visibleOnly)).toBeInTheDocument();
     await appSettled();
 
     fireEvent.click(screen.getByRole("button", { name: "Open the other conversation" }));
@@ -743,7 +745,7 @@ describe("ConversationView: when writing ends", () => {
     fireEvent.change(input, { target: { value: "Unsent words" } });
     input.focus();
     fireEvent.keyDown(input, { key: "Enter" });
-    const line = await screen.findByText("This colleague can no longer receive messages. You can still read your conversation.");
+    const line = await screen.findByText("This colleague can no longer receive messages. You can still read your conversation.", visibleOnly);
     expect(line.tagName).toBe("P");
     expect(input).toHaveValue("Unsent words");
     expect(input).toHaveAttribute("readonly");
@@ -754,9 +756,71 @@ describe("ConversationView: when writing ends", () => {
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: "Discard" }));
     expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
-    const alone = screen.getByText("This colleague can no longer receive messages. You can still read your conversation.");
+    const alone = screen.getByText("This colleague can no longer receive messages. You can still read your conversation.", visibleOnly);
     expect(alone).toHaveFocus();
     expect(await axe(document.body)).toHaveNoViolations();
+  });
+
+  /** How many times `text` stands in the page's polite live regions (each region's own words). */
+  const saidPolitely = (text: string) =>
+    [...document.querySelectorAll('[aria-live="polite"], [role="status"]')].filter((region) => region.textContent.includes(text)).length;
+
+  it("A_refused_send_is_announced_once (dealership side)", async () => {
+    const fake = dealer();
+    const thread = fake.seedDirect(dana, [fromDana("Bye")]);
+    show(dealerThreadSource(thread));
+    const input = await box();
+    const line = "This colleague can no longer receive messages. You can still read your conversation.";
+    expect(saidPolitely(line)).toBe(0);
+    fake.setActive(dana, false);
+    fireEvent.change(input, { target: { value: "Unsent words" } });
+    input.focus();
+    fireEvent.keyDown(input, { key: "Enter" });
+    await screen.findByText(line, { selector: "p[id]" });
+    expect(saidPolitely(line)).toBe(1);
+    expect(screen.queryByText("Error:")).not.toBeInTheDocument();
+    expect(await axe(document.body)).toHaveNoViolations();
+
+    // A re-read and Discard say nothing more.
+    act(() => {
+      fakeRealtime().emit("message", { threadId: thread, seq: 1 });
+    });
+    await appSettled();
+    expect(saidPolitely(line)).toBe(1);
+    await userEvent.setup().click(screen.getByRole("button", { name: "Discard" }));
+    expect(saidPolitely(line)).toBe(1);
+    expect(await axe(document.body)).toHaveNoViolations();
+  });
+
+  it("A_refused_send_is_announced_once (staff side, dealer closed)", async () => {
+    const fake = fakeChatServer({ caller: { kind: "staff", subject: staff }, tenants: [{ tenantId: tenant, name: "Example Motors" }], now });
+    server.use(...fake.handlers);
+    show(staffSupportSource(tenant), { kind: "staff" });
+    const input = await box();
+    const line = "This dealer is closed. You can read the conversation but not reply.";
+    fake.setTenantStatus(tenant, "Closed");
+    fireEvent.change(input, { target: { value: "Too late" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await vi.waitFor(() => {
+      expect(screen.queryByRole("button", { name: "Send" })).not.toBeInTheDocument();
+    });
+    // The re-read that finds the dealer closed has landed: still said once, never as an error.
+    await appSettled();
+    expect(saidPolitely(line)).toBe(1);
+    expect(screen.queryByText("Error:")).not.toBeInTheDocument();
+    await userEvent.setup().click(screen.getByRole("button", { name: "Discard" }));
+    expect(saidPolitely(line)).toBe(1);
+    expect(await axe(document.body)).toHaveNoViolations();
+  });
+
+  it("Read_only_from_the_start_announces_nothing", async () => {
+    const fake = dealer();
+    const thread = fake.seedDirect(dana, [fromDana("Bye")]);
+    show(dealerThreadSource(thread, { canWrite: false }));
+    const line = await screen.findByText("You can read this conversation but not send new messages.");
+    expect(line).toBeInTheDocument();
+    await appSettled();
+    expect(saidPolitely("You can read this conversation")).toBe(0);
   });
 
   it("Writing_ending_with_an_empty_box_moves_focus_to_the_line", async () => {
@@ -773,7 +837,7 @@ describe("ConversationView: when writing ends", () => {
     act(() => {
       fakeRealtime().emit("support", { tenantId: tenant, seq: 1 });
     });
-    const line = await screen.findByText("This dealer is closed. You can read the conversation but not reply.");
+    const line = await screen.findByText("This dealer is closed. You can read the conversation but not reply.", visibleOnly);
     await vi.waitFor(() => {
       expect(line).toHaveFocus();
     });
