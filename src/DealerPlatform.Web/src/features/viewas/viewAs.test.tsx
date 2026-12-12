@@ -14,6 +14,7 @@ import { RequireStaff } from "../../app/RequireStaff";
 import { routes } from "../../app/routes";
 import { useAuth } from "../../app/useAuth";
 import { fakeAccountServer } from "../../test/fakeAccount";
+import { fakeRealtime } from "../../test/fakeRealtime";
 import { adminConnection, fakeAdminServer, fakeSessionId, liveSession, type AdminEntitlement, type SessionFixture } from "../../test/fixtures/admin";
 import { anyDealerOnboarding } from "../../test/fixtures/onboarding";
 import { fakeDealer, fakeRooftopId, fakeServerNow, fakeTenantList, tenantDetail, tenantSummary } from "../../test/fixtures/tenants";
@@ -203,6 +204,16 @@ async function openDialog(rig: Rig) {
 }
 
 describe("starting a view", () => {
+  it("Viewing_as_a_dealer_keeps_only_the_staff_connection", async () => {
+    const rig = setup({ route: paths.viewAs(tenantId).overview, sessions: [liveSession(1)] });
+    await nameShown();
+    await rig.user.click(within(screen.getByRole("navigation", { name: "Main menu" })).getByRole("link", { name: "Usage" }));
+    expect(await screen.findByRole("heading", { level: 1, name: "Usage" })).toBeInTheDocument();
+    await tick();
+    expect(fakeRealtime().openUrls()).toEqual(["/hubs/staff"]);
+    expect(fakeRealtime().starts.map((s) => s.url)).toEqual(["/hubs/staff"]);
+  });
+
   it("Start_needs_a_reason_and_opens_the_dealers_area", async () => {
     const rig = setup({ route: paths.dealer(tenantId) });
     const dialog = await openDialog(rig);

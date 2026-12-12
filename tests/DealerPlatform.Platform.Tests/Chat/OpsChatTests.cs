@@ -195,8 +195,13 @@ public sealed class OpsChatTests : IAsyncLifetime
         await Keep("messages", await user.GetAsync($"/api/chat/threads/{support}/messages"), true);
         await Keep("after", await user.GetAsync($"/api/chat/threads/{support}/messages?after={seq - 1}"), true);
         await Keep("before", await user.GetAsync($"/api/chat/threads/{support}/messages?before={seq + 1}"), true);
-        await Keep("send", await user.PostAsJsonAsync($"/api/chat/threads/{support}/messages", new { clientMessageId = Guid.NewGuid(), body = "Thanks" }),
+        var thanks = Guid.NewGuid();
+        await Keep("send", await user.PostAsJsonAsync($"/api/chat/threads/{support}/messages", new { clientMessageId = thanks, body = "Thanks" }),
             false, HttpStatusCode.Created);
+        // The replay of the dealer's own message (200, the stored message) and an error for the same thread carry no staff identity either.
+        await Keep("replay", await user.PostAsJsonAsync($"/api/chat/threads/{support}/messages", new { clientMessageId = thanks, body = "Thanks" }), false);
+        await Keep("invalid send", await user.PostAsJsonAsync($"/api/chat/threads/{support}/messages", new { clientMessageId = Guid.NewGuid(), body = " " }),
+            false, HttpStatusCode.BadRequest);
         await Keep("messages after send", await user.GetAsync($"/api/chat/threads/{support}/messages"), true);
         await Keep("summary", await user.GetAsync("/api/chat/summary"), false);
         await Keep("colleagues", await user.GetAsync("/api/chat/colleagues"), false);
@@ -541,6 +546,31 @@ public sealed class OpsChatTests : IAsyncLifetime
 
         // Another staff member is not limited by it.
         await OpsSentAsync(await OperatorAsync(), d.TenantId, "From a colleague");
+    }
+
+    [Fact]
+    public async Task A_staff_replay_is_not_counted_against_the_limit()
+    {
+        var d = await DealershipAsync(1, 0);
+        var op = await OperatorAsync();
+        const int sent = 3;
+        var replayed = Guid.NewGuid();
+        await OpsSentAsync(op, d.TenantId, "Message 0", replayed);
+        for (var i = 1; i < sent; i++)
+            await OpsSentAsync(op, d.TenantId, $"Message {i}");
+
+        // A replay answers the stored message (200) and never spends the allowance, however often it comes.
+        for (var i = 0; i < 2 * ChatRateLimit.Limit; i++)
+        {
+            var replay = await JsonAsync(await OpsSendAsync(op, d.TenantId, replayed, "Message 0"));
+            Assert.Equal(1, replay.GetProperty("seq").GetInt64());
+        }
+
+        // The rest of the allowance is intact: exactly Limit - sent more new messages, then refused.
+        for (var i = sent; i < ChatRateLimit.Limit; i++)
+            await OpsSentAsync(op, d.TenantId, $"Message {i}");
+        await ProblemAsync(await OpsSendAsync(op, d.TenantId, Guid.NewGuid(), "One too many"), HttpStatusCode.TooManyRequests, RateLimitedType);
+        Assert.Equal(ChatRateLimit.Limit, await MessageCountAsync(d.TenantId));
     }
 
     [Fact]

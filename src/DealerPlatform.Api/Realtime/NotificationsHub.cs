@@ -1,4 +1,6 @@
 using DealerPlatform.Api.Auth;
+using DealerPlatform.Api.Authorization;
+using DealerPlatform.Api.Chat;
 using Microsoft.AspNetCore.SignalR;
 
 namespace DealerPlatform.Api.Realtime;
@@ -6,7 +8,9 @@ namespace DealerPlatform.Api.Realtime;
 /// <summary>
 /// Real-time notifications for signed-in tenant users, at <c>/hubs/notifications</c> (WebSockets only). Clients call nothing; the
 /// server sends <c>notify(type, payload)</c> to the tenant group and <c>assigned(type, payload)</c> to the assignee's user group
-/// (the Workers process sends through the Redis backplane).
+/// (the Workers process sends through the Redis backplane), and the API sends <c>chat(type, payload)</c> (chat plan Task 5,
+/// <see cref="ChatNudges"/>): <c>message</c> <c>{ threadId, seq }</c> to the two members' user groups or to the support group,
+/// <c>presence</c> <c>{ userId }</c> to the tenant group. Identifiers only.
 /// <para>
 /// Who may connect (all checked on the HTTP handshake, before SignalR runs): an allowed <c>Origin</c>
 /// (<see cref="HubOriginMiddleware"/>); a full (MFA-done) session (the default policy and the MFA gate); a tenant user whose user
@@ -14,7 +18,9 @@ namespace DealerPlatform.Api.Realtime;
 /// <see cref="OnConnectedAsync"/> re-checks that the request resolved to a tenant user and aborts otherwise.
 /// </para>
 /// <para>
-/// On connect the connection joins <c>t:{tenantId}</c> and <c>u:{userId}</c>. A live connection is re-validated every
+/// On connect the connection joins <c>t:{tenantId}</c> and <c>u:{userId}</c>, and <see cref="SupportGroup"/> when the user holds
+/// <c>chat.support</c> at connect (read once; a later change takes effect on the next connect, and the endpoints check the permission on
+/// every read, so a stale membership costs identifiers only). A live connection is re-validated every
 /// <see cref="RealtimeOptions.RevalidationInterval"/> (<see cref="ConnectionRevalidator"/>): a changed security stamp (password
 /// reset), a disabled user or a suspended tenant is disconnected at the next check, and the reconnect is refused. The connection
 /// also closes when the sign-in cookie it was opened with expires (<c>CloseOnAuthenticationExpiration</c>).
@@ -26,8 +32,14 @@ namespace DealerPlatform.Api.Realtime;
 /// After a close, reconnect with the current cookie (a refused handshake means: sign in again).
 /// </para>
 /// </summary>
-public sealed partial class NotificationsHub(ConnectionRevalidator revalidator, ILogger<NotificationsHub> logger) : Hub
+public sealed partial class NotificationsHub(ConnectionRevalidator revalidator, TimeProvider time, ILogger<NotificationsHub> logger) : Hub
 {
+    /// <summary>The client method for chat nudges: <c>chat(type, payload)</c>.</summary>
+    public const string ChatMethod = "chat";
+
+    /// <summary>The longest the connect waits for the user's permissions before going on without the support group.</summary>
+    public static readonly TimeSpan PermissionReadBound = TimeSpan.FromSeconds(5);
+
     /// <summary>The client method the server invokes: <c>notify(type, payload)</c>.</summary>
     public const string NotifyMethod = "notify";
 
@@ -37,6 +49,9 @@ public sealed partial class NotificationsHub(ConnectionRevalidator revalidator, 
     public static string TenantGroup(Guid tenantId) => $"t:{tenantId:D}";
 
     public static string UserGroup(Guid userId) => $"u:{userId:D}";
+
+    /// <summary>The dealership's users who held <c>chat.support</c> when they connected: they hear the support conversation's nudges.</summary>
+    public static string SupportGroup(Guid tenantId) => $"t:{tenantId:D}:support";
 
     public override async Task OnConnectedAsync()
     {
@@ -51,9 +66,38 @@ public sealed partial class NotificationsHub(ConnectionRevalidator revalidator, 
 
         await Groups.AddToGroupAsync(Context.ConnectionId, TenantGroup(tenantId), Context.ConnectionAborted);
         await Groups.AddToGroupAsync(Context.ConnectionId, UserGroup(userId), Context.ConnectionAborted);
+        if (await HoldsSupportAsync(Context.GetHttpContext()!.RequestServices, tenantId, userId))
+            await Groups.AddToGroupAsync(Context.ConnectionId, SupportGroup(tenantId), Context.ConnectionAborted);
         revalidator.Watch(Context, tenantId, userId);
         await base.OnConnectedAsync();
     }
+
+    /// <summary>
+    /// Whether the user holds <c>chat.support</c> (anywhere, the endpoints' rule), read through the handshake request's
+    /// <see cref="IPermissionService"/> (Redis cached, else SQL) within <see cref="PermissionReadBound"/>. Any failure, a timeout included,
+    /// answers false: the connection goes on without the support group (logged with the tenant and the error type only).
+    /// </summary>
+    private async Task<bool> HoldsSupportAsync(IServiceProvider requestServices, Guid tenantId, Guid userId)
+    {
+        try
+        {
+            using var timeout = new CancellationTokenSource(PermissionReadBound, time);
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token, Context.ConnectionAborted);
+            var permissions = await requestServices.GetRequiredService<IPermissionService>().GetAsync(userId, linked.Token)
+                .WaitAsync(PermissionReadBound, time, Context.ConnectionAborted);
+            return permissions.HasAnywhere(ChatService.SupportPermission);
+        }
+#pragma warning disable CA1031 // A failed permission read must not abort the connection: it only leaves out the support group.
+        catch (Exception e)
+#pragma warning restore CA1031
+        {
+            LogPermissionReadFailed(logger, tenantId, e.GetType().Name);
+            return false;
+        }
+    }
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Hub connection of tenant {TenantId}: permission read failed ({ErrorType}); support nudges left out")]
+    private static partial void LogPermissionReadFailed(ILogger logger, Guid tenantId, string errorType);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Hub connection without a tenant user aborted")]
     private static partial void LogRefused(ILogger logger);
