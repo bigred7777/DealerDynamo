@@ -63,6 +63,8 @@ export function HistoryPage() {
 
   const onShowMore = () => {
     if (more.isFetching) return;
+    // The live region then says only this read's failure, if it fails.
+    setAnnouncement("");
     awaiting.current = true;
     if (showMore) void more.refetch();
     else setAnchor(first.data?.at(-1));
@@ -95,8 +97,9 @@ export function HistoryPage() {
         <Button variant="secondary" busy={shown.isFetching} onClick={refresh}>
           Refresh
         </Button>
+        {/* Refresh's outcome, or a failed "Show more" (its note below is outside any live region). */}
         <span aria-live="polite" aria-atomic="true" className={shared.visuallyHidden}>
-          {announcement}
+          {announcement !== "" ? announcement : moreFailed ? "Older changes could not be loaded" : ""}
         </span>
       </div>
       <section className={styles.history} aria-labelledby={headingId}>

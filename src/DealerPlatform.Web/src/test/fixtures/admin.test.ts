@@ -662,6 +662,61 @@ describe("fakeAdminServer: impersonation sessions", () => {
   });
 });
 
+describe("fakeAdminServer: session routes for view as dealer (Task 10)", () => {
+  const base = `/ops/tenants/${tenantId}/impersonation`;
+  const dateOf = async (method: string, path: string, body?: unknown) => {
+    const init: RequestInit = { method, headers: { "X-CSRF-TOKEN": testAntiforgeryToken, "Content-Type": "application/json" } };
+    if (body !== undefined) init.body = JSON.stringify(body);
+    return (await fetch(new URL(path, globalThis.location.origin), init)).headers.get("Date");
+  };
+
+  it("sends the server's clock in a Date header on every session route, as Kestrel does", async () => {
+    let clock = fakeServerNow.getTime();
+    asOperator({ now: () => new Date(clock) });
+    expect(await dateOf("GET", base)).toBe(fakeServerNow.toUTCString());
+    clock += 90_000;
+    expect(await dateOf("POST", base, { reason: "Help" })).toBe(new Date(clock).toUTCString());
+    expect(await dateOf("POST", `${base}/${session}/renew`)).toBe(new Date(clock).toUTCString());
+    expect(await dateOf("DELETE", `${base}/${session}`)).toBe(new Date(clock).toUTCString());
+  });
+
+  it("loses the answer of the next start after creating the session, once", async () => {
+    const fake = asOperator({ sessions: [] });
+    fake.loseNextStartResponse();
+    await expect(call("POST", base, { body: { reason: "Help" } })).rejects.toThrow();
+    expect(fake.sessions()).toEqual([expect.objectContaining({ mine: true, reason: "Help", endedAt: null })]);
+    expect((await call("POST", base, { body: { reason: "Again" } })).status).toBe(201);
+    expect(fake.sessions()).toHaveLength(2);
+  });
+
+  it("moves a session's expiry, as a renewal in another tab does", async () => {
+    const fake = asOperator();
+    fake.setSessionExpiry(session, minutes(45));
+    expect((await call("GET", base)).body).toEqual([expect.objectContaining({ sessionId: session, expiresAt: minutes(45) })]);
+  });
+
+  it("makes a session another staff member's: listed as not mine, refused as impersonation-invalid", async () => {
+    const fake = asOperator();
+    fake.setSessionMine(session, false);
+    expect((await call("GET", base)).body).toEqual([expect.objectContaining({ mine: false })]);
+    expect((await call("GET", "/api/admin/overview", { headers: viewing(session) })).reasonCode).toBe("impersonation-invalid");
+  });
+
+  it("answers a renew or an end that meets a change at the same moment with 409, changing nothing, once", async () => {
+    const fake = asOperator();
+    fake.raceNext("renew");
+    const renew = await call("POST", `${base}/${session}/renew`);
+    expect([renew.status, renew.type]).toEqual([409, type("impersonation-expired")]);
+    expect(fake.sessions()[0]?.expiresAt).toBe(minutes(20));
+    expect((await call("POST", `${base}/${session}/renew`)).status).toBe(200);
+    fake.raceNext("end");
+    const end = await call("DELETE", `${base}/${session}`);
+    expect([end.status, end.type]).toEqual([409, type("conflict")]);
+    expect(fake.sessions()[0]?.endedAt).toBeNull();
+    expect((await call("DELETE", `${base}/${session}`)).status).toBe(204);
+  });
+});
+
 describe("fakeAdminServer: holding a request", () => {
   it("answers a held request only after release", async () => {
     const fake = withFake();

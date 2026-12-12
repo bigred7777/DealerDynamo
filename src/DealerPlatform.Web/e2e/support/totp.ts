@@ -46,3 +46,36 @@ export function codeForStep(key: string, step: number): string {
 export function msUntilStep(step: number, epochMs: number): number {
   return Math.max(0, step * stepSeconds * 1000 - epochMs);
 }
+
+/** Where the last time step a code was sent for is kept: a file for the long-lived operator, memory for a throwaway account. */
+export interface StepStore {
+  last(): number;
+  save(step: number): void;
+}
+
+/** A step store in memory, for an account that lives only as long as one run of the suite (nothing is written to disk). */
+export function memoryStepStore(): StepStore {
+  let last = 0;
+  return {
+    last: () => last,
+    save: (step) => {
+      last = step;
+    },
+  };
+}
+
+/**
+ * A code from a time step no earlier sign-in of this account used. Waiting for the clock (at most one 30-second step) is the
+ * authenticator's own rule, not a wait for the page: the server accepts each code once.
+ */
+export async function freshCode(key: string, steps: StepStore): Promise<string> {
+  const step = Math.max(stepAt(Date.now()), steps.last() + 1);
+  const wait = msUntilStep(step, Date.now());
+  if (wait > 0) {
+    await new Promise((resolve) => {
+      setTimeout(resolve, wait + 250);
+    });
+  }
+  steps.save(step);
+  return codeForStep(key, step);
+}

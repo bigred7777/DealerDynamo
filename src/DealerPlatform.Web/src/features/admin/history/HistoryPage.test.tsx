@@ -275,12 +275,16 @@ describe("HistoryPage", () => {
     const more = screen.getByRole("button", { name: "Show more" });
     await user.click(more);
     expect(await screen.findByText("Older changes could not be loaded. Try Show more again.")).toBeInTheDocument();
+    // Announced as a failed Refresh is: in the page's live region.
+    const live = screen.getByText("Older changes could not be loaded", { exact: true }).closest("[aria-live='polite']");
+    expect(live).not.toBeNull();
     expect(await sentences()).toHaveLength(50);
     expect(more).toHaveFocus();
     fail = false;
     await user.click(more);
     await waitFor(async () => { expect(await sentences()).toHaveLength(80); });
     expect(screen.queryByText("Older changes could not be loaded. Try Show more again.")).not.toBeInTheDocument();
+    expect(live?.textContent).toBe("");
     // Dealer mode, so the count follows the area's dealer policy: a 503 is retried twice (three requests), then the one that worked.
     expect(larger).toEqual(["failed", "failed", "failed", "answered"]);
   });

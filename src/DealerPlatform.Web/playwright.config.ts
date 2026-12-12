@@ -10,6 +10,8 @@ import { localTarget } from "./config/e2eTarget";
 //   for example https://localhost:52133. That project signs in at this address itself, so it does not need DP_E2E_BASE_URL.
 // - DP_E2E_ALLOW_REMOTE=1: run against an address that is not this machine. Without it, both addresses must be localhost, 127.0.0.1
 //   or ::1 (config/e2eTarget.ts), because the suite creates test dealers that cannot be deleted.
+// - DP_E2E_MAIL_FOLDER: where the API writes account emails in development (default playwright/.mail, the folder the AppHost sets);
+//   the dealer administration specs read invitations there (e2e/support/mail.ts). Never a real mailbox.
 // - DP_E2E_CHROMIUM_PATH: a Chrome or Chromium to use instead of Playwright's own (`npx playwright install chromium`), on a machine
 //   where that download is not possible.
 const executablePath = process.env["DP_E2E_CHROMIUM_PATH"];

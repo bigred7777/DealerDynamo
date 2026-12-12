@@ -5,6 +5,7 @@ import { ApiError, toApiError } from "../../api/problem";
 import { dealerKey, useDealer } from "../dealers/useDealer";
 import type { Entitlement } from "../limits/limitRows";
 import { entitlementsKey, fetchEntitlements, limitsKey } from "../limits/useContractLimits";
+import { clockOffset } from "../../app/serverClock";
 import { pollInterval, type StepStatus } from "./onboardingStatus";
 import type { Connection, TrackView } from "./types";
 
@@ -60,16 +61,8 @@ export interface UseOnboardingOptions {
 /** Why the last re-read failed while data is on screen: `forbidden` (403) or `failed` (anything else). */
 export type RefreshProblem = "forbidden" | "failed";
 
-/** An offset beyond this is not believed (a wrong `Date` header, a proxy's cache): treated as none. */
-export const maxClockOffsetMs = 60 * 60_000;
-
-/** How far the server's clock (its `Date` header) is ahead of the injected one at `readAt`; 0 without a header or beyond an hour. */
-export function clockOffset(dateHeader: string | null, readAt: number): number {
-  const server = dateHeader === null ? Number.NaN : Date.parse(dateHeader);
-  if (Number.isNaN(server)) return 0;
-  const offset = server - readAt;
-  return Math.abs(offset) > maxClockOffsetMs ? 0 : offset;
-}
+/** Moved to `app/serverClock.ts` (shared with view as dealer); re-exported for this feature and its tests. */
+export { clockOffset, maxClockOffsetMs } from "../../app/serverClock";
 
 /**
  * A dealer's onboarding, for the wizard tabs. Three reads, each under `dealerKey(tenantId)`:

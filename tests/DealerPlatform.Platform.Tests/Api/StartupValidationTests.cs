@@ -108,6 +108,24 @@ public sealed class StartupValidationTests(PlatformFixture platform)
         AssertNoValues(e.Message, value);
     }
 
+    /// <summary>Plan 7 Task 11: the development mail folder refuses to start anywhere but Development (Test included), naming the setting, never its value.</summary>
+    [Theory]
+    [InlineData("Production")]
+    [InlineData("Staging")]
+    [InlineData(StartupValidation.TestEnvironment)]
+    public void Api_refuses_the_development_mail_folder_outside_development(string environment)
+    {
+        const string Folder = "/home/s3cret-dev/mail-folder";
+        var e = Assert.Throws<InvalidOperationException>(() =>
+            StartupValidation.Validate(Config(ValidApi, "Account:DevelopmentMailFolder", Folder), new Env(environment)));
+        Assert.Contains("'Account:DevelopmentMailFolder'", e.Message, StringComparison.Ordinal);
+        AssertNoValues(e.Message, Folder);
+    }
+
+    [Fact]
+    public void Development_accepts_the_development_mail_folder() =>
+        StartupValidation.Validate(Config([], "Account:DevelopmentMailFolder", "/home/s3cret-dev/mail-folder"), new Env("Development"));
+
     [Theory]
     [InlineData("Redis:ConnectionString", null)]
     [InlineData("Redis:Environment", "dev")]

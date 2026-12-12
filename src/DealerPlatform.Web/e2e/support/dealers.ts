@@ -14,8 +14,13 @@ function uniqueId(): string {
 
 export interface TestDealer {
   name: string;
+  /** The dealer's id (as in its page's address). */
+  id: string;
   /** The dealer page's address path, `/dealers/{id}`, without the tab. */
   path: string;
+  /** The first administrator's name and address (an `example.com` address: nothing is ever sent there). */
+  adminName: string;
+  adminEmail: string;
 }
 
 /** Creates a dealer through the New dealer page (CRM plan, Eastern Time) and ends on its page. */
@@ -32,14 +37,17 @@ export async function createTestDealer(page: Page, purpose: string): Promise<Tes
   await page.getByLabel("Dealer code").fill(`E2E-${id}`);
   await page.getByLabel("Time zone").selectOption("Eastern Standard Time");
   await page.getByLabel("Plan").selectOption("crm");
-  await page.getByLabel("Administrator's name").fill("E2E Test Admin");
-  await page.getByLabel("Administrator's email address").fill(`e2e-admin-${id}@example.com`);
+  const adminName = "E2E Test Admin";
+  const adminEmail = `e2e-admin-${id}@example.com`;
+  await page.getByLabel("Administrator's name").fill(adminName);
+  await page.getByLabel("Administrator's email address").fill(adminEmail);
   await page.getByRole("button", { name: "Create dealer" }).click();
 
   await expect(page.getByRole("heading", { level: 1, name })).toBeVisible();
   const match = /^\/dealers\/([0-9a-f-]{36})/i.exec(new URL(page.url()).pathname);
   if (match === null) throw new Error(`Creating the dealer did not open its page: ${page.url()}`);
-  return { name, path: `/dealers/${match[1] ?? ""}` };
+  const tenantId = match[1] ?? "";
+  return { name, id: tenantId, path: `/dealers/${tenantId}`, adminName, adminEmail };
 }
 
 /** The dealer list's row for `name`, after searching for it. */
@@ -50,4 +58,39 @@ export async function findInDealerList(page: Page, name: string): Promise<Locato
   const row = page.getByRole("row").filter({ has: page.getByRole("rowheader", { name }) });
   await expect(row).toBeVisible();
   return row;
+}
+
+/** Changes one yes/no contract limit of the whole group to `value` ("true" or "false"), with a made-up contract reference and a reason. */
+export async function changeGroupYesNoLimit(page: Page, dealer: TestDealer, table: string, row: RegExp, label: string, value: string): Promise<void> {
+  await page.goto(`${dealer.path}/limits`);
+  const limit = page
+    .getByRole("table", { name: table })
+    .getByRole("row")
+    .filter({ has: page.getByRole("rowheader", { name: row }) });
+  await limit.getByRole("button", { name: `Change ${label} for the whole group` }).click();
+  await page.getByLabel("New value").selectOption(value);
+  await page.getByLabel("Contract reference").fill("E2E-CONTRACT-003");
+  await page.getByLabel("Reason").fill(`End-to-end test: ${label} for the test dealer`);
+  await page.getByRole("button", { name: "Save change" }).click();
+  await expect(page.getByRole("button", { name: "Save change" })).toBeHidden();
+}
+
+/** An obviously made-up Twilio Account SID (letters and digits, as the server accepts; not shaped like a real one). */
+export const fakeAccountSid = "E2ETESTACCOUNT0001";
+
+/**
+ * Texting with the dealer's own Twilio account, up to a Draft connection that has no keys: texting in the contract, the account limit
+ * set to the dealer's own, then the wizard's "Twilio account" step with `fakeAccountSid`. No key is ever entered, and nothing reaches
+ * Twilio (the step creates nothing in the dealer's account).
+ */
+export async function dealerOwnedTextingWithoutKeys(page: Page, dealer: TestDealer): Promise<void> {
+  await changeGroupYesNoLimit(page, dealer, "Texting", /^Texting included/, "texting included", "true");
+  await changeGroupYesNoLimit(page, dealer, "Texting", /^Account/, "account", "true");
+  await page.goto(`${dealer.path}/texting`);
+  const panel = page.getByRole("region", { name: "Step 1: Twilio account" });
+  await panel.getByLabel("Account SID").fill(fakeAccountSid);
+  await panel.getByRole("button", { name: "Save the Twilio account" }).click();
+  const dialog = page.getByRole("dialog", { name: `Save ${fakeAccountSid} as ${dealer.name}'s own Twilio account?` });
+  await dialog.getByRole("button", { name: "Save the Twilio account" }).click();
+  await expect(panel.getByText("The dealer's Twilio account was saved. Enter its keys next.")).toBeVisible();
 }

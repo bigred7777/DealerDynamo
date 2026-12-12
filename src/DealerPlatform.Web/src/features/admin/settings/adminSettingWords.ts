@@ -36,9 +36,15 @@ export const dealerSettingWords: SettingFailureWords = {
   },
 };
 
+/** A clear's panel has nothing typed in it, so its 412 or 428 does not say what was typed is kept. */
+const dealerClearWords: SettingFailureWords = {
+  ...dealerSettingWords,
+  stale: ["Someone else changed this setting while you were working. Nothing was saved.", "Reload to see the latest value, then try again."],
+};
+
 /** What to say for a failed change or clear in the dealer's area. Undefined for a 401 (the sign-in layer's). */
 export function describeDealerSettingFailure(error: unknown, operation: "change" | "clear"): SettingProblem | undefined {
-  return describeSettingFailureWith(error, operation, dealerSettingWords);
+  return describeSettingFailureWith(error, operation, operation === "clear" ? dealerClearWords : dealerSettingWords);
 }
 
 /** Said in a panel whose request was refused because the session ended (view-as) or the dealer closed. */

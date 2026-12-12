@@ -22,7 +22,9 @@ The CRM sends texts through Twilio and email through SendGrid. Each dealer group
 
 The server side of the admin console is built: account statuses that really switch a dealer off, time-limited and audited "view as dealer" sessions, bring-your-own Twilio and SendGrid accounts with verified keys, the dealer administration API and the staff dealer list. See the [staff guide to dealer accounts](docs/operations/admin-console.md).
 
-The staff console (December 2026 plan) is built: sign-in with two-factor, the dealer list, creating a dealer, status changes, contract limits, settings and approved lead sources, and the texting and email onboarding wizards for managed and bring-your-own accounts. It has unit and accessibility tests for every page and a small end-to-end suite against the local stack; it has not yet been used with real Twilio or SendGrid accounts. See the [staff console guide](docs/operations/staff-console.md). The dealer administration area's screens are not built yet.
+The staff console (December 2026 plan) is built: sign-in with two-factor, the dealer list, creating a dealer, status changes, contract limits, settings and approved lead sources, and the texting and email onboarding wizards for managed and bring-your-own accounts. It has unit and accessibility tests for every page and a small end-to-end suite against the local stack; it has not yet been used with real Twilio or SendGrid accounts. See the [staff console guide](docs/operations/staff-console.md).
+
+The dealer administration area (December 2026 plan) is built: a dealership's administrators sign in with two-factor and see their onboarding progress, contract limits and approved lead sources, usage, history and messaging providers, change their messaging settings and enter the keys of their own Twilio or SendGrid account. Staff can open the same area as the dealer ("View as dealer admin"), for a limited time, with a reason, behind a banner, and can change only the dealer's settings there. It has unit and accessibility tests for every page and end-to-end tests against the local stack; it has not yet been used with real Twilio or SendGrid accounts. See the [dealer administration guide](docs/operations/dealer-admin.md) and, for staff, "Viewing as a dealer" in the [staff console guide](docs/operations/staff-console.md).
 
 ## Stack
 
@@ -53,6 +55,10 @@ aspire secret get Parameters:operator-password
 ```
 
 `aspire secret list` shows every entry and `aspire secret path` shows where the file is (under `.aspire/secrets` in your home folder, one file per environment; the local host uses `Development`). Keep those secrets and the SQL volume together: the encryption key protects data in the database, so if you delete one, delete the other too (`docker volume ls` shows the volume, named after the AppHost).
+
+If the API stops at startup with a missing `src/DealerPlatform.Api/wwwroot/` folder (after a web build's `wwwroot` was deleted), rebuild it once with `dotnet build src/DealerPlatform.Api --no-incremental`.
+
+In local development no email is sent. The API writes each account email (invitations, password resets) as a JSON file to `src/DealerPlatform.Web/playwright/.mail/` (git-ignored; the AppHost sets `Account:DevelopmentMailFolder`, which the API refuses outside Development). To accept an invitation by hand, open the file's `link` with the web app's own address in place of `https://localhost`. The end-to-end tests read the same folder.
 
 ### The staff console
 

@@ -30,6 +30,8 @@ builder.AddServiceDefaults();
 StartupValidation.Validate(builder.Configuration, builder.Environment);
 builder.Services.AddPlatformServices(builder.Configuration);
 builder.Services.AddPlatformAuth(builder.Configuration);
+// Plan 7 Task 11: in Development only, account emails go to the folder the AppHost names (for the local end-to-end tests).
+builder.Services.AddDevelopmentMailFolder(builder.Configuration, builder.Environment);
 builder.Services.AddPlatformProblemDetails();
 builder.Services.AddPlatformHealthChecks();
 builder.Services.AddPlatformForwardedHeaders(builder.Configuration);

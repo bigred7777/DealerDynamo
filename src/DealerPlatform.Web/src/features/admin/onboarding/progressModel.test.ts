@@ -124,7 +124,7 @@ describe("progressModel", () => {
       }),
     );
     expect(progress.channels[0]?.units[0]?.groups[0]?.steps[0]?.messages).toEqual([
-      "Your provider keys have not been verified yet. Enter them under Connections first.",
+      "Your provider keys have not been verified yet. Enter them on the Messaging providers page first.",
     ]);
   });
 

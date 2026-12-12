@@ -71,6 +71,8 @@ Every such grant today (checked against its source):
   `ConnectionStrings:KillSwitch`): a member of `dp_app`, plus one inline column grant,
   `UPDATE ON platform.TenantEntitlement (EffectiveTo, UpdatedAt, UpdatedBy)`. Nothing else may be granted to it. The
   Workers check that grant (`HAS_PERMS_BY_NAME`) at startup outside Development/Test and on every kill-switch run.
+  As a member of `dp_app` it also inherits what the manifests grant `dp_app`, including `DELETE ON platform.TenantSetting`
+  (manifest `ReadWriteDelete` since `PlatformTenantSettingDealerClear`), bound to the session's tenant by RLS.
 
 `usp_ApplyGrants` never touches these, so a manifest change cannot widen or remove them; review any new inline grant as a
 security change.

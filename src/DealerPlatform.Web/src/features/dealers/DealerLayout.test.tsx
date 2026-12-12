@@ -18,6 +18,7 @@ import { renderApp } from "../../test/renderApp";
 import { withRouteElement } from "../../test/routeTable";
 import { server } from "../../test/server";
 import { appSettled } from "../../test/settled";
+import { viewAsEndedState } from "../viewas/viewAsEnded";
 import { DealerLayout } from "./DealerLayout";
 import { inviteFailedState } from "./inviteState";
 
@@ -690,5 +691,42 @@ describe("DealerLayout", () => {
     await user.click(screen.getByRole("button", { name: "Test open another dealer" }));
     await screen.findByRole("heading", { level: 1, name: "Brookside Fictional Auto" });
     expect(screen.queryByText(/The dealer was created but the invitation email could not be sent/)).not.toBeInTheDocument();
+  });
+
+  it("The_view_as_ended_notice_resets_for_another_dealer_with_no_duplicate_key_warning", async () => {
+    const errors = vi.spyOn(console, "error");
+    try {
+      function GoWithEnded() {
+        const navigate = useNavigate();
+        return (
+          <>
+            <button type="button" onClick={() => void navigate(paths.dealer(lakesideId), { state: viewAsEndedState("impersonation-expired") })}>
+              Test open after the view ended
+            </button>
+            <button type="button" onClick={() => void navigate(paths.dealerTexting(brooksideId))}>
+              Test open another dealer
+            </button>
+          </>
+        );
+      }
+      signIn();
+      const fake = fakeDealer(lakeside());
+      const other = fakeDealer(tenantDetail({ id: brooksideId, name: "Brookside Fictional Auto" }));
+      server.use(...fake.handlers, ...other.handlers);
+      open(paths.dealers, <GoWithEnded />);
+      const user = userEvent.setup();
+      await user.click(await screen.findByRole("button", { name: "Test open after the view ended" }));
+      expect(await screen.findByText("Viewing as Lakeside Fictional Motors has ended because its time ran out.")).toBeInTheDocument();
+
+      await user.click(screen.getByRole("button", { name: "Test open another dealer" }));
+      await screen.findByRole("heading", { level: 1, name: "Brookside Fictional Auto" });
+      expect(screen.queryByText(/^Viewing as .* has ended/)).not.toBeInTheDocument();
+      await appSettled();
+      // React reports siblings that share a key with console.error ("Encountered two children with the same key").
+      const duplicateKeys = errors.mock.calls.filter((call) => call.some((part) => typeof part === "string" && /same key/.test(part)));
+      expect(duplicateKeys).toEqual([]);
+    } finally {
+      errors.mockRestore();
+    }
   });
 });

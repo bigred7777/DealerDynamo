@@ -323,6 +323,33 @@ describe("AdminSettingsPage", () => {
     });
   });
 
+  it("A_stale_clear_reloads_once_and_names_the_new_value", async () => {
+    const own = settingRow("sms.senderName", "North", north.rooftopId);
+    const { user, writes, fake } = renderPage({ settings: [settingRow("sms.senderName", "Example Group"), own] }, { route: atStore(north) });
+    await loaded();
+    await user.click(within(row("Texting", "Texting sender name")).getByRole("button", { name: /^Use the group's value again/ }));
+    expect(await within(panel()).findByText(`${north.name}'s own value (North) is removed. The store then follows the group value: Example Group.`)).toBeInTheDocument();
+    // Changed elsewhere without the page reading it: the server refuses the pinned version (412).
+    fake.changeSettingElsewhere("sms.senderName", north.rooftopId, "Theirs");
+    await user.click(within(panel()).getByRole("button", { name: "Use the group's value" }));
+    expect(await within(panel()).findByText("Someone else changed this setting while you were working. Nothing was saved.")).toBeInTheDocument();
+    // Nothing is typed in this panel, so nothing says it is kept.
+    expect(within(panel()).getByText("Reload to see the latest value, then try again.")).toBeInTheDocument();
+    expect(within(panel()).queryByText(/What you typed/)).not.toBeInTheDocument();
+    await user.click(within(panel()).getByRole("button", { name: "Reload" }));
+    expect(await within(panel()).findByText("Reloaded. Check the values now shown, then try again.")).toBeInTheDocument();
+    // One Reload re-pins: the sentence names the value now stored, and no second Reload is asked for.
+    expect(within(panel()).getByText(`${north.name}'s own value (Theirs) is removed. The store then follows the group value: Example Group.`)).toBeInTheDocument();
+    expect(within(panel()).queryByRole("button", { name: "Reload" })).not.toBeInTheDocument();
+    await user.click(within(panel()).getByRole("button", { name: "Use the group's value" }));
+    await waitFor(() => {
+      expect(fake.settingRows()).toHaveLength(1);
+    });
+    const deletes = writes.filter((w) => w.method === "DELETE");
+    expect(deletes).toHaveLength(2);
+    expect(deletes[1]?.ifMatch).not.toBe(deletes[0]?.ifMatch);
+  });
+
   it("A_store_only_setting_is_cleared_back_to_the_default", async () => {
     renderPage({ settings: [settingRow("email.senderDisplayName", "North Sales", north.rooftopId)] }, { route: atStore(north) });
     const user = userEvent.setup();

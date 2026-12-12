@@ -51,6 +51,9 @@ public static class StartupValidation
         // Plan 4 Task 15: the provider webhook origin (Twilio signs exactly this URL), when set; required lazily by the first Twilio webhook or send.
         MessagingProviders.ValidatePublicBaseUrl(configuration, IsDevelopmentOrTest(environment));
 
+        // Plan 7 Task 11: the development mail folder is refused outside Development (every other environment, Test included).
+        DevelopmentMailFolder.Validate(configuration, environment);
+
         // Settings only, no network: Key Vault is first contacted on the first wrap or unwrap.
         KeyEncryptionSetup.Read(configuration, environment);
     }

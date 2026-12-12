@@ -19,6 +19,8 @@ var redis = builder.AddRedis("redis")
     .WithImageTag("7-alpine");
 
 var logins = DevBootstrap.AddLogins(builder);
+// Where the API writes account emails in local development (git-ignored; the web app's e2e suite reads it).
+var devMailFolder = Path.GetFullPath(Path.Combine(builder.AppHostDirectory, "..", "DealerPlatform.Web", "playwright", ".mail"));
 var operatorPassword = DevBootstrap.AddOperatorPassword(builder);
 // The local key-encryption key (Security:Kek:Provider=Local, Encryption:LocalKek) wraps every data key and the Data Protection key ring in the
 // database volume, so it is kept between runs; the unsubscribe-link signing key is shared by the API (verifies) and the Workers (issues).
@@ -48,6 +50,11 @@ var api = builder.AddDotnetProject("api", "../DealerPlatform.Api/DealerPlatform.
     .WithEnvironment("Security__Kek__Provider", "Local")
     .WithEnvironment("Encryption__LocalKek", kek)
     .WithEnvironment("Crm__Unsubscribe__SigningKey", unsubscribeKey);
+// Plan 7 Task 11: account emails (invitations, password resets) are written to this git-ignored folder, one JSON file each, for the
+// end-to-end tests and for opening an invitation by hand. The API accepts the setting in Development only. Only when running locally
+// (`aspire run`), never in a published manifest: the path is this machine's.
+if (builder.ExecutionContext.IsRunMode)
+    api.WithEnvironment("Account__DevelopmentMailFolder", devMailFolder);
 
 // The staff console's Vite dev server (Plan 6). `npm install` runs first (a separate installer resource), then `npm run dev`. The reference
 // injects the API's address (API_HTTPS), which vite.config.ts proxies the server's paths to. Vite serves HTTPS with its own self-signed

@@ -1,11 +1,14 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { ApiError, NetworkError } from "../../../api/problem";
+import { systemNow } from "../../../app/clock";
 import { Banner, Button, Pill, Spinner } from "../../../ui";
 import shared from "../../../ui/shared.module.css";
+import { channelIncludedAnywhere } from "../../shared/contract";
 import { ReadFailed } from "../ReadFailed";
 import { useAdminArea } from "../area/AdminAreaContext";
 import { useAdminOverview } from "../area/useAdminOverview";
 import { useAdminQuery } from "../area/useAdminQuery";
+import type { ContractCheck } from "../settings/adminSettingRows";
 import { DealerKeysForm } from "./DealerKeysForm";
 import { channelWord, viewAsKeysNote } from "./dealerKeyWords";
 import { buildProviderCards, type AdminConnectionView, type ProviderCard, type ProviderSection } from "./providerCards";
@@ -19,11 +22,16 @@ import styles from "./ProvidersPage.module.css";
  * While staff view as the dealer (`canEnterKeys` false) there is no key button and no key form at all: the mockup's note stands in
  * their place. An open form is never closed by a read: its connection stays on the page as it was when opened, even if a read no
  * longer lists it.
+ *
+ * A managed channel that is not in the contract anywhere says so (the contract is read as the Onboarding page reads it); while the
+ * contract is being read or could not be read, such a card claims neither.
  */
-export function ProvidersPage() {
+export function ProvidersPage({ now = systemNow }: ProvidersPageProps) {
   const area = useAdminArea();
   const overview = useAdminOverview();
   const list = useAdminQuery("/api/admin/connections", {});
+  // Per visit in dealer mode, as the other pages that read the contract; view-as keeps the area's five minutes (each read is audited).
+  const entitlements = useAdminQuery("/api/admin/entitlements", {}, area.mode === "dealer" ? { gcTime: 0 } : {});
   /** The open forms, each with its connection as it was when opened. */
   const [open, setOpen] = useState<Readonly<Record<string, AdminConnectionView>>>({});
   /**
@@ -45,7 +53,14 @@ export function ProvidersPage() {
     );
   }
 
-  const cards = buildProviderCards(overview.data, list.data, Object.values(open));
+  const storeIds = overview.data.rooftops.map((r) => r.rooftopId);
+  const contract: ContractCheck =
+    entitlements.data !== undefined
+      ? { state: "known", included: (channel) => channelIncludedAnywhere(channel, entitlements.data, storeIds, now()) }
+      : entitlements.isError
+        ? { state: "failed" }
+        : { state: "loading" };
+  const cards = buildProviderCards(overview.data, list.data, Object.values(open), contract);
   const refreshFailed = list.isError || overview.isError;
   const refreshError = list.error ?? overview.error;
   const retryHelps = refreshError instanceof NetworkError || (refreshError instanceof ApiError && refreshError.status >= 500);
@@ -56,7 +71,7 @@ export function ProvidersPage() {
     const rest = Object.fromEntries(Object.entries(open).filter(([key]) => key !== id));
     setOpen(rest);
     // The page as it will be once the form has gone.
-    const next = buildProviderCards(overview.data, list.data, Object.values(rest));
+    const next = buildProviderCards(overview.data, list.data, Object.values(rest), contract);
     const card = next.find((c) => c.sections.some((s) => s.connection.id === id));
     const section = card?.sections.find((s) => s.connection.id === id);
     const channel = open[id]?.channel ?? "Sms";
@@ -102,6 +117,11 @@ export function ProvidersPage() {
       ))}
     </div>
   );
+}
+
+export interface ProvidersPageProps {
+  /** The clock for which contract periods are in effect (tests pass a fixed one). */
+  now?: () => Date;
 }
 
 type FocusTarget = { kind: "button" | "heading"; id: string } | { kind: "card"; channel: string };

@@ -1,0 +1,39 @@
+/* The banner above the menu and the page while staff view as a dealer: always in view (the frame keeps it out of the scrolling). */
+.banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-4);
+  padding: var(--space-3) var(--space-5);
+  background: var(--color-banner-warn-bg);
+  border-bottom: 2px solid var(--color-banner-warn-border);
+  color: var(--color-text);
+}
+
+.text {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.line {
+  margin: 0;
+}
+
+.time {
+  margin: 0;
+  font-weight: var(--font-weight-semibold);
+}
+
+.time:focus-visible {
+  outline: var(--focus-ring-width) solid var(--color-focus);
+  outline-offset: var(--focus-ring-offset);
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}

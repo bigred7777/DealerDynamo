@@ -216,9 +216,10 @@ export default tseslint.config(
   },
   {
     // The contract limits pages work out what a change does from the time, and the onboarding wizard decides polling and "did not
-    // finish" from it: they read it only from the injected clock (`now`), so tests can fix it and nothing quietly depends on the
-    // real date. A page's default clock is the one marked exception.
-    files: ["src/features/limits/**/*.{ts,tsx}", "src/features/onboarding/**/*.{ts,tsx}"],
+    // finish" from it, and a view as the dealer counts its time left and stops at its end: they read it only from the injected clock
+    // (`now`, or the view's `ViewAsClock`), so tests can fix it and nothing quietly depends on the real date. A page's default clock is
+    // the one marked exception.
+    files: ["src/features/limits/**/*.{ts,tsx}", "src/features/onboarding/**/*.{ts,tsx}", "src/features/viewas/**/*.{ts,tsx}"],
     rules: {
       "no-restricted-syntax": [
         "error",

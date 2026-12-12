@@ -86,3 +86,10 @@
 .tabHeading:focus:not(:focus-visible) {
   outline: none;
 }
+
+/* "View as dealer admin" beside "Change status". */
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}

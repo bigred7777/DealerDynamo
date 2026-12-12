@@ -1,6 +1,6 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
-import { http, HttpResponse } from "msw";
+import { http, HttpResponse, type HttpHandler } from "msw";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
@@ -10,7 +10,7 @@ import { routes } from "../../../app/routes";
 import { DealerTestArea, ViewAsTestArea } from "../../../test/adminArea";
 import { fakeAccountServer, fakeMe } from "../../../test/fakeAccount";
 import { adminConnection, fakeAdminServer, fakeSessionId, liveSession, type AdminChannel, type AdminConnection, type FakeAdminOptions } from "../../../test/fixtures/admin";
-import { fakeRooftopId } from "../../../test/fixtures/tenants";
+import { fakeRooftopId, fakeServerNow } from "../../../test/fixtures/tenants";
 import { problemResponse, testAntiforgeryToken } from "../../../test/handlers";
 import { LocationProbe } from "../../../test/LocationProbe";
 import { renderWithProviders } from "../../../test/render";
@@ -36,6 +36,9 @@ const channels = (sms: AdminChannel["accountMode"], email: AdminChannel["account
   { channel: "Sms", accountMode: sms, live },
   { channel: "Email", accountMode: email, live },
 ];
+const period = (key: string, value: string, rooftopId: string | null = null) => ({ key, value, rooftopId, effectiveFrom: "2026-01-01T00:00:00Z", effectiveTo: null });
+const bothIncluded = [period("sms.included", "true"), period("email.included", "true")];
+const fixedNow = () => fakeServerNow;
 const draft = (n = 1, extra: Partial<AdminConnection> = {}) =>
   adminConnection(n, { status: "Draft", secretHint: null, secretSetAt: null, secretSetBy: null, lastVerifiedAt: null, ...extra });
 const active = (n = 1, extra: Partial<AdminConnection> = {}) => adminConnection(n, extra);
@@ -90,21 +93,27 @@ function Harness() {
       >
         {shown ? "Leave the page" : "Open the page"}
       </button>
-      {shown && <ProvidersPage />}
+      {shown && <ProvidersPage now={fixedNow} />}
     </>
   );
 }
 
-function renderPage(options: Options = {}, { mode = "dealer", harness = false }: { mode?: "dealer" | "viewAs"; harness?: boolean } = {}) {
+function renderPage(
+  options: Options = {},
+  { mode = "dealer", harness = false, before = [] }: { mode?: "dealer" | "viewAs"; harness?: boolean; before?: HttpHandler[] } = {},
+) {
   const fake = fakeAdminServer({
     tenantId,
     caller: mode === "dealer" ? "dealerAdmin" : "operator",
     rooftops: [north, south],
     channels: channels("DealerOwned", "Managed"),
+    entitlements: bothIncluded,
     ...(mode === "viewAs" ? { sessions: [liveSession(1)] } : {}),
     ...options,
   });
   server.use(...fake.handlers);
+  // Handlers that answer before the fake (they may fall through to it).
+  server.use(...before);
   const writes = recordWrites();
   const locations: { location: string; state: unknown }[] = [];
   const content = (
@@ -114,7 +123,7 @@ function renderPage(options: Options = {}, { mode = "dealer", harness = false }:
           locations.push({ location, state });
         }}
       />
-      {harness ? <Harness /> : <ProvidersPage />}
+      {harness ? <Harness /> : <ProvidersPage now={fixedNow} />}
     </main>
   );
   const ui =
@@ -422,6 +431,59 @@ describe("Messaging providers", () => {
     const sms = card("Texting: managed by DealerDynamo");
     expect(within(sms).queryByRole("button")).not.toBeInTheDocument();
     expect(screen.queryByRole("group")).not.toBeInTheDocument();
+    expect(await axe(document.body)).toHaveNoViolations();
+  });
+
+  it("A_channel_not_in_the_contract_says_so_and_nothing_about_going_live", async () => {
+    // Only email is in the contract: texting is not, at the group or at any store.
+    renderPage({ channels: channels("Managed", "Managed"), entitlements: [period("email.included", "true")], connections: [] });
+    const sms = await screen.findByRole("region", { name: "Texting" });
+    expect(within(sms).getByText("Not in your contract")).toBeInTheDocument();
+    expect(within(sms).getByText("Texting is not in your contract, so there is nothing to set up.")).toBeInTheDocument();
+    expect(within(sms).queryByText(/goes live|Not live|own provider/)).not.toBeInTheDocument();
+    expect(within(sms).queryByRole("link")).not.toBeInTheDocument();
+    const email = card("Email: managed by DealerDynamo");
+    expect(within(email).getByText("Email goes live at each store when its onboarding finishes.")).toBeInTheDocument();
+    expect(await axe(document.body)).toHaveNoViolations();
+  });
+
+  it("A_channel_in_the_contract_at_one_store_only_is_not_said_to_be_outside_it", async () => {
+    renderPage({ channels: channels("Managed", "Managed"), entitlements: [period("sms.included", "true", south.rooftopId), period("email.included", "true")], connections: [] });
+    const sms = await screen.findByRole("region", { name: "Texting: managed by DealerDynamo" });
+    expect(within(sms).queryByText(/not in your contract/i)).not.toBeInTheDocument();
+  });
+
+  it("While_the_contract_is_read_or_cannot_be_read_a_managed_channel_claims_neither", async () => {
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    renderPage(
+      { channels: channels("Managed", "Managed"), connections: [] },
+      {
+        before: [
+          http.get("/api/admin/entitlements", async () => {
+            await held;
+            return undefined;
+          }),
+        ],
+      },
+    );
+    const sms = await screen.findByRole("region", { name: "Texting: managed by DealerDynamo" });
+    expect(within(sms).getByText("Checking your contract.")).toBeInTheDocument();
+    expect(within(sms).queryByText(/not in your contract|goes live|Not live/i)).not.toBeInTheDocument();
+    release();
+    expect(await within(sms).findByText("Texting goes live at each store when its onboarding finishes.")).toBeInTheDocument();
+  });
+
+  it("A_contract_that_cannot_be_read_is_said_plainly", async () => {
+    renderPage(
+      { channels: channels("Managed", "Managed"), connections: [] },
+      { before: [http.get("/api/admin/entitlements", () => problemResponse(503, "service-unavailable", "Unavailable"))] },
+    );
+    const sms = await screen.findByRole("region", { name: "Texting: managed by DealerDynamo" });
+    expect(await within(sms).findByText("We could not check your contract just now.")).toBeInTheDocument();
+    expect(within(sms).queryByText(/not in your contract|goes live|Not live/i)).not.toBeInTheDocument();
     expect(await axe(document.body)).toHaveNoViolations();
   });
 

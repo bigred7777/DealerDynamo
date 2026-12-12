@@ -34,11 +34,15 @@ import {
 import { accountState } from "../../app/accountState";
 import { channelText, resultsAnnouncement, showingText, type ChannelSummary, type TenantSummary } from "./dealerRows";
 import styles from "./DealerListPage.module.css";
+import type { ViewAsClock } from "../viewas/clock";
+import { ViewAsButton } from "../viewas/ViewAsButton";
 import { useDealerList } from "./useDealerList";
 
 export interface DealerListPageProps {
   /** The viewer's today, for telling a running trial from an ended one. Tests pass a fixed day; the app leaves it out. */
   today?: Date | undefined;
+  /** Tests: the clock of "View as dealer admin" (a view's time left). Default the real one. */
+  viewAsClock?: ViewAsClock | undefined;
 }
 
 const statusOptions: readonly StatusFilter[] = ["All", ...dealerStatuses];
@@ -60,7 +64,7 @@ function ChannelCell({ row, pick }: { row: TenantSummary; pick: (row: TenantSumm
   );
 }
 
-function columnsFor(today: Date): Column<TenantSummary>[] {
+function columnsFor(today: Date, viewAsClock: ViewAsClock | undefined): Column<TenantSummary>[] {
   return [
     {
       key: "name",
@@ -85,6 +89,8 @@ function columnsFor(today: Date): Column<TenantSummary>[] {
     { key: "texting", header: "Texting", cell: (row) => <ChannelCell row={row} pick={(r) => r.sms} /> },
     { key: "email", header: "Email", cell: (row) => <ChannelCell row={row} pick={(r) => r.email} /> },
     { key: "created", header: "Created", cell: (row) => formatDate(row.createdAt) },
+    // "View as dealer admin" (Task 10): Trial, Active and Suspended dealers; nothing for a Closed one.
+    { key: "actions", header: "Actions", cell: (row) => <ViewAsButton tenant={row} variant="link" clock={viewAsClock} /> },
   ];
 }
 
@@ -127,7 +133,7 @@ function failureWords(error: unknown): { title: string; detail: string; retry: b
  * failure that may pass (5xx, network); a failed refresh keeps the rows under a warning. After a successful "Try again" focus goes
  * to the table. An ended session (401) shows the loading state while the sign-in layer takes over.
  */
-export function DealerListPage({ today: fixedToday }: DealerListPageProps) {
+export function DealerListPage({ today: fixedToday, viewAsClock }: DealerListPageProps) {
   usePageTitle("Dealers");
   // Kept current: a list left open past midnight moves to the new day (trial pills).
   const today = useViewerToday(fixedToday);
@@ -228,7 +234,7 @@ export function DealerListPage({ today: fixedToday }: DealerListPageProps) {
     content = (
       <Table
         caption="Dealers"
-        columns={columnsFor(today)}
+        columns={columnsFor(today, viewAsClock)}
         rows={loading ? [] : (data?.items ?? [])}
         rowKey={(row) => row.id}
         empty={
