@@ -582,6 +582,10 @@ public sealed class ChatEndpointTests : IAsyncLifetime
         { "GET", "/api/chat/threads/{thread}/messages" },
         { "POST", "/api/chat/threads/{thread}/messages" },
         { "PUT", "/api/chat/threads/{thread}/read" },
+        { "GET", "/api/chat/colleagues" },
+        { "GET", "/api/chat/summary" },
+        { "PUT", "/api/chat/presence" },
+        { "DELETE", "/api/chat/presence" },
     };
 
     [Theory]
@@ -603,7 +607,7 @@ public sealed class ChatEndpointTests : IAsyncLifetime
             if (session is not null)
                 request.Headers.Add("X-Impersonation-Session", session);
             if (method != "GET")
-                request.Content = JsonContent.Create(new { clientMessageId = Guid.NewGuid(), body = "From the operator", seq = 1 });
+                request.Content = JsonContent.Create(new { clientMessageId = Guid.NewGuid(), body = "From the operator", seq = 1, state = "active" });
             await ProblemAsync(await op.Client.SendAsync(request), HttpStatusCode.Forbidden, expected);
         }
         // Without the header an operator has no dealership at all.

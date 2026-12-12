@@ -28,7 +28,7 @@ public sealed class NoChatNudges : IChatNudges
 public static class ChatServiceCollectionExtensions
 {
     /// <summary>
-    /// The chat services: <see cref="ChatService"/>, <see cref="ChatRateLimit"/>, <see cref="ChatPresence"/> and (unless already registered)
+    /// The chat services: <see cref="ChatService"/>, <see cref="ChatRateLimit"/>, <see cref="ChatPresence"/>, <see cref="ChatSignOut"/> and (unless already registered)
     /// <see cref="IChatNudges"/>.
     /// </summary>
     public static IServiceCollection AddChat(this IServiceCollection services)
@@ -36,6 +36,9 @@ public static class ChatServiceCollectionExtensions
         services.AddSingleton<ChatService>();
         services.AddSingleton<ChatRateLimit>();
         services.AddSingleton<ChatPresence>();
+        services.AddSingleton(sp => new ChatSignOut(
+            sp.GetRequiredService<Auth.IdentityResolver>().ResolveAsync, sp.GetRequiredService<ChatPresence>(), sp.GetRequiredService<IChatNudges>(),
+            sp.GetRequiredService<ILoggerFactory>(), ChatSignOut.DefaultTimeout));
         services.TryAddSingleton<IChatNudges, NoChatNudges>();
         return services;
     }

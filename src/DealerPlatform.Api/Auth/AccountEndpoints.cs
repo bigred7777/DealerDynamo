@@ -1,7 +1,6 @@
 using System.Security.Claims;
 using System.Text;
 using DealerPlatform.Api.Chat;
-using DealerPlatform.Api.Endpoints.Chat;
 using DealerPlatform.Api.Hosting;
 using DealerPlatform.Identity;
 using Microsoft.AspNetCore.Antiforgery;
@@ -213,40 +212,12 @@ public static partial class AccountEndpoints
         return await FailedAsync(limits, context, "recovery", await users.IsLockedOutAsync(user) ? Locked() : InvalidCode(StatusCodes.Status401Unauthorized));
     }
 
-    private static async Task<IResult> LogoutAsync(
-        HttpContext context, SignInManager<IdentityAccount> signIn, IdentityResolver resolver, ChatPresence presence, IChatNudges nudges,
-        ILoggerFactory loggers)
+    private static async Task<IResult> LogoutAsync(HttpContext context, SignInManager<IdentityAccount> signIn, ChatSignOut chat)
     {
-        await ClearChatPresenceAsync(context, resolver, presence, nudges, loggers);
+        // Chat plan Task 3: the user's chat status goes at once (bounded and never failing: see ChatSignOut).
+        await chat.ClearAsync(context.User, context.RequestAborted);
         await signIn.SignOutAsync();
         return TypedResults.NoContent();
-    }
-
-    /// <summary>
-    /// Chat plan Task 3: sign-out clears the user's chat status at once, even when the web app's own <c>DELETE /api/chat/presence</c> did
-    /// not happen. Sign-out runs without a tenant context, so the account is resolved here (<see cref="IdentityResolver"/>, cached); an
-    /// operator, a half signed-in session or an unlinked account has no status. Every failure is logged (type only) and swallowed: sign-out
-    /// always succeeds.
-    /// </summary>
-    private static async Task ClearChatPresenceAsync(
-        HttpContext context, IdentityResolver resolver, ChatPresence presence, IChatNudges nudges, ILoggerFactory loggers)
-    {
-        var principal = context.User;
-        if (principal.Identity?.IsAuthenticated != true || principal.IsPlatformOperator() || principal.IsMfaPending()
-            || !Guid.TryParse(principal.FindFirstValue(ClaimTypes.NameIdentifier), out var accountId))
-            return;
-        try
-        {
-            var ct = context.RequestAborted;
-            if (await resolver.ResolveAsync(accountId.ToString("D"), ct) is { } route && await presence.ClearAsync(route.TenantId, route.UserId, ct))
-                await ChatEndpoints.NudgePresenceAsync(nudges, loggers, route.TenantId, route.UserId, ct);
-        }
-#pragma warning disable CA1031 // Sign-out must never fail because of chat status.
-        catch (Exception e)
-#pragma warning restore CA1031
-        {
-            LogPresenceNotCleared(loggers.CreateLogger(typeof(AccountEndpoints).FullName!), e.GetType().Name);
-        }
     }
 
     private static async Task<IResult> AcceptInviteAsync(
@@ -382,9 +353,6 @@ public static partial class AccountEndpoints
                 extensions: new Dictionary<string, object?> { ["errors"] = result.Errors.Select(e => e.Description).ToArray() })
             : await FailedAsync(limits, context, "reset", InvalidToken());
     }
-
-    [LoggerMessage(Level = LogLevel.Warning, Message = "Chat status not cleared at sign-out ({ErrorType})")]
-    private static partial void LogPresenceNotCleared(ILogger logger, string errorType);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Account {AccountId} signed in ({State})")]
     private static partial void LogSignedIn(ILogger logger, Guid accountId, string state);

@@ -1,11 +1,13 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using DealerPlatform.Api.Auth;
 using DealerPlatform.Api.Chat;
 using DealerPlatform.Caching;
 using DealerPlatform.Testing;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using StackExchange.Redis;
 
 namespace DealerPlatform.Platform.Tests.Chat;
 
@@ -214,5 +216,89 @@ public sealed class ChatPresenceTests : IAsyncLifetime
         // Sign-out is never limited; a colleague has a bucket of their own.
         await ClearAsync(d[1]);
         await HeartbeatAsync(d[0], "active");
+    }
+
+    [Fact]
+    public async Task The_status_key_belongs_to_the_dealership()
+    {
+        var d = await ChatTestUsers.CreateDealershipAsync(_api, Sql, 1);
+        await HeartbeatAsync(d[0], "active");
+
+        var keys = _api.Services.GetRequiredService<RedisKeys>();
+        var redis = _api.Services.GetRequiredService<IConnectionMultiplexer>().GetDatabase();
+        Assert.True(await redis.KeyExistsAsync(keys.Tenant(d.TenantId, $"chat:presence:{d[0].UserId:N}")));
+
+        // The same user id read in another dealership's key space has no status.
+        var presence = _api.Services.GetRequiredService<ChatPresence>();
+        Assert.Equal(ChatStatus.Online, (await presence.GetAsync(d.TenantId, [d[0].UserId], default))[d[0].UserId]);
+        Assert.Equal(ChatStatus.Offline, (await presence.GetAsync(Guid.NewGuid(), [d[0].UserId], default))[d[0].UserId]);
+    }
+
+    [Theory]
+    [InlineData("throws")]
+    [InlineData("hangs")]
+    public async Task Sign_out_never_waits_on_a_failing_status_clear(string failure)
+    {
+        // The account resolver fails (as with an empty cache, Redis down and SQL unreachable) or never answers; sign-out stops waiting after
+        // the clear's timeout (a few milliseconds here) and signs out all the same.
+        var nudges = new RecordingChatNudges();
+        // Armed only after sign-in: the sign-in flow itself signs out once (after enrolling the authenticator).
+        var armed = false;
+        var hang = new TaskCompletionSource<ResolvedIdentity?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        Func<string, CancellationToken, Task<ResolvedIdentity?>> resolve = (_, _) => !Volatile.Read(ref armed)
+            ? Task.FromResult<ResolvedIdentity?>(null)
+            : failure == "throws" ? throw new InvalidOperationException("test: SQL unreachable") : hang.Task;
+        await using var api = new ApiFactory(_platform)
+        {
+            ConfigureServices = services =>
+            {
+                services.AddSingleton<IChatNudges>(nudges);
+                services.AddSingleton(sp => new ChatSignOut(
+                    resolve, sp.GetRequiredService<ChatPresence>(), nudges, sp.GetRequiredService<ILoggerFactory>(), TimeSpan.FromMilliseconds(50)));
+            },
+        };
+        try
+        {
+            var d = await ChatTestUsers.CreateDealershipAsync(api, Sql, 2);
+            await HeartbeatAsync(d[1], "active");
+            Volatile.Write(ref armed, true);
+
+            var logout = await d[1].Client.PostAsync("/api/account/logout", null).WaitAsync(TimeSpan.FromSeconds(30));
+            Assert.Equal(HttpStatusCode.NoContent, logout.StatusCode);
+            Assert.Equal(HttpStatusCode.Unauthorized, (await d[1].Client.GetAsync("/api/me")).StatusCode);
+
+            // Nothing was cleared and nobody nudged; the failure was logged by type.
+            Assert.Equal("Online", await StatusAsync(d[0], d[1]));
+            Assert.Equal(1, nudges.Entries.Count(n => n.Kind == "presence"));
+            var type = failure == "throws" ? nameof(InvalidOperationException) : nameof(TimeoutException);
+            Assert.Contains(api.Logs.Entries, e => e.AllText.Contains($"Chat status not cleared at sign-out ({type})", StringComparison.Ordinal));
+        }
+        finally
+        {
+            hang.TrySetResult(null);
+        }
+    }
+
+    [Fact]
+    public async Task A_stamp_from_a_clock_far_ahead_lasts_until_the_next_heartbeat()
+    {
+        var d = await ChatTestUsers.CreateDealershipAsync(_api, Sql, 2);
+        var keys = _api.Services.GetRequiredService<RedisKeys>();
+        var redis = _api.Services.GetRequiredService<IConnectionMultiplexer>().GetDatabase();
+        var key = keys.Tenant(d.TenantId, $"chat:presence:{d[1].UserId:N}");
+        // A host an hour ahead wrote an active heartbeat.
+        var far = (_api.Time.GetUtcNow() + TimeSpan.FromHours(1)).ToUnixTimeMilliseconds();
+        await redis.StringSetAsync(key, $"{far}|{far}", ChatPresence.GarbageAfter);
+        Assert.Equal("Online", await StatusAsync(d[0], d[1]));
+
+        // The next heartbeat (this host's clock) replaces the future stamps, so they no longer keep the user Online.
+        await HeartbeatAsync(d[1], "away");
+        var stored = ((string?)await redis.StringGetAsync(key))!.Split('|').Select(long.Parse).ToArray();
+        var limit = (_api.Time.GetUtcNow() + ChatPresence.FutureSlack).ToUnixTimeMilliseconds();
+        Assert.All(stored, stamp => Assert.True(stamp <= limit, $"stamp {stamp} is past {limit}"));
+        _api.Time.Advance(ChatPresence.OnlineFor);
+        Assert.Equal("Away", await StatusAsync(d[0], d[1]));
+        _api.Time.Advance(ChatPresence.Life - ChatPresence.OnlineFor);
+        Assert.Equal("Offline", await StatusAsync(d[0], d[1]));
     }
 }

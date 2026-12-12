@@ -196,4 +196,27 @@ public sealed class ChatColleagueTests : IAsyncLifetime
         await MarkReadAsync(d[0], support, null);
         Assert.Equal((0L, (long?)0), await SummaryAsync(d[0]));
     }
+
+    [Fact]
+    public async Task The_support_thread_never_counts_as_a_colleague_conversation()
+    {
+        // Avery and Blake hold chat.support, Casey does not. Avery has a member row on the support thread (opened and read), so a support
+        // thread taken for a direct one would pair Avery with Blake (who writes there) and count Blake's messages as a colleague's.
+        var d = await DealershipAsync(3, 0, 1);
+        var support = await OpenSupportAsync(d[0]);
+        await MarkReadAsync(d[0], support, null);
+        await SendAsync(d[1], support, 2);
+
+        Assert.Equal((0L, (long?)2), await SummaryAsync(d[0]));
+        var list = await ColleaguesAsync(d[0]);
+        Assert.Equal([d[1].UserId, d[2].UserId], list.Select(Id));
+        Assert.All(list, c =>
+        {
+            Assert.Equal(JsonValueKind.Null, c.GetProperty("threadId").ValueKind);
+            Assert.Equal(0, c.GetProperty("unread").GetInt64());
+            Assert.Equal(JsonValueKind.Null, c.GetProperty("lastMessageAt").ValueKind);
+        });
+        Assert.Equal((0L, (long?)0), await SummaryAsync(d[1]));
+        Assert.All(await ColleaguesAsync(d[1]), c => Assert.Equal(JsonValueKind.Null, c.GetProperty("threadId").ValueKind));
+    }
 }

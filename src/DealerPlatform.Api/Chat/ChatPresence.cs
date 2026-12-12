@@ -30,7 +30,8 @@ public enum ChatStatus
 /// <item>else <see cref="ChatStatus.Offline"/>.</item>
 /// </list>
 /// An <c>away</c> heartbeat keeps the last <c>active</c> time, so two tabs or two devices of one user (one used, one hidden) do not flap.
-/// Stamps never move backwards (a host with a slower clock cannot age an entry), and an age below zero (a faster clock) counts as zero.
+/// Stamps never move backwards (a host with a slower clock cannot age an entry), except that a stamp more than <see cref="FutureSlack"/>
+/// ahead of the writer's clock is replaced by it; an age below zero counts as zero.
 /// Every write is one Lua script that returns the old and the new value, so "the visible status changed" is decided once even when two tabs
 /// write at the same moment. Redis failure never fails a request: reads say Offline, writes report "no change". Logs carry the error type and
 /// the dealership id only.
@@ -43,25 +44,42 @@ public sealed partial class ChatPresence(IConnectionMultiplexer redis, RedisKeys
     /// <summary>How long any heartbeat keeps a user from Offline.</summary>
     public static readonly TimeSpan Life = TimeSpan.FromSeconds(150);
 
+    /// <summary>
+    /// How far ahead of the reader's clock a stamp may be and still count as written (hosts' clocks differ a little). A stamp later than that
+    /// was written by a host whose clock runs ahead: it is taken as "now", and the next heartbeat replaces it, so it cannot outlive one
+    /// heartbeat interval.
+    /// </summary>
+    public static readonly TimeSpan FutureSlack = TimeSpan.FromSeconds(5);
+
     /// <summary>The Redis TTL: garbage collection only, well past <see cref="Life"/> so Redis time never decides a status.</summary>
     public static readonly TimeSpan GarbageAfter = TimeSpan.FromMinutes(10);
 
-    // KEYS[1] the user's key; ARGV[1] now (ms), ARGV[2] '1' for an active heartbeat, ARGV[3] the TTL (ms). Neither stamp moves backwards.
+    // KEYS[1] the user's key; ARGV[1] now (ms), ARGV[2] '1' for an active heartbeat, ARGV[3] the TTL (ms), ARGV[4] FutureSlack (ms).
+    // A stored stamp later than now + slack (a host whose clock runs ahead wrote it) is taken as now; otherwise neither stamp moves
+    // backwards, so two tabs served by hosts a little apart do not flap. Stamps are written as integers ('%.0f': exact for Unix ms).
     private const string SetScript = """
+        local now = tonumber(ARGV[1])
+        local limit = now + tonumber(ARGV[4])
+        local function stamp(s)
+          local n = tonumber(s)
+          if not n then return nil end
+          if n > limit then return now end
+          return n
+        end
         local old = redis.call('GET', KEYS[1])
-        local seen = ARGV[1]
-        local active = '0'
-        if ARGV[2] == '1' then active = ARGV[1] end
+        local seen = now
+        local active = 0
+        if ARGV[2] == '1' then active = now end
         if old then
           local bar = string.find(old, '|', 1, true)
           if bar then
-            local oldSeen = tonumber(string.sub(old, 1, bar - 1))
-            local oldActive = tonumber(string.sub(old, bar + 1))
-            if oldSeen and oldSeen > tonumber(seen) then seen = string.sub(old, 1, bar - 1) end
-            if oldActive and oldActive > tonumber(active) then active = string.sub(old, bar + 1) end
+            local oldSeen = stamp(string.sub(old, 1, bar - 1))
+            local oldActive = stamp(string.sub(old, bar + 1))
+            if oldSeen and oldSeen > seen then seen = oldSeen end
+            if oldActive and oldActive > active then active = oldActive end
           end
         end
-        local new = seen .. '|' .. active
+        local new = string.format('%.0f|%.0f', seen, active)
         redis.call('SET', KEYS[1], new, 'PX', ARGV[3])
         return {old or '', new}
         """;
@@ -82,7 +100,7 @@ public sealed partial class ChatPresence(IConnectionMultiplexer redis, RedisKeys
         try
         {
             var result = (RedisResult[])(await redis.GetDatabase().ScriptEvaluateAsync(SetScript, [(RedisKey)Key(tenantId, userId)],
-                [Ms(now), state == ChatPresenceState.Active ? "1" : "0", (long)GarbageAfter.TotalMilliseconds]))!;
+                [Ms(now), state == ChatPresenceState.Active ? "1" : "0", (long)GarbageAfter.TotalMilliseconds, (long)FutureSlack.TotalMilliseconds]))!;
             return StatusOf((string?)result[0], now) != StatusOf((string?)result[1], now);
         }
         catch (Exception e) when (e is RedisException or TimeoutException)
@@ -151,6 +169,10 @@ public sealed partial class ChatPresence(IConnectionMultiplexer redis, RedisKeys
 
     private static readonly long MaxStampMs = DateTimeOffset.MaxValue.ToUnixTimeMilliseconds();
 
+    /// <summary>
+    /// The age of a stamp at <paramref name="now"/>: zero for a stamp up to <see cref="FutureSlack"/> ahead (clock difference), and zero too
+    /// for one further ahead, which is taken as "now" (the write path replaces it on the next heartbeat).
+    /// </summary>
     private static TimeSpan Age(long stampMs, DateTimeOffset now)
     {
         var age = now - DateTimeOffset.FromUnixTimeMilliseconds(stampMs);
