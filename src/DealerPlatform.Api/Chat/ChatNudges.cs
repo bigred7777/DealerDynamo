@@ -27,11 +27,15 @@ public sealed class NoChatNudges : IChatNudges
 
 public static class ChatServiceCollectionExtensions
 {
-    /// <summary>The chat services: <see cref="ChatService"/>, <see cref="ChatRateLimit"/> and (unless already registered) <see cref="IChatNudges"/>.</summary>
+    /// <summary>
+    /// The chat services: <see cref="ChatService"/>, <see cref="ChatRateLimit"/>, <see cref="ChatPresence"/> and (unless already registered)
+    /// <see cref="IChatNudges"/>.
+    /// </summary>
     public static IServiceCollection AddChat(this IServiceCollection services)
     {
         services.AddSingleton<ChatService>();
         services.AddSingleton<ChatRateLimit>();
+        services.AddSingleton<ChatPresence>();
         services.TryAddSingleton<IChatNudges, NoChatNudges>();
         return services;
     }

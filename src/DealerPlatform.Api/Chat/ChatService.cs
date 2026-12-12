@@ -51,6 +51,15 @@ public sealed record ChatMessageRow(
 public sealed record ChatPage(IReadOnlyList<ChatMessageRow> Items, bool HasEarlier, long LastSeq, long LastReadSeq);
 
 /// <summary>
+/// A colleague as listed (Task 3): <see cref="Active"/> false for a user who is not Active but with whom the reader has a direct thread;
+/// <see cref="ThreadId"/> null when there is no such thread (then <see cref="Unread"/> is 0 and <see cref="LastMessageAt"/> null).
+/// </summary>
+public sealed record ChatColleagueRow(Guid UserId, string DisplayName, bool Active, Guid? ThreadId, long Unread, DateTime? LastMessageAt);
+
+/// <summary>Unread totals (Task 3): every direct thread of the reader; the support thread (null when not asked for).</summary>
+public sealed record ChatUnread(long Colleagues, long? Support);
+
+/// <summary>
 /// Chat plan Task 2: the conversation rules in one place, shared by the dealership endpoints and (Task 4) the staff console. Holds no
 /// context: every method works on the <see cref="PlatformDbContext"/> it is given (the request's for a dealership user, an operator
 /// connection's for staff), so the tenant is always the context's (RLS). Message text is never logged, audited or put in an exception.
@@ -358,7 +367,69 @@ public sealed partial class ChatService(TimeProvider time, IChatNudges nudges, I
         return new ChatPage(rows, rows.Count > 0 && rows[0].Seq > 1, Math.Max(lastSeq, rows.Count > 0 ? rows[^1].Seq : 0), lastRead);
     }
 
+    /// <summary>
+    /// Task 3: the colleagues of <paramref name="userId"/>, in one statement: every other Active user of the dealership (RLS), plus any user who
+    /// is not Active but shares a direct thread with them, each with that thread, its unread count (<c>LastSeq - LastReadSeq</c> of the
+    /// reader's member row) and its last message time. By display name, then id. Status is not here: it lives in Redis (<see cref="ChatPresence"/>).
+    /// </summary>
+    public async Task<IReadOnlyList<ChatColleagueRow>> ColleaguesAsync(PlatformDbContext db, Guid userId, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        var rows = await (
+                from u in db.Set<User>().AsNoTracking()
+                join d in DirectThreadsOf(db, userId) on u.Id equals d.OtherUserId into threads
+                from d in threads.DefaultIfEmpty()
+                where u.Id != userId && (u.Status == UserStatus.Active || d!.ThreadId != null)
+                orderby u.DisplayName, u.Id
+                select new { u.Id, u.DisplayName, Active = u.Status == UserStatus.Active, d!.ThreadId, d.Unread, d.LastMessageAt })
+            .ToListAsync(ct);
+        return [.. rows.Select(r => new ChatColleagueRow(r.Id, r.DisplayName, r.Active, r.ThreadId, Math.Max(0, r.Unread ?? 0), r.LastMessageAt))];
+    }
+
+    /// <summary>
+    /// Task 3: unread totals for <paramref name="userId"/>. Colleagues: every direct thread of theirs, whatever the other member's status, so
+    /// the total equals the sum of <see cref="ColleaguesAsync"/>. Support (only when <paramref name="includeSupport"/>): 0 without a support
+    /// thread, else its <c>LastSeq</c> less the reader's last-read sequence (0 without a member row: never opened means all unread).
+    /// </summary>
+    public async Task<ChatUnread> UnreadAsync(PlatformDbContext db, Guid userId, bool includeSupport, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        var colleagues = await DirectThreadsOf(db, userId).Select(d => d.Unread > 0 ? d.Unread : 0).SumAsync(ct) ?? 0;
+        if (!includeSupport)
+            return new ChatUnread(colleagues, null);
+        var support = await (
+                from t in db.Set<ChatThread>().AsNoTracking()
+                where t.Kind == ChatThreadKind.Support
+                join m in db.Set<ChatThreadMember>().AsNoTracking().Where(m => m.UserId == userId) on t.Id equals m.ThreadId into members
+                from m in members.DefaultIfEmpty()
+                select (long?)(t.LastSeq - ((long?)m!.LastReadSeq ?? 0)))
+            .FirstOrDefaultAsync(ct) ?? 0;
+        return new ChatUnread(colleagues, Math.Max(0, support));
+    }
+
     // ---------------------------------------------------------------- helpers
+
+    /// <summary>A direct thread of the reader as seen from their member row: the other member, the thread, and the reader's unread count.</summary>
+    private sealed class DirectThreadRow
+    {
+        public Guid OtherUserId { get; init; }
+        public Guid? ThreadId { get; init; }
+        public long? Unread { get; init; }
+        public DateTime? LastMessageAt { get; init; }
+    }
+
+    /// <summary>
+    /// The reader's direct threads: their member rows (seek on <c>IX_ThreadMember_TenantId_UserId</c>), the thread, and the other member row
+    /// (seek on <c>UX_ThreadMember_Thread_User</c>). A direct thread always has exactly its two members, so one row per colleague.
+    /// </summary>
+    private static IQueryable<DirectThreadRow> DirectThreadsOf(PlatformDbContext db, Guid userId) =>
+        from mine in db.Set<ChatThreadMember>().AsNoTracking()
+        where mine.UserId == userId
+        join t in db.Set<ChatThread>().AsNoTracking() on mine.ThreadId equals t.Id
+        where t.Kind == ChatThreadKind.Direct
+        join other in db.Set<ChatThreadMember>().AsNoTracking() on t.Id equals other.ThreadId
+        where other.UserId != userId
+        select new DirectThreadRow { OtherUserId = other.UserId, ThreadId = t.Id, Unread = t.LastSeq - mine.LastReadSeq, LastMessageAt = t.LastMessageAt };
 
     private static Task<ChatThread?> FindDirectAsync(PlatformDbContext db, string key, CancellationToken ct) =>
         db.Set<ChatThread>().AsNoTracking().SingleOrDefaultAsync(t => t.DirectKey == key, ct);

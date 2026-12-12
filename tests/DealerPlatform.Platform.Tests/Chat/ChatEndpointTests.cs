@@ -628,9 +628,11 @@ public sealed class ChatEndpointTests : IAsyncLifetime
         Assert.Equal(
             new[]
             {
+                "delete /api/chat/presence clearChatPresence", "get /api/chat/colleagues listChatColleagues",
+                "get /api/chat/summary getChatSummary",
                 "get /api/chat/support openSupportThread", "get /api/chat/threads/{threadId}/messages listChatMessages",
                 "post /api/chat/threads/{threadId}/messages sendChatMessage", "put /api/chat/direct/{userId} openDirectThread",
-                "put /api/chat/threads/{threadId}/read markChatRead",
+                "put /api/chat/presence setChatPresence", "put /api/chat/threads/{threadId}/read markChatRead",
             },
             operations.Select(o => $"{o.Method} {o.Path} {o.Op.GetProperty("operationId").GetString()}").Order(StringComparer.Ordinal));
         foreach (var (_, _, op) in operations)
@@ -644,6 +646,13 @@ public sealed class ChatEndpointTests : IAsyncLifetime
 
         var kind = root.GetProperty("components").GetProperty("schemas").GetProperty("ChatThreadView").GetProperty("properties").GetProperty("kind");
         Assert.Equal(["Support", "Direct"], kind.GetProperty("enum").EnumerateArray().Select(e => e.GetString()));
+
+        // Task 3: what colleagues see, and what a heartbeat may say.
+        var schemas = root.GetProperty("components").GetProperty("schemas");
+        var status = schemas.GetProperty("ChatColleagueView").GetProperty("properties").GetProperty("status");
+        Assert.Equal(["Online", "Away", "Offline"], status.GetProperty("enum").EnumerateArray().Select(e => e.GetString()));
+        var state = schemas.GetProperty("SetChatPresence").GetProperty("properties").GetProperty("state");
+        Assert.Equal(["active", "away", null], state.GetProperty("enum").EnumerateArray().Select(e => e.ValueKind == JsonValueKind.Null ? null : e.GetString()));
     }
 
     [Fact]

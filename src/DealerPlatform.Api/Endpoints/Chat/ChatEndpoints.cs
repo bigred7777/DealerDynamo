@@ -10,7 +10,7 @@ using Microsoft.EntityFrameworkCore;
 namespace DealerPlatform.Api.Endpoints.Chat;
 
 /// <summary>
-/// Chat plan Task 2: conversations for dealership users, <c>/api/chat</c>. Every route is about the signed-in user (<c>RequireTenant</c>), so
+/// Chat plan Task 2: conversations for dealership users, <c>/api/chat</c>; Task 3 adds colleagues, status (presence) and the unread summary. Every route is about the signed-in user (<c>RequireTenant</c>), so
 /// none works under "view as dealer" and none is marked for impersonated writes. Rules:
 /// <list type="bullet">
 /// <item>A thread or user that is not the caller's to see answers 404 <c>not-found</c>, exactly like one that does not exist: another
@@ -21,7 +21,7 @@ namespace DealerPlatform.Api.Endpoints.Chat;
 /// <item>Message text is never logged and never put in a problem; validation names the field, never the value.</item>
 /// </list>
 /// </summary>
-public static class ChatEndpoints
+public static partial class ChatEndpoints
 {
     /// <summary>What dealers see as the sender of every staff message.</summary>
     public const string SupportName = "DealerDynamo support";
@@ -47,6 +47,20 @@ public static class ChatEndpoints
 
     public sealed record MarkChatRead(long? Seq);
 
+    /// <summary>A status heartbeat: <c>State</c> is <c>active</c> (the app is in use) or <c>away</c> (idle or hidden).</summary>
+    public sealed record SetChatPresence(string? State);
+
+    /// <summary>
+    /// A colleague (Task 3): every other Active user of the dealership, and any user who is not Active (<c>Active</c> false) with whom the
+    /// caller has a conversation. <c>Status</c> is <c>Online</c>, <c>Away</c> or <c>Offline</c> (always Offline when not Active);
+    /// <c>ThreadId</c> is the conversation with them, if any; <c>Unread</c> counts its messages after the caller's read marker.
+    /// </summary>
+    public sealed record ChatColleagueView(
+        Guid UserId, string DisplayName, bool Active, string Status, Guid? ThreadId, long Unread, DateTime? LastMessageAt);
+
+    /// <summary>Unread totals (Task 3): all colleague conversations; the support conversation, null without <c>chat.support</c>.</summary>
+    public sealed record ChatSummaryView(long ColleaguesUnread, long? SupportUnread);
+
     public static IEndpointRouteBuilder MapChatEndpoints(this IEndpointRouteBuilder app)
     {
         var chat = app.MapGroup("/api/chat").WithTags("Chat").RequireTenant();
@@ -56,8 +70,88 @@ public static class ChatEndpoints
         chat.MapPost("/threads/{threadId:guid}/messages", SendAsync).WithName("sendChatMessage")
             .Produces<ChatMessageView>(StatusCodes.Status201Created).Produces<ChatMessageView>();
         chat.MapPut("/threads/{threadId:guid}/read", MarkReadAsync).WithName("markChatRead").Produces(StatusCodes.Status204NoContent);
+        chat.MapGet("/colleagues", ListColleaguesAsync).WithName("listChatColleagues").Produces<List<ChatColleagueView>>();
+        chat.MapGet("/summary", SummaryAsync).WithName("getChatSummary").Produces<ChatSummaryView>();
+        chat.MapPut("/presence", SetPresenceAsync).WithName("setChatPresence").Produces(StatusCodes.Status204NoContent);
+        chat.MapDelete("/presence", ClearPresenceAsync).WithName("clearChatPresence").Produces(StatusCodes.Status204NoContent);
         return app;
     }
+
+    // ---------------------------------------------------------------- Task 3: colleagues, status, summary
+
+    private static async Task<IResult> ListColleaguesAsync(
+        RequestTenantContext request, PlatformDbContext db, ChatService chat, ChatPresence presence, CancellationToken ct)
+    {
+        var rows = await chat.ColleaguesAsync(db, request.UserId!.Value, ct);
+        // Only Active colleagues have a status worth reading; a disabled user's entry (if one has not aged out yet) is ignored.
+        var statuses = await presence.GetAsync(request.TenantId!.Value, [.. rows.Where(r => r.Active).Select(r => r.UserId)], ct);
+        return TypedResults.Ok(rows.Select(r => new ChatColleagueView(
+                r.UserId, r.DisplayName, r.Active,
+                (r.Active && statuses.TryGetValue(r.UserId, out var status) ? status : ChatStatus.Offline).ToString(),
+                r.ThreadId, r.Unread, r.LastMessageAt))
+            .ToList());
+    }
+
+    private static async Task<IResult> SummaryAsync(
+        RequestTenantContext request, PlatformDbContext db, IPermissionService permissions, ChatService chat, CancellationToken ct)
+    {
+        var me = request.UserId!.Value;
+        var unread = await chat.UnreadAsync(db, me, await HasSupportAsync(permissions, me, ct), ct);
+        return TypedResults.Ok(new ChatSummaryView(unread.Colleagues, unread.Support));
+    }
+
+    private static async Task<IResult> SetPresenceAsync(
+        SetChatPresence body, HttpContext context, RequestTenantContext request, ChatPresence presence, ChatRateLimit limit, IChatNudges nudges,
+        ILoggerFactory loggers, CancellationToken ct)
+    {
+        ChatPresenceState? state = body.State?.Trim().ToLowerInvariant() switch
+        {
+            "active" => ChatPresenceState.Active,
+            "away" => ChatPresenceState.Away,
+            _ => null,
+        };
+        if (state is null)
+            return Invalid(new Dictionary<string, string>(StringComparer.Ordinal) { ["state"] = "Must be active or away." });
+
+        var tenantId = request.TenantId!.Value;
+        var me = request.UserId!.Value;
+        if (await limit.HitPresenceAsync(tenantId, me, ct) is { Allowed: false } refused)
+            return ChatRateLimit.Refused(context, refused.RetryAfter, "Too many status updates. Try again in a moment.");
+        if (await presence.SetAsync(tenantId, me, state.Value, ct))
+            await NudgePresenceAsync(nudges, loggers, tenantId, me, ct);
+        return TypedResults.NoContent();
+    }
+
+    private static async Task<IResult> ClearPresenceAsync(
+        RequestTenantContext request, ChatPresence presence, IChatNudges nudges, ILoggerFactory loggers, CancellationToken ct)
+    {
+        var tenantId = request.TenantId!.Value;
+        var me = request.UserId!.Value;
+        if (await presence.ClearAsync(tenantId, me, ct))
+            await NudgePresenceAsync(nudges, loggers, tenantId, me, ct);
+        return TypedResults.NoContent();
+    }
+
+    /// <summary>
+    /// Tells the dealership's connections that a user's status changed. A failed nudge is logged (type only) and dropped: colleague lists
+    /// also re-read every minute. Shared with sign-out (<c>AccountEndpoints</c>).
+    /// </summary>
+    internal static async Task NudgePresenceAsync(IChatNudges nudges, ILoggerFactory loggers, Guid tenantId, Guid userId, CancellationToken ct)
+    {
+        try
+        {
+            await nudges.PresenceChangedAsync(tenantId, userId, ct);
+        }
+#pragma warning disable CA1031 // A failed nudge must never fail the heartbeat.
+        catch (Exception e)
+#pragma warning restore CA1031
+        {
+            LogPresenceNudgeFailed(loggers.CreateLogger(typeof(ChatEndpoints).FullName!), tenantId, e.GetType().Name);
+        }
+    }
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Chat status nudge for tenant {TenantId} failed ({ErrorType}); dropped")]
+    private static partial void LogPresenceNudgeFailed(ILogger logger, Guid tenantId, string errorType);
 
     private static async Task<IResult> OpenDirectAsync(Guid userId, RequestTenantContext request, PlatformDbContext db, ChatService chat, CancellationToken ct)
     {

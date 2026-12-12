@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization.Metadata;
 using DealerPlatform.Api.Auth;
+using DealerPlatform.Api.Chat;
 using DealerPlatform.Api.Endpoints;
 using DealerPlatform.Api.Endpoints.Admin;
 using DealerPlatform.Api.Endpoints.Chat;
@@ -117,6 +118,9 @@ public static class OpenApiSetup
         [typeof(AdminEndpoints.HistoryView)] = new() { ["what"] = AdminEndpoints.HistoryWhat.All },
         // Chat plan Task 2: a conversation is the support one or a direct one.
         [typeof(ChatEndpoints.ChatThreadView)] = new() { ["kind"] = Enum.GetNames<ChatThreadKind>() },
+        // Chat plan Task 3: what colleagues see, and what a heartbeat says.
+        [typeof(ChatEndpoints.ChatColleagueView)] = new() { ["status"] = Enum.GetNames<ChatStatus>() },
+        [typeof(ChatEndpoints.SetChatPresence)] = new() { ["state"] = ["active", "away"] },
         [typeof(OpsConnectionEndpoints.ConnectionView)] = new()
         {
             ["channel"] = Channels, ["provider"] = ConnectionProviders, ["ownership"] = Ownerships, ["status"] = ConnectionStatuses,
