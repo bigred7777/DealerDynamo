@@ -7,7 +7,9 @@ import {
   catchUpTake,
   ChatSendError,
   claimedBy,
+  contiguousTop,
   maxCatchUpReads,
+  mergeFetched,
   mergePage,
   newClientMessageId,
   pageTake,
@@ -32,18 +34,23 @@ export interface SendAttempt {
 }
 
 /**
- * Reads the newest page, or catches up from the newest message held with `after` (a few reads at most; after a long absence it starts
- * again from the newest page).
+ * Reads the newest page, or catches up from the highest sequence held with no gap below it (`contiguousTop`, never simply the last
+ * message held, which may be an own send stored past a message not yet seen), a page at a time while pages come back full. After
+ * `maxCatchUpReads` full pages it starts again from the newest page (`restart`).
  */
-async function readConversation(source: ConversationSource, current: ConversationPage | undefined, signal: AbortSignal): Promise<ConversationPage> {
-  if (current === undefined || current.items.length === 0) return source.read({ take: pageTake }, signal);
+async function readConversation(
+  source: ConversationSource,
+  current: ConversationPage | undefined,
+  signal: AbortSignal,
+): Promise<{ page: ConversationPage; restart: boolean }> {
+  if (current === undefined || current.items.length === 0) return { page: await source.read({ take: pageTake }, signal), restart: false };
   let merged = current;
   for (let read = 0; read < maxCatchUpReads; read += 1) {
-    const page = await source.read({ after: merged.items.at(-1)?.seq ?? 0, take: catchUpTake }, signal);
+    const page = await source.read({ after: contiguousTop(merged.items), take: catchUpTake }, signal);
     merged = mergePage(merged, page, "after");
-    if (page.items.length < catchUpTake) return merged;
+    if (page.items.length < catchUpTake) return { page: merged, restart: false };
   }
-  return mergePage(undefined, await source.read({ take: pageTake }, signal), "newest");
+  return { page: await source.read({ take: pageTake }, signal), restart: true };
 }
 
 export interface UseConversationOptions {
@@ -64,7 +71,12 @@ export function useConversation(source: ConversationSource, { newestOnScreen, ra
 
   const query = useQuery({
     queryKey: key,
-    queryFn: ({ signal }) => readConversation(source, queryClient.getQueryData<ConversationPage>(key), signal),
+    // The read starts from the cache as it was, and its result is merged with the cache as it is when it ends: a send answered or
+    // earlier messages loaded meanwhile are kept.
+    queryFn: async ({ signal }) => {
+      const { page, restart } = await readConversation(source, queryClient.getQueryData<ConversationPage>(key), signal);
+      return mergeFetched(queryClient.getQueryData<ConversationPage>(key), page, restart);
+    },
     staleTime: 0,
     refetchOnWindowFocus: true,
   });
@@ -73,7 +85,7 @@ export function useConversation(source: ConversationSource, { newestOnScreen, ra
   const onNudge = (matches: boolean, seq: number) => {
     if (!matches) return;
     const held = queryClient.getQueryData<ConversationPage>(key);
-    if (held !== undefined && seq <= held.lastSeq && held.items.some((i) => i.seq === seq)) return;
+    if (held !== undefined && seq <= contiguousTop(held.items)) return;
     void queryClient.invalidateQueries({ queryKey: key, exact: true });
   };
   useRealtimeEvent("message", (nudge) => {
@@ -128,8 +140,11 @@ export function useConversation(source: ConversationSource, { newestOnScreen, ra
         if (failure.kind === "closed") void queryClient.invalidateQueries({ queryKey: key, exact: true });
         return false;
       }
-      queryClient.setQueryData<ConversationPage>(key, (current) => withItem(current, stored));
+      const { page, gap } = withItem(queryClient.getQueryData<ConversationPage>(key), stored);
+      queryClient.setQueryData<ConversationPage>(key, page);
       setAttempt(undefined);
+      // Stored past a message not seen yet (its nudge was lost): catch up to fill the gap.
+      if (gap) void queryClient.invalidateQueries({ queryKey: key, exact: true });
       for (const after of source.afterWrite) void queryClient.invalidateQueries({ queryKey: after });
       return true;
     },
@@ -151,7 +166,8 @@ export function useConversation(source: ConversationSource, { newestOnScreen, ra
   const asked = useRef(0);
   /** A request failed while the document was visible: the next one waits until it has been hidden and shown again. */
   const failed = useRef(false);
-  const newest = data?.items.at(-1)?.seq ?? 0;
+  // Never past a gap: what lies above one has not been shown yet.
+  const newest = data === undefined ? 0 : contiguousTop(data.items);
   const read = data?.lastReadSeq ?? 0;
   const { mutate: markNow, isPending: marking } = markMutation;
   const canMark = source.markRead !== undefined && data !== undefined;

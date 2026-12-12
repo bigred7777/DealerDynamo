@@ -1,4 +1,4 @@
-import { useId, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useId, useRef, useState, type FocusEvent, type KeyboardEvent } from "react";
 import { Button, CharacterCount, Field, TextArea } from "../../../ui";
 import { bodyProblem, countFrom, maxBodyLength, retryable } from "../chatModel";
 import { chatWords, sendFailureWords, type ChatVoice } from "../chatWords";
@@ -13,7 +13,11 @@ export interface ComposerProps {
   onSend: (text: string) => Promise<boolean>;
   /** The text changed after a failed send: that attempt is dropped. */
   onEdited: () => void;
-  /** Writing is not allowed: this line is shown in place of the box (with the box, read only, if it still holds text). */
+  /**
+   * Writing is not allowed: this line takes the box's place. If the box still holds unsent text (writing ended with a refused send) the
+   * box stays, read only, described by the line (a plain sentence, not an error of the field), with "Discard" to clear it; then the line
+   * alone remains.
+   */
   blocked?: string | undefined;
 }
 
@@ -22,6 +26,7 @@ export interface ComposerProps {
  * (nor the Enter that ends a composition, as Safari reports it). The box is read only while a send is under way (it keeps focus) and
  * keeps its text on any failure; "Send again" (or Send) sends the same message under the same client id until the text is changed.
  * The count shows from 3,500 characters. The server's two body rules are checked first, so they are said here, not by a refusal.
+ * When writing ends while focus is in the composer and the control holding it goes, focus moves to the line, not to the page.
  */
 export function Composer({ voice, attempt, onSend, onEdited, blocked }: ComposerProps) {
   const [text, setText] = useState("");
@@ -29,12 +34,41 @@ export function Composer({ voice, attempt, onSend, onEdited, blocked }: Composer
   const composing = useRef(false);
   /** The composition just ended: Safari's next Enter keydown belongs to it. Cleared by the next key event. */
   const justComposed = useRef(false);
+  /** Focus is on one of the composer's controls (kept when that control is removed, which may not fire blur). */
+  const focusInside = useRef(false);
+  const formRef = useRef<HTMLFormElement>(null);
+  const lineRef = useRef<HTMLParagraphElement>(null);
   const countId = useId();
+  const lineId = useId();
   const sending = attempt?.state === "sending";
   const failure = attempt?.state === "failed" ? attempt.failure : undefined;
+  const lineOnly = blocked !== undefined && text.trim() === "";
 
-  if (blocked !== undefined && text.trim() === "") {
-    return <p className={styles.blocked}>{blocked}</p>;
+  useEffect(() => {
+    if (!lineOnly || !focusInside.current) return;
+    focusInside.current = false;
+    if (document.activeElement === null || document.activeElement === document.body) lineRef.current?.focus();
+  }, [lineOnly]);
+
+  const focusEvents = {
+    onFocus: () => {
+      focusInside.current = true;
+    },
+    onBlur: (event: FocusEvent<HTMLElement>) => {
+      const control = event.currentTarget;
+      // Decided once the change is done: a control removed from the page keeps the flag (focus fell to the page because of us).
+      queueMicrotask(() => {
+        if (control.isConnected) focusInside.current = formRef.current?.contains(document.activeElement) === true;
+      });
+    },
+  };
+
+  if (lineOnly) {
+    return (
+      <p ref={lineRef} tabIndex={-1} className={styles.blocked}>
+        {blocked}
+      </p>
+    );
   }
 
   const submit = () => {
@@ -60,10 +94,12 @@ export function Composer({ voice, attempt, onSend, onEdited, blocked }: Composer
   };
 
   const showCount = text.trim().length >= countFrom;
-  const error = blocked ?? problem ?? (failure === undefined ? undefined : sendFailureWords(failure.kind, voice, failure.retryAfterSeconds));
+  const failed = failure === undefined ? undefined : sendFailureWords(failure.kind, voice, failure.retryAfterSeconds);
+  const error = blocked === undefined ? (problem ?? failed) : undefined;
 
   return (
     <form
+      ref={formRef}
       className={styles.composer}
       onSubmit={(event) => {
         event.preventDefault();
@@ -74,7 +110,8 @@ export function Composer({ voice, attempt, onSend, onEdited, blocked }: Composer
         <TextArea
           value={text}
           readOnly={sending || blocked !== undefined}
-          aria-describedby={showCount ? countId : undefined}
+          aria-describedby={blocked !== undefined ? lineId : showCount ? countId : undefined}
+          {...focusEvents}
           onChange={(event) => {
             const next = event.target.value;
             setText(next);
@@ -94,19 +131,38 @@ export function Composer({ voice, attempt, onSend, onEdited, blocked }: Composer
           }}
         />
       </Field>
-      <CharacterCount id={countId} value={text} max={maxBodyLength} always={showCount} />
-      {blocked === undefined && (
-        <div className={styles.actions}>
-          {failure !== undefined && retryable.has(failure.kind) && (
-            <Button variant="secondary" onClick={submit}>
-              {chatWords.sendAgain}
-            </Button>
-          )}
-          <Button type="submit" variant="primary" busy={sending}>
-            {chatWords.send}
-          </Button>
-        </div>
+      {blocked !== undefined ? (
+        // The same box, kept read only with its unsent text: the line says why.
+        <p id={lineId} className={styles.line}>
+          {blocked}
+        </p>
+      ) : (
+        <CharacterCount id={countId} value={text} max={maxBodyLength} always={showCount} />
       )}
+      <div className={styles.actions}>
+        {blocked !== undefined ? (
+          <Button
+            variant="secondary"
+            {...focusEvents}
+            onClick={() => {
+              setText("");
+            }}
+          >
+            {chatWords.discard}
+          </Button>
+        ) : (
+          <>
+            {failure !== undefined && retryable.has(failure.kind) && (
+              <Button variant="secondary" {...focusEvents} onClick={submit}>
+                {chatWords.sendAgain}
+              </Button>
+            )}
+            <Button type="submit" variant="primary" busy={sending} {...focusEvents}>
+              {chatWords.send}
+            </Button>
+          </>
+        )}
+      </div>
     </form>
   );
 }

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { ApiError } from "../../../api/problem";
 import { ErrorState, Spinner } from "../../../ui";
 import shared from "../../../ui/shared.module.css";
 import type { RandomFill } from "../chatModel";
@@ -18,6 +19,9 @@ export interface ConversationViewProps {
   random?: RandomFill;
 }
 
+/** Not found, or no longer the viewer's to read: trying again would not help. */
+const isGone = (error: unknown) => error instanceof ApiError && (error.status === 404 || error.status === 403);
+
 /** Arrival lines kept in the announcer (older ones are dropped; each new line is a new node, so a repeat is announced again). */
 const keptLines = 5;
 
@@ -27,7 +31,13 @@ const keptLines = 5;
  * ("New message from {name}"), never its text, and focus never moves for it. Where writing is not allowed (an inactive colleague, a
  * Closed dealer, a refused send) a line replaces the text box.
  */
-export function ConversationView({ source, now, random }: ConversationViewProps) {
+export function ConversationView(props: ConversationViewProps) {
+  // Everything held for one conversation (the read marker asked for, a refusal, a failed attempt and its client id, the text typed,
+  // the arrivals heard) starts afresh for another: the same element may be given a new source.
+  return <OneConversation key={JSON.stringify(props.source.key)} {...props} />;
+}
+
+function OneConversation({ source, now, random }: ConversationViewProps) {
   const [newest, setNewest] = useState<HTMLLIElement | null>(null);
   const newestOnScreen = useOnScreen(newest);
   const conversation = useConversation(source, { newestOnScreen, random });
@@ -78,7 +88,9 @@ export function ConversationView({ source, now, random }: ConversationViewProps)
   if (data === undefined) {
     return (
       <div className={styles.view}>
-        {query.isError ? (
+        {query.isError && isGone(query.error) ? (
+          <ErrorState title={chatWords.gone} />
+        ) : query.isError ? (
           <ErrorState title={chatWords.loadFailed} detail={chatWords.loadFailedDetail} onRetry={() => void query.refetch()} />
         ) : (
           <Spinner label={chatWords.loading} showLabel />

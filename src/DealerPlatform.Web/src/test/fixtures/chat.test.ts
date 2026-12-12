@@ -215,6 +215,50 @@ describe("fake chat server: dealership side", () => {
     expect(fake.lastRead(thread)).toBe(5);
   });
 
+  it("A_body_that_does_not_bind_is_400_before_access_is_checked (as minimal APIs bind)", async () => {
+    const fake = dealerFake();
+    const thread = fake.seedDirect(dana);
+    const unknown = fakeThreadId(77);
+    for (const id of [thread, unknown]) {
+      const read = `/api/chat/threads/${id}/read`;
+      for (const body of [{ seq: "abc" }, { seq: 1.5 }, { seq: true }, "not an object"]) {
+        const answer = await call("PUT", read, body);
+        expect([answer.status, answer.type], JSON.stringify(body)).toEqual([400, "https://tools.ietf.org/html/rfc9110#section-15.5.1"]);
+      }
+      expect((await call("POST", `/api/chat/threads/${id}/messages`, { clientMessageId: "not-a-guid", body: "Hi" })).status).toBe(400);
+      expect((await call("POST", `/api/chat/threads/${id}/messages`, { clientMessageId: fakeClientId(1), body: 12 })).status).toBe(400);
+    }
+    expect((await call("PUT", "/api/chat/presence", { state: 3 })).status).toBe(400);
+  });
+
+  it("Mark_read_binds_null_absent_and_numeric_strings_as_the_server_does", async () => {
+    const fake = dealerFake();
+    const thread = fake.seedDirect(dana, [1, 2, 3].map((n) => ({ from: { user: dana }, body: `m${String(n)}` })));
+    const read = `/api/chat/threads/${thread}/read`;
+    expect((await call("PUT", read, { Seq: "2" })).status).toBe(204);
+    expect(fake.lastRead(thread)).toBe(2);
+    expect((await call("PUT", read, {})).status).toBe(204);
+    expect(fake.lastRead(thread)).toBe(3);
+  });
+
+  it("Own_sends_are_nudged_once_stored_and_before_the_answer, unless silenced", async () => {
+    const fake = dealerFake();
+    const thread = fake.seedDirect(dana);
+    const held = fake.holdAnswer("POST", `/api/chat/threads/${thread}/messages`);
+    const answer = send(thread, 1);
+    await held.arrived;
+    expect(fake.nudged).toEqual([{ type: "message", payload: { threadId: thread, seq: 1 } }]);
+    held.release();
+    expect((await answer).status).toBe(201);
+    expect((await send(thread, 1)).status).toBe(200);
+    expect(fake.nudged).toHaveLength(1);
+
+    const quiet = dealerFake({ nudgeOwnSends: false });
+    const other = quiet.seedDirect(dana);
+    await send(other, 2);
+    expect(quiet.nudged).toEqual([]);
+  });
+
   it("Colleagues: other Active users by name, inactive only with a conversation and Offline, unread and summary", async () => {
     const fake = dealerFake({
       users: [

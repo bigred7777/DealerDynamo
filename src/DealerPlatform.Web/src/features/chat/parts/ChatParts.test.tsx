@@ -49,6 +49,18 @@ describe("StatusDot", () => {
 });
 
 describe("UnreadCount", () => {
+  it("Takes_its_own_screen_reader_words (the staff menu counts waiting dealerships)", () => {
+    const waiting = (n: number) => (n === 1 ? "1 dealership waiting" : `${String(n)} dealerships waiting`);
+    renderChat(
+      <p>
+        <UnreadCount count={1} label={waiting} /> <UnreadCount count={3} label={waiting} />
+      </p>,
+    );
+    expect(screen.getByText("1 dealership waiting")).toBeInTheDocument();
+    expect(screen.getByText("3 dealerships waiting")).toBeInTheDocument();
+    expect(screen.queryByText(/unread/)).not.toBeInTheDocument();
+  });
+
   it("Counts_read_as_unread", async () => {
     renderChat(
       <p>
