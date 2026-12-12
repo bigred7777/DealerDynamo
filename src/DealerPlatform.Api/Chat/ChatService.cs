@@ -1,0 +1,415 @@
+using System.Data;
+using DealerPlatform.Data;
+using DealerPlatform.Data.Chat;
+using DealerPlatform.Data.Platform;
+using Microsoft.Data.SqlClient;
+using Microsoft.EntityFrameworkCore;
+
+namespace DealerPlatform.Api.Chat;
+
+/// <summary>
+/// Who writes a chat message: a user of the dealership (<see cref="User"/>), or a DealerDynamo staff member (<see cref="Staff"/>, by their
+/// sign-in subject). The database lets the application login store either kind, so this type is the guard: the dealership endpoints
+/// (<c>/api/chat</c>) only ever build <see cref="User"/> from the signed-in user; <see cref="Staff"/> is for the staff console (<c>/ops</c>) only.
+/// </summary>
+public sealed record ChatSender
+{
+    private ChatSender(Guid? userId, string? staffSubject)
+    {
+        UserId = userId;
+        StaffSubject = staffSubject;
+    }
+
+    /// <summary>The dealership user who writes; null for staff.</summary>
+    public Guid? UserId { get; }
+
+    /// <summary>The staff member's sign-in subject; null for a dealership user. Never shown to dealers.</summary>
+    public string? StaffSubject { get; }
+
+    public bool IsStaff => StaffSubject is not null;
+
+    public ChatSenderKind Kind => IsStaff ? ChatSenderKind.Staff : ChatSenderKind.User;
+
+    /// <summary>A dealership user: the signed-in user only.</summary>
+    public static ChatSender User(Guid userId) =>
+        userId == Guid.Empty ? throw new ArgumentException("A user sender needs a user id.", nameof(userId)) : new ChatSender(userId, null);
+
+    /// <summary>A staff member, by sign-in subject. For the staff console only: never from a dealership endpoint.</summary>
+    public static ChatSender Staff(string staffSubject)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(staffSubject);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(staffSubject.Length, ChatMessage.MaxStaffSubjectLength, nameof(staffSubject));
+        return new ChatSender(null, staffSubject);
+    }
+}
+
+/// <summary>One message as read: <see cref="SenderName"/> is the sending user's display name (null for staff).</summary>
+public sealed record ChatMessageRow(
+    long Seq, ChatSenderKind SenderKind, Guid? SenderUserId, string? StaffSubject, string? SenderName, string Body, DateTime SentAt);
+
+/// <summary>A page of a thread, ascending by sequence, with the thread's newest sequence and the reader's last-read sequence.</summary>
+public sealed record ChatPage(IReadOnlyList<ChatMessageRow> Items, bool HasEarlier, long LastSeq, long LastReadSeq);
+
+/// <summary>
+/// Chat plan Task 2: the conversation rules in one place, shared by the dealership endpoints and (Task 4) the staff console. Holds no
+/// context: every method works on the <see cref="PlatformDbContext"/> it is given (the request's for a dealership user, an operator
+/// connection's for staff), so the tenant is always the context's (RLS). Message text is never logged, audited or put in an exception.
+/// <list type="bullet">
+/// <item>Who may read a thread: <see cref="FindReadableAsync"/> (a direct thread's two members; the support thread for holders of
+/// <c>chat.support</c>). Anything else, of this dealership or another, is "not there".</item>
+/// <item>Sending: <see cref="PostAsync(PlatformDbContext, Guid, ChatSender, Guid, string, Func{PlatformDbContext, ChatMessage, CancellationToken, Task}?, CancellationToken)"/>,
+/// one transaction under the thread row's update lock, so sequences are gap-free and strictly increasing and a client message id is stored
+/// once per sender; <see cref="IChatNudges.MessagePostedAsync"/> after the commit.</item>
+/// </list>
+/// </summary>
+public sealed partial class ChatService(TimeProvider time, IChatNudges nudges, ILogger<ChatService> logger)
+{
+    /// <summary>The permission that opens the dealership's support conversation (held at any rooftop).</summary>
+    public const string SupportPermission = "chat.support";
+
+    public const int MaxBodyLength = ChatMessage.MaxBodyLength;
+
+    /// <summary>
+    /// The thread if <paramref name="userId"/> may read it: a direct thread they are a member of, or the support thread when
+    /// <paramref name="hasSupportPermission"/>. Null otherwise, and for an id that does not exist or belongs to another dealership (RLS).
+    /// </summary>
+    public async Task<ChatThread?> FindReadableAsync(PlatformDbContext db, Guid threadId, Guid userId, bool hasSupportPermission, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        var thread = await db.Set<ChatThread>().AsNoTracking().SingleOrDefaultAsync(t => t.Id == threadId, ct);
+        if (thread is null)
+            return null;
+        if (thread.Kind == ChatThreadKind.Support)
+            return hasSupportPermission ? thread : null;
+        return await db.Set<ChatThreadMember>().AnyAsync(m => m.ThreadId == threadId && m.UserId == userId, ct) ? thread : null;
+    }
+
+    /// <summary>
+    /// The direct thread between <paramref name="userId"/> and <paramref name="otherUserId"/>, created with both members if there is none.
+    /// The caller has checked that the other user is someone else of this dealership and Active. Two first opens at once meet on
+    /// <c>UX_Thread_DirectKey</c>: the loser reads the winner's thread. Returned untracked.
+    /// </summary>
+    public async Task<ChatThread> OpenDirectAsync(PlatformDbContext db, Guid userId, Guid otherUserId, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        if (userId == otherUserId)
+            throw new ArgumentException("A direct thread needs two different users.", nameof(otherUserId));
+        var key = ChatThread.DirectKeyFor(userId, otherUserId);
+        if (await FindDirectAsync(db, key, ct) is { } existing)
+            return existing;
+
+        var tenantId = TenantOf(db);
+        var thread = new ChatThread { TenantId = tenantId, Kind = ChatThreadKind.Direct, DirectKey = key };
+        db.Add(thread);
+        var members = new[] { userId, otherUserId }
+            .Select(u => new ChatThreadMember { TenantId = tenantId, ThreadId = thread.Id, UserId = u })
+            .ToList();
+        db.AddRange(members);
+        try
+        {
+            await db.SaveChangesAsync(ct);
+            return thread;
+        }
+        catch (DbUpdateException e) when (IsUniqueViolation(e, "UX_Thread_DirectKey"))
+        {
+            Detach(db, [thread, .. members]);
+            return await FindDirectAsync(db, key, ct) ?? throw new InvalidOperationException("The direct thread vanished after a concurrent create.", e);
+        }
+        finally
+        {
+            Detach(db, [thread, .. members]);
+        }
+    }
+
+    /// <summary>
+    /// The dealership's support thread, created if there is none (two first opens meet on <c>UX_Thread_Support</c>). With
+    /// <paramref name="memberUserId"/> (a dealership user opening it) that user gets a member row, which holds their last-read sequence;
+    /// staff pass null. Returned untracked.
+    /// </summary>
+    public async Task<ChatThread> OpenSupportAsync(PlatformDbContext db, Guid? memberUserId, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        var thread = await FindSupportAsync(db, ct);
+        if (thread is null)
+        {
+            var created = new ChatThread { TenantId = TenantOf(db), Kind = ChatThreadKind.Support };
+            db.Add(created);
+            try
+            {
+                await db.SaveChangesAsync(ct);
+                thread = created;
+            }
+            catch (DbUpdateException e) when (IsUniqueViolation(e, "UX_Thread_Support"))
+            {
+                Detach(db, [created]);
+                thread = await FindSupportAsync(db, ct) ?? throw new InvalidOperationException("The support thread vanished after a concurrent create.", e);
+            }
+            finally
+            {
+                Detach(db, [created]);
+            }
+        }
+        if (memberUserId is { } userId)
+            await EnsureMemberAsync(db, thread.Id, userId, ct);
+        return thread;
+    }
+
+    /// <summary>The newest sequence <paramref name="userId"/> has read in the thread; 0 when they have no member row.</summary>
+    public Task<long> LastReadSeqAsync(PlatformDbContext db, Guid threadId, Guid userId, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        return db.Set<ChatThreadMember>().AsNoTracking().Where(m => m.ThreadId == threadId && m.UserId == userId)
+            .Select(m => m.LastReadSeq).FirstOrDefaultAsync(ct);
+    }
+
+    /// <summary>The message <paramref name="sender"/> stored in the thread under <paramref name="clientMessageId"/>, if any (untracked).</summary>
+    public Task<ChatMessage?> FindStoredAsync(PlatformDbContext db, Guid threadId, ChatSender sender, Guid clientMessageId, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        ArgumentNullException.ThrowIfNull(sender);
+        var kind = sender.Kind;
+        var userId = sender.UserId;
+        var subject = sender.StaffSubject;
+        return db.Set<ChatMessage>().AsNoTracking()
+            .Where(m => m.ThreadId == threadId && m.ClientMessageId == clientMessageId && m.SenderKind == kind
+                        && m.SenderUserId == userId && m.StaffSubject == subject)
+            .SingleOrDefaultAsync(ct);
+    }
+
+    /// <inheritdoc cref="PostAsync(PlatformDbContext, Guid, ChatSender, Guid, string, Func{PlatformDbContext, ChatMessage, CancellationToken, Task}?, CancellationToken)"/>
+    public Task<(ChatMessage Message, bool Created)> PostAsync(
+        PlatformDbContext db, Guid threadId, ChatSender sender, Guid clientMessageId, string body, CancellationToken ct) =>
+        PostAsync(db, threadId, sender, clientMessageId, body, null, ct);
+
+    /// <summary>
+    /// Stores a message, or returns the one <paramref name="sender"/> already stored under <paramref name="clientMessageId"/> in this thread
+    /// (<c>Created</c> false: nothing is written, the sequence does not move, nobody is nudged). One transaction of its own (the context must
+    /// have none open): the thread row is read under an update lock, which serialises every send to the thread; the client id is checked under
+    /// it; the next sequence is <c>LastSeq + 1</c>; the thread's counters and the message are saved together; a user sender's own last-read
+    /// sequence moves to the new message; a support message touches the staff inbox (<c>chat.usp_TouchSupportInbox</c>, inside this
+    /// transaction, so touches arrive in sequence order); then <paramref name="beforeCommit"/> (Task 4: the staff audit row), then the commit.
+    /// Any failure rolls everything back, so no sequence is ever skipped. After the commit, <see cref="IChatNudges.MessagePostedAsync"/>;
+    /// its failure is logged (type only) and never fails the send. The caller has checked access (<see cref="FindReadableAsync"/>) and
+    /// validated <paramref name="body"/>; this re-checks the bounds, and refuses a staff sender on a direct thread.
+    /// </summary>
+    public async Task<(ChatMessage Message, bool Created)> PostAsync(
+        PlatformDbContext db, Guid threadId, ChatSender sender, Guid clientMessageId, string body,
+        Func<PlatformDbContext, ChatMessage, CancellationToken, Task>? beforeCommit, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        ArgumentNullException.ThrowIfNull(sender);
+        ArgumentNullException.ThrowIfNull(body);
+        if (clientMessageId == Guid.Empty)
+            throw new ArgumentException("A client message id is required.", nameof(clientMessageId));
+        var text = body.Trim();
+        if (text.Length is 0 or > MaxBodyLength)
+            throw new ArgumentException($"The message text must be 1 to {MaxBodyLength} characters after trimming.", nameof(body));
+        if (db.Database.CurrentTransaction is not null)
+            throw new InvalidOperationException("PostAsync runs its own transaction; pass work that must share it as beforeCommit.");
+
+        var tenantId = TenantOf(db);
+        var sentAt = Milliseconds(time.GetUtcNow().UtcDateTime);
+        // A thread this context already tracks (it opened it) would shadow the locked read below with stale counters.
+        Detach(db, [.. db.ChangeTracker.Entries<ChatThread>().Where(e => e.Entity.Id == threadId).Select(e => e.Entity)]);
+
+        ChatThread thread;
+        ChatMessage message;
+        await using (var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct))
+        {
+            thread = await db.Set<ChatThread>()
+                .FromSql($"SELECT * FROM chat.Thread WITH (UPDLOCK, ROWLOCK) WHERE TenantId = {tenantId} AND Id = {threadId}")
+                .SingleOrDefaultAsync(ct)
+                ?? throw new InvalidOperationException("The chat thread does not exist in this context's dealership.");
+            try
+            {
+                if (sender.IsStaff && thread.Kind != ChatThreadKind.Support)
+                    throw new InvalidOperationException("Staff write only to a dealership's support conversation.");
+
+                // Authoritative replay check: a concurrent first send of this id held the thread lock until it committed.
+                if (await FindStoredAsync(db, threadId, sender, clientMessageId, ct) is { } stored)
+                {
+                    await tx.RollbackAsync(ct);
+                    return (stored, false);
+                }
+
+                var seq = thread.LastSeq + 1;
+                thread.LastSeq = seq;
+                thread.LastMessageAt = sentAt;
+                if (thread.Kind == ChatThreadKind.Support)
+                {
+                    if (sender.IsStaff)
+                        thread.LastStaffSeq = seq;
+                    else
+                        thread.LastDealerSeq = seq;
+                }
+                message = new ChatMessage
+                {
+                    TenantId = tenantId, ThreadId = threadId, Seq = seq, SenderKind = sender.Kind, SenderUserId = sender.UserId,
+                    StaffSubject = sender.StaffSubject, Body = text, SentAt = sentAt, ClientMessageId = clientMessageId,
+                };
+                db.Add(message);
+                try
+                {
+                    await db.SaveChangesAsync(ct);
+                }
+                catch (DbUpdateException e) when (IsUniqueViolation(e, "UX_Message_ClientMessage"))
+                {
+                    // Only reachable if something wrote this id without the thread lock; the stored message is the answer all the same.
+                    await tx.RollbackAsync(ct);
+                    Detach(db, [message]);
+                    return (await FindStoredAsync(db, threadId, sender, clientMessageId, ct)
+                        ?? throw new InvalidOperationException("A duplicate client message id could not be read back.", e), false);
+                }
+                finally
+                {
+                    Detach(db, [message]);
+                }
+
+                if (sender.UserId is { } userId)
+                {
+                    if (thread.Kind == ChatThreadKind.Support)
+                        await EnsureMemberAsync(db, threadId, userId, ct);
+                    await AdvanceReadAsync(db, threadId, userId, seq, ct);
+                }
+                if (thread.Kind == ChatThreadKind.Support)
+                    await TouchSupportInboxAsync(db, sentAt, fromDealer: !sender.IsStaff, ct);
+                if (beforeCommit is not null)
+                    await beforeCommit(db, message, ct);
+                await tx.CommitAsync(ct);
+            }
+            finally
+            {
+                Detach(db, [thread]);
+            }
+        }
+
+        try
+        {
+            await nudges.MessagePostedAsync(tenantId, thread, message.Seq, sender.IsStaff, ct);
+        }
+#pragma warning disable CA1031 // A failed nudge must never fail the send: the client catches up on its next read.
+        catch (Exception e)
+#pragma warning restore CA1031
+        {
+            LogNudgeFailed(logger, thread.Id, tenantId, e.GetType().Name);
+        }
+        return (message, true);
+    }
+
+    /// <summary>
+    /// Moves <paramref name="userId"/>'s last-read sequence to <paramref name="seq"/> (null: the newest message), clamped to the thread's
+    /// newest sequence; never backwards. On the support thread a reader without a member row gets one.
+    /// </summary>
+    public async Task MarkReadAsync(PlatformDbContext db, ChatThread thread, Guid userId, long? seq, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        ArgumentNullException.ThrowIfNull(thread);
+        if (seq is < 0)
+            throw new ArgumentOutOfRangeException(nameof(seq), "A sequence is never negative.");
+        // LastSeq only grows, so a value read now never clamps above what the thread holds.
+        var lastSeq = await db.Set<ChatThread>().AsNoTracking().Where(t => t.Id == thread.Id).Select(t => t.LastSeq).SingleAsync(ct);
+        var target = Math.Min(seq ?? lastSeq, lastSeq);
+        if (thread.Kind == ChatThreadKind.Support)
+            await EnsureMemberAsync(db, thread.Id, userId, ct);
+        if (target > 0)
+            await AdvanceReadAsync(db, thread.Id, userId, target, ct);
+    }
+
+    /// <summary>
+    /// A page of the thread for <paramref name="userId"/>: by default the newest <paramref name="take"/> messages; with
+    /// <paramref name="before"/> the newest ones below that sequence; with <paramref name="after"/> the oldest ones above it (catching up).
+    /// Items ascend by sequence. Sequences are gap-free from 1, so there is an earlier message exactly when the lowest item is above 1.
+    /// </summary>
+    public async Task<ChatPage> ListAsync(PlatformDbContext db, Guid threadId, Guid userId, long? before, long? after, int take, CancellationToken ct)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        if (before is not null && after is not null)
+            throw new ArgumentException("Use before or after, not both.", nameof(before));
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(take);
+
+        var lastSeq = await db.Set<ChatThread>().AsNoTracking().Where(t => t.Id == threadId).Select(t => t.LastSeq).SingleAsync(ct);
+        var lastRead = await LastReadSeqAsync(db, threadId, userId, ct);
+        var messages = db.Set<ChatMessage>().AsNoTracking().Where(m => m.ThreadId == threadId);
+        var page = after is { } a
+            ? messages.Where(m => m.Seq > a).OrderBy(m => m.Seq).Take(take)
+            : (before is { } b ? messages.Where(m => m.Seq < b) : messages).OrderByDescending(m => m.Seq).Take(take);
+        var rows = await (
+                from m in page
+                join u in db.Set<User>().AsNoTracking() on m.SenderUserId equals (Guid?)u.Id into senders
+                from u in senders.DefaultIfEmpty()
+                select new ChatMessageRow(m.Seq, m.SenderKind, m.SenderUserId, m.StaffSubject, u == null ? null : u.DisplayName, m.Body, m.SentAt))
+            .ToListAsync(ct);
+        rows.Sort((x, y) => x.Seq.CompareTo(y.Seq));
+        return new ChatPage(rows, rows.Count > 0 && rows[0].Seq > 1, Math.Max(lastSeq, rows.Count > 0 ? rows[^1].Seq : 0), lastRead);
+    }
+
+    // ---------------------------------------------------------------- helpers
+
+    private static Task<ChatThread?> FindDirectAsync(PlatformDbContext db, string key, CancellationToken ct) =>
+        db.Set<ChatThread>().AsNoTracking().SingleOrDefaultAsync(t => t.DirectKey == key, ct);
+
+    private static Task<ChatThread?> FindSupportAsync(PlatformDbContext db, CancellationToken ct) =>
+        db.Set<ChatThread>().AsNoTracking().SingleOrDefaultAsync(t => t.Kind == ChatThreadKind.Support, ct);
+
+    /// <summary>
+    /// Inserts the member row unless it exists, as one statement batch on the context's connection (and transaction, when one is open). A
+    /// concurrent insert of the same row is a 2601/2627 absorbed inside the batch (statement-level: an open transaction survives), the
+    /// <c>Conversations.GetOrCreateAsync</c> pattern.
+    /// </summary>
+    private static Task<int> EnsureMemberAsync(PlatformDbContext db, Guid threadId, Guid userId, CancellationToken ct)
+    {
+        var tenantId = TenantOf(db);
+        var actor = db.Tenant.UserId;
+        var now = DateTime.UtcNow;
+        return db.Database.ExecuteSqlAsync($"""
+            IF NOT EXISTS (SELECT 1 FROM chat.ThreadMember WHERE TenantId = {tenantId} AND ThreadId = {threadId} AND UserId = {userId})
+            BEGIN
+            BEGIN TRY
+                INSERT chat.ThreadMember (Id, TenantId, ThreadId, UserId, LastReadSeq, CreatedAt, UpdatedAt, CreatedBy, UpdatedBy)
+                VALUES ({Guid.NewGuid()}, {tenantId}, {threadId}, {userId}, 0, {now}, {now}, {actor}, {actor});
+            END TRY
+            BEGIN CATCH
+                IF ERROR_NUMBER() NOT IN (2601, 2627) OR XACT_STATE() = -1 THROW;
+            END CATCH
+            END
+            """, ct);
+    }
+
+    /// <summary>One set-based UPDATE, so it never moves backwards and never meets another writer's row version.</summary>
+    private static Task<int> AdvanceReadAsync(PlatformDbContext db, Guid threadId, Guid userId, long seq, CancellationToken ct)
+    {
+        var actor = db.Tenant.UserId;
+        var now = DateTime.UtcNow;
+        return db.Set<ChatThreadMember>()
+            .Where(m => m.ThreadId == threadId && m.UserId == userId && m.LastReadSeq < seq)
+            .ExecuteUpdateAsync(u => u.SetProperty(m => m.LastReadSeq, seq).SetProperty(m => m.UpdatedAt, now).SetProperty(m => m.UpdatedBy, actor), ct);
+    }
+
+    private static Task<int> TouchSupportInboxAsync(PlatformDbContext db, DateTime at, bool fromDealer, CancellationToken ct) =>
+        db.Database.ExecuteSqlRawAsync(
+            "EXEC chat.usp_TouchSupportInbox @LastMessageAt = @at, @FromDealer = @fromDealer",
+            [
+                new SqlParameter("@at", SqlDbType.DateTime2) { Scale = 3, Value = at },
+                new SqlParameter("@fromDealer", SqlDbType.Bit) { Value = fromDealer },
+            ],
+            ct);
+
+    private static Guid TenantOf(PlatformDbContext db) =>
+        db.Tenant.TenantId ?? throw new InvalidOperationException("Chat needs a context with a tenant.");
+
+    private static void Detach(PlatformDbContext db, IEnumerable<object> entities)
+    {
+        foreach (var entity in entities)
+            db.Entry(entity).State = EntityState.Detached;
+    }
+
+    /// <summary>The instant as stored (<c>datetime2(3)</c>), so what a send returns equals what a later read returns.</summary>
+    private static DateTime Milliseconds(DateTime utc) =>
+        new(utc.Ticks - utc.Ticks % TimeSpan.TicksPerMillisecond, DateTimeKind.Utc);
+
+    private static bool IsUniqueViolation(DbUpdateException e, string index) =>
+        e.InnerException is SqlException { Number: 2601 or 2627 } sql && sql.Message.Contains(index, StringComparison.Ordinal);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Chat nudge for thread {ThreadId} of tenant {TenantId} failed ({ErrorType}); dropped")]
+    private static partial void LogNudgeFailed(ILogger logger, Guid threadId, Guid tenantId, string errorType);
+}

@@ -30,6 +30,12 @@ public sealed class ApiFactory(PlatformFixture platform) : WebApplicationFactory
 
     public string RedisEnvironment { get; } = "t" + Guid.NewGuid().ToString("N")[..12];
 
+    /// <summary>
+    /// Chat plan Task 2: extra test services, registered after the factory's own (so a registration here replaces the host's), for a test class
+    /// that needs a test double the other classes do not (for example a recording <c>IChatNudges</c>). Set before the first client is created.
+    /// </summary>
+    public Action<IServiceCollection>? ConfigureServices { get; init; }
+
     /// <summary>The test host's <c>Crm:Webhooks:SigningKey</c> (HMAC key of <c>X-DP-Signature</c>); test-only, never a real secret.</summary>
     public const string WebhookSigningKey = "test-only-webhook-signing-key-0123456789abcdef";
 
@@ -91,6 +97,7 @@ public sealed class ApiFactory(PlatformFixture platform) : WebApplicationFactory
             services.AddTransient<IStartupFilter, EarlyDbContextStartupFilter>();
             services.AddSingleton(CommitHook);
             services.ConfigureDbContext<DealerPlatform.Data.PlatformDbContext>(o => o.AddInterceptors(CommitHook));
+            ConfigureServices?.Invoke(services);
         });
     }
 

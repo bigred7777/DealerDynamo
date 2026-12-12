@@ -4,8 +4,10 @@ using System.Text.Json.Serialization.Metadata;
 using DealerPlatform.Api.Auth;
 using DealerPlatform.Api.Endpoints;
 using DealerPlatform.Api.Endpoints.Admin;
+using DealerPlatform.Api.Endpoints.Chat;
 using DealerPlatform.Api.Endpoints.Ops;
 using DealerPlatform.Crm.Messaging.Providers;
+using DealerPlatform.Data.Chat;
 using DealerPlatform.Data.Crm;
 using DealerPlatform.Data.Integration;
 using DealerPlatform.Data.Platform;
@@ -73,7 +75,7 @@ public static class OpenApiSetup
     public const string ProblemJson = "application/problem+json";
 
     /// <summary>The allow-list: the route prefixes (whole segments) the document describes. Everything else is excluded.</summary>
-    public static readonly IReadOnlyList<string> DocumentedPrefixes = ["/ops", "/api/admin", "/api/settings", "/api/me", "/api/account"];
+    public static readonly IReadOnlyList<string> DocumentedPrefixes = ["/ops", "/api/admin", "/api/settings", "/api/me", "/api/account", "/api/chat"];
 
     /// <summary>The prefixes on which an operator may send the impersonation headers (the tenant routes; <c>/api/me</c> refuses impersonation).</summary>
     private static readonly string[] ImpersonablePrefixes = ["/api/admin", "/api/settings"];
@@ -113,6 +115,8 @@ public static class OpenApiSetup
             ["status"] = ConnectionStatuses,
         },
         [typeof(AdminEndpoints.HistoryView)] = new() { ["what"] = AdminEndpoints.HistoryWhat.All },
+        // Chat plan Task 2: a conversation is the support one or a direct one.
+        [typeof(ChatEndpoints.ChatThreadView)] = new() { ["kind"] = Enum.GetNames<ChatThreadKind>() },
         [typeof(OpsConnectionEndpoints.ConnectionView)] = new()
         {
             ["channel"] = Channels, ["provider"] = ConnectionProviders, ["ownership"] = Ownerships, ["status"] = ConnectionStatuses,
