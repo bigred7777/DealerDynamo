@@ -16,6 +16,8 @@ import { ColleaguesPage } from "../features/chat/dealer/ColleaguesPage";
 import { DealershipLayout } from "../features/chat/dealer/DealershipLayout";
 import { DirectPage } from "../features/chat/dealer/DirectPage";
 import { SupportPage } from "../features/chat/dealer/SupportPage";
+import { DealerChatPage } from "../features/chat/staff/DealerChatPage";
+import { InboxPage } from "../features/chat/staff/InboxPage";
 import { EnrollAuthenticatorPage } from "../features/auth/EnrollAuthenticatorPage";
 import { ForgotPasswordPage } from "../features/auth/ForgotPasswordPage";
 import { RecoveryPage } from "../features/auth/RecoveryPage";
@@ -41,7 +43,8 @@ import { Shell } from "./Shell";
 /**
  * The staff console's pages: rendered inside `RequireStaff` and the `Shell`. `/dealers` is the dealer list (Task 8), `/dealers/new`
  * creates one (Task 9), `/dealers/:tenantId` is a dealer's page (Task 10: `DealerLayout`, which checks the id, shows the header and
- * renders the tab below). Tasks 11 to 15 replace the tab placeholders here with their pages. Build links with `paths`.
+ * renders the tab below). Tasks 11 to 15 replace the tab placeholders here with their pages. `/chats` and `/chats/:tenantId` are dealer
+ * chat (chat plan Task 9). Build links with `paths`.
  */
 export const staffRoutes: RouteObject[] = [
   { path: routePatterns.dealers, element: <DealerListPage /> },
@@ -57,6 +60,9 @@ export const staffRoutes: RouteObject[] = [
       { path: "settings", element: <SettingsPage /> },
     ],
   },
+  // Dealer chat (chat plan Task 9): the inbox of dealerships, and one dealership's support conversation.
+  { path: routePatterns.staffChat, element: <InboxPage /> },
+  { path: routePatterns.staffChatDealer, element: <DealerChatPage /> },
 ];
 
 /**

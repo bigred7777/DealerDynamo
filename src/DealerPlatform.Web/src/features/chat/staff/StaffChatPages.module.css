@@ -1,0 +1,55 @@
+/* The staff console's dealer chat pages, inside the shell's <main> (a flex column with gaps). Fits 1024 to 1280 px: everything
+   wraps, nothing scrolls sideways. */
+
+.page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+.intro {
+  margin: 0;
+  max-width: 48rem;
+}
+
+.summary {
+  margin: 0;
+  color: var(--color-text-muted);
+}
+
+.results {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-7) 0;
+}
+
+/* Waiting is bold, not only coloured; answered and closed rows are muted. */
+.waiting {
+  font-weight: var(--font-weight-semibold);
+}
+
+.muted {
+  color: var(--color-text-muted);
+}
+
+/* Under a dealer's heading: the account pill and how long the dealer has been waiting. */
+.status {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  margin-top: calc(-1 * var(--space-3));
+}
+
+.line {
+  margin: 0;
+}

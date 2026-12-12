@@ -1,6 +1,5 @@
 import { useContext, useEffect, useRef, type ReactNode } from "react";
 import { Link, useLocation, useMatch } from "react-router";
-import shared from "../ui/shared.module.css";
 import { cx } from "../ui/cx";
 import { PageTitleContext } from "./pageTitleContext";
 import styles from "./Shell.module.css";
@@ -29,16 +28,6 @@ export function MenuLink({ to, end = false, after, children }: { to: string; end
       {children}
       {after !== undefined && after !== null && <> {after}</>}
     </Link>
-  );
-}
-
-/** A menu entry for something not available yet: text, not a link; the visible "(coming)" and the hidden words say so. */
-export function ComingMenuItem({ children }: { children: string }) {
-  return (
-    <span className={styles.menuDisabled}>
-      {children}
-      <span className={shared.visuallyHidden}>, not available yet</span>
-    </span>
   );
 }
 

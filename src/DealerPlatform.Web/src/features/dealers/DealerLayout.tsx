@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { NavLink, Outlet, useMatch, useParams } from "react-router";
+import { Link, NavLink, Outlet, useMatch, useParams } from "react-router";
 import { ApiError, NetworkError } from "../../api/problem";
 import { NotFoundPage } from "../../app/NotFoundPage";
 import { dealerTabs, isTenantId, paths, routePatterns } from "../../app/paths";
@@ -8,6 +8,7 @@ import { usePageTitle } from "../../app/usePageTitle";
 import { useViewerToday } from "../../app/useViewerToday";
 import { Banner, ErrorState, PageHeader, Pill, Spinner } from "../../ui";
 import { cx } from "../../ui/cx";
+import shared from "../../ui/shared.module.css";
 import { accountState } from "../../app/accountState";
 import styles from "./DealerLayout.module.css";
 import { InviteFailedBanner } from "./InviteFailedBanner";
@@ -114,18 +115,24 @@ function DealerLoaded({ tenant, today: fixedToday, viewAsClock }: { tenant: Tena
         title={tenant.name}
         breadcrumb={[dealersCrumb, { label: tenant.name }]}
         actions={
-          isClosed ? undefined : (
-            <div className={styles.actions}>
-              <ViewAsButton tenant={tenant} clock={viewAsClock} />
-              <StatusMenu
-                status={tenant.status}
-                buttonRef={menuButtonRef}
-                onChoose={(target) => {
-                  setDialog(target);
-                }}
-              />
-            </div>
-          )
+          <div className={styles.actions}>
+            {/* Every status, Closed included: staff may always read the conversation. The visible words lead the name (WCAG 2.5.3). */}
+            <Link to={paths.staffChat.dealer(tenant.id)} className={styles.chatLink}>
+              Open chat<span className={shared.visuallyHidden}>, {tenant.name}</span>
+            </Link>
+            {!isClosed && (
+              <>
+                <ViewAsButton tenant={tenant} clock={viewAsClock} />
+                <StatusMenu
+                  status={tenant.status}
+                  buttonRef={menuButtonRef}
+                  onChoose={(target) => {
+                    setDialog(target);
+                  }}
+                />
+              </>
+            )}
+          </div>
         }
       />
       <div className={styles.summary}>
@@ -202,8 +209,8 @@ function DealerPage({ tenantId, today, viewAsClock }: { tenantId: string; today:
  * where it may help. While loading, a spinner.
  *
  * Once loaded: the breadcrumb "Dealers / {name}", the name as the page heading, the account pill (as in the dealer list) and the
- * number of stores, "View as dealer admin" and the "Change status" menu (neither for a Closed dealer, which instead shows "This
- * dealer is closed"), the notice after a view as the dealer was stopped (`ViewAsEndedNotice`), the
+ * number of stores, "Open chat" (the dealer's support conversation, for every status), "View as dealer admin" and the "Change status"
+ * menu (neither for a Closed dealer, which instead shows "This dealer is closed"), the notice after a view as the dealer was stopped (`ViewAsEndedNotice`), the
  * invitation banner from the new-dealer page, the tabs as links (`nav` "Dealer sections", the current one `aria-current="page"`),
  * the tab's name as an h2, and the tab's own page (the child route, with `useDealerPage()` context `{ today }`). The tab pages render
  * only once the dealer has loaded; they read it with `useDealer`.

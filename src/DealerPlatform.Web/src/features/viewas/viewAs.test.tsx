@@ -267,6 +267,38 @@ describe("starting a view", () => {
     expect(rig.app.queryClient.getQueryCache().findAll({ queryKey: ["chat"] })).toHaveLength(0);
   });
 
+  it("No_dealer_chat_while_viewing_as", async () => {
+    const rig = setup({ route: paths.viewAs(tenantId).overview, sessions: [liveSession(1)] });
+    await nameShown();
+    const menu = () => screen.getByRole("navigation", { name: "Main menu" });
+    expect(within(menu()).queryByRole("link", { name: /Dealer chat/ })).not.toBeInTheDocument();
+    // A support message of any dealership still reaches the staff connection: nothing listens for it here.
+    act(() => {
+      fakeRealtime().emit("support", { tenantId, seq: 1 });
+    });
+    await rig.user.click(within(menu()).getByRole("link", { name: "Usage" }));
+    expect(await screen.findByRole("heading", { level: 1, name: "Usage" })).toBeInTheDocument();
+    await act(async () => {
+      await appSettled();
+    });
+    expect(within(menu()).queryByRole("link", { name: /Dealer chat/ })).not.toBeInTheDocument();
+    expect(rig.sent.filter((r) => r.path.includes("/chat"))).toEqual([]);
+    expect(rig.app.queryClient.getQueryCache().findAll({ queryKey: ["chat"] })).toHaveLength(0);
+  });
+
+  it("No_dealer_chat_on_the_view_as_start_page", async () => {
+    // No view yet: the start form opens inside the staff frame, still without anything of chat.
+    const rig = setup({ route: paths.viewAs(tenantId).overview, sessions: [] });
+    expect(await screen.findByRole("heading", { level: 1, name: `View ${name} as dealer admin` })).toBeInTheDocument();
+    const menu = screen.getByRole("navigation", { name: "Main menu" });
+    expect(within(menu).getAllByRole("link").map((link) => link.textContent)).toEqual(["Dealers"]);
+    await act(async () => {
+      await appSettled();
+    });
+    expect(rig.sent.filter((r) => r.path.includes("/chat"))).toEqual([]);
+    expect(rig.app.queryClient.getQueryCache().findAll({ queryKey: ["chat"] })).toHaveLength(0);
+  });
+
   it("Viewing_as_a_dealer_keeps_only_the_staff_connection", async () => {
     const rig = setup({ route: paths.viewAs(tenantId).overview, sessions: [liveSession(1)] });
     await nameShown();

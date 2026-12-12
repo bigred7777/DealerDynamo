@@ -64,6 +64,9 @@ export const routePatterns = {
   dealers: "/dealers",
   newDealer: "/dealers/new",
   dealer: "/dealers/:tenantId",
+  /** The staff console's dealer chat (chat plan Task 9): the inbox, and one dealership's support conversation. */
+  staffChat: "/chats",
+  staffChatDealer: "/chats/:tenantId",
   /** The dealership's chat area (chat plan Task 8); its pages are the children below. */
   chat: "/chat",
   chatColleague: "colleagues/:userId",
@@ -129,6 +132,11 @@ export const paths = {
   /** The settings tab; with `rooftopId`, opened on that store's settings (`?store=`; the tab ignores a store not of this dealer). */
   dealerSettings: (tenantId: string, rooftopId?: string) =>
     `${dealerPath(tenantId)}/settings${rooftopId === undefined ? "" : `?${new URLSearchParams({ store: rooftopId }).toString()}`}`,
+  /** The staff console's dealer chat (chat plan Task 9): the inbox of dealerships, and one dealership's support conversation. */
+  staffChat: {
+    inbox: "/chats",
+    dealer: (tenantId: string) => `/chats/${encodeURIComponent(tenantId)}`,
+  },
   /** The dealer administration area, as a dealership administrator opens it: `paths.admin.overview` is `/admin`. */
   admin: adminPaths,
   /** The same area while staff view as the dealer `tenantId`: `/view-as/{tenantId}`, `/view-as/{tenantId}/providers`, ... */

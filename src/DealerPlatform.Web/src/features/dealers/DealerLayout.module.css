@@ -93,3 +93,36 @@
   flex-wrap: wrap;
   gap: var(--space-2);
 }
+
+/* "Open chat": a link (it opens the dealer's conversation at its own address) that looks like the secondary buttons beside it. */
+.chatLink {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--control-min-height);
+  padding: var(--space-2) var(--space-4);
+  border: 1px solid var(--color-border-control);
+  border-radius: var(--radius-control);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-size: var(--font-size-md);
+  font-weight: var(--font-weight-semibold);
+  line-height: var(--line-height-heading);
+  text-decoration: none;
+}
+
+.chatLink:hover {
+  background: var(--color-page);
+  color: var(--color-text);
+  text-decoration: underline;
+}
+
+.chatLink:focus-visible {
+  outline: var(--focus-ring-width) solid var(--color-focus);
+  outline-offset: var(--focus-ring-offset);
+}
+
+@media (forced-colors: active) {
+  .chatLink {
+    border-color: LinkText;
+  }
+}

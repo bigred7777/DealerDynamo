@@ -31,6 +31,8 @@ export interface SendAttempt {
   afterSeq: number;
   state: "sending" | "failed";
   failure?: ChatSendError;
+  /** A refusal because the dealer is closed: how many times the conversation had been read by then (a later read may say otherwise). */
+  refusedAtRead?: number;
 }
 
 /**
@@ -135,7 +137,8 @@ export function useConversation(source: ConversationSource, { newestOnScreen, ra
       } catch (error) {
         if (isSessionEnded(error)) return false;
         const failure = sendFailureOf(error, null);
-        setAttempt({ clientMessageId, body, afterSeq, state: "failed", failure });
+        const reads = queryClient.getQueryState(key)?.dataUpdateCount ?? 0;
+        setAttempt({ clientMessageId, body, afterSeq, state: "failed", failure, ...(failure.kind === "closed" ? { refusedAtRead: reads } : {}) });
         if (failure.kind === "cannotReceive") setRefused(true);
         if (failure.kind === "closed") void queryClient.invalidateQueries({ queryKey: key, exact: true });
         return false;
@@ -150,6 +153,16 @@ export function useConversation(source: ConversationSource, { newestOnScreen, ra
     },
     [attempt, key, queryClient, random, sendNow, source.afterWrite],
   );
+
+  // Refused because the dealer was closed, and a read since then says it is open (reopened during the visit): the conversation's word
+  // wins, so writing is allowed again (the text stays in the box; the next send is a new message).
+  if (
+    attempt?.refusedAtRead !== undefined &&
+    data?.closed === false &&
+    (queryClient.getQueryState(key)?.dataUpdateCount ?? 0) > attempt.refusedAtRead
+  ) {
+    setAttempt(undefined);
+  }
 
   /** The text was changed after a failure: the next send is a new message with a new client id. */
   const dropFailure = useCallback(() => {

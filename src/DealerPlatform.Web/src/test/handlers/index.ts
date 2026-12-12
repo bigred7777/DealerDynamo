@@ -38,4 +38,7 @@ export const handlers = [
   http.get("/api/chat/colleagues", () => HttpResponse.json([])),
   http.put("/api/chat/presence", () => new HttpResponse(null, { status: 204 })),
   http.delete("/api/chat/presence", () => new HttpResponse(null, { status: 204 })),
+  // The staff menu's "Dealer chat" count reads the inbox on every staff page: nobody waiting, by default. A test about staff chat uses
+  // `staffChat` from `src/test/staffChat`.
+  http.get("/ops/chat/inbox", () => HttpResponse.json({ waiting: 0, items: [] })),
 ];

@@ -55,11 +55,12 @@ describe("Shell", () => {
     expect(dealers).toHaveAttribute("href", "/dealers");
     expect(dealers).toHaveAttribute("aria-current", "page");
 
-    // "Chat (coming)" is text that says it is unavailable, not a link and not focusable.
-    expect(within(menu).queryByRole("link", { name: /Chat/ })).not.toBeInTheDocument();
-    const chat = within(menu).getByText("Chat (coming)");
-    expect(chat.closest("a,button,[tabindex]")).toBeNull();
-    expect(within(menu).getByText(/not available yet/)).toBeInTheDocument();
+    // "Dealer chat" opens the inbox; with nobody waiting it shows no count, and nothing says it is unavailable.
+    const chat = within(menu).getByRole("link", { name: "Dealer chat" });
+    expect(chat).toHaveAttribute("href", "/chats");
+    expect(chat).not.toHaveAttribute("aria-current");
+    expect(within(menu).getAllByRole("link").map((link) => link.textContent)).toEqual(["Dealers", "Dealer chat"]);
+    expect(within(menu).queryByText(/not available yet/)).not.toBeInTheDocument();
 
     // The operator's own address, and sign out.
     expect(screen.getByText(fakeEmail.staff)).toBeInTheDocument();
