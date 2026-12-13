@@ -175,7 +175,9 @@ export function useConversation(source: ConversationSource, { newestOnScreen, ra
   const markMutation = useAppMutation({
     mutationFn: (seq: number, { api }) => (source.markRead === undefined ? Promise.resolve() : source.markRead(api, seq)),
     // On the mutation, not on `mutate`: a marker answered after the conversation was left (the person moved on at once) must still
-    // move the cached marker and re-read the counts, or the menu keeps counting messages already read.
+    // move the cached marker and re-read the counts, or the menu keeps counting messages already read. The mutation's options follow
+    // the latest render, so `key` and `source` here are this conversation's only because each conversation gets its own hook instance:
+    // `ConversationView` is keyed by `source.key`, and `DirectPage` and the staff page remount per id. Keep it so.
     onSuccess: (_answer, seq) => {
       queryClient.setQueryData<ConversationPage>(key, (current) =>
         current === undefined ? current : { ...current, lastReadSeq: Math.max(current.lastReadSeq ?? 0, seq) },

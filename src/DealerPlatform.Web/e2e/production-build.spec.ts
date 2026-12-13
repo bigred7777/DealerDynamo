@@ -4,6 +4,9 @@ import { expect, test, type Page } from "@playwright/test";
 // loads with no console error and no CSP violation, signed out and signed in, including a dialog and the staff hub's WebSocket (loaded
 // from the lazily loaded SignalR chunk). Run with `npm run e2e:build`.
 
+// No trace: a failure would keep the operator's session cookie and what was typed in test-results/.
+test.use({ trace: "off" });
+
 interface Problems {
   messages: string[];
 }
