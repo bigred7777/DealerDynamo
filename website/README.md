@@ -34,7 +34,7 @@ the sign-in pages) and captured at its full height. The design tool's wrapper is
    two image paths, the `alt` text (one sentence on what the screen shows) and the thumbnail's `width` and `height`.
 4. Check the picture for anything that looks like real data (names, phone numbers, keys, ids, domains) before you publish it.
 
-Keep `images/mockups/` under about 6 MB.
+Keep `images/mockups/` under about 8 MB.
 
 ## Preview locally
 
