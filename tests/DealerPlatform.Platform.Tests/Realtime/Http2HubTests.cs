@@ -111,6 +111,8 @@ public sealed class Http2HubTests(PlatformFixture platform) : IAsyncLifetime
             // A foreign origin, or none: 403 before anything else. Signed out: 401.
             await RefusedAsync(hub, dealer.Cookies, HttpStatusCode.Forbidden, origin: "https://evil.example");
             await RefusedAsync(hub, op.Cookies, HttpStatusCode.Forbidden, origin: "https://evil.example");
+            await RefusedAsync(hub, dealer.Cookies, HttpStatusCode.Forbidden, origin: KestrelHubs.NoOrigin);
+            await RefusedAsync(hub, op.Cookies, HttpStatusCode.Forbidden, origin: KestrelHubs.NoOrigin);
             await RefusedAsync(hub, null, HttpStatusCode.Unauthorized);
             // "View as" on either hub, from staff or from a dealership user.
             await RefusedAsync(hub, op.Cookies, HttpStatusCode.Forbidden, headers: view);
@@ -172,6 +174,21 @@ public sealed class Http2HubTests(PlatformFixture platform) : IAsyncLifetime
             using var handshake = await HandshakeAsync(path, Http2, cookies, headers: headers);
             Assert.False(handshake.Accepted, $"{path} accepted");
             Assert.True(status == handshake.Status, $"{path}: expected {(int)status}, got {(int)handshake.Status}");
+        }
+    }
+
+    [Fact]
+    public async Task A_plain_http11_connect_to_a_hub_is_checked_for_a_token()
+    {
+        // The exemption needs a WebSocket request: an HTTP/1.1 CONNECT to a hub's own path (no extended CONNECT, so not a WebSocket
+        // handshake) is a write like any other and answers the antiforgery refusal.
+        var (dealer, _) = await DealerAsync();
+        var op = await OperatorAsync();
+        foreach (var (path, cookies) in new[] { (RealtimeSetup.NotificationsPath, dealer.Cookies), (RealtimeSetup.StaffPath, op.Cookies) })
+        {
+            var (status, body) = await KestrelHubs.RawHttp11Async(_base, "CONNECT", path, cookies);
+            Assert.True(status == 400, $"CONNECT {path}: {status} {body}");
+            Assert.Contains("https://dealer-platform/errors/antiforgery-invalid", body, StringComparison.Ordinal);
         }
     }
 }

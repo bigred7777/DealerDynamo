@@ -645,7 +645,9 @@ reads chat again whenever its connection comes back, when the tab regains focus,
 - **Antiforgery.** Over HTTP/2 a browser opens a WebSocket with an extended CONNECT instead of a GET, and a WebSocket handshake never
   carries an antiforgery token. So the antiforgery check skips exactly that: a WebSocket CONNECT on the connection endpoint of either
   hub (not their negotiate routes, nothing else). The handshake is protected instead by the origin check, which refuses any origin but
-  the app's own on every `/hubs` path, whatever the method, before sign-in is even looked at.
+  the app's own on every `/hubs` path, whatever the method, before sign-in is even looked at. The exemption is for the exact paths: a
+  handshake to `/hubs/notifications/` (with a trailing slash) is refused 400 over HTTP/2 but connects over HTTP/1.1. The web app never
+  adds the slash, and the difference fails closed.
 
 The nudges, all as `chat(type, payload)`:
 

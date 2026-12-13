@@ -289,6 +289,60 @@ public sealed class ChatEndpointTests : IAsyncLifetime
         Assert.Equal((stored[^1].SentAt, stored[^1].SentAt), await LastAtAsync());
     }
 
+    /// <summary>
+    /// Final fix A1: the test database runs with read-committed snapshot OFF (the harsher mode), where a user's send (thread lock, then
+    /// their member row) can deadlock with their own summary and colleague reads (member row, then thread). A deadlock victim (1205) is run
+    /// again, so no request fails and the sequences stay gap-free, each message nudged once.
+    /// </summary>
+    [Fact]
+    public async Task A_users_sends_and_own_reads_never_fail_on_a_deadlock()
+    {
+        var d = await DealershipAsync(2, 0);
+        var direct = await OpenDirectAsync(d[0], d[1].UserId);
+        var support = await OpenSupportAsync(d[0]);
+        Assert.Equal(0, await ScalarAsync(d.TenantId, "SELECT CAST(is_read_committed_snapshot_on AS int) FROM sys.databases WHERE name = DB_NAME()"));
+
+        var failures = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        using var done = new CancellationTokenSource();
+        async Task LoopAsync(string path)
+        {
+            while (!done.IsCancellationRequested)
+            {
+                using var response = await d[0].Client.GetAsync(path);
+                if (!response.IsSuccessStatusCode)
+                    failures.Enqueue($"GET {path}: {(int)response.StatusCode}");
+            }
+        }
+        var readers = new[]
+        {
+            "/api/chat/summary", "/api/chat/colleagues", "/api/chat/summary", "/api/chat/colleagues",
+            $"/api/chat/threads/{direct}/messages", $"/api/chat/threads/{support}/messages",
+        }.Select(p => Task.Run(() => LoopAsync(p))).ToList();
+
+        const int Each = 14; // 28 sends: under the 30 a minute per user.
+        for (var i = 1; i <= Each; i++)
+        {
+            foreach (var thread in new[] { direct, support })
+            {
+                using var response = await SendAsync(d[0], thread, Guid.NewGuid(), $"Message {i}");
+                if (response.StatusCode != HttpStatusCode.Created)
+                    failures.Enqueue($"POST {thread}: {(int)response.StatusCode}");
+            }
+        }
+        await done.CancelAsync();
+        await Task.WhenAll(readers);
+
+        Assert.Empty(failures);
+        foreach (var thread in new[] { direct, support })
+        {
+            var stored = (await QueryAsync(d.TenantId, "SELECT Seq FROM chat.Message WHERE TenantId = @t AND ThreadId = @th ORDER BY Seq",
+                ("@t", d.TenantId), ("@th", thread))).Select(r => (long)r[0]!);
+            Assert.Equal(Enumerable.Range(1, Each).Select(i => (long)i), stored);
+            Assert.Equal(Each, await LastSeqAsync(d.TenantId, thread));
+            Assert.Equal(Enumerable.Range(1, Each).Select(i => (long)i), _nudges.Messages(thread).Select(n => n.Seq!.Value).Order());
+        }
+    }
+
     // ---------------------------------------------------------------- conversations
 
     [Fact]

@@ -62,7 +62,13 @@ public static class KestrelHubs
         public void Dispose() => Socket?.Dispose();
     }
 
-    /// <summary>A WebSocket handshake to <paramref name="path"/> over <paramref name="version"/> (1.1 or 2.0, exactly), with the cookies.</summary>
+    /// <summary>Pass as the origin of <see cref="HandshakeAsync"/> to send no Origin header at all.</summary>
+    public const string NoOrigin = "";
+
+    /// <summary>
+    /// A WebSocket handshake to <paramref name="path"/> over <paramref name="version"/> (1.1 or 2.0, exactly), with the cookies. The
+    /// origin is the page's own unless given; <see cref="NoOrigin"/> sends none.
+    /// </summary>
     public static async Task<Handshake> HandshakeAsync(
         Uri baseAddress, string path, Version version, CookieContainer? cookies, string? origin = null,
         IReadOnlyDictionary<string, string>? headers = null, CancellationToken ct = default)
@@ -108,6 +114,34 @@ public static class KestrelHubs
         return listener;
     }
 
+    /// <summary>
+    /// A raw HTTP/1.1 request written on the TLS connection as is (HttpClient rewrites a CONNECT to authority form): the status line and
+    /// the body of the answer. The connection is closed after the answer.
+    /// </summary>
+    public static async Task<(int Status, string Body)> RawHttp11Async(Uri baseAddress, string method, string path, CookieContainer? cookies, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(baseAddress);
+        using var tcp = new System.Net.Sockets.TcpClient();
+        await tcp.ConnectAsync(baseAddress.Host, baseAddress.Port, ct);
+        await using var tls = new SslStream(tcp.GetStream(), false);
+        await tls.AuthenticateAsClientAsync(new SslClientAuthenticationOptions
+        {
+            TargetHost = baseAddress.Host,
+            ApplicationProtocols = [SslApplicationProtocol.Http11],
+            RemoteCertificateValidationCallback = (_, certificate, _, _) =>
+                certificate is not null && certificate.GetCertHashString() == Certificate.Value.GetCertHashString(),
+        }, ct);
+        var cookie = cookies?.GetCookieHeader(baseAddress) is { Length: > 0 } c ? $"Cookie: {c}\r\n" : "";
+        var request = $"{method} {path} HTTP/1.1\r\nHost: {baseAddress.Authority}\r\nOrigin: {Origin(baseAddress)}\r\n{cookie}Content-Length: 0\r\nConnection: close\r\n\r\n";
+        await tls.WriteAsync(System.Text.Encoding.ASCII.GetBytes(request), ct);
+        await tls.FlushAsync(ct);
+        using var reader = new StreamReader(tls, System.Text.Encoding.UTF8);
+        var answer = await reader.ReadToEndAsync(ct);
+        var status = int.Parse(answer.Split(' ', 3)[1], System.Globalization.CultureInfo.InvariantCulture);
+        var body = answer.IndexOf("\r\n\r\n", StringComparison.Ordinal) is var at and >= 0 ? answer[(at + 4)..] : "";
+        return (status, body);
+    }
+
     /// <summary>The page's own origin (what a browser sends from the production build).</summary>
     public static string Origin(Uri baseAddress) => baseAddress.GetLeftPart(UriPartial.Authority);
 
@@ -121,7 +155,7 @@ public static class KestrelHubs
         socket.Options.CollectHttpResponseDetails = true;
         if (cookies?.GetCookieHeader(baseAddress) is { Length: > 0 } cookie)
             socket.Options.SetRequestHeader("Cookie", cookie);
-        if (origin is not null)
+        if (!string.IsNullOrEmpty(origin))
             socket.Options.SetRequestHeader("Origin", origin);
         foreach (var (name, value) in headers ?? new Dictionary<string, string>())
             socket.Options.SetRequestHeader(name, value);

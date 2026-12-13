@@ -217,7 +217,8 @@ public sealed partial class ChatService(TimeProvider time, IChatNudges nudges, I
     /// it; the next sequence is <c>LastSeq + 1</c>; the thread's counters and the message are saved together; a user sender's own last-read
     /// sequence moves to the new message; a support message touches the staff inbox (<c>chat.usp_TouchSupportInbox</c>, inside this
     /// transaction, so touches arrive in sequence order); then <paramref name="beforeCommit"/> (Task 4: the staff audit row), then the commit.
-    /// Any failure rolls everything back, so no sequence is ever skipped. After the commit, <see cref="IChatNudges.MessagePostedAsync"/>;
+    /// Any failure rolls everything back, so no sequence is ever skipped; a deadlock victim (1205) is run again whole, at most
+    /// <see cref="MaxDeadlockRetries"/> more times (<paramref name="beforeCommit"/> then runs again in the new transaction). After the commit, <see cref="IChatNudges.MessagePostedAsync"/>;
     /// its failure is logged (type only) and never fails the send. The caller has checked access (<see cref="FindReadableAsync"/>) and
     /// validated <paramref name="body"/>; this re-checks the bounds, and refuses a staff sender on a direct thread.
     /// </summary>
@@ -242,6 +243,51 @@ public sealed partial class ChatService(TimeProvider time, IChatNudges nudges, I
 
         ChatThread thread;
         ChatMessage message;
+        for (var attempt = 0; ; attempt++)
+        {
+            // Final fix A1: a deadlock victim (1205) has had its whole transaction rolled back by the server, so the attempt is run again
+            // from the start, at most MaxDeadlockRetries more times. Nothing of a failed attempt survives (beforeCommit's writes share the
+            // transaction), the replay check makes a repeat of a committed id harmless, and the nudge below runs once, after the commit.
+            var tracked = db.ChangeTracker.Entries().Select(e => e.Entity).ToHashSet(ReferenceEqualityComparer.Instance);
+            try
+            {
+                var stored = await PostOnceAsync(db, tenantId, threadId, sender, clientMessageId, text, beforeCommit, ct);
+                if (stored.Replayed is { } replayed)
+                    return (replayed, false);
+                (thread, message) = (stored.Thread!, stored.Message!);
+                break;
+            }
+            catch (Exception e) when (IsDeadlock(e) && attempt < MaxDeadlockRetries)
+            {
+                Detach(db, [.. db.ChangeTracker.Entries().Select(x => x.Entity).Where(x => !tracked.Contains(x))]);
+                LogDeadlockRetry(logger, threadId, tenantId, "send", attempt + 1);
+                await Task.Delay(Backoff(attempt), time, ct);
+            }
+        }
+
+        try
+        {
+            await nudges.MessagePostedAsync(tenantId, thread, message.Seq, sender.IsStaff, ct);
+        }
+#pragma warning disable CA1031 // A failed nudge must never fail the send: the client catches up on its next read.
+        catch (Exception e)
+#pragma warning restore CA1031
+        {
+            LogNudgeFailed(logger, thread.Id, tenantId, e.GetType().Name);
+        }
+        return (message, true);
+    }
+
+    /// <summary>The outcome of one attempt of <see cref="PostAsync(PlatformDbContext, Guid, ChatSender, Guid, string, Func{PlatformDbContext, ChatMessage, CancellationToken, Task}?, CancellationToken)"/>: the committed message, or the stored one it replays.</summary>
+    private sealed record PostAttempt(ChatThread? Thread, ChatMessage? Message, ChatMessage? Replayed);
+
+    /// <summary>One attempt of a send, in its own transaction (see <see cref="PostAsync(PlatformDbContext, Guid, ChatSender, Guid, string, Func{PlatformDbContext, ChatMessage, CancellationToken, Task}?, CancellationToken)"/>).</summary>
+    private async Task<PostAttempt> PostOnceAsync(
+        PlatformDbContext db, Guid tenantId, Guid threadId, ChatSender sender, Guid clientMessageId, string text,
+        Func<PlatformDbContext, ChatMessage, CancellationToken, Task>? beforeCommit, CancellationToken ct)
+    {
+        ChatThread thread;
+        ChatMessage message;
         await using (var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct))
         {
             thread = await db.Set<ChatThread>()
@@ -261,7 +307,7 @@ public sealed partial class ChatService(TimeProvider time, IChatNudges nudges, I
                 if (await FindStoredAsync(db, threadId, sender, clientMessageId, ct) is { } stored)
                 {
                     await tx.RollbackAsync(ct);
-                    return (stored, false);
+                    return new PostAttempt(null, null, stored);
                 }
 
                 var seq = thread.LastSeq + 1;
@@ -289,8 +335,8 @@ public sealed partial class ChatService(TimeProvider time, IChatNudges nudges, I
                     // Only reachable if something wrote this id without the thread lock; the stored message is the answer all the same.
                     await tx.RollbackAsync(ct);
                     Detach(db, [message]);
-                    return (await FindStoredAsync(db, threadId, sender, clientMessageId, ct)
-                        ?? throw new InvalidOperationException("A duplicate client message id could not be read back.", e), false);
+                    return new PostAttempt(null, null, await FindStoredAsync(db, threadId, sender, clientMessageId, ct)
+                        ?? throw new InvalidOperationException("A duplicate client message id could not be read back.", e));
                 }
                 finally
                 {
@@ -314,18 +360,7 @@ public sealed partial class ChatService(TimeProvider time, IChatNudges nudges, I
                 Detach(db, [thread]);
             }
         }
-
-        try
-        {
-            await nudges.MessagePostedAsync(tenantId, thread, message.Seq, sender.IsStaff, ct);
-        }
-#pragma warning disable CA1031 // A failed nudge must never fail the send: the client catches up on its next read.
-        catch (Exception e)
-#pragma warning restore CA1031
-        {
-            LogNudgeFailed(logger, thread.Id, tenantId, e.GetType().Name);
-        }
-        return (message, true);
+        return new PostAttempt(thread, message, null);
     }
 
     /// <summary>
@@ -359,7 +394,11 @@ public sealed partial class ChatService(TimeProvider time, IChatNudges nudges, I
         if (before is not null && after is not null)
             throw new ArgumentException("Use before or after, not both.", nameof(before));
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(take);
+        return await ReadAsync(db, threadId, "list", c => ListOnceAsync(db, threadId, userId, before, after, take, c), ct);
+    }
 
+    private async Task<ChatPage> ListOnceAsync(PlatformDbContext db, Guid threadId, Guid? userId, long? before, long? after, int take, CancellationToken ct)
+    {
         var lastSeq = await db.Set<ChatThread>().AsNoTracking().Where(t => t.Id == threadId).Select(t => t.LastSeq).SingleAsync(ct);
         var lastRead = userId is { } reader ? await LastReadSeqAsync(db, threadId, reader, ct) : 0;
         var messages = db.Set<ChatMessage>().AsNoTracking().Where(m => m.ThreadId == threadId);
@@ -383,9 +422,14 @@ public sealed partial class ChatService(TimeProvider time, IChatNudges nudges, I
     /// is not Active but shares a direct thread with them, each with that thread, its unread count (<c>LastSeq - LastReadSeq</c> of the
     /// reader's member row) and its last message time. By display name, then id. Status is not here: it lives in Redis (<see cref="ChatPresence"/>).
     /// </summary>
-    public async Task<IReadOnlyList<ChatColleagueRow>> ColleaguesAsync(PlatformDbContext db, Guid userId, CancellationToken ct)
+    public Task<IReadOnlyList<ChatColleagueRow>> ColleaguesAsync(PlatformDbContext db, Guid userId, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(db);
+        return ReadAsync(db, null, "colleagues", c => ColleaguesOnceAsync(db, userId, c), ct);
+    }
+
+    private static async Task<IReadOnlyList<ChatColleagueRow>> ColleaguesOnceAsync(PlatformDbContext db, Guid userId, CancellationToken ct)
+    {
         var rows = await (
                 from u in db.Set<User>().AsNoTracking()
                 join d in DirectThreadsOf(db, userId) on u.Id equals d.OtherUserId into threads
@@ -402,9 +446,14 @@ public sealed partial class ChatService(TimeProvider time, IChatNudges nudges, I
     /// the total equals the sum of <see cref="ColleaguesAsync"/>. Support (only when <paramref name="includeSupport"/>): 0 without a support
     /// thread, else its <c>LastSeq</c> less the reader's last-read sequence (0 without a member row: never opened means all unread).
     /// </summary>
-    public async Task<ChatUnread> UnreadAsync(PlatformDbContext db, Guid userId, bool includeSupport, CancellationToken ct)
+    public Task<ChatUnread> UnreadAsync(PlatformDbContext db, Guid userId, bool includeSupport, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(db);
+        return ReadAsync(db, null, "summary", c => UnreadOnceAsync(db, userId, includeSupport, c), ct);
+    }
+
+    private static async Task<ChatUnread> UnreadOnceAsync(PlatformDbContext db, Guid userId, bool includeSupport, CancellationToken ct)
+    {
         var colleagues = await DirectThreadsOf(db, userId).Select(d => d.Unread > 0 ? d.Unread : 0).SumAsync(ct) ?? 0;
         if (!includeSupport)
             return new ChatUnread(colleagues, null);
@@ -419,6 +468,47 @@ public sealed partial class ChatService(TimeProvider time, IChatNudges nudges, I
     }
 
     // ---------------------------------------------------------------- helpers
+
+    /// <summary>
+    /// How many times a deadlock victim (SQL error 1205) is run again, on a send and on the reads above (so at most 1 + this attempts).
+    /// With read-committed snapshot off, a user's send (thread lock, then their member row) and their own summary or colleague read (member
+    /// row, then thread) can deadlock; production runs with snapshot on, where reads take no shared locks, but neither mode answers 500.
+    /// </summary>
+    public const int MaxDeadlockRetries = 3;
+
+    /// <summary>
+    /// Runs a read, again when it was chosen as a deadlock victim (at most <see cref="MaxDeadlockRetries"/> more times). Only outside a
+    /// transaction: inside a caller's, the 1205 has rolled back the caller's work, which only the caller can redo.
+    /// </summary>
+    private async Task<T> ReadAsync<T>(PlatformDbContext db, Guid? threadId, string operation, Func<CancellationToken, Task<T>> read, CancellationToken ct)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            try
+            {
+                return await read(ct);
+            }
+            catch (Exception e) when (IsDeadlock(e) && attempt < MaxDeadlockRetries && db.Database.CurrentTransaction is null)
+            {
+                LogDeadlockRetry(logger, threadId ?? Guid.Empty, db.Tenant.TenantId ?? Guid.Empty, operation, attempt + 1);
+                await Task.Delay(Backoff(attempt), time, ct);
+            }
+        }
+    }
+
+    /// <summary>SQL Server error 1205 (chosen as deadlock victim), directly or wrapped (EF's <c>DbUpdateException</c>).</summary>
+    internal static bool IsDeadlock(Exception exception)
+    {
+        for (var e = exception; e is not null; e = e.InnerException)
+        {
+            if (e is SqlException { Number: 1205 })
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>25 to 75 ms, then 50 to 150 ms, then 100 to 300 ms: long enough for the winner to commit.</summary>
+    private static TimeSpan Backoff(int attempt) => TimeSpan.FromMilliseconds((25 << attempt) * (1 + Random.Shared.NextDouble() * 2));
 
     /// <summary>A direct thread of the reader as seen from their member row: the other member, the thread, and the reader's unread count.</summary>
     private sealed class DirectThreadRow
@@ -450,11 +540,11 @@ public sealed partial class ChatService(TimeProvider time, IChatNudges nudges, I
     /// concurrent insert of the same row is a 2601/2627 absorbed inside the batch (statement-level: an open transaction survives), the
     /// <c>Conversations.GetOrCreateAsync</c> pattern.
     /// </summary>
-    private static Task<int> EnsureMemberAsync(PlatformDbContext db, Guid threadId, Guid userId, CancellationToken ct)
+    private Task<int> EnsureMemberAsync(PlatformDbContext db, Guid threadId, Guid userId, CancellationToken ct)
     {
         var tenantId = TenantOf(db);
         var actor = db.Tenant.UserId;
-        var now = DateTime.UtcNow;
+        var now = Milliseconds(time.GetUtcNow().UtcDateTime);
         return db.Database.ExecuteSqlAsync($"""
             IF NOT EXISTS (SELECT 1 FROM chat.ThreadMember WHERE TenantId = {tenantId} AND ThreadId = {threadId} AND UserId = {userId})
             BEGIN
@@ -470,10 +560,10 @@ public sealed partial class ChatService(TimeProvider time, IChatNudges nudges, I
     }
 
     /// <summary>One set-based UPDATE, so it never moves backwards and never meets another writer's row version.</summary>
-    private static Task<int> AdvanceReadAsync(PlatformDbContext db, Guid threadId, Guid userId, long seq, CancellationToken ct)
+    private Task<int> AdvanceReadAsync(PlatformDbContext db, Guid threadId, Guid userId, long seq, CancellationToken ct)
     {
         var actor = db.Tenant.UserId;
-        var now = DateTime.UtcNow;
+        var now = Milliseconds(time.GetUtcNow().UtcDateTime);
         return db.Set<ChatThreadMember>()
             .Where(m => m.ThreadId == threadId && m.UserId == userId && m.LastReadSeq < seq)
             .ExecuteUpdateAsync(u => u.SetProperty(m => m.LastReadSeq, seq).SetProperty(m => m.UpdatedAt, now).SetProperty(m => m.UpdatedBy, actor), ct);
@@ -503,6 +593,9 @@ public sealed partial class ChatService(TimeProvider time, IChatNudges nudges, I
 
     private static bool IsUniqueViolation(DbUpdateException e, string index) =>
         e.InnerException is SqlException { Number: 2601 or 2627 } sql && sql.Message.Contains(index, StringComparison.Ordinal);
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "Chat {Operation} for thread {ThreadId} of tenant {TenantId} was a deadlock victim; attempt {Attempt} runs again")]
+    private static partial void LogDeadlockRetry(ILogger logger, Guid threadId, Guid tenantId, string operation, int attempt);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Chat nudge for thread {ThreadId} of tenant {TenantId} failed ({ErrorType}); dropped")]
     private static partial void LogNudgeFailed(ILogger logger, Guid threadId, Guid tenantId, string errorType);
