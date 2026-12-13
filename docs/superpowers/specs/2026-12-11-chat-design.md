@@ -233,6 +233,18 @@ the [dealer administration guide](../../operations/dealer-admin.md) and section 
 - **`/welcome` stays as a redirect** to each person's start page (7 said it goes away). Users who are not administrators land on
   `/chat`; this supersedes the placeholder page of the admin console design's section 12.
 - **The viewer's own messages read "You" on both sides**; every other sender is shown exactly as the server sends it.
+- **"Open chat" is on a dealer's page for every status, Closed included**, so staff can always read a dealership's history; for a
+  Closed dealer it is the only action.
+- **After a reply refused with `tenant-closed`, the staff conversation page reads the dealer and the inbox again once**, so the header
+  and the menu count say Closed at once; the typed text stays, read only.
+- **Enter never sends while an input method is composing** (nor the Enter that ends a composition): text in languages typed through
+  an input method is not cut off mid-word.
+- **No chat at all while staff view as a dealer, on either side:** the dealer's area has no Chat entry, and under `/view-as/...` the
+  staff menu shows no "Dealer chat" entry and reads nothing (not even its count), from the start form and loading pages onwards.
+- **The hubs accept the WebSocket handshake over HTTP/2** (found by the production-build end-to-end test, 12 Dec 2026). Over HTTP/2 a
+  browser opens a WebSocket with an extended CONNECT, which the antiforgery check refused. The check now skips exactly a WebSocket
+  CONNECT on the connection endpoint of either hub; the hub origin check, which refuses any other origin on every `/hubs` path before
+  authentication, is what protects the handshake, as it already did for the HTTP/1.1 upgrade.
 
 **Rulings on the server**
 

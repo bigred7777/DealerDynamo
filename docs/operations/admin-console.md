@@ -634,11 +634,18 @@ sequence number, never text or names, and the page then reads through the API. A
 reads chat again whenever its connection comes back, when the tab regains focus, and after each send.
 
 - **`/hubs/notifications`, dealership users.** On connect a connection joins its dealership, its user and, only if the user holds
-  `chat.support` (read once at connect, within 5 seconds), its dealership's support group. Staff are refused.
+  `chat.support` (read once at connect, within 5 seconds), its dealership's support group. Staff are refused. Because the permission is
+  read only at connect, giving or removing `chat.support` changes the live support nudges from the user's next connection only; and if
+  that read fails or takes more than 5 seconds, the connection gets no support nudges until it reconnects. The pages still read
+  correctly either way (the support conversation is always read through the permission-checked API).
 - **`/hubs/staff`, staff only.** One group for all staff. Dealership users and the view-as header are refused before the connection
   starts.
 - Both: WebSockets only, the same-origin check (`Realtime:AllowedOrigins`; empty means the page's own origin), a full sign-in with
   two-factor, closed when the sign-in cookie expires.
+- **Antiforgery.** Over HTTP/2 a browser opens a WebSocket with an extended CONNECT instead of a GET, and a WebSocket handshake never
+  carries an antiforgery token. So the antiforgery check skips exactly that: a WebSocket CONNECT on the connection endpoint of either
+  hub (not their negotiate routes, nothing else). The handshake is protected instead by the origin check, which refuses any origin but
+  the app's own on every `/hubs` path, whatever the method, before sign-in is even looked at.
 
 The nudges, all as `chat(type, payload)`:
 

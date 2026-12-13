@@ -37,7 +37,8 @@ Once you are signed in you land on your administration area. The menu on the lef
 
 Only an administrator of every one of your stores can open the area. Other users of your dealership (for example general managers and
 sales managers) land on Chat instead. If DealerDynamo adds a store, you need the administrator role at the new store too before the
-area opens for you again; ask DealerDynamo. Until then you land on Chat, which says your administrator rights were changed.
+area opens for you again; ask DealerDynamo. If you lose the administrator role while you are using the area, you are taken to Chat,
+which says once that your administrator rights were changed; after that you simply land on Chat when you sign in. Until then you land on Chat, which says your administrator rights were changed.
 
 ---
 
@@ -105,7 +106,8 @@ has **Colleagues**, **DealerDynamo support** and **Administration**, which takes
 **Colleagues.** Everyone else at your dealership, with whether they are Online, Away or Offline, and a count of messages from them you
 have not read. Choose a person to chat with them, one to one; only the two of you see that conversation, and DealerDynamo cannot.
 Nobody sets a status: it is Online while someone is using DealerDynamo, Away when they have stepped away (no use for 5 minutes, or the
-DealerDynamo tab is in the background), and Offline a few minutes after they close it or sign out. Today you are the only person at
+DealerDynamo tab is in the background), and Offline as soon as they sign out, or a few minutes after they close DealerDynamo without
+signing out. Today you are the only person at
 your dealership with an account, so the page says "Nobody else at your dealership can chat yet". Your colleagues appear here, with
 their status, once they have accounts.
 
