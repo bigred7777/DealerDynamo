@@ -74,7 +74,8 @@ email address contains what you typed. Choose a name to open that person's page.
   what a role can do.
 
 "Send invitation" emails them a link to join, which works for 7 days. If the email could not be sent, they are still on your list as
-Invited and the page says so, with "Send again". Your dealership can send up to 20 invitation emails an hour (new invitations,
+Invited and the page says so, with "Send again". If "the email could not be sent" keeps happening, contact DealerDynamo: the problem is
+with the sending, not with what you typed. Your dealership can send up to 20 invitation emails an hour (new invitations,
 "Send again" and "Invite again" together); the page says when you can try again.
 
 **A person's page.** Their email address, status, whether they are an administrator, and their roles at each store. What you can do
@@ -87,19 +88,26 @@ depends on their status:
 - **Invitation withdrawn:** "Invite again" emails them a new link and makes them Invited again; "Edit".
 
 **Edit** changes their name, Administrator and roles; never the email address. Changes to what someone can do reach them within a
-minute, even if they are signed in. If the page sees that someone else changed the same person while you are editing, it says so and
+minute, even if they are signed in. Someone you make an administrator while they are signed in must reload the page or sign in again
+before "Administration" appears in their menu. Someone who is no longer an administrator finds out at their next action in the
+administration area. If the page sees that someone else changed the same person while you are editing, it says so and
 asks you to reload before you can save. It may not always notice: if two administrators save changes to the same person at about the
 same time, the last save wins.
 
-**Deactivate** asks you to confirm. A deactivated person cannot sign in. If they are signed in, everything they try is refused at
-once. On a chat page, "You cannot use this page" replaces the page by itself within about a minute; on an administration page, they see
-it at their next action or when they come back to the tab. Their roles and history are kept. In chat, colleagues
+**Deactivate** asks you to confirm. A deactivated person cannot sign in. If they are signed in, everything they try is refused: at once
+in practice, within a minute at most. On a chat page, "You cannot use this page" replaces the page by itself within about a minute while
+that tab is open in front of them; if it is in the background, they see it when they come back to it. On an administration page, they
+see it at their next action or when they come back to the tab. Their roles and history are kept. In chat, colleagues
 can still read their conversations with them but cannot send new messages.
 
 **Two rules keep your dealership safe.** You cannot deactivate yourself or switch off your own Administrator: another administrator must
 do it. And your dealership always keeps at least one active administrator: if someone is your only active administrator, their
 Administrator stays on (the page says why) until you make someone else an administrator. An invited administrator does not count until
 they have joined.
+
+**Keep at least two administrators.** If your only administrator leaves, or loses their phone and recovery codes, nobody at your
+dealership can open People to make someone else an administrator, and DealerDynamo has no quick way to do it for you today: putting it
+right takes DealerDynamo's engineers. A second administrator can always step in.
 
 ### Onboarding progress
 
@@ -225,7 +233,10 @@ Contact DealerDynamo to:
 - run or repeat an onboarding step, or take a store or a channel out of live;
 - give your administrators access to a new store (when DealerDynamo adds one), or create a role or change what a role can do;
 - reactivate a suspended account;
-- a new invitation link for your first administrator, if theirs expired before anyone else at your dealership became an administrator;
-- reset your authenticator if you have lost it and your recovery codes.
+- a new invitation link for an administrator who has not joined yet, for example if your first administrator's link expired before
+  anyone else at your dealership became an administrator (DealerDynamo can send it again);
+- reset your authenticator if you have lost it and your recovery codes;
+- help if none of your administrators can sign in any more (see "Keep at least two administrators" under People);
+- look into it if "the email could not be sent" keeps appearing when you invite people.
 
 Settings that show "DealerDynamo sets this." are not yours to change; ask DealerDynamo if one needs a different value.

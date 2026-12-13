@@ -1,5 +1,7 @@
 # User management: design
 
+Where section 10 disagrees with an earlier section, section 10 is what was built.
+
 13 Dec 2026. Status: written on the owner's instruction "go with your picks"; every numbered call below is the author's and can be
 overruled.
 
@@ -141,3 +143,44 @@ no real waits in unit tests, OpenAPI snapshot regenerated.
 
 One address belongs to one dealership. No role editing. A new store (when stores can be added) will need existing administrators
 to be given Group Admin there. An administrator cannot reset a colleague's two-factor. No seat limits.
+
+## 10. As built
+
+Recorded after the final review (13 Dec 2026). Earlier sections are left as they were written.
+
+- **Administrator** is a checkbox on the forms, not a switch (no new switch component).
+- **History** has ten People entries: invited (and as what), invitation sent again, invitation withdrawn, invited again, name changed,
+  roles changed (before and after per store), made administrator, no longer administrator, deactivated, reactivated. A staff re-send
+  from the console shows as a further entry, "DealerDynamo staff sent {name}'s invitation again".
+- **Answers beyond section 6:** 429 on send again and invite again too (they count toward the hourly limit); 503
+  `service-unavailable` when the dealership's People lock is not granted within 10 seconds, or after three deadlocks in a row; 400
+  with an `administrator` field error when Administrator is asked for and the dealership has no Group Admin role; 204 with nothing
+  recorded for a deactivate or reactivate that changes nothing; 201 without a Location header on invite; 409 `person-not-joined` for
+  reactivating someone who never joined; 403 when the caller, re-read under the lock, is no longer an Active administrator.
+- **`last-administrator`** cannot be reached through the API: the caller re-check comes first, and a caller cannot remove themselves
+  (`cannot-change-yourself`). The count stays inside the transaction as an invariant and is tested directly.
+- **"View as" allow-list:** twelve operations, the ten from before and the two People reads. No People write is on it.
+- **Forgot password** answers at once for every address and sends through an in-memory queue (500 per API instance, one worker, lost on
+  a crash), so its response time never tells an existing address from an unknown one.
+- **`Account:Email:Region`** (`Global` or `Eu`, default `Global`) was added to the account email settings.
+- **Status eviction:** a deactivated or reactivated person's cached status (and their cached permissions) is evicted after the change
+  commits, each eviction on its own, best effort; the 60-second cache bounds a failed one.
+- **InvitationSender** works in two steps: the invitation is prepared inside the caller's transaction and emailed after the commit
+  (People writes and the staff console alike). The dealership's People lock is not held while the email is sent.
+- **Audit:** one summary row per kind of change (ids, role names, the Administrator flag); the ordinary entity rows of the person and
+  their roles are written as for every audited record and are not shown in History.
+- **Edit** is offered in every state. There is no version check: the page warns when its next read shows another change, and otherwise
+  the last save wins.
+- **Address rule:** one plain mailbox (one `@`, no quoted local part, no IP literal or IP address as the domain, no trailing dot, no
+  whitespace or hidden characters, what .NET's `MailAddress` reads back unchanged). **Names** refuse hidden and control characters except
+  U+200C and U+200D, looked at one UTF-16 unit at a time as the server does. The web page's rules never refuse what the server accepts
+  (shared vectors, checked on both sides).
+- **Staff console:** the dealer's page lists administrators who have not accepted (`pendingAdministrators` on `getTenant`: id and name,
+  no address) with "Send invitation again" (`resendInvite`, which now takes the dealership's People lock). This replaces "U12.
+  Unchanged" for the staff console.
+- **Acceptance** that loses a deadlock to a People change of the same person runs once more from the start; a second deadlock answers
+  as an invalid link.
+- **Known gaps:** if a dealership's only Active administrator is gone (left, or lost their sign-in), nobody at the dealer can open
+  People and the staff console cannot appoint an administrator (recovery is a database change by an engineer; dealers are advised to
+  keep two administrators); one address belongs to one dealership; no role editing; no seat limits; an administrator cannot reset a
+  colleague's two-factor.

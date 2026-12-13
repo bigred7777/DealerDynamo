@@ -1,5 +1,7 @@
 # User Management Implementation Plan
 
+Where section 10 ("As built") of the design (`docs/superpowers/specs/2026-12-13-user-management-design.md`) disagrees with this plan, section 10 is what was built.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** A dealership administrator can invite people, set their roles per store, make or unmake administrators, and deactivate or reactivate them, from a "People" page in the administration area.

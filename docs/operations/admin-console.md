@@ -229,8 +229,17 @@ cannot open it, and neither can an administrator of only some of the stores.
 
 A dealer's administrators add and manage the dealership's own people on the "People" page of the dealer administration area (how they
 use it: the [dealer administration guide](dealer-admin.md), "People"). Staff do not manage a dealer's people: the staff console only
-creates the first administrator with the dealer and can send that invitation again (`resendInvite`, unchanged; it shows in the dealer's
-History as "DealerDynamo staff sent {name}'s invitation again"). While viewing as the dealer, staff see People and each person read only.
+creates the first administrator with the dealer and can send an administrator's invitation again from the dealer's page, under
+"Administrator invitations" ([staff console guide](staff-console.md), "Sending an administrator's invitation again"; `resendInvite`; it
+shows in the dealer's History as "DealerDynamo staff sent {name}'s invitation again"). While viewing as the dealer, staff see People and
+each person read only.
+
+**What staff see of a dealer's people.** The staff console's dealer read (`GET /ops/tenants/{id}`, `getTenant`) carries
+`pendingAdministrators: [{userId, displayName}]`: the dealership's people who are Invited, have never joined and hold Group Admin at
+every store (invited as administrators). No address, and nothing else about the dealer's people. The dealer's page lists them, each with
+"Send invitation again". `resendInvite` takes the dealership's People lock, as the dealer's own People writes do, so a staff re-send and
+the dealer's "Send again" for the same dealership run one at a time (503 `service-unavailable` if the lock is not granted within 10
+seconds).
 
 **Endpoints** (under `/api/admin`, so the caller must be an administrator, Group Admin, at every store; none is allowed while viewing as
 the dealer):
@@ -266,10 +275,14 @@ on it, and the server refuses them under impersonation anyway.
   takes a lock for the dealership and then re-reads the caller from the database: a caller who is no longer an Active administrator is
   refused (403) and nothing changes. Because of that re-check, `last-administrator` cannot be reached through the screens or the API
   today (the caller is always a remaining Active administrator); it stays as an invariant inside the transaction.
-- Permission changes reach a signed-in person within 60 seconds (the permission cache). A deactivated person is refused on their next
-  request (their status is evicted from the cache at once). On a chat page the app finds out by itself within about a minute (its
-  minute re-read is refused) and shows "You cannot use this page"; on an administration page they see it at their next action or when
-  they return to the tab. The server closes their live chat connections within one re-check interval (`Realtime:RevalidationInterval`,
+- Permission changes reach a signed-in person within 60 seconds (the permission cache; the change also evicts the person's cached
+  permissions after it commits). A person **made** an administrator while signed in must reload the page or sign in again before
+  "Administration" appears in their menu (the server lets them in within a minute; the page reads who they are once). A person who
+  **loses** Administrator finds out at their next action in the administration area. A deactivated person is refused on their next
+  request: at once in practice (their cached status is evicted after the change commits), within a minute at most (if that eviction
+  fails, the cache's 60 seconds bound it). On a chat page the app shows "You cannot use this page" by itself only while its tab is
+  visible (its minute re-read is refused); a hidden tab shows it when the person returns to it. On an administration page they see it at
+  their next action or when they return to the tab. The server closes their live chat connections within one re-check interval (`Realtime:RevalidationInterval`,
   60 seconds); that is covered by the server test `NotificationsHubTests.Disabling_a_user_closes_live_connection_within_one_interval`,
   not end to end (in the browser the page closes its own connection as soon as its session ends, so the two cannot be told apart).
 
@@ -282,9 +295,10 @@ lock was not granted within 10 seconds, or after three deadlocks in a row.
 
 **History and audit.** Each change is one History entry in the dealer's words: invited (and as what), invitation sent again, invitation
 withdrawn, invited again, name changed, roles changed (before and after per store), made administrator, Administrator switched off,
-deactivated, reactivated, with who did it. The People History rows hold ids, role names and the Administrator flag. The ordinary change rows
-for the person and their roles (written for every audited record) hold the address and name, as for any other record, and are not shown
-in History. No token is ever audited. History shows the person's current name.
+deactivated, reactivated, with who did it; and a staff re-send as "DealerDynamo staff sent {name}'s invitation again". The People History
+rows hold ids, role names and the Administrator flag. The ordinary change rows for the person and their roles (written for every audited
+record) hold the address, the name and, once the person has joined, their sign-in account's subject id, as for any other record, and are
+not shown in History. No token is ever audited. History shows the person's current name.
 
 **Account emails.** Invitations go through the same sender as the staff console's (section 8, "Account emails"): in development to the
 mail folder, elsewhere through the platform's own SendGrid account.
@@ -294,13 +308,17 @@ mail folder, elsewhere through the platform's own SendGrid account.
 - A real email provider: invitations have only ever been sent to the development mail folder or to a stand-in for SendGrid.
 - A production proxy in front of the API, and more than one API instance (the People lock and the hourly limit are meant to hold across
   instances, through SQL Server and Redis, but this has not been run).
-- Three deadlocks in a row answering 503 (the retry itself is tested).
+- Three deadlocks in a row answering 503 (the retry itself is tested). An invitation being accepted at the same moment as a People change
+  of that person may lose a deadlock too: the acceptance then runs once more from the start, and a second deadlock answers "this link
+  has expired or was already used" (the person asks for a new link); both are tested.
 
 **Known gaps.**
 
-- The staff console can send the first administrator's invitation again only from the notice on the new dealer's page when the first
-  email failed. There is no console control to send it later; the API operation `resendInvite`
-  (`POST /ops/tenants/{tenantId}/users/{userId}/invite`) still works, so a later re-send needs someone to call it directly.
+- **The only administrator is gone.** If a dealership's only Active administrator can no longer act (they left the business, or lost
+  their sign-in and recovery codes; another administrator cannot deactivate them, because there is none), nobody at the dealer can open
+  People, and the staff console has no tool to make someone an administrator. Recovery today is a database change by an engineer. The
+  dealer guide advises keeping at least two administrators. (If the administrator only lost their authenticator, DealerDynamo can reset
+  their two-factor; if they never accepted their invitation, staff can send it again from the dealer's page.)
 - Editing a person has no version check: the page warns when its next read shows that someone else changed the person meanwhile, but
   if two administrators save at about the same time, the last save wins.
 
@@ -668,9 +686,24 @@ live, check these with real provider accounts (some items need only a test deale
       SendGrid: send a real invitation and a real password reset to a test mailbox, and check that the link in each opens the right page
       and that it was not rewritten or added to (the platform turns click, open, subscription and Google Analytics tracking off for these
       messages). If SendGrid refuses or does not answer within 10 seconds, the invitation is kept and the console says the email was not
-      sent; send it again (on People: "Send again"). Password resets are sent in the background, so the answer to "Forgot password" never waits on SendGrid: a reset
-      that fails is only logged (with the error type), and one still waiting when the API stops (after up to 5 seconds of sending) is lost;
-      the person asks again.
+      sent; send it again (on People: "Send again"). Password resets are sent in the background, so the answer to "Forgot password" never
+      waits on SendGrid. What that means in operation:
+        - The reset queue is in memory, one per API instance, and holds 500 emails; when it is full, a new reset is dropped and an error is
+          logged. One worker sends them one at a time, each with SendGrid's 10-second timeout, so a provider outage delays every reset behind
+          it (and fills the queue). A reset that fails is only logged (with the error type). A crash loses whatever is queued; a stop loses what is
+          still queued after its 5 seconds of sending. The person asks again.
+        - The API checks at start-up only that a key is present and is a single word: a wrong or revoked key passes and shows only at the first
+          send (as the not-sent lines below).
+        - Alert on these log lines (their message templates, as in the code):
+          - `An account email of kind {Kind} was dropped: the send queue is full.` (Error)
+          - `A queued account email of kind {Kind} was not sent ({ErrorType}).` (Error)
+          - `The account email queue stopped unexpectedly: queued account emails are no longer sent until the API restarts.` (Critical:
+            restart the API)
+          - `The invitation email of user {UserId} in tenant {TenantId} was not sent ({ErrorType})` (Error)
+          - `Account email of kind {Kind} to a recipient at {RecipientDomain} was not sent ({Code}, {ExceptionType}).` (Warning, from the
+            SendGrid sender; a code of `sendgrid-http-401` or `sendgrid-http-403` means the key is wrong, revoked or lacks Mail Send)
+          - `An account email of kind {Kind} was dropped: the API is shutting down.` (Warning, expected around a deploy)
+        - A dealer who keeps seeing "the email could not be sent" is told (in their guide) to contact DealerDynamo: look for the lines above.
 - [ ] **Read committed snapshot must be on.** The production database must have "read committed snapshot" switched on (`SELECT
       is_read_committed_snapshot_on FROM sys.databases WHERE name = DB_NAME()` answers 1). If it is off, a status change can wait (up to
       the database command timeout) behind a lead that is being processed at that moment, and a user's chat send and their own unread
