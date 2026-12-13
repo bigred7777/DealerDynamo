@@ -295,7 +295,7 @@ public static partial class AccountEndpoints
 
     private static async Task<IResult> ForgotPasswordAsync(
         EmailRequest body, HttpContext context, UserManager<IdentityAccount> users, IAccountEmailSender emails, AccountRateLimiter limits,
-        IOptions<AccountLinkOptions> links)
+        IOptions<AccountLinkOptions> links, ILoggerFactory loggers)
     {
         if (Missing(body.Email))
             return Problems.Validation("An email address is required.");
@@ -315,7 +315,16 @@ public static partial class AccountEndpoints
                 ["email"] = address,
                 ["token"] = WebEncoders.Base64UrlEncode(Encoding.UTF8.GetBytes(token)),
             });
-            await emails.SendAsync(new AccountEmail(AccountEmailKind.PasswordReset, address, link), context.RequestAborted);
+            // User management Task 1: a failed send answers exactly as an unknown address does (a 500 here would tell an existing account
+            // apart), and a client that goes away does not cut a send short.
+            try
+            {
+                await emails.SendAsync(new AccountEmail(AccountEmailKind.PasswordReset, address, link), CancellationToken.None);
+            }
+            catch (Exception e)
+            {
+                LogResetNotSent(loggers.CreateLogger(typeof(AccountEndpoints).FullName!), user.Id, e.GetType().Name); // never the exception: its message may name the recipient
+            }
         }
         // The same answer whether or not the address has an account.
         return TypedResults.Accepted((string?)null);
@@ -362,4 +371,7 @@ public static partial class AccountEndpoints
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Account {AccountId} enrolled an authenticator")]
     private static partial void LogEnrolled(ILogger logger, Guid accountId);
+
+    [LoggerMessage(Level = LogLevel.Error, Message = "The password reset email of account {AccountId} was not sent ({ErrorType})")]
+    private static partial void LogResetNotSent(ILogger logger, Guid accountId, string errorType);
 }

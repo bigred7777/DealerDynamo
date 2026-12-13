@@ -32,6 +32,8 @@ builder.AddServiceDefaults();
 StartupValidation.Validate(builder.Configuration, builder.Environment);
 builder.Services.AddPlatformServices(builder.Configuration);
 builder.Services.AddPlatformAuth(builder.Configuration);
+// User management Task 1 (U16): account emails through the platform's own SendGrid account when Account:Email:* is set.
+builder.Services.AddAccountEmail(builder.Configuration);
 // Plan 7 Task 11: in Development only, account emails go to the folder the AppHost names (for the local end-to-end tests).
 builder.Services.AddDevelopmentMailFolder(builder.Configuration, builder.Environment);
 builder.Services.AddPlatformProblemDetails();
@@ -46,6 +48,9 @@ builder.Services.AddPublicIntake(builder.Configuration);
 builder.Services.AddPlatformOpenApi(builder.Environment);
 
 var app = builder.Build();
+
+// User management Task 1 (U16): outside Development, invitations and password resets must have a real sender (or a test host's double).
+AccountEmailSetup.EnsureSender(app.Services, app.Environment);
 
 app.UsePlatformForwardedHeaders();
 app.UseMiddleware<CorrelationMiddleware>();

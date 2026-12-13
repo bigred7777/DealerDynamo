@@ -60,7 +60,7 @@ aspire secret get Parameters:operator-password
 
 If the API stops at startup with a missing `src/DealerPlatform.Api/wwwroot/` folder (after a web build's `wwwroot` was deleted), rebuild it once with `dotnet build src/DealerPlatform.Api --no-incremental`.
 
-In local development no email is sent. The API writes each account email (invitations, password resets) as a JSON file to `src/DealerPlatform.Web/playwright/.mail/` (git-ignored; the AppHost sets `Account:DevelopmentMailFolder`, which the API refuses outside Development). To accept an invitation by hand, open the file's `link` with the web app's own address in place of `https://localhost`. The end-to-end tests read the same folder.
+In local development no email is sent. The API writes each account email (invitations, password resets) as a JSON file to `src/DealerPlatform.Web/playwright/.mail/` (git-ignored; the AppHost sets `Account:DevelopmentMailFolder`, which the API refuses outside Development). To accept an invitation by hand, open the file's `link` with the web app's own address in place of `https://localhost`. The end-to-end tests read the same folder. Outside Development the API sends account emails through the platform's own SendGrid account and refuses to start without it: set `Account:Email:Provider` (`SendGrid`), `Account:Email:FromAddress` and the secret `Account:Email:ApiKey` (a Mail Send key, from Key Vault or the environment, never a file in the repository). The settings are listed in the [CRM operations guide](docs/operations/crm-intake.md).
 
 ### The staff console
 
