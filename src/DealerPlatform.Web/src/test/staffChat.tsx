@@ -1,5 +1,6 @@
 import type { ReactElement, ReactNode } from "react";
-import { StaffChatClockContext } from "../features/chat/staff/staffClock";
+import type { Every } from "../features/chat/chatQueries";
+import { StaffChatClockContext, StaffChatEveryContext } from "../features/chat/staff/staffClock";
 import { fakeAccountServer, fakeOperatorId } from "./fakeAccount";
 import { fakeChatServer, type FakeChatOptions, type FakeChatServer, type FakeTenantStatus } from "./fixtures/chat";
 import { anyDealerOnboarding } from "./fixtures/onboarding";
@@ -61,11 +62,35 @@ export function staffChat(dealers: StaffChatDealer[], chat: Partial<FakeChatOpti
   };
 }
 
-/** Renders the app at `route` with dealer chat's clock fixed at `now` (default the fake server's). */
+/** A repeating timer that runs only when the test says: `tick()` runs every one now running. */
+export function manualEvery(): { every: Every; tick: () => void; count: () => number } {
+  const runs = new Set<() => void>();
+  return {
+    every: (_ms, run) => {
+      const entry = () => {
+        run();
+      };
+      runs.add(entry);
+      return () => {
+        runs.delete(entry);
+      };
+    },
+    tick: () => {
+      for (const run of [...runs]) run();
+    },
+    count: () => runs.size,
+  };
+}
+
+/** Renders the app at `route` with dealer chat's clock fixed at `now` (default the fake server's) and its repeating timer (`every`). */
 export function renderStaffChat(
   route: string,
-  { now = fakeServerNow, extra, ...options }: RenderAppOptions & { now?: Date; extra?: ReactNode } = {},
+  { now = fakeServerNow, every = manualEvery().every, extra, ...options }: RenderAppOptions & { now?: Date; every?: Every; extra?: ReactNode } = {},
 ): RenderAppResult {
-  const wrap = (app: ReactElement) => <StaffChatClockContext value={() => now}>{app}</StaffChatClockContext>;
+  const wrap = (app: ReactElement) => (
+    <StaffChatClockContext value={() => now}>
+      <StaffChatEveryContext value={every}>{app}</StaffChatEveryContext>
+    </StaffChatClockContext>
+  );
   return renderApp(route, extra, { ...options, wrap });
 }

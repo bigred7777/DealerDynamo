@@ -9,7 +9,7 @@ export const staffWords = {
   /** The menu count, for screen readers (the number is shown). */
   waitingCount: (count: number) => `${dealerships(count)} waiting`,
   title: "Dealer chat",
-  intro: "Dealerships that have written to DealerDynamo support. Waiting means the dealership's last message has no reply yet.",
+  intro: "Dealerships with a support conversation. Waiting means the dealership's last message has no reply yet.",
   summary: (waiting: number) => (waiting === 0 ? "No dealerships waiting" : `${dealerships(waiting)} waiting`),
   caption: "Dealerships with a support conversation, waiting first",
   columns: { dealer: "Dealer", account: "Account", conversation: "Conversation", lastMessage: "Last message" },
@@ -26,7 +26,7 @@ export const staffWords = {
   tryAgain: "Try again",
   emptyTitle: "No dealer has written yet",
   emptyBody:
-    "A dealership appears here once it writes to DealerDynamo support. To start a conversation, open the dealer from Dealers and choose Open chat.",
+    "A dealership appears here once it writes to support or you write to it. To start a conversation, open the dealer from Dealers and choose Open chat.",
   goToDealers: "Go to Dealers",
   /** The document title of a dealership's conversation. */
   dealerTitle: (name: string) => `${name} · Dealer chat`,

@@ -132,7 +132,7 @@ test("the administrator's Colleagues page says nobody else can chat yet", async 
   const heading = dealerPage.getByRole("heading", { level: 1, name: "Colleagues" });
   await expect(heading).toBeFocused();
   await expect(dealerPage.getByText("Nobody else at your dealership can chat yet")).toBeVisible();
-  await expect(dealerPage.getByText("When your dealership adds more people, they appear here with their status.")).toBeVisible();
+  await expect(dealerPage.getByText("Colleagues appear here once they have accounts.")).toBeVisible();
   const menu = dealerPage.getByRole("navigation", { name: "Main menu" });
   await expect(menu.getByRole("link")).toHaveText(["Colleagues", "DealerDynamo support", "Administration"]);
   await expect(dealerPage.getByText(`${dealer.name} Chat`, { exact: true })).toBeVisible();

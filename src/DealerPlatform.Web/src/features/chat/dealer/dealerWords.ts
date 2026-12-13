@@ -21,7 +21,7 @@ export const dealerWords = {
   noLongerActive: "No longer active",
   supportIntro: "Write to DealerDynamo here. Everyone at your dealership who can use support sees this conversation.",
   supportUnavailable: "DealerDynamo support is not available to you",
-  supportUnavailableDetail: "Ask your dealership's administrator if you need to write to DealerDynamo.",
+  supportUnavailableDetail: "Your account does not include DealerDynamo support.",
   checking: "Checking what you can use",
   newInSupport: "New message in DealerDynamo support",
 } as const;

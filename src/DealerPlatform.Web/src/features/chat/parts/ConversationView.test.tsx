@@ -68,6 +68,7 @@ const arrivals = () => screen.getByTestId("chat-arrivals");
 const sendPath = (thread: string) => `/api/chat/threads/${thread}/messages`;
 /** Text queries for what is shown, not the composer's hidden announcement of the same words. */
 const visibleOnly = { ignore: "script, style, [aria-live]" };
+const closedWords = "This dealer is closed. You can read the conversation but not reply.";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -125,9 +126,12 @@ describe("ConversationView: sending", () => {
     expect(input).toHaveValue("Are you there?");
     expect(screen.queryByText("Sending")).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Send again" }));
+    // The button goes while sending: focus is in the text box, not lost to the page.
+    expect(input).toHaveFocus();
     await vi.waitFor(() => {
       expect(input).toHaveValue("");
     });
+    expect(input).toHaveFocus();
     expect(fake.messages(thread).map((m) => [m.body, m.clientMessageId])).toEqual([["Are you there?", idNumber(1)]]);
     expect(ids.made()).toBe(1);
   });
@@ -496,6 +500,48 @@ describe("ConversationView: marking read", () => {
     expect(fake.requests.filter((r) => r.method === "PUT")).toHaveLength(2);
   });
 
+  it("A_failed_read_marker_tries_again_on_the_next_message_on_screen", async () => {
+    const fake = dealer();
+    const thread = fake.seedDirect(dana, [fromDana("One")]);
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    fake.failNext("PUT", `/api/chat/threads/${thread}/read`, 500);
+    show(dealerThreadSource(thread));
+    await screen.findByText("One");
+    await appSettled();
+    const puts = () => fake.requests.filter((r) => r.method === "PUT").length;
+    expect(puts()).toBe(1);
+    expect(fake.lastRead(thread)).toBe(0);
+
+    // No timed retry; the next message on screen asks again, for the newest.
+    fake.deliver(fake.postAs({ user: dana }, thread, "Two").nudge);
+    await screen.findByText("Two");
+    await vi.waitFor(() => {
+      expect(fake.lastRead(thread)).toBe(2);
+    });
+    expect(puts()).toBe(2);
+  });
+
+  it("A_failed_read_marker_tries_again_when_the_window_regains_focus", async () => {
+    const fake = dealer();
+    const thread = fake.seedDirect(dana, [fromDana("One")]);
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    fake.failNext("PUT", `/api/chat/threads/${thread}/read`, 500);
+    show(dealerThreadSource(thread));
+    await screen.findByText("One");
+    await appSettled();
+    expect(fake.lastRead(thread)).toBe(0);
+    act(() => {
+      focusManager.setFocused(false);
+      focusManager.setFocused(true);
+    });
+    await vi.waitFor(() => {
+      expect(fake.lastRead(thread)).toBe(1);
+    });
+    act(() => {
+      focusManager.setFocused(undefined);
+    });
+  });
+
   it("Staff_reading_marks_nothing", async () => {
     const fake = fakeChatServer({ caller: { kind: "staff", subject: staff }, users: [{ userId: dana, displayName: "Dana Example" }], tenants: [{ tenantId: tenant, name: "Example Motors" }], now });
     server.use(...fake.handlers);
@@ -710,6 +756,66 @@ describe("ConversationView: catching up", () => {
   });
 });
 
+describe("ConversationView: earlier messages and a fresh start", () => {
+  it("Earlier_messages_answered_after_a_long_absence_restart_leave_no_hole", async () => {
+    const fake = dealer();
+    const thread = fake.seedDirect(dana, many(120));
+    show(dealerThreadSource(thread));
+    await screen.findByText("Note 120");
+    await appSettled();
+    // "Show earlier" asks below 71; its answer waits while 400 messages arrive and the view starts again from the newest page.
+    const held = fake.holdAnswer("GET", sendPath(thread));
+    fireEvent.click(screen.getByRole("button", { name: "Show earlier messages" }));
+    await held.arrived;
+    let last;
+    for (let n = 121; n <= 520; n += 1) last = fake.postAs({ user: dana }, thread, `Note ${String(n)}`);
+    fake.deliver(last?.nudge);
+    await screen.findByText("Note 520");
+    await vi.waitFor(() => {
+      expect(shownBodies()[0]).toBe("Note 471");
+    });
+    held.release();
+    await appSettled();
+    // The old page (21 to 70) is not put below the fresh start: no silent hole.
+    expect(shownBodies()).toEqual(Array.from({ length: 50 }, (_, i) => `Note ${String(471 + i)}`));
+    expect(screen.getByRole("button", { name: "Show earlier messages" })).toBeInTheDocument();
+  });
+
+  it("Earlier_messages_keep_the_conversation_closed", async () => {
+    const fake = fakeChatServer({
+      caller: { kind: "staff", subject: staff },
+      tenants: [{ tenantId: tenant, name: "Example Motors" }],
+      users: [{ userId: dana, displayName: "Dana Example", tenantId: tenant }],
+      now,
+    });
+    server.use(...fake.handlers);
+    fake.seedSupport(tenant, many(120));
+    show(staffSupportSource(tenant), { kind: "staff" });
+    await screen.findByText("Note 120");
+    await appSettled();
+    // An earlier page read while the dealer was open, answered after a later read found it closed.
+    const held = fake.holdAnswer("GET", `/ops/tenants/${tenant}/chat/messages`);
+    fireEvent.click(screen.getByRole("button", { name: "Show earlier messages" }));
+    await held.arrived;
+    fake.setTenantStatus(tenant, "Closed");
+    const input = await box();
+    fireEvent.change(input, { target: { value: "Too late" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    await vi.waitFor(() => {
+      expect(screen.getByText(closedWords, visibleOnly)).toBeInTheDocument();
+    });
+    // The re-read after the refusal has said "closed" (the line no longer rests on the refusal alone).
+    await vi.waitFor(() => {
+      expect(fake.requests.filter((r) => r.method === "GET").length).toBeGreaterThanOrEqual(3);
+    });
+    held.release();
+    expect(await screen.findByText("Note 21")).toBeInTheDocument();
+    await appSettled();
+    expect(screen.getByText(closedWords, visibleOnly)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Send" })).not.toBeInTheDocument();
+  });
+});
+
 describe("ConversationView: switching conversation", () => {
   function Switcher({ first, second }: { first: ConversationSource; second: ConversationSource }) {
     const [source, setSource] = useState(first);
@@ -897,8 +1003,17 @@ describe("ConversationView: when writing ends", () => {
     const thread = fake.seedDirect(dana);
     server.use(http.get(sendPath(thread), () => HttpResponse.json({ title: "x" }, { status: 503 })));
     show(dealerThreadSource(thread));
-    expect(await screen.findByRole("alert")).toHaveTextContent("The conversation could not be loadedCheck your connection and try again.");
+    // A server error is not blamed on the connection.
+    expect(await screen.findByRole("alert")).toHaveTextContent("The conversation could not be loadedThis is a problem on our side. Try again in a moment.");
     expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
     expect(await axe(document.body)).toHaveNoViolations();
+  });
+
+  it("A_conversation_that_could_not_be_reached_says_to_check_the_connection", async () => {
+    const fake = dealer();
+    const thread = fake.seedDirect(dana);
+    server.use(http.get(sendPath(thread), () => HttpResponse.error()));
+    show(dealerThreadSource(thread));
+    expect(await screen.findByRole("alert")).toHaveTextContent("The conversation could not be loadedCheck your connection and try again.");
   });
 });

@@ -62,7 +62,7 @@ export function SupportPage() {
           <ConversationView source={source} now={now} />
         </>
       ) : thread.isError ? (
-        <ErrorState title={chatWords.loadFailed} detail={chatWords.loadFailedDetail} onRetry={() => void thread.refetch()} />
+        <ErrorState title={chatWords.loadFailed} detail={chatWords.loadFailedDetail(thread.error)} onRetry={() => void thread.refetch()} />
       ) : (
         <Spinner label={summary.data === undefined ? dealerWords.checking : chatWords.loading} showLabel />
       )}

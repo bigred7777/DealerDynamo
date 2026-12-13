@@ -34,7 +34,8 @@ export interface ComposerProps {
  * region is emptied, so writing ending a second time in the same visit is said again.
  */
 export function Composer({ voice, attempt, onSend, onEdited, blocked: given }: ComposerProps) {
-  const [text, setText] = useState("");
+  // A failed send kept from an earlier visit comes back with its text.
+  const [text, setText] = useState(() => (attempt?.state === "failed" ? attempt.body : ""));
   const [problem, setProblem] = useState<string | undefined>(undefined);
   const composing = useRef(false);
   /** The composition just ended: Safari's next Enter keydown belongs to it. Cleared by the next key event. */
@@ -43,6 +44,7 @@ export function Composer({ voice, attempt, onSend, onEdited, blocked: given }: C
   const focusInside = useRef(false);
   const formRef = useRef<HTMLFormElement>(null);
   const lineRef = useRef<HTMLParagraphElement>(null);
+  const boxRef = useRef<HTMLTextAreaElement>(null);
   const countId = useId();
   const lineId = useId();
   const sending = attempt?.state === "sending";
@@ -139,6 +141,7 @@ export function Composer({ voice, attempt, onSend, onEdited, blocked: given }: C
       >
         <Field label={chatWords.label} help={blocked === undefined ? chatWords.help : undefined} error={error}>
           <TextArea
+            ref={boxRef}
             value={text}
             readOnly={sending || blocked !== undefined}
             aria-describedby={blocked !== undefined ? lineId : showCount ? countId : undefined}
@@ -184,7 +187,15 @@ export function Composer({ voice, attempt, onSend, onEdited, blocked: given }: C
           ) : (
             <>
               {failure !== undefined && retryable.has(failure.kind) && (
-                <Button variant="secondary" {...focusEvents} onClick={submit}>
+                <Button
+                  variant="secondary"
+                  {...focusEvents}
+                  onClick={() => {
+                    // The button goes while the message is sent again: focus goes to the text box first, not to the page.
+                    boxRef.current?.focus();
+                    submit();
+                  }}
+                >
                   {chatWords.sendAgain}
                 </Button>
               )}

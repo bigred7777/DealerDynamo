@@ -20,6 +20,10 @@ export const chatKeys = {
   thread: (threadId: string) => [...chatQueryRoot, "thread", threadId.toLowerCase()] as const,
   staffInbox: [...chatQueryRoot, "staff", "inbox"] as const,
   staffTenant: (tenantId: string) => [...chatQueryRoot, "staff", "tenant", tenantId.toLowerCase()] as const,
+  /** Failed sends kept for their conversation (see `useConversation`): never read from the server, cleared with the session's cache. */
+  unsentRoot: [...chatQueryRoot, "unsent"] as const,
+  /** The failed send kept for the conversation whose key is `conversation`. */
+  unsent: (conversation: QueryKey) => [...chatQueryRoot, "unsent", ...conversation.slice(chatQueryRoot.length)] as const,
 };
 
 /**
@@ -168,6 +172,25 @@ export function useChatSummary() {
     staleTime: 15_000,
     refetchOnWindowFocus: true,
   });
+}
+
+/** How often the unread summary and the staff inbox re-read while the page is visible: a lost nudge costs at most this long. */
+export const countsEveryMs = 60_000;
+
+/**
+ * Reads `key` again every `countsEveryMs` while the document is visible (never in a hidden tab), for a count a nudge keeps current:
+ * a nudge that was lost, or a group the connection did not join, then costs at most a minute. Mounted once per shell.
+ */
+export function useReReadEvery(key: QueryKey, every: Every): void {
+  const queryClient = useQueryClient();
+  useEffect(
+    () =>
+      every(countsEveryMs, () => {
+        if (document.visibilityState !== "visible") return;
+        void queryClient.invalidateQueries({ queryKey: key, exact: true }, { cancelRefetch: false });
+      }),
+    [every, key, queryClient],
+  );
 }
 
 /** How often an open colleague list re-reads (a status that expires is not pushed). */
