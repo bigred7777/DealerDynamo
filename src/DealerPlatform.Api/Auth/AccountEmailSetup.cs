@@ -119,6 +119,19 @@ public static class AccountEmailSetup
         return services;
     }
 
+    /// <summary>
+    /// Fix round 1: the queue and hosted service that send account emails outside the request (forgot-password), so the answer never waits on
+    /// the provider. The sender is whichever <see cref="IAccountEmailSender"/> the host ends up with.
+    /// </summary>
+    public static IServiceCollection AddAccountEmailQueue(this IServiceCollection services)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        services.TryAddSingleton(sp => new AccountEmailQueue(sp.GetRequiredService<ILogger<AccountEmailQueue>>()));
+        services.AddHostedService(sp => new AccountEmailQueueWorker(
+            sp.GetRequiredService<AccountEmailQueue>(), sp.GetRequiredService<IAccountEmailSender>(), sp.GetRequiredService<ILogger<AccountEmailQueueWorker>>()));
+        return services;
+    }
+
     public const string NoSenderMessage =
         "No sender for account emails (invitations, password resets) outside Development: set 'Account:Email:Provider' to 'SendGrid' "
         + "with 'Account:Email:FromAddress' and 'Account:Email:ApiKey' (Key Vault or environment).";

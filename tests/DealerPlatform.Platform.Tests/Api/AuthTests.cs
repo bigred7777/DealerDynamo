@@ -391,6 +391,8 @@ public sealed class AuthTests(PlatformFixture platform) : IAsyncLifetime
         Assert.Equal(await known.Content.ReadAsStringAsync(), await unknown.Content.ReadAsStringAsync());
         Assert.Equal(known.Content.Headers.ContentType?.MediaType, unknown.Content.Headers.ContentType?.MediaType);
 
+        // Sent from the background queue (user management Task 1, fix round 1): wait for it, then check it was the only one.
+        await _api.Emails.WaitForAsync(AccountEmailKind.PasswordReset, user.Email);
         Assert.Single(_api.Emails.Sent, e => e.Kind == AccountEmailKind.PasswordReset && e.To == user.Email);
         Assert.DoesNotContain(_api.Emails.Sent, e => e.To == unknownEmail);
 
@@ -410,7 +412,7 @@ public sealed class AuthTests(PlatformFixture platform) : IAsyncLifetime
         var anonymous = _api.NewClient();
         await TestSignIn.RefreshAntiforgeryAsync(anonymous);
         Assert.Equal(HttpStatusCode.Accepted, (await PostAsync(anonymous, "/api/account/password/forgot", new { email = user.Email })).StatusCode);
-        var link = new Uri(_api.Emails.LastLink(AccountEmailKind.PasswordReset, user.Email));
+        var link = new Uri((await _api.Emails.WaitForAsync(AccountEmailKind.PasswordReset, user.Email)).Link);
         var query = QueryHelpers.ParseQuery(link.Query);
         const string newPassword = "Brand-New-Password-7";
         Assert.Equal(HttpStatusCode.NoContent, (await PostAsync(anonymous, "/api/account/password/reset",

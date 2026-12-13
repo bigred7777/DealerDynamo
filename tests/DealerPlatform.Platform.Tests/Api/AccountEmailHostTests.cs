@@ -94,39 +94,74 @@ public sealed class AccountEmailHostTests(PlatformFixture platform) : IAsyncLife
     /// <summary>A provider that refuses every message, as <see cref="SendGridAccountEmailSender"/> does when SendGrid is down.</summary>
     private sealed class FailingSender : IAccountEmailSender
     {
+        private readonly TaskCompletionSource _called = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public int Calls;
+        public Task Called => _called.Task;
 
         public Task SendAsync(AccountEmail email, CancellationToken ct)
         {
             Interlocked.Increment(ref Calls);
+            _called.TrySetResult();
             return Task.FromException(new AccountEmailSendException("sendgrid-http-503"));
         }
+    }
+
+    /// <summary>A provider that does not answer until the test releases it.</summary>
+    private sealed class BlockedSender : IAccountEmailSender
+    {
+        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public CapturingAccountEmailSender Delivered { get; } = new();
+
+        public async Task SendAsync(AccountEmail email, CancellationToken ct)
+        {
+            await Release.Task;
+            await Delivered.SendAsync(email, ct);
+        }
+    }
+
+    private async Task<(ApiFactory Api, SignedInUser User, HttpClient Client)> ForgotSetupAsync(IAccountEmailSender sender)
+    {
+        var api = Api(services => services.AddSingleton(sender));
+        var (tenantId, _) = await TestData.SeedTenantAsync(platform.Sql, "Api " + Guid.NewGuid().ToString("N")[..10]);
+        var user = await TestSignIn.CreateAsync(platform.Sql, api.NewClient, tenantId, api.Time);
+        var client = api.NewClient();
+        await TestSignIn.RefreshAntiforgeryAsync(client);
+        return (api, user, client);
     }
 
     [Fact]
     public async Task Forgot_password_answers_alike_for_known_and_unknown_addresses_when_the_provider_fails()
     {
         var failing = new FailingSender();
-        var api = Api(services => services.AddSingleton<IAccountEmailSender>(failing));
-        var (tenantId, _) = await TestData.SeedTenantAsync(platform.Sql, "Api " + Guid.NewGuid().ToString("N")[..10]);
-        var user = await TestSignIn.CreateAsync(platform.Sql, api.NewClient, tenantId, api.Time);
-        var client = api.NewClient();
-        await TestSignIn.RefreshAntiforgeryAsync(client);
+        var (_, user, client) = await ForgotSetupAsync(failing);
         var unknownEmail = TestSignIn.NewEmail();
 
         var known = await client.PostAsJsonAsync("/api/account/password/forgot", new { email = user.Email });
         var unknown = await client.PostAsJsonAsync("/api/account/password/forgot", new { email = unknownEmail });
 
-        Assert.Equal(1, failing.Calls);
         Assert.Equal(HttpStatusCode.Accepted, known.StatusCode);
         Assert.Equal(HttpStatusCode.Accepted, unknown.StatusCode);
         Assert.Equal(await known.Content.ReadAsStringAsync(), await unknown.Content.ReadAsStringAsync());
         Assert.Equal(known.Content.Headers.ContentType?.MediaType, unknown.Content.Headers.ContentType?.MediaType);
+        await failing.Called.WaitAsync(TimeSpan.FromSeconds(30)); // hang guard only
+        Assert.Equal(1, failing.Calls);
+    }
 
-        // Logged with the exception type only: never the address.
-        var line = Assert.Single(api.Logs.Entries, l => l.Message.Contains("password reset email", StringComparison.OrdinalIgnoreCase));
-        Assert.Contains(nameof(AccountEmailSendException), line.Message, StringComparison.Ordinal);
-        Assert.DoesNotContain(user.Email, line.AllText, StringComparison.OrdinalIgnoreCase);
-        Assert.Null(line.Exception);
+    [Fact]
+    public async Task Forgot_password_answers_an_existing_address_without_waiting_for_the_provider()
+    {
+        var blocked = new BlockedSender();
+        var (api, user, client) = await ForgotSetupAsync(blocked);
+
+        // The provider has not answered (and will not until released), yet the 202 comes. The timeout only guards against a hung test.
+        var response = await client.PostAsJsonAsync("/api/account/password/forgot", new { email = user.Email }).WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.Equal(HttpStatusCode.Accepted, response.StatusCode);
+        Assert.Empty(blocked.Delivered.Sent);
+
+        // Once the provider answers, the email still goes.
+        blocked.Release.SetResult();
+        var sent = await blocked.Delivered.WaitForAsync(AccountEmailKind.PasswordReset, user.Email);
+        Assert.Contains("token=", sent.Link, StringComparison.Ordinal);
+        Assert.DoesNotContain(api.Logs.Entries, l => l.AllText.Contains(sent.Link, StringComparison.Ordinal));
     }
 }

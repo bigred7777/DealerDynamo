@@ -127,6 +127,9 @@ public sealed class AccountEmailSenderTests
         Assert.False(tracking.GetProperty("click_tracking").GetProperty("enable").GetBoolean());
         Assert.False(tracking.GetProperty("click_tracking").GetProperty("enable_text").GetBoolean());
         Assert.False(tracking.GetProperty("open_tracking").GetProperty("enable").GetBoolean());
+        // Fix round 1: nothing added to the message either (no unsubscribe footer, no analytics parameters on the link).
+        Assert.False(tracking.GetProperty("subscription_tracking").GetProperty("enable").GetBoolean());
+        Assert.False(tracking.GetProperty("ganalytics").GetProperty("enable").GetBoolean());
 
         // No em dashes in the platform's wording.
         Assert.DoesNotContain('—', request.Body);

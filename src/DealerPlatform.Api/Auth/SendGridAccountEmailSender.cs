@@ -19,8 +19,8 @@ public sealed class AccountEmailSendException(string code) : Exception($"The acc
 /// <summary>
 /// User management Task 1 (spec U16): sends account emails through the platform's own SendGrid account (<see cref="AccountEmailOptions"/>),
 /// with the CRM's tenant-free <see cref="SendGridClient"/> (its send client: 10 s, never retried, no request logging, no redirects). The
-/// message is the subject, a plain-text and a simple HTML body from <see cref="AccountEmailText"/>, with click and open tracking off so the
-/// link (which carries a token) is never rewritten through the provider's tracker.
+/// message is the subject, a plain-text and a simple HTML body from <see cref="AccountEmailText"/>, with click, open, subscription and Google Analytics
+/// tracking off, so the link (which carries a token) is never rewritten and nothing is added to the message.
 /// <para>
 /// Any 2xx is sent. Anything else throws <see cref="AccountEmailSendException"/>: another status (<c>sendgrid-http-{status}</c>), the client's
 /// timeout (<c>sendgrid-timeout</c>), a failure before anything was sent (<c>sendgrid-connect-failed</c>) or after the request may have
@@ -91,6 +91,8 @@ public sealed partial class SendGridAccountEmailSender(SendGridClient client, Ac
             {
                 ["click_tracking"] = new JsonObject { ["enable"] = false, ["enable_text"] = false },
                 ["open_tracking"] = new JsonObject { ["enable"] = false },
+                ["subscription_tracking"] = new JsonObject { ["enable"] = false },
+                ["ganalytics"] = new JsonObject { ["enable"] = false },
             },
         };
         return JsonSerializer.SerializeToUtf8Bytes(root);
