@@ -1,5 +1,6 @@
 import { settingDefinition } from "../../settings/settingCatalog";
 import type { AdminReadData } from "../area/useAdminQuery";
+import { listWords } from "../people/roles";
 
 export type HistoryEntry = AdminReadData<"/api/admin/history">[number];
 type Store = AdminReadData<"/api/admin/overview">["rooftops"][number];
@@ -13,6 +14,8 @@ type Store = AdminReadData<"/api/admin/overview">["rooftops"][number];
  * - The store by its name from the overview; none: "your whole group"; a store not in the overview: "a store not on your list" (never its id).
  * - A contract limit's Update says only that its end changed (an end, a cancel, the old half of a replace and an extension all look alike).
  *   A connection's Update says only that it was updated (keys, status or the platform's own update all look alike).
+ * - A People entry names the person by their name now ("someone" if they are not found), never by address; an invitation says as what
+ *   (administrator, roles per store), a roles change what changed at each store. Staff resending an invitation reads as sent again.
  * - An action this page does not know, for a known kind, is named in brackets; an unknown kind by its code and action.
  */
 export function historySentence(entry: HistoryEntry, stores: readonly Store[]): string {
@@ -47,9 +50,72 @@ export function historySentence(entry: HistoryEntry, stores: readonly Store[]): 
       if (action === "Ops:ImpersonationStart") return `${actor} started viewing your administration area.`;
       if (action === "Ops:ImpersonationEnd") return `${actor} stopped viewing your administration area.`;
       return `${actor} made a change to a staff view (${action}).`;
+    case "Person":
+      return personSentence(entry, stores);
     default:
       return `${actor} made a change (${what}, ${action}).`;
   }
+}
+
+type RolesAt = NonNullable<NonNullable<HistoryEntry["person"]>["after"]>[number];
+
+function storeName(rooftopId: string, stores: readonly Store[]): string {
+  return stores.find((s) => s.rooftopId.toLowerCase() === rooftopId.toLowerCase())?.name ?? "a store not on your list";
+}
+
+const rolesOrNone = (roles: readonly string[] | undefined) => (roles === undefined || roles.length === 0 ? "no roles" : listWords(roles));
+
+function personSentence(entry: HistoryEntry, stores: readonly Store[]): string {
+  const { actor, action } = entry;
+  const about = entry.person;
+  const name = about?.personName ?? "someone";
+  switch (action) {
+    case "People:Invited": {
+      const given = (about?.after ?? []).filter((s) => s.roles.length > 0).map((s) => `as ${listWords(s.roles)} at ${storeName(s.rooftopId, stores)}`);
+      const parts = [...(about?.administrator === true ? ["as an administrator"] : []), ...given];
+      return parts.length === 0 ? `${actor} invited ${name}.` : `${actor} invited ${name} ${parts.join(", and ")}.`;
+    }
+    case "People:InvitationSent":
+    case "Ops:ResendInvite":
+      return `${actor} sent ${name}'s invitation again.`;
+    case "People:InvitationWithdrawn":
+      return `${actor} withdrew ${name}'s invitation.`;
+    case "People:InvitedAgain":
+      return `${actor} invited ${name} again.`;
+    case "People:NameChanged":
+      return `${actor} changed ${name}'s name.`;
+    case "People:RolesChanged": {
+      const changes = roleChanges(about?.before ?? null, about?.after ?? null, stores);
+      if (changes.length === 0) return `${actor} changed ${name}'s roles.`;
+      if (changes.length === 1) return `${actor} changed ${name}'s roles ${changes[0] ?? ""}.`;
+      return `${actor} changed ${name}'s roles: ${changes.join("; ")}.`;
+    }
+    case "People:MadeAdministrator":
+      return `${actor} made ${name} an administrator.`;
+    case "People:NoLongerAdministrator":
+      return `${actor} switched off Administrator for ${name}.`;
+    case "People:Deactivated":
+      return `${actor} deactivated ${name}.`;
+    case "People:Reactivated":
+      return `${actor} reactivated ${name}.`;
+    default:
+      return `${actor} made a change to ${name} (${action}).`;
+  }
+}
+
+/** "at {store} from {before} to {after}" for each store whose roles differ, stores in the order the entry gives them. */
+function roleChanges(before: readonly RolesAt[] | null, after: readonly RolesAt[] | null, stores: readonly Store[]): string[] {
+  if (before === null || after === null) return [];
+  const key = (id: string) => id.toLowerCase();
+  const order: string[] = [];
+  for (const s of [...after, ...before]) if (!order.some((id) => key(id) === key(s.rooftopId))) order.push(s.rooftopId);
+  const rolesAt = (list: readonly RolesAt[], id: string) => list.find((s) => key(s.rooftopId) === key(id))?.roles ?? [];
+  return order.flatMap((id) => {
+    const was = rolesAt(before, id);
+    const now = rolesAt(after, id);
+    const same = was.length === now.length && was.every((role) => now.includes(role));
+    return same ? [] : [`at ${storeName(id, stores)} from ${rolesOrNone(was)} to ${rolesOrNone(now)}`];
+  });
 }
 
 function settingOf(key: string | null): string {

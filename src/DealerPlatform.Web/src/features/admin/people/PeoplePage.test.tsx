@@ -1,6 +1,6 @@
 import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { http, type HttpHandler } from "msw";
+import { http, HttpResponse, type HttpHandler } from "msw";
 import { useState } from "react";
 import { describe, expect, it } from "vitest";
 import { axe } from "vitest-axe";
@@ -179,6 +179,38 @@ describe("PeoplePage", () => {
     expect(await groupHeadings()).toEqual(["Active (2)"]);
     expect(screen.queryByRole("region", { name: "Invited people" })).not.toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "Deactivated people" })).not.toBeInTheDocument();
+  });
+
+  it("An_empty_Active_group_is_hidden_like_the_others", async () => {
+    renderPage([casey, ellis]);
+    expect(await groupHeadings()).toEqual(["Invited (1)", "Deactivated (1)"]);
+    expect(screen.queryByRole("region", { name: /^Active/ })).not.toBeInTheDocument();
+    expect(screen.queryByText("No one is active.")).not.toBeInTheDocument();
+  });
+
+  it("People_with_the_same_name_have_links_that_say_the_address", async () => {
+    const twin = invitedPerson(8, { displayName: "avery example ", email: "avery.second@example.com" });
+    const blank = activePerson(9, { displayName: "", email: "nameless@example.com" });
+    renderPage([dana, avery, twin, blank, blake]);
+    await groupHeadings();
+    expect(screen.getByRole("link", { name: "Avery Example (avery.example@example.com)" })).toHaveAttribute(
+      "href",
+      paths.admin.person(avery.id),
+    );
+    expect(screen.getByRole("link", { name: "avery example (avery.second@example.com)" })).toHaveAttribute(
+      "href",
+      paths.admin.person(twin.id),
+    );
+    // A name only one person has is said once; a blank name is shown (and sorted) as its address.
+    expect(screen.getByRole("link", { name: "Blake Example" })).toBeInTheDocument();
+    expect(rowsOf("Active people").map((r) => r[1])).toEqual([
+      "avery.example@example.com",
+      "blake.example@example.com",
+      "dana.example@example.com",
+      "nameless@example.com",
+    ]);
+    expect(screen.getByRole("link", { name: "nameless@example.com" })).toBeInTheDocument();
+    expect(await axe(document.body)).toHaveNoViolations();
   });
 
   it("Marks_you_and_administrators", async () => {
@@ -390,6 +422,16 @@ describe("PeoplePage", () => {
       expect(await groupHeadings()).toEqual(["Active (1)"]);
       expect(screen.queryByText(/You are the only person here/)).not.toBeInTheDocument();
       expect(screen.queryByRole("link", { name: /Invite/ })).not.toBeInTheDocument();
+    });
+
+    it("Never_invites_a_colleague_even_if_the_answer_says_you", async () => {
+      // The server never marks anyone as staff's "you"; if an answer did, the page still offers nothing (canManagePeople is false).
+      const answer = http.get("/api/admin/people", () => HttpResponse.json([{ ...dana, isYou: true }]));
+      renderPage([dana], "viewAs", {}, [answer]);
+      expect(await groupHeadings()).toEqual(["Active (1)"]);
+      expect(screen.getByText("You")).toBeInTheDocument();
+      expect(screen.queryByText(/You are the only person here/)).not.toBeInTheDocument();
+      expect(screen.queryByRole("link", { name: "Invite a colleague" })).not.toBeInTheDocument();
     });
 
     it("No_one_at_all_says_so", async () => {

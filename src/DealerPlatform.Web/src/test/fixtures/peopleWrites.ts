@@ -1,0 +1,309 @@
+import { http, HttpResponse, type HttpHandler } from "msw";
+import type { components } from "../../api/schema";
+import { emailProblem, nameProblem } from "../../features/admin/people/personRules";
+import { problemResponse } from "../handlers";
+import { fakePersonId, peopleRoles, type FakePeople, type PersonFixture } from "./people";
+
+type AdminHistory = components["schemas"]["AdminHistoryView"];
+type HistoryRoles = components["schemas"]["AdminHistoryRolesView"];
+type Rooftop = { rooftopId: string; name: string };
+
+/** The test controls of the fake's People writes. */
+export interface PeopleWriteControls {
+  /** The next invitation email (invite, send again, invite again) is not sent: invite answers `invitationSent: false`, the others 502. */
+  failNextInvitationEmail: () => void;
+  /**
+   * The next People write that passes validation answers this problem before changing anything (as the server's lock, caller re-check or
+   * last-administrator invariant would: 503 `service-unavailable`, 403, 409 `last-administrator`, which cannot be reached otherwise).
+   */
+  refuseNextPeopleWrite: (status: number, slug: string, title?: string) => void;
+  /** `count` invitation emails were already sent in this hour's window (it starts now if none was open). */
+  spendInvitationEmails: (count: number) => void;
+}
+
+export interface PeopleWriteContext {
+  /** The fake's request pipeline for `/api/admin` (undefined: not this fake's; a Response: refused; else passed). */
+  pipeline: (request: Request) => Promise<Response | object | undefined>;
+  people: FakePeople;
+  rooftops: () => readonly Rooftop[];
+  now: () => Date;
+  /** Whether a dealership administrator calls (the list's `isYou`). */
+  dealerAdmin: () => boolean;
+  addHistory: (row: Partial<AdminHistory>) => void;
+}
+
+/** `PeopleInvitationLimit`: 20 invitation emails per dealership in a fixed one-hour window; a refused hit counts but never extends it. */
+const limit = 20;
+const windowMs = 60 * 60_000;
+const invitationLifeMs = 7 * 24 * 60 * 60_000;
+const guid = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+
+const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+const invalid = (errors: Record<string, string>) =>
+  problemResponse(400, "validation-failed", "The request is not valid.", { detail: "One or more fields are invalid.", errors });
+const notFound = () => problemResponse(404, "not-found", "The person was not found.");
+const cannotChangeYourself = (detail: string) =>
+  problemResponse(409, "cannot-change-yourself", "You cannot do this to yourself.", { detail });
+const lastAdministrator = () =>
+  problemResponse(409, "last-administrator", "Your dealership needs at least one active administrator.", {
+    detail: "Make someone else an administrator first.",
+  });
+
+/** Whether the person accepted their invitation once: Active, or Deactivated after joining (not a withdrawn invitation). */
+export function joined(person: PersonFixture): boolean {
+  return person.state === "Active" || (person.state === "Deactivated" && !person.invitationWithdrawn);
+}
+
+interface Assignment {
+  rooftopId?: unknown;
+  roleIds?: unknown;
+}
+
+/**
+ * The fake's People writes (`POST /api/admin/people`, `PUT /api/admin/people/{id}`, `POST .../invitation`, `.../deactivate`,
+ * `.../reactivate`), in the server's order of checks (`AdminEndpoints.PeopleWrites`): the pipeline (antiforgery, view-as refused, the
+ * administrator filter), the body's validation with the server's sentences, then what the server checks under its lock, then the change,
+ * its history rows and the invitation email. Never more permissive than the server.
+ */
+export function peopleWriteHandlers(ctx: PeopleWriteContext): { handlers: HttpHandler[]; controls: PeopleWriteControls } {
+  let failEmail = false;
+  let refusal: { status: number; slug: string; title: string } | undefined;
+  let window: { start: number; count: number } | undefined;
+
+  const nowMs = () => ctx.now().getTime();
+  const find = (id: string) => ctx.people.people().find((p) => same(p.id, id));
+  const view = (person: PersonFixture) => ({ ...person, isYou: ctx.dealerAdmin() && same(person.id, ctx.people.youId) });
+  const sendEmail = () => {
+    const sent = !failEmail;
+    failEmail = false;
+    return sent;
+  };
+  /** A hit of the hourly limit, counted only once every other check has passed; undefined when allowed. */
+  const hit = (): Response | undefined => {
+    if (window === undefined || nowMs() >= window.start + windowMs) window = { start: nowMs(), count: 0 };
+    window.count += 1;
+    if (window.count <= limit) return undefined;
+    const retryAfter = Math.max(1, Math.ceil((window.start + windowMs - nowMs()) / 1000));
+    return problemResponse(
+      429,
+      "rate-limited",
+      "Too many invitations. Try again later.",
+      { detail: `A dealership can send at most ${String(limit)} invitations an hour.` },
+      { "Retry-After": String(retryAfter) },
+    );
+  };
+  const takeRefusal = (): Response | undefined => {
+    if (refusal === undefined) return undefined;
+    const { status, slug, title } = refusal;
+    refusal = undefined;
+    return problemResponse(status, slug, title);
+  };
+
+  /** Stores by name then id (the People order) and roles in template order: how the audit keeps role names. */
+  const storeOrder = () =>
+    [...ctx.rooftops()].sort((a, b) =>
+      a.name < b.name ? -1 : a.name > b.name ? 1 : a.rooftopId.toLowerCase() < b.rooftopId.toLowerCase() ? -1 : 1,
+    );
+  const auditStores = (stores: PersonFixture["stores"]): HistoryRoles[] =>
+    storeOrder().flatMap((r) => {
+      const ids = stores.find((s) => same(s.rooftopId, r.rooftopId))?.roleIds ?? [];
+      const roles = peopleRoles.filter((role) => ids.some((id) => same(id, role.id))).map((role) => role.name);
+      return roles.length === 0 ? [] : [{ rooftopId: r.rooftopId, roles }];
+    });
+  const record = (person: PersonFixture, action: string, extra: Partial<NonNullable<AdminHistory["person"]>> = {}) => {
+    ctx.addHistory({
+      what: "Person",
+      action,
+      entityType: "User",
+      rooftopId: null,
+      settingKey: null,
+      person: { personId: person.id, personName: person.displayName, before: null, after: null, administrator: null, ...extra },
+    });
+  };
+
+  /** `ValidAssignments`: the stores and roles asked for, or the first error under `assignments` (U3 included). */
+  function assignments(raw: unknown, administrator: boolean, errors: Record<string, string>): PersonFixture["stores"] {
+    const add = (message: string) => {
+      errors["assignments"] ??= message;
+    };
+    const result: PersonFixture["stores"] = [];
+    const list: unknown[] = Array.isArray(raw) ? raw : [];
+    for (const item of list as (Assignment | null)[]) {
+      const rooftopId = typeof item?.rooftopId === "string" ? item.rooftopId : "";
+      const store = ctx.rooftops().find((r) => same(r.rooftopId, rooftopId));
+      if (item === null || store === undefined) {
+        add("A store is not one of this dealership's stores.");
+        continue;
+      }
+      if (result.some((s) => same(s.rooftopId, store.rooftopId))) add("List each store at most once.");
+      const ids: unknown[] = Array.isArray(item.roleIds) ? item.roleIds : [];
+      const roleIds: string[] = [];
+      for (const id of ids) {
+        const role = peopleRoles.find((r) => typeof id === "string" && same(r.id, id));
+        if (role === undefined) add("A role is not one of the roles this dealership can assign.");
+        else if (!roleIds.includes(role.id)) roleIds.push(role.id);
+      }
+      if (roleIds.length > 0)
+        result.push({ rooftopId: store.rooftopId, roleIds: peopleRoles.map((r) => r.id).filter((id) => roleIds.includes(id)) });
+    }
+    if (errors["assignments"] === undefined && !administrator && result.length === 0) {
+      add("Make the person an administrator or give them at least one role at a store.");
+    }
+    return result;
+  }
+
+  const sameStores = (a: PersonFixture["stores"], b: PersonFixture["stores"]) =>
+    JSON.stringify(auditStores(a)) === JSON.stringify(auditStores(b));
+  const activeAdministrators = () => ctx.people.people().filter((p) => p.state === "Active" && p.isAdministrator).length;
+
+  const write = (method: "post" | "put", path: string, answer: (request: Request, id: string) => Response | Promise<Response>) =>
+    http[method](path, async ({ request, params }) => {
+      const passed = await ctx.pipeline(request);
+      if (passed === undefined || passed instanceof Response) return passed;
+      const id = typeof params["id"] === "string" ? params["id"] : "";
+      // The route's {id:guid} constraint: anything else is no route at all.
+      if (path.includes(":id") && !guid.test(id)) return notFound();
+      return answer(request, id);
+    });
+
+  const handlers: HttpHandler[] = [
+    write("post", "/api/admin/people", async (request) => {
+      const body = (await request.json()) as { email?: unknown; displayName?: unknown; administrator?: unknown; assignments?: unknown };
+      const errors: Record<string, string> = {};
+      const email = typeof body.email === "string" ? body.email.trim() : "";
+      const emailError = emailProblem(email);
+      if (emailError !== undefined) errors["email"] = emailError;
+      const name = typeof body.displayName === "string" ? body.displayName.trim() : "";
+      const nameError = nameProblem(name);
+      if (nameError !== undefined) errors["displayName"] = nameError;
+      const administrator = body.administrator === true;
+      const stores = assignments(body.assignments, administrator, errors);
+      if (Object.keys(errors).length > 0) return invalid(errors);
+      const taken = ctx.people.people().find((p) => same(p.email, email));
+      if (taken !== undefined) {
+        return problemResponse(409, "person-address-in-use", "Someone in your dealership already has this address.", {
+          personId: taken.id,
+        });
+      }
+      const refused = takeRefusal() ?? hit();
+      if (refused !== undefined) return refused;
+      const person: PersonFixture = {
+        id: fakePersonId(0x100 + ctx.people.people().length),
+        displayName: name,
+        email,
+        state: "Invited",
+        isAdministrator: administrator,
+        invitationExpiresAt: new Date(nowMs() + invitationLifeMs).toISOString(),
+        invitationWithdrawn: false,
+        stores,
+      };
+      ctx.people.setPeople([...ctx.people.people(), person]);
+      record(person, "People:Invited", { after: auditStores(stores), administrator });
+      return HttpResponse.json({ person: view(person), invitationSent: sendEmail() }, { status: 201 });
+    }),
+
+    write("put", "/api/admin/people/:id", async (request, id) => {
+      const body = (await request.json()) as { displayName?: unknown; administrator?: unknown; assignments?: unknown };
+      const errors: Record<string, string> = {};
+      const name = typeof body.displayName === "string" ? body.displayName.trim() : "";
+      const nameError = nameProblem(name);
+      if (nameError !== undefined) errors["displayName"] = nameError;
+      const administrator = body.administrator === true;
+      const stores = assignments(body.assignments, administrator, errors);
+      if (Object.keys(errors).length > 0) return invalid(errors);
+      const refused = takeRefusal();
+      if (refused !== undefined) return refused;
+      const person = find(id);
+      if (person === undefined) return notFound();
+      if (same(person.id, ctx.people.youId) && person.isAdministrator && !administrator) {
+        return cannotChangeYourself("You cannot switch off your own Administrator. Another administrator must do it.");
+      }
+      const changed: PersonFixture = { ...person, displayName: name, isAdministrator: administrator, stores };
+      const others = ctx.people.people().filter((p) => p !== person);
+      if (![...others, changed].some((p) => p.state === "Active" && p.isAdministrator)) return lastAdministrator();
+      ctx.people.updatePerson(person.id, { displayName: name, isAdministrator: administrator, stores });
+      if (person.displayName !== name) record(changed, "People:NameChanged");
+      if (!sameStores(person.stores, stores))
+        record(changed, "People:RolesChanged", { before: auditStores(person.stores), after: auditStores(stores) });
+      if (person.isAdministrator !== administrator)
+        record(changed, administrator ? "People:MadeAdministrator" : "People:NoLongerAdministrator");
+      return HttpResponse.json(view(changed));
+    }),
+
+    write("post", "/api/admin/people/:id/invitation", (_request, id) => {
+      const refused = takeRefusal();
+      if (refused !== undefined) return refused;
+      const person = find(id);
+      if (person === undefined) return notFound();
+      if (joined(person)) {
+        return problemResponse(409, "person-not-invitable", "This person already joined.", {
+          detail: "An invitation is only sent to a person who has not joined yet.",
+        });
+      }
+      const limited = hit();
+      if (limited !== undefined) return limited;
+      const again = person.state === "Deactivated";
+      ctx.people.updatePerson(person.id, {
+        state: "Invited",
+        invitationWithdrawn: false,
+        invitationExpiresAt: new Date(nowMs() + invitationLifeMs).toISOString(),
+      });
+      record(person, again ? "People:InvitedAgain" : "People:InvitationSent");
+      return sendEmail()
+        ? new HttpResponse(null, { status: 204 })
+        : problemResponse(502, "invite-email-failed", "The invitation email could not be sent.", {
+            detail: "The invitation was created; send it again later.",
+          });
+    }),
+
+    write("post", "/api/admin/people/:id/deactivate", (_request, id) => {
+      const refused = takeRefusal();
+      if (refused !== undefined) return refused;
+      const person = find(id);
+      if (person === undefined) return notFound();
+      if (same(person.id, ctx.people.youId))
+        return cannotChangeYourself("You cannot deactivate yourself. Another administrator must do it.");
+      if (person.state === "Deactivated") return new HttpResponse(null, { status: 204 });
+      if (person.state === "Active" && person.isAdministrator && activeAdministrators() === 1) return lastAdministrator();
+      const withdrawing = person.state === "Invited";
+      ctx.people.updatePerson(person.id, {
+        state: "Deactivated",
+        ...(withdrawing ? { invitationWithdrawn: true, invitationExpiresAt: null } : {}),
+      });
+      record(person, withdrawing ? "People:InvitationWithdrawn" : "People:Deactivated");
+      return new HttpResponse(null, { status: 204 });
+    }),
+
+    write("post", "/api/admin/people/:id/reactivate", (_request, id) => {
+      const refused = takeRefusal();
+      if (refused !== undefined) return refused;
+      const person = find(id);
+      if (person === undefined) return notFound();
+      if (person.state === "Active") return new HttpResponse(null, { status: 204 });
+      if (!joined(person)) {
+        return problemResponse(409, "person-not-joined", "This person never joined.", {
+          detail: "Only a person who accepted their invitation can be reactivated. Invite them again instead.",
+        });
+      }
+      ctx.people.updatePerson(person.id, { state: "Active" });
+      record(person, "People:Reactivated");
+      return new HttpResponse(null, { status: 204 });
+    }),
+  ];
+
+  return {
+    handlers,
+    controls: {
+      failNextInvitationEmail: () => {
+        failEmail = true;
+      },
+      refuseNextPeopleWrite: (status, slug, title = "The request was refused.") => {
+        refusal = { status, slug, title };
+      },
+      spendInvitationEmails: (count) => {
+        if (window === undefined || nowMs() >= window.start + windowMs) window = { start: nowMs(), count: 0 };
+        window.count += count;
+      },
+    },
+  };
+}

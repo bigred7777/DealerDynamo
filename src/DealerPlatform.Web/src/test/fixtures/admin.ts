@@ -5,6 +5,7 @@ import { settingCatalog } from "../../features/settings/settingCatalog";
 import { problemResponse, testAntiforgeryToken } from "../handlers";
 import { adminOnboarding, type OnboardingRowFixture } from "./adminOnboarding";
 import { fakePeople, type FakePeople } from "./people";
+import { peopleWriteHandlers, type PeopleWriteControls } from "./peopleWrites";
 import type { SettingRowFixture, SettingView } from "./settings";
 import { fakeRooftopId, fakeServerNow } from "./tenants";
 
@@ -112,7 +113,7 @@ export interface HeldRequest {
   release: () => void;
 }
 
-export interface FakeAdminServer {
+export interface FakeAdminServer extends PeopleWriteControls {
   handlers: HttpHandler[];
   /** Every request received, in order. */
   requests: AdminRequest[];
@@ -158,7 +159,7 @@ export interface FakeAdminServer {
    * `changeSettingElsewhere`, `setEntitlements` and `setStatus` add none.
    */
   setHistory: (rows: AdminHistory[]) => void;
-  /** The people the fake answers from (`options.people`, or the default). */
+  /** The people the fake answers from (`options.people`, or the default), changed by its People writes. */
   people: FakePeople;
 }
 
@@ -735,6 +736,16 @@ export function fakeAdminServer(options: FakeAdminOptions): FakeAdminServer {
       return passed instanceof Response ? passed : answer(request);
     });
 
+  // People writes (user management Task 5): the same pipeline as every /api/admin write, then the server's own checks.
+  const peopleWrites = peopleWriteHandlers({
+    pipeline: (request) => pipeline(request, "admin"),
+    people,
+    rooftops: () => rooftops,
+    now,
+    dealerAdmin: () => caller === "dealerAdmin",
+    addHistory,
+  });
+
   const handlers: HttpHandler[] = [
     read("/api/admin/overview", () =>
       HttpResponse.json({
@@ -799,7 +810,12 @@ export function fakeAdminServer(options: FakeAdminOptions): FakeAdminServer {
       }
       // Newest first by `at` (a stable sort: the same moment keeps the stored order, as the server's CreatedAt and Id would).
       const ordered = [...history].sort((x, y) => Date.parse(y.at) - Date.parse(x.at));
-      return HttpResponse.json(ordered.slice(0, Math.min(take, maxHistoryTake)));
+      // As the server: a People entry names the person by their name now (the row keeps only their id).
+      const named = ordered.map((row) => {
+        const current = row.person === null ? undefined : people.people().find((p) => p.id.toLowerCase() === row.person?.personId.toLowerCase());
+        return current === undefined || row.person === null ? row : { ...row, person: { ...row.person, personName: current.displayName } };
+      });
+      return HttpResponse.json(named.slice(0, Math.min(take, maxHistoryTake)));
     }),
 
     http.put("/api/admin/connections/:connectionId/secret", async ({ request, params }) => {
@@ -1038,7 +1054,8 @@ export function fakeAdminServer(options: FakeAdminOptions): FakeAdminServer {
   ];
 
   return {
-    handlers,
+    handlers: [...handlers, ...peopleWrites.handlers],
+    ...peopleWrites.controls,
     people,
     requests,
     impersonatedRequests: () => requests.filter((r) => r.impersonated),

@@ -58,7 +58,6 @@
   color: var(--color-text-muted);
 }
 
-
 .group {
   display: flex;
   flex-direction: column;
@@ -80,6 +79,23 @@
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* A long unbroken name or address wraps rather than widening the table. */
+.name a {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.notice:focus {
+  outline: none;
+}
+
+.notice:focus-visible {
+  outline: var(--focus-ring-width) solid var(--color-focus);
+  outline-offset: var(--focus-ring-offset);
 }
 
 .muted {
@@ -89,4 +105,8 @@
 .note {
   margin: 0;
   line-height: var(--line-height-body);
+}
+
+.wrap {
+  overflow-wrap: anywhere;
 }

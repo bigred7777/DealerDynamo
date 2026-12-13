@@ -3,7 +3,9 @@ import type { RouteObject } from "react-router";
 import { AdminHomePage } from "../features/admin/AdminHomePage";
 import { AdminLimitsPage } from "../features/admin/limits/AdminLimitsPage";
 import { HistoryPage } from "../features/admin/history/HistoryPage";
+import { InvitePersonPage } from "../features/admin/people/InvitePersonPage";
 import { PeoplePage } from "../features/admin/people/PeoplePage";
+import { PersonPage } from "../features/admin/people/PersonPage";
 import { UsagePage } from "../features/admin/usage/UsagePage";
 import { OnboardingProgressPage } from "../features/admin/onboarding/OnboardingProgressPage";
 import { ProvidersPage } from "../features/admin/providers/ProvidersPage";
@@ -82,13 +84,16 @@ export const adminPageElements: Readonly<Record<AdminPage, ReactNode>> = {
 };
 
 /**
- * The area's child routes, built from `adminPages` (the overview is the index), plus a not-found page inside the area for any other
- * address under it. Mounted under `/admin` and under `/view-as/:tenantId`.
+ * The area's child routes, built from `adminPages` (the overview is the index), the two People pages that are not in the menu (inviting a
+ * person, one person's page; they render their own h1), plus a not-found page inside the area for any other address under it. Mounted
+ * under `/admin` and under `/view-as/:tenantId`.
  */
 export const adminAreaRoutes: RouteObject[] = [
   ...adminPages.map(({ page, segment }): RouteObject =>
     segment === "" ? { index: true, element: adminPageElements[page] } : { path: segment, element: adminPageElements[page] },
   ),
+  { path: routePatterns.adminInvitePerson, element: <InvitePersonPage /> },
+  { path: routePatterns.adminPerson, element: <PersonPage /> },
   { path: "*", element: <NotFoundPage /> },
 ];
 

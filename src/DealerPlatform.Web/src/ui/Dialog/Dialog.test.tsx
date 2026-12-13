@@ -220,4 +220,40 @@ describe("Dialog", () => {
     await screen.findByRole("dialog");
     expect(await axe(document.body)).toHaveNoViolations();
   });
+
+  it("Returns_focus_where_asked_when_that_is_on_the_page_else_to_the_opener", async () => {
+    const user = userEvent.setup();
+    function Asked({ there }: { there: boolean }) {
+      const [open, setOpen] = useState(false);
+      return (
+        <main>
+          {there && (
+            <p tabIndex={-1} data-testid="notice">
+              Done
+            </p>
+          )}
+          <Button variant="secondary" onClick={() => { setOpen(true); }}>
+            Open
+          </Button>
+          {open && (
+            <Dialog
+              title="Confirm"
+              returnFocusTo={() => document.querySelector<HTMLElement>("[data-testid='notice']")}
+              onClose={() => { setOpen(false); }}
+              footer={null}
+            />
+          )}
+        </main>
+      );
+    }
+    const { unmount } = render(<Asked there />);
+    await user.click(screen.getByRole("button", { name: "Open" }));
+    await user.keyboard("{Escape}");
+    await waitFor(() => { expect(screen.getByTestId("notice")).toHaveFocus(); });
+    unmount();
+    render(<Asked there={false} />);
+    await user.click(screen.getByRole("button", { name: "Open" }));
+    await user.keyboard("{Escape}");
+    await waitFor(() => { expect(screen.getByRole("button", { name: "Open" })).toHaveFocus(); });
+  });
 });

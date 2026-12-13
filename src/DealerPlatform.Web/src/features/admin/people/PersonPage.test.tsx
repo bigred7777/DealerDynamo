@@ -1,0 +1,389 @@
+import { screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it } from "vitest";
+import { axe } from "vitest-axe";
+import {
+  activePerson,
+  atStore,
+  deactivatedPerson,
+  defaultAdministrator,
+  fakePersonId,
+  invitedPerson,
+  roleId,
+  withdrawnPerson,
+  type PersonFixture,
+} from "../../../test/fixtures/people";
+import { fakeRooftopId } from "../../../test/fixtures/tenants";
+import { paths } from "../../../app/paths";
+import { RequireDealerAdmin } from "../../../app/RequireStaff";
+import { routes } from "../../../app/routes";
+import { fakeAccountServer } from "../../../test/fakeAccount";
+import { fakeAdminServer } from "../../../test/fixtures/admin";
+import { fakePeople } from "../../../test/fixtures/people";
+import { renderApp } from "../../../test/renderApp";
+import { withRouteElement } from "../../../test/routeTable";
+import { server } from "../../../test/server";
+import { renderPeopleArea, peopleTenantId, type PeopleAreaOptions } from "../../../test/peopleArea";
+import { AdminShell } from "../area/AdminShell";
+import { DealerAdminProvider } from "../area/DealerAdminProvider";
+
+const north = fakeRooftopId(1);
+const dana = defaultAdministrator;
+const sam = activePerson(2, { displayName: "Sam Example", email: "sam.example@example.com", stores: [atStore(north, "Salesperson")] });
+const ivy = invitedPerson(3, { displayName: "Ivy Example", email: "ivy.example@example.com", invitationExpiresAt: "2026-12-20T12:00:00Z" });
+const old = invitedPerson(4, {
+  displayName: "Olive Example",
+  email: "olive.example@example.com",
+  invitationExpiresAt: "2026-12-12T12:00:00Z",
+});
+const wren = withdrawnPerson(5, { displayName: "Wren Example", email: "wren.example@example.com" });
+const finn = deactivatedPerson(6, { displayName: "Finn Example", email: "finn.example@example.com" });
+const everyone = [dana, sam, ivy, old, wren, finn];
+
+function renderPerson(person: PersonFixture | string, options: PeopleAreaOptions = {}) {
+  const id = typeof person === "string" ? person : person.id;
+  return renderPeopleArea((base) => base.person(id), { people: everyone, ...options });
+}
+
+const button = (name: string) => screen.queryByRole("button", { name });
+const actionNames = () =>
+  within(screen.getByRole("region", { name: screen.getByRole("heading", { level: 1 }).textContent }))
+    .queryAllByRole("button")
+    .map((b) => b.textContent);
+const detail = (term: string) => {
+  const dt = screen.getAllByRole("term").find((t) => t.textContent === term);
+  return dt?.nextElementSibling?.textContent;
+};
+const writes = (fake: ReturnType<typeof renderPerson>["fake"]) =>
+  fake.requests.filter((r) => r.method !== "GET").map((r) => `${r.method} ${r.path}`);
+
+async function noticeSays(text: string) {
+  const title = await screen.findByText(text);
+  await waitFor(() => {
+    expect(title.closest("[tabindex='-1']")).toHaveFocus();
+  });
+}
+
+describe("PersonPage", () => {
+  it("Shows_an_active_person_with_Edit_and_Deactivate", async () => {
+    renderPerson(sam);
+    expect(await screen.findByRole("heading", { level: 1, name: "Sam Example" })).toBeInTheDocument();
+    expect(screen.getByRole("navigation", { name: "Breadcrumb" })).toHaveTextContent("PeopleSam Example");
+    expect(detail("Email address")).toBe("sam.example@example.com");
+    expect(detail("Status")).toBe("Active");
+    expect(detail("Administrator")).toBe("No");
+    expect(detail("Roles")).toBe("Salesperson");
+    expect(actionNames()).toEqual(["Edit", "Deactivate"]);
+    expect(document.title).toContain("Sam Example");
+    expect(await axe(document.body)).toHaveNoViolations();
+  });
+
+  it("Each_state_has_its_actions", async () => {
+    const cases: [PersonFixture, string, string[]][] = [
+      [ivy, "Invited. The invitation expires 20 Dec 2026.", ["Send again", "Withdraw invitation", "Edit"]],
+      [old, "Invited. The invitation expired. Send again to give them a new link.", ["Send again", "Withdraw invitation", "Edit"]],
+      [wren, "Invitation withdrawn. They never joined.", ["Invite again", "Edit"]],
+      [finn, "Deactivated", ["Reactivate", "Edit"]],
+    ];
+    for (const [person, status, actions] of cases) {
+      const { unmount } = renderPerson(person);
+      await screen.findByRole("heading", { level: 1, name: person.displayName });
+      expect(detail("Status")).toBe(status);
+      expect(actionNames()).toEqual(actions);
+      unmount();
+    }
+  });
+
+  it("Send_again_says_the_earlier_link_stops_working", async () => {
+    const user = userEvent.setup();
+    const { fake } = renderPerson(ivy);
+    await user.click(await screen.findByRole("button", { name: "Send again" }));
+    await noticeSays("The invitation was sent to Ivy Example again. The earlier link no longer works.");
+    expect(writes(fake)).toEqual([`POST /api/admin/people/${ivy.id}/invitation`]);
+    // A failed email: the invitation stands, and the page says to try later; over the limit, when.
+    fake.failNextInvitationEmail();
+    await user.click(screen.getByRole("button", { name: "Send again" }));
+    await noticeSays("A new invitation was made, but the email could not be sent.");
+    expect(screen.getByText("Try Send again later.")).toBeInTheDocument();
+    fake.spendInvitationEmails(20);
+    await user.click(screen.getByRole("button", { name: "Send again" }));
+    await noticeSays("The invitation was not sent.");
+    expect(
+      screen.getByText(/Your dealership can send up to 20 invitation emails an hour\. Try again in about \d+ minutes\./),
+    ).toBeInTheDocument();
+  });
+
+  it("Withdraw_asks_first_then_says_so", async () => {
+    const user = userEvent.setup();
+    const { fake } = renderPerson(ivy);
+    await user.click(await screen.findByRole("button", { name: "Withdraw invitation" }));
+    const dialog = screen.getByRole("dialog", { name: "Withdraw Ivy Example's invitation?" });
+    expect(dialog).toHaveAccessibleDescription(
+      "The link we emailed them stops working. They stay listed under Deactivated, and you can invite them again later.",
+    );
+    expect(await axe(document.body)).toHaveNoViolations();
+    await user.click(within(dialog).getByRole("button", { name: "Keep the invitation" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(writes(fake)).toEqual([]);
+    await user.click(screen.getByRole("button", { name: "Withdraw invitation" }));
+    await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Withdraw invitation" }));
+    await noticeSays("Ivy Example's invitation is withdrawn. The link no longer works.");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(writes(fake)).toEqual([`POST /api/admin/people/${ivy.id}/deactivate`]);
+    // The list is read again: the page now shows the withdrawn state and its action.
+    await waitFor(() => {
+      expect(detail("Status")).toBe("Invitation withdrawn. They never joined.");
+    });
+    expect(actionNames()).toEqual(["Invite again", "Edit"]);
+  });
+
+  it("Deactivate_asks_first_and_reactivate_brings_them_back", async () => {
+    const user = userEvent.setup();
+    const { fake } = renderPerson(sam);
+    await user.click(await screen.findByRole("button", { name: "Deactivate" }));
+    const dialog = screen.getByRole("dialog", { name: "Deactivate Sam Example?" });
+    expect(dialog).toHaveAccessibleDescription(
+      "They can no longer sign in and are signed out within a minute. Their roles and history are kept, and you can reactivate them later.",
+    );
+    expect(within(dialog).getByRole("button", { name: "Keep them active" })).toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "Deactivate" }));
+    await noticeSays("Sam Example is deactivated. They will be signed out within a minute.");
+    await waitFor(() => {
+      expect(actionNames()).toEqual(["Reactivate", "Edit"]);
+    });
+    await user.click(screen.getByRole("button", { name: "Reactivate" }));
+    await noticeSays("Sam Example is active again, with the same roles as before.");
+    expect(writes(fake)).toEqual([`POST /api/admin/people/${sam.id}/deactivate`, `POST /api/admin/people/${sam.id}/reactivate`]);
+  });
+
+  it("Invite_again_for_a_withdrawn_invitation", async () => {
+    const user = userEvent.setup();
+    renderPerson(wren);
+    await user.click(await screen.findByRole("button", { name: "Invite again" }));
+    await noticeSays("Wren Example is invited again. We emailed them a new link, which works for 7 days.");
+    await waitFor(() => {
+      expect(actionNames()).toEqual(["Send again", "Withdraw invitation", "Edit"]);
+    });
+  });
+
+  it("You_cannot_deactivate_yourself_and_your_Administrator_stays_on", async () => {
+    const user = userEvent.setup();
+    renderPerson(dana);
+    expect(await screen.findByRole("heading", { level: 1, name: "Dana Example" })).toBeInTheDocument();
+    expect(screen.getByText("You")).toBeInTheDocument();
+    expect(actionNames()).toEqual(["Edit"]);
+    expect(screen.getByText("You cannot deactivate yourself. Another administrator must do it.")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Edit" }));
+    const box = screen.getByRole("checkbox", { name: "Administrator" });
+    expect(box).toBeChecked();
+    expect(box).toBeDisabled();
+    expect(box).toHaveAccessibleDescription(
+      "You are your dealership's only administrator, so this stays on. Make someone else an administrator first.",
+    );
+    expect(await axe(document.body)).toHaveNoViolations();
+  });
+
+  it("With_another_administrator_your_own_box_says_another_must_do_it", async () => {
+    const user = userEvent.setup();
+    const gray = activePerson(7, { displayName: "Gray Example", isAdministrator: true, stores: [] });
+    renderPerson(dana, { people: [dana, gray] });
+    await user.click(await screen.findByRole("button", { name: "Edit" }));
+    expect(screen.getByRole("checkbox", { name: "Administrator" })).toHaveAccessibleDescription(
+      "You cannot switch off your own Administrator. Another administrator must do it.",
+    );
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.getByRole("button", { name: "Edit" })).toHaveFocus();
+  });
+
+  it("The_only_active_administrators_box_is_locked_with_the_reason", async () => {
+    // Not reachable through the server today (the caller is an active administrator); the page still explains it.
+    const user = userEvent.setup();
+    const gray = activePerson(7, { displayName: "Gray Example", isAdministrator: true, stores: [] });
+    const you = activePerson(1, { displayName: "Dana Example", stores: [atStore(north, "Office")] });
+    renderPerson(gray, { people: [you, gray] });
+    await user.click(await screen.findByRole("button", { name: "Edit" }));
+    const box = screen.getByRole("checkbox", { name: "Administrator" });
+    expect(box).toBeDisabled();
+    expect(box).toHaveAccessibleDescription(
+      "Gray Example is your only active administrator, so this stays on. Make someone else an administrator first.",
+    );
+  });
+
+  it("Saving_an_active_persons_roles_says_they_apply_within_a_minute", async () => {
+    const user = userEvent.setup();
+    const { fake } = renderPerson(sam);
+    await user.click(await screen.findByRole("button", { name: "Edit" }));
+    expect(screen.getByRole("heading", { level: 2, name: "Edit Sam Example" })).toHaveFocus();
+    expect(screen.getByText("Email address: sam.example@example.com. It cannot be changed.")).toBeInTheDocument();
+    await user.click(screen.getByRole("checkbox", { name: "Sales Manager" }));
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    await noticeSays("Saved. Changes to what Sam Example can do apply within a minute.");
+    expect(screen.queryByRole("heading", { level: 2, name: "Edit Sam Example" })).not.toBeInTheDocument();
+    expect(writes(fake)).toEqual([`PUT /api/admin/people/${sam.id}`]);
+    expect(fake.people.people().find((p) => p.id === sam.id)?.stores).toEqual([atStore(north, "Salesperson", "Sales Manager")]);
+    await waitFor(() => {
+      expect(detail("Roles")).toBe("Salesperson and Sales Manager");
+    });
+  });
+
+  it("Saving_only_a_name_or_an_invited_person_just_says_saved_and_nothing_changed_sends_nothing", async () => {
+    const user = userEvent.setup();
+    const { fake } = renderPerson(ivy);
+    await user.click(await screen.findByRole("button", { name: "Edit" }));
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    await noticeSays("Nothing changed.");
+    expect(writes(fake)).toEqual([]);
+    await user.click(screen.getByRole("button", { name: "Edit" }));
+    await user.click(screen.getByRole("checkbox", { name: "Office" }));
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    await noticeSays("Saved.");
+    expect(writes(fake)).toEqual([`PUT /api/admin/people/${ivy.id}`]);
+  });
+
+  it("The_form_checks_the_name_and_that_something_is_assigned", async () => {
+    const user = userEvent.setup();
+    const { fake } = renderPerson(sam);
+    await user.click(await screen.findByRole("button", { name: "Edit" }));
+    await user.clear(screen.getByRole("textbox", { name: /^Name/ }));
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(screen.getByRole("textbox", { name: /^Name/ })).toHaveFocus();
+    expect(screen.getByText("Enter a name.")).toBeInTheDocument();
+    await user.type(screen.getByRole("textbox", { name: /^Name/ }), "Sam Example");
+    await user.click(screen.getByRole("checkbox", { name: "Salesperson" }));
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(screen.getByText("Make them an administrator or choose at least one role.")).toBeInTheDocument();
+    expect(writes(fake)).toEqual([]);
+  });
+
+  it("Server_refusals_are_explained", async () => {
+    const user = userEvent.setup();
+    const { fake } = renderPerson(sam);
+    await user.click(await screen.findByRole("button", { name: "Edit" }));
+    await user.click(screen.getByRole("checkbox", { name: "Administrator" }));
+    fake.refuseNextPeopleWrite(409, "last-administrator", "Your dealership needs at least one active administrator.");
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Your changes were not saved.");
+    expect(alert).toHaveTextContent(
+      "Your dealership needs at least one active administrator, so nothing was changed. Make someone else an administrator first.",
+    );
+    fake.refuseNextPeopleWrite(409, "cannot-change-yourself", "You cannot do this to yourself.");
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "You cannot switch off your own Administrator. Another administrator must do it.",
+      );
+    });
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    fake.refuseNextPeopleWrite(409, "cannot-change-yourself", "You cannot do this to yourself.");
+    await user.click(screen.getByRole("button", { name: "Deactivate" }));
+    await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Deactivate" }));
+    await noticeSays("This was not done.");
+    expect(screen.getByText("You cannot deactivate yourself. Another administrator must do it.")).toBeInTheDocument();
+    fake.refuseNextPeopleWrite(409, "last-administrator", "Your dealership needs at least one active administrator.");
+    await user.click(screen.getByRole("button", { name: "Deactivate" }));
+    await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Deactivate" }));
+    await waitFor(() => {
+      expect(screen.getByText(/Your dealership needs at least one active administrator, so nothing was changed\./)).toBeInTheDocument();
+    });
+    expect(fake.people.people().find((p) => p.id === sam.id)?.state).toBe("Active");
+  });
+
+  it("Reactivating_someone_who_never_joined_says_to_invite_again", async () => {
+    const user = userEvent.setup();
+    const { fake } = renderPerson(finn);
+    await screen.findByRole("button", { name: "Reactivate" });
+    // Someone else withdrew and... the stored person never joined after all: the server says so.
+    fake.people.updatePerson(finn.id, { invitationWithdrawn: true });
+    await user.click(screen.getByRole("button", { name: "Reactivate" }));
+    await noticeSays("This was not done.");
+    expect(screen.getByText("Finn Example never joined, so they cannot be reactivated. Use Invite again instead.")).toBeInTheDocument();
+  });
+
+  it("A_change_made_elsewhere_while_editing_holds_Save_until_Reload", async () => {
+    const user = userEvent.setup();
+    const { fake, queryClient } = renderPerson(sam);
+    await user.click(await screen.findByRole("button", { name: "Edit" }));
+    await user.click(screen.getByRole("checkbox", { name: "Technician" }));
+    fake.people.updatePerson(sam.id, { displayName: "Samuel Example" });
+    await queryClient.refetchQueries({ type: "active" });
+    // Said once by the form's polite announcer, and shown in the warning.
+    const said = await screen.findAllByText("Someone else changed Samuel Example while you were editing.");
+    expect(said).toHaveLength(2);
+    const warning = said.find((el) => el.closest("[tabindex='-1']") !== null);
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    expect(warning?.closest("[tabindex='-1']")).toHaveFocus();
+    expect(writes(fake)).toEqual([]);
+    await user.click(screen.getByRole("button", { name: "Reload" }));
+    expect(screen.queryByText("Someone else changed Samuel Example while you were editing.")).not.toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: /^Name/ })).toHaveValue("Samuel Example");
+    expect(screen.getByRole("checkbox", { name: "Technician" })).not.toBeChecked();
+    expect(screen.getByRole("heading", { level: 2, name: "Edit Samuel Example" })).toHaveFocus();
+  });
+
+  it("An_unknown_id_is_not_found", async () => {
+    renderPerson(fakePersonId(99));
+    expect(await screen.findByRole("heading", { level: 1, name: "Person not found" })).toBeInTheDocument();
+    expect(screen.getByText("No one at your dealership is at this address.")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Back to People" })).toHaveAttribute("href", "/admin/people");
+    expect(await axe(document.body)).toHaveNoViolations();
+  });
+
+  it("Several_stores_are_listed_by_name", async () => {
+    const south = fakeRooftopId(2);
+    const two = activePerson(8, {
+      displayName: "Tess Example",
+      stores: [atStore(north, "Technician"), { rooftopId: south, roleIds: [roleId("Office"), fakePersonId(77)] }],
+    });
+    renderPerson(two, {
+      people: [dana, two],
+      rooftops: [
+        { rooftopId: north, name: "Example North Store" },
+        { rooftopId: south, name: "Example South Store" },
+      ],
+    });
+    await screen.findByRole("heading", { level: 1, name: "Tess Example" });
+    expect(detail("Roles")).toBe("Example North Store: TechnicianExample South Store: Office and 1 other role");
+  });
+
+  it("Viewing_as_the_dealer_is_read_only", async () => {
+    const { fake } = renderPerson(ivy, { mode: "viewAs" });
+    expect(await screen.findByRole("heading", { level: 1, name: "Ivy Example" })).toBeInTheDocument();
+    expect(screen.getByText("While staff are viewing as you, people can't be changed here.")).toBeInTheDocument();
+    expect(screen.queryAllByRole("button")).toEqual([]);
+    expect(button("Edit")).toBeNull();
+    expect(screen.getByRole("link", { name: "People" })).toHaveAttribute("href", `/view-as/${peopleTenantId}/people`);
+    expect(fake.requests.every((r) => r.method === "GET" && r.impersonated)).toBe(true);
+    expect(await axe(document.body)).toHaveNoViolations();
+  });
+
+  it("Both_pages_are_in_the_area_under_People", async () => {
+    server.use(...fakeAccountServer({ kind: "dealerUser", admin: true, session: "full" }).handlers);
+    server.use(
+      ...fakeAdminServer({ tenantId: peopleTenantId, caller: "dealerAdmin", people: fakePeople({ people: [dana, sam] }) }).handlers,
+    );
+    const table = withRouteElement(
+      routes,
+      paths.admin.overview,
+      <RequireDealerAdmin>
+        <DealerAdminProvider>
+          <AdminShell today={new Date(2026, 11, 13, 9, 30)} />
+        </DealerAdminProvider>
+      </RequireDealerAdmin>,
+    );
+    const user = userEvent.setup();
+    const app = renderApp(paths.admin.person(sam.id), undefined, { routes: table });
+    expect(await screen.findByRole("heading", { level: 1, name: "Sam Example" })).toBeInTheDocument();
+    const menu = screen.getByRole("navigation", { name: "Main menu" });
+    // Inside People, not People itself: "true", as for every page within a menu entry.
+    expect(within(menu).getByRole("link", { name: "People" })).toHaveAttribute("aria-current", "true");
+    // Exactly one h1: the shell adds none for a page outside the menu.
+    expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
+    await user.click(within(screen.getByRole("navigation", { name: "Breadcrumb" })).getByRole("link", { name: "People" }));
+    await user.click(await screen.findByRole("link", { name: "Invite a person" }));
+    expect(await screen.findByRole("heading", { level: 1, name: "Invite a person" })).toBeInTheDocument();
+    expect(app.location()).toBe(paths.admin.invitePerson);
+    expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
+    expect(await axe(document.body)).toHaveNoViolations();
+  });
+});

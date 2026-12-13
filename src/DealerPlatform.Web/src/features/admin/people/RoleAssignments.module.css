@@ -1,0 +1,67 @@
+/* The roles per store: a fieldset per store (or one), each role a checkbox with its description under it. */
+.group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.legend {
+  padding: 0;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text);
+}
+
+.help {
+  margin: 0;
+  font-size: var(--font-size-xs);
+  color: var(--color-text-muted);
+}
+
+.store {
+  min-width: 0;
+  margin: 0;
+  padding: var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-card);
+}
+
+.storeName {
+  padding: 0 var(--space-1);
+  font-weight: var(--font-weight-semibold);
+  overflow-wrap: anywhere;
+}
+
+.roles {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(16rem, 1fr));
+  gap: var(--space-2) var(--space-4);
+}
+
+.role {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+/* Under the box's label, lined up with its text (the box is 1.25rem plus the gap). */
+.description {
+  margin: 0;
+  padding-left: calc(1.25rem + var(--space-2));
+  font-size: var(--font-size-xs);
+  color: var(--color-text-muted);
+}
+
+/* As Field's error: the words carry the meaning; the colour and the bar beside them repeat it. */
+.error {
+  margin: 0;
+  padding-left: var(--space-2);
+  border-left: var(--focus-ring-width) solid var(--color-danger);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-pill-bad-text);
+}

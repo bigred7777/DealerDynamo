@@ -20,15 +20,36 @@ const collator = new Intl.Collator(undefined, {
 });
 const ordinal = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
-/** By name (ignoring case and accents, numbers in number order), then by address, then by id: the same order on every read. */
+/** The name shown for a person: their name, or their address if the name is blank. */
+export function shownName(person: Pick<Person, "displayName" | "email">): string {
+  return person.displayName.trim() === "" ? person.email : person.displayName;
+}
+
+/**
+ * By the name shown (ignoring case and accents, numbers in number order; a blank name by its address, as shown), then by address, then
+ * by id: the same order on every read.
+ */
 export function sortPeople(rows: readonly Person[]): Person[] {
-  return [...rows].sort(
-    (a, b) =>
-      collator.compare(a.displayName, b.displayName) ||
-      ordinal(a.displayName, b.displayName) ||
-      ordinal(a.email, b.email) ||
-      ordinal(a.id, b.id),
-  );
+  return [...rows].sort((a, b) => {
+    const x = shownName(a);
+    const y = shownName(b);
+    return collator.compare(x, y) || ordinal(x, y) || ordinal(a.email, b.email) || ordinal(a.id, b.id);
+  });
+}
+
+/** How names are compared to tell whether two people share one: the name shown, trimmed, in lower case. */
+export const nameKey = (person: Pick<Person, "displayName" | "email">): string => shownName(person).trim().toLowerCase();
+
+/** The names (`nameKey`) that more than one of `rows` has: their links then also say the address, so each can be told apart. */
+export function duplicateNames(rows: readonly Person[]): Set<string> {
+  const seen = new Set<string>();
+  const twice = new Set<string>();
+  for (const person of rows) {
+    const key = nameKey(person);
+    if (seen.has(key)) twice.add(key);
+    seen.add(key);
+  }
+  return twice;
 }
 
 /** Whether `person`'s name or address holds `filter` (ignoring case and surrounding spaces). A blank filter matches everyone. */
@@ -38,19 +59,15 @@ export function matchesFilter(person: Person, filter: string): boolean {
   return person.displayName.toLowerCase().includes(wanted) || person.email.toLowerCase().includes(wanted);
 }
 
-/**
- * The groups to show for `filter`: Active, Invited, Deactivated, each sorted. Without a filter, Active is always there and an empty
- * Invited or Deactivated group is left out; while filtering, every group with no match is left out.
- */
+/** The groups to show for `filter`: Active, Invited, Deactivated, each sorted; a group with no one in it (or no match) is left out. */
 export function groupPeople(rows: readonly Person[], filter: string): PeopleGroup[] {
-  const filtering = filter.trim() !== "";
   const sorted = sortPeople(rows).filter((person) => matchesFilter(person, filter));
   return groupOrder
     .map((state) => ({
       state,
       people: sorted.filter((person) => person.state === state),
     }))
-    .filter((group) => group.people.length > 0 || (!filtering && group.state === "Active"));
+    .filter((group) => group.people.length > 0);
 }
 
 /** The line said while filtering. */

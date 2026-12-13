@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { activePerson, deactivatedPerson, invitedPerson, withdrawnPerson } from "../../../test/fixtures/people";
-import { groupPeople, invitationLine, matchesText, matchesFilter, sortPeople, type Person } from "./peopleModel";
+import { duplicateNames, groupPeople, invitationLine, matchesText, matchesFilter, shownName, sortPeople, type Person } from "./peopleModel";
 
 const person = (row: ReturnType<typeof activePerson>, isYou = false): Person => ({ ...row, isYou });
 const now = new Date("2026-12-13T12:00:00Z");
@@ -64,8 +64,40 @@ describe("peopleModel", () => {
       ["Deactivated", ["Casey Example", "Zed Example"]],
     ]);
     expect(groupPeople([rows[1] as Person], "").map((g) => g.state)).toEqual(["Active"]);
-    // With no one at all, Active is still there (empty); the page says so instead.
-    expect(groupPeople([], "")).toEqual([{ state: "Active", people: [] }]);
+    // An empty Active group is hidden like the others; with no one at all there is no group (the page says so instead).
+    expect(groupPeople([rows[2] as Person, rows[0] as Person], "").map((g) => g.state)).toEqual(["Invited", "Deactivated"]);
+    expect(groupPeople([], "")).toEqual([]);
+  });
+
+  it("The_same_name_is_ordered_by_address", () => {
+    // Exactly the same name: only the address tells them apart (the id would put them the other way round).
+    const rows = [
+      person(activePerson(1, { displayName: "Sam Example", email: "sam.b@example.com" })),
+      person(activePerson(2, { displayName: "Sam Example", email: "sam.a@example.com" })),
+    ];
+    expect(sortPeople(rows).map((p) => p.email)).toEqual(["sam.a@example.com", "sam.b@example.com"]);
+    expect(sortPeople([...rows].reverse()).map((p) => p.email)).toEqual(["sam.a@example.com", "sam.b@example.com"]);
+  });
+
+  it("A_blank_name_is_shown_and_sorted_by_its_address", () => {
+    const blank = person(activePerson(1, { displayName: "  ", email: "blake.example@example.com" }));
+    const rows = [
+      person(activePerson(2, { displayName: "Casey Example" })),
+      blank,
+      person(activePerson(3, { displayName: "Avery Example" })),
+    ];
+    expect(shownName(blank)).toBe("blake.example@example.com");
+    expect(sortPeople(rows).map(shownName)).toEqual(["Avery Example", "blake.example@example.com", "Casey Example"]);
+  });
+
+  it("Finds_names_shared_by_more_than_one_person", () => {
+    const rows = [
+      person(activePerson(1, { displayName: "Sam Example" })),
+      person(invitedPerson(2, { displayName: " sam example " })),
+      person(activePerson(3, { displayName: "Avery Example" })),
+    ];
+    expect([...duplicateNames(rows)]).toEqual(["sam example"]);
+    expect(duplicateNames(rows.slice(1)).size).toBe(0);
   });
 
   it("While_filtering_hides_every_group_with_no_match", () => {

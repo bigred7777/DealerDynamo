@@ -15,6 +15,11 @@ export function peopleListKey(area: Pick<AdminAreaContextValue, "mode" | "tenant
  * The dealership's people. Dealer mode reads once per visit (nothing is kept after the page closes); view-as keeps the area's five
  * minutes, since each read there is an audited request. Never polled.
  */
-export function usePeopleList(mode: AdminAreaContextValue["mode"]) {
-  return useAdminQuery("/api/admin/people", {}, mode === "dealer" ? { gcTime: 0 } : {});
+export function usePeopleList(mode: AdminAreaContextValue["mode"], enabled = true) {
+  return useAdminQuery("/api/admin/people", {}, { enabled, ...(mode === "dealer" ? { gcTime: 0 } : {}) });
+}
+
+/** The stores and the assignable roles (Group Admin left out: it is the Administrator switch). Read as the list is. */
+export function usePeopleOptions(mode: AdminAreaContextValue["mode"]) {
+  return useAdminQuery("/api/admin/people/options", {}, mode === "dealer" ? { gcTime: 0 } : {});
 }

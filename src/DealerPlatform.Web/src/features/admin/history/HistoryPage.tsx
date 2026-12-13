@@ -138,7 +138,7 @@ export function HistoryPage() {
           </div>
         )}
         <p className={styles.footnote}>
-          Only what changed and who changed it is shown here, not the values. When a view by DealerDynamo staff runs out by itself, it has no
+          Only what changed and who changed it is shown here, not the values of settings or keys. When a view by DealerDynamo staff runs out by itself, it has no
           entry.
         </p>
       </section>
@@ -147,7 +147,13 @@ export function HistoryPage() {
 }
 
 const sameEntry = (a: HistoryEntry, b: HistoryEntry) =>
-  a.at === b.at && a.action === b.action && a.actor === b.actor && a.what === b.what && a.settingKey === b.settingKey && a.rooftopId === b.rooftopId;
+  a.at === b.at &&
+  a.action === b.action &&
+  a.actor === b.actor &&
+  a.what === b.what &&
+  a.settingKey === b.settingKey &&
+  a.rooftopId === b.rooftopId &&
+  a.person?.personId === b.person?.personId;
 
 /** The index of the first entry of `rows` after `anchor`, searched from where it was (`count - 1`) onward; by count if it is not found. */
 function startOfNew(rows: readonly HistoryEntry[], anchor: HistoryEntry | undefined, count: number): number {

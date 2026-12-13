@@ -5,8 +5,9 @@ import { Button, EmptyState, Field, Pill, Spinner, Table, TextInput, type Column
 import { useAdminArea } from "../area/AdminAreaContext";
 import { useAdminAreaPaths } from "../area/useAdminAreaPaths";
 import { ReadFailed } from "../ReadFailed";
+import { PeopleNotice } from "./PeopleNotice";
 import styles from "./PeoplePage.module.css";
-import { groupPeople, invitationLine, matchesText, type PeopleGroup, type Person } from "./peopleModel";
+import { duplicateNames, groupPeople, invitationLine, matchesText, nameKey, shownName, type PeopleGroup, type Person } from "./peopleModel";
 import { usePeopleList } from "./usePeople";
 
 export interface PeoplePageProps {
@@ -14,13 +15,15 @@ export interface PeoplePageProps {
   now?: () => Date;
 }
 
-/** The name shown for a person: their name, or their address if the name is blank. */
-const nameOf = (person: Person) => (person.displayName.trim() === "" ? person.email : person.displayName);
-
-function NameCell({ person, href }: { person: Person; href: string }) {
+/** A name link; when another listed person has the same name, its accessible name also says the address, so the two can be told apart. */
+function NameCell({ person, href, shared: sharedName }: { person: Person; href: string; shared: boolean }) {
+  const name = shownName(person);
   return (
     <span className={styles.name}>
-      <Link to={href}>{nameOf(person)}</Link>
+      {/* The label starts with the visible name, so speech input still finds the link by what it shows. */}
+      <Link to={href} aria-label={sharedName && name !== person.email ? `${name.trim()} (${person.email})` : undefined}>
+        {name}
+      </Link>
       {person.isYou && <Pill tone="neutral">You</Pill>}
       {person.isAdministrator && <Pill tone="info">Administrator</Pill>}
     </span>
@@ -37,11 +40,13 @@ interface GroupProps {
   group: PeopleGroup;
   now: Date;
   personHref: (id: string) => string;
+  /** The names (`nameKey`) more than one listed person has. */
+  sharedNames: ReadonlySet<string>;
   /** Shown under the table, inside the group. */
   children?: ReactNode;
 }
 
-function Group({ group, now, personHref, children }: GroupProps) {
+function Group({ group, now, personHref, sharedNames, children }: GroupProps) {
   const headingId = useId();
   const withStatus = group.people.some((person) => invitationLine(person, now) !== undefined);
   const columns: Column<Person>[] = [
@@ -49,9 +54,9 @@ function Group({ group, now, personHref, children }: GroupProps) {
       key: "name",
       header: "Name",
       rowHeader: true,
-      cell: (person) => <NameCell person={person} href={personHref(person.id)} />,
+      cell: (person) => <NameCell person={person} href={personHref(person.id)} shared={sharedNames.has(nameKey(person))} />,
     },
-    { key: "email", header: "Email address", cell: (person) => person.email },
+    { key: "email", header: "Email address", cell: (person) => <span className={styles.wrap}>{person.email}</span> },
     ...(withStatus
       ? [
           {
@@ -67,13 +72,7 @@ function Group({ group, now, personHref, children }: GroupProps) {
       <h2 id={headingId} className={styles.heading}>
         {`${group.state} (${String(group.people.length)})`}
       </h2>
-      <Table
-        columns={columns}
-        rows={group.people}
-        rowKey={(person) => person.id}
-        caption={`${group.state} people`}
-        empty="No one is active."
-      />
+      <Table columns={columns} rows={group.people} rowKey={(person) => person.id} caption={`${group.state} people`} empty={null} />
       {children}
     </section>
   );
@@ -103,6 +102,7 @@ export function PeoplePage({ now = systemNow }: PeoplePageProps) {
   }
 
   const rows = list.data;
+  const sharedNames = duplicateNames(rows);
   const filtering = filter.trim() !== "";
   const groups = groupPeople(rows, filter);
   const matches = groups.reduce((count, group) => count + group.people.length, 0);
@@ -115,6 +115,7 @@ export function PeoplePage({ now = systemNow }: PeoplePageProps) {
 
   return (
     <div className={styles.page}>
+      <PeopleNotice rows={rows} />
       <div className={styles.toolbar}>
         <form
           role="search"
@@ -161,7 +162,7 @@ export function PeoplePage({ now = systemNow }: PeoplePageProps) {
         </EmptyState>
       ) : (
         groups.map((group) => (
-          <Group key={group.state} group={group} now={at} personHref={areaPaths.person}>
+          <Group key={group.state} group={group} now={at} personHref={areaPaths.person} sharedNames={sharedNames}>
             {onlyYou && group.state === "Active" && (
               <p className={styles.note}>
                 You are the only person here. <Link to={areaPaths.invitePerson}>Invite a colleague</Link>.
