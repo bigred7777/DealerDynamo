@@ -5,7 +5,11 @@ public enum AccountEmailKind { Invite, EmailConfirmation, PasswordReset, Securit
 /// <summary>An account email: what kind, to whom, and the link it carries (which holds a token: never log it).</summary>
 public sealed record AccountEmail(AccountEmailKind Kind, string To, string Link);
 
-/// <summary>Delivers account emails. Plan 3 adds real providers; this plan ships <see cref="LoggingAccountEmailSender"/>.</summary>
+/// <summary>
+/// Delivers account emails. The default is <see cref="LoggingAccountEmailSender"/> (sends nothing); the API replaces it with its SendGrid
+/// sender when <c>Account:Email:*</c> is set (user management Task 1) and refuses to start outside Development without a real sender. A send
+/// that fails throws; callers treat that as "not sent".
+/// </summary>
 public interface IAccountEmailSender
 {
     Task SendAsync(AccountEmail email, CancellationToken ct);

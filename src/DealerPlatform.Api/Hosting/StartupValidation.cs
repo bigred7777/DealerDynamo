@@ -16,7 +16,8 @@ namespace DealerPlatform.Api.Hosting;
 /// (<c>Crm:Webhooks:SigningKey</c>) is not set; in every environment a signing key (or <c>Crm:Webhooks:PreviousSigningKey</c>) that is set must be at least 32 bytes. The unsubscribe link
 /// settings (<c>Crm:Unsubscribe:*</c>) are checked by <see cref="UnsubscribeOptions.Validate"/>; Plan 4 Task 15: <c>Webhooks:PublicBaseUrl</c>,
 /// when set, by <see cref="MessagingProviders.ValidatePublicBaseUrl"/> (https and not a loopback outside Development and Test). The connection strings are
-/// checked in every environment by <see cref="ApiConnectionStrings"/>. The key-encryption key settings (<c>Security:Kek:*</c>, see
+/// checked in every environment by <see cref="ApiConnectionStrings"/>. User management Task 1: the account email settings
+/// (<c>Account:Email:*</c>), when the provider is set, by <see cref="AccountEmailOptions.From"/> in every environment. The key-encryption key settings (<c>Security:Kek:*</c>, see
 /// <see cref="KeyEncryptionSetup"/>) are checked in every environment, last: outside Development and Test a provider must be chosen.
 /// </summary>
 public static class StartupValidation
@@ -53,6 +54,10 @@ public static class StartupValidation
 
         // Plan 7 Task 11: the development mail folder is refused outside Development (every other environment, Test included).
         DevelopmentMailFolder.Validate(configuration, environment);
+
+        // User management Task 1 (U16): the account email settings, wherever the provider is set. Whether a sender exists at all is checked on
+        // the built host (AccountEmailSetup.EnsureSender), so test hosts can register a double.
+        AccountEmailOptions.From(configuration);
 
         // Settings only, no network: Key Vault is first contacted on the first wrap or unwrap.
         KeyEncryptionSetup.Read(configuration, environment);

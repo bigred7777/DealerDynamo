@@ -575,6 +575,14 @@ live, check these with real provider accounts (some items need only a test deale
       link: a STOP, an unsubscribe event and an unsubscribe link while a test dealer is Suspended, each recorded (and the STOP confirmed).
 - [ ] **Two Workers releasing at once.** With two Workers running, reactivate a test dealer with held leads and held texts from a new
       number, and confirm each lead appears exactly once, in arrival order, with one customer per new number.
+- [ ] **Account emails.** Invitations and password resets are sent through the platform's own SendGrid account. Set
+      `Account:Email:Provider` to `SendGrid`, `Account:Email:FromAddress` to an address on a domain that account has authenticated,
+      and `Account:Email:ApiKey` (Key Vault or environment, `Account__Email__ApiKey`) to a key with the **Mail Send** permission only, not
+      the parent key. Optional: `Account:Email:FromName` (default `DealerDynamo`) and `Account:Email:Region` (`Global` or `Eu`, default
+      `Global`). Without these the API refuses to start outside Development. The sender has only been tested against a stand-in for
+      SendGrid: send a real invitation and a real password reset to a test mailbox, and check that the link in each opens the right page
+      and that it was not rewritten by click tracking (the platform turns click and open tracking off for these messages). If SendGrid
+      refuses or does not answer within 10 seconds, the invitation is kept and the console says the email was not sent; send it again.
 - [ ] **Read committed snapshot must be on.** The production database must have "read committed snapshot" switched on (`SELECT
       is_read_committed_snapshot_on FROM sys.databases WHERE name = DB_NAME()` answers 1). If it is off, a status change can wait (up to
       the database command timeout) behind a lead that is being processed at that moment, and a user's chat send and their own unread
