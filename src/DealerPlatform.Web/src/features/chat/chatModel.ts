@@ -59,7 +59,8 @@ const maxSeqOf = (items: readonly ChatItem[]) => items.at(-1)?.seq ?? 0;
 
 /**
  * `next` merged into `current`: `newest` replaces (a fresh start), `after` appends a catch-up, `before` prepends earlier messages.
- * Items stay unique by sequence (messages never change, so a duplicate is the same message); the read marker never moves back.
+ * Items stay unique by sequence (messages never change, so a duplicate is the same message); the read marker never moves back; earlier
+ * messages keep `closed` as it was.
  */
 export function mergePage(current: ConversationPage | undefined, next: ConversationPage, direction: "newest" | "after" | "before"): ConversationPage {
   if (current === undefined || direction === "newest") return { ...next, items: [...next.items].sort((a, b) => a.seq - b.seq) };
@@ -73,7 +74,8 @@ export function mergePage(current: ConversationPage | undefined, next: Conversat
     hasEarlier: direction === "before" ? next.hasEarlier : current.hasEarlier,
     lastSeq: Math.max(current.lastSeq, next.lastSeq, maxSeqOf(items)),
     lastReadSeq: reads.length === 0 ? undefined : Math.max(...reads),
-    closed: next.closed,
+    // Earlier messages say nothing new about the conversation now: it stays as the newest read found it.
+    closed: direction === "before" ? current.closed : next.closed,
   };
 }
 
@@ -215,7 +217,7 @@ export function bodyProblem(text: string): "empty" | "tooLong" | undefined {
   return trimmed.length > maxBodyLength ? "tooLong" : undefined;
 }
 
-export type SendFailureKind = "network" | "server" | "tooFast" | "invalidBody" | "cannotReceive" | "closed" | "notFound" | "failed";
+export type SendFailureKind = "network" | "server" | "tooFast" | "invalidBody" | "cannotReceive" | "closed" | "notFound" | "refused" | "failed";
 
 /** A send that failed. Its message is fixed: never the text, a title or anything else from the request or the answer. */
 export class ChatSendError extends Error {
@@ -243,7 +245,8 @@ export function sendFailureOf(error: unknown, retryAfter: string | null): ChatSe
     return new ChatSendError("tooFast", seconds);
   }
   if (error.status >= 500) return new ChatSendError("server");
-  if (error.status === 404 || error.status === 403) return new ChatSendError("notFound");
+  if (error.status === 404) return new ChatSendError("notFound");
+  if (error.status === 403) return new ChatSendError("refused");
   if (error.status === 409 && reasonCodeOf(error) === "chat-user-disabled") return new ChatSendError("cannotReceive");
   if (error.status === 409 && error.type === problemType("tenant-closed")) return new ChatSendError("closed");
   if (error.status === 400 && error.fieldErrors?.["body"] !== undefined) return new ChatSendError("invalidBody");

@@ -31,7 +31,8 @@ function specifiers(source: string): string[] {
   ].map((m) => m[1] ?? "");
 }
 
-const isSignalR = (specifier: string) => specifier === "@microsoft/signalr" || specifier.startsWith("@microsoft/signalr/");
+/** The package by name, a file inside it, or either by its path inside node_modules. */
+const isSignalR = (specifier: string) => /(^|\/)@microsoft\/signalr(\/|$)/.test(specifier);
 
 describe("the realtime connection", () => {
   it("Only_the_realtime_module_imports_the_signalr_client", () => {
@@ -53,9 +54,14 @@ describe("the realtime connection", () => {
       "const s = await import(`@microsoft/signalr`);",
       'const s = require("@microsoft/signalr");',
       'import { HttpConnection } from "@microsoft/signalr/dist/esm/HttpConnection";',
+      'import { HubConnectionBuilder } from "../../node_modules/@microsoft/signalr";',
+      'import { HubConnectionBuilder } from "/node_modules/@microsoft/signalr/dist/esm/index.js";',
+      'const s = await import("../node_modules/@microsoft/signalr/dist/esm/index.js");',
     ]) {
       expect(specifiers(source).some(isSignalR), source).toBe(true);
     }
     expect(specifiers('import { x } from "@microsoft/signalr-protocol-msgpack";').some(isSignalR)).toBe(false);
+    expect(specifiers('import { x } from "../node_modules/@microsoft/signalr-protocol-msgpack";').some(isSignalR)).toBe(false);
+    expect(specifiers('import { x } from "not-@microsoft/signalr";').some(isSignalR)).toBe(false);
   });
 });

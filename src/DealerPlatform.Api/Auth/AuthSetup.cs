@@ -180,7 +180,8 @@ public sealed class MfaEnrollmentGateMiddleware(RequestDelegate next)
 /// <summary>
 /// Every state-changing request (anything but GET/HEAD/OPTIONS/TRACE) must carry a valid antiforgery token in <c>X-CSRF-TOKEN</c>,
 /// bound to the current user (sign-in included: login CSRF), except public ingress endpoints (<see cref="PublicIngressMetadata"/>).
-/// Tokens come from <c>GET /api/account/antiforgery</c>. Runs after
+/// Tokens come from <c>GET /api/account/antiforgery</c>. One exception: the WebSocket handshake of the two hubs over HTTP/2, which is an
+/// extended CONNECT (RFC 8441) instead of the HTTP/1.1 GET upgrade (see <see cref="IsHubWebSocketHandshake"/>). Runs after
 /// authorization (a token is bound to the authenticated user), so an unauthenticated call to a protected endpoint answers 401 first;
 /// either way the endpoint does not run.
 /// </summary>
@@ -193,7 +194,8 @@ public sealed class AntiforgeryValidationMiddleware(RequestDelegate next, IAntif
         // session to forge a request for; providers authenticate with a token or a signature instead.
         var publicIngress = context.GetEndpoint()?.Metadata.GetMetadata<PublicIngressMetadata>() is not null
             && PublicIngressMetadata.IsPublicIngressPath(context.Request.Path);
-        if (!publicIngress && !HttpMethods.IsGet(method) && !HttpMethods.IsHead(method) && !HttpMethods.IsOptions(method) && !HttpMethods.IsTrace(method))
+        if (!publicIngress && !HttpMethods.IsGet(method) && !HttpMethods.IsHead(method) && !HttpMethods.IsOptions(method) && !HttpMethods.IsTrace(method)
+            && !IsHubWebSocketHandshake(context))
         {
             try
             {
@@ -208,4 +210,16 @@ public sealed class AntiforgeryValidationMiddleware(RequestDelegate next, IAntif
         }
         await next(context);
     }
+
+    /// <summary>
+    /// An HTTP/2 WebSocket handshake to one of the two hubs: an extended CONNECT whose protocol is <c>websocket</c>
+    /// (<see cref="WebSocketManager.IsWebSocketRequest"/>, set by <c>UseWebSockets</c>, which runs earlier) on exactly the connection
+    /// endpoint of <see cref="Realtime.NotificationsHub"/> or <see cref="Realtime.StaffHub"/> (<see cref="Realtime.RealtimeSetup.IsHubWebSocketEndpoint"/>).
+    /// A WebSocket handshake carries no antiforgery token by design, over HTTP/1.1 (a GET, never checked here) as over HTTP/2: its
+    /// protection against cross-site use is <see cref="Realtime.HubOriginMiddleware"/>, which refuses any origin but the app's own on every
+    /// <c>/hubs</c> path, whatever the method, before authentication. Every other CONNECT (another path, a hub's negotiate route, a
+    /// protocol other than WebSocket) is still checked, and refused, as before.
+    /// </summary>
+    private static bool IsHubWebSocketHandshake(HttpContext context) =>
+        HttpMethods.IsConnect(context.Request.Method) && context.WebSockets.IsWebSocketRequest && Realtime.RealtimeSetup.IsHubWebSocketEndpoint(context);
 }

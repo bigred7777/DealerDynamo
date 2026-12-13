@@ -18,15 +18,15 @@ write in it, and on the dealer's side everyone who may use support sees the whol
 one member of staff and one dealer.
 
 Dealership users can also chat with each other, one to one, with a status (Online, Away, Offline). Those conversations belong to the
-dealership: staff never see them, nor anyone's status. Today a dealership has only its first administrator, so nobody uses them yet.
+dealership: no staff page or request shows them, nor anyone's status. Today a dealership has only its first administrator, so nobody uses them yet.
 
 Messages are plain text, up to 4,000 characters. Nobody can change or delete a message once it is sent, and messages are kept.
 
 ## Dealer chat in the menu
 
 "Dealer chat" in the menu on the left opens the inbox. When dealerships are waiting for an answer, the menu shows how many (screen
-readers hear, for example, "3 dealerships waiting"). The count updates by itself as dealers write and as staff answer; you do not need
-to reload.
+readers hear, for example, "3 dealerships waiting"). The count updates by itself as dealers write and as staff answer, and is read again
+every minute while the page is visible; you do not need to reload.
 
 ## The inbox
 
@@ -58,10 +58,12 @@ dealership waits, a link to the dealer's page, and the conversation:
 
 **Writing.** Type in the "Message" box. Enter sends; Shift+Enter starts a new line. A count appears near the 4,000-character limit. You
 can send up to 30 messages a minute across all dealers; after that the box says how long to wait. A message that could not be sent stays
-in the box with "Send again".
+in the box with "Send again", even if you had already left the conversation when it failed: it is there when you come back, until you
+send it, change it or sign out.
 
 **Starting a conversation.** A dealer who has never written has an empty conversation that says "No messages yet. Your reply starts the
-conversation with this dealer." Your first message starts it, and the dealer then appears in the inbox as "Answered".
+conversation with this dealer." Your first message starts it, and the dealer then appears in the inbox as "Answered" (the inbox lists
+every dealership with a support conversation, whoever wrote first).
 
 **Live updates.** New messages appear by themselves. If the live connection is lost, a line at the top says "Reconnecting. New
 messages may be delayed." The page keeps working and catches up as soon as the connection is back (it also re-reads when you come

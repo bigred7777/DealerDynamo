@@ -259,6 +259,10 @@ describe("ESLint keeps the realtime connection in src/api/realtime.ts", () => {
       'import { HttpConnection } from "@microsoft/signalr/dist/esm/HttpConnection";\nvoid HttpConnection;\n',
       'export { HubConnectionBuilder } from "@microsoft/signalr";\n',
       'export const load = () => import("@microsoft/signalr");\n',
+      // By its path inside node_modules.
+      'import { HubConnectionBuilder } from "/node_modules/@microsoft/signalr";\nvoid HubConnectionBuilder;\n',
+      'import { HubConnectionBuilder } from "node_modules/@microsoft/signalr/dist/esm/index.js";\nvoid HubConnectionBuilder;\n',
+      'export const load = () => import("/node_modules/@microsoft/signalr/dist/esm/index.js");\n',
     ];
     const everywhereElse = [
       screen,

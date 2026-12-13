@@ -1,3 +1,4 @@
+import { NetworkError } from "../../api/problem";
 import type { ChatStatus, SendFailureKind } from "./chatModel";
 
 /**
@@ -10,7 +11,9 @@ export const chatWords = {
   messages: "Messages",
   loading: "Loading the conversation",
   loadFailed: "The conversation could not be loaded",
-  loadFailedDetail: "Check your connection and try again.",
+  /** Under "could not be loaded": the connection only when the request never reached the server; otherwise a problem on our side. */
+  loadFailedDetail: (error: unknown) =>
+    error instanceof NetworkError ? "Check your connection and try again." : "This is a problem on our side. Try again in a moment.",
   gone: "This conversation is no longer available",
   empty: (voice: ChatVoice) => (voice === "staff" ? "No messages yet. Your reply starts the conversation with this dealer." : "No messages yet."),
   showEarlier: "Show earlier messages",
@@ -38,7 +41,7 @@ export const chatWords = {
   noMessagesYet: "No messages yet",
   lastMessage: (when: string) => `Last message ${when}`,
   colleaguesEmpty: "Nobody else at your dealership can chat yet",
-  colleaguesEmptyDetail: "When your dealership adds more people, they appear here with their status.",
+  colleaguesEmptyDetail: "Colleagues appear here once they have accounts.",
   colleaguesFailed: "Your colleagues could not be loaded",
 } as const;
 
@@ -62,5 +65,7 @@ export function sendFailureWords(kind: SendFailureKind, voice: ChatVoice, retryA
       return chatWords.closed;
     case "notFound":
       return voice === "staff" ? "This dealer was not found." : "This conversation is no longer available to you.";
+    case "refused":
+      return voice === "staff" ? "You do not have access to this dealer." : "This conversation is no longer available to you.";
   }
 }

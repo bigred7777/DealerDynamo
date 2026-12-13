@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ApiError, NetworkError } from "../../api/problem";
+import { sendFailureWords } from "./chatWords";
 import {
   bodyProblem,
   claimedBy,
@@ -52,6 +53,11 @@ describe("mergePage", () => {
     const merged = mergePage(page([4, 5]), page([1, 2, 3]), "before");
     expect(merged.items.map((i) => i.seq)).toEqual([1, 2, 3, 4, 5]);
     expect(merged.hasEarlier).toBe(false);
+  });
+
+  it("an earlier page keeps the conversation's closed flag as it is", () => {
+    expect(mergePage(page([60], { closed: true }), page([10], { closed: false, hasEarlier: true }), "before").closed).toBe(true);
+    expect(mergePage(page([60], { closed: false }), page([10], { closed: true, hasEarlier: true }), "before").closed).toBe(false);
   });
 
   it("the read marker never moves backwards and the newest closed flag wins", () => {
@@ -210,7 +216,12 @@ describe("sendFailureOf", () => {
     expect(sendFailureOf(new ApiError(409, "x", { reasonCode: "chat-user-disabled" }), null).kind).toBe("cannotReceive");
     expect(sendFailureOf(new ApiError(409, "x", { type: "https://dealer-platform/errors/tenant-closed" }), null).kind).toBe("closed");
     expect(sendFailureOf(new ApiError(404, "x"), null).kind).toBe("notFound");
-    expect(sendFailureOf(new ApiError(403, "x"), null).kind).toBe("notFound");
+    expect(sendFailureOf(new ApiError(403, "x"), null).kind).toBe("refused");
+  });
+  it("a staff refusal is not said as a dealer not found", () => {
+    expect(sendFailureWords("refused", "staff")).toBe("You do not have access to this dealer.");
+    expect(sendFailureWords("notFound", "staff")).toBe("This dealer was not found.");
+    expect(sendFailureWords("refused", "dealer")).toBe("This conversation is no longer available to you.");
   });
   it("its message never carries anything from the request", () => {
     expect(sendFailureOf(new ApiError(400, "Secret words"), null).message).toBe("The message was not sent.");

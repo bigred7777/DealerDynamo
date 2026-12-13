@@ -1,7 +1,7 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { axe } from "vitest-axe";
 import { paths } from "../../../app/paths";
 import { declareNoChat } from "../../../test/chatSilence";
@@ -13,7 +13,7 @@ import { problemResponse } from "../../../test/handlers";
 import { renderApp } from "../../../test/renderApp";
 import { server } from "../../../test/server";
 import { appSettled } from "../../../test/settled";
-import { otherStaff, otherStaffAddress, removedStaff, renderStaffChat, staffChat, staffMe, type StaffChatDealer } from "../../../test/staffChat";
+import { manualEvery, otherStaff, otherStaffAddress, removedStaff, renderStaffChat, staffChat, staffMe, type StaffChatDealer } from "../../../test/staffChat";
 
 const harbor = fakeTenantId(0x11);
 const lakeside = fakeTenantId(0x12);
@@ -118,6 +118,8 @@ describe("staff dealer chat", () => {
     ]);
     expect(within(inboxTable()).getByRole("link", { name: "Harbor Motors" })).toHaveAttribute("href", `/chats/${harbor}`);
     expect(screen.getByText("2 dealerships waiting", { selector: "p" })).toBeInTheDocument();
+    // Listed: every dealership with a support conversation, whoever wrote first.
+    expect(screen.getByText("Dealerships with a support conversation. Waiting means the dealership's last message has no reply yet.")).toBeInTheDocument();
     expect(chatLink()).toHaveAccessibleName("Dealer chat 2 dealerships waiting");
     expect(chatLink()).toHaveAttribute("href", "/chats");
     expect(chatLink()).toHaveAttribute("aria-current", "page");
@@ -155,6 +157,52 @@ describe("staff dealer chat", () => {
     expect(inboxRows()[1]?.[2]).toBe("Answered");
     expect(chatLink()).toHaveAccessibleName("Dealer chat 1 dealership waiting");
     expect(screen.getByText("1 dealership waiting", { selector: "p" })).toBeInTheDocument();
+  });
+
+  it("The_inbox_is_read_again_every_minute_while_the_page_is_visible", async () => {
+    const { rig } = harborWaiting();
+    const timer = manualEvery();
+    renderStaffChat(paths.dealers, { every: timer.every });
+    await waitFor(() => {
+      expect(chatLink()).toHaveAccessibleName("Dealer chat 1 dealership waiting");
+    });
+    await appSettled();
+    const inboxReads = () => rig.chat.requests.filter((r) => r.path === "/ops/chat/inbox").length;
+    // A dealership writes and its nudge is lost.
+    const thread = rig.chat.seedSupport(summit);
+    rig.chat.postAs({ user: casey }, thread, "Hello");
+    const before = inboxReads();
+
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    act(() => {
+      timer.tick();
+    });
+    await appSettled();
+    expect(inboxReads()).toBe(before);
+
+    visibility.mockReturnValue("visible");
+    act(() => {
+      timer.tick();
+    });
+    await waitFor(() => {
+      expect(chatLink()).toHaveAccessibleName("Dealer chat 2 dealerships waiting");
+    });
+    expect(inboxReads()).toBe(before + 1);
+    visibility.mockRestore();
+  });
+
+  it("Nothing_is_read_on_the_timer_under_view_as", async () => {
+    const { rig } = harborWaiting();
+    const timer = manualEvery();
+    renderStaffChat("/view-as/not-a-dealer/overview", { every: timer.every });
+    expect(await screen.findByRole("heading", { level: 1, name: "Page not found" })).toBeInTheDocument();
+    await appSettled();
+    expect(timer.count()).toBe(0);
+    act(() => {
+      timer.tick();
+    });
+    await appSettled();
+    expect(rig.chat.requests.filter((r) => r.path.startsWith("/ops/chat") || r.path.includes("/chat/"))).toEqual([]);
   });
 
   it("A_missed_support_nudge_is_caught_up_on_reconnect", async () => {
@@ -245,6 +293,28 @@ describe("staff dealer chat", () => {
       expect(inboxRows()).toEqual([["Harbor Motors", "Trial", "Answered", "10 Dec 2026, 10:00 AM EST"]]);
     });
     expect(screen.getByText("No dealerships waiting", { selector: "p" })).toBeInTheDocument();
+  });
+
+  it("Reopening_a_conversation_from_the_inbox_announces_nothing_already_there", async () => {
+    const { rig, thread } = harborWaiting();
+    renderStaffChat(paths.staffChat.dealer(harbor));
+    expect(await screen.findByText("Who do we talk to about a paid contract?")).toBeInTheDocument();
+    await appSettled();
+    const user = userEvent.setup();
+    await user.click(within(screen.getByRole("navigation", { name: "Breadcrumb" })).getByRole("link", { name: "Dealer chat" }));
+    await waitFor(() => {
+      expect(rowDealers()).toEqual(["Harbor Motors"]);
+    });
+    rig.chat.deliver(rig.chat.postAs({ user: jordan }, thread, "Any news?").nudge);
+    await waitFor(() => {
+      expect(inboxRows()[0]?.[3]).toBe("10 Dec 2026, 10:00 AM EST");
+    });
+
+    // Back to the conversation (still in the cache without the new message): its first read brings it, and says nothing of it.
+    await user.click(within(inboxTable()).getByRole("link", { name: "Harbor Motors" }));
+    expect(await screen.findByText("Any news?")).toBeInTheDocument();
+    await appSettled();
+    expect(screen.getByTestId("chat-arrivals")).toBeEmptyDOMElement();
   });
 
   it("Staff_messages_show_the_address_and_you", async () => {
@@ -483,7 +553,7 @@ describe("staff dealer chat", () => {
     expect(await screen.findByRole("heading", { name: "No dealer has written yet" })).toBeInTheDocument();
     expect(
       screen.getByText(
-        "A dealership appears here once it writes to DealerDynamo support. To start a conversation, open the dealer from Dealers and choose Open chat.",
+        "A dealership appears here once it writes to support or you write to it. To start a conversation, open the dealer from Dealers and choose Open chat.",
       ),
     ).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Go to Dealers" })).toHaveAttribute("href", "/dealers");

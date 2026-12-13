@@ -46,12 +46,15 @@ function OneConversation({ source, now, random }: ConversationViewProps) {
   const start = useRef<HTMLParagraphElement>(null);
   const focusStart = useRef(false);
 
-  // Arrivals, judged while rendering: the highest sequence heard so far, and the lines said.
+  // Arrivals, judged while rendering: the highest sequence heard so far, and the lines said. The starting point is the first read that
+  // completes after this view mounted, not what the cache held on arrival: a conversation reopened with a warm cache would otherwise
+  // announce, on that read, messages the shell already announced while the person was elsewhere (or that were there before they came).
   const [heard, setHeard] = useState<{ upTo: number | undefined; lines: { id: number; text: string }[] }>({ upTo: undefined, lines: [] });
+  const firstReadDone = query.isFetchedAfterMount && !query.isFetching && query.status === "success";
   if (data !== undefined) {
     const highest = data.items.at(-1)?.seq ?? 0;
     if (heard.upTo === undefined) {
-      setHeard({ upTo: highest, lines: [] });
+      if (firstReadDone) setHeard({ upTo: highest, lines: [] });
     } else if (highest > heard.upTo) {
       const from = heard.upTo;
       const fresh = data.items.filter((i) => i.seq > from && !i.mine);
@@ -91,7 +94,7 @@ function OneConversation({ source, now, random }: ConversationViewProps) {
         {query.isError && isGone(query.error) ? (
           <ErrorState title={chatWords.gone} />
         ) : query.isError ? (
-          <ErrorState title={chatWords.loadFailed} detail={chatWords.loadFailedDetail} onRetry={() => void query.refetch()} />
+          <ErrorState title={chatWords.loadFailed} detail={chatWords.loadFailedDetail(query.error)} onRetry={() => void query.refetch()} />
         ) : (
           <Spinner label={chatWords.loading} showLabel />
         )}

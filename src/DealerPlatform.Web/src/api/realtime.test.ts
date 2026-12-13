@@ -190,6 +190,41 @@ describe("createRealtime", () => {
     expect(realtime.state()).toBe("stopped");
   });
 
+  it("A_close_reported_for_a_stop_changes_nothing", async () => {
+    // SignalR calls onclose when a connection is stopped too, not only when it is lost: after stop() that close is no loss.
+    const r = rig();
+    const realtime = createRealtime("dealer", r.deps);
+    const states: RealtimeState[] = [];
+    realtime.onState((s) => states.push(s));
+    await realtime.start();
+    r.last().resolve();
+    await flush();
+    const link = r.last();
+    await realtime.stop();
+    expect(link.stopped).toBe(true);
+    link.closed();
+    await flush();
+    expect(realtime.state()).toBe("stopped");
+    expect(r.retries.size).toBe(0);
+    expect(r.failed).toEqual([]);
+    expect(r.attempts).toHaveLength(1);
+
+    // A link stopped because its connect was answered after the attempt was given up: its close is no loss either.
+    const second = createRealtime("dealer", r.deps);
+    await second.start();
+    const late = r.last();
+    r.runTimeouts();
+    expect(r.failed).toEqual([2]);
+    late.resolve();
+    await flush();
+    expect(late.stopped).toBe(true);
+    late.closed();
+    await flush();
+    expect(r.failed).toEqual([2]);
+    expect(r.retries.size).toBe(1);
+    await second.stop();
+  });
+
   it("a connect failing after stop schedules nothing", async () => {
     const r = rig();
     const realtime = createRealtime("dealer", r.deps);

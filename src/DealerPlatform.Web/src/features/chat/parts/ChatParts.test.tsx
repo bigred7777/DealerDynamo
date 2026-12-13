@@ -119,7 +119,7 @@ describe("ColleagueList", () => {
   it("says when there is nobody to talk to", async () => {
     renderChat(<ColleagueList now={now} hrefFor={() => "/"} colleagues={[]} />);
     expect(screen.getByRole("heading", { name: "Nobody else at your dealership can chat yet" })).toBeInTheDocument();
-    expect(screen.getByText("When your dealership adds more people, they appear here with their status.")).toBeInTheDocument();
+    expect(screen.getByText("Colleagues appear here once they have accounts.")).toBeInTheDocument();
     expect(await axe(document.body)).toHaveNoViolations();
   });
 });

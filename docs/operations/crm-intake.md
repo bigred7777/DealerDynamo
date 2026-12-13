@@ -652,8 +652,9 @@ otherwise (never in CI by default).
       shows the campaign's MPS; per minute = MPS × 60).
 - [ ] **`webhook-update-failed` steps** (GET onboarding, `LastError`): re-run `messaging-service` or `subdomain` **within
       `Webhooks:RetiredRouteKeyGrace`** (7 days) of the failure.
-- [ ] **RCSI on.** `READ_COMMITTED_SNAPSHOT` is ON for the database (`SELECT is_read_committed_snapshot_on FROM sys.databases WHERE name =
-      DB_NAME()` answers 1): plain reads on the send, callback and onboarding paths must not wait on rows another transaction holds.
+- [ ] **RCSI must be on.** `READ_COMMITTED_SNAPSHOT` must be ON for the database (`SELECT is_read_committed_snapshot_on FROM sys.databases
+      WHERE name = DB_NAME()` answers 1): plain reads on the send, callback and onboarding paths must not wait on rows another transaction
+      holds, and chat's reads must not deadlock with its sends. The migrator does not switch it on.
 - [ ] **Kill switch off.** `Crm:Messaging:ForceLogging` unset or `false` (a warning is logged at startup when it is on outside Development).
 - [ ] **Spec 12 checklist** above answered.
 

@@ -43,7 +43,8 @@ const testClientImports = [
  */
 const signalRMessage =
   "The realtime connection is made in src/api/realtime.ts only: screens use the hooks in src/app/useRealtime.ts, tests the fake in src/test/fakeRealtime.ts.";
-const signalRImport = { regex: "^@microsoft/signalr(/|$)", message: signalRMessage };
+/** The package by name, a file inside it, or either by its path inside node_modules. */
+const signalRImport = { regex: "(^|/)@microsoft/signalr(/|$)", message: signalRMessage };
 
 /** src/api/realtime, however the path to it is written (as `clientModule`), and from its own folder. */
 const realtimeModule = "(^|/)api(/+\\.)*/+realtime(\\.[cm]?[jt]sx?)?$";
@@ -67,7 +68,7 @@ const testSupportImport = {
  */
 const unnamedImports = [
   { selector: `ImportExpression[source.value=/${eitherClientModule}/]`, message: writeClientMessage },
-  { selector: "ImportExpression[source.value=/^@microsoft\\/signalr(\\/|$)/]", message: signalRMessage },
+  { selector: "ImportExpression[source.value=/(^|\\/)@microsoft\\/signalr(\\/|$)/]", message: signalRMessage },
   {
     selector: "ImportExpression:not([source.type='Literal'])",
     message: "import() takes a plain string here, so the rules on what a file may import can be checked.",

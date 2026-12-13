@@ -19,11 +19,14 @@ import { useAuth } from "./useAuth";
  * nothing of chat runs. On the dealer chat pages (`/chats/...`) only: while the live connection is lost, one line says so in the banner region "Connection"
  * (mounted only then), and a hidden polite node there at all times says it to screen readers. Other staff pages keep their layout.
  */
+const viewAsPrefix = "/view-as";
+
 export function Shell({ children }: { children?: ReactNode }) {
   const { operator } = useAuth();
   const onChat = useMatch({ path: routePatterns.staffChat, end: false }) !== null;
   // Under a "view as" address (its start and loading pages use this frame too) nothing of chat runs: no entry, no count, no read.
-  const viewingAs = useMatch({ path: routePatterns.viewAs, end: false }) !== null;
+  // The prefix alone, so the bare `/view-as` and `/view-as/` (the not-found page in this frame) count too; any case, as the router matches.
+  const viewingAs = useMatch({ path: viewAsPrefix, end: false }) !== null;
   const reconnecting = useReconnecting();
   return (
     <ConsoleFrame

@@ -11,7 +11,8 @@ import { expectNoChatRequests } from "../../../test/chatSilence";
 import { fakeAccountServer, fakeEmail, fakeMe } from "../../../test/fakeAccount";
 import { fakeRealtime } from "../../../test/fakeRealtime";
 import { fakeAdminServer } from "../../../test/fixtures/admin";
-import { fakeUserId, type SeedMessage } from "../../../test/fixtures/chat";
+import { fakeChatServer, fakeUserId, type SeedMessage } from "../../../test/fixtures/chat";
+import { sessionChannelName } from "../../../app/AuthProvider";
 import { problemResponse } from "../../../test/handlers";
 import { renderApp } from "../../../test/renderApp";
 import { server } from "../../../test/server";
@@ -223,7 +224,7 @@ describe("the dealership's chat area: colleagues", () => {
     const rig = dealerChat({ users: [people[0] ?? { userId: me, displayName: "Me" }] });
     renderDealerChat("/chat", rig);
     expect(await screen.findByRole("heading", { level: 2, name: "Nobody else at your dealership can chat yet" })).toBeInTheDocument();
-    expect(screen.getByText("When your dealership adds more people, they appear here with their status.")).toBeInTheDocument();
+    expect(screen.getByText("Colleagues appear here once they have accounts.")).toBeInTheDocument();
     expect(await axe(document.body)).toHaveNoViolations();
   });
 
@@ -356,6 +357,78 @@ describe("the dealership's chat area: conversations", () => {
     expect(await screen.findByRole("textbox", { name: "Message" })).toHaveValue("");
   });
 
+  it("A_send_that_fails_after_leaving_is_kept_for_the_return_with_its_id", async () => {
+    const rig = dealerChat();
+    const thread = rig.chat.seedDirect(morgan, [from(morgan, "Hi")]);
+    const app = renderDealerChat(paths.chat.colleague(morgan), rig);
+    expect(await screen.findByText("Hi")).toBeInTheDocument();
+    await appSettled();
+    // The send is answered only after the person has left, and then refused by a problem on the server.
+    let answer: () => void = () => undefined;
+    const answered = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    const sentIds: unknown[] = [];
+    server.use(
+      http.post(
+        `/api/chat/threads/${thread}/messages`,
+        async ({ request }) => {
+          sentIds.push(((await request.json()) as { clientMessageId?: unknown }).clientMessageId);
+          await answered;
+          return problemResponse(500, "server-error", "Something went wrong.");
+        },
+        { once: true },
+      ),
+    );
+    const user = userEvent.setup();
+    await user.type(await screen.findByRole("textbox", { name: "Message" }), "About the trade-in");
+    await user.keyboard("{Enter}");
+    await waitFor(() => {
+      expect(sentIds).toHaveLength(1);
+    });
+    await user.click(within(menu()).getByRole("link", { name: "Colleagues" }));
+    await screen.findByRole("list", { name: "Your colleagues" });
+    answer();
+    await appSettled();
+
+    // Back: the text, the same "not sent" line, and "Send again" under the same id.
+    await user.click(screen.getByRole("link", { name: /^Morgan Lee/ }));
+    const box = await screen.findByRole("textbox", { name: "Message" });
+    expect(box).toHaveValue("About the trade-in");
+    expect(screen.getByText("Your message was not sent because of a problem on our side. Send it again in a moment.", { ignore: "[aria-live]" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Send again" }));
+    expect(await screen.findByText("About the trade-in", { ignore: "textarea, [aria-live]" })).toBeInTheDocument();
+    expect(rig.chat.messages(thread).map((m) => [m.body, m.clientMessageId])).toEqual([
+      ["Hi", expect.any(String)],
+      ["About the trade-in", sentIds[0]],
+    ]);
+    await appSettled();
+    // Sent: nothing is kept any more.
+    expect(app.queryClient.getQueryCache().findAll({ queryKey: ["chat", "unsent"] })).toHaveLength(0);
+  });
+
+  it("A_kept_failed_send_ends_with_the_session_cache", async () => {
+    const rig = dealerChat();
+    const thread = rig.chat.seedDirect(morgan, [from(morgan, "Hi")]);
+    const app = renderDealerChat(paths.chat.colleague(morgan), rig);
+    expect(await screen.findByText("Hi")).toBeInTheDocument();
+    rig.chat.failNext("POST", `/api/chat/threads/${thread}/messages`, 500);
+    const user = userEvent.setup();
+    await user.type(await screen.findByRole("textbox", { name: "Message" }), "About the trade-in");
+    await user.keyboard("{Enter}");
+    expect(await screen.findByRole("button", { name: "Send again" })).toBeInTheDocument();
+    await user.click(within(menu()).getByRole("link", { name: "Colleagues" }));
+    await screen.findByRole("list", { name: "Your colleagues" });
+    expect(app.queryClient.getQueryCache().findAll({ queryKey: ["chat", "unsent"] })).toHaveLength(1);
+    act(() => {
+      app.queryClient.clear();
+    });
+    expect(app.queryClient.getQueryCache().findAll({ queryKey: ["chat", "unsent"] })).toHaveLength(0);
+    await user.click(await screen.findByRole("link", { name: /^Morgan Lee/ }));
+    expect(await screen.findByRole("textbox", { name: "Message" })).toHaveValue("");
+    expect(screen.queryByRole("button", { name: "Send again" })).not.toBeInTheDocument();
+  });
+
   it("An_unknown_colleague_found_after_the_re_read_keeps_focus_on_the_heading", async () => {
     const rig = dealerChat();
     const nav = navigator();
@@ -445,6 +518,31 @@ describe("the dealership's chat area: counts and arrivals", () => {
     expect(shellArrivals()).not.toHaveTextContent("We replied");
   });
 
+  it("The_unread_counts_are_read_again_every_minute_while_the_page_is_visible", async () => {
+    const rig = dealerChat();
+    const thread = rig.chat.seedDirect(drew);
+    renderDealerChat("/chat", rig);
+    await screen.findByRole("list", { name: "Your colleagues" });
+    await appSettled();
+    const summaries = () => rig.chat.requests.filter((r) => r.method === "GET" && r.path === "/api/chat/summary").length;
+    // A message whose nudge was lost.
+    rig.chat.postAs({ user: drew }, thread, "Lost on the way");
+    const before = summaries();
+
+    // A hidden tab reads nothing on the timer.
+    const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    rig.clock.advance(60_000);
+    await appSettled();
+    expect(summaries()).toBe(before);
+
+    // Visible: the next minute reads the summary again, and the count catches up.
+    visibility.mockReturnValue("visible");
+    rig.clock.advance(60_000);
+    expect(await within(menu()).findByRole("link", { name: "Colleagues 1 unread" })).toBeInTheDocument();
+    expect(summaries()).toBe(before + 1);
+    visibility.mockRestore();
+  });
+
   it("The_support_entry_waits_for_the_summary", async () => {
     const rig = dealerChat();
     const held = rig.chat.hold("GET", "/api/chat/summary");
@@ -523,6 +621,59 @@ describe("the dealership's chat area: counts and arrivals", () => {
     opening.release();
     expect(await screen.findByText("Quick question")).toBeInTheDocument();
     expect(shellArrivals()).toBeEmptyDOMElement();
+    await appSettled();
+    // Announced once at most: the view's first read already holds it, so the view says nothing either.
+    expect(screen.getByTestId("chat-arrivals").textContent.split("New message").length - 1).toBeLessThanOrEqual(1);
+  });
+
+  it("Reopening_a_colleague_s_conversation_does_not_announce_again_what_the_shell_announced", async () => {
+    const rig = dealerChat();
+    const thread = rig.chat.seedDirect(morgan, [from(morgan, "Hi")]);
+    renderDealerChat(paths.chat.colleague(morgan), rig);
+    expect(await screen.findByText("Hi")).toBeInTheDocument();
+    await appSettled();
+    const user = userEvent.setup();
+    await user.click(within(menu()).getByRole("link", { name: "Colleagues" }));
+    await screen.findByRole("list", { name: "Your colleagues" });
+    await appSettled();
+    rig.chat.deliver(rig.chat.postAs({ user: morgan }, thread, "While you were away").nudge);
+    await waitFor(() => {
+      expect(shellArrivals()).toHaveTextContent("New message from Morgan Lee");
+    });
+
+    // Back to the conversation: the cache still holds the old page, the first read brings the new message; it is not said again.
+    await user.click(screen.getByRole("link", { name: /^Morgan Lee/ }));
+    expect(await screen.findByText("While you were away")).toBeInTheDocument();
+    await appSettled();
+    expect(screen.getByTestId("chat-arrivals")).toBeEmptyDOMElement();
+
+    // A message after that first read is announced by the view, once.
+    rig.chat.deliver(rig.chat.postAs({ user: morgan }, thread, "One more").nudge);
+    await waitFor(() => {
+      expect(screen.getByTestId("chat-arrivals")).toHaveTextContent("New message from Morgan Lee");
+    });
+    expect(screen.getByTestId("chat-arrivals").querySelectorAll("p")).toHaveLength(1);
+  });
+
+  it("Reopening_support_does_not_announce_again_what_the_shell_announced", async () => {
+    const rig = dealerChat();
+    const thread = rig.chat.seedSupport(fakeMe.tenantId, [{ from: { staff: staffSubject }, body: "How can we help?" }]);
+    renderDealerChat(paths.chat.support, rig);
+    expect(await screen.findByText("How can we help?")).toBeInTheDocument();
+    await appSettled();
+    const user = userEvent.setup();
+    await user.click(within(menu()).getByRole("link", { name: "Colleagues" }));
+    await screen.findByRole("list", { name: "Your colleagues" });
+    await appSettled();
+    rig.chat.deliver(rig.chat.postAs({ staff: staffSubject }, thread, "We fixed it").nudge);
+    await waitFor(() => {
+      expect(shellArrivals()).toHaveTextContent("New message in DealerDynamo support");
+    });
+
+    await user.click(within(menu()).getByRole("link", { name: /^DealerDynamo support/ }));
+    expect(await screen.findByText("We fixed it")).toBeInTheDocument();
+    await appSettled();
+    expect(screen.getByTestId("chat-arrivals")).toBeEmptyDOMElement();
   });
 
   it("A_message_while_support_is_being_read_is_neither_counted_nor_announced_by_the_shell", async () => {
@@ -671,7 +822,7 @@ describe("the dealership's chat area: support", () => {
 
     renderDealerChat(paths.chat.support, rig);
     expect(await screen.findByRole("heading", { level: 2, name: "DealerDynamo support is not available to you" })).toBeInTheDocument();
-    expect(screen.getByText("Ask your dealership's administrator if you need to write to DealerDynamo.")).toBeInTheDocument();
+    expect(screen.getByText("Your account does not include DealerDynamo support.")).toBeInTheDocument();
     expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
     expect(await axe(document.body)).toHaveNoViolations();
     await appSettled();
@@ -723,5 +874,100 @@ describe("the dealership's chat area: support", () => {
     renderDealerChat(paths.chat.support, rig);
     expect(await screen.findByRole("heading", { level: 2, name: "DealerDynamo support is not available to you" })).toBeInTheDocument();
     expect(await axe(document.body)).toHaveNoViolations();
+  });
+});
+
+describe("the dealership's chat area: when the account changes", () => {
+  const bee = fakeUserId(60);
+  const secret = "Our texts stopped on Tuesday";
+
+  /** Account A on its support conversation, with a colleague in the list; then refused (the dealer suspended meanwhile). */
+  async function aRefused() {
+    const rig = dealerChat();
+    rig.chat.seedSupport(fakeMe.tenantId, [from(me, secret)]);
+    const app = renderDealerChat(paths.chat.support, rig);
+    expect(await screen.findByText(secret)).toBeInTheDocument();
+    await appSettled();
+    expect(within(menu()).getByRole("link", { name: "Colleagues" })).toBeInTheDocument();
+    const cached = () => JSON.stringify(app.queryClient.getQueryCache().getAll().map((query) => query.state.data));
+    expect(cached()).toContain("Morgan Lee");
+    expect(cached()).toContain(secret);
+    rig.account.state.refused = true;
+    server.use(http.all("/api/chat/*", () => problemResponse(403, "tenant-access-denied", "Access denied.")));
+    return { rig, app, cached };
+  }
+
+  /** Account B's server: a different dealership user whose chat reads stay unanswered. */
+  function bSignsIn() {
+    server.use(...fakeAccountServer({ kind: "dealerUser", session: "full", accountId: bee }).handlers);
+    const chat = fakeChatServer({
+      caller: { kind: "dealer", userId: bee, supportPermission: false },
+      tenantId: fakeMe.tenantId,
+      users: [{ userId: bee, displayName: "Bee Example" }],
+    });
+    server.use(...chat.handlers);
+    const held = [chat.hold("GET", "/api/chat/summary"), chat.hold("GET", "/api/chat/colleagues"), chat.hold("GET", "/api/chat/support")];
+    return { chat, held };
+  }
+
+  function expectNothingOfA(cached: () => string) {
+    expect(screen.queryByText(secret)).not.toBeInTheDocument();
+    expect(screen.queryByText("Morgan Lee")).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /DealerDynamo support/ })).not.toBeInTheDocument();
+    expect(cached()).not.toContain(secret);
+    expect(cached()).not.toContain("Morgan Lee");
+  }
+
+  it("Another_tab_signing_in_as_someone_else_shows_none_of_the_previous_account_s_chat", async () => {
+    const { cached } = await aRefused();
+    act(() => {
+      fakeRealtime().emit("presence", { userId: morgan });
+    });
+    expect(await screen.findByRole("heading", { level: 1, name: "You cannot use this page" })).toBeInTheDocument();
+
+    const b = bSignsIn();
+    new BroadcastChannel(sessionChannelName).postMessage("started");
+    await b.held[0]?.arrived;
+    expectNothingOfA(cached);
+    b.held.forEach((hold) => {
+      hold.release();
+    });
+    await appSettled();
+    expectNothingOfA(cached);
+  });
+
+  it("A_check_that_could_not_reach_the_server_and_then_finds_someone_else_shows_none_of_the_previous_account_s_chat", async () => {
+    const { cached } = await aRefused();
+    server.use(http.get("/ops/me", () => problemResponse(503, "unavailable", "Unavailable.")));
+    act(() => {
+      fakeRealtime().emit("presence", { userId: morgan });
+    });
+    expect(await screen.findByRole("heading", { level: 1, name: "DealerDynamo cannot be reached right now" })).toBeInTheDocument();
+
+    const b = bSignsIn();
+    await userEvent.setup().click(screen.getByRole("button", { name: "Try again" }));
+    await b.held[0]?.arrived;
+    expectNothingOfA(cached);
+  });
+
+  it("A_check_that_finds_the_same_account_keeps_its_chat", async () => {
+    const rig = dealerChat();
+    rig.chat.seedSupport(fakeMe.tenantId, [from(me, secret)]);
+    const app = renderDealerChat(paths.chat.support, rig);
+    expect(await screen.findByText(secret)).toBeInTheDocument();
+    await appSettled();
+    const queries = app.queryClient.getQueryCache().getAll().length;
+    // One chat read is refused, but the account is still allowed in: nothing is cleared.
+    server.use(http.get("/api/chat/colleagues", () => problemResponse(403, "tenant-access-denied", "Access denied."), { once: true }));
+    act(() => {
+      fakeRealtime().emit("presence", { userId: morgan });
+    });
+    await waitFor(() => {
+      expect(rig.account.requests.filter((r) => r.path === "/api/me").length).toBeGreaterThan(1);
+    });
+    await appSettled();
+    expect(screen.getByText(secret)).toBeInTheDocument();
+    expect(app.queryClient.getQueryCache().getAll().length).toBeGreaterThanOrEqual(queries);
+    expect(JSON.stringify(app.queryClient.getQueryCache().getAll().map((query) => query.state.data))).toContain(secret);
   });
 });

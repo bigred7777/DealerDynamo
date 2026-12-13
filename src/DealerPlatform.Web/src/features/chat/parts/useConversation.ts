@@ -1,11 +1,12 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { focusManager, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { isSessionEnded } from "../../../api/queryClient";
 import { useAppMutation } from "../../../api/useAppMutation";
 import { useRealtimeEvent } from "../../../app/useRealtime";
 import {
   catchUpTake,
   ChatSendError,
+  retryable,
   claimedBy,
   contiguousTop,
   maxCatchUpReads,
@@ -18,8 +19,9 @@ import {
   type ChatItem,
   type ConversationPage,
   type RandomFill,
+  type SendFailureKind,
 } from "../chatModel";
-import type { ConversationSource } from "../chatQueries";
+import { chatKeys, type ConversationSource } from "../chatQueries";
 import { useDocumentVisible } from "./onScreen";
 
 /** The send under way or the last one that failed: at most one per conversation. */
@@ -34,6 +36,24 @@ export interface SendAttempt {
   /** A refusal because the dealer is closed: how many times the conversation had been read by then (a later read may say otherwise). */
   refusedAtRead?: number;
 }
+
+/**
+ * A failed send kept for its conversation in the query cache, under `chatKeys.unsent`: the person who left before it failed finds it
+ * again on return (the text, the same "not sent" line, "Send again" under the same client id). Only failures worth sending again are
+ * kept. Being under the chat root, it goes with the cache when the session ends. Held only in memory, never logged.
+ */
+interface KeptSend {
+  clientMessageId: string;
+  body: string;
+  afterSeq: number;
+  kind: SendFailureKind;
+  retryAfterSeconds: number | undefined;
+}
+
+const keptAttempt = (kept: KeptSend | undefined): SendAttempt | undefined =>
+  kept === undefined
+    ? undefined
+    : { clientMessageId: kept.clientMessageId, body: kept.body, afterSeq: kept.afterSeq, state: "failed", failure: new ChatSendError(kept.kind, kept.retryAfterSeconds) };
 
 /**
  * Reads the newest page, or catches up from the highest sequence held with no gap below it (`contiguousTop`, never simply the last
@@ -107,7 +127,12 @@ export function useConversation(source: ConversationSource, { newestOnScreen, ra
     setEarlier({ loading: true, failed: false });
     try {
       const page = await source.read({ before: lowest, take: pageTake });
-      queryClient.setQueryData<ConversationPage>(key, (current) => mergePage(current, page, "before"));
+      // Nothing held any more (the cache was cleared: the session ended): the page belongs to nobody and creates no entry. The list no
+      // longer starts where this page was asked to end (a fresh start from the newest page came meanwhile): put below it, the page would
+      // leave a silent hole, so it is dropped; "Show earlier messages" reaches what lies between.
+      queryClient.setQueryData<ConversationPage>(key, (current) =>
+        current === undefined || current.items[0]?.seq !== lowest ? current : mergePage(current, page, "before"),
+      );
       setEarlier({ loading: false, failed: false });
     } catch {
       setEarlier({ loading: false, failed: true });
@@ -116,7 +141,20 @@ export function useConversation(source: ConversationSource, { newestOnScreen, ra
 
   // ------------------------------------------------------------------ sending
 
-  const [attempt, setAttempt] = useState<SendAttempt | undefined>(undefined);
+  const keptKey = useMemo(() => chatKeys.unsent(key), [key]);
+  const [attempt, setAttempt] = useState<SendAttempt | undefined>(() => keptAttempt(queryClient.getQueryData<KeptSend>(keptKey)));
+  const keep = useCallback(
+    (kept: KeptSend | undefined) => {
+      if (kept === undefined) {
+        queryClient.removeQueries({ queryKey: keptKey, exact: true });
+        return;
+      }
+      // Kept until sent, changed or the session ends: never collected while the person is elsewhere.
+      queryClient.setQueryDefaults(chatKeys.unsentRoot, { gcTime: Infinity });
+      queryClient.setQueryData<KeptSend>(keptKey, kept);
+    },
+    [queryClient, keptKey],
+  );
   const [refused, setRefused] = useState(false);
   const sendMutation = useAppMutation({
     mutationFn: ({ clientMessageId, body }: { clientMessageId: string; body: string }, { api }) => source.send(api, clientMessageId, body),
@@ -139,6 +177,8 @@ export function useConversation(source: ConversationSource, { newestOnScreen, ra
         const failure = sendFailureOf(error, null);
         const reads = queryClient.getQueryState(key)?.dataUpdateCount ?? 0;
         setAttempt({ clientMessageId, body, afterSeq, state: "failed", failure, ...(failure.kind === "closed" ? { refusedAtRead: reads } : {}) });
+        // Kept for the conversation even if the person has left it meanwhile (this runs whether or not the page is still there).
+        keep(retryable.has(failure.kind) ? { clientMessageId, body, afterSeq, kind: failure.kind, retryAfterSeconds: failure.retryAfterSeconds } : undefined);
         if (failure.kind === "cannotReceive") setRefused(true);
         if (failure.kind === "closed") void queryClient.invalidateQueries({ queryKey: key, exact: true });
         return false;
@@ -146,12 +186,13 @@ export function useConversation(source: ConversationSource, { newestOnScreen, ra
       const { page, gap } = withItem(queryClient.getQueryData<ConversationPage>(key), stored);
       queryClient.setQueryData<ConversationPage>(key, page);
       setAttempt(undefined);
+      keep(undefined);
       // Stored past a message not seen yet (its nudge was lost): catch up to fill the gap.
       if (gap) void queryClient.invalidateQueries({ queryKey: key, exact: true });
       for (const after of source.afterWrite) void queryClient.invalidateQueries({ queryKey: after });
       return true;
     },
-    [attempt, key, queryClient, random, sendNow, source.afterWrite],
+    [attempt, key, keep, queryClient, random, sendNow, source.afterWrite],
   );
 
   // Refused because the dealer was closed, and a read since then says it is open (reopened during the visit): the conversation's word
@@ -167,7 +208,8 @@ export function useConversation(source: ConversationSource, { newestOnScreen, ra
   /** The text was changed after a failure: the next send is a new message with a new client id. */
   const dropFailure = useCallback(() => {
     setAttempt((current) => (current?.state === "failed" ? undefined : current));
-  }, []);
+    keep(undefined);
+  }, [keep]);
 
   // ------------------------------------------------------------------ the read marker (dealership side)
 
@@ -175,7 +217,9 @@ export function useConversation(source: ConversationSource, { newestOnScreen, ra
   const markMutation = useAppMutation({
     mutationFn: (seq: number, { api }) => (source.markRead === undefined ? Promise.resolve() : source.markRead(api, seq)),
     // On the mutation, not on `mutate`: a marker answered after the conversation was left (the person moved on at once) must still
-    // move the cached marker and re-read the counts, or the menu keeps counting messages already read.
+    // move the cached marker and re-read the counts, or the menu keeps counting messages already read. The mutation's options follow
+    // the latest render, so `key` and `source` here are this conversation's only because each conversation gets its own hook instance:
+    // `ConversationView` is keyed by `source.key`, and `DirectPage` and the staff page remount per id. Keep it so.
     onSuccess: (_answer, seq) => {
       queryClient.setQueryData<ConversationPage>(key, (current) =>
         current === undefined ? current : { ...current, lastReadSeq: Math.max(current.lastReadSeq ?? 0, seq) },
@@ -185,8 +229,21 @@ export function useConversation(source: ConversationSource, { newestOnScreen, ra
   });
   /** The newest sequence asked for: never asked for again or below, unless that request failed. */
   const asked = useRef(0);
-  /** A request failed while the document was visible: the next one waits until it has been hidden and shown again. */
-  const failed = useRef(false);
+  /**
+   * The newest sequence on screen when a request failed: the next request waits for a newer message on screen, the window regaining
+   * focus, or the document being hidden and shown again. Never a timed retry.
+   */
+  const failedAt = useRef<number | undefined>(undefined);
+  const [focusRearms, setFocusRearms] = useState(0);
+  useEffect(
+    () =>
+      focusManager.subscribe((focused) => {
+        if (!focused || failedAt.current === undefined) return;
+        failedAt.current = undefined;
+        setFocusRearms((n) => n + 1);
+      }),
+    [],
+  );
   // Never past a gap: what lies above one has not been shown yet.
   const newest = data === undefined ? 0 : contiguousTop(data.items);
   const read = data?.lastReadSeq ?? 0;
@@ -194,19 +251,21 @@ export function useConversation(source: ConversationSource, { newestOnScreen, ra
   const canMark = source.markRead !== undefined && data !== undefined;
   useEffect(() => {
     if (!visible) {
-      failed.current = false;
+      failedAt.current = undefined;
       return;
     }
-    if (!canMark || !newestOnScreen || marking || failed.current || newest <= read || newest <= asked.current) return;
+    const waitingAfterFailure = failedAt.current !== undefined && newest <= failedAt.current;
+    if (!canMark || !newestOnScreen || marking || waitingAfterFailure || newest <= read || newest <= asked.current) return;
+    failedAt.current = undefined;
     const previous = asked.current;
     asked.current = newest;
     markNow(newest, {
       onError: () => {
         asked.current = previous;
-        failed.current = true;
+        failedAt.current = newest;
       },
     });
-  }, [canMark, markNow, marking, newest, newestOnScreen, read, visible]);
+  }, [canMark, markNow, marking, newest, newestOnScreen, read, visible, focusRearms]);
 
   const pending = attempt?.state === "sending" && !(data !== undefined && claimedBy(data.items, attempt)) ? attempt : undefined;
 

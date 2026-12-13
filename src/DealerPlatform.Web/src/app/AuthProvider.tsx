@@ -32,6 +32,13 @@ type Snapshot =
 
 const mfaEnrollmentRequired = problemType("mfa-enrollment-required");
 
+/** The signed-in account a snapshot is about (kind and id), or undefined when nobody is. */
+function accountKey(snapshot: Snapshot): string | undefined {
+  if (snapshot.state === "staff") return `staff:${snapshot.operator.id}`;
+  if (snapshot.state === "dealerUser") return `dealer:${snapshot.user.userId}`;
+  return undefined;
+}
+
 /**
  * The channel on which this browser's tabs tell each other that the session changed. A message is one of these two words and
  * nothing else: no account, no address. "ended": a tab signed out or found its session expired. "started": a tab signed in.
@@ -177,8 +184,27 @@ export function AuthProvider({ children }: { children: ReactNode }) {
    * The session has ended: later answers to its mutations are dropped (`markSessionEnded`), its toasts are dismissed, guards wait
    * (`ending`), and the person is taken to sign-in, where the query cache is cleared on arrival.
    */
+  // The signed-in account whose data the query cache may hold: set when one is applied, forgotten when its session ends.
+  const cacheAccountRef = useRef<string | undefined>(undefined);
+
+  /**
+   * A check (`refresh`) found that the account this tab was signed in as has gone (nobody, someone else, or the account refused): its
+   * session is over, as after an expiry, but the guard page the new state shows is the right page, so there is no trip to sign-in.
+   * Later answers to its writes are dropped, its views as a dealer and toasts forgotten, and the query cache cleared now, so nothing it
+   * read (chat above all) is shown to whoever comes next.
+   */
+  const endSessionInPlace = useCallback(() => {
+    markSessionEnded();
+    forgetViewAsSessions();
+    toastsRef.current?.dismissAll();
+    resetAntiforgery();
+    cacheAccountRef.current = undefined;
+    queryClient.clear();
+  }, [queryClient]);
+
   const leaveForSignIn = useCallback(
     (notice: SignInNotice) => {
+      cacheAccountRef.current = undefined;
       markSessionEnded();
       // Views as a dealer belong to this sign-in: forgotten in memory (they end by themselves on the server).
       forgetViewAsSessions();
@@ -231,9 +257,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const next = await probe();
     // A later check (or a sign-out) has started since: its answer wins.
     if (run === probeRunRef.current) {
+      const previous = cacheAccountRef.current;
+      const nextAccount = accountKey(next);
+      // "Unavailable" says nothing about who is signed in: the cache waits for an answer that does (the same account keeps it).
+      const unknown = next.state === "signedOut" && next.signedOutReason === "unavailable";
+      if (previous !== undefined && nextAccount !== previous && !unknown) {
+        endSessionInPlace();
+      }
+      if (nextAccount !== undefined) {
+        cacheAccountRef.current = nextAccount;
+      }
       apply(next);
     }
-  }, [apply]);
+  }, [apply, endSessionInPlace]);
 
   useEffect(() => {
     void refresh();
@@ -320,13 +356,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         // As in `sessionStarted`: the generation tag covers `sessionFor`; this keeps `isRemembered` in agreement.
         forgetViewAsSessions();
         resetAntiforgery();
+        // Whatever an earlier account of this tab left in the cache (a session refused here, then checked) is not the new one's.
+        cacheAccountRef.current = undefined;
+        queryClient.clear();
         void refresh();
       } else if (current.state === "loading") {
         // The first check may have been answered before the other tab's session ended: check again.
         void refresh();
       }
     };
-  }, [leaveForSignIn, refresh]);
+  }, [leaveForSignIn, refresh, queryClient]);
 
   // Keyed on the location object, not the pathname: a replace to /sign-in from /sign-in is still an arrival. The page that used the
   // data has unmounted by now (guards wait while `endingSession` is true), so nothing refetches and nothing refills the cache.
@@ -357,7 +396,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (tasks.length > 0) {
       let giveUp: ReturnType<typeof setTimeout> | undefined;
       await Promise.race([
-        Promise.allSettled(tasks.map((task) => task())),
+        // Each task starts on its own turn, so one that throws before returning a promise is a failure like any other, not a stop.
+        Promise.allSettled(tasks.map((task) => Promise.resolve().then(task))),
         new Promise<void>((resolve) => {
           giveUp = setTimeout(resolve, beforeSignOutTimeoutMs);
         }),

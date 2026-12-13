@@ -7,16 +7,17 @@ import {
   escapeRegExp,
   expectAccessibleAtBothWidths,
   expectSameWindow,
+  gotoWithHub,
   logTraffic,
   markWindow,
   messageLog,
   messageWith,
-  nextChatPush,
   routeHub,
   runId,
   seedMessages,
   supportThreadId,
   tabTo,
+  watchChatPush,
   watchSockets,
   withHiddenPart,
   type HubSwitch,
@@ -32,6 +33,11 @@ import { startViewAs, stopViewAs } from "./support/viewAs";
 // order and build on each other (the conversation grows). The file ends by suspending, reactivating and closing the test dealer, so it is
 // never left waiting in the development database's inbox.
 // Colleague chat cannot be driven here: a dealership has only its first administrator (no way to add a second user yet).
+//
+// STAFF SEND BUDGET: the server takes at most 30 new messages a minute from one staff account, and every test here sends as the same
+// development operator. This file sends 28 (scenario 2: 1, scenario 1: 1, scenario 5's seed: 24, the dropped connection: 1, forced
+// colours: 1), and the tests can run inside one minute. Adding a staff send here (or a seed of more than 24) can make a later one answer
+// 429: count before adding one, and keep this line current. (The production project, `npm run e2e:build`, sends 1 more in its own run.)
 
 // A sign-in may wait up to 30 seconds for a fresh authenticator code, and a reconnect follows a back-off of up to 10 seconds a step.
 test.describe.configure({ mode: "serial", timeout: 180_000 });
@@ -62,6 +68,8 @@ let staff: Page;
 let dealerPage: Page;
 let staffHub: HubSwitch;
 let dealerHub: HubSwitch;
+/** The test dealer while it is still open (cleared once the last test has closed it). */
+let toRetire: TestDealer | undefined;
 
 test.beforeAll(async ({ browser }) => {
   staffContext = await browser.newContext({ storageState: operatorStorageState });
@@ -69,6 +77,7 @@ test.beforeAll(async ({ browser }) => {
   staff = await staffContext.newPage();
   watchSockets(staff);
   dealer = await createTestDealer(staff, "chat");
+  toRetire = dealer;
 
   adminContext = await signedOutContext(browser);
   dealerHub = await routeHub(adminContext, "/hubs/notifications");
@@ -80,6 +89,11 @@ test.beforeAll(async ({ browser }) => {
 
 test.afterAll(async () => {
   await adminContext?.close();
+  // A run that failed before the last test leaves its dealer open (and maybe waiting in the development inbox): close it, best effort,
+  // with the staff page still signed in (never a new sign-in).
+  if (toRetire !== undefined && staffContext !== undefined && !staff.isClosed()) {
+    await changeTestDealerStatus(staff, toRetire, "Close").catch(() => undefined);
+  }
   await staffContext?.close();
 });
 
@@ -123,7 +137,7 @@ test("the administrator's Colleagues page says nobody else can chat yet", async 
   const heading = dealerPage.getByRole("heading", { level: 1, name: "Colleagues" });
   await expect(heading).toBeFocused();
   await expect(dealerPage.getByText("Nobody else at your dealership can chat yet")).toBeVisible();
-  await expect(dealerPage.getByText("When your dealership adds more people, they appear here with their status.")).toBeVisible();
+  await expect(dealerPage.getByText("Colleagues appear here once they have accounts.")).toBeVisible();
   const menu = dealerPage.getByRole("navigation", { name: "Main menu" });
   await expect(menu.getByRole("link")).toHaveText(["Colleagues", "DealerDynamo support", "Administration"]);
   await expect(dealerPage.getByText(`${dealer.name} Chat`, { exact: true })).toBeVisible();
@@ -156,12 +170,12 @@ test("staff start a conversation from the dealer's page and the administrator's 
   await expect(staff.getByText("The dealership sees every staff reply as from DealerDynamo support.")).toBeVisible();
   await expectAccessibleAtBothWidths(staff, "a dealer's conversation, never written");
 
-  const pushed = nextChatPush(dealerPage, "/hubs/notifications");
+  const pushed = watchChatPush(dealerPage, "/hubs/notifications", "message");
   await staff.getByRole("textbox", { name: "Message" }).fill(firstFromStaff);
   await staff.getByRole("button", { name: "Send" }).click();
   await expect(messageWith(staff, firstFromStaff)).toContainText("You");
 
-  await pushed;
+  await pushed.received();
   await expect(adminChatLink(dealerPage)).toHaveAccessibleName(withHiddenPart("Chat", "1 unread"), live);
   await expectSameWindow(dealerPage, mark, "the administrator's count");
   await expectAccessibleAtBothWidths(dealerPage, "the administration overview with 1 unread");
@@ -186,24 +200,25 @@ test("staff start a conversation from the dealer's page and the administrator's 
 // Scenario 1: the administrator writes; staff see the dealer waiting without a reload; staff reply; the administrator sees "DealerDynamo
 // support" and the reply without a reload; the inbox says Answered.
 test("the administrator writes, staff see the dealer waiting, reply, and the inbox says Answered", async () => {
-  await staff.goto("/chats");
+  // Each page's connection has answered its handshake before anything is sent, so a push cannot be missed while it connects.
+  await gotoWithHub(staff, "/chats", "/hubs/staff");
   await expect(staff.getByRole("heading", { level: 1, name: "Dealer chat" })).toBeVisible();
   await expect(inboxRow(staff)).toContainText("Answered");
   const staffMark = await markWindow(staff);
 
-  await dealerPage.goto("/chat/support");
+  await gotoWithHub(dealerPage, "/chat/support", "/hubs/notifications");
   await expect(dealerPage.getByRole("heading", { level: 1, name: "DealerDynamo support" })).toBeVisible();
   await expect(messageWith(dealerPage, firstFromStaff)).toBeVisible();
   const dealerMark = await markWindow(dealerPage);
 
-  const staffPushed = nextChatPush(staff, "/hubs/staff");
+  const staffPushed = watchChatPush(staff, "/hubs/staff", "support");
   const box = dealerPage.getByRole("textbox", { name: "Message" });
   await box.fill(fromDealer);
   await box.press("Enter");
   await expect(messageWith(dealerPage, fromDealer)).toContainText("You");
   await expect(box).toHaveValue("");
 
-  await staffPushed;
+  await staffPushed.received();
   await expect(inboxRow(staff)).toContainText(/Waiting since /, live);
   await expect(dealerChatLink(staff)).toHaveAccessibleName(/^Dealer chat\s*\d+ dealerships? waiting$/, live);
   await expectSameWindow(staff, staffMark, "the staff inbox");
@@ -215,12 +230,12 @@ test("the administrator writes, staff see the dealer waiting, reply, and the inb
   await expect(staff.getByText(/^Waiting since /)).toBeVisible();
   await expectAccessibleAtBothWidths(staff, "a dealer's conversation, waiting");
 
-  const dealerPushed = nextChatPush(dealerPage, "/hubs/notifications");
+  const dealerPushed = watchChatPush(dealerPage, "/hubs/notifications", "message");
   await staff.getByRole("textbox", { name: "Message" }).fill(fromStaff);
   await staff.getByRole("textbox", { name: "Message" }).press("Enter");
   await expect(messageWith(staff, fromStaff)).toContainText("You");
 
-  await dealerPushed;
+  await dealerPushed.received();
   await expect(messageWith(dealerPage, fromStaff)).toContainText("DealerDynamo support", live);
   await expectSameWindow(dealerPage, dealerMark, "the administrator's conversation");
   await expect(dealerPage.getByText(operatorEmail())).toHaveCount(0);
@@ -281,7 +296,7 @@ test("keyboard only: open support, write, send and reach Show earlier messages",
 // the connection is back, without a reload.
 test("a dropped connection says Reconnecting and catches up when it is back", async () => {
   // The administrator on support; staff on the dealer's conversation.
-  await staff.goto(`/chats/${dealer.id}`);
+  await gotoWithHub(staff, `/chats/${dealer.id}`, "/hubs/staff");
   await expect(staff.getByRole("heading", { level: 1, name: dealer.name })).toBeVisible();
   const dealerMark = await markWindow(dealerPage);
   const staffMark = await markWindow(staff);
@@ -312,6 +327,15 @@ test("a dropped connection says Reconnecting and catches up when it is back", as
   await expect(staffLine).toHaveCount(0, reconnect);
   await expect(messageWith(staff, whileDroppedToStaff)).toContainText(admin.name, live);
   await expectSameWindow(staff, staffMark, "the staff catch-up");
+
+  // The same line on the staff inbox.
+  await gotoWithHub(staff, "/chats", "/hubs/staff");
+  await expect(staff.getByRole("heading", { level: 1, name: "Dealer chat" })).toBeVisible();
+  await staffHub.drop();
+  await expect(staff.getByRole("region", { name: "Connection" })).toContainText(reconnectingLine);
+  await expectAccessibleAtBothWidths(staff, "the staff inbox while reconnecting");
+  staffHub.allow();
+  await expect(staff.getByRole("region", { name: "Connection" })).toHaveCount(0, reconnect);
 });
 
 // Scenario 6 (the rest): the pages and states not reached above, axe with colour contrast at 1280 and 1024 px. Forced colours on the
@@ -332,9 +356,10 @@ test("every other chat page and state passes axe in a real browser at 1280 and 1
   await expectAccessibleAtBothWidths(staff, "a staff conversation for an unknown dealer");
   await staff.goto("/chats/not-a-dealer-id");
   await expect(staff.getByRole("heading", { level: 1, name: "Page not found" })).toBeVisible();
+  await expectAccessibleAtBothWidths(staff, "a staff conversation address that is not a dealer id");
 
   // Forced colours: a new reply gives the administration menu a count.
-  await dealerPage.goto("/admin");
+  await gotoWithHub(dealerPage, "/admin", "/hubs/notifications");
   await expect(adminChatLink(dealerPage)).toHaveAccessibleName("Chat");
   await staff.goto(`/chats/${dealer.id}`);
   await staff.getByRole("textbox", { name: "Message" }).fill(`E2E test reply for the forced colours check (${run})`);
@@ -342,7 +367,7 @@ test("every other chat page and state passes axe in a real browser at 1280 and 1
   await expect(adminChatLink(dealerPage)).toHaveAccessibleName(withHiddenPart("Chat", "1 unread"), live);
   await dealerPage.emulateMedia({ forcedColors: "active" });
   // The count keeps an edge of its own when forced colours drop its background.
-  const count = adminChatLink(dealerPage).locator("span").first();
+  const count = adminChatLink(dealerPage).locator("span:has(> [aria-hidden=\"true\"])");
   await expect(count).toHaveCSS("border-top-style", "solid");
   await expectNoAxeViolations(dealerPage, "the administration menu with a count in forced colours", { forcedColors: true });
   await dealerPage.goto("/chat/support");
@@ -417,6 +442,7 @@ test("a suspended and a closed dealer's conversation, and the test dealer retire
   await expect(staff.getByRole("textbox", { name: "Message" })).toHaveCount(0);
   await expectAccessibleAtBothWidths(staff, "a closed dealer's conversation");
 
+  toRetire = undefined;
   await staff.goto("/chats");
   await expect(inboxRow(staff)).toContainText("Closed. No reply possible.");
   await expectAccessibleAtBothWidths(staff, "the staff inbox with a closed dealer");

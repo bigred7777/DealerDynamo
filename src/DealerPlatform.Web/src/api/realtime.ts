@@ -57,7 +57,8 @@ export interface HubLink {
 
 /**
  * Opens a connection to the hub at `url`. `receive` gets every server-to-client invocation by method name; `closed` is called once
- * if an open connection is lost (not when it is stopped, and not when the attempt itself fails: the promise rejects then).
+ * when an open connection closes: lost, or stopped (SignalR reports a stop as a close too; the client ignores a close of a link it has
+ * stopped or let go). Not when the attempt itself fails: the promise rejects then.
  */
 export type ConnectFn = (
   url: string,

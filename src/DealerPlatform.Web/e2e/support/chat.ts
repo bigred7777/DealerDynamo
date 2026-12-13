@@ -75,36 +75,77 @@ export function watchSockets(page: Page): void {
   });
 }
 
+/** Whether `payload` (one WebSocket frame: SignalR JSON messages, each ending in the record separator) holds a `chat(type, ...)` push. */
+function holdsChatPush(payload: string, type: string): boolean {
+  return payload
+    .split("\u001e")
+    .filter((part) => part.trim() !== "")
+    .some((part) => {
+      try {
+        const message = JSON.parse(part) as { target?: unknown; arguments?: unknown };
+        return message.target === "chat" && Array.isArray(message.arguments) && message.arguments[0] === type;
+      } catch {
+        return false;
+      }
+    });
+}
+
+/** A watch for one push, started before the action that should cause it (see `watchChatPush`). */
+export interface ChatPushWatch {
+  /** Waits for the push; fails, naming the hub and the type, if it did not come in time. */
+  received(): Promise<void>;
+}
+
 /**
- * Resolves with the first `chat` push the page receives on the hub at `hubPath` after this call (the hubs send `chat(type, payload)`;
- * SignalR's JSON frames name the method as `"target":"chat"`): proof that a change came from a push, not from a read of the page's own.
- * Watches the sockets already open (`watchSockets`) and any opened meanwhile.
+ * Watches the hub at `hubPath` for the first `chat` push of `type` (`message` on the dealership hub, `support` on the staff hub) from
+ * now on: proof that a change came from a push, not from a read of the page's own (a `presence` push, for example, does not count).
+ * Watches the sockets already open (`watchSockets`) and any opened meanwhile. Never rejects by itself: `received()` reports a timeout.
  */
-export function nextChatPush(page: Page, hubPath: string, timeout = 15_000): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const watched = new Set<PlaywrightSocket>();
+export function watchChatPush(page: Page, hubPath: string, type: "message" | "support", timeout = 15_000): ChatPushWatch {
+  const watched = new Set<PlaywrightSocket>();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const outcome = new Promise<boolean>((resolve) => {
     const onFrame = (frame: { payload: string | Buffer }) => {
       const text = typeof frame.payload === "string" ? frame.payload : frame.payload.toString("utf8");
-      if (!text.includes('"target":"chat"')) return;
+      if (!holdsChatPush(text, type)) return;
       cleanup();
-      resolve();
+      resolve(true);
     };
     const watch = (socket: PlaywrightSocket) => {
       if (new URL(socket.url()).pathname !== hubPath || watched.has(socket)) return;
       watched.add(socket);
       socket.on("framereceived", onFrame);
     };
-    const timer = setTimeout(() => {
-      cleanup();
-      reject(new Error(`No chat push on ${hubPath} within ${String(timeout)} ms.`));
-    }, timeout);
     function cleanup() {
-      clearTimeout(timer);
+      if (timer !== undefined) clearTimeout(timer);
       page.off("websocket", watch);
       for (const socket of watched) socket.off("framereceived", onFrame);
     }
+    timer = setTimeout(() => {
+      cleanup();
+      resolve(false);
+    }, timeout);
     page.on("websocket", watch);
     for (const socket of openSockets.get(page) ?? []) watch(socket);
+  });
+  return {
+    received: async () => {
+      expect(await outcome, `a "${type}" chat push on ${hubPath} within ${String(timeout)} ms`).toBe(true);
+    },
+  };
+}
+
+/**
+ * Opens `address` on `page` and waits until the page's connection to the hub at `hubPath` has answered SignalR's handshake (an empty
+ * JSON object), so a push expected right after the navigation cannot be missed because the connection was still being made.
+ */
+export async function gotoWithHub(page: Page, address: string, hubPath: string): Promise<void> {
+  const socket = page.waitForEvent("websocket", { predicate: (ws) => new URL(ws.url()).pathname === hubPath, timeout: 30_000 });
+  await page.goto(address);
+  const connection = await socket;
+  await connection.waitForEvent("framereceived", {
+    predicate: (frame) => (typeof frame.payload === "string" ? frame.payload : frame.payload.toString("utf8")).startsWith("{}"),
+    timeout: 30_000,
   });
 }
 
