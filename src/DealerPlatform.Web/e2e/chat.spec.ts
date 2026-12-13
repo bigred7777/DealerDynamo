@@ -33,6 +33,11 @@ import { startViewAs, stopViewAs } from "./support/viewAs";
 // order and build on each other (the conversation grows). The file ends by suspending, reactivating and closing the test dealer, so it is
 // never left waiting in the development database's inbox.
 // Colleague chat cannot be driven here: a dealership has only its first administrator (no way to add a second user yet).
+//
+// STAFF SEND BUDGET: the server takes at most 30 new messages a minute from one staff account, and every test here sends as the same
+// development operator. This file sends 28 (scenario 2: 1, scenario 1: 1, scenario 5's seed: 24, the dropped connection: 1, forced
+// colours: 1), and the tests can run inside one minute. Adding a staff send here (or a seed of more than 24) can make a later one answer
+// 429: count before adding one, and keep this line current. (The production project, `npm run e2e:build`, sends 1 more in its own run.)
 
 // A sign-in may wait up to 30 seconds for a fresh authenticator code, and a reconnect follows a back-off of up to 10 seconds a step.
 test.describe.configure({ mode: "serial", timeout: 180_000 });
@@ -362,7 +367,7 @@ test("every other chat page and state passes axe in a real browser at 1280 and 1
   await expect(adminChatLink(dealerPage)).toHaveAccessibleName(withHiddenPart("Chat", "1 unread"), live);
   await dealerPage.emulateMedia({ forcedColors: "active" });
   // The count keeps an edge of its own when forced colours drop its background.
-  const count = adminChatLink(dealerPage).locator("span").first();
+  const count = adminChatLink(dealerPage).locator("span:has(> [aria-hidden=\"true\"])");
   await expect(count).toHaveCSS("border-top-style", "solid");
   await expectNoAxeViolations(dealerPage, "the administration menu with a count in forced colours", { forcedColors: true });
   await dealerPage.goto("/chat/support");
