@@ -1,4 +1,6 @@
 using System.Data;
+using System.Globalization;
+using System.Net;
 using System.Net.Mail;
 using System.Text;
 using System.Text.Json;
@@ -11,6 +13,7 @@ using DealerPlatform.Data.Platform;
 using DealerPlatform.Identity;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 
 namespace DealerPlatform.Api.Endpoints.Admin;
 
@@ -124,6 +127,49 @@ public static partial class AdminEndpoints
         admin.MapPost("/people/{id:guid}/reactivate", ReactivatePersonAsync).WithName("adminReactivatePerson").Produces(StatusCodes.Status204NoContent);
     }
 
+    // ---------------------------------------------------------------- the People transaction
+
+    /// <summary>How many times a People write runs its transaction when SQL Server picks it as a deadlock victim (then 503).</summary>
+    internal const int PeopleWriteAttempts = 3;
+
+    /// <summary>
+    /// Runs one People write: a ReadCommitted transaction on <paramref name="db"/> that takes the dealership's People lock and re-reads the
+    /// caller (403 unless still an Active administrator), then <paramref name="work"/>, which commits the transaction itself and answers null,
+    /// or answers a problem (the transaction is then rolled back). A lock not granted in time answers 503. A deadlock (SQL error 1205: an
+    /// invitation being accepted at the same moment takes its locks in the other order) rolls everything back and runs the whole write again,
+    /// from the lock, so the next attempt sees what the other side committed; after <see cref="PeopleWriteAttempts"/> attempts it answers 503,
+    /// never 500. <paramref name="work"/> must make every decision again on each attempt (the change tracker is cleared between attempts).
+    /// </summary>
+    private static async Task<IResult?> PeopleTransactionAsync(
+        PlatformDbContext db, Guid tenantId, Guid callerId, Func<IDbContextTransaction, Task<IResult?>> work, CancellationToken ct)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+                await LockPeopleAsync(db, tenantId, PeopleLockTimeoutMilliseconds, ct);
+                if (!await IsActiveAdministratorAsync(db, tenantId, callerId, ct))
+                    return NoLongerAdministrator();
+                return await work(tx);
+            }
+            catch (SqlException e) when (e.Number == PeopleLockBusyError)
+            {
+                return PeopleBusy();
+            }
+            catch (Exception e) when (IsDeadlock(e))
+            {
+                db.ChangeTracker.Clear();
+                if (attempt >= PeopleWriteAttempts)
+                    return PeopleBusy();
+            }
+        }
+    }
+
+    /// <summary>SQL Server chose this transaction as a deadlock victim (error 1205), directly or under an EF Core save.</summary>
+    internal static bool IsDeadlock(Exception e) =>
+        e is SqlException { Number: 1205 } || e.InnerException is SqlException { Number: 1205 };
+
     // ---------------------------------------------------------------- invite
 
     internal static async Task<IResult> InvitePersonAsync(
@@ -144,37 +190,42 @@ public static partial class AdminEndpoints
         var grants = ValidAssignments(body?.Assignments, administrator, catalog, errors);
         if (errors.Count > 0)
             return Invalid(errors);
-
-        // Answered before the limit counts: an address in use sends nothing. Checked again under the lock.
+        // A quick answer for the usual case; the check that counts is the one under the lock.
         if (await PersonWithAddressAsync(db, tenantId, email, ct) is { } existing)
             return AddressInUse(existing);
-        var hit = await limit.HitAsync(tenantId, ct);
-        if (!hit.Allowed)
-            return PeopleInvitationLimit.Refused(context, hit.RetryAfter);
 
-        PreparedInvitation invitation;
-        var user = new User { TenantId = tenantId, Email = email, DisplayName = name, Status = UserStatus.Invited };
+        PreparedInvitation? invitation = null;
+        var userId = Guid.Empty;
+        var counted = false;
+        IResult? problem;
         try
         {
-            await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
-            await LockPeopleAsync(db, tenantId, PeopleLockTimeoutMilliseconds, ct);
-            if (!await IsActiveAdministratorAsync(db, tenantId, callerId, ct))
-                return NoLongerAdministrator();
-            if (await PersonWithAddressAsync(db, tenantId, email, ct) is { } taken)
-                return AddressInUse(taken);
+            problem = await PeopleTransactionAsync(db, tenantId, callerId, async tx =>
+            {
+                if (await PersonWithAddressAsync(db, tenantId, email, ct) is { } taken)
+                    return AddressInUse(taken);
+                // Counted only now (F1): after the caller re-check and the refusals that send nothing, before anything is written, and once
+                // even if a deadlock makes the write run again.
+                if (!counted)
+                {
+                    var hit = await limit.HitAsync(tenantId, ct);
+                    if (!hit.Allowed)
+                        return PeopleInvitationLimit.Refused(context, hit.RetryAfter);
+                    counted = true;
+                }
 
-            db.Add(user);
-            foreach (var (rooftopId, roleId) in grants.Concat(administrator ? AdministratorGrants(catalog) : []))
-                db.Add(new UserRooftopRole { TenantId = tenantId, UserId = user.Id, RooftopId = rooftopId, RoleId = roleId });
-            await db.SaveChangesAsync(ct);
-            invitation = await invitations.PrepareAsync(db, user.Id, ct)
-                         ?? throw new InvalidOperationException("The new person was not found in their own dealership.");
-            await AuditPersonAsync(db, user.Id, PeopleActions.Invited, new PeopleAuditData(null, AuditStores(grants, catalog), administrator), ct);
-            await tx.CommitAsync(ct);
-        }
-        catch (SqlException e) when (e.Number == PeopleLockBusyError)
-        {
-            return PeopleBusy();
+                var user = new User { TenantId = tenantId, Email = email, DisplayName = name, Status = UserStatus.Invited };
+                db.Add(user);
+                foreach (var (rooftopId, roleId) in grants.Concat(administrator ? AdministratorGrants(catalog) : []))
+                    db.Add(new UserRooftopRole { TenantId = tenantId, UserId = user.Id, RooftopId = rooftopId, RoleId = roleId });
+                await db.SaveChangesAsync(ct);
+                invitation = await invitations.PrepareAsync(db, user.Id, ct)
+                             ?? throw new InvalidOperationException("The new person was not found in their own dealership.");
+                await AuditPersonAsync(db, user.Id, PeopleActions.Invited, new PeopleAuditData(null, AuditStores(grants, catalog), administrator), ct);
+                await tx.CommitAsync(ct);
+                userId = user.Id;
+                return null;
+            }, ct);
         }
         catch (DbUpdateException e) when (e.InnerException is SqlException { Number: 2601 or 2627 })
         {
@@ -184,9 +235,11 @@ public static partial class AdminEndpoints
                 return AddressInUse(winner);
             throw;
         }
+        if (problem is not null)
+            return problem;
 
-        var outcome = await invitations.SendAsync(invitation);
-        var person = await PersonViewAsync(db, tenantId, user.Id, callerId, ct);
+        var outcome = await invitations.SendAsync(invitation!);
+        var person = await PersonViewAsync(db, tenantId, userId, callerId, ct);
         return TypedResults.Created((string?)null, new InvitedPersonView(person, outcome == InvitationOutcome.Sent));
     }
 
@@ -209,13 +262,9 @@ public static partial class AdminEndpoints
         if (errors.Count > 0)
             return Invalid(errors);
 
-        var rolesChanged = false;
-        try
+        var accessChanged = false;
+        var problem = await PeopleTransactionAsync(db, tenantId, callerId, async tx =>
         {
-            await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
-            await LockPeopleAsync(db, tenantId, PeopleLockTimeoutMilliseconds, ct);
-            if (!await IsActiveAdministratorAsync(db, tenantId, callerId, ct))
-                return NoLongerAdministrator();
             if (await LockPersonAsync(db, tenantId, id, ct) is not { } person)
                 return PersonNotFound();
 
@@ -244,7 +293,8 @@ public static partial class AdminEndpoints
 
             var nameChanged = !string.Equals(person.DisplayName, name, StringComparison.Ordinal);
             person.DisplayName = name;
-            rolesChanged = !had.SetEquals(wanted);
+            var rolesChanged = !had.SetEquals(wanted);
+            var roleRowsChanged = db.ChangeTracker.Entries<UserRooftopRole>().Any(e => e.State is EntityState.Added or EntityState.Deleted);
             await db.SaveChangesAsync(ct);
             if (!await AnActiveAdministratorRemainsAsync(db, tenantId, ct))
             {
@@ -259,14 +309,14 @@ public static partial class AdminEndpoints
             if (wasAdministrator != administrator)
                 await AuditPersonAsync(db, id, administrator ? PeopleActions.MadeAdministrator : PeopleActions.NoLongerAdministrator, null, ct);
             await tx.CommitAsync(ct);
-            rolesChanged |= wasAdministrator != administrator;
-        }
-        catch (SqlException e) when (e.Number == PeopleLockBusyError)
-        {
-            return PeopleBusy();
-        }
+            accessChanged = roleRowsChanged;
+            return null;
+        }, ct);
+        if (problem is not null)
+            return problem;
 
-        if (rolesChanged)
+        // The role rows' own eviction (PermissionInvalidationInterceptor) ran before the commit; this one runs after it (F3).
+        if (accessChanged)
             await caches.EvictAsync(tenantId, id, status: false);
         return TypedResults.Ok(await PersonViewAsync(db, tenantId, id, callerId, ct));
     }
@@ -283,28 +333,22 @@ public static partial class AdminEndpoints
             return TenantResolutionMiddleware.Denied();
         var tenantId = TenantOf(request);
 
-        // Answered before the limit counts; checked again under the lock.
-        var state = await db.Set<User>().AsNoTracking().Where(u => u.TenantId == tenantId && u.Id == id)
-            .Select(u => new { u.Status, Linked = u.IdentityProviderSubject != null }).SingleOrDefaultAsync(ct);
-        if (state is null)
-            return PersonNotFound();
-        if (!Invitable(state.Status, state.Linked))
-            return NotInvitable();
-        var hit = await limit.HitAsync(tenantId, ct);
-        if (!hit.Allowed)
-            return PeopleInvitationLimit.Refused(context, hit.RetryAfter);
-
-        PreparedInvitation invitation;
-        try
+        PreparedInvitation? invitation = null;
+        var counted = false;
+        var problem = await PeopleTransactionAsync(db, tenantId, callerId, async tx =>
         {
-            await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
-            await LockPeopleAsync(db, tenantId, PeopleLockTimeoutMilliseconds, ct);
-            if (!await IsActiveAdministratorAsync(db, tenantId, callerId, ct))
-                return NoLongerAdministrator();
             if (await LockPersonAsync(db, tenantId, id, ct) is not { } person)
                 return PersonNotFound();
             if (!Invitable(person.Status, person.IdentityProviderSubject is not null))
                 return NotInvitable();
+            // Counted only now (F1), once even if a deadlock makes the write run again.
+            if (!counted)
+            {
+                var hit = await limit.HitAsync(tenantId, ct);
+                if (!hit.Allowed)
+                    return PeopleInvitationLimit.Refused(context, hit.RetryAfter);
+                counted = true;
+            }
 
             // A withdrawn invitation (Disabled, never joined) goes back to Invited; usp_CreateInvite needs that, and voids the old link.
             var again = person.Status == UserStatus.Disabled;
@@ -316,13 +360,12 @@ public static partial class AdminEndpoints
             invitation = await invitations.PrepareAsync(db, id, ct) ?? throw new InvalidOperationException("The person was not found in their own dealership.");
             await AuditPersonAsync(db, id, again ? PeopleActions.InvitedAgain : PeopleActions.InvitationSent, null, ct);
             await tx.CommitAsync(ct);
-        }
-        catch (SqlException e) when (e.Number == PeopleLockBusyError)
-        {
-            return PeopleBusy();
-        }
+            return null;
+        }, ct);
+        if (problem is not null)
+            return problem;
 
-        return await invitations.SendAsync(invitation) == InvitationOutcome.Sent
+        return await invitations.SendAsync(invitation!) == InvitationOutcome.Sent
             ? TypedResults.NoContent()
             : Problems.Result(StatusCodes.Status502BadGateway, ProblemTypes.InviteEmailFailed, "The invitation email could not be sent.",
                 "The invitation was created; send it again later.");
@@ -342,18 +385,15 @@ public static partial class AdminEndpoints
             return TenantResolutionMiddleware.Denied();
         var tenantId = TenantOf(request);
 
-        try
+        var changed = false;
+        var problem = await PeopleTransactionAsync(db, tenantId, callerId, async tx =>
         {
-            await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
-            await LockPeopleAsync(db, tenantId, PeopleLockTimeoutMilliseconds, ct);
-            if (!await IsActiveAdministratorAsync(db, tenantId, callerId, ct))
-                return NoLongerAdministrator();
             if (await LockPersonAsync(db, tenantId, id, ct) is not { } person)
                 return PersonNotFound();
             if (id == callerId)
                 return CannotChangeYourself("You cannot deactivate yourself. Another administrator must do it.");
             if (person.Status == UserStatus.Disabled)
-                return TypedResults.NoContent();
+                return null;
 
             var action = person.Status == UserStatus.Invited ? PeopleActions.InvitationWithdrawn : PeopleActions.Deactivated;
             person.Status = UserStatus.Disabled;
@@ -365,13 +405,14 @@ public static partial class AdminEndpoints
             }
             await AuditPersonAsync(db, id, action, null, ct);
             await tx.CommitAsync(ct);
-        }
-        catch (SqlException e) when (e.Number == PeopleLockBusyError)
-        {
-            return PeopleBusy();
-        }
+            changed = true;
+            return null;
+        }, ct);
+        if (problem is not null)
+            return problem;
 
-        await caches.EvictAsync(tenantId, id, status: true);
+        if (changed)
+            await caches.EvictAsync(tenantId, id, status: true);
         return TypedResults.NoContent();
     }
 
@@ -384,16 +425,13 @@ public static partial class AdminEndpoints
             return TenantResolutionMiddleware.Denied();
         var tenantId = TenantOf(request);
 
-        try
+        var changed = false;
+        var problem = await PeopleTransactionAsync(db, tenantId, callerId, async tx =>
         {
-            await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
-            await LockPeopleAsync(db, tenantId, PeopleLockTimeoutMilliseconds, ct);
-            if (!await IsActiveAdministratorAsync(db, tenantId, callerId, ct))
-                return NoLongerAdministrator();
             if (await LockPersonAsync(db, tenantId, id, ct) is not { } person)
                 return PersonNotFound();
             if (person.Status == UserStatus.Active)
-                return TypedResults.NoContent();
+                return null;
             if (person.IdentityProviderSubject is null)
                 return Problems.Result(StatusCodes.Status409Conflict, ProblemTypes.PersonNotJoined, "This person never joined.",
                     "Only a person who accepted their invitation can be reactivated. Invite them again instead.");
@@ -402,13 +440,14 @@ public static partial class AdminEndpoints
             await db.SaveChangesAsync(ct);
             await AuditPersonAsync(db, id, PeopleActions.Reactivated, null, ct);
             await tx.CommitAsync(ct);
-        }
-        catch (SqlException e) when (e.Number == PeopleLockBusyError)
-        {
-            return PeopleBusy();
-        }
+            changed = true;
+            return null;
+        }, ct);
+        if (problem is not null)
+            return problem;
 
-        await caches.EvictAsync(tenantId, id, status: true);
+        if (changed)
+            await caches.EvictAsync(tenantId, id, status: true);
         return TypedResults.NoContent();
     }
 
@@ -472,7 +511,12 @@ public static partial class AdminEndpoints
             groupAdmin);
     }
 
-    /// <summary>The trimmed address, or an error under <c>email</c>.</summary>
+    /// <summary>
+    /// The trimmed address, or an error under <c>email</c>. One plain address per mailbox (U5): exactly one <c>@</c>, no quoted local part, a
+    /// domain name (not an IP literal or an IP address, no trailing dot), no whitespace and no control, format (invisible, such as U+200B or
+    /// U+00AD) or line-separator characters, and what <see cref="MailAddress"/> reads back unchanged with no display name. At most
+    /// <see cref="MaxEmailBytes"/> UTF-8 bytes.
+    /// </summary>
     private static string ValidEmail(string? raw, Dictionary<string, string> errors)
     {
         var email = raw?.Trim() ?? "";
@@ -480,13 +524,30 @@ public static partial class AdminEndpoints
             errors.TryAdd("email", "Enter an email address.");
         else if (Encoding.UTF8.GetByteCount(email) > MaxEmailBytes)
             errors.TryAdd("email", "This address is too long to sign in with.");
-        else if (email.Any(c => char.IsWhiteSpace(c) || char.IsControl(c)) || !MailAddress.TryCreate(email, out var address)
-                 || address.Address != email || address.DisplayName.Length != 0)
+        else if (!IsPlainAddress(email))
             errors.TryAdd("email", "Enter a valid email address, like name@example.com.");
         return email;
     }
 
-    /// <summary>The trimmed name, or an error under <c>displayName</c>.</summary>
+    private static bool IsPlainAddress(string email)
+    {
+        if (email.Any(c => char.IsWhiteSpace(c) || IsHiddenOrControl(c)))
+            return false;
+        var at = email.IndexOf('@', StringComparison.Ordinal);
+        if (at <= 0 || at != email.LastIndexOf('@') || at == email.Length - 1)
+            return false;
+        var local = email[..at];
+        var domain = email[(at + 1)..];
+        if (local.Contains('"', StringComparison.Ordinal) || domain.StartsWith('[') || domain.EndsWith('.') || IPAddress.TryParse(domain, out _))
+            return false;
+        return MailAddress.TryCreate(email, out var address) && address.Address == email && address.DisplayName.Length == 0;
+    }
+
+    /// <summary>Control, format (invisible: U+200B, U+00AD, U+FEFF...) and line or paragraph separator characters.</summary>
+    private static bool IsHiddenOrControl(char c) => char.GetUnicodeCategory(c) is UnicodeCategory.Control or UnicodeCategory.Format
+        or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator;
+
+    /// <summary>The trimmed name, or an error under <c>displayName</c>: 1 to 100 characters, none of them control or format characters.</summary>
     private static string ValidName(string? raw, Dictionary<string, string> errors)
     {
         var name = raw?.Trim() ?? "";
@@ -494,6 +555,8 @@ public static partial class AdminEndpoints
             errors.TryAdd("displayName", "Enter a name.");
         else if (name.Length > MaxDisplayNameLength)
             errors.TryAdd("displayName", $"A name is at most {MaxDisplayNameLength} characters.");
+        else if (name.Any(IsHiddenOrControl))
+            errors.TryAdd("displayName", "A name cannot contain hidden or control characters.");
         return name;
     }
 

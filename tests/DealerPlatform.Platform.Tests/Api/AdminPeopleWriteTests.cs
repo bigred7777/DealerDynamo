@@ -853,6 +853,242 @@ public sealed class AdminPeopleWriteTests : IAsyncLifetime
         down.Dispose();
     }
 
+    // ---------------------------------------------------------------- follow-up: limit counted under the lock (F1)
+
+    /// <summary>Holds the dealership's People lock on a connection of its own until disposed (rolled back, lock released).</summary>
+    private sealed class PeopleLockHolder(SqlConnection connection, SqlTransaction transaction) : IAsyncDisposable
+    {
+        public async ValueTask DisposeAsync()
+        {
+            await transaction.DisposeAsync();
+            await connection.DisposeAsync();
+        }
+    }
+
+    private async Task<PeopleLockHolder> HoldPeopleLockAsync(Guid tenantId)
+    {
+        var connection = new SqlConnection(Sql.AppConnectionString);
+        await connection.OpenAsync();
+        var transaction = (SqlTransaction)await connection.BeginTransactionAsync();
+        await using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = "EXEC sys.sp_getapplock @Resource = @r, @LockMode = N'Exclusive', @LockOwner = N'Transaction';";
+        command.Parameters.AddWithValue("@r", AdminEndpoints.PeopleLockResource(tenantId));
+        await command.ExecuteNonQueryAsync();
+        return new PeopleLockHolder(connection, transaction);
+    }
+
+    /// <summary>Waits (polling the lock manager, at most 30 s) until <paramref name="count"/> requests wait for an application lock.</summary>
+    private async Task WaitForApplockWaitersAsync(int count)
+    {
+        await using var admin = await Db.OpenAsync(Sql.AdminConnectionString);
+        for (var i = 0; i < 600; i++)
+        {
+            var waiting = (int)(await Db.ScalarAsync(admin,
+                "SELECT COUNT(*) FROM sys.dm_tran_locks WHERE resource_type = N'APPLICATION' AND request_status = N'WAIT' AND resource_database_id = DB_ID()"))!;
+            if (waiting >= count)
+                return;
+            await Task.Delay(50);
+        }
+        throw new TimeoutException($"Fewer than {count} requests waited for the People lock.");
+    }
+
+    [Fact]
+    public async Task Refused_attempts_and_a_lost_address_race_do_not_count_against_the_hourly_limit()
+    {
+        var d = await DealershipAsync();
+        var admin = await AdministratorAsync(d);
+        var bea = await AdministratorAsync(d, "Bea Admin");
+        var stale = await AdministratorAsync(d, "Stan Stale");
+        await ExpectAsync(HttpStatusCode.OK, SendAsync(stale.Client, HttpMethod.Get, "/api/admin/people"));
+        await DemoteBySqlAsync(d, stale.UserId);
+
+        // The reviewer's probe: 20 invitations by an administrator demoted behind the cache are refused and count nothing.
+        for (var i = 0; i < 20; i++)
+            await ExpectAsync(HttpStatusCode.Forbidden,
+                InviteAsync(stale.Client, InviteBody(NewAddress("stale"), $"Stale Pick {i}", false, Assignment(d.Main, d.Roles["Salesperson"]))), "forbidden");
+
+        // The real administrator's next invitation goes out (the first counted).
+        await InvitedAsync(admin.Client, d, name: "First Real");
+
+        // Two administrators invite the same address at once; both pass the quick check and meet under the lock. One counts.
+        var address = NewAddress("race");
+        Answer[] race;
+        await using (var holder = await HoldPeopleLockAsync(d.TenantId))
+        {
+            var first = InviteAsync(admin.Client, InviteBody(address, "Rae First", false, Assignment(d.Main, d.Roles["Salesperson"])));
+            var second = InviteAsync(bea.Client, InviteBody(address, "Rae Second", false, Assignment(d.Main, d.Roles["Salesperson"])));
+            await WaitForApplockWaitersAsync(2);
+            await holder.DisposeAsync();
+            race = await Task.WhenAll(first, second);
+        }
+        Assert.Equal([HttpStatusCode.Created, HttpStatusCode.Conflict], race.Select(a => a.Status).Order());
+        Assert.Equal(Errors + "person-address-in-use", race.Single(a => a.Status == HttpStatusCode.Conflict).Type);
+
+        // So 18 more go out (20 in all), and the 21st real attempt is refused with nothing created.
+        for (var i = 0; i < 18; i++)
+            await InvitedAsync(i % 2 == 0 ? admin.Client : bea.Client, d, name: $"Real Pick {i}");
+        var people = await UserCountAsync(d.TenantId);
+        await ExpectAsync(HttpStatusCode.TooManyRequests,
+            InviteAsync(admin.Client, InviteBody(NewAddress("late"), "Late Example", false, Assignment(d.Main, d.Roles["Salesperson"]))), "rate-limited");
+        Assert.Equal(people, await UserCountAsync(d.TenantId));
+    }
+
+    // ---------------------------------------------------------------- follow-up: a racing acceptance (F2, F3)
+
+    [Fact]
+    public async Task Send_again_racing_an_acceptance_is_retried_after_the_deadlock_and_answers_not_invitable()
+    {
+        var d = await DealershipAsync();
+        var admin = await AdministratorAsync(d);
+        var address = NewAddress("ace");
+        var ace = await InvitedAsync(admin.Client, d, address, "Ace Example");
+        var emails = _api.Emails.Sent.Count(e => string.Equals(e.To, address, StringComparison.OrdinalIgnoreCase));
+        var inviteId = (Guid)(await Db.ScalarAsync(Sql.AdminConnectionString,
+            "SELECT Id FROM [identity].Invite WHERE UserId = @u AND UsedAt IS NULL", ("@u", ace)))!;
+
+        // A second connection takes the acceptance's locks in its order (usp_AcceptInviteLink): the invitation row first, then the person.
+        // Its deadlock priority makes the People write the victim, deterministically.
+        await using var accept = await Db.OpenAsync(Sql.AdminConnectionString, d.TenantId);
+        var spid = Convert.ToInt32(await Db.ScalarAsync(accept, "SELECT @@SPID"), System.Globalization.CultureInfo.InvariantCulture);
+        await using var tx = (SqlTransaction)await accept.BeginTransactionAsync();
+        async Task ExecAsync(string sql, params (string Name, object Value)[] args)
+        {
+            await using var command = accept.CreateCommand();
+            command.Transaction = tx;
+            command.CommandText = sql;
+            foreach (var (name, value) in args)
+                command.Parameters.AddWithValue(name, value);
+            await command.ExecuteNonQueryAsync();
+        }
+        await ExecAsync("SET DEADLOCK_PRIORITY HIGH");
+        await ExecAsync("UPDATE [identity].Invite SET UsedAt = SYSUTCDATETIME() WHERE Id = @i", ("@i", inviteId));
+
+        // Send again: it locks the person, then usp_CreateInvite waits for the invitation row the acceptance holds.
+        var sendAgain = SendInvitationAsync(admin.Client, ace);
+        await using (var watcher = await Db.OpenAsync(Sql.AdminConnectionString))
+        {
+            for (var i = 0; ; i++)
+            {
+                if ((int)(await Db.ScalarAsync(watcher, "SELECT COUNT(*) FROM sys.dm_exec_requests WHERE blocking_session_id = @s", ("@s", spid)))! > 0)
+                    break;
+                Assert.True(i < 600, "The People write never waited for the acceptance.");
+                await Task.Delay(50);
+            }
+        }
+        // The acceptance now updates the person: a deadlock, which the People write loses; it runs again after this commits.
+        await ExecAsync("UPDATE platform.[User] SET IdentityProviderSubject = @s, Status = N'Active' WHERE TenantId = @t AND Id = @u",
+            ("@s", Guid.NewGuid().ToString("D")), ("@t", d.TenantId), ("@u", ace));
+        await tx.CommitAsync();
+
+        await ExpectAsync(HttpStatusCode.Conflict, sendAgain, "person-not-invitable");
+        var person = await UserAsync(d.TenantId, ace);
+        Assert.Equal((UserStatus.Active, true), (person!.Status, person.IdentityProviderSubject is not null));
+        Assert.Equal(0, (int)(await Db.ScalarAsync(Sql.AdminConnectionString,
+            "SELECT COUNT(*) FROM [identity].Invite WHERE UserId = @u AND UsedAt IS NULL", ("@u", ace)))!);
+        Assert.Equal(["People:Invited"], await PeopleActionsAsync(d.TenantId));
+        Assert.Equal(emails, _api.Emails.Sent.Count(e => string.Equals(e.To, address, StringComparison.OrdinalIgnoreCase)));
+    }
+
+    /// <summary>Runs <see cref="BeforeCommit"/> (once, then cleared) just before a transaction of the API's context commits.</summary>
+    private sealed class BeforeCommitHook : Microsoft.EntityFrameworkCore.Diagnostics.DbTransactionInterceptor
+    {
+        public Func<DbContext, Task<bool>>? BeforeCommit { get; set; }
+
+        public override async ValueTask<Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult> TransactionCommittingAsync(
+            System.Data.Common.DbTransaction transaction, Microsoft.EntityFrameworkCore.Diagnostics.TransactionEventData eventData,
+            Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult result, CancellationToken cancellationToken = default)
+        {
+            if (BeforeCommit is { } hook && eventData.Context is { } context && await hook(context))
+                BeforeCommit = null;
+            return result;
+        }
+    }
+
+    [Fact]
+    public async Task A_role_removed_by_an_edit_is_refused_at_once_even_if_the_cache_was_filled_again_before_the_commit()
+    {
+        var hook = new BeforeCommitHook();
+        await using var api = new ApiFactory(_platform)
+        {
+            ConfigureServices = s => s.ConfigureDbContext<DealerPlatform.Data.PlatformDbContext>(o => o.AddInterceptors(hook)),
+        };
+        var d = await DealershipAsync();
+        var admin = await TestSignIn.CreateAsync(Sql, api.NewClient, d.TenantId, api.Time, displayName: "Ada Admin");
+        await AssignAsync(d.TenantId, admin.UserId, d.Roles["GroupAdmin"], d.Main, d.Annex);
+        var sam = await TestSignIn.CreateAsync(Sql, api.NewClient, d.TenantId, api.Time, displayName: "Sam Admin");
+        await AssignAsync(d.TenantId, sam.UserId, d.Roles["GroupAdmin"], d.Main, d.Annex);
+        // Sam's permissions, as administrator, are cached.
+        await ExpectAsync(HttpStatusCode.OK, SendAsync(sam.Client, HttpMethod.Get, "/api/admin/people"));
+        var redis = api.Services.GetRequiredService<StackExchange.Redis.IConnectionMultiplexer>().GetDatabase();
+        var key = api.Services.GetRequiredService<RedisKeys>().Tenant(d.TenantId, $"perm:{sam.UserId:N}");
+        var cached = await redis.StringGetAsync(key);
+        Assert.True(cached.HasValue);
+
+        // A slow request of Sam's read the old roles before the change and writes them to the cache after the save's own eviction and
+        // before the commit: the moment the post-commit eviction exists for.
+        hook.BeforeCommit = async context =>
+        {
+            if (!context.ChangeTracker.Entries<User>().Any(e => e.Entity.Id == sam.UserId))
+                return false;
+            await redis.StringSetAsync(key, cached, PermissionCache.CacheLifetime);
+            return true;
+        };
+        await ExpectAsync(HttpStatusCode.OK, UpdateAsync(admin.Client, sam.UserId, UpdateBody("Sam Admin", false, Assignment(d.Main, d.Roles["Salesperson"]))));
+        Assert.Null(hook.BeforeCommit);
+
+        await ExpectAsync(HttpStatusCode.Forbidden, SendAsync(sam.Client, HttpMethod.Get, "/api/admin/people"));
+    }
+
+    // ---------------------------------------------------------------- follow-up: one plain address per mailbox (F4)
+
+    [Fact]
+    public async Task Only_one_plain_address_per_mailbox_and_a_name_without_hidden_characters_are_accepted()
+    {
+        var d = await DealershipAsync();
+        var admin = await AdministratorAsync(d);
+        var sales = Assignment(d.Main, d.Roles["Salesperson"]);
+        string Unique(string local) => $"{local}{Guid.NewGuid():N}";
+        var people = await UserCountAsync(d.TenantId);
+
+        foreach (var bad in new[]
+                 {
+                     $"{Unique("ivy")}@example.com.",              // trailing dot in the domain
+                     $"{Unique("ivy")}\u200B@example.com",         // zero-width space (format)
+                     $"{Unique("ivy")}@exa\u00ADmple.com",         // soft hyphen (format)
+                     $"\uFEFF{Unique("ivy")}@example.com",         // byte order mark (format)
+                     $"{Unique("ivy")}\u0001@example.com",         // control
+                     $"{Unique("ivy")}\u2028x@example.com",        // line separator inside
+                     $"\"{Unique("ivy")}\"@example.com",           // quoted local part
+                     $"\"{Unique("i v")}\"@example.com",
+                     $"{Unique("ivy")}@[192.0.2.1]",               // IP literal
+                     $"{Unique("ivy")}@[IPv6:2001:db8::1]",
+                     $"{Unique("ivy")}@192.0.2.1",                 // a bare IP address
+                     $"{Unique("a")}@b@example.com",               // two @
+                 })
+        {
+            var answer = await ExpectAsync(HttpStatusCode.BadRequest, InviteAsync(admin.Client, InviteBody(bad, "Ivy Example", false, sales)), "validation-failed");
+            Assert.True(answer.ErrorFields.SequenceEqual(["email"]), $"{bad}: {answer.Body}");
+        }
+        foreach (var bad in new[] { "Ivy\u200BExample", "Ivy\u00ADExample", "Ivy\u0007", "Ivy\nExample", "Ivy\u2029Example" })
+        {
+            var answer = await ExpectAsync(HttpStatusCode.BadRequest,
+                InviteAsync(admin.Client, InviteBody(NewAddress("ivy"), bad, false, sales)), "validation-failed");
+            Assert.True(answer.ErrorFields.SequenceEqual(["displayName"]), $"{JsonSerializer.Serialize(bad)}: {answer.Body}");
+            var sam = await InvitedAsync(admin.Client, d, name: "Sam Example");
+            Assert.Contains("displayName", (await ExpectAsync(HttpStatusCode.BadRequest, UpdateAsync(admin.Client, sam, UpdateBody(bad, false, sales)),
+                "validation-failed")).ErrorFields);
+        }
+        Assert.Equal(people + 5, await UserCountAsync(d.TenantId));
+
+        // Still accepted: case and surrounding spaces kept apart from the address, tags and subdomains, punctuation and accents in a name.
+        var mixed = $"First.Last+Tag{Guid.NewGuid():N}@Sub.Example.com";
+        var person = (await ExpectAsync(HttpStatusCode.Created,
+            InviteAsync(admin.Client, InviteBody("  " + mixed + "\t", " Zoë O'Brien-Smith ", false, sales)))).Body.GetProperty("person");
+        Assert.Equal((mixed, "Zoë O'Brien-Smith"), (person.GetProperty("email").GetString(), person.GetProperty("displayName").GetString()));
+        await ExpectAsync(HttpStatusCode.Conflict, InviteAsync(admin.Client, InviteBody(mixed.ToLowerInvariant(), "Someone", false, sales)), "person-address-in-use");
+    }
+
     // ---------------------------------------------------------------- view as
 
     [Fact]
