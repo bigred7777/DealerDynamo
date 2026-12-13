@@ -13,7 +13,7 @@ import { EditPerson } from "./EditPerson";
 import { shownName, type Person } from "./peopleModel";
 import { statusWords } from "./personView";
 import { confirmWords, doneWords, inviteWords, personWords, refusalWords, tooManyLine } from "./peopleWords";
-import { refusalKind, usePersonAction, type PersonAction, type WriteOutcome } from "./peopleWrites";
+import { leftPageToast, refusalKind, usePersonAction, type PersonAction, type WriteOutcome } from "./peopleWrites";
 import styles from "./PersonPage.module.css";
 import { RoleSummary } from "./RoleSummary";
 import type { PeopleOptions } from "./roles";
@@ -169,14 +169,17 @@ function PersonView({ person, rows, options, now }: PersonViewProps) {
         outcome = await action.mutateAsync({ id: person.id, action: which });
       } catch (error) {
         if (isSessionEnded(error) || isAdminAreaLeft(error)) return;
-        if (!mounted.current) toast.show(refusalWords.left(name), { tone: "bad" });
-        else show("bad", refusalWords.unconfirmed);
+        if (!mounted.current) {
+          const left = leftPageToast(undefined, name, done, which === "invitation");
+          toast.show(left.text, { tone: left.tone });
+        } else show("bad", refusalWords.unconfirmed);
         return;
       } finally {
         if (mounted.current) setConfirm(undefined);
       }
       if (!mounted.current) {
-        toast.show(outcome.ok ? done : refusalWords.left(name), outcome.ok ? {} : { tone: "bad" });
+        const left = leftPageToast(outcome, name, done, which === "invitation");
+        toast.show(left.text, { tone: left.tone });
         return;
       }
       if (outcome.ok) show("good", done);

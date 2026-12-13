@@ -6,8 +6,8 @@ import { createQueryClient } from "../api/queryClient";
 import { ToastProvider } from "../ui/Toast/Toast";
 
 export interface RenderWithProvidersOptions {
-  /** The app route to start at; default "/". */
-  route?: string;
+  /** The app route to start at, with router state if given; default "/". */
+  route?: string | { pathname: string; state: unknown };
 }
 
 export interface RenderWithProvidersResult extends RenderResult {

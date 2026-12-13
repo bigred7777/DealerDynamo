@@ -29,9 +29,18 @@ export const emailMessages = {
   invalid: "Enter a valid email address, like name@example.com.",
 } as const;
 
+/**
+ * Trims as .NET's `string.Trim()` does (every `char.IsWhiteSpace` at either end), so the page never refuses what the server accepts:
+ * JavaScript's `trim()` keeps U+0085 (next line), which .NET trims. (JavaScript also trims U+FEFF, which .NET keeps and then refuses as
+ * hidden: that only makes the page less strict, and the server's message is shown.)
+ */
+export function serverTrim(value: string): string {
+  return value.replace(/^[\s\u0085]+|[\s\u0085]+$/gu, "");
+}
+
 /** What is wrong with a name, or undefined. Trimmed first, as the server does. */
 export function nameProblem(raw: string): string | undefined {
-  const name = raw.trim();
+  const name = serverTrim(raw);
   if (name.length === 0) return nameMessages.empty;
   if (name.length > maxNameLength) return nameMessages.tooLong;
   if (hiddenInName.test(name)) return nameMessages.hidden;
@@ -40,7 +49,7 @@ export function nameProblem(raw: string): string | undefined {
 
 /** What is wrong with an address, or undefined. Trimmed first, as the server does. */
 export function emailProblem(raw: string): string | undefined {
-  const email = raw.trim();
+  const email = serverTrim(raw);
   if (email.length === 0) return emailMessages.empty;
   if (new TextEncoder().encode(email).length > maxEmailBytes) return emailMessages.tooLong;
   if (!isPlainAddress(email)) return emailMessages.invalid;

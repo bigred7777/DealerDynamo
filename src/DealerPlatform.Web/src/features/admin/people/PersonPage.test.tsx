@@ -1,4 +1,5 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { http, HttpResponse, type HttpHandler } from "msw";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { axe } from "vitest-axe";
@@ -14,6 +15,7 @@ import {
   type PersonFixture,
 } from "../../../test/fixtures/people";
 import { fakeRooftopId } from "../../../test/fixtures/tenants";
+import { problemResponse } from "../../../test/handlers";
 import { paths } from "../../../app/paths";
 import { RequireDealerAdmin } from "../../../app/RequireStaff";
 import { routes } from "../../../app/routes";
@@ -308,14 +310,14 @@ describe("PersonPage", () => {
     fake.people.updatePerson(sam.id, { displayName: "Samuel Example" });
     await queryClient.refetchQueries({ type: "active" });
     // Said once by the form's polite announcer, and shown in the warning.
-    const said = await screen.findAllByText("Someone else changed Samuel Example while you were editing.");
+    const said = await screen.findAllByText("Samuel Example was changed while you were editing.");
     expect(said).toHaveLength(2);
     const warning = said.find((el) => el.closest("[tabindex='-1']") !== null);
     await user.click(screen.getByRole("button", { name: "Save changes" }));
     expect(warning?.closest("[tabindex='-1']")).toHaveFocus();
     expect(writes(fake)).toEqual([]);
     await user.click(screen.getByRole("button", { name: "Reload" }));
-    expect(screen.queryByText("Someone else changed Samuel Example while you were editing.")).not.toBeInTheDocument();
+    expect(screen.queryByText("Samuel Example was changed while you were editing.")).not.toBeInTheDocument();
     expect(screen.getByRole("textbox", { name: /^Name/ })).toHaveValue("Samuel Example");
     expect(screen.getByRole("checkbox", { name: "Technician" })).not.toBeChecked();
     expect(screen.getByRole("heading", { level: 2, name: "Edit Samuel Example" })).toHaveFocus();
@@ -385,5 +387,133 @@ describe("PersonPage", () => {
     expect(app.location()).toBe(paths.admin.invitePerson);
     expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
     expect(await axe(document.body)).toHaveNoViolations();
+  });
+
+  describe("an answer that comes after the page was left", () => {
+    /** Answers `method path` with `answer` once released; `arrived` resolves when the request is in. */
+    function gated(method: "post" | "put", path: string, answer: () => Response) {
+      let release: () => void = () => undefined;
+      let arrive: () => void = () => undefined;
+      const released = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const arrived = new Promise<void>((resolve) => {
+        arrive = resolve;
+      });
+      const handler: HttpHandler = http[method](path, async () => {
+        arrive();
+        await released;
+        return answer();
+      });
+      return { handler, arrived, release };
+    }
+    /** Leaves for the list by the breadcrumb (a plain click: an open dialog makes the rest of the page inert to the pointer). */
+    const leave = () => {
+      fireEvent.click(screen.getByRole("link", { name: "People", hidden: true }));
+    };
+    /** A toast says `text` (shown, and announced by the toast region). */
+    const toastSays = async (text: string) => {
+      expect((await screen.findAllByText(text)).length).toBeGreaterThan(0);
+    };
+    const unknown = "We could not confirm whether your change to Sam Example was made. Check People before you try again.";
+    const refused = "Your change to Sam Example was not made.";
+
+    async function deactivateThenLeave(answer: () => Response) {
+      const user = userEvent.setup();
+      const gate = gated("post", "/api/admin/people/:id/deactivate", answer);
+      renderPerson(sam, { before: [gate.handler] });
+      await user.click(await screen.findByRole("button", { name: "Deactivate" }));
+      await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Deactivate" }));
+      await gate.arrived;
+      leave();
+      await screen.findByRole("heading", { level: 2, name: /^Active/ });
+      gate.release();
+    }
+
+    it("No_answer_says_it_could_not_be_confirmed", async () => {
+      await deactivateThenLeave(() => HttpResponse.error());
+      await toastSays(unknown);
+      expect(screen.queryByText(refused)).not.toBeInTheDocument();
+    });
+
+    it("A_server_error_says_it_could_not_be_confirmed", async () => {
+      await deactivateThenLeave(() => problemResponse(500, "server-error", "Something went wrong."));
+      await toastSays(unknown);
+    });
+
+    it("A_refusal_says_the_change_was_not_made", async () => {
+      await deactivateThenLeave(() =>
+        problemResponse(409, "last-administrator", "Your dealership needs at least one active administrator."),
+      );
+      await toastSays(refused);
+    });
+
+    it("A_failed_email_says_a_new_invitation_was_made", async () => {
+      const user = userEvent.setup();
+      const gate = gated("post", "/api/admin/people/:id/invitation", () =>
+        problemResponse(502, "invite-email-failed", "The invitation email could not be sent."),
+      );
+      renderPerson(ivy, { before: [gate.handler] });
+      await user.click(await screen.findByRole("button", { name: "Send again" }));
+      await gate.arrived;
+      leave();
+      gate.release();
+      await toastSays("A new invitation was made for Ivy Example, but the email could not be sent. Open People to send it again.");
+    });
+
+    async function saveThenLeave(answer: () => Response) {
+      const user = userEvent.setup();
+      const gate = gated("put", "/api/admin/people/:id", answer);
+      renderPerson(sam, { before: [gate.handler] });
+      await user.click(await screen.findByRole("button", { name: "Edit" }));
+      await user.click(screen.getByRole("checkbox", { name: "Office" }));
+      await user.click(screen.getByRole("button", { name: "Save changes" }));
+      await gate.arrived;
+      leave();
+      await screen.findByRole("heading", { level: 2, name: /^Active/ });
+      gate.release();
+    }
+
+    it("A_save_without_an_answer_says_it_could_not_be_confirmed", async () => {
+      await saveThenLeave(() => HttpResponse.error());
+      await toastSays(unknown);
+    });
+
+    it("A_save_with_a_server_error_says_it_could_not_be_confirmed", async () => {
+      // Even a 502 from a save is unknown: only an invitation's 502 says a new one was made.
+      await saveThenLeave(() => problemResponse(502, "invite-email-failed", "The invitation email could not be sent."));
+      await toastSays(unknown);
+    });
+
+    it("A_refused_save_says_the_change_was_not_made", async () => {
+      await saveThenLeave(() => problemResponse(409, "cannot-change-yourself", "You cannot do this to yourself."));
+      await toastSays(refused);
+    });
+  });
+
+  it("Saving_leaves_roles_the_options_do_not_list_out_of_the_request", async () => {
+    // Kill K2: the server keeps a role it does not offer; the form must not send it back (it would be refused as unknown).
+    const user = userEvent.setup();
+    const custom = "00000000-0000-4000-8000-0000000ef0ff";
+    const held = activePerson(9, { displayName: "Kit Example", stores: [{ rooftopId: north, roleIds: [roleId("Salesperson"), custom] }] });
+    const bodies: unknown[] = [];
+    const spy = http.put("/api/admin/people/:id", async ({ request }) => {
+      bodies.push(await request.clone().json());
+      return undefined;
+    });
+    const { fake } = renderPerson(held, { people: [dana, held], before: [spy] });
+    await user.click(await screen.findByRole("button", { name: "Edit" }));
+    // Only the name changes: the roles go back exactly as the form holds them.
+    await user.clear(screen.getByRole("textbox", { name: /^Name/ }));
+    await user.type(screen.getByRole("textbox", { name: /^Name/ }), "Kit Sample");
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    await noticeSays("Saved.");
+    expect(bodies).toEqual([
+      { displayName: "Kit Sample", administrator: false, assignments: [{ rooftopId: north, roleIds: [roleId("Salesperson")] }] },
+    ]);
+    // The fake, as the server, keeps the role it does not offer.
+    expect(fake.people.people().find((p) => p.id === held.id)?.stores).toEqual([
+      { rooftopId: north, roleIds: [roleId("Salesperson"), custom] },
+    ]);
   });
 });

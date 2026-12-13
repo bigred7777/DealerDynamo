@@ -120,7 +120,7 @@ export const editWords = {
   saved: "Saved.",
   nothingChanged: "Nothing changed.",
   notSaved: "Your changes were not saved.",
-  changedTitle: (name: string) => `Someone else changed ${name} while you were editing.`,
+  changedTitle: (name: string) => `${name} was changed while you were editing.`,
   changedLine: "Reload to start again from what is saved now. Your changes here are not kept.",
   reload: "Reload",
 } as const;
@@ -158,5 +158,11 @@ export const refusalWords = {
   busy: "Someone else is changing your people right now. Nothing was changed. Try again in a moment.",
   unconfirmed: "We could not confirm whether this was done. The page has been read again: check it before you try again.",
   notSentAgain: "The invitation was not sent.",
+  /** After the page was left: the server refused the change (a 4xx). */
   left: (name: string) => `Your change to ${name} was not made.`,
+  /** After the page was left: no answer, or a server error, so the change may or may not have been made. */
+  leftUnknown: (name: string) => `We could not confirm whether your change to ${name} was made. Check People before you try again.`,
+  /** After the page was left: Send again or Invite again made a new invitation, but its email failed. */
+  leftEmailFailed: (name: string) =>
+    `A new invitation was made for ${name}, but the email could not be sent. Open People to send it again.`,
 } as const;

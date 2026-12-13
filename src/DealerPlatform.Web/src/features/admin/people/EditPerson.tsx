@@ -7,8 +7,8 @@ import { isAdminAreaLeft } from "../area/adminKeys";
 import { AdministratorBox } from "./InvitePersonPage";
 import { shownName, type Person } from "./peopleModel";
 import { administratorWords, editWords, inviteWords, refusalWords, roleWords } from "./peopleWords";
-import { refusalKind, useUpdatePerson, type UpdatedPerson, type WriteOutcome } from "./peopleWrites";
-import { nameProblem } from "./personRules";
+import { leftPageToast, refusalKind, useUpdatePerson, type UpdatedPerson, type WriteOutcome } from "./peopleWrites";
+import { nameProblem, serverTrim } from "./personRules";
 import { administratorLock } from "./personView";
 import styles from "./PersonPage.module.css";
 import { RoleAssignments } from "./RoleAssignments";
@@ -156,7 +156,7 @@ export function EditPerson({ person, rows, options, onCancel, onSaved }: EditPer
         rolesRef.current?.focus();
         return;
       }
-      const wanted: Snapshot = { displayName: name.trim(), administrator, roles };
+      const wanted: Snapshot = { displayName: serverTrim(name), administrator, roles };
       if (sameSnapshot(wanted, pinned)) {
         onSaved("info", editWords.nothingChanged);
         return;
@@ -173,14 +173,17 @@ export function EditPerson({ person, rows, options, onCancel, onSaved }: EditPer
         });
       } catch (error) {
         if (isSessionEnded(error) || isAdminAreaLeft(error)) return;
-        if (!mounted.current) toast.show(refusalWords.left(shownNow), { tone: "bad" });
-        else show(refusalWords.unconfirmed, []);
+        if (!mounted.current) {
+          const left = leftPageToast(undefined, shownNow, savedText, false);
+          toast.show(left.text, { tone: left.tone });
+        } else show(refusalWords.unconfirmed, []);
         return;
       } finally {
         if (mounted.current) setSaving(false);
       }
       if (!mounted.current) {
-        toast.show(outcome.ok ? savedText : refusalWords.left(shownNow), outcome.ok ? {} : { tone: "bad" });
+        const left = leftPageToast(outcome, shownNow, savedText, false);
+        toast.show(left.text, { tone: left.tone });
         return;
       }
       if (outcome.ok) onSaved("good", savedText);

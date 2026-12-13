@@ -12,7 +12,7 @@ import { shownName } from "./peopleModel";
 import { peopleNoticeState } from "./peopleNotice";
 import { administratorWords, inviteLeftWords, inviteWords, openPersonPage, roleWords, tooManyLine, unconfirmedInvite } from "./peopleWords";
 import { refusalKind, useInvitePerson, type WriteOutcome, type InvitedPerson } from "./peopleWrites";
-import { emailProblem, nameProblem } from "./personRules";
+import { emailProblem, nameProblem, serverTrim } from "./personRules";
 import styles from "./PersonPage.module.css";
 import { RoleAssignments } from "./RoleAssignments";
 import { assignmentsBody, hasAnyRole, type Assignments, type PeopleOptions } from "./roles";
@@ -159,7 +159,7 @@ function InviteFormFields({ options }: { options: PeopleOptions }) {
         return;
       }
       setProblem(undefined);
-      const who = shownName({ displayName: name.trim(), email: email.trim() });
+      const who = shownName({ displayName: serverTrim(name), email: serverTrim(email) });
       setSending(true);
       let outcome: WriteOutcome<InvitedPerson>;
       try {
@@ -183,7 +183,8 @@ function InviteFormFields({ options }: { options: PeopleOptions }) {
         return;
       }
       if (!mounted.current) {
-        const unconfirmed = refusalKind(outcome.error) === "unconfirmed";
+        // A server error may have come after the person was created: only a refusal (4xx) says they were not invited.
+        const unconfirmed = outcome.error.status >= 500;
         toast.show(unconfirmed ? inviteLeftWords.unconfirmed(who) : inviteLeftWords.refused(who), { tone: "bad" });
         return;
       }

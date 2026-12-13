@@ -3,6 +3,7 @@ import type { components } from "../../../api/schema";
 import { ApiError, problemType, toApiError } from "../../../api/problem";
 import { useAdminArea } from "../area/AdminAreaContext";
 import { useAdminMutation } from "../area/useAdminMutation";
+import { refusalWords } from "./peopleWords";
 import { peopleListKey } from "./usePeople";
 
 export type InviteBody = components["schemas"]["AdminInvitePersonRequest"];
@@ -62,6 +63,24 @@ export function refusalKind(error: ApiError): RefusalKind {
   if (error.status === 503 && is(error, "service-unavailable")) return "busy";
   if (error.status >= 500) return "unconfirmed";
   return "other";
+}
+
+/**
+ * The toast for a write whose answer came after its page was left (the page can no longer say it): its `done` words when it worked; a new
+ * invitation whose email failed (only for `invitation`, a 502 `invite-email-failed`); not made for a definite refusal (4xx); otherwise
+ * (no answer, or a server error, whose change may have been committed) that it could not be confirmed.
+ */
+export function leftPageToast(
+  outcome: WriteOutcome<unknown> | undefined,
+  name: string,
+  done: string,
+  invitation: boolean,
+): { text: string; tone: "neutral" | "warn" | "bad" } {
+  if (outcome?.ok === true) return { text: done, tone: "neutral" };
+  if (outcome === undefined) return { text: refusalWords.leftUnknown(name), tone: "bad" };
+  if (invitation && refusalKind(outcome.error) === "emailFailed") return { text: refusalWords.leftEmailFailed(name), tone: "warn" };
+  if (outcome.error.status >= 400 && outcome.error.status < 500) return { text: refusalWords.left(name), tone: "bad" };
+  return { text: refusalWords.leftUnknown(name), tone: "bad" };
 }
 
 /** After any People write that got an answer (or none), the list is read again: the page shows what is stored now. */

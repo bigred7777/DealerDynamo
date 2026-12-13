@@ -4,6 +4,7 @@ import { isSessionEnded } from "../../../api/queryClient";
 import { navigationFocusAttribute } from "../../../app/ConsoleFrame";
 import { useSingleFlight } from "../../../app/useSingleFlight";
 import { Banner, Button } from "../../../ui";
+import { useAdminArea } from "../area/AdminAreaContext";
 import { isAdminAreaLeft } from "../area/adminKeys";
 import { shownName, type Person } from "./peopleModel";
 import { readPeopleNotice, type PeopleNoticeState } from "./peopleNotice";
@@ -18,9 +19,14 @@ type Shown = { kind: "invited" } | { kind: "notSent"; lines: string[]; canSend: 
  * On the People list right after an invitation (router state from the invite page, read once and then cleared, so a reload does not show
  * it again): the person is invited, or the email could not be sent, with "Send again" (`POST .../invitation`), whose outcome replaces the
  * notice's words in place. The person is named from the list (`rows`), never from the state. It takes focus when it appears (the person
- * pressed Send invitation on the page before) and after Send again.
+ * pressed Send invitation on the page before) and after Send again. Not under view-as (U11): there it reads nothing and offers nothing.
  */
 export function PeopleNotice({ rows }: { rows: readonly Person[] }) {
+  // Only a dealership administrator invites, so only they get the notice; staff viewing as the dealer read no notice state at all.
+  return useAdminArea().canManagePeople ? <InvitationNotice rows={rows} /> : null;
+}
+
+function InvitationNotice({ rows }: { rows: readonly Person[] }) {
   const location = useLocation();
   const navigate = useNavigate();
   const [notice] = useState<PeopleNoticeState | undefined>(() => readPeopleNotice(location.state));

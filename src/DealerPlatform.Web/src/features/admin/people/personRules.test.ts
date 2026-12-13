@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { emailMessages, emailProblem, nameMessages, nameProblem } from "./personRules";
+import { emailMessages, emailProblem, nameMessages, nameProblem, serverTrim } from "./personRules";
 
 describe("personRules", () => {
   it("A_name_is_1_to_100_characters_after_trimming_without_hidden_characters", () => {
@@ -20,6 +20,16 @@ describe("personRules", () => {
       tooLong: "A name is at most 100 characters.",
       hidden: "A name cannot contain hidden or control characters.",
     });
+  });
+
+  it("Trims_as_the_server_does", () => {
+    // .NET's Trim() also trims U+0085 (next line), which JavaScript's trim() keeps: the page must not refuse what the server accepts.
+    expect(serverTrim("\u0085 Sam Example\u0085")).toBe("Sam Example");
+    expect(nameProblem("Sam\u0085")).toBeUndefined();
+    expect(emailProblem("a@example.com\u0085")).toBeUndefined();
+    expect(emailProblem("\u00a0\u3000a@example.com\u2028")).toBeUndefined();
+    // Inside, it is still a control character.
+    expect(nameProblem("Sam\u0085Example")).toBe(nameMessages.hidden);
   });
 
   it("An_address_is_one_plain_mailbox_of_at_most_254_bytes", () => {

@@ -89,8 +89,10 @@ describe("historySentence", () => {
       for (const [action, expected] of cases) expect(about(action)).toBe(expected);
       // The staff console's re-send: an invitation sent again by DealerDynamo staff.
       expect(about("Ops:ResendInvite", {}, staffActor)).toBe("DealerDynamo staff sent Sam Example's invitation again.");
-      // A person not found any more is "someone".
+      // A person not found any more, or with a blank name, is "someone".
       expect(about("People:Deactivated", { personName: null })).toBe("Dana Example deactivated someone.");
+      expect(about("People:Invited", { personName: "" })).toBe("Dana Example invited someone.");
+      expect(about("People:NameChanged", { personName: "   " })).toBe("Dana Example changed someone's name.");
     });
 
     it("An_invitation_says_as_what", () => {

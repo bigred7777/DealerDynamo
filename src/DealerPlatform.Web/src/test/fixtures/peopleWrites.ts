@@ -1,6 +1,6 @@
 import { http, HttpResponse, type HttpHandler } from "msw";
 import type { components } from "../../api/schema";
-import { emailProblem, nameProblem } from "../../features/admin/people/personRules";
+import { emailMessages, emailProblem, nameProblem, serverTrim } from "../../features/admin/people/personRules";
 import { problemResponse } from "../handlers";
 import { fakePersonId, peopleRoles, type FakePeople, type PersonFixture } from "./people";
 
@@ -49,6 +49,44 @@ const lastAdministrator = () =>
     detail: "Make someone else an administrator first.",
   });
 
+/** Characters an unquoted address may hold besides letters and digits (RFC 5322 atext); anything else the server's parser refuses or rewrites. */
+const atext = /^[A-Za-z0-9!#$%&'*+/=?^_`{|}~\u0080-\uffff-]+$/u;
+
+/** One part of an IPv4 address as .NET's `IPAddress.TryParse` reads it (decimal, octal with a leading 0, hex with 0x), or NaN. */
+function ipPart(part: string): number {
+  if (/^0x[0-9a-f]+$/i.test(part)) return parseInt(part.slice(2), 16);
+  if (/^0[0-7]*$/.test(part)) return parseInt(part, 8);
+  if (/^[1-9][0-9]*$/.test(part)) return Number(part);
+  return Number.NaN;
+}
+
+/** Whether .NET reads `domain` as an IP address: IPv6 (any colon; its address parser refuses one in a domain anyway) or IPv4 in 1 to 4 parts. */
+function readsAsIp(domain: string): boolean {
+  if (domain.includes(":")) return true;
+  const parts = domain.split(".");
+  if (parts.length > 4) return false;
+  const values = parts.map(ipPart);
+  if (values.some((v) => Number.isNaN(v))) return false;
+  const last = values.at(-1) ?? 0;
+  const lastMax = 2 ** (8 * (5 - parts.length)) - 1;
+  return values.slice(0, -1).every((v) => v <= 255) && last <= lastMax;
+}
+
+/**
+ * The server's address rule beyond the page's own (`emailProblem`, which is never stricter than the server, so it lets some through):
+ * a domain .NET reads as an IP address, and a dot-atom with an empty part or a character outside atext. The server's message.
+ */
+function serverEmailProblem(email: string): string | undefined {
+  const own = emailProblem(email);
+  if (own !== undefined) return own;
+  const at = email.indexOf("@");
+  const local = email.slice(0, at);
+  const domain = email.slice(at + 1);
+  const dotAtom = (text: string) => text.split(".").every((part) => atext.test(part));
+  if (readsAsIp(domain) || !dotAtom(local) || !dotAtom(domain)) return emailMessages.invalid;
+  return undefined;
+}
+
 /** Whether the person accepted their invitation once: Active, or Deactivated after joining (not a withdrawn invitation). */
 export function joined(person: PersonFixture): boolean {
   return person.state === "Active" || (person.state === "Deactivated" && !person.invitationWithdrawn);
@@ -63,7 +101,9 @@ interface Assignment {
  * The fake's People writes (`POST /api/admin/people`, `PUT /api/admin/people/{id}`, `POST .../invitation`, `.../deactivate`,
  * `.../reactivate`), in the server's order of checks (`AdminEndpoints.PeopleWrites`): the pipeline (antiforgery, view-as refused, the
  * administrator filter), the body's validation with the server's sentences, then what the server checks under its lock, then the change,
- * its history rows and the invitation email. Never more permissive than the server.
+ * its history rows and the invitation email. Never more permissive than the server: what it accepts, the server accepts (addresses: the
+ * page's rule plus `serverEmailProblem`, which refuses at least what the server refuses; it may refuse a few odd addresses the server
+ * would take). Roles the options do not list are kept on a change, as the server leaves them.
  */
 export function peopleWriteHandlers(ctx: PeopleWriteContext): { handlers: HttpHandler[]; controls: PeopleWriteControls } {
   let failEmail = false;
@@ -170,10 +210,10 @@ export function peopleWriteHandlers(ctx: PeopleWriteContext): { handlers: HttpHa
     write("post", "/api/admin/people", async (request) => {
       const body = (await request.json()) as { email?: unknown; displayName?: unknown; administrator?: unknown; assignments?: unknown };
       const errors: Record<string, string> = {};
-      const email = typeof body.email === "string" ? body.email.trim() : "";
-      const emailError = emailProblem(email);
+      const email = typeof body.email === "string" ? serverTrim(body.email) : "";
+      const emailError = serverEmailProblem(email);
       if (emailError !== undefined) errors["email"] = emailError;
-      const name = typeof body.displayName === "string" ? body.displayName.trim() : "";
+      const name = typeof body.displayName === "string" ? serverTrim(body.displayName) : "";
       const nameError = nameProblem(name);
       if (nameError !== undefined) errors["displayName"] = nameError;
       const administrator = body.administrator === true;
@@ -205,7 +245,7 @@ export function peopleWriteHandlers(ctx: PeopleWriteContext): { handlers: HttpHa
     write("put", "/api/admin/people/:id", async (request, id) => {
       const body = (await request.json()) as { displayName?: unknown; administrator?: unknown; assignments?: unknown };
       const errors: Record<string, string> = {};
-      const name = typeof body.displayName === "string" ? body.displayName.trim() : "";
+      const name = typeof body.displayName === "string" ? serverTrim(body.displayName) : "";
       const nameError = nameProblem(name);
       if (nameError !== undefined) errors["displayName"] = nameError;
       const administrator = body.administrator === true;
@@ -218,10 +258,19 @@ export function peopleWriteHandlers(ctx: PeopleWriteContext): { handlers: HttpHa
       if (same(person.id, ctx.people.youId) && person.isAdministrator && !administrator) {
         return cannotChangeYourself("You cannot switch off your own Administrator. Another administrator must do it.");
       }
-      const changed: PersonFixture = { ...person, displayName: name, isAdministrator: administrator, stores };
+      // As the server: roles it does not offer (custom roles) are left as they are; only the offered ones are replaced.
+      const kept = (rooftopId: string) =>
+        (person.stores.find((st) => same(st.rooftopId, rooftopId))?.roleIds ?? []).filter((id) => !peopleRoles.some((r) => same(r.id, id)));
+      const merged = storeOrder()
+        .map((r) => ({
+          rooftopId: r.rooftopId,
+          roleIds: [...(stores.find((st) => same(st.rooftopId, r.rooftopId))?.roleIds ?? []), ...kept(r.rooftopId)],
+        }))
+        .filter((st) => st.roleIds.length > 0);
+      const changed: PersonFixture = { ...person, displayName: name, isAdministrator: administrator, stores: merged };
       const others = ctx.people.people().filter((p) => p !== person);
       if (![...others, changed].some((p) => p.state === "Active" && p.isAdministrator)) return lastAdministrator();
-      ctx.people.updatePerson(person.id, { displayName: name, isAdministrator: administrator, stores });
+      ctx.people.updatePerson(person.id, { displayName: name, isAdministrator: administrator, stores: merged });
       if (person.displayName !== name) record(changed, "People:NameChanged");
       if (!sameStores(person.stores, stores))
         record(changed, "People:RolesChanged", { before: auditStores(person.stores), after: auditStores(stores) });

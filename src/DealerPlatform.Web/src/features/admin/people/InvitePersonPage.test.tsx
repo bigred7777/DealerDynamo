@@ -1,9 +1,10 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http, HttpResponse } from "msw";
 import { describe, expect, it } from "vitest";
 import { axe } from "vitest-axe";
-import { activePerson, defaultAdministrator, roleId } from "../../../test/fixtures/people";
+import type { FakeAdminServer } from "../../../test/fixtures/admin";
+import { activePerson, defaultAdministrator, invitedPerson, roleId } from "../../../test/fixtures/people";
 import { fakeRooftopId } from "../../../test/fixtures/tenants";
 import { problemResponse } from "../../../test/handlers";
 import { renderPeopleArea, type PeopleAreaOptions } from "../../../test/peopleArea";
@@ -242,5 +243,89 @@ describe("InvitePersonPage", () => {
     expect(screen.queryByRole("button")).not.toBeInTheDocument();
     expect(fake.requests).toEqual([]);
     expect(await axe(document.body)).toHaveNoViolations();
+  });
+
+  it("An_address_the_server_reads_as_an_IP_shows_the_servers_message", async () => {
+    // The page lets these through (its rule is never stricter than the server); the server refuses them and says why under the field.
+    const user = userEvent.setup();
+    const { fake } = renderInvite();
+    const box = () => screen.getByRole("textbox", { name: /^Email address/ });
+    await fill(user, { email: "ivy@1234" });
+    await user.click(screen.getByRole("button", { name: "Send invitation" }));
+    await waitFor(() => {
+      expect(box()).toHaveAccessibleDescription(expect.stringContaining("Enter a valid email address, like name@example.com.") as string);
+    });
+    expect(screen.getByRole("alert")).toHaveTextContent("The invitation was not sent.");
+    await user.clear(box());
+    await user.type(box(), "ivy@1.2.3");
+    await user.click(screen.getByRole("button", { name: "Send invitation" }));
+    await waitFor(() => {
+      expect(fake.requests.filter((r) => r.method === "POST")).toHaveLength(2);
+    });
+    await waitFor(() => {
+      expect(box()).toHaveAccessibleDescription(expect.stringContaining("Enter a valid email address, like name@example.com.") as string);
+    });
+    expect(fake.requests.filter((r) => r.method === "POST")).toHaveLength(2);
+    expect(fake.people.people()).toHaveLength(2);
+  });
+
+  it("When_the_person_was_invited_but_the_answer_was_lost_sending_again_links_to_them", async () => {
+    // Kill: the invitation was made, the answer never came. Sending again is refused as in use, with a link that works.
+    const user = userEvent.setup();
+    // The fake is made by the render below; the handler reaches it through this holder.
+    const holder: { fake?: FakeAdminServer } = {};
+    let lose = true;
+    const madeThenLost = http.post("/api/admin/people", () => {
+      const fake = holder.fake;
+      if (!lose || fake === undefined) return undefined;
+      lose = false;
+      fake.people.setPeople([...fake.people.people(), invitedPerson(9, { displayName: "Ivy Example", email: "ivy.example@example.com" })]);
+      return HttpResponse.error();
+    });
+    const rendered = renderInvite({ before: [madeThenLost] });
+    holder.fake = rendered.fake;
+    await fill(user);
+    await user.click(screen.getByRole("button", { name: "Send invitation" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("We could not confirm whether Ivy Example was invited.");
+    await user.click(screen.getByRole("button", { name: "Send invitation" }));
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent("Someone at your dealership already has this address.");
+    });
+    const link = await within(screen.getByRole("alert")).findByRole("link", { name: "Open Ivy Example's page" });
+    await user.click(link);
+    expect(await screen.findByRole("heading", { level: 1, name: "Ivy Example" })).toBeInTheDocument();
+    expect(rendered.location()).toBe(`/admin/people/${invitedPerson(9).id}`);
+  });
+
+  it("Send_again_on_the_notice_sends_once", async () => {
+    // Kill K6: two presses before the busy state shows send one invitation.
+    const user = userEvent.setup();
+    const { fake } = renderInvite();
+    fake.failNextInvitationEmail();
+    await fill(user);
+    await user.click(screen.getByRole("button", { name: "Send invitation" }));
+    const again = await screen.findByRole("button", { name: "Send again" });
+    const person = fake.people.people()[2]?.id ?? "";
+    const held = fake.hold("POST", `/api/admin/people/${person}/invitation`);
+    fireEvent.click(again);
+    fireEvent.click(again);
+    await held.arrived;
+    held.release();
+    expect(await screen.findByText("The invitation was sent to Ivy Example.")).toBeInTheDocument();
+    expect(fake.requests.filter((r) => r.path.endsWith("/invitation"))).toHaveLength(1);
+  });
+
+  it("Viewing_as_the_dealer_the_list_reads_no_notice", async () => {
+    const { fake, locationState } = renderPeopleArea(
+      (base) => ({ pathname: base.people, state: { peopleNotice: "invitedNotSent", personId: sam.id } }),
+      { mode: "viewAs", people: [defaultAdministrator, sam] },
+    );
+    expect(await screen.findByRole("heading", { level: 2, name: "Active (2)" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Send again" })).not.toBeInTheDocument();
+    expect(screen.queryByText(/is invited/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/could not confirm/)).not.toBeInTheDocument();
+    expect(fake.requests.every((r) => r.method === "GET")).toBe(true);
+    // Not even cleared: the state is not the view's to read.
+    expect(locationState()).toEqual({ peopleNotice: "invitedNotSent", personId: sam.id });
   });
 });

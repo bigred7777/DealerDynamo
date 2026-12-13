@@ -37,7 +37,7 @@ export interface PeopleAreaResult extends RenderWithProvidersResult {
  * `/view-as/:tenantId`), in a <main> as the shell renders them, with the fake admin server and a probe of the router's location.
  */
 export function renderPeopleArea(
-  route: (base: ReturnType<typeof paths.viewAs>) => string,
+  route: (base: ReturnType<typeof paths.viewAs>) => string | { pathname: string; state: unknown },
   options: PeopleAreaOptions = {},
 ): PeopleAreaResult {
   const { people, mode = "dealer", before = [], ...rest } = options;

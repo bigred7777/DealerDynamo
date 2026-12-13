@@ -68,7 +68,8 @@ const rolesOrNone = (roles: readonly string[] | undefined) => (roles === undefin
 function personSentence(entry: HistoryEntry, stores: readonly Store[]): string {
   const { actor, action } = entry;
   const about = entry.person;
-  const name = about?.personName ?? "someone";
+  const given = about?.personName?.trim() ?? "";
+  const name = given === "" ? "someone" : given;
   switch (action) {
     case "People:Invited": {
       const given = (about?.after ?? []).filter((s) => s.roles.length > 0).map((s) => `as ${listWords(s.roles)} at ${storeName(s.rooftopId, stores)}`);
