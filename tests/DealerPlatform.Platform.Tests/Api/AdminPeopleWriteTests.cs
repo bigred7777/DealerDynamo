@@ -1093,6 +1093,36 @@ public sealed class AdminPeopleWriteTests : IAsyncLifetime
         await ExpectAsync(HttpStatusCode.Conflict, InviteAsync(admin.Client, InviteBody(mixed.ToLowerInvariant(), "Someone", false, sales)), "person-address-in-use");
     }
 
+    [Fact]
+    public async Task A_name_may_hold_the_zero_width_joiners_that_Persian_and_Indic_names_need_but_no_other_hidden_character()
+    {
+        var d = await DealershipAsync();
+        var admin = await AdministratorAsync(d);
+        var sales = Assignment(d.Main, d.Roles["Salesperson"]);
+        // "Mohammad-Ali" in Persian, with a zero width non-joiner (U+200C); and a Devanagari name with a zero width joiner (U+200D).
+        const string persian = "\u0645\u062D\u0645\u062F\u200C\u0639\u0644\u06CC";
+        const string joined = "\u0915\u094D\u200D\u0937";
+
+        var invited = (await ExpectAsync(HttpStatusCode.Created, InviteAsync(admin.Client, InviteBody(NewAddress("nima"), persian, false, sales))))
+            .Body.GetProperty("person");
+        Assert.Equal(persian, invited.GetProperty("displayName").GetString());
+        var id = invited.GetProperty("id").GetGuid();
+        var edited = await ExpectAsync(HttpStatusCode.OK, UpdateAsync(admin.Client, id, UpdateBody(joined + " " + persian, false, sales)));
+        Assert.Equal(joined + " " + persian, edited.Body.GetProperty("displayName").GetString());
+
+        // Every other format character is still refused: zero width space, a bidi override, a bidi mark and an isolate among them.
+        foreach (var bad in new[] { "Ivy\u200BExample", "Ivy\u202EExample", "Ivy\u200FExample", "Ivy\u2066Example", "Ivy\u00ADExample", "Ivy\uFEFFExample" })
+        {
+            Assert.Contains("displayName", (await ExpectAsync(HttpStatusCode.BadRequest,
+                InviteAsync(admin.Client, InviteBody(NewAddress("ivy"), bad, false, sales)), "validation-failed")).ErrorFields);
+            Assert.Contains("displayName", (await ExpectAsync(HttpStatusCode.BadRequest, UpdateAsync(admin.Client, id, UpdateBody(bad, false, sales)),
+                "validation-failed")).ErrorFields);
+        }
+        // The address rule is unchanged: no joiner in an address.
+        Assert.Contains("email", (await ExpectAsync(HttpStatusCode.BadRequest,
+            InviteAsync(admin.Client, InviteBody($"a\u200C{Guid.NewGuid():N}@example.com", "Ivy Example", false, sales)), "validation-failed")).ErrorFields);
+    }
+
     // ---------------------------------------------------------------- view as
 
     [Fact]

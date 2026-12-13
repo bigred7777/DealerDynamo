@@ -547,7 +547,18 @@ public static partial class AdminEndpoints
     private static bool IsHiddenOrControl(char c) => char.GetUnicodeCategory(c) is UnicodeCategory.Control or UnicodeCategory.Format
         or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator;
 
-    /// <summary>The trimmed name, or an error under <c>displayName</c>: 1 to 100 characters, none of them control or format characters.</summary>
+    /// <summary>
+    /// A character a name may not hold: every <see cref="IsHiddenOrControl"/> character except U+200C (zero width non-joiner) and U+200D (zero
+    /// width joiner), which Persian and Indic names need to be spelled right. Every other format character stays refused, among them U+200B,
+    /// U+00AD, U+FEFF and the bidi marks, embeddings, overrides and isolates (U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069).
+    /// Addresses allow neither joiner.
+    /// </summary>
+    private static bool IsRefusedInName(char c) => c is not ('\u200C' or '\u200D') && IsHiddenOrControl(c);
+
+    /// <summary>
+    /// The trimmed name, or an error under <c>displayName</c>: 1 to 100 characters, with no control, line-separator or format characters except the
+    /// two joiners names need (<see cref="IsRefusedInName"/>).
+    /// </summary>
     private static string ValidName(string? raw, Dictionary<string, string> errors)
     {
         var name = raw?.Trim() ?? "";
@@ -555,7 +566,7 @@ public static partial class AdminEndpoints
             errors.TryAdd("displayName", "Enter a name.");
         else if (name.Length > MaxDisplayNameLength)
             errors.TryAdd("displayName", $"A name is at most {MaxDisplayNameLength} characters.");
-        else if (name.Any(IsHiddenOrControl))
+        else if (name.Any(IsRefusedInName))
             errors.TryAdd("displayName", "A name cannot contain hidden or control characters.");
         return name;
     }
