@@ -7988,6 +7988,90 @@
             "cookie": [ ]
           }
         ]
+      },
+      "post": {
+        "tags": [
+          "Admin"
+        ],
+        "operationId": "adminInvitePerson",
+        "parameters": [
+          {
+            "name": "X-CSRF-TOKEN",
+            "in": "header",
+            "description": "Antiforgery token from GET /api/account/antiforgery; required on every state-changing request.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AdminInvitePersonRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminInvitedPersonView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request is not valid (problem type validation-failed, field messages in errors), or the antiforgery token is missing or invalid.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sign-in required.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed for this account (or a restricted session, or an impersonation it does not allow).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error, as RFC 9457 problem details.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "cookie": [ ]
+          }
+        ]
       }
     },
     "/api/admin/people/options": {
@@ -8039,6 +8123,375 @@
           },
           "403": {
             "description": "Not allowed for this account (or a restricted session, or an impersonation it does not allow).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error, as RFC 9457 problem details.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "cookie": [ ]
+          }
+        ]
+      }
+    },
+    "/api/admin/people/{id}": {
+      "put": {
+        "tags": [
+          "Admin"
+        ],
+        "operationId": "adminUpdatePerson",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "X-CSRF-TOKEN",
+            "in": "header",
+            "description": "Antiforgery token from GET /api/account/antiforgery; required on every state-changing request.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AdminUpdatePersonRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminPersonView"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The request is not valid (problem type validation-failed, field messages in errors), or the antiforgery token is missing or invalid.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sign-in required.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed for this account (or a restricted session, or an impersonation it does not allow).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The resource was not found.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error, as RFC 9457 problem details.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "cookie": [ ]
+          }
+        ]
+      }
+    },
+    "/api/admin/people/{id}/invitation": {
+      "post": {
+        "tags": [
+          "Admin"
+        ],
+        "operationId": "adminSendInvitation",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "X-CSRF-TOKEN",
+            "in": "header",
+            "description": "Antiforgery token from GET /api/account/antiforgery; required on every state-changing request.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "400": {
+            "description": "The request is not valid (problem type validation-failed, field messages in errors), or the antiforgery token is missing or invalid.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sign-in required.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed for this account (or a restricted session, or an impersonation it does not allow).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The resource was not found.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error, as RFC 9457 problem details.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "cookie": [ ]
+          }
+        ]
+      }
+    },
+    "/api/admin/people/{id}/deactivate": {
+      "post": {
+        "tags": [
+          "Admin"
+        ],
+        "operationId": "adminDeactivatePerson",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "X-CSRF-TOKEN",
+            "in": "header",
+            "description": "Antiforgery token from GET /api/account/antiforgery; required on every state-changing request.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "400": {
+            "description": "The request is not valid (problem type validation-failed, field messages in errors), or the antiforgery token is missing or invalid.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sign-in required.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed for this account (or a restricted session, or an impersonation it does not allow).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The resource was not found.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error, as RFC 9457 problem details.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "cookie": [ ]
+          }
+        ]
+      }
+    },
+    "/api/admin/people/{id}/reactivate": {
+      "post": {
+        "tags": [
+          "Admin"
+        ],
+        "operationId": "adminReactivatePerson",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "X-CSRF-TOKEN",
+            "in": "header",
+            "description": "Antiforgery token from GET /api/account/antiforgery; required on every state-changing request.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No Content"
+          },
+          "400": {
+            "description": "The request is not valid (problem type validation-failed, field messages in errors), or the antiforgery token is missing or invalid.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sign-in required.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed for this account (or a restricted session, or an impersonation it does not allow).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The resource was not found.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -8985,6 +9438,64 @@
           }
         }
       },
+      "AdminHistoryPersonView": {
+        "required": [
+          "personId",
+          "personName",
+          "before",
+          "after"
+        ],
+        "type": "object",
+        "properties": {
+          "personId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "personName": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "before": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/AdminHistoryRolesView"
+            }
+          },
+          "after": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/AdminHistoryRolesView"
+            }
+          }
+        }
+      },
+      "AdminHistoryRolesView": {
+        "required": [
+          "rooftopId",
+          "roles"
+        ],
+        "type": "object",
+        "properties": {
+          "rooftopId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "roles": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
       "AdminHistoryView": {
         "required": [
           "at",
@@ -8993,7 +9504,8 @@
           "actor",
           "what",
           "settingKey",
-          "rooftopId"
+          "rooftopId",
+          "person"
         ],
         "type": "object",
         "properties": {
@@ -9016,7 +9528,8 @@
               "ContractLimit",
               "Connection",
               "AccountStatus",
-              "StaffView"
+              "StaffView",
+              "Person"
             ],
             "type": "string"
           },
@@ -9032,6 +9545,63 @@
               "string"
             ],
             "format": "uuid"
+          },
+          "person": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/AdminHistoryPersonView"
+              }
+            ]
+          }
+        }
+      },
+      "AdminInvitedPersonView": {
+        "required": [
+          "person",
+          "invitationSent"
+        ],
+        "type": "object",
+        "properties": {
+          "person": {
+            "$ref": "#/components/schemas/AdminPersonView"
+          },
+          "invitationSent": {
+            "type": "boolean"
+          }
+        }
+      },
+      "AdminInvitePersonRequest": {
+        "required": [
+          "administrator"
+        ],
+        "type": "object",
+        "properties": {
+          "email": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "displayName": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "administrator": {
+            "type": "boolean"
+          },
+          "assignments": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/AdminPersonAssignment"
+            }
           }
         }
       },
@@ -9130,6 +9700,28 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/AdminRoleOptionView"
+            }
+          }
+        }
+      },
+      "AdminPersonAssignment": {
+        "required": [
+          "rooftopId"
+        ],
+        "type": "object",
+        "properties": {
+          "rooftopId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "roleIds": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "string",
+              "format": "uuid"
             }
           }
         }
@@ -9394,6 +9986,32 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/AdminStepView"
+            }
+          }
+        }
+      },
+      "AdminUpdatePersonRequest": {
+        "required": [
+          "administrator"
+        ],
+        "type": "object",
+        "properties": {
+          "displayName": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "administrator": {
+            "type": "boolean"
+          },
+          "assignments": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/AdminPersonAssignment"
             }
           }
         }
@@ -11894,6 +12512,11 @@
           "blockingStep": {
             "type": "string",
             "description": "Onboarding: the earlier step to finish first (onboarding-out-of-order)."
+          },
+          "personId": {
+            "type": "string",
+            "description": "People: the person of this dealership who already has the address (person-address-in-use).",
+            "format": "uuid"
           },
           "webhookHosts": {
             "type": "array",

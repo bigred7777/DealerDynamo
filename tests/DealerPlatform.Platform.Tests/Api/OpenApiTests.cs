@@ -266,6 +266,8 @@ public sealed partial class OpenApiTests(PlatformFixture platform) : IAsyncLifet
                      ("createTenant", "OpsCreateTenantRequest"), ("setTenantStatus", "OpsStatusRequest"), ("startImpersonation", "OpsStartImpersonationRequest"),
                      ("putSetting", "PutSettingRequest"), ("opsPutSetting", "OpsPutSettingRequest"), ("adminPutConnectionSecret", "AdminPutSecretRequest"),
                      ("opsPutConnectionSecret", "OpsPutConnectionSecretRequest"), ("login", "LoginRequest"),
+                     // User management Task 3: the People writes with a body.
+                     ("adminInvitePerson", "AdminInvitePersonRequest"), ("adminUpdatePerson", "AdminUpdatePersonRequest"),
                  })
             Assert.Equal("#/components/schemas/" + schema,
                 Op(root, id).Body.GetProperty("requestBody").GetProperty("content").GetProperty("application/json").GetProperty("schema").GetProperty("$ref").GetString());
@@ -346,7 +348,7 @@ public sealed partial class OpenApiTests(PlatformFixture platform) : IAsyncLifet
         Assert.Equal(["Twilio", "SendGrid"], Values("OpsConnectionView", "provider"));
         Assert.Equal(["Managed", "Dealer"], Values("AdminConnectionView", "ownership")); // Plan 7 Task 1: what the dealer view sends
         Assert.Equal(["Platform", "Dealer"], Values("OpsConnectionView", "ownership"));
-        Assert.Equal(["Setting", "ContractLimit", "Connection", "AccountStatus", "StaffView"], Values("AdminHistoryView", "what"));
+        Assert.Equal(["Setting", "ContractLimit", "Connection", "AccountStatus", "StaffView", "Person"], Values("AdminHistoryView", "what"));
         Assert.Equal(["Trial", "Active", "Suspended", "Closed"], Values("OpsTenantSummary", "status"));
         Assert.Contains("Active", Values("OpsSetConnectionStatusRequest", "status"));
         Assert.DoesNotContain("NotStarted", Values("OpsSetStepRequest", "status"));
@@ -375,7 +377,7 @@ public sealed partial class OpenApiTests(PlatformFixture platform) : IAsyncLifet
 
         var problem = root.GetProperty("components").GetProperty("schemas").GetProperty("Problem");
         var properties = problem.GetProperty("properties");
-        foreach (var name in new[] { "type", "title", "status", "detail", "instance", "correlationId", "reasonCode", "errors" })
+        foreach (var name in new[] { "type", "title", "status", "detail", "instance", "correlationId", "reasonCode", "errors", "personId" })
             Assert.True(properties.TryGetProperty(name, out _), $"Problem has no '{name}'");
 
         foreach (var op in Operations(root))

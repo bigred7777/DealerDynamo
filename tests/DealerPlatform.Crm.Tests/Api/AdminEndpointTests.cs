@@ -445,7 +445,7 @@ public sealed class AdminEndpointTests(PlatformFixture platform) : IAsyncLifetim
 
         var history = await GetAsync(admin.Client, "/api/admin/history");
         var rows = history.EnumerateArray().ToList();
-        Assert.All(rows, r => Assert.Equal(["action", "actor", "at", "entityType", "rooftopId", "settingKey", "what"], Names(r)));
+        Assert.All(rows, r => Assert.Equal(["action", "actor", "at", "entityType", "person", "rooftopId", "settingKey", "what"], Names(r)));
         var settings = rows.Where(r => r.GetProperty("entityType").GetString() == nameof(TenantSetting)).ToList();
         Assert.Equal(2, settings.Count);
         // Newest first: the admin's change, then the staff change.

@@ -1,0 +1,597 @@
+using System.Data;
+using System.Net.Mail;
+using System.Text;
+using System.Text.Json;
+using DealerPlatform.Api.Auth;
+using DealerPlatform.Api.Hosting;
+using DealerPlatform.Data;
+using DealerPlatform.Data.Auditing;
+using DealerPlatform.Data.Interceptors;
+using DealerPlatform.Data.Platform;
+using DealerPlatform.Identity;
+using Microsoft.Data.SqlClient;
+using Microsoft.EntityFrameworkCore;
+
+namespace DealerPlatform.Api.Endpoints.Admin;
+
+/// <summary>
+/// The dealer's People, the write side (user management Task 3; spec U3 to U10 and section 6). Administrators only, like all of
+/// <c>/api/admin</c>; never under "view as" (no <c>AllowImpersonatedWrite</c>: the middleware refuses, the context's write guard refuses, and each
+/// handler refuses an impersonating request before reading anything).
+/// <list type="bullet">
+/// <item><c>POST /people</c> [adminInvitePerson] <c>{email, displayName, administrator, assignments: [{rooftopId, roleIds}]}</c>: creates the person
+/// as Invited with their roles (Administrator: Group Admin at every store), creates the invitation (7 days) and emails it after the commit.
+/// 201 <c>{person, invitationSent}</c> (no Location). 409 <c>person-address-in-use</c> with <c>personId</c>. 429 over the hourly limit.</item>
+/// <item><c>PUT /people/{id}</c> [adminUpdatePerson] <c>{displayName, administrator, assignments}</c>: name, Administrator and roles per store,
+/// in any state. 200 with the person. Roles without a template (none in production) are left as they are.</item>
+/// <item><c>POST /people/{id}/invitation</c> [adminSendInvitation]: send again (Invited: a new link, the earlier one stops working) or invite
+/// again (invitation withdrawn: back to Invited with a new link). 204; 502 <c>invite-email-failed</c> (the invitation stands); 409
+/// <c>person-not-invitable</c> for a person who joined; 429 over the hourly limit.</item>
+/// <item><c>POST /people/{id}/deactivate</c> [adminDeactivatePerson]: an Invited person's invitation is withdrawn (Disabled, the link no longer
+/// accepted); a person who joined is deactivated. 204, also when already Deactivated (nothing changes, nothing recorded).</item>
+/// <item><c>POST /people/{id}/reactivate</c> [adminReactivatePerson]: a Deactivated person who joined is Active again with the same roles. 204,
+/// also when already Active; 409 <c>person-not-joined</c> for an Invited person or a withdrawn invitation.</item>
+/// </list>
+/// Rules shared by every write:
+/// <list type="number">
+/// <item>Bodies are validated first: 400 <c>validation-failed</c> with <c>errors</c> by field (<c>email</c>, <c>displayName</c>,
+/// <c>assignments</c>). Address: trimmed, at most <see cref="MaxEmailBytes"/> UTF-8 bytes (what a sign-in account holds), one plain address.
+/// Name: trimmed, 1 to <see cref="MaxDisplayNameLength"/> characters (the column). Assignments: stores of this dealership, each once; roles
+/// from the options (never Group Admin, which is the Administrator switch); a store with no roles adds nothing; U3: Administrator or at least
+/// one role somewhere.</item>
+/// <item>Each change runs in one transaction that first takes the dealership's People lock (<see cref="LockPeopleAsync"/>: every People write
+/// of the dealership, one at a time; 503 <c>service-unavailable</c> after <see cref="PeopleLockTimeoutMilliseconds"/>), then re-reads the caller
+/// from the database: unless they are still an Active administrator (<see cref="IsActiveAdministratorAsync"/>, uncached) the answer is 403 and
+/// nothing changes, so an administrator demoted or deactivated a moment ago never acts on cached permissions. The person is then read
+/// <c>WITH (UPDLOCK)</c>, so an invitation being accepted at the same moment waits for the change (and a withdrawn link then fails).</item>
+/// <item>Guards (U8): 409 <c>cannot-change-yourself</c> to deactivate yourself or switch off your own Administrator; and after the change, inside
+/// the transaction, at least one Active administrator must remain (<see cref="AnActiveAdministratorRemainsAsync"/>; an Invited administrator
+/// does not count), else everything is rolled back with 409 <c>last-administrator</c>. With the caller re-check this invariant cannot be broken
+/// through these endpoints today (the caller, an Active administrator, is never the one removed); it stays as the last line.</item>
+/// <item>Audit (U10): one <c>platform.AuditLog</c> row per kind of change, EntityType <c>User</c>, EntityId the person, action
+/// <see cref="PeopleActions"/>, written in the change's transaction. <c>Invited</c> and <c>RolesChanged</c> carry the role names per store
+/// (<see cref="PeopleAuditData"/>); no row holds an address, a name or a token. The entity rows of <c>User</c> and <c>UserRooftopRole</c> are
+/// written as for every audited entity and are not shown in History.</item>
+/// <item>Invitation emails leave only after the commit (<see cref="InvitationSender.SendAsync"/>); the token is never returned, logged or
+/// audited. After the commit the person's cached permissions (and for deactivate and reactivate their status) are evicted, best effort
+/// (<see cref="PeopleCacheEvictions"/>).</item>
+/// </list>
+/// </summary>
+public static partial class AdminEndpoints
+{
+    /// <summary>The most UTF-8 bytes of an address: what a sign-in account can hold (<see cref="IdentityAccount.MaxEmailBytes"/>).</summary>
+    public const int MaxEmailBytes = IdentityAccount.MaxEmailBytes;
+
+    /// <summary>The longest name (<c>platform.User.DisplayName</c>).</summary>
+    public const int MaxDisplayNameLength = 100;
+
+    /// <summary>How long a People write waits for the dealership's People lock before answering 503.</summary>
+    internal const int PeopleLockTimeoutMilliseconds = 10_000;
+
+    /// <summary>The error <see cref="LockPeopleAsync"/> raises when the lock was not granted in time.</summary>
+    internal const int PeopleLockBusyError = 50151;
+
+    public sealed record PersonAssignment(Guid RooftopId, IReadOnlyList<Guid>? RoleIds);
+
+    public sealed record InvitePersonRequest(string? Email, string? DisplayName, bool Administrator, IReadOnlyList<PersonAssignment>? Assignments);
+
+    public sealed record UpdatePersonRequest(string? DisplayName, bool Administrator, IReadOnlyList<PersonAssignment>? Assignments);
+
+    /// <summary>A new person and whether their invitation email went out (if not, "Send again").</summary>
+    public sealed record InvitedPersonView(PersonView Person, bool InvitationSent);
+
+    /// <summary>The audit actions of People changes (<c>platform.AuditLog.Action</c>, at most 32 characters), as History returns them.</summary>
+    public static class PeopleActions
+    {
+        public const string Invited = "People:Invited";
+        public const string InvitationSent = "People:InvitationSent";
+        public const string InvitationWithdrawn = "People:InvitationWithdrawn";
+        public const string InvitedAgain = "People:InvitedAgain";
+        public const string NameChanged = "People:NameChanged";
+        public const string RolesChanged = "People:RolesChanged";
+        public const string MadeAdministrator = "People:MadeAdministrator";
+        public const string NoLongerAdministrator = "People:NoLongerAdministrator";
+        public const string Deactivated = "People:Deactivated";
+        public const string Reactivated = "People:Reactivated";
+
+        /// <summary>The staff console's re-send (<c>resendInvite</c>), shown as "invitation sent again" by DealerDynamo staff.</summary>
+        public const string StaffResend = AuditSettings.OpsPrefix + "ResendInvite";
+
+        public static readonly string[] All =
+        [
+            Invited, InvitationSent, InvitationWithdrawn, InvitedAgain, NameChanged, RolesChanged, MadeAdministrator, NoLongerAdministrator,
+            Deactivated, Reactivated,
+        ];
+
+        /// <summary>The actions whose audit row carries <see cref="PeopleAuditData"/> (role names per store).</summary>
+        public static readonly string[] WithRoles = [Invited, RolesChanged];
+    }
+
+    /// <summary>
+    /// What a People audit row keeps (<c>AfterJson</c>): the person's roles per store before and after, by role name (stores by id), and for an
+    /// invitation whether the person was made an administrator. Ids and role names only.
+    /// </summary>
+    internal sealed record PeopleAuditData(IReadOnlyList<PeopleAuditStore>? Before, IReadOnlyList<PeopleAuditStore>? After, bool? Administrator);
+
+    internal sealed record PeopleAuditStore(Guid RooftopId, IReadOnlyList<string> Roles);
+
+    private static void MapPeopleWrites(RouteGroupBuilder admin)
+    {
+        admin.MapPost("/people", InvitePersonAsync).WithName("adminInvitePerson").Produces<InvitedPersonView>(StatusCodes.Status201Created);
+        admin.MapPut("/people/{id:guid}", UpdatePersonAsync).WithName("adminUpdatePerson").Produces<PersonView>();
+        admin.MapPost("/people/{id:guid}/invitation", SendInvitationAsync).WithName("adminSendInvitation").Produces(StatusCodes.Status204NoContent);
+        admin.MapPost("/people/{id:guid}/deactivate", DeactivatePersonAsync).WithName("adminDeactivatePerson").Produces(StatusCodes.Status204NoContent);
+        admin.MapPost("/people/{id:guid}/reactivate", ReactivatePersonAsync).WithName("adminReactivatePerson").Produces(StatusCodes.Status204NoContent);
+    }
+
+    // ---------------------------------------------------------------- invite
+
+    internal static async Task<IResult> InvitePersonAsync(
+        InvitePersonRequest body, HttpContext context, RequestTenantContext request, PlatformDbContext db, InvitationSender invitations,
+        PeopleInvitationLimit limit, CancellationToken ct)
+    {
+        if (RefusedUnderViewAs(request) is { } refused)
+            return refused;
+        if (request.UserId is not { } callerId)
+            return TenantResolutionMiddleware.Denied();
+        var tenantId = TenantOf(request);
+
+        var catalog = await CatalogAsync(db, tenantId, ct);
+        var errors = new Dictionary<string, string>(StringComparer.Ordinal);
+        var email = ValidEmail(body?.Email, errors);
+        var name = ValidName(body?.DisplayName, errors);
+        var administrator = body?.Administrator ?? false;
+        var grants = ValidAssignments(body?.Assignments, administrator, catalog, errors);
+        if (errors.Count > 0)
+            return Invalid(errors);
+
+        // Answered before the limit counts: an address in use sends nothing. Checked again under the lock.
+        if (await PersonWithAddressAsync(db, tenantId, email, ct) is { } existing)
+            return AddressInUse(existing);
+        var hit = await limit.HitAsync(tenantId, ct);
+        if (!hit.Allowed)
+            return PeopleInvitationLimit.Refused(context, hit.RetryAfter);
+
+        PreparedInvitation invitation;
+        var user = new User { TenantId = tenantId, Email = email, DisplayName = name, Status = UserStatus.Invited };
+        try
+        {
+            await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+            await LockPeopleAsync(db, tenantId, PeopleLockTimeoutMilliseconds, ct);
+            if (!await IsActiveAdministratorAsync(db, tenantId, callerId, ct))
+                return NoLongerAdministrator();
+            if (await PersonWithAddressAsync(db, tenantId, email, ct) is { } taken)
+                return AddressInUse(taken);
+
+            db.Add(user);
+            foreach (var (rooftopId, roleId) in grants.Concat(administrator ? AdministratorGrants(catalog) : []))
+                db.Add(new UserRooftopRole { TenantId = tenantId, UserId = user.Id, RooftopId = rooftopId, RoleId = roleId });
+            await db.SaveChangesAsync(ct);
+            invitation = await invitations.PrepareAsync(db, user.Id, ct)
+                         ?? throw new InvalidOperationException("The new person was not found in their own dealership.");
+            await AuditPersonAsync(db, user.Id, PeopleActions.Invited, new PeopleAuditData(null, AuditStores(grants, catalog), administrator), ct);
+            await tx.CommitAsync(ct);
+        }
+        catch (SqlException e) when (e.Number == PeopleLockBusyError)
+        {
+            return PeopleBusy();
+        }
+        catch (DbUpdateException e) when (e.InnerException is SqlException { Number: 2601 or 2627 })
+        {
+            // Another writer took the address first (outside these endpoints: they run one at a time per dealership).
+            db.ChangeTracker.Clear();
+            if (await PersonWithAddressAsync(db, tenantId, email, ct) is { } winner)
+                return AddressInUse(winner);
+            throw;
+        }
+
+        var outcome = await invitations.SendAsync(invitation);
+        var person = await PersonViewAsync(db, tenantId, user.Id, callerId, ct);
+        return TypedResults.Created((string?)null, new InvitedPersonView(person, outcome == InvitationOutcome.Sent));
+    }
+
+    // ---------------------------------------------------------------- edit
+
+    internal static async Task<IResult> UpdatePersonAsync(
+        Guid id, UpdatePersonRequest body, RequestTenantContext request, PlatformDbContext db, PeopleCacheEvictions caches, CancellationToken ct)
+    {
+        if (RefusedUnderViewAs(request) is { } refused)
+            return refused;
+        if (request.UserId is not { } callerId)
+            return TenantResolutionMiddleware.Denied();
+        var tenantId = TenantOf(request);
+
+        var catalog = await CatalogAsync(db, tenantId, ct);
+        var errors = new Dictionary<string, string>(StringComparer.Ordinal);
+        var name = ValidName(body?.DisplayName, errors);
+        var administrator = body?.Administrator ?? false;
+        var wanted = ValidAssignments(body?.Assignments, administrator, catalog, errors);
+        if (errors.Count > 0)
+            return Invalid(errors);
+
+        var rolesChanged = false;
+        try
+        {
+            await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+            await LockPeopleAsync(db, tenantId, PeopleLockTimeoutMilliseconds, ct);
+            if (!await IsActiveAdministratorAsync(db, tenantId, callerId, ct))
+                return NoLongerAdministrator();
+            if (await LockPersonAsync(db, tenantId, id, ct) is not { } person)
+                return PersonNotFound();
+
+            var wasAdministrator = await PeopleRoles.AdministratorIds(db, tenantId).AnyAsync(u => u == id, ct);
+            if (id == callerId && wasAdministrator && !administrator)
+                return CannotChangeYourself("You cannot switch off your own Administrator. Another administrator must do it.");
+
+            var rows = await db.Set<UserRooftopRole>().Where(a => a.TenantId == tenantId && a.UserId == id).ToListAsync(ct);
+            var assignable = rows.Where(a => catalog.RoleOrder.ContainsKey(a.RoleId)).ToList();
+            var had = assignable.Select(a => (a.RooftopId, a.RoleId)).ToHashSet();
+            foreach (var row in assignable.Where(a => !wanted.Contains((a.RooftopId, a.RoleId))))
+                db.Remove(row);
+            foreach (var (rooftopId, roleId) in wanted.Where(g => !had.Contains(g)))
+                db.Add(new UserRooftopRole { TenantId = tenantId, UserId = id, RooftopId = rooftopId, RoleId = roleId });
+
+            var groupAdmin = rows.Where(a => a.RoleId == catalog.GroupAdminRoleId).ToList();
+            if (administrator)
+            {
+                foreach (var (rooftopId, roleId) in AdministratorGrants(catalog).Where(g => !groupAdmin.Any(a => a.RooftopId == g.RooftopId)))
+                    db.Add(new UserRooftopRole { TenantId = tenantId, UserId = id, RooftopId = rooftopId, RoleId = roleId });
+            }
+            else
+            {
+                db.RemoveRange(groupAdmin);
+            }
+
+            var nameChanged = !string.Equals(person.DisplayName, name, StringComparison.Ordinal);
+            person.DisplayName = name;
+            rolesChanged = !had.SetEquals(wanted);
+            await db.SaveChangesAsync(ct);
+            if (!await AnActiveAdministratorRemainsAsync(db, tenantId, ct))
+            {
+                await tx.RollbackAsync(ct);
+                return LastAdministrator();
+            }
+
+            if (nameChanged)
+                await AuditPersonAsync(db, id, PeopleActions.NameChanged, null, ct);
+            if (rolesChanged)
+                await AuditPersonAsync(db, id, PeopleActions.RolesChanged, new PeopleAuditData(AuditStores(had, catalog), AuditStores(wanted, catalog), null), ct);
+            if (wasAdministrator != administrator)
+                await AuditPersonAsync(db, id, administrator ? PeopleActions.MadeAdministrator : PeopleActions.NoLongerAdministrator, null, ct);
+            await tx.CommitAsync(ct);
+            rolesChanged |= wasAdministrator != administrator;
+        }
+        catch (SqlException e) when (e.Number == PeopleLockBusyError)
+        {
+            return PeopleBusy();
+        }
+
+        if (rolesChanged)
+            await caches.EvictAsync(tenantId, id, status: false);
+        return TypedResults.Ok(await PersonViewAsync(db, tenantId, id, callerId, ct));
+    }
+
+    // ---------------------------------------------------------------- send again, invite again
+
+    internal static async Task<IResult> SendInvitationAsync(
+        Guid id, HttpContext context, RequestTenantContext request, PlatformDbContext db, InvitationSender invitations, PeopleInvitationLimit limit,
+        CancellationToken ct)
+    {
+        if (RefusedUnderViewAs(request) is { } refused)
+            return refused;
+        if (request.UserId is not { } callerId)
+            return TenantResolutionMiddleware.Denied();
+        var tenantId = TenantOf(request);
+
+        // Answered before the limit counts; checked again under the lock.
+        var state = await db.Set<User>().AsNoTracking().Where(u => u.TenantId == tenantId && u.Id == id)
+            .Select(u => new { u.Status, Linked = u.IdentityProviderSubject != null }).SingleOrDefaultAsync(ct);
+        if (state is null)
+            return PersonNotFound();
+        if (!Invitable(state.Status, state.Linked))
+            return NotInvitable();
+        var hit = await limit.HitAsync(tenantId, ct);
+        if (!hit.Allowed)
+            return PeopleInvitationLimit.Refused(context, hit.RetryAfter);
+
+        PreparedInvitation invitation;
+        try
+        {
+            await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+            await LockPeopleAsync(db, tenantId, PeopleLockTimeoutMilliseconds, ct);
+            if (!await IsActiveAdministratorAsync(db, tenantId, callerId, ct))
+                return NoLongerAdministrator();
+            if (await LockPersonAsync(db, tenantId, id, ct) is not { } person)
+                return PersonNotFound();
+            if (!Invitable(person.Status, person.IdentityProviderSubject is not null))
+                return NotInvitable();
+
+            // A withdrawn invitation (Disabled, never joined) goes back to Invited; usp_CreateInvite needs that, and voids the old link.
+            var again = person.Status == UserStatus.Disabled;
+            if (again)
+            {
+                person.Status = UserStatus.Invited;
+                await db.SaveChangesAsync(ct);
+            }
+            invitation = await invitations.PrepareAsync(db, id, ct) ?? throw new InvalidOperationException("The person was not found in their own dealership.");
+            await AuditPersonAsync(db, id, again ? PeopleActions.InvitedAgain : PeopleActions.InvitationSent, null, ct);
+            await tx.CommitAsync(ct);
+        }
+        catch (SqlException e) when (e.Number == PeopleLockBusyError)
+        {
+            return PeopleBusy();
+        }
+
+        return await invitations.SendAsync(invitation) == InvitationOutcome.Sent
+            ? TypedResults.NoContent()
+            : Problems.Result(StatusCodes.Status502BadGateway, ProblemTypes.InviteEmailFailed, "The invitation email could not be sent.",
+                "The invitation was created; send it again later.");
+    }
+
+    /// <summary>Whether an invitation may be sent: the person never joined (Invited, or a withdrawn invitation).</summary>
+    private static bool Invitable(UserStatus status, bool linked) => !linked && status is UserStatus.Invited or UserStatus.Disabled;
+
+    // ---------------------------------------------------------------- deactivate, reactivate
+
+    internal static async Task<IResult> DeactivatePersonAsync(
+        Guid id, RequestTenantContext request, PlatformDbContext db, PeopleCacheEvictions caches, CancellationToken ct)
+    {
+        if (RefusedUnderViewAs(request) is { } refused)
+            return refused;
+        if (request.UserId is not { } callerId)
+            return TenantResolutionMiddleware.Denied();
+        var tenantId = TenantOf(request);
+
+        try
+        {
+            await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+            await LockPeopleAsync(db, tenantId, PeopleLockTimeoutMilliseconds, ct);
+            if (!await IsActiveAdministratorAsync(db, tenantId, callerId, ct))
+                return NoLongerAdministrator();
+            if (await LockPersonAsync(db, tenantId, id, ct) is not { } person)
+                return PersonNotFound();
+            if (id == callerId)
+                return CannotChangeYourself("You cannot deactivate yourself. Another administrator must do it.");
+            if (person.Status == UserStatus.Disabled)
+                return TypedResults.NoContent();
+
+            var action = person.Status == UserStatus.Invited ? PeopleActions.InvitationWithdrawn : PeopleActions.Deactivated;
+            person.Status = UserStatus.Disabled;
+            await db.SaveChangesAsync(ct);
+            if (!await AnActiveAdministratorRemainsAsync(db, tenantId, ct))
+            {
+                await tx.RollbackAsync(ct);
+                return LastAdministrator();
+            }
+            await AuditPersonAsync(db, id, action, null, ct);
+            await tx.CommitAsync(ct);
+        }
+        catch (SqlException e) when (e.Number == PeopleLockBusyError)
+        {
+            return PeopleBusy();
+        }
+
+        await caches.EvictAsync(tenantId, id, status: true);
+        return TypedResults.NoContent();
+    }
+
+    internal static async Task<IResult> ReactivatePersonAsync(
+        Guid id, RequestTenantContext request, PlatformDbContext db, PeopleCacheEvictions caches, CancellationToken ct)
+    {
+        if (RefusedUnderViewAs(request) is { } refused)
+            return refused;
+        if (request.UserId is not { } callerId)
+            return TenantResolutionMiddleware.Denied();
+        var tenantId = TenantOf(request);
+
+        try
+        {
+            await using var tx = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, ct);
+            await LockPeopleAsync(db, tenantId, PeopleLockTimeoutMilliseconds, ct);
+            if (!await IsActiveAdministratorAsync(db, tenantId, callerId, ct))
+                return NoLongerAdministrator();
+            if (await LockPersonAsync(db, tenantId, id, ct) is not { } person)
+                return PersonNotFound();
+            if (person.Status == UserStatus.Active)
+                return TypedResults.NoContent();
+            if (person.IdentityProviderSubject is null)
+                return Problems.Result(StatusCodes.Status409Conflict, ProblemTypes.PersonNotJoined, "This person never joined.",
+                    "Only a person who accepted their invitation can be reactivated. Invite them again instead.");
+
+            person.Status = UserStatus.Active;
+            await db.SaveChangesAsync(ct);
+            await AuditPersonAsync(db, id, PeopleActions.Reactivated, null, ct);
+            await tx.CommitAsync(ct);
+        }
+        catch (SqlException e) when (e.Number == PeopleLockBusyError)
+        {
+            return PeopleBusy();
+        }
+
+        await caches.EvictAsync(tenantId, id, status: true);
+        return TypedResults.NoContent();
+    }
+
+    // ---------------------------------------------------------------- lock and guards
+
+    /// <summary>The <c>sp_getapplock</c> resource of a dealership's People lock.</summary>
+    internal static string PeopleLockResource(Guid tenantId) => $"platform.People:{tenantId:N}";
+
+    /// <summary>
+    /// Takes the dealership's People lock (exclusive, held until the transaction on <paramref name="db"/> ends), waiting at most
+    /// <paramref name="timeoutMilliseconds"/>; then raises <see cref="PeopleLockBusyError"/>. Every People write takes it first, so the guards'
+    /// counts and the address check see no concurrent People change of the dealership.
+    /// </summary>
+    internal static Task LockPeopleAsync(PlatformDbContext db, Guid tenantId, int timeoutMilliseconds, CancellationToken ct) =>
+        db.Database.ExecuteSqlRawAsync(
+            "DECLARE @r int; EXEC @r = sys.sp_getapplock @Resource = {0}, @LockMode = N'Exclusive', @LockOwner = N'Transaction', @LockTimeout = {1}; "
+            + "IF @r < 0 THROW 50151, N'People: the dealership''s People lock was not granted in time.', 1;",
+            [PeopleLockResource(tenantId), timeoutMilliseconds], ct);
+
+    /// <summary>
+    /// Whether <paramref name="userId"/> is, in the database now (no cache), an Active administrator of the dealership
+    /// (<see cref="PeopleRoles.AdministratorIds"/>: <c>tenant.admin</c> at every store).
+    /// </summary>
+    internal static Task<bool> IsActiveAdministratorAsync(PlatformDbContext db, Guid tenantId, Guid userId, CancellationToken ct)
+    {
+        var administrators = PeopleRoles.AdministratorIds(db, tenantId);
+        return db.Set<User>().AsNoTracking()
+            .AnyAsync(u => u.TenantId == tenantId && u.Id == userId && u.Status == UserStatus.Active && administrators.Contains(u.Id), ct);
+    }
+
+    /// <summary>
+    /// Guard U8 (a), checked after a change inside its transaction: the dealership still has at least one Active administrator. An Invited (or
+    /// Deactivated) administrator does not count.
+    /// </summary>
+    internal static Task<bool> AnActiveAdministratorRemainsAsync(PlatformDbContext db, Guid tenantId, CancellationToken ct)
+    {
+        var administrators = PeopleRoles.AdministratorIds(db, tenantId);
+        return db.Set<User>().AsNoTracking().AnyAsync(u => u.TenantId == tenantId && u.Status == UserStatus.Active && administrators.Contains(u.Id), ct);
+    }
+
+    /// <summary>The person, tracked and read <c>WITH (UPDLOCK, ROWLOCK)</c> until the transaction ends; null when not of this dealership.</summary>
+    private static Task<User?> LockPersonAsync(PlatformDbContext db, Guid tenantId, Guid id, CancellationToken ct) =>
+        db.Set<User>().FromSql($"SELECT * FROM platform.[User] WITH (UPDLOCK, ROWLOCK) WHERE TenantId = {tenantId} AND Id = {id}").SingleOrDefaultAsync(ct);
+
+    // ---------------------------------------------------------------- validation
+
+    /// <summary>What the writes check assignments against: the stores, the assignable roles and the Group Admin role of the dealership.</summary>
+    private sealed record PeopleCatalog(
+        IReadOnlyDictionary<Guid, int> StoreOrder, IReadOnlyDictionary<Guid, int> RoleOrder, IReadOnlyDictionary<Guid, string> RoleNames, Guid? GroupAdminRoleId);
+
+    private static async Task<PeopleCatalog> CatalogAsync(PlatformDbContext db, Guid tenantId, CancellationToken ct)
+    {
+        var stores = await StoresAsync(db, tenantId, ct);
+        var roles = await AssignableRolesAsync(db, tenantId, ct);
+        var groupAdmin = await db.Set<Role>().AsNoTracking()
+            .Where(r => r.TenantId == tenantId && r.TemplateCode == PeopleRoles.GroupAdminTemplate).Select(r => (Guid?)r.Id).FirstOrDefaultAsync(ct);
+        return new PeopleCatalog(
+            stores.Select((s, i) => (s.Id, i)).ToDictionary(x => x.Id, x => x.i),
+            roles.Select((r, i) => (r.Id, i)).ToDictionary(x => x.Id, x => x.i),
+            roles.ToDictionary(r => r.Id, r => r.Name),
+            groupAdmin);
+    }
+
+    /// <summary>The trimmed address, or an error under <c>email</c>.</summary>
+    private static string ValidEmail(string? raw, Dictionary<string, string> errors)
+    {
+        var email = raw?.Trim() ?? "";
+        if (email.Length == 0)
+            errors.TryAdd("email", "Enter an email address.");
+        else if (Encoding.UTF8.GetByteCount(email) > MaxEmailBytes)
+            errors.TryAdd("email", "This address is too long to sign in with.");
+        else if (email.Any(c => char.IsWhiteSpace(c) || char.IsControl(c)) || !MailAddress.TryCreate(email, out var address)
+                 || address.Address != email || address.DisplayName.Length != 0)
+            errors.TryAdd("email", "Enter a valid email address, like name@example.com.");
+        return email;
+    }
+
+    /// <summary>The trimmed name, or an error under <c>displayName</c>.</summary>
+    private static string ValidName(string? raw, Dictionary<string, string> errors)
+    {
+        var name = raw?.Trim() ?? "";
+        if (name.Length == 0)
+            errors.TryAdd("displayName", "Enter a name.");
+        else if (name.Length > MaxDisplayNameLength)
+            errors.TryAdd("displayName", $"A name is at most {MaxDisplayNameLength} characters.");
+        return name;
+    }
+
+    /// <summary>The assignable (store, role) pairs asked for, or an error under <c>assignments</c> (U3 included).</summary>
+    private static HashSet<(Guid RooftopId, Guid RoleId)> ValidAssignments(
+        IReadOnlyList<PersonAssignment>? assignments, bool administrator, PeopleCatalog catalog, Dictionary<string, string> errors)
+    {
+        var grants = new HashSet<(Guid RooftopId, Guid RoleId)>();
+        var stores = new HashSet<Guid>();
+        foreach (var assignment in assignments ?? [])
+        {
+            if (assignment is null || !catalog.StoreOrder.ContainsKey(assignment.RooftopId))
+            {
+                errors.TryAdd("assignments", "A store is not one of this dealership's stores.");
+                continue;
+            }
+            if (!stores.Add(assignment.RooftopId))
+                errors.TryAdd("assignments", "List each store at most once.");
+            foreach (var roleId in assignment.RoleIds ?? [])
+            {
+                if (roleId == catalog.GroupAdminRoleId)
+                    errors.TryAdd("assignments", "Group Admin is given with the Administrator switch, not as a role at a store.");
+                else if (!catalog.RoleOrder.ContainsKey(roleId))
+                    errors.TryAdd("assignments", "A role is not one of the roles this dealership can assign.");
+                else
+                    grants.Add((assignment.RooftopId, roleId));
+            }
+        }
+        if (administrator && catalog.GroupAdminRoleId is null)
+            errors.TryAdd("administrator", "This dealership has no administrator role.");
+        if (!errors.ContainsKey("assignments") && !administrator && grants.Count == 0)
+            errors.TryAdd("assignments", "Make the person an administrator or give them at least one role at a store.");
+        return grants;
+    }
+
+    /// <summary>Group Admin at every store: what the Administrator switch assigns (U2).</summary>
+    private static IEnumerable<(Guid RooftopId, Guid RoleId)> AdministratorGrants(PeopleCatalog catalog) =>
+        catalog.GroupAdminRoleId is { } groupAdmin ? catalog.StoreOrder.Keys.Select(store => (store, groupAdmin)) : [];
+
+    // ---------------------------------------------------------------- audit and answers
+
+    /// <summary>Role names per store, stores in the People order (by name), roles in template order.</summary>
+    private static List<PeopleAuditStore> AuditStores(IEnumerable<(Guid RooftopId, Guid RoleId)> grants, PeopleCatalog catalog) =>
+        [.. grants.GroupBy(g => g.RooftopId).OrderBy(g => catalog.StoreOrder[g.Key])
+            .Select(g => new PeopleAuditStore(g.Key, [.. g.Select(x => x.RoleId).Distinct().OrderBy(r => catalog.RoleOrder[r]).Select(r => catalog.RoleNames[r])]))];
+
+    /// <summary>One People audit row for <paramref name="personId"/>, in the current transaction. Ids and role names only.</summary>
+    private static Task AuditPersonAsync(PlatformDbContext db, Guid personId, string action, PeopleAuditData? data, CancellationToken ct) =>
+        db.AuditActionAsync(nameof(User), personId, action, data is null ? null : JsonSerializer.Serialize(data, AuditSettings.Json), ct);
+
+    /// <summary>The person as the People page shows them (<see cref="ProjectPerson"/>), read after the change.</summary>
+    private static async Task<PersonView> PersonViewAsync(PlatformDbContext db, Guid tenantId, Guid id, Guid callerId, CancellationToken ct)
+    {
+        var row = await db.Set<User>().AsNoTracking().Where(u => u.TenantId == tenantId && u.Id == id)
+            .Select(u => new PersonRow(u.Id, u.DisplayName, u.Email, u.Status, u.IdentityProviderSubject != null)).SingleAsync(ct);
+        return ProjectPerson(row, callerId, await PeopleBookAsync(db, tenantId, id, ct));
+    }
+
+    private static async Task<Guid?> PersonWithAddressAsync(PlatformDbContext db, Guid tenantId, string email, CancellationToken ct)
+    {
+        var upper = email.ToUpperInvariant();
+        return await db.Set<User>().AsNoTracking().Where(u => u.TenantId == tenantId && u.Email.ToUpper() == upper).Select(u => (Guid?)u.Id)
+            .FirstOrDefaultAsync(ct);
+    }
+
+    private static IResult? RefusedUnderViewAs(RequestTenantContext request) =>
+        request.IsImpersonating
+            ? Problems.Result(StatusCodes.Status403Forbidden, ProblemTypes.Forbidden, "Staff cannot change a dealer's people.",
+                "Only the dealer's own administrators invite, change or deactivate their people.")
+            : null;
+
+    private static IResult Invalid(Dictionary<string, string> errors) =>
+        Problems.Result(StatusCodes.Status400BadRequest, ProblemTypes.ValidationFailed, "The request is not valid.", "One or more fields are invalid.",
+            new Dictionary<string, object?> { ["errors"] = errors });
+
+    private static IResult PersonNotFound() => Problems.Result(StatusCodes.Status404NotFound, ProblemTypes.NotFound, "The person was not found.");
+
+    private static IResult NoLongerAdministrator() =>
+        Problems.Result(StatusCodes.Status403Forbidden, ProblemTypes.Forbidden, "You are no longer an administrator of this dealership.",
+            "Only an Active administrator can change people.");
+
+    private static IResult AddressInUse(Guid personId) =>
+        Problems.Result(StatusCodes.Status409Conflict, ProblemTypes.PersonAddressInUse, "Someone in your dealership already has this address.", null,
+            new Dictionary<string, object?> { ["personId"] = personId });
+
+    private static IResult NotInvitable() =>
+        Problems.Result(StatusCodes.Status409Conflict, ProblemTypes.PersonNotInvitable, "This person already joined.",
+            "An invitation is only sent to a person who has not joined yet.");
+
+    private static IResult CannotChangeYourself(string detail) =>
+        Problems.Result(StatusCodes.Status409Conflict, ProblemTypes.CannotChangeYourself, "You cannot do this to yourself.", detail);
+
+    private static IResult LastAdministrator() =>
+        Problems.Result(StatusCodes.Status409Conflict, ProblemTypes.LastAdministrator, "Your dealership needs at least one active administrator.",
+            "Make someone else an administrator first.");
+
+    /// <summary>503 when the dealership's People lock was not granted in time.</summary>
+    internal static IResult PeopleBusy() =>
+        Problems.Result(StatusCodes.Status503ServiceUnavailable, ProblemTypes.ServiceUnavailable, "Another change to your people is in progress.",
+            "Try again in a moment.");
+}

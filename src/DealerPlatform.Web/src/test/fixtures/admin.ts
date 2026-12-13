@@ -210,6 +210,7 @@ const historyEntityTypes: Readonly<Record<AdminHistory["what"], string>> = {
   Connection: "ProviderConnection",
   AccountStatus: "Tenant",
   StaffView: "ImpersonationSession",
+  Person: "User",
 };
 
 /** The actor the server shows for anything DealerDynamo staff did. */
@@ -230,6 +231,7 @@ export function historyRow(overrides: Partial<AdminHistory> = {}): AdminHistory 
     what,
     settingKey: what === "Setting" ? "QuietHoursStart" : null,
     rooftopId: null,
+    person: null,
     ...overrides,
   };
 }

@@ -67,6 +67,24 @@ public static class ProblemTypes
     /// <summary>An onboarding provisioning action could not run (Plan 4 Task 12); the <c>reasonCode</c> extension says why.</summary>
     public const string ProvisioningFailed = Base + "provisioning-failed";
 
+    /// <summary>
+    /// User management Task 3 (spec U5): the address is already used by a person of this dealership (case and surrounding spaces ignored); the
+    /// <c>personId</c> extension names that person. Nothing is ever said about other dealerships.
+    /// </summary>
+    public const string PersonAddressInUse = Base + "person-address-in-use";
+
+    /// <summary>User management Task 3 (spec U8 a): the change would leave the dealership without an Active administrator.</summary>
+    public const string LastAdministrator = Base + "last-administrator";
+
+    /// <summary>User management Task 3 (spec U8 b): an administrator cannot deactivate themselves or switch off their own Administrator.</summary>
+    public const string CannotChangeYourself = Base + "cannot-change-yourself";
+
+    /// <summary>User management Task 3 (spec U6): an invitation is sent only to a person who has not joined (Invited, or invitation withdrawn).</summary>
+    public const string PersonNotInvitable = Base + "person-not-invitable";
+
+    /// <summary>User management Task 3 (spec U7): only a person who joined (accepted an invitation) is reactivated; invite the others again.</summary>
+    public const string PersonNotJoined = Base + "person-not-joined";
+
     /// <summary>The type URI for a fixed slug such as a consent-denial reason (<c>sms-no-optin</c>, <c>email-opted-out</c>, ...).</summary>
     public static string ForSlug(string slug) => Base + slug;
 }

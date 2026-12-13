@@ -23,7 +23,7 @@ namespace DealerPlatform.Api.Endpoints.Admin;
 /// or writes. Each response is shaped by a named projection (<c>…View</c> records and their <c>Project…</c> methods) that lists exactly what
 /// a dealer may see: never a secret, a hint of a secret the dealer did not set, provider config (account SIDs, subaccounts, subusers),
 /// webhook route keys, raw provider error text (only a reason code and a fixed message: <see cref="DealerReasonCodes"/>), Before/After audit
-/// JSON, a staff member's identity (always <see cref="StaffActor"/>) or an impersonation reason.
+/// JSON (People entries: only the role names their own rows keep), a staff member's identity (always <see cref="StaffActor"/>) or an impersonation reason.
 /// <list type="bullet">
 /// <item><c>GET /overview</c>: <c>{name, status, trialEndsAt, channels: [{channel, accountMode, live}], rooftops: [{rooftopId, name}]}</c>
 /// (Plan 7 Task 1: the dealer's name and every store of the dealer, by name; staff in a session cannot call <c>/api/me</c>).</item>
@@ -35,10 +35,12 @@ namespace DealerPlatform.Api.Endpoints.Admin;
 /// each store by name; the same figures as <c>GET /usage</c> (the staff usage view's loop, <see cref="UsageByUnitAsync"/>).</item>
 /// <item><c>GET /lead-sources</c>: the approved third-party consent sources, <c>[{leadSourceId, leadSourceName, approvedAt}]</c>.</item>
 /// <item><c>GET /connections</c>, <c>PUT /connections/{connectionId}/secret</c>: see <c>AdminEndpoints.Connections.cs</c>.</item>
-/// <item><c>GET /history?take=</c> (default 50, at most 200; below 1: 400): settings, entitlement, connection, tenant status and impersonation
-/// start/end audit rows, newest first, <c>[{at, action, entityType, actor, what, settingKey, rooftopId}]</c>, one row per change (Plan 7
-/// Task 1: see <see cref="HistoryAsync"/>).</item>
+/// <item><c>GET /history?take=</c> (default 50, at most 200; below 1: 400): settings, entitlement, connection, tenant status, impersonation
+/// start/end and People audit rows, newest first, <c>[{at, action, entityType, actor, what, settingKey, rooftopId, person}]</c>, one row per
+/// change (Plan 7 Task 1, user management Task 3: see <see cref="HistoryAsync"/>).</item>
 /// <item><c>GET /people</c>, <c>GET /people/options</c> (user management Task 2): see <c>AdminEndpoints.People.cs</c>.</item>
+/// <item><c>POST /people</c>, <c>PUT /people/{id}</c>, <c>POST /people/{id}/invitation</c>, <c>/deactivate</c>, <c>/reactivate</c> (user management
+/// Task 3): see <c>AdminEndpoints.PeopleWrites.cs</c>.</item>
 /// </list>
 /// </summary>
 public static partial class AdminEndpoints
@@ -79,7 +81,21 @@ public static partial class AdminEndpoints
 
     public sealed record LeadSourceView(Guid LeadSourceId, string LeadSourceName, DateTime ApprovedAt);
 
-    public sealed record HistoryView(DateTime At, string Action, string EntityType, string Actor, string What, string? SettingKey, Guid? RooftopId);
+    /// <summary>
+    /// A history entry. <see cref="Person"/> (user management Task 3): set on People entries only (<see cref="HistoryWhat.Person"/>), null on
+    /// every other entry.
+    /// </summary>
+    public sealed record HistoryView(
+        DateTime At, string Action, string EntityType, string Actor, string What, string? SettingKey, Guid? RooftopId, HistoryPersonView? Person);
+
+    /// <summary>
+    /// Who a People entry is about and, for an invitation (<c>after</c>: what they were given) and a roles change (<c>before</c> and <c>after</c>),
+    /// their role names per store; null otherwise. <see cref="PersonName"/> is the person's name now (null if they are not found).
+    /// </summary>
+    public sealed record HistoryPersonView(Guid PersonId, string? PersonName, IReadOnlyList<HistoryRolesView>? Before, IReadOnlyList<HistoryRolesView>? After);
+
+    /// <summary>A store's roles in a People entry, by role name in template order.</summary>
+    public sealed record HistoryRolesView(Guid RooftopId, IReadOnlyList<string> Roles);
 
     /// <summary>A unit's usage this period (Plan 7 Task 1): <c>rooftopId</c> null for the tenant-level entry.</summary>
     public sealed record StoreUsageView(Guid? RooftopId, IReadOnlyList<UsageView> Usage);
@@ -93,7 +109,10 @@ public static partial class AdminEndpoints
         public const string AccountStatus = "AccountStatus";
         public const string StaffView = "StaffView";
 
-        public static readonly string[] All = [Setting, ContractLimit, Connection, AccountStatus, StaffView];
+        /// <summary>User management Task 3: a change to one of the dealership's people (<see cref="PeopleActions"/>).</summary>
+        public const string Person = "Person";
+
+        public static readonly string[] All = [Setting, ContractLimit, Connection, AccountStatus, StaffView, Person];
     }
 
     public static IEndpointRouteBuilder MapAdminEndpoints(this IEndpointRouteBuilder app)
@@ -114,6 +133,8 @@ public static partial class AdminEndpoints
         admin.MapGet("/history", HistoryAsync).WithName("adminListHistory").Produces<List<HistoryView>>();
         // User management Task 2: the People page (read side): see AdminEndpoints.People.cs.
         MapPeople(admin);
+        // User management Task 3: the People writes (none under impersonation): see AdminEndpoints.PeopleWrites.cs.
+        MapPeopleWrites(admin);
         return app;
     }
 
@@ -316,6 +337,10 @@ public static partial class AdminEndpoints
     /// <c>Ops:</c> row in the same transaction; only the entity row is returned, so the filter keeps only the entity changes (Insert, Update,
     /// Delete: <see cref="HistoryEntityActions"/>) of a setting, entitlement or connection, in SQL, before <c>take</c>. Rows: those entity rows of
     /// TenantSetting, TenantEntitlement and ProviderConnection, <c>Ops:SetTenantStatus</c> of the tenant, and <c>Ops:ImpersonationStart</c>/<c>End</c>.
+    /// User management Task 3: the People rows of <c>User</c> (<see cref="PeopleActions.All"/>) and the staff console's <c>Ops:ResendInvite</c>
+    /// ("invitation sent again" by staff), with <c>person</c>: the person's id and current name and, for <c>People:Invited</c> and
+    /// <c>People:RolesChanged</c>, the role names per store their row keeps (<see cref="PeopleAuditData"/>, written by the People endpoints with
+    /// ids and role names only; no other row's JSON is read). The <c>User</c> and <c>UserRooftopRole</c> entity rows are not shown.
     /// <c>what</c> names the kind (<see cref="HistoryWhat"/>). <c>settingKey</c> and <c>rooftopId</c> of a setting row come from SQL only
     /// (<see cref="SettingKeysAsync"/>): the key and store never change for a row, and no value leaves the database. <c>rooftopId</c> of a
     /// contract limit or connection row is that row's own (rows that are never deleted). No values, reasons, staff identities or session ids.
@@ -330,13 +355,17 @@ public static partial class AdminEndpoints
             .Where(a => a.TenantId == tenantId
                         && ((HistoryEntityTypes.Contains(a.EntityType) && HistoryEntityActions.Contains(a.Action))
                             || (a.EntityType == nameof(Tenant) && a.Action == TenantStatusAction)
-                            || (a.EntityType == nameof(ImpersonationSession) && (a.Action == ImpersonationStartAction || a.Action == ImpersonationEndAction))))
+                            || (a.EntityType == nameof(ImpersonationSession) && (a.Action == ImpersonationStartAction || a.Action == ImpersonationEndAction))
+                            || (a.EntityType == nameof(User) && PersonHistoryActions.Contains(a.Action))))
             .OrderByDescending(a => a.At).ThenByDescending(a => a.CreatedAt).ThenByDescending(a => a.Id)
             .Take(count)
             // Never BeforeJson, AfterJson, Reason, OperatorSubject or the session id: only what the projection needs to name the actor and the thing.
-            .Select(a => new HistoryRow(a.At, a.Action, a.EntityType, a.EntityId, a.UserId, a.ActorTier, a.OperatorSubject != null))
+            .Select(a => new HistoryRow(a.At, a.Action, a.EntityType, a.EntityId, a.UserId, a.ActorTier, a.OperatorSubject != null,
+                a.EntityType == nameof(User) && PeopleActions.WithRoles.Contains(a.Action) ? a.AfterJson : null))
             .ToListAsync(ct);
-        var userIds = rows.Where(r => r.UserId is not null).Select(r => r.UserId!.Value).Distinct().ToList();
+        // The actors, and the people the People entries are about.
+        var userIds = rows.Where(r => r.UserId is not null).Select(r => r.UserId!.Value)
+            .Concat(rows.Where(r => r.EntityType == nameof(User)).Select(r => r.EntityId)).Distinct().ToList();
         var names = await db.Set<User>().AsNoTracking()
             .Where(u => u.TenantId == tenantId && userIds.Contains(u.Id))
             .ToDictionaryAsync(u => u.Id, u => u.DisplayName, ct);
@@ -416,7 +445,11 @@ public static partial class AdminEndpoints
         return result;
     }
 
-    private sealed record HistoryRow(DateTime At, string Action, string EntityType, Guid EntityId, Guid? UserId, string? ActorTier, bool HasOperator);
+    /// <summary>The People actions History shows: the People endpoints' own, and the staff console's re-send.</summary>
+    private static readonly string[] PersonHistoryActions = [.. PeopleActions.All, PeopleActions.StaffResend];
+
+    private sealed record HistoryRow(
+        DateTime At, string Action, string EntityType, Guid EntityId, Guid? UserId, string? ActorTier, bool HasOperator, string? PersonJson);
 
     /// <summary>
     /// When, what and by whom. The actor is <see cref="StaffActor"/> for anything staff did (tier Operator, an impersonated request, an
@@ -436,8 +469,33 @@ public static partial class AdminEndpoints
             nameof(ProviderConnection) => HistoryWhat.Connection,
             nameof(Tenant) => HistoryWhat.AccountStatus,
             nameof(ImpersonationSession) => HistoryWhat.StaffView,
+            nameof(User) => HistoryWhat.Person,
             _ => throw new InvalidOperationException($"History row of an unexpected entity type {row.EntityType}."),
         };
-        return new HistoryView(DateTime.SpecifyKind(row.At, DateTimeKind.Utc), row.Action, row.EntityType, actor, what, settingKey, rooftopId);
+        var person = row.EntityType == nameof(User) ? ProjectHistoryPerson(row, names) : null;
+        return new HistoryView(DateTime.SpecifyKind(row.At, DateTimeKind.Utc), row.Action, row.EntityType, actor, what, settingKey, rooftopId, person);
+    }
+
+    /// <summary>
+    /// The person of a People entry: id, current name and the role names their row keeps (an invitation: <c>after</c>; a roles change:
+    /// <c>before</c> and <c>after</c>). JSON of an unexpected shape gives no roles rather than failing the whole history.
+    /// </summary>
+    private static HistoryPersonView ProjectHistoryPerson(HistoryRow row, IReadOnlyDictionary<Guid, string> names)
+    {
+        PeopleAuditData? data = null;
+        if (row.PersonJson is { } json)
+        {
+            try
+            {
+                data = System.Text.Json.JsonSerializer.Deserialize<PeopleAuditData>(json, Data.Auditing.AuditSettings.Json);
+            }
+            catch (System.Text.Json.JsonException)
+            {
+                data = null;
+            }
+        }
+        static List<HistoryRolesView>? Roles(IReadOnlyList<PeopleAuditStore>? stores) =>
+            stores?.Where(s => s is not null).Select(s => new HistoryRolesView(s.RooftopId, [.. s.Roles ?? []])).ToList();
+        return new HistoryPersonView(row.EntityId, names.GetValueOrDefault(row.EntityId), Roles(data?.Before), Roles(data?.After));
     }
 }

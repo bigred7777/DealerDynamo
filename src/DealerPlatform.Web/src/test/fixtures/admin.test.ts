@@ -345,6 +345,7 @@ describe("fakeAdminServer: /api/admin handlers", () => {
       what: "Setting" as const,
       settingKey: "sms.enabled",
       rooftopId: store,
+      person: null,
     }));
     withFake({ history });
     const refused = await call("GET", "/api/admin/history?take=0");
@@ -992,6 +993,7 @@ describe("fakeAdminServer: history (Task 9)", () => {
       what: "Setting",
       settingKey: "QuietHoursStart",
       rooftopId: null,
+      person: null,
     });
     expect(historyRow({ what: "StaffView", action: "Ops:ImpersonationStart" })).toMatchObject({
       what: "StaffView",

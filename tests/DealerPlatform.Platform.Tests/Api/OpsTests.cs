@@ -245,6 +245,25 @@ public sealed class OpsTests(PlatformFixture platform) : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Resend_invite_emails_only_after_the_invitation_and_its_audit_row_are_committed()
+    {
+        // User management Task 3 (Task 2 review): the sender looks, on its own connection, at what is committed when it is called.
+        InvitationCommitProbe? probe = null;
+        await using var api = new ApiFactory(platform) { ConfigureServices = s => s.AddSingleton<IAccountEmailSender>(_ => probe!) };
+        probe = new InvitationCommitProbe(Sql, api.Emails);
+        var op = await OperatorAsync(api.Services, api.NewClient, api.Time);
+        var adminEmail = TestSignIn.NewEmail();
+        var created = await JsonAsync(await op.Client.PostAsJsonAsync("/ops/tenants", NewTenantBody(adminEmail, "crm")), HttpStatusCode.Created);
+        var (t, userId) = (created.GetProperty("tenantId").GetGuid(), created.GetProperty("adminUserId").GetGuid());
+
+        await ExpectAsync(await op.Client.PostAsJsonAsync($"/ops/tenants/{t}/users/{userId}/invite", new { }), HttpStatusCode.NoContent);
+
+        var resent = probe.Seen.Last(o => string.Equals(o.To, adminEmail, StringComparison.OrdinalIgnoreCase));
+        Assert.True(resent.InvitationCommitted, "The invitation was emailed before its row was committed.");
+        Assert.Contains("Ops:ResendInvite", resent.CommittedActions);
+    }
+
+    [Fact]
     public async Task Me_names_the_users_own_dealership_and_staff_get_no_name()
     {
         // Chat plan Task 8: the dealership areas show the dealership's name from /api/me.
