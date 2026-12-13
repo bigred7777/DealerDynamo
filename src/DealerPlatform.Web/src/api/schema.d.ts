@@ -1140,6 +1140,38 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/people": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["adminListPeople"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/people/options": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["adminGetPeopleOptions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/chat/direct/{userId}": {
         parameters: {
             query?: never;
@@ -1331,8 +1363,37 @@ export interface components {
             channels: components["schemas"]["AdminChannelView"][];
             rooftops: components["schemas"]["AdminRooftopView"][];
         };
+        AdminPeopleOptionsView: {
+            stores: components["schemas"]["AdminStoreOptionView"][];
+            roles: components["schemas"]["AdminRoleOptionView"][];
+        };
+        AdminPersonStoreView: {
+            /** Format: uuid */
+            rooftopId: string;
+            roleIds: string[];
+        };
+        AdminPersonView: {
+            /** Format: uuid */
+            id: string;
+            displayName: string;
+            email: string;
+            /** @enum {string} */
+            state: "Invited" | "Active" | "Deactivated";
+            isYou: boolean;
+            isAdministrator: boolean;
+            /** Format: date-time */
+            invitationExpiresAt: null | string;
+            invitationWithdrawn: boolean;
+            stores: components["schemas"]["AdminPersonStoreView"][];
+        };
         AdminPutSecretRequest: {
             credentials: null | components["schemas"]["ProviderCredentials"];
+        };
+        AdminRoleOptionView: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+            description: string;
         };
         AdminRooftopView: {
             /** Format: uuid */
@@ -1349,6 +1410,11 @@ export interface components {
             adopted: boolean;
             reasonCode: null | string;
             message: null | string;
+        };
+        AdminStoreOptionView: {
+            /** Format: uuid */
+            id: string;
+            name: string;
         };
         AdminStoreUsageView: {
             /** Format: uuid */
@@ -7601,6 +7667,110 @@ export interface operations {
                 };
                 content: {
                     "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Sign-in required. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not allowed for this account (or a restricted session, or an impersonation it does not allow). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description An error, as RFC 9457 problem details. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    adminListPeople: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Platform operators only: the tenant to act as (read-only without a session). Anyone else sending it gets 403. */
+                "X-Impersonate-Tenant"?: string;
+                /** @description Platform operators only, with X-Impersonate-Tenant: a live impersonation session id (needed to write, and for the admin reads). */
+                "X-Impersonation-Session"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminPersonView"][];
+                };
+            };
+            /** @description Sign-in required. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not allowed for this account (or a restricted session, or an impersonation it does not allow). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description An error, as RFC 9457 problem details. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    adminGetPeopleOptions: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Platform operators only: the tenant to act as (read-only without a session). Anyone else sending it gets 403. */
+                "X-Impersonate-Tenant"?: string;
+                /** @description Platform operators only, with X-Impersonate-Tenant: a live impersonation session id (needed to write, and for the admin reads). */
+                "X-Impersonation-Session"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminPeopleOptionsView"];
                 };
             };
             /** @description Sign-in required. */

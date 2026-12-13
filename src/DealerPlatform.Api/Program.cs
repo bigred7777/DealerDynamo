@@ -36,6 +36,8 @@ builder.Services.AddPlatformAuth(builder.Configuration);
 builder.Services.AddAccountEmail(builder.Configuration);
 // Fix round 1: forgot-password sends through a background queue, so its answer never waits on the provider.
 builder.Services.AddAccountEmailQueue();
+// User management Task 2: invitation emails (staff console and People) are created and sent through one service.
+builder.Services.AddSingleton<InvitationSender>();
 // Plan 7 Task 11: in Development only, account emails go to the folder the AppHost names (for the local end-to-end tests).
 builder.Services.AddDevelopmentMailFolder(builder.Configuration, builder.Environment);
 builder.Services.AddPlatformProblemDetails();

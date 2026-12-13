@@ -38,6 +38,7 @@ namespace DealerPlatform.Api.Endpoints.Admin;
 /// <item><c>GET /history?take=</c> (default 50, at most 200; below 1: 400): settings, entitlement, connection, tenant status and impersonation
 /// start/end audit rows, newest first, <c>[{at, action, entityType, actor, what, settingKey, rooftopId}]</c>, one row per change (Plan 7
 /// Task 1: see <see cref="HistoryAsync"/>).</item>
+/// <item><c>GET /people</c>, <c>GET /people/options</c> (user management Task 2): see <c>AdminEndpoints.People.cs</c>.</item>
 /// </list>
 /// </summary>
 public static partial class AdminEndpoints
@@ -111,6 +112,8 @@ public static partial class AdminEndpoints
         admin.MapPut("/connections/{connectionId:guid}/secret", PutSecretAsync).WithName("adminPutConnectionSecret").Produces(StatusCodes.Status204NoContent)
             .WithIfMatch(IfMatchUse.Required).WithETag(StatusCodes.Status204NoContent, StatusCodes.Status400BadRequest);
         admin.MapGet("/history", HistoryAsync).WithName("adminListHistory").Produces<List<HistoryView>>();
+        // User management Task 2: the People page (read side): see AdminEndpoints.People.cs.
+        MapPeople(admin);
         return app;
     }
 

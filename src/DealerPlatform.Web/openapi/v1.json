@@ -7912,6 +7912,159 @@
         ]
       }
     },
+    "/api/admin/people": {
+      "get": {
+        "tags": [
+          "Admin"
+        ],
+        "operationId": "adminListPeople",
+        "parameters": [
+          {
+            "name": "X-Impersonate-Tenant",
+            "in": "header",
+            "description": "Platform operators only: the tenant to act as (read-only without a session). Anyone else sending it gets 403.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "X-Impersonation-Session",
+            "in": "header",
+            "description": "Platform operators only, with X-Impersonate-Tenant: a live impersonation session id (needed to write, and for the admin reads).",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AdminPersonView"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sign-in required.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed for this account (or a restricted session, or an impersonation it does not allow).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error, as RFC 9457 problem details.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "cookie": [ ]
+          }
+        ]
+      }
+    },
+    "/api/admin/people/options": {
+      "get": {
+        "tags": [
+          "Admin"
+        ],
+        "operationId": "adminGetPeopleOptions",
+        "parameters": [
+          {
+            "name": "X-Impersonate-Tenant",
+            "in": "header",
+            "description": "Platform operators only: the tenant to act as (read-only without a session). Anyone else sending it gets 403.",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "X-Impersonation-Session",
+            "in": "header",
+            "description": "Platform operators only, with X-Impersonate-Tenant: a live impersonation session id (needed to write, and for the admin reads).",
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminPeopleOptionsView"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Sign-in required.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not allowed for this account (or a restricted session, or an impersonation it does not allow).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An error, as RFC 9457 problem details.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "cookie": [ ]
+          }
+        ]
+      }
+    },
     "/api/chat/direct/{userId}": {
       "put": {
         "tags": [
@@ -8960,6 +9113,103 @@
           }
         }
       },
+      "AdminPeopleOptionsView": {
+        "required": [
+          "stores",
+          "roles"
+        ],
+        "type": "object",
+        "properties": {
+          "stores": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminStoreOptionView"
+            }
+          },
+          "roles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminRoleOptionView"
+            }
+          }
+        }
+      },
+      "AdminPersonStoreView": {
+        "required": [
+          "rooftopId",
+          "roleIds"
+        ],
+        "type": "object",
+        "properties": {
+          "rooftopId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "roleIds": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        }
+      },
+      "AdminPersonView": {
+        "required": [
+          "id",
+          "displayName",
+          "email",
+          "state",
+          "isYou",
+          "isAdministrator",
+          "invitationExpiresAt",
+          "invitationWithdrawn",
+          "stores"
+        ],
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "displayName": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "Invited",
+              "Active",
+              "Deactivated"
+            ],
+            "type": "string"
+          },
+          "isYou": {
+            "type": "boolean"
+          },
+          "isAdministrator": {
+            "type": "boolean"
+          },
+          "invitationExpiresAt": {
+            "type": [
+              "null",
+              "string"
+            ],
+            "format": "date-time"
+          },
+          "invitationWithdrawn": {
+            "type": "boolean"
+          },
+          "stores": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminPersonStoreView"
+            }
+          }
+        }
+      },
       "AdminPutSecretRequest": {
         "required": [
           "credentials"
@@ -8975,6 +9225,26 @@
                 "$ref": "#/components/schemas/ProviderCredentials"
               }
             ]
+          }
+        }
+      },
+      "AdminRoleOptionView": {
+        "required": [
+          "id",
+          "name",
+          "description"
+        ],
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
           }
         }
       },
@@ -9047,6 +9317,22 @@
               "null",
               "string"
             ]
+          }
+        }
+      },
+      "AdminStoreOptionView": {
+        "required": [
+          "id",
+          "name"
+        ],
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
           }
         }
       },

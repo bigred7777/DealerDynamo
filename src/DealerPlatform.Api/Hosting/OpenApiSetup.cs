@@ -116,6 +116,7 @@ public static class OpenApiSetup
             ["status"] = ConnectionStatuses,
         },
         [typeof(AdminEndpoints.HistoryView)] = new() { ["what"] = AdminEndpoints.HistoryWhat.All },
+        [typeof(AdminEndpoints.PersonView)] = new() { ["state"] = AdminEndpoints.PersonState.All },
         // Chat plan Task 2: a conversation is the support one or a direct one.
         [typeof(ChatEndpoints.ChatThreadView)] = new() { ["kind"] = Enum.GetNames<ChatThreadKind>() },
         // Chat plan Task 3: what colleagues see, and what a heartbeat says.
