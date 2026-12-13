@@ -195,3 +195,76 @@ Messages are kept indefinitely, including for Closed dealers, like all other dat
 ## 10. Left to the builder
 
 Exact wording of every sentence (in the dealer's voice in `/chat`, the staff's in `/chats`), the layout of the conversation view, index choices, the shape of the fake realtime connection for tests, and how the colleague list is ordered within a status.
+
+## 11. Decisions made during the build (11 to 12 Dec 2026)
+
+The owner approved the plan on 12 Dec 2026 with its nine decisions: one shared support conversation per dealership (C1); `chat.support`
+for the dealer side, given to Group Admin and General Manager by default (C2); dealers see "DealerDynamo support", staff see each
+other's sign-in address (C3); one-to-one colleague chat with automatic Online, Away and Offline (C4, C5); no staff access to a
+dealership's own conversations and no chat while viewing as a dealer (C7); `/chat` for dealership users and "Dealer chat" at `/chats`
+for staff (C8, C9); text only, 1 to 4,000 characters, 30 messages a minute, never edited or deleted (C11, C12); no group rooms,
+attachments, typing indicators, read receipts, missed-chat alerts or search; colleague chat built but with nobody to talk to until
+user management exists, so the end-to-end tests cover the support conversation only.
+
+These rulings changed or added to the design above while it was built. The [dealer chat guide](../../operations/chat.md), "Chat" in
+the [dealer administration guide](../../operations/dealer-admin.md) and section 9 of the
+[staff guide to dealer accounts](../../operations/admin-console.md) describe the result.
+
+**Where the build departs from the design**
+
+- **Status is decided by heartbeat age, not by "5 minutes idle" on the server (C5).** Several tabs or devices may report at once, so
+  the server keeps the last `active` and the last heartbeat of each user: Online while the last `active` one is under 75 seconds old,
+  Away while any is under 150 seconds old, otherwise Offline. The app still sends `away` after 5 idle minutes or while hidden, so a
+  single idle tab shows Away up to about 75 seconds later than C5 says. The Redis entry lives 10 minutes (collection only), not 150
+  seconds (6.5); a heartbeat stamped in the future counts as now.
+- **Inactive colleagues stay in the list when a conversation exists (C15).** They are marked no longer active, shown Offline, readable
+  and counted as unread, and cannot be written to (409 `chat-user-disabled`, also for opening a new conversation). C15 said they
+  disappear; without them a readable conversation could not be reached.
+- **`/api/me` gained the dealership's name** (`tenantName`), for the chat area's shell of users who are not administrators.
+- **The administration menu's chat entry is a slot** filled by the route table in dealer mode only; the administration area imports
+  nothing from chat and makes no chat request.
+- **Whether a user may use support is read from `GET /api/chat/summary`** (`supportUnread` is null when not permitted), not from
+  `/api/me`, which carries roles, not permissions.
+- **Staff connections close after three failed re-checks in a row**, and a staff re-check also requires the account to still exist,
+  be staff and have two-factor on (6.6 named only "still staff, not revoked"). Dealership connections keep the existing keep-open rule.
+- **The inbox (5.2):** a Closed dealer is listed but never waiting, and its row says "Closed. No reply possible." instead of "Answered";
+  the inbox shows "Trial" without its end date (the conversation page shows the full status); dealers that wrote are ordered waiting
+  first, longest wait first, then the most recent conversation first. Under `/view-as/...` the staff menu has no "Dealer chat" at all.
+- **`/welcome` stays as a redirect** to each person's start page (7 said it goes away). Users who are not administrators land on
+  `/chat`; this supersedes the placeholder page of the admin console design's section 12.
+- **The viewer's own messages read "You" on both sides**; every other sender is shown exactly as the server sends it.
+
+**Rulings on the server**
+
+- Data: an own `chat` schema under the tenant policies (the migration re-applies the policy procedure first); the inbox is reachable
+  only through two procedures, touched under the conversation's lock in sequence order, so waiting follows message order; a CHECK keeps
+  the direct pair key canonical; frozen scripts for the inbox and the permission backfill.
+- Sending: the conversation is locked, the time is taken under the lock and never before the previous message's; checks run as access,
+  validation, replay, rate limit, re-check under the lock, store; a replay never counts, touches or nudges; a body needs a visible
+  character; sending advances the sender's own read marker; marking read with no sequence means the latest.
+- A support conversation's id on the shared routes without `chat.support` answers 404; 403 only on `GET /api/chat/support`. A user who
+  never opened support sees all of it as unread (shown as 99+ above 99).
+- Status: heartbeats limited to 30 a minute; clearing is not limited (one client can cause at most about 60 nudges a minute); sign-out
+  also clears status on the server, bounded at 2 seconds.
+- Staff: the inbox is read in one batch on the platform connection; staff addresses are resolved in one identity query, a deleted
+  account shows "DealerDynamo staff"; the staff rate limit is per staff member across all dealers; each staff message writes an
+  `Ops:ChatMessage` audit row (operator, thread, sequence) in the send's transaction.
+- Hubs: operators are admitted only on the staff hub's own paths without the view-as header; a dealership connection joins its
+  support group only after a permission read that succeeds within 5 seconds; nudges are sent by one singleton, bounded at 1 second,
+  never throwing.
+
+**Rulings on the web app**
+
+- One realtime module (`src/api/realtime.ts`) loads the SignalR client lazily (the app's first separate chunk), with logging off and
+  its own reconnect loop (0, 2, 5, 10, then every 30 seconds; an attempt gives up after 20 seconds; the back-off resets only after 30
+  seconds connected), and asks the API whether the session still exists after a failed attempt. Every chat query is read again on each
+  connect.
+- A conversation is one query merged by sequence; catch-up reads after the highest message held without a gap; a stored own message
+  past a gap triggers a catch-up; the list is a log region with announcements off and a separate polite line ("New message from
+  {name}"); a refused send keeps the text read only with a plain line, said once to screen readers, and said again if writing ends a
+  second time in the same visit.
+- The chat area's shell reads the colleague list every 60 seconds and on each nudge (one read at a time); counts leave out the
+  conversation on screen; the Reconnecting line is shown only while reconnecting and said once.
+- Found by the end-to-end tests in a real browser (12 Dec 2026): a conversation opened at its oldest loaded message instead of its
+  newest; and a read marker answered after the person had left the conversation did not refresh the menu's count. Both fixed, each
+  with a unit test. In forced colours the unread count now keeps a border of its own.

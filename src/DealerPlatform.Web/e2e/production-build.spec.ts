@@ -1,7 +1,8 @@
 import { expect, test, type Page } from "@playwright/test";
 
 // The production build served by the API (`npm run build`, then the API with that wwwroot) under its Content-Security-Policy: the app
-// loads with no console error and no CSP violation, signed out and signed in, including a dialog. Run with `npm run e2e:build`.
+// loads with no console error and no CSP violation, signed out and signed in, including a dialog and the staff hub's WebSocket (loaded
+// from the lazily loaded SignalR chunk). Run with `npm run e2e:build`.
 
 interface Problems {
   messages: string[];
@@ -45,7 +46,16 @@ test.describe("signed out", () => {
 
 test("the dealer list, a dealer and its status dialog load under the CSP with no console error", async ({ page }) => {
   const problems = await watch(page);
+  // The staff connection (chat plan): the SignalR client is the build's first lazily loaded chunk. Its WebSocket must open under the
+  // policy (connect-src 'self') and the hub must answer the handshake (an empty JSON object, then the record separator).
+  const staffHub = page.waitForEvent("websocket", { predicate: (socket) => new URL(socket.url()).pathname === "/hubs/staff", timeout: 15_000 });
   await page.goto("/dealers");
+  const socket = await staffHub;
+  await socket.waitForEvent("framereceived", {
+    predicate: (frame) => (typeof frame.payload === "string" ? frame.payload : frame.payload.toString("utf8")).startsWith("{}"),
+    timeout: 15_000,
+  });
+  expect(socket.isClosed()).toBe(false);
   await expect(page.getByRole("heading", { level: 1, name: "Dealers" })).toBeVisible();
   await page.getByRole("table", { name: "Dealers" }).getByRole("link", { name: "Demo Auto Group" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Demo Auto Group" })).toBeVisible();

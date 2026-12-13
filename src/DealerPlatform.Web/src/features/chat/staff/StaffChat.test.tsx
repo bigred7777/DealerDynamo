@@ -332,11 +332,117 @@ describe("staff dealer chat", () => {
       expect(screen.getByRole("textbox", { name: "Message" })).not.toHaveAttribute("readonly");
     });
     expect(screen.getByRole("textbox", { name: "Message" })).toHaveValue("Sending the contract now.");
-    // Only the polite region that said it once still holds the line; nothing on screen says the dealer is closed.
-    expect(screen.queryAllByText(closedLine).filter((el) => el.getAttribute("aria-live") === null)).toEqual([]);
+    // Nothing says the dealer is closed any more, on screen or in the polite region (emptied once writing is allowed again).
+    expect(screen.queryAllByText(closedLine)).toEqual([]);
     await user.click(screen.getByRole("button", { name: "Send" }));
     expect(await screen.findByText("Sending the contract now.", { selector: "li p" })).toBeInTheDocument();
     expect(rig.chat.messages(thread).map((m) => m.body)).toEqual(["Who do we talk to about a paid contract?", "We are open again.", "Sending the contract now."]);
+  });
+
+  it("A_refused_reply_stays_closed_while_the_re_read_is_on_its_way", async () => {
+    const { rig, thread } = harborWaiting();
+    renderStaffChat(paths.staffChat.dealer(harbor));
+    const user = userEvent.setup();
+    await user.type(await screen.findByRole("textbox", { name: "Message" }), "Sending the contract now.");
+    await appSettled();
+    // The conversation still says open (closed: false) until the re-read after the refusal answers, and that read is held.
+    const held = rig.chat.hold("GET", `/ops/tenants/${harbor}/chat/messages`);
+    rig.setStatus(harbor, "Closed");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await held.arrived;
+    await act(async () => {
+      await Promise.resolve();
+    });
+    // The refusal is the last word until a read made after it says otherwise.
+    expect(screen.getByRole("textbox", { name: "Message" })).toHaveAttribute("readonly");
+    expect(screen.queryByRole("button", { name: "Send" })).not.toBeInTheDocument();
+    expect(screen.getAllByText(closedLine, { selector: ":not([aria-live])" }).length).toBeGreaterThan(0);
+    held.release();
+    await appSettled();
+    expect(screen.getByRole("textbox", { name: "Message" })).toHaveAttribute("readonly");
+    expect(rig.chat.messages(thread)).toHaveLength(1);
+  });
+
+  it("A_refused_reply_stays_closed_when_the_re_read_fails", async () => {
+    const { rig } = harborWaiting();
+    renderStaffChat(paths.staffChat.dealer(harbor));
+    const user = userEvent.setup();
+    await user.type(await screen.findByRole("textbox", { name: "Message" }), "Sending the contract now.");
+    await appSettled();
+    rig.setStatus(harbor, "Closed");
+    // Every later read fails: the cached conversation (closed: false, from before the refusal) is all the page has.
+    server.use(http.get(`/ops/tenants/${harbor}/chat/messages`, () => problemResponse(503, "server-error", "The request failed.")));
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => {
+      expect(screen.getByRole("textbox", { name: "Message" })).toHaveAttribute("readonly");
+    });
+    await appSettled();
+    expect(screen.getByRole("textbox", { name: "Message" })).toHaveAttribute("readonly");
+    expect(screen.queryByRole("button", { name: "Send" })).not.toBeInTheDocument();
+    expect(screen.getAllByText(closedLine, { selector: ":not([aria-live])" }).length).toBeGreaterThan(0);
+  });
+
+  it("Closing_again_in_the_same_visit_is_announced_again", async () => {
+    const { rig, thread } = harborWaiting();
+    renderStaffChat(paths.staffChat.dealer(harbor));
+    const polite = () => document.querySelectorAll("[aria-live='polite']");
+    const politeSays = (text: string) => [...polite()].filter((el) => el.textContent === text).length;
+    const user = userEvent.setup();
+    await user.type(await screen.findByRole("textbox", { name: "Message" }), "Sending the contract now.");
+    rig.setStatus(harbor, "Closed");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => {
+      expect(politeSays(closedLine)).toBe(1);
+    });
+    await appSettled();
+
+    // Reopened: writing is allowed again, and the polite region is emptied.
+    rig.setStatus(harbor, "Active");
+    rig.chat.deliver(rig.chat.postAs({ user: jordan }, thread, "We are open again.").nudge);
+    await waitFor(() => {
+      expect(screen.getByRole("textbox", { name: "Message" })).not.toHaveAttribute("readonly");
+    });
+    expect(politeSays(closedLine)).toBe(0);
+
+    // Closed a second time in the same visit: said once again.
+    rig.setStatus(harbor, "Closed");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await waitFor(() => {
+      expect(politeSays(closedLine)).toBe(1);
+    });
+    await appSettled();
+    expect(politeSays(closedLine)).toBe(1);
+    expect(rig.chat.messages(thread).map((m) => m.body)).toEqual(["Who do we talk to about a paid contract?", "We are open again."]);
+  });
+
+  it("A_dealer_that_is_not_waiting_shows_no_waiting_line_while_others_wait", async () => {
+    const rig = staffChat(dealers, { users });
+    rig.chat.seedSupport(harbor, [fromUser(jordan, "Question", "2026-12-09T19:47:00Z")]);
+    rig.chat.seedSupport(ridgeline, [fromUser(robin, "Question", "2026-12-01T21:05:00Z")]);
+    rig.chat.seedSupport(lakeside, [fromUser(sky, "Question", "2026-12-09T15:00:00Z"), fromStaff(otherStaff, "Answer", "2026-12-10T14:00:00Z")]);
+    renderStaffChat(paths.staffChat.dealer(lakeside));
+    expect(await screen.findByText("Answer")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(chatLink()).toHaveAccessibleName("Dealer chat 2 dealerships waiting");
+    });
+    await appSettled();
+    expect(screen.queryByText(/Waiting since/)).not.toBeInTheDocument();
+  });
+
+  it("A_support_nudge_for_another_dealer_reads_nothing_of_this_conversation", async () => {
+    const rig = staffChat(dealers, { users });
+    rig.chat.seedSupport(harbor, [fromUser(jordan, "Question", "2026-12-09T19:47:00Z")]);
+    const other = rig.chat.seedSupport(lakeside, [fromUser(sky, "One", "2026-12-09T15:00:00Z"), fromUser(sky, "Two", "2026-12-09T15:01:00Z")]);
+    renderStaffChat(paths.staffChat.dealer(harbor));
+    expect(await screen.findByText("Question")).toBeInTheDocument();
+    await appSettled();
+    const requests = recordRequests();
+    // Lakeside's third message (seq 3, above anything held here): only the inbox is read again.
+    rig.chat.deliver(rig.chat.postAs({ user: sky }, other, "Three").nudge);
+    await appSettled();
+    requests.stop();
+    expect(requests.seen.filter((r) => r.path.includes("/chat/messages"))).toEqual([]);
+    expect(requests.seen.map((r) => `${r.method} ${r.path}`)).toContain("GET /ops/chat/inbox");
   });
 
   it("Starting_a_conversation_from_the_dealer_page", async () => {

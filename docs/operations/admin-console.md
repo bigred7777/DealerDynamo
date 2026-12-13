@@ -3,7 +3,8 @@
 This guide is for DealerDynamo staff who onboard and support dealers. It explains what each account status does, how to suspend,
 reactivate and close a dealer, how to view and change things as a dealer, what the dealer administration area and the staff dealer list
 show, and how to connect a dealer who brings their own Twilio or SendGrid account. It ends with every reason code you may see, what it
-means and what to do, and a list of what still has to be checked against real provider accounts before the first dealer goes live.
+means and what to do, a list of what still has to be checked against real provider accounts before the first dealer goes live, and the
+rules behind chat (section 9; how to use Dealer chat is in the [dealer chat guide](chat.md)).
 
 This guide describes the rules: what you can do and what happens. Where to click in the staff console is in the
 [staff console guide](staff-console.md), including "Viewing as a dealer". What the dealer's administrators see and do is in the
@@ -35,6 +36,8 @@ lead intake, provider webhooks, the managed onboarding steps) is in the [CRM ope
 | Follow-up sequence | The automatic texts and emails of a sales process, sent to a lead one step at a time (called an enrollment in the system). |
 | Reason code | A short code, such as `tenant-inactive`, that the system shows when it refuses or holds something. The table at the end explains each one. |
 | Live | A channel (texting or email) is live at a store when its onboarding is finished and the store may send on it. |
+| Support conversation | The one chat conversation between a dealership and DealerDynamo, shared by all staff and by the dealer's users who may use support (called the support thread in the system). |
+| Waiting | A dealership whose last support message is its own, with no staff reply since. |
 
 ---
 
@@ -96,6 +99,9 @@ it arrived: the suspension is not the sales team's delay, so a released lead doe
 
 **Staff** can still open the dealer in the staff console and view or change ordinary settings as the dealer (section 3).
 
+**Chat.** The dealer's users cannot chat (they cannot sign in). Staff can still read the support conversation and write in it; the
+dealer sees those messages on reactivation (section 9).
+
 ### What happens when a dealer is Closed
 
 - The dealer's users are locked out, and nothing is sent except STOP and HELP answers.
@@ -109,6 +115,8 @@ it arrived: the suspension is not the sales team's delay, so a released lead doe
 - The dealer is hidden from the staff dealer list unless you ask for closed dealers. You can still open it in the staff console, but you
   cannot start a view-as-dealer session for it, so you cannot open its dealer administration area or change anything as the dealer.
   Without a session you can still look at its ordinary data read-only (section 3).
+- The support conversation stays readable by staff, but nobody can write in it: a staff reply is refused with `tenant-closed`. The
+  dealer stays in the Dealer chat inbox and is never counted as waiting (section 9).
 - **Closing cannot be undone.** A Closed dealer can never be given another status.
 
 ---
@@ -569,3 +577,110 @@ live, check these with real provider accounts (some items need only a test deale
       number, and confirm each lead appears exactly once, in arrival order, with one customer per new number.
 - [ ] **Database setting for status changes.** Whether the production database has "read committed snapshot" switched on. If it is off, a
       status change can wait (up to the database command timeout) behind a lead that is being processed at that moment.
+
+---
+
+## 9. Chat
+
+Chat has two parts: the **support conversation** between each dealership and DealerDynamo (one per dealership, shared by all staff), and
+**one-to-one conversations between the users of a dealership**, with a status. Staff take part in the first only. How staff use it is in
+the [dealer chat guide](chat.md); what the dealer sees is in the [dealer administration guide](dealer-admin.md), under "Chat".
+
+### 9.1 Who can use what
+
+- **The support conversation, dealer side:** users holding the permission `chat.support` ("Chat with DealerDynamo support"). It is in the
+  Group Admin and General Manager role templates and was given to each existing dealership's roles made from them. Without it,
+  `GET /api/chat/support` answers 403, and a support conversation's id on the other chat routes answers 404, as if it did not exist.
+- **The support conversation, staff side:** every staff member, through `/ops` (operator sign-in with two-factor). There is no staff
+  route to a dealership's own conversations.
+- **Conversations between colleagues:** any two Active users of the same dealership, whatever their stores or roles; no permission. A
+  conversation with a user who is no longer Active stays readable and in the list (marked no longer active, never shown as online), and
+  a message to them is refused 409 with `reasonCode` `chat-user-disabled`.
+- **Never across dealerships:** a conversation, user or message id of another dealership answers 404 `not-found`, exactly as one that
+  does not exist.
+- **Never while viewing as a dealer:** every `/api/chat` route requires a dealership user's own session and refuses the view-as headers;
+  the staff connection refuses them too. No chat route is on the view-as write list.
+
+### 9.2 Endpoints
+
+For dealership users (`/api/chat`):
+
+| Request | Operation | What it does |
+|---|---|---|
+| `GET /api/chat/summary` | `getChatSummary` | Unread totals: colleagues, and support (`null` when the user may not use support). |
+| `GET /api/chat/colleagues` | `listChatColleagues` | The other users of the dealership with status, conversation id, unread count and last message time. |
+| `PUT /api/chat/direct/{userId}` | `openDirectThread` | Finds or creates the conversation with a colleague. Oneself, an unknown user or another dealership's user: 404; a user who is not Active: 409 `chat-user-disabled`. |
+| `GET /api/chat/support` | `openSupportThread` | Finds or creates the dealership's support conversation. Needs `chat.support`. |
+| `GET /api/chat/threads/{id}/messages?before=&after=&take=` | `listChatMessages` | A page of messages by sequence: the newest 50 by default (at most 100); `before` for earlier ones, `after` to catch up. |
+| `POST /api/chat/threads/{id}/messages` | `sendChatMessage` | Sends `{ clientMessageId, body }`. 201 for a new message; the same client id again returns the stored message (200). |
+| `PUT /api/chat/threads/{id}/read` | `markChatRead` | Marks read up to a sequence (the latest when none is given). Never moves backwards. |
+| `PUT /api/chat/presence` | `setChatPresence` | The status heartbeat: `active` or `away`. |
+| `DELETE /api/chat/presence` | `clearChatPresence` | Clears the status (sign-out). |
+
+For staff (`/ops`):
+
+| Request | Operation | What it does |
+|---|---|---|
+| `GET /ops/chat/inbox` | `opsListChatInbox` | Every dealership with a support conversation (name, status, last message time, waiting since) and the number waiting. |
+| `GET /ops/tenants/{id}/chat/messages?before=&after=&take=` | `opsListChatMessages` | A page of that dealership's support conversation, with each staff message's sign-in address and whether it is the caller's, and whether the dealer is Closed. |
+| `POST /ops/tenants/{id}/chat/messages` | `opsSendChatMessage` | Replies, or starts the conversation (creating it if needed). Refused 409 `tenant-closed` for a Closed dealer. |
+
+Dealers never receive a staff identity: every staff message reaches them as "DealerDynamo support".
+
+### 9.3 Live updates: the two hubs
+
+Messages are sent and read only through the requests above. The realtime connections only **nudge**: they carry identifiers and a
+sequence number, never text or names, and the page then reads through the API. A lost nudge costs a delay, never a message: the web app
+reads chat again whenever its connection comes back, when the tab regains focus, and after each send.
+
+- **`/hubs/notifications`, dealership users.** On connect a connection joins its dealership, its user and, only if the user holds
+  `chat.support` (read once at connect, within 5 seconds), its dealership's support group. Staff are refused.
+- **`/hubs/staff`, staff only.** One group for all staff. Dealership users and the view-as header are refused before the connection
+  starts.
+- Both: WebSockets only, the same-origin check (`Realtime:AllowedOrigins`; empty means the page's own origin), a full sign-in with
+  two-factor, closed when the sign-in cookie expires.
+
+The nudges, all as `chat(type, payload)`:
+
+| Type | Payload | Sent to |
+|---|---|---|
+| `message` | `{ threadId, seq }` | A conversation between colleagues: its two users. The support conversation: the dealership's support group. |
+| `presence` | `{ userId }` | A colleague's status changed: every connection of the dealership. |
+| `support` | `{ tenantId, seq }` | A support message from either side: every staff connection. |
+
+A nudge that cannot be sent is logged (without content) and dropped; a send never waits more than a second for it.
+
+**Re-checks.** Every minute (`Realtime:RevalidationInterval`) each connection checks that its account still exists and its security
+stamp is unchanged; a dealership connection also that its user and dealership are still active; a staff connection also that the
+account is still staff with two-factor on. A connection that fails a check is closed. When a check cannot be completed (for example the
+identity database is unreachable), a dealership connection stays open, while a staff connection is closed after three such checks in a
+row.
+
+### 9.4 Status (Online, Away, Offline)
+
+Held only in Redis, never in the database. The web app sends a heartbeat when chat or the administration area opens, every 60 seconds
+while it is open, and at once (but at most every 10 seconds) when its state changes: `active`, or `away` after 5 minutes without use or
+while the tab is hidden. Sign-out clears it. A user is **Online** while their last `active` heartbeat is under 75 seconds old, **Away**
+while any heartbeat is under 150 seconds old, and **Offline** after that. So a user who goes idle shows Away up to about 75 seconds
+after the 5 minutes, and one who closes the app shows Offline about two and a half minutes later. A change (first heartbeat, active to
+away, sign-out) nudges the dealership; going Offline by silence is not pushed, so open colleague lists re-read every 60 seconds. A
+heartbeat stamped in the future (a clock error) counts as now. Redis removes a user's entry 10 minutes after their last heartbeat.
+Staff have no status.
+
+### 9.5 Limits
+
+- A message is plain text, 1 to 4,000 characters after trimming, with at least one visible character. Messages are never changed or
+  deleted, by anyone, and are kept for as long as the dealer's data is.
+- **30 new messages a minute** per dealership user, and per staff member across all dealers. More are refused 429 `rate-limited` with
+  `Retry-After`. Sending a client id again (a retry or a double press) returns the stored message and is not counted.
+- **30 status heartbeats a minute** per user (one a minute is normal); clearing the status is not limited.
+- The limiter fails open: while Redis is down, nothing is limited.
+
+### 9.6 What is and is not recorded
+
+- **Recorded:** each staff message writes an audit entry `Ops:ChatMessage` in the same transaction: which staff member (by account),
+  which conversation and which sequence number. Never the text. It is not shown in the dealer's History.
+- **Not recorded in the audit log:** dealership users' messages (the stored message itself is the record: who, when, what), reads and
+  read markers, status, and opening a conversation.
+- **Never logged anywhere:** message text. It is not in the audit log, the application logs, an error answer or a nudge.
+

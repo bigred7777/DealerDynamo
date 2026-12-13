@@ -3,7 +3,7 @@
 This guide is for DealerDynamo staff who use the staff console to set up and look after dealers. It says what each screen does and what
 happens when you use it. The rules behind the screens (what each account status means, what bring-your-own accounts allow, every code
 you may see) are in the [staff guide to dealer accounts](admin-console.md). The technical setup is in the
-[CRM operations guide](crm-intake.md).
+[CRM operations guide](crm-intake.md). Answering dealers in "Dealer chat" is in the [dealer chat guide](chat.md).
 
 > The repository is public. Never paste a dealer's keys, tokens, phone numbers, real domains or account ids into a ticket, a chat or this
 > guide. The examples use placeholders such as `dealer.example.com`.
@@ -71,8 +71,10 @@ found, tick "Create another dealer with this name" only if you really need a sec
 
 ## A dealer's page
 
-The dealer's page shows its name, its account status, how many stores it has and "Change status". Below are four tabs: **Texting**,
-**Email**, **Contract limits** and **Settings**. A closed dealer's page says "This dealer is closed", and nothing on it can be changed.
+The dealer's page shows its name, its account status, how many stores it has, **"Open chat"** (the dealer's support conversation, see
+the [dealer chat guide](chat.md); offered for every status), "View as dealer admin" and "Change status". Below are four tabs:
+**Texting**, **Email**, **Contract limits** and **Settings**. A closed dealer's page says "This dealer is closed", and nothing on it can
+be changed; "Open chat" stays, to read the conversation.
 
 ### Changing status
 
@@ -339,6 +341,9 @@ change themselves).
 
 **What you cannot do.** The pages hide what you cannot do, and the server refuses it anyway:
 
+- chat: the dealer's area has no Chat entry while you view it, and the staff menu's "Dealer chat" is hidden on the view's pages (open
+  Dealer chat as yourself);
+
 - see, enter or replace the dealer's provider keys (the Messaging providers page shows a note instead; enter keys in the Keys step of
   the texting or email wizard, as yourself);
 - clear a store's own value (do that on the dealer's Settings tab, with a reason);
@@ -362,8 +367,18 @@ view's start and end, never your name.
 
 ---
 
+## Dealer chat
+
+"Dealer chat" in the menu, below "Dealers", opens the inbox of dealers' support conversations; beside it, the number of dealerships
+waiting for an answer. Open a conversation from the inbox, or with "Open chat" on a dealer's page. How the inbox is ordered, what
+"Waiting" means, what dealers see of you and what you cannot see are in the [dealer chat guide](chat.md).
+
+---
+
 ## A closed dealer, a suspended dealer
 
-- **Closed:** every tab can be looked at, nothing can be changed, and "Change status" is not offered.
+- **Closed:** every tab can be looked at, nothing can be changed, and "Change status" is not offered. Its support conversation can be
+  read ("Open chat") but not answered.
 - **Suspended:** everything can still be changed, but nothing is sent: the test text and test email are not offered, and the steps say
-  why. Finish onboarding tests before you suspend a dealer, or after you reactivate it.
+  why. Finish onboarding tests before you suspend a dealer, or after you reactivate it. You can still write in its support
+  conversation; its users read it once the dealer is reactivated.

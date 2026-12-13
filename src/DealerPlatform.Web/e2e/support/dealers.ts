@@ -94,3 +94,23 @@ export async function dealerOwnedTextingWithoutKeys(page: Page, dealer: TestDeal
   await dialog.getByRole("button", { name: "Save the Twilio account" }).click();
   await expect(panel.getByText("The dealer's Twilio account was saved. Enter its keys next.")).toBeVisible();
 }
+
+/**
+ * Changes the test dealer's status from its page, with a made-up reason: "Suspend", "Reactivate" or "Close" (Close also asks for the
+ * dealer's name typed in full, and cannot be undone: used only to retire a test dealer at the end of a spec). Ends with the new status
+ * shown on the dealer's page.
+ */
+export async function changeTestDealerStatus(page: Page, dealer: TestDealer, action: "Suspend" | "Reactivate" | "Close"): Promise<void> {
+  const shown = { Suspend: "Suspended", Reactivate: "Active", Close: "Closed" } as const;
+  await page.goto(dealer.path);
+  await expect(page.getByRole("heading", { level: 1, name: dealer.name })).toBeVisible();
+  await page.getByRole("button", { name: "Change status" }).click();
+  await page.getByRole("group", { name: "Change status" }).getByRole("button", { name: action }).click();
+  const dialog = page.getByRole("dialog", { name: `${action} dealer` });
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("textbox", { name: /Reason/ }).fill(`End-to-end test: ${action.toLowerCase()} the test dealer`);
+  if (action === "Close") await dialog.getByRole("textbox", { name: /Type the dealer's name/ }).fill(dealer.name);
+  await dialog.getByRole("button", { name: `${action} dealer` }).click();
+  await expect(dialog).toBeHidden();
+  await expect(page.locator("main").getByText(shown[action], { exact: true }).first()).toBeVisible();
+}

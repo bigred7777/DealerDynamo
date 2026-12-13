@@ -30,7 +30,8 @@ export interface ComposerProps {
  * When writing ends while focus is in the composer and the control holding it goes, focus moves to the line, not to the page.
  * Writing that ends during the visit (a refused send, a dealer closed meanwhile) is said once in a polite region that is always present,
  * so a screen-reader user who pressed Enter hears why; a refusal is a plain line from the moment it is known, never a field error, and
- * neither a re-read nor "Discard" says it again. Writing not allowed from the start says nothing.
+ * neither a re-read nor "Discard" says it again. Writing not allowed from the start says nothing. Once writing is allowed again, the
+ * region is emptied, so writing ending a second time in the same visit is said again.
  */
 export function Composer({ voice, attempt, onSend, onEdited, blocked: given }: ComposerProps) {
   const [text, setText] = useState("");
@@ -49,11 +50,15 @@ export function Composer({ voice, attempt, onSend, onEdited, blocked: given }: C
   // A refusal ends writing from the moment it is known (the conversation's own line may follow after a re-read, in the same words).
   const refusal = failure !== undefined && refusals.has(failure.kind) ? sendFailureWords(failure.kind, voice) : undefined;
   const blocked = given ?? refusal;
-  // What the polite region says: set once when writing ends after the composer was shown, never for a line there from the start.
+  // What the polite region says: set once when writing ends after the box was writable, never for a line there from the start. When the
+  // box becomes writable again (a dealer reopened during the visit) it is cleared, so a later end of writing is said once again.
   const [said, setSaid] = useState<string | undefined>(undefined);
-  const [blockedAtStart] = useState(blocked !== undefined);
-  if (blocked !== undefined && !blockedAtStart && said === undefined) {
-    // Following the props during render (the accepted pattern): said once, and kept.
+  const [wasWritable, setWasWritable] = useState(blocked === undefined);
+  // Following the props during render (the accepted pattern).
+  if (blocked === undefined) {
+    if (!wasWritable) setWasWritable(true);
+    if (said !== undefined) setSaid(undefined);
+  } else if (wasWritable && said === undefined) {
     setSaid(blocked);
   }
   const lineOnly = blocked !== undefined && text.trim() === "";

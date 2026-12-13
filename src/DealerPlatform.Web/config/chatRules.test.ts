@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { ESLint } from "eslint";
@@ -30,4 +30,14 @@ describe("ESLint keeps the real clock out of chat", () => {
     }
     expect(await clockMessages("src/features/chat/chatModel.ts", 'export const at = new Date("2026-12-10T15:00:00Z");\n')).toEqual([]);
   }, slow);
+});
+
+describe("chat counts in forced colours", () => {
+  // Found in a real browser (e2e/chat.spec.ts checks the drawn border): in forced colours the count's background is not drawn, so
+  // without an edge the number runs into the menu link's words. jsdom cannot apply media queries, so the rule is read from the file.
+  it("An_unread_count_keeps_an_edge_in_forced_colours", () => {
+    const css = readFileSync(join(root, "src/features/chat/parts/UnreadCount.module.css"), "utf8");
+    const block = /@media \(forced-colors: active\)\s*\{([\s\S]*?)\n\}/.exec(css)?.[1] ?? "";
+    expect(block).toMatch(/\.count\s*\{[^}]*border:\s*1px solid CanvasText;/);
+  });
 });

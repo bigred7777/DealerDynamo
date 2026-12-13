@@ -34,7 +34,9 @@ export function MessageList(props: MessageListProps) {
   const first = items[0]?.seq ?? 0;
   const last = items.at(-1)?.seq ?? 0;
   const lastItem = items.at(-1);
-  const previous = useRef({ first, last, height: 0, top: 0, atBottom: true, pending: pending?.clientMessageId });
+  // Starts as an empty list at its end, so the messages a conversation opens with count as new ones arriving there: it opens at its
+  // newest message (a list mounted with its messages already loaded would otherwise stay at the top).
+  const previous = useRef({ first: 0, last: 0, height: 0, top: 0, atBottom: true, pending: undefined as string | undefined });
 
   useLayoutEffect(() => {
     const element = scroller.current;

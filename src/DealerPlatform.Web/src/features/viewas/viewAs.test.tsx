@@ -13,7 +13,7 @@ import { paths, routePatterns } from "../../app/paths";
 import { RequireStaff } from "../../app/RequireStaff";
 import { routes } from "../../app/routes";
 import { useAuth } from "../../app/useAuth";
-import { declareNoChat, expectNoChatRequests } from "../../test/chatSilence";
+import { declareNoChat, declareNoOpsChat, expectNoChatRequests } from "../../test/chatSilence";
 import { fakeAccountServer } from "../../test/fakeAccount";
 import { fakeRealtime } from "../../test/fakeRealtime";
 import { adminConnection, fakeAdminServer, fakeSessionId, liveSession, type AdminEntitlement, type SessionFixture } from "../../test/fixtures/admin";
@@ -90,9 +90,14 @@ interface Rig {
 }
 
 const recorders: (() => void)[] = [];
-// Staff viewing as a dealer never reach chat: every test here fails on any request to /api/chat.
+// Staff viewing as a dealer never reach chat: every test here fails on any request to /api/chat, and on any read of the staff
+// console's own dealer chat (the inbox count, a conversation) made while the address is under /view-as: from the start form, loading
+// and not-found frames to the area itself. (The staff pages a test passes through on its way, such as the dealer list, read the count.)
+let appLocation: (() => string) | undefined;
 beforeEach(() => {
+  appLocation = undefined;
   declareNoChat();
+  declareNoOpsChat(() => appLocation?.().startsWith("/view-as") === true);
 });
 afterEach(() => {
   for (const stop of recorders.splice(0)) stop();
@@ -148,6 +153,8 @@ function setup({ route, sessions = [], status = "Active", skew = 0, extra = [] }
   };
   server.events.on("request:start", listener);
   recorders.push(() => { server.events.removeListener("request:start", listener); });
+  // Until the router exists, the address is the one the test starts at.
+  appLocation = () => route;
   const app = renderApp(
     route,
     <>
@@ -158,6 +165,7 @@ function setup({ route, sessions = [], status = "Active", skew = 0, extra = [] }
     </>,
     { routes: table(clock) },
   );
+  appLocation = () => app.location();
   return { clock, shift, fake, dealer, app, user: userEvent.setup(), sent };
 }
 
@@ -297,6 +305,38 @@ describe("starting a view", () => {
     });
     expect(rig.sent.filter((r) => r.path.includes("/chat"))).toEqual([]);
     expect(rig.app.queryClient.getQueryCache().findAll({ queryKey: ["chat"] })).toHaveLength(0);
+  });
+
+  it("No_dealer_chat_in_the_view_as_loading_and_not_found_frames_or_a_deeper_start_form", async () => {
+    const onlyDealers = () => {
+      expect(within(screen.getByRole("navigation", { name: "Main menu" })).getAllByRole("link").map((link) => link.textContent)).toEqual(["Dealers"]);
+    };
+    // The frame while the open sessions are read.
+    const first = setup({ route: paths.viewAs(tenantId).overview, sessions: [] });
+    const held = first.fake.hold("GET", `/ops/tenants/${tenantId}/impersonation`);
+    expect(await screen.findByText("Opening the view")).toBeInTheDocument();
+    onlyDealers();
+    held.release();
+    expect(await screen.findByRole("heading", { level: 1, name: `View ${name} as dealer admin` })).toBeInTheDocument();
+    await tick();
+    first.app.unmount();
+
+    // An address whose id is not a dealer id: the not-found page in the staff frame.
+    const second = setup({ route: "/view-as/not-a-dealer/overview" });
+    expect(await screen.findByRole("heading", { level: 1, name: "Page not found" })).toBeInTheDocument();
+    onlyDealers();
+    await tick();
+    second.app.unmount();
+
+    // The start form opened on a deeper page of the area, with no session.
+    const third = setup({ route: paths.viewAs(tenantId).providers, sessions: [] });
+    expect(await screen.findByRole("heading", { level: 1, name: `View ${name} as dealer admin` })).toBeInTheDocument();
+    onlyDealers();
+    act(() => {
+      fakeRealtime().emit("support", { tenantId, seq: 1 });
+    });
+    await tick();
+    expect(third.sent.filter((r) => r.path.includes("/chat"))).toEqual([]);
   });
 
   it("Viewing_as_a_dealer_keeps_only_the_staff_connection", async () => {

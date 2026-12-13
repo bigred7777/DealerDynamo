@@ -8,10 +8,20 @@ import { server } from "./server";
  * request loud again.
  */
 const seen: string[] = [];
+/**
+ * The same for the staff console's chat paths: `/ops/chat/...` (the inbox) and `/ops/tenants/{id}/chat/...` (a conversation), counted
+ * only while `opsWhen` holds (for example while the app's address is under `/view-as`), when a test set one.
+ */
+const seenOps: string[] = [];
+let opsWhen: (() => boolean) | undefined;
+
+const opsChat = /^\/ops\/(chat(\/|$)|tenants\/[^/]+\/chat(\/|$))/;
 
 server.events.on("request:start", ({ request }) => {
   const path = new URL(request.url).pathname;
-  if (path === "/api/chat" || path.toLowerCase().startsWith("/api/chat/")) seen.push(`${request.method} ${path}`);
+  const lower = path.toLowerCase();
+  if (lower === "/api/chat" || lower.startsWith("/api/chat/")) seen.push(`${request.method} ${path}`);
+  if (opsChat.test(lower) && (opsWhen === undefined || opsWhen())) seenOps.push(`${request.method} ${path}`);
 });
 
 /** The chat requests of the current test so far. */
@@ -31,7 +41,32 @@ export function declareNoChat(): void {
   });
 }
 
+/** The staff console's chat requests of the current test so far. */
+export function opsChatRequests(): readonly string[] {
+  return [...seenOps];
+}
+
+/** Fails if any request to the staff console's chat paths has been made in the current test. */
+export function expectNoOpsChatRequests(): void {
+  expect(opsChatRequests(), "No request to /ops/chat or /ops/tenants/{id}/chat may be made here").toEqual([]);
+}
+
+/**
+ * For a test (or every test of a file, from `beforeEach`) where the staff console's chat must be silent too (staff viewing as a dealer:
+ * the inbox count and the conversations are not read there): checked once the test has finished. With `when`, only requests made while
+ * it returns true count (asked at the moment each request starts), so a test may pass through other staff pages, where the menu reads
+ * the inbox, on its way.
+ */
+export function declareNoOpsChat(when?: () => boolean): void {
+  opsWhen = when;
+  onTestFinished(() => {
+    expectNoOpsChatRequests();
+  });
+}
+
 /** For `setup.ts`, before each test. */
 export function resetChatRequests(): void {
   seen.length = 0;
+  seenOps.length = 0;
+  opsWhen = undefined;
 }
