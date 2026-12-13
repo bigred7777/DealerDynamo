@@ -4,6 +4,7 @@ import type { SessionEndReason } from "../../features/admin/area/sessionEnd";
 import { settingCatalog } from "../../features/settings/settingCatalog";
 import { problemResponse, testAntiforgeryToken } from "../handlers";
 import { adminOnboarding, type OnboardingRowFixture } from "./adminOnboarding";
+import { fakePeople, type FakePeople } from "./people";
 import type { SettingRowFixture, SettingView } from "./settings";
 import { fakeRooftopId, fakeServerNow } from "./tenants";
 
@@ -98,6 +99,11 @@ export interface FakeAdminOptions {
   callerName?: string;
   /** Twilio connections (by id) whose config names no Account SID: a key entry is refused 400 `errors["config.accountSid"]`. */
   twilioWithoutAccountSid?: string[];
+  /**
+   * The dealership's people (`fakePeople` in ./people), answered by `GET /api/admin/people` and `GET /api/admin/people/options`. Default
+   * `fakePeople()`: one Active administrator, "Dana Example", who is the caller when a dealership administrator asks.
+   */
+  people?: FakePeople;
 }
 
 /** A held request: `arrived` resolves when the fake has received it; it is answered after `release()`. */
@@ -152,6 +158,8 @@ export interface FakeAdminServer {
    * `changeSettingElsewhere`, `setEntitlements` and `setStatus` add none.
    */
   setHistory: (rows: AdminHistory[]) => void;
+  /** The people the fake answers from (`options.people`, or the default). */
+  people: FakePeople;
 }
 
 const defaultReason = "Walk the dealer through the keys screen";
@@ -382,6 +390,7 @@ export function fakeAdminServer(options: FakeAdminOptions): FakeAdminServer {
   let settingRows: SettingRowFixture[] = [...(options.settings ?? [])];
   let connections: AdminConnection[] = [...(options.connections ?? [])];
   let history: AdminHistory[] = [...(options.history ?? [])];
+  const people = options.people ?? fakePeople();
   let sessions: Required<SessionFixture>[] = (options.sessions ?? []).map((s) => ({ endedAt: null, mine: true, reason: defaultReason, ...s }));
   const requests: AdminRequest[] = [];
   const holds = new Map<string, { arrive: () => void; released: Promise<void> }>();
@@ -777,6 +786,9 @@ export function fakeAdminServer(options: FakeAdminOptions): FakeAdminServer {
       ),
     ),
     read("/api/admin/connections", () => HttpResponse.json(connections)),
+    // People (user management): `isYou` only for a dealership administrator's own row; staff viewing as the dealer are nobody on the list.
+    read("/api/admin/people", () => HttpResponse.json(people.list(caller === "dealerAdmin"))),
+    read("/api/admin/people/options", () => HttpResponse.json(people.options(rooftops))),
     read("/api/admin/history", (request) => {
       const raw = new URL(request.url).searchParams.get("take");
       let take = defaultHistoryTake;
@@ -1027,6 +1039,7 @@ export function fakeAdminServer(options: FakeAdminOptions): FakeAdminServer {
 
   return {
     handlers,
+    people,
     requests,
     impersonatedRequests: () => requests.filter((r) => r.impersonated),
     sessions: () => sessions,

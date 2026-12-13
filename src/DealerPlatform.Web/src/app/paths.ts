@@ -16,15 +16,16 @@ export const dealerTabs: readonly { tab: DealerTab; label: string }[] = [
 ];
 
 /**
- * The dealer administration area's pages (Plan 7), in menu order: the overview at the area's root, then six pages, each with its
+ * The dealer administration area's pages (Plan 7), in menu order: the overview at the area's root, then seven pages, each with its
  * path segment and its name (the menu entry, the page's h1 and its document title). The area is reached two ways, written once:
  * a dealership administrator at `/admin/...` (`paths.admin`), staff viewing as the dealer at `/view-as/:tenantId/...`
  * (`paths.viewAs(tenantId)`). Both trees, and the area's routes, are built from this one table, so they cannot drift.
  */
-export type AdminPage = "overview" | "onboarding" | "providers" | "settings" | "limits" | "usage" | "history";
+export type AdminPage = "overview" | "people" | "onboarding" | "providers" | "settings" | "limits" | "usage" | "history";
 
 export const adminPages: readonly { page: AdminPage; segment: string; label: string }[] = [
   { page: "overview", segment: "", label: "Overview" },
+  { page: "people", segment: "people", label: "People" },
   { page: "onboarding", segment: "onboarding", label: "Onboarding progress" },
   { page: "providers", segment: "providers", label: "Messaging providers" },
   { page: "settings", segment: "settings", label: "Messaging settings" },
@@ -38,12 +39,23 @@ export function adminPageLabel(page: AdminPage): string {
   return adminPages.find((entry) => entry.page === page)?.label ?? "";
 }
 
-/** The concrete addresses of the area's pages under `base` (no trailing slash). */
-export type AdminAreaPaths = Readonly<Record<AdminPage, string>>;
+/**
+ * The concrete addresses of the area's pages under `base` (no trailing slash), and the People pages that are not in the menu (user
+ * management): inviting a person, and one person's page (by user id, encoded).
+ */
+export type AdminAreaPaths = Readonly<Record<AdminPage, string>> & {
+  readonly invitePerson: string;
+  readonly person: (userId: string) => string;
+};
 
 function adminAreaPaths(base: string): AdminAreaPaths {
   const entries = adminPages.map(({ page, segment }) => [page, segment === "" ? base : `${base}/${segment}`] as const);
-  return Object.fromEntries(entries) as Record<AdminPage, string>;
+  const pages = Object.fromEntries(entries) as Record<AdminPage, string>;
+  return {
+    ...pages,
+    invitePerson: `${pages.people}/invite`,
+    person: (userId: string) => `${pages.people}/${encodeURIComponent(userId)}`,
+  };
 }
 
 /** The dealership administrator's own area. */
@@ -75,6 +87,9 @@ export const routePatterns = {
   admin: "/admin",
   /** The same area while staff view as the dealer (Plan 7 Task 10). */
   viewAs: "/view-as/:tenantId",
+  /** Inside the area (both trees), relative to it: inviting a person and one person's page (user management Task 5 mounts them). */
+  adminInvitePerson: "people/invite",
+  adminPerson: "people/:userId",
 } as const;
 
 const dealerPath = (tenantId: string) => `/dealers/${encodeURIComponent(tenantId)}`;

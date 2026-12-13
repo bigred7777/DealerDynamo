@@ -125,7 +125,7 @@ describe("dealer mode", () => {
     const { wrap } = setup();
     function Area() {
       const area = useAdminArea();
-      return <p>{`Mode: ${area.mode}, keys: ${String(area.canEnterKeys)}, clear: ${String(area.canClearStoreValues)}`}</p>;
+      return <p>{`Mode: ${area.mode}, keys: ${String(area.canEnterKeys)}, clear: ${String(area.canClearStoreValues)}, people: ${String(area.canManagePeople)}`}</p>;
     }
     render(
       wrap(
@@ -139,7 +139,7 @@ describe("dealer mode", () => {
       ),
     );
     expect(await screen.findByText("Dealer: Example Motors Group")).toBeInTheDocument();
-    expect(screen.getByText("Mode: dealer, keys: true, clear: true")).toBeInTheDocument();
+    expect(screen.getByText("Mode: dealer, keys: true, clear: true, people: true")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
     await vi.waitFor(() => {
       expect(fake.requests.map((r) => `${r.method} ${r.path}`)).toEqual(["GET /api/admin/overview", "PUT /api/settings/sms.enabled"]);
@@ -241,7 +241,9 @@ describe("view-as mode", () => {
     const outcomes: unknown[] = [];
     function Rights() {
       const area = useAdminArea();
-      return <p>{`keys: ${String(area.canEnterKeys)}, settings: ${String(area.canChangeSettings)}, clear: ${String(area.canClearStoreValues)}`}</p>;
+      return (
+        <p>{`keys: ${String(area.canEnterKeys)}, settings: ${String(area.canChangeSettings)}, clear: ${String(area.canClearStoreValues)}, people: ${String(area.canManagePeople)}`}</p>
+      );
     }
     render(
       wrap(
@@ -251,7 +253,7 @@ describe("view-as mode", () => {
         </ViewAsTestArea>,
       ),
     );
-    expect(screen.getByText("keys: false, settings: true, clear: false")).toBeInTheDocument();
+    expect(screen.getByText("keys: false, settings: true, clear: false, people: false")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Clear" }));
     await userEvent.click(screen.getByRole("button", { name: "Keys" }));
     await vi.waitFor(() => {

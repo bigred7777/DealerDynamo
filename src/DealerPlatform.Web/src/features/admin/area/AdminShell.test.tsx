@@ -2,7 +2,7 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import { axe } from "vitest-axe";
-import { paths, routePatterns } from "../../../app/paths";
+import { adminPages, paths, routePatterns } from "../../../app/paths";
 import shellStyles from "../../../app/Shell.module.css";
 import { adminAreaRoutes, routes } from "../../../app/routes";
 import { ViewAsTestArea } from "../../../test/adminArea";
@@ -16,7 +16,7 @@ import { AdminShell } from "./AdminShell";
 
 const tenantId = fakeMe.tenantId;
 const dealerName = "Example Fictional Motors Group";
-const pageNames = ["Overview", "Onboarding progress", "Messaging providers", "Messaging settings", "Contract and limits", "Usage", "History"];
+const pageNames = ["Overview", "People", "Onboarding progress", "Messaging providers", "Messaging settings", "Contract and limits", "Usage", "History"];
 
 function signedInAdmin() {
   server.use(...fakeAccountServer({ kind: "dealerUser", admin: true, session: "full" }).handlers);
@@ -33,7 +33,7 @@ async function sidebarOf(): Promise<HTMLElement> {
 }
 
 describe("AdminShell", () => {
-  it("Menu_shows_the_dealers_name_and_eight_entries", async () => {
+  it("Menu_shows_the_dealers_name_and_nine_entries", async () => {
     signedInAdmin();
     renderApp(paths.admin.overview);
     const sidebar = await sidebarOf();
@@ -42,14 +42,14 @@ describe("AdminShell", () => {
 
     const menu = screen.getByRole("navigation", { name: "Main menu" });
     const items = within(menu).getAllByRole("listitem");
-    expect(items).toHaveLength(8);
+    expect(items).toHaveLength(9);
     const links = within(menu).getAllByRole("link");
     expect(links.map((link) => link.textContent)).toEqual([...pageNames, "Chat"]);
-    expect(links.map((link) => link.getAttribute("href"))).toEqual([...Object.values(paths.admin), "/chat"]);
+    expect(links.map((link) => link.getAttribute("href"))).toEqual([...adminPages.map((entry) => paths.admin[entry.page]), "/chat"]);
     // The overview is the current page; no other entry is marked (the overview is the area's root, not a section around them).
     expect(within(menu).getByRole("link", { name: "Overview" })).toHaveAttribute("aria-current", "page");
     expect(links.filter((link) => link.hasAttribute("aria-current"))).toHaveLength(1);
-    // The eighth entry is the way into the dealership's chat (the route table's `chatEntry`), never the current page here.
+    // The ninth entry is the way into the dealership's chat (the route table's `chatEntry`), never the current page here.
     expect(within(menu).getByRole("link", { name: "Chat" })).not.toHaveAttribute("aria-current");
 
     // Dealer mode: the signed-in person and Sign out; no banner.
@@ -71,7 +71,7 @@ describe("AdminShell", () => {
     expect(await screen.findByRole("heading", { level: 1, name: "History" })).toBeInTheDocument();
     await held.arrived;
     const menu = screen.getByRole("navigation", { name: "Main menu" });
-    expect(within(menu).getAllByRole("link")).toHaveLength(8);
+    expect(within(menu).getAllByRole("link")).toHaveLength(9);
     expect(screen.getByText("Your dealership").closest("p")).toHaveTextContent("Your dealership Admin");
     expect(await axe(document.body)).toHaveNoViolations();
     held.release();
@@ -136,9 +136,9 @@ describe("AdminShell", () => {
     expect(await screen.findByRole("heading", { level: 2, name: dealerName })).toBeInTheDocument();
 
     const menu = screen.getByRole("navigation", { name: "Main menu" });
-    expect(within(menu).getAllByRole("link").map((link) => link.getAttribute("href"))).toEqual(Object.values(viewAs));
+    expect(within(menu).getAllByRole("link").map((link) => link.getAttribute("href"))).toEqual(adminPages.map((entry) => viewAs[entry.page]));
     // No chat while viewing as the dealer.
-    expect(within(menu).getAllByRole("listitem")).toHaveLength(7);
+    expect(within(menu).getAllByRole("listitem")).toHaveLength(8);
     expect(within(menu).queryByRole("link", { name: /Chat/ })).not.toBeInTheDocument();
     expect(within(menu).getByRole("link", { name: "Overview" })).toHaveAttribute("aria-current", "page");
     // No sign-out and no signed-in person line: the staff member's session is not the dealer's.

@@ -3,6 +3,7 @@ import type { RouteObject } from "react-router";
 import { AdminHomePage } from "../features/admin/AdminHomePage";
 import { AdminLimitsPage } from "../features/admin/limits/AdminLimitsPage";
 import { HistoryPage } from "../features/admin/history/HistoryPage";
+import { PeoplePage } from "../features/admin/people/PeoplePage";
 import { UsagePage } from "../features/admin/usage/UsagePage";
 import { OnboardingProgressPage } from "../features/admin/onboarding/OnboardingProgressPage";
 import { ProvidersPage } from "../features/admin/providers/ProvidersPage";
@@ -71,6 +72,7 @@ export const staffRoutes: RouteObject[] = [
  */
 export const adminPageElements: Readonly<Record<AdminPage, ReactNode>> = {
   overview: <AdminHomePage />,
+  people: <PeoplePage />,
   onboarding: <OnboardingProgressPage />,
   providers: <ProvidersPage />,
   settings: <AdminSettingsPage />,
