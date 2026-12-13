@@ -258,7 +258,8 @@ on it, and the server refuses them under impersonation anyway.
   is told on the acceptance page that the address already has an account (the invitation stays unaccepted).
 - The invitation lasts 7 days, works once, and only the newest link works. The token is never returned by an endpoint, logged or
   audited.
-- At most **20 invitation emails per dealership per hour** (invitations and send-agains together, counted only for real attempts). Over
+- At most **20 invitation emails per dealership per hour** (invitations, send-agains and invite-agains together, counted only for real
+  attempts). Over
   it: 429 with `Retry-After`. The limit fails open if Redis is down.
 - **Two guards.** You cannot deactivate yourself or switch off your own Administrator (409 `cannot-change-yourself`). The dealership
   always keeps at least one Active administrator; an Invited administrator does not count (409 `last-administrator`). Every People write
@@ -266,10 +267,14 @@ on it, and the server refuses them under impersonation anyway.
   refused (403) and nothing changes. Because of that re-check, `last-administrator` cannot be reached through the screens or the API
   today (the caller is always a remaining Active administrator); it stays as an invariant inside the transaction.
 - Permission changes reach a signed-in person within 60 seconds (the permission cache). A deactivated person is refused on their next
-  request (their status is evicted from the cache at once), and their open live chat connections are closed within about a minute.
+  request (their status is evicted from the cache at once). On a chat page the app finds out by itself within about a minute (its
+  minute re-read is refused) and shows "You cannot use this page"; on an administration page they see it at their next action or when
+  they return to the tab. The server closes their live chat connections within one re-check interval (`Realtime:RevalidationInterval`,
+  60 seconds); that is covered by the server test `NotificationsHubTests.Disabling_a_user_closes_live_connection_within_one_interval`,
+  not end to end (in the browser the page closes its own connection as soon as its session ends, so the two cannot be told apart).
 
 **Answers.** 400 `validation-failed` with field messages in `errors` (address, name, unknown store or role, Group Admin given as a role, a
-store listed twice, nothing assigned). 404 for an id that is not the dealer's (another dealer's person looks exactly like one that does
+store listed twice, nothing assigned; `administrator` when Administrator is asked for and the dealership has no Group Admin role). 404 for an id that is not the dealer's (another dealer's person looks exactly like one that does
 not exist). 409 `person-address-in-use` (with `personId`), `cannot-change-yourself`, `last-administrator`, `person-not-invitable` (sending
 an invitation to someone who has joined), `person-not-joined` (reactivating someone who never joined). 502 `invite-email-failed` (send
 again: the new invitation stands, its email failed). 429 over the hourly limit. 503 `service-unavailable` when the dealership's People
@@ -277,8 +282,9 @@ lock was not granted within 10 seconds, or after three deadlocks in a row.
 
 **History and audit.** Each change is one History entry in the dealer's words: invited (and as what), invitation sent again, invitation
 withdrawn, invited again, name changed, roles changed (before and after per store), made administrator, Administrator switched off,
-deactivated, reactivated, with who did it. The audit rows hold ids, role names and the Administrator flag, never an address, a name or a
-token; History shows the person's current name.
+deactivated, reactivated, with who did it. The People History rows hold ids, role names and the Administrator flag. The ordinary change rows
+for the person and their roles (written for every audited record) hold the address and name, as for any other record, and are not shown
+in History. No token is ever audited. History shows the person's current name.
 
 **Account emails.** Invitations go through the same sender as the staff console's (section 8, "Account emails"): in development to the
 mail folder, elsewhere through the platform's own SendGrid account.
@@ -289,6 +295,14 @@ mail folder, elsewhere through the platform's own SendGrid account.
 - A production proxy in front of the API, and more than one API instance (the People lock and the hourly limit are meant to hold across
   instances, through SQL Server and Redis, but this has not been run).
 - Three deadlocks in a row answering 503 (the retry itself is tested).
+
+**Known gaps.**
+
+- The staff console can send the first administrator's invitation again only from the notice on the new dealer's page when the first
+  email failed. There is no console control to send it later; the API operation `resendInvite`
+  (`POST /ops/tenants/{tenantId}/users/{userId}/invite`) still works, so a later re-send needs someone to call it directly.
+- Editing a person has no version check: the page warns when its next read shows that someone else changed the person meanwhile, but
+  if two administrators save at about the same time, the last save wins.
 
 **Known limits.** One address belongs to one dealership. Roles cannot be created or edited; dealers choose from the ready-made roles. When
 a store is added, the existing administrators must be given Group Admin there too (the note below). An administrator cannot reset a
@@ -687,8 +701,10 @@ the [dealer chat guide](chat.md); what the dealer sees is in the [dealer adminis
 A dealership's administrators add people on the People page (section 4.1); each person appears in their colleagues' chat once they have
 accepted their invitation. Until anyone has, the Colleagues page says "Nobody else at your dealership can chat yet". The end-to-end
 suite (`people.spec.ts`) invites a colleague, has them accept, and runs a colleague conversation in both directions without a reload;
-it then deactivates the colleague, whose next request is refused and whose page ends on the access-denied page within about a minute,
-while the administrator can still read the conversation but not write in it.
+it then deactivates the colleague, whose next request is refused and whose chat page ends on the access-denied page by itself within
+about a minute, with no live connection left open, while the administrator can still read the conversation but not write in it. That
+the server itself closes a deactivated person's live connection within one re-check interval is proven by the server test
+`NotificationsHubTests.Disabling_a_user_closes_live_connection_within_one_interval` (9.3), not end to end.
 
 ### 9.1 Who can use what
 

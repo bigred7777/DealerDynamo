@@ -16,7 +16,8 @@ messaging providers and a history of changes.
 **Your invitation.** When DealerDynamo sets up your dealership, the first administrator gets an invitation email. Everyone else gets
 one when an administrator invites them on the People page. Open the link in it and choose a password: at least 12 characters, with
 upper and lower case letters, a digit and a symbol. The link works once and for 7 days. If it has expired or does not work, ask the
-administrator who invited you to send it again (or DealerDynamo, for the first administrator); only the newest link works. If the
+administrator who invited you to send it again (if you are the first administrator, contact DealerDynamo); only the newest link
+works. If the
 page says "You already have an account", your address already belongs to an account, possibly at another dealership: one address can
 belong to one dealership only, so ask to be invited with another address.
 
@@ -73,8 +74,8 @@ email address contains what you typed. Choose a name to open that person's page.
   what a role can do.
 
 "Send invitation" emails them a link to join, which works for 7 days. If the email could not be sent, they are still on your list as
-Invited and the page says so, with "Send again". Your dealership can send up to 20 invitation emails an hour (new invitations and
-"Send again" together); the page says when you can try again.
+Invited and the page says so, with "Send again". Your dealership can send up to 20 invitation emails an hour (new invitations,
+"Send again" and "Invite again" together); the page says when you can try again.
 
 **A person's page.** Their email address, status, whether they are an administrator, and their roles at each store. What you can do
 depends on their status:
@@ -86,11 +87,13 @@ depends on their status:
 - **Invitation withdrawn:** "Invite again" emails them a new link and makes them Invited again; "Edit".
 
 **Edit** changes their name, Administrator and roles; never the email address. Changes to what someone can do reach them within a
-minute, even if they are signed in. If someone else changes the same person while you are editing, the page says so and asks you to
-reload before you can save.
+minute, even if they are signed in. If the page sees that someone else changed the same person while you are editing, it says so and
+asks you to reload before you can save. It may not always notice: if two administrators save changes to the same person at about the
+same time, the last save wins.
 
-**Deactivate** asks you to confirm. A deactivated person cannot sign in. If they are signed in, the next thing they do is refused, and
-an open DealerDynamo page shows "You cannot use this page" within about a minute. Their roles and history are kept. In chat, colleagues
+**Deactivate** asks you to confirm. A deactivated person cannot sign in. If they are signed in, everything they try is refused at
+once. On a chat page, "You cannot use this page" replaces the page by itself within about a minute; on an administration page, they see
+it at their next action or when they come back to the tab. Their roles and history are kept. In chat, colleagues
 can still read their conversations with them but cannot send new messages.
 
 **Two rules keep your dealership safe.** You cannot deactivate yourself or switch off your own Administrator: another administrator must
@@ -221,7 +224,8 @@ Contact DealerDynamo to:
 - change which Twilio or SendGrid account is connected, or switch a connection on or off;
 - run or repeat an onboarding step, or take a store or a channel out of live;
 - give your administrators access to a new store (when DealerDynamo adds one), or create a role or change what a role can do;
-- reactivate a suspended account, or send a new invitation to your first administrator;
+- reactivate a suspended account;
+- a new invitation link for your first administrator, if theirs expired before anyone else at your dealership became an administrator;
 - reset your authenticator if you have lost it and your recovery codes.
 
 Settings that show "DealerDynamo sets this." are not yours to change; ask DealerDynamo if one needs a different value.

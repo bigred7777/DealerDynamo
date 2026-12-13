@@ -348,7 +348,9 @@ roles), and change the dealer's messaging settings (the ones the dealer could ch
   the texting or email wizard, as yourself);
 - clear a store's own value (do that on the dealer's Settings tab, with a reason);
 - invite, change, deactivate or reactivate any of the dealer's people, or send them an invitation (the dealer's administrators do that
-  on their People page; from the staff console you can only send the first administrator's invitation again);
+  on their People page). The only invitation the console can send again is the first administrator's, and only from the notice on
+  the new dealer's page when that first email failed; there is no control to send it again later (section 4.1 of the
+  [staff guide to dealer accounts](admin-console.md));
 - change contract limits, the account status or anything else outside the dealer's settings (use the staff console, as yourself).
 
 **How it ends.**
