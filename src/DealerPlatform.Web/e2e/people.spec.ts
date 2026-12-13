@@ -4,6 +4,7 @@ import {
   expectAccessibleAtBothWidths,
   expectSameWindow,
   gotoWithHub,
+  hubSockets,
   markWindow,
   messageWith,
   runId,
@@ -26,8 +27,9 @@ import { signIn } from "./support/signIn";
 import { freshCode } from "./support/totp";
 import { startViewAs, stopViewAs, viewAsBanner } from "./support/viewAs";
 
-// User management plan Task 6: People on the local stack, and the first real colleague conversation. One test dealer for the file. Its
-// first administrator invites a colleague as Salesperson (keyboard only); the invitation is read from the development mail folder; it
+// User management plan Task 6: People on the local stack, and the first real colleague conversation. One test dealer for the file. Staff
+// first send its first administrator's invitation again from the dealer's page (final review D2); the administrator accepts the second
+// link. The administrator then invites a colleague as Salesperson (keyboard only); the invitation is read from the development mail folder; it
 // is sent again, and the first link no longer works; the colleague accepts, lands on /chat, and the two chat both ways without a reload;
 // the administrator deactivates the colleague, whose next request is refused and whose page ends on the access-denied page by itself
 // within about a minute; the administrator reads the conversation read-only and History shows every step. Staff then view People as
@@ -35,7 +37,8 @@ import { startViewAs, stopViewAs, viewAsBanner } from "./support/viewAs";
 //
 // SIGN-INS: none for the operator (the setup project's stored sign-in); the administrator once; the colleague twice (the second refused
 // after deactivation). Each is its own account, well inside 10 per 15 minutes. INVITATION EMAILS: 2 of the dealership's 20 an hour (the
-// address-in-use attempt sends and counts nothing). CHAT SENDS: 2 by each person, far inside 30 a minute.
+// address-in-use attempt sends and counts nothing; the staff console's two to the first administrator are not limited). CHAT SENDS: 2 by
+// each person, far inside 30 a minute.
 
 // A sign-in may wait up to 30 seconds for a fresh authenticator code, and the deactivation test waits up to 90 seconds for the page.
 test.describe.configure({ mode: "serial", timeout: 180_000 });
@@ -78,12 +81,6 @@ test.beforeAll(async ({ browser }) => {
   adminContext = await signedOutContext(browser);
   adminPage = await adminContext.newPage();
   watchSockets(adminPage);
-  admin = await acceptInvitationAs(adminPage, {
-    email: dealer.adminEmail,
-    name: dealer.adminName,
-    landing: (p) => p.getByRole("heading", { level: 1, name: "Overview" }),
-  });
-  await signInAsDealerAdmin(adminPage, admin);
 });
 
 test.afterAll(async () => {
@@ -117,6 +114,39 @@ async function openPeople(page: Page): Promise<void> {
   await expect(page.getByRole("heading", { level: 1, name: "People" })).toBeVisible();
   await expect(page.getByText("Loading people")).toHaveCount(0);
 }
+
+// Final review D2: before the first administrator accepts, the staff console lists them under "Administrator invitations" on the dealer's
+// page and sends their invitation again; the first link then no longer works, the second does, and once they have joined the section is
+// gone. The administrator then signs in for the rest of the file.
+test("staff send the first administrator's invitation again before they accept", async () => {
+  await expect(staff.getByRole("heading", { level: 1, name: dealer.name })).toBeVisible();
+  const invitations = staff.getByRole("region", { name: "Administrator invitations" });
+  await expect(invitations).toContainText(`${dealer.adminName} has not accepted the invitation yet.`);
+  await expectAccessibleAtBothWidths(staff, "a dealer's page with an administrator invitation");
+  await invitations.getByRole("button", { name: `Send invitation again, ${dealer.adminName}` }).click();
+  await expectFocusOn(staff, `The invitation was sent to ${dealer.adminName} again. The earlier link no longer works.`);
+
+  // Exactly two: the one sent when the dealer was created, and the one sent again.
+  const sent = await invitationTokens(dealer.adminEmail, 2);
+  // No assertion here may print a token or a link on failure: only counts, paths and yes/no answers.
+  expect(sent.length, "invitations to the first administrator").toBe(2);
+  const [first, latest] = sent;
+  if (first === undefined || latest === undefined) throw new Error("Two invitations were expected.");
+  expect(latest.token === first.token, "the two links differ").toBe(false);
+  await submitInvitation(adminPage, first.token, newPassword());
+  await expect(adminPage.getByText(/expired or was already used/)).toBeVisible();
+  admin = await acceptInvitationAs(
+    adminPage,
+    { email: dealer.adminEmail, name: dealer.adminName, landing: (p) => p.getByRole("heading", { level: 1, name: "Overview" }) },
+    latest.token,
+  );
+  await signInAsDealerAdmin(adminPage, admin);
+
+  await staff.reload();
+  await expect(staff.getByRole("heading", { level: 1, name: dealer.name })).toBeVisible();
+  await expect(staff.getByRole("navigation", { name: "Dealer sections" })).toBeVisible();
+  await expect(staff.getByRole("region", { name: "Administrator invitations" })).toHaveCount(0);
+});
 
 // The administrator is the only person; they invite a colleague as Salesperson using only the keyboard, after the form has refused an
 // empty attempt. The list then shows the colleague as Invited with the day the link ends.
@@ -349,15 +379,18 @@ test("keyboard only: deactivating the colleague refuses them and leaves the conv
   await expect(rileyPage.getByRole("heading", { level: 1, name: "You cannot use this page" })).toBeVisible({ timeout: left });
   await expect(rileyPage.getByRole("button", { name: "Sign out" })).toBeVisible();
   await expectSameWindow(rileyPage, rileyMark, "the colleague's page");
-  // No live connection is left open. Whichever closed it first, the page itself (its session ended on the refused read, which stops
-  // the realtime connection) or the server's minute re-check, cannot be told apart here: the server's own close is proven by
+  // No live connection is left open: every /hubs/notifications socket the page's document opened (the one the conversation used and
+  // any reconnection since) is closed. Whichever closed them, the page itself (its session ended on the refused read, which stops the
+  // realtime connection) or the server's minute re-check, cannot be told apart here: the server's own close is proven by
   // NotificationsHubTests.Disabling_a_user_closes_live_connection_within_one_interval, not by this test.
+  expect(hubSockets(rileyPage, "/hubs/notifications").opened, "the colleague's page opened a live connection").toBeGreaterThanOrEqual(1);
+  expect(rileyHub.url(), "the connection the conversation used is among them").toContain("/hubs/notifications");
   await expect
-    .poll(() => rileyHub.isClosed(), {
+    .poll(() => hubSockets(rileyPage, "/hubs/notifications").open, {
       message: "no live connection is left open for the colleague (closed by the page or the server)",
       timeout: Math.max(1_000, signedOutWithin - (Date.now() - deactivatedAt)),
     })
-    .toBe(true);
+    .toBe(0);
   await expectAccessibleAtBothWidths(rileyPage, "the access-denied page");
 });
 

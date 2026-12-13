@@ -65,14 +65,38 @@ export async function expectSameWindow(page: Page, mark: string, what: string): 
 
 const openSockets = new WeakMap<Page, Set<PlaywrightSocket>>();
 
+/**
+ * Every WebSocket the page opened, each with the document it belongs to (counted up by each new document the main frame loads: a
+ * navigation request of the main frame). A document that is replaced takes its sockets with it, but Playwright does not always report
+ * those closed, so they are told apart by their document.
+ */
+const pageSockets = new WeakMap<Page, { document: number; sockets: { socket: PlaywrightSocket; document: number }[] }>();
+
 /** Keeps the page's open WebSockets known (call once, right after the page is created, before it connects). */
 export function watchSockets(page: Page): void {
   const set = new Set<PlaywrightSocket>();
   openSockets.set(page, set);
+  const all = { document: 0, sockets: [] as { socket: PlaywrightSocket; document: number }[] };
+  pageSockets.set(page, all);
+  page.on("request", (request) => {
+    if (request.isNavigationRequest() && request.frame() === page.mainFrame()) all.document += 1;
+  });
   page.on("websocket", (socket) => {
     set.add(socket);
+    all.sockets.push({ socket, document: all.document });
     socket.on("close", () => set.delete(socket));
   });
+}
+
+/**
+ * The WebSockets to `hubPath` that the page's current document opened (since `watchSockets`): how many there were, and how many are not
+ * closed yet. Sockets of earlier documents went with their document.
+ */
+export function hubSockets(page: Page, hubPath: string): { opened: number; open: number } {
+  const all = pageSockets.get(page);
+  if (all === undefined) throw new Error("watchSockets was not called for this page.");
+  const current = all.sockets.filter((s) => s.document === all.document && new URL(s.socket.url()).pathname === hubPath);
+  return { opened: current.length, open: current.filter((s) => !s.socket.isClosed()).length };
 }
 
 /** Whether `payload` (one WebSocket frame: SignalR JSON messages, each ending in the record separator) holds a `chat(type, ...)` push. */

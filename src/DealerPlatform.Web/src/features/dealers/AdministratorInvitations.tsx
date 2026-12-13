@@ -5,7 +5,6 @@ import type { components } from "../../api/schema";
 import { useAppMutation } from "../../api/useAppMutation";
 import { useSingleFlight } from "../../app/useSingleFlight";
 import { Button } from "../../ui";
-import shared from "../../ui/shared.module.css";
 import styles from "./AdministratorInvitations.module.css";
 
 export type PendingAdministrator = components["schemas"]["OpsPendingAdministrator"];
@@ -78,6 +77,9 @@ function PendingRow({ tenantId, person }: { tenantId: string; person: PendingAdm
       {outcome?.done !== true && (
         <Button
           variant="secondary"
+          // The visible words lead the name (WCAG 2.5.3); the person's name tells the rows apart. An aria-label, not a hidden span: the
+          // button lays its content out as flex items, and browsers then put a space before the comma.
+          aria-label={`Send invitation again, ${name}`}
           busy={send.isPending}
           onClick={() => {
             void runOnce(async () => {
@@ -86,7 +88,7 @@ function PendingRow({ tenantId, person }: { tenantId: string; person: PendingAdm
             });
           }}
         >
-          Send invitation again<span className={shared.visuallyHidden}>, {name}</span>
+          Send invitation again
         </Button>
       )}
       {outcome !== undefined && (
