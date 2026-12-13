@@ -1,5 +1,5 @@
 import { focusManager, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { isSessionEnded } from "../../../api/queryClient";
 import { useAppMutation } from "../../../api/useAppMutation";
 import { useRealtimeEvent } from "../../../app/useRealtime";
@@ -144,17 +144,34 @@ export function useConversation(source: ConversationSource, { newestOnScreen, ra
   const keptKey = useMemo(() => chatKeys.unsent(key), [key]);
   const [attempt, setAttempt] = useState<SendAttempt | undefined>(() => keptAttempt(queryClient.getQueryData<KeptSend>(keptKey)));
   const keep = useCallback(
-    (kept: KeptSend | undefined) => {
-      if (kept === undefined) {
-        queryClient.removeQueries({ queryKey: keptKey, exact: true });
-        return;
-      }
+    (kept: KeptSend) => {
       // Kept until sent, changed or the session ends: never collected while the person is elsewhere.
       queryClient.setQueryDefaults(chatKeys.unsentRoot, { gcTime: Infinity });
       queryClient.setQueryData<KeptSend>(keptKey, kept);
     },
     [queryClient, keptKey],
   );
+  /** Forgets the kept send only if it is the one with `clientMessageId` (another message's success or edit never drops it). */
+  const forget = useCallback(
+    (clientMessageId: string) => {
+      if (queryClient.getQueryData<KeptSend>(keptKey)?.clientMessageId === clientMessageId) {
+        queryClient.removeQueries({ queryKey: keptKey, exact: true });
+      }
+    },
+    [queryClient, keptKey],
+  );
+  // The kept send as the cache holds it now: one may appear while this view is open (a send started on an earlier visit failed after
+  // the person came back), and the composer offers it as soon as its box is empty.
+  const kept = useSyncExternalStore(
+    useCallback((onChange: () => void) => queryClient.getQueryCache().subscribe(onChange), [queryClient]),
+    () => queryClient.getQueryData<KeptSend>(keptKey),
+  );
+  const offered = useMemo(() => keptAttempt(kept), [kept]);
+  /** The composer took the kept send into its empty box: it is the failed attempt now ("Send again" uses its client id). */
+  const takeOffered = useCallback(() => {
+    const now = keptAttempt(queryClient.getQueryData<KeptSend>(keptKey));
+    if (now !== undefined) setAttempt((current) => (current?.state === "sending" ? current : now));
+  }, [queryClient, keptKey]);
   const [refused, setRefused] = useState(false);
   const sendMutation = useAppMutation({
     mutationFn: ({ clientMessageId, body }: { clientMessageId: string; body: string }, { api }) => source.send(api, clientMessageId, body),
@@ -178,7 +195,8 @@ export function useConversation(source: ConversationSource, { newestOnScreen, ra
         const reads = queryClient.getQueryState(key)?.dataUpdateCount ?? 0;
         setAttempt({ clientMessageId, body, afterSeq, state: "failed", failure, ...(failure.kind === "closed" ? { refusedAtRead: reads } : {}) });
         // Kept for the conversation even if the person has left it meanwhile (this runs whether or not the page is still there).
-        keep(retryable.has(failure.kind) ? { clientMessageId, body, afterSeq, kind: failure.kind, retryAfterSeconds: failure.retryAfterSeconds } : undefined);
+        if (retryable.has(failure.kind)) keep({ clientMessageId, body, afterSeq, kind: failure.kind, retryAfterSeconds: failure.retryAfterSeconds });
+        else forget(clientMessageId);
         if (failure.kind === "cannotReceive") setRefused(true);
         if (failure.kind === "closed") void queryClient.invalidateQueries({ queryKey: key, exact: true });
         return false;
@@ -186,13 +204,13 @@ export function useConversation(source: ConversationSource, { newestOnScreen, ra
       const { page, gap } = withItem(queryClient.getQueryData<ConversationPage>(key), stored);
       queryClient.setQueryData<ConversationPage>(key, page);
       setAttempt(undefined);
-      keep(undefined);
+      forget(clientMessageId);
       // Stored past a message not seen yet (its nudge was lost): catch up to fill the gap.
       if (gap) void queryClient.invalidateQueries({ queryKey: key, exact: true });
       for (const after of source.afterWrite) void queryClient.invalidateQueries({ queryKey: after });
       return true;
     },
-    [attempt, key, keep, queryClient, random, sendNow, source.afterWrite],
+    [attempt, forget, key, keep, queryClient, random, sendNow, source.afterWrite],
   );
 
   // Refused because the dealer was closed, and a read since then says it is open (reopened during the visit): the conversation's word
@@ -207,9 +225,9 @@ export function useConversation(source: ConversationSource, { newestOnScreen, ra
 
   /** The text was changed after a failure: the next send is a new message with a new client id. */
   const dropFailure = useCallback(() => {
+    if (attempt?.state === "failed") forget(attempt.clientMessageId);
     setAttempt((current) => (current?.state === "failed" ? undefined : current));
-    keep(undefined);
-  }, [keep]);
+  }, [attempt, forget]);
 
   // ------------------------------------------------------------------ the read marker (dealership side)
 
@@ -275,6 +293,9 @@ export function useConversation(source: ConversationSource, { newestOnScreen, ra
     earlier,
     loadEarlier,
     attempt,
+    /** A failed send kept for this conversation (see `KeptSend`), to offer when the text box is empty. */
+    offered,
+    takeOffered,
     /** The pending message to show at the end of the list, until its stored copy is there. */
     pending,
     send,

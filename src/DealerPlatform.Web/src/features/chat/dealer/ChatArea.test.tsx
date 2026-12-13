@@ -235,10 +235,22 @@ describe("the dealership's chat area: colleagues", () => {
     renderDealerChat("/chat", rig);
     const alert = await screen.findByRole("alert", {}, { timeout: 5000 });
     expect(alert).toHaveTextContent("Your colleagues could not be loaded");
+    // A server error is not blamed on the connection.
+    expect(alert).toHaveTextContent("This is a problem on our side. Try again in a moment.");
+    expect(alert).not.toHaveTextContent("Check your connection");
     expect(await axe(document.body)).toHaveNoViolations();
     fail = false;
     await userEvent.setup().click(within(alert).getByRole("button", { name: "Try again" }));
     expect(await screen.findByRole("list", { name: "Your colleagues" })).toBeInTheDocument();
+  });
+
+  it("Colleagues_that_could_not_be_reached_say_to_check_the_connection", async () => {
+    const rig = dealerChat();
+    server.use(http.get("/api/chat/colleagues", () => HttpResponse.error()));
+    renderDealerChat("/chat", rig);
+    const alert = await screen.findByRole("alert", {}, { timeout: 5000 });
+    expect(alert).toHaveTextContent("Your colleagues could not be loaded");
+    expect(alert).toHaveTextContent("Check your connection and try again.");
   });
 
   it("Colleagues_say_they_are_loading", async () => {
@@ -286,6 +298,7 @@ describe("the dealership's chat area: conversations", () => {
     renderDealerChat(paths.chat.colleague(morgan), rig);
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("Your conversation could not be opened");
+    expect(alert).toHaveTextContent("This is a problem on our side. Try again in a moment.");
     expect(await axe(document.body)).toHaveNoViolations();
     await userEvent.setup().click(within(alert).getByRole("button", { name: "Try again" }));
     expect(await screen.findByRole("textbox", { name: "Message" })).toBeInTheDocument();
@@ -404,6 +417,106 @@ describe("the dealership's chat area: conversations", () => {
     ]);
     await appSettled();
     // Sent: nothing is kept any more.
+    expect(app.queryClient.getQueryCache().findAll({ queryKey: ["chat", "unsent"] })).toHaveLength(0);
+  });
+
+  /** The next send to `thread` is answered 500 only once `answer()` is called; its client id is recorded. */
+  function failLater(thread: string) {
+    let answer: () => void = () => undefined;
+    const answered = new Promise<void>((resolve) => {
+      answer = resolve;
+    });
+    const ids: unknown[] = [];
+    server.use(
+      http.post(
+        `/api/chat/threads/${thread}/messages`,
+        async ({ request }) => {
+          ids.push(((await request.json()) as { clientMessageId?: unknown }).clientMessageId);
+          await answered;
+          return problemResponse(500, "server-error", "Something went wrong.");
+        },
+        { once: true },
+      ),
+    );
+    return {
+      ids,
+      answer: () => {
+        answer();
+      },
+    };
+  }
+
+  const notSent = "Your message was not sent because of a problem on our side. Send it again in a moment.";
+
+  it("A_send_that_fails_after_the_person_came_back_is_offered_at_once", async () => {
+    const rig = dealerChat();
+    const thread = rig.chat.seedDirect(morgan, [from(morgan, "Hi")]);
+    renderDealerChat(paths.chat.colleague(morgan), rig);
+    expect(await screen.findByText("Hi")).toBeInTheDocument();
+    await appSettled();
+    const first = failLater(thread);
+    const user = userEvent.setup();
+    await user.type(await screen.findByRole("textbox", { name: "Message" }), "Message A");
+    await user.keyboard("{Enter}");
+    await waitFor(() => {
+      expect(first.ids).toHaveLength(1);
+    });
+    // Away and back while A is still on its way; then it fails, with the box empty.
+    await user.click(within(menu()).getByRole("link", { name: "Colleagues" }));
+    await user.click(await screen.findByRole("link", { name: /^Morgan Lee/ }));
+    const box = await screen.findByRole("textbox", { name: "Message" });
+    expect(box).toHaveValue("");
+    first.answer();
+    await waitFor(() => {
+      expect(box).toHaveValue("Message A");
+    });
+    expect(screen.getByText(notSent, { ignore: "[aria-live]" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Send again" }));
+    expect(await screen.findByText("Message A", { ignore: "textarea, [aria-live]" })).toBeInTheDocument();
+    expect(rig.chat.messages(thread).at(-1)).toMatchObject({ body: "Message A", clientMessageId: first.ids[0] });
+  });
+
+  it("Another_message_sent_meanwhile_does_not_lose_the_failed_one", async () => {
+    const rig = dealerChat();
+    const thread = rig.chat.seedDirect(morgan, [from(morgan, "Hi")]);
+    const app = renderDealerChat(paths.chat.colleague(morgan), rig);
+    expect(await screen.findByText("Hi")).toBeInTheDocument();
+    await appSettled();
+    const first = failLater(thread);
+    const user = userEvent.setup();
+    await user.type(await screen.findByRole("textbox", { name: "Message" }), "Message A");
+    await user.keyboard("{Enter}");
+    await waitFor(() => {
+      expect(first.ids).toHaveLength(1);
+    });
+    await user.click(within(menu()).getByRole("link", { name: "Colleagues" }));
+    await user.click(await screen.findByRole("link", { name: /^Morgan Lee/ }));
+    const box = await screen.findByRole("textbox", { name: "Message" });
+    // B is being typed when A fails: B's text is not overwritten, and A is kept.
+    await user.type(box, "Message B");
+    first.answer();
+    await waitFor(() => {
+      expect(app.queryClient.getQueryCache().findAll({ queryKey: ["chat", "unsent"] })).toHaveLength(1);
+    });
+    await appSettled();
+    expect(box).toHaveValue("Message B");
+    expect(screen.queryByRole("button", { name: "Send again" })).not.toBeInTheDocument();
+
+    // B is sent: A is still offered, in the emptied box, and goes out under its original id.
+    await user.keyboard("{Enter}");
+    expect(await screen.findByText("Message B", { ignore: "textarea, [aria-live]" })).toBeInTheDocument();
+    await waitFor(() => {
+      expect(box).toHaveValue("Message A");
+    });
+    expect(screen.getByText(notSent, { ignore: "[aria-live]" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Send again" }));
+    expect(await screen.findByText("Message A", { ignore: "textarea, [aria-live]" })).toBeInTheDocument();
+    expect(rig.chat.messages(thread).map((m) => [m.body, m.clientMessageId])).toEqual([
+      ["Hi", expect.any(String)],
+      ["Message B", expect.any(String)],
+      ["Message A", first.ids[0]],
+    ]);
+    await appSettled();
     expect(app.queryClient.getQueryCache().findAll({ queryKey: ["chat", "unsent"] })).toHaveLength(0);
   });
 

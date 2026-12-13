@@ -126,7 +126,15 @@ function OneConversation({ source, now, random }: ConversationViewProps) {
         newestRef={setNewest}
         emptyLine={source.emptyLine ?? chatWords.empty(source.voice)}
       />
-      <Composer voice={source.voice} attempt={conversation.attempt} onSend={conversation.send} onEdited={conversation.dropFailure} blocked={blocked} />
+      <Composer
+        voice={source.voice}
+        attempt={conversation.attempt}
+        offered={conversation.offered}
+        onTakeOffered={conversation.takeOffered}
+        onSend={conversation.send}
+        onEdited={conversation.dropFailure}
+        blocked={blocked}
+      />
       {announcer}
     </div>
   );

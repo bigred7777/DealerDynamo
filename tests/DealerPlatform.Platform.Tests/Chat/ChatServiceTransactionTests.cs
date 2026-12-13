@@ -28,6 +28,12 @@ public sealed class ChatServiceTransactionTests(PlatformFixture platform) : IAsy
 
     private ChatService Service(TimeProvider? time = null) => new(time ?? TimeProvider.System, _nudges, NullLogger<ChatService>.Instance);
 
+    private async Task<List<object?[]>> RowsAsync(Guid tenantId, string sql, params (string, object)[] args)
+    {
+        await using var admin = await Db.OpenAsync(Sql.AdminConnectionString, tenantId);
+        return await Db.QueryAsync(admin, sql, args);
+    }
+
     private async Task<object?[]> RowAsync(Guid tenantId, string sql, params (string, object)[] args)
     {
         await using var admin = await Db.OpenAsync(Sql.AdminConnectionString, tenantId);
@@ -93,28 +99,7 @@ public sealed class ChatServiceTransactionTests(PlatformFixture platform) : IAsy
         {
             if (Interlocked.Increment(ref hookRuns) > 1)
                 return;
-            // A real deadlock: this transaction holds the support thread row and wants the other thread's; a second connection holds the
-            // other thread's and wants the support thread's. This side gives way (low priority), so SQL Server makes it the victim (1205).
-            await using var rival = await Db.OpenAsync(Sql.AdminConnectionString, d.TenantId);
-            await using var rivalTx = (SqlTransaction)await rival.BeginTransactionAsync(ct);
-            await using (var hold = new SqlCommand("UPDATE chat.Thread SET LastSeq = LastSeq WHERE Id = @id", rival, rivalTx))
-            {
-                hold.Parameters.AddWithValue("@id", other.Id);
-                await hold.ExecuteNonQueryAsync(ct);
-            }
-            await using var want = new SqlCommand("SELECT LastSeq FROM chat.Thread WHERE Id = @id", rival, rivalTx);
-            want.Parameters.AddWithValue("@id", support.Id);
-            var blocked = want.ExecuteScalarAsync(ct);
-            try
-            {
-                // The session keeps the low priority for the run again, which then meets no rival.
-                await tx.Database.ExecuteSqlAsync($"SET DEADLOCK_PRIORITY LOW; UPDATE chat.Thread SET LastSeq = LastSeq WHERE Id = {other.Id}", ct);
-            }
-            finally
-            {
-                await blocked;
-                await rivalTx.RollbackAsync(CancellationToken.None);
-            }
+            await DeadlockAsync(tx, d.TenantId, support.Id, other.Id, ct);
         }, default);
 
         Assert.Equal(2, hookRuns);
@@ -125,6 +110,76 @@ public sealed class ChatServiceTransactionTests(PlatformFixture platform) : IAsy
         Assert.Equal(1L, row[1]);
         Assert.Equal(1L, (await RowAsync(d.TenantId, "SELECT LastSeq FROM chat.Thread WHERE Id = @th", ("@th", support.Id)))[0]);
         Assert.Single(_nudges.Messages(support.Id));
+    }
+
+    /**
+     * A real deadlock inside the send's transaction (<paramref name="tx"/>, which holds <paramref name="locked"/>'s thread row): a second
+     * connection takes <paramref name="other"/>'s row and asks for the locked one, and this transaction asks for the other's. This side
+     * gives way (low priority, kept by the session for the run again, which then meets no rival), so SQL Server makes it the victim (1205).
+     */
+    private async Task DeadlockAsync(PlatformDbContext tx, Guid tenantId, Guid locked, Guid other, CancellationToken ct)
+    {
+        await using var rival = await Db.OpenAsync(Sql.AdminConnectionString, tenantId);
+        await using var rivalTx = (SqlTransaction)await rival.BeginTransactionAsync(ct);
+        await using (var hold = new SqlCommand("UPDATE chat.Thread SET LastSeq = LastSeq WHERE Id = @id", rival, rivalTx))
+        {
+            hold.Parameters.AddWithValue("@id", other);
+            await hold.ExecuteNonQueryAsync(ct);
+        }
+        await using var want = new SqlCommand("SELECT LastSeq FROM chat.Thread WHERE Id = @id", rival, rivalTx);
+        want.Parameters.AddWithValue("@id", locked);
+        var blocked = want.ExecuteScalarAsync(ct);
+        try
+        {
+            await tx.Database.ExecuteSqlAsync($"SET DEADLOCK_PRIORITY LOW; UPDATE chat.Thread SET LastSeq = LastSeq WHERE Id = {other}", ct);
+        }
+        finally
+        {
+            await blocked;
+            await rivalTx.RollbackAsync(CancellationToken.None);
+        }
+    }
+
+    [Fact]
+    public async Task A_staff_send_chosen_as_deadlock_victim_after_its_audit_row_is_run_again_whole()
+    {
+        var d = await ChatTestUsers.CreateDealershipAsync(_api, Sql, 2, 0);
+        var me = d[0].UserId;
+        var chat = Service();
+        await using var db = TenantScope.Create(Sql, d.TenantId, me);
+        var support = await chat.OpenSupportAsync(db, me, default);
+        var other = await chat.OpenDirectAsync(db, me, d[1].UserId, default);
+        Assert.Equal(1, (await chat.PostAsync(db, support.Id, ChatSender.User(me), Guid.NewGuid(), "From the dealer", default)).Message.Seq);
+        var staff = ChatSender.Staff(Guid.NewGuid().ToString("D"));
+
+        // As the staff console's send: the Ops:ChatMessage row is written in the send's transaction, then (first attempt only) the deadlock.
+        var hookRuns = 0;
+        var audited = new List<Guid>();
+        var (message, created) = await chat.PostAsync(db, support.Id, staff, Guid.NewGuid(), "From DealerDynamo", async (tx, stored, ct) =>
+        {
+            await tx.AuditActionAsync(nameof(ChatMessage), stored.Id, "Ops:ChatMessage", "{}", ct);
+            audited.Add(stored.Id);
+            if (Interlocked.Increment(ref hookRuns) == 1)
+                await DeadlockAsync(tx, d.TenantId, support.Id, other.Id, ct);
+        }, default);
+
+        Assert.Equal(2, hookRuns);
+        Assert.True(created);
+        Assert.Equal(2, message.Seq);
+        Assert.Equal(2, audited.Distinct().Count());
+        var seqs = await RowsAsync(d.TenantId,
+            "SELECT Seq FROM chat.Message WHERE TenantId = @t AND ThreadId = @th ORDER BY Seq", ("@t", d.TenantId), ("@th", support.Id));
+        Assert.Equal([1L, 2L], seqs.Select(r => (long)r[0]!));
+        var thread = await RowAsync(d.TenantId, "SELECT LastSeq, LastStaffSeq FROM chat.Thread WHERE Id = @th", ("@th", support.Id));
+        Assert.Equal((2L, 2L), ((long)thread[0]!, (long)thread[1]!));
+        var audit = Assert.Single(await RowsAsync(d.TenantId,
+            "SELECT EntityId FROM platform.AuditLog WHERE TenantId = @t AND Action = N'Ops:ChatMessage'", ("@t", d.TenantId)));
+        Assert.Equal(message.Id, (Guid)audit[0]!);
+        var inbox = await RowAsync(d.TenantId, "SELECT COUNT(*), MAX(CAST(CASE WHEN WaitingSince IS NULL THEN 0 ELSE 1 END AS int)) FROM chat.SupportInbox WHERE TenantId = @t", ("@t", d.TenantId));
+        Assert.Equal(1, inbox[0]);
+        Assert.Equal(0, inbox[1]); // answered by the staff message
+        var nudge = Assert.Single(_nudges.Messages(support.Id), n => n.FromStaff == true);
+        Assert.Equal(2, nudge.Seq);
     }
 
     [Fact]
