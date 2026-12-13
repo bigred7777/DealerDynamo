@@ -137,9 +137,10 @@ export function watchChatPush(page: Page, hubPath: string, type: "message" | "su
 
 /**
  * Opens `address` on `page` and waits until the page's connection to the hub at `hubPath` has answered SignalR's handshake (an empty
- * JSON object), so a push expected right after the navigation cannot be missed because the connection was still being made.
+ * JSON object), so a push expected right after the navigation cannot be missed because the connection was still being made. Returns
+ * that connection.
  */
-export async function gotoWithHub(page: Page, address: string, hubPath: string): Promise<void> {
+export async function gotoWithHub(page: Page, address: string, hubPath: string): Promise<PlaywrightSocket> {
   const socket = page.waitForEvent("websocket", { predicate: (ws) => new URL(ws.url()).pathname === hubPath, timeout: 30_000 });
   await page.goto(address);
   const connection = await socket;
@@ -147,6 +148,7 @@ export async function gotoWithHub(page: Page, address: string, hubPath: string):
     predicate: (frame) => (typeof frame.payload === "string" ? frame.payload : frame.payload.toString("utf8")).startsWith("{}"),
     timeout: 30_000,
   });
+  return connection;
 }
 
 /** Every request path and WebSocket path the page opens from now on, each with the page's address at that moment. */

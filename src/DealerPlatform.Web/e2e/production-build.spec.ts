@@ -167,4 +167,28 @@ test.describe("live chat on the production build", () => {
     expect(staffProblems.messages).toEqual([]);
     expect(dealerProblems.messages).toEqual([]);
   });
+
+  // People (user management) on the production build, under the CSP: the list, the invitation form with the client's own field problems
+  // (nothing is sent) and the administrator's own page, with no console error or CSP violation. The same signed-in administrator.
+  test("People, the invitation form and the administrator's own page load under the CSP with no console error", async () => {
+    const problems = await watch(dealerPage, { dealerUser: true });
+    await dealerPage.goto("/admin/people");
+    await expect(dealerPage.getByRole("heading", { level: 1, name: "People" })).toBeVisible();
+    await expect(dealerPage.getByText("You are the only person here.")).toBeVisible();
+
+    await dealerPage.getByRole("link", { name: "Invite a person" }).click();
+    await expect(dealerPage.getByRole("heading", { level: 1, name: "Invite a person" })).toBeVisible();
+    await dealerPage.getByRole("button", { name: "Send invitation" }).click();
+    await expect(dealerPage.getByRole("textbox", { name: /^Name/ })).toBeFocused();
+    await expect(dealerPage.getByText("Make them an administrator or choose at least one role.")).toBeVisible();
+
+    await dealerPage.getByRole("navigation", { name: "Breadcrumb" }).getByRole("link", { name: "People" }).click();
+    await dealerPage.getByRole("link", { name: admin.name }).click();
+    await expect(dealerPage.getByRole("heading", { level: 1, name: admin.name })).toBeVisible();
+    await expect(dealerPage.getByText("You cannot deactivate yourself. Another administrator must do it.")).toBeVisible();
+    await dealerPage.getByRole("button", { name: "Edit", exact: true }).click();
+    await expect(dealerPage.getByRole("heading", { level: 2, name: `Edit ${admin.name}` })).toBeFocused();
+
+    expect(problems.messages).toEqual([]);
+  });
 });

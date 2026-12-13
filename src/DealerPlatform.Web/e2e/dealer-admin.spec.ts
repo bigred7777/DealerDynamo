@@ -22,6 +22,7 @@ test.afterAll(async () => {
 /** The area's pages, in menu order, with their headings. */
 const areaPages = [
   { path: "/admin", heading: "Overview" },
+  { path: "/admin/people", heading: "People" },
   { path: "/admin/onboarding", heading: "Onboarding progress" },
   { path: "/admin/providers", heading: "Messaging providers" },
   { path: "/admin/settings", heading: "Messaging settings" },
