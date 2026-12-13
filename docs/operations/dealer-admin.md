@@ -35,7 +35,8 @@ After that, each sign-in asks for the current code from the app. A code can be u
 next one.
 
 **If you forget your password**, choose "Forgot your password?" on the sign-in page. **If you lose your authenticator app and your
-recovery codes**, contact DealerDynamo.
+recovery codes**, contact DealerDynamo: there is no way to do it yourself, and putting it right takes DealerDynamo's engineers, so
+it can take a while.
 
 Once you are signed in you land on your administration area. The menu on the left shows your dealership's name, the eight pages and
 "Chat" (see "Chat" below). "Sign out" is at the bottom of the menu.
@@ -106,8 +107,8 @@ Administrator stays on (the page says why) until you make someone else an admini
 they have joined.
 
 **Keep at least two administrators.** If your only administrator leaves, or loses their phone and recovery codes, nobody at your
-dealership can open People to make someone else an administrator, and DealerDynamo has no quick way to do it for you today: putting it
-right takes DealerDynamo's engineers. A second administrator can always step in.
+dealership can open People to make someone else an administrator. Contact DealerDynamo: there is no quick way to do it for you today,
+and putting it right takes DealerDynamo's engineers. A second administrator can always step in.
 
 ### Onboarding progress
 
@@ -235,7 +236,8 @@ Contact DealerDynamo to:
 - reactivate a suspended account;
 - a new invitation link for an administrator who has not joined yet, for example if your first administrator's link expired before
   anyone else at your dealership became an administrator (DealerDynamo can send it again);
-- reset your authenticator if you have lost it and your recovery codes;
+- get back into your account if you have lost your authenticator app and your recovery codes (there is no way to do this yourself,
+  and it takes DealerDynamo's engineers, so it can take a while);
 - help if none of your administrators can sign in any more (see "Keep at least two administrators" under People);
 - look into it if "the email could not be sent" keeps appearing when you invite people.
 

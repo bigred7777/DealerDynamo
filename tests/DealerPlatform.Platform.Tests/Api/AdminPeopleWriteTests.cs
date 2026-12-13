@@ -67,6 +67,9 @@ public sealed class AdminPeopleWriteTests : IAsyncLifetime
 
         public readonly TaskCompletionSource Hanging = new(TaskCreationOptions.RunContinuationsAsynchronously);
 
+        /// <summary>Every email that failed, recorded before the failure: its link holds a token that must not leak either.</summary>
+        public readonly System.Collections.Concurrent.ConcurrentQueue<AccountEmail> Failed = new();
+
         public async Task SendAsync(AccountEmail email, CancellationToken ct)
         {
             if (Hang is { } hang)
@@ -75,7 +78,10 @@ public sealed class AdminPeopleWriteTests : IAsyncLifetime
                 await hang.Task;
             }
             if (Fail)
+            {
+                Failed.Enqueue(email);
                 throw new AccountEmailSendException("timeout");
+            }
             await inner.SendAsync(email, ct);
         }
     }
@@ -1465,8 +1471,11 @@ public sealed class AdminPeopleWriteTests : IAsyncLifetime
         await Keep(HttpStatusCode.NoContent, DeactivateAsync(admin.Client, id));
         var history = await Keep(HttpStatusCode.OK, SendAsync(admin.Client, HttpMethod.Get, "/api/admin/history?take=200"));
 
-        var tokens = _api.Emails.Sent.Where(e => string.Equals(e.To, address, StringComparison.OrdinalIgnoreCase)).Select(e => TokenOf(e.Link)).ToList();
-        Assert.Equal(3, tokens.Count); // the invitation, send again, invite again (the failed one never reached the provider)
+        // The invitation, send again and invite again were sent; the failed send's link (made, then refused by the provider) counts too.
+        var tokens = _api.Emails.Sent.Concat(_emails.Failed).Where(e => string.Equals(e.To, address, StringComparison.OrdinalIgnoreCase))
+            .Select(e => TokenOf(e.Link)).ToList();
+        Assert.Equal(4, tokens.Count);
+        Assert.Single(_emails.Failed, e => string.Equals(e.To, address, StringComparison.OrdinalIgnoreCase));
         // Problem bodies (a successful answer shows the dealer their own person, address and name included, by design), History and every
         // captured log line.
         var problems = answers.Where(a => (int)a.Status >= 400).ToList();
@@ -1485,6 +1494,9 @@ public sealed class AdminPeopleWriteTests : IAsyncLifetime
             Assert.False(text.Contains(local, StringComparison.OrdinalIgnoreCase), $"Text {i} of {texts.Count} holds the address's local part.");
             Assert.False(text.Contains("Quill", StringComparison.OrdinalIgnoreCase), $"Text {i} of {texts.Count} holds the name.");
             Assert.False(tokens.Any(t => text.Contains(t, StringComparison.Ordinal)), $"Text {i} of {texts.Count} holds a token.");
+            // A link's query (EF's command log names the @RawToken parameter, with its value hidden, which is not a link).
+            Assert.False(System.Text.RegularExpressions.Regex.IsMatch(text, "[?&]token=", System.Text.RegularExpressions.RegexOptions.IgnoreCase),
+                $"Text {i} of {texts.Count} holds a link with a token.");
         }
     }
 

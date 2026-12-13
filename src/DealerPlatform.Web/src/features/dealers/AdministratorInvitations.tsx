@@ -12,7 +12,7 @@ export type PendingAdministrator = components["schemas"]["OpsPendingAdministrato
 /** What became of the last "Send invitation again" of one person: the lines to show, and whether the button stays. */
 interface Outcome {
   lines: string[];
-  /** The person has already accepted (409): nothing to send any more. */
+  /** The person is no longer waiting (409: accepted, or withdrawn): nothing to send any more. */
   done: boolean;
   /** Counts the outcomes, so the same words shown twice still take focus again. */
   serial: number;
@@ -22,7 +22,8 @@ interface Outcome {
 function failureLines(error: unknown, name: string): Omit<Outcome, "serial"> | undefined {
   if (error instanceof ApiError) {
     if (error.status === 401) return undefined;
-    if (error.status === 409) return { lines: [`${name} has already accepted.`], done: true };
+    // Accepted, or the dealer withdrew the invitation meanwhile: either way nobody is waiting for it.
+    if (error.status === 409) return { lines: [`${name} is no longer waiting for an invitation.`], done: true };
     if (error.status === 502) return { lines: ["A new invitation was made, but the email could not be sent. Try again later."], done: false };
     if (error.status === 503) return { lines: ["The dealer's people are being changed right now. Try again in a moment."], done: false };
     // The console's usual failure wording (as the invitation banner after creating a dealer).
@@ -108,9 +109,9 @@ function PendingRow({ tenantId, person }: { tenantId: string; person: PendingAdm
  * On a dealer's page in the staff console: the dealership's administrators who were invited and have not accepted yet
  * (`pendingAdministrators` of `GET /ops/tenants/{tenantId}`: id and name, never the address), each with "Send invitation again"
  * (`resendInvite`: a new seven-day link; the earlier one stops working). Nothing when there is no one. The outcome of a send is
- * shown in place and takes focus: sent; the email failed (502: the new invitation stands); already accepted (409: the button goes);
- * the dealer's people are being changed (503); otherwise the console's usual failure wording. Shown for every status the server
- * re-sends for (it does not refuse a Closed dealer). The dealer's History shows each send as done by "DealerDynamo staff".
+ * shown in place and takes focus: sent; the email failed (502: the new invitation stands); no longer waiting (409: accepted or
+ * withdrawn meanwhile; the button goes); the dealer's people are being changed (503); otherwise the console's usual failure wording.
+ * `DealerLayout` does not show it for a Closed dealer. The dealer's History shows each send as done by "DealerDynamo staff".
  */
 export function AdministratorInvitations({ tenantId, pending }: { tenantId: string; pending: readonly PendingAdministrator[] }) {
   const headingId = useId();

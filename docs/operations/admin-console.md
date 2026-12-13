@@ -237,7 +237,7 @@ each person read only.
 **What staff see of a dealer's people.** The staff console's dealer read (`GET /ops/tenants/{id}`, `getTenant`) carries
 `pendingAdministrators: [{userId, displayName}]`: the dealership's people who are Invited, have never joined and hold Group Admin at
 every store (invited as administrators). No address, and nothing else about the dealer's people. The dealer's page lists them, each with
-"Send invitation again". `resendInvite` takes the dealership's People lock, as the dealer's own People writes do, so a staff re-send and
+"Send invitation again" (not on a Closed dealer's page). `resendInvite` takes the dealership's People lock, as the dealer's own People writes do, so a staff re-send and
 the dealer's "Send again" for the same dealership run one at a time (503 `service-unavailable` if the lock is not granted within 10
 seconds).
 
@@ -317,14 +317,20 @@ mail folder, elsewhere through the platform's own SendGrid account.
 - **The only administrator is gone.** If a dealership's only Active administrator can no longer act (they left the business, or lost
   their sign-in and recovery codes; another administrator cannot deactivate them, because there is none), nobody at the dealer can open
   People, and the staff console has no tool to make someone an administrator. Recovery today is a database change by an engineer. The
-  dealer guide advises keeping at least two administrators. (If the administrator only lost their authenticator, DealerDynamo can reset
-  their two-factor; if they never accepted their invitation, staff can send it again from the dealer's page.)
+  dealer guide advises keeping at least two administrators. (If they never accepted their invitation, staff can send it again from the
+  dealer's page.)
+- **`resendInvite` does not refuse a Closed dealer.** The staff console hides "Administrator invitations" on a Closed dealer's page, but
+  the operation itself still sends; an invitation accepted there leads only to "You cannot use this page" (a Closed dealer's people
+  cannot use DealerDynamo).
+- **No two-factor reset.** Resetting a dealership user's two-factor (someone who lost their phone and their recovery codes) is not
+  built: the account endpoints have no re-enrollment yet. Today it is a database change by an engineer, on request through DealerDynamo.
 - Editing a person has no version check: the page warns when its next read shows that someone else changed the person meanwhile, but
   if two administrators save at about the same time, the last save wins.
 
 **Known limits.** One address belongs to one dealership. Roles cannot be created or edited; dealers choose from the ready-made roles. When
 a store is added, the existing administrators must be given Group Admin there too (the note below). An administrator cannot reset a
-colleague's password or two-factor (the person uses "Forgot your password?", or DealerDynamo resets two-factor). There are no seat limits.
+colleague's password or two-factor (the person uses "Forgot your password?"; a lost two-factor is the known gap above). There are no seat
+limits.
 
 ---
 

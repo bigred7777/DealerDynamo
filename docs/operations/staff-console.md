@@ -76,7 +76,7 @@ The dealer's page shows its name, its account status, how many stores it has, **
 the [dealer chat guide](chat.md); offered for every status), "View as dealer admin" and "Change status". Below are four tabs:
 **Texting**, **Email**, **Contract limits** and **Settings**. A closed dealer's page says "This dealer is closed", and nothing on it can
 be changed; "Open chat" stays, to read the conversation. Above the tabs, "Administrator invitations" lists any administrator who has not
-accepted their invitation yet (next section).
+accepted their invitation yet (next section; not for a Closed dealer).
 
 ### Sending an administrator's invitation again
 
@@ -92,20 +92,21 @@ when their 7-day link has expired.
 - "A new invitation was made, but the email could not be sent. Try again later.": the new link exists but its email did not go out
   (the email service failed); press the button again later. If it keeps happening, tell engineering (section 8 of the
   [staff guide to dealer accounts](admin-console.md), "Account emails").
-- "{Name} has already accepted.": they joined meanwhile; there is nothing to send, and the button goes. Reload to see the section without
-  them.
+- "{Name} is no longer waiting for an invitation.": they joined or the invitation was withdrawn meanwhile; there is nothing to send,
+  and the button goes. Reload to see the section without them.
 - "The dealer's people are being changed right now. Try again in a moment.": one of the dealer's administrators is changing their
   people at this very moment; try again.
 - Anything else: "The invitation was not sent again." with the reason.
 
 The dealer's History shows each send as "DealerDynamo staff sent {name}'s invitation again", never your name. These sends do not count
-toward the dealer's limit of 20 invitation emails an hour. The section is there for every account status, Closed included, because the
-server sends for a closed dealer too.
+toward the dealer's limit of 20 invitation emails an hour. A Closed dealer's page does not show the section: nothing about a closed
+dealer can be changed.
 
 **Known gap: the only administrator is gone.** The console can send an invitation again, but it cannot make anyone an administrator. If
 a dealership's only active administrator has left, or has lost their sign-in (and their recovery codes), nobody at the dealer can open
-People, and there is no console tool to appoint a new administrator: recovery today is a database change by an engineer. Resetting a
-lost authenticator is the separate two-factor reset; an administrator who never joined just needs their invitation sent again (above).
+People, and there is no console tool to appoint a new administrator: recovery today is a database change by an engineer. There is no
+tool to reset a lost authenticator either (also a database change by an engineer, a known gap in section 4.1 of the
+[staff guide to dealer accounts](admin-console.md)); an administrator who never joined just needs their invitation sent again (above).
 The dealer guide tells dealers to keep at least two administrators and to contact DealerDynamo if none of them can sign in.
 
 ### Changing status

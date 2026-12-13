@@ -81,6 +81,14 @@ describe("AdministratorInvitations", () => {
     expect(screen.queryByRole("button", { name: /Send invitation again/ })).not.toBeInTheDocument();
   });
 
+  it("is not shown for a Closed dealer, whose page says nothing can be changed", async () => {
+    await openDealer(lakeside({ status: "Closed" }));
+    expect(screen.getByText("This dealer is closed")).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "Administrator invitations" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Send invitation again/ })).not.toBeInTheDocument();
+    expect(screen.queryByText(/has not accepted the invitation yet/)).not.toBeInTheDocument();
+  });
+
   it("sends for that person once, says so in place and moves focus to the words", async () => {
     let release: () => void = () => undefined;
     const gate = new Promise<void>((resolve) => {
@@ -120,11 +128,11 @@ describe("AdministratorInvitations", () => {
     expect(sendFor("Ava Example")).toBeInTheDocument();
   });
 
-  it("says the person has already accepted (409) and takes the button away", async () => {
+  it("says the person is no longer waiting (409: accepted or withdrawn meanwhile) and takes the button away", async () => {
     fakeResend(() => problemResponse(409, "conflict", "The user is not awaiting an invite."));
     await openDealer();
     await userEvent.setup().click(sendFor("Ava Example"));
-    const words = await within(rowOf("Ava Example")).findByText("Ava Example has already accepted.");
+    const words = await within(rowOf("Ava Example")).findByText("Ava Example is no longer waiting for an invitation.");
     await waitFor(() => {
       expect(words.parentElement).toHaveFocus();
     });
