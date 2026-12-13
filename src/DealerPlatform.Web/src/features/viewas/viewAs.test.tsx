@@ -1204,3 +1204,45 @@ describe("fix round 1", () => {
     expect(said.filter((text) => text !== "")).toEqual(["5 minutes left. Choose Stay 30 more minutes to carry on viewing."]);
   });
 });
+
+describe("People addresses under the view (final review C5)", () => {
+  const dana = fakePersonId(1);
+  const base = `/view-as/${tenantId}/people`;
+  const addresses = [
+    `${base}/invite`,
+    `${base}/invite/`,
+    `${base}/invite`.toUpperCase(),
+    `${base}/${dana}`,
+    `${base}/${dana}/`,
+    `${base}/${dana}`.toUpperCase(),
+  ];
+
+  it.each(addresses)("%s on the app's own route table sends no write and shows no button or form control in main", async (address) => {
+    server.use(
+      ...fakeAccountServer({ kind: "staff", session: "full" }).handlers,
+      ...fakeAdminServer({ tenantId, caller: "operator", name, sessions: [liveSession(1)], rooftops: [north] }).handlers,
+      ...fakeDealer(tenantDetail({ id: tenantId, name, status: "Active" })).handlers,
+      ...anyDealerOnboarding(),
+    );
+    const sent: string[] = [];
+    const listener = ({ request }: { request: Request }) => {
+      sent.push(`${request.method} ${new URL(request.url).pathname}`);
+    };
+    server.events.on("request:start", listener);
+    recorders.push(() => {
+      server.events.removeListener("request:start", listener);
+    });
+    const app = renderApp(address);
+    appLocation = () => app.location();
+    expect(await screen.findByRole("region", { name: "Viewing as the dealer" })).toBeInTheDocument();
+    // The page has settled into whatever it shows for this address (a person, read-only, or the area's not-found page).
+    expect(await screen.findByRole("heading", { level: 1 })).toBeInTheDocument();
+    await act(async () => {
+      await appSettled();
+    });
+    const main = screen.getByRole("main");
+    expect(within(main).queryAllByRole("button").filter((b) => !b.closest('[aria-label="Viewing as the dealer"]'))).toEqual([]);
+    expect(main.querySelectorAll("input, select, textarea, form")).toHaveLength(0);
+    expect(sent.filter((r) => !r.startsWith("GET "))).toEqual([]);
+  });
+});

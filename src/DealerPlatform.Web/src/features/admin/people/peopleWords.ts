@@ -141,6 +141,8 @@ export const doneWords = {
   sentAgain: (name: string) => `The invitation was sent to ${name} again. The earlier link no longer works.`,
   invitedAgain: (name: string) => `${name} is invited again. We emailed them a new link, which works for 7 days.`,
   withdrawn: (name: string) => `${name}'s invitation is withdrawn. The link no longer works.`,
+  /** Withdraw on a person who accepted in the meantime: the server deactivated them instead. */
+  joinedThenDeactivated: (name: string) => `${name} had already joined, so they are now deactivated. They will be signed out within a minute.`,
   deactivated: (name: string) => `${name} is deactivated. They will be signed out within a minute.`,
   reactivated: (name: string) => `${name} is active again, with the same roles as before.`,
 } as const;

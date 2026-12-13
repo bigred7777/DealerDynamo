@@ -67,7 +67,8 @@ export function refusalKind(error: ApiError): RefusalKind {
 
 /**
  * The toast for a write whose answer came after its page was left (the page can no longer say it): its `done` words when it worked; a new
- * invitation whose email failed (only for `invitation`, a 502 `invite-email-failed`); not made for a definite refusal (4xx); otherwise
+ * invitation whose email failed (only for `invitation`, a 502 `invite-email-failed`); not made for a definite refusal (4xx, and a 503
+ * `service-unavailable`, the server's only 503 here: the People lock timed out or three deadlocks, both rolled back); otherwise
  * (no answer, or a server error, whose change may have been committed) that it could not be confirmed.
  */
 export function leftPageToast(
@@ -80,6 +81,8 @@ export function leftPageToast(
   if (outcome === undefined) return { text: refusalWords.leftUnknown(name), tone: "bad" };
   if (invitation && refusalKind(outcome.error) === "emailFailed") return { text: refusalWords.leftEmailFailed(name), tone: "warn" };
   if (outcome.error.status >= 400 && outcome.error.status < 500) return { text: refusalWords.left(name), tone: "bad" };
+  // The dealership's People lock was busy (or three deadlocks in a row): the server rolled everything back, so nothing was made.
+  if (refusalKind(outcome.error) === "busy") return { text: refusalWords.left(name), tone: "bad" };
   return { text: refusalWords.leftUnknown(name), tone: "bad" };
 }
 

@@ -1,0 +1,187 @@
+{
+  "about": "User management final review C2: names and addresses with the server's verdict (AdminEndpoints.ValidName and ValidEmail). Asserted by AdminPeopleRuleVectorTests (.NET, against the server's rules) and personRules.test.ts (vitest, against the page's rules): every value the server accepts, the page accepts too; the page may accept what the server refuses (the server's message is then shown). Made-up values only.",
+  "names": [
+    {
+      "value": "Jos\u00e9 M\u00fcller-\u00d1\u00fa\u00f1ez",
+      "server": "accept",
+      "note": "accented Latin"
+    },
+    {
+      "value": "Nguy\u1ec5n Th\u1ecb Minh Khai",
+      "server": "accept",
+      "note": "Vietnamese"
+    },
+    {
+      "value": "\u738b\u5c0f\u660e",
+      "server": "accept",
+      "note": "CJK"
+    },
+    {
+      "value": "\u0645\u062d\u0645\u062f \u0639\u0628\u062f \u0627\u0644\u0644\u0647",
+      "server": "accept",
+      "note": "Arabic"
+    },
+    {
+      "value": "\u0641\u0627\u0637\u0645\u0647\u200c\u0632\u0647\u0631\u0627",
+      "server": "accept",
+      "note": "Persian with U+200C"
+    },
+    {
+      "value": "\u0dc1\u0dca\u200d\u0dbb\u0dd3 \u0dbd\u0d82\u0d9a\u0dcf",
+      "server": "accept",
+      "note": "Sinhala with U+200D"
+    },
+    {
+      "value": "Ana \ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67",
+      "server": "accept",
+      "note": "ZWJ emoji family"
+    },
+    {
+      "value": "Ana \ud83c\udde8\ud83c\udde6",
+      "server": "accept",
+      "note": "flag emoji"
+    },
+    {
+      "value": "Ana \ud83c\udff4\udb40\udc67\udb40\udc62\udb40\udc73\udb40\udc63\udb40\udc74\udb40\udc7f",
+      "server": "accept",
+      "note": "subdivision flag emoji (tag characters outside the BMP)"
+    },
+    {
+      "value": "Ana Example\u00a0",
+      "server": "accept",
+      "note": "trailing no-break space (trimmed)"
+    },
+    {
+      "value": "Ana Example\u0085",
+      "server": "accept",
+      "note": "trailing U+0085 (trimmed by .NET)"
+    },
+    {
+      "value": "O'Brien",
+      "server": "accept",
+      "note": "apostrophe"
+    },
+    {
+      "value": "NNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNN",
+      "server": "accept",
+      "note": "100 UTF-16 units"
+    },
+    {
+      "value": "\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00\ud83d\ude00",
+      "server": "accept",
+      "note": "100 UTF-16 units of emoji"
+    },
+    {
+      "value": "Ana\u200bExample",
+      "server": "refuse",
+      "note": "U+200B zero width space"
+    },
+    {
+      "value": "Ana\u202eExample",
+      "server": "refuse",
+      "note": "U+202E right-to-left override"
+    },
+    {
+      "value": "NNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNN",
+      "server": "refuse",
+      "note": "101 UTF-16 units"
+    },
+    {
+      "value": "NNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNNN\ud83d\ude00",
+      "server": "refuse",
+      "note": "101 UTF-16 units, the last a surrogate pair"
+    },
+    {
+      "value": "",
+      "server": "refuse",
+      "note": "empty"
+    }
+  ],
+  "addresses": [
+    {
+      "value": "ana+tag@example.com",
+      "server": "accept",
+      "note": "+tag"
+    },
+    {
+      "value": "o'brien@example.com",
+      "server": "accept",
+      "note": "apostrophe"
+    },
+    {
+      "value": "ana@b\u00fccher.example",
+      "server": "accept",
+      "note": "IDN domain"
+    },
+    {
+      "value": "ana@xn--bcher-kva.example",
+      "server": "accept",
+      "note": "punycode domain"
+    },
+    {
+      "value": "jos\u00e9@example.com",
+      "server": "accept",
+      "note": "non-ASCII local part"
+    },
+    {
+      "value": "ana@localhost",
+      "server": "accept",
+      "note": "single-label domain"
+    },
+    {
+      "value": "ana@example.com\u0085",
+      "server": "accept",
+      "note": "trailing U+0085 (trimmed by .NET)"
+    },
+    {
+      "value": "ana@example.com\u00a0",
+      "server": "accept",
+      "note": "trailing no-break space (trimmed)"
+    },
+    {
+      "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa@bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.com",
+      "server": "accept",
+      "note": "254 bytes"
+    },
+    {
+      "value": "ana\u200b@example.com",
+      "server": "refuse",
+      "note": "U+200B"
+    },
+    {
+      "value": "ana\u202e@example.com",
+      "server": "refuse",
+      "note": "U+202E"
+    },
+    {
+      "value": "ana@example.com.",
+      "server": "refuse",
+      "note": "trailing dot"
+    },
+    {
+      "value": "\"ana smith\"@example.com",
+      "server": "refuse",
+      "note": "quoted local part"
+    },
+    {
+      "value": "ana@[192.0.2.1]",
+      "server": "refuse",
+      "note": "IP literal"
+    },
+    {
+      "value": "ana@192.0.2.1",
+      "server": "refuse",
+      "note": "IP address domain"
+    },
+    {
+      "value": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa@bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.com",
+      "server": "refuse",
+      "note": "255 bytes"
+    },
+    {
+      "value": "ana",
+      "server": "refuse",
+      "note": "no @"
+    }
+  ]
+}

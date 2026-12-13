@@ -82,7 +82,7 @@ function AccessLost({ stillAdmin, onRetry }: { stillAdmin: boolean; onRetry: () 
 
 /**
  * The dealer administration area's frame (`ConsoleFrame`, shared with the staff console): the dark side menu with the dealer's name
- * and "Admin", the area's pages (Overview, then the six pages of `adminPages`) and, in dealer mode, the chat entry (`chatEntry`);
+ * and "Admin", the area's pages (Overview, then the seven other pages of `adminPages`) and, in dealer mode, the chat entry (`chatEntry`);
  * in dealer mode the signed-in person and "Sign out" (in view-as mode neither: the banner says who is looking); and the page.
  *
  * - Links go to `paths.admin` in dealer mode and `paths.viewAs(tenantId)` in view-as mode.

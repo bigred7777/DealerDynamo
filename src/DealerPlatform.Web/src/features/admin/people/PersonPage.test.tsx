@@ -389,6 +389,64 @@ describe("PersonPage", () => {
     expect(await axe(document.body)).toHaveNoViolations();
   });
 
+  it("Finds_the_person_whatever_the_letter_case_of_the_id_in_the_address", async () => {
+    // Final review C5, dealer mode: the id is matched without regard to case.
+    renderPerson(sam.id.toUpperCase());
+    expect(await screen.findByRole("heading", { level: 1, name: "Sam Example" })).toBeInTheDocument();
+    expect(actionNames()).toEqual(["Edit", "Deactivate"]);
+    expect(screen.queryByText("No one at your dealership is at this address.")).not.toBeInTheDocument();
+  });
+
+  it("Withdraw_on_someone_who_joined_meanwhile_says_they_are_now_deactivated", async () => {
+    // Final review C1: Ivy accepts between the page's read and the click; the server then deactivates her instead of withdrawing.
+    const user = userEvent.setup();
+    const { fake } = renderPerson(ivy);
+    await user.click(await screen.findByRole("button", { name: "Withdraw invitation" }));
+    fake.people.updatePerson(ivy.id, { state: "Active", invitationExpiresAt: null });
+    await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Withdraw invitation" }));
+    await noticeSays("Ivy Example had already joined, so they are now deactivated. They will be signed out within a minute.");
+    expect(screen.queryByText("Ivy Example's invitation is withdrawn. The link no longer works.")).not.toBeInTheDocument();
+    expect(writes(fake)).toEqual([`POST /api/admin/people/${ivy.id}/deactivate`]);
+    expect(detail("Status")).toBe("Deactivated");
+  });
+
+  it("Cancelling_a_confirmation_returns_focus_to_its_button_not_to_an_older_notice", async () => {
+    // Final review C3.
+    const user = userEvent.setup();
+    renderPerson(ivy);
+    await user.click(await screen.findByRole("button", { name: "Send again" }));
+    await noticeSays("The invitation was sent to Ivy Example again. The earlier link no longer works.");
+
+    await user.click(screen.getByRole("button", { name: "Withdraw invitation" }));
+    await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Keep the invitation" }));
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Withdraw invitation" })).toHaveFocus();
+    });
+    // Escape cancels too.
+    await user.click(screen.getByRole("button", { name: "Withdraw invitation" }));
+    await user.keyboard("{Escape}");
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Withdraw invitation" })).toHaveFocus();
+    });
+    // When the action runs, the notice saying what it did takes focus.
+    await user.click(screen.getByRole("button", { name: "Withdraw invitation" }));
+    await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Withdraw invitation" }));
+    await noticeSays("Ivy Example's invitation is withdrawn. The link no longer works.");
+  });
+
+  it("Cancelling_Deactivate_returns_focus_to_Deactivate", async () => {
+    const user = userEvent.setup();
+    renderPerson(sam);
+    await user.click(await screen.findByRole("button", { name: "Edit" }));
+    await user.click(screen.getByRole("button", { name: "Save changes" }));
+    await noticeSays("Nothing changed.");
+    await user.click(screen.getByRole("button", { name: "Deactivate" }));
+    await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Keep them active" }));
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Deactivate" })).toHaveFocus();
+    });
+  });
+
   describe("an answer that comes after the page was left", () => {
     /** Answers `method path` with `answer` once released; `arrived` resolves when the request is in. */
     function gated(method: "post" | "put", path: string, answer: () => Response) {
@@ -439,6 +497,13 @@ describe("PersonPage", () => {
     it("A_server_error_says_it_could_not_be_confirmed", async () => {
       await deactivateThenLeave(() => problemResponse(500, "server-error", "Something went wrong."));
       await toastSays(unknown);
+    });
+
+    it("A_busy_lock_says_the_change_was_not_made", async () => {
+      // Final review C4: the server's only 503 here is the People lock (or three deadlocks), both rolled back.
+      await deactivateThenLeave(() => problemResponse(503, "service-unavailable", "Another change to your people is in progress."));
+      await toastSays(refused);
+      expect(screen.queryByText(unknown)).not.toBeInTheDocument();
     });
 
     it("A_refusal_says_the_change_was_not_made", async () => {

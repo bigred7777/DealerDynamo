@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { emailMessages, emailProblem, nameMessages, nameProblem, serverTrim } from "./personRules";
+import vectors from "./personRules.vectors.json";
 
 describe("personRules", () => {
   it("A_name_is_1_to_100_characters_after_trimming_without_hidden_characters", () => {
@@ -20,6 +21,29 @@ describe("personRules", () => {
       tooLong: "A name is at most 100 characters.",
       hidden: "A name cannot contain hidden or control characters.",
     });
+  });
+
+  it("Accepts_every_shared_vector_the_server_accepts", () => {
+    // Final review C2: the same file the server's AdminPeopleRuleVectorTests checks against the server's rules. The page may accept what
+    // the server refuses (then the server's message is shown), never the other way round.
+    const accepted = (kind: "names" | "addresses") => vectors[kind].filter((v) => v.server === "accept");
+    expect(accepted("names").length).toBeGreaterThan(10);
+    expect(accepted("addresses").length).toBeGreaterThan(5);
+    for (const v of accepted("names")) expect(nameProblem(v.value), `name vector "${v.note}"`).toBeUndefined();
+    for (const v of accepted("addresses")) expect(emailProblem(v.value), `address vector "${v.note}"`).toBeUndefined();
+    // The page still refuses the plainly hidden characters and lengths the server refuses.
+    const refusedNames = new Map(vectors.names.filter((v) => v.server === "refuse").map((v) => [v.note, nameProblem(v.value)]));
+    expect(refusedNames.get("U+200B zero width space")).toBe(nameMessages.hidden);
+    expect(refusedNames.get("U+202E right-to-left override")).toBe(nameMessages.hidden);
+    expect(refusedNames.get("101 UTF-16 units")).toBe(nameMessages.tooLong);
+    expect(refusedNames.get("101 UTF-16 units, the last a surrogate pair")).toBe(nameMessages.tooLong);
+    const refusedAddresses = new Map(vectors.addresses.filter((v) => v.server === "refuse").map((v) => [v.note, emailProblem(v.value)]));
+    expect(refusedAddresses.get("255 bytes")).toBe(emailMessages.tooLong);
+    for (const note of ["U+200B", "U+202E", "trailing dot", "quoted local part", "IP literal"]) {
+      expect(refusedAddresses.get(note), note).toBe(emailMessages.invalid);
+    }
+    // An IP address as the domain is left to the server: which forms .NET reads as one cannot be mirrored exactly.
+    expect(refusedAddresses.get("IP address domain")).toBeUndefined();
   });
 
   it("Trims_as_the_server_does", () => {
@@ -52,7 +76,6 @@ describe("personRules", () => {
       "sam@example@example.com",
       '"sam"@example.com',
       "sam@[192.0.2.1]",
-      "sam@192.0.2.1",
       "sam@example.com.",
       "sam example@example.com",
       "sam@exam​ple.com",

@@ -517,7 +517,7 @@ public static partial class AdminEndpoints
     /// U+00AD) or line-separator characters, and what <see cref="MailAddress"/> reads back unchanged with no display name. At most
     /// <see cref="MaxEmailBytes"/> UTF-8 bytes.
     /// </summary>
-    private static string ValidEmail(string? raw, Dictionary<string, string> errors)
+    internal static string ValidEmail(string? raw, Dictionary<string, string> errors)
     {
         var email = raw?.Trim() ?? "";
         if (email.Length == 0)
@@ -559,7 +559,7 @@ public static partial class AdminEndpoints
     /// The trimmed name, or an error under <c>displayName</c>: 1 to 100 characters, with no control, line-separator or format characters except the
     /// two joiners names need (<see cref="IsRefusedInName"/>).
     /// </summary>
-    private static string ValidName(string? raw, Dictionary<string, string> errors)
+    internal static string ValidName(string? raw, Dictionary<string, string> errors)
     {
         var name = raw?.Trim() ?? "";
         if (name.Length == 0)

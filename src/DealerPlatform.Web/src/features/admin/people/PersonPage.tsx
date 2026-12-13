@@ -1,3 +1,4 @@
+import { useQueryClient } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router";
 import { isSessionEnded } from "../../../api/queryClient";
@@ -17,7 +18,7 @@ import { leftPageToast, refusalKind, usePersonAction, type PersonAction, type Wr
 import styles from "./PersonPage.module.css";
 import { RoleSummary } from "./RoleSummary";
 import type { PeopleOptions } from "./roles";
-import { usePeopleList, usePeopleOptions } from "./usePeople";
+import { peopleListKey, usePeopleList, usePeopleOptions } from "./usePeople";
 
 export interface PersonPageProps {
   /** The clock for telling a running invitation from an ended one. Tests pass a fixed one; the app leaves it out. */
@@ -102,6 +103,15 @@ function PersonView({ person, rows, options, now }: PersonViewProps) {
   const [confirm, setConfirm] = useState<"withdraw" | "deactivate" | undefined>(undefined);
   const noticeRef = useRef<HTMLDivElement>(null);
   const editRef = useRef<HTMLButtonElement>(null);
+  const queryClient = useQueryClient();
+  // Whether the open confirm dialog's action ran: then focus goes to the notice saying what it did; cancelled, back to the button that
+  // opened the dialog (never to an older notice).
+  const confirmRan = useRef(false);
+  const openConfirm = (which: "withdraw" | "deactivate") => {
+    confirmRan.current = false;
+    setConfirm(which);
+  };
+  const confirmFocus = () => (confirmRan.current ? noticeRef.current : null);
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
@@ -162,21 +172,46 @@ function PersonView({ person, rows, options, now }: PersonViewProps) {
     }
   };
 
-  const act = (which: PersonAction, done: string) =>
+  /**
+   * The person as the list holds them once it has been read again after a write (undefined if they are no longer listed or the read
+   * failed).
+   */
+  const reread = async (): Promise<Person | undefined> => {
+    const key = peopleListKey(area);
+    try {
+      await queryClient.refetchQueries({ queryKey: key, type: "all" });
+    } catch {
+      return undefined;
+    }
+    // The key is the list's prefix (its parameters follow it): the one list under it.
+    const lists = queryClient.getQueriesData<readonly Person[]>({ queryKey: key });
+    return lists
+      .flatMap(([, rows]) => rows ?? [])
+      .find((p) => p.id.toLowerCase() === person.id.toLowerCase());
+  };
+
+  /**
+   * Runs a write and says what it did. `done` is the words for success, or a function of the person as read again after the write when
+   * the words depend on what the server found (Withdraw on someone who joined meanwhile deactivates them).
+   */
+  const act = (which: PersonAction, doneOrAfter: string | ((after: Person | undefined) => string)) =>
     runOnce(async () => {
+      if (confirm !== undefined) confirmRan.current = true;
+      const fallback = typeof doneOrAfter === "string" ? doneOrAfter : doneOrAfter(undefined);
       let outcome: WriteOutcome<null>;
       try {
         outcome = await action.mutateAsync({ id: person.id, action: which });
       } catch (error) {
         if (isSessionEnded(error) || isAdminAreaLeft(error)) return;
         if (!mounted.current) {
-          const left = leftPageToast(undefined, name, done, which === "invitation");
+          const left = leftPageToast(undefined, name, fallback, which === "invitation");
           toast.show(left.text, { tone: left.tone });
         } else show("bad", refusalWords.unconfirmed);
         return;
       } finally {
         if (mounted.current) setConfirm(undefined);
       }
+      const done = outcome.ok && typeof doneOrAfter !== "string" ? doneOrAfter(await reread()) : fallback;
       if (!mounted.current) {
         const left = leftPageToast(outcome, name, done, which === "invitation");
         toast.show(left.text, { tone: left.tone });
@@ -185,6 +220,12 @@ function PersonView({ person, rows, options, now }: PersonViewProps) {
       if (outcome.ok) show("good", done);
       else refused(outcome, which);
     });
+
+  /** Withdraw's words come from the person as read again: if they joined in the meantime, the server deactivated them instead. */
+  const withdrawDone = (after: Person | undefined) =>
+    after !== undefined && after.state === "Deactivated" && !after.invitationWithdrawn
+      ? doneWords.joinedThenDeactivated(name)
+      : doneWords.withdrawn(name);
 
   const sendAgain = () => void act("invitation", person.state === "Invited" ? doneWords.sentAgain(name) : doneWords.invitedAgain(name));
   const busy = action.isPending;
@@ -253,7 +294,7 @@ function PersonView({ person, rows, options, now }: PersonViewProps) {
                       variant="secondary"
                       disabled={busy}
                       onClick={() => {
-                        setConfirm("withdraw");
+                        openConfirm("withdraw");
                       }}
                     >
                       {personWords.withdraw}
@@ -269,7 +310,7 @@ function PersonView({ person, rows, options, now }: PersonViewProps) {
                         variant="secondary"
                         disabled={busy}
                         onClick={() => {
-                          setConfirm("deactivate");
+                          openConfirm("deactivate");
                         }}
                       >
                         {personWords.deactivate}
@@ -319,7 +360,7 @@ function PersonView({ person, rows, options, now }: PersonViewProps) {
           title={confirmWords.withdrawTitle(name)}
           description={confirmWords.withdrawBody}
           busy={busy}
-          returnFocusTo={() => noticeRef.current}
+          returnFocusTo={confirmFocus}
           onClose={() => {
             setConfirm(undefined);
           }}
@@ -334,7 +375,7 @@ function PersonView({ person, rows, options, now }: PersonViewProps) {
               >
                 {confirmWords.withdrawKeep}
               </Button>
-              <Button variant="danger" busy={busy} onClick={() => void act("deactivate", doneWords.withdrawn(name))}>
+              <Button variant="danger" busy={busy} onClick={() => void act("deactivate", withdrawDone)}>
                 {confirmWords.withdrawConfirm}
               </Button>
             </>
@@ -346,7 +387,7 @@ function PersonView({ person, rows, options, now }: PersonViewProps) {
           title={confirmWords.deactivateTitle(name)}
           description={confirmWords.deactivateBody}
           busy={busy}
-          returnFocusTo={() => noticeRef.current}
+          returnFocusTo={confirmFocus}
           onClose={() => {
             setConfirm(undefined);
           }}

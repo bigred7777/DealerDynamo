@@ -6,6 +6,7 @@ import { axe } from "vitest-axe";
 import { fakeAccountServer, fakeEmail, fakeMe, fakePassword, fakeTotp } from "../test/fakeAccount";
 import { adminAccessLostTitle } from "./adminAccessNotice";
 import { fakeAdminServer } from "../test/fixtures/admin";
+import { fakePersonId } from "../test/fixtures/people";
 import { renderApp } from "../test/renderApp";
 import { server } from "../test/server";
 import { appSettled } from "../test/settled";
@@ -166,6 +167,22 @@ describe("dealer administrators' routing", () => {
       rememberReturnPath({ pathname: "/chat", search: "", hash: "" }, "dealerUser");
       expect(returnPathFor({ role: "dealerUser", id: "test-user-a", admin: false })).toBe("/chat");
     });
+  });
+
+  it("Losing_admin_on_a_person_page_ends_at_chat_with_the_notice", async () => {
+    // Final review C5: the person page reads the People list; a refused read there is handled like any page of the area.
+    const { account, area } = dealer({ admin: true });
+    const app = renderApp(paths.admin.person(fakePersonId(1)));
+    expect(await screen.findByRole("heading", { level: 1, name: "Dana Example" })).toBeInTheDocument();
+
+    account.state.admin = false;
+    area.setCaller("dealerUser");
+    void app.queryClient.invalidateQueries({ queryKey: ["admin"] });
+
+    const colleagues = await screen.findByRole("heading", { level: 1, name: "Colleagues" });
+    expect(app.location()).toBe("/chat");
+    expect(screen.getByText("You no longer have access to the administration area")).toBeInTheDocument();
+    expect(colleagues).toHaveAccessibleDescription(/You no longer have access to the administration area/);
   });
 
   it("Losing_admin_mid_visit_is_explained", async () => {
