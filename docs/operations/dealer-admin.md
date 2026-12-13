@@ -38,7 +38,7 @@ Once you are signed in you land on your administration area. The menu on the lef
 Only an administrator of every one of your stores can open the area. Other users of your dealership (for example general managers and
 sales managers) land on Chat instead. If DealerDynamo adds a store, you need the administrator role at the new store too before the
 area opens for you again; ask DealerDynamo. If you lose the administrator role while you are using the area, you are taken to Chat,
-which says once that your administrator rights were changed; after that you simply land on Chat when you sign in. Until then you land on Chat, which says your administrator rights were changed.
+which says once that your administrator rights were changed; after that you simply land on Chat when you sign in.
 
 ---
 
