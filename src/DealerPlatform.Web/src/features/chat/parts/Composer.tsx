@@ -15,6 +15,13 @@ export interface ComposerProps {
   /** The text changed after a failed send: that attempt is dropped. */
   onEdited: () => void;
   /**
+   * A failed send kept for the conversation (it may have failed after the person left and came back). Put into the box, with its "not
+   * sent" line, only when the box is empty; text the person is typing is never replaced, and the offer waits until the box is empty.
+   */
+  offered?: SendAttempt | undefined;
+  /** The box took `offered`: it becomes the failed attempt. */
+  onTakeOffered?: () => void;
+  /**
    * Writing is not allowed: this line takes the box's place. If the box still holds unsent text (writing ended with a refused send) the
    * box stays, read only, described by the line (a plain sentence, not an error of the field), with "Discard" to clear it; then the line
    * alone remains.
@@ -33,7 +40,7 @@ export interface ComposerProps {
  * neither a re-read nor "Discard" says it again. Writing not allowed from the start says nothing. Once writing is allowed again, the
  * region is emptied, so writing ending a second time in the same visit is said again.
  */
-export function Composer({ voice, attempt, onSend, onEdited, blocked: given }: ComposerProps) {
+export function Composer({ voice, attempt, offered, onTakeOffered, onSend, onEdited, blocked: given }: ComposerProps) {
   // A failed send kept from an earlier visit comes back with its text.
   const [text, setText] = useState(() => (attempt?.state === "failed" ? attempt.body : ""));
   const [problem, setProblem] = useState<string | undefined>(undefined);
@@ -48,6 +55,19 @@ export function Composer({ voice, attempt, onSend, onEdited, blocked: given }: C
   const countId = useId();
   const lineId = useId();
   const sending = attempt?.state === "sending";
+  // A kept send not yet in the box: taken in once the box is empty and nothing is being sent.
+  const offeredId = offered?.clientMessageId;
+  const offeredBody = offered?.body;
+  const showing = attempt?.state === "failed" ? attempt.clientMessageId : undefined;
+  const [taken, setTaken] = useState<string | undefined>(undefined);
+  // Following the props during render (the accepted pattern): the text goes into the box here, the attempt follows in the effect below.
+  if (offeredId !== undefined && offeredBody !== undefined && !sending && showing !== offeredId && taken !== offeredId && text.trim() === "") {
+    setText(offeredBody);
+    setTaken(offeredId);
+  }
+  useEffect(() => {
+    if (taken !== undefined && showing !== taken) onTakeOffered?.();
+  }, [taken, showing, onTakeOffered]);
   const failure = attempt?.state === "failed" ? attempt.failure : undefined;
   // A refusal ends writing from the moment it is known (the conversation's own line may follow after a re-read, in the same words).
   const refusal = failure !== undefined && refusals.has(failure.kind) ? sendFailureWords(failure.kind, voice) : undefined;

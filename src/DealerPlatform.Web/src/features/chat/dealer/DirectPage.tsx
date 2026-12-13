@@ -100,7 +100,7 @@ function Direct({ userId }: { userId: string }) {
   } else if (shown === undefined) {
     body =
       colleagues.isError && !listed ? (
-        <ErrorState title={chatWords.colleaguesFailed} detail={dealerWords.tryAgainDetail} onRetry={() => void refetch()} />
+        <ErrorState title={chatWords.colleaguesFailed} detail={chatWords.loadFailedDetail(colleagues.error)} onRetry={() => void refetch()} />
       ) : (
         <Spinner label={dealerWords.loadingColleagues} showLabel />
       );
@@ -110,7 +110,7 @@ function Direct({ userId }: { userId: string }) {
     body = (
       <ErrorState
         title={dealerWords.openFailed}
-        detail={dealerWords.tryAgainDetail}
+        detail={chatWords.loadFailedDetail(open.error)}
         onRetry={() => {
           reset();
           openNow(userId);

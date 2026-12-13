@@ -11,7 +11,7 @@ export const chatWords = {
   messages: "Messages",
   loading: "Loading the conversation",
   loadFailed: "The conversation could not be loaded",
-  /** Under "could not be loaded": the connection only when the request never reached the server; otherwise a problem on our side. */
+  /** Under "could not be loaded" or "opened": the connection only when the request never reached the server; otherwise a problem on our side. */
   loadFailedDetail: (error: unknown) =>
     error instanceof NetworkError ? "Check your connection and try again." : "This is a problem on our side. Try again in a moment.",
   gone: "This conversation is no longer available",

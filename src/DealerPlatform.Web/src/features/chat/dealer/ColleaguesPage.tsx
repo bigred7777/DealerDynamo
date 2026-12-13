@@ -22,7 +22,7 @@ export function ColleaguesPage() {
       {colleagues.data !== undefined ? (
         <ColleagueList colleagues={colleagues.data} hrefFor={(c) => paths.chat.colleague(c.userId.toLowerCase())} now={now} />
       ) : colleagues.isError ? (
-        <ErrorState title={chatWords.colleaguesFailed} detail={dealerWords.tryAgainDetail} onRetry={() => void colleagues.refetch()} />
+        <ErrorState title={chatWords.colleaguesFailed} detail={chatWords.loadFailedDetail(colleagues.error)} onRetry={() => void colleagues.refetch()} />
       ) : (
         <Spinner label={dealerWords.loadingColleagues} showLabel />
       )}

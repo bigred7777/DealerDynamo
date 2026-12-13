@@ -58,8 +58,9 @@ dealership waits, a link to the dealer's page, and the conversation:
 
 **Writing.** Type in the "Message" box. Enter sends; Shift+Enter starts a new line. A count appears near the 4,000-character limit. You
 can send up to 30 messages a minute across all dealers; after that the box says how long to wait. A message that could not be sent stays
-in the box with "Send again", even if you had already left the conversation when it failed: it is there when you come back, until you
-send it, change it or sign out.
+in the box with "Send again", even if it failed after you had left the conversation or while you were typing something else: it is
+put back in the box as soon as the box is empty (never over text you are typing), and kept until you send it, change its text, it is
+refused for good (for example the dealer was closed), or your session ends (for example when you sign out).
 
 **Starting a conversation.** A dealer who has never written has an empty conversation that says "No messages yet. Your reply starts the
 conversation with this dealer." Your first message starts it, and the dealer then appears in the inbox as "Answered" (the inbox lists

@@ -11,7 +11,6 @@ export const dealerWords = {
   adminChat: "Chat",
   signedInAs: "Signed in as",
   loadingColleagues: "Loading your colleagues",
-  tryAgainDetail: "Check your connection and try again.",
   conversation: "Conversation",
   opening: "Opening your conversation",
   openFailed: "Your conversation could not be opened",
