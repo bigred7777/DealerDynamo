@@ -1,5 +1,7 @@
 # Chat: design
 
+Where section 11 disagrees with an earlier section, section 11 is what was built.
+
 Date: 11 Dec 2026. Follows `2026-12-08-admin-console-design.md` section 11. The owner asked for the calls to be made on his behalf; each one is marked **Call** with its reason so it can be overruled.
 
 ## 1. Intent
@@ -47,7 +49,7 @@ One rule sits above both: a dealership never sees or reaches another dealership'
 | C2 | On the dealer side the support conversation is open to users holding a new permission, **`chat.support`**, granted by default to the Group Admin and General Manager role templates and backfilled into existing dealers' roles from those templates. | Support talk includes contract and billing matters; a dealership should choose who takes part. |
 | C3 | Dealers see staff as **"DealerDynamo support"**, never a name or address. Staff see which staff member wrote each message (their sign-in address). | Matches the existing rule that History shows "DealerDynamo staff". Staff need to know who answered. |
 | C4 | Inside a dealership: **one-to-one conversations only**, between any two Active users of the same dealership, whatever their stores or roles. No permission is needed. | The requirement is "see the other users in their own dealership and chat with them". Stores are a data boundary for customer records, not for colleagues. |
-| C5 | **Status is Online, Away or Offline.** Online: the app is open and used in the last 5 minutes. Away: open but idle for 5 minutes, or the tab hidden. Offline: no sign of the app for 150 seconds. Nobody sets a status by hand. | Honest, automatic, and cheap. A manual status is a later addition. |
+| C5 | **Status is Online, Away or Offline.** Online: the app is open and used in the last 5 minutes. Away: open but idle for 5 minutes, or the tab hidden. Offline: no sign of the app for 150 seconds. Nobody sets a status by hand. (see 11) | Honest, automatic, and cheap. A manual status is a later addition. |
 | C6 | Staff show **no status** to dealers, and the support conversation promises no response time. | A status for a shared team is misleading; wording about hours is a business decision not yet made. |
 | C7 | **Staff cannot open a dealership's internal conversations.** No staff endpoint returns them, and chat does not exist under "view as dealer". | Anti-goal. Stated limit: this is enforced by the application, not the database; the database boundary is the dealership (9.4). |
 | C8 | **Dealership users get their own Chat area at `/chat`** with its own small shell. Non-administrators land there after sign-in in place of the placeholder page. Administrators reach it from a "Chat" entry in the administration menu and can go back. | The administration area is deliberately closed to other features; a separate area avoids weakening that. It also gives non-administrators a home until the CRM screens exist. |
@@ -57,7 +59,7 @@ One rule sits above both: a dealership never sees or reaches another dealership'
 | C12 | A message is plain text, **1 to 4,000 characters** after trimming. A user may send **30 messages a minute**; more are refused with the standard rate-limit answer. | Bounds storage and abuse. This is the first rate limit on a signed-in endpoint. |
 | C13 | Each send carries a **client-generated id**; sending the same id again returns the stored message instead of a duplicate. | The web client retries a write once on a stale antiforgery token, and people double-press. |
 | C14 | **Suspended dealer:** its users cannot sign in, so they cannot chat; staff can still read the support conversation and write to it (seen on reactivation). **Closed dealer:** staff read only. | Follows the existing meaning of the two statuses. |
-| C15 | A **disabled user** disappears from the colleague list. Conversations with them stay readable; sending to them is refused. | History is kept; nobody talks into a void. |
+| C15 | A **disabled user** disappears from the colleague list. Conversations with them stay readable; sending to them is refused. (see 11) | History is kept; nobody talks into a void. |
 | C16 | Message text is **not written to the audit log or to application logs**. A staff message writes an audit entry of who and when, without the text. | Same treatment as customer messages. |
 | C17 | New realtime channel for staff: a **separate staff connection** that only staff may open. The dealership connection keeps refusing staff. | The two audiences never share a channel; the existing refusal and its tests stay true. |
 
@@ -83,7 +85,7 @@ A is chosen because it reuses what is already proven and keeps one place where a
 - A new message arriving while another page of the area is open is announced politely to screen readers ("New message from {name}") and raises the count. It never moves focus.
 - If the live connection is lost the area says so in one line ("Reconnecting. New messages may be delayed.") and keeps working by re-reading.
 
-### 5.2 Staff: `/chats`
+### 5.2 Staff: `/chats` (see 11)
 
 - **Dealer chat** in the staff menu with a count of dealerships waiting.
 - The **inbox** lists dealerships that have a support conversation: dealer name, status pill (as on the dealer list), "Waiting since {time}" when the last message is from the dealership and unanswered, otherwise "Answered", and the time of the last message. Waiting first, longest wait first. Dealerships that never wrote are not listed; a staff member starts a conversation from the dealer's page.
@@ -139,7 +141,7 @@ A thread id that is not the caller's to read answers "not found", the same as on
 
 There is no staff endpoint for direct conversations.
 
-### 6.5 Status (presence)
+### 6.5 Status (presence) (see 11)
 
 Held in Redis only, per dealership and user, with a 150 second life renewed by the heartbeat. Colleague lists read it. When a user's state changes (first heartbeat, active to away, sign-out) the server nudges the dealership's connections with the user id; expiry after a crash is not pushed, so an open colleague list also re-reads every 60 seconds.
 
@@ -155,7 +157,7 @@ Held in Redis only, per dealership and user, with a 150 second life renewed by t
 - The web allow-list for the "view as" headers stays at ten operations; none is a chat path.
 - `/api/chat` is added to the documented API prefixes so the typed client covers it. The "view as" headers are not documented on it.
 
-## 7. Web design
+## 7. Web design (see 11)
 
 - **Realtime client.** The SignalR client library, used from one sanctioned module beside the API client (the only other place allowed to open a connection). It connects after sign-in, stops on sign-out and when another tab ends the session, reconnects with back-off, and on every reconnect tells chat queries to re-read. Staff and dealership users connect to their own hub.
 - **`src/features/chat/`** holds the shared pieces (conversation view, message list, text box, colleague list, status dot, unread count), the dealership area and the staff pages. The real clock is banned there, as in the other new areas.
@@ -241,6 +243,20 @@ the [dealer administration guide](../../operations/dealer-admin.md) and section 
   an input method is not cut off mid-word.
 - **No chat at all while staff view as a dealer, on either side:** the dealer's area has no Chat entry, and under `/view-as/...` the
   staff menu shows no "Dealer chat" entry and reads nothing (not even its count), from the start form and loading pages onwards.
+- **Status changes pushed (6.5):** a change is pushed on the first heartbeat, on a return to active and on sign-out. Going Away happens
+  by the clock (the last `active` heartbeat growing old) and is not pushed, nor is going Offline by silence; with the colleague list's
+  60-second re-read, a colleague sees Away about 15 to 135 seconds after the app turned `away`.
+- **The inbox lists every dealership with a support conversation (5.2)**, including one that never wrote but that staff wrote to
+  first; it shows as "Answered".
+- **Two more announcements (7):** besides "New message from {name}", the chat area says "New message in DealerDynamo support" for a
+  support message that arrives while the person is elsewhere in the area, and "{n} new messages" when several arrive in one read. A
+  conversation announces only what arrives after its first read since it was opened, so reopening it never repeats what the area
+  already said.
+- **An administrator who loses the administrator right** during a visit is taken to `/chat`, where a notice says so once ("You no
+  longer have access to the administration area").
+- **A removed `chat.support` lasts up to 60 seconds** (the permission cache), and the live support nudges until the next connection.
+- **Unread counts and the staff inbox are read again every 60 seconds while the page is visible**, besides nudges, focus and
+  reconnects, so a lost nudge or a support group not joined costs at most about a minute. Nothing of this runs under "view as".
 - **The hubs accept the WebSocket handshake over HTTP/2** (found by the production-build end-to-end test, 12 Dec 2026). Over HTTP/2 a
   browser opens a WebSocket with an extended CONNECT, which the antiforgery check refused. The check now skips exactly a WebSocket
   CONNECT on the connection endpoint of either hub; the hub origin check, which refuses any other origin on every `/hubs` path before
@@ -261,6 +277,10 @@ the [dealer administration guide](../../operations/dealer-admin.md) and section 
 - Staff: the inbox is read in one batch on the platform connection; staff addresses are resolved in one identity query, a deleted
   account shows "DealerDynamo staff"; the staff rate limit is per staff member across all dealers; each staff message writes an
   `Ops:ChatMessage` audit row (operator, thread, sequence) in the send's transaction.
+- Deadlocks: with read-committed snapshot off, a user's send and their own summary or colleague read can deadlock. Chat runs a
+  deadlock victim (SQL error 1205) again, at most three times, on the summary, colleague and message reads and on the whole of a send
+  (its transaction rolls back whole; the client message id makes a repeat harmless; the nudge and the audit row belong to the attempt
+  that commits). Production must run with read-committed snapshot on; the migrator does not change database options.
 - Hubs: operators are admitted only on the staff hub's own paths without the view-as header; a dealership connection joins its
   support group only after a permission read that succeeds within 5 seconds; nudges are sent by one singleton, bounded at 1 second,
   never throwing.
@@ -277,6 +297,11 @@ the [dealer administration guide](../../operations/dealer-admin.md) and section 
   second time in the same visit.
 - The chat area's shell reads the colleague list every 60 seconds and on each nudge (one read at a time); counts leave out the
   conversation on screen; the Reconnecting line is shown only while reconnecting and said once.
+- A session that ends (sign-out, expiry, another tab, or a check that finds the account refused or replaced by another) clears the
+  query cache, chat included, so the next account never sees the previous one's conversations or colleagues.
+- A send that fails, even after the person has left the conversation, is kept for that conversation in memory (the text and its client
+  id, for failures worth sending again): on return the text, the "not sent" line and "Send again" under the same id are there. It goes
+  when sent, changed, or with the session.
 - Found by the end-to-end tests in a real browser (12 Dec 2026): a conversation opened at its oldest loaded message instead of its
   newest; and a read marker answered after the person had left the conversation did not refresh the menu's count. Both fixed, each
   with a unit test. In forced colours the unread count now keeps a border of its own.

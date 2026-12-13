@@ -575,8 +575,24 @@ live, check these with real provider accounts (some items need only a test deale
       link: a STOP, an unsubscribe event and an unsubscribe link while a test dealer is Suspended, each recorded (and the STOP confirmed).
 - [ ] **Two Workers releasing at once.** With two Workers running, reactivate a test dealer with held leads and held texts from a new
       number, and confirm each lead appears exactly once, in arrival order, with one customer per new number.
-- [ ] **Database setting for status changes.** Whether the production database has "read committed snapshot" switched on. If it is off, a
-      status change can wait (up to the database command timeout) behind a lead that is being processed at that moment.
+- [ ] **Read committed snapshot must be on.** The production database must have "read committed snapshot" switched on (`SELECT
+      is_read_committed_snapshot_on FROM sys.databases WHERE name = DB_NAME()` answers 1). If it is off, a status change can wait (up to
+      the database command timeout) behind a lead that is being processed at that moment, and a user's chat send and their own unread
+      counts can deadlock each other (chat runs a deadlock victim again, up to three times, but that is a fallback, not the plan). The
+      migrator does not switch it on.
+- [ ] **Chat: WebSockets through the proxy.** The proxy in front of the API must pass WebSockets on `/hubs/notifications` and
+      `/hubs/staff`: an HTTP/2 extended CONNECT (what browsers use over HTTP/2) or an HTTP/1.1 Upgrade.
+- [ ] **Chat: the origin check.** The hubs accept a handshake only from the app's own origin (9.3). Behind a proxy, either the proxy
+      passes the browser's `Host` header and the forwarded-headers settings (`Hosting:KnownProxies` or `Hosting:KnownNetworks`) let its
+      `X-Forwarded-Proto` through, or `Realtime:AllowedOrigins` names the app's public origin. Otherwise every handshake answers 403 and
+      chat shows "Reconnecting" for good (messages still send and appear on the next read, but nothing is live).
+- [ ] **Chat: idle timeouts.** The proxy's and any load balancer's idle timeout for a WebSocket must be well above SignalR's 15-second
+      keep-alive (a minute or more), or connections drop and reconnect over and over.
+- [ ] **Chat: after a deploy.** A page loaded before a deploy may show "Reconnecting" until it is reloaded (its live connection code is
+      a file the new build no longer has). Expect a few such reports after each deploy; a reload ends it.
+- [ ] **Chat: not tested behind a proxy or with more than one API instance.** Chat has been tested with one API instance reached
+      directly (and through the dev server's proxy). Behind a production proxy, and with two or more API instances sharing the Redis
+      backplane, it has not been tested. Check both on a staging stack before go-live.
 
 ---
 
@@ -586,11 +602,17 @@ Chat has two parts: the **support conversation** between each dealership and Dea
 **one-to-one conversations between the users of a dealership**, with a status. Staff take part in the first only. How staff use it is in
 the [dealer chat guide](chat.md); what the dealer sees is in the [dealer administration guide](dealer-admin.md), under "Chat".
 
+Until user management exists, a dealership has only its first administrator, so colleague chat has nobody to talk to yet: the
+Colleagues page says "Nobody else at your dealership can chat yet". It is built and tested, and works as soon as a dealership has a
+second user.
+
 ### 9.1 Who can use what
 
 - **The support conversation, dealer side:** users holding the permission `chat.support` ("Chat with DealerDynamo support"). It is in the
   Group Admin and General Manager role templates and was given to each existing dealership's roles made from them. Without it,
   `GET /api/chat/support` answers 403, and a support conversation's id on the other chat routes answers 404, as if it did not exist.
+  Permissions are cached for up to 60 seconds, so a user whose `chat.support` is removed can still read and write in support for up to
+  a minute (and their live connection keeps its support nudges until it reconnects, 9.3).
 - **The support conversation, staff side:** every staff member, through `/ops` (operator sign-in with two-factor). There is no staff
   route to a dealership's own conversations.
 - **Conversations between colleagues:** any two Active users of the same dealership, whatever their stores or roles; no permission. A
@@ -636,8 +658,9 @@ reads chat again whenever its connection comes back, when the tab regains focus,
 - **`/hubs/notifications`, dealership users.** On connect a connection joins its dealership, its user and, only if the user holds
   `chat.support` (read once at connect, within 5 seconds), its dealership's support group. Staff are refused. Because the permission is
   read only at connect, giving or removing `chat.support` changes the live support nudges from the user's next connection only; and if
-  that read fails or takes more than 5 seconds, the connection gets no support nudges until it reconnects. The pages still read
-  correctly either way (the support conversation is always read through the permission-checked API).
+  that read fails or takes more than 5 seconds, the connection gets no support nudges until it reconnects. The conversation itself is
+  always read through the permission-checked API, and the unread counts and the staff inbox are read again every minute while the page
+  is visible, so a missed nudge shows within about a minute (or at once when the tab regains focus or the connection comes back).
 - **`/hubs/staff`, staff only.** One group for all staff. Dealership users and the view-as header are refused before the connection
   starts.
 - Both: WebSockets only, the same-origin check (`Realtime:AllowedOrigins`; empty means the page's own origin), a full sign-in with
@@ -670,10 +693,12 @@ row.
 Held only in Redis, never in the database. The web app sends a heartbeat when chat or the administration area opens, every 60 seconds
 while it is open, and at once (but at most every 10 seconds) when its state changes: `active`, or `away` after 5 minutes without use or
 while the tab is hidden. Sign-out clears it. A user is **Online** while their last `active` heartbeat is under 75 seconds old, **Away**
-while any heartbeat is under 150 seconds old, and **Offline** after that. So a user who goes idle shows Away up to about 75 seconds
-after the 5 minutes, and one who closes the app shows Offline about two and a half minutes later. A change (first heartbeat, active to
-away, sign-out) nudges the dealership; going Offline by silence is not pushed, so open colleague lists re-read every 60 seconds. A
-heartbeat stamped in the future (a clock error) counts as now. Redis removes a user's entry 10 minutes after their last heartbeat.
+while any heartbeat is under 150 seconds old, and **Offline** after that. So the server counts a user Away up to about 75 seconds after
+their app turned `away`, and one who closes the app Offline about two and a half minutes later. A change is pushed to the dealership on
+the first heartbeat, on a return to active and on sign-out. Going Away happens by the clock (the last `active` heartbeat growing old)
+and is not pushed, nor is going Offline by silence: open colleague lists re-read every 60 seconds, so a colleague sees Away about 15 to
+135 seconds after the app turned `away` (the tab hidden, or 5 minutes without use). A heartbeat stamped in the future (a clock error)
+counts as now. Redis removes a user's entry 10 minutes after their last heartbeat.
 Staff have no status.
 
 ### 9.5 Limits

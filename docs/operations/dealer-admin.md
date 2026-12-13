@@ -104,7 +104,8 @@ they cannot clear a store's own value from your area.
 has **Colleagues**, **DealerDynamo support** and **Administration**, which takes you back to your administration area.
 
 **Colleagues.** Everyone else at your dealership, with whether they are Online, Away or Offline, and a count of messages from them you
-have not read. Choose a person to chat with them, one to one; only the two of you see that conversation, and DealerDynamo cannot.
+have not read. Choose a person to chat with them, one to one; only the two of you see that conversation in DealerDynamo. Conversations between
+colleagues are not shown in DealerDynamo's staff tools: DealerDynamo staff see only the support conversation.
 Nobody sets a status: it is Online while someone is using DealerDynamo, Away when they have stepped away (no use for 5 minutes, or the
 DealerDynamo tab is in the background), and Offline as soon as they sign out, or a few minutes after they close DealerDynamo without
 signing out. Today you are the only person at
@@ -114,7 +115,7 @@ their status, once they have accounts.
 **DealerDynamo support.** One conversation between your whole dealership and DealerDynamo. Everyone at your dealership who may use
 support sees all of it, and each of your colleagues' messages shows their name. DealerDynamo's messages are always signed
 "DealerDynamo support", whoever wrote them. Who may use it: administrators and general managers; today, that is you. There is no set
-reply time: DealerDynamo answers as soon as it can, and the answer appears by itself.
+reply time. An answer appears by itself.
 
 **Writing.** Type in the "Message" box. Enter sends; Shift+Enter starts a new line. A message can be up to 4,000 characters, and you can
 send up to 30 a minute. A message cannot be changed or removed once it is sent. Older messages load with "Show earlier messages" at the
@@ -123,8 +124,8 @@ top of a conversation.
 **New messages** appear by themselves and raise the counts in the menu. If the connection is lost, a line at the top says
 "Reconnecting. New messages may be delayed."; chat keeps working and catches up when the connection is back.
 
-**While DealerDynamo staff view your area as you,** there is no chat: they cannot read your conversations, and they talk to you only
-in DealerDynamo support, as themselves.
+**While DealerDynamo staff view your area as you,** that view has no chat. Staff write to you only in DealerDynamo support, where
+their messages always show as "DealerDynamo support".
 
 ---
 
