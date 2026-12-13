@@ -8,7 +8,7 @@ import { useAdminArea } from "./AdminAreaContext";
 import { adminKey, adminPrefix, AdminAreaLeftError, isRunCurrent, noteRun } from "./adminKeys";
 import { sessionEndReasonOf } from "./sessionEnd";
 
-/** The area's reads: the allow-list's GET operations (the eight admin reads and the settings list). */
+/** The area's reads: the allow-list's GET operations (the ten admin reads and the settings list). */
 export type AdminReadPath = Extract<ImpersonatedOperation, { method: "GET" }>["path"];
 type ReadOperation<P extends AdminReadPath> = NonNullable<ClientPaths[P]["get"]>;
 /** A read's parameters as a screen gives them: everything but the headers, which the hook adds. */

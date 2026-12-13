@@ -122,16 +122,17 @@ export function fakeRooftopId(n: number): string {
 
 /**
  * One dealer as `GET /ops/tenants/{tenantId}` returns it: the list row's fields (same defaults as `tenantSummary`) plus its stores,
- * by default two invented ones in Eastern time.
+ * by default two invented ones in Eastern time, and its administrators still to accept an invitation (none by default).
  */
 export function tenantDetail(overrides: Partial<TenantDetail> & { name: string }): TenantDetail {
-  const { rooftops, ...rest } = overrides;
+  const { rooftops, pendingAdministrators, ...rest } = overrides;
   return {
     ...tenantSummary(rest),
     rooftops: rooftops ?? [
       { id: fakeRooftopId(1), name: "Example North Store", timeZone: "Eastern Standard Time" },
       { id: fakeRooftopId(2), name: "Example South Store", timeZone: "Eastern Standard Time" },
     ],
+    pendingAdministrators: pendingAdministrators ?? [],
   };
 }
 

@@ -92,8 +92,25 @@ function ForbiddenWrites({ onOutcome }: { onOutcome: (outcome: unknown) => void 
       });
     },
   });
+  // The five People writes (user management): none is on the allow-list, so none leaves the browser while viewing as the dealer.
+  const person = "00000000-0000-4000-8000-0000000f0002";
+  const people = useAdminMutation({
+    mutationFn: async (_: null, { api }) => {
+      const outcomes = await Promise.allSettled([
+        api.POST("/api/admin/people", { body: { email: "sam.example@example.com", displayName: "Sam Example", administrator: true, assignments: [] } }),
+        api.PUT("/api/admin/people/{id}", { params: { path: { id: person } }, body: { displayName: "Sam Example", administrator: true, assignments: [] } }),
+        api.POST("/api/admin/people/{id}/invitation", { params: { path: { id: person } } }),
+        api.POST("/api/admin/people/{id}/deactivate", { params: { path: { id: person } } }),
+        api.POST("/api/admin/people/{id}/reactivate", { params: { path: { id: person } } }),
+      ]);
+      throw outcomes.every((o) => o.status === "rejected" && o.reason instanceof NotWhileViewingError) ? new NotWhileViewingError() : new Error("A People write was not refused.");
+    },
+  });
   return (
     <>
+      <button type="button" onClick={() => void people.mutateAsync(null).then(onOutcome, onOutcome)}>
+        People
+      </button>
       <button type="button" onClick={() => void clear.mutateAsync(null).then(onOutcome, onOutcome)}>
         Clear
       </button>
@@ -125,7 +142,7 @@ describe("dealer mode", () => {
     const { wrap } = setup();
     function Area() {
       const area = useAdminArea();
-      return <p>{`Mode: ${area.mode}, keys: ${String(area.canEnterKeys)}, clear: ${String(area.canClearStoreValues)}`}</p>;
+      return <p>{`Mode: ${area.mode}, keys: ${String(area.canEnterKeys)}, clear: ${String(area.canClearStoreValues)}, people: ${String(area.canManagePeople)}`}</p>;
     }
     render(
       wrap(
@@ -139,7 +156,7 @@ describe("dealer mode", () => {
       ),
     );
     expect(await screen.findByText("Dealer: Example Motors Group")).toBeInTheDocument();
-    expect(screen.getByText("Mode: dealer, keys: true, clear: true")).toBeInTheDocument();
+    expect(screen.getByText("Mode: dealer, keys: true, clear: true, people: true")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Save" }));
     await vi.waitFor(() => {
       expect(fake.requests.map((r) => `${r.method} ${r.path}`)).toEqual(["GET /api/admin/overview", "PUT /api/settings/sms.enabled"]);
@@ -241,7 +258,9 @@ describe("view-as mode", () => {
     const outcomes: unknown[] = [];
     function Rights() {
       const area = useAdminArea();
-      return <p>{`keys: ${String(area.canEnterKeys)}, settings: ${String(area.canChangeSettings)}, clear: ${String(area.canClearStoreValues)}`}</p>;
+      return (
+        <p>{`keys: ${String(area.canEnterKeys)}, settings: ${String(area.canChangeSettings)}, clear: ${String(area.canClearStoreValues)}, people: ${String(area.canManagePeople)}`}</p>
+      );
     }
     render(
       wrap(
@@ -251,11 +270,12 @@ describe("view-as mode", () => {
         </ViewAsTestArea>,
       ),
     );
-    expect(screen.getByText("keys: false, settings: true, clear: false")).toBeInTheDocument();
+    expect(screen.getByText("keys: false, settings: true, clear: false, people: false")).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Clear" }));
     await userEvent.click(screen.getByRole("button", { name: "Keys" }));
+    await userEvent.click(screen.getByRole("button", { name: "People" }));
     await vi.waitFor(() => {
-      expect(outcomes).toHaveLength(2);
+      expect(outcomes).toHaveLength(3);
     });
     server.events.removeListener("request:start", listener);
     expect(outcomes.every((o) => o instanceof NotWhileViewingError)).toBe(true);

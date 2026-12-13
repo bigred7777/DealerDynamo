@@ -8,7 +8,7 @@ import { localTarget } from "../../config/e2eTarget";
  */
 
 /** A short id for this run of the suite, plus a random part so two specs never pick the same name. */
-function uniqueId(): string {
+export function uniqueId(): string {
   return `${Date.now().toString(36)}${randomBytes(2).toString("hex")}`;
 }
 
@@ -18,6 +18,8 @@ export interface TestDealer {
   id: string;
   /** The dealer page's address path, `/dealers/{id}`, without the tab. */
   path: string;
+  /** The first (and only) store's name. */
+  storeName: string;
   /** The first administrator's name and address (an `example.com` address: nothing is ever sent there). */
   adminName: string;
   adminEmail: string;
@@ -33,7 +35,8 @@ export async function createTestDealer(page: Page, purpose: string): Promise<Tes
   await page.getByRole("link", { name: "New dealer" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "New dealer" })).toBeVisible();
   await page.getByLabel("Dealer group name").fill(name);
-  await page.getByLabel("First store name").fill(`E2E test store ${id}`);
+  const storeName = `E2E test store ${id}`;
+  await page.getByLabel("First store name").fill(storeName);
   await page.getByLabel("Dealer code").fill(`E2E-${id}`);
   await page.getByLabel("Time zone").selectOption("Eastern Standard Time");
   await page.getByLabel("Plan").selectOption("crm");
@@ -47,7 +50,7 @@ export async function createTestDealer(page: Page, purpose: string): Promise<Tes
   const match = /^\/dealers\/([0-9a-f-]{36})/i.exec(new URL(page.url()).pathname);
   if (match === null) throw new Error(`Creating the dealer did not open its page: ${page.url()}`);
   const tenantId = match[1] ?? "";
-  return { name, id: tenantId, path: `/dealers/${tenantId}`, adminName, adminEmail };
+  return { name, id: tenantId, path: `/dealers/${tenantId}`, storeName, adminName, adminEmail };
 }
 
 /** The dealer list's row for `name`, after searching for it. */

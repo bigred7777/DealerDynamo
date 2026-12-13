@@ -618,6 +618,124 @@ public class IdentityTests(PlatformFixture platform)
         Assert.Equal(50046, e.Number);
     }
 
+    // ---------------------------------------------------------------- final review A1: the acceptance as a deadlock victim
+
+    /// <summary>Runs <see cref="BeforeLink"/> just before the acceptance calls <c>platform.usp_AcceptInviteLink</c> (each attempt).</summary>
+    private sealed class BeforeLinkHook : Microsoft.EntityFrameworkCore.Diagnostics.DbCommandInterceptor
+    {
+        public Func<Task>? BeforeLink { get; set; }
+
+        public int Links { get; private set; }
+
+        public override async ValueTask<Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<int>> NonQueryExecutingAsync(
+            System.Data.Common.DbCommand command, Microsoft.EntityFrameworkCore.Diagnostics.CommandEventData eventData,
+            Microsoft.EntityFrameworkCore.Diagnostics.InterceptionResult<int> result, CancellationToken cancellationToken = default)
+        {
+            if (command.CommandText.Contains("usp_AcceptInviteLink", StringComparison.Ordinal))
+            {
+                Links++;
+                if (BeforeLink is { } hook)
+                    await hook();
+            }
+            return result;
+        }
+    }
+
+    /// <summary>
+    /// A People change of the invited person at the moment of acceptance, taking its locks in the other order: it holds the person's row (with
+    /// a high deadlock priority), and once the acceptance waits for that row it asks for the invitation row the acceptance holds. SQL Server
+    /// then picks the acceptance as the victim, deterministically. The change itself alters nothing and commits.
+    /// </summary>
+    private async Task<Task> PeopleChangeThatDeadlocksTheAcceptanceAsync(Guid tenantId, Guid userId, Guid inviteId)
+    {
+        var connection = await Db.OpenAsync(Sql.AdminConnectionString, tenantId);
+        var spid = Convert.ToInt32(await Db.ScalarAsync(connection, "SELECT @@SPID"), System.Globalization.CultureInfo.InvariantCulture);
+        var tx = (SqlTransaction)await connection.BeginTransactionAsync();
+        async Task ExecAsync(string sql, params (string Name, object Value)[] args)
+        {
+            await using var command = connection.CreateCommand();
+            command.Transaction = tx;
+            command.CommandText = sql;
+            foreach (var (name, value) in args)
+                command.Parameters.AddWithValue(name, value);
+            await command.ExecuteNonQueryAsync();
+        }
+        await ExecAsync("SET DEADLOCK_PRIORITY HIGH");
+        await ExecAsync("SELECT 1 FROM platform.[User] WITH (UPDLOCK, ROWLOCK) WHERE TenantId = @t AND Id = @u", ("@t", tenantId), ("@u", userId));
+        return Task.Run(async () =>
+        {
+            try
+            {
+                await using (var watcher = await Db.OpenAsync(Sql.AdminConnectionString))
+                {
+                    for (var i = 0; ; i++)
+                    {
+                        if ((int)(await Db.ScalarAsync(watcher, "SELECT COUNT(*) FROM sys.dm_exec_requests WHERE blocking_session_id = @s", ("@s", spid)))! > 0)
+                            break;
+                        if (i >= 600)
+                            throw new TimeoutException("The acceptance never waited for the People change.");
+                        await Task.Delay(50);
+                    }
+                }
+                await ExecAsync("UPDATE [identity].Invite SET ExpiresAt = ExpiresAt WHERE Id = @i", ("@i", inviteId));
+                await tx.CommitAsync();
+            }
+            finally
+            {
+                await tx.DisposeAsync();
+                await connection.DisposeAsync();
+            }
+        });
+    }
+
+    [Fact]
+    public async Task An_acceptance_that_loses_a_deadlock_runs_again_from_the_start_and_succeeds()
+    {
+        var (t, u, email) = await InvitedUserAsync();
+        var token = await InviteAsync(t, u);
+        var inviteId = await InviteIdAsync(token);
+        var hook = new BeforeLinkHook();
+        var changes = new List<Task>();
+        hook.BeforeLink = async () =>
+        {
+            hook.BeforeLink = null; // the first attempt only
+            changes.Add(await PeopleChangeThatDeadlocksTheAcceptanceAsync(t, u, inviteId));
+        };
+        await using var services = IdentityTestHost.Build(Sql, configure: s => s.ConfigureDbContext<AccountsDbContext>(o => o.AddInterceptors(hook)));
+
+        var result = await AcceptAsync(services, token);
+        await Task.WhenAll(changes);
+
+        Assert.Equal(InviteAcceptanceStatus.Accepted, result.Status);
+        Assert.Equal(2, hook.Links);
+        Assert.Equal(("Active", result.AccountId!.Value.ToString("D")), await UserStateAsync(t, u));
+        // One account for the address: the first attempt's was rolled back with it.
+        Assert.Equal(result.AccountId, (await FindByEmailAsync(services, email))!.Id);
+        Assert.Equal(1, (int)(await Db.ScalarAsync(Sql.AdminConnectionString, "SELECT COUNT(*) FROM [identity].Account WHERE Id = @a", ("@a", result.AccountId)))!);
+    }
+
+    [Fact]
+    public async Task An_acceptance_that_loses_a_deadlock_twice_is_refused_as_an_invalid_invitation_and_changes_nothing()
+    {
+        var (t, u, email) = await InvitedUserAsync();
+        var token = await InviteAsync(t, u);
+        var inviteId = await InviteIdAsync(token);
+        var hook = new BeforeLinkHook();
+        var changes = new List<Task>();
+        hook.BeforeLink = async () => changes.Add(await PeopleChangeThatDeadlocksTheAcceptanceAsync(t, u, inviteId));
+        await using var services = IdentityTestHost.Build(Sql, configure: s => s.ConfigureDbContext<AccountsDbContext>(o => o.AddInterceptors(hook)));
+
+        var result = await AcceptAsync(services, token);
+        await Task.WhenAll(changes);
+
+        Assert.Equal(InviteAcceptanceStatus.InvalidInvite, result.Status);
+        Assert.Null(result.AccountId);
+        Assert.Equal(2, hook.Links); // once again, not more
+        Assert.Equal(("Invited", (string?)null), await UserStateAsync(t, u));
+        Assert.Null(await FindByEmailAsync(services, email));
+        Assert.Null(await Db.ScalarAsync(Sql.AdminConnectionString, "SELECT UsedAt FROM [identity].Invite WHERE Id = @i", ("@i", inviteId)));
+    }
+
     [Fact]
     public void Accounts_model_has_no_pending_changes()
     {

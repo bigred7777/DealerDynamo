@@ -1140,6 +1140,102 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/people": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["adminListPeople"];
+        put?: never;
+        post: operations["adminInvitePerson"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/people/options": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["adminGetPeopleOptions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/people/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["adminUpdatePerson"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/people/{id}/invitation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["adminSendInvitation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/people/{id}/deactivate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["adminDeactivatePerson"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin/people/{id}/reactivate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["adminReactivatePerson"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/chat/direct/{userId}": {
         parameters: {
             query?: never;
@@ -1300,6 +1396,19 @@ export interface components {
             /** Format: date-time */
             effectiveTo: null | string;
         };
+        AdminHistoryPersonView: {
+            /** Format: uuid */
+            personId: string;
+            personName: null | string;
+            before: null | components["schemas"]["AdminHistoryRolesView"][];
+            after: null | components["schemas"]["AdminHistoryRolesView"][];
+            administrator: null | boolean;
+        };
+        AdminHistoryRolesView: {
+            /** Format: uuid */
+            rooftopId: string;
+            roles: string[];
+        };
         AdminHistoryView: {
             /** Format: date-time */
             at: string;
@@ -1307,10 +1416,21 @@ export interface components {
             entityType: string;
             actor: string;
             /** @enum {string} */
-            what: "Setting" | "ContractLimit" | "Connection" | "AccountStatus" | "StaffView";
+            what: "Setting" | "ContractLimit" | "Connection" | "AccountStatus" | "StaffView" | "Person";
             settingKey: null | string;
             /** Format: uuid */
             rooftopId: null | string;
+            person: null | components["schemas"]["AdminHistoryPersonView"];
+        };
+        AdminInvitedPersonView: {
+            person: components["schemas"]["AdminPersonView"];
+            invitationSent: boolean;
+        };
+        AdminInvitePersonRequest: {
+            email?: null | string;
+            displayName?: null | string;
+            administrator: boolean;
+            assignments?: null | components["schemas"]["AdminPersonAssignment"][];
         };
         AdminLeadSourceView: {
             /** Format: uuid */
@@ -1331,8 +1451,42 @@ export interface components {
             channels: components["schemas"]["AdminChannelView"][];
             rooftops: components["schemas"]["AdminRooftopView"][];
         };
+        AdminPeopleOptionsView: {
+            stores: components["schemas"]["AdminStoreOptionView"][];
+            roles: components["schemas"]["AdminRoleOptionView"][];
+        };
+        AdminPersonAssignment: {
+            /** Format: uuid */
+            rooftopId: string;
+            roleIds?: null | string[];
+        };
+        AdminPersonStoreView: {
+            /** Format: uuid */
+            rooftopId: string;
+            roleIds: string[];
+        };
+        AdminPersonView: {
+            /** Format: uuid */
+            id: string;
+            displayName: string;
+            email: string;
+            /** @enum {string} */
+            state: "Invited" | "Active" | "Deactivated";
+            isYou: boolean;
+            isAdministrator: boolean;
+            /** Format: date-time */
+            invitationExpiresAt: null | string;
+            invitationWithdrawn: boolean;
+            stores: components["schemas"]["AdminPersonStoreView"][];
+        };
         AdminPutSecretRequest: {
             credentials: null | components["schemas"]["ProviderCredentials"];
+        };
+        AdminRoleOptionView: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+            description: string;
         };
         AdminRooftopView: {
             /** Format: uuid */
@@ -1350,6 +1504,11 @@ export interface components {
             reasonCode: null | string;
             message: null | string;
         };
+        AdminStoreOptionView: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+        };
         AdminStoreUsageView: {
             /** Format: uuid */
             rooftopId: null | string;
@@ -1363,6 +1522,11 @@ export interface components {
             /** Format: uuid */
             rooftopId: null | string;
             steps: components["schemas"]["AdminStepView"][];
+        };
+        AdminUpdatePersonRequest: {
+            displayName?: null | string;
+            administrator: boolean;
+            assignments?: null | components["schemas"]["AdminPersonAssignment"][];
         };
         AdminUsageView: {
             /** @enum {string} */
@@ -1761,6 +1925,11 @@ export interface components {
             rooftopId?: null | string;
             domain?: null | string;
         };
+        OpsPendingAdministrator: {
+            /** Format: uuid */
+            userId: string;
+            displayName: string;
+        };
         OpsProfileWriteView: {
             /** Format: uuid */
             rooftopId: null | string;
@@ -1910,6 +2079,7 @@ export interface components {
             email: null | components["schemas"]["OpsChannelSummary"];
             summaryAvailable: boolean;
             rooftops: components["schemas"]["OpsRooftopView"][];
+            pendingAdministrators: components["schemas"]["OpsPendingAdministrator"][];
         };
         OpsTenantPage: {
             /** Format: int32 */
@@ -1999,6 +2169,11 @@ export interface components {
             } | string[];
             /** @description Onboarding: the earlier step to finish first (onboarding-out-of-order). */
             blockingStep?: string;
+            /**
+             * Format: uuid
+             * @description People: the person of this dealership who already has the address (person-address-in-use).
+             */
+            personId?: string;
             /** @description Onboarding (webhooks-would-be-replaced, webhook-limit-reached): the webhooks' host names, read in this request; ours = DealerDynamo's own host. */
             webhookHosts?: {
                 /** @description A host name, never a URL. */
@@ -7614,6 +7789,451 @@ export interface operations {
             };
             /** @description Not allowed for this account (or a restricted session, or an impersonation it does not allow). */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description An error, as RFC 9457 problem details. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    adminListPeople: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Platform operators only: the tenant to act as (read-only without a session). Anyone else sending it gets 403. */
+                "X-Impersonate-Tenant"?: string;
+                /** @description Platform operators only, with X-Impersonate-Tenant: a live impersonation session id (needed to write, and for the admin reads). */
+                "X-Impersonation-Session"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminPersonView"][];
+                };
+            };
+            /** @description Sign-in required. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not allowed for this account (or a restricted session, or an impersonation it does not allow). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description An error, as RFC 9457 problem details. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    adminInvitePerson: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Antiforgery token from GET /api/account/antiforgery; required on every state-changing request. */
+                "X-CSRF-TOKEN": string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AdminInvitePersonRequest"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminInvitedPersonView"];
+                };
+            };
+            /** @description The request is not valid (problem type validation-failed, field messages in errors), or the antiforgery token is missing or invalid. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Sign-in required. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not allowed for this account (or a restricted session, or an impersonation it does not allow). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description An error, as RFC 9457 problem details. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    adminGetPeopleOptions: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description Platform operators only: the tenant to act as (read-only without a session). Anyone else sending it gets 403. */
+                "X-Impersonate-Tenant"?: string;
+                /** @description Platform operators only, with X-Impersonate-Tenant: a live impersonation session id (needed to write, and for the admin reads). */
+                "X-Impersonation-Session"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminPeopleOptionsView"];
+                };
+            };
+            /** @description Sign-in required. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not allowed for this account (or a restricted session, or an impersonation it does not allow). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description An error, as RFC 9457 problem details. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    adminUpdatePerson: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Antiforgery token from GET /api/account/antiforgery; required on every state-changing request. */
+                "X-CSRF-TOKEN": string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AdminUpdatePersonRequest"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminPersonView"];
+                };
+            };
+            /** @description The request is not valid (problem type validation-failed, field messages in errors), or the antiforgery token is missing or invalid. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Sign-in required. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not allowed for this account (or a restricted session, or an impersonation it does not allow). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The resource was not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description An error, as RFC 9457 problem details. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    adminSendInvitation: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Antiforgery token from GET /api/account/antiforgery; required on every state-changing request. */
+                "X-CSRF-TOKEN": string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The request is not valid (problem type validation-failed, field messages in errors), or the antiforgery token is missing or invalid. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Sign-in required. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not allowed for this account (or a restricted session, or an impersonation it does not allow). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The resource was not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description An error, as RFC 9457 problem details. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    adminDeactivatePerson: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Antiforgery token from GET /api/account/antiforgery; required on every state-changing request. */
+                "X-CSRF-TOKEN": string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The request is not valid (problem type validation-failed, field messages in errors), or the antiforgery token is missing or invalid. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Sign-in required. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not allowed for this account (or a restricted session, or an impersonation it does not allow). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The resource was not found. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description An error, as RFC 9457 problem details. */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    adminReactivatePerson: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Antiforgery token from GET /api/account/antiforgery; required on every state-changing request. */
+                "X-CSRF-TOKEN": string;
+            };
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No Content */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The request is not valid (problem type validation-failed, field messages in errors), or the antiforgery token is missing or invalid. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Sign-in required. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Not allowed for this account (or a restricted session, or an impersonation it does not allow). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The resource was not found. */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -9,6 +9,8 @@ interface AreaRights {
   canChangeSettings: boolean;
   /** Clearing a store's own value: the dealer only (staff do it in the staff console, with a reason). */
   canClearStoreValues: boolean;
+  /** Inviting, changing, deactivating and reactivating people (user management): the dealer's own administrators only (U11). */
+  canManagePeople: boolean;
 }
 
 interface AreaBase extends AreaRights {
@@ -42,8 +44,8 @@ export type AdminAreaContextValue = DealerArea | ViewAsArea;
 
 /** The rights of each mode (Global Constraints, decision 6). */
 export const areaRights: Readonly<Record<AdminAreaContextValue["mode"], Readonly<AreaRights>>> = {
-  dealer: { canEnterKeys: true, canChangeSettings: true, canClearStoreValues: true },
-  viewAs: { canEnterKeys: false, canChangeSettings: true, canClearStoreValues: false },
+  dealer: { canEnterKeys: true, canChangeSettings: true, canClearStoreValues: true, canManagePeople: true },
+  viewAs: { canEnterKeys: false, canChangeSettings: true, canClearStoreValues: false, canManagePeople: false },
 };
 
 /** The value for a dealership administrator's own area. */

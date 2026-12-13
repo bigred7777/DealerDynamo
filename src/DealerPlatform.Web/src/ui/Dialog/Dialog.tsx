@@ -18,6 +18,11 @@ export interface DialogProps {
   footer: ReactNode;
   /** Work is under way: Escape and outside clicks do nothing and the Close button is disabled. */
   busy?: boolean | undefined;
+  /**
+   * Where focus goes when the dialog closes, asked at that moment: for example a notice saying what the dialog's action did. Undefined,
+   * null or an element no longer on the page: the element that opened the dialog, as usual.
+   */
+  returnFocusTo?: (() => HTMLElement | null | undefined) | undefined;
 }
 
 /**
@@ -32,7 +37,7 @@ export interface DialogProps {
  * `children` and `footer` are separate containers: a form in `children` needs its submit button in `footer` to name it, as in
  * <Button type="submit" form="form-id">.
  */
-export function Dialog({ open = true, title, description, onClose, children, footer, busy = false }: DialogProps) {
+export function Dialog({ open = true, title, description, onClose, children, footer, busy = false, returnFocusTo }: DialogProps) {
   const contentRef = useRef<HTMLDivElement>(null);
   const returnFocusRef = useRef<HTMLElement | null>(null);
 
@@ -68,7 +73,8 @@ export function Dialog({ open = true, title, description, onClose, children, foo
             }}
             onCloseAutoFocus={(event) => {
               event.preventDefault();
-              const target = returnFocusRef.current;
+              const asked = returnFocusTo?.();
+              const target = asked?.isConnected === true ? asked : returnFocusRef.current;
               if (target?.isConnected === true) target.focus();
             }}
             onEscapeKeyDown={(event) => {

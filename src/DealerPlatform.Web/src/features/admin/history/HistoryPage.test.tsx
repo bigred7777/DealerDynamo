@@ -27,7 +27,7 @@ const minutesAgo = (n: number) => new Date(fakeServerNow.getTime() - n * 60_000)
 /** `count` made-up rows, newest first, one minute apart, each naming its position so a row can be found. */
 const manyRows = (count: number): AdminHistory[] =>
   Array.from({ length: count }, (_, i) => historyRow({ at: minutesAgo(i), actor: `Person ${String(i + 1)}` }));
-const footnote = "Only what changed and who changed it is shown here, not the values. When a view by DealerDynamo staff runs out by itself, it has no entry.";
+const footnote = "Only what changed and who changed it is shown here, not the values of settings or keys. When a view by DealerDynamo staff runs out by itself, it has no entry.";
 
 type Options = Omit<FakeAdminOptions, "tenantId">;
 
@@ -247,6 +247,74 @@ describe("HistoryPage", () => {
     expect(items[51]).toHaveFocus();
     // Only the entry that takes focus can be focused by script; none is in the Tab order.
     expect(items.filter((item) => item.hasAttribute("tabindex"))).toEqual([items[51]]);
+  });
+
+  it("Entries_about_different_people_at_the_same_moment_are_told_apart", async () => {
+    // Sixty deactivations in one moment by the same person differ only by who was deactivated: the entry last shown is found by that too.
+    const user = userEvent.setup();
+    const at = minutesAgo(5);
+    const row = (n: number) =>
+      historyRow({
+        at,
+        what: "Person",
+        action: "People:Deactivated",
+        settingKey: null,
+        person: { personId: `00000000-0000-4000-8000-0000000f${String(n).padStart(4, "0")}`, personName: `Person ${String(n)}`, before: null, after: null, administrator: null },
+      });
+    const rows = Array.from({ length: 60 }, (_, i) => row(i + 1));
+    const { fake } = renderPage({ history: rows });
+    expect(await sentences()).toHaveLength(50);
+    fake.setHistory([historyRow({ at: fakeServerNow.toISOString(), actor: "Newest Person" }), ...rows]);
+    await user.click(screen.getByRole("button", { name: "Show more" }));
+    await waitFor(async () => { expect(await sentences()).toHaveLength(61); });
+    const items = within(await list()).getAllByRole("listitem");
+    expect(items[51]).toHaveTextContent("Dana Example deactivated Person 51.");
+    expect(items[51]).toHaveFocus();
+  });
+
+  it("People_changes_read_in_the_dealers_words", async () => {
+    const person = (personName: string, more: Partial<NonNullable<AdminHistory["person"]>> = {}) => ({
+      personId: "00000000-0000-4000-8000-0000000f0002",
+      personName,
+      before: null,
+      after: null,
+      administrator: null,
+      ...more,
+    });
+    const entry = (n: number, action: string, more: Partial<NonNullable<AdminHistory["person"]>> = {}, actor = "Dana Example") =>
+      historyRow({ at: minutesAgo(n), what: "Person", action, actor, settingKey: null, person: person("Sam Example", more) });
+    renderPage({
+      history: [
+        entry(1, "People:Invited", { administrator: false, after: [{ rooftopId: north.rooftopId, roles: ["Salesperson", "BDC Agent"] }] }),
+        entry(2, "People:InvitationSent"),
+        entry(3, "Ops:ResendInvite", {}, staffActor),
+        entry(4, "People:InvitationWithdrawn"),
+        entry(5, "People:InvitedAgain"),
+        entry(6, "People:NameChanged"),
+        entry(7, "People:RolesChanged", {
+          before: [{ rooftopId: north.rooftopId, roles: ["Salesperson"] }],
+          after: [{ rooftopId: north.rooftopId, roles: ["Sales Manager"] }, { rooftopId: south.rooftopId, roles: ["Technician"] }],
+        }),
+        entry(8, "People:MadeAdministrator"),
+        entry(9, "People:NoLongerAdministrator"),
+        entry(10, "People:Deactivated"),
+        entry(11, "People:Reactivated"),
+      ],
+    });
+    expect(await sentences()).toEqual([
+      "Dana Example invited Sam Example as Salesperson and BDC Agent at Example North Store.",
+      "Dana Example sent Sam Example's invitation again.",
+      "DealerDynamo staff sent Sam Example's invitation again.",
+      "Dana Example withdrew Sam Example's invitation.",
+      "Dana Example invited Sam Example again.",
+      "Dana Example changed Sam Example's name.",
+      "Dana Example changed Sam Example's roles: at Example North Store from Salesperson to Sales Manager; at Example South Store from no roles to Technician.",
+      "Dana Example made Sam Example an administrator.",
+      "Dana Example switched off Administrator for Sam Example.",
+      "Dana Example deactivated Sam Example.",
+      "Dana Example reactivated Sam Example.",
+    ]);
+    expect(await axe(document.body)).toHaveNoViolations();
   });
 
   it("A_change_made_meanwhile_with_nothing_older_still_says_so", async () => {

@@ -22,7 +22,7 @@ public static class IdentityTestHost
 
     public const string EnvironmentName = "Development";
 
-    public static ServiceProvider Build(SqlServerFixture sql, IAccountEmailSender? email = null)
+    public static ServiceProvider Build(SqlServerFixture sql, IAccountEmailSender? email = null, Action<IServiceCollection>? configure = null)
     {
         var configuration = new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?> { [LocalKeyEncryptionKeyProvider.ConfigurationKey] = Kek })
@@ -35,6 +35,7 @@ public static class IdentityTestHost
         services.AddSingleton<IAccountEmailSender>(email ?? new CapturingAccountEmailSender());
         services.AddAccountStore(sql.IdentityConnectionString).AddSignInManager();
         services.AddAuthentication();
+        configure?.Invoke(services);
         return services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true, ValidateOnBuild = true });
     }
 

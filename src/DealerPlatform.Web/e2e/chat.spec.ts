@@ -32,7 +32,7 @@ import { startViewAs, stopViewAs } from "./support/viewAs";
 // operator's stored sign-in); both stay open for the whole file, so both live connections stay up from test to test. The tests run in
 // order and build on each other (the conversation grows). The file ends by suspending, reactivating and closing the test dealer, so it is
 // never left waiting in the development database's inbox.
-// Colleague chat cannot be driven here: a dealership has only its first administrator (no way to add a second user yet).
+// Colleague chat (two users of one dealership) is driven in people.spec.ts, where the administrator invites a colleague first.
 //
 // STAFF SEND BUDGET: the server takes at most 30 new messages a minute from one staff account, and every test here sends as the same
 // development operator. This file sends 28 (scenario 2: 1, scenario 1: 1, scenario 5's seed: 24, the dropped connection: 1, forced
@@ -392,6 +392,7 @@ test("while viewing as the dealer there is no chat entry and /chat is not reacha
   const menu = staff.getByRole("navigation", { name: "Main menu" });
   await expect(menu.getByRole("link")).toHaveText([
     "Overview",
+    "People",
     "Onboarding progress",
     "Messaging providers",
     "Messaging settings",

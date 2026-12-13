@@ -175,7 +175,8 @@ name, the campaign sending rate, and whether texting and email are switched on.
 - change contract limits or staff-only settings (do those in the staff console, as yourself);
 - clear a store's own value so that it follows the group value again (do that in the staff console, with a reason);
 - enter, replace or read provider keys (the dealer enters them, or staff enter them in the staff console, never while viewing as the dealer);
-- manage users, roles or sign-in methods;
+- invite, change, deactivate or reactivate the dealer's people, or send them an invitation (the People pages are read only in a session,
+  and the server refuses every People write while viewing as the dealer: 403), or manage roles or sign-in methods;
 - change templates, lead routing rules or sales processes.
 
 **Which dealers.** You can start a session for a Trial, Active or Suspended dealer. You cannot start or renew one for a Closed dealer
@@ -195,14 +196,14 @@ expires has no end entry.
 The dealer administration area shows a dealer's administrators their own account: status and trial end date, whether each channel uses a
 managed or bring-your-own account and whether it is live at every store, onboarding progress (read only, with a plain message for any
 problem), contract limits (read only), this month's usage and warnings per store, approved lead sources (read only), their provider
-connections, and a history of changes.
+connections, their people (section 4.1), and a history of changes.
 
 The overview names the dealer and lists every one of its stores by name. Usage can be read for all stores at once
 (`GET /api/admin/usage/stores`: the group's own usage first, then each store), with the same figures as reading each store on its own.
 Approved lead sources are shown on the "Contract and limits" page.
 
 The history has one entry per change, newest first. Each entry says what changed (a setting, a contract limit, a provider connection, the
-account status, or a staff session starting or ending; the field `what`), which setting and which store where that applies (`settingKey`
+account status, a staff session starting or ending, or a person; the field `what`), which setting and which store where that applies (`settingKey`
 and `rooftopId`), when, and who: the user's name,
 "DealerDynamo staff" for anything staff did, or "DealerDynamo" for the platform itself. It never shows a setting's value, a reason, or a
 staff member's name. A change staff make in the staff console appears once, not twice. When staff replace a contract limit, the history
@@ -223,6 +224,107 @@ cannot open it, and neither can an administrator of only some of the stores.
 
 > When a store is added to a dealer, the dealer's administrators must be given the administrator role at the new store too. Until they
 > are, none of them can open the dealer administration area.
+
+### 4.1 People (user management)
+
+A dealer's administrators add and manage the dealership's own people on the "People" page of the dealer administration area (how they
+use it: the [dealer administration guide](dealer-admin.md), "People"). Staff do not manage a dealer's people: the staff console only
+creates the first administrator with the dealer and can send an administrator's invitation again from the dealer's page, under
+"Administrator invitations" ([staff console guide](staff-console.md), "Sending an administrator's invitation again"; `resendInvite`; it
+shows in the dealer's History as "DealerDynamo staff sent {name}'s invitation again"). While viewing as the dealer, staff see People and
+each person read only.
+
+**What staff see of a dealer's people.** The staff console's dealer read (`GET /ops/tenants/{id}`, `getTenant`) carries
+`pendingAdministrators: [{userId, displayName}]`: the dealership's people who are Invited, have never joined and hold Group Admin at
+every store (invited as administrators). No address, and nothing else about the dealer's people. The dealer's page lists them, each with
+"Send invitation again". `resendInvite` takes the dealership's People lock, as the dealer's own People writes do, so a staff re-send and
+the dealer's "Send again" for the same dealership run one at a time (503 `service-unavailable` if the lock is not granted within 10
+seconds).
+
+**Endpoints** (under `/api/admin`, so the caller must be an administrator, Group Admin, at every store; none is allowed while viewing as
+the dealer):
+
+| Endpoint | Operation | What it does |
+|---|---|---|
+| `GET /api/admin/people` | `adminListPeople` | Everyone: id, name, address, state, `isYou`, `isAdministrator`, invitation expiry, whether the invitation was withdrawn, role ids per store. Readable while viewing as the dealer. |
+| `GET /api/admin/people/options` | `adminGetPeopleOptions` | The stores and the roles that can be given, each with a one-line description (Group Admin left out: it is the Administrator switch). Readable while viewing as the dealer. |
+| `POST /api/admin/people` | `adminInvitePerson` | Invites a person: creates them as Invited with their roles and emails the link. 201 with the person and `invitationSent` (false when the email failed: the person still exists). |
+| `PUT /api/admin/people/{id}` | `adminUpdatePerson` | Name, Administrator and roles per store, in any state. Never the address. |
+| `POST /api/admin/people/{id}/invitation` | `adminSendInvitation` | Send again (a new link; the earlier one stops working), or invite again after a withdrawal. 204. |
+| `POST /api/admin/people/{id}/deactivate` | `adminDeactivatePerson` | Deactivates a person who joined, or withdraws an invitation. 204, also when nothing changes. |
+| `POST /api/admin/people/{id}/reactivate` | `adminReactivatePerson` | Makes a deactivated person who had joined Active again, with the same roles. 204. |
+
+The "view as" header allow-list in the web app is twelve operations: the ten from before and the two People reads. No People write is
+on it, and the server refuses them under impersonation anyway.
+
+**Rules.**
+
+- A person needs Administrator, or at least one role at one store. Administrator gives Group Admin at every store; switching it off
+  removes it everywhere.
+- Name: 1 to 100 characters after trimming, with no hidden or control characters (the zero-width joiners some Persian and Indic names
+  need are allowed). Address: trimmed, at most 254 bytes in UTF-8, one plain mailbox, compared without regard to case; unique within the
+  dealership. Nothing is said about other dealerships: an address that already has an account elsewhere can be invited, and the person
+  is told on the acceptance page that the address already has an account (the invitation stays unaccepted).
+- The invitation lasts 7 days, works once, and only the newest link works. The token is never returned by an endpoint, logged or
+  audited.
+- At most **20 invitation emails per dealership per hour** (invitations, send-agains and invite-agains together, counted only for real
+  attempts). Over
+  it: 429 with `Retry-After`. The limit fails open if Redis is down.
+- **Two guards.** You cannot deactivate yourself or switch off your own Administrator (409 `cannot-change-yourself`). The dealership
+  always keeps at least one Active administrator; an Invited administrator does not count (409 `last-administrator`). Every People write
+  takes a lock for the dealership and then re-reads the caller from the database: a caller who is no longer an Active administrator is
+  refused (403) and nothing changes. Because of that re-check, `last-administrator` cannot be reached through the screens or the API
+  today (the caller is always a remaining Active administrator); it stays as an invariant inside the transaction.
+- Permission changes reach a signed-in person within 60 seconds (the permission cache; the change also evicts the person's cached
+  permissions after it commits). A person **made** an administrator while signed in must reload the page or sign in again before
+  "Administration" appears in their menu (the server lets them in within a minute; the page reads who they are once). A person who
+  **loses** Administrator finds out at their next action in the administration area. A deactivated person is refused on their next
+  request: at once in practice (their cached status is evicted after the change commits), within a minute at most (if that eviction
+  fails, the cache's 60 seconds bound it). On a chat page the app shows "You cannot use this page" by itself only while its tab is
+  visible (its minute re-read is refused); a hidden tab shows it when the person returns to it. On an administration page they see it at
+  their next action or when they return to the tab. The server closes their live chat connections within one re-check interval (`Realtime:RevalidationInterval`,
+  60 seconds); that is covered by the server test `NotificationsHubTests.Disabling_a_user_closes_live_connection_within_one_interval`,
+  not end to end (in the browser the page closes its own connection as soon as its session ends, so the two cannot be told apart).
+
+**Answers.** 400 `validation-failed` with field messages in `errors` (address, name, unknown store or role, Group Admin given as a role, a
+store listed twice, nothing assigned; `administrator` when Administrator is asked for and the dealership has no Group Admin role). 404 for an id that is not the dealer's (another dealer's person looks exactly like one that does
+not exist). 409 `person-address-in-use` (with `personId`), `cannot-change-yourself`, `last-administrator`, `person-not-invitable` (sending
+an invitation to someone who has joined), `person-not-joined` (reactivating someone who never joined). 502 `invite-email-failed` (send
+again: the new invitation stands, its email failed). 429 over the hourly limit. 503 `service-unavailable` when the dealership's People
+lock was not granted within 10 seconds, or after three deadlocks in a row.
+
+**History and audit.** Each change is one History entry in the dealer's words: invited (and as what), invitation sent again, invitation
+withdrawn, invited again, name changed, roles changed (before and after per store), made administrator, Administrator switched off,
+deactivated, reactivated, with who did it; and a staff re-send as "DealerDynamo staff sent {name}'s invitation again". The People History
+rows hold ids, role names and the Administrator flag. The ordinary change rows for the person and their roles (written for every audited
+record) hold the address, the name and, once the person has joined, their sign-in account's subject id, as for any other record, and are
+not shown in History. No token is ever audited. History shows the person's current name.
+
+**Account emails.** Invitations go through the same sender as the staff console's (section 8, "Account emails"): in development to the
+mail folder, elsewhere through the platform's own SendGrid account.
+
+**What is not tested.**
+
+- A real email provider: invitations have only ever been sent to the development mail folder or to a stand-in for SendGrid.
+- A production proxy in front of the API, and more than one API instance (the People lock and the hourly limit are meant to hold across
+  instances, through SQL Server and Redis, but this has not been run).
+- Three deadlocks in a row answering 503 (the retry itself is tested). An invitation being accepted at the same moment as a People change
+  of that person may lose a deadlock too: the acceptance then runs once more from the start, and a second deadlock answers "this link
+  has expired or was already used" (the person asks for a new link); both are tested.
+
+**Known gaps.**
+
+- **The only administrator is gone.** If a dealership's only Active administrator can no longer act (they left the business, or lost
+  their sign-in and recovery codes; another administrator cannot deactivate them, because there is none), nobody at the dealer can open
+  People, and the staff console has no tool to make someone an administrator. Recovery today is a database change by an engineer. The
+  dealer guide advises keeping at least two administrators. (If the administrator only lost their authenticator, DealerDynamo can reset
+  their two-factor; if they never accepted their invitation, staff can send it again from the dealer's page.)
+- Editing a person has no version check: the page warns when its next read shows that someone else changed the person meanwhile, but
+  if two administrators save at about the same time, the last save wins.
+
+**Known limits.** One address belongs to one dealership. Roles cannot be created or edited; dealers choose from the ready-made roles. When
+a store is added, the existing administrators must be given Group Admin there too (the note below). An administrator cannot reset a
+colleague's password or two-factor (the person uses "Forgot your password?", or DealerDynamo resets two-factor). There are no seat limits.
 
 ---
 
@@ -575,14 +677,33 @@ live, check these with real provider accounts (some items need only a test deale
       link: a STOP, an unsubscribe event and an unsubscribe link while a test dealer is Suspended, each recorded (and the STOP confirmed).
 - [ ] **Two Workers releasing at once.** With two Workers running, reactivate a test dealer with held leads and held texts from a new
       number, and confirm each lead appears exactly once, in arrival order, with one customer per new number.
-- [ ] **Account emails.** Invitations and password resets are sent through the platform's own SendGrid account. Set
+- [ ] **Account emails.** Invitations (from the staff console and from a dealer's People page) and password resets are sent through the
+      platform's own SendGrid account. Set
       `Account:Email:Provider` to `SendGrid`, `Account:Email:FromAddress` to an address on a domain that account has authenticated,
       and `Account:Email:ApiKey` (Key Vault or environment, `Account__Email__ApiKey`) to a key with the **Mail Send** permission only, not
       the parent key. Optional: `Account:Email:FromName` (default `DealerDynamo`) and `Account:Email:Region` (`Global` or `Eu`, default
       `Global`). Without these the API refuses to start outside Development. The sender has only been tested against a stand-in for
       SendGrid: send a real invitation and a real password reset to a test mailbox, and check that the link in each opens the right page
-      and that it was not rewritten by click tracking (the platform turns click and open tracking off for these messages). If SendGrid
-      refuses or does not answer within 10 seconds, the invitation is kept and the console says the email was not sent; send it again.
+      and that it was not rewritten or added to (the platform turns click, open, subscription and Google Analytics tracking off for these
+      messages). If SendGrid refuses or does not answer within 10 seconds, the invitation is kept and the console says the email was not
+      sent; send it again (on People: "Send again"). Password resets are sent in the background, so the answer to "Forgot password" never
+      waits on SendGrid. What that means in operation:
+        - The reset queue is in memory, one per API instance, and holds 500 emails; when it is full, a new reset is dropped and an error is
+          logged. One worker sends them one at a time, each with SendGrid's 10-second timeout, so a provider outage delays every reset behind
+          it (and fills the queue). A reset that fails is only logged (with the error type). A crash loses whatever is queued; a stop loses what is
+          still queued after its 5 seconds of sending. The person asks again.
+        - The API checks at start-up only that a key is present and is a single word: a wrong or revoked key passes and shows only at the first
+          send (as the not-sent lines below).
+        - Alert on these log lines (their message templates, as in the code):
+          - `An account email of kind {Kind} was dropped: the send queue is full.` (Error)
+          - `A queued account email of kind {Kind} was not sent ({ErrorType}).` (Error)
+          - `The account email queue stopped unexpectedly: queued account emails are no longer sent until the API restarts.` (Critical:
+            restart the API)
+          - `The invitation email of user {UserId} in tenant {TenantId} was not sent ({ErrorType})` (Error)
+          - `Account email of kind {Kind} to a recipient at {RecipientDomain} was not sent ({Code}, {ExceptionType}).` (Warning, from the
+            SendGrid sender; a code of `sendgrid-http-401` or `sendgrid-http-403` means the key is wrong, revoked or lacks Mail Send)
+          - `An account email of kind {Kind} was dropped: the API is shutting down.` (Warning, expected around a deploy)
+        - A dealer who keeps seeing "the email could not be sent" is told (in their guide) to contact DealerDynamo: look for the lines above.
 - [ ] **Read committed snapshot must be on.** The production database must have "read committed snapshot" switched on (`SELECT
       is_read_committed_snapshot_on FROM sys.databases WHERE name = DB_NAME()` answers 1). If it is off, a status change can wait (up to
       the database command timeout) behind a lead that is being processed at that moment, and a user's chat send and their own unread
@@ -610,9 +731,13 @@ Chat has two parts: the **support conversation** between each dealership and Dea
 **one-to-one conversations between the users of a dealership**, with a status. Staff take part in the first only. How staff use it is in
 the [dealer chat guide](chat.md); what the dealer sees is in the [dealer administration guide](dealer-admin.md), under "Chat".
 
-Until user management exists, a dealership has only its first administrator, so colleague chat has nobody to talk to yet: the
-Colleagues page says "Nobody else at your dealership can chat yet". It is built and tested, and works as soon as a dealership has a
-second user.
+A dealership's administrators add people on the People page (section 4.1); each person appears in their colleagues' chat once they have
+accepted their invitation. Until anyone has, the Colleagues page says "Nobody else at your dealership can chat yet". The end-to-end
+suite (`people.spec.ts`) invites a colleague, has them accept, and runs a colleague conversation in both directions without a reload;
+it then deactivates the colleague, whose next request is refused and whose chat page ends on the access-denied page by itself within
+about a minute, with no live connection left open, while the administrator can still read the conversation but not write in it. That
+the server itself closes a deactivated person's live connection within one re-check interval is proven by the server test
+`NotificationsHubTests.Disabling_a_user_closes_live_connection_within_one_interval` (9.3), not end to end.
 
 ### 9.1 Who can use what
 

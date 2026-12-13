@@ -15,30 +15,44 @@ import { useAdminArea } from "./AdminAreaContext";
 import { adminPrefix, AdminAreaLeftError, isRunCurrent, noteRun, samePrefix, type AdminPrefix, type RunNote } from "./adminKeys";
 import { sessionEndReasonOf, type SessionEndReason } from "./sessionEnd";
 
-/** The area's writes: a setting change, the dealer's clear of a store's value, and the dealer's provider keys. */
-export type AdminPutPath = "/api/settings/{key}" | "/api/admin/connections/{connectionId}/secret";
+/**
+ * The area's writes: a setting change, the dealer's clear of a store's value, the dealer's provider keys, and the People writes (user
+ * management: invite, change, send an invitation, deactivate, reactivate). Only the setting change is on the impersonation allow-list.
+ */
+export type AdminPutPath = "/api/settings/{key}" | "/api/admin/connections/{connectionId}/secret" | "/api/admin/people/{id}";
+export type AdminPostPath =
+  | "/api/admin/people"
+  | "/api/admin/people/{id}/invitation"
+  | "/api/admin/people/{id}/deactivate"
+  | "/api/admin/people/{id}/reactivate";
 export type AdminDeletePath = "/api/settings/{key}";
 
-const areaWrites: readonly { method: "PUT" | "DELETE"; path: string }[] = [
+const areaWrites: readonly { method: "PUT" | "POST" | "DELETE"; path: string }[] = [
   { method: "PUT", path: "/api/settings/{key}" },
   { method: "PUT", path: "/api/admin/connections/{connectionId}/secret" },
   { method: "DELETE", path: "/api/settings/{key}" },
+  { method: "PUT", path: "/api/admin/people/{id}" },
+  { method: "POST", path: "/api/admin/people" },
+  { method: "POST", path: "/api/admin/people/{id}/invitation" },
+  { method: "POST", path: "/api/admin/people/{id}/deactivate" },
+  { method: "POST", path: "/api/admin/people/{id}/reactivate" },
 ];
 
 type AnyMedia = `${string}/${string}`;
-type AdminWrite<Paths extends keyof ClientPaths, M extends "put" | "delete"> = <P extends Paths, Init extends MaybeOptionalInit<ClientPaths[P], M>>(
+type AdminWrite<Paths extends keyof ClientPaths, M extends "put" | "post" | "delete"> = <P extends Paths, Init extends MaybeOptionalInit<ClientPaths[P], M>>(
   url: P,
   init: Init & { headers?: never },
 ) => Promise<FetchResponse<Extract<ClientPaths[P][M], Record<string | number, unknown>>, Init, AnyMedia>>;
 
 /**
- * The client a mutation function of the area writes with: only the area's three writes, bound to the session `mutate()` was called
- * in (it wraps the client `useAppMutation` hands over). In view-as mode only `PUT /api/settings/{key}` is sent, with the two
- * impersonation headers; the clear and the key write are refused before anything is sent (`NotWhileViewingError`). The headers are
- * the hook's: a request naming either is refused (`ImpersonationHeaderError`).
+ * The client a mutation function of the area writes with: only the area's own writes (`areaWrites`), bound to the session `mutate()` was
+ * called in (it wraps the client `useAppMutation` hands over). In view-as mode only `PUT /api/settings/{key}` is sent, with the two
+ * impersonation headers; every other write (the clear, the key write, the People writes) is refused before anything is sent
+ * (`NotWhileViewingError`). The headers are the hook's: a request naming either is refused (`ImpersonationHeaderError`).
  */
 export interface AdminApi {
   PUT: AdminWrite<AdminPutPath, "put">;
+  POST: AdminWrite<AdminPostPath, "post">;
   DELETE: AdminWrite<AdminDeletePath, "delete">;
 }
 
@@ -76,13 +90,13 @@ type LooseWrite = (url: string, init: LooseInit) => Promise<LooseResult>;
 /**
  * The boundary of this file, both ways: openapi-fetch's typed methods cannot be called with a path that is a type parameter, so the
  * session's client is used here as `LooseWrite` (same function, path as a string), and the checked wrapper is handed to screens
- * as `AdminApi`, whose types are openapi-fetch's own for the three paths.
+ * as `AdminApi`, whose types are openapi-fetch's own for the area's paths.
  */
 function adminApi(api: ApiClient, note: RunNote, report: (reason: SessionEndReason) => void, live: () => boolean): AdminApi {
   // The area the write was started in, from its note: never the area of a later render.
   const [, mode, tenantId, session] = note.prefix;
   const write =
-    (method: "PUT" | "DELETE", inner: LooseWrite): LooseWrite =>
+    (method: "PUT" | "POST" | "DELETE", inner: LooseWrite): LooseWrite =>
     async (url, init) => {
       if (!areaWrites.some((w) => w.method === method && w.path === url)) {
         throw new Error("The area writes only to its own endpoints.");
@@ -109,6 +123,7 @@ function adminApi(api: ApiClient, note: RunNote, report: (reason: SessionEndReas
     };
   const checked = {
     PUT: write("PUT", api.PUT as unknown as LooseWrite),
+    POST: write("POST", api.POST as unknown as LooseWrite),
     DELETE: write("DELETE", api.DELETE as unknown as LooseWrite),
   };
   return checked as unknown as AdminApi;

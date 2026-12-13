@@ -47,21 +47,50 @@ function invitesTo(email: string): { path: string; mail: MailFile }[] {
     });
 }
 
+/** The token in one invitation's link, or a clear error when the link carries none. */
+function tokenOf(mail: MailFile): string {
+  const token = new URL(mail.link).searchParams.get("token");
+  if (token === null || token === "") throw new Error("The invitation link carries no token.");
+  return token;
+}
+
+/** Waits until at least `count` invitations to `email` are in the mail folder. */
+async function waitForInvites(email: string, count: number): Promise<void> {
+  await expect
+    .poll(() => invitesTo(email).length, {
+      message: `Fewer than ${String(count)} invitations to ${email} in ${mailFolder()}. Is the API running from the AppHost (which sets Account:DevelopmentMailFolder)?`,
+      timeout: 15_000,
+    })
+    .toBeGreaterThanOrEqual(count);
+}
+
 /**
  * The token of the latest invitation sent to `email`. The emailed link points at the configured public address (`Account:InviteUrl`,
  * https://localhost in development), so specs open `/account/accept-invite?token=...` at their own address instead.
  */
 export async function invitationToken(email: string): Promise<string> {
-  await expect
-    .poll(() => invitesTo(email).length, {
-      message: `No invitation to ${email} in ${mailFolder()}. Is the API running from the AppHost (which sets Account:DevelopmentMailFolder)?`,
-      timeout: 15_000,
-    })
-    .toBeGreaterThan(0);
+  await waitForInvites(email, 1);
   const latest = invitesTo(email).at(-1);
-  const token = latest === undefined ? null : new URL(latest.mail.link).searchParams.get("token");
+  if (latest === undefined) throw new Error(`No invitation to ${email}.`);
   // The token is read once: the file is removed so an invitation does not stay on disk longer than the test needs it.
-  if (latest !== undefined) rmSync(latest.path, { force: true });
-  if (token === null || token === "") throw new Error("The invitation link carries no token.");
-  return token;
+  rmSync(latest.path, { force: true });
+  return tokenOf(latest.mail);
+}
+
+/** One invitation as read from the mail folder: where its link leads (without the token) and the token itself. */
+export interface ReadInvitation {
+  /** The link's path, for example `/account/accept-invite`. */
+  path: string;
+  token: string;
+}
+
+/**
+ * Every invitation sent to `email`, oldest first, once there are at least `count`. Every file read is removed (so no token, used or
+ * voided, stays on disk after the test has it).
+ */
+export async function invitationTokens(email: string, count = 1): Promise<ReadInvitation[]> {
+  await waitForInvites(email, count);
+  const found = invitesTo(email);
+  for (const { path } of found) rmSync(path, { force: true });
+  return found.map(({ mail }) => ({ path: new URL(mail.link).pathname, token: tokenOf(mail) }));
 }

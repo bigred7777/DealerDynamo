@@ -11,11 +11,21 @@ namespace DealerPlatform.Identity;
 /// Turns an invite into an account. Runs on the dp_identity connection (<see cref="AccountsDbContext"/>): finds the invite by the
 /// SHA-256 of the token, creates the <see cref="IdentityAccount"/> (address from the invite, confirmed because following the
 /// emailed link proves it), then links it with <c>platform.usp_AcceptInviteLink</c>, all in one transaction: if linking fails the
-/// account is rolled back.
+/// account is rolled back. A deadlock runs it once more from the start (<see cref="Attempts"/>).
 /// </summary>
 public sealed class InviteService(AccountsDbContext db, UserManager<IdentityAccount> users, TimeProvider time)
 {
     private const int InvalidInviteError = 50046;
+
+    /// <summary>SQL Server chose the transaction as a deadlock victim.</summary>
+    private const int DeadlockError = 1205;
+
+    /// <summary>
+    /// How many times the acceptance runs when SQL Server picks it as a deadlock victim (a People change of the same person at the same moment
+    /// takes its locks in the other order). Each attempt starts from the beginning in a new transaction on a fresh connection (the account the
+    /// lost attempt created was rolled back with it); a second deadlock answers <see cref="InviteAcceptanceStatus.InvalidInvite"/>, never 500.
+    /// </summary>
+    internal const int Attempts = 2;
 
     public async Task<InviteAcceptance> AcceptAsync(string rawTokenBase64Url, string password, CancellationToken ct)
     {
@@ -23,6 +33,28 @@ public sealed class InviteService(AccountsDbContext db, UserManager<IdentityAcco
         if (!TryHash(rawTokenBase64Url, out var hash))
             return InviteAcceptance.Failed(InviteAcceptanceStatus.InvalidInvite);
 
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                return await AcceptOnceAsync(hash, password, ct);
+            }
+            catch (Exception e) when (IsDeadlock(e))
+            {
+                // Rolled back by SQL Server. The connection was closed (it may hold the invite's tenant pinned in SESSION_CONTEXT); the pool
+                // resets it before the next attempt opens it again.
+                db.ChangeTracker.Clear();
+                if (attempt >= Attempts)
+                    return InviteAcceptance.Failed(InviteAcceptanceStatus.InvalidInvite);
+            }
+        }
+    }
+
+    private static bool IsDeadlock(Exception e) =>
+        e is SqlException { Number: DeadlockError } || e.InnerException is SqlException { Number: DeadlockError };
+
+    private async Task<InviteAcceptance> AcceptOnceAsync(byte[] hash, string password, CancellationToken ct)
+    {
         var now = time.GetUtcNow().UtcDateTime;
         try
         {

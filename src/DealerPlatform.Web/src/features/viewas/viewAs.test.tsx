@@ -17,6 +17,7 @@ import { declareNoChat, declareNoOpsChat, expectNoChatRequests } from "../../tes
 import { fakeAccountServer } from "../../test/fakeAccount";
 import { fakeRealtime } from "../../test/fakeRealtime";
 import { adminConnection, fakeAdminServer, fakeSessionId, liveSession, type AdminEntitlement, type SessionFixture } from "../../test/fixtures/admin";
+import { fakePersonId } from "../../test/fixtures/people";
 import { anyDealerOnboarding } from "../../test/fixtures/onboarding";
 import { fakeDealer, fakeRooftopId, fakeServerNow, fakeTenantList, tenantDetail, tenantSummary } from "../../test/fixtures/tenants";
 import { problemResponse } from "../../test/handlers";
@@ -255,7 +256,7 @@ describe("starting a view", () => {
     const rig = setup({ route: paths.viewAs(tenantId).overview, sessions: [liveSession(1)] });
     await nameShown();
     const menu = screen.getByRole("navigation", { name: "Main menu" });
-    expect(within(menu).getAllByRole("listitem")).toHaveLength(7);
+    expect(within(menu).getAllByRole("listitem")).toHaveLength(8);
     expect(within(menu).queryByRole("link", { name: /Chat/ })).not.toBeInTheDocument();
     expect(screen.queryByText(/Chat/)).not.toBeInTheDocument();
     expect(rig.app.queryClient.getQueryCache().findAll({ queryKey: ["chat"] })).toHaveLength(0);
@@ -574,7 +575,7 @@ describe("the banner", () => {
   it("Banner_is_on_every_page_of_the_view", async () => {
     const rig = setup({ route: paths.viewAs(tenantId).overview, sessions: [liveSession(1)], status: "Suspended" });
     await findBanner();
-    for (const label of ["Overview", "Onboarding progress", "Messaging providers", "Messaging settings", "Contract and limits", "Usage", "History"]) {
+    for (const label of ["Overview", "People", "Onboarding progress", "Messaging providers", "Messaging settings", "Contract and limits", "Usage", "History"]) {
       await rig.user.click(within(screen.getByRole("navigation", { name: "Main menu" })).getByRole("link", { name: label }));
       expect(await screen.findByRole("heading", { level: 1, name: label })).toBeInTheDocument();
       expect(banner()).toHaveTextContent(`You are viewing as ${name}' administrator.`);
@@ -584,8 +585,8 @@ describe("the banner", () => {
         expect(document.title).toBe(`Viewing as ${name} · ${label} · DealerDynamo`);
       });
     }
-    // The area's seven pages and no chat entry: staff never see chat while viewing as the dealer.
-    expect(within(screen.getByRole("navigation", { name: "Main menu" })).getAllByRole("listitem")).toHaveLength(7);
+    // The area's eight pages and no chat entry: staff never see chat while viewing as the dealer.
+    expect(within(screen.getByRole("navigation", { name: "Main menu" })).getAllByRole("listitem")).toHaveLength(8);
     expect(within(screen.getByRole("navigation", { name: "Main menu" })).queryByRole("link", { name: /Chat/ })).not.toBeInTheDocument();
     expect(await axe(document.body)).toHaveNoViolations();
   });
@@ -932,6 +933,21 @@ describe("isolation and requests", () => {
     expect(rig.sent.filter((r) => r.path.endsWith("/secret"))).toEqual([]);
   });
 
+  it("People_page_in_the_view_lists_people_read_only_and_writes_nothing", async () => {
+    const rig = setup({ route: paths.viewAs(tenantId).people, sessions: [liveSession(1)] });
+    await findBanner();
+    expect(await screen.findByRole("heading", { level: 2, name: "Active (1)" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Dana Example" })).toHaveAttribute("href", paths.viewAs(tenantId).person(fakePersonId(1)));
+    // No invite control and no "You": the staff member is nobody on the dealer's list.
+    expect(screen.queryByRole("link", { name: /Invite/ })).not.toBeInTheDocument();
+    expect(screen.queryByText("You")).not.toBeInTheDocument();
+    await appSettled();
+    const people = rig.sent.filter((r) => r.path.startsWith("/api/admin/people"));
+    expect(people.map((r) => `${r.method} ${r.path}`)).toEqual(["GET /api/admin/people"]);
+    expect(people.every((r) => r.tenant === tenantId && r.session === fakeSessionId(1))).toBe(true);
+    expect(rig.sent.filter((r) => r.path.startsWith("/api/") && r.method !== "GET")).toEqual([]);
+  });
+
   it("The_session_id_is_never_in_storage_the_url_or_the_console", async () => {
     const setItem = vi.spyOn(Storage.prototype, "setItem");
     const cookie = vi.spyOn(Document.prototype, "cookie", "set");
@@ -1186,5 +1202,47 @@ describe("fix round 1", () => {
     await advance(rig.clock, 60_000);
     observer.disconnect();
     expect(said.filter((text) => text !== "")).toEqual(["5 minutes left. Choose Stay 30 more minutes to carry on viewing."]);
+  });
+});
+
+describe("People addresses under the view (final review C5)", () => {
+  const dana = fakePersonId(1);
+  const base = `/view-as/${tenantId}/people`;
+  const addresses = [
+    `${base}/invite`,
+    `${base}/invite/`,
+    `${base}/invite`.toUpperCase(),
+    `${base}/${dana}`,
+    `${base}/${dana}/`,
+    `${base}/${dana}`.toUpperCase(),
+  ];
+
+  it.each(addresses)("%s on the app's own route table sends no write and shows no button or form control in main", async (address) => {
+    server.use(
+      ...fakeAccountServer({ kind: "staff", session: "full" }).handlers,
+      ...fakeAdminServer({ tenantId, caller: "operator", name, sessions: [liveSession(1)], rooftops: [north] }).handlers,
+      ...fakeDealer(tenantDetail({ id: tenantId, name, status: "Active" })).handlers,
+      ...anyDealerOnboarding(),
+    );
+    const sent: string[] = [];
+    const listener = ({ request }: { request: Request }) => {
+      sent.push(`${request.method} ${new URL(request.url).pathname}`);
+    };
+    server.events.on("request:start", listener);
+    recorders.push(() => {
+      server.events.removeListener("request:start", listener);
+    });
+    const app = renderApp(address);
+    appLocation = () => app.location();
+    expect(await screen.findByRole("region", { name: "Viewing as the dealer" })).toBeInTheDocument();
+    // The page has settled into whatever it shows for this address (a person, read-only, or the area's not-found page).
+    expect(await screen.findByRole("heading", { level: 1 })).toBeInTheDocument();
+    await act(async () => {
+      await appSettled();
+    });
+    const main = screen.getByRole("main");
+    expect(within(main).queryAllByRole("button").filter((b) => !b.closest('[aria-label="Viewing as the dealer"]'))).toEqual([]);
+    expect(main.querySelectorAll("input, select, textarea, form")).toHaveLength(0);
+    expect(sent.filter((r) => !r.startsWith("GET "))).toEqual([]);
   });
 });

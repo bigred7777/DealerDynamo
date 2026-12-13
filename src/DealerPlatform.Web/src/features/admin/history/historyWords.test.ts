@@ -54,4 +54,96 @@ describe("historySentence", () => {
     expect(sentence({ actor: "Dana Example" })).toMatch(/^Dana Example changed/);
     expect(sentence({ actor: "DealerDynamo" })).toMatch(/^DealerDynamo changed/);
   });
+
+  describe("people", () => {
+    const south = { rooftopId: fakeRooftopId(2), name: "Example South Store" };
+    const two = [north, south];
+    const personId = "00000000-0000-4000-8000-0000000f0002";
+    const about = (action: string, person: Partial<NonNullable<AdminHistory["person"]>> = {}, actor = "Dana Example", in2 = stores) =>
+      historySentence(
+        historyRow({
+          what: "Person",
+          action,
+          actor,
+          settingKey: null,
+          person: { personId, personName: "Sam Example", before: null, after: null, administrator: null, ...person },
+        }),
+        in2,
+      );
+    const at = (rooftopId: string, ...roles: string[]) => ({ rooftopId, roles });
+
+    it("Every_people_action_has_its_sentence", () => {
+      const cases: [string, string][] = [
+        ["People:InvitationSent", "Dana Example sent Sam Example's invitation again."],
+        ["People:InvitationWithdrawn", "Dana Example withdrew Sam Example's invitation."],
+        ["People:InvitedAgain", "Dana Example invited Sam Example again."],
+        ["People:NameChanged", "Dana Example changed Sam Example's name."],
+        ["People:MadeAdministrator", "Dana Example made Sam Example an administrator."],
+        ["People:NoLongerAdministrator", "Dana Example switched off Administrator for Sam Example."],
+        ["People:Deactivated", "Dana Example deactivated Sam Example."],
+        ["People:Reactivated", "Dana Example reactivated Sam Example."],
+        ["People:Invited", "Dana Example invited Sam Example."],
+        ["People:RolesChanged", "Dana Example changed Sam Example's roles."],
+        ["People:Promoted", "Dana Example made a change to Sam Example (People:Promoted)."],
+      ];
+      for (const [action, expected] of cases) expect(about(action)).toBe(expected);
+      // The staff console's re-send: an invitation sent again by DealerDynamo staff.
+      expect(about("Ops:ResendInvite", {}, staffActor)).toBe("DealerDynamo staff sent Sam Example's invitation again.");
+      // A person not found any more, or with a blank name, is "someone".
+      expect(about("People:Deactivated", { personName: null })).toBe("Dana Example deactivated someone.");
+      expect(about("People:Invited", { personName: "" })).toBe("Dana Example invited someone.");
+      expect(about("People:NameChanged", { personName: "   " })).toBe("Dana Example changed someone's name.");
+    });
+
+    it("An_invitation_says_as_what", () => {
+      expect(about("People:Invited", { administrator: true, after: [] })).toBe("Dana Example invited Sam Example as an administrator.");
+      expect(about("People:Invited", { administrator: false, after: [at(north.rooftopId, "Salesperson")] })).toBe(
+        "Dana Example invited Sam Example as Salesperson at Example North Store.",
+      );
+      expect(about("People:Invited", { administrator: true, after: [at(north.rooftopId, "Salesperson", "BDC Agent", "Sales Manager")] })).toBe(
+        "Dana Example invited Sam Example as an administrator, and as Salesperson, BDC Agent and Sales Manager at Example North Store.",
+      );
+      expect(
+        about(
+          "People:Invited",
+          { administrator: false, after: [at(north.rooftopId, "Salesperson"), at(south.rooftopId), at(unlisted, "Technician", "Office")] },
+          "Dana Example",
+          two,
+        ),
+      ).toBe("Dana Example invited Sam Example as Salesperson at Example North Store, and as Technician and Office at a store not on your list.");
+    });
+
+    it("A_roles_change_says_what_changed_at_each_store", () => {
+      expect(about("People:RolesChanged", { before: [at(north.rooftopId, "Salesperson")], after: [at(north.rooftopId, "Salesperson", "Sales Manager")] })).toBe(
+        "Dana Example changed Sam Example's roles at Example North Store from Salesperson to Salesperson and Sales Manager.",
+      );
+      expect(about("People:RolesChanged", { before: [at(north.rooftopId, "Salesperson")], after: [] })).toBe(
+        "Dana Example changed Sam Example's roles at Example North Store from Salesperson to no roles.",
+      );
+      expect(
+        about(
+          "People:RolesChanged",
+          {
+            before: [at(north.rooftopId, "Salesperson"), at(south.rooftopId, "Technician")],
+            after: [at(north.rooftopId, "Sales Manager"), at(south.rooftopId, "Technician")],
+          },
+          "Dana Example",
+          two,
+        ),
+      ).toBe("Dana Example changed Sam Example's roles at Example North Store from Salesperson to Sales Manager.");
+      expect(
+        about(
+          "People:RolesChanged",
+          { before: [at(north.rooftopId, "Salesperson")], after: [at(north.rooftopId, "Sales Manager"), at(south.rooftopId, "Technician")] },
+          "Dana Example",
+          two,
+        ),
+      ).toBe("Dana Example changed Sam Example's roles: at Example North Store from Salesperson to Sales Manager; at Example South Store from no roles to Technician.");
+      // Nothing to compare, or nothing that differs: the plain sentence.
+      expect(about("People:RolesChanged", { before: null, after: [at(north.rooftopId, "Office")] })).toBe("Dana Example changed Sam Example's roles.");
+      expect(about("People:RolesChanged", { before: [at(north.rooftopId, "Office")], after: [at(north.rooftopId, "Office")] })).toBe(
+        "Dana Example changed Sam Example's roles.",
+      );
+    });
+  });
 });

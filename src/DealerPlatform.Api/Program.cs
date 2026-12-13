@@ -34,6 +34,13 @@ builder.Services.AddPlatformServices(builder.Configuration);
 builder.Services.AddPlatformAuth(builder.Configuration);
 // User management Task 1 (U16): account emails through the platform's own SendGrid account when Account:Email:* is set.
 builder.Services.AddAccountEmail(builder.Configuration);
+// Fix round 1: forgot-password sends through a background queue, so its answer never waits on the provider.
+builder.Services.AddAccountEmailQueue();
+// User management Task 2: invitation emails (staff console and People) are created and sent through one service.
+builder.Services.AddSingleton<InvitationSender>();
+// User management Task 3: the People writes' hourly invitation limit and their cache evictions after a change.
+builder.Services.AddSingleton<PeopleInvitationLimit>();
+builder.Services.AddSingleton<PeopleCacheEvictions>();
 // Plan 7 Task 11: in Development only, account emails go to the folder the AppHost names (for the local end-to-end tests).
 builder.Services.AddDevelopmentMailFolder(builder.Configuration, builder.Environment);
 builder.Services.AddPlatformProblemDetails();

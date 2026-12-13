@@ -116,6 +116,7 @@ public static class OpenApiSetup
             ["status"] = ConnectionStatuses,
         },
         [typeof(AdminEndpoints.HistoryView)] = new() { ["what"] = AdminEndpoints.HistoryWhat.All },
+        [typeof(AdminEndpoints.PersonView)] = new() { ["state"] = AdminEndpoints.PersonState.All },
         // Chat plan Task 2: a conversation is the support one or a direct one.
         [typeof(ChatEndpoints.ChatThreadView)] = new() { ["kind"] = Enum.GetNames<ChatThreadKind>() },
         // Chat plan Task 3: what colleagues see, and what a heartbeat says.
@@ -458,6 +459,8 @@ public static class OpenApiSetup
                 ],
             },
             ["blockingStep"] = Text("Onboarding: the earlier step to finish first (onboarding-out-of-order)."),
+            // User management Task 3: an invitation to an address a person of the dealership already has names that person.
+            ["personId"] = Text("People: the person of this dealership who already has the address (person-address-in-use).", format: "uuid"),
             // Staff console Task 15: the webhook refusals of the SendGrid connect action name the hosts as data.
             ["webhookHosts"] = new OpenApiSchema
             {

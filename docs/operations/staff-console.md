@@ -60,7 +60,8 @@ filters are part of the page's address, so you can send someone a link to the sa
 - **Administrator's name** and **email address**: the dealer's first administrator, who gets an invitation email to set a password.
 
 "Create dealer" creates the dealer on Trial, with no trial end date, and opens its page. If the dealer was created but the invitation
-email could not be sent, the dealer's page says so and offers to send it again.
+email could not be sent, the dealer's page says so and offers to send it again. Later, until the administrator joins, the dealer's page
+lists them under "Administrator invitations" (see "Sending an administrator's invitation again" below).
 
 If the console gets no answer while saving, it says that nothing was confirmed and links to the dealer list searched for the name (in a
 new tab), so you can check whether the dealer exists before you try again. The form keeps what you typed. Pressing "Create dealer" again
@@ -74,7 +75,38 @@ found, tick "Create another dealer with this name" only if you really need a sec
 The dealer's page shows its name, its account status, how many stores it has, **"Open chat"** (the dealer's support conversation, see
 the [dealer chat guide](chat.md); offered for every status), "View as dealer admin" and "Change status". Below are four tabs:
 **Texting**, **Email**, **Contract limits** and **Settings**. A closed dealer's page says "This dealer is closed", and nothing on it can
-be changed; "Open chat" stays, to read the conversation.
+be changed; "Open chat" stays, to read the conversation. Above the tabs, "Administrator invitations" lists any administrator who has not
+accepted their invitation yet (next section).
+
+### Sending an administrator's invitation again
+
+When someone was invited as an administrator (the first administrator you named when creating the dealer, or one the dealer invited as
+an administrator) and has not accepted yet, the dealer's page shows a section **"Administrator invitations"** above the tabs, with one
+line per person: "{Name} has not accepted the invitation yet." and a button **"Send invitation again"**. The section is not there when
+nobody is waiting; it shows each person's name only, never their address. Use it when the administrator says the email never came, or
+when their 7-day link has expired.
+
+"Send invitation again" makes a new link, which works for 7 days, and emails it; the earlier link stops working. What the line then says:
+
+- "The invitation was sent to {Name} again. The earlier link no longer works.": done.
+- "A new invitation was made, but the email could not be sent. Try again later.": the new link exists but its email did not go out
+  (the email service failed); press the button again later. If it keeps happening, tell engineering (section 8 of the
+  [staff guide to dealer accounts](admin-console.md), "Account emails").
+- "{Name} has already accepted.": they joined meanwhile; there is nothing to send, and the button goes. Reload to see the section without
+  them.
+- "The dealer's people are being changed right now. Try again in a moment.": one of the dealer's administrators is changing their
+  people at this very moment; try again.
+- Anything else: "The invitation was not sent again." with the reason.
+
+The dealer's History shows each send as "DealerDynamo staff sent {name}'s invitation again", never your name. These sends do not count
+toward the dealer's limit of 20 invitation emails an hour. The section is there for every account status, Closed included, because the
+server sends for a closed dealer too.
+
+**Known gap: the only administrator is gone.** The console can send an invitation again, but it cannot make anyone an administrator. If
+a dealership's only active administrator has left, or has lost their sign-in (and their recovery codes), nobody at the dealer can open
+People, and there is no console tool to appoint a new administrator: recovery today is a database change by an engineer. Resetting a
+lost authenticator is the separate two-factor reset; an administrator who never joined just needs their invitation sent again (above).
+The dealer guide tells dealers to keep at least two administrators and to contact DealerDynamo if none of them can sign in.
 
 ### Changing status
 
@@ -336,8 +368,8 @@ computer's clock says.
 from that moment. A view can last at most 8 hours from its start; near that point the banner says when it must end. A view that has
 already run out cannot be extended: start a new one, with a reason.
 
-**What you can do.** Look at every page of the dealer's area, and change the dealer's messaging settings (the ones the dealer could
-change themselves).
+**What you can do.** Look at every page of the dealer's area, People included (who has an account or an invitation, and each person's
+roles), and change the dealer's messaging settings (the ones the dealer could change themselves).
 
 **What you cannot do.** The pages hide what you cannot do, and the server refuses it anyway:
 
@@ -347,6 +379,9 @@ change themselves).
 - see, enter or replace the dealer's provider keys (the Messaging providers page shows a note instead; enter keys in the Keys step of
   the texting or email wizard, as yourself);
 - clear a store's own value (do that on the dealer's Settings tab, with a reason);
+- invite, change, deactivate or reactivate any of the dealer's people, or send them an invitation (the dealer's administrators do that
+  on their People page). The only invitations the console sends again are those of administrators who have not joined, from the
+  dealer's own page, as yourself ("Sending an administrator's invitation again");
 - change contract limits, the account status or anything else outside the dealer's settings (use the staff console, as yourself).
 
 **How it ends.**

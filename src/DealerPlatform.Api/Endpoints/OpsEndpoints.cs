@@ -1,4 +1,3 @@
-using System.Buffers.Text;
 using System.Data;
 using System.Security.Claims;
 using System.Text.Json;
@@ -10,10 +9,8 @@ using DealerPlatform.Data.Auditing;
 using DealerPlatform.Data.Interceptors;
 using DealerPlatform.Data.Tenancy;
 using DealerPlatform.Identity;
-using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Options;
 using StackExchange.Redis;
 
 namespace DealerPlatform.Api.Endpoints;
@@ -97,8 +94,8 @@ public static partial class OpsEndpoints
     }
 
     private static async Task<IResult> CreateTenantAsync(
-        CreateTenantRequest body, HttpContext context, ApiConnectionStrings connections, RequestTenantContext request, IAccountEmailSender emails,
-        IOptions<AccountLinkOptions> links, ILoggerFactory loggers, CancellationToken ct)
+        CreateTenantRequest body, HttpContext context, ApiConnectionStrings connections, RequestTenantContext request, InvitationSender invitations,
+        ILoggerFactory loggers, CancellationToken ct)
     {
         if (Invalid(body.Name, 100) || Invalid(body.PlanCode, 40) || Invalid(body.RooftopName, 100) || Invalid(body.DealerCode, 40)
             || Invalid(body.TimeZone, 100) || Invalid(body.AdminEmail, 320) || Invalid(body.AdminDisplayName, 100) || !body.AdminEmail!.Contains('@', StringComparison.Ordinal))
@@ -137,17 +134,8 @@ public static partial class OpsEndpoints
         }
         LogCreated(log, subject, tenantId);
 
-        // The tenant exists now; a failed email does not undo it (the operator re-sends the invite).
-        var sent = true;
-        try
-        {
-            await emails.SendAsync(new AccountEmail(AccountEmailKind.Invite, body.AdminEmail.Trim(), InviteLink(links.Value, token)), CancellationToken.None);
-        }
-        catch (Exception e) when (e is not OperationCanceledException)
-        {
-            sent = false;
-            LogInviteNotSent(log, tenantId, e.GetType().Name); // not the exception: its message may name the recipient
-        }
+        // The tenant exists now; a failed email does not undo it (the operator re-sends the invite). The shared sender logs a failure.
+        var sent = await invitations.SendAsync(InvitationSender.Prepared(tenantId, adminUserId, body.AdminEmail.Trim(), token)) == InvitationOutcome.Sent;
         return TypedResults.Created($"/ops/tenants/{tenantId:D}", new CreateTenantResponse(tenantId, adminUserId, sent));
     }
 
@@ -318,54 +306,52 @@ public static partial class OpsEndpoints
     internal static string RedactToken(string token) =>
         "sha256:" + Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(token)))[..12];
 
+    /// <summary>
+    /// <c>resendInvite</c>: a new invitation for a user of the tenant who is still awaiting one (the earlier unused link stops working), audited
+    /// <c>Ops:ResendInvite</c> in the same transaction, then emailed through the shared <see cref="InvitationSender"/> after commit. 204 when
+    /// sent; 502 <c>invite-email-failed</c> when the email could not be sent (the invitation stands: re-send later); 404 for no such user in the
+    /// tenant; 409 when the user is not awaiting an invitation. Takes the dealership's People lock first, like the dealer's People writes
+    /// (<see cref="Admin.AdminEndpoints.LockPeopleAsync"/>): 503 <c>service-unavailable</c> when it is not granted in time.
+    /// </summary>
     private static async Task<IResult> ResendInviteAsync(
-        Guid tenantId, Guid userId, HttpContext context, ApiConnectionStrings connections, RequestTenantContext request, IAccountEmailSender emails,
-        IOptions<AccountLinkOptions> links, ILoggerFactory loggers, CancellationToken ct)
+        Guid tenantId, Guid userId, HttpContext context, ApiConnectionStrings connections, RequestTenantContext request, InvitationSender invitations,
+        ILoggerFactory loggers, CancellationToken ct)
     {
         var subject = Subject(context);
-        string email;
-        byte[] token;
+        PreparedInvitation invitation;
         try
         {
             await using var connection = await OpenAsync(connections, tenantId, subject, request, ct);
             await using var tx = (SqlTransaction)await connection.BeginTransactionAsync(ct);
-            await using (var read = new SqlCommand("SELECT Email FROM platform.[User] WHERE TenantId = @t AND Id = @u", connection, tx))
+            await using (var db = OperatorContext(connection, tenantId, request))
             {
-                read.Parameters.Add(new SqlParameter("@t", SqlDbType.UniqueIdentifier) { Value = tenantId });
-                read.Parameters.Add(new SqlParameter("@u", SqlDbType.UniqueIdentifier) { Value = userId });
-                if (await read.ExecuteScalarAsync(ct) is not string address)
+                await db.Database.UseTransactionAsync(tx, ct);
+                // The dealership's People lock, as every People write of the dealer takes it (final review A2): a staff re-send and the
+                // dealer's own send again, withdraw or invite again for this dealership run one at a time.
+                await Admin.AdminEndpoints.LockPeopleAsync(db, tenantId, Admin.AdminEndpoints.PeopleLockTimeoutMilliseconds, ct);
+                // Revokes the user's earlier unused invites (only the latest link works).
+                if (await invitations.PrepareAsync(db, userId, ct) is not { } prepared)
                     return NotFound();
-                email = address;
-            }
-            // Revokes the user's earlier unused invites (only the latest link works).
-            await using (var command = new SqlCommand("[identity].usp_CreateInvite", connection, tx) { CommandType = CommandType.StoredProcedure })
-            {
-                command.Parameters.Add(new SqlParameter("@UserId", SqlDbType.UniqueIdentifier) { Value = userId });
-                var raw = command.Parameters.Add(new SqlParameter("@RawToken", SqlDbType.VarBinary, 32) { Direction = ParameterDirection.Output });
-                await command.ExecuteNonQueryAsync(ct);
-                token = (byte[])raw.Value;
+                invitation = prepared;
             }
             await AuditAsync(connection, tx, tenantId, request, "User", userId, "ResendInvite", new { Operator = subject }, ct);
             await tx.CommitAsync(ct);
+        }
+        catch (SqlException e) when (e.Number == Admin.AdminEndpoints.PeopleLockBusyError)
+        {
+            return Problems.Result(StatusCodes.Status503ServiceUnavailable, ProblemTypes.ServiceUnavailable,
+                "The dealer's people are being changed right now.", "Try again in a moment.");
         }
         catch (SqlException e) when (Map(e) is { } problem)
         {
             return problem;
         }
-        var log = Logger(loggers);
-        LogChanged(log, subject, "ResendInvite", tenantId);
+        LogChanged(Logger(loggers), subject, "ResendInvite", tenantId);
         // The invite is committed (and audited); a failed email is the mail service's problem: 502, and the operator re-sends.
-        try
-        {
-            await emails.SendAsync(new AccountEmail(AccountEmailKind.Invite, email, InviteLink(links.Value, token)), CancellationToken.None);
-        }
-        catch (Exception e) when (e is not OperationCanceledException)
-        {
-            LogResendNotSent(log, tenantId, userId, e.GetType().Name); // not the exception: its message may name the recipient
-            return Problems.Result(StatusCodes.Status502BadGateway, ProblemTypes.InviteEmailFailed, "The invite email could not be sent.",
+        return await invitations.SendAsync(invitation) == InvitationOutcome.Sent
+            ? TypedResults.NoContent()
+            : Problems.Result(StatusCodes.Status502BadGateway, ProblemTypes.InviteEmailFailed, "The invite email could not be sent.",
                 "The invite was created; re-send it later.");
-        }
-        return TypedResults.NoContent();
     }
 
     /// <summary>
@@ -401,6 +387,13 @@ public static partial class OpsEndpoints
         }
     }
 
+    /// <summary>
+    /// A context on <paramref name="connection"/> (already open, with its SESSION_CONTEXT), as <paramref name="tenantId"/>. The context's
+    /// tenant interceptor never runs on an open connection, and the context does not own the connection: it leaves it open.
+    /// </summary>
+    private static PlatformDbContext OperatorContext(SqlConnection connection, Guid tenantId, IRequestInfo request) =>
+        new(new DbContextOptionsBuilder<PlatformDbContext>().UseSqlServer(connection).Options, new OperatorTenant(tenantId), request);
+
     /// <summary>The <c>Ops:{operation}</c> audit row, through the shared audit path, on <paramref name="connection"/> inside <paramref name="tx"/>.</summary>
     private static async Task AuditAsync(
         SqlConnection connection, SqlTransaction tx, Guid tenantId, IRequestInfo request, string entityType, Guid entityId, string operation, object details,
@@ -408,8 +401,7 @@ public static partial class OpsEndpoints
     {
         // The connection is already open (with its SESSION_CONTEXT), so the context's tenant interceptor never runs; the context
         // does not own the connection and leaves it open.
-        var options = new DbContextOptionsBuilder<PlatformDbContext>().UseSqlServer(connection).Options;
-        await using var db = new PlatformDbContext(options, new OperatorTenant(tenantId), request);
+        await using var db = OperatorContext(connection, tenantId, request);
         await db.Database.UseTransactionAsync(tx, ct);
         await db.AuditActionAsync(entityType, entityId, AuditSettings.OpsPrefix + operation, JsonSerializer.Serialize(details, AuditSettings.Json), ct);
     }
@@ -426,9 +418,6 @@ public static partial class OpsEndpoints
             LogInvalidationFailed(log, e, tenantId);
         }
     }
-
-    private static string InviteLink(AccountLinkOptions links, byte[] token) =>
-        QueryHelpers.AddQueryString(links.InviteUrl, "token", Base64Url.EncodeToString(token));
 
     internal static string Subject(HttpContext context) =>
         context.User.FindFirstValue(ClaimTypes.NameIdentifier) ?? throw new InvalidOperationException("An operator session has no account id.");
@@ -472,12 +461,6 @@ public static partial class OpsEndpoints
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Operator {OperatorId}: {Operation} on tenant {TenantId}")]
     private static partial void LogChanged(ILogger logger, string operatorId, string operation, Guid tenantId);
-
-    [LoggerMessage(Level = LogLevel.Error, Message = "The invite email of new tenant {TenantId} was not sent ({ErrorType}); re-send it from the console")]
-    private static partial void LogInviteNotSent(ILogger logger, Guid tenantId, string errorType);
-
-    [LoggerMessage(Level = LogLevel.Error, Message = "The re-sent invite email of user {UserId} in tenant {TenantId} was not sent ({ErrorType})")]
-    private static partial void LogResendNotSent(ILogger logger, Guid tenantId, Guid userId, string errorType);
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Could not invalidate the cached settings of tenant {TenantId}; they refresh within 60 s")]
     private static partial void LogInvalidationFailed(ILogger logger, Exception exception, Guid tenantId);

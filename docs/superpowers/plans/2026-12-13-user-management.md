@@ -1,5 +1,7 @@
 # User Management Implementation Plan
 
+Where section 10 ("As built") of the design (`docs/superpowers/specs/2026-12-13-user-management-design.md`) disagrees with this plan, section 10 is what was built.
+
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
 **Goal:** A dealership administrator can invite people, set their roles per store, make or unmake administrators, and deactivate or reactivate them, from a "People" page in the administration area.
@@ -21,8 +23,8 @@
 - Unit tests never use real waits. A fix or rule that cannot be written test-first gets a recorded kill check. .NET build has 0 warnings.
 - After API changes the OpenAPI snapshot and `schema.d.ts` are regenerated (needs `wwwroot`; delete it afterwards and rebuild the API with `--no-incremental`).
 - Web keeps its own `src/ui` components (Radix + CSS Modules + tokens).
-- Exact values: invitation life 7 days; at most 20 invitation emails per dealership per hour; address at most 320 characters, trimmed, compared case-insensitively; name 1 to 200 characters after trimming; permission changes apply within 60 seconds.
-- Error codes, exactly: `person-address-in-use`, `last-administrator`, `cannot-change-yourself`, `person-not-invitable`, `invite-email-failed`.
+- Exact values: invitation life 7 days; at most 20 invitation emails per dealership per hour; address at most 254 bytes in UTF-8, trimmed, compared case-insensitively; name 1 to 100 characters after trimming; permission changes apply within 60 seconds.
+- Error codes, exactly: `person-address-in-use`, `last-administrator`, `cannot-change-yourself`, `person-not-invitable`, `person-not-joined`, `invite-email-failed`. Validation answers the house 400 `validation-failed` with field messages in `errors`.
 
 ## Review Focus
 
@@ -65,7 +67,7 @@
 - Produces: `POST /api/admin/people` [adminInvitePerson] body `{ email, displayName, administrator, assignments: [{ rooftopId, roleIds[] }] }` → 201 `{ person: PersonView, invitationSent }`; `PUT /api/admin/people/{id}` [adminUpdatePerson] body `{ displayName, administrator, assignments }` → 200 `PersonView`; `POST /{id}/invitation` [adminSendInvitation] → 204; `POST /{id}/deactivate` [adminDeactivatePerson] → 204; `POST /{id}/reactivate` [adminReactivatePerson] → 204.
 - Rules: U3 to U9 of the spec. Deactivate on an Invited person is "withdraw" (Disabled, link voided). `invitation` on a withdrawn person returns them to Invited. Reactivate applies only to a person who has accepted.
 
-- [ ] Tests first, one per rule: each endpoint's success; each error code in Global Constraints; 422 cases (bad address, empty name, unknown store or role, Group Admin passed as a role id, nothing assigned); case and space variants of an existing address; hourly limit (21st is 429, with Redis down the existing fail-open rule); email failure leaves the person created with `invitationSent: false`; send again voids the earlier token; accepted invitation yields an Active person with exactly the assigned roles.
+- [ ] Tests first, one per rule: each endpoint's success; each error code in Global Constraints; 400 `validation-failed` cases (bad address, empty name, unknown store or role, Group Admin passed as a role id, nothing assigned); case and space variants of an existing address; hourly limit (21st is 429, with Redis down the existing fail-open rule); email failure leaves the person created with `invitationSent: false`; send again voids the earlier token; accepted invitation yields an Active person with exactly the assigned roles.
 - [ ] Guard tests: last Active administrator cannot be deactivated or demoted (an Invited administrator does not count); cannot deactivate or demote yourself; two administrators demoting each other concurrently (many iterations) never leave zero.
 - [ ] Impersonation: every write refused under view-as.
 - [ ] Audit: one row per change with before and after role names per store; no token; shown by `adminListHistory` (extend its allow-list and its wording data: invited, invitation sent again, invitation withdrawn, invited again, name changed, roles changed, made administrator, no longer administrator, deactivated, reactivated).
@@ -85,7 +87,7 @@
 **Interfaces:**
 - Consumes: Task 3 operations and Task 4 fixtures. Produces: `/admin/people/invite`, `/admin/people/{id}`; shared `RoleAssignments` component (per-store role checkboxes; single list with one store).
 
-- [ ] Tests first, invite: field errors from 422; `person-address-in-use` links to the existing person; nothing-assigned error; success notice on the list; "email could not be sent" notice with "Send again"; 429 wording; double submit sends once.
+- [ ] Tests first, invite: field errors from 400 `validation-failed`; `person-address-in-use` links to the existing person; nothing-assigned error; success notice on the list; "email could not be sent" notice with "Send again"; 429 wording; double submit sends once.
 - [ ] Tests first, person: each state's actions (Invited: send again, withdraw; Active: edit, deactivate; Deactivated: reactivate or invite again); last-administrator switch disabled with the reason; no deactivate on yourself; server refusals `last-administrator` and `cannot-change-yourself` explained; confirm dialogs for withdraw and deactivate; "changes apply within a minute" note after saving roles of an Active person; not found; read-only under view-as.
 - [ ] History page renders the ten new entries in the dealer's words.
 - [ ] Commit.

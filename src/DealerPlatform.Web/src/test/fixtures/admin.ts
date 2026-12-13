@@ -4,6 +4,8 @@ import type { SessionEndReason } from "../../features/admin/area/sessionEnd";
 import { settingCatalog } from "../../features/settings/settingCatalog";
 import { problemResponse, testAntiforgeryToken } from "../handlers";
 import { adminOnboarding, type OnboardingRowFixture } from "./adminOnboarding";
+import { fakePeople, type FakePeople } from "./people";
+import { peopleWriteHandlers, type PeopleWriteControls } from "./peopleWrites";
 import type { SettingRowFixture, SettingView } from "./settings";
 import { fakeRooftopId, fakeServerNow } from "./tenants";
 
@@ -98,6 +100,11 @@ export interface FakeAdminOptions {
   callerName?: string;
   /** Twilio connections (by id) whose config names no Account SID: a key entry is refused 400 `errors["config.accountSid"]`. */
   twilioWithoutAccountSid?: string[];
+  /**
+   * The dealership's people (`fakePeople` in ./people), answered by `GET /api/admin/people` and `GET /api/admin/people/options`. Default
+   * `fakePeople()`: one Active administrator, "Dana Example", who is the caller when a dealership administrator asks.
+   */
+  people?: FakePeople;
 }
 
 /** A held request: `arrived` resolves when the fake has received it; it is answered after `release()`. */
@@ -106,7 +113,7 @@ export interface HeldRequest {
   release: () => void;
 }
 
-export interface FakeAdminServer {
+export interface FakeAdminServer extends PeopleWriteControls {
   handlers: HttpHandler[];
   /** Every request received, in order. */
   requests: AdminRequest[];
@@ -152,6 +159,8 @@ export interface FakeAdminServer {
    * `changeSettingElsewhere`, `setEntitlements` and `setStatus` add none.
    */
   setHistory: (rows: AdminHistory[]) => void;
+  /** The people the fake answers from (`options.people`, or the default), changed by its People writes. */
+  people: FakePeople;
 }
 
 const defaultReason = "Walk the dealer through the keys screen";
@@ -210,6 +219,7 @@ const historyEntityTypes: Readonly<Record<AdminHistory["what"], string>> = {
   Connection: "ProviderConnection",
   AccountStatus: "Tenant",
   StaffView: "ImpersonationSession",
+  Person: "User",
 };
 
 /** The actor the server shows for anything DealerDynamo staff did. */
@@ -230,6 +240,7 @@ export function historyRow(overrides: Partial<AdminHistory> = {}): AdminHistory 
     what,
     settingKey: what === "Setting" ? "QuietHoursStart" : null,
     rooftopId: null,
+    person: null,
     ...overrides,
   };
 }
@@ -380,6 +391,7 @@ export function fakeAdminServer(options: FakeAdminOptions): FakeAdminServer {
   let settingRows: SettingRowFixture[] = [...(options.settings ?? [])];
   let connections: AdminConnection[] = [...(options.connections ?? [])];
   let history: AdminHistory[] = [...(options.history ?? [])];
+  const people = options.people ?? fakePeople();
   let sessions: Required<SessionFixture>[] = (options.sessions ?? []).map((s) => ({ endedAt: null, mine: true, reason: defaultReason, ...s }));
   const requests: AdminRequest[] = [];
   const holds = new Map<string, { arrive: () => void; released: Promise<void> }>();
@@ -724,6 +736,16 @@ export function fakeAdminServer(options: FakeAdminOptions): FakeAdminServer {
       return passed instanceof Response ? passed : answer(request);
     });
 
+  // People writes (user management Task 5): the same pipeline as every /api/admin write, then the server's own checks.
+  const peopleWrites = peopleWriteHandlers({
+    pipeline: (request) => pipeline(request, "admin"),
+    people,
+    rooftops: () => rooftops,
+    now,
+    dealerAdmin: () => caller === "dealerAdmin",
+    addHistory,
+  });
+
   const handlers: HttpHandler[] = [
     read("/api/admin/overview", () =>
       HttpResponse.json({
@@ -775,6 +797,9 @@ export function fakeAdminServer(options: FakeAdminOptions): FakeAdminServer {
       ),
     ),
     read("/api/admin/connections", () => HttpResponse.json(connections)),
+    // People (user management): `isYou` only for a dealership administrator's own row; staff viewing as the dealer are nobody on the list.
+    read("/api/admin/people", () => HttpResponse.json(people.list(caller === "dealerAdmin"))),
+    read("/api/admin/people/options", () => HttpResponse.json(people.options(rooftops))),
     read("/api/admin/history", (request) => {
       const raw = new URL(request.url).searchParams.get("take");
       let take = defaultHistoryTake;
@@ -785,7 +810,12 @@ export function fakeAdminServer(options: FakeAdminOptions): FakeAdminServer {
       }
       // Newest first by `at` (a stable sort: the same moment keeps the stored order, as the server's CreatedAt and Id would).
       const ordered = [...history].sort((x, y) => Date.parse(y.at) - Date.parse(x.at));
-      return HttpResponse.json(ordered.slice(0, Math.min(take, maxHistoryTake)));
+      // As the server: a People entry names the person by their name now (the row keeps only their id).
+      const named = ordered.map((row) => {
+        const current = row.person === null ? undefined : people.people().find((p) => p.id.toLowerCase() === row.person?.personId.toLowerCase());
+        return current === undefined || row.person === null ? row : { ...row, person: { ...row.person, personName: current.displayName } };
+      });
+      return HttpResponse.json(named.slice(0, Math.min(take, maxHistoryTake)));
     }),
 
     http.put("/api/admin/connections/:connectionId/secret", async ({ request, params }) => {
@@ -1024,7 +1054,9 @@ export function fakeAdminServer(options: FakeAdminOptions): FakeAdminServer {
   ];
 
   return {
-    handlers,
+    handlers: [...handlers, ...peopleWrites.handlers],
+    ...peopleWrites.controls,
+    people,
     requests,
     impersonatedRequests: () => requests.filter((r) => r.impersonated),
     sessions: () => sessions,

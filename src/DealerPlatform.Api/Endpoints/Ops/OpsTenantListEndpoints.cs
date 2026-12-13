@@ -31,7 +31,8 @@ namespace DealerPlatform.Api.Endpoints.Ops;
 /// 1..<see cref="MaxTake"/>, default <see cref="DefaultTake"/>; <c>skip</c> at least 0) and the total. Then each listed tenant's figures
 /// (<see cref="SummariseAsync"/>) are read inside THAT tenant's own context, at most <see cref="SummaryConcurrency"/> at a time; one tenant's
 /// failure marks only its row <c>summaryAvailable: false</c> (logged with the tenant id and exception type only).</item>
-/// <item><c>GET /ops/tenants/{id}</c>: that tenant's summary row plus its rooftops <c>[{id, name, timeZone}]</c>; unknown: 404.</item>
+/// <item><c>GET /ops/tenants/{id}</c>: that tenant's summary row plus its rooftops <c>[{id, name, timeZone}]</c> and its
+/// <c>pendingAdministrators [{userId, displayName}]</c> (people invited as administrators who have not joined; no address); unknown: 404.</item>
 /// <item><c>GET /ops/tenants/{id}/usage?rooftopId=</c>: <c>[{rooftopId, usage}]</c>, where <c>usage</c> is exactly what the dealer's
 /// <c>GET /api/admin/usage?rooftopId=</c> returns (<see cref="AdminEndpoints.UsageViewsAsync"/>): with <c>rooftopId</c>, that rooftop only (a
 /// rooftop not of the tenant: 404); without, the tenant-level entry (<c>rooftopId: null</c>) then one per rooftop. Unknown tenant: 404.</item>
@@ -52,10 +53,20 @@ public static partial class OpsTenantListEndpoints
 
     public sealed record RooftopView(Guid Id, string Name, string? TimeZone);
 
-    /// <summary>The <see cref="TenantSummary"/> fields of one tenant, plus its rooftops.</summary>
+    /// <summary>
+    /// The <see cref="TenantSummary"/> fields of one tenant, plus its rooftops, plus <see cref="PendingAdministrators"/>: the dealership's people
+    /// who were invited as administrators and have not joined (for "Send invitation again", <c>resendInvite</c>).
+    /// </summary>
     public sealed record TenantDetail(
         Guid Id, string Name, string Status, DateTime? TrialEndsAt, DateTime CreatedAt, int? RooftopCount, ChannelSummary? Sms, ChannelSummary? Email,
-        bool SummaryAvailable, IReadOnlyList<RooftopView> Rooftops);
+        bool SummaryAvailable, IReadOnlyList<RooftopView> Rooftops, IReadOnlyList<PendingAdministrator> PendingAdministrators);
+
+    /// <summary>
+    /// A person of the dealership who is Invited, has never joined (no sign-in account) and holds the administrator permission at every store
+    /// (<see cref="PeopleRoles.AdministratorIds"/>: Group Admin at every store). Their id and name only: never their address. Nothing else about
+    /// the dealer's people is shown to staff.
+    /// </summary>
+    public sealed record PendingAdministrator(Guid UserId, string DisplayName);
 
     /// <summary>A rooftop's usage (null: the tenant-level row), as the dealer's own usage view shows it.</summary>
     public sealed record RooftopUsage(Guid? RooftopId, IReadOnlyList<AdminEndpoints.UsageView> Usage);
@@ -234,10 +245,24 @@ public static partial class OpsTenantListEndpoints
             figures = null;
         }
 
+        var pending = await PendingAdministratorsAsync(db, tenantId, ct);
+
         var row = Summary(new TenantRow(tenantId, tenant.Name, tenant.Status.ToString(),
             tenant.TrialEndsAt is { } end ? DateTime.SpecifyKind(end, DateTimeKind.Utc) : null, DateTime.SpecifyKind(tenant.CreatedAt, DateTimeKind.Utc)), figures);
         return TypedResults.Ok(new TenantDetail(row.Id, row.Name, row.Status, row.TrialEndsAt, row.CreatedAt, row.RooftopCount, row.Sms, row.Email,
-            row.SummaryAvailable, rooftops.Select(r => new RooftopView(r.Id, r.Name, zones.FirstOrDefault(z => z.RooftopId == r.Id)?.Value ?? tenantZone)).ToList()));
+            row.SummaryAvailable, rooftops.Select(r => new RooftopView(r.Id, r.Name, zones.FirstOrDefault(z => z.RooftopId == r.Id)?.Value ?? tenantZone)).ToList(),
+            pending));
+    }
+
+    /// <summary>The <see cref="PendingAdministrator"/>s of <paramref name="tenantId"/>, by name, read on <paramref name="db"/> (bound to it: RLS).</summary>
+    internal static async Task<List<PendingAdministrator>> PendingAdministratorsAsync(PlatformDbContext db, Guid tenantId, CancellationToken ct)
+    {
+        var administrators = PeopleRoles.AdministratorIds(db, tenantId);
+        return await db.Set<User>().AsNoTracking()
+            .Where(u => u.TenantId == tenantId && u.Status == UserStatus.Invited && u.IdentityProviderSubject == null && administrators.Contains(u.Id))
+            .OrderBy(u => u.DisplayName).ThenBy(u => u.Id)
+            .Select(u => new PendingAdministrator(u.Id, u.DisplayName))
+            .ToListAsync(ct);
     }
 
     private static async Task<IResult> UsageAsync(
