@@ -1,20 +1,24 @@
 # Your dealership's administration area: a guide for administrators
 
 This guide is for the administrators of a dealership that uses DealerDynamo. It explains how to sign in, what each page of your
-administration area shows, what you can change there, how to enter your Twilio or SendGrid keys if you use your own account, how to
-chat with DealerDynamo and your colleagues, and what to do when something is not yours to change.
+administration area shows, what you can change there, how to add the people of your dealership and decide what each can do, how to
+enter your Twilio or SendGrid keys if you use your own account, how to chat with DealerDynamo and your colleagues, and what to do when
+something is not yours to change.
 
 Your administration area is where you see your own account: its status, how far your texting and email setup has got, what your
-contract includes, how much you have used this month, the settings you can change yourself, your messaging providers and a history of
-changes.
+contract includes, how much you have used this month, the people of your dealership, the settings you can change yourself, your
+messaging providers and a history of changes.
 
 ---
 
 ## Signing in
 
-**Your invitation.** When DealerDynamo sets up your dealership, the first administrator gets an invitation email. Open the link in it
-and choose a password: at least 12 characters, with upper and lower case letters, a digit and a symbol. The link works once and for
-7 days. If it has expired or does not work, ask DealerDynamo to send a new one; only the newest link works.
+**Your invitation.** When DealerDynamo sets up your dealership, the first administrator gets an invitation email. Everyone else gets
+one when an administrator invites them on the People page. Open the link in it and choose a password: at least 12 characters, with
+upper and lower case letters, a digit and a symbol. The link works once and for 7 days. If it has expired or does not work, ask the
+administrator who invited you to send it again (or DealerDynamo, for the first administrator); only the newest link works. If the
+page says "You already have an account", your address already belongs to an account, possibly at another dealership: one address can
+belong to one dealership only, so ask to be invited with another address.
 
 **Signing in.** Sign in with the email address the invitation was sent to and your password.
 
@@ -32,23 +36,67 @@ next one.
 **If you forget your password**, choose "Forgot your password?" on the sign-in page. **If you lose your authenticator app and your
 recovery codes**, contact DealerDynamo.
 
-Once you are signed in you land on your administration area. The menu on the left shows your dealership's name, the seven pages and
+Once you are signed in you land on your administration area. The menu on the left shows your dealership's name, the eight pages and
 "Chat" (see "Chat" below). "Sign out" is at the bottom of the menu.
 
-Only an administrator of every one of your stores can open the area. Other users of your dealership (for example general managers and
-sales managers) land on Chat instead. If DealerDynamo adds a store, you need the administrator role at the new store too before the
+Only an administrator of every one of your stores can open the area. Other users of your dealership (for example general managers,
+sales managers and salespeople) land on Chat instead. If DealerDynamo adds a store, you need the administrator role at the new store too before the
 area opens for you again; ask DealerDynamo. If you lose the administrator role while you are using the area, you are taken to Chat,
 which says once that your administrator rights were changed; after that you simply land on Chat when you sign in.
 
 ---
 
-## The seven pages
+## The eight pages
 
 ### Overview
 
 Your account's status (Trial or Active) and, during a trial, when it ends. If your dealership is suspended or closed, the area does not
 open at all: you are told that your account cannot use DealerDynamo right now. For texting and for email: whether DealerDynamo runs the
 account for you or you use your own, and whether it is live at each of your stores. A list of your stores.
+
+### People
+
+Everyone at your dealership who has an account or has been invited, in three groups: **Active** (they can sign in), **Invited** (they
+have not set their password yet; the line says when their link stops working, or that it has) and **Deactivated** (they can no longer
+sign in, or their invitation was withdrawn). Each group shows how many people are in it, sorted by name; a group with nobody in it is
+not shown. "You" marks you and "Administrator" marks each administrator. Type in "Find a person" to show only the people whose name or
+email address contains what you typed. Choose a name to open that person's page.
+
+**Inviting someone.** Choose "Invite a person" and give:
+
+- their **name**, as your colleagues will see it (up to 100 characters);
+- their **email address**, the one they will sign in with. It cannot be changed later, and nobody else at your dealership can have it.
+  If someone already has it, the page says so and links to that person;
+- **Administrator**, if they should be able to do everything at every store and manage your dealership here, including its people;
+- otherwise, at least one **role** (with one store, a single list; with several, a list for each store). Each role says in one line
+  what it can do, and a person can have more than one. You choose from DealerDynamo's ready-made roles: you cannot create roles or change
+  what a role can do.
+
+"Send invitation" emails them a link to join, which works for 7 days. If the email could not be sent, they are still on your list as
+Invited and the page says so, with "Send again". Your dealership can send up to 20 invitation emails an hour (new invitations and
+"Send again" together); the page says when you can try again.
+
+**A person's page.** Their email address, status, whether they are an administrator, and their roles at each store. What you can do
+depends on their status:
+
+- **Invited:** "Send again" emails a new link (the earlier link stops working); "Withdraw invitation" stops the link working and moves
+  them to Deactivated as "Invitation withdrawn"; "Edit".
+- **Active:** "Edit" and "Deactivate".
+- **Deactivated, after they had joined:** "Reactivate" makes them Active again with the same roles as before; "Edit".
+- **Invitation withdrawn:** "Invite again" emails them a new link and makes them Invited again; "Edit".
+
+**Edit** changes their name, Administrator and roles; never the email address. Changes to what someone can do reach them within a
+minute, even if they are signed in. If someone else changes the same person while you are editing, the page says so and asks you to
+reload before you can save.
+
+**Deactivate** asks you to confirm. A deactivated person cannot sign in. If they are signed in, the next thing they do is refused, and
+an open DealerDynamo page shows "You cannot use this page" within about a minute. Their roles and history are kept. In chat, colleagues
+can still read their conversations with them but cannot send new messages.
+
+**Two rules keep your dealership safe.** You cannot deactivate yourself or switch off your own Administrator: another administrator must
+do it. And your dealership always keeps at least one active administrator: if someone is your only active administrator, their
+Administrator stays on (the page says why) until you make someone else an administrator. An invited administrator does not count until
+they have joined.
 
 ### Onboarding progress
 
@@ -84,9 +132,11 @@ allowance, because you pay the provider yourself.
 
 ### History
 
-Every change to your account, newest first: settings, contract limits, provider connections and keys, your account status, and staff
-viewing your area. Each entry says what changed, where, when and who. The page shows the latest 50 entries; "Show more" shows up to 200.
-It never shows a setting's value or a key.
+Every change to your account, newest first: settings, contract limits, provider connections and keys, your account status, staff
+viewing your area, and your people (who invited whom and as what, invitations sent again or withdrawn, names, roles and Administrator
+changed, people deactivated and reactivated). Each entry says what changed, where, when and who. The page shows the latest 50 entries; "Show more" shows up to 200.
+It never shows a setting's value or a key, and it names
+people by their name, never by email address.
 
 **"DealerDynamo staff" in History.** DealerDynamo staff can open your administration area as you, for example to walk you through your
 settings or to change one for you. Every time they do, History shows when the visit started and, if they ended it, when it ended. Any
@@ -94,7 +144,8 @@ change they make shows "DealerDynamo staff" as who made it. It does not show the
 change, contact DealerDynamo. "DealerDynamo" on its own (without "staff") means a change the platform made by itself.
 
 While viewing as you, staff can change your messaging settings and nothing else. They cannot see, enter or replace your keys, and
-they cannot clear a store's own value from your area.
+they cannot clear a store's own value from your area. They can see your People page and each person's page, but cannot invite,
+change, deactivate or reactivate anyone, or send an invitation, from your area.
 
 ---
 
@@ -108,13 +159,13 @@ have not read. Choose a person to chat with them, one to one; only the two of yo
 colleagues are not shown in DealerDynamo's staff tools: DealerDynamo staff see only the support conversation.
 Nobody sets a status: it is Online while someone is using DealerDynamo, Away when they have stepped away (no use for 5 minutes, or the
 DealerDynamo tab is in the background), and Offline as soon as they sign out, or a few minutes after they close DealerDynamo without
-signing out. Today you are the only person at
-your dealership with an account, so the page says "Nobody else at your dealership can chat yet". Your colleagues appear here, with
-their status, once they have accounts.
+signing out. A person you invite appears here, with their status, once they have
+accepted their invitation; until anyone has, the page says "Nobody else at your dealership can chat yet". A colleague who has been
+deactivated stays in the list as "No longer active" if you have a conversation with them: you can read it but not send new messages.
 
 **DealerDynamo support.** One conversation between your whole dealership and DealerDynamo. Everyone at your dealership who may use
 support sees all of it, and each of your colleagues' messages shows their name. DealerDynamo's messages are always signed
-"DealerDynamo support", whoever wrote them. Who may use it: administrators and general managers; today, that is you. There is no set
+"DealerDynamo support", whoever wrote them. Who may use it: administrators and general managers. There is no set
 reply time. An answer appears by itself.
 
 **Writing.** Type in the "Message" box. Enter sends; Shift+Enter starts a new line. A message can be up to 4,000 characters, and you can
@@ -169,8 +220,8 @@ Contact DealerDynamo to:
 - change your contract, an allowance, or whether you use your own Twilio or SendGrid account;
 - change which Twilio or SendGrid account is connected, or switch a connection on or off;
 - run or repeat an onboarding step, or take a store or a channel out of live;
-- add or remove a user, change someone's role, or give an administrator access to a new store;
-- reactivate a suspended account, or send a new invitation;
+- give your administrators access to a new store (when DealerDynamo adds one), or create a role or change what a role can do;
+- reactivate a suspended account, or send a new invitation to your first administrator;
 - reset your authenticator if you have lost it and your recovery codes.
 
 Settings that show "DealerDynamo sets this." are not yours to change; ask DealerDynamo if one needs a different value.

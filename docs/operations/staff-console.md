@@ -336,8 +336,8 @@ computer's clock says.
 from that moment. A view can last at most 8 hours from its start; near that point the banner says when it must end. A view that has
 already run out cannot be extended: start a new one, with a reason.
 
-**What you can do.** Look at every page of the dealer's area, and change the dealer's messaging settings (the ones the dealer could
-change themselves).
+**What you can do.** Look at every page of the dealer's area, People included (who has an account or an invitation, and each person's
+roles), and change the dealer's messaging settings (the ones the dealer could change themselves).
 
 **What you cannot do.** The pages hide what you cannot do, and the server refuses it anyway:
 
@@ -347,6 +347,8 @@ change themselves).
 - see, enter or replace the dealer's provider keys (the Messaging providers page shows a note instead; enter keys in the Keys step of
   the texting or email wizard, as yourself);
 - clear a store's own value (do that on the dealer's Settings tab, with a reason);
+- invite, change, deactivate or reactivate any of the dealer's people, or send them an invitation (the dealer's administrators do that
+  on their People page; from the staff console you can only send the first administrator's invitation again);
 - change contract limits, the account status or anything else outside the dealer's settings (use the staff console, as yourself).
 
 **How it ends.**

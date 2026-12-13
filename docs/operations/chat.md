@@ -18,7 +18,8 @@ write in it, and on the dealer's side everyone who may use support sees the whol
 one member of staff and one dealer.
 
 Dealership users can also chat with each other, one to one, with a status (Online, Away, Offline). Those conversations belong to the
-dealership: no staff page or request shows them, nor anyone's status. Today a dealership has only its first administrator, so nobody uses them yet.
+dealership: no staff page or request shows them, nor anyone's status. A dealership's administrators add their colleagues on their own
+People page; each appears in chat once they have accepted their invitation.
 
 Messages are plain text, up to 4,000 characters. Nobody can change or delete a message once it is sent, and messages are kept.
 
@@ -77,7 +78,7 @@ back to the tab).
   sees every staff reply as from DealerDynamo support."
 - The dealer sees no status for staff and no promise of a reply time.
 - On the dealer's side, the support conversation is open to users with the support permission: by default administrators and general
-  managers. Today that means each dealership's first administrator. They see each other's names on their own messages.
+  managers, and anyone a dealership's administrator gives one of those roles. They see each other's names on their own messages.
 - The dealer sees an unread count beside "Chat" in their administration menu and beside "DealerDynamo support" in their chat area.
 
 ## What staff cannot see
