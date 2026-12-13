@@ -33,6 +33,6 @@ export async function startViewAs(page: Page, dealer: TestDealer, reason: string
 export async function stopViewAs(page: Page, dealer: TestDealer): Promise<void> {
   await viewAsBanner(page).getByRole("button", { name: "Stop and return to staff console" }).click();
   // The dealer's page opens on one of its tabs, which may carry its own query (the texting wizard's step, for example).
-  await expect(page).toHaveURL(new RegExp(`${dealer.path}(/[a-z]+)?(\\?[^#]*)?$`));
+  await expect(page).toHaveURL(new RegExp(`^[^?#]*://[^/]+${dealer.path}(/[a-z]+)?(\\?[^#]*)?$`));
   await expect(page.getByRole("heading", { level: 1, name: dealer.name })).toBeVisible();
 }

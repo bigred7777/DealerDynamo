@@ -196,11 +196,12 @@ test("the invitation is in the mail folder, Send again voids the first link", as
 
   // Exactly two: the invitation and the one sent again (the refused address-in-use attempt sent nothing).
   const invitations = await invitationTokens(colleague.email, 2);
-  expect(invitations).toHaveLength(2);
+  // No assertion here may print a token or a link on failure: only counts, paths and yes/no answers.
+  expect(invitations.length, "invitations to the colleague").toBe(2);
   for (const invitation of invitations) expect(invitation.path).toBe("/account/accept-invite");
   const [first, latest] = invitations;
   if (first === undefined || latest === undefined) throw new Error("Two invitations were expected.");
-  expect(latest.token).not.toBe(first.token);
+  expect(latest.token === first.token, "the two links differ").toBe(false);
 
   rileyContext = await signedOutContext(browser);
   rileyPage = await rileyContext.newPage();
@@ -348,9 +349,12 @@ test("keyboard only: deactivating the colleague refuses them and leaves the conv
   await expect(rileyPage.getByRole("heading", { level: 1, name: "You cannot use this page" })).toBeVisible({ timeout: left });
   await expect(rileyPage.getByRole("button", { name: "Sign out" })).toBeVisible();
   await expectSameWindow(rileyPage, rileyMark, "the colleague's page");
+  // No live connection is left open. Whichever closed it first, the page itself (its session ended on the refused read, which stops
+  // the realtime connection) or the server's minute re-check, cannot be told apart here: the server's own close is proven by
+  // NotificationsHubTests.Disabling_a_user_closes_live_connection_within_one_interval, not by this test.
   await expect
     .poll(() => rileyHub.isClosed(), {
-      message: "the colleague's live connection is closed",
+      message: "no live connection is left open for the colleague (closed by the page or the server)",
       timeout: Math.max(1_000, signedOutWithin - (Date.now() - deactivatedAt)),
     })
     .toBe(true);
@@ -436,7 +440,9 @@ test("staff viewing as the dealer see People read only and send no write", async
   await expect(staff.getByRole("heading", { level: 1, name: colleague.name })).toBeVisible();
   await expect(staff.getByText("While staff are viewing as you, people can't be changed here.")).toBeVisible();
   // The person's card has no action at all (no Edit, Deactivate, Reactivate or Send again).
-  await expect(staff.getByRole("region", { name: colleague.name }).getByRole("button")).toHaveCount(0);
+  const card = staff.getByRole("region", { name: colleague.name });
+  await expect(card).toBeVisible();
+  await expect(card.getByRole("button")).toHaveCount(0);
   await expect(viewAsBanner(staff)).toBeVisible();
   await expectAccessibleAtBothWidths(staff, "a person's page while viewing as the dealer");
 
