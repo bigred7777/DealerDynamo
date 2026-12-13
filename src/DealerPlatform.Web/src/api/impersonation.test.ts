@@ -214,9 +214,22 @@ describe("checkImpersonationHeaders on a final request", () => {
     }).not.toThrow();
   });
 
-  it("knows exactly the ten operations", () => {
-    expect(impersonationHeaderAllowList).toHaveLength(10);
+  it("knows exactly the twelve operations", () => {
+    expect(impersonationHeaderAllowList).toHaveLength(12);
     expect(isImpersonationAllowed("PUT", "/api/settings/x")).toBe(true);
     expect(isImpersonationAllowed("DELETE", "/api/settings/x")).toBe(false);
+  });
+
+  it("allows the two People reads and none of the five People writes", () => {
+    const id = "00000000-0000-4000-8000-0000000f0001";
+    expect(isImpersonationAllowed("GET", "/api/admin/people")).toBe(true);
+    expect(isImpersonationAllowed("GET", "/api/admin/people/options")).toBe(true);
+    expect(isImpersonationAllowed("POST", "/api/admin/people")).toBe(false);
+    expect(isImpersonationAllowed("PUT", `/api/admin/people/${id}`)).toBe(false);
+    expect(isImpersonationAllowed("POST", `/api/admin/people/${id}/invitation`)).toBe(false);
+    expect(isImpersonationAllowed("POST", `/api/admin/people/${id}/deactivate`)).toBe(false);
+    expect(isImpersonationAllowed("POST", `/api/admin/people/${id}/reactivate`)).toBe(false);
+    // There is no read of one person: the list carries everything.
+    expect(isImpersonationAllowed("GET", `/api/admin/people/${id}`)).toBe(false);
   });
 });

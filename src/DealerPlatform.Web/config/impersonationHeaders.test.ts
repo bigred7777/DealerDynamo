@@ -37,12 +37,32 @@ describe("the impersonation header allow-list", () => {
     expect(allowList).toEqual(documented());
   });
 
-  it("Allow_list_holds_ten_operations_and_neither_the_key_write_nor_the_clear", () => {
-    expect(allowList).toHaveLength(10);
+  it("Allow_list_holds_twelve_operations_and_neither_the_key_write_nor_the_clear", () => {
+    expect(allowList).toHaveLength(12);
     expect(allowList).not.toContain("PUT /api/admin/connections/{connectionId}/secret");
     expect(allowList).not.toContain("DELETE /api/settings/{key}");
     expect(allowList.filter((entry) => !entry.startsWith("GET "))).toEqual(["PUT /api/settings/{key}"]);
     expect(allowList.every((entry) => / \/api\/(admin\/|settings($|\/))/.test(entry))).toBe(true);
+  });
+
+  it("Allow_list_holds_the_two_People_reads_and_none_of_the_five_People_writes", () => {
+    expect(allowList).toContain("GET /api/admin/people");
+    expect(allowList).toContain("GET /api/admin/people/options");
+    const writes = [
+      "POST /api/admin/people",
+      "PUT /api/admin/people/{id}",
+      "POST /api/admin/people/{id}/invitation",
+      "POST /api/admin/people/{id}/deactivate",
+      "POST /api/admin/people/{id}/reactivate",
+    ];
+    for (const write of writes) {
+      const [method = "", path = ""] = write.split(" ");
+      // Each write exists on the server and documents neither header, and is not on the list.
+      const operation = document.paths[path]?.[method.toLowerCase()];
+      expect(operation, write).toBeDefined();
+      expect((operation?.parameters ?? []).map((p) => p.name), write).not.toContain(impersonateTenantHeader);
+      expect(allowList).not.toContain(write);
+    }
   });
 
   it("The_key_write_and_the_clear_exist_and_document_neither_header", () => {
