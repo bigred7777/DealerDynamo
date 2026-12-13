@@ -95,6 +95,18 @@ public static class RealtimeSetup
         o.CloseOnAuthenticationExpiration = true;
     }
 
+    /// <summary>
+    /// The request matched the connection endpoint (not the negotiate route) of <see cref="NotificationsHub"/> or <see cref="StaffHub"/>
+    /// at its production path: the endpoint carries SignalR's hub metadata for one of the two hubs and the path is exactly that hub's.
+    /// </summary>
+    internal static bool IsHubWebSocketEndpoint(HttpContext context)
+    {
+        var hub = context.GetEndpoint()?.Metadata.GetMetadata<HubMetadata>()?.HubType;
+        var path = context.Request.Path;
+        return (hub == typeof(NotificationsHub) && path.Equals(NotificationsPath, StringComparison.OrdinalIgnoreCase))
+            || (hub == typeof(StaffHub) && path.Equals(StaffPath, StringComparison.OrdinalIgnoreCase));
+    }
+
     internal static bool IsHubPath(PathString path) => path.StartsWithSegments(HubsPrefix, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Any path in the staff hub's segment (<c>/hubs/staff</c>, <c>/hubs/staff/...</c>, any letter case): where non-staff are refused.</summary>
