@@ -1925,6 +1925,11 @@ export interface components {
             rooftopId?: null | string;
             domain?: null | string;
         };
+        OpsPendingAdministrator: {
+            /** Format: uuid */
+            userId: string;
+            displayName: string;
+        };
         OpsProfileWriteView: {
             /** Format: uuid */
             rooftopId: null | string;
@@ -2074,6 +2079,7 @@ export interface components {
             email: null | components["schemas"]["OpsChannelSummary"];
             summaryAvailable: boolean;
             rooftops: components["schemas"]["OpsRooftopView"][];
+            pendingAdministrators: components["schemas"]["OpsPendingAdministrator"][];
         };
         OpsTenantPage: {
             /** Format: int32 */

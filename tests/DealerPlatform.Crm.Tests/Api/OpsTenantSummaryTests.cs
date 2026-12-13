@@ -269,7 +269,7 @@ public sealed class OpsTenantSummaryTests(PlatformFixture platform) : IAsyncLife
 
         var op = await OperatorAsync();
         var detail = await JsonAsync(await op.Client.GetAsync($"/ops/tenants/{t}"));
-        Assert.Equal(RowNames.Append("rooftops").Order(StringComparer.Ordinal), detail.EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal));
+        Assert.Equal(RowNames.Append("rooftops").Append("pendingAdministrators").Order(StringComparer.Ordinal), detail.EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal));
         Assert.Equal(t, detail.GetProperty("id").GetGuid());
         Assert.Equal("Closed", detail.GetProperty("status").GetString());
         Assert.True(detail.GetProperty("summaryAvailable").GetBoolean());

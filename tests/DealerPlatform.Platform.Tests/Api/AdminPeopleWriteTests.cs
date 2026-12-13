@@ -1519,6 +1519,57 @@ public sealed class AdminPeopleWriteTests : IAsyncLifetime
         Assert.Equal(UserStatus.Disabled, (await UserAsync(d.TenantId, sam.UserId))!.Status);
     }
 
+    // ---------------------------------------------------------------- final review B: pendingAdministrators on the staff dealer read
+
+    private static async Task<List<JsonElement>> PendingAdministratorsAsync(HttpClient op, Guid tenantId)
+    {
+        var dealer = await ExpectAsync(HttpStatusCode.OK, SendAsync(op, HttpMethod.Get, $"/ops/tenants/{tenantId}"));
+        return [.. dealer.Body.GetProperty("pendingAdministrators").EnumerateArray()];
+    }
+
+    private static string[] Pending(List<JsonElement> rows) =>
+        [.. rows.Select(r => $"{r.GetProperty("userId").GetGuid()} {r.GetProperty("displayName").GetString()}")];
+
+    [Fact]
+    public async Task Staff_see_the_administrators_still_to_accept_by_id_and_name_until_they_join_or_are_withdrawn()
+    {
+        var d = await DealershipAsync();
+        var admin = await AdministratorAsync(d);
+        var alexAddress = NewAddress("alex");
+        var alex = await InvitedAsync(admin.Client, d, alexAddress, "Alex Pending", administrator: true);
+        var bo = await InvitedAsync(admin.Client, d, name: "Bo Pending", administrator: true);
+        var cy = await InvitedAsync(admin.Client, d, name: "Cy Pending", administrator: true);
+        // Not administrators, or not at every store: never listed.
+        await InvitedAsync(admin.Client, d, name: "Sal Seller");
+        var half = await ExpectAsync(HttpStatusCode.Created, InviteAsync(admin.Client, InviteBody(NewAddress("half"), "Hal Half", false,
+            Assignment(d.Main, d.Roles["Salesperson"]))));
+        await AssignAsync(d.TenantId, half.Body.GetProperty("person").GetProperty("id").GetGuid(), d.Roles["GroupAdmin"], d.Main);
+        // Another dealership's administrator still to accept.
+        var other = await DealershipAsync();
+        var elsewhere = await InvitedAsync((await AdministratorAsync(other, "Oda Elsewhere")).Client, other, name: "Eli Elsewhere", administrator: true);
+        var op = await OperatorSignIn.CreateAsync(_api.Services, _api.NewClient, _api.Time);
+
+        var rows = await PendingAdministratorsAsync(op.Client, d.TenantId);
+        Assert.Equal([$"{alex} Alex Pending", $"{bo} Bo Pending", $"{cy} Cy Pending"], Pending(rows));
+        Assert.All(rows, r => Assert.Equal(["displayName", "userId"], r.EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal)));
+        var raw = (await ExpectAsync(HttpStatusCode.OK, SendAsync(op.Client, HttpMethod.Get, $"/ops/tenants/{d.TenantId}"))).Body.GetRawText();
+        Assert.DoesNotContain("@example.com", raw, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain(elsewhere.ToString(), raw, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal([$"{elsewhere} Eli Elsewhere"], Pending(await PendingAdministratorsAsync(op.Client, other.TenantId)));
+
+        // Alex accepts; Bo's invitation is withdrawn; staff send Cy's again (Cy stays listed).
+        await ExpectAsync(HttpStatusCode.NoContent, AcceptAsync(TokenOf(_api.Emails.LastLink(AccountEmailKind.Invite, alexAddress))));
+        await ExpectAsync(HttpStatusCode.NoContent, DeactivateAsync(admin.Client, bo));
+        await ExpectAsync(HttpStatusCode.NoContent, StaffResendAsync(op.Client, d.TenantId, cy));
+        Assert.Equal([$"{cy} Cy Pending"], Pending(await PendingAdministratorsAsync(op.Client, d.TenantId)));
+
+        // Alex, who joined, deactivated: still not listed. A dealership with none: an empty list.
+        await ExpectAsync(HttpStatusCode.NoContent, DeactivateAsync(admin.Client, alex));
+        Assert.Equal([$"{cy} Cy Pending"], Pending(await PendingAdministratorsAsync(op.Client, d.TenantId)));
+        var none = await DealershipAsync();
+        Assert.Empty(await PendingAdministratorsAsync(op.Client, none.TenantId));
+    }
+
     /// <summary>A role made outside the templates (as the CRM tests' grants do), assigned at <paramref name="rooftop"/>.</summary>
     private async Task CustomRoleAsync(Guid tenantId, Guid userId, Guid rooftop)
     {

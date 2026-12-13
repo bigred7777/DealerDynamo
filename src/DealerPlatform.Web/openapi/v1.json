@@ -11563,6 +11563,22 @@
           }
         }
       },
+      "OpsPendingAdministrator": {
+        "required": [
+          "userId",
+          "displayName"
+        ],
+        "type": "object",
+        "properties": {
+          "userId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "displayName": {
+            "type": "string"
+          }
+        }
+      },
       "OpsProfileWriteView": {
         "required": [
           "rooftopId",
@@ -12170,7 +12186,8 @@
           "sms",
           "email",
           "summaryAvailable",
-          "rooftops"
+          "rooftops",
+          "pendingAdministrators"
         ],
         "type": "object",
         "properties": {
@@ -12235,6 +12252,12 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/OpsRooftopView"
+            }
+          },
+          "pendingAdministrators": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OpsPendingAdministrator"
             }
           }
         }
