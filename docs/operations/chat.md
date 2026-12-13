@@ -60,7 +60,8 @@ dealership waits, a link to the dealer's page, and the conversation:
 can send up to 30 messages a minute across all dealers; after that the box says how long to wait. A message that could not be sent stays
 in the box with "Send again", even if it failed after you had left the conversation or while you were typing something else: it is
 put back in the box as soon as the box is empty (never over text you are typing), and kept until you send it, change its text, it is
-refused for good (for example the dealer was closed), or your session ends (for example when you sign out).
+refused for good (for example the dealer was closed), or your session ends (for example when you sign out). Only one unsent message
+is kept per conversation: if a second message also fails while the first is waiting, the second takes its place.
 
 **Starting a conversation.** A dealer who has never written has an empty conversation that says "No messages yet. Your reply starts the
 conversation with this dealer." Your first message starts it, and the dealer then appears in the inbox as "Answered" (the inbox lists

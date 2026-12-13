@@ -302,7 +302,9 @@ the [dealer administration guide](../../operations/dealer-admin.md) and section 
 - A send that fails, even after the person has left the conversation, is kept for that conversation in memory (the text and its client
   id, for failures worth sending again): as soon as the text box is empty (on return, or after another message was sent) the text, the
   "not sent" line and "Send again" under the same id are there; text being typed is never replaced. It goes when that message is sent,
-  its text changed, it is refused for good, or with the session; another message's success never removes it.
+  its text changed, it is refused for good, or with the session; another message's success never removes it. One entry is kept per
+  conversation, so a second failed send replaces a waiting one; typing the waiting text again by hand sends it under a new id and the
+  waiting copy is still offered (known leftovers).
 - Found by the end-to-end tests in a real browser (12 Dec 2026): a conversation opened at its oldest loaded message instead of its
   newest; and a read marker answered after the person had left the conversation did not refresh the menu's count. Both fixed, each
   with a unit test. In forced colours the unread count now keeps a border of its own.
