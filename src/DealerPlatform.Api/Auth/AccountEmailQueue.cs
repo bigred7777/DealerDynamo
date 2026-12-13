@@ -83,27 +83,50 @@ public sealed partial class AccountEmailQueueWorker(
 
     private async Task RunAsync(CancellationToken drainOver)
     {
-        // On shutdown the queue is completed and drained: the loop ends when it is empty or the drain time is over.
+        // On shutdown the queue is completed and drained: the loop ends when it is empty or the drain time is over. Each email is handled
+        // under its own guard, so nothing one email does (a failing send, or a logger that throws while reporting it) ends the loop; should
+        // the loop still end any other way, that is logged once at Critical (final review A4).
         try
         {
             while (await queue.Reader.WaitToReadAsync(drainOver))
             {
                 while (!drainOver.IsCancellationRequested && queue.Reader.TryRead(out var item))
-                {
-                    try
-                    {
-                        await sender.SendAsync(item.Email, CancellationToken.None);
-                    }
-                    catch (Exception e)
-                    {
-                        LogNotSent(logger, item.Email.Kind, e.GetType().Name);
-                    }
-                }
+                    await SendOneAsync(item);
             }
         }
         catch (OperationCanceledException) when (drainOver.IsCancellationRequested)
         {
             // The drain time is over: what is still queued is not sent.
+        }
+        catch (Exception)
+        {
+            try
+            {
+                LogLoopEnded(logger);
+            }
+            catch (Exception)
+            {
+                // Nothing else can be done here: the logger itself is failing.
+            }
+        }
+    }
+
+    private async Task SendOneAsync(QueuedAccountEmail item)
+    {
+        try
+        {
+            await sender.SendAsync(item.Email, CancellationToken.None);
+        }
+        catch (Exception e)
+        {
+            try
+            {
+                LogNotSent(logger, item.Email.Kind, e.GetType().Name);
+            }
+            catch (Exception)
+            {
+                // A logger that throws must not stop the next email.
+            }
         }
     }
 
@@ -138,4 +161,7 @@ public sealed partial class AccountEmailQueueWorker(
 
     [LoggerMessage(Level = LogLevel.Error, Message = "A queued account email of kind {Kind} was not sent ({ErrorType}).")]
     private static partial void LogNotSent(ILogger logger, AccountEmailKind kind, string errorType);
+
+    [LoggerMessage(Level = LogLevel.Critical, Message = "The account email queue stopped unexpectedly: queued account emails are no longer sent until the API restarts.")]
+    private static partial void LogLoopEnded(ILogger logger);
 }

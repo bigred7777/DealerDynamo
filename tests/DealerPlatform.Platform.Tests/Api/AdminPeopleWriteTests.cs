@@ -62,8 +62,22 @@ public sealed class AdminPeopleWriteTests : IAsyncLifetime
     {
         public volatile bool Fail;
 
-        public Task SendAsync(AccountEmail email, CancellationToken ct) =>
-            Fail ? throw new AccountEmailSendException("timeout") : inner.SendAsync(email, ct);
+        /// <summary>When set, a send signals <see cref="Hanging"/> and waits for this to complete (a provider that does not answer).</summary>
+        public volatile TaskCompletionSource? Hang;
+
+        public readonly TaskCompletionSource Hanging = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public async Task SendAsync(AccountEmail email, CancellationToken ct)
+        {
+            if (Hang is { } hang)
+            {
+                Hanging.TrySetResult();
+                await hang.Task;
+            }
+            if (Fail)
+                throw new AccountEmailSendException("timeout");
+            await inner.SendAsync(email, ct);
+        }
     }
 
     private sealed record Dealership(Guid TenantId, Guid Main, Guid Annex, IReadOnlyDictionary<string, Guid> Roles);
@@ -1258,6 +1272,251 @@ public sealed class AdminPeopleWriteTests : IAsyncLifetime
             Assert.DoesNotContain("Sam", json, StringComparison.Ordinal);
         });
         Assert.All(rows, r => Assert.All(tokens, t => Assert.DoesNotContain(t, (r.BeforeJson ?? "") + (r.AfterJson ?? ""), StringComparison.Ordinal)));
+    }
+
+    // ---------------------------------------------------------------- final review: the staff console's re-send and the reviewers' probes
+
+    private Task<Answer> StaffResendAsync(HttpClient op, Guid tenantId, Guid userId) =>
+        SendAsync(op, HttpMethod.Post, $"/ops/tenants/{tenantId}/users/{userId}/invite");
+
+    private async Task<int> UnusedInvitationsAsync(Guid userId) => (int)(await Db.ScalarAsync(Sql.AdminConnectionString,
+        "SELECT COUNT(*) FROM [identity].Invite WHERE UserId = @u AND UsedAt IS NULL", ("@u", userId)))!;
+
+    private int EmailsTo(string address) => _api.Emails.Sent.Count(e => string.Equals(e.To, address, StringComparison.OrdinalIgnoreCase));
+
+    private async Task<Answer> AcceptAsync(string token)
+    {
+        var invitee = _api.NewClient();
+        await TestSignIn.RefreshAntiforgeryAsync(invitee);
+        return await SendAsync(invitee, HttpMethod.Post, "/api/account/invites/accept", new { token, password = TestSignIn.Password });
+    }
+
+    [Fact]
+    public async Task A_staff_resend_waits_for_the_dealerships_People_lock()
+    {
+        // A2: the staff console's re-send takes the lock every People write of the dealership takes, so staff and dealer sends run one at a time.
+        var d = await DealershipAsync();
+        var admin = await AdministratorAsync(d);
+        var address = NewAddress("lok");
+        var id = await InvitedAsync(admin.Client, d, address, "Lok Example");
+        var op = await OperatorSignIn.CreateAsync(_api.Services, _api.NewClient, _api.Time);
+        var sent = EmailsTo(address);
+
+        Task<Answer> resend;
+        await using (var holder = await HoldPeopleLockAsync(d.TenantId))
+        {
+            resend = StaffResendAsync(op.Client, d.TenantId, id);
+            await WaitForApplockWaitersAsync(1);
+            Assert.False(resend.IsCompleted);
+            Assert.Equal(sent, EmailsTo(address));
+        }
+        await ExpectAsync(HttpStatusCode.NoContent, resend);
+        Assert.Equal(sent + 1, EmailsTo(address));
+        Assert.Equal(1, await UnusedInvitationsAsync(id));
+    }
+
+    [Fact]
+    public async Task A_staff_resend_to_a_withdrawn_invitation_is_refused_and_does_not_bring_the_person_back()
+    {
+        // A5 (a)
+        var d = await DealershipAsync();
+        var admin = await AdministratorAsync(d);
+        var address = NewAddress("wil");
+        var id = await InvitedAsync(admin.Client, d, address, "Wil Example");
+        await ExpectAsync(HttpStatusCode.NoContent, DeactivateAsync(admin.Client, id));
+        var withdrawn = TokenOf(_api.Emails.LastLink(AccountEmailKind.Invite, address));
+        var op = await OperatorSignIn.CreateAsync(_api.Services, _api.NewClient, _api.Time);
+        var sent = EmailsTo(address);
+        var unused = await UnusedInvitationsAsync(id);
+
+        await ExpectAsync(HttpStatusCode.Conflict, StaffResendAsync(op.Client, d.TenantId, id));
+
+        Assert.Equal(UserStatus.Disabled, (await UserAsync(d.TenantId, id))!.Status);
+        Assert.Equal(unused, await UnusedInvitationsAsync(id)); // no new invitation
+        await ExpectAsync(HttpStatusCode.BadRequest, AcceptAsync(withdrawn), "invalid-invite");
+        Assert.Equal(sent, EmailsTo(address));
+        Assert.Equal(["People:Invited", "People:InvitationWithdrawn"], await PeopleActionsAsync(d.TenantId));
+        Assert.DoesNotContain(await AuditAsync(d.TenantId), r => r.Action == AdminEndpoints.PeopleActions.StaffResend);
+        var person = await PersonAsync(admin.Client, id);
+        Assert.Equal(("Deactivated", true), (person.GetProperty("state").GetString(), person.GetProperty("invitationWithdrawn").GetBoolean()));
+    }
+
+    [Fact]
+    public async Task Send_again_by_the_dealer_then_by_staff_leaves_one_unused_invitation_and_only_the_latest_link_works()
+    {
+        // A5 (b)
+        var d = await DealershipAsync();
+        var admin = await AdministratorAsync(d);
+        var address = NewAddress("seq");
+        var id = await InvitedAsync(admin.Client, d, address, "Seq Example");
+        var first = TokenOf(_api.Emails.LastLink(AccountEmailKind.Invite, address));
+        await ExpectAsync(HttpStatusCode.NoContent, SendInvitationAsync(admin.Client, id));
+        var second = TokenOf(_api.Emails.LastLink(AccountEmailKind.Invite, address));
+        var op = await OperatorSignIn.CreateAsync(_api.Services, _api.NewClient, _api.Time);
+        await ExpectAsync(HttpStatusCode.NoContent, StaffResendAsync(op.Client, d.TenantId, id));
+        var third = TokenOf(_api.Emails.LastLink(AccountEmailKind.Invite, address));
+        Assert.Equal(3, new[] { first, second, third }.Distinct(StringComparer.Ordinal).Count());
+
+        Assert.Equal(1, await UnusedInvitationsAsync(id));
+        await ExpectAsync(HttpStatusCode.BadRequest, AcceptAsync(first), "invalid-invite");
+        await ExpectAsync(HttpStatusCode.BadRequest, AcceptAsync(second), "invalid-invite");
+        await ExpectAsync(HttpStatusCode.NoContent, AcceptAsync(third));
+        Assert.Equal(UserStatus.Active, (await UserAsync(d.TenantId, id))!.Status);
+        Assert.Equal(0, await UnusedInvitationsAsync(id));
+    }
+
+    [Fact]
+    public async Task A_deactivated_person_who_resets_their_password_and_signs_in_is_still_refused_everywhere()
+    {
+        // A5 (c)
+        var d = await DealershipAsync();
+        var admin = await AdministratorAsync(d);
+        var sam = await PersonAsync(d, "Sam Sales", ("Salesperson", [d.Main]));
+        await ExpectAsync(HttpStatusCode.NoContent, DeactivateAsync(admin.Client, sam.UserId));
+
+        var anonymous = _api.NewClient();
+        await TestSignIn.RefreshAntiforgeryAsync(anonymous);
+        await ExpectAsync(HttpStatusCode.Accepted, SendAsync(anonymous, HttpMethod.Post, "/api/account/password/forgot", new { email = sam.Email }));
+        var link = new Uri((await _api.Emails.WaitForAsync(AccountEmailKind.PasswordReset, sam.Email)).Link);
+        const string newPassword = "Brand-New-Password-7";
+        await ExpectAsync(HttpStatusCode.NoContent, SendAsync(anonymous, HttpMethod.Post, "/api/account/password/reset",
+            new { email = sam.Email, token = QueryHelpers.ParseQuery(link.Query)["token"].ToString(), newPassword }));
+
+        // The authenticator code of a later time step (the sign-in that made Sam spent the earlier ones).
+        _api.Time.Advance(TimeSpan.FromMinutes(2));
+        var fresh = _api.NewClient();
+        await TestSignIn.SignInWithTotpAsync(fresh, sam.Email, newPassword, sam.AuthenticatorKey, _api.Time.GetUtcNow());
+        foreach (var path in new[] { "/api/me", "/api/chat/summary", "/api/admin/people" })
+            await ExpectAsync(HttpStatusCode.Forbidden, SendAsync(fresh, HttpMethod.Get, path));
+        Assert.Equal(UserStatus.Disabled, (await UserAsync(d.TenantId, sam.UserId))!.Status);
+    }
+
+    [Fact]
+    public async Task Another_dealerships_people_are_not_found_by_any_write_and_never_appear_in_History()
+    {
+        // A5 (d)
+        var d = await DealershipAsync();
+        var admin = await AdministratorAsync(d);
+        await InvitedAsync(admin.Client, d, name: "Own Example");
+        var other = await DealershipAsync();
+        var otherAdmin = await AdministratorAsync(other, "Oda Elsewhere");
+        var invited = await InvitedAsync(otherAdmin.Client, other, name: "Ina Elsewhere");
+        var joined = await PersonAsync(other, "Jon Elsewhere", ("Salesperson", [other.Main]));
+        var deactivated = await PersonAsync(other, "Dee Elsewhere", ("Salesperson", [other.Main]));
+        await ExpectAsync(HttpStatusCode.NoContent, DeactivateAsync(otherAdmin.Client, deactivated.UserId));
+        await ExpectAsync(HttpStatusCode.OK, UpdateAsync(otherAdmin.Client, joined.UserId, UpdateBody("Jon Renamed", false, Assignment(other.Main, other.Roles["BdcAgent"]))));
+        var strangers = new[] { invited, joined.UserId, deactivated.UserId, otherAdmin.UserId };
+
+        foreach (var id in strangers)
+        {
+            await ExpectAsync(HttpStatusCode.NotFound, UpdateAsync(admin.Client, id, UpdateBody("Abe", true)), "not-found");
+            await ExpectAsync(HttpStatusCode.NotFound, SendInvitationAsync(admin.Client, id), "not-found");
+            await ExpectAsync(HttpStatusCode.NotFound, DeactivateAsync(admin.Client, id), "not-found");
+            await ExpectAsync(HttpStatusCode.NotFound, ReactivateAsync(admin.Client, id), "not-found");
+        }
+
+        var history = await ExpectAsync(HttpStatusCode.OK, SendAsync(admin.Client, HttpMethod.Get, "/api/admin/history?take=200"));
+        var people = history.Body.EnumerateArray().Where(r => r.GetProperty("person").ValueKind == JsonValueKind.Object)
+            .Select(r => r.GetProperty("person").GetProperty("personId").GetGuid()).ToList();
+        Assert.NotEmpty(people);
+        Assert.All(strangers, id => Assert.DoesNotContain(id.ToString(), history.Body.GetRawText(), StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain("Elsewhere", history.Body.GetRawText(), StringComparison.Ordinal);
+        Assert.DoesNotContain("Jon Renamed", history.Body.GetRawText(), StringComparison.Ordinal);
+        // Nothing of the other dealership changed.
+        Assert.Equal(UserStatus.Invited, (await UserAsync(other.TenantId, invited))!.Status);
+        Assert.Equal(UserStatus.Active, (await UserAsync(other.TenantId, joined.UserId))!.Status);
+        Assert.Equal(UserStatus.Disabled, (await UserAsync(other.TenantId, deactivated.UserId))!.Status);
+    }
+
+    [Fact]
+    public async Task No_problem_History_entry_or_log_line_holds_the_address_or_a_token_and_the_name_only_where_History_names_the_person()
+    {
+        // A5 (e): invite, address in use, send again, a failed send (502), withdraw, invite again, accept, deactivate.
+        var d = await DealershipAsync();
+        var admin = await AdministratorAsync(d);
+        var local = "quill.privacy" + Guid.NewGuid().ToString("N")[..8];
+        var address = local + "@example.com";
+        const string name = "Quill Privacy";
+        var answers = new List<Answer>();
+        async Task<Answer> Keep(HttpStatusCode expected, Task<Answer> call, string? type = null)
+        {
+            var answer = await ExpectAsync(expected, call, type);
+            answers.Add(answer);
+            return answer;
+        }
+
+        var id = (await Keep(HttpStatusCode.Created, InviteAsync(admin.Client, InviteBody(address, name, false, Assignment(d.Main, d.Roles["Salesperson"])))))
+            .Body.GetProperty("person").GetProperty("id").GetGuid();
+        await Keep(HttpStatusCode.Conflict, InviteAsync(admin.Client, InviteBody(address.ToUpperInvariant(), name, false, Assignment(d.Main, d.Roles["Salesperson"]))),
+            "person-address-in-use");
+        await Keep(HttpStatusCode.NoContent, SendInvitationAsync(admin.Client, id));
+        _emails.Fail = true;
+        try
+        {
+            await Keep(HttpStatusCode.BadGateway, SendInvitationAsync(admin.Client, id), "invite-email-failed");
+        }
+        finally
+        {
+            _emails.Fail = false;
+        }
+        await Keep(HttpStatusCode.NoContent, DeactivateAsync(admin.Client, id));
+        await Keep(HttpStatusCode.NoContent, SendInvitationAsync(admin.Client, id));
+        await Keep(HttpStatusCode.NoContent, AcceptAsync(TokenOf(_api.Emails.LastLink(AccountEmailKind.Invite, address))));
+        await Keep(HttpStatusCode.NoContent, DeactivateAsync(admin.Client, id));
+        var history = await Keep(HttpStatusCode.OK, SendAsync(admin.Client, HttpMethod.Get, "/api/admin/history?take=200"));
+
+        var tokens = _api.Emails.Sent.Where(e => string.Equals(e.To, address, StringComparison.OrdinalIgnoreCase)).Select(e => TokenOf(e.Link)).ToList();
+        Assert.Equal(3, tokens.Count); // the invitation, send again, invite again (the failed one never reached the provider)
+        // Problem bodies (a successful answer shows the dealer their own person, address and name included, by design), History and every
+        // captured log line.
+        var problems = answers.Where(a => (int)a.Status >= 400).ToList();
+        Assert.Equal(2, problems.Count);
+        var texts = problems.Select(a => a.Body.GetRawText()).Append(history.Body.GetRawText())
+            .Concat(_api.Logs.Entries.Select(e => e.AllText)).ToList();
+        // History names the person in its person field, by design; nowhere else does the name appear.
+        var withoutNames = System.Text.RegularExpressions.Regex.Replace(history.Body.GetRawText(), "\"personName\":\"[^\"]*\"", "");
+        Assert.Contains(name, history.Body.GetRawText(), StringComparison.Ordinal);
+        texts.Remove(history.Body.GetRawText());
+        texts.Add(withoutNames);
+        for (var i = 0; i < texts.Count; i++)
+        {
+            var text = texts[i];
+            // The messages name what was found and where, never the value.
+            Assert.False(text.Contains(local, StringComparison.OrdinalIgnoreCase), $"Text {i} of {texts.Count} holds the address's local part.");
+            Assert.False(text.Contains("Quill", StringComparison.OrdinalIgnoreCase), $"Text {i} of {texts.Count} holds the name.");
+            Assert.False(tokens.Any(t => text.Contains(t, StringComparison.Ordinal)), $"Text {i} of {texts.Count} holds a token.");
+        }
+    }
+
+    [Fact]
+    public async Task While_an_invitation_email_hangs_another_administrators_People_write_completes()
+    {
+        // A5 (f): the lock is not held across the send.
+        var d = await DealershipAsync();
+        var admin = await AdministratorAsync(d);
+        var bea = await AdministratorAsync(d, "Bea Admin");
+        var sam = await PersonAsync(d, "Sam Sales", ("Salesperson", [d.Main]));
+        var hang = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _emails.Hang = hang;
+        Task<Answer> invite;
+        try
+        {
+            invite = InviteAsync(admin.Client, InviteBody(NewAddress("han"), "Han Example", false, Assignment(d.Main, d.Roles["Salesperson"])));
+            await _emails.Hanging.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            _emails.Hang = null;
+
+            // Bounds, not waits: the lock's own timeout is 10 s, after which a held lock would answer 503.
+            await ExpectAsync(HttpStatusCode.NoContent, DeactivateAsync(bea.Client, sam.UserId).WaitAsync(TimeSpan.FromSeconds(30)));
+            await ExpectAsync(HttpStatusCode.Created,
+                InviteAsync(bea.Client, InviteBody(NewAddress("bee"), "Bee Example", false, Assignment(d.Main, d.Roles["Salesperson"]))).WaitAsync(TimeSpan.FromSeconds(30)));
+            Assert.False(invite.IsCompleted);
+        }
+        finally
+        {
+            hang.TrySetResult();
+        }
+        await ExpectAsync(HttpStatusCode.Created, invite);
+        Assert.Equal(UserStatus.Disabled, (await UserAsync(d.TenantId, sam.UserId))!.Status);
     }
 
     /// <summary>A role made outside the templates (as the CRM tests' grants do), assigned at <paramref name="rooftop"/>.</summary>

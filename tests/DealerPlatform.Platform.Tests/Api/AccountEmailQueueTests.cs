@@ -160,6 +160,52 @@ public sealed class AccountEmailQueueTests
         worker.Dispose();
     }
 
+    /// <summary>A logger whose every call throws, as a broken logging pipeline can.</summary>
+    private sealed class ThrowingLoggerProvider : ILoggerProvider
+    {
+        public int Calls;
+
+        public ILogger CreateLogger(string categoryName) => new Throwing(this);
+
+        public void Dispose() { }
+
+        private sealed class Throwing(ThrowingLoggerProvider owner) : ILogger
+        {
+            public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+            public bool IsEnabled(LogLevel logLevel) => true;
+
+            public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+            {
+                Interlocked.Increment(ref owner.Calls);
+                throw new InvalidOperationException("fake logging failure");
+            }
+        }
+    }
+
+    [Fact]
+    public async Task A_logger_that_throws_while_reporting_a_failed_send_does_not_stop_the_next_email()
+    {
+        var throwing = new ThrowingLoggerProvider();
+        using var loggers = LoggerFactory.Create(b => b.AddProvider(throwing).SetMinimumLevel(LogLevel.Trace));
+        var queue = new AccountEmailQueue(loggers.CreateLogger<AccountEmailQueue>());
+        var failing = new GatedSender { Fail = e => e.To == Recipient ? new InvalidOperationException("fake failure text") : null };
+        failing.Gate.SetResult();
+        var captured = new DealerPlatform.Testing.Api.CapturingAccountEmailSender();
+        using var worker = new AccountEmailQueueWorker(queue, new Both(failing, captured), loggers.CreateLogger<AccountEmailQueueWorker>());
+        await worker.StartAsync(CancellationToken.None);
+
+        Assert.True(queue.TryEnqueue(Reset()));
+        Assert.True(queue.TryEnqueue(Reset("sam.ortiz@example.com")));
+        Assert.True(queue.TryEnqueue(Reset("lee.chen@example.com")));
+
+        // A bound, not a wait: without the guard the loop has ended and these never come.
+        await captured.WaitForAsync(AccountEmailKind.PasswordReset, "lee.chen@example.com").WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.Equal(3, failing.Calls.Count);
+        Assert.True(throwing.Calls >= 1); // the failed send was reported (and the report threw)
+        await worker.StopAsync(CancellationToken.None);
+    }
+
     [Fact]
     public void Queued_and_account_emails_never_print_the_address_or_the_link()
     {
@@ -174,7 +220,7 @@ public sealed class AccountEmailQueueTests
         }
     }
 
-    /// <summary>Calls <paramref name="first"/>, then records in <paramref name="second"/> when the first did not throw.</summary>
+    /// <summary>Calls <paramref name="first"/>, then records in <paramref name="second"/> whether or not the first threw.</summary>
     private sealed class Both(IAccountEmailSender first, IAccountEmailSender second) : IAccountEmailSender
     {
         public async Task SendAsync(AccountEmail email, CancellationToken ct)

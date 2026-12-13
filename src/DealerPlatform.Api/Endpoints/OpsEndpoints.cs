@@ -310,7 +310,8 @@ public static partial class OpsEndpoints
     /// <c>resendInvite</c>: a new invitation for a user of the tenant who is still awaiting one (the earlier unused link stops working), audited
     /// <c>Ops:ResendInvite</c> in the same transaction, then emailed through the shared <see cref="InvitationSender"/> after commit. 204 when
     /// sent; 502 <c>invite-email-failed</c> when the email could not be sent (the invitation stands: re-send later); 404 for no such user in the
-    /// tenant; 409 when the user is not awaiting an invitation.
+    /// tenant; 409 when the user is not awaiting an invitation. Takes the dealership's People lock first, like the dealer's People writes
+    /// (<see cref="Admin.AdminEndpoints.LockPeopleAsync"/>): 503 <c>service-unavailable</c> when it is not granted in time.
     /// </summary>
     private static async Task<IResult> ResendInviteAsync(
         Guid tenantId, Guid userId, HttpContext context, ApiConnectionStrings connections, RequestTenantContext request, InvitationSender invitations,
@@ -325,6 +326,9 @@ public static partial class OpsEndpoints
             await using (var db = OperatorContext(connection, tenantId, request))
             {
                 await db.Database.UseTransactionAsync(tx, ct);
+                // The dealership's People lock, as every People write of the dealer takes it (final review A2): a staff re-send and the
+                // dealer's own send again, withdraw or invite again for this dealership run one at a time.
+                await Admin.AdminEndpoints.LockPeopleAsync(db, tenantId, Admin.AdminEndpoints.PeopleLockTimeoutMilliseconds, ct);
                 // Revokes the user's earlier unused invites (only the latest link works).
                 if (await invitations.PrepareAsync(db, userId, ct) is not { } prepared)
                     return NotFound();
@@ -332,6 +336,11 @@ public static partial class OpsEndpoints
             }
             await AuditAsync(connection, tx, tenantId, request, "User", userId, "ResendInvite", new { Operator = subject }, ct);
             await tx.CommitAsync(ct);
+        }
+        catch (SqlException e) when (e.Number == Admin.AdminEndpoints.PeopleLockBusyError)
+        {
+            return Problems.Result(StatusCodes.Status503ServiceUnavailable, ProblemTypes.ServiceUnavailable,
+                "The dealer's people are being changed right now.", "Try again in a moment.");
         }
         catch (SqlException e) when (Map(e) is { } problem)
         {

@@ -43,11 +43,17 @@ public sealed partial class PeopleCacheEvictions(PermissionCache permissions, Us
 {
     public async Task EvictAsync(Guid tenantId, Guid userId, bool status)
     {
+        // Each on its own: a failed permission eviction never skips the status eviction (final review A3).
+        await TryAsync(() => permissions.InvalidateAsync(tenantId, userId), tenantId, userId);
+        if (status)
+            await TryAsync(() => statuses.InvalidateAsync(tenantId, userId), tenantId, userId);
+    }
+
+    private async Task TryAsync(Func<Task> evict, Guid tenantId, Guid userId)
+    {
         try
         {
-            await permissions.InvalidateAsync(tenantId, userId);
-            if (status)
-                await statuses.InvalidateAsync(tenantId, userId);
+            await evict();
         }
         catch (Exception e)
         {
