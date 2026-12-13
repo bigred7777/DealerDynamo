@@ -11,7 +11,8 @@ import { expectNoChatRequests } from "../../../test/chatSilence";
 import { fakeAccountServer, fakeEmail, fakeMe } from "../../../test/fakeAccount";
 import { fakeRealtime } from "../../../test/fakeRealtime";
 import { fakeAdminServer } from "../../../test/fixtures/admin";
-import { fakeUserId, type SeedMessage } from "../../../test/fixtures/chat";
+import { fakeChatServer, fakeUserId, type SeedMessage } from "../../../test/fixtures/chat";
+import { sessionChannelName } from "../../../app/AuthProvider";
 import { problemResponse } from "../../../test/handlers";
 import { renderApp } from "../../../test/renderApp";
 import { server } from "../../../test/server";
@@ -723,5 +724,100 @@ describe("the dealership's chat area: support", () => {
     renderDealerChat(paths.chat.support, rig);
     expect(await screen.findByRole("heading", { level: 2, name: "DealerDynamo support is not available to you" })).toBeInTheDocument();
     expect(await axe(document.body)).toHaveNoViolations();
+  });
+});
+
+describe("the dealership's chat area: when the account changes", () => {
+  const bee = fakeUserId(60);
+  const secret = "Our texts stopped on Tuesday";
+
+  /** Account A on its support conversation, with a colleague in the list; then refused (the dealer suspended meanwhile). */
+  async function aRefused() {
+    const rig = dealerChat();
+    rig.chat.seedSupport(fakeMe.tenantId, [from(me, secret)]);
+    const app = renderDealerChat(paths.chat.support, rig);
+    expect(await screen.findByText(secret)).toBeInTheDocument();
+    await appSettled();
+    expect(within(menu()).getByRole("link", { name: "Colleagues" })).toBeInTheDocument();
+    const cached = () => JSON.stringify(app.queryClient.getQueryCache().getAll().map((query) => query.state.data));
+    expect(cached()).toContain("Morgan Lee");
+    expect(cached()).toContain(secret);
+    rig.account.state.refused = true;
+    server.use(http.all("/api/chat/*", () => problemResponse(403, "tenant-access-denied", "Access denied.")));
+    return { rig, app, cached };
+  }
+
+  /** Account B's server: a different dealership user whose chat reads stay unanswered. */
+  function bSignsIn() {
+    server.use(...fakeAccountServer({ kind: "dealerUser", session: "full", accountId: bee }).handlers);
+    const chat = fakeChatServer({
+      caller: { kind: "dealer", userId: bee, supportPermission: false },
+      tenantId: fakeMe.tenantId,
+      users: [{ userId: bee, displayName: "Bee Example" }],
+    });
+    server.use(...chat.handlers);
+    const held = [chat.hold("GET", "/api/chat/summary"), chat.hold("GET", "/api/chat/colleagues"), chat.hold("GET", "/api/chat/support")];
+    return { chat, held };
+  }
+
+  function expectNothingOfA(cached: () => string) {
+    expect(screen.queryByText(secret)).not.toBeInTheDocument();
+    expect(screen.queryByText("Morgan Lee")).not.toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /DealerDynamo support/ })).not.toBeInTheDocument();
+    expect(cached()).not.toContain(secret);
+    expect(cached()).not.toContain("Morgan Lee");
+  }
+
+  it("Another_tab_signing_in_as_someone_else_shows_none_of_the_previous_account_s_chat", async () => {
+    const { cached } = await aRefused();
+    act(() => {
+      fakeRealtime().emit("presence", { userId: morgan });
+    });
+    expect(await screen.findByRole("heading", { level: 1, name: "You cannot use this page" })).toBeInTheDocument();
+
+    const b = bSignsIn();
+    new BroadcastChannel(sessionChannelName).postMessage("started");
+    await b.held[0]?.arrived;
+    expectNothingOfA(cached);
+    b.held.forEach((hold) => {
+      hold.release();
+    });
+    await appSettled();
+    expectNothingOfA(cached);
+  });
+
+  it("A_check_that_could_not_reach_the_server_and_then_finds_someone_else_shows_none_of_the_previous_account_s_chat", async () => {
+    const { cached } = await aRefused();
+    server.use(http.get("/ops/me", () => problemResponse(503, "unavailable", "Unavailable.")));
+    act(() => {
+      fakeRealtime().emit("presence", { userId: morgan });
+    });
+    expect(await screen.findByRole("heading", { level: 1, name: "DealerDynamo cannot be reached right now" })).toBeInTheDocument();
+
+    const b = bSignsIn();
+    await userEvent.setup().click(screen.getByRole("button", { name: "Try again" }));
+    await b.held[0]?.arrived;
+    expectNothingOfA(cached);
+  });
+
+  it("A_check_that_finds_the_same_account_keeps_its_chat", async () => {
+    const rig = dealerChat();
+    rig.chat.seedSupport(fakeMe.tenantId, [from(me, secret)]);
+    const app = renderDealerChat(paths.chat.support, rig);
+    expect(await screen.findByText(secret)).toBeInTheDocument();
+    await appSettled();
+    const queries = app.queryClient.getQueryCache().getAll().length;
+    // One chat read is refused, but the account is still allowed in: nothing is cleared.
+    server.use(http.get("/api/chat/colleagues", () => problemResponse(403, "tenant-access-denied", "Access denied."), { once: true }));
+    act(() => {
+      fakeRealtime().emit("presence", { userId: morgan });
+    });
+    await waitFor(() => {
+      expect(rig.account.requests.filter((r) => r.path === "/api/me").length).toBeGreaterThan(1);
+    });
+    await appSettled();
+    expect(screen.getByText(secret)).toBeInTheDocument();
+    expect(app.queryClient.getQueryCache().getAll().length).toBeGreaterThanOrEqual(queries);
+    expect(JSON.stringify(app.queryClient.getQueryCache().getAll().map((query) => query.state.data))).toContain(secret);
   });
 });

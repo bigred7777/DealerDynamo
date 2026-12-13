@@ -107,7 +107,8 @@ export function useConversation(source: ConversationSource, { newestOnScreen, ra
     setEarlier({ loading: true, failed: false });
     try {
       const page = await source.read({ before: lowest, take: pageTake });
-      queryClient.setQueryData<ConversationPage>(key, (current) => mergePage(current, page, "before"));
+      // Nothing held any more (the cache was cleared: the session ended): the page belongs to nobody and creates no entry.
+      queryClient.setQueryData<ConversationPage>(key, (current) => (current === undefined ? current : mergePage(current, page, "before")));
       setEarlier({ loading: false, failed: false });
     } catch {
       setEarlier({ loading: false, failed: true });

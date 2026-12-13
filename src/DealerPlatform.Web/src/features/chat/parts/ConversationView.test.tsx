@@ -325,6 +325,25 @@ describe("ConversationView: the list", () => {
     expect(arrivals()).toBeEmptyDOMElement();
   });
 
+  it("Earlier_messages_answered_after_the_cache_was_cleared_create_nothing", async () => {
+    const fake = dealer();
+    const thread = fake.seedDirect(dana, many(120));
+    const source = dealerThreadSource(thread);
+    const view = show(source);
+    await screen.findByText("Note 120");
+    await appSettled();
+    const held = fake.holdAnswer("GET", sendPath(thread));
+    fireEvent.click(screen.getByRole("button", { name: "Show earlier messages" }));
+    await held.arrived;
+    // The session ends meanwhile: the page goes and the cache is cleared.
+    view.unmount();
+    view.queryClient.clear();
+    held.release();
+    await appSettled();
+    expect(view.queryClient.getQueryData(source.key)).toBeUndefined();
+    expect(view.queryClient.getQueryCache().getAll()).toHaveLength(0);
+  });
+
   it("A_new_message_is_announced_politely_and_never_moves_focus", async () => {
     const fake = dealer();
     const thread = fake.seedDirect(dana, [fromDana("Earlier words")]);

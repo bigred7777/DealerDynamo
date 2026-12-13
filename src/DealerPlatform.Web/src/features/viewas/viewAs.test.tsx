@@ -97,7 +97,7 @@ let appLocation: (() => string) | undefined;
 beforeEach(() => {
   appLocation = undefined;
   declareNoChat();
-  declareNoOpsChat(() => appLocation?.().startsWith("/view-as") === true);
+  declareNoOpsChat(() => appLocation?.().toLowerCase().startsWith("/view-as") === true);
 });
 afterEach(() => {
   for (const stop of recorders.splice(0)) stop();
@@ -327,6 +327,16 @@ describe("starting a view", () => {
     onlyDealers();
     await tick();
     second.app.unmount();
+
+    // The bare prefix, with or without the slash, in any case (the router matches it so): the not-found page, and no chat.
+    for (const route of ["/view-as", "/view-as/", "/VIEW-AS"]) {
+      const bare = setup({ route });
+      expect(await screen.findByRole("heading", { level: 1, name: "Page not found" })).toBeInTheDocument();
+      onlyDealers();
+      await tick();
+      expect(bare.sent.filter((r) => r.path.includes("/chat"))).toEqual([]);
+      bare.app.unmount();
+    }
 
     // The start form opened on a deeper page of the area, with no session.
     const third = setup({ route: paths.viewAs(tenantId).providers, sessions: [] });

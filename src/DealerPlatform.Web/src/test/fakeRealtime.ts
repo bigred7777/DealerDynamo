@@ -83,12 +83,14 @@ function createFake(): InstalledFake {
     connections.push(connection);
     closers.set(connection, closed);
     return {
+      // As SignalR: stopping a connection reports it closed too (onclose), before the stop finishes.
       stop: () => {
-        if (connection.live) {
-          connection.live = false;
-          stops += 1;
-        }
-        return Promise.resolve();
+        if (!connection.live) return Promise.resolve();
+        connection.live = false;
+        stops += 1;
+        return Promise.resolve().then(() => {
+          closers.get(connection)?.();
+        });
       },
     };
   };

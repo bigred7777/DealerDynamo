@@ -330,6 +330,35 @@ describe("AuthProvider", () => {
     expect(screen.queryByText(/Your session has ended/)).not.toBeInTheDocument();
   });
 
+  it("A_sign_out_task_that_throws_at_once_does_not_hold_up_sign_out", async () => {
+    const fake = fakeAccountServer({ kind: "staff", session: "full" });
+    server.use(...fake.handlers);
+    let calls = 0;
+    function Registers() {
+      const auth = useAuth();
+      useEffect(
+        () =>
+          auth.beforeSignOut(() => {
+            calls += 1;
+            throw new Error("Test task failed before it began");
+          }),
+        [auth],
+      );
+      return null;
+    }
+    renderApp("/dealers", <><AuthReadout /><Registers /></>);
+    await waitFor(() => {
+      expect(screen.getByTestId("auth-state")).toHaveTextContent("staff");
+    });
+
+    await userEvent.setup().click(screen.getByRole("button", { name: "Test sign out" }));
+
+    expect(await screen.findByRole("heading", { level: 1, name: "Sign in" })).toBeInTheDocument();
+    expect(calls).toBe(1);
+    expect(fake.requests.some((r) => r.method === "POST" && r.path === "/api/account/logout")).toBe(true);
+    expect(screen.getByTestId("auth-state")).toHaveTextContent("signedOut");
+  });
+
   it("a sign-out that does not answer in 10 seconds is given up and says the server may not have finished", async () => {
     // Final review F-m5.
     server.use(
