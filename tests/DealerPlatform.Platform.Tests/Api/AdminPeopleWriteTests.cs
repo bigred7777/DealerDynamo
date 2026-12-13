@@ -261,6 +261,10 @@ public sealed class AdminPeopleWriteTests : IAsyncLifetime
         Assert.Empty(Stores(person));
         var id = person.GetProperty("id").GetGuid();
         Assert.Equal(Expected((d.Main, d.Roles["GroupAdmin"]), (d.Annex, d.Roles["GroupAdmin"])), await AssignmentsAsync(d.TenantId, id));
+        // History says the invitation made an administrator.
+        var invited = (await ExpectAsync(HttpStatusCode.OK, SendAsync(admin.Client, HttpMethod.Get, "/api/admin/history"))).Body.EnumerateArray()
+            .Single(r => r.GetProperty("action").GetString() == "People:Invited").GetProperty("person");
+        Assert.Equal((id, true), (invited.GetProperty("personId").GetGuid(), invited.GetProperty("administrator").GetBoolean()));
     }
 
     [Fact]
@@ -1188,7 +1192,8 @@ public sealed class AdminPeopleWriteTests : IAsyncLifetime
             Assert.Equal("User", r.GetProperty("entityType").GetString());
             Assert.Equal(JsonValueKind.Null, r.GetProperty("settingKey").ValueKind);
             Assert.Equal(JsonValueKind.Null, r.GetProperty("rooftopId").ValueKind);
-            Assert.Equal(["after", "before", "personId", "personName"], r.GetProperty("person").EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal));
+            Assert.Equal(["administrator", "after", "before", "personId", "personName"],
+                r.GetProperty("person").EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal));
         });
         Assert.All(history.Where((_, i) => i is not (9 or 10)), r =>
             Assert.Equal((hal, "Hal Renamed"), (r.GetProperty("person").GetProperty("personId").GetGuid(), r.GetProperty("person").GetProperty("personName").GetString())));
@@ -1204,6 +1209,9 @@ public sealed class AdminPeopleWriteTests : IAsyncLifetime
         Assert.Equal([$"{d.Annex}: Salesperson, Technician", $"{d.Main}: Sales Manager"], Roles(history[6], "after"));
         Assert.Equal([$"{d.Annex}: Salesperson, Technician", $"{d.Main}: Sales Manager"], Roles(history[8], "before"));
         Assert.Equal([$"{d.Main}: Sales Manager"], Roles(history[8], "after"));
+        // Whether the person was invited as an administrator: on the invitation only.
+        Assert.False(history[0].GetProperty("person").GetProperty("administrator").GetBoolean());
+        Assert.All(history.Skip(1), r => Assert.Equal(JsonValueKind.Null, r.GetProperty("person").GetProperty("administrator").ValueKind));
         foreach (var i in new[] { 1, 2, 3, 4, 5, 7, 9, 10, 11 })
             Assert.Equal(["none", "none"], [.. Roles(history[i], "before"), .. Roles(history[i], "after")]);
 

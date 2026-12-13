@@ -1402,6 +1402,7 @@ export interface components {
             personName: null | string;
             before: null | components["schemas"]["AdminHistoryRolesView"][];
             after: null | components["schemas"]["AdminHistoryRolesView"][];
+            administrator: null | boolean;
         };
         AdminHistoryRolesView: {
             /** Format: uuid */

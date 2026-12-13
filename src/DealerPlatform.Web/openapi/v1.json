@@ -9443,7 +9443,8 @@
           "personId",
           "personName",
           "before",
-          "after"
+          "after",
+          "administrator"
         ],
         "type": "object",
         "properties": {
@@ -9474,6 +9475,12 @@
             "items": {
               "$ref": "#/components/schemas/AdminHistoryRolesView"
             }
+          },
+          "administrator": {
+            "type": [
+              "null",
+              "boolean"
+            ]
           }
         }
       },

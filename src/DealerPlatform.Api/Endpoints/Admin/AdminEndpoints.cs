@@ -91,8 +91,11 @@ public static partial class AdminEndpoints
     /// <summary>
     /// Who a People entry is about and, for an invitation (<c>after</c>: what they were given) and a roles change (<c>before</c> and <c>after</c>),
     /// their role names per store; null otherwise. <see cref="PersonName"/> is the person's name now (null if they are not found).
+    /// <see cref="Administrator"/>: for an invitation (<c>People:Invited</c>), whether the person was invited as an administrator; null on every
+    /// other entry.
     /// </summary>
-    public sealed record HistoryPersonView(Guid PersonId, string? PersonName, IReadOnlyList<HistoryRolesView>? Before, IReadOnlyList<HistoryRolesView>? After);
+    public sealed record HistoryPersonView(
+        Guid PersonId, string? PersonName, IReadOnlyList<HistoryRolesView>? Before, IReadOnlyList<HistoryRolesView>? After, bool? Administrator);
 
     /// <summary>A store's roles in a People entry, by role name in template order.</summary>
     public sealed record HistoryRolesView(Guid RooftopId, IReadOnlyList<string> Roles);
@@ -477,8 +480,8 @@ public static partial class AdminEndpoints
     }
 
     /// <summary>
-    /// The person of a People entry: id, current name and the role names their row keeps (an invitation: <c>after</c>; a roles change:
-    /// <c>before</c> and <c>after</c>). JSON of an unexpected shape gives no roles rather than failing the whole history.
+    /// The person of a People entry: id, current name and the role names their row keeps (an invitation: <c>after</c>, and whether they were
+    /// invited as an administrator; a roles change: <c>before</c> and <c>after</c>). JSON of an unexpected shape gives no roles rather than failing the whole history.
     /// </summary>
     private static HistoryPersonView ProjectHistoryPerson(HistoryRow row, IReadOnlyDictionary<Guid, string> names)
     {
@@ -496,6 +499,7 @@ public static partial class AdminEndpoints
         }
         static List<HistoryRolesView>? Roles(IReadOnlyList<PeopleAuditStore>? stores) =>
             stores?.Where(s => s is not null).Select(s => new HistoryRolesView(s.RooftopId, [.. s.Roles ?? []])).ToList();
-        return new HistoryPersonView(row.EntityId, names.GetValueOrDefault(row.EntityId), Roles(data?.Before), Roles(data?.After));
+        var administrator = row.Action == PeopleActions.Invited ? data?.Administrator : null;
+        return new HistoryPersonView(row.EntityId, names.GetValueOrDefault(row.EntityId), Roles(data?.Before), Roles(data?.After), administrator);
     }
 }
