@@ -151,7 +151,8 @@ function DealerLoaded({ tenant, today: fixedToday, viewAsClock }: { tenant: Tena
         </Banner>
       )}
       <InviteFailedBanner key={tenant.id} tenantId={tenant.id} />
-      <AdministratorInvitations key={`invitations-${tenant.id}`} tenantId={tenant.id} pending={tenant.pendingAdministrators} />
+      {/* Not for a Closed dealer: nothing about it can be changed (the server's resendInvite does not refuse one itself). */}
+      {!isClosed && <AdministratorInvitations key={`invitations-${tenant.id}`} tenantId={tenant.id} pending={tenant.pendingAdministrators} />}
       <nav aria-label="Dealer sections">
         <ul className={styles.tabs}>
           {dealerTabs.map((item) => (
@@ -214,7 +215,7 @@ function DealerPage({ tenantId, today, viewAsClock }: { tenantId: string; today:
  * number of stores, "Open chat" (the dealer's support conversation, for every status), "View as dealer admin" and the "Change status"
  * menu (neither for a Closed dealer, which instead shows "This dealer is closed"), the notice after a view as the dealer was stopped (`ViewAsEndedNotice`), the
  * invitation banner from the new-dealer page, "Administrator invitations" (administrators who have not accepted yet, each with "Send
- * invitation again"; `AdministratorInvitations`), the tabs as links (`nav` "Dealer sections", the current one `aria-current="page"`),
+ * invitation again"; `AdministratorInvitations`; not for a Closed dealer), the tabs as links (`nav` "Dealer sections", the current one `aria-current="page"`),
  * the tab's name as an h2, and the tab's own page (the child route, with `useDealerPage()` context `{ today }`). The tab pages render
  * only once the dealer has loaded; they read it with `useDealer`.
  * The document title is "{name} · {tab}". Everything is keyed by the dealer id, so nothing (banner, dialog) carries over to

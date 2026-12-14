@@ -384,13 +384,14 @@ test("keyboard only: deactivating the colleague refuses them and leaves the conv
   // realtime connection) or the server's minute re-check, cannot be told apart here: the server's own close is proven by
   // NotificationsHubTests.Disabling_a_user_closes_live_connection_within_one_interval, not by this test.
   expect(hubSockets(rileyPage, "/hubs/notifications").opened, "the colleague's page opened a live connection").toBeGreaterThanOrEqual(1);
-  expect(rileyHub.url(), "the connection the conversation used is among them").toContain("/hubs/notifications");
   await expect
     .poll(() => hubSockets(rileyPage, "/hubs/notifications").open, {
       message: "no live connection is left open for the colleague (closed by the page or the server)",
       timeout: Math.max(1_000, signedOutWithin - (Date.now() - deactivatedAt)),
     })
     .toBe(0);
+  // Among them, by assertion, the connection the conversation used.
+  expect(rileyHub.isClosed(), "the conversation's own live connection is closed").toBe(true);
   await expectAccessibleAtBothWidths(rileyPage, "the access-denied page");
 });
 
