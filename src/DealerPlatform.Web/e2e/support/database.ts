@@ -1,0 +1,90 @@
+import { execFileSync } from "node:child_process";
+
+/**
+ * Raw set-up in the local stack's database, for a state the product itself never allows (account recovery Task 5: a dealership whose only
+ * administrator is deactivated; People always keeps one Active administrator). It runs `sqlcmd` inside the AppHost's SQL Server container
+ * (`docker exec`), signed in with the container's own administrator password, which the container holds in its environment
+ * (`MSSQL_SA_PASSWORD`): nothing secret is read, written or passed here. Local stack only, like the whole suite (config/e2eTarget.ts).
+ *
+ * - DP_E2E_SQL_CONTAINER: the container's name, when it is not the AppHost's `sql-...` container this finds by itself (the one holding
+ *   the AppHost's `...-sql-data` volume).
+ */
+
+/** How long one `docker` call may take before it is stopped and the test fails (a blocked query must not hang the run). */
+const dockerTimeoutMs = 60_000;
+
+/** Runs `docker` with `args`; a call that times out or fails throws `what` with the reason, never the command line. */
+function docker(args: string[], what: string): string {
+  try {
+    return execFileSync("docker", args, { encoding: "utf8", timeout: dockerTimeoutMs, killSignal: "SIGKILL" });
+  } catch (error) {
+    const failure = error as { code?: string; signal?: string | null; status?: number | null };
+    let reason: string;
+    if (failure.code === "ETIMEDOUT" || failure.signal === "SIGKILL")
+      reason = `it did not finish within ${String(dockerTimeoutMs / 1000)} seconds`;
+    else if (typeof failure.status === "number") reason = `docker ended with exit code ${String(failure.status)}`;
+    else reason = `docker could not be run (${failure.code ?? "unknown error"})`;
+    throw new Error(`${what} failed: ${reason}.`);
+  }
+}
+
+/** The AppHost's SQL Server container. */
+function sqlContainer(): string {
+  const configured = process.env["DP_E2E_SQL_CONTAINER"];
+  if (configured !== undefined && configured !== "") return configured;
+  const listed = docker(
+    ["ps", "--format", '{{.Names}}\t{{.Label "com.microsoft.developer.usvc-dev.mountsLabel"}}'],
+    "Listing the containers",
+  );
+  const found = listed
+    .split("\n")
+    .map((line) => line.split("\t"))
+    .filter(([name, mounts]) => name?.startsWith("sql-") === true && /dealerplatform\.apphost-[^,]*-sql-data/i.test(mounts ?? ""))
+    .map(([name]) => name ?? "");
+  if (found.length !== 1) {
+    throw new Error(
+      `Expected one running AppHost SQL Server container (sql-..., with the AppHost's sql-data volume), found ${String(found.length)}. ` +
+        "Is `aspire run` up? Otherwise set DP_E2E_SQL_CONTAINER to its name.",
+    );
+  }
+  return found[0] ?? "";
+}
+
+/** Runs `query` against the DealerPlatform database as the container's administrator and returns what it printed (no headers). */
+function runSql(query: string): string {
+  return docker(
+    [
+      "exec",
+      sqlContainer(),
+      "bash",
+      "-c",
+      // The password stays inside the container: expanded by its own shell, never on this machine's command line. -t 30: a query that
+      // waits on a lock longer than 30 seconds is stopped by sqlcmd itself (the docker timeout above is the backstop).
+      '/opt/mssql-tools18/bin/sqlcmd -C -b -t 30 -S localhost -U sa -P "$MSSQL_SA_PASSWORD" -d DealerPlatform -h -1 -W -Q "$0"',
+      query,
+    ],
+    "The raw database set-up",
+  ).trim();
+}
+
+const guid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** The suite's own made-up addresses only (letters, digits, dots and hyphens at example.com): safe inside a SQL literal. */
+const testAddress = /^[a-z0-9.-]+@example\.com$/i;
+
+/**
+ * Deactivates the Active person with `email` at the dealership `tenantId` straight in the database, as if done long ago by means this
+ * suite cannot reproduce: no audit row, no History entry, no cache eviction (call it before the person signs in). The row-level security
+ * policy is satisfied the way the API does it, with the dealership pinned in SESSION_CONTEXT. Fails unless exactly one row changed.
+ */
+export function deactivateByRawSetup(tenantId: string, email: string): void {
+  if (!guid.test(tenantId)) throw new Error("Not a dealer id.");
+  if (!testAddress.test(email)) throw new Error("Only the suite's own example.com addresses are changed here.");
+  const changed = runSql(
+    "SET NOCOUNT ON; " +
+      `DECLARE @tenant uniqueidentifier = '${tenantId}'; ` +
+      "EXEC sys.sp_set_session_context @key = N'TenantId', @value = @tenant; " +
+      `UPDATE platform.[User] SET Status = N'Disabled' WHERE TenantId = @tenant AND Email = N'${email}' AND Status = N'Active'; ` +
+      "SELECT @@ROWCOUNT;",
+  );
+  if (changed !== "1") throw new Error(`The raw deactivation changed ${changed} rows, not 1.`);
+}

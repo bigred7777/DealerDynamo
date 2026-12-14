@@ -124,3 +124,29 @@ routine, not a broad grant); lock and transaction details; component structure; 
 
 A reset still depends on the person knowing their password (by design). Staff accounts have no reset tool. There is no
 self-service reset. An administrator with no colleague administrator must contact DealerDynamo.
+
+## 10. As built
+
+Recorded with the end-to-end tests and guides (14 Dec 2026). Earlier sections are left as they were written.
+
+- **Make administrator** answers 200 `{ noticeSent, alreadyAdministrator }`. For someone who already is an administrator at every store
+  it answers `alreadyAdministrator: true` and changes, records and sends nothing; the console says "{Name} is already an administrator.
+  Nothing was changed." A dealership with no Group Admin role answers 409 `conflict`. The dealer's own Administrator checkbox sends no
+  notice; only staff making someone an administrator does.
+- **Who can be reset.** Both endpoints take anyone who has joined, Active or Deactivated. The dealer's person page offers "Reset
+  two-factor" for an Active colleague only; the staff console offers it for anyone who has joined. A person whose account link is broken,
+  or names a staff account, is refused as `person-not-joined` with nothing changed and an Error logged with ids only; that request has
+  already been counted toward the ten an hour.
+- **Sessions after a reset.** Besides the security stamp, the two enrollment endpoints check the session's stamp against the database
+  and, for an account without two-factor, take only the restricted session that a password sign-in gives an account that must set up an
+  authenticator. So a session open before the reset cannot set up a new authenticator in the 60 seconds before its stamp is checked.
+- **Audit.** Each of the three staff writes that take a reason records two rows: the dealer's People row, which History shows as
+  "DealerDynamo staff" and which holds no reason, and an `Ops:` row (`Ops:InviteAdministrator`, `Ops:MakeAdministrator`,
+  `Ops:ResetTwoFactor`) holding the reason and the operator.
+- **Send invitation again** (`resendInvite`) now runs as the other staff people writes do (People lock, deadlocks retried) and refuses a
+  Closed dealer with 409 `tenant-closed`. It still asks for no reason.
+- **The staff list** shows a person whose invitation was withdrawn before they joined as "Invitation withdrawn", and lists the
+  administrators still to accept under "Administrators waiting to join", from `listTenantPeople` (the web no longer reads
+  `pendingAdministrators`).
+- **End-to-end test (a)** cannot reach "no Active administrator" through the product, which always keeps one; the spec sets the only
+  administrator Deactivated straight in the local database (`sqlcmd` in the AppHost's SQL Server container), with no audit row.

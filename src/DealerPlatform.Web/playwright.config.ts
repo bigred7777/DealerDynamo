@@ -12,6 +12,8 @@ import { localTarget } from "./config/e2eTarget";
 //   or ::1 (config/e2eTarget.ts), because the suite creates test dealers that cannot be deleted.
 // - DP_E2E_MAIL_FOLDER: where the API writes account emails in development (default playwright/.mail, the folder the AppHost sets);
 //   the dealer administration specs read invitations there (e2e/support/mail.ts). Never a real mailbox.
+// - DP_E2E_SQL_CONTAINER: the AppHost's SQL Server container, for the one raw database set-up (e2e/support/database.ts), when it is not
+//   found by itself.
 // - DP_E2E_CHROMIUM_PATH: a Chrome or Chromium to use instead of Playwright's own (`npx playwright install chromium`), on a machine
 //   where that download is not possible.
 const executablePath = process.env["DP_E2E_CHROMIUM_PATH"];

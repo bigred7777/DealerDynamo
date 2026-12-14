@@ -14,6 +14,11 @@ export interface SignInAccount {
   landing(page: Page): Locator;
   /** Said when the account already has an authenticator and no key is known. */
   missingKeyHelp: string;
+  /**
+   * Called with the recovery codes shown when the account sets up its authenticator, for a spec that compares them with a later set.
+   * Kept in memory only: never written, printed or put in a test title.
+   */
+  keepRecoveryCodes?: (codes: string[]) => void;
 }
 
 /**
@@ -40,6 +45,7 @@ export async function signIn(page: Page, account: SignInAccount): Promise<void> 
     await page.getByRole("textbox", { name: /^Code/ }).fill(await freshCode(key, account.steps));
     await page.getByRole("button", { name: "Check code" }).click();
     await expect(page.getByRole("heading", { level: 1, name: "Save your recovery codes" })).toBeVisible();
+    account.keepRecoveryCodes?.(await recoveryCodesShown(page));
     await page.getByLabel("I have saved these").check();
     await page.getByRole("button", { name: "Continue" }).click();
   } else if (await twoFactor.isVisible()) {
@@ -50,4 +56,9 @@ export async function signIn(page: Page, account: SignInAccount): Promise<void> 
   }
 
   await expect(landing).toBeVisible();
+}
+
+/** The recovery codes on the "Save your recovery codes" page, as shown. The caller keeps them in memory only. */
+export async function recoveryCodesShown(page: Page): Promise<string[]> {
+  return (await page.getByRole("list", { name: "Recovery codes" }).getByRole("listitem").allTextContents()).map((code) => code.trim());
 }

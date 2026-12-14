@@ -5,7 +5,7 @@ import { expect } from "@playwright/test";
 
 /**
  * The local stack's development mail folder. In Development the API writes every account email there as one JSON file
- * (`{kind, to, link, createdAt}`) instead of sending it; the AppHost points it at `playwright/.mail/` of this project (git-ignored).
+ * (`{kind, notice, to, link, createdAt}`; a security notice has `notice` set and no link) instead of sending it; the AppHost points it at `playwright/.mail/` of this project (git-ignored).
  * Never a real mailbox: the addresses are under `example.com`.
  *
  * - DP_E2E_MAIL_FOLDER: another folder (for an API started outside the AppHost with `Account:DevelopmentMailFolder` set to it).
@@ -18,8 +18,11 @@ export function mailFolder(): string {
 
 interface MailFile {
   kind: string;
+  /** A security notice's kind (for example `TwoFactorReset`); null for every other email. */
+  notice: string | null;
   to: string;
-  link: string;
+  /** Null for a security notice, which carries no link. */
+  link: string | null;
   createdAt: string;
 }
 
@@ -27,14 +30,16 @@ interface MailFile {
 function readMail(path: string): MailFile | undefined {
   try {
     const mail = JSON.parse(readFileSync(path, "utf8")) as Partial<MailFile>;
-    return typeof mail.kind === "string" && typeof mail.to === "string" && typeof mail.link === "string" ? (mail as MailFile) : undefined;
+    if (typeof mail.kind !== "string" || typeof mail.to !== "string") return undefined;
+    if (typeof mail.link !== "string" && mail.link !== null) return undefined;
+    return { ...(mail as MailFile), notice: typeof mail.notice === "string" ? mail.notice : null };
   } catch {
     return undefined;
   }
 }
 
-/** The invitations to `email`, oldest first, with their files. */
-function invitesTo(email: string): { path: string; mail: MailFile }[] {
+/** The emails of `kind` to `email`, oldest first, with their files. */
+function mailsTo(email: string, kind: string): { path: string; mail: MailFile }[] {
   const folder = mailFolder();
   if (!existsSync(folder)) return [];
   return readdirSync(folder)
@@ -43,12 +48,18 @@ function invitesTo(email: string): { path: string; mail: MailFile }[] {
     .flatMap((name) => {
       const path = join(folder, name);
       const mail = readMail(path);
-      return mail !== undefined && mail.kind === "Invite" && mail.to.toLowerCase() === email.toLowerCase() ? [{ path, mail }] : [];
+      return mail !== undefined && mail.kind === kind && mail.to.toLowerCase() === email.toLowerCase() ? [{ path, mail }] : [];
     });
+}
+
+/** The invitations to `email`, oldest first, with their files. */
+function invitesTo(email: string): { path: string; mail: MailFile }[] {
+  return mailsTo(email, "Invite");
 }
 
 /** The token in one invitation's link, or a clear error when the link carries none. */
 function tokenOf(mail: MailFile): string {
+  if (mail.link === null) throw new Error("The invitation carries no link.");
   const token = new URL(mail.link).searchParams.get("token");
   if (token === null || token === "") throw new Error("The invitation link carries no token.");
   return token;
@@ -92,5 +103,33 @@ export async function invitationTokens(email: string, count = 1): Promise<ReadIn
   await waitForInvites(email, count);
   const found = invitesTo(email);
   for (const { path } of found) rmSync(path, { force: true });
-  return found.map(({ mail }) => ({ path: new URL(mail.link).pathname, token: tokenOf(mail) }));
+  return found.map(({ mail }) => ({ path: new URL(tokenLink(mail)).pathname, token: tokenOf(mail) }));
+}
+
+function tokenLink(mail: MailFile): string {
+  if (mail.link === null) throw new Error("The invitation carries no link.");
+  return mail.link;
+}
+
+/** One security notice as read from the mail folder: which notice, and whether it carried a link (none should). */
+export interface ReadSecurityNotice {
+  /** For example `TwoFactorReset` or `MadeAdministrator`. */
+  notice: string | null;
+  hasLink: boolean;
+}
+
+/**
+ * Every security notice sent to `email`, oldest first, once there are at least `count`. Every file read is removed, so the next call
+ * sees only notices sent after this one.
+ */
+export async function securityNotices(email: string, count = 1): Promise<ReadSecurityNotice[]> {
+  await expect
+    .poll(() => mailsTo(email, "SecurityNotice").length, {
+      message: `Fewer than ${String(count)} security notices to ${email} in ${mailFolder()}.`,
+      timeout: 15_000,
+    })
+    .toBeGreaterThanOrEqual(count);
+  const found = mailsTo(email, "SecurityNotice");
+  for (const { path } of found) rmSync(path, { force: true });
+  return found.map(({ mail }) => ({ notice: mail.notice, hasLink: mail.link !== null }));
 }

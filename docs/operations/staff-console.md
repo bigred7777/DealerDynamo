@@ -23,7 +23,8 @@ manager, tick "I have saved these" and continue. If you leave or reload that pag
 **Every time after that.** Enter your email address and password, then the code from the app. A code works only once: if it is
 refused, wait for the next one. Without your phone, choose "Use a recovery code instead".
 
-**Forgotten password.** "Forgot your password?" on the sign-in page sends a reset link by email.
+**Forgotten password.** "Forgot your password?" on the sign-in page sends a reset link by email. There is no tool to reset a staff member's
+two-factor: if you lose your phone and your recovery codes, ask whoever manages staff accounts.
 
 **Signing out.** "Sign out" is at the bottom of the menu on the left. The console also signs you out when your session ends, and asks
 you to sign in again.
@@ -61,7 +62,7 @@ filters are part of the page's address, so you can send someone a link to the sa
 
 "Create dealer" creates the dealer on Trial, with no trial end date, and opens its page. If the dealer was created but the invitation
 email could not be sent, the dealer's page says so and offers to send it again. Later, until the administrator joins, the dealer's page
-lists them under "Administrator invitations" (see "Sending an administrator's invitation again" below).
+lists them under "Administrators waiting to join" in "People and access" (see "People and access" below).
 
 If the console gets no answer while saving, it says that nothing was confirmed and links to the dealer list searched for the name (in a
 new tab), so you can check whether the dealer exists before you try again. The form keeps what you typed. Pressing "Create dealer" again
@@ -75,15 +76,93 @@ found, tick "Create another dealer with this name" only if you really need a sec
 The dealer's page shows its name, its account status, how many stores it has, **"Open chat"** (the dealer's support conversation, see
 the [dealer chat guide](chat.md); offered for every status), "View as dealer admin" and "Change status". Below are four tabs:
 **Texting**, **Email**, **Contract limits** and **Settings**. A closed dealer's page says "This dealer is closed", and nothing on it can
-be changed; "Open chat" stays, to read the conversation. Above the tabs, "Administrator invitations" lists any administrator who has not
-accepted their invitation yet (next section; not for a Closed dealer).
+be changed; "Open chat" stays, to read the conversation. Above the tabs, "People and access" lists the dealer's people and holds the
+tools for a dealer that cannot help itself (next section; not for a Closed dealer).
 
-### Sending an administrator's invitation again
+### People and access
 
-When someone was invited as an administrator (the first administrator you named when creating the dealer, or one the dealer invited as
-an administrator) and has not accepted yet, the dealer's page shows a section **"Administrator invitations"** above the tabs, with one
-line per person: "{Name} has not accepted the invitation yet." and a button **"Send invitation again"**. The section is not there when
-nobody is waiting; it shows each person's name only, never their address. Use it when the administrator says the email never came, or
+Staff do not manage a dealer's people: the dealer's administrators do that on their own People page (see the
+[dealer administration guide](dealer-admin.md)). "People and access" is for when the dealer cannot help itself: nobody there can sign
+in as an administrator, an administrator's invitation never arrived, or someone lost their phone and their recovery codes and has no
+other administrator to reset their two-factor. It is shown for every dealer that is not Closed, whether or not it has an administrator
+who can sign in: the reason you give and the dealer's History are the control. It has:
+
+- **"Invite an administrator"**, a button at the top.
+- **"Administrators waiting to join"**: anyone invited as an administrator who has not accepted yet, each with "Send invitation
+  again". Not there when nobody is waiting.
+- **"Everyone at this dealer"**: a table of the dealer's people by name, with their status ("Active", "Invited, not joined yet",
+  "Deactivated", or "Invitation withdrawn" for someone whose invitation was withdrawn before they joined), whether they are an
+  administrator, and the actions that apply: **"Make administrator"** for an Active person who is not an administrator, and **"Reset
+  two-factor"** for anyone who has joined (Active or Deactivated).
+
+You see names only: never an email address or a person's roles.
+
+**Reasons.** "Invite an administrator", "Make administrator" and "Reset two-factor" each open a window that asks for a **reason** (1 to
+500 characters). The reason is kept in DealerDynamo's own audit record with your staff account. The dealer never sees the reason or which
+staff member acted: their History shows the change as made by "DealerDynamo staff". The people concerned are emailed (below); the emails
+name no staff member. "Send invitation again" asks for no reason.
+
+What "Invite an administrator", "Make administrator" and "Reset two-factor" say when done is shown at the top of the section, and the
+table is read again ("Send invitation again" answers on its own line, below). If the table was out of date (for example the person was
+deactivated by the dealer a moment ago), the window closes, the section says what happened and the table is read again. Other refusals
+stay in the window with what you typed.
+
+#### Invite an administrator
+
+Give the person's **name** (how the dealer's people will see them, up to 100 characters), their **email address** (the one they will
+sign in with; it cannot be changed later) and a reason. The same rules apply as when the dealer invites someone. "Send invitation" adds
+them as Invited, with the Administrator role at every store, and emails them a link to join that works for 7 days. They then show under
+"Administrators waiting to join" until they accept.
+
+- "{Name} is invited as an administrator. We emailed them a link to join, which works for 7 days.": done.
+- "{Name} is invited as an administrator, but the email could not be sent.": the invitation exists; use "Send invitation again".
+- "The invitation was not sent." with "Someone at this dealer already has this address." under the address: if they need to be an
+  administrator, find them in the table and use "Make administrator".
+
+These invitations do not count toward the dealer's limit of 20 invitation emails an hour. The dealer's History shows "DealerDynamo staff
+invited {name} as an administrator."
+
+#### Make administrator
+
+For an Active person who is not an administrator. It gives them the Administrator role at every store, exactly as the dealer's own
+Administrator checkbox does; their other roles stay. The person is emailed that they are now an administrator. What it says:
+
+- "{Name} is now an administrator at every store. We emailed them to say so. Changes to what they can do apply within a minute.": done.
+  If they are signed in, they reload the page (or sign in again) to see "Administration" in their menu.
+- "{Name} is now an administrator at every store, but the email to tell them could not be sent.": the change stands; let them know
+  another way.
+- "{Name} is already an administrator. Nothing was changed.": someone made them one meanwhile; nothing is recorded and no email is
+  sent.
+- "{Name} is not active, so they cannot be made an administrator. Nothing was changed.": they were deactivated, or their invitation was
+  withdrawn, meanwhile. To add an administrator, use "Invite an administrator".
+
+The dealer's History shows "DealerDynamo staff made {name} an administrator."
+
+#### Reset two-factor
+
+For anyone who has joined. Their authenticator app and every recovery code stop working, two-factor is switched off on their account and
+they are signed out everywhere within a minute. Their password does not change. The next time they sign in, they enter their password and
+are taken through setting up an authenticator app and saving new recovery codes, as a new person is. They are emailed that their
+two-factor was reset. Do this only when you are sure the request really comes from them or from their dealer: anyone who knows their
+password can then set up an authenticator in their place.
+
+- "{Name}'s two-factor is reset. They will be signed out within a minute.": done, and they were emailed.
+- "{Name}'s two-factor is reset, but the email to tell them could not be sent.": the reset stands; let them know another way.
+- "{Name} has not joined yet, so there is no two-factor to reset. Nothing was changed."
+- "Two-factor can be reset up to 10 times an hour for each dealer, counting resets by the dealer's own administrators. Try again in
+  about {time}.": the dealer's resets this hour, staff's and the dealer's together, reached 10. Nothing was changed.
+
+The dealer's History shows "DealerDynamo staff reset {name}'s two-factor."
+
+Use it for a dealer's administrator who has no colleague administrator to do it (an administrator cannot reset their own two-factor).
+When the dealer has another administrator who can sign in, that administrator can reset a colleague's two-factor from the colleague's
+page in their own area, without calling DealerDynamo.
+
+#### Send invitation again
+
+When someone was invited as an administrator (the first administrator you named when creating the dealer, one the dealer invited as an
+administrator, or one you invited) and has not accepted yet, they are listed under "Administrators waiting to join": "{Name} has not
+accepted the invitation yet." with a button **"Send invitation again"**. Use it when the administrator says the email never came, or
 when their 7-day link has expired.
 
 "Send invitation again" makes a new link, which works for 7 days, and emails it; the earlier link stops working. What the line then says:
@@ -93,21 +172,36 @@ when their 7-day link has expired.
   (the email service failed); press the button again later. If it keeps happening, tell engineering (section 8 of the
   [staff guide to dealer accounts](admin-console.md), "Account emails").
 - "{Name} is no longer waiting for an invitation.": they joined or the invitation was withdrawn meanwhile; there is nothing to send,
-  and the button goes. Reload to see the section without them.
+  and the button goes. Reload to see the list without them.
 - "The dealer's people are being changed right now. Try again in a moment.": one of the dealer's administrators is changing their
   people at this very moment; try again.
 - Anything else: "The invitation was not sent again." with the reason.
 
 The dealer's History shows each send as "DealerDynamo staff sent {name}'s invitation again", never your name. These sends do not count
-toward the dealer's limit of 20 invitation emails an hour. A Closed dealer's page does not show the section: nothing about a closed
-dealer can be changed.
+toward the dealer's limit of 20 invitation emails an hour.
 
-**Known gap: the only administrator is gone.** The console can send an invitation again, but it cannot make anyone an administrator. If
-a dealership's only active administrator has left, or has lost their sign-in (and their recovery codes), nobody at the dealer can open
-People, and there is no console tool to appoint a new administrator: recovery today is a database change by an engineer. There is no
-tool to reset a lost authenticator either (also a database change by an engineer, a known gap in section 4.1 of the
-[staff guide to dealer accounts](admin-console.md)); an administrator who never joined just needs their invitation sent again (above).
-The dealer guide tells dealers to keep at least two administrators and to contact DealerDynamo if none of them can sign in.
+#### When the dealer's only administrator is gone
+
+If the dealer's only administrator has left, or cannot sign in and the dealer has nobody else who can open People:
+
+- If someone else at the dealer is Active and should be the administrator, use "Make administrator" on them.
+- Otherwise use "Invite an administrator" for the person the dealer names.
+- If the administrator is still there but lost their phone and recovery codes, use "Reset two-factor" on them.
+- If the administrator never accepted their invitation, use "Send invitation again".
+
+Once the dealer has an administrator again, they manage their own people. The dealer guide tells dealers to keep at least two
+administrators.
+
+#### Other answers
+
+- "The dealer's people are being changed right now. Nothing was changed. Try again in a moment." (for "Send invitation again": "The
+  dealer's people are being changed right now. Try again in a moment."): the dealer's administrators, or another staff member, are
+  changing the dealer's people at that moment.
+- A Closed dealer: nothing about its people can be changed. The section is not shown on a Closed dealer's page; if the dealer was closed
+  while the page was open, the change is refused, "{Dealer} is closed, so nothing about its people can be changed. Nothing was changed."
+  shows, and the page turns read only.
+- "We could not confirm whether ...": the console got no answer, or a server error, so the change may or may not have been made. What
+  you typed is still there; check the table before you try again.
 
 ### Changing status
 
@@ -413,8 +507,8 @@ waiting for an answer. Open a conversation from the inbox, or with "Open chat" o
 
 ## A closed dealer, a suspended dealer
 
-- **Closed:** every tab can be looked at, nothing can be changed, and "Change status" is not offered. Its support conversation can be
-  read ("Open chat") but not answered.
+- **Closed:** every tab can be looked at, nothing can be changed, and "Change status" and "People and access" are not offered. Its
+  support conversation can be read ("Open chat") but not answered.
 - **Suspended:** everything can still be changed, but nothing is sent: the test text and test email are not offered, and the steps say
   why. Finish onboarding tests before you suspend a dealer, or after you reactivate it. You can still write in its support
   conversation; its users read it once the dealer is reactivated.
