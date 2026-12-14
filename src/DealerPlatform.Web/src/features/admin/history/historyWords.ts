@@ -15,7 +15,8 @@ type Store = AdminReadData<"/api/admin/overview">["rooftops"][number];
  * - A contract limit's Update says only that its end changed (an end, a cancel, the old half of a replace and an extension all look alike).
  *   A connection's Update says only that it was updated (keys, status or the platform's own update all look alike).
  * - A People entry names the person by their name now ("someone" if they are not found), never by address; an invitation says as what
- *   (administrator, roles per store), a roles change what changed at each store. Staff resending an invitation reads as sent again.
+ *   (administrator, roles per store), a roles change what changed at each store. Staff resending an invitation reads as sent again;
+ *   staff making an administrator, inviting one or resetting two-factor read as the dealer's own sentences with "DealerDynamo staff".
  * - An action this page does not know, for a known kind, is named in brackets; an unknown kind by its code and action.
  */
 export function historySentence(entry: HistoryEntry, stores: readonly Store[]): string {
@@ -99,6 +100,8 @@ function personSentence(entry: HistoryEntry, stores: readonly Store[]): string {
       return `${actor} deactivated ${name}.`;
     case "People:Reactivated":
       return `${actor} reactivated ${name}.`;
+    case "People:TwoFactorReset":
+      return `${actor} reset ${name}'s two-factor.`;
     default:
       return `${actor} made a change to ${name} (${action}).`;
   }

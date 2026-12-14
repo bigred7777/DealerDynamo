@@ -299,6 +299,10 @@ describe("HistoryPage", () => {
         entry(9, "People:NoLongerAdministrator"),
         entry(10, "People:Deactivated"),
         entry(11, "People:Reactivated"),
+        entry(12, "People:TwoFactorReset"),
+        entry(13, "People:TwoFactorReset", {}, staffActor),
+        entry(14, "People:MadeAdministrator", {}, staffActor),
+        entry(15, "People:Invited", { administrator: true, after: [] }, staffActor),
       ],
     });
     expect(await sentences()).toEqual([
@@ -313,6 +317,10 @@ describe("HistoryPage", () => {
       "Dana Example switched off Administrator for Sam Example.",
       "Dana Example deactivated Sam Example.",
       "Dana Example reactivated Sam Example.",
+      "Dana Example reset Sam Example's two-factor.",
+      "DealerDynamo staff reset Sam Example's two-factor.",
+      "DealerDynamo staff made Sam Example an administrator.",
+      "DealerDynamo staff invited Sam Example as an administrator.",
     ]);
     expect(await axe(document.body)).toHaveNoViolations();
   });
