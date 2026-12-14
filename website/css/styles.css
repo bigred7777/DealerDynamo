@@ -699,6 +699,180 @@ a:focus-visible {
   font-size: 15px;
 }
 
+/* The Screens item in the header stays marked on the overview and on every group page */
+
+.site-nav a[aria-current] {
+  box-shadow: inset 0 -3px 0 var(--accent);
+}
+
+/* Screens overview: one card per group, each linking to the group's page */
+
+.group-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 340px), 1fr));
+  gap: 24px;
+  margin: 40px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.group-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  overflow: hidden;
+  padding: 0 0 22px;
+  border: 1px solid var(--line);
+  border-top: 4px solid var(--accent);
+  border-radius: 8px;
+  background: #ffffff;
+  scroll-margin-top: 16px;
+}
+
+.group-card:hover {
+  border-color: var(--ink);
+  border-top-color: var(--accent);
+}
+
+.group-card:focus-within {
+  outline: 3px solid var(--ink);
+  outline-offset: 3px;
+}
+
+.group-card h2,
+.group-card p {
+  margin: 0 22px;
+}
+
+.group-card h2 {
+  margin-top: 8px;
+  font-family: var(--mono);
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  line-height: 1.35;
+  text-transform: uppercase;
+}
+
+.group-card h2 a {
+  text-decoration: none;
+}
+
+/* The whole card follows the group's link */
+.group-card h2 a::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+
+.group-card h2 a:focus-visible {
+  outline: none;
+}
+
+.group-card p {
+  color: var(--text-soft);
+  font-size: 15px;
+  line-height: 1.55;
+}
+
+.group-card .group-card-count {
+  margin-top: auto;
+  padding-top: 4px;
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.group-card img {
+  display: block;
+  order: -1;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 16 / 10;
+  border-bottom: 1px solid var(--line);
+  object-fit: cover;
+  object-position: top;
+}
+
+/* Screen group pages */
+
+.breadcrumb ol {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  margin: 0 0 24px;
+  padding: 0;
+  list-style: none;
+  color: var(--text-muted);
+  font-family: var(--mono);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.breadcrumb li + li::before {
+  content: "/";
+  margin: 0 10px;
+  color: var(--text-muted);
+}
+
+.breadcrumb a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 36px;
+}
+
+.screens-intro-group h1 {
+  font-size: clamp(34px, 4.6vw, 56px);
+}
+
+.group-pager {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  margin-top: 40px;
+}
+
+.group-pager a {
+  display: flex;
+  flex: 1 1 280px;
+  flex-direction: column;
+  gap: 6px;
+  max-width: 560px;
+  padding: 18px 22px;
+  border: 1px solid var(--line);
+  border-top: 4px solid var(--accent);
+  border-radius: 8px;
+  background: #ffffff;
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.35;
+  text-decoration: none;
+}
+
+.group-pager a:hover {
+  border-color: var(--ink);
+  border-top-color: var(--accent);
+}
+
+.group-pager span {
+  color: var(--text-muted);
+  font-family: var(--mono);
+  font-size: 12px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.group-pager-next {
+  margin-left: auto;
+  text-align: right;
+}
+
 @media (max-width: 860px) {
   .screen {
     grid-template-columns: minmax(0, 1fr);
