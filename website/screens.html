@@ -70,6 +70,7 @@
           <li><a href="#staff-limits-settings">Staff console: contract limits and settings</a></li>
           <li><a href="#viewing-as-a-dealer">Viewing as a dealer</a></li>
           <li><a href="#dealer-administration">Dealership administration</a></li>
+          <li><a href="#people">People</a></li>
           <li><a href="#chat">Chat</a></li>
         </ol>
       </nav>
@@ -178,6 +179,24 @@
           </div>
           <a class="screen-shot" href="images/mockups/staff-dealer-page.png">
             <img src="images/mockups/thumbs/staff-dealer-page.jpg" alt="The top of a demo dealer&#x27;s page with its trial status and two stores, and the Change status menu open with Make Active, Change trial end date, Suspend and Close." width="640" height="230" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="staff-admin-invitation">
+          <div class="screen-text">
+            <h3>An administrator who has not accepted yet</h3>
+            <p>When a dealership has an administrator who was invited but has not accepted, the dealer&#x27;s page lists them under Administrator invitations with Send invitation again, which emails them a new link. The address is not shown.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/staff-admin-invitation.png">
+            <img src="images/mockups/thumbs/staff-admin-invitation.jpg" alt="A demo dealer&#x27;s page in the staff console with an Administrator invitations section saying Dana Whitfield has not accepted the invitation yet, and a Send invitation again button." width="640" height="230" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="staff-admin-invitation-sent">
+          <div class="screen-text">
+            <h3>Invitation sent again</h3>
+            <p>After Send invitation again, the section says the invitation was sent and that the earlier link no longer works. The dealership&#x27;s History shows the send as done by “DealerDynamo staff”.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/staff-admin-invitation-sent.png">
+            <img src="images/mockups/thumbs/staff-admin-invitation-sent.jpg" alt="The same dealer&#x27;s page with the line The invitation was sent to Dana Whitfield again. The earlier link no longer works." width="640" height="230" loading="lazy" decoding="async">
           </a>
         </article>
         <article class="screen" id="staff-suspend-dealer">
@@ -458,13 +477,278 @@
             <p>A list of changes to the dealership&#x27;s account and who made them. Changes made by Dealer Dynamo staff show as “DealerDynamo staff”.</p>
           </div>
           <a class="screen-shot" href="images/mockups/admin-history.png">
-            <img src="images/mockups/thumbs/admin-history.jpg" alt="The history page, a dated list of ten changes made by a demo administrator and by Dealer Dynamo staff." width="640" height="572" loading="lazy" decoding="async">
+            <img src="images/mockups/thumbs/admin-history.jpg" alt="The history page, a dated list of ten changes made by a demo administrator and by Dealer Dynamo staff." width="640" height="550" loading="lazy" decoding="async">
+          </a>
+        </article>
+      </section>
+      <section class="screen-group" id="people" aria-labelledby="people-title">
+        <h2 id="people-title">People</h2>
+        <p class="screen-group-intro">Each dealership&#x27;s administrators invite the people who work there, choose what they can do at each store, and deactivate them when they leave. These screens are built and not yet released.</p>
+        <article class="screen" id="people-list">
+          <div class="screen-text">
+            <h3>People</h3>
+            <p>The dealership&#x27;s people in three groups, Active, Invited and Deactivated, each with its count and sorted by name. You and Administrator mark the rows, and the Status column says when an invitation ends, that it has expired, or that it was withdrawn. Select a name to open the person&#x27;s page.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/people-list.png">
+            <img src="images/mockups/thumbs/people-list.jpg" alt="The People page of a demo dealership: five active people, three invited people with their invitation dates, one of them expired, and two deactivated people, one with a withdrawn invitation." width="640" height="590" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="people-only-you">
+          <div class="screen-text">
+            <h3>Only you so far</h3>
+            <p>When the administrator is the only person at the dealership, the list says so under their own row and links to the invitation form.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/people-only-you.png">
+            <img src="images/mockups/thumbs/people-only-you.jpg" alt="The People page with only the signed-in administrator listed and the line You are the only person here, with a link to invite a colleague." width="640" height="280" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="people-filter">
+          <div class="screen-text">
+            <h3>Finding a person</h3>
+            <p>Typing in the box narrows the list to the names and addresses that contain the words, keeps the groups that still have someone in them, and says how many people match.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/people-filter.png">
+            <img src="images/mockups/thumbs/people-filter.jpg" alt="The People page filtered by the letters ey, with two active people and one invited person, and the line 3 people match." width="640" height="340" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="people-filter-no-match">
+          <div class="screen-text">
+            <h3>No one matches</h3>
+            <p>If nobody&#x27;s name or address contains the words typed, the page says so and offers Clear to show everyone again.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/people-filter-no-match.png">
+            <img src="images/mockups/thumbs/people-filter-no-match.jpg" alt="The People page with a search that matches no one, the words No one matches and a Clear button." width="640" height="280" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="people-loading">
+          <div class="screen-text">
+            <h3>People loading</h3>
+            <p>What the People page shows for the moment it takes to read the list.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/people-loading.png">
+            <img src="images/mockups/thumbs/people-loading.jpg" alt="The People page with a turning wheel and the words Loading people." width="640" height="280" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="people-failed">
+          <div class="screen-text">
+            <h3>People could not be loaded</h3>
+            <p>If the list cannot be read, the page says so and offers Try again.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/people-failed.png">
+            <img src="images/mockups/thumbs/people-failed.jpg" alt="The People page with a red-edged box saying the people at your dealership could not be loaded, and a Try again button." width="640" height="280" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="people-invited-notice">
+          <div class="screen-text">
+            <h3>Invited</h3>
+            <p>Back on the list after sending an invitation, a notice names the person and says the emailed link works for 7 days.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/people-invited-notice.png">
+            <img src="images/mockups/thumbs/people-invited-notice.jpg" alt="The People page with a green notice saying Riley Park is invited and was emailed a link to join." width="640" height="630" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="people-email-not-sent">
+          <div class="screen-text">
+            <h3>Invited, but the email was not sent</h3>
+            <p>If the person was added but the email could not be sent, the notice says they cannot join until they get it and offers Send again.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/people-email-not-sent.png">
+            <img src="images/mockups/thumbs/people-email-not-sent.jpg" alt="The People page with a warning that Riley Park is invited but the email could not be sent, and a Send again button." width="640" height="660" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="invite-person">
+          <div class="screen-text">
+            <h3>Invite a person</h3>
+            <p>The invitation form: the person&#x27;s name and the address they will sign in with, whether they are an administrator, and their roles, each with a sentence on what it allows. For a dealership with one store the roles are a single list.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/invite-person.png">
+            <img src="images/mockups/thumbs/invite-person.jpg" alt="The Invite a person form with name and email address fields, an Administrator box and nine roles with their descriptions." width="640" height="520" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="invite-person-several-stores">
+          <div class="screen-text">
+            <h3>Roles at each store</h3>
+            <p>For a dealership with more than one store, the roles are chosen store by store, so a person can be a salesperson at one store and do more at another.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/invite-person-several-stores.png">
+            <img src="images/mockups/thumbs/invite-person-several-stores.jpg" alt="The Invite a person form for a dealership with two stores, with a list of roles under each store and some roles ticked." width="640" height="790" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="invite-person-errors">
+          <div class="screen-text">
+            <h3>Fields with a problem</h3>
+            <p>The form is checked before anything is sent. Each problem is said under its field, and a person needs to be an administrator or have at least one role.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/invite-person-errors.png">
+            <img src="images/mockups/thumbs/invite-person-errors.jpg" alt="The Invite a person form with an empty name, an address without an at sign and no role chosen, each with a red message." width="640" height="550" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="invite-person-address-in-use">
+          <div class="screen-text">
+            <h3>Address already in use</h3>
+            <p>If someone at the dealership already has the address, nothing is sent and the page links to that person&#x27;s page.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/invite-person-address-in-use.png">
+            <img src="images/mockups/thumbs/invite-person-address-in-use.jpg" alt="The Invite a person form with a red notice saying someone at your dealership already has this address, with a link to open Casey Nguyen&#x27;s page." width="640" height="580" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="invite-person-too-many">
+          <div class="screen-text">
+            <h3>Too many invitations</h3>
+            <p>A dealership can send up to 20 invitation emails an hour. Past that, the page says when to try again and that nothing was sent.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/invite-person-too-many.png">
+            <img src="images/mockups/thumbs/invite-person-too-many.jpg" alt="The Invite a person form with a red notice saying too many invitations in the last hour, and when to try again." width="640" height="570" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="person-invited">
+          <div class="screen-text">
+            <h3>An invited person</h3>
+            <p>A person who has not joined yet: when their invitation ends, with Send again for a new link, Withdraw invitation and Edit.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/person-invited.png">
+            <img src="images/mockups/thumbs/person-invited.jpg" alt="The page of an invited person with their address, status, roles at two stores and the buttons Send again, Withdraw invitation and Edit." width="640" height="280" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="person-active">
+          <div class="screen-text">
+            <h3>An active person</h3>
+            <p>A person who has joined: their address, whether they are an administrator and their roles at each store, with Edit and Deactivate.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/person-active.png">
+            <img src="images/mockups/thumbs/person-active.jpg" alt="The page of an active person with their roles at two stores and the buttons Edit and Deactivate." width="640" height="280" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="person-yourself">
+          <div class="screen-text">
+            <h3>Your own page</h3>
+            <p>An administrator cannot deactivate themselves. On their own page there is no Deactivate, and the page says another administrator must do it.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/person-yourself.png">
+            <img src="images/mockups/thumbs/person-yourself.jpg" alt="The administrator&#x27;s own page, marked You and Administrator, with only an Edit button and a line saying you cannot deactivate yourself." width="640" height="280" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="person-deactivated">
+          <div class="screen-text">
+            <h3>A deactivated person</h3>
+            <p>Someone who no longer works at the dealership. Their roles and history are kept, and Reactivate gives them back the same roles.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/person-deactivated.png">
+            <img src="images/mockups/thumbs/person-deactivated.jpg" alt="The page of a deactivated person with the buttons Reactivate and Edit." width="640" height="280" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="person-invitation-withdrawn">
+          <div class="screen-text">
+            <h3>A withdrawn invitation</h3>
+            <p>Someone whose invitation was withdrawn before they joined. They stay listed under Deactivated and can be invited again.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/person-invitation-withdrawn.png">
+            <img src="images/mockups/thumbs/person-invitation-withdrawn.jpg" alt="The page of a person whose invitation was withdrawn, with the buttons Invite again and Edit." width="640" height="280" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="person-edit">
+          <div class="screen-text">
+            <h3>Editing a person</h3>
+            <p>Edit opens on the page: the name, the Administrator box and the roles at each store. The address cannot be changed. Changes to what someone can do apply within a minute.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/person-edit.png">
+            <img src="images/mockups/thumbs/person-edit.jpg" alt="A person&#x27;s page with the edit form open, showing the name, the Administrator box and the roles ticked at two stores, with Save changes and Cancel." width="640" height="870" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="person-edit-yourself">
+          <div class="screen-text">
+            <h3>Editing yourself</h3>
+            <p>An administrator cannot switch off their own Administrator box. It is locked, and the reason is written under it before anyone tries.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/person-edit-yourself.png">
+            <img src="images/mockups/thumbs/person-edit-yourself.jpg" alt="The administrator editing their own page, with the Administrator box ticked and locked and the reason under it." width="640" height="890" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="person-changed-while-editing">
+          <div class="screen-text">
+            <h3>Changed while you were editing</h3>
+            <p>If another administrator changes the person while the form is open, Save is held back and Reload starts again from what is saved now.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/person-changed-while-editing.png">
+            <img src="images/mockups/thumbs/person-changed-while-editing.jpg" alt="The edit form with a warning that Casey Nguyen was changed while you were editing, and a Reload button." width="640" height="920" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="person-withdraw-confirm">
+          <div class="screen-text">
+            <h3>Withdraw an invitation</h3>
+            <p>Withdrawing an invitation is confirmed first: the emailed link stops working, and the person can be invited again later.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/person-withdraw-confirm.png">
+            <img src="images/mockups/thumbs/person-withdraw-confirm.jpg" alt="A dialog asking whether to withdraw Riley Park&#x27;s invitation, with Keep the invitation and Withdraw invitation buttons." width="640" height="280" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="person-deactivate-confirm">
+          <div class="screen-text">
+            <h3>Deactivate a person</h3>
+            <p>Deactivating is confirmed first: the person can no longer sign in and is signed out within a minute.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/person-deactivate-confirm.png">
+            <img src="images/mockups/thumbs/person-deactivate-confirm.jpg" alt="A dialog asking whether to deactivate Casey Nguyen, with Keep them active and Deactivate buttons." width="640" height="280" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="person-deactivated-notice">
+          <div class="screen-text">
+            <h3>Deactivated</h3>
+            <p>After Deactivate the page says it was done and that the person will be signed out within a minute, and offers Reactivate.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/person-deactivated-notice.png">
+            <img src="images/mockups/thumbs/person-deactivated-notice.jpg" alt="A person&#x27;s page with a green notice saying Casey Nguyen is deactivated, and the buttons Reactivate and Edit." width="640" height="280" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="person-not-found">
+          <div class="screen-text">
+            <h3>Person not found</h3>
+            <p>What a person&#x27;s page says when the address does not lead to anyone at the dealership, with a link back to People.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/person-not-found.png">
+            <img src="images/mockups/thumbs/person-not-found.jpg" alt="A page titled Person not found, saying no one at your dealership is at this address, with a link back to People." width="640" height="280" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="person-loading">
+          <div class="screen-text">
+            <h3>Person loading</h3>
+            <p>What a person&#x27;s page shows for the moment it takes to read.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/person-loading.png">
+            <img src="images/mockups/thumbs/person-loading.jpg" alt="A person&#x27;s page with a turning wheel and the words Loading this person." width="640" height="280" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="view-as-people">
+          <div class="screen-text">
+            <h3>People, viewed by Dealer Dynamo staff</h3>
+            <p>When Dealer Dynamo staff view as the dealer to help, People is read only: there is no Invite a person.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/view-as-people.png">
+            <img src="images/mockups/thumbs/view-as-people.jpg" alt="The People page under the viewing-as banner, with the three groups and no Invite a person button." width="640" height="630" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="view-as-person">
+          <div class="screen-text">
+            <h3>A person, viewed by Dealer Dynamo staff</h3>
+            <p>A person&#x27;s page under view as has no buttons, and says people cannot be changed while staff are viewing.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/view-as-person.png">
+            <img src="images/mockups/thumbs/view-as-person.jpg" alt="A person&#x27;s page under the viewing-as banner, with no buttons and a line saying people can&#x27;t be changed here." width="640" height="250" loading="lazy" decoding="async">
+          </a>
+        </article>
+        <article class="screen" id="admin-history-people">
+          <div class="screen-text">
+            <h3>History of people changes</h3>
+            <p>Changes to people appear in the dealership&#x27;s History: who invited whom and as what, invitations sent again, roles changed, administrators made, and people deactivated or reactivated. An invitation sent again by Dealer Dynamo staff shows as “DealerDynamo staff”.</p>
+          </div>
+          <a class="screen-shot" href="images/mockups/admin-history-people.png">
+            <img src="images/mockups/thumbs/admin-history-people.jpg" alt="The history page listing people changes by a demo administrator and one by DealerDynamo staff." width="640" height="570" loading="lazy" decoding="async">
           </a>
         </article>
       </section>
       <section class="screen-group" id="chat" aria-labelledby="chat-title">
         <h2 id="chat-title">Chat</h2>
-        <p class="screen-group-intro">Chat between colleagues at a dealership, and between a dealership and Dealer Dynamo support, with the staff side of support. These screens are built and not yet released. Colleague chat has nobody to talk to until user management exists.</p>
+        <p class="screen-group-intro">Chat between colleagues at a dealership, and between a dealership and Dealer Dynamo support, with the staff side of support. These screens are built and not yet released. Colleagues appear in chat once an administrator has invited them from People and they have joined.</p>
         <article class="screen" id="chat-colleagues">
           <div class="screen-text">
             <h3>Colleagues</h3>
@@ -477,7 +761,7 @@
         <article class="screen" id="chat-colleagues-empty">
           <div class="screen-text">
             <h3>No colleagues yet</h3>
-            <p>What the colleagues page says when nobody else at the dealership can chat yet. Colleagues appear here, with their status, once they have accounts. Today a dealership has only its first administrator.</p>
+            <p>What the colleagues page says when nobody else at the dealership can chat yet. Colleagues appear here, with their status, once they have accounts. Administrators invite colleagues from People.</p>
           </div>
           <a class="screen-shot" href="images/mockups/chat-colleagues-empty.png">
             <img src="images/mockups/thumbs/chat-colleagues-empty.jpg" alt="The colleagues page saying nobody else at your dealership can chat yet." width="640" height="240" loading="lazy" decoding="async">
