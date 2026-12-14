@@ -144,7 +144,9 @@ Recorded with the end-to-end tests and guides (14 Dec 2026). Earlier sections ar
   "DealerDynamo staff" and which holds no reason, and an `Ops:` row (`Ops:InviteAdministrator`, `Ops:MakeAdministrator`,
   `Ops:ResetTwoFactor`) holding the reason and the operator.
 - **Send invitation again** (`resendInvite`) now runs as the other staff people writes do (People lock, deadlocks retried) and refuses a
-  Closed dealer with 409 `tenant-closed`. It still asks for no reason.
+  Closed dealer with 409 `tenant-closed`, and the "view as" header with 403. It still asks for no reason.
+- **Address in use, staff side.** The staff 409 `person-address-in-use` carries no `personId` (the dealer's still does), so an address
+  staff type is never tied to a person in the list.
 - **The staff list** shows a person whose invitation was withdrawn before they joined as "Invitation withdrawn", and lists the
   administrators still to accept under "Administrators waiting to join", from `listTenantPeople` (the web no longer reads
   `pendingAdministrators`).
