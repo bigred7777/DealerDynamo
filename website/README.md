@@ -11,7 +11,7 @@ The public website for Dealer Dynamo: a landing page and pages of product screen
 | `screens/<group>.html` | One page per group: a picture and a short description of each designed screen in it |
 | `css/styles.css` | All styles, the track and the racing animation, and the screens pages |
 | `images/` | The race car, flag tower, logo, favicon and icons (SVG), and the social share image (PNG) |
-| `images/mockups/` | Full-size pictures of the screens (PNG), and 640 px wide thumbnails in `thumbs/` (JPG) |
+| `images/mockups/` | Full-size pictures of the screens (JPG), and 640 px wide thumbnails in `thumbs/` (JPG) |
 | `robots.txt`, `sitemap.xml` | Search engine crawl files |
 
 ## The screens pages
@@ -28,15 +28,15 @@ group's `id`:
 | Page | Group | Screens |
 |---|---|---|
 | `screens/signing-in.html` | Signing in | 8 |
-| `screens/staff-dealers.html` | Staff console: dealers | 12 |
+| `screens/staff-dealers.html` | Staff console: dealers | 17 |
 | `screens/staff-texting.html` | Staff console: setting up texting | 6 |
 | `screens/staff-email.html` | Staff console: setting up email | 6 |
 | `screens/staff-limits-settings.html` | Staff console: contract limits and settings | 3 |
 | `screens/viewing-as-a-dealer.html` | Viewing as a dealer | 6 |
 | `screens/dealer-administration.html` | Dealership administration | 7 |
-| `screens/people.html` | People | 32 |
+| `screens/people.html` | People | 33 |
 | `screens/chat.html` | Chat | 34 |
-| | In all | 114 |
+| | In all | 120 |
 
 A group page has a breadcrumb back to the overview, the group's title and introduction, a heading with its number of screens, the
 screens themselves (each an `<article class="screen">` with an `id`), and links to the previous and next group at the bottom. The
@@ -55,9 +55,12 @@ the sign-in pages) and captured at its full height. The design tool's wrapper is
 
 ### Adding a screen
 
-1. Capture the screen as above and save it as `images/mockups/<name>.png` (or `.jpg` at about quality 88, whichever is smaller),
-   using a short kebab-case name such as `admin-usage`. All pictures stay in `images/mockups/`, whichever group they belong to.
-2. Save a thumbnail 640 px wide, keeping the proportions, as `images/mockups/thumbs/<name>.jpg`.
+1. Capture the screen as above and save it as `images/mockups/<name>.jpg`, using a short kebab-case name such as `admin-usage`.
+   All screen pictures are JPG and stay in `images/mockups/`, whichever group they belong to. Save at quality 85 with no chroma
+   subsampling (4:4:4), progressive, with optimised Huffman tables (in Pillow: `quality=85, subsampling=0, progressive=True,
+   optimize=True`). The pictures have small text, and lower qualities or 4:2:0 subsampling leave visible smudges around it.
+2. Save a thumbnail 640 px wide, keeping the proportions, as `images/mockups/thumbs/<name>.jpg`. Scale it down from the captured
+   picture, not from the saved JPG, with Lanczos, and save it with the same settings at quality 80.
 3. Open the group's page in `screens/` (for example `screens/people.html` for a People screen), copy an existing
    `<article class="screen">` and change its `id` (unique across all the screens pages), heading, description, the two image paths
    (they start with `../images/mockups/`), the `alt` text (one sentence on what the screen shows) and the thumbnail's `width` and
@@ -70,8 +73,9 @@ A new group needs a new page in `screens/` (copy a short one such as `screens/st
 description, canonical and Open Graph addresses, breadcrumb, heading and introduction), a card in `screens.html`, the previous and
 next links of the groups on either side, and an entry in `sitemap.xml`.
 
-Keep `images/mockups/` under about 8 MB (it is about 7.98 MB with 114 screens). Before adding pictures, make room by saving large
-ones as JPG or trimming empty space, rather than going over.
+`images/mockups/` is about 14.9 MB with 120 screens: 11.3 MB of full-size pictures and 3.6 MB of thumbnails. It was about 8 MB
+while the full-size pictures were 256-colour PNG; as JPG at a quality that keeps small text clean they are about twice the size.
+Trim empty space below a screen before saving it, rather than lowering the quality.
 
 ### Checking links
 
