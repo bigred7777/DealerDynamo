@@ -7,7 +7,7 @@ import { Banner, Button } from "../../../ui";
 import { useAdminArea } from "../area/AdminAreaContext";
 import { isAdminAreaLeft } from "../area/adminKeys";
 import { shownName, type Person } from "./peopleModel";
-import { readPeopleNotice, type PeopleNoticeState } from "./peopleNotice";
+import { readPeopleNotice, type PeopleNoticeState } from "./peopleNoticeState";
 import { listNoticeWords, refusalWords, tooManyLine } from "./peopleWords";
 import { refusalKind, usePersonAction } from "./peopleWrites";
 import styles from "./PeoplePage.module.css";

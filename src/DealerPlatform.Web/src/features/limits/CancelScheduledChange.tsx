@@ -9,7 +9,7 @@ import { useAppMutation } from "../../api/useAppMutation";
 import { useSingleFlight } from "../../app/useSingleFlight";
 import { Banner, Button, CharacterCount, Field, maxReasonLength, TextArea, useToast } from "../../ui";
 import { limitDefinition } from "./limitCatalog";
-import { cancelSchema, type CancelValues } from "./limitChangeForm";
+import { cancelSchema, type CancelValues } from "./limitChangeSchema";
 import { describeWriteFailure, type WriteProblem } from "./limitErrors";
 import { cancelOutcome, extendedOutcome, lowerFirst, nothingBeforeOutcome, type Entitlement, type Store } from "./limitRows";
 import shared from "../../ui/shared.module.css";
