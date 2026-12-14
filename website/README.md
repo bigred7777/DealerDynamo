@@ -56,11 +56,13 @@ the sign-in pages) and captured at its full height. The design tool's wrapper is
 ### Adding a screen
 
 1. Capture the screen as above and save it as `images/mockups/<name>.jpg`, using a short kebab-case name such as `admin-usage`.
-   All screen pictures are JPG and stay in `images/mockups/`, whichever group they belong to. Save at quality 85 with no chroma
-   subsampling (4:4:4), progressive, with optimised Huffman tables (in Pillow: `quality=85, subsampling=0, progressive=True,
-   optimize=True`). The pictures have small text, and lower qualities or 4:2:0 subsampling leave visible smudges around it.
+   All screen pictures are JPG, by the owner's choice, and stay in `images/mockups/`, whichever group they belong to. Save from
+   the captured picture (never from an earlier JPG) at quality 22 with no chroma subsampling (4:4:4), progressive, with optimised
+   Huffman tables (in Pillow: `quality=22, subsampling=0, progressive=True, optimize=True`). The quality is set low to keep the
+   folder near 8 MB: small text is a little soft at 100% and visibly noisy when zoomed. Do not use 4:2:0 subsampling, which
+   blurs red text.
 2. Save a thumbnail 640 px wide, keeping the proportions, as `images/mockups/thumbs/<name>.jpg`. Scale it down from the captured
-   picture, not from the saved JPG, with Lanczos, and save it with the same settings at quality 80.
+   picture, not from a saved JPG, with Lanczos, and save it with the same settings at quality 75.
 3. Open the group's page in `screens/` (for example `screens/people.html` for a People screen), copy an existing
    `<article class="screen">` and change its `id` (unique across all the screens pages), heading, description, the two image paths
    (they start with `../images/mockups/`), the `alt` text (one sentence on what the screen shows) and the thumbnail's `width` and
@@ -73,9 +75,10 @@ A new group needs a new page in `screens/` (copy a short one such as `screens/st
 description, canonical and Open Graph addresses, breadcrumb, heading and introduction), a card in `screens.html`, the previous and
 next links of the groups on either side, and an entry in `sitemap.xml`.
 
-`images/mockups/` is about 14.9 MB with 120 screens: 11.3 MB of full-size pictures and 3.6 MB of thumbnails. It was about 8 MB
-while the full-size pictures were 256-colour PNG; as JPG at a quality that keeps small text clean they are about twice the size.
-Trim empty space below a screen before saving it, rather than lowering the quality.
+Keep `images/mockups/` at or under about 8 MB. It is 7.97 MB with 120 screens: 4.80 MB of full-size pictures and 3.17 MB of
+thumbnails. Quality 22 is the highest single quality for the full-size pictures that keeps the folder under 8 MB with quality 75
+thumbnails; at quality 85, where small text stays clean, the same pictures come to 14.9 MB. Before adding pictures, trim empty
+space below a screen, and re-encode all the full-size pictures from their captures at a lower quality if the folder would go over.
 
 ### Checking links
 
