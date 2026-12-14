@@ -460,7 +460,9 @@ public static class OpenApiSetup
             },
             ["blockingStep"] = Text("Onboarding: the earlier step to finish first (onboarding-out-of-order)."),
             // User management Task 3: an invitation to an address a person of the dealership already has names that person.
-            ["personId"] = Text("People: the person of this dealership who already has the address (person-address-in-use).", format: "uuid"),
+            // Account recovery final fix S10: the staff invitation's refusal names nobody.
+            ["personId"] = Text("People: on the dealer's invitation, the person of this dealership who already has the address "
+                                + "(person-address-in-use); the staff invitation's refusal never carries it.", format: "uuid"),
             // Staff console Task 15: the webhook refusals of the SendGrid connect action name the hosts as data.
             ["webhookHosts"] = new OpenApiSchema
             {

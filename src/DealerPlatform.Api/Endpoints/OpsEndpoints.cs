@@ -80,7 +80,10 @@ public static partial class OpsEndpoints
             .Produces(StatusCodes.Status204NoContent);
         group.MapPost("/tenants/{tenantId:guid}/inbound-addresses", AssignInboundAddressAsync).WithName("assignInboundAddress")
             .Produces<InboundAddressResponse>(StatusCodes.Status201Created);
-        group.MapPost("/tenants/{tenantId:guid}/users/{userId:guid}/invite", ResendInviteAsync).WithName("resendInvite").Produces(StatusCodes.Status204NoContent);
+        // Account recovery final fix S11: the re-send is a People write, refused with the impersonation header as the other staff People writes are.
+        Ops.OpsSettingsEndpoints.RefusingImpersonation(
+            group.MapPost("/tenants/{tenantId:guid}/users/{userId:guid}/invite", ResendInviteAsync).WithName("resendInvite").Produces(StatusCodes.Status204NoContent),
+            "People");
         return app;
     }
 
@@ -340,7 +343,7 @@ public static partial class OpsEndpoints
                 await tx.CommitAsync(ct);
                 invitation = prepared;
                 return null;
-            }, Ops.OpsPeopleEndpoints.PeopleBusy, ct);
+            }, Ops.OpsPeopleEndpoints.PeopleBusy, Logger(loggers), ct);
         }
         catch (SqlException e) when (Map(e) is { } mapped)
         {

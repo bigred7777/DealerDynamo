@@ -104,12 +104,18 @@ public static partial class OpsSettingsEndpoints
 
     /// <summary>A full operator session; the impersonation header is refused (403): changes are made as the operator.</summary>
     internal static RouteGroupBuilder OperatorGroup(IEndpointRouteBuilder app, string prefix, string what) =>
-        app.MapGroup(prefix).RequireAuthorization(AuthSetup.OperatorPolicy).WithTags("Ops")
-            .AddEndpointFilter(async (context, next) =>
-                context.HttpContext.Request.Headers.ContainsKey(TenantResolutionMiddleware.ImpersonationHeader)
-                    ? Problems.Result(StatusCodes.Status403Forbidden, ProblemTypes.Forbidden, $"{what} cannot be changed or read while impersonating.",
-                        $"Drop the X-Impersonate-Tenant header: operator {what.ToLowerInvariant()} changes are made as the operator.")
-                    : await next(context));
+        app.MapGroup(prefix).RequireAuthorization(AuthSetup.OperatorPolicy).WithTags("Ops").RefusingImpersonation(what);
+
+    /// <summary>
+    /// The impersonation header refused (403) on <paramref name="builder"/>'s endpoints, before the handler runs: an operator route acts as the
+    /// operator, never as the dealer viewed. Also used alone on the staff re-send (account recovery final fix S11).
+    /// </summary>
+    internal static TBuilder RefusingImpersonation<TBuilder>(this TBuilder builder, string what) where TBuilder : IEndpointConventionBuilder =>
+        builder.AddEndpointFilter(async (context, next) =>
+            context.HttpContext.Request.Headers.ContainsKey(TenantResolutionMiddleware.ImpersonationHeader)
+                ? Problems.Result(StatusCodes.Status403Forbidden, ProblemTypes.Forbidden, $"{what} cannot be changed or read while impersonating.",
+                    $"Drop the X-Impersonate-Tenant header: operator {what.ToLowerInvariant()} changes are made as the operator.")
+                : await next(context));
 
     private static async Task<IResult> ListAsync(
         Guid tenantId, Guid? rooftopId, HttpContext context, ApiConnectionStrings connections, RequestTenantContext request, SettingsService settings,

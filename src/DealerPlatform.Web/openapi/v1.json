@@ -13156,7 +13156,7 @@
           },
           "personId": {
             "type": "string",
-            "description": "People: the person of this dealership who already has the address (person-address-in-use).",
+            "description": "People: on the dealer's invitation, the person of this dealership who already has the address (person-address-in-use); the staff invitation's refusal never carries it.",
             "format": "uuid"
           },
           "webhookHosts": {

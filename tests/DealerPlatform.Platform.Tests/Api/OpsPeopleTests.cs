@@ -168,8 +168,21 @@ public sealed class OpsPeopleTests : IAsyncLifetime
     private static Task<Answer> ResetAsync(HttpClient client, Guid tenantId, Guid userId, object? body = null, Guid? impersonate = null) =>
         SendAsync(client, HttpMethod.Post, $"/ops/tenants/{tenantId}/people/{userId}/two-factor-reset", body ?? new { reason = Reason }, impersonate);
 
-    private static Task<Answer> StaffResendAsync(HttpClient client, Guid tenantId, Guid userId) =>
-        SendAsync(client, HttpMethod.Post, $"/ops/tenants/{tenantId}/users/{userId}/invite");
+    private static Task<Answer> StaffResendAsync(HttpClient client, Guid tenantId, Guid userId, Guid? impersonate = null) =>
+        SendAsync(client, HttpMethod.Post, $"/ops/tenants/{tenantId}/users/{userId}/invite", impersonate: impersonate);
+
+    /// <summary>A request whose body is sent exactly as given (null: no content at all), for bodies the server cannot read.</summary>
+    private static async Task<Answer> RawSendAsync(HttpClient client, HttpMethod method, string path, string? json, Guid? impersonate = null)
+    {
+        var request = new HttpRequestMessage(method, path);
+        if (json is not null)
+            request.Content = new StringContent(json, System.Text.Encoding.UTF8, "application/json");
+        if (impersonate is { } t)
+            request.Headers.Add(ImpersonateHeader, t.ToString());
+        var response = await client.SendAsync(request);
+        var text = await response.Content.ReadAsStringAsync();
+        return new Answer(response.StatusCode, text.Length == 0 ? default : JsonDocument.Parse(text).RootElement.Clone(), response);
+    }
 
     private static Task<Answer> DealerResetAsync(HttpClient client, Guid userId) =>
         SendAsync(client, HttpMethod.Post, $"/api/admin/people/{userId}/two-factor-reset");
@@ -523,7 +536,7 @@ public sealed class OpsPeopleTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task An_address_already_used_in_the_dealership_is_refused_with_that_person_and_one_used_elsewhere_is_not()
+    public async Task An_address_already_used_in_the_dealership_is_refused_naming_nobody_and_one_used_elsewhere_is_not()
     {
         var d = await DealershipAsync();
         var sam = await PersonAsync(d, "Sam Sales");
@@ -534,7 +547,9 @@ public sealed class OpsPeopleTests : IAsyncLifetime
 
         var refused = await ExpectAsync(HttpStatusCode.Conflict,
             InviteAdministratorAsync(op.Client, d.TenantId, InviteBody("  " + sam.Email.ToUpperInvariant() + " ")), "person-address-in-use");
-        Assert.Equal(sam.UserId, refused.Body.GetProperty("personId").GetGuid());
+        // Final fix S10: staff typed the address, so the refusal names nobody (the dealer's own refusal still carries personId).
+        Assert.False(refused.Body.TryGetProperty("personId", out _), refused.Body.GetRawText());
+        Assert.DoesNotContain(sam.UserId.ToString(), refused.Body.GetRawText(), StringComparison.OrdinalIgnoreCase);
         Assert.Equal(people, await UserCountAsync(d.TenantId));
         Assert.Equal(0, EmailsTo(sam.Email));
         Assert.Empty(await ActionsAsync(d.TenantId));
@@ -758,6 +773,11 @@ public sealed class OpsPeopleTests : IAsyncLifetime
         await tx.CommitAsync();
         Assert.True(await NoticeSentAsync(reset));
         Assert.Equal(["People:TwoFactorReset", "Ops:ResetTwoFactor"], await ActionsAsync(d.TenantId));
+        // Final fix S7: the reset really was the deadlock victim and ran again, exactly once; without this the limit check below would pass
+        // with a broken guard whenever the deadlock did not happen.
+        var retried = Assert.Single(_api.Logs.Entries, e => e.Message.StartsWith("People write of tenant", StringComparison.Ordinal));
+        Assert.Equal((LogLevel.Information, (object?)d.TenantId, (object?)2),
+            (retried.Level, retried.Values.Single(v => v.Key == "TenantId").Value, retried.Values.Single(v => v.Key == "Attempt").Value));
 
         // Counted once: nine more resets fit in the hour, and the next is refused.
         for (var i = 1; i < PeopleResetLimit.Limit; i++)
@@ -777,7 +797,8 @@ public sealed class OpsPeopleTests : IAsyncLifetime
         var op = await OperatorAsync();
         var before = await StateAsync(d, sam.UserId, accountId);
 
-        foreach (var reason in new object?[] { null, "", "   ", new string('r', 501), "  " + new string('r', 501) })
+        // Final fix S5: a reason of only invisible characters (zero-width space, BOM, joiners, controls) is no reason.
+        foreach (var reason in new object?[] { null, "", "   ", new string('r', 501), "  " + new string('r', 501), "\u200B", " \u200B\uFEFF\u200D\u0007 \u2060 " })
         {
             var body = reason is null ? (object)new { } : new { reason };
             Assert.Equal(["reason"], (await ExpectAsync(HttpStatusCode.BadRequest, MakeAdministratorAsync(op.Client, d.TenantId, sam.UserId, body), "validation-failed")).ErrorFields);
@@ -897,11 +918,14 @@ public sealed class OpsPeopleTests : IAsyncLifetime
         var ada = await AdministratorAsync(d);
         var sam = await PersonAsync(d, "Sam Sales");
         var accountId = await AccountIdAsync(d.TenantId, sam.UserId);
+        var (ivy, ivyAddress) = await InvitedAsync(d, "Ivy Invited", administrator: true);
         var op = await OperatorAsync();
         var before = await StateAsync(d, sam.UserId, accountId);
 
         foreach (var (client, impersonate) in new (HttpClient, Guid?)[] { (ada.Client, null), (op.Client, d.TenantId), (op.Client, Guid.NewGuid()) })
         {
+            // Final fix S11: the staff re-send is refused with the impersonation header too (403 forbidden, as every operator tenant route).
+            await ExpectAsync(HttpStatusCode.Forbidden, StaffResendAsync(client, d.TenantId, ivy, impersonate), "forbidden");
             await ExpectAsync(HttpStatusCode.Forbidden, ListAsync(client, d.TenantId, impersonate), "forbidden");
             await ExpectAsync(HttpStatusCode.Forbidden, MakeAdministratorAsync(client, d.TenantId, sam.UserId, impersonate: impersonate), "forbidden");
             await ExpectAsync(HttpStatusCode.Forbidden, InviteAdministratorAsync(client, d.TenantId, InviteBody(NewAddress("nia")), impersonate), "forbidden");
@@ -911,6 +935,93 @@ public sealed class OpsPeopleTests : IAsyncLifetime
         Assert.Equal(before, await StateAsync(d, sam.UserId, accountId));
         Assert.Empty(await ActionsAsync(d.TenantId));
         Assert.Empty(_api.Emails.Sent);
+        Assert.Equal(0, EmailsTo(ivyAddress));
+    }
+
+    [Fact]
+    public async Task A_suspended_dealer_is_listed_and_takes_every_staff_people_write_only_closed_is_refused()
+    {
+        // Final fix S12: Suspended is not Closed.
+        var d = await DealershipAsync();
+        await AdministratorAsync(d);
+        var sam = await PersonAsync(d, "Sam Sales");
+        var pat = await PersonAsync(d, "Pat Sales");
+        var (ivy, ivyAddress) = await InvitedAsync(d, "Ivy Invited", administrator: true);
+        var op = await OperatorAsync();
+        await ExpectAsync(HttpStatusCode.NoContent,
+            SendAsync(op.Client, HttpMethod.Post, $"/ops/tenants/{d.TenantId}/status", new { status = "Suspended", reason = "Payment overdue" }));
+
+        Assert.Equal(4, (await ExpectAsync(HttpStatusCode.OK, ListAsync(op.Client, d.TenantId))).Body.GetArrayLength());
+        Assert.Equal((true, false), await MadeAsync(MakeAdministratorAsync(op.Client, d.TenantId, sam.UserId)));
+        var nia = (await ExpectAsync(HttpStatusCode.Created, InviteAdministratorAsync(op.Client, d.TenantId, InviteBody(NewAddress("nia")))))
+            .Body.GetProperty("userId").GetGuid();
+        Assert.True(await NoticeSentAsync(ResetAsync(op.Client, d.TenantId, pat.UserId)));
+        await ExpectAsync(HttpStatusCode.NoContent, StaffResendAsync(op.Client, d.TenantId, ivy));
+
+        Assert.Equal(5, (await ExpectAsync(HttpStatusCode.OK, ListAsync(op.Client, d.TenantId))).Body.GetArrayLength());
+        Assert.Equal(["Ops:SetTenantStatus", "People:MadeAdministrator", "Ops:MakeAdministrator", "People:Invited", "Ops:InviteAdministrator",
+            "People:TwoFactorReset", "Ops:ResetTwoFactor", "Ops:ResendInvite"], await ActionsAsync(d.TenantId));
+        Assert.Equal(UserStatus.Invited, (await UserAsync(d.TenantId, nia))!.Status);
+        Assert.Equal(1, EmailsTo(ivyAddress));
+    }
+
+    [Fact]
+    public async Task A_body_the_server_cannot_read_answers_400_validation_failed_on_staff_and_dealer_writes_echoes_nothing_and_changes_nothing()
+    {
+        // Final fix S2: a missing, null, wrongly shaped, wrongly typed or cut-off JSON body was a 500 (BadHttpRequestException).
+        var d = await DealershipAsync();
+        var ada = await AdministratorAsync(d);
+        var sam = await PersonAsync(d, "Sam Sales");
+        var accountId = await AccountIdAsync(d.TenantId, sam.UserId);
+        var op = await OperatorAsync();
+        var before = await StateAsync(d, sam.UserId, accountId);
+        var people = await UserCountAsync(d.TenantId);
+
+        var post = HttpMethod.Post;
+        var writes = new (HttpClient Client, HttpMethod Method, string Path, string WrongType, Guid? Impersonate)[]
+        {
+            (op.Client, post, $"/ops/tenants/{d.TenantId}/people/{sam.UserId}/administrator", "{\"reason\":5}", null),
+            (op.Client, post, $"/ops/tenants/{d.TenantId}/people/{sam.UserId}/two-factor-reset", "{\"reason\":[\"Ticket 4521\"]}", null),
+            (ada.Client, post, "/api/admin/people", "{\"email\":5,\"displayName\":\"Sal Seller\"}", null),
+            (ada.Client, HttpMethod.Put, $"/api/admin/people/{sam.UserId}", "{\"displayName\":{\"first\":\"Sam\"}}", null),
+        };
+        foreach (var (client, method, path, wrongType, impersonate) in writes)
+        {
+            foreach (var json in new[] { "", "null", "[]", wrongType, "{\"reason\":\"Ticket 45" })
+            {
+                var answer = await RawSendAsync(client, method, path, json, impersonate);
+                var what = $"{path} {json}";
+                Assert.True(answer.Status == HttpStatusCode.BadRequest, $"{what}: expected 400, got {(int)answer.Status}: {answer.Body}");
+                Assert.Equal(Errors + "validation-failed", answer.Type);
+                Assert.Equal(DealerPlatform.Api.Hosting.BadRequestExceptionHandler.Detail, answer.Body.GetProperty("detail").GetString());
+                Assert.Empty(answer.ErrorFields);
+                var text = answer.Body.GetRawText();
+                foreach (var echo in new[] { "Failed", "ReasonRequest", "PersonRequest", "Json", "System.", "LineNumber", "Ticket", "4521", "first", "Sal Seller" })
+                    Assert.False(text.Contains(echo, StringComparison.Ordinal), $"{what}: the answer echoes {echo}: {text}");
+            }
+        }
+        // Under view-as (no impersonation session) the dealer write is refused before its body is read, whatever the body.
+        foreach (var json in new[] { "", "null", "[]", "{\"email\":5}", "{\"reason\":\"Ticket 45" })
+            await ExpectAsync(HttpStatusCode.Forbidden, RawSendAsync(op.Client, post, "/api/admin/people", json, d.TenantId), "forbidden");
+
+        // No content at all is the same 400. A body that is not JSON is the framework's 415, which is answered without an exception (the
+        // generic status problem, unchanged by this fix) and echoes nothing either.
+        var bare = await RawSendAsync(op.Client, post, $"/ops/tenants/{d.TenantId}/people/{sam.UserId}/administrator", null);
+        Assert.True((HttpStatusCode.BadRequest, Errors + "validation-failed") == (bare.Status, bare.Type), $"{(int)bare.Status}: {bare.Body}");
+        using var request = new HttpRequestMessage(post, $"/ops/tenants/{d.TenantId}/people/{sam.UserId}/administrator")
+        {
+            Content = new StringContent("reason=Ticket 4521", System.Text.Encoding.UTF8, "text/plain"),
+        };
+        using var plain = await op.Client.SendAsync(request);
+        var plainText = await plain.Content.ReadAsStringAsync();
+        Assert.True(HttpStatusCode.UnsupportedMediaType == plain.StatusCode, $"{(int)plain.StatusCode}: {plainText}");
+        Assert.DoesNotContain("4521", plainText, StringComparison.Ordinal);
+
+        Assert.Equal(before, await StateAsync(d, sam.UserId, accountId));
+        Assert.Equal(people, await UserCountAsync(d.TenantId));
+        Assert.Empty(await ActionsAsync(d.TenantId));
+        Assert.Empty(_api.Emails.Sent);
+        Assert.DoesNotContain(_api.Logs.Entries, e => e.Level >= LogLevel.Error);
     }
 
     // ---------------------------------------------------------------- concurrency under the People lock
@@ -1009,7 +1120,12 @@ public sealed class OpsPeopleTests : IAsyncLifetime
             var (winner, loser) = dealerFirst ? (dealer, staff) : (staff, dealer);
             var created = await ExpectAsync(HttpStatusCode.Created, winner);
             var id = dealerFirst ? created.Body.GetProperty("person").GetProperty("id").GetGuid() : created.Body.GetProperty("userId").GetGuid();
-            Assert.Equal(id, (await ExpectAsync(HttpStatusCode.Conflict, loser, "person-address-in-use")).Body.GetProperty("personId").GetGuid());
+            var refused = (await ExpectAsync(HttpStatusCode.Conflict, loser, "person-address-in-use")).Body;
+            // The dealer's refusal names the person; the staff refusal names nobody (final fix S10).
+            if (dealerFirst)
+                Assert.False(refused.TryGetProperty("personId", out _), refused.GetRawText());
+            else
+                Assert.Equal(id, refused.GetProperty("personId").GetGuid());
             await using var db = TenantScope.Create(Sql, d.TenantId);
             Assert.Equal(1, await db.Set<User>().CountAsync(u => u.Email == address || u.Email == address.ToUpperInvariant()));
             Assert.Equal(1, EmailsTo(address));

@@ -2279,7 +2279,7 @@ export interface components {
             blockingStep?: string;
             /**
              * Format: uuid
-             * @description People: the person of this dealership who already has the address (person-address-in-use).
+             * @description People: on the dealer's invitation, the person of this dealership who already has the address (person-address-in-use); the staff invitation's refusal never carries it.
              */
             personId?: string;
             /** @description Onboarding (webhooks-would-be-replaced, webhook-limit-reached): the webhooks' host names, read in this request; ours = DealerDynamo's own host. */

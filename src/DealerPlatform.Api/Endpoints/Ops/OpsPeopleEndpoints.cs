@@ -26,12 +26,11 @@ namespace DealerPlatform.Api.Endpoints.Ops;
 /// <item><c>POST /people/{userId}/administrator</c> [makeTenantAdministrator] <c>{reason}</c>: an Active person gets Group Admin at every store
 /// (what the dealer's Administrator switch assigns; their other roles stay). 200 <c>{noticeSent, alreadyAdministrator: false}</c>, then the
 /// MadeAdministrator notice. Already an administrator: 200 <c>{noticeSent: false, alreadyAdministrator: true}</c> with nothing changed, recorded
-/// or sent. 409 <c>person-not-active</c> for an Invited person, a
-/// deactivated one or a withdrawn invitation; 404 for an unknown person or another dealership's; 409 <c>conflict</c> when the dealership has no
-/// administrator role.</item>
+/// or sent. 409 <c>person-not-active</c> for an Invited person, a deactivated one or a withdrawn invitation; 404 for an unknown person or another
+/// dealership's; 409 <c>conflict</c> when the dealership has no administrator role.</item>
 /// <item><c>POST /administrators</c> [inviteTenantAdministrator] <c>{email, displayName, reason}</c>: a new Invited person with Group Admin at
 /// every store and a 7-day invitation, through the dealer's own rules (<see cref="AdminEndpoints.ValidEmail"/>,
-/// <see cref="AdminEndpoints.ValidName"/>; 409 <c>person-address-in-use</c> with <c>personId</c>). 201 <c>{userId, invitationSent}</c>, no
+/// <see cref="AdminEndpoints.ValidName"/>; 409 <c>person-address-in-use</c>, which never names the person who has it). 201 <c>{userId, invitationSent}</c>, no
 /// Location; <c>invitationSent: false</c> when the email failed (the invitation stands: staff send it again). Not counted toward the dealer's
 /// hourly invitation limit (<see cref="PeopleInvitationLimit"/>).</item>
 /// <item><c>POST /people/{userId}/two-factor-reset</c> [resetTenantPersonTwoFactor] <c>{reason}</c>: resets the two-factor of a person who
@@ -39,8 +38,8 @@ namespace DealerPlatform.Api.Endpoints.Ops;
 /// TwoFactorReset notice. 404 unknown person; 409 <c>person-not-joined</c> (also for a broken account link or an operator's account: an Error
 /// with ids only); 429 over <see cref="PeopleResetLimit"/>, shared with the dealer's resets and counted after every refusal.</item>
 /// </list>
-/// Every write: <c>reason</c> is required, 1 to <see cref="AuditActor.MaxReasonLength"/> characters after trimming (400
-/// <c>validation-failed</c>, checked with the other fields before anything is read). Then, inside the dealership's People lock
+/// Every write: <c>reason</c> is required, 1 to <see cref="AuditActor.MaxReasonLength"/> characters after trimming with a visible one among them
+/// (400 <c>validation-failed</c>, checked with the other fields before anything is read). Then, inside the dealership's People lock
 /// (<see cref="AdminEndpoints.PeopleLockedAsync"/>: one People write of a dealership at a time, 1205 retried, 503 when busy): unknown dealer 404,
 /// Closed dealer 409 <c>tenant-closed</c>, the person read <c>WITH (UPDLOCK)</c>, the operation's own checks, the change. Audit, in the change's
 /// transaction: every row the change writes carries tier Operator and the operator's account id (<c>OperatorSubject</c>); the dealer's People row
@@ -117,7 +116,7 @@ public static partial class OpsPeopleEndpoints
 
         var subject = OpsEndpoints.Subject(context);
         SecurityNoticeRecipient? recipient = null;
-        var problem = await RunAsync(connections, tenantId, subject, request, async (db, tx) =>
+        var problem = await RunAsync(connections, tenantId, subject, request, loggers, async (db, tx) =>
         {
             recipient = null;
             if (await AdminEndpoints.LockPersonAsync(db, tenantId, userId, ct) is not { } person)
@@ -168,11 +167,11 @@ public static partial class OpsPeopleEndpoints
 
         var subject = OpsEndpoints.Subject(context);
         PreparedInvitation? invitation = null;
-        var problem = await RunAsync(connections, tenantId, subject, request, async (db, tx) =>
+        var problem = await RunAsync(connections, tenantId, subject, request, loggers, async (db, tx) =>
         {
             invitation = null;
-            if (await AdminEndpoints.PersonWithAddressAsync(db, tenantId, email, ct) is { } taken)
-                return AddressInUse(taken);
+            if (await AdminEndpoints.PersonWithAddressAsync(db, tenantId, email, ct) is not null)
+                return AddressInUse();
             var catalog = await AdminEndpoints.CatalogAsync(db, tenantId, ct);
             if (catalog.GroupAdminRoleId is null || catalog.StoreOrder.Count == 0)
                 return NoAdministratorRole();
@@ -189,8 +188,8 @@ public static partial class OpsPeopleEndpoints
             {
                 // Another writer took the address first (outside the People writes: they run one at a time per dealership).
                 db.ChangeTracker.Clear();
-                if (await AdminEndpoints.PersonWithAddressAsync(db, tenantId, email, ct) is { } winner)
-                    return AddressInUse(winner);
+                if (await AdminEndpoints.PersonWithAddressAsync(db, tenantId, email, ct) is not null)
+                    return AddressInUse();
                 throw;
             }
             var prepared = await invitations.PrepareAsync(db, user.Id, ct) ?? throw new InvalidOperationException("The new person was not found in their own dealership.");
@@ -222,7 +221,7 @@ public static partial class OpsPeopleEndpoints
         var subject = OpsEndpoints.Subject(context);
         SecurityNoticeRecipient? recipient = null;
         var counted = false;
-        var problem = await RunAsync(connections, tenantId, subject, request, async (db, tx) =>
+        var problem = await RunAsync(connections, tenantId, subject, request, loggers, async (db, tx) =>
         {
             recipient = null;
             if (await AdminEndpoints.LockPersonAsync(db, tenantId, userId, ct) is not { } person)
@@ -273,7 +272,7 @@ public static partial class OpsPeopleEndpoints
     /// unknown (404) and Closed (409) dealers refused, then <paramref name="work"/>, which commits and answers null or answers a problem.
     /// </summary>
     private static async Task<IResult?> RunAsync(
-        ApiConnectionStrings connections, Guid tenantId, string subject, RequestTenantContext request,
+        ApiConnectionStrings connections, Guid tenantId, string subject, RequestTenantContext request, ILoggerFactory loggers,
         Func<PlatformDbContext, IDbContextTransaction, Task<IResult?>> work, CancellationToken ct)
     {
         await using var connection = await OpsEndpoints.OpenAsync(connections, tenantId, subject, request, ct);
@@ -284,7 +283,7 @@ public static partial class OpsPeopleEndpoints
                 return refused;
             using (db.BeginAuditActor(new AuditActor(OperatorTier, null)))
                 return await work(db, tx);
-        }, PeopleBusy, ct);
+        }, PeopleBusy, Logger(loggers), ct);
     }
 
     /// <summary>404 for an unknown dealer, 409 <c>tenant-closed</c> for a Closed one, else null. Read on <paramref name="db"/> (pinned to it).</summary>
@@ -319,11 +318,14 @@ public static partial class OpsPeopleEndpoints
                 JsonSerializer.Serialize(new { Operator = subject }, AuditSettings.Json), ct);
     }
 
-    /// <summary>The trimmed reason, or an error under <c>reason</c>.</summary>
+    /// <summary>
+    /// The trimmed reason, or an error under <c>reason</c>: it needs a visible character (<see cref="DealerPlatform.Api.Chat.ChatService.HasVisibleText"/>, so a
+    /// reason of only zero-width or other invisible characters is refused) and at most <see cref="AuditActor.MaxReasonLength"/> characters.
+    /// </summary>
     private static string ValidReason(string? raw, Dictionary<string, string> errors)
     {
         var reason = raw?.Trim() ?? "";
-        if (reason.Length is 0 or > AuditActor.MaxReasonLength)
+        if (reason.Length > AuditActor.MaxReasonLength || !DealerPlatform.Api.Chat.ChatService.HasVisibleText(reason))
             errors.TryAdd("reason", $"Required, 1 to {AuditActor.MaxReasonLength} characters.");
         return reason;
     }
@@ -339,9 +341,12 @@ public static partial class OpsPeopleEndpoints
     private static IResult NoAdministratorRole() =>
         Problems.Result(StatusCodes.Status409Conflict, ProblemTypes.Conflict, "This dealership has no administrator role.");
 
-    private static IResult AddressInUse(Guid personId) =>
-        Problems.Result(StatusCodes.Status409Conflict, ProblemTypes.PersonAddressInUse, "Someone at this dealership already has this address.", null,
-            new Dictionary<string, object?> { ["personId"] = personId });
+    /// <summary>
+    /// The address is taken. Unlike the dealer's refusal this names nobody (final fix S10): staff typed the address, and naming the person would
+    /// tie it to someone in the list.
+    /// </summary>
+    private static IResult AddressInUse() =>
+        Problems.Result(StatusCodes.Status409Conflict, ProblemTypes.PersonAddressInUse, "Someone at this dealership already has this address.");
 
     private static ILogger Logger(ILoggerFactory loggers) => loggers.CreateLogger(typeof(OpsPeopleEndpoints).FullName!);
 
