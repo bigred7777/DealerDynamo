@@ -20,15 +20,27 @@ public class PeopleFingerprintTests(PlatformFixture platform)
     /// <item>"surrounding spaces": index different, fingerprint same (harmless: the app trims before saving).</item>
     /// <item>"full-width and ordinary Latin letters": index same, fingerprint different (form C does not fold width).</item>
     /// <item>"sharp s and ss": index same, fingerprint different (upper case keeps the sharp s).</item>
+    /// <item>"micro sign and Greek mu": index different, fingerprint same (invariant upper case maps both to U+039C).</item>
+    /// <item>"long s and s": index different, fingerprint same (invariant upper case maps U+017F to S).</item>
+    /// <item>"Kelvin sign and K", "Ohm sign and Greek capital omega", "CJK compatibility ideograph and its unified ideograph", "Greek ano
+    /// teleia and middle dot": index different, fingerprint same (form C replaces each singleton with its canonical character). The address
+    /// rule refuses all four (the framework's parser composes them), so only a path that checks with MailAddress alone could store one.</item>
     /// </list>
     /// "dotless i and i" is not here: .NET's invariant upper case keeps the dotless i (U+0131), so the fingerprint, like the index, treats
-    /// "kım" and "kim" as different addresses (verified in this runtime; it agrees).
+    /// "k\u0131m" and "kim" as different addresses. (The application's lookup before Task 3 called them the same: SQL's UPPER folds the
+    /// dotless i; see <see cref="AddressIndexVector.LookupSameBeforeTask3"/>.)
     /// </summary>
     private static readonly IReadOnlyDictionary<string, bool> AcceptedDifferences = new Dictionary<string, bool>(StringComparer.Ordinal)
     {
         ["surrounding spaces"] = true,
         ["full-width and ordinary Latin letters"] = false,
         ["sharp s and ss"] = false,
+        ["micro sign and Greek mu"] = true,
+        ["long s and s"] = true,
+        ["Kelvin sign and K"] = true,
+        ["Ohm sign and Greek capital omega"] = true,
+        ["CJK compatibility ideograph and its unified ideograph"] = true,
+        ["Greek ano teleia and middle dot"] = true,
     };
 
     private async Task<Guid> TenantAsync() => (await TestData.SeedTenantAsync(Sql, "Fp " + Guid.NewGuid().ToString("N")[..10])).TenantId;
@@ -45,7 +57,7 @@ public class PeopleFingerprintTests(PlatformFixture platform)
     public void This_runtime_composes_unicode()
     {
         Assert.Null(PeopleSetup.UnicodeNormalizationProblem());
-        Assert.Equal("RENÉ.SAMPLE@EXAMPLE.COM", PeopleFingerprints.Normalize("  rené.sample@example.com "));
+        Assert.Equal("REN\u00C9.SAMPLE@EXAMPLE.COM", PeopleFingerprints.Normalize("  rene\u0301.sample@example.com "));
         // A runtime whose normalisation does not compose (globalization-invariant mode) is refused, with a message naming no value.
         var problem = PeopleSetup.UnicodeNormalizationProblem(s => s);
         Assert.NotNull(problem);
@@ -69,9 +81,9 @@ public class PeopleFingerprintTests(PlatformFixture platform)
     {
         var t = await TenantAsync();
         using var fingerprints = New();
-        var reference = await fingerprints.OfAsync(t, "rené.sample@example.com", default);
+        var reference = await fingerprints.OfAsync(t, "rene\u0301.sample@example.com", default);
         Assert.Equal(PeopleFingerprints.Size, reference.Length);
-        foreach (var variant in new[] { "rené.sample@example.com", "RENÉ.SAMPLE@EXAMPLE.COM", "  René.Sample@Example.com\t", "RENÉ.sample@EXAMPLE.com " })
+        foreach (var variant in new[] { "ren\u00E9.sample@example.com", "REN\u00C9.SAMPLE@EXAMPLE.COM", "  Rene\u0301.Sample@Example.com\t", "RENE\u0301.sample@EXAMPLE.com " })
             Assert.Equal(reference, await fingerprints.OfAsync(t, variant, default));
     }
 
@@ -106,6 +118,60 @@ public class PeopleFingerprintTests(PlatformFixture platform)
                 Assert.True(vector.IndexRefuses == same, $"'{vector.Name}': index refuses = {vector.IndexRefuses}, fingerprint same = {same}");
             }
         }
+    }
+
+    /// <summary>The key-encryption key, keeping every array <see cref="Unwrap"/> returned (the fingerprints cache takes ownership of it).</summary>
+    private sealed class KeepingKek(IKeyEncryptionKeyProvider inner) : IKeyEncryptionKeyProvider
+    {
+        public List<byte[]> Unwrapped { get; } = [];
+
+        public WrappedDataKey Wrap(byte[] dek, DataKeyContext context) => inner.Wrap(dek, context);
+
+        public byte[] Unwrap(string kekId, byte[] wrapped, DataKeyContext context)
+        {
+            var key = inner.Unwrap(kekId, wrapped, context);
+            lock (Unwrapped)
+                Unwrapped.Add(key);
+            return key;
+        }
+    }
+
+    [Fact]
+    public async Task A_cached_key_expires_after_the_cache_lifetime_is_zeroed_then_and_on_dispose()
+    {
+        // Task 2 review m1: the cache lifetime and the zeroing of a key that leaves the cache.
+        var t = await TenantAsync();
+        const string address = "kit.sample@example.com";
+        using (var creator = New())
+            await creator.OfAsync(t, address, default);
+        var kek = new KeepingKek(TestPeople.KekProvider());
+        var time = new ShiftableTimeProvider();
+        var fingerprints = new PeopleFingerprints(x => TenantScope.Create(Sql, x), kek, time);
+        try
+        {
+            var reference = await fingerprints.OfAsync(t, address, default);
+            var first = Assert.Single(kek.Unwrapped);
+            Assert.Contains(first, b => b != 0);
+
+            // Within the lifetime: served from the cache, the key row is not read again.
+            time.Advance(DataKeyStore.CacheLifetime - TimeSpan.FromSeconds(1));
+            Assert.Equal(reference, await fingerprints.OfAsync(t, address, default));
+            Assert.Single(kek.Unwrapped);
+
+            // Past it: the key row is read and unwrapped again, and the expired copy is zeroed.
+            time.Advance(TimeSpan.FromSeconds(2));
+            Assert.Equal(reference, await fingerprints.OfAsync(t, address, default));
+            Assert.Equal(2, kek.Unwrapped.Count);
+            Assert.All(first, b => Assert.Equal(0, b));
+            Assert.Contains(kek.Unwrapped[1], b => b != 0);
+        }
+        finally
+        {
+            fingerprints.Dispose();
+        }
+
+        // Dispose zeroes what was still cached.
+        Assert.All(kek.Unwrapped[1], b => Assert.Equal(0, b));
     }
 
     [Fact]

@@ -72,7 +72,7 @@ public sealed class PeopleWriter(IFieldEncryptor encryptor, PeopleFingerprints f
 
     /// <summary>
     /// Renames <paramref name="person"/> (tracked by <paramref name="db"/>); the caller saves, inside its own transaction. The same name
-    /// (ordinal) changes nothing. A person not converted yet (no <c>EmailEncrypted</c>) gets only the plain name: the migrator's backfill
+    /// (ordinal) encrypts nothing again; it only brings a drifted plain name back in step. A person not converted yet (no <c>EmailEncrypted</c>) gets only the plain name: the migrator's backfill
     /// converts such rows, so a rename never computes a fingerprint that could collide. A converted person has both fields encrypted again
     /// in one call (one key id, the active one, even after a rotation) and the plain name kept in step. The current address is decrypted
     /// for that: a <see cref="CryptographicException"/> (it does not decrypt) propagates and nothing is changed.
@@ -97,7 +97,16 @@ public sealed class PeopleWriter(IFieldEncryptor encryptor, PeopleFingerprints f
             throw new CryptographicException("The value could not be decrypted.");
         if (person.DisplayNameEncrypted is not null && await CurrentNameAsync(person, ct) is { } current
             && string.Equals(current, displayName, StringComparison.Ordinal))
+        {
+            // The stored name is already this one. A plain name that drifted from it (a write by a build that knows only the plain column)
+            // is brought back in step; nothing is encrypted again.
+            if (!string.Equals(person.DisplayName, displayName, StringComparison.Ordinal))
+            {
+                person.DisplayName = displayName;
+                directory.Forget(db, person.Id);
+            }
             return;
+        }
 
         var email = await encryptor.DecryptAsync(person.TenantId, Purposes.PersonEmail, person.Id,
             new EncryptedValue(person.EmailEncrypted, person.EncryptionKeyId), ct);

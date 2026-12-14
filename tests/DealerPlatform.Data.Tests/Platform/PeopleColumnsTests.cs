@@ -178,6 +178,17 @@ public class PeopleColumnsTests(SqlServerFixture sql)
 
             if (refused != vector.IndexRefuses)
                 problems.Add($"{vector.Name}: index refuses = {refused}, recorded {vector.IndexRefuses}");
+
+            // The application's lookup before Task 3 (AdminEndpoints.PersonWithAddressAsync at 6ab4a1d), with the first stored alone.
+            var (alone, _) = await TestData.SeedTenantAsync(sql, "Vec " + Unique());
+            await PersonAsync(alone, vector.First, null);
+            await using var conn = await Db.OpenAsync(sql.AdminConnectionString, alone);
+            await using var lookup = new SqlCommand("SELECT COUNT(*) FROM platform.[User] WHERE TenantId = @t AND UPPER(Email) = @upper", conn);
+            lookup.Parameters.AddWithValue("@t", alone);
+            lookup.Parameters.Add(new SqlParameter("@upper", System.Data.SqlDbType.NVarChar, 320) { Value = vector.Second.Trim().ToUpperInvariant() });
+            var same = (int)(await lookup.ExecuteScalarAsync())! > 0;
+            if (same != vector.LookupSameBeforeTask3)
+                problems.Add($"{vector.Name}: lookup before Task 3 says same = {same}, recorded {vector.LookupSameBeforeTask3}");
         }
 
         Assert.True(problems.Count == 0, string.Join("\n", problems));

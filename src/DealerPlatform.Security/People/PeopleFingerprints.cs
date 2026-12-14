@@ -52,12 +52,20 @@ public sealed class PeopleFingerprints : IDisposable
     /// The one place the address normalisation is written (Decision D2): <see cref="string.Trim()"/>, then Unicode normalisation form C, then
     /// <see cref="string.ToUpperInvariant"/>. The fingerprint is HMAC-SHA256 of the UTF-8 bytes of the result.
     /// <para>
-    /// It agrees with today's rule (the unique index <c>IX_User_TenantId_Email</c> under <c>SQL_Latin1_General_CP1_CI_AS</c> and the
-    /// application's trim and upper case) on letter case, a trailing space, a dotted capital I against i, a dotless i against i (.NET's
-    /// invariant upper case keeps the dotless i, so both say different), a composed against a decomposed e acute and different local parts.
-    /// It differs on exactly three recorded pairs (<c>AddressIndexVectors</c>), accepted by name: surrounding spaces (index: different,
-    /// fingerprint: same; harmless, the app trims before saving), full-width against ordinary Latin letters (index: same, fingerprint:
-    /// different) and sharp s against ss (index: same, fingerprint: different).
+    /// Before it, "the same address" had two layers (recorded pair by pair in <c>AddressIndexVectors</c>): the unique index
+    /// <c>IX_User_TenantId_Email</c>, which compares under <c>SQL_Latin1_General_CP1_CI_AS</c>, and the application's lookup (until people
+    /// data encryption Task 3: the trimmed address upper-cased with <see cref="string.ToUpperInvariant"/>, compared with SQL's <c>UPPER</c> of
+    /// the stored one under the same collation). The two layers do not agree with each other everywhere either: the lookup called a dotless i
+    /// and i the same (SQL's UPPER folds the dotless i), the index and this fingerprint call them different.
+    /// </para>
+    /// <para>
+    /// The fingerprint agrees with the index on letter case, a trailing space, a dotted capital I against i, a dotless i against i, a composed
+    /// against a decomposed e acute and different local parts. It differs on these recorded pairs, accepted by name: surrounding spaces (index
+    /// different, fingerprint same; harmless, the app trims before saving); full-width against ordinary Latin letters and sharp s against ss
+    /// (index same, fingerprint different); micro sign against Greek mu and long s against s (index different, fingerprint same: invariant
+    /// upper case folds them); Kelvin sign against K, Ohm sign against Greek capital omega, a CJK compatibility ideograph against its unified
+    /// ideograph and Greek ano teleia against middle dot (index different, fingerprint same: form C replaces each singleton; the address rule
+    /// refuses these four, so only a path that checks with MailAddress alone could store one).
     /// </para>
     /// </summary>
     /// <exception cref="ArgumentException">The address is empty after trimming, or is not well-formed UTF-16 (a lone surrogate): such an

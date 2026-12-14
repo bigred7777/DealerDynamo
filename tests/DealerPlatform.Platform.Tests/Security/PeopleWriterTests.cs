@@ -130,6 +130,37 @@ public class PeopleWriterTests(PlatformFixture platform)
     }
 
     [Fact]
+    public async Task Renaming_to_the_stored_name_brings_a_drifted_plain_name_back_in_step()
+    {
+        // Task 2 review m3: a build that knows only the plain column (G0, after a revert) renamed the person; the encrypted name is the
+        // older one. Renaming to that older name must not leave the plain column on the drifted value.
+        using var core = new PeopleCore(Sql);
+        var t = await TenantAsync();
+        var user = await core.Writer.NewAsync(t, Unique("dri"), "Dri Stored", UserStatus.Invited, default);
+        await using (var db = As(t))
+        {
+            db.Add(user);
+            await db.SaveChangesAsync();
+            await db.Database.ExecuteSqlInterpolatedAsync($"UPDATE platform.[User] SET DisplayName = N'Plain Drifted' WHERE TenantId = {t} AND Id = {user.Id}");
+        }
+
+        await using (var context = As(t))
+        {
+            var person = await context.Set<User>().SingleAsync(x => x.Id == user.Id);
+            Assert.Equal("Plain Drifted", person.DisplayName);
+            await core.Writer.RenameAsync(context, person, "Dri Stored", default);
+            Assert.Equal("Dri Stored", person.DisplayName);
+            // Nothing was encrypted again: same ciphertext, same key id.
+            Assert.Equal(user.DisplayNameEncrypted, person.DisplayNameEncrypted);
+            Assert.Equal(user.EncryptionKeyId, person.EncryptionKeyId);
+            await context.SaveChangesAsync();
+        }
+
+        await using var read = As(t);
+        Assert.Equal("Dri Stored", (await read.Set<User>().AsNoTracking().SingleAsync(x => x.Id == user.Id)).DisplayName);
+    }
+
+    [Fact]
     public async Task Renaming_a_person_not_converted_yet_sets_only_the_plain_name()
     {
         using var core = new PeopleCore(Sql);

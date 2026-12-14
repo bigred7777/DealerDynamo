@@ -40,8 +40,8 @@ public static class PeopleSetup
     public static string? UnicodeNormalizationProblem(Func<string, string>? compose = null)
     {
         compose ??= s => s.Normalize(NormalizationForm.FormC);
-        const string decomposed = "é";
-        const string composed = "é";
+        const string decomposed = "e\u0301";
+        const string composed = "\u00E9";
         string result;
         try
         {
