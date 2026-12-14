@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { allowRemoteVariable } from "../../config/e2eTarget";
 
 /**
  * Raw set-up in the local stack's database, for a state the product itself never allows (account recovery Task 5: a dealership whose only
@@ -8,6 +9,10 @@ import { execFileSync } from "node:child_process";
  *
  * - DP_E2E_SQL_CONTAINER: the container's name, when it is not the AppHost's `sql-...` container this finds by itself (the one holding
  *   the AppHost's `...-sql-data` volume).
+ * - DP_E2E_ALLOW_REMOTE=1 (a suite pointed at another machine): refused. The container is on this machine, so its database is not the one
+ *   the suite is talking to.
+ *
+ * Call `rawSetupAvailable()` first (before creating anything), so a missing Docker or container fails the spec at once, not halfway.
  */
 
 /** How long one `docker` call may take before it is stopped and the test fails (a blocked query must not hang the run). */
@@ -23,13 +28,25 @@ function docker(args: string[], what: string): string {
     if (failure.code === "ETIMEDOUT" || failure.signal === "SIGKILL")
       reason = `it did not finish within ${String(dockerTimeoutMs / 1000)} seconds`;
     else if (typeof failure.status === "number") reason = `docker ended with exit code ${String(failure.status)}`;
+    else if (failure.code === "ENOENT") reason = "docker could not be run (ENOENT). Is Docker installed, running and on PATH?";
     else reason = `docker could not be run (${failure.code ?? "unknown error"})`;
-    throw new Error(`${what} failed: ${reason}.`);
+    throw new Error(`${what} failed: ${reason.endsWith("?") ? reason : `${reason}.`}`);
+  }
+}
+
+/** Throws when the suite was pointed at another machine: the raw set-up reaches only this machine's container. */
+function refuseRemote(): void {
+  if (process.env[allowRemoteVariable] === "1") {
+    throw new Error(
+      `The raw database set-up works only against the local stack: it changes this machine's SQL Server container, not the database of ` +
+        `the machine ${allowRemoteVariable}=1 points the suite at. Run this spec against the local stack, without ${allowRemoteVariable}.`,
+    );
   }
 }
 
 /** The AppHost's SQL Server container. */
 function sqlContainer(): string {
+  refuseRemote();
   const configured = process.env["DP_E2E_SQL_CONTAINER"];
   if (configured !== undefined && configured !== "") return configured;
   const listed = docker(
@@ -65,6 +82,15 @@ function runSql(query: string): string {
     ],
     "The raw database set-up",
   ).trim();
+}
+
+/**
+ * Checks, before a spec creates anything, that the raw set-up can run: the suite targets this machine, `docker` runs, and exactly one
+ * AppHost SQL Server container is found (or DP_E2E_SQL_CONTAINER names one that is running). Throws the same plain reasons as the set-up.
+ */
+export function rawSetupAvailable(): void {
+  const container = sqlContainer();
+  docker(["exec", container, "true"], "Reaching the SQL Server container");
 }
 
 const guid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
