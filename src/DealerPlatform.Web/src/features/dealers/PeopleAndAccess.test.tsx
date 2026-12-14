@@ -415,6 +415,19 @@ describe("People and access", () => {
       expect(within(section()).getByRole("heading", { level: 2, name: "People and access" })).toHaveFocus();
     });
 
+    it("Cancel after a click that did not focus the button (the page had focus) moves focus to the section heading", async () => {
+      const { user } = await openDealer();
+      const makeDan = (await rowOf("Dan Example")).getByRole("button", { name: "Make administrator, Dan Example" });
+      // Some browsers (Safari) do not focus a button on click: the page itself, document.body, is what had focus.
+      if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+      expect(document.activeElement).toBe(document.body);
+      fireEvent.click(makeDan);
+      const box = await dialog();
+      await user.click(box.getByRole("button", { name: "Cancel" }));
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(within(section()).getByRole("heading", { level: 2, name: "People and access" })).toHaveFocus();
+    });
+
     it("a malformed request (400 validation-failed without errors): the general words in the dialog, the reason kept", async () => {
       const { fake, user } = await openDealer();
       fake.answerPeopleWith(() => problemResponse(400, "validation-failed", "The request is not valid."));
