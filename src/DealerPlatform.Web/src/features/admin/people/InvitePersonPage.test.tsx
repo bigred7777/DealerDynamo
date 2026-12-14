@@ -191,6 +191,23 @@ describe("InvitePersonPage", () => {
     });
   });
 
+  it("A_malformed_request_refused_without_field_errors_says_it_was_not_sent", async () => {
+    // The server's rule for a body it cannot read: 400 validation-failed with no errors map. Not a field problem: the general words.
+    const user = userEvent.setup();
+    const { fake } = renderInvite();
+    fake.refuseNextPeopleWrite(400, "validation-failed", "The request is not valid.");
+    await fill(user);
+    await user.click(screen.getByRole("button", { name: "Send invitation" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Try again. If it keeps happening, contact DealerDynamo support.");
+    expect(alert).not.toHaveTextContent("Correct the fields");
+    await waitFor(() => {
+      expect(alert.parentElement).toHaveFocus();
+    });
+    expect(screen.getByRole("textbox", { name: /^Name/ })).not.toHaveAttribute("aria-invalid");
+    expect(screen.getByRole("textbox", { name: /^Email address/ })).toHaveValue("ivy.example@example.com");
+  });
+
   it("No_answer_says_it_could_not_be_confirmed_and_sending_again_is_safe", async () => {
     const user = userEvent.setup();
     let lost = true;

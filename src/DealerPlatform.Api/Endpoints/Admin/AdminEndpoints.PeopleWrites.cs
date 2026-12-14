@@ -151,7 +151,7 @@ public static partial class AdminEndpoints
     private static Task<IResult?> PeopleTransactionAsync(
         PlatformDbContext db, Guid tenantId, Guid callerId, Func<IDbContextTransaction, Task<IResult?>> work, CancellationToken ct) =>
         PeopleLockedAsync(db, tenantId, async tx => await IsActiveAdministratorAsync(db, tenantId, callerId, ct) ? await work(tx) : NoLongerAdministrator(),
-            PeopleBusy, ct);
+            PeopleBusy, null, ct);
 
     /// <summary>
     /// Runs one People write, the dealer's (<see cref="PeopleTransactionAsync"/>) or the staff console's (account recovery Task 2): a
@@ -160,10 +160,11 @@ public static partial class AdminEndpoints
     /// answers <paramref name="busy"/>. A deadlock (SQL error 1205: an invitation being accepted at the same moment takes its locks in the other
     /// order) rolls everything back and runs the whole write again, from the lock, so the next attempt sees what the other side committed; after
     /// <see cref="PeopleWriteAttempts"/> attempts it answers <paramref name="busy"/>, never 500. <paramref name="work"/> must make every decision
-    /// again on each attempt (the change tracker is cleared between attempts).
+    /// again on each attempt (the change tracker is cleared between attempts). With a <paramref name="logger"/> (the staff console's writes),
+    /// each attempt run again after a deadlock leaves an Information line naming the dealership and the attempt (ids only).
     /// </summary>
     internal static async Task<IResult?> PeopleLockedAsync(
-        PlatformDbContext db, Guid tenantId, Func<IDbContextTransaction, Task<IResult?>> work, Func<IResult> busy, CancellationToken ct)
+        PlatformDbContext db, Guid tenantId, Func<IDbContextTransaction, Task<IResult?>> work, Func<IResult> busy, ILogger? logger, CancellationToken ct)
     {
         for (var attempt = 1; ; attempt++)
         {
@@ -182,6 +183,8 @@ public static partial class AdminEndpoints
                 db.ChangeTracker.Clear();
                 if (attempt >= PeopleWriteAttempts)
                     return busy();
+                if (logger is not null)
+                    LogPeopleDeadlockRetry(logger, tenantId, attempt + 1);
             }
         }
     }
@@ -490,7 +493,7 @@ public static partial class AdminEndpoints
             if (await LockPersonAsync(db, tenantId, id, ct) is not { } person)
                 return PersonNotFound();
             if (id == callerId)
-                return CannotChangeYourself("You cannot reset your own two-factor. Another administrator or DealerDynamo can do it.");
+                return CannotChangeYourself("You cannot reset your own two-factor. Another administrator or DealerDynamo support can do it.");
             if (person.IdentityProviderSubject is null)
                 return PersonNotJoined();
             // Counted only now (R10): after the caller re-check and every refusal, before anything is written, and once even if a deadlock
@@ -527,6 +530,9 @@ public static partial class AdminEndpoints
         // No cache to evict: the person's permissions and status did not change; their sessions end through the security stamp.
         return TypedResults.Ok(new PersonNoticeView(await notices.SendAsync(SecurityNoticeKind.TwoFactorReset, recipient!)));
     }
+
+    [LoggerMessage(Level = LogLevel.Information, Message = "People write of tenant {TenantId} was a deadlock victim; attempt {Attempt} runs again")]
+    private static partial void LogPeopleDeadlockRetry(ILogger logger, Guid tenantId, int attempt);
 
     [LoggerMessage(Level = LogLevel.Error,
         Message = "Two-factor reset of user {UserId} in tenant {TenantId} refused: the account link is broken or names an operator account; nothing changed")]

@@ -44,7 +44,6 @@ interface Problem {
   focus: boolean;
 }
 
-
 /** "on Trial", "Active", ...: how a status reads after "is". */
 function statusWords(status: TenantStatus): string {
   return status === "Trial" ? "on Trial" : status;

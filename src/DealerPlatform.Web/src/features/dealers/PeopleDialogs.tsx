@@ -83,7 +83,7 @@ function ProblemBanner({ problem, focus }: { problem: Problem | undefined; focus
   );
 }
 
-/** The Reason field every staff people write asks for, with its count. */
+/** The Reason field every staff people write asks for, with its count, always shown and tied to the field (as the status dialog's). */
 function ReasonField<T extends { reason: string }>({
   register,
   control,
@@ -97,12 +97,13 @@ function ReasonField<T extends { reason: string }>({
   const name = "reason" as Parameters<UseFormRegister<T>>[0];
   const typed = useWatch({ control, name }) as string;
   const message = (errors as FieldErrors<{ reason: string }>).reason?.message;
+  const countId = useId();
   return (
     <>
       <Field label={reasonFieldWords.label} required help={reasonFieldWords.help} error={message}>
-        <TextArea {...register(name)} />
+        <TextArea aria-describedby={countId} {...register(name)} />
       </Field>
-      <CharacterCount value={typed} max={maxReasonLength} />
+      <CharacterCount value={typed} max={maxReasonLength} id={countId} always />
     </>
   );
 }
@@ -123,7 +124,9 @@ function usePeopleResult(tenantId: string, dealerName: string, events: PeopleDia
   const succeeded = (notice: PeopleNotice) => {
     readPeopleAgain();
     if (mounted.current) events.onNotice(notice);
-    else toast.show(notice.title, { tone: notice.tone === "warn" ? "warn" : "neutral" });
+    // A warning's lines say what to do about it ("Let them know another way ..."): the toast keeps them.
+    else if (notice.tone === "warn") toast.show([notice.title, ...notice.lines].join(" "), { tone: "warn" });
+    else toast.show(notice.title, { tone: "neutral" });
   };
 
   /** Returns the refusal for the dialog to show, or undefined when it is dealt with (closed, stale, left, signed out). */
@@ -254,7 +257,7 @@ export function PersonActionDialog({ tenantId, dealerName, person, action, retur
   const busy = isSubmitting || write.isPending;
 
   const said = (data: { noticeSent: boolean; alreadyAdministrator: boolean }): PeopleNotice => {
-    if (action === "reset") return data.noticeSent ? doneWords.reset(name) : doneWords.resetNotTold(name);
+    if (action === "reset") return data.noticeSent ? doneWords.reset(name, person.state === "Active") : doneWords.resetNotTold(name);
     if (data.alreadyAdministrator) return doneWords.alreadyAdministrator(name);
     return data.noticeSent ? doneWords.made(name) : doneWords.madeNotTold(name);
   };

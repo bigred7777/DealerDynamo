@@ -125,8 +125,8 @@ dealer sees those messages on reactivation (section 9).
 
 You can move a dealer between Trial, Active and Suspended in any direction, and close a dealer from any status.
 
-- **A reason is required** for every change (up to 500 characters). It is recorded with your name in the dealer's history. The dealer's
-  own history shows the change as made by "DealerDynamo staff".
+- **A reason is required** for every change (up to 500 characters). It is kept in DealerDynamo's own records with your staff account.
+  The dealer's own History shows the change as made by "DealerDynamo staff" and never the reason.
 - **Trial** can take an end date, which must be in the future. The date is shown in the dealer list. Nothing happens when it passes: the
   dealer stays on Trial until you change the status. Setting Trial again without a date removes the date. A date can only be given with
   Trial; any other status removes it.
@@ -255,8 +255,8 @@ the dealer):
 | `POST /api/admin/people/{id}/reactivate` | `adminReactivatePerson` | Makes a deactivated person who had joined Active again, with the same roles. 204. |
 | `POST /api/admin/people/{id}/two-factor-reset` | `adminResetPersonTwoFactor` | Resets the two-factor of a colleague who joined (see "Two-factor reset" below). 200 `{noticeSent}`. The screens offer it for an Active colleague only; the endpoint also takes a Deactivated one. |
 
-**Staff endpoints** (under `/ops/tenants/{tenantId}`: operators only, with two-factor; a dealership user gets 403. The list and the three
-writes that take a reason also refuse, with 403, a request that carries the "view as" header):
+**Staff endpoints** (under `/ops/tenants/{tenantId}`: operators only, with two-factor; a dealership user gets 403. The list and all four
+writes also refuse, with 403, a request that carries the "view as" header):
 
 | Endpoint | Operation | What it does |
 |---|---|---|
@@ -268,8 +268,9 @@ writes that take a reason also refuse, with 403, a request that carries the "vie
 
 Every staff people write (these four) takes the dealership's People lock, as the dealer's own People writes do, so staff and the dealer's
 administrators change a dealership's people one at a time (503 `service-unavailable` if the lock is not granted within 10 seconds). Each
-refuses a Closed dealer with 409 `tenant-closed` and an unknown one with 404. The three that take a `reason` need it 1 to 500 characters
-after trimming (400 `validation-failed` otherwise, checked before anything is read).
+refuses a Closed dealer with 409 `tenant-closed` and an unknown one with 404; a Suspended dealer is served like any other. The three that
+take a `reason` need it 1 to 500 characters after trimming, with at least one visible character (400 `validation-failed` otherwise,
+checked before anything is read).
 
 The "view as" header allow-list in the web app is twelve operations: the ten from before and the two People reads. No People write is
 on it, and the server refuses them under impersonation anyway.
@@ -292,13 +293,13 @@ on it, and the server refuses them under impersonation anyway.
   takes a lock for the dealership and then re-reads the caller from the database: a caller who is no longer an Active administrator is
   refused (403) and nothing changes. Because of that re-check, `last-administrator` cannot be reached through the screens or the API
   today (the caller is always a remaining Active administrator); it stays as an invariant inside the transaction.
-- **Two-factor reset.** It removes the person's authenticator and every recovery code, switches two-factor off on their account and
-  changes its security stamp, so every session and live chat connection of the account ends at its next check (within 60 seconds). It
-  never changes the password. At the next sign-in the person enters their password and is taken through setting up an authenticator app
-  and saving ten new recovery codes, as a new person is. It is refused for a person who never joined (409 `person-not-joined`) and, on the
-  dealer's side, for the caller themselves (409 `cannot-change-yourself`: another administrator or staff do it). It is refused as
-  `person-not-joined` too when the person's account link is broken or names a staff account; nothing changes, and an Error is logged with
-  the ids only. No key, code or token is returned, logged or audited.
+- **Two-factor reset.** It removes the person's authenticator and every recovery code, switches two-factor off on their account and changes
+  its security stamp, so every session and live chat connection of the account ends at its next check (within 60 seconds), and a
+  password-reset link sent before it no longer works. It never changes the password. At the next sign-in the person enters their password
+  and is taken through setting up an authenticator app and saving ten new recovery codes, as a new person is. It is refused for a person
+  who never joined (409 `person-not-joined`) and, on the dealer's side, for the caller themselves (409 `cannot-change-yourself`: another
+  administrator or staff do it). It is refused as `person-not-joined` too when the person's account link is broken or names a staff
+  account; nothing changes, and an Error is logged with the ids only. No key, code or token is returned, logged or audited.
 - At most **10 two-factor resets per dealership per hour**, the dealer's administrators and staff together (one counter). Over it: 429
   `rate-limited` with `Retry-After`. A request is counted once the caller and person checks have passed, just before the reset is made:
   a request those checks refuse is not counted; one the limit refuses is counted but never extends the window; one refused afterwards
@@ -316,15 +317,18 @@ on it, and the server refuses them under impersonation anyway.
   not end to end (in the browser the page closes its own connection as soon as its session ends, so the two cannot be told apart).
 
 **Answers.** 400 `validation-failed` with field messages in `errors` (address, name, unknown store or role, Group Admin given as a role, a
-store listed twice, nothing assigned; `administrator` when Administrator is asked for and the dealership has no Group Admin role). 404 for an id that is not the dealer's (another dealer's person looks exactly like one that does
-not exist). 409 `person-address-in-use` (with `personId`), `cannot-change-yourself`, `last-administrator`, `person-not-invitable` (sending
-an invitation to someone who has joined), `person-not-joined` (reactivating someone who never joined). 502 `invite-email-failed` (send
-again: the new invitation stands, its email failed). 429 over the hourly limit. 503 `service-unavailable` when the dealership's People
-lock was not granted within 10 seconds, or after three deadlocks in a row. A reset: 409 `person-not-joined` or `cannot-change-yourself`,
-429 over the reset limit. Staff writes also: 409 `tenant-closed` (the dealer is Closed), `person-not-active` (making an Invited or
-Deactivated person, or a withdrawn invitation, an administrator), `person-address-in-use` (with `personId`), `conflict` (the dealership has
-no administrator role), `person-not-joined` (a reset); 404 for an unknown dealer or person; for `resendInvite`, 409 when the person is
-no longer waiting for an invitation and 502 `invite-email-failed`.
+store listed twice, nothing assigned; `administrator` when Administrator is asked for and the dealership has no Group Admin role). A
+request that cannot be read at all (a missing or malformed JSON body, or a value of the wrong type) answers 400 `validation-failed` with no
+`errors` (413 `payload-too-large` for a body that is too large), and nothing is changed. 404 for an id that is not the dealer's (another
+dealer's person looks exactly like one that does not exist). 409 `person-address-in-use` (with `personId`), `cannot-change-yourself`,
+`last-administrator`, `person-not-invitable` (sending an invitation to someone who has joined), `person-not-joined` (reactivating someone
+who never joined). 502 `invite-email-failed` (send again: the new invitation stands, its email failed). 429 over the hourly limit. 503
+`service-unavailable` when the dealership's People lock was not granted within 10 seconds, or after three deadlocks in a row. A reset: 409
+`person-not-joined` or `cannot-change-yourself`, 429 over the reset limit. Staff writes also: 409 `tenant-closed` (the dealer is Closed),
+`person-not-active` (making an Invited or Deactivated person, or a withdrawn invitation, an administrator), `person-address-in-use` (with
+no `personId`: it never says who has the address), `conflict` (the dealership has no administrator role), `person-not-joined` (a reset);
+404 for an unknown dealer or person; for `resendInvite`, 409 when the person is no longer waiting for an invitation and 502
+`invite-email-failed`.
 
 **History and audit.** Each change is one History entry in the dealer's words: invited (and as what), invitation sent again, invitation
 withdrawn, invited again, name changed, roles changed (before and after per store), made administrator, Administrator switched off,
@@ -359,6 +363,22 @@ the ids and the error type only.
 
 - Editing a person has no version check: the page warns when its next read shows that someone else changed the person meanwhile, but
   if two administrators save at about the same time, the last save wins.
+- When staff invite an administrator at an address someone at the dealer already has, the console can help only if that person is Active
+  (Make administrator) or waiting to join as an administrator (Send invitation again); otherwise staff invite the administrator at
+  another address, or make another Active person an administrator, who can then reactivate or invite that person again.
+- The dealer's existing administrators are not emailed when staff invite an administrator or make someone one: History is their only
+  sign of it.
+- The reason and the staff account behind a staff People change can be read only in DealerDynamo's audit records (the `Ops:` rows): no
+  console screen shows them.
+- Staff invitations ("Invite an administrator" and "Send invitation again") have no hourly limit.
+- An administrator who has left stays Active, and an administrator, until one of the dealership's administrators deactivates them: staff
+  cannot deactivate anyone.
+- A two-factor reset does not change the password and does not clear a sign-in lockout: a person locked out after too many failed
+  attempts waits until the 15-minute lockout ends.
+- A person who holds the administration permission at every store through a role other than Group Admin (only possible with a custom
+  role; there is no role editor) counts as already an administrator: "Make administrator" answers `alreadyAdministrator: true` and does
+  not give them Group Admin.
+- The dealer's own Administrator checkbox sends the person no notice; only staff making someone an administrator does.
 
 **Known limits.** One address belongs to one dealership. Roles cannot be created or edited; dealers choose from the ready-made roles. When
 a store is added, the existing administrators must be given Group Admin there too (the note below). An administrator cannot reset a

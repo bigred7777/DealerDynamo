@@ -18,7 +18,11 @@ import { useDealerPeople } from "./useDealerPeople";
 
 type OpenDialog = { kind: "invite" } | { kind: "make" | "reset"; person: DealerPerson };
 
-/** Where focus goes when a dialog closes: the notice saying what it did, the page heading (the dealer was Closed), or the opener. */
+/**
+ * Where focus goes when a dialog closes: the notice saying what it did, the page heading (the dealer was Closed), or the opener (or,
+ * when the opener has gone, for example a Make administrator button after a write that went through unconfirmed, this section's
+ * heading).
+ */
 type AfterDialog = "notice" | "heading" | "opener";
 
 /**
@@ -40,6 +44,8 @@ export function PeopleAndAccess({ tenant }: { tenant: TenantDetail }) {
   const [dialog, setDialog] = useState<OpenDialog | undefined>(undefined);
   const [notice, setNotice] = useState<(PeopleNotice & { id: number }) | undefined>(undefined);
   const noticeRef = useRef<HTMLDivElement>(null);
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const opener = useRef<HTMLElement | null>(null);
   const after = useRef<AfterDialog>("opener");
 
   useEffect(() => {
@@ -48,6 +54,7 @@ export function PeopleAndAccess({ tenant }: { tenant: TenantDetail }) {
 
   const open = (next: OpenDialog) => {
     after.current = "opener";
+    opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setDialog(next);
   };
   const events = {
@@ -67,7 +74,7 @@ export function PeopleAndAccess({ tenant }: { tenant: TenantDetail }) {
   const returnFocusTo = () => {
     if (after.current === "notice") return noticeRef.current;
     if (after.current === "heading") return document.querySelector<HTMLElement>("main h1");
-    return null;
+    return opener.current?.isConnected === true ? opener.current : headingRef.current;
   };
 
   const columns: Column<DealerPerson>[] = [
@@ -130,7 +137,14 @@ export function PeopleAndAccess({ tenant }: { tenant: TenantDetail }) {
   } else {
     list = (
       <>
-        <PendingAdministrators tenantId={tenant.id} dealerName={tenant.name} pending={people.data.filter(isPendingAdministrator)} />
+        <PendingAdministrators
+          tenantId={tenant.id}
+          dealerName={tenant.name}
+          pending={people.data.filter(isPendingAdministrator)}
+          onNotice={(next) => {
+            setNotice((previous) => ({ ...next, id: (previous?.id ?? 0) + 1 }));
+          }}
+        />
         <h3 id={everyoneId} className={styles.subheading}>
           {sectionWords.everyoneHeading}
         </h3>
@@ -141,7 +155,7 @@ export function PeopleAndAccess({ tenant }: { tenant: TenantDetail }) {
 
   return (
     <section aria-labelledby={headingId} className={styles.section}>
-      <h2 id={headingId} className={styles.heading}>
+      <h2 id={headingId} ref={headingRef} tabIndex={-1} className={styles.heading}>
         {sectionWords.title}
       </h2>
       <p className={styles.intro}>{sectionWords.intro}</p>

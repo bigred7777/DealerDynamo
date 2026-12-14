@@ -1,7 +1,7 @@
 import { expect, test, type BrowserContext, type Locator, type Page } from "@playwright/test";
 import { expectNoAxeViolations } from "./support/axe";
 import { acceptInvitation, acceptInvitationAs, signInAsDealerAdmin, signedOutContext, type DealerAdmin } from "./support/dealerAdmin";
-import { deactivateByRawSetup } from "./support/database";
+import { deactivateByRawSetup, rawSetupAvailable } from "./support/database";
 import { changeTestDealerStatus, createTestDealer, uniqueId, type TestDealer } from "./support/dealers";
 import { invitationToken, invitationTokens, securityNotices } from "./support/mail";
 import { operatorEmail, operatorStorageState } from "./support/operator";
@@ -64,6 +64,8 @@ const codesShown = new Map<string, string[]>();
 let toRetire: TestDealer | undefined;
 
 test.beforeAll(async ({ browser }) => {
+  // Docker and the local SQL Server container first: without them scenario (a) cannot run, so fail before a dealer is created.
+  rawSetupAvailable();
   staffContext = await browser.newContext({ storageState: operatorStorageState });
   staff = await staffContext.newPage();
   dealer = await createTestDealer(staff, "account recovery");

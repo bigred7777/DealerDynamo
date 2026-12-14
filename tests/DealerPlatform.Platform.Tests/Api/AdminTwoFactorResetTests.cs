@@ -10,6 +10,7 @@ using DealerPlatform.Testing.Api;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -31,12 +32,20 @@ public sealed class AdminTwoFactorResetTests : IAsyncLifetime
 
     private readonly PlatformFixture _platform;
     private readonly SwitchableEmailSender _emails;
+    private readonly RefusingAccountValidator _refusals = new();
     private readonly ApiFactory _api;
 
     public AdminTwoFactorResetTests(PlatformFixture platform)
     {
         _platform = platform;
-        _api = new ApiFactory(platform) { ConfigureServices = services => services.AddSingleton<IAccountEmailSender>(_emails!) };
+        _api = new ApiFactory(platform)
+        {
+            ConfigureServices = services =>
+            {
+                services.AddSingleton<IAccountEmailSender>(_emails!);
+                services.AddSingleton<IUserValidator<IdentityAccount>>(_refusals);
+            },
+        };
         _emails = new SwitchableEmailSender(_api.Emails);
     }
 
@@ -67,6 +76,23 @@ public sealed class AdminTwoFactorResetTests : IAsyncLifetime
             }
             await inner.SendAsync(email, ct);
         }
+    }
+
+    /// <summary>
+    /// Final fix S3: refuses every account update of the one account it names (as a store refuses a write when the account changed under the
+    /// request), and accepts every other.
+    /// </summary>
+    private sealed class RefusingAccountValidator : IUserValidator<IdentityAccount>
+    {
+        public volatile string? AccountId;
+
+        /// <summary>Refuse only the update that turns two-factor on (a code check's own update still goes through).</summary>
+        public volatile bool OnlyEnabling;
+
+        public Task<IdentityResult> ValidateAsync(UserManager<IdentityAccount> manager, IdentityAccount user) =>
+            Task.FromResult(string.Equals(user.Id.ToString("D"), AccountId, StringComparison.OrdinalIgnoreCase) && (!OnlyEnabling || user.TwoFactorEnabled)
+                ? IdentityResult.Failed(new IdentityError { Code = "TestRefused", Description = "Refused by the test." })
+                : IdentityResult.Success);
     }
 
     private sealed record Dealership(Guid TenantId, Guid Main, IReadOnlyDictionary<string, Guid> Roles);
@@ -328,7 +354,10 @@ public sealed class AdminTwoFactorResetTests : IAsyncLifetime
 
         await ExpectAsync(HttpStatusCode.Conflict, ResetAsync(admin.Client, invited), "person-not-joined");
         await ExpectAsync(HttpStatusCode.Conflict, ResetAsync(admin.Client, withdrawn), "person-not-joined");
-        await ExpectAsync(HttpStatusCode.Conflict, ResetAsync(admin.Client, admin.UserId), "cannot-change-yourself");
+        var yourself = await ExpectAsync(HttpStatusCode.Conflict, ResetAsync(admin.Client, admin.UserId), "cannot-change-yourself");
+        // Final fix S13: the same words as the web app's.
+        Assert.Equal("You cannot reset your own two-factor. Another administrator or DealerDynamo support can do it.",
+            yourself.Body.GetProperty("detail").GetString());
         await ExpectAsync(HttpStatusCode.NotFound, ResetAsync(admin.Client, Guid.NewGuid()), "not-found");
         await ExpectAsync(HttpStatusCode.NotFound, ResetAsync(admin.Client, stranger.UserId), "not-found");
 
@@ -659,6 +688,11 @@ public sealed class AdminTwoFactorResetTests : IAsyncLifetime
         Assert.Equal(HttpStatusCode.Unauthorized, verify.StatusCode);
         Assert.True(ClearsSessionCookie(verify), "verifyAuthenticator did not clear the stale session's cookie.");
 
+        // Final fix S4: the stamp did not match, so there was no account object: each warning still names the account (from the cookie).
+        var stale = _api.Logs.Entries.Where(e => e.Message.StartsWith("Enrollment refused to a stale session", StringComparison.Ordinal)).ToList();
+        Assert.Equal(2, stale.Count);
+        Assert.All(stale, e => Assert.Equal(accountId, e.Values.Single(v => v.Key == "AccountId").Value));
+
         // No key was created and nothing changed by those calls; both sessions are gone.
         Assert.Equal(afterReset, await AccountNowAsync(accountId));
         Assert.Equal(HttpStatusCode.Unauthorized, (await sam.Client.GetAsync("/api/me")).StatusCode);
@@ -696,6 +730,78 @@ public sealed class AdminTwoFactorResetTests : IAsyncLifetime
         Assert.Equal(afterReset, await AccountNowAsync(accountId));
 
         await EnrolsAfresh(new SignedInUser(_api.NewClient(), d.TenantId, userId, email, TestSignIn.Password, "", []));
+    }
+
+    [Fact]
+    public async Task An_enrolment_write_the_account_store_refuses_signs_the_session_out_and_shows_no_key_and_no_codes()
+    {
+        // Final fix S3: getAuthenticator's key creation and verifyAuthenticator's two-factor switch each check the store's answer.
+        var d = await DealershipAsync();
+        var (userId, email) = await TestSignIn.CreateInvitedUserAsync(Sql, d.TenantId, displayName: "Nia New");
+        await TestSignIn.AcceptInviteAsync(_api.NewClient(), await TestSignIn.InviteAsync(Sql, d.TenantId, userId));
+        var accountId = await AccountIdAsync(d, userId);
+        try
+        {
+            var first = _api.NewClient();
+            Assert.True((await TestSignIn.LoginAsync(first, email, TestSignIn.Password)).MfaEnrollmentRequired);
+            var before = await AccountNowAsync(accountId);
+            _refusals.AccountId = accountId.ToString("D");
+            var key = await first.GetAsync("/api/account/authenticator");
+            Assert.Equal(HttpStatusCode.Unauthorized, key.StatusCode);
+            Assert.True(ClearsSessionCookie(key), "getAuthenticator did not clear the session's cookie after a refused write.");
+            Assert.DoesNotContain("sharedKey", await key.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+            Assert.Equal(before, await AccountNowAsync(accountId));
+            Assert.Equal(HttpStatusCode.Unauthorized, (await first.GetAsync("/api/me")).StatusCode);
+
+            // The key is created; then the switch to two-factor is refused: no codes, two-factor stays off, the session is gone.
+            _refusals.AccountId = null;
+            var second = _api.NewClient();
+            Assert.True((await TestSignIn.LoginAsync(second, email, TestSignIn.Password)).MfaEnrollmentRequired);
+            var shared = await TestSignIn.GetAuthenticatorKeyAsync(second);
+            var withKey = await AccountNowAsync(accountId);
+            _refusals.OnlyEnabling = true;
+            _refusals.AccountId = accountId.ToString("D");
+            var verify = await PostAsync(second, "/api/account/authenticator/verify", new { code = Totp.Code(shared, _api.Time.GetUtcNow()) });
+            Assert.True(HttpStatusCode.Unauthorized == verify.StatusCode, $"{(int)verify.StatusCode}: {await verify.Content.ReadAsStringAsync()}");
+            Assert.True(ClearsSessionCookie(verify), "verifyAuthenticator did not clear the session's cookie after a refused write.");
+            Assert.DoesNotContain("recoveryCodes", await verify.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+            var afterVerify = await AccountNowAsync(accountId);
+            Assert.Equal((false, withKey.Key), (afterVerify.TwoFactorEnabled, afterVerify.Key));
+            Assert.Equal(0, await WithUsersAsync(async users => await users.CountRecoveryCodesAsync((await users.FindByIdAsync(accountId.ToString()))!)));
+            Assert.Equal(2, _api.Logs.Entries.Count(e => e.Level == LogLevel.Warning
+                                                         && e.Message.StartsWith("Enrollment write refused for account " + accountId.ToString("D"), StringComparison.Ordinal)));
+        }
+        finally
+        {
+            _refusals.AccountId = null;
+            _refusals.OnlyEnabling = false;
+        }
+
+        await EnrolsAfresh(new SignedInUser(_api.NewClient(), d.TenantId, userId, email, TestSignIn.Password, "", []));
+    }
+
+    [Fact]
+    public async Task A_password_reset_link_sent_before_a_two_factor_reset_is_refused_after_it()
+    {
+        // Final fix S6 (the reviewer's probe, kept): the reset changes the security stamp, which the password-reset token is bound to.
+        var d = await DealershipAsync();
+        var admin = await AdministratorAsync(d);
+        var sam = await PersonAsync(d, "Sam Sales");
+        var accountId = await AccountIdAsync(d, sam.UserId);
+        var anonymous = _api.NewClient();
+        await TestSignIn.RefreshAntiforgeryAsync(anonymous);
+        Assert.Equal(HttpStatusCode.Accepted, (await PostAsync(anonymous, "/api/account/password/forgot", new { email = sam.Email })).StatusCode);
+        var token = QueryHelpers.ParseQuery(new Uri((await _api.Emails.WaitForAsync(AccountEmailKind.PasswordReset, sam.Email)).Link!).Query)["token"].ToString();
+
+        await ExpectAsync(HttpStatusCode.OK, ResetAsync(admin.Client, sam.UserId));
+        var afterReset = await AccountStateAsync(accountId);
+
+        var refused = await PostAsync(anonymous, "/api/account/password/reset", new { email = sam.Email, token, newPassword = "Brand-New-Password-7" });
+        Assert.Equal(HttpStatusCode.BadRequest, refused.StatusCode);
+        Assert.Equal(Errors + "invalid-token", JsonDocument.Parse(await refused.Content.ReadAsStringAsync()).RootElement.GetProperty("type").GetString());
+        Assert.Equal(afterReset, await AccountStateAsync(accountId));
+        // The old password still works (through enrolment).
+        Assert.True((await TestSignIn.LoginAsync(_api.NewClient(), sam.Email, sam.Password)).MfaEnrollmentRequired);
     }
 
     [Fact]

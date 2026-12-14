@@ -19,7 +19,8 @@ export const impersonationHeaderAllowList = [
   { method: "GET", path: "/api/admin/lead-sources" },
   { method: "GET", path: "/api/admin/connections" },
   { method: "GET", path: "/api/admin/history" },
-  // People (user management): the list and its options, read-only. None of the five People writes may carry the headers (U11).
+  // People (user management): the list and its options, read-only. None of the People writes (six, the two-factor reset
+  // included) may carry the headers (U11).
   { method: "GET", path: "/api/admin/people" },
   { method: "GET", path: "/api/admin/people/options" },
   { method: "GET", path: "/api/settings" },

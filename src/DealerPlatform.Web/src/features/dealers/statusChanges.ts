@@ -14,7 +14,6 @@ import { maxReasonLength } from "../../ui/CharacterCount/maxReasonLength";
 
 export type TenantStatus = components["schemas"]["OpsTenantDetail"]["status"];
 
-
 export interface StatusChange {
   /** The status the dealer is given. */
   target: TenantStatus;
@@ -154,10 +153,14 @@ export function statusChangedMessage(name: string, from: TenantStatus, target: T
   }
 }
 
-/** The help under a staff write's Reason field (status changes, People and access). */
+/**
+ * The help under a staff write's Reason field (status changes, People and access). True of both: the reason is kept only in the
+ * staff (`Ops:`) audit row with the operator's account, and the dealer's History shows the change as staff's without any reason
+ * (AdminEndpoints' history projection never returns a reason or a staff identity).
+ */
 export const staffReasonHelp =
-  "Why you are making this change. It is kept in the dealer's history with your name. The dealer's own history shows the change " +
-  "as made by “DealerDynamo staff”.";
+  "Why you are making this change. It is kept in DealerDynamo's own records with your staff account. The dealer's History shows the " +
+  "change as made by “DealerDynamo staff” and never the reason.";
 
 export const trialEndMessage = "Choose a day after today, or leave it empty.";
 export const reasonMessages = { missing: "Enter a reason.", tooLong: `Use ${String(maxReasonLength)} characters or fewer.` };

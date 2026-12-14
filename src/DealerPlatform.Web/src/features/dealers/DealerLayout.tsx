@@ -150,7 +150,8 @@ function DealerLoaded({ tenant, today: fixedToday, viewAsClock }: { tenant: Tena
           </p>
         </Banner>
       )}
-      <InviteFailedBanner key={tenant.id} tenantId={tenant.id} />
+      {/* Not for a Closed dealer either: nothing can be sent for it (the server answers 409 tenant-closed). */}
+      {!isClosed && <InviteFailedBanner key={tenant.id} tenantId={tenant.id} tenantName={tenant.name} />}
       {/* Not for a Closed dealer: nothing about it can be changed (the server refuses every people write with 409 tenant-closed). */}
       {!isClosed && <PeopleAndAccess key={`people-${tenant.id}`} tenant={tenant} />}
       <nav aria-label="Dealer sections">

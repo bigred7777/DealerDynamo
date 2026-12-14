@@ -253,8 +253,24 @@ public static partial class AccountEndpoints
         if (user is not null && (user.TwoFactorEnabled || context.User.IsMfaPending()))
             return user;
         await signIn.SignOutAsync();
-        LogStaleEnrollment(signIn.Logger, user?.Id);
+        // Final fix S4: when the stamp did not match there is no account object, so the id comes from the cookie (ids only, never an address).
+        LogStaleEnrollment(signIn.Logger, user?.Id ?? CookieAccountId(signIn, context.User));
         return null;
+    }
+
+    /// <summary>The account id the cookie names (its NameIdentifier claim), or null when it names none.</summary>
+    private static Guid? CookieAccountId(SignInManager<IdentityAccount> signIn, ClaimsPrincipal principal) =>
+        Guid.TryParse(signIn.UserManager.GetUserId(principal), out var id) ? id : null;
+
+    /// <summary>
+    /// Final fix S3: an enrollment write the store refused (for example the account changed under this request: a concurrent reset or a second
+    /// tab enrolling) ends this session as a stale one does, so it never shows a key or codes that were not saved.
+    /// </summary>
+    private static async Task<IResult> RefusedEnrollmentWriteAsync(SignInManager<IdentityAccount> signIn, IdentityAccount user)
+    {
+        await signIn.SignOutAsync();
+        LogEnrollmentWriteRefused(signIn.Logger, user.Id);
+        return StaleSession();
     }
 
     private static IResult StaleSession() =>
@@ -273,7 +289,8 @@ public static partial class AccountEndpoints
         var key = await users.GetAuthenticatorKeyAsync(user);
         if (string.IsNullOrEmpty(key))
         {
-            await users.ResetAuthenticatorKeyAsync(user);
+            if (!(await users.ResetAuthenticatorKeyAsync(user)).Succeeded)
+                return await RefusedEnrollmentWriteAsync(signIn, user);
             key = (await users.GetAuthenticatorKeyAsync(user))!;
             // Creating the key changed the security stamp: re-issue this session's cookie so it survives revalidation.
             await signIn.RefreshSignInAsync(user);
@@ -303,7 +320,8 @@ public static partial class AccountEndpoints
         if (!await users.VerifyTwoFactorTokenAsync(user, users.Options.Tokens.AuthenticatorTokenProvider, NormalizeTotp(body.Code!)))
             return await FailedAsync(limits, context, "enroll", InvalidCode(StatusCodes.Status400BadRequest));
 
-        await users.SetTwoFactorEnabledAsync(user, true);
+        if (!(await users.SetTwoFactorEnabledAsync(user, true)).Succeeded)
+            return await RefusedEnrollmentWriteAsync(signIn, user);
         var codes = (await users.GenerateNewTwoFactorRecoveryCodesAsync(user, RecoveryCodeCount))!.ToArray();
         // Password + a verified code from the new authenticator: re-issue the session as a full (MFA done) one.
         await signIn.SignInWithClaimsAsync(user, new AuthenticationProperties { IsPersistent = false }, [new Claim("amr", "mfa")]);
@@ -383,6 +401,9 @@ public static partial class AccountEndpoints
 
     [LoggerMessage(Level = LogLevel.Warning, Message = "Enrollment refused to a stale session of account {AccountId}; the session was signed out")]
     private static partial void LogStaleEnrollment(ILogger logger, Guid? accountId);
+
+    [LoggerMessage(Level = LogLevel.Warning, Message = "Enrollment write refused for account {AccountId} (the account changed); the session was signed out")]
+    private static partial void LogEnrollmentWriteRefused(ILogger logger, Guid accountId);
 
     [LoggerMessage(Level = LogLevel.Information, Message = "Account {AccountId} enrolled an authenticator")]
     private static partial void LogEnrolled(ILogger logger, Guid accountId);

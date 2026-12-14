@@ -144,9 +144,20 @@ Recorded with the end-to-end tests and guides (14 Dec 2026). Earlier sections ar
   "DealerDynamo staff" and which holds no reason, and an `Ops:` row (`Ops:InviteAdministrator`, `Ops:MakeAdministrator`,
   `Ops:ResetTwoFactor`) holding the reason and the operator.
 - **Send invitation again** (`resendInvite`) now runs as the other staff people writes do (People lock, deadlocks retried) and refuses a
-  Closed dealer with 409 `tenant-closed`. It still asks for no reason.
+  Closed dealer with 409 `tenant-closed`, and the "view as" header with 403. It still asks for no reason.
+- **Address in use, staff side.** The staff 409 `person-address-in-use` carries no `personId` (the dealer's still does), so an address
+  staff type is never tied to a person in the list.
 - **The staff list** shows a person whose invitation was withdrawn before they joined as "Invitation withdrawn", and lists the
   administrators still to accept under "Administrators waiting to join", from `listTenantPeople` (the web no longer reads
   `pendingAdministrators`).
+- **The staff table** ("Everyone at this dealer") lists every person of the dealership, whatever their state, by name, with no address
+  or role; `listTenantPeople` returns every person, and reads a Closed dealer too.
+- **Staff invitations** ("Invite an administrator" and "Send invitation again") do not count toward the dealer's 20 invitation emails an
+  hour and have no hourly limit of their own.
+- **The development mail folder.** Each file is `{kind, notice, to, link, createdAt}`: `notice` names the security notice (two-factor
+  reset or made administrator) and `link` is null for one; for every other kind of account email `notice` is null.
+- **R12 (mockups).** The new screens and states are on the design canvas. The website's Screens page has them on a branch of the
+  website repository that is not pushed yet (waiting for the owner); six states are on the canvas only, to keep the website within its
+  size budget.
 - **End-to-end test (a)** cannot reach "no Active administrator" through the product, which always keeps one; the spec sets the only
   administrator Deactivated straight in the local database (`sqlcmd` in the AppHost's SQL Server container), with no audit row.

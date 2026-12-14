@@ -421,6 +421,71 @@ describe("CreateDealerPage", () => {
     expect(await axe(document.body)).toHaveNoViolations();
   });
 
+  it("Send_again_for_a_dealer_closed_meanwhile_says_so_and_the_page_turns_read_only", async () => {
+    fakeCreate({ inviteSent: false });
+    fakeResend(() => problemResponse(409, "tenant-closed", "The tenant is closed.", { detail: "A closed dealership can only be viewed, never changed." }));
+    await openForm();
+    let closed = false;
+    server.use(
+      http.get("/ops/tenants/:tenantId", () =>
+        closed ? HttpResponse.json(tenantDetail({ id: createdId, name: "Lakeside Example Group", status: "Closed" })) : undefined,
+      ),
+    );
+    const user = userEvent.setup();
+    await fill(user);
+    await user.click(createButton());
+    const send = await screen.findByRole("button", { name: "Send again" });
+    closed = true;
+    await user.click(send);
+    expect(
+      await within(await screen.findByRole("region", { name: "Notifications" })).findByText(
+        "Lakeside Example Group is closed, so nothing about its people can be changed. Nothing was changed.",
+      ),
+    ).toBeInTheDocument();
+    expect(await screen.findByText("This dealer is closed")).toBeInTheDocument();
+    // Not "no longer waiting": the banner is not shown for a Closed dealer at all.
+    expect(screen.queryByText(/The dealer was created but the invitation email could not be sent/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/no longer waiting/)).not.toBeInTheDocument();
+  });
+
+  it("Send_again_while_the_dealers_people_are_being_changed_says_to_try_again", async () => {
+    fakeCreate({ inviteSent: false });
+    fakeResend(() => problemResponse(503, "service-unavailable", "Another change to the dealer's people is in progress."));
+    await openForm();
+    const user = userEvent.setup();
+    await fill(user);
+    await user.click(createButton());
+    await user.click(await screen.findByRole("button", { name: "Send again" }));
+    expect(await screen.findByText("The dealer's people are being changed right now. Try again in a moment.")).toBeInTheDocument();
+    expect(screen.queryByText("Another change to the dealer's people is in progress.")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Send again" })).toBeInTheDocument();
+  });
+
+  it("Send_again_reads_the_dealers_people_again", async () => {
+    fakeCreate({ inviteSent: false });
+    fakeResend(() => new HttpResponse(null, { status: 204 }));
+    await openForm();
+    let peopleReads = 0;
+    server.use(
+      http.get("/ops/tenants/:tenantId/people", () => {
+        peopleReads += 1;
+        return undefined;
+      }),
+    );
+    const user = userEvent.setup();
+    await fill(user);
+    await user.click(createButton());
+    await screen.findByRole("region", { name: "People and access" });
+    await waitFor(() => {
+      expect(peopleReads).toBe(1);
+    });
+    await user.click(await screen.findByRole("button", { name: "Send again" }));
+    expect(await within(await screen.findByRole("region", { name: "Notifications" })).findByText("Invitation sent.")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(peopleReads).toBe(2);
+    });
+  });
+
   it("Double_submit_sends_one_request", async () => {
     const bodies = fakeCreate({ hold: true });
     const app = await openForm();
