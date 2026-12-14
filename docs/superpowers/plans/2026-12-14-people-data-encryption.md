@@ -315,11 +315,13 @@ Procedure bodies by step (the repeatables `117`, `118`, `119` are edited in plac
 | D14 | The backfill does not touch `UpdatedAt` and writes no audit row. | It changes representation, not the person. | An auditor cannot see from the change log when a row was converted; the migrator output is the record. |
 | D15 | E11 is checked as summed decrypt time for 200 people under 50 ms, median of five. | "Adds under 50 ms" needs one measurable definition. | A slow shared runner could fail it; the figure is recorded so the limit can be argued. |
 
-## Questions for the owner
+## Questions for the owner, answered 14 Dec 2026
 
-1. The brief for this plan said the identity subject column is encrypted; the approved design does not (E1) and the code depends on it in clear (D1). The plan follows the design. Is that right?
-2. Is any environment with real dealers running today with more than one instance or with deploys that overlap? If yes, the three separate deploys (Tasks 1 to 6, then 7, then 8) are mandatory; if no, the same builds may be deployed back to back.
-3. Backups and log backups taken before step (d) still hold plain names and addresses. How long are they kept, and should the runbook require them to be expired?
+1. The identity subject column stays unencrypted (D1 stands). It gets audit markers only.
+2. No environment runs overlapping deploys. The builds of Tasks 1 to 6, then 7, then 8 may be deployed back to back, each after the one before it has finished and, for Task 7, after `--verify-people` is clean. The tolerant generation stays, because the owner merges tasks one at a time and main must be deployable after each.
+3. Backups are handled in production and are outside this plan. The production database will be Azure SQL Database, which keeps automatic point-in-time backups for a retention period set on the server; until that period has passed after step (d), a restore still holds plain names and addresses. The runbook in Task 9 says this in one paragraph and prescribes nothing.
+
+**Azure SQL Database binds every task:** only statements that Azure SQL Database supports (no cross-database queries, no SQL Agent, no file or server-scoped configuration, no `USE`); the table rebuild in step (d) uses `ALTER TABLE ... REBUILD` (`ONLINE = ON` where the edition allows, falling back without it); nothing depends on the server's default collation beyond what Task 1 records, and Task 1 records the collation the tests ran under so a different production collation is noticed by `--verify-people`.
 
 ## Self-review
 
