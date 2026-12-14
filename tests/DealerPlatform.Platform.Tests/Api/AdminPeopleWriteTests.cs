@@ -179,7 +179,7 @@ public sealed class AdminPeopleWriteTests : IAsyncLifetime
 
     private static string Store(Guid rooftopId, params Guid[] roleIds) => $"{rooftopId}: {string.Join(", ", roleIds)}";
 
-    private static string TokenOf(string link) => QueryHelpers.ParseQuery(new Uri(link).Query)["token"].ToString();
+    private static string TokenOf(string? link) => QueryHelpers.ParseQuery(new Uri(link!).Query)["token"].ToString();
 
     private async Task<User?> UserAsync(Guid tenantId, Guid userId)
     {
@@ -1383,7 +1383,7 @@ public sealed class AdminPeopleWriteTests : IAsyncLifetime
         var anonymous = _api.NewClient();
         await TestSignIn.RefreshAntiforgeryAsync(anonymous);
         await ExpectAsync(HttpStatusCode.Accepted, SendAsync(anonymous, HttpMethod.Post, "/api/account/password/forgot", new { email = sam.Email }));
-        var link = new Uri((await _api.Emails.WaitForAsync(AccountEmailKind.PasswordReset, sam.Email)).Link);
+        var link = new Uri((await _api.Emails.WaitForAsync(AccountEmailKind.PasswordReset, sam.Email)).Link!);
         const string newPassword = "Brand-New-Password-7";
         await ExpectAsync(HttpStatusCode.NoContent, SendAsync(anonymous, HttpMethod.Post, "/api/account/password/reset",
             new { email = sam.Email, token = QueryHelpers.ParseQuery(link.Query)["token"].ToString(), newPassword }));

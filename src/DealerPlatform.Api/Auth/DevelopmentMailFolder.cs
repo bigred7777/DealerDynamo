@@ -32,7 +32,7 @@ public static class DevelopmentMailFolder
     }
 }
 
-/// <summary>Writes each account email as <c>{kind, to, link, createdAt}</c> to its own file (owner read and write only where the OS supports it).</summary>
+/// <summary>Writes each account email as <c>{kind, notice, to, link, createdAt}</c> (a security notice: <c>notice</c> set, <c>link</c> null) to its own file (owner read and write only where the OS supports it).</summary>
 public sealed class FolderAccountEmailSender(string folder, TimeProvider time) : IAccountEmailSender
 {
     public string Folder { get; } = Path.GetFullPath(folder);
@@ -57,6 +57,6 @@ public sealed class FolderAccountEmailSender(string folder, TimeProvider time) :
         if (!OperatingSystem.IsWindows())
             options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
         await using var stream = new FileStream(path, options);
-        await JsonSerializer.SerializeAsync(stream, new { kind = email.Kind.ToString(), to = email.To, link = email.Link, createdAt = now }, cancellationToken: ct);
+        await JsonSerializer.SerializeAsync(stream, new { kind = email.Kind.ToString(), notice = email.Notice?.ToString(), to = email.To, link = email.Link, createdAt = now }, cancellationToken: ct);
     }
 }

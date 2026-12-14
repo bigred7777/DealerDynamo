@@ -90,8 +90,63 @@ public sealed class AccountEmailSenderTests
         { AccountEmailKind.Invite, "You're invited to DealerDynamo" },
         { AccountEmailKind.PasswordReset, "Reset your DealerDynamo password" },
         { AccountEmailKind.EmailConfirmation, "Confirm your email address for DealerDynamo" },
-        { AccountEmailKind.SecurityNotice, "A security change on your DealerDynamo account" },
     };
+
+    public static TheoryData<SecurityNoticeKind, string, string> Notices => new()
+    {
+        { SecurityNoticeKind.TwoFactorReset, "Your DealerDynamo two-factor sign-in was reset", "Your password has not changed." },
+        { SecurityNoticeKind.MadeAdministrator, "You are now an administrator on DealerDynamo", "Nothing else about your account has changed." },
+    };
+
+    [Fact]
+    public void Every_kind_but_a_security_notice_needs_a_link_and_a_security_notice_carries_none()
+    {
+        foreach (var kind in new[] { AccountEmailKind.Invite, AccountEmailKind.PasswordReset, AccountEmailKind.EmailConfirmation })
+        {
+            Assert.ThrowsAny<ArgumentException>(() => new AccountEmail(kind, Recipient, null!));
+            Assert.ThrowsAny<ArgumentException>(() => new AccountEmail(kind, Recipient, " "));
+            Assert.Equal(Link, new AccountEmail(kind, Recipient, Link).Link);
+        }
+        // A security notice is made only without a link, and only as one of the known notices.
+        Assert.ThrowsAny<ArgumentException>(() => new AccountEmail(AccountEmailKind.SecurityNotice, Recipient, Link));
+        Assert.ThrowsAny<ArgumentException>(() => AccountEmail.ForSecurityNotice((SecurityNoticeKind)42, Recipient));
+        Assert.ThrowsAny<ArgumentException>(() => AccountEmail.ForSecurityNotice(SecurityNoticeKind.TwoFactorReset, ""));
+        var notice = AccountEmail.ForSecurityNotice(SecurityNoticeKind.TwoFactorReset, Recipient);
+        Assert.Equal((AccountEmailKind.SecurityNotice, (string?)null, SecurityNoticeKind.TwoFactorReset), (notice.Kind, notice.Link, notice.Notice!.Value));
+        // Printing names the kind and the notice, never the address.
+        Assert.Equal("AccountEmail { Kind = SecurityNotice, Notice = TwoFactorReset }", notice.ToString());
+    }
+
+    [Theory]
+    [MemberData(nameof(Notices))]
+    public async Task Sends_each_security_notice_with_no_link_naming_nobody(SecurityNoticeKind kind, string subject, string reassurance)
+    {
+        var fake = new FakeSendGrid();
+        var (sender, logs) = Sender(fake);
+
+        await sender.SendAsync(AccountEmail.ForSecurityNotice(kind, Recipient), CancellationToken.None);
+
+        using var json = JsonDocument.Parse(Assert.Single(fake.Requests).Body);
+        var root = json.RootElement;
+        Assert.Equal(Recipient, Assert.Single(Assert.Single(root.GetProperty("personalizations").EnumerateArray()).GetProperty("to").EnumerateArray())
+            .GetProperty("email").GetString());
+        Assert.Equal(subject, root.GetProperty("subject").GetString());
+        var content = root.GetProperty("content").EnumerateArray().Select(c => c.GetProperty("value").GetString()!).ToList();
+        Assert.Equal(2, content.Count);
+        foreach (var body in content)
+        {
+            var plain = WebUtility.HtmlDecode(body);
+            Assert.Contains(reassurance, plain, StringComparison.Ordinal);
+            Assert.Contains("If you did not expect this, contact your dealership's administrator or DealerDynamo straight away.", plain, StringComparison.Ordinal);
+            // No link of any kind, nobody named.
+            Assert.DoesNotContain("http", body, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("<a", body, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("open this link", body, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("staff", body, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain('—', body);
+        }
+        AssertNothingLeaked(logs);
+    }
 
     [Theory]
     [MemberData(nameof(Subjects))]

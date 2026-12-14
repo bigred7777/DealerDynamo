@@ -412,7 +412,7 @@ public sealed class AuthTests(PlatformFixture platform) : IAsyncLifetime
         var anonymous = _api.NewClient();
         await TestSignIn.RefreshAntiforgeryAsync(anonymous);
         Assert.Equal(HttpStatusCode.Accepted, (await PostAsync(anonymous, "/api/account/password/forgot", new { email = user.Email })).StatusCode);
-        var link = new Uri((await _api.Emails.WaitForAsync(AccountEmailKind.PasswordReset, user.Email)).Link);
+        var link = new Uri((await _api.Emails.WaitForAsync(AccountEmailKind.PasswordReset, user.Email)).Link!);
         var query = QueryHelpers.ParseQuery(link.Query);
         const string newPassword = "Brand-New-Password-7";
         Assert.Equal(HttpStatusCode.NoContent, (await PostAsync(anonymous, "/api/account/password/reset",

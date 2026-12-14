@@ -162,6 +162,6 @@ public sealed class AccountEmailHostTests(PlatformFixture platform) : IAsyncLife
         blocked.Release.SetResult();
         var sent = await blocked.Delivered.WaitForAsync(AccountEmailKind.PasswordReset, user.Email);
         Assert.Contains("token=", sent.Link, StringComparison.Ordinal);
-        Assert.DoesNotContain(api.Logs.Entries, l => l.AllText.Contains(sent.Link, StringComparison.Ordinal));
+        Assert.DoesNotContain(api.Logs.Entries, l => l.AllText.Contains(sent.Link!, StringComparison.Ordinal));
     }
 }

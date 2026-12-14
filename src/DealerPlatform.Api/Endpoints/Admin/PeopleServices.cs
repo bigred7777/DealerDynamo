@@ -65,3 +65,29 @@ public sealed partial class PeopleCacheEvictions(PermissionCache permissions, Us
         Message = "Cache eviction after a People change of user {UserId} in tenant {TenantId} failed ({ErrorType}); it applies within 60 seconds")]
     private static partial void LogEvictionFailed(ILogger logger, Guid userId, Guid tenantId, string errorType);
 }
+
+/// <summary>
+/// Account recovery Task 1 (spec R10): a dealership's people have their two-factor reset at most <see cref="Limit"/> times an hour, by its
+/// administrators and by DealerDynamo staff together (one counter). A fixed window in Redis per dealership, through <see cref="IRateLimiter"/>,
+/// which fails open when Redis is down (the existing rule for every limit). Counted inside the dealership's People lock after every refusal
+/// and before anything is written, once per request even if a deadlock makes the write run again; a refused hit never extends the window.
+/// </summary>
+public sealed class PeopleResetLimit(IRateLimiter limiter, RedisKeys keys)
+{
+    public const int Limit = 10;
+
+    public static readonly TimeSpan Window = TimeSpan.FromHours(1);
+
+    /// <summary>Counts one two-factor reset of a person of <paramref name="tenantId"/>.</summary>
+    public Task<RateLimitResult> HitAsync(Guid tenantId, CancellationToken ct) =>
+        limiter.HitAsync(keys.Tenant(tenantId, "people:two-factor-resets"), Limit, Window, ct);
+
+    /// <summary>429 <c>rate-limited</c> with <c>Retry-After</c> in whole seconds (at least 1).</summary>
+    public static IResult Refused(HttpContext context, TimeSpan retryAfter)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        context.Response.Headers.RetryAfter = Math.Max(1, (int)Math.Ceiling(retryAfter.TotalSeconds)).ToString(CultureInfo.InvariantCulture);
+        return Problems.Result(StatusCodes.Status429TooManyRequests, ProblemTypes.RateLimited, "Too many two-factor resets. Try again later.",
+            $"A dealership can reset two-factor at most {Limit} times an hour.");
+    }
+}

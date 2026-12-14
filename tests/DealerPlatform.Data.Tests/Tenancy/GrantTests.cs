@@ -220,7 +220,8 @@ public class GrantTests(SqlServerFixture sql)
             "GRANT UPDATE SCHEMA::identity",
         }.Order(StringComparer.Ordinal), permissions);
 
-        // dp_app (and so dp_platform, its member) holds nothing in schema identity but the DENY on the ProcOnly invite table and EXECUTE on usp_CreateInvite.
+        // dp_app (and so dp_platform, its member) holds nothing in schema identity but the DENY on the ProcOnly invite table and EXECUTE on
+        // usp_CreateInvite and (account recovery Task 1) usp_ResetTwoFactor.
         var app = (await Db.QueryAsync(sql.AdminConnectionString, """
                 SELECT USER_NAME(p.grantee_principal_id) + ' ' + p.state_desc COLLATE DATABASE_DEFAULT + ' ' + p.permission_name COLLATE DATABASE_DEFAULT + ' ' + OBJECT_NAME(p.major_id)
                 FROM sys.database_permissions p
@@ -231,8 +232,42 @@ public class GrantTests(SqlServerFixture sql)
         Assert.Equal(
         [
             "dp_app DENY DELETE Invite", "dp_app DENY INSERT Invite", "dp_app DENY SELECT Invite", "dp_app DENY UPDATE Invite",
-            "dp_app GRANT EXECUTE usp_CreateInvite", "dp_platform GRANT EXECUTE usp_CreateInvite",
+            "dp_app GRANT EXECUTE usp_CreateInvite", "dp_app GRANT EXECUTE usp_ResetTwoFactor", "dp_platform GRANT EXECUTE usp_CreateInvite",
         ], app);
+    }
+
+    [Fact]
+    public async Task Only_the_app_and_operator_logins_may_reset_two_factor_and_the_app_login_still_cannot_touch_the_account_tables()
+    {
+        // Account recovery Task 1: identity.usp_ResetTwoFactor is in security.ProcAccess (dp_app; dp_platform through its membership) and no
+        // other login may run it. Running it does not widen what the app login can do to the account store's tables directly.
+        Assert.Equal(1, (int)(await Db.ScalarAsync(sql.AdminConnectionString,
+            "SELECT COUNT(*) FROM security.ProcAccess WHERE SchemaName = N'identity' AND ProcName = N'usp_ResetTwoFactor'"))!);
+        await using var conn = await Db.OpenAsync(sql.AdminConnectionString);
+        foreach (var (user, expected) in new[]
+                 {
+                     ("dp_app_test", 1), ("dp_platform_test", 1), ("dp_identity_test", 0), ("dp_relay_test", 0), ("dp_scheduler_test", 0),
+                 })
+        {
+            var can = Convert.ToInt32(await Db.ScalarAsync(conn, $"""
+                EXECUTE AS USER = N'{user}';
+                SELECT HAS_PERMS_BY_NAME(N'[identity].usp_ResetTwoFactor', 'OBJECT', 'EXECUTE');
+                REVERT;
+                """), System.Globalization.CultureInfo.InvariantCulture);
+            Assert.True(expected == can, $"{user}: EXECUTE on identity.usp_ResetTwoFactor is {can}, expected {expected}");
+        }
+
+        foreach (var statement in new[]
+                 {
+                     "SELECT TOP (1) Id FROM [identity].Account",
+                     "SELECT TOP (1) UserId FROM [identity].AccountToken",
+                     "UPDATE [identity].Account SET TwoFactorEnabled = 0 WHERE 1 = 0",
+                     "DELETE [identity].AccountToken WHERE 1 = 0",
+                 })
+        {
+            var e = await Assert.ThrowsAsync<SqlException>(() => Db.ExecAsync(conn, $"EXECUTE AS USER = N'dp_app_test'; BEGIN TRY {statement}; END TRY BEGIN CATCH REVERT; THROW; END CATCH; REVERT;"));
+            Assert.True(Db.IsPermissionDenied(e), $"{statement}: {e.Number}");
+        }
     }
 
     [Fact]

@@ -41,7 +41,7 @@ public sealed class InvitationCommitProbe(SqlServerFixture sql, IAccountEmailSen
 
     private async Task<Observation> ObserveAsync(AccountEmail email)
     {
-        var token = QueryHelpers.ParseQuery(new Uri(email.Link).Query)["token"].ToString();
+        var token = QueryHelpers.ParseQuery(new Uri(email.Link!).Query)["token"].ToString();
         var hash = SHA256.HashData(Base64UrlDecode(token));
         List<object?[]> invite;
         await using (var conn = await Db.OpenAsync(sql.AdminConnectionString))
