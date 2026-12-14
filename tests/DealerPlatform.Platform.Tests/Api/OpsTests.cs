@@ -682,6 +682,7 @@ public sealed class OpsTests(PlatformFixture platform) : IAsyncLifetime
 
     private static async Task CreateTenantProcAsync(SqlConnection connection)
     {
+        // Hand-built on purpose: the superseded procedure itself (still callable until Task 7), not the endpoint.
         await using var cmd = new SqlCommand("platform.usp_CreateTenant", connection) { CommandType = CommandType.StoredProcedure };
         cmd.Parameters.AddWithValue("@Name", "Proc " + Guid.NewGuid().ToString("N")[..8]);
         cmd.Parameters.AddWithValue("@PlanCode", "crm");

@@ -85,14 +85,14 @@ public static class OperatorAccounts
     }
 
     /// <summary>The KEK settings (and nothing else) from their environment variables, e.g. <c>Security__Kek__Provider</c>.</summary>
-    private static IConfiguration Configuration(Func<string, string?> getEnvironmentVariable) => new ConfigurationBuilder()
+    internal static IConfiguration Configuration(Func<string, string?> getEnvironmentVariable) => new ConfigurationBuilder()
         .AddInMemoryCollection(KeyEncryptionSetup.SettingNames.ToDictionary(name => name, name => getEnvironmentVariable(KeyEncryptionSetup.EnvironmentVariable(name))))
         .Build();
 
-    private static string EnvironmentName(Func<string, string?> getEnvironmentVariable) =>
+    internal static string EnvironmentName(Func<string, string?> getEnvironmentVariable) =>
         getEnvironmentVariable("DOTNET_ENVIRONMENT") ?? getEnvironmentVariable("ASPNETCORE_ENVIRONMENT") ?? Environments.Production;
 
-    private sealed class Environment(string name) : IHostEnvironment
+    internal sealed class Environment(string name) : IHostEnvironment
     {
         public string EnvironmentName { get; set; } = name;
         public string ApplicationName { get; set; } = "DealerPlatform.Migrator";

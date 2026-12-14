@@ -27,13 +27,19 @@ public class IdentityTests(PlatformFixture platform)
 
     private async Task<Guid> TenantAsync() => (await TestData.SeedTenantAsync(Sql, "Id " + Guid.NewGuid().ToString("N")[..10])).TenantId;
 
-    /// <summary>A platform.User awaiting an invite, inserted as dp_app in its tenant.</summary>
-    private async Task<(Guid TenantId, Guid UserId, string Email)> InvitedUserAsync(Guid? tenantId = null, string? email = null)
+    /// <summary>
+    /// A platform.User awaiting an invite, inserted as dp_app in its tenant: stored both ways (<see cref="TestPeople"/>), or with
+    /// <paramref name="plainOnly"/> as a person written before people data encryption (not converted yet).
+    /// </summary>
+    private async Task<(Guid TenantId, Guid UserId, string Email)> InvitedUserAsync(Guid? tenantId = null, string? email = null, bool plainOnly = false)
     {
         var t = tenantId ?? await TenantAsync();
         email ??= NewEmail();
+        var user = plainOnly
+            // Hand-built on purpose: a person from before the conversion (plain columns only).
+            ? new User { TenantId = t, Email = email, DisplayName = "Invitee", Status = UserStatus.Invited }
+            : await TestPeople.NewAsync(Sql, t, email, "Invitee", UserStatus.Invited);
         await using var db = TenantScope.Create(Sql, t);
-        var user = new User { TenantId = t, Email = email, DisplayName = "Invitee", Status = UserStatus.Invited };
         db.Add(user);
         await db.SaveChangesAsync();
         return (t, user.Id, email);
@@ -734,6 +740,228 @@ public class IdentityTests(PlatformFixture platform)
         Assert.Equal(("Invited", (string?)null), await UserStateAsync(t, u));
         Assert.Null(await FindByEmailAsync(services, email));
         Assert.Null(await Db.ScalarAsync(Sql.AdminConnectionString, "SELECT UsedAt FROM [identity].Invite WHERE Id = @i", ("@i", inviteId)));
+    }
+
+    // ---------------------------------------------------------------- people data encryption Task 3: acceptance through the directory
+
+    /// <summary>Runs <see cref="AfterInviteLock"/> once the acceptance's transaction holds the invitation row (each attempt).</summary>
+    private sealed class AfterInviteLockHook : Microsoft.EntityFrameworkCore.Diagnostics.DbCommandInterceptor
+    {
+        public Func<Task>? AfterInviteLock { get; set; }
+
+        public override async ValueTask<System.Data.Common.DbDataReader> ReaderExecutedAsync(
+            System.Data.Common.DbCommand command, Microsoft.EntityFrameworkCore.Diagnostics.CommandExecutedEventData eventData,
+            System.Data.Common.DbDataReader result, CancellationToken cancellationToken = default)
+        {
+            if (command.CommandText.Contains("WITH (UPDLOCK, ROWLOCK) WHERE TokenHash", StringComparison.Ordinal) && AfterInviteLock is { } hook)
+            {
+                AfterInviteLock = null; // the first attempt only
+                await hook();
+            }
+            return result;
+        }
+    }
+
+    /// <summary>Waits (bounded polling) until <paramref name="spid"/>'s request is blocked by another session.</summary>
+    private async Task WaitUntilBlockedAsync(int spid)
+    {
+        await using var watcher = await Db.OpenAsync(Sql.AdminConnectionString);
+        for (var i = 0; ; i++)
+        {
+            if ((int)(await Db.ScalarAsync(watcher, "SELECT COUNT(*) FROM sys.dm_exec_requests WHERE session_id = @s AND blocking_session_id <> 0", ("@s", spid)))! > 0)
+                return;
+            if (i >= 600)
+                throw new TimeoutException("The session never waited.");
+            await Task.Delay(50);
+        }
+    }
+
+    /// <summary>Waits (bounded polling) until some request is blocked by <paramref name="spid"/>.</summary>
+    private async Task WaitUntilBlockingAsync(int spid)
+    {
+        await using var watcher = await Db.OpenAsync(Sql.AdminConnectionString);
+        for (var i = 0; ; i++)
+        {
+            if ((int)(await Db.ScalarAsync(watcher, "SELECT COUNT(*) FROM sys.dm_exec_requests WHERE blocking_session_id = @s", ("@s", spid)))! > 0)
+                return;
+            if (i >= 600)
+                throw new TimeoutException("Nothing waited for the session.");
+            await Task.Delay(50);
+        }
+    }
+
+    private async Task<(SqlConnection Connection, SqlTransaction Tx, int Spid)> PeopleWriteAsync(Guid tenantId)
+    {
+        var connection = await Db.OpenAsync(Sql.AdminConnectionString, tenantId);
+        var spid = Convert.ToInt32(await Db.ScalarAsync(connection, "SELECT @@SPID"), System.Globalization.CultureInfo.InvariantCulture);
+        await Db.ExecAsync(connection, "SET DEADLOCK_PRIORITY HIGH");
+        return (connection, (SqlTransaction)await connection.BeginTransactionAsync(), spid);
+    }
+
+    private static async Task ExecAsync(SqlConnection connection, SqlTransaction tx, string sql, params (string Name, object Value)[] args)
+    {
+        await using var command = connection.CreateCommand();
+        command.Transaction = tx;
+        command.CommandText = sql;
+        foreach (var (name, value) in args)
+            command.Parameters.AddWithValue(name, value);
+        await command.ExecuteNonQueryAsync();
+    }
+
+    [Fact]
+    public async Task Acceptance_does_not_deadlock_with_a_send_again_of_the_same_person()
+    {
+        // The person's invitation was withdrawn; at the moment of acceptance of the old link, "invite again" runs as a People write does:
+        // it holds the person (changing them back to Invited), then asks for the invitations of the person, one of which the acceptance holds.
+        // The acceptance read the person before its transaction, so this is a deadlock SQL Server sees (and resolves), never a wait across
+        // two sessions of the application that nothing resolves.
+        var (t, u, email) = await InvitedUserAsync();
+        var token = await InviteAsync(t, u);
+        await using (var conn = await Db.OpenAsync(Sql.AdminConnectionString, t))
+            await Db.ExecAsync(conn, "UPDATE platform.[User] SET Status = N'Disabled' WHERE Id = @u", ("@u", u));
+        Task? inviteAgain = null;
+        var hook = new AfterInviteLockHook();
+        hook.AfterInviteLock = async () =>
+        {
+            var (connection, tx, spid) = await PeopleWriteAsync(t);
+            await ExecAsync(connection, tx, "UPDATE platform.[User] SET Status = N'Invited' WHERE TenantId = @t AND Id = @u", ("@t", t), ("@u", u));
+            inviteAgain = Task.Run(async () =>
+            {
+                try
+                {
+                    await ExecAsync(connection, tx, "DECLARE @r varbinary(32); EXEC [identity].usp_CreateInviteV2 @UserId = @u, @RawToken = @r OUTPUT;", ("@u", u));
+                    await tx.CommitAsync();
+                }
+                finally
+                {
+                    await tx.DisposeAsync();
+                    await connection.DisposeAsync();
+                }
+            });
+            await WaitUntilBlockedAsync(spid);
+        };
+        await using var services = IdentityTestHost.Build(Sql, configure: s => s.ConfigureDbContext<AccountsDbContext>(o => o.AddInterceptors(hook)));
+
+        // Bounded: a wait nothing resolves would only end at the 30 s command timeout.
+        var result = await AcceptAsync(services, token).WaitAsync(TimeSpan.FromSeconds(25));
+        await inviteAgain!.WaitAsync(TimeSpan.FromSeconds(25));
+
+        // The acceptance lost the deadlock, ran again and found its link replaced by the new invitation.
+        Assert.Equal(InviteAcceptanceStatus.InvalidInvite, result.Status);
+        Assert.Equal(("Invited", (string?)null), await UserStateAsync(t, u));
+        Assert.Null(await FindByEmailAsync(services, email));
+        Assert.Equal(1, Convert.ToInt32(await Db.ScalarAsync(Sql.AdminConnectionString,
+            "SELECT COUNT(*) FROM [identity].Invite WHERE UserId = @u AND UsedAt IS NULL", ("@u", u))));
+    }
+
+    [Fact]
+    public async Task Acceptance_does_not_deadlock_with_a_rename_of_the_same_person()
+    {
+        var (t, u, email) = await InvitedUserAsync();
+        var token = await InviteAsync(t, u);
+        Task? rename = null;
+        var hook = new AfterInviteLockHook();
+        hook.AfterInviteLock = async () =>
+        {
+            // A rename holds the person (People lock, UPDLOCK, the update) until it commits; it never asks for an invitation.
+            var (connection, tx, spid) = await PeopleWriteAsync(t);
+            await ExecAsync(connection, tx, "UPDATE platform.[User] SET DisplayName = N'Invitee Renamed' WHERE TenantId = @t AND Id = @u", ("@t", t), ("@u", u));
+            rename = Task.Run(async () =>
+            {
+                try
+                {
+                    await WaitUntilBlockingAsync(spid);
+                    await tx.CommitAsync();
+                }
+                finally
+                {
+                    await tx.DisposeAsync();
+                    await connection.DisposeAsync();
+                }
+            });
+        };
+        await using var services = IdentityTestHost.Build(Sql, configure: s => s.ConfigureDbContext<AccountsDbContext>(o => o.AddInterceptors(hook)));
+
+        var result = await AcceptAsync(services, token).WaitAsync(TimeSpan.FromSeconds(25));
+        await rename!.WaitAsync(TimeSpan.FromSeconds(25));
+
+        Assert.Equal(InviteAcceptanceStatus.Accepted, result.Status);
+        Assert.Equal(("Active", result.AccountId!.Value.ToString("D")), await UserStateAsync(t, u));
+        Assert.Equal(result.AccountId, (await FindByEmailAsync(services, email))!.Id);
+    }
+
+    [Fact]
+    public async Task Acceptance_with_a_person_whose_address_does_not_decrypt_is_invalid_invite_and_creates_no_account()
+    {
+        var (t, u, email) = await InvitedUserAsync();
+        var token = await InviteAsync(t, u);
+        await using (var conn = await Db.OpenAsync(Sql.AdminConnectionString, t))
+            await Db.ExecAsync(conn, """
+                UPDATE platform.[User] SET EmailEncrypted = SUBSTRING(EmailEncrypted, 1, 20)
+                    + CAST(CAST(SUBSTRING(EmailEncrypted, 21, 1) AS tinyint) ^ 1 AS binary(1)) + SUBSTRING(EmailEncrypted, 22, 8000)
+                WHERE Id = @u
+                """, ("@u", u));
+        await using var services = IdentityTestHost.Build(Sql);
+
+        var result = await AcceptAsync(services, token);
+
+        Assert.Equal(InviteAcceptanceStatus.InvalidInvite, result.Status);
+        Assert.Null(await FindByEmailAsync(services, email));
+        Assert.Equal(("Invited", (string?)null), await UserStateAsync(t, u));
+    }
+
+    [Fact]
+    public async Task Acceptance_with_a_fingerprint_key_that_does_not_unwrap_is_invalid_invite_and_creates_no_account()
+    {
+        var (t, u, email) = await InvitedUserAsync();
+        var token = await InviteAsync(t, u);
+        await using (var conn = await Db.OpenAsync(Sql.AdminConnectionString, t))
+            Assert.Equal(1, await Db.ExecAsync(conn,
+                "UPDATE platform.TenantFingerprintKey SET WrappedKey = CAST(REVERSE(WrappedKey) AS varbinary(512)) WHERE TenantId = @t", ("@t", t)));
+        await using var services = IdentityTestHost.Build(Sql); // a new people core: nothing cached
+
+        var result = await AcceptAsync(services, token);
+
+        Assert.Equal(InviteAcceptanceStatus.InvalidInvite, result.Status);
+        Assert.Null(await FindByEmailAsync(services, email));
+        Assert.Equal(("Invited", (string?)null), await UserStateAsync(t, u));
+    }
+
+    [Fact]
+    public async Task Acceptance_of_a_person_not_converted_yet_never_creates_a_fingerprint_key()
+    {
+        var (t, u, email) = await InvitedUserAsync(plainOnly: true);
+        var token = await InviteAsync(t, u);
+        Assert.Null(await Db.ScalarAsync(Sql.AdminConnectionString, "SELECT EmailFingerprint FROM [identity].Invite WHERE UserId = @u", ("@u", u)) as byte[]);
+        await using var services = IdentityTestHost.Build(Sql);
+
+        var result = await AcceptAsync(services, token);
+
+        Assert.Equal(InviteAcceptanceStatus.Accepted, result.Status);
+        Assert.Equal(result.AccountId, (await FindByEmailAsync(services, email))!.Id);
+        await using var conn = await Db.OpenAsync(Sql.AdminConnectionString, t);
+        Assert.Equal(0, (int)(await Db.ScalarAsync(conn, "SELECT COUNT(*) FROM platform.TenantFingerprintKey WHERE TenantId = @t", ("@t", t)))!);
+    }
+
+    [Fact]
+    public async Task An_invitation_carries_the_persons_fingerprint_and_acceptance_with_another_fingerprint_is_refused()
+    {
+        var (t, u, email) = await InvitedUserAsync();
+        var token = await InviteAsync(t, u);
+        var fingerprint = await TestPeople.Fingerprints(Sql).OfAsync(t, email, default);
+        Assert.Equal(fingerprint, await Db.ScalarAsync(Sql.AdminConnectionString, "SELECT EmailFingerprint FROM [identity].Invite WHERE UserId = @u", ("@u", u)) as byte[]);
+
+        // The procedure itself, given another address's fingerprint: refused (50046) and nothing changes.
+        await using var services = IdentityTestHost.Build(Sql);
+        var other = await CreateAccountAsync(services, NewEmail());
+        var e = await SqlErrorAsync(async () =>
+        {
+            await using var conn = await Db.OpenAsync(Sql.IdentityConnectionString);
+            await Db.ExecAsync(conn, "EXEC platform.usp_AcceptInviteLinkV2 @InviteId = @i, @AccountId = @a, @EmailFingerprint = @f",
+                ("@i", await InviteIdAsync(token)), ("@a", other.Id), ("@f", await TestPeople.Fingerprints(Sql).OfAsync(t, NewEmail(), default)));
+        });
+        Assert.Equal(50046, e.Number);
+        Assert.Equal(("Invited", (string?)null), await UserStateAsync(t, u));
     }
 
     [Fact]

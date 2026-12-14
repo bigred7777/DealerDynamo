@@ -137,6 +137,7 @@ public class PeopleWriterTests(PlatformFixture platform)
         Guid id;
         await using (var db = As(t))
         {
+            // Hand-built on purpose: a person not converted yet, which a rename must leave unconverted.
             var plain = new User { TenantId = t, Email = Unique("fay"), DisplayName = "Fay Sample", Status = UserStatus.Invited };
             db.Add(plain);
             await db.SaveChangesAsync();

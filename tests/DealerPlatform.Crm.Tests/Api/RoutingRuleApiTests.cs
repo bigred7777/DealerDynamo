@@ -206,7 +206,7 @@ public sealed class RoutingRuleApiTests(PlatformFixture platform) : IAsyncLifeti
         {
             for (var i = 0; i < 2; i++)
             {
-                var rep = new User { TenantId = tenantId, Email = $"u{Guid.NewGuid():N}@example.test", DisplayName = "Rep", Status = UserStatus.Active };
+                var rep = await TestPeople.NewAsync(Sql, tenantId, $"u{Guid.NewGuid():N}@example.test", "Rep", UserStatus.Active);
                 db.Add(rep);
                 reps.Add(rep.Id);
             }

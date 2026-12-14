@@ -57,7 +57,7 @@ public class ServiceSchemaTests(SqlServerFixture sql)
 
     private async Task<Guid> AddTechnicianAsync(Guid tenant, Guid rooftop)
     {
-        var user = await AddAsync(tenant, new User { TenantId = tenant, Email = Unique() + "@example.com", DisplayName = "Tech", Status = UserStatus.Active });
+        var user = await AddAsync(tenant, await TestPeople.NewAsync(sql, tenant, Unique() + "@example.com", "Tech", UserStatus.Active));
         return (await AddAsync(tenant, new Technician { TenantId = tenant, RooftopId = rooftop, UserId = user.Id, PayPlan = PayPlan.FlatRate })).Id;
     }
 

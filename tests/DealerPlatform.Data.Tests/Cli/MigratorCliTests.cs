@@ -7,7 +7,7 @@ namespace DealerPlatform.Data.Tests.Cli;
 public class MigratorCliTests
 {
     // A connection string that cannot connect: the guard must refuse before anything touches a database.
-    private const string Unreachable = "Server=tcp:192.0.2.1,1;Database=x;User Id=x;Password=x;Connect Timeout=1;TrustServerCertificate=true";
+    internal const string Unreachable = "Server=tcp:192.0.2.1,1;Database=x;User Id=x;Password=x;Connect Timeout=1;TrustServerCertificate=true";
 
     [Theory]
     [InlineData(null)]
@@ -41,10 +41,38 @@ public class MigratorCliDatabaseTests(SqlServerFixture sql)
     public async Task Seed_dev_runs_when_allowed()
     {
         var output = new StringWriter();
+        var error = new StringWriter();
         var exit = await MigratorCli.RunAsync([sql.AdminConnectionString, "--seed-dev"],
-            name => name == MigratorCli.AllowDevSeedVariable ? "1" : null, output, TextWriter.Null);
+            TestPeople.MigratorEnvironment((MigratorCli.AllowDevSeedVariable, "1")), output, error);
 
-        Assert.Equal(0, exit);
+        Assert.True(exit == 0, error.ToString());
         Assert.Contains("Dev data seeded.", output.ToString());
+    }
+
+    /// <summary>
+    /// People data encryption Task 3: the seed writes its people encrypted, so without a usable key-encryption key it is refused before
+    /// anything touches the database (exit 2): the connection string cannot even connect, so reaching the database would throw instead.
+    /// </summary>
+    [Theory]
+    [InlineData("no provider in Production")]
+    [InlineData("local key not allowed in Production")]
+    [InlineData("malformed local key")]
+    public async Task Seed_dev_without_a_usable_key_is_refused_before_anything_changes(string variant)
+    {
+        (string, string?)[] variables = variant switch
+        {
+            "no provider in Production" => [(MigratorCli.AllowDevSeedVariable, "1"), ("DOTNET_ENVIRONMENT", null), ("Security__Kek__Provider", null), ("Encryption__LocalKek", null)],
+            "local key not allowed in Production" => [(MigratorCli.AllowDevSeedVariable, "1"), ("DOTNET_ENVIRONMENT", "Production")],
+            _ => [(MigratorCli.AllowDevSeedVariable, "1"), ("Encryption__LocalKek", "not-a-key")],
+        };
+        var (output, error) = (new StringWriter(), new StringWriter());
+
+        var exit = await MigratorCli.RunAsync([MigratorCliTests.Unreachable, "--seed-dev"], TestPeople.MigratorEnvironment(variables), output, error);
+
+        Assert.Equal(2, exit);
+        Assert.Contains("Refusing --seed-dev", error.ToString(), StringComparison.Ordinal);
+        Assert.Contains("Nothing was changed.", error.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain("Database migrated", output.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain(TestPeople.Kek, output + error.ToString(), StringComparison.Ordinal);
     }
 }

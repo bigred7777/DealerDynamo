@@ -63,7 +63,7 @@ public sealed class PipelineTests(PlatformFixture platform) : IAsyncLifetime
         var id = Guid.NewGuid();
         await using (var db = TenantScope.Create(Sql, tenantId))
         {
-            db.Add(new User { Id = id, TenantId = tenantId, Email = $"u{Guid.NewGuid():N}@example.test", DisplayName = "Rep", Status = status });
+            db.Add(await TestPeople.NewAsync(Sql, tenantId, $"u{Guid.NewGuid():N}@example.test", "Rep", status, id));
             await db.SaveChangesAsync();
         }
 

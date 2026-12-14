@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using DealerPlatform.Data.Platform;
+using DealerPlatform.Migrator;
 using DealerPlatform.Security.Encryption;
 using DealerPlatform.Security.People;
 using Microsoft.Extensions.Configuration;
@@ -27,9 +28,24 @@ public static class TestPeople
     /// <summary>A directory over the run's KEK (one per fixture: its per-context cache is per instance anyway).</summary>
     public static PeopleDirectory Directory(SqlServerFixture sql) => CoreOf(sql).Directory;
 
-    /// <summary>A new, untracked person with every people column set (see <see cref="PeopleWriter.NewAsync"/>).</summary>
-    public static Task<User> NewAsync(SqlServerFixture sql, Guid tenantId, string email, string displayName, UserStatus status = UserStatus.Invited) =>
-        Writer(sql).NewAsync(tenantId, email, displayName, status, CancellationToken.None);
+    /// <summary>
+    /// A new, untracked person with every people column set (see <see cref="PeopleWriter.NewAsync"/>); with <paramref name="id"/>, that id
+    /// (the values are bound to it). The caller adds and saves it.
+    /// </summary>
+    public static async Task<User> NewAsync(
+        SqlServerFixture sql, Guid tenantId, string email, string displayName, UserStatus status = UserStatus.Invited, Guid? id = null)
+    {
+        if (id is not { } userId)
+            return await Writer(sql).NewAsync(tenantId, email, displayName, status, CancellationToken.None);
+        var encrypted = await Writer(sql).EncryptAsync(tenantId, userId, email, displayName, CancellationToken.None);
+        return PeopleWriter.Build(tenantId, userId, email, displayName, status, encrypted);
+    }
+
+    /// <summary>The run's people core over <paramref name="sql"/>'s app login: fingerprints (one per fixture).</summary>
+    public static PeopleFingerprints Fingerprints(SqlServerFixture sql) => CoreOf(sql).Fingerprints;
+
+    /// <summary>The run's field encryptor over <paramref name="sql"/>'s app login (one per fixture).</summary>
+    public static IFieldEncryptor Encryptor(SqlServerFixture sql) => CoreOf(sql).Encryptor;
 
     /// <summary>Adds a new converted person to the dealership (app login, as the dealership) and returns its id.</summary>
     public static async Task<Guid> AddAsync(SqlServerFixture sql, Guid tenantId, string email, string displayName, UserStatus status = UserStatus.Invited)
@@ -40,6 +56,26 @@ public static class TestPeople
         await db.SaveChangesAsync();
         return user.Id;
     }
+
+    /// <summary>
+    /// The environment variables a migrator run needs to write people readable by the hosts under test: the local key-encryption key
+    /// (<see cref="Kek"/>) in the Test environment, plus <paramref name="extra"/>.
+    /// </summary>
+    public static Func<string, string?> MigratorEnvironment(params (string Name, string? Value)[] extra)
+    {
+        var variables = new Dictionary<string, string?>(StringComparer.Ordinal)
+        {
+            ["DOTNET_ENVIRONMENT"] = "Test",
+            ["Security__Kek__Provider"] = "Local",
+            ["Encryption__LocalKek"] = Kek,
+        };
+        foreach (var (name, value) in extra)
+            variables[name] = value;
+        return name => variables.GetValueOrDefault(name);
+    }
+
+    /// <summary>The migrator's people core over <see cref="MigratorEnvironment"/> and <paramref name="sql"/>'s admin login (dispose it).</summary>
+    public static MigratorPeople Migrator(SqlServerFixture sql) => MigratorPeople.Create(sql.AdminConnectionString, MigratorEnvironment());
 
     /// <summary>The local key-encryption key provider over <see cref="Kek"/> (Test environment).</summary>
     public static LocalKeyEncryptionKeyProvider KekProvider() =>
@@ -57,12 +93,14 @@ public static class TestPeople
         public Core(SqlServerFixture sql)
         {
             var kek = KekProvider();
-            var encryptor = new AesGcmFieldEncryptor(new DataKeyStore(t => TenantScope.Create(sql, t), kek));
-            var fingerprints = new PeopleFingerprints(t => TenantScope.Create(sql, t), kek);
-            Directory = new PeopleDirectory(encryptor, fingerprints, NullLogger<PeopleDirectory>.Instance);
-            Writer = new PeopleWriter(encryptor, fingerprints, Directory);
+            Encryptor = new AesGcmFieldEncryptor(new DataKeyStore(t => TenantScope.Create(sql, t), kek));
+            Fingerprints = new PeopleFingerprints(t => TenantScope.Create(sql, t), kek);
+            Directory = new PeopleDirectory(Encryptor, Fingerprints, NullLogger<PeopleDirectory>.Instance);
+            Writer = new PeopleWriter(Encryptor, Fingerprints, Directory);
         }
 
+        public IFieldEncryptor Encryptor { get; }
+        public PeopleFingerprints Fingerprints { get; }
         public PeopleDirectory Directory { get; }
         public PeopleWriter Writer { get; }
     }

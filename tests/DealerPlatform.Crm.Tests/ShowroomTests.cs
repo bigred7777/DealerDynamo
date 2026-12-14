@@ -59,7 +59,7 @@ public sealed class ShowroomTests(PlatformFixture platform) : IAsyncLifetime
         var id = Guid.NewGuid();
         await using (var db = TenantScope.Create(Sql, tenantId))
         {
-            db.Add(new User { Id = id, TenantId = tenantId, Email = $"u{Guid.NewGuid():N}@example.test", DisplayName = "Rep " + id.ToString("N")[..6], Status = UserStatus.Active });
+            db.Add(await TestPeople.NewAsync(Sql, tenantId, $"u{Guid.NewGuid():N}@example.test", "Rep " + id.ToString("N")[..6], UserStatus.Active, id));
             await db.SaveChangesAsync();
         }
 

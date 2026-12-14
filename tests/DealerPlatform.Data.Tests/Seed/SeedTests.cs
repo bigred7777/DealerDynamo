@@ -43,10 +43,39 @@ public class SeedTests(SqlServerFixture sql)
         Assert.Equal(perms.Count, adminPerms);
     }
 
+    private async Task SeedAsync()
+    {
+        await using var people = TestPeople.Migrator(sql);
+        await DevSeed.RunAsync(sql.AdminConnectionString, people);
+    }
+
+    [Fact]
+    public async Task Seeded_people_are_stored_both_ways()
+    {
+        await SeedAsync();
+        await using var db = TenantScope.Create(sql, DevSeed.DemoTenantId);
+        var seeded = await db.Set<User>().AsNoTracking().Where(u => u.Email.EndsWith("@demo.example.test")).ToListAsync();
+        Assert.Equal(TemplateCodes.Length, seeded.Count);
+        var directory = TestPeople.Directory(sql);
+        foreach (var user in seeded)
+        {
+            Assert.NotNull(user.EmailEncrypted);
+            Assert.NotNull(user.DisplayNameEncrypted);
+            Assert.False(string.IsNullOrEmpty(user.EncryptionKeyId));
+            Assert.NotNull(user.EmailFingerprint);
+            // Readable by a host on the same key (the API's), and what it reads is what the plain columns hold.
+            var person = await directory.PersonOfAsync(db, user.Id, default);
+            Assert.True(person is { Readable: true }, user.Id.ToString());
+            Assert.Equal(user.Email, person.Email);
+            Assert.Equal(user.DisplayName, person.DisplayName);
+            Assert.Equal(user.EmailFingerprint, await TestPeople.Fingerprints(sql).OfAsync(DevSeed.DemoTenantId, user.Email, default));
+        }
+    }
+
     [Fact]
     public async Task Dev_seed_tenant_has_provisioned_roles()
     {
-        await DevSeed.RunAsync(sql.AdminConnectionString);
+        await SeedAsync();
         await using var db = TenantScope.Create(sql, DevSeed.DemoTenantId);
         var roles = await db.Set<Role>().Select(r => r.TemplateCode).ToListAsync();
         Assert.All(TemplateCodes, c => Assert.Contains(c, roles));
@@ -61,8 +90,8 @@ public class SeedTests(SqlServerFixture sql)
     [Fact]
     public async Task Dev_seed_runs_twice_without_error()
     {
-        await DevSeed.RunAsync(sql.AdminConnectionString);
-        await DevSeed.RunAsync(sql.AdminConnectionString);
+        await SeedAsync();
+        await SeedAsync();
         await using var db = TenantScope.Create(sql, DevSeed.DemoTenantId);
         Assert.Equal(1, await db.Set<AccountingCompany>().CountAsync());
         Assert.Equal(2, await db.Set<Rooftop>().CountAsync());
@@ -74,7 +103,7 @@ public class SeedTests(SqlServerFixture sql)
     [Fact]
     public async Task Dev_seed_site_domain_is_verified_through_the_platform_procedure_and_routed()
     {
-        await DevSeed.RunAsync(sql.AdminConnectionString);
+        await SeedAsync();
         var row = Assert.Single(await Db.QueryAsync(sql.AdminConnectionString,
             "SELECT TenantId FROM web.HostnameRoute WHERE Hostname = N'demo-auto-group.example.test'"));
         Assert.Equal(DevSeed.DemoTenantId, row[0]);
@@ -83,7 +112,7 @@ public class SeedTests(SqlServerFixture sql)
     [Fact]
     public async Task Dev_seed_trial_balance_is_zero()
     {
-        await DevSeed.RunAsync(sql.AdminConnectionString);
+        await SeedAsync();
         await using var db = TenantScope.Create(sql, DevSeed.DemoTenantId);
         var balances = await db.Set<AccountBalance>().ToListAsync();
         Assert.NotEmpty(balances);

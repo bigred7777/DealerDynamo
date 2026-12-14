@@ -27,7 +27,7 @@ public class ChatSchemaTests(SqlServerFixture sql)
     private async Task<Guid> AddUserAsync(Guid tenant)
     {
         await using var db = As(tenant);
-        var user = new User { TenantId = tenant, Email = Unique() + "@example.com", DisplayName = "Chat user", Status = UserStatus.Active };
+        var user = await TestPeople.NewAsync(sql, tenant, Unique() + "@example.com", "Chat user", UserStatus.Active);
         db.Add(user);
         await db.SaveChangesAsync();
         return user.Id;

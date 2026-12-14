@@ -91,6 +91,7 @@ public class PeopleDirectoryTests(PlatformFixture platform)
     private async Task<Guid> AddPlainAsync(Guid tenantId, string email, string name)
     {
         await using var db = As(tenantId);
+        // Hand-built on purpose: the plain-only row (not converted) is what this helper exists to make.
         var user = new User { TenantId = tenantId, Email = email, DisplayName = name, Status = UserStatus.Invited };
         db.Add(user);
         await db.SaveChangesAsync();

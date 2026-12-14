@@ -48,7 +48,7 @@ public class SalesSchemaTests(SqlServerFixture sql)
     private async Task<Guid> AddUserAsync(Guid tenant)
     {
         await using var db = As(tenant);
-        var u = new User { TenantId = tenant, Email = Unique() + "@example.com", DisplayName = "Rep", Status = UserStatus.Active };
+        var u = await TestPeople.NewAsync(sql, tenant, Unique() + "@example.com", "Rep", UserStatus.Active);
         db.Add(u);
         await db.SaveChangesAsync();
         return u.Id;

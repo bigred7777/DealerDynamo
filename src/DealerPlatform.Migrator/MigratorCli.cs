@@ -1,5 +1,6 @@
 using System.Net.Mail;
 using DealerPlatform.Identity;
+using DealerPlatform.Security.People;
 
 namespace DealerPlatform.Migrator;
 
@@ -60,6 +61,14 @@ public static class MigratorCli
             return 2;
         }
 
+        // People data encryption Task 3: the seed writes its people encrypted, so it needs the key-encryption key and Unicode
+        // normalisation (ICU); both are checked before anything touches the database.
+        if (seedDev && (PeopleSetup.UnicodeNormalizationProblem() ?? OperatorAccounts.KeyProblem(getEnvironmentVariable)) is { } seedProblem)
+        {
+            await error.WriteLineAsync($"Refusing {SeedDev}: {seedProblem} Nothing was changed.");
+            return 2;
+        }
+
         var operatorPassword = getEnvironmentVariable(OperatorPasswordVariable);
         if (operatorEmail is not null)
         {
@@ -79,7 +88,8 @@ public static class MigratorCli
         await output.WriteLineAsync("Database migrated.");
         if (seedDev)
         {
-            await DevSeed.RunAsync(connectionString, ct);
+            await using (var people = MigratorPeople.Create(connectionString, getEnvironmentVariable))
+                await DevSeed.RunAsync(connectionString, people, ct);
             await output.WriteLineAsync("Dev data seeded.");
         }
 

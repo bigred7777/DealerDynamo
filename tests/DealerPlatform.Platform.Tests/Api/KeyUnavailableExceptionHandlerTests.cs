@@ -129,7 +129,9 @@ public sealed class KeyUnavailableExceptionHandlerTests(PlatformFixture platform
             customerId = customer.Id;
         }
 
-        // The dealership has no data key yet: saving sensitive data must create and wrap one, and the key-encryption key is unreachable.
+        // The dealership's data key exists (its person was written encrypted) and the API unwrapped it when the invitation was accepted:
+        // once that cached copy expires, saving sensitive data must unwrap it again, and the key-encryption key is unreachable.
+        _api.Time.Advance(DataKeyStore.CacheLifetime + TimeSpan.FromMinutes(1));
         _kek.Unavailable = true;
         var response = await user.Client.PutAsJsonAsync($"/api/customers/{customerId}/sensitive", new { ssn = "219-47-8352" });
         var text = await response.Content.ReadAsStringAsync();

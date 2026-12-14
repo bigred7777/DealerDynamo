@@ -255,7 +255,7 @@ public class RoutingClaimTests(SqlServerFixture sql)
         var subject = "sub-" + Unique();
         await using (var db = TenantScope.Create(sql, victim))
         {
-            var u = new User { TenantId = victim, Email = Unique() + "@x.test", DisplayName = "V", Status = UserStatus.Active };
+            var u = await TestPeople.NewAsync(sql, victim, Unique() + "@x.test", "V", UserStatus.Active);
             db.Add(u);
             await db.SaveChangesAsync();
             await Routing.LinkIdentityAsync(sql, victim, u.Id, subject);
@@ -263,7 +263,9 @@ public class RoutingClaimTests(SqlServerFixture sql)
 
         // The attacker tries to capture the victim's subject: blocked by the guard, before any unique violation can leak it.
         await using var adb = TenantScope.Create(sql, attacker);
-        adb.Add(new User { TenantId = attacker, Email = Unique() + "@x.test", DisplayName = "A", Status = UserStatus.Active, IdentityProviderSubject = subject });
+        var captor = await TestPeople.NewAsync(sql, attacker, Unique() + "@x.test", "A", UserStatus.Active);
+        captor.IdentityProviderSubject = subject;
+        adb.Add(captor);
         var e = Assert.IsType<SqlException>((await Assert.ThrowsAsync<DbUpdateException>(() => adb.SaveChangesAsync())).InnerException);
         Assert.Equal(50043, e.Number);
         Assert.Equal(victim, await IdentityRouteTenantAsync(subject));
@@ -275,6 +277,7 @@ public class RoutingClaimTests(SqlServerFixture sql)
         var (t, _) = await TestData.SeedTenantAsync(sql, "Subj " + Unique());
         await using var conn = await Db.OpenAsync(sql.AppConnectionString, t);
         var id = Guid.NewGuid();
+        // Hand-built on purpose: the test is the app login's own column grants on a raw INSERT and UPDATE of platform.User.
         await Db.ExecAsync(conn, """
             INSERT platform.[User] (Id, TenantId, Email, DisplayName, Status, CreatedAt, UpdatedAt)
             VALUES (@id, @t, @e, N'U', N'Active', SYSUTCDATETIME(), SYSUTCDATETIME());
@@ -290,7 +293,7 @@ public class RoutingClaimTests(SqlServerFixture sql)
     public async Task Platform_links_identity_and_route_appears()
     {
         var (t, _) = await TestData.SeedTenantAsync(sql, "Link " + Unique());
-        var user = new User { TenantId = t, Email = Unique() + "@x.test", DisplayName = "U", Status = UserStatus.Active };
+        var user = await TestPeople.NewAsync(sql, t, Unique() + "@x.test", "U", UserStatus.Active);
         await using (var db = TenantScope.Create(sql, t))
         {
             db.Add(user);

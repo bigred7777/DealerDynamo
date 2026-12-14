@@ -1,5 +1,6 @@
 using System.Data;
 using System.Security.Claims;
+using System.Security.Cryptography;
 using System.Text.Json;
 using DealerPlatform.Api.Auth;
 using DealerPlatform.Api.Hosting;
@@ -9,6 +10,7 @@ using DealerPlatform.Data.Auditing;
 using DealerPlatform.Data.Interceptors;
 using DealerPlatform.Data.Tenancy;
 using DealerPlatform.Identity;
+using DealerPlatform.Security.People;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using StackExchange.Redis;
@@ -98,7 +100,7 @@ public static partial class OpsEndpoints
 
     private static async Task<IResult> CreateTenantAsync(
         CreateTenantRequest body, HttpContext context, ApiConnectionStrings connections, RequestTenantContext request, InvitationSender invitations,
-        ILoggerFactory loggers, CancellationToken ct)
+        PeopleWriter writer, ILoggerFactory loggers, CancellationToken ct)
     {
         if (Invalid(body.Name, 100) || Invalid(body.PlanCode, 40) || Invalid(body.RooftopName, 100) || Invalid(body.DealerCode, 40)
             || Invalid(body.TimeZone, 100) || Invalid(body.AdminEmail, 320) || Invalid(body.AdminDisplayName, 100) || !body.AdminEmail!.Contains('@', StringComparison.Ordinal))
@@ -106,29 +108,53 @@ public static partial class OpsEndpoints
 
         var subject = Subject(context);
         var log = Logger(loggers);
-        Guid tenantId;
-        Guid adminUserId;
+        var tenantId = Guid.NewGuid();
+        var adminUserId = PeopleWriter.NewId();
+        var adminEmail = body.AdminEmail.Trim();
+        var adminName = body.AdminDisplayName!.Trim();
         byte[] token;
+        EncryptedPerson admin;
         try
         {
-            // A dedicated connection, opened WITHOUT a tenant: usp_CreateTenant pins the new tenant in SESSION_CONTEXT read-only, so this
+            // People data encryption (E6): the first administrator is encrypted under the new dealership's data key, bound to their id,
+            // before the dealership exists; this creates the dealership's data key and fingerprint key first. If the procedure then fails
+            // (an unknown plan or time zone), those two key rows stay behind for a dealership that never existed: accepted (Task 9 documents
+            // it, and the people verification lists key rows without a dealership). The ids are new, so they are never reused.
+            admin = await writer.EncryptAsync(tenantId, adminUserId, adminEmail, adminName, ct);
+        }
+        catch (ArgumentException)
+        {
+            // The address has no fingerprint (ill-formed Unicode): refused like any other unusable value.
+            return Problems.Validation("name, planCode, rooftopName, dealerCode, timeZone, adminEmail (an address) and adminDisplayName are required.");
+        }
+        catch (CryptographicException e)
+        {
+            return Admin.AdminEndpoints.PeopleKeyUnusable(loggers, "CreateTenant", tenantId, e);
+        }
+
+        try
+        {
+            // A dedicated connection, opened WITHOUT a tenant: usp_CreateTenantV2 pins the new tenant in SESSION_CONTEXT read-only, so this
             // connection is bound to it from then on. Disposed at the end of this block; the pool's sp_reset_connection clears
             // SESSION_CONTEXT (read-only keys included) before the physical connection serves anyone else.
             await using var connection = await OpenAsync(connections, null, subject, request, ct);
-            await using var command = new SqlCommand("platform.usp_CreateTenant", connection) { CommandType = CommandType.StoredProcedure };
+            await using var command = new SqlCommand("platform.usp_CreateTenantV2", connection) { CommandType = CommandType.StoredProcedure };
+            command.Parameters.Add(new SqlParameter("@TenantId", SqlDbType.UniqueIdentifier) { Value = tenantId });
+            command.Parameters.Add(new SqlParameter("@AdminUserId", SqlDbType.UniqueIdentifier) { Value = adminUserId });
             command.Parameters.Add(new SqlParameter("@Name", SqlDbType.NVarChar, 100) { Value = body.Name!.Trim() });
             command.Parameters.Add(new SqlParameter("@PlanCode", SqlDbType.NVarChar, 40) { Value = body.PlanCode!.Trim() });
             command.Parameters.Add(new SqlParameter("@RooftopName", SqlDbType.NVarChar, 100) { Value = body.RooftopName!.Trim() });
             command.Parameters.Add(new SqlParameter("@DealerCode", SqlDbType.NVarChar, 40) { Value = body.DealerCode!.Trim() });
             command.Parameters.Add(new SqlParameter("@TimeZone", SqlDbType.NVarChar, 100) { Value = body.TimeZone!.Trim() });
-            command.Parameters.Add(new SqlParameter("@AdminEmail", SqlDbType.NVarChar, 320) { Value = body.AdminEmail.Trim() });
-            command.Parameters.Add(new SqlParameter("@AdminDisplayName", SqlDbType.NVarChar, 100) { Value = body.AdminDisplayName!.Trim() });
-            var id = command.Parameters.Add(new SqlParameter("@TenantId", SqlDbType.UniqueIdentifier) { Direction = ParameterDirection.Output });
+            command.Parameters.Add(new SqlParameter("@AdminEmailEncrypted", SqlDbType.VarBinary, -1) { Value = admin.EmailEncrypted });
+            command.Parameters.Add(new SqlParameter("@AdminDisplayNameEncrypted", SqlDbType.VarBinary, -1) { Value = admin.DisplayNameEncrypted });
+            command.Parameters.Add(new SqlParameter("@AdminEncryptionKeyId", SqlDbType.NVarChar, 100) { Value = admin.EncryptionKeyId });
+            command.Parameters.Add(new SqlParameter("@AdminEmailFingerprint", SqlDbType.Binary, 32) { Value = admin.EmailFingerprint });
+            // Until Task 7 the plain values are stored too (the readers still use them).
+            command.Parameters.Add(new SqlParameter("@AdminEmail", SqlDbType.NVarChar, 320) { Value = adminEmail });
+            command.Parameters.Add(new SqlParameter("@AdminDisplayName", SqlDbType.NVarChar, 100) { Value = adminName });
             var raw = command.Parameters.Add(new SqlParameter("@InviteToken", SqlDbType.VarBinary, 32) { Direction = ParameterDirection.Output });
-            var user = command.Parameters.Add(new SqlParameter("@AdminUserId", SqlDbType.UniqueIdentifier) { Direction = ParameterDirection.Output });
             await command.ExecuteNonQueryAsync(ct);
-            tenantId = (Guid)id.Value;
-            adminUserId = (Guid)user.Value;
             token = (byte[])raw.Value;
         }
         catch (SqlException e) when (Map(e) is { } problem)
@@ -138,7 +164,7 @@ public static partial class OpsEndpoints
         LogCreated(log, subject, tenantId);
 
         // The tenant exists now; a failed email does not undo it (the operator re-sends the invite). The shared sender logs a failure.
-        var sent = await invitations.SendAsync(InvitationSender.Prepared(tenantId, adminUserId, body.AdminEmail.Trim(), token)) == InvitationOutcome.Sent;
+        var sent = await invitations.SendAsync(InvitationSender.Prepared(tenantId, adminUserId, adminEmail, token)) == InvitationOutcome.Sent;
         return TypedResults.Created($"/ops/tenants/{tenantId:D}", new CreateTenantResponse(tenantId, adminUserId, sent));
     }
 

@@ -28,6 +28,7 @@ public class PeopleColumnsTests(SqlServerFixture sql)
     {
         var id = Guid.NewGuid();
         await using var conn = await Db.OpenAsync(sql.AdminConnectionString, tenantId);
+        // Hand-built on purpose: these schema tests choose the fingerprint (or none) to exercise the columns and indexes themselves.
         await Db.ExecAsync(conn, """
             INSERT platform.[User] (Id, TenantId, Email, DisplayName, Status, EmailFingerprint, CreatedAt, UpdatedAt)
             VALUES (@id, @t, @e, N'Pat Example', @s, @f, SYSUTCDATETIME(), SYSUTCDATETIME());

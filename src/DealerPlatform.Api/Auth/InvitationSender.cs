@@ -43,7 +43,7 @@ public sealed class PreparedInvitation
 /// caller's own writes (its audit row; in Task 3 the new person and their roles) before its email leaves:
 /// <list type="number">
 /// <item><see cref="PrepareAsync"/>, inside the caller's transaction on a context bound to the dealership: reads the person's address and
-/// creates the invitation through <c>identity.usp_CreateInvite</c> (7 days, single use; the person's earlier unused links stop working).</item>
+/// creates the invitation through <c>identity.usp_CreateInviteV2</c> (7 days, single use; the person's earlier unused links stop working).</item>
 /// <item><see cref="SendAsync"/>, after the caller commits: emails the link. Never cancelled by the caller (a committed invitation is emailed
 /// even if the request goes away). A failure of the sender (Task 1: <see cref="AccountEmailSendException"/> on a provider error or timeout,
 /// or any other exception but a cancellation) answers <see cref="InvitationOutcome.EmailFailed"/> and is logged with the exception's type
@@ -70,7 +70,7 @@ public sealed partial class InvitationSender(IAccountEmailSender emails, IOption
         return new PreparedInvitation(tenantId, userId, email, Base64Url.DecodeFromChars(token));
     }
 
-    /// <summary>An invitation whose token another procedure created (<c>platform.usp_CreateTenant</c> for the first administrator).</summary>
+    /// <summary>An invitation whose token another procedure created (<c>platform.usp_CreateTenantV2</c> for the first administrator).</summary>
     public static PreparedInvitation Prepared(Guid tenantId, Guid userId, string email, byte[] token)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(email);

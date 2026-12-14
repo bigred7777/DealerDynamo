@@ -1,5 +1,7 @@
+using DealerPlatform.Data;
 using DealerPlatform.Identity;
 using DealerPlatform.Security.Encryption;
+using DealerPlatform.Security.People;
 using DealerPlatform.Testing;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.Extensions.Configuration;
@@ -34,6 +36,11 @@ public static class IdentityTestHost
         services.AddSingleton<IConfiguration>(configuration);
         services.AddSingleton<IHostEnvironment>(new Env());
         services.AddSingleton<IKeyEncryptionKeyProvider, LocalKeyEncryptionKeyProvider>();
+        // What the API registers for InviteService (people data encryption Task 3): dealership contexts on the app login and the people core.
+        services.AddSingleton<Func<Guid, PlatformDbContext>>(_ => tenantId => TenantScope.Create(sql, tenantId));
+        services.AddSingleton(sp => new DataKeyStore(sp.GetRequiredService<Func<Guid, PlatformDbContext>>(), sp.GetRequiredService<IKeyEncryptionKeyProvider>()));
+        services.AddSingleton<IFieldEncryptor>(sp => new AesGcmFieldEncryptor(sp.GetRequiredService<DataKeyStore>()));
+        services.AddPeopleDirectory();
         services.AddSingleton<IAccountEmailSender>(email ?? new CapturingAccountEmailSender());
         services.AddAccountStore(sql.IdentityConnectionString).AddSignInManager();
         services.AddAuthentication();

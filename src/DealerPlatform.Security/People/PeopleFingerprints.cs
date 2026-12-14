@@ -81,9 +81,11 @@ public sealed class PeopleFingerprints : IDisposable
 
     /// <summary>
     /// The fingerprint of <paramref name="address"/>, or null when the dealership has no fingerprint key yet (then no person of it has a
-    /// fingerprint). Never creates a key: a lookup writes nothing.
+    /// fingerprint). Never creates a key: a lookup (and an invitation's acceptance) writes nothing, so it also works where writes are refused
+    /// (staff "view as").
     /// </summary>
-    internal Task<byte[]?> TryOfAsync(Guid tenantId, string address, CancellationToken ct) => ComputeAsync(tenantId, address, create: false, ct);
+    /// <exception cref="ArgumentException">See <see cref="Normalize"/>.</exception>
+    public Task<byte[]?> TryOfAsync(Guid tenantId, string address, CancellationToken ct) => ComputeAsync(tenantId, address, create: false, ct);
 
     public void Dispose()
     {

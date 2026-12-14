@@ -133,7 +133,7 @@ public class GrantHardeningTests(PlatformFixture platform)
         var userId = Guid.NewGuid();
         await using (var db = TenantScope.Create(Sql, t))
         {
-            db.Add(new User { Id = userId, TenantId = t, Email = Unique() + "@example.test", DisplayName = "Before", Status = UserStatus.Active });
+            db.Add(await TestPeople.NewAsync(Sql, t, Unique() + "@example.test", "Before", UserStatus.Active, userId));
             await db.SaveChangesAsync();
         }
 

@@ -74,7 +74,7 @@ public sealed class DashboardTests(PlatformFixture platform) : IAsyncLifetime
     {
         var id = Guid.NewGuid();
         await using var db = TenantScope.Create(Sql, tenantId);
-        db.Add(new User { Id = id, TenantId = tenantId, Email = $"u{Guid.NewGuid():N}@example.test", DisplayName = displayName, Status = UserStatus.Active });
+        db.Add(await TestPeople.NewAsync(Sql, tenantId, $"u{Guid.NewGuid():N}@example.test", displayName, UserStatus.Active, id));
         await db.SaveChangesAsync();
         return id;
     }

@@ -2,6 +2,7 @@ using System.Data;
 using System.Globalization;
 using System.Net;
 using System.Net.Mail;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using DealerPlatform.Api.Auth;
@@ -11,6 +12,7 @@ using DealerPlatform.Data.Auditing;
 using DealerPlatform.Data.Interceptors;
 using DealerPlatform.Data.Platform;
 using DealerPlatform.Identity;
+using DealerPlatform.Security.People;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
@@ -189,15 +191,23 @@ public static partial class AdminEndpoints
         }
     }
 
-    /// <summary>SQL Server chose this transaction as a deadlock victim (error 1205), directly or under an EF Core save.</summary>
-    internal static bool IsDeadlock(Exception e) =>
-        e is SqlException { Number: 1205 } || e.InnerException is SqlException { Number: 1205 };
+    /// <summary>
+    /// SQL Server chose this transaction as a deadlock victim (error 1205), directly or anywhere in the chain: under an EF Core save the
+    /// execution strategy wraps it twice (InvalidOperationException, then DbUpdateException, then the SqlException).
+    /// </summary>
+    internal static bool IsDeadlock(Exception e)
+    {
+        for (Exception? x = e; x is not null; x = x.InnerException)
+            if (x is SqlException { Number: 1205 })
+                return true;
+        return false;
+    }
 
     // ---------------------------------------------------------------- invite
 
     internal static async Task<IResult> InvitePersonAsync(
         InvitePersonRequest body, HttpContext context, RequestTenantContext request, PlatformDbContext db, InvitationSender invitations,
-        PeopleInvitationLimit limit, CancellationToken ct)
+        PeopleInvitationLimit limit, PeopleWriter writer, PeopleDirectory people, ILoggerFactory loggers, CancellationToken ct)
     {
         if (RefusedUnderViewAs(request) is { } refused)
             return refused;
@@ -213,19 +223,24 @@ public static partial class AdminEndpoints
         var grants = ValidAssignments(body?.Assignments, administrator, catalog, errors);
         if (errors.Count > 0)
             return Invalid(errors);
-        // A quick answer for the usual case; the check that counts is the one under the lock.
-        if (await PersonWithAddressAsync(db, tenantId, email, ct) is { } existing)
-            return AddressInUse(existing);
 
         PreparedInvitation? invitation = null;
-        var userId = Guid.Empty;
+        var userId = PeopleWriter.NewId();
         var counted = false;
         IResult? problem;
         try
         {
+            // A quick answer for the usual case; the check that counts is the one under the lock.
+            if (await PersonWithAddressAsync(db, people, tenantId, email, ct) is { } existing)
+                return AddressInUse(existing);
+            // Encrypted once, before the lock (never held across a key-vault round trip) and before the hourly count (a key failure
+            // consumes nothing): every attempt below inserts this same id with these same values. Creates the dealership's data key and
+            // fingerprint key on first use, on their own connections.
+            var encrypted = await writer.EncryptAsync(tenantId, userId, email, name, ct);
+
             problem = await PeopleTransactionAsync(db, tenantId, callerId, async tx =>
             {
-                if (await PersonWithAddressAsync(db, tenantId, email, ct) is { } taken)
+                if (await PersonWithAddressAsync(db, people, tenantId, email, ct) is { } taken)
                     return AddressInUse(taken);
                 // Counted only now (F1): after the caller re-check and the refusals that send nothing, before anything is written, and once
                 // even if a deadlock makes the write run again.
@@ -237,7 +252,7 @@ public static partial class AdminEndpoints
                     counted = true;
                 }
 
-                var user = new User { TenantId = tenantId, Email = email, DisplayName = name, Status = UserStatus.Invited };
+                var user = PeopleWriter.Build(tenantId, userId, email, name, UserStatus.Invited, encrypted);
                 db.Add(user);
                 foreach (var (rooftopId, roleId) in grants.Concat(administrator ? AdministratorGrants(catalog) : []))
                     db.Add(new UserRooftopRole { TenantId = tenantId, UserId = user.Id, RooftopId = rooftopId, RoleId = roleId });
@@ -246,17 +261,21 @@ public static partial class AdminEndpoints
                              ?? throw new InvalidOperationException("The new person was not found in their own dealership.");
                 await AuditPersonAsync(db, user.Id, PeopleActions.Invited, new PeopleAuditData(null, AuditStores(grants, catalog), administrator), ct);
                 await tx.CommitAsync(ct);
-                userId = user.Id;
                 return null;
             }, ct);
         }
         catch (DbUpdateException e) when (e.InnerException is SqlException { Number: 2601 or 2627 })
         {
-            // Another writer took the address first (outside these endpoints: they run one at a time per dealership).
+            // Another writer took the address first (outside these endpoints: they run one at a time per dealership), caught by either
+            // unique index: the address's or its fingerprint's.
             db.ChangeTracker.Clear();
-            if (await PersonWithAddressAsync(db, tenantId, email, ct) is { } winner)
+            if (await PersonWithAddressAsync(db, people, tenantId, email, ct) is { } winner)
                 return AddressInUse(winner);
             throw;
+        }
+        catch (CryptographicException e)
+        {
+            return PeopleKeyUnusable(loggers, "Invite", tenantId, e);
         }
         if (problem is not null)
             return problem;
@@ -269,7 +288,8 @@ public static partial class AdminEndpoints
     // ---------------------------------------------------------------- edit
 
     internal static async Task<IResult> UpdatePersonAsync(
-        Guid id, UpdatePersonRequest body, RequestTenantContext request, PlatformDbContext db, PeopleCacheEvictions caches, CancellationToken ct)
+        Guid id, UpdatePersonRequest body, RequestTenantContext request, PlatformDbContext db, PeopleCacheEvictions caches, PeopleWriter writer,
+        ILoggerFactory loggers, CancellationToken ct)
     {
         if (RefusedUnderViewAs(request) is { } refused)
             return refused;
@@ -286,7 +306,25 @@ public static partial class AdminEndpoints
             return Invalid(errors);
 
         var accessChanged = false;
-        var problem = await PeopleTransactionAsync(db, tenantId, callerId, async tx =>
+        IResult? problem;
+        try
+        {
+            problem = await UpdateLockedAsync();
+        }
+        catch (CryptographicException e)
+        {
+            // The person's stored address does not decrypt, so the name cannot be encrypted again with it: nothing changed.
+            return PeopleKeyUnusable(loggers, "Update", tenantId, e);
+        }
+        if (problem is not null)
+            return problem;
+
+        // The role rows' own eviction (PermissionInvalidationInterceptor) ran before the commit; this one runs after it (F3).
+        if (accessChanged)
+            await caches.EvictAsync(tenantId, id, status: false);
+        return TypedResults.Ok(await PersonViewAsync(db, tenantId, id, callerId, ct));
+
+        Task<IResult?> UpdateLockedAsync() => PeopleTransactionAsync(db, tenantId, callerId, async tx =>
         {
             if (await LockPersonAsync(db, tenantId, id, ct) is not { } person)
                 return PersonNotFound();
@@ -315,7 +353,10 @@ public static partial class AdminEndpoints
             }
 
             var nameChanged = !string.Equals(person.DisplayName, name, StringComparison.Ordinal);
-            person.DisplayName = name;
+            // Only a real change goes through the writer (a converted person is encrypted again; one not converted yet gets the plain
+            // name only), so a role-only change never needs the stored address.
+            if (nameChanged)
+                await writer.RenameAsync(db, person, name, ct);
             var rolesChanged = !had.SetEquals(wanted);
             var roleRowsChanged = db.ChangeTracker.Entries<UserRooftopRole>().Any(e => e.State is EntityState.Added or EntityState.Deleted);
             await db.SaveChangesAsync(ct);
@@ -335,13 +376,6 @@ public static partial class AdminEndpoints
             accessChanged = roleRowsChanged;
             return null;
         }, ct);
-        if (problem is not null)
-            return problem;
-
-        // The role rows' own eviction (PermissionInvalidationInterceptor) ran before the commit; this one runs after it (F3).
-        if (accessChanged)
-            await caches.EvictAsync(tenantId, id, status: false);
-        return TypedResults.Ok(await PersonViewAsync(db, tenantId, id, callerId, ct));
     }
 
     // ---------------------------------------------------------------- send again, invite again
@@ -373,7 +407,7 @@ public static partial class AdminEndpoints
                 counted = true;
             }
 
-            // A withdrawn invitation (Disabled, never joined) goes back to Invited; usp_CreateInvite needs that, and voids the old link.
+            // A withdrawn invitation (Disabled, never joined) goes back to Invited; usp_CreateInviteV2 needs that, and voids the old link.
             var again = person.Status == UserStatus.Disabled;
             if (again)
             {
@@ -531,6 +565,23 @@ public static partial class AdminEndpoints
         return TypedResults.Ok(new PersonNoticeView(await notices.SendAsync(SecurityNoticeKind.TwoFactorReset, recipient!)));
     }
 
+    /// <summary>
+    /// People data encryption Task 3: a People write whose dealership key does not unwrap, or whose person's stored address does not decrypt
+    /// (<see cref="CryptographicException"/>), answers 503 <c>service-unavailable</c> with the words of an unreachable key-encryption key
+    /// (<see cref="KeyUnavailableExceptionHandler"/>), never 500, and logs one Error naming the operation, the dealership and the exception's
+    /// type only. Nothing was changed: the write's transaction, if one was open, rolled back.
+    /// </summary>
+    internal static IResult PeopleKeyUnusable(ILoggerFactory loggers, string operation, Guid tenantId, CryptographicException e)
+    {
+        LogPeopleKeyUnusable(loggers.CreateLogger(typeof(AdminEndpoints).FullName!), operation, tenantId, e.GetType().Name);
+        return Problems.Result(StatusCodes.Status503ServiceUnavailable, ProblemTypes.ServiceUnavailable, KeyUnavailableExceptionHandler.Title,
+            KeyUnavailableExceptionHandler.Detail);
+    }
+
+    [LoggerMessage(Level = LogLevel.Error,
+        Message = "People write {Operation} of tenant {TenantId} refused: a stored key or value could not be used ({ExceptionType}); answered 503, nothing changed")]
+    private static partial void LogPeopleKeyUnusable(ILogger logger, string operation, Guid tenantId, string exceptionType);
+
     [LoggerMessage(Level = LogLevel.Information, Message = "People write of tenant {TenantId} was a deadlock victim; attempt {Attempt} runs again")]
     private static partial void LogPeopleDeadlockRetry(ILogger logger, Guid tenantId, int attempt);
 
@@ -611,7 +662,7 @@ public static partial class AdminEndpoints
             errors.TryAdd("email", "Enter an email address.");
         else if (Encoding.UTF8.GetByteCount(email) > MaxEmailBytes)
             errors.TryAdd("email", "This address is too long to sign in with.");
-        else if (!IsPlainAddress(email))
+        else if (!IsWellFormed(email) || !IsPlainAddress(email))
             errors.TryAdd("email", "Enter a valid email address, like name@example.com.");
         return email;
     }
@@ -628,6 +679,30 @@ public static partial class AdminEndpoints
         if (local.Contains('"', StringComparison.Ordinal) || domain.StartsWith('[') || domain.EndsWith('.') || IPAddress.TryParse(domain, out _))
             return false;
         return MailAddress.TryCreate(email, out var address) && address.Address == email && address.DisplayName.Length == 0;
+    }
+
+    /// <summary>
+    /// People data encryption Task 3: whether <paramref name="value"/> is well-formed UTF-16 (no lone surrogate). An ill-formed address has no
+    /// fingerprint (<see cref="PeopleFingerprints.Normalize"/> throws) and an ill-formed name would not decrypt to what was stored in plain, so
+    /// both are refused with the usual 400 before anything is written. (A JSON body cannot carry one: the framework refuses it first.)
+    /// </summary>
+    internal static bool IsWellFormed(string value)
+    {
+        for (var i = 0; i < value.Length; i++)
+        {
+            if (char.IsHighSurrogate(value[i]))
+            {
+                if (i + 1 >= value.Length || !char.IsLowSurrogate(value[i + 1]))
+                    return false;
+                i++;
+            }
+            else if (char.IsLowSurrogate(value[i]))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /// <summary>Control, format (invisible: U+200B, U+00AD, U+FEFF...) and line or paragraph separator characters.</summary>
@@ -653,7 +728,7 @@ public static partial class AdminEndpoints
             errors.TryAdd("displayName", "Enter a name.");
         else if (name.Length > MaxDisplayNameLength)
             errors.TryAdd("displayName", $"A name is at most {MaxDisplayNameLength} characters.");
-        else if (name.Any(IsRefusedInName))
+        else if (name.Any(IsRefusedInName) || !IsWellFormed(name))
             errors.TryAdd("displayName", "A name cannot contain hidden or control characters.");
         return name;
     }
@@ -713,10 +788,19 @@ public static partial class AdminEndpoints
         return ProjectPerson(row, callerId, await PeopleBookAsync(db, tenantId, id, ct));
     }
 
-    internal static async Task<Guid?> PersonWithAddressAsync(PlatformDbContext db, Guid tenantId, string email, CancellationToken ct)
+    /// <summary>
+    /// The person of the dealership who has <paramref name="email"/>, or null: through the people directory
+    /// (<see cref="PeopleDirectory.FindByAddressAsync"/>: by fingerprint, or by the plain address for a person not converted yet; never
+    /// creates a key), then, while the unique index on the plain address exists, anyone the index would call the same: the plain address
+    /// compared under the column's collation. The two disagree on exactly the accepted differences (full-width against ordinary letters,
+    /// sharp s against ss): today's refusal stays. Task 7 removes this fallback together with the index.
+    /// </summary>
+    /// <exception cref="CryptographicException">The dealership's fingerprint key does not unwrap.</exception>
+    internal static async Task<Guid?> PersonWithAddressAsync(PlatformDbContext db, PeopleDirectory people, Guid tenantId, string email, CancellationToken ct)
     {
-        var upper = email.ToUpperInvariant();
-        return await db.Set<User>().AsNoTracking().Where(u => u.TenantId == tenantId && u.Email.ToUpper() == upper).Select(u => (Guid?)u.Id)
+        if (await people.FindByAddressAsync(db, tenantId, email, ct) is { } found)
+            return found;
+        return await db.Set<User>().AsNoTracking().Where(u => u.TenantId == tenantId && u.Email == email).Select(u => (Guid?)u.Id)
             .FirstOrDefaultAsync(ct);
     }
 

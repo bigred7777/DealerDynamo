@@ -109,7 +109,7 @@ public class PlatformSchemaTests(SqlServerFixture sql)
     /// <summary>Inserts an unlinked user on the app login, then links the subject through the platform procedure (ruling R14).</summary>
     private async Task<User> LinkedUserAsync(Guid t, string subject)
     {
-        var user = new User { TenantId = t, Email = Unique() + "@x.test", DisplayName = "U", Status = UserStatus.Active };
+        var user = await TestPeople.NewAsync(sql, t, Unique() + "@x.test", "U", UserStatus.Active);
         await using (var db = As(t))
         {
             db.Add(user);

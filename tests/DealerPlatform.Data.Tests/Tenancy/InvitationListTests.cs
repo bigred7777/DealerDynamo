@@ -17,7 +17,7 @@ public class InvitationListTests(SqlServerFixture sql)
 
     private async Task<Guid> InvitedUserAsync(Guid tenantId)
     {
-        var user = new User { TenantId = tenantId, Email = $"p{Unique()}@example.com", DisplayName = "Pat Example", Status = UserStatus.Invited };
+        var user = await TestPeople.NewAsync(sql, tenantId, $"p{Unique()}@example.com", "Pat Example", UserStatus.Invited);
         await using var db = TenantScope.Create(sql, tenantId);
         db.Add(user);
         await db.SaveChangesAsync();

@@ -38,11 +38,27 @@ public sealed class PeopleWriter(IFieldEncryptor encryptor, PeopleFingerprints f
     /// </summary>
     public async Task<User> NewAsync(Guid tenantId, string email, string displayName, UserStatus status, CancellationToken ct)
     {
-        var id = Ids.Next(null!);
+        var id = NewId();
         var encrypted = await EncryptAsync(tenantId, id, email, displayName, ct);
+        return Build(tenantId, id, email, displayName, status, encrypted);
+    }
+
+    /// <summary>A new person id, in the order EF Core's SQL Server generator gives them (what <see cref="NewAsync"/> uses).</summary>
+    public static Guid NewId() => Ids.Next(null!);
+
+    /// <summary>
+    /// A new, untracked person built from values <see cref="EncryptAsync"/> produced for <paramref name="userId"/>, for a caller that encrypts
+    /// once and then inserts on each attempt of a write that may run again (a People write retried after a deadlock): every attempt gets a
+    /// fresh entity with the same id and the same ciphertext. The caller adds and saves it.
+    /// </summary>
+    public static User Build(Guid tenantId, Guid userId, string email, string displayName, UserStatus status, EncryptedPerson encrypted)
+    {
+        ArgumentNullException.ThrowIfNull(email);
+        ArgumentNullException.ThrowIfNull(displayName);
+        ArgumentNullException.ThrowIfNull(encrypted);
         return new User
         {
-            Id = id,
+            Id = userId,
             TenantId = tenantId,
             Email = email,
             DisplayName = displayName,
@@ -90,6 +106,8 @@ public sealed class PeopleWriter(IFieldEncryptor encryptor, PeopleFingerprints f
         person.EmailEncrypted = batch.Ciphertexts[0];
         person.DisplayNameEncrypted = batch.Ciphertexts[1];
         person.EncryptionKeyId = batch.KeyId;
+        // The plain name is kept in step while the column exists. A build that knows only the plain column (G0, after a revert) would let
+        // the two drift on a rename; Task 6's verify re-encrypts converted rows whose decrypted name differs from the plain one.
         person.DisplayName = displayName;
         directory.Forget(db, person.Id);
     }

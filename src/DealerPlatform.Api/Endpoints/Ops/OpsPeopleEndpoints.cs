@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text.Json;
 using DealerPlatform.Api.Auth;
 using DealerPlatform.Api.Endpoints.Admin;
@@ -7,6 +8,7 @@ using DealerPlatform.Data.Auditing;
 using DealerPlatform.Data.Interceptors;
 using DealerPlatform.Data.Platform;
 using DealerPlatform.Identity;
+using DealerPlatform.Security.People;
 using DealerPlatform.Settings;
 using Microsoft.Data.SqlClient;
 using Microsoft.EntityFrameworkCore;
@@ -156,7 +158,7 @@ public static partial class OpsPeopleEndpoints
 
     private static async Task<IResult> InviteAdministratorAsync(
         Guid tenantId, InviteAdministratorRequest body, HttpContext context, ApiConnectionStrings connections, RequestTenantContext request,
-        InvitationSender invitations, ILoggerFactory loggers, CancellationToken ct)
+        InvitationSender invitations, PeopleWriter writer, PeopleDirectory people, ILoggerFactory loggers, CancellationToken ct)
     {
         var errors = new Dictionary<string, string>(StringComparer.Ordinal);
         var email = AdminEndpoints.ValidEmail(body?.Email, errors);
@@ -167,16 +169,47 @@ public static partial class OpsPeopleEndpoints
 
         var subject = OpsEndpoints.Subject(context);
         PreparedInvitation? invitation = null;
-        var problem = await RunAsync(connections, tenantId, subject, request, loggers, async (db, tx) =>
+        var userId = PeopleWriter.NewId();
+        IResult? problem;
+        try
+        {
+            // Quick answers before any key is made: an unknown or Closed dealer (no key rows for a dealership that does not exist or can no
+            // longer change) and an address already in use. The checks that count are the ones under the lock.
+            await using (var connection = await OpsEndpoints.OpenAsync(connections, tenantId, subject, request, ct))
+            await using (var db = OpsSettingsEndpoints.Context(connection, tenantId, request))
+            {
+                if (await TenantRefusalAsync(db, tenantId, ct) is { } refused)
+                    return refused;
+                if (await AdminEndpoints.PersonWithAddressAsync(db, people, tenantId, email, ct) is not null)
+                    return AddressInUse();
+            }
+
+            // Encrypted once, before the dealership's People lock (never held across a key-vault round trip): every attempt below inserts
+            // this same id with these same values.
+            var encrypted = await writer.EncryptAsync(tenantId, userId, email, name, ct);
+            problem = await InviteLockedAsync(encrypted);
+        }
+        catch (CryptographicException e)
+        {
+            return AdminEndpoints.PeopleKeyUnusable(loggers, "InviteAdministrator", tenantId, e);
+        }
+        if (problem is not null)
+            return problem;
+
+        LogChanged(Logger(loggers), subject, "InviteAdministrator", tenantId);
+        var sent = await invitations.SendAsync(invitation!) == InvitationOutcome.Sent;
+        return TypedResults.Created((string?)null, new InvitedAdministratorView(invitation!.UserId, sent));
+
+        Task<IResult?> InviteLockedAsync(EncryptedPerson encrypted) => RunAsync(connections, tenantId, subject, request, loggers, async (db, tx) =>
         {
             invitation = null;
-            if (await AdminEndpoints.PersonWithAddressAsync(db, tenantId, email, ct) is not null)
+            if (await AdminEndpoints.PersonWithAddressAsync(db, people, tenantId, email, ct) is not null)
                 return AddressInUse();
             var catalog = await AdminEndpoints.CatalogAsync(db, tenantId, ct);
             if (catalog.GroupAdminRoleId is null || catalog.StoreOrder.Count == 0)
                 return NoAdministratorRole();
 
-            var user = new User { TenantId = tenantId, Email = email, DisplayName = name, Status = UserStatus.Invited };
+            var user = PeopleWriter.Build(tenantId, userId, email, name, UserStatus.Invited, encrypted);
             db.Add(user);
             foreach (var (rooftopId, roleId) in AdminEndpoints.AdministratorGrants(catalog))
                 db.Add(new UserRooftopRole { TenantId = tenantId, UserId = user.Id, RooftopId = rooftopId, RoleId = roleId });
@@ -186,9 +219,10 @@ public static partial class OpsPeopleEndpoints
             }
             catch (DbUpdateException e) when (e.InnerException is SqlException { Number: 2601 or 2627 })
             {
-                // Another writer took the address first (outside the People writes: they run one at a time per dealership).
+                // Another writer took the address first (outside the People writes: they run one at a time per dealership), caught by either
+                // unique index: the address's or its fingerprint's.
                 db.ChangeTracker.Clear();
-                if (await AdminEndpoints.PersonWithAddressAsync(db, tenantId, email, ct) is not null)
+                if (await AdminEndpoints.PersonWithAddressAsync(db, people, tenantId, email, ct) is not null)
                     return AddressInUse();
                 throw;
             }
@@ -199,12 +233,6 @@ public static partial class OpsPeopleEndpoints
             invitation = prepared;
             return null;
         }, ct);
-        if (problem is not null)
-            return problem;
-
-        LogChanged(Logger(loggers), subject, "InviteAdministrator", tenantId);
-        var sent = await invitations.SendAsync(invitation!) == InvitationOutcome.Sent;
-        return TypedResults.Created((string?)null, new InvitedAdministratorView(invitation!.UserId, sent));
     }
 
     // ---------------------------------------------------------------- reset two-factor
