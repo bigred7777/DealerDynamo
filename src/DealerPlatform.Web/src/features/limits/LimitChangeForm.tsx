@@ -11,7 +11,7 @@ import { earliestScheduledStartDay, formatUtcDate, isSchedulableStartDay, utcDay
 import { useSingleFlight } from "../../app/useSingleFlight";
 import { Banner, Button, CharacterCount, Field, maxReasonLength, Select, TextArea, TextInput, useToast } from "../../ui";
 import { maxCount, type LimitDefinition } from "./limitCatalog";
-import { fieldOrder, limitChangeSchema, normalizeCount, type LimitChangeValues } from "./limitChangeForm";
+import { fieldOrder, limitChangeSchema, normalizeCount, type LimitChangeValues } from "./limitChangeSchema";
 import { describeWriteFailure, type WriteProblem } from "./limitErrors";
 import { describeChange, formatValue, levelWords, lowerFirst, valueAt, type Entitlement, type Store } from "./limitRows";
 import styles from "./ContractLimitsPage.module.css";
